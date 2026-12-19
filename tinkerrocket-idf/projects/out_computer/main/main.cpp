@@ -2540,6 +2540,8 @@ static inline OutStatusQueryData snapshotQueryCfg()
 // letting the app verify an FC OTA / detect a rollback against the FC's *own*
 // version (the OC's "fw" never changes on an FC-only update). Re-published when
 // it changes mid-connection (an FC OTA never drops the OC<->app BLE link).
+// Emptied when the FC reports ready_to_boot for a relayed image, so the old
+// image's version cannot stand in for the new one's.
 static char          fc_fw_version[40]  = {0};
 // #773 step 2: what each BOARD says it is, as distinct from what its image was
 // built for. Empty means unprovisioned, which is reported as its own state and
@@ -7242,6 +7244,19 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
                 fc_ota_state != (uint8_t)board_identity::OtaState::Unknown)
             {
                 fc_ota_state = (uint8_t)board_identity::OtaState::Pending;
+                fc_identity_dirty = true;
+            }
+            // And the version is the old image's until the new one says its
+            // own: forget it, so the app reads "unknown" (no answer yet) and
+            // waits, rather than reading the old string as the FC having gone
+            // back. An image that never pushes its version then ends as "not
+            // reported" in the app, not as a rollback (2026-12-19). A real
+            // rollback still shows: the old image boots and pushes the old
+            // version again. One byte, so the publisher reads either the old
+            // string or an empty one.
+            if (!dup && st.state == OTA_RELAY_READY_TO_BOOT && fc_fw_version[0] != '\0')
+            {
+                fc_fw_version[0] = '\0';
                 fc_identity_dirty = true;
             }
             if (!dup && !defer_ready)

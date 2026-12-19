@@ -240,6 +240,10 @@ link drops:
 - A computer that rolled back (`OTASession` reports `rollbackDetected`) ends the
   run with that message and leaves Finish update in place: the user can retry
   or flash the old pair.
+- A computer that took the image but reported no version (`OTASession` reports
+  `versionNotReported`; "unknown" is no answer, never a version) ends the run
+  the same way, with a message that says the update could not be checked. It
+  is not called a rollback.
 
 ### Knowing it is done
 
@@ -279,7 +283,9 @@ its next restart, which brings Finish update back.
   (bench 2026-09-10, quoted in `OTASession.awaitFinish`); a 1.0 MB V10 OC image
   would take about 45 s. Then the restart and reconnect, up to 60 s.
 - FC power-on: about 25 s for a healthy boot.
-- FC: the slot erase (the app allows 20 s), then the relay, capped at 20 kB/s
+- FC: the slot erase (the app allows 20 s, more for an image over 1.5 MB:
+  8 s plus 0.5 s for each 64 KB, 32 s for a full 3 MB slot;
+  `OTATimeouts.beginSeconds`), then the relay, capped at 20 kB/s
   (`OTATimeouts.fcRelayMaxBytesPerSec`): about 65 s for a 1.3 MB Mantis FC
   image. Then a restart and about 8 s until it reports in.
 - Confirm waits: about 5 s for the OC, 20 s for the FC.

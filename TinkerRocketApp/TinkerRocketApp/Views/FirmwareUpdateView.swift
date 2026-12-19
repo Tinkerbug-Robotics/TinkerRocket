@@ -218,7 +218,8 @@ private struct FirmwareUpdateContent: View {
 
     /// `session.state` without its payload: which status block is showing.
     private enum StatusPhase: Equatable {
-        case idle, loading, uploading, verifying, rebooting, verified, rollbackDetected, failed
+        case idle, loading, uploading, verifying, rebooting, verified, rollbackDetected
+        case versionNotReported, failed
     }
 
     private var statusPhase: StatusPhase {
@@ -230,6 +231,7 @@ private struct FirmwareUpdateContent: View {
         case .rebooting:        return .rebooting
         case .verified:         return .verified
         case .rollbackDetected: return .rollbackDetected
+        case .versionNotReported: return .versionNotReported
         case .failed:           return .failed
         }
     }
@@ -303,6 +305,23 @@ private struct FirmwareUpdateContent: View {
                 flashButton
             }
 
+        case .versionNotReported(let sentVersion):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: "questionmark.circle.fill").foregroundColor(.orange)
+                    Text("Version not reported").font(.headline)
+                }
+                Text("The \(session.targetIsFC ? "flight computer" : "device") took the whole image "
+                     + "and restarted, but has not reported which firmware it runs, so the update "
+                     + "cannot be confirmed.")
+                    .font(.subheadline).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !sentVersion.isEmpty {
+                    LabeledRow(label: "Sent", value: sentVersion, mono: true)
+                }
+                flashButton
+            }
+
         case .failed(let reason):
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -340,7 +359,7 @@ private struct FirmwareUpdateContent: View {
         }
         .buttonStyle(.borderedProminent)
         // A FAILED run stays retryable. Only a run that actually landed
-        // (.verified / .rollbackDetected) disables the button, so a finished
+        // (.verified / .rollbackDetected / .versionNotReported) disables the button, so a finished
         // flash can't be repeated by a stray tap. Previously any terminal state
         // disabled it and re-picking the file was the sole way back to .idle —
         // after a failure that reads as "the app is stuck", and it makes the
@@ -407,7 +426,7 @@ private struct FirmwareUpdateContent: View {
 
     private var isTerminalState: Bool {
         switch session.state {
-        case .verified, .rollbackDetected, .failed: return true
+        case .verified, .rollbackDetected, .versionNotReported, .failed: return true
         default: return false
         }
     }
@@ -422,7 +441,7 @@ private struct FirmwareUpdateContent: View {
     /// excluded: retrying is exactly what they want.
     private var isCompletedState: Bool {
         switch session.state {
-        case .verified, .rollbackDetected: return true
+        case .verified, .rollbackDetected, .versionNotReported: return true
         default: return false
         }
     }
@@ -436,7 +455,7 @@ private struct FirmwareUpdateContent: View {
 
     private var isInProgress: Bool {
         switch session.state {
-        case .idle, .verified, .rollbackDetected, .failed: return false
+        case .idle, .verified, .rollbackDetected, .versionNotReported, .failed: return false
         default: return true
         }
     }

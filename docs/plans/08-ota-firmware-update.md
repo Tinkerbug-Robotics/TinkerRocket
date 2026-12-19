@@ -337,7 +337,7 @@ New `FirmwareUpdateView` reachable from each device's settings screen.
 
 - **Progress UI**: mirrors the existing `FileManagerView` linear progress bar at [FileManagerView.swift:63](../../TinkerRocketApp/Views/FileManagerView.swift:63). Show % + bytes-of-bytes + estimated remaining time.
 - **Reconnect timeout**: 60 s. Beyond that, surface "Device did not reconnect — try power-cycling and re-pairing." (Recovery is via USB.)
-- **Version verification**: on reconnect, read `config_identity`. If `fw` matches the expected (computed from the firmware file's git-sha header, or asked at pick-time — TBD in Phase 2), show "Updated to <version>". If it matches the pre-flash version, show "Rollback detected — flash did not take, device is on old firmware."
+- **Version verification**: on reconnect, read `config_identity`. If `fw` matches the expected (computed from the firmware file's git-sha header, or asked at pick-time — TBD in Phase 2), show "Updated to <version>". If it matches the pre-flash version, show "Rollback detected — flash did not take, device is on old firmware." If the device reports no version in the window ("unknown" counts as none), show "Version not reported": the image went in whole, but the app cannot tell which one runs, so it is not called a rollback.
 - **Cancel button**: maps to `OTA_ABORT` cmd 72. Returns to file-picker state.
 
 ### Targeting

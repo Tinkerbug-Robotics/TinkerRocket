@@ -90,6 +90,49 @@ class OtaTimeoutsTest {
         )
     }
 
+    /**
+     * The FC begin window grows with the image, as the fixture states it.
+     * Bench 2026-12-19: a 3,082,656 B image's erase and hand-over took 14.2 s
+     * of the flat 20 s window, and two tries of it ran out of it.
+     */
+    @Test
+    fun fcBeginWindowMatchesTheSharedFixture() {
+        val fcBegin = fixture()["fcBegin"] as JsonObject
+        assertEquals(fcBegin["baseMs"]!!.jsonPrimitive.long, OtaTimeouts.FC_BEGIN_BASE_MS)
+        assertEquals(fcBegin["perBlockMs"]!!.jsonPrimitive.long, OtaTimeouts.FC_BEGIN_MS_PER_BLOCK)
+        assertEquals(fcBegin["blockBytes"]!!.jsonPrimitive.long, OtaTimeouts.FC_ERASE_BLOCK_BYTES)
+        val cases = fcBegin["cases"]!!.jsonArray.map { it as JsonObject }
+        assertTrue(cases.isNotEmpty())
+        for (c in cases) {
+            val fc = c["targetIsFc"]!!.jsonPrimitive.content.toBoolean()
+            val bytes = c["imageBytes"]!!.jsonPrimitive.long
+            assertEquals(
+                c["ms"]!!.jsonPrimitive.long, OtaTimeouts.beginMillis(fc, bytes),
+                "begin window for $bytes B (fc=$fc)",
+            )
+        }
+    }
+
+    @Test
+    fun fcBeginWindowNeverDropsBelowTheFloorAndGrowsWithTheImage() {
+        val floor = OtaTimeouts.millis(OtaStage.BEGIN, true)
+        var last = 0L
+        for (bytes in 64L..(3L * 1_048_576) step 4096) {
+            val ms = OtaTimeouts.beginMillis(true, bytes)
+            assertTrue(ms >= floor)
+            assertTrue(ms >= last, "the window must not shrink as the image grows")
+            last = ms
+        }
+        // The measured image: 14.2 s to ready, so the window must clear it
+        // with room for a slower erase.
+        assertTrue(OtaTimeouts.beginMillis(true, 3_082_656) >= 2 * 14_200)
+        // A local OTA erases as written: its window does not move.
+        assertEquals(
+            OtaTimeouts.millis(OtaStage.BEGIN, false),
+            OtaTimeouts.beginMillis(false, 3_082_656),
+        )
+    }
+
     @Test
     fun fcRelayPacerHoldsTheCapAndCreditsElapsedTime() {
         val rate = OtaTimeouts.FC_RELAY_MAX_BYTES_PER_SEC

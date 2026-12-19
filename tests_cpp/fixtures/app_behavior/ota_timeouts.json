@@ -55,6 +55,36 @@
     }
   ],
   "pollMs": 50,
+  "_fcBeginComment": [
+    "The FC begin window grows with the image. begin.fcMs above is its floor;",
+    "the window is max(floor, baseMs + perBlockMs x ceil(imageBytes / blockBytes)).",
+    "The FC erases the image's whole range in 64 KB blocks before it answers",
+    "ready (TR_OTA_Backend_esp::Erase::WholeImageAtBegin; erase-as-written",
+    "would stall its forward-only I2S ingest mid-image, #1154 item 13).",
+    "",
+    "Bench 2026-12-19, V9, a 3,082,656 B bench image with a built-in replay",
+    "flight: ready reached the out computer 12.3 s after OTA_BEGIN and the app",
+    "14.2 s after it. Two earlier tries hit the flat 20 s window. 12.3 s for 47",
+    "blocks is under 0.27 s a block, so 0.5 s is about 2x; 8 s covers the",
+    "hand-off, the 1.4 s of READY repeats and the I2S flip. The largest FC slot",
+    "(3 MB, 48 blocks) gets 32 s, about the FC's own 30 s begin watchdog plus",
+    "the flip. A local OTA erases as written, so its window stays flat.",
+    "The cases pin the formula on both platforms."
+  ],
+  "fcBegin": {
+    "baseMs": 8000,
+    "perBlockMs": 500,
+    "blockBytes": 65536,
+    "cases": [
+      { "targetIsFc": true,  "imageBytes": 600,     "ms": 20000 },
+      { "targetIsFc": true,  "imageBytes": 1310720, "ms": 20000 },
+      { "targetIsFc": true,  "imageBytes": 1572864, "ms": 20000 },
+      { "targetIsFc": true,  "imageBytes": 1572865, "ms": 20500 },
+      { "targetIsFc": true,  "imageBytes": 3082656, "ms": 32000 },
+      { "targetIsFc": true,  "imageBytes": 3145728, "ms": 32000 },
+      { "targetIsFc": false, "imageBytes": 3082656, "ms": 5000 }
+    ]
+  },
   "_fcRelayPumpComment": [
     "Ceiling on the chunk pump for FC-relay OTAs ONLY; a local OC OTA stays",
     "uncapped (it writes straight to flash, no relay, and runs happily at",

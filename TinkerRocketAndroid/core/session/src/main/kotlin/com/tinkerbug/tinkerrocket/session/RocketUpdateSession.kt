@@ -240,6 +240,13 @@ public class RocketUpdateSession(
             when (val st = ota.state.value) {
                 is OtaSession.State.Verified -> return
                 is OtaSession.State.RollbackDetected -> throw wentBack(computer, st.version)
+                // The image went in whole, but a run has to check versions to
+                // go on, and this one cannot.
+                is OtaSession.State.VersionNotReported -> throw RunError(
+                    "The ${computer.label} took the new image and restarted but has not " +
+                        "reported its version, so the update cannot be checked. Make sure " +
+                        "the rocket is on, then tap Finish update.",
+                )
                 is OtaSession.State.Failed -> throw RunError("Updating the ${computer.label} failed: ${st.reason}")
                 else -> delay(POLL_MS)
             }
@@ -431,6 +438,7 @@ public class RocketUpdateSession(
         private fun isTerminal(st: OtaSession.State): Boolean =
             st is OtaSession.State.Verified ||
                 st is OtaSession.State.RollbackDetected ||
+                st is OtaSession.State.VersionNotReported ||
                 st is OtaSession.State.Failed
     }
 }

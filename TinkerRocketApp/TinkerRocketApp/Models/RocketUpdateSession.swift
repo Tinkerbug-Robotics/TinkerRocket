@@ -260,7 +260,7 @@ final class RocketUpdateSession: ObservableObject {
 
     private var otaTerminal: Bool {
         switch ota.state {
-        case .verified, .rollbackDetected, .failed: return true
+        case .verified, .rollbackDetected, .versionNotReported, .failed: return true
         default: return false
         }
     }
@@ -277,6 +277,12 @@ final class RocketUpdateSession: ObservableObject {
                 return
             case .rollbackDetected(let version):
                 throw wentBack(computer, to: version)
+            case .versionNotReported:
+                // The image went in whole, but a run has to check versions
+                // to go on, and this one cannot.
+                throw RunError(message: "The \(computer.name) took the new image and restarted "
+                    + "but has not reported its version, so the update cannot be checked. "
+                    + "Make sure the rocket is on, then tap Finish update.")
             case .failed(let reason):
                 throw RunError(message: "Updating the \(computer.name) failed: \(reason)")
             default:
