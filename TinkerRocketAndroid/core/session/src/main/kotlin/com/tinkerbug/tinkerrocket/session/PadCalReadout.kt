@@ -34,10 +34,6 @@ public object PadCalReadout {
     public const val WINDOW_FOOTER: String =
         "The same 10 s also measures the high-g accelerometer's offset against the main one."
 
-    /** Under the GNSS page's Pad Survey: a rolling window nothing restarts. */
-    public const val SURVEY_FOOTER: String =
-        "Averages the rocket's position over the last 2 minutes, leaving out the last 10 s so the launch stays out, and holds it at launch."
-
     private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
 
     /** A navigation file's date, from its GPS day. */
@@ -61,7 +57,13 @@ public object PadCalReadout {
             Line("Not run: the rocket is flying or has landed (or a sim is running)", Tone.WARN)
     }
 
-    /** The GNSS survey, line by line; none on a board without the raw-GNSS filter. */
+    /**
+     * The GNSS survey, line by line; none on a board without the raw-GNSS
+     * filter.  The ionosphere has a card of its own on the GNSS page
+     * ([GnssReadout.ionosphereRows]).  The pad corrections (satsCorrected,
+     * corrRmsCm) are decoded but not shown: the "Rocket uses: pad survey
+     * (backup)" line says when they are in use.
+     */
     public fun gnss(s: PadCalStatus): List<Line> {
         if (!s.rawGnss) return emptyList()
         val out = ArrayList<Line>()
@@ -74,11 +76,6 @@ public object PadCalReadout {
         out += Line("Satellites tracked: ${s.satsTracked}")
         if (s.satsNoEph > 0) out += Line("Waiting for ephemeris: ${s.satsNoEph}")
         out += Line("Settling: ${s.satsSettling}")
-        out += Line(
-            "Pad corrections: ${s.satsCorrected}" +
-                if (s.satsCorrected > 0) " (spread ${metres(s.corrRmsCm)})" else "",
-        )
-        out += Line("Ionosphere: " + ionosphere(s))
         out += Line(
             if (s.padAverage) {
                 "Pad position: ${s.padFixes} fixes over ${minSec(s.padSecs)}, " +
@@ -99,21 +96,38 @@ public object PadCalReadout {
     }
 
     /**
-     * What the raw-GNSS filter takes the ionosphere out with.  The stored
-     * set's date only when that set is the one in use: the age is always the
-     * in-use set's.
+     * What the raw-GNSS filter takes the ionosphere out with: the GNSS page's
+     * "Rocket uses".  The stored set's date is the row under it; the age is
+     * always the in-use set's.
      */
-    public fun ionosphere(s: PadCalStatus): String = when (s.ionoSource) {
-        PadIonoSource.BROADCAST -> {
-            val age = if (s.ionoAgeKnown) ", ${age(s.ionoAgeDays)}" else ""
-            if (s.ionoFromReceiver) {
-                "receiver's broadcast set$age"
-            } else {
-                "broadcast set" + (if (s.ionoGpsDay != 0) " of ${date(s.ionoGpsDay)}" else "") + age
-            }
+    public fun ionosphere(s: PadCalStatus): String {
+        val age = if (s.ionoAgeKnown) ", ${age(s.ionoAgeDays)}" else ""
+        return when (s.ionoSource) {
+            PadIonoSource.BROADCAST -> if (s.ionoFromReceiver) "receiver's own set$age" else "stored set$age"
+            PadIonoSource.PAD_SURVEY -> "pad survey (backup)"
+            PadIonoSource.NONE -> "none yet"
         }
-        PadIonoSource.PAD_SURVEY -> "pad survey (backup)"
-        PadIonoSource.NONE -> "none yet"
+    }
+
+    /** Broadcast sets older than this by the receiver's date are not used (RawGnssShadow's iono_max_age_days). */
+    public const val IONO_MAX_AGE_DAYS: Int = 30
+
+    /**
+     * Why the filter uses no set, under "Rocket uses: none yet"; null when it
+     * uses one, or the 0xD0 frame does not say.  It picks one only on an
+     * epoch it fuses, so a rocket holding a good set reads none until its
+     * raw-GNSS filter runs (RawGnssShadow::onBuilt).
+     */
+    public fun ionosphereReason(s: PadCalStatus): String? {
+        if (s.ionoSource != PadIonoSource.NONE) return null
+        if (s.ionoAgeKnown && s.ionoAgeDays > IONO_MAX_AGE_DAYS) {
+            return "Its set is ${s.ionoAgeDays} days old: the rocket uses none older than $IONO_MAX_AGE_DAYS days."
+        }
+        if (s.ionoAgeKnown && s.ionoAgeDays < 0) {
+            return "Its set is dated after the receiver's date, so the rocket does not use it."
+        }
+        if (!s.filterRunning) return "The rocket picks a set once its raw-GNSS filter runs."
+        return null
     }
 
     /** milli-g as g; null for 0, which is "none measured". */

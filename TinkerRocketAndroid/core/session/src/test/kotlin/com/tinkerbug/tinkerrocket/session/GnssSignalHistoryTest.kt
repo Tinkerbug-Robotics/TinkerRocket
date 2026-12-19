@@ -3,6 +3,9 @@ package com.tinkerbug.tinkerrocket.session
 import com.tinkerbug.tinkerrocket.protocol.GnssConstellation
 import com.tinkerbug.tinkerrocket.protocol.GnssSatReport
 import com.tinkerbug.tinkerrocket.protocol.Klobuchar
+import com.tinkerbug.tinkerrocket.protocol.PadCalState
+import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
+import com.tinkerbug.tinkerrocket.protocol.PadIonoSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -125,10 +128,10 @@ class GnssSignalHistoryTest {
         val yesterday = Klobuchar(listOf(1, 2, 3, 4, 5, 6, 7, 8), 17081)
         val d = PadCalReadout.date(17082)
         val y = PadCalReadout.date(17081)
-        assertEquals("On this phone", GnssReadout.PHONE_IONOSPHERE_LABEL)
+        assertEquals("This phone has", GnssReadout.PHONE_IONOSPHERE_LABEL)
         assertEquals("none", GnssReadout.phoneIonosphereText(null))
-        assertEquals("broadcast set of $d", GnssReadout.phoneIonosphereText(today))
-        // the button shows for none or an older set, never for today's
+        assertEquals("set of $d", GnssReadout.phoneIonosphereText(today))
+        // offline, the card says it cannot get today's for none or an older set
         assertTrue(GnssReadout.ionosphereIsStale(null, 17082))
         assertTrue(GnssReadout.ionosphereIsStale(yesterday, 17082))
         assertFalse(GnssReadout.ionosphereIsStale(today, 17082))
@@ -156,7 +159,7 @@ class GnssSignalHistoryTest {
         assertEquals("No satellite report from the rocket yet.", GnssReadout.satellitesWaitingText(false))
         assertNull(GnssReadout.satellitesStaleText(h, 50.0))
         h = h.add(report(Triple(0, 12, 44), Triple(2, 7, 38)), 100.0)
-        assertEquals("Satellites · 2 with a signal", GnssReadout.satellitesHeader(h))
+        assertEquals("Satellites: 2", GnssReadout.satellitesHeader(h))
         assertNull(GnssReadout.satellitesStaleText(h, 103.0))
         assertEquals("Last report 12 s ago.", GnssReadout.satellitesStaleText(h, 112.4))
         assertEquals("No satellite has a signal.", GnssReadout.satellitesWaitingText(true))
@@ -166,13 +169,43 @@ class GnssSignalHistoryTest {
     fun theBandsSplitOnceTheL5BandComes() {
         var l5 = GnssSignalHistory()
         assertFalse(GnssReadout.showsBands(l5))
-        assertEquals("L5 band", GnssReadout.satellitesHeader(l5, GnssReadout.L5_BAND_TITLE))
+        assertEquals("L5 Band", GnssReadout.satellitesHeader(l5, GnssReadout.L5_BAND_TITLE))
         l5 = l5.add(report(Triple(0, 12, 40), Triple(2, 7, 37), Triple(3, 30, 0)), 100.0)
         assertTrue(GnssReadout.showsBands(l5))
-        assertEquals("L5 band · 2 with a signal", GnssReadout.satellitesHeader(l5, GnssReadout.L5_BAND_TITLE))
+        assertEquals("L5 Band: 2 Satellites", GnssReadout.satellitesHeader(l5, GnssReadout.L5_BAND_TITLE))
         val l1 = GnssSignalHistory().add(report(Triple(0, 12, 44)), 100.0)
-        assertEquals("L1 band · 1 with a signal", GnssReadout.satellitesHeader(l1, GnssReadout.L1_BAND_TITLE))
-        assertTrue(GnssReadout.BANDS_FOOTER.startsWith(GnssReadout.SATELLITES_FOOTER))
-        assertTrue(GnssReadout.BANDS_FOOTER.endsWith("The L5 band: GPS and QZSS L5, Galileo E5a, BeiDou B2a."))
+        assertEquals("L1 Band: 1 Satellite", GnssReadout.satellitesHeader(l1, GnssReadout.L1_BAND_TITLE))
+        assertEquals(
+            "Bar: C/N0 now, in dB-Hz. Line trace: the last minute of C/N0 history.",
+            GnssReadout.SATELLITES_FOOTER,
+        )
+    }
+
+    /**
+     * The Ionosphere card: the rocket's set in use, the one it stores and the
+     * phone's (a stored set of GPS day 17082 in use, the 0xD0 golden's).
+     */
+    @Test
+    fun theIonosphereCardsRows() {
+        val s = PadCalStatus(
+            timeUs = 61_234_567, calState = PadCalState.RUNNING, calProgress = 42,
+            calGravityMg = 1003, satsTracked = 14, satsNoEph = 2, satsSettling = 3,
+            satsCorrected = 9, corrRmsCm = 87, ionoSource = PadIonoSource.BROADCAST, flags = 0x0F,
+            ionoGpsDay = 17082, ionoAgeDays = -1, padFixes = 1500, padSecs = 240,
+            padScatterCm = 180, padLatE7 = 399_716_265, padLonE7 = -749_363_464, padAltMm = -31_234,
+            posSigmaCm = 215,
+        )
+        val phone = Klobuchar(listOf(1, 2, 3, 4, 5, 6, 7, 8), 17083)
+        assertEquals(
+            listOf(
+                "Rocket uses: stored set, 0 days old",
+                "Rocket stores: set of ${PadCalReadout.date(17082)}",
+                "This phone has: set of ${PadCalReadout.date(17083)}",
+            ),
+            GnssReadout.ionosphereRows(s, phone).map { it.text },
+        )
+        assertEquals("none", GnssReadout.ionosphereRows(s, null).last().value)
+        assertEquals("Ionosphere", GnssReadout.IONOSPHERE_TITLE)
+        assertEquals("none", GnssReadout.setText(null))
     }
 }

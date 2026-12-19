@@ -7,6 +7,7 @@ import com.tinkerbug.tinkerrocket.session.PadCalReadout.Line
 import com.tinkerbug.tinkerrocket.session.PadCalReadout.Tone
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** #1600 phase 5: what the pad calibration screen says about a 0xD0 frame. */
@@ -72,9 +73,6 @@ class PadCalReadoutTest {
                 "Satellites tracked: 14",
                 "Waiting for ephemeris: 2",
                 "Settling: 3",
-                "Pad corrections: 9 (spread 0.9 m)",
-                // iono_age_days -1: a day "ahead" of the receiver is as fresh as can be.
-                "Ionosphere: broadcast set of 13 Oct 2026, 0 days old",
                 "Pad position: 1500 fixes over 4:00, scatter 1.8 m",
                 // 2.15 m is 2.1499... in binary: ties-to-even printf, as iOS prints it.
                 "Raw-GNSS filter: running, position sigma 2.1 m",
@@ -86,7 +84,7 @@ class PadCalReadoutTest {
         // Launched: the pad average is frozen.
         assertEquals(
             "Pad position: 1500 fixes over 4:00, scatter 1.8 m, frozen at launch",
-            PadCalReadout.gnss(status(flags = 0x1F))[5].text,
+            PadCalReadout.gnss(status(flags = 0x1F))[3].text,
         )
     }
 
@@ -105,8 +103,6 @@ class PadCalReadoutTest {
             Line("Receiver's fix disagrees with its raw measurements — pad corrections off", Tone.WARN),
             lines.first(),
         )
-        assertTrue(Line("Pad corrections: 0") in lines)
-        assertTrue(Line("Ionosphere: none yet") in lines)
         assertTrue(Line("Pad position: no fixes yet") in lines)
         assertTrue(Line("Raw-GNSS filter: not running yet") in lines)
         assertTrue(PadCalReadout.gnss(status()).none { it.tone == Tone.WARN })
@@ -116,25 +112,53 @@ class PadCalReadoutTest {
     fun theIonosphereSources() {
         assertEquals("pad survey (backup)", PadCalReadout.ionosphere(status(ionoSource = PadIonoSource.PAD_SURVEY)))
         assertEquals("none yet", PadCalReadout.ionosphere(status(ionoSource = PadIonoSource.NONE)))
-        assertEquals(
-            "broadcast set of 13 Oct 2026, 1 day old",
-            PadCalReadout.ionosphere(status(ionoAgeDays = 1)),
-        )
-        assertEquals(
-            "broadcast set of 13 Oct 2026, 12 days old",
-            PadCalReadout.ionosphere(status(ionoAgeDays = 12)),
-        )
+        // iono_age_days -1: a day "ahead" of the receiver is as fresh as can be.
+        assertEquals("stored set, 0 days old", PadCalReadout.ionosphere(status()))
+        assertEquals("stored set, 1 day old", PadCalReadout.ionosphere(status(ionoAgeDays = 1)))
+        assertEquals("stored set, 12 days old", PadCalReadout.ionosphere(status(ionoAgeDays = 12)))
         // Before the receiver has given its date the age is not known.
-        assertEquals("broadcast set of 13 Oct 2026", PadCalReadout.ionosphere(status(flags = 0x0B)))
-        // The receiver's own set in use: the stored set's date is not its date, so none is shown
-        // (the 13 Oct 2026 stored, a set 0 days old in use: the line that read "of 13 Oct 2026, 0 days old")
+        assertEquals("stored set", PadCalReadout.ionosphere(status(flags = 0x0B)))
+        // The receiver's own set in use: the stored set's date is the row under it, not this one's
         assertEquals(
-            "receiver's broadcast set, 0 days old",
+            "receiver's own set, 0 days old",
             PadCalReadout.ionosphere(status(flags = 0x0F or PadCalStatus.FLAG_IONO_RX, ionoAgeDays = 0)),
         )
         assertEquals(
-            "receiver's broadcast set",
+            "receiver's own set",
             PadCalReadout.ionosphere(status(flags = 0x0B or PadCalStatus.FLAG_IONO_RX)),
         )
+    }
+
+    /**
+     * Why "Rocket uses" reads none: a set too old or dated ahead, or a filter
+     * not yet running, which picks its set only on an epoch it fuses.
+     */
+    @Test
+    fun whyTheRocketUsesNoSet() {
+        val none = PadIonoSource.NONE
+        assertNull(PadCalReadout.ionosphereReason(status()), "a set in use")
+        assertNull(PadCalReadout.ionosphereReason(status(ionoSource = PadIonoSource.PAD_SURVEY)))
+        // none, running (0x0F): the age says why, else nothing to say
+        assertEquals(
+            "Its set is 44 days old: the rocket uses none older than 30 days.",
+            PadCalReadout.ionosphereReason(status(ionoSource = none, ionoAgeDays = 44)),
+        )
+        assertNull(PadCalReadout.ionosphereReason(status(ionoSource = none, ionoAgeDays = 30)))
+        assertEquals(
+            "Its set is dated after the receiver's date, so the rocket does not use it.",
+            PadCalReadout.ionosphereReason(status(ionoSource = none)),
+        )
+        assertNull(PadCalReadout.ionosphereReason(status(ionoSource = none, ionoAgeDays = 0)))
+        // none, the filter not running (0x0D): it has not picked yet
+        assertEquals(
+            "The rocket picks a set once its raw-GNSS filter runs.",
+            PadCalReadout.ionosphereReason(status(ionoSource = none, flags = 0x0D, ionoAgeDays = 0)),
+        )
+        // no age known: only the filter's state can say
+        assertEquals(
+            "The rocket picks a set once its raw-GNSS filter runs.",
+            PadCalReadout.ionosphereReason(status(ionoSource = none, flags = 0x01)),
+        )
+        assertNull(PadCalReadout.ionosphereReason(status(ionoSource = none, flags = 0x03)))
     }
 }

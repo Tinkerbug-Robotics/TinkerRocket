@@ -8,8 +8,10 @@
 //    - Satellites: each one's C/N0 now and over the last minute, from the
 //      0xD3 records (GnssSignalHistory, GnssSignalBars), once one has come;
 //    - Pad Survey: the 0xD0 frame's GNSS block, shown only on a board that
-//      runs the raw-GNSS filter, with the phone's own ionosphere set under the
-//      rocket's and a Download button when the phone's is not today's.
+//      runs the raw-GNSS filter;
+//    - Ionosphere: on the same boards, the set the rocket's filter uses, the
+//      one it stores and the phone's, with a Download button whenever the
+//      phone is online.
 //
 //  The survey used to sit under the gyro calibration (PadCalibrationView),
 //  because the two share the 0xD0 frame and a pad calibration once restarted
@@ -44,13 +46,14 @@ struct GnssStatusView: View {
             if GnssReadout.showsBands(l5: device.gnssSignalsL5) {
                 satellitesSection(device.gnssSignals, title: GnssReadout.l1BandTitle, footer: nil)
                 satellitesSection(device.gnssSignalsL5, title: GnssReadout.l5BandTitle,
-                                  footer: GnssReadout.bandsFooter)
+                                  footer: GnssReadout.satellitesFooter)
             } else {
                 satellitesSection(device.gnssSignals, title: GnssReadout.satellitesTitle,
                                   footer: GnssReadout.satellitesFooter)
             }
             if let s = device.padCalStatus, s.runsRawGnss {
                 padSurveySection(s)
+                ionosphereSection(s)
             }
         }
         .navigationTitle("GNSS")
@@ -103,45 +106,52 @@ struct GnssStatusView: View {
             ForEach(s.gnssRows) { row in
                 LabeledContent(row.label, value: row.value)
             }
-            phoneIonosphere
         } header: {
             Text("Pad Survey")
-        } footer: {
-            Text(PadCalStatus.surveyFooter)
         }
     }
 
-    /// The phone's set under the rocket's, and getting today's when it lacks it.
-    @ViewBuilder
-    private var phoneIonosphere: some View {
+    /// The rocket's sets and the phone's, and getting the phone a fresh one.
+    private func ionosphereSection(_ s: PadCalStatus) -> some View {
         let held = ionosphere.held?.klobuchar
         let today = ionosphere.todayGpsDay
-        LabeledContent(GnssReadout.phoneIonosphereLabel, value: GnssReadout.phoneIonosphereText(held))
-        if ionosphere.isRefreshing {
-            HStack(spacing: 10) {
-                ProgressView()
-                Text(GnssReadout.ionosphereDownloadingText)
+        return Section {
+            ForEach(GnssReadout.ionosphereRows(s, phone: held)) { row in
+                LabeledContent(row.label, value: row.value)
             }
-            .font(.caption)
-            .foregroundColor(.secondary)
-        } else if GnssReadout.ionosphereIsStale(held, todayGpsDay: today) {
-            if network.isOnline {
+            if let why = s.ionosphereReason {
+                Text(why)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            if ionosphere.isRefreshing {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(GnssReadout.ionosphereDownloadingText)
+                }
+                .font(.caption)
+                .foregroundColor(.secondary)
+            } else if network.isOnline {
                 Button {
                     ionosphere.download()
                 } label: {
                     Label(GnssReadout.ionosphereDownloadTitle, systemImage: "arrow.down.circle")
                 }
-            } else {
+            } else if GnssReadout.ionosphereIsStale(held, todayGpsDay: today) {
                 Text(GnssReadout.ionosphereOfflineText)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-        }
-        if !ionosphere.isRefreshing,
-           let result = GnssReadout.ionosphereDownloadText(ionosphere.lastDownload, todayGpsDay: today) {
-            Text(result)
-                .font(.caption)
-                .foregroundColor(.secondary)
+            if !ionosphere.isRefreshing,
+               let result = GnssReadout.ionosphereDownloadText(ionosphere.lastDownload, todayGpsDay: today) {
+                Text(result)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        } header: {
+            Text(GnssReadout.ionosphereTitle)
+        } footer: {
+            Text(GnssReadout.ionosphereFooter)
         }
     }
 }

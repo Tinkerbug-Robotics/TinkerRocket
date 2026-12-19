@@ -174,7 +174,7 @@ final class GnssSatReportTests: XCTestCase {
         XCTAssertEqual(GnssReadout.satellitesWaitingText(hasReport: false), "No satellite report from the rocket yet.")
         XCTAssertNil(GnssReadout.satellitesStaleText(h, now: 50))
         h.add(report([(0, 12, 44), (2, 7, 38)]), at: 100)
-        XCTAssertEqual(GnssReadout.satellitesHeader(h), "Satellites · 2 with a signal")
+        XCTAssertEqual(GnssReadout.satellitesHeader(h), "Satellites: 2")
         XCTAssertNil(GnssReadout.satellitesStaleText(h, now: 103))
         XCTAssertEqual(GnssReadout.satellitesStaleText(h, now: 112.4), "Last report 12 s ago.")
         XCTAssertEqual(GnssReadout.satellitesWaitingText(hasReport: true), "No satellite has a signal.")
@@ -183,15 +183,15 @@ final class GnssSatReportTests: XCTestCase {
     func testTheBandsSplitOnceTheL5BandComes() {
         var l5 = GnssSignalHistory()
         XCTAssertFalse(GnssReadout.showsBands(l5: l5))
-        XCTAssertEqual(GnssReadout.satellitesHeader(l5, title: GnssReadout.l5BandTitle), "L5 band")
+        XCTAssertEqual(GnssReadout.satellitesHeader(l5, title: GnssReadout.l5BandTitle), "L5 Band")
         l5.add(report([(0, 12, 40), (2, 7, 37), (3, 30, 0)]), at: 100)
         XCTAssertTrue(GnssReadout.showsBands(l5: l5))
-        XCTAssertEqual(GnssReadout.satellitesHeader(l5, title: GnssReadout.l5BandTitle), "L5 band · 2 with a signal")
+        XCTAssertEqual(GnssReadout.satellitesHeader(l5, title: GnssReadout.l5BandTitle), "L5 Band: 2 Satellites")
         var l1 = GnssSignalHistory()
         l1.add(report([(0, 12, 44)]), at: 100)
-        XCTAssertEqual(GnssReadout.satellitesHeader(l1, title: GnssReadout.l1BandTitle), "L1 band · 1 with a signal")
-        XCTAssertTrue(GnssReadout.bandsFooter.hasPrefix(GnssReadout.satellitesFooter))
-        XCTAssertTrue(GnssReadout.bandsFooter.hasSuffix("The L5 band: GPS and QZSS L5, Galileo E5a, BeiDou B2a."))
+        XCTAssertEqual(GnssReadout.satellitesHeader(l1, title: GnssReadout.l1BandTitle), "L1 Band: 1 Satellite")
+        XCTAssertEqual(GnssReadout.satellitesFooter,
+                       "Bar: C/N0 now, in dB-Hz. Line trace: the last minute of C/N0 history.")
     }
 
     // MARK: - The device
@@ -224,10 +224,10 @@ final class GnssSatReportTests: XCTestCase {
         let today = Klobuchar(raw: [1, 2, 3, 4, 5, 6, 7, 8], gpsDay: 17082)!
         let yesterday = Klobuchar(raw: [1, 2, 3, 4, 5, 6, 7, 8], gpsDay: 17081)!
         let d = PadCalStatus.day(17082), y = PadCalStatus.day(17081)
-        XCTAssertEqual(GnssReadout.phoneIonosphereLabel, "On this phone")
+        XCTAssertEqual(GnssReadout.phoneIonosphereLabel, "This phone has")
         XCTAssertEqual(GnssReadout.phoneIonosphereText(nil), "none")
-        XCTAssertEqual(GnssReadout.phoneIonosphereText(today), "broadcast set of \(d)")
-        // the button shows for none or an older set, never for today's
+        XCTAssertEqual(GnssReadout.phoneIonosphereText(today), "set of \(d)")
+        // offline, the section says it cannot get today's for none or an older set
         XCTAssertTrue(GnssReadout.ionosphereIsStale(nil, todayGpsDay: 17082))
         XCTAssertTrue(GnssReadout.ionosphereIsStale(yesterday, todayGpsDay: 17082))
         XCTAssertFalse(GnssReadout.ionosphereIsStale(today, todayGpsDay: 17082))
@@ -240,6 +240,22 @@ final class GnssSatReportTests: XCTestCase {
                        "Today's file is not posted yet; this phone has the set of \(y).")
         XCTAssertEqual(GnssReadout.ionosphereDownloadText(.failed, todayGpsDay: 17082),
                        "The download failed; the phone keeps the set it has.")
+    }
+
+    /// The Ionosphere section: the rocket's set in use, the one it stores
+    /// and the phone's, from the 0xD0 golden (a stored set of GPS day 17082
+    /// in use) and as the frame changes.
+    func testTheIonosphereSectionsRows() throws {
+        let golden = try XCTUnwrap(PadCalStatus.decode(Array(WireFixtures.data("fileops/padcal_0xD0_40.bin").dropFirst())))
+        let phone = Klobuchar(raw: [1, 2, 3, 4, 5, 6, 7, 8], gpsDay: 17083)!
+        let d = PadCalStatus.day(17082), p = PadCalStatus.day(17083)
+        XCTAssertEqual(GnssReadout.ionosphereRows(golden, phone: phone).map { "\($0.label): \($0.value)" },
+                       ["Rocket uses: stored set, 0 days old",
+                        "Rocket stores: set of \(d)",
+                        "This phone has: set of \(p)"])
+        XCTAssertEqual(GnssReadout.ionosphereRows(golden, phone: nil).last?.value, "none")
+        XCTAssertEqual(GnssReadout.ionosphereTitle, "Ionosphere")
+        XCTAssertEqual(GnssReadout.setText(nil), "none")
     }
 
     func testBarsAndTraceScale() {

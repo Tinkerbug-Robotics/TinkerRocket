@@ -220,15 +220,14 @@ final class PadCalStatusTests: XCTestCase {
         let s = PadCalStatus.decode(goldenPayload)!
         XCTAssertEqual(s.gyroAccelText, "Calibrating, 42 % — keep the rocket still")
         XCTAssertEqual(s.gnssRows.map(\.label),
-                       ["Satellites tracked", "Waiting for ephemeris", "Settling", "Pad corrections",
-                        "Ionosphere", "Pad position", "Raw-GNSS filter"])
+                       ["Satellites tracked", "Waiting for ephemeris", "Settling",
+                        "Pad position", "Raw-GNSS filter"])
         let rows = Dictionary(uniqueKeysWithValues: s.gnssRows.map { ($0.label, $0.value) })
         XCTAssertEqual(rows["Satellites tracked"], "14")
         XCTAssertEqual(rows["Waiting for ephemeris"], "2")
         XCTAssertEqual(rows["Settling"], "3")
-        XCTAssertEqual(rows["Pad corrections"], "9 (spread 0.9 m)")
         // iono_age_days -1: the receiver's date a day behind the file's
-        XCTAssertEqual(rows["Ionosphere"], "broadcast set of \(PadCalStatus.day(17082)), 0 days old")
+        XCTAssertEqual(s.ionosphereText, "stored set, 0 days old")
         XCTAssertEqual(rows["Pad position"], "1500 fixes over 4:00, scatter 1.8 m")
         XCTAssertEqual(rows["Raw-GNSS filter"], "running, position sigma 2.1 m")
     }
@@ -272,17 +271,15 @@ final class PadCalStatusTests: XCTestCase {
         XCTAssertEqual(PadCalStatus.padMismatchText,
                        "Receiver's fix disagrees with its raw measurements — pad corrections off")
         // the age only once the receiver has given its date
-        XCTAssertEqual(patched([15: UInt8(0x0F & ~0x04)]).ionosphereText,
-                       "broadcast set of \(PadCalStatus.day(17082))")
-        XCTAssertEqual(patched([16: 0, 17: 0, 15: UInt8(0x0F & ~0x04)]).ionosphereText, "broadcast set")
+        XCTAssertEqual(patched([15: UInt8(0x0F & ~0x04)]).ionosphereText, "stored set")
         // PCS_IONO_RX: the receiver's own set is in use, so the stored set's
         // date is not its date and none is shown (the line that read
         // "broadcast set of <stored day>, 0 days old")
         let rx = patched([15: UInt8(0x0F | 0x80), 18: 0, 19: 0])
         XCTAssertTrue(rx.ionoFromReceiver)
         XCTAssertEqual(rx.ionoGpsDay, 17082)   // still the stored set's, for the app's offer
-        XCTAssertEqual(rx.ionosphereText, "receiver's broadcast set, 0 days old")
-        XCTAssertEqual(patched([15: UInt8(0x0B | 0x80)]).ionosphereText, "receiver's broadcast set")
+        XCTAssertEqual(rx.ionosphereText, "receiver's own set, 0 days old")
+        XCTAssertEqual(patched([15: UInt8(0x0B | 0x80)]).ionosphereText, "receiver's own set")
         XCTAssertFalse(patched([:]).ionoFromReceiver)
         XCTAssertEqual(PadCalStatus.age(-1), "0 days old")
         XCTAssertEqual(PadCalStatus.age(0), "0 days old")
@@ -290,11 +287,31 @@ final class PadCalStatusTests: XCTestCase {
         XCTAssertEqual(PadCalStatus.age(12), "12 days old")
     }
 
+    /// Why "Rocket uses" reads none: a set too old or dated ahead, or a
+    /// filter not yet running, which picks its set only on an epoch it fuses.
+    func testWhyTheRocketUsesNoSet() {
+        XCTAssertNil(patched([:]).ionosphereReason, "a set in use")
+        XCTAssertNil(patched([14: 2]).ionosphereReason, "the pad survey in use")
+        // none, running (0x0F): the age says why, else nothing to say
+        XCTAssertEqual(patched([14: 0, 18: 44, 19: 0]).ionosphereReason,
+                       "Its set is 44 days old: the rocket uses none older than 30 days.")
+        XCTAssertNil(patched([14: 0, 18: 30, 19: 0]).ionosphereReason)
+        XCTAssertEqual(patched([14: 0]).ionosphereReason,
+                       "Its set is dated after the receiver's date, so the rocket does not use it.")
+        XCTAssertNil(patched([14: 0, 18: 0, 19: 0]).ionosphereReason)
+        // none, the filter not running (0x0D): it has not picked yet
+        XCTAssertEqual(patched([14: 0, 15: 0x0D, 18: 0, 19: 0]).ionosphereReason,
+                       "The rocket picks a set once its raw-GNSS filter runs.")
+        // no age known: only the filter's state can say
+        XCTAssertEqual(patched([14: 0, 15: 0x01]).ionosphereReason,
+                       "The rocket picks a set once its raw-GNSS filter runs.")
+        XCTAssertNil(patched([14: 0, 15: 0x03]).ionosphereReason)
+    }
+
     func testTheSurveyRowsAsTheyFill() {
         let fresh = patched([9: 0, 11: 0, 15: 0x01])   // ephemeris in; no corrections, fixes or filter
         let rows = Dictionary(uniqueKeysWithValues: fresh.gnssRows.map { ($0.label, $0.value) })
         XCTAssertNil(rows["Waiting for ephemeris"], "shown only while some are missing")
-        XCTAssertEqual(rows["Pad corrections"], "0")
         XCTAssertEqual(rows["Pad position"], "no fixes yet")
         XCTAssertEqual(rows["Raw-GNSS filter"], "not running yet")
         XCTAssertEqual(patched([15: UInt8(0x0F | 0x10)]).padPositionText,

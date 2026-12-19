@@ -151,10 +151,6 @@ nonisolated extension PadCalStatus {
     static let windowFooter =
         "The same 10 s also measures the high-g accelerometer's offset against the main one."
 
-    /// Under the GNSS page's Pad Survey: a rolling window nothing restarts.
-    static let surveyFooter =
-        "Averages the rocket's position over the last 2 minutes, leaving out the last 10 s so the launch stays out, and holds it at launch."
-
     static let padMismatchText =
         "Receiver's fix disagrees with its raw measurements — pad corrections off"
 
@@ -195,16 +191,16 @@ nonisolated extension PadCalStatus {
     }
 
     /// The GNSS block, top to bottom (the mismatch warning goes above it).
-    /// Meaningful only when `runsRawGnss`.
+    /// Meaningful only when `runsRawGnss`. The ionosphere has a section of
+    /// its own on the GNSS page (GnssReadout.ionosphereRows). The pad
+    /// corrections (satsCorrected, corrRmsCm) are decoded but not shown: the
+    /// "Rocket uses: pad survey (backup)" line says when they are in use.
     var gnssRows: [Row] {
         var rows = [Row(label: "Satellites tracked", value: "\(satsTracked)")]
         if satsNoEph > 0 {
             rows.append(Row(label: "Waiting for ephemeris", value: "\(satsNoEph)"))
         }
         rows.append(Row(label: "Settling", value: "\(satsSettling)"))
-        rows.append(Row(label: "Pad corrections", value: satsCorrected > 0
-            ? "\(satsCorrected) (spread \(Self.metres(corrRmsCm)))" : "0"))
-        rows.append(Row(label: "Ionosphere", value: ionosphereText))
         rows.append(Row(label: "Pad position", value: padPositionText))
         rows.append(Row(label: "Raw-GNSS filter", value: filterRunning
             ? "running" + (posSigmaCm > 0 ? ", position sigma \(Self.metres(posSigmaCm))" : "")
@@ -212,18 +208,16 @@ nonisolated extension PadCalStatus {
         return rows
     }
 
-    /// What the raw-GNSS filter takes the ionosphere out with. The stored
-    /// set's date only when that set is the one in use: the age is always
-    /// the in-use set's.
+    /// What the raw-GNSS filter takes the ionosphere out with: the GNSS
+    /// page's "Rocket uses". The stored set's date is the row under it; the
+    /// age is always the in-use set's.
     var ionosphereText: String {
+        let ageText = ionoAgeKnown ? ", " + Self.age(Int(ionoAgeDays)) : ""
         switch iono {
         case .broadcast? where ionoFromReceiver:
-            return "receiver's broadcast set"
-                + (ionoAgeKnown ? ", " + Self.age(Int(ionoAgeDays)) : "")
+            return "receiver's own set" + ageText
         case .broadcast?:
-            return "broadcast set"
-                + (ionoGpsDay > 0 ? " of \(Self.day(Int(ionoGpsDay)))" : "")
-                + (ionoAgeKnown ? ", " + Self.age(Int(ionoAgeDays)) : "")
+            return "stored set" + ageText
         case .padSurvey?:
             return "pad survey (backup)"
         case .none?:
@@ -231,6 +225,28 @@ nonisolated extension PadCalStatus {
         case nil:
             return "source \(ionoSource) — update the app"
         }
+    }
+
+    /// Broadcast sets older than this by the receiver's date are not used
+    /// (RawGnssShadow's iono_max_age_days).
+    static let ionoMaxAgeDays = 30
+
+    /// Why the filter uses no set, under "Rocket uses: none yet"; nil when
+    /// it uses one, or the 0xD0 frame does not say. It picks one only on an
+    /// epoch it fuses, so a rocket holding a good set reads none until its
+    /// raw-GNSS filter runs (RawGnssShadow::onBuilt).
+    var ionosphereReason: String? {
+        guard iono == IonoSource.none else { return nil }
+        if ionoAgeKnown && Int(ionoAgeDays) > Self.ionoMaxAgeDays {
+            return "Its set is \(ionoAgeDays) days old: the rocket uses none older than \(Self.ionoMaxAgeDays) days."
+        }
+        if ionoAgeKnown && ionoAgeDays < 0 {
+            return "Its set is dated after the receiver's date, so the rocket does not use it."
+        }
+        if !filterRunning {
+            return "The rocket picks a set once its raw-GNSS filter runs."
+        }
+        return nil
     }
 
     var padPositionText: String {
