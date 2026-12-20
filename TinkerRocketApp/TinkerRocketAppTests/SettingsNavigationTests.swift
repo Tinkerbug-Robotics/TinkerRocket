@@ -206,14 +206,12 @@ final class SettingsNavigationTests: XCTestCase {
             .environmentObject(store)
             .environmentObject(ActiveRocketSyncer()))
         // Calibration (after the sync section, Rocket and Recovery): the board's four status rows
-        // and their note (#1629), Magnetometer Calibration, its note, Accelerometer Calibration,
-        // its note, Gyro Calibration.
-        try await open(row: IndexPath(item: 9, section: 4), expecting: "Gyro Calibration", in: root)
+        // (#1629), each the link to its calibration. Gyro is the third.
+        try await open(row: IndexPath(item: 2, section: 4), expecting: "Gyro Calibration", in: root)
     }
 
-    /// The six-face accelerometer calibration (#1629) sits between the
-    /// magnetometer and gyro calibrations, and opens for a rocket that is
-    /// connected and powered.
+    /// The six-face accelerometer calibration (#1629) opens from the
+    /// Accelerometer status row, for a rocket that is connected and powered.
     func testTheAccelerometerCalibrationOpens() async throws {
         let fleet = BLEFleet()
         let store = RocketProfileStore(directory: tempDir, defaults: defaults)
@@ -226,9 +224,29 @@ final class SettingsNavigationTests: XCTestCase {
             .environmentObject(fleet)
             .environmentObject(store)
             .environmentObject(ActiveRocketSyncer()))
-        // Calibration: the board's four status rows and their note (#1629),
-        // Magnetometer Calibration, its note, then Accelerometer Calibration.
-        try await open(row: IndexPath(item: 7, section: 4), expecting: "Accelerometer Calibration", in: root)
+        // Calibration: the board's status rows (#1629), each a link;
+        // Accelerometer is the second.
+        try await open(row: IndexPath(item: 1, section: 4), expecting: "Accelerometer Calibration", in: root)
+    }
+
+    /// The Calibration section's other two rows: Magnetometer opens its
+    /// calibration, and High-g alignment, stored only by the six faces, opens
+    /// the accelerometer's.
+    func testTheMagnetometerAndHighGRowsOpen() async throws {
+        for (item, title) in [(0, "Mag Calibration"), (3, "Accelerometer Calibration")] {
+            let fleet = BLEFleet()
+            let store = RocketProfileStore(directory: tempDir, defaults: defaults)
+            store.setActive(store.add(name: "Atlas").id)
+            let rocket = LinkedDevice(UUID())
+            connect(rocket, to: fleet)
+            feed(rocket, railOn: true)
+
+            let root = await host(SettingsView(device: rocket)
+                .environmentObject(fleet)
+                .environmentObject(store)
+                .environmentObject(ActiveRocketSyncer()))
+            try await open(row: IndexPath(item: item, section: 4), expecting: title, in: root)
+        }
     }
 
     // MARK: - Hosting
