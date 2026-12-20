@@ -29,7 +29,8 @@ public object GnssReadout {
     public fun receiverRows(t: TelemetryData, receiver: String?): List<Row> {
         val rows = ArrayList<Row>()
         if (!receiver.isNullOrEmpty()) rows += Row("Receiver", receiver)
-        rows += Row("In the fix", "${t.numSats}")
+        // No count of the satellites in the receiver's own fix: on a raw
+        // receiver that fix is not what the rocket navigates on (user 2026-12-20).
         // "gt" comes only while there is no fix, so this row shows only then.
         t.gnssTracking?.let { tr ->
             rows += Row(

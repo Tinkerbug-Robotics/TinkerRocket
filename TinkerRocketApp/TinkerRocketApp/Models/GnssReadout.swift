@@ -3,8 +3,10 @@
 //  TinkerRocketApp
 //
 //  What the GNSS page says about the receiver, from telemetry: which receiver
-//  the flight computer found, the satellites in its fix, what it tracks and
-//  how good the fix's geometry is; the satellites' headers; and the
+//  the flight computer found, what it tracks before its first fix and how
+//  good the fix's geometry is (no count of the satellites in the receiver's
+//  own fix: on a raw receiver that fix is not what the rocket navigates on,
+//  user 2026-12-20); the satellites' headers; and the
 //  Ionosphere section, from the 0xD0 frame and the phone's set. The pad
 //  survey is the 0xD0 frame's, worded by PadCalStatus. Kept out of the view
 //  so the wording can be tested. Android twin: GnssReadout, word for word.
@@ -22,7 +24,6 @@ nonisolated enum GnssReadout {
         if let receiver, !receiver.isEmpty {
             rows.append(.init(label: "Receiver", value: receiver))
         }
-        rows.append(.init(label: "In the fix", value: "\(t.num_sats)"))
         // "gt" comes only while there is no fix, so this row shows only then.
         if let tracking = t.gnssTracking {
             rows.append(.init(label: "Tracked", value: tracking.sats > 0

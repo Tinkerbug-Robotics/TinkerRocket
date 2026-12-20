@@ -11,9 +11,9 @@ class GnssReadoutTest {
         GnssReadout.receiverRows(t, receiver).map { it.text }
 
     @Test
-    fun withAFixShowsTheCountAndGdop() {
+    fun withAFixShowsTheGdop() {
         val t = TelemetryData(numSats = 14, gdop = 1.84f)
-        assertEquals(listOf("Receiver: mosaic-G5", "In the fix: 14", "GDOP: 1.8"), rows(t, "mosaic-G5"))
+        assertEquals(listOf("Receiver: mosaic-G5", "GDOP: 1.8"), rows(t, "mosaic-G5"))
     }
 
     @Test
@@ -21,7 +21,7 @@ class GnssReadoutTest {
         // The firmware zeroes GDOP without a fix: it is not shown.
         val t = TelemetryData(numSats = 0, gnssTrack = (42 shl 8) or 7, gdop = 0f)
         assertEquals(
-            listOf("Receiver: PX1105R", "In the fix: 0", "Tracked: 7, strongest 42 dB-Hz"),
+            listOf("Receiver: PX1105R", "Tracked: 7, strongest 42 dB-Hz"),
             rows(t, "PX1105R"),
         )
     }
@@ -29,12 +29,12 @@ class GnssReadoutTest {
     @Test
     fun trackingNothingNamesNoStrongestSignal() {
         val t = TelemetryData(gnssTrack = 0)
-        assertEquals(listOf("In the fix: 0", "Tracked: 0"), rows(t, null))
+        assertEquals(listOf("Tracked: 0"), rows(t, null))
     }
 
     @Test
-    fun anUnknownReceiverAndNoTrackingWordShowTheCountAlone() {
+    fun theSatellitesInTheReceiversOwnFixAreNotARow() {
         val t = TelemetryData(numSats = 9)
-        assertEquals(listOf("In the fix: 9"), rows(t, ""))
+        assertEquals(emptyList(), rows(t, ""))
     }
 }

@@ -9,12 +9,12 @@ final class GnssReadoutTests: XCTestCase {
         GnssReadout.receiverRows(t, receiver: receiver).map { "\($0.label): \($0.value)" }
     }
 
-    func testWithAFixShowsTheCountAndGdop() {
+    func testWithAFixShowsTheGdop() {
         var t = TelemetryData()
         t.num_sats = 14
         t.gdop = 1.84
         XCTAssertEqual(rows(t, receiver: "mosaic-G5"),
-                       ["Receiver: mosaic-G5", "In the fix: 14", "GDOP: 1.8"])
+                       ["Receiver: mosaic-G5", "GDOP: 1.8"])
     }
 
     func testBeforeTheFirstFixShowsWhatItTracks() {
@@ -24,18 +24,18 @@ final class GnssReadoutTests: XCTestCase {
         // The firmware zeroes GDOP without a fix: it is not shown.
         t.gdop = 0
         XCTAssertEqual(rows(t, receiver: "PX1105R"),
-                       ["Receiver: PX1105R", "In the fix: 0", "Tracked: 7, strongest 42 dB-Hz"])
+                       ["Receiver: PX1105R", "Tracked: 7, strongest 42 dB-Hz"])
     }
 
     func testTrackingNothingNamesNoStrongestSignal() {
         var t = TelemetryData()
         t.gnss_track = 0
-        XCTAssertEqual(rows(t, receiver: nil), ["In the fix: 0", "Tracked: 0"])
+        XCTAssertEqual(rows(t, receiver: nil), ["Tracked: 0"])
     }
 
-    func testAnUnknownReceiverAndNoTrackingWordShowTheCountAlone() {
+    func testTheSatellitesInTheReceiversOwnFixAreNotARow() {
         var t = TelemetryData()
         t.num_sats = 9
-        XCTAssertEqual(rows(t, receiver: ""), ["In the fix: 9"])
+        XCTAssertEqual(rows(t, receiver: ""), [])
     }
 }
