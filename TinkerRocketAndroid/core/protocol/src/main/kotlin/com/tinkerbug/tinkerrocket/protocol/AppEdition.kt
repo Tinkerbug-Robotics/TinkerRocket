@@ -121,6 +121,18 @@ public data class AppFeatures(val edition: AppEdition, val board: BoardFamily?) 
         }
 
     /**
+     * The GNSS board (gnss-sdr-dev, on the flight computer's J1): its IMU's
+     * mounting and accelerometer calibration on the six-face screen, and the
+     * commands that run it. A development board only: the Beetle carries its
+     * own receiver (the PX100) and has no place for one (user 2026-12-20).
+     */
+    public val gnssBoard: Boolean
+        get() = when (edition) {
+            AppEdition.STORE -> false
+            AppEdition.DEV -> board != BoardFamily.BEETLE
+        }
+
+    /**
      * Whether this edition supports the rocket at all. The store edition
      * supports the Beetle only; an unknown board gets the benefit of the
      * doubt, because a Beetle reads as unknown until its identity arrives.

@@ -4930,6 +4930,8 @@ static void rawShadowTask(void*)
     uint32_t gshift_seq = 0;                 // ShadowLink::gyro_shift: the last change read,
     gnss_raw::ShadowGyroShift gshift = {};   //   given to the filter before the first tick it holds for
     bool gshift_due = false;
+    uint8_t last_imu_flags = 0;              // the last tick's ShadowImu flags (in flight or not)
+    int64_t nav_status_us = 0;               // the last RAW_NAV_STATUS_MSG sent
     gnss_raw::ShadowSeed seed = {};
     bool have_seed = false;
     int64_t win_t0 = esp_timer_get_time();
@@ -5033,6 +5035,7 @@ static void rawShadowTask(void*)
                 sh.gyroOffsets(gshift.n, gshift.total);
             }
             sh.onImu(imu, gnss_raw::RawGnssShadow::unwrap32(imu.time_us, esp_timer_get_time()));
+            last_imu_flags = imu.flags;
 #if TR_RAW_GNSS_PRIMARY
             // the navigation state for the flight loop (RawNavAdapter::refresh)
             // after every step, not once a batch: a batch can hold several
@@ -5056,6 +5059,20 @@ static void rawShadowTask(void*)
             {
                 if (enqueueI2STx(RAW_GNSS_ATT_MSG, (const uint8_t*)&att, sizeof(att))) recs++;
                 else raw_rec_drops.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        {
+            // The GNSS page's Navigation Filter section: what GNSS does to the
+            // filter's state, once a second on the ground (RawNavStatusData),
+            // running or not (its flags say which)
+            const int64_t now_us = esp_timer_get_time();
+            if (!(last_imu_flags & gnss_raw::kShadowInFlight) && now_us - nav_status_us >= 1000000)
+            {
+                nav_status_us = now_us;
+                RawNavStatusData ns;
+                sh.navStatus(ns);
+                if (!enqueueI2STx(RAW_NAV_STATUS_MSG, (const uint8_t*)&ns, sizeof(ns)))
+                    raw_rec_drops.fetch_add(1, std::memory_order_relaxed);
             }
         }
 #if TR_RAW_NAV_P4

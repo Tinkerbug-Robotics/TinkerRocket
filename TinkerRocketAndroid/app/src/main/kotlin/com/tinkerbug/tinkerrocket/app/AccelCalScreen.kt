@@ -125,6 +125,8 @@ fun AccelCalScreen(
     val connected by session.isConnected.collectAsState()
     val status by session.accelCalStatus.collectAsState()
     val simLaunched by session.simLaunched.collectAsState()
+    // The GNSS board, where this build shows it (AppFeatures.gnssBoard)
+    val gnssBoard = rememberFeatures(session).gnssBoard
     // The gate's telemetry inputs at the rate they change, not at frame rate.
     val gate by remember(session) {
         session.telemetry.map { AccelCalGate(it.pwrPinOn, it.state, it.fcBootStepRaw != null) }
@@ -183,7 +185,8 @@ fun AccelCalScreen(
     /** Send the board's command and arm its timeout. */
     fun runBoard(c: BoardAlign.Command?) {
         boardRev++
-        if (c == null) return
+        // never a word to a GNSS board this build does not show
+        if (c == null || !gnssBoard) return
         val gen = board.generation
         session.sendSdrAlign(c.op, c.id)
         scope.launch {
@@ -507,7 +510,7 @@ fun AccelCalScreen(
             Caption(AccelCalReadout.FACES_HOW)
             Caption(AccelCalReadout.FACES_NO_PICK)
             // boardRev: the board's flow changed (its status, its restart)
-            val boardFaces = boardRev.let { board.status?.takeIf { s -> s.boardPresent } }
+            val boardFaces = boardRev.let { board.status?.takeIf { s -> gnssBoard && s.boardPresent } }
                 ?.let { s -> if (board.started) BoardAlign.pairsByFace(s) else emptyMap() }
             Face.entries.forEach { face ->
                 FaceRow(
@@ -527,7 +530,7 @@ fun AccelCalScreen(
             // Once the poses are open the button and its report move under
             // them, the step the screen is on.
             if (!posesOpen) measureBlock()
-            boardRev.let { board.again }?.takeIf { board.boardPresent }?.let {
+            boardRev.let { board.again }?.takeIf { gnssBoard && board.boardPresent }?.let {
                 Text(BoardAlign.again(it), style = MaterialTheme.typography.bodyMedium, color = tr.statusWarn)
             }
             if (faces.isNotEmpty() || poses.isNotEmpty()) {
@@ -635,7 +638,7 @@ fun AccelCalScreen(
         }
 
         // ── The GNSS board's IMU ────────────────────────────────────────
-        boardRev.let { board.status }?.takeIf { it.boardPresent }?.let { b ->
+        boardRev.let { board.status }?.takeIf { gnssBoard && it.boardPresent }?.let { b ->
             Section(BoardAlign.HEADER) {
                 BoardSection(
                     b, busy = board.isBusy, outcome = board.lastOutcome, canRun = canRun,

@@ -6195,6 +6195,7 @@ static bool isKnownMessageType(uint8_t type)
         case PYRO_ASCENT_REPORT_MSG: // FC→OC over I2S with each report — the ascent limits it holds
         case GNSS_SAT_MSG:           // FC→OC over I2S — per-satellite C/N0, logged; to the app behind 0xD3 at 1 Hz
         case GNSS_SAT_L5_MSG:        // FC→OC over I2S — a raw receiver's L5 band, the same; behind 0xD4
+        case RAW_NAV_STATUS_MSG:     // FC→OC over I2S at 1 Hz on the ground — how GNSS feeds the raw-GNSS filter; behind 0xD5
         case GNSS_RTCM_MSG:          // FC→OC over I2S — the GNSS receiver's raw RTCM3 frames, log-only
         case RAW_GNSS_EKF_MSG:       // FC→OC over I2S at 10 Hz — the raw-GNSS shadow filter (#1600), log-only
         case PAD_CAL_STATUS_MSG:     // FC→OC over I2S at 1 Hz on the ground — pad calibration progress (#1600 phase 5)
@@ -7059,6 +7060,16 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         if (payload_len >= sizeof(PadCalStatusData))
         {
             ble_app.sendPadCalStatus(payload, sizeof(PadCalStatusData));
+        }
+    }
+    else if (type == RAW_NAV_STATUS_MSG)
+    {
+        // How GNSS feeds the raw-GNSS filter's state, once a second on the
+        // ground: logged like every frame, and forwarded to the app's GNSS
+        // page on file-ops behind 0xD5 (RAW_NAV_APP_MARKER).
+        if (payload_len >= sizeof(RawNavStatusData))
+        {
+            ble_app.sendRawNavStatus(payload, sizeof(RawNavStatusData));
         }
     }
     else if (type == GNSS_SAT_MSG || type == GNSS_SAT_L5_MSG)

@@ -22,6 +22,7 @@ import com.tinkerbug.tinkerrocket.protocol.MagCalStatus
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.OtaStatusUpdate
 import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
+import com.tinkerbug.tinkerrocket.protocol.RawNavStatus
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.protocol.RocketConfig
 import com.tinkerbug.tinkerrocket.protocol.RocketStorageStats
@@ -382,6 +383,16 @@ public class DeviceSession(
      */
     private val _padCalStatus = MutableStateFlow<PadCalStatus?>(null)
     public val padCalStatus: StateFlow<PadCalStatus?> = _padCalStatus.asStateFlow()
+
+    /**
+     * How GNSS feeds the raw-GNSS filter's state, behind 0xD5 once a second on
+     * the ground ([RawNavStatus]): the GNSS page's Navigation Filter card.
+     * null before the first, from firmware that predates 0xD5, or from a
+     * rocket with no raw-GNSS filter.  Reset on disconnect.  iOS
+     * BLEDevice.rawNavStatus.
+     */
+    private val _rawNavStatus = MutableStateFlow<RawNavStatus?>(null)
+    public val rawNavStatus: StateFlow<RawNavStatus?> = _rawNavStatus.asStateFlow()
 
     /**
      * The latest six-face accelerometer calibration status (0xD1, #1629);
@@ -773,6 +784,7 @@ public class DeviceSession(
         // over 21, and the rocket on the next connection may have been
         // reflashed.  iOS gets the same from a BLEDevice per connection.
         _padCalStatus.value = null
+        _rawNavStatus.value = null
         // A new connection is asked again: the rocket may have been
         // reflashed, or be another one.
         ionoOfferedDay = 0
@@ -1153,6 +1165,7 @@ public class DeviceSession(
                 _sensorCalFrames.tryEmit(msg.status)
                 foldCalibration(BoardCalibration(gyro = msg.status.valid))
             }
+            is FileOpsMessage.RawNav -> _rawNavStatus.value = msg.status
             is FileOpsMessage.PadCal -> {
                 val firstOfConnection = _padCalStatus.value == null
                 _padCalStatus.value = msg.status

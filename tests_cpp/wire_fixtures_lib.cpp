@@ -964,6 +964,33 @@ void buildFileops(Builder& b) {
               .u("sat1_gnss_id", g5b[1].gnss_id).u("sat1_cno", g5b[1].cno_dbhz)
               .done(),
           "GNSSSatData behind 0xD4 (the GNSS page's L5 band), 2 entries; frame = 1 + 10 + 6 * 2 = 23 B");
+
+    // 0xD5 how GNSS feeds the raw-GNSS filter (RAW_NAV_STATUS_MSG): running
+    // and aided, 14 ranges fused and 2 refused, 15 Dopplers and none refused,
+    // the Doppler residual absent to test RNS_NO_RESID.
+    RawNavStatusData rn{};
+    rn.time_us = 0x01234567u;
+    rn.flags = RNS_RUNNING | RNS_AIDED;
+    rn.used_pr = 14;
+    rn.rejected_pr = 2;
+    rn.used_rr = 15;
+    rn.rejected_rr = 0;
+    rn.pos_sigma_cm = 84;
+    rn.vel_sigma_mmps = 52;
+    rn.hdg_sigma_cdeg = 123;
+    rn.pr_resid_cm = 131;
+    rn.rr_resid_mmps = RNS_NO_RESID;
+    std::vector<uint8_t> rnF{RAW_NAV_APP_MARKER};
+    append(rnF, bytesOf(rn));
+    b.add("fileops", "rawnav_0xD5_20.bin", rnF,
+          Json().u("time_us", rn.time_us).u("flags", rn.flags)
+              .u("used_pr", rn.used_pr).u("rejected_pr", rn.rejected_pr)
+              .u("used_rr", rn.used_rr).u("rejected_rr", rn.rejected_rr)
+              .u("pos_sigma_cm", rn.pos_sigma_cm).u("vel_sigma_mmps", rn.vel_sigma_mmps)
+              .u("hdg_sigma_cdeg", rn.hdg_sigma_cdeg).u("pr_resid_cm", rn.pr_resid_cm)
+              .u("rr_resid_mmps", rn.rr_resid_mmps)
+              .done(),
+          "RawNavStatusData behind 0xD5 (the GNSS page's Navigation Filter); frame = 1 + 20 = 21 B");
 }
 
 // App→device command payloads: [cmd u8][payload], byte-exact.  Struct-backed

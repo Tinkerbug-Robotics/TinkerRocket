@@ -435,10 +435,17 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
                 rej = 0;
                 if (static_cast<float>(nis) > st.nis_max)
                     st.nis_max = static_cast<float>(nis);
+                const double y2 = static_cast<double>(y) * static_cast<double>(y);
                 if (kind == 0)
+                {
                     st.used_pr++;
+                    st.pr_y2 += y2;
+                }
                 else
+                {
                     st.used_rr++;
+                    st.rr_y2 += y2;
+                }
             }
             else
             {

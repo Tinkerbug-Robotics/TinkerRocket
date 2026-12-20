@@ -51,8 +51,10 @@ struct GnssStatusView: View {
                 satellitesSection(device.gnssSignals, title: GnssReadout.satellitesTitle,
                                   footer: GnssReadout.satellitesFooter)
             }
+            if let n = device.rawNavStatus {
+                navFilterSection(n, padMismatch: device.padCalStatus?.padMismatch == true)
+            }
             if let s = device.padCalStatus, s.runsRawGnss {
-                padSurveySection(s)
                 ionosphereSection(s)
             }
         }
@@ -97,17 +99,20 @@ struct GnssStatusView: View {
         }
     }
 
-    private func padSurveySection(_ s: PadCalStatus) -> some View {
+    /// How GNSS feeds the raw-GNSS filter's state (the 0xD5 frame).
+    private func navFilterSection(_ n: RawNavStatus, padMismatch: Bool) -> some View {
         Section {
-            if s.padMismatch {
+            if padMismatch {
                 Label(PadCalStatus.padMismatchText, systemImage: "exclamationmark.triangle.fill")
                     .foregroundColor(.orange)
             }
-            ForEach(s.gnssRows) { row in
+            ForEach(GnssReadout.navFilterRows(n)) { row in
                 LabeledContent(row.label, value: row.value)
             }
         } header: {
-            Text("Pad Survey")
+            Text(GnssReadout.navFilterTitle)
+        } footer: {
+            Text(GnssReadout.navFilterFooter)
         }
     }
 

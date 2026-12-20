@@ -114,6 +114,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// each change. nil until the first frame, so non-nil also says this
     /// rocket's firmware knows command 75. Reset on disconnect.
     @Published private(set) var padCalStatus: PadCalStatus?
+    /// How GNSS feeds the raw-GNSS filter's state, behind 0xD5 once a second
+    /// on the ground (RawNavStatus): the GNSS page's Navigation Filter
+    /// section. nil before the first, from firmware that predates 0xD5, or
+    /// from a rocket with no raw-GNSS filter. Reset on disconnect.
+    @Published private(set) var rawNavStatus: RawNavStatus?
 
     /// Latest accelerometer-calibration status from the FC (#1629): file_ops
     /// behind 0xD1, in answer to commands 76/77/78 and when a face window
@@ -584,6 +589,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // what the command-21 fallback asks, so the answer is per connection;
         // the generation bump disarms a fallback armed before the drop.
         padCalStatus = nil
+        rawNavStatus = nil
         padCalGeneration += 1
         ionoOfferedDay = 0
         accelCalStatus = nil
@@ -2949,6 +2955,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         case 0xD0: parsePadCalStatus(data)     // pad calibration, #1600 phase 5
         case 0xD1: parseAccelCalStatus(data)   // accelerometer six-face calibration, #1629
         case 0xD2: parseSdrAlignStatus(data)   // the gnss-sdr-dev board's IMU mounting
+        case 0xD5: parseRawNavStatus(data)     // how GNSS feeds the raw-GNSS filter, for the GNSS page
         case 0xD3: parseGnssSatReport(data)    // each satellite's C/N0, for the GNSS page
         case 0xD4: parseGnssSatReport(data)    // a raw receiver's L5 band, the same
         case 0x7B:                              // '{' → JSON object
@@ -3637,6 +3644,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// 0xD0 — pad calibration status (#1600 phase 5): [0xD0][40-byte
     /// PadCalStatusData]. A short frame is dropped whole: every field matters
     /// to someone deciding whether the rocket is ready.
+    /// 0xD5 — how GNSS feeds the raw-GNSS filter: [0xD5][20-byte RawNavStatusData].
+    private func parseRawNavStatus(_ data: Data) {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 1 + RawNavStatus.payloadLength, bytes[0] == RawNavStatus.marker,
+              let status = RawNavStatus.decode(Array(bytes[1...])) else {
+            print("[RAWNAV] malformed status (\(bytes.count) bytes)")
+            return
+        }
+        rawNavStatus = status
+    }
+
     private func parsePadCalStatus(_ data: Data) {
         let bytes = [UInt8](data)
         guard bytes.count >= 1 + PadCalStatus.payloadLength, bytes[0] == 0xD0,

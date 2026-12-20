@@ -79,6 +79,16 @@ final class AppEditionTests: XCTestCase {
         XCTAssertTrue(AppFeatures(edition: .dev, board: nil).antennaOffsetSetting)
     }
 
+    func testTheGnssBoardIsTheDevEditionsAndNotOnABeetle() {
+        for board in [BoardFamily.beetle, .mantis, nil] {
+            XCTAssertFalse(AppFeatures(edition: .store, board: board).gnssBoard,
+                           "\(String(describing: board))")
+        }
+        XCTAssertFalse(AppFeatures(edition: .dev, board: .beetle).gnssBoard)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: .mantis).gnssBoard)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: nil).gnssBoard)
+    }
+
     func testStoreEditionSupportsTheBeetleOnly() {
         XCTAssertTrue(AppFeatures(edition: .store, board: .beetle).boardSupported)
         XCTAssertFalse(AppFeatures(edition: .store, board: .mantis).boardSupported)

@@ -102,9 +102,10 @@ struct AccelCalibrationView: View {
     /// A high-g alignment is stored on the board.
     private var highGStored: Bool { status?.highG?.isStored == true }
 
-    /// The gnss-sdr-dev board's report, when the rocket has the board.
+    /// The gnss-sdr-dev board's report, when the rocket has the board and
+    /// this build shows it (AppFeatures.gnssBoard).
     private var boardStatus: SdrAlignStatus? {
-        guard let s = board.status, s.boardPresent else { return nil }
+        guard device.features.gnssBoard, let s = board.status, s.boardPresent else { return nil }
         return s
     }
 
@@ -684,7 +685,8 @@ struct AccelCalibrationView: View {
 
     /// Send the board's command and arm its timeout.
     private func runBoard(_ command: BoardAlignFlow.Command?) {
-        guard let command else { return }
+        // Never a word to a GNSS board this build does not show (AppFeatures.gnssBoard).
+        guard let command, device.features.gnssBoard else { return }
         let gen = board.generation
         device.sendSdrAlignCommand(op: command.op, id: command.id)
         DispatchQueue.main.asyncAfter(deadline: .now() + BoardAlignFlow.timeout) {

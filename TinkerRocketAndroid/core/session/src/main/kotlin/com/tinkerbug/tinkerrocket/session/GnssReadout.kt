@@ -2,15 +2,17 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
+import com.tinkerbug.tinkerrocket.protocol.RawNavStatus
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.formatFixed
 
 /**
  * What the GNSS page says about the receiver, from telemetry: which receiver
  * the flight computer found, the satellites in its fix, what it tracks and
- * how good the fix's geometry is; the satellites' headers; and the
- * Ionosphere card, from the 0xD0 frame and the phone's set.  The Pad Survey
- * is the 0xD0 frame's, worded by [PadCalReadout.gnss].  Kept out of the
+ * how good the fix's geometry is; the satellites' headers; the Navigation
+ * Filter card, from the 0xD5 frame ([RawNavStatus]): how GNSS feeds the
+ * raw-GNSS filter's state; and the Ionosphere card, from the 0xD0 frame and
+ * the phone's set.  Kept out of the
  * composable so the wording can be tested.  iOS twin: GnssReadout, word for
  * word.
  */
@@ -29,7 +31,8 @@ public object GnssReadout {
     public fun receiverRows(t: TelemetryData, receiver: String?): List<Row> {
         val rows = ArrayList<Row>()
         if (!receiver.isNullOrEmpty()) rows += Row("Receiver", receiver)
-        rows += Row("In the fix", "${t.numSats}")
+        // No count of the satellites in the receiver's own fix: on a raw
+        // receiver that fix is not what the rocket navigates on (user 2026-12-20).
         // "gt" comes only while there is no fix, so this row shows only then.
         t.gnssTracking?.let { tr ->
             rows += Row(
@@ -46,9 +49,48 @@ public object GnssReadout {
 
     /**
      * Under the Receiver section, on a rocket whose 0xD0 frames say it runs no
-     * raw-GNSS filter, so the page has no pad survey to show.
+     * raw-GNSS filter, so the page has no Navigation Filter card.
      */
-    public const val NO_SURVEY_TEXT: String = "This rocket's receiver runs no pad survey."
+    public const val NO_SURVEY_TEXT: String = "This rocket's receiver runs no raw-GNSS filter."
+
+    // ── Navigation Filter (the 0xD5 frame) ───────────────────────────────
+
+    public const val NAV_FILTER_TITLE: String = "Navigation Filter"
+
+    /**
+     * What GNSS does to the raw-GNSS filter's state (user 2026-12-20): the
+     * last epoch's ranges and Dopplers, fused and refused, and how well they
+     * agreed with the state; the position, velocity and heading 1-sigmas GNSS
+     * holds it to.  Without an epoch in the last 2 s the epoch's rows say so
+     * instead of showing an old one's numbers.
+     */
+    public fun navFilterRows(s: RawNavStatus): List<Row> {
+        if (!s.running) return listOf(Row("Filter", "not running"))
+        val rows = ArrayList<Row>()
+        if (s.aided) {
+            rows += Row("Ranges", countText(s.usedRanges, s.refusedRanges))
+            rows += Row("Dopplers", countText(s.usedDopplers, s.refusedDopplers))
+            rows += Row("Range residual RMS", s.rangeResidualM?.let { "${formatFixed(it, 2)} m" } ?: "none fused")
+            rows += Row(
+                "Doppler residual RMS",
+                s.dopplerResidualMps?.let { "${formatFixed(it, 3)} m/s" } ?: "none fused",
+            )
+        } else {
+            rows += Row("GNSS", "no epoch in the last 2 s")
+        }
+        rows += Row("Position", "±${formatFixed(s.positionSigmaM, 2)} m")
+        rows += Row("Velocity", "±${formatFixed(s.velocitySigmaMps, 3)} m/s")
+        rows += Row("Heading", if (s.headingUnset) "not set yet" else "±${formatFixed(s.headingSigmaDeg, 1)}°")
+        return rows
+    }
+
+    /** "14 fused, 2 refused"; "14 fused" with none refused. */
+    public fun countText(used: Int, refused: Int): String =
+        if (refused > 0) "$used fused, $refused refused" else "$used fused"
+
+    public const val NAV_FILTER_FOOTER: String =
+        "From the last GNSS epoch: the measurements the filter fused, the ones it refused as outliers, " +
+            "and how far the fused ones were from what it expected. ± is the filter's 1-sigma."
 
     // ── Satellites (the 0xD3 records) ───────────────────────────────────
 

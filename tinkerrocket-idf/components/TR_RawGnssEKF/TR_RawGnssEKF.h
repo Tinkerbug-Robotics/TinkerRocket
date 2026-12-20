@@ -487,6 +487,9 @@ struct RawGnssStats
 {
     int    used_pr = 0, used_rr = 0;
     int    rejected_pr = 0, rejected_rr = 0;
+    // the fused updates' innovations squared, summed (m^2, (m/s)^2): with
+    // used_pr / used_rr their RMS, how well the epoch agreed with the state
+    double pr_y2 = 0.0, rr_y2 = 0.0;
     int    clock_jump_ms = 0;          // a whole-millisecond clock step taken
     double clock_step_m = 0.0;         // a common pseudorange step taken that was not (past
                                        // clock_step_m, or past the gate: clock_recenter, #1626 E3)

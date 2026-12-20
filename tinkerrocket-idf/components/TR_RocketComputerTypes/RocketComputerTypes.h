@@ -3058,6 +3058,37 @@ typedef struct __attribute__((packed))
 } PadCalStatusData;
 static_assert(sizeof(PadCalStatusData) == 40,
               "PadCalStatusData must be 40 bytes");
+
+// FC→OC→app: how GNSS is feeding the raw-GNSS filter's state, once a second
+// on the ground (RAW_NAV_STATUS_MSG; the OC relays it on the file_ops
+// characteristic behind a 0xD5 discriminator, RAW_NAV_APP_MARKER). The GNSS
+// page's Navigation Filter section: what the last raw epoch fused and refused,
+// how well those measurements agreed with the state, and the position,
+// velocity and heading 1-sigmas GNSS holds the state to. The counts and the
+// residuals are the last epoch's (RNS_AIDED says it is recent); the 1-sigmas
+// are the state's at time_us.
+typedef struct __attribute__((packed))
+{
+    uint32_t time_us;          // the filter's time (the flight filter's IMU tick it is at)
+    uint8_t  flags;            // RNS_* below
+    uint8_t  used_pr;          // the last epoch's pseudoranges fused
+    uint8_t  rejected_pr;      //   and refused by the gate
+    uint8_t  used_rr;          // its range rates (Dopplers, both bands) fused
+    uint8_t  rejected_rr;      //   and refused
+    uint8_t  reserved;         // 0
+    uint16_t pos_sigma_cm;     // 3-D position 1-sigma, cm (saturates)
+    uint16_t vel_sigma_mmps;   // 3-D velocity 1-sigma, mm/s (saturates)
+    uint16_t hdg_sigma_cdeg;   // the attitude's 1-sigma about down (the heading), centi-deg (saturates)
+    uint16_t pr_resid_cm;      // RMS of the fused pseudoranges' innovations, cm (RNS_NO_RESID: none fused)
+    uint16_t rr_resid_mmps;    // and of the fused range rates', mm/s (RNS_NO_RESID: none)
+} RawNavStatusData;
+static_assert(sizeof(RawNavStatusData) == 20,
+              "RawNavStatusData must be 20 bytes");
+static constexpr uint8_t  RNS_RUNNING  = 0x01;  // the raw-GNSS filter is running (else every other field is 0)
+static constexpr uint8_t  RNS_AIDED    = 0x02;  // a raw epoch was applied within the last 2 s
+static constexpr uint8_t  RNS_HDG_UNSET = 0x04; // no magnetometer heading fused since it started: the heading is a guess
+static constexpr uint16_t RNS_NO_RESID = 0xFFFF;
+static constexpr uint8_t  RAW_NAV_APP_MARKER = 0xD5;   // file_ops discriminator to the app
 static constexpr uint8_t PAD_CAL_IDLE     = 0;  // no pad calibration since boot
 static constexpr uint8_t PAD_CAL_RUNNING  = 1;  // the gyro/accel window is open
 static constexpr uint8_t PAD_CAL_DONE     = 2;  // it closed and the new offsets are in use
@@ -3988,6 +4019,7 @@ static constexpr uint8_t GNSS_SAT_MSG        = 0x90;  // FC→OC over I2S: GNSSS
 // (its GNSS_SAT_MSG holds the L1 band's), once a second on the ground only;
 // logged, and to the app behind 0xD4. In the 0x70 block, after the ascent
 // records: 0x80-0xFD are full (see SUPPLY_STATUS_MSG).
+static constexpr uint8_t RAW_NAV_STATUS_MSG  = 0x75;  // FC→OC over I2S: RawNavStatusData, 1 Hz on the ground; logged, and to the app behind 0xD5
 static constexpr uint8_t GNSS_SAT_L5_MSG     = 0x74;  // FC→OC over I2S: GNSSSatData, a raw receiver's L5 band, 1 Hz on the ground
 // OC→FC: end a restored flight on the operator's explicit request (#1176
 // step 6).  Carries no payload — the FC decides whether to honour it, and it
@@ -6379,6 +6411,8 @@ static_assert(sizeof(HeadingFitData) <= MAX_PAYLOAD,
               "HeadingFitData must fit one I2S frame payload");
 static_assert(sizeof(PadCalStatusData) <= MAX_PAYLOAD,
               "PadCalStatusData must fit one I2S frame payload");
+static_assert(sizeof(RawNavStatusData) <= MAX_PAYLOAD,
+              "RawNavStatusData must fit one I2S frame payload");
 static_assert(sizeof(AccelCalStatusFrame) <= MAX_PAYLOAD,
               "AccelCalStatusFrame must fit one I2S frame payload");
 static_assert(sizeof(GnssCheckData) <= MAX_PAYLOAD,

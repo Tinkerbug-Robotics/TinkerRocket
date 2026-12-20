@@ -7149,3 +7149,66 @@ TEST(RawGnssShadow, TwoGyroOffsetChangesAddUp)
         EXPECT_NEAR(sh.filter().gyroBias()[i] - flown.filter().gyroBias()[i], -total[i], 3e-6) << "axis " << i;
     EXPECT_LT(quatAngleDeg(sh, flown), 0.01);
 }
+
+// The GNSS page's Navigation Filter section (navStatus): not running, all
+// zero and no residuals; running through the golden epochs, the last epoch's
+// counts as its log record has them, a residual RMS for each kind it fused,
+// and the state's 1-sigmas.
+TEST(RawGnssShadow, TheNavStatusSaysWhatTheLastEpochFusedAndHowWellItAgreed)
+{
+    RawGnssShadow::Config cfg = goldenStill();
+    cfg.primary = true;
+    cfg.min_step_s = 0.01;
+    RawGnssShadow sh(cfg);
+    RawNavStatusData ns;
+    sh.navStatus(ns);
+    EXPECT_EQ(ns.flags, 0);
+    EXPECT_EQ(ns.used_pr, 0);
+    EXPECT_EQ(ns.pr_resid_cm, RNS_NO_RESID);
+    EXPECT_EQ(ns.rr_resid_mmps, RNS_NO_RESID);
+
+    std::vector<TimedRawEpoch> epochs = goldenEpochs();
+    g_fake_us = 0;
+    sh.setClock(fakeClock);
+    for (int i = 0; i < kGoldenRmEphN; ++i)
+        sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+    sh.onSeed(goldenSeed(kT0, false));
+    feedStill(sh, kT0, kT0 + 1000000);
+    ASSERT_TRUE(sh.running());
+    sh.navStatus(ns);
+    EXPECT_EQ(ns.flags & RNS_RUNNING, RNS_RUNNING);
+    EXPECT_EQ(ns.flags & RNS_AIDED, 0) << "no epoch yet";
+    int64_t t = kT0 + 1000000;
+    for (const TimedRawEpoch& e : epochs)
+    {
+        feedStill(sh, t, e.mcu_us + 20000);
+        t = e.mcu_us + 20000;
+        sh.onEpoch(e);
+    }
+    feedStill(sh, t, t + 100000);
+    ASSERT_GE(sh.stats().epochs_applied, 1u);
+    sh.navStatus(ns);
+    EXPECT_EQ(ns.flags & RNS_AIDED, RNS_AIDED);
+    const gnss_raw::RawGnssStats& last = sh.stats().last;
+    EXPECT_EQ(ns.used_pr, last.used_pr);
+    EXPECT_EQ(ns.rejected_pr, last.rejected_pr);
+    EXPECT_EQ(ns.used_rr, last.used_rr);
+    EXPECT_EQ(ns.rejected_rr, last.rejected_rr);
+    ASSERT_GT(last.used_pr, 0);
+    EXPECT_NEAR(ns.pr_resid_cm, std::sqrt(last.pr_y2 / last.used_pr) * 100.0, 0.5);
+    if (last.used_rr > 0)
+        EXPECT_NEAR(ns.rr_resid_mmps, std::sqrt(last.rr_y2 / last.used_rr) * 1000.0, 0.5);
+    else
+        EXPECT_EQ(ns.rr_resid_mmps, RNS_NO_RESID);
+    double p2 = 0.0;
+    for (int i = 0; i < 3; ++i)
+        p2 += std::pow(static_cast<double>(sh.filter().sigma(gnss_raw::RawGnssEKF<float>::kPos + i)), 2);
+    EXPECT_NEAR(ns.pos_sigma_cm, std::sqrt(p2) * 100.0, 0.5);
+    EXPECT_GT(ns.vel_sigma_mmps, 0);
+    EXPECT_GT(ns.hdg_sigma_cdeg, 0);
+    std::printf("nav status: pr %u fused %u refused, rms %.2f m; rr %u fused %u refused, rms %.3f m/s; "
+                "pos %.2f m vel %.3f m/s hdg %.1f deg\n",
+                ns.used_pr, ns.rejected_pr, ns.pr_resid_cm / 100.0, ns.used_rr, ns.rejected_rr,
+                ns.rr_resid_mmps == RNS_NO_RESID ? -1.0 : ns.rr_resid_mmps / 1000.0, ns.pos_sigma_cm / 100.0,
+                ns.vel_sigma_mmps / 1000.0, ns.hdg_sigma_cdeg / 100.0);
+}
