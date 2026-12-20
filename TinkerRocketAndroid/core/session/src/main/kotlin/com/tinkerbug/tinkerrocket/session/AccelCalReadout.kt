@@ -135,9 +135,6 @@ public object AccelCalReadout {
     // ── The Settings entry (iOS SettingsView's Calibration section) ───────
 
     public const val ENTRY: String = "Accelerometer Calibration"
-    public const val ENTRY_CAPTION: String =
-        "Set the board on each of its six faces to measure the accelerometer's offset. Once " +
-            "per flight computer; stored on the board."
     public const val ENTRY_POWER: String = "Power on the rocket to run calibrations."
 
     // ── Lines from the numbers ────────────────────────────────────────────
