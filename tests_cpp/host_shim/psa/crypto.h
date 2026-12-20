@@ -31,6 +31,7 @@ psa_status_t psa_crypto_init(void);
 psa_status_t psa_hash_setup(psa_hash_operation_t* operation, psa_algorithm_t alg);
 // Test hook (host shim only): fail psa_hash_update after N calls; -1 = never.
 extern int psa_shim_fail_update_after;
+extern int psa_shim_skew_updates;
 
 psa_status_t psa_hash_update(psa_hash_operation_t* operation,
                              const uint8_t* input, size_t input_length);

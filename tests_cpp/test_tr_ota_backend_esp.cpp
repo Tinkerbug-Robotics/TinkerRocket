@@ -46,6 +46,7 @@ struct Flash
 {
     esp_partition_t part{};
     std::vector<Cell> cells;          // one per byte of the partition
+    std::vector<uint8_t> data;        // the bytes written, for esp_partition_read
 
     // What the calls did.
     bool     begin_called    = false;
@@ -72,6 +73,7 @@ void reset(uint32_t part_size)
     g.part.erase_size = kSector;
     std::strncpy(g.part.label, "ota_1", sizeof(g.part.label) - 1);
     g.cells.assign(part_size, Cell::Stale);   // the previous image is still there
+    g.data.assign(part_size, 0xA5);
 }
 
 // esp_partition_erase_range(): offset and size sector-aligned, inside the
@@ -155,8 +157,17 @@ extern "C" esp_err_t esp_ota_write(esp_ota_handle_t, const void* data, size_t si
         Cell& c = g.cells[g.wrote + i];
         if (c != Cell::Erased) ++g.bad_writes;
         c = Cell::Written;
+        g.data[g.wrote + i] = static_cast<const uint8_t*>(data)[i];
     }
     g.wrote += size;
+    return ESP_OK;
+}
+
+extern "C" esp_err_t esp_partition_read(const esp_partition_t*, size_t src_offset, void* dst, size_t size)
+{
+    using namespace flashmodel;
+    if (src_offset + size > g.data.size()) return ESP_ERR_INVALID_SIZE;
+    std::memcpy(dst, g.data.data() + src_offset, size);
     return ESP_OK;
 }
 
@@ -359,6 +370,53 @@ TEST(OtaBackendErase, ReceiverSaysReadyBeforeAnythingIsErasedAndTheImageCommits)
     EXPECT_EQ(seen.boot_ready, 1);
     EXPECT_EQ(g.boot_sets, 1);
     EXPECT_EQ(g.bad_writes, 0u);
+}
+
+}  // namespace
+
+extern "C" int psa_shim_skew_updates;
+
+namespace {
+
+// Bench 2026-12-20: the OC's running hash came out wrong twice for an image
+// that read back byte-for-byte correct. With the real backend over the flash
+// model, the receiver re-hashes the staged slot through esp_partition_read and
+// commits the image; a slot holding different bytes is still refused.
+TEST(OtaBackendRehash, AWrongRunningHashIsRescuedByTheSlotReadBack)
+{
+    flashmodel::reset(kOcSlot);
+    TR_OTA_Backend_esp be(Erase::SectorAsWritten);
+    TR_OTA_Receiver rx(be);
+    const auto img = makeImage(kImage1211);
+    const auto sha = sha256Of(img);
+    ASSERT_EQ(rx.begin((uint32_t)img.size(), sha.data()), TR_OTA_Receiver::Error::Ok);
+    psa_shim_skew_updates = 1;
+    for (size_t off = 0; off < img.size(); off += 505)
+    {
+        const size_t n = std::min<size_t>(505, img.size() - off);
+        ASSERT_EQ(rx.writeChunk((uint32_t)off, img.data() + off, n), TR_OTA_Receiver::Error::Ok);
+    }
+    psa_shim_skew_updates = 0;
+    ASSERT_EQ(rx.finish(), TR_OTA_Receiver::Error::Ok);
+    EXPECT_TRUE(rx.streamHashDisagreed());
+    EXPECT_EQ(g.boot_sets, 1);
+}
+
+TEST(OtaBackendRehash, ASlotHoldingOtherBytesIsStillRefused)
+{
+    flashmodel::reset(kOcSlot);
+    TR_OTA_Backend_esp be(Erase::SectorAsWritten);
+    TR_OTA_Receiver rx(be);
+    const auto img = makeImage(4096 * 3);
+    const auto sha = sha256Of(img);
+    ASSERT_EQ(rx.begin((uint32_t)img.size(), sha.data()), TR_OTA_Receiver::Error::Ok);
+    psa_shim_skew_updates = 1;
+    ASSERT_EQ(rx.writeChunk(0, img.data(), img.size()), TR_OTA_Receiver::Error::Ok);
+    psa_shim_skew_updates = 0;
+    g.data[5000] ^= 0xFF;   // a bad flash write
+    EXPECT_EQ(rx.finish(), TR_OTA_Receiver::Error::ShaMismatch);
+    EXPECT_FALSE(rx.streamHashDisagreed());
+    EXPECT_EQ(g.boot_sets, 0);
 }
 
 // ----------- which caller asks for which mode -----------

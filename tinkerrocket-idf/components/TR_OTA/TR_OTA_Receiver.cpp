@@ -35,6 +35,7 @@ void TR_OTA_Receiver::resetSession()
     last_error_ = Error::Ok;
     std::memset(expected_sha_, 0, sizeof(expected_sha_));
     identity_done_ = false;          // #1125: per-session
+    stream_hash_disagreed_ = false;
     hdr_len_ = 0;
     freeShaCtx();
 }
@@ -131,6 +132,43 @@ TR_OTA_Receiver::shaFinalAndCompare(const uint8_t expected[32])
     if (computed_len != 32) return ShaResult::Unavailable;
     return (std::memcmp(computed, expected, 32) == 0) ? ShaResult::Match
                                                       : ShaResult::Mismatch;
+}
+
+TR_OTA_Receiver::ShaResult
+TR_OTA_Receiver::rehashStaged(const uint8_t expected[32])
+{
+    // On the heap: finish() runs on the BLE host task, whose stack is small.
+    constexpr size_t kBuf = 1024;
+    auto* buf = static_cast<uint8_t*>(std::malloc(kBuf));
+    auto* op = static_cast<psa_hash_operation_t*>(std::malloc(sizeof(psa_hash_operation_t)));
+    ShaResult result = ShaResult::Unavailable;
+    if (buf && op)
+    {
+        static const psa_hash_operation_t kInit = PSA_HASH_OPERATION_INIT;
+        *op = kInit;
+        if (psa_hash_setup(op, PSA_ALG_SHA_256) == PSA_SUCCESS)
+        {
+            bool ok = true;
+            for (size_t off = 0; ok && off < total_size_; off += kBuf)
+            {
+                const size_t n = (total_size_ - off < kBuf) ? (total_size_ - off) : kBuf;
+                ok = backend_.readBack(off, buf, n) == 0
+                     && psa_hash_update(op, buf, n) == PSA_SUCCESS;
+            }
+            uint8_t computed[32];
+            size_t computed_len = 0;
+            if (ok && psa_hash_finish(op, computed, sizeof(computed), &computed_len) == PSA_SUCCESS
+                && computed_len == 32)
+            {
+                result = (std::memcmp(computed, expected, 32) == 0) ? ShaResult::Match
+                                                                    : ShaResult::Mismatch;
+            }
+            psa_hash_abort(op);   // safe on a finished operation
+        }
+    }
+    std::free(op);
+    std::free(buf);
+    return result;
 }
 
 TR_OTA_Receiver::Error TR_OTA_Receiver::begin(uint32_t total_size, const uint8_t sha256[32])
@@ -344,7 +382,31 @@ TR_OTA_Receiver::Error TR_OTA_Receiver::finish()
         return Error::SizeMismatch;
     }
 
-    const ShaResult sha = shaFinalAndCompare(expected_sha_);
+    ShaResult sha = shaFinalAndCompare(expected_sha_);
+    if (sha != ShaResult::Match)
+    {
+        // Before refusing, hash what is actually in flash. Bench 2026-12-20:
+        // an OC self-OTA in PRELAUNCH (the FC streaming ~945 IMU samples/s)
+        // reported sha_mismatch twice at a full byte count, and the staged
+        // slot then read back byte-for-byte identical to the image: the
+        // digest kept while the chunks arrived was wrong, not the image. What
+        // boots is what is in flash, so the read-back is the stronger check;
+        // it only ever turns a refusal into an acceptance when the flash
+        // holds exactly the image the app hashed. A backend that cannot read
+        // back leaves the streamed verdict standing.
+        const ShaResult staged = rehashStaged(expected_sha_);
+        if (staged == ShaResult::Match)
+        {
+            stream_hash_disagreed_ = true;
+            sha = ShaResult::Match;
+        }
+        else if (staged == ShaResult::Mismatch && sha == ShaResult::Unavailable)
+        {
+            // The streamed digest was never computed; the read-back says the
+            // flash is wrong. That is a statement about the image.
+            sha = ShaResult::Mismatch;
+        }
+    }
     if (sha != ShaResult::Match)
     {
         // #1142 item 1: report which of the two actually happened. Both refuse

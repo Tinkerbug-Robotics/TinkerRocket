@@ -2593,6 +2593,9 @@ void TR_BLE_To_APP::handleOtaFinish()
     }
     ESP_LOGI(BLE_TAG, "OTA_FINISH (bytes_written=%u)", (unsigned)ota_receiver_.bytesWritten());
     TR_OTA_Receiver::Error e = ota_receiver_.finish();
+    if (ota_receiver_.streamHashDisagreed())
+        ESP_LOGW(BLE_TAG, "OTA: the hash kept while receiving disagreed; the image read back from "
+                          "flash matches, so it is accepted");
     if (e == TR_OTA_Receiver::Error::Ok)
     {
         // Defer the actual reboot by 500ms so the ready_to_boot status

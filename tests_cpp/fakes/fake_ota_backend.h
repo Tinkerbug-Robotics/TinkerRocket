@@ -33,6 +33,12 @@ public:
     int    restore_boot_calls = 0;   // #1142 item 2
     std::vector<uint8_t> bytes;   // exactly the data passed through write()
 
+    // ---- read-back (the receiver re-hashes the staged image with it) ----
+    bool   can_read_back = true;    // false: the base class's "cannot read back"
+    int    read_back_rc = 0;        // non-zero: every read fails
+    long   corrupt_read_at = -1;    // >= 0: that byte reads back flipped (a bad flash write)
+    int    read_back_calls = 0;
+
     int begin(size_t image_size) override
     {
         ++begin_calls;
@@ -76,6 +82,20 @@ public:
         ++restore_boot_calls;
         if (restore_boot_rc != 0) return restore_boot_rc;
         boot_set = false;
+        return 0;
+    }
+
+    int readBack(size_t offset, uint8_t* buf, size_t len) override
+    {
+        if (!can_read_back) return TR_OTA_Backend::readBack(offset, buf, len);
+        ++read_back_calls;
+        if (read_back_rc != 0) return read_back_rc;
+        if (offset + len > bytes.size()) return -2;
+        for (size_t i = 0; i < len; ++i)
+        {
+            buf[i] = bytes[offset + i];
+            if ((long)(offset + i) == corrupt_read_at) buf[i] ^= 0xFF;
+        }
         return 0;
     }
 
