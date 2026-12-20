@@ -11624,6 +11624,9 @@ static void fcOtaHandleFinish()
         sendOtaRelayStatus(OTA_RELAY_VERIFYING, 0,
                            (uint32_t)fc_ota_receiver.bytesWritten());
         TR_OTA_Receiver::Error e = fc_ota_receiver.finish();
+        if (fc_ota_receiver.streamHashDisagreed())
+            ESP_LOGW(TAG, "OTA: the hash kept while receiving disagreed; the image read back "
+                          "from flash matches, so it is accepted");
         // #1154 item 13: a ring overflow is the CAUSE, and it would
         // otherwise surface as SizeMismatch — the symptom, which
         // sends whoever is debugging a stalled relay looking for a
