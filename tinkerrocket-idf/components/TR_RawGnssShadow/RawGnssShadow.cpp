@@ -261,6 +261,45 @@ void RawGnssShadow::applyMag(double t, const float acc[3])
     }
 }
 
+void RawGnssShadow::navStatus(RawNavStatusData& out) const
+{
+    std::memset(&out, 0, sizeof(out));
+    if (!running_)
+    {
+        out.pr_resid_cm = RNS_NO_RESID;
+        out.rr_resid_mmps = RNS_NO_RESID;
+        return;
+    }
+    const double t = ekf_.time();
+    out.time_us = static_cast<uint32_t>(static_cast<int64_t>(std::llround(t * 1.0e6)));
+    out.flags = static_cast<uint8_t>(RNS_RUNNING | (t - last_aided_t_ <= 2.0 ? RNS_AIDED : 0)
+                                     | (headingUnset() ? RNS_HDG_UNSET : 0));
+    const RawGnssStats& rs = st_.last;
+    auto u8 = [](int x) { return static_cast<uint8_t>(x < 0 ? 0 : (x > 255 ? 255 : x)); };
+    out.used_pr = u8(rs.used_pr);
+    out.rejected_pr = u8(rs.rejected_pr);
+    out.used_rr = u8(rs.used_rr);
+    out.rejected_rr = u8(rs.rejected_rr);
+    double p2 = 0.0, v2 = 0.0;
+    for (int i = 0; i < 3; ++i)
+    {
+        const double sp = ekf_.sigma(RawGnssEKF<float>::kPos + i), sv = ekf_.sigma(RawGnssEKF<float>::kVel + i);
+        p2 += sp * sp;
+        v2 += sv * sv;
+    }
+    // RNS_NO_RESID is the fields' "none": a value saturates one below it
+    auto u16 = [](double x) {
+        return static_cast<uint16_t>(!(x > 0.0) ? 0 : (x >= 65534.0 ? 65534 : std::lround(x)));
+    };
+    out.pos_sigma_cm = u16(std::sqrt(p2) * 100.0);
+    out.vel_sigma_mmps = u16(std::sqrt(v2) * 1000.0);
+    float att_sig[3];
+    ekf_.attSigmaNed(att_sig);
+    out.hdg_sigma_cdeg = u16(static_cast<double>(att_sig[2]) * kRad2Deg * 100.0);
+    out.pr_resid_cm = rs.used_pr > 0 ? u16(std::sqrt(rs.pr_y2 / rs.used_pr) * 100.0) : RNS_NO_RESID;
+    out.rr_resid_mmps = rs.used_rr > 0 ? u16(std::sqrt(rs.rr_y2 / rs.used_rr) * 1000.0) : RNS_NO_RESID;
+}
+
 void RawGnssShadow::navState(ShadowNav& out) const
 {
     out = ShadowNav{};

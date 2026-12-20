@@ -183,6 +183,10 @@
  "size": 23,
  "notes": "GNSSSatData behind 0xD4 (the GNSS page's L5 band), 2 entries; frame = 1 + 10 + 6 * 2 = 23 B"},
  {
+ "file": "fileops/rawnav_0xD5_20.bin",
+ "size": 21,
+ "notes": "RawNavStatusData behind 0xD5 (the GNSS page's Navigation Filter); frame = 1 + 20 = 21 B"},
+ {
  "file": "commands/cmd05_simconfig_16.bin",
  "size": 17,
  "notes": "sim config; mass is GRAMS on the wire (OC /1000 -> SimConfigData.mass_kg)"},

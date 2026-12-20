@@ -7061,6 +7061,16 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             ble_app.sendPadCalStatus(payload, sizeof(PadCalStatusData));
         }
     }
+    else if (type == RAW_NAV_STATUS_MSG)
+    {
+        // How GNSS feeds the raw-GNSS filter's state, once a second on the
+        // ground: logged like every frame, and forwarded to the app's GNSS
+        // page on file-ops behind 0xD5 (RAW_NAV_APP_MARKER).
+        if (payload_len >= sizeof(RawNavStatusData))
+        {
+            ble_app.sendRawNavStatus(payload, sizeof(RawNavStatusData));
+        }
+    }
     else if (type == GNSS_SAT_MSG || type == GNSS_SAT_L5_MSG)
     {
         // The per-satellite record: logged like every frame, and forwarded

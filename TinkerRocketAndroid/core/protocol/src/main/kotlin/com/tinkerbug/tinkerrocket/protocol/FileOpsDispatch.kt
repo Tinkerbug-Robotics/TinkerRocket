@@ -20,6 +20,7 @@ package com.tinkerbug.tinkerrocket.protocol
  *   0xD2 → SDR board IMU mounting  (gate: frame >= 112 → [SdrAlignStatus.decode])
  *   0xD3 → each satellite's C/N0   (gate: frame >= 11 → [GnssSatReport.decode])
  *   0xD4 → its L5 band, the same   (gate: frame >= 11 → [GnssSatReport.decode], l5)
+ *   0xD5 → GNSS into the raw filter (gate: frame >= 21 → [RawNavStatus.decode])
  *   0x7B '{' → try ota_status JSON, else file-list parse (which fails on '{')
  *   anything else → file-list JSON array
  *
@@ -91,6 +92,13 @@ public object FileOpsDispatch {
                 if (frame.size < 1 + SdrAlignStatus.SIZE) return null
                 SdrAlignStatus.decode(frame.copyOfRange(1, frame.size))
                     ?.let { FileOpsMessage.SdrAlign(it) }
+            }
+            0xD5 -> {
+                // How GNSS feeds the raw-GNSS filter's state, for the GNSS
+                // page's Navigation Filter card.
+                if (frame.size < 1 + RawNavStatus.SIZE) return null
+                RawNavStatus.decode(frame.copyOfRange(1, frame.size))
+                    ?.let { FileOpsMessage.RawNav(it) }
             }
             0xD3, 0xD4 -> {
                 // The flight computer's per-satellite record, for the GNSS
@@ -177,6 +185,12 @@ public sealed interface FileOpsMessage {
      * receiver's L5 band (GNSS_SAT_L5_MSG), with the L1 band's behind 0xD3.
      */
     public data class GnssSats(val report: GnssSatReport, val l5: Boolean = false) : FileOpsMessage
+
+    /**
+     * 0xD5 — how GNSS feeds the raw-GNSS filter's state (RAW_NAV_STATUS_MSG),
+     * once a second on the ground, for the GNSS page's Navigation Filter card.
+     */
+    public data class RawNav(val status: RawNavStatus) : FileOpsMessage
 
     /** '{' JSON with `"type":"ota_status"` (#8 phase 2). */
     public data class Ota(val status: OtaStatusUpdate) : FileOpsMessage

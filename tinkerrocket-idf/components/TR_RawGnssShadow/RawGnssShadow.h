@@ -1271,6 +1271,10 @@ public:
     void onMag(const ShadowMag& m);
     // The navigation state the flight loop flies on (running = 0 before a start).
     void navState(ShadowNav& out) const;
+    // The GNSS page's Navigation Filter section (RawNavStatusData): the last
+    // epoch's fused and refused measurements and their residuals' RMS, and
+    // the state's position, velocity and heading 1-sigmas now.
+    void navStatus(RawNavStatusData& out) const;
     // A raw epoch, built here (not with external_build).
     void onEpoch(const TimedRawEpoch& e);
     // external_build: an epoch the GNSS task built, held as an epoch is.

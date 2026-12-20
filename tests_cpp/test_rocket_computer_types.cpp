@@ -2305,6 +2305,8 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         MT(PAD_CAL_PENDING),
         MT(PAD_CAL_CONFIG_MSG),
         MT(PAD_CAL_STATUS_MSG),
+        // how GNSS feeds the raw-GNSS filter, to the app behind 0xD5.
+        MT(RAW_NAV_STATUS_MSG),
         // #1508: the receiver's fix and raw measurements against the IMU, log-only.
         MT(GNSS_CHECK_MSG),
         // the raw-GNSS filter's attitude 1-sigma and IMU biases, log-only.
@@ -2415,7 +2417,9 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
     //       PYRO_ASCENT_SETTINGS_MSG (0x71/0x72) and PYRO_ASCENT_REPORT_MSG
     //       (0x73, the FC's report of the ascent limits it holds).
     // 130 = 129 + GNSS_SAT_L5_MSG (0x74), a raw receiver's L5 band.
-    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 130u)
+    // 131 = 130 + RAW_NAV_STATUS_MSG (0x75), how GNSS feeds the raw-GNSS
+    //       filter, for the GNSS page.
+    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 131u)
         << "Message-type count changed: update the registry in this test to "
            "match the '### Message Types from In ESP32 ###' header block.";
 }

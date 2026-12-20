@@ -31,7 +31,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
+import com.tinkerbug.tinkerrocket.protocol.RawNavStatus
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.GnssReadout
 import com.tinkerbug.tinkerrocket.session.GnssSignalHistory
@@ -45,8 +47,9 @@ import kotlinx.coroutines.delay
  *  - Receiver: from telemetry ([GnssReadout]);
  *  - Satellites: each one's C/N0 now and over the last minute, from the 0xD3
  *    records ([GnssSignalHistory], [GnssSignalBars]);
- *  - Pad survey: the 0xD0 frame's GNSS block ([PadCalReadout.gnss]), only on
- *    a board that runs the raw-GNSS filter;
+ *  - Navigation Filter: how GNSS feeds the raw-GNSS filter's state, from the
+ *    0xD5 frame ([GnssReadout.navFilterRows]), on a board that sends it (it
+ *    took the Pad survey's place, user 2026-12-20);
  *  - Ionosphere: on the same boards, the set the rocket's filter uses, the
  *    one it stores and the phone's ([IonosphereSource]), with a Download
  *    button whenever the phone is online.
@@ -65,6 +68,7 @@ fun GnssScreen(session: DeviceSession, ionosphere: IonosphereSource?, onBack: ()
     val telemetry by session.telemetry.collectAsState()
     val identity by session.identity.collectAsState()
     val padCal by session.padCalStatus.collectAsState()
+    val rawNav by session.rawNavStatus.collectAsState()
     val signals by session.gnssSignals.collectAsState()
     val signalsL5 by session.gnssSignalsL5.collectAsState()
 
@@ -80,7 +84,7 @@ fun GnssScreen(session: DeviceSession, ionosphere: IonosphereSource?, onBack: ()
     // A live display: keep the screen on while it shows the frames, as the
     // gyro page does.
     val view = LocalView.current
-    val live = padCal != null || signals.hasReport || signalsL5.hasReport
+    val live = padCal != null || rawNav != null || signals.hasReport || signalsL5.hasReport
     DisposableEffect(view, live) {
         val before = view.keepScreenOn
         if (live) view.keepScreenOn = true
@@ -121,10 +125,8 @@ fun GnssScreen(session: DeviceSession, ionosphere: IonosphereSource?, onBack: ()
             SatellitesCard(signals, now, GnssReadout.SATELLITES_TITLE, GnssReadout.SATELLITES_FOOTER)
         }
 
-        padCal?.takeIf { it.rawGnss }?.let {
-            PadSurveyCard(it)
-            IonosphereCard(it, ionosphere)
-        }
+        rawNav?.let { NavFilterCard(it, padMismatch = padCal?.padMismatch == true) }
+        padCal?.takeIf { it.rawGnss }?.let { IonosphereCard(it, ionosphere) }
     }
 }
 
@@ -160,13 +162,25 @@ private fun SatellitesCard(h: GnssSignalHistory, now: Double, title: String, foo
     }
 }
 
-/** The raw-GNSS filter's pad survey; only on a board that runs it. */
+/** How GNSS feeds the raw-GNSS filter's state (the 0xD5 frame). */
 @Composable
-private fun PadSurveyCard(s: PadCalStatus) {
+private fun NavFilterCard(s: RawNavStatus, padMismatch: Boolean) {
     Card {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Pad survey", style = MaterialTheme.typography.titleMedium)
-            PadCalReadout.gnss(s).forEach { ReadoutText(it) }
+            Text(GnssReadout.NAV_FILTER_TITLE, style = MaterialTheme.typography.titleMedium)
+            if (padMismatch) {
+                Text(
+                    "Receiver's fix disagrees with its raw measurements — pad corrections off",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TrTheme.colors.statusWarn,
+                )
+            }
+            GnssReadout.navFilterRows(s).forEach { Text(it.text, style = MaterialTheme.typography.bodyMedium) }
+            Text(
+                GnssReadout.NAV_FILTER_FOOTER,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

@@ -206,6 +206,7 @@ MSG_OC_IDENTITY       = 0x87  # OC-self-emitted identity of the computer that wr
 MSG_SUPPLY_STATUS     = 0x70  # OC-self-emitted supply lines + hold-up cap, 1 Hz and on a change (#1409)
 MSG_PYRO_ASCENT_TRACE    = 0x71  # PyroAscentTraceData: the ascent channels' record, 10 Hz launch to apogee + each phase change
 MSG_PYRO_ASCENT_SETTINGS = 0x72  # PyroAscentSettingsData: what the ascent channels fly with, at launch
+MSG_RAW_NAV_STATUS    = 0x75  # RawNavStatusData: how GNSS feeds the raw-GNSS filter, 1 Hz on the ground
 MSG_GNSS_SAT_L5       = 0x74  # GNSSSatData again: a raw receiver's L5 band (its 0x90 holds the L1 band's),
                               # 1 Hz on the ground only; variable length 10 + 6*n
 MSG_GUIDANCE_TELEM    = 0xCA  # GuidanceTelemData, ~10 Hz during guided coast
@@ -233,6 +234,7 @@ MSG_NAMES = {
     MSG_GNSS:             "GNSS",
     MSG_GNSS_SAT:         "GNSS_SAT",
     MSG_GNSS_SAT_L5:      "GNSS_SAT_L5",
+    MSG_RAW_NAV_STATUS:   "RawNavStatus",
     MSG_GNSS_RTCM:        "GNSS_RTCM",
     MSG_RAW_GNSS_EKF:     "RawGnssEkf",
     MSG_PAD_CAL_STATUS:   "PadCalStatus",
@@ -274,6 +276,7 @@ MSG_EXPECTED_LEN = {
     MSG_GNSS_RTCM:         None,  # 5 + 1..219; checked in decode_gnss_rtcm
     MSG_RAW_GNSS_EKF:      90,    # sizeof(RawGnssEkfData)
     MSG_PAD_CAL_STATUS:    40,    # sizeof(PadCalStatusData)
+    MSG_RAW_NAV_STATUS:    20,    # sizeof(RawNavStatusData)
     MSG_GNSS_CHECK:        24,    # sizeof(GnssCheckData)
     MSG_RAW_GNSS_ATT:      46,    # sizeof(RawGnssAttData)
     MSG_IMU_TEMP:           6,    # sizeof(Ism6TempData)
@@ -769,6 +772,34 @@ def decode_ref_datum_byte(b):
     if steps & 0x40:
         steps -= 0x80
     return True, float(steps)
+
+
+# RawNavStatusData (RocketComputerTypes.h): how GNSS feeds the raw-GNSS filter.
+FMT_RAW_NAV_STATUS = "<IBBBBBBHHHHH"
+SIZE_OF_RAW_NAV_STATUS = struct.calcsize(FMT_RAW_NAV_STATUS)   # 20
+RNS_NO_RESID = 0xFFFF
+
+
+def decode_raw_nav_status(payload):
+    """RawNavStatusData payload -> record dict in SI units, or None if the size is wrong."""
+    if len(payload) != SIZE_OF_RAW_NAV_STATUS:
+        return None
+    f = struct.unpack(FMT_RAW_NAV_STATUS, payload)
+    return {
+        "time_us":          f[0],
+        "running":          bool(f[1] & 0x01),
+        "aided":            bool(f[1] & 0x02),
+        "heading_unset":    bool(f[1] & 0x04),
+        "used_pr":          f[2],
+        "rejected_pr":      f[3],
+        "used_rr":          f[4],
+        "rejected_rr":      f[5],
+        "pos_sigma_m":      f[7] * 1e-2,
+        "vel_sigma_mps":    f[8] * 1e-3,
+        "hdg_sigma_deg":    f[9] * 1e-2,
+        "pr_resid_rms_m":   None if f[10] == RNS_NO_RESID else f[10] * 1e-2,
+        "rr_resid_rms_mps": None if f[11] == RNS_NO_RESID else f[11] * 1e-3,
+    }
 
 
 def decode_pad_cal_status(payload):
@@ -1888,6 +1919,7 @@ def parse_binary_file(filepath):
         "GNSS_RTCM":      [],   # 0x95 the receiver's raw frame parts (RTCM3 or SBF); join_gnss_rtcm() reassembles
         "RawGnssEkf":     [],   # 0x96 the raw-GNSS shadow filter, 10 Hz (#1600)
         "PadCalStatus":   [],   # 0x99 the pad calibration's progress, 1 Hz on the ground (#1600 phase 5)
+        "RawNavStatus":   [],   # 0x75 how GNSS feeds the raw-GNSS filter, 1 Hz on the ground
         "GnssCheck":      [],   # 0x9A each receiver fix against the IMU, 10 Hz (#1508)
         "RawGnssAtt":     [],   # 0x9B the raw-GNSS filter's attitude 1-sigma and IMU biases, 10 Hz
         "ImuTemp":        [],   # 0x9C the IMU's die temperature, 1 Hz
@@ -2107,6 +2139,11 @@ def parse_binary_file(filepath):
                 rec = decode_raw_gnss_ekf(payload)
                 if rec is not None:
                     records["RawGnssEkf"].append(rec)
+
+            elif msg_type == MSG_RAW_NAV_STATUS:
+                rec = decode_raw_nav_status(payload)
+                if rec is not None:
+                    records["RawNavStatus"].append(rec)
 
             elif msg_type == MSG_PAD_CAL_STATUS:
                 rec = decode_pad_cal_status(payload)
