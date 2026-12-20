@@ -274,13 +274,6 @@ private struct SettingsContent: View {
                                     runningFC: device.fcFirmwareVersion))
     }
 
-    /// Calibrations run on the rocket, so they need it connected AND powered
-    /// on (its sensors aren't running otherwise).  Other settings stay
-    /// editable offline — only the cal rows are gated.
-    private var canCalibrate: Bool {
-        device.isConnected && !device.isBaseStation && device.telemetry.pwr_pin_on
-    }
-
     /// Convenience: the active profile, or a throwaway default so getters have
     /// something to read before a profile is selected.  Writes always go
     /// through `updateProfile`, which no-ops when there's no active id.
@@ -1329,62 +1322,8 @@ private struct SettingsContent: View {
         if !offline {
             Section("Calibration") {
                 // #1629: what THIS flight computer holds, read from the board
-                // (never the profile).
+                // (never the profile). Each status row opens its calibration.
                 BoardCalibrationRows(device: device)
-
-                // Magnetometer: navigates to MagCalView for the full tumble flow.
-                // Each calibration screen reads the board again on the way out,
-                // so the rows above say what was just stored.
-                NavigationLink {
-                    MagCalView(device: device)
-                        .onDisappear { device.requestCalibrationStatus() }
-                } label: {
-                    Label("Magnetometer Calibration", systemImage: "location.north.line")
-                }
-                .disabled(!canCalibrate)
-                Text("Tumble the rocket to measure its magnetic offset. Saved with these settings and sent on connect.")
-                    .font(.caption).foregroundColor(.secondary)
-
-                // Six-face accelerometer calibration (#1629): an offset stored on
-                // the flight computer itself, which only this screen writes -- it
-                // is in no rocket profile and no connect-time sync. Gated like
-                // the magnetometer's: it needs the rocket connected and powered.
-                NavigationLink {
-                    AccelCalibrationView(device: device)
-                        .onDisappear { device.requestCalibrationStatus() }
-                } label: {
-                    Label("Accelerometer Calibration", systemImage: "cube")
-                }
-                .disabled(!canCalibrate)
-                Text("Set the board on each of its six faces to measure the accelerometer's offset. Once per flight computer; stored on the board.")
-                    .font(.caption).foregroundColor(.secondary)
-
-                // Gyro calibration: the firmware's pad calibration (#1600 phase
-                // 5, command 75). Its window measures the gyro's offset and, in
-                // the same samples, the high-g's offset against the low-g.
-                // Named for the gyro, the part only it calibrates. A screen of
-                // its own because the rocket reports progress once a second.
-                // The GNSS pad survey in the same frame is on the GNSS page,
-                // from the dashboard's GNSS bar.
-                NavigationLink {
-                    PadCalibrationView(device: device)
-                        .onDisappear { device.requestCalibrationStatus() }
-                } label: {
-                    HStack {
-                        Label("Gyro Calibration", systemImage: "gyroscope")
-                        Spacer()
-                        if let s = device.padCalStatus, s.state == .running {
-                            Text("\(s.calProgress)%").foregroundColor(.secondary)
-                        }
-                    }
-                }
-                Text("Keep the rocket still for about 10 s to measure the gyro's offset. Run it before each flight.")
-                    .font(.caption).foregroundColor(.secondary)
-
-                if !canCalibrate {
-                    Label("Power on the rocket to run calibrations.", systemImage: "bolt.slash")
-                        .font(.caption).foregroundColor(.orange)
-                }
             }
         }
 
@@ -2905,12 +2844,20 @@ private struct SettingsContent: View {
 // MARK: - Pyro live controls
 
 /// #1629: what this flight computer holds for calibration, one row per sensor,
-/// as the board said it (never the profile). A child view, like
-/// PyroChannelTestControls below, so live device changes stay out of
-/// SettingsView's own sections. Android twin: SettingsScreen's
-/// BoardCalibrationRows.
+/// as the board said it (never the profile). Each row is also the link to the
+/// screen that calibrates it, so the status sits beside the way to change it.
+/// A child view, like PyroChannelTestControls below, so live device changes
+/// (the status, the power gate, the gyro's progress) stay out of SettingsView's
+/// own sections. Android twin: SettingsScreen's BoardCalibrationRows.
 private struct BoardCalibrationRows: View {
     @ObservedObject var device: BLEDevice
+
+    /// Calibrations run on the rocket, so they need it connected AND powered
+    /// on (its sensors aren't running otherwise). Other settings stay editable
+    /// offline: only these rows are gated.
+    private var canCalibrate: Bool {
+        device.isConnected && !device.isBaseStation && device.telemetry.pwr_pin_on
+    }
 
     private func color(_ value: Bool?) -> Color {
         switch value {
@@ -2920,24 +2867,63 @@ private struct BoardCalibrationRows: View {
         }
     }
 
-    private func row(_ label: String, _ value: Bool?, _ text: String) -> some View {
-        HStack {
-            Text(label)
-            Spacer()
-            Text(text).foregroundColor(color(value))
+    /// One status row that opens its calibration screen. Each screen reads the
+    /// board again on the way out, so the row says what was just stored.
+    private func row<Destination: View>(_ label: String, icon: String,
+                                        _ value: Bool?, _ text: String,
+                                        @ViewBuilder to destination: () -> Destination) -> some View {
+        NavigationLink {
+            destination()
+                .onDisappear { device.requestCalibrationStatus() }
+        } label: {
+            HStack {
+                Label(label, systemImage: icon)
+                Spacer()
+                Text(text).foregroundColor(color(value))
+            }
         }
     }
 
     var body: some View {
         let cal = device.calibration
-        row("Magnetometer", cal.mag, BoardCalibration.rowText(cal.mag))
-        row("Accelerometer", cal.accel, BoardCalibration.rowText(cal.accel))
-        row("Gyro", cal.gyro, BoardCalibration.rowText(cal.gyro))
-        // A refinement, not a need: never orange.
-        row("High-g alignment", cal.highGAligned == true ? true : nil,
-            BoardCalibration.highGRowText(cal.highGAligned))
-        Text("Read from this flight computer. Each board keeps its own calibration.")
-            .font(.caption).foregroundColor(.secondary)
+        // Magnetometer: the full tumble flow.
+        row("Magnetometer", icon: "location.north.line", cal.mag, BoardCalibration.rowText(cal.mag)) {
+            MagCalView(device: device)
+        }
+        .disabled(!canCalibrate)
+        // Six-face accelerometer calibration (#1629): an offset stored on the
+        // flight computer itself, which only this screen writes -- it is in no
+        // rocket profile and no connect-time sync.
+        row("Accelerometer", icon: "cube", cal.accel, BoardCalibration.rowText(cal.accel)) {
+            AccelCalibrationView(device: device)
+        }
+        .disabled(!canCalibrate)
+        // Gyro: the firmware's pad calibration (#1600 phase 5, command 75), a
+        // screen of its own because the rocket reports progress once a second.
+        // Its window also measures the high-g's bias against the low-g. Never
+        // gated, as before: the screen itself says why it can't start.
+        row("Gyro", icon: "gyroscope", cal.gyro, gyroText(cal.gyro)) {
+            PadCalibrationView(device: device)
+        }
+        // The high-g alignment ("hg_cal", the matrix that makes the high-g read
+        // as the low-g) is stored only by the six faces, so it opens the
+        // accelerometer's screen. A refinement, not a need: never orange.
+        row("High-g alignment", icon: "scale.3d", cal.highGAligned == true ? true : nil,
+            BoardCalibration.highGRowText(cal.highGAligned)) {
+            AccelCalibrationView(device: device)
+        }
+        .disabled(!canCalibrate)
+
+        if !canCalibrate {
+            Label("Power on the rocket to run calibrations.", systemImage: "bolt.slash")
+                .font(.caption).foregroundColor(.orange)
+        }
+    }
+
+    /// The gyro row's status, or the pad calibration's progress while it runs.
+    private func gyroText(_ value: Bool?) -> String {
+        if let s = device.padCalStatus, s.state == .running { return "\(s.calProgress)%" }
+        return BoardCalibration.rowText(value)
     }
 }
 

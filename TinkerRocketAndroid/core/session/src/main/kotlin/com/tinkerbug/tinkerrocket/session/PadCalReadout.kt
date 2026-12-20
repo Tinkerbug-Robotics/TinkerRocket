@@ -20,15 +20,11 @@ public object PadCalReadout {
 
     public data class Line(val text: String, val tone: Tone = Tone.NORMAL)
 
-    // ── Settings → Calibration: the three entries, worded as iOS words them ──
-    // (the accelerometer's are AccelCalReadout.ENTRY and ENTRY_CAPTION).
+    // ── Settings → Calibration: the calibrations' names, worded as iOS words them ──
+    // (the accelerometer's is AccelCalReadout.ENTRY).
 
     public const val MAG_ENTRY: String = "Magnetometer Calibration"
-    public const val MAG_ENTRY_CAPTION: String =
-        "Tumble the rocket to measure its magnetic offset. Saved with these settings and sent on connect."
     public const val GYRO_ENTRY: String = "Gyro Calibration"
-    public const val GYRO_ENTRY_CAPTION: String =
-        "Keep the rocket still for about 10 s to measure the gyro's offset. Run it before each flight."
 
     /** Under the gyro's result: what else the same 10 s does. */
     public const val WINDOW_FOOTER: String =
