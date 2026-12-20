@@ -3,10 +3,13 @@
 //  TinkerRocketApp
 //
 //  What the GNSS page says about the receiver, from telemetry: which receiver
-//  the flight computer found, the satellites in its fix, what it tracks and
-//  how good the fix's geometry is; the satellites' headers; and the
-//  Ionosphere section, from the 0xD0 frame and the phone's set. The pad
-//  survey is the 0xD0 frame's, worded by PadCalStatus. Kept out of the view
+//  the flight computer found, what it tracks before its first fix and how
+//  good the fix's geometry is (no count of the satellites in the receiver's
+//  own fix: on a raw receiver that fix is not what the rocket navigates on,
+//  user 2026-12-20); the satellites' headers; and the
+//  Navigation Filter section, from the 0xD5 frame (RawNavStatus): how GNSS
+//  feeds the raw-GNSS filter's state; and the Ionosphere section, from the
+//  0xD0 frame and the phone's set. Kept out of the view
 //  so the wording can be tested. Android twin: GnssReadout, word for word.
 //
 
@@ -22,7 +25,6 @@ nonisolated enum GnssReadout {
         if let receiver, !receiver.isEmpty {
             rows.append(.init(label: "Receiver", value: receiver))
         }
-        rows.append(.init(label: "In the fix", value: "\(t.num_sats)"))
         // "gt" comes only while there is no fix, so this row shows only then.
         if let tracking = t.gnssTracking {
             rows.append(.init(label: "Tracked", value: tracking.sats > 0
@@ -37,8 +39,46 @@ nonisolated enum GnssReadout {
     }
 
     /// Under the Receiver section, on a rocket whose 0xD0 frames say it runs
-    /// no raw-GNSS filter, so the page has no pad survey to show.
-    static let noSurveyText = "This rocket's receiver runs no pad survey."
+    /// no raw-GNSS filter, so the page has no Navigation Filter section.
+    static let noSurveyText = "This rocket's receiver runs no raw-GNSS filter."
+
+    // MARK: - Navigation Filter (the 0xD5 frame)
+
+    static let navFilterTitle = "Navigation Filter"
+
+    /// What GNSS does to the raw-GNSS filter's state (user 2026-12-20): the
+    /// last epoch's ranges and Dopplers, fused and refused, and how well they
+    /// agreed with the state; the position, velocity and heading 1-sigmas
+    /// GNSS holds it to. Without an epoch in the last 2 s the epoch's rows
+    /// say so instead of showing an old one's numbers.
+    static func navFilterRows(_ s: RawNavStatus) -> [PadCalStatus.Row] {
+        guard s.running else { return [.init(label: "Filter", value: "not running")] }
+        var rows: [PadCalStatus.Row] = []
+        if s.aided {
+            rows.append(.init(label: "Ranges", value: countText(s.usedRanges, s.refusedRanges)))
+            rows.append(.init(label: "Dopplers", value: countText(s.usedDopplers, s.refusedDopplers)))
+            rows.append(.init(label: "Range residual RMS",
+                              value: s.rangeResidualM.map { String(format: "%.2f m", $0) } ?? "none fused"))
+            rows.append(.init(label: "Doppler residual RMS",
+                              value: s.dopplerResidualMps.map { String(format: "%.3f m/s", $0) } ?? "none fused"))
+        } else {
+            rows.append(.init(label: "GNSS", value: "no epoch in the last 2 s"))
+        }
+        rows.append(.init(label: "Position", value: String(format: "±%.2f m", s.positionSigmaM)))
+        rows.append(.init(label: "Velocity", value: String(format: "±%.3f m/s", s.velocitySigmaMps)))
+        rows.append(.init(label: "Heading", value: s.headingUnset
+            ? "not set yet" : String(format: "±%.1f°", s.headingSigmaDeg)))
+        return rows
+    }
+
+    /// "14 fused, 2 refused"; "14 fused" with none refused.
+    static func countText(_ used: Int, _ refused: Int) -> String {
+        refused > 0 ? "\(used) fused, \(refused) refused" : "\(used) fused"
+    }
+
+    static let navFilterFooter =
+        "From the last GNSS epoch: the measurements the filter fused, the ones it refused as outliers, "
+        + "and how far the fused ones were from what it expected. ± is the filter's 1-sigma."
 
     // MARK: - Satellites (the 0xD3 records)
 

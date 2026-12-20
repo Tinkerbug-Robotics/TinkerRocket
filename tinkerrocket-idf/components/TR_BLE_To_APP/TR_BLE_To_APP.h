@@ -396,6 +396,12 @@ public:
     // The next discriminator after 0xCF; an app that does not know it drops it.
     void sendPadCalStatus(const uint8_t* status_bytes, size_t len);
 
+    // Send how GNSS feeds the raw-GNSS filter (RawNavStatusData) on the
+    // file-ops characteristic.  Format:
+    //   [0][0xD5 marker, RAW_NAV_APP_MARKER] [1..20][RawNavStatusData LE bytes]
+    // An app that does not know the marker drops it.
+    void sendRawNavStatus(const uint8_t* status_bytes, size_t len);
+
     // Send the low-g accelerometer hand calibration's status (#1629) on the
     // file-ops characteristic.  Format:
     //   [0][0xD1 marker] [1..40][AccelCalStatusData LE bytes]

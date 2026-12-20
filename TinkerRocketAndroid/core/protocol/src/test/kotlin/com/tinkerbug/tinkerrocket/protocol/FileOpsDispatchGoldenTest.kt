@@ -209,6 +209,27 @@ class FileOpsDispatchGoldenTest {
                     assertEquals("E07", r.sats[1].label, rel)
                     assertNull(FileOpsDispatch.parse(WireFixtures.bytes(rel).dropLast(1).toByteArray()), rel)
                 }
+                f.name.startsWith("rawnav_") -> {
+                    // How GNSS feeds the raw-GNSS filter: every field the
+                    // sidecar records, in the units the page shows.
+                    val m = assertIs<FileOpsMessage.RawNav>(msg, rel)
+                    val r = m.status
+                    fun i(key: String): Int = side[key]!!.jsonPrimitive.int
+                    assertEquals(side["time_us"]!!.jsonPrimitive.long, r.timeUs, rel)
+                    assertEquals(i("flags"), r.flags, rel)
+                    assertTrue(r.running && r.aided && !r.headingUnset, rel)
+                    assertEquals(i("used_pr"), r.usedRanges, rel)
+                    assertEquals(i("rejected_pr"), r.refusedRanges, rel)
+                    assertEquals(i("used_rr"), r.usedDopplers, rel)
+                    assertEquals(i("rejected_rr"), r.refusedDopplers, rel)
+                    assertEquals(i("pos_sigma_cm") / 100.0, r.positionSigmaM, 1e-9, rel)
+                    assertEquals(i("vel_sigma_mmps") / 1000.0, r.velocitySigmaMps, 1e-9, rel)
+                    assertEquals(i("hdg_sigma_cdeg") / 100.0, r.headingSigmaDeg, 1e-9, rel)
+                    assertEquals(i("pr_resid_cm") / 100.0, r.rangeResidualM!!, 1e-9, rel)
+                    assertEquals(RawNavStatus.NO_RESIDUAL, i("rr_resid_mmps"), rel)
+                    assertNull(r.dopplerResidualMps, rel)
+                    assertNull(FileOpsDispatch.parse(WireFixtures.bytes(rel).dropLast(1).toByteArray()), rel)
+                }
                 else -> throw AssertionError("unmapped fixture $rel — extend this walk")
             }
         }

@@ -1,0 +1,12 @@
+{
+ "time_us": 19088743,
+ "flags": 3,
+ "used_pr": 14,
+ "rejected_pr": 2,
+ "used_rr": 15,
+ "rejected_rr": 0,
+ "pos_sigma_cm": 84,
+ "vel_sigma_mmps": 52,
+ "hdg_sigma_cdeg": 123,
+ "pr_resid_cm": 131,
+ "rr_resid_mmps": 65535}
