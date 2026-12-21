@@ -69,8 +69,8 @@ public object GnssReadout {
         val rows = ArrayList<Row>()
         if (s.aided) {
             rows += Row("Ranges", countText(s.usedRanges, s.refusedRanges))
-            rows += Row("Dopplers", countText(s.usedDopplers, s.refusedDopplers))
             rows += Row("Range residual RMS", s.rangeResidualM?.let { "${formatFixed(it, 2)} m" } ?: "none fused")
+            rows += Row("Dopplers", countText(s.usedDopplers, s.refusedDopplers))
             rows += Row(
                 "Doppler residual RMS",
                 s.dopplerResidualMps?.let { "${formatFixed(it, 3)} m/s" } ?: "none fused",
@@ -150,11 +150,6 @@ public object GnssReadout {
     /** A set by its navigation file's date, or "none". */
     public fun setText(gpsDay: Int?): String = if (gpsDay == null) "none" else "set of ${PadCalReadout.date(gpsDay)}"
 
-    /** What the set is and where it comes from, under the card: one line. */
-    public const val IONOSPHERE_FOOTER: String =
-        "The eight numbers GPS broadcasts for the ionosphere: the receiver decodes them, " +
-            "or this phone downloads them from NOAA and sends them."
-
     /**
      * Whether the phone's set is from before today: offline, the card then
      * says it cannot get today's.  The Download button shows whenever the
@@ -164,7 +159,7 @@ public object GnssReadout {
 
     public const val IONOSPHERE_DOWNLOAD_TITLE: String = "Download Ionosphere"
     public const val IONOSPHERE_DOWNLOADING_TEXT: String = "Downloading the ionosphere…"
-    public const val IONOSPHERE_OFFLINE_TEXT: String = "No internet: connect to download today's set."
+    public const val IONOSPHERE_OFFLINE_TEXT: String = "No internet: connect to download the newest set."
 
     /** The last Download's result, null before one. */
     public fun ionosphereDownloadText(outcome: IonosphereDownload?, todayGpsDay: Int): String? = when (outcome) {
@@ -173,7 +168,7 @@ public object GnssReadout {
             if (outcome.gpsDay >= todayGpsDay) {
                 "Downloaded the set of ${PadCalReadout.date(outcome.gpsDay)}. A connected rocket gets it on its own."
             } else {
-                "Today's file is not posted yet; this phone has the set of ${PadCalReadout.date(outcome.gpsDay)}."
+                "This phone has the newest set NOAA has posted, of ${PadCalReadout.date(outcome.gpsDay)}."
             }
         IonosphereDownload.Failed -> "The download failed; the phone keeps the set it has."
     }

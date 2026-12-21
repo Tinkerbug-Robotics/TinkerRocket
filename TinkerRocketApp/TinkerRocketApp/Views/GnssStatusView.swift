@@ -155,8 +155,6 @@ struct GnssStatusView: View {
             }
         } header: {
             Text(GnssReadout.ionosphereTitle)
-        } footer: {
-            Text(GnssReadout.ionosphereFooter)
         }
     }
 }

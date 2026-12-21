@@ -232,12 +232,12 @@ final class GnssSatReportTests: XCTestCase {
         XCTAssertTrue(GnssReadout.ionosphereIsStale(yesterday, todayGpsDay: 17082))
         XCTAssertFalse(GnssReadout.ionosphereIsStale(today, todayGpsDay: 17082))
         XCTAssertEqual(GnssReadout.ionosphereDownloadTitle, "Download Ionosphere")
-        XCTAssertEqual(GnssReadout.ionosphereOfflineText, "No internet: connect to download today's set.")
+        XCTAssertEqual(GnssReadout.ionosphereOfflineText, "No internet: connect to download the newest set.")
         XCTAssertNil(GnssReadout.ionosphereDownloadText(nil, todayGpsDay: 17082))
         XCTAssertEqual(GnssReadout.ionosphereDownloadText(.got(gpsDay: 17082), todayGpsDay: 17082),
                        "Downloaded the set of \(d). A connected rocket gets it on its own.")
         XCTAssertEqual(GnssReadout.ionosphereDownloadText(.got(gpsDay: 17081), todayGpsDay: 17082),
-                       "Today's file is not posted yet; this phone has the set of \(y).")
+                       "This phone has the newest set NOAA has posted, of \(y).")
         XCTAssertEqual(GnssReadout.ionosphereDownloadText(.failed, todayGpsDay: 17082),
                        "The download failed; the phone keeps the set it has.")
     }

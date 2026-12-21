@@ -136,14 +136,14 @@ class GnssSignalHistoryTest {
         assertTrue(GnssReadout.ionosphereIsStale(yesterday, 17082))
         assertFalse(GnssReadout.ionosphereIsStale(today, 17082))
         assertEquals("Download Ionosphere", GnssReadout.IONOSPHERE_DOWNLOAD_TITLE)
-        assertEquals("No internet: connect to download today's set.", GnssReadout.IONOSPHERE_OFFLINE_TEXT)
+        assertEquals("No internet: connect to download the newest set.", GnssReadout.IONOSPHERE_OFFLINE_TEXT)
         assertNull(GnssReadout.ionosphereDownloadText(null, 17082))
         assertEquals(
             "Downloaded the set of $d. A connected rocket gets it on its own.",
             GnssReadout.ionosphereDownloadText(IonosphereDownload.Got(17082), 17082),
         )
         assertEquals(
-            "Today's file is not posted yet; this phone has the set of $y.",
+            "This phone has the newest set NOAA has posted, of $y.",
             GnssReadout.ionosphereDownloadText(IonosphereDownload.Got(17081), 17082),
         )
         assertEquals(

@@ -55,8 +55,8 @@ final class GnssReadoutTests: XCTestCase {
 
     func testTheNavigationFilterSaysWhatGnssDoesToTheState() {
         XCTAssertEqual(navRows(nav()), [
-            "Ranges: 14 fused, 2 refused", "Dopplers: 15 fused",
-            "Range residual RMS: 1.31 m", "Doppler residual RMS: 0.052 m/s",
+            "Ranges: 14 fused, 2 refused", "Range residual RMS: 1.31 m",
+            "Dopplers: 15 fused", "Doppler residual RMS: 0.052 m/s",
             "Position: ±0.84 m", "Velocity: ±0.052 m/s", "Heading: ±1.2°",
         ])
     }
@@ -70,7 +70,7 @@ final class GnssReadoutTests: XCTestCase {
     func testAnUnsetHeadingAndNoResidualsAreSaid() {
         let rows = navRows(nav(flags: RawNavStatus.flagRunning | RawNavStatus.flagAided
                                    | RawNavStatus.flagHeadingUnset, pr: nil, rr: nil))
-        XCTAssertEqual(rows[2], "Range residual RMS: none fused")
+        XCTAssertEqual(rows[1], "Range residual RMS: none fused")
         XCTAssertEqual(rows[3], "Doppler residual RMS: none fused")
         XCTAssertEqual(rows.last, "Heading: not set yet")
     }
