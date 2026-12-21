@@ -5787,7 +5787,7 @@ static void startRawShadow()
     gnss_raw::applyPx1105rFlightProfile(rx);
 #if TR_RAW_L5_PR
     // and its L5-band codes fused as their own band's beside the L1 band's
-    // (config.h; off by default, unmeasured on this receiver)
+    // (config.h; on with TR_RAW_L5, unmeasured on this receiver)
     RAW_NAV_WHEN(RAW_IS_PX)
     {
         gnss_raw::enableL5Ranges(rx.sig_l5);
@@ -5805,9 +5805,9 @@ static void startRawShadow()
     // overrides below as on the mosaic's
     gnss_raw::applySdrFlightProfile(rx);
 #if TR_RAW_SDR_L5_PR
-    // and its L5-band codes fused as their own band's (config.h; off by
-    // default): the stage's L5CodeBias takes the board's delay between its
-    // bands off each
+    // and its L5-band codes fused as their own band's (config.h; on with
+    // TR_RAW_SDR_L5): the stage's L5CodeBias takes the board's delay between
+    // its bands off each
     gnss_raw::enableL5Ranges(rx.sig_l5);
     ESP_LOGI(TAG, "[RAWGNSS] gnss-sdr-dev: the L5 band's codes fused as their own band's (TR_RAW_SDR_L5_PR)");
 #endif

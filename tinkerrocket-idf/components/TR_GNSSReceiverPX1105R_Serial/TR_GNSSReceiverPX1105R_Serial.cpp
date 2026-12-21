@@ -22,7 +22,7 @@
 #ifndef TR_RAW_GLONASS
 #define TR_RAW_GLONASS 0
 #endif
-// The L5 band (TR_RAW_L5: flight_computer/CMakeLists.txt and main/config.h, off unless set): the 0xE5's GPS L5,
+// The L5 band (TR_RAW_L5: flight_computer/CMakeLists.txt and main/config.h; the build sets it, on since 2026-12-21): the 0xE5's GPS L5,
 // Galileo E5a and BeiDou B2a cells handed over beside the L1 band's (Px1105rRawEpoch.h l5), each L5-band code
 // moved onto its satellite's L1-band one where that is gone (CodeBridge.h, its own block). Off, the image is as
 // before.
