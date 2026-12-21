@@ -52,6 +52,13 @@ typedef struct {
     double sqrt_a, e, i0, omega0, omega, m0, delta_n, idot, omega_dot;  /* rad, rad/s */
     double cuc, cus, crc, crs, cic, cis;
     double af0, af1, af2, tgd;  /* tgd: GPS TGD; Galileo BGD(E1,E5b); BeiDou the B1C group delay */
+    /* BeiDou B-CNAV1's rates (BDS-SIS-ICD-B1C 1.0, 7.2.3; 0 for every LNAV-shaped set, D1's among them): the
+     * semi-major axis's (m/s; sqrt_a is A0's, at toe) and the mean motion difference's (rad/s^2). And whether
+     * the set has them: RTCM 1042 has no field for either, so a B-CNAV1 set read from one is without them
+     * (rates 0) until the board's own message brings them (RtcmEphemeris.h decodeBdsRates), and its orbit
+     * is metres off within the set's hours. */
+    double adot, delta_n_dot;
+    int rates;
     /* GLONASS only (above): the state at tb, PZ-90.11, m, m/s, m/s^2, and the frequency number (-7..+6) */
     double glo_pos[3], glo_vel[3], glo_acc[3];
     int glo_k;

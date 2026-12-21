@@ -738,7 +738,7 @@ def extract_sdr(args):
         # issue wins: the same bytes again are skipped)
         seen = set()
         for _tu32, f in frames:
-            if XR.message_type(f) in SDR_EPH and f not in seen:
+            if XR.sdr_nav_frame(f) and f not in seen:   # (a BeiDou one's rates frame too, behind its 1042)
                 seen.add(f)
                 events.append((t0 - 1, -1, f"R {t0 - 1} {bytes(f).hex()} preload"))
                 n_nav += 1

@@ -254,7 +254,8 @@ int RawMeasBuilder::satSlotLite(const gps_eph_t& e, int sys, int prn, double t_s
     if (slot >= 0)
     {
         SatState& c = cache_[slot];
-        if (kept && ((c.iode == e.iode && c.toe == e.toe && gps_time_diff(t_sv, lite_[slot].t_next) < 0.0)
+        if (kept && ((c.iode == e.iode && c.toe == e.toe && c.rates == (e.rates != 0)
+                      && gps_time_diff(t_sv, lite_[slot].t_next) < 0.0)
                      || (lite_spread_ && lite_solved_ + lite_reserved_ >= cfg_.lite_solves)))
         {
             c.used = cache_tick_;
@@ -290,6 +291,7 @@ int RawMeasBuilder::satSlotLite(const gps_eph_t& e, int sys, int prn, double t_s
     c.valid = true;
     c.iode = e.iode;
     c.toe = e.toe;
+    c.rates = e.rates != 0;
     c.t_ref = t_tx;
     for (int k = 0; k < 3; ++k)
     {
@@ -512,7 +514,10 @@ int RawMeasBuilder::nextLite(const RawEpoch& ep, const EphemerisStore& eph, cons
         // false: read for the transmit time alone (GnssSignalProfile::pr_fused); an L5-band code moved onto
         // the L1 band's as that band's
         const bool moved = b == 1 && o.pr_l1;
-        m.has_pr = moved ? sig_atm.pr_fused : sig.pr_fused;
+        const GnssSignalProfile& sig_pr = moved ? sig_atm : sig;
+        // ... and where the signal needs its ephemeris's rates, only by an orbit solved with them (c's: the
+        // rates come after the ephemeris, and a kept orbit may be from before)
+        m.has_pr = sig_pr.pr_fused && (!sig_pr.pr_needs_eph_rates || c.rates);
         m.pr = o.pr_m + corr;
         m.has_rr = o.has_rate && !(o.cn0_dbhz < sig.cn0_min_rr);
         m.rr = m.has_rr ? o.rate_mps + GNSS_C * c.clk_rate - trop_rate : 0.0;

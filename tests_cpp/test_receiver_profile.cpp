@@ -43,6 +43,7 @@ void expectSameSignal(const GnssSignalProfile& a, const GnssSignalProfile& b)
     EXPECT_EQ(a.phase_sigma45_m, b.phase_sigma45_m);
     EXPECT_EQ(a.half_cycle_unflagged, b.half_cycle_unflagged);
     EXPECT_EQ(a.pr_fused, b.pr_fused);
+    EXPECT_EQ(a.pr_needs_eph_rates, b.pr_needs_eph_rates);
     EXPECT_EQ(a.rr_sigma_scale, b.rr_sigma_scale);
 }
 
@@ -638,7 +639,9 @@ TEST(ReceiverProfile, TheSdrDevV0Profile)
     EXPECT_EQ(gnss_raw::profileFor(gnss_raw::kRxSdrDev).type, gnss_raw::kRxSdrDev);
     // BeiDou's B1C pilot on L1's carrier, every system on L1; the pilots flag
     // their half cycles; the mosaic's 25 dB-Hz floors (review, 2026-11-12);
-    // BeiDou's pseudoranges not fused (RTCM 1042 has no Adot for B1C's orbit)
+    // BeiDou's pseudoranges fused, but only by an ephemeris that has its
+    // B-CNAV1 rates (RTCM 1042 has no Adot for B1C's orbit: the board's 4001
+    // sub-type 9 brings it) -- a rule no other receiver's profile has
     for (int k = 0; k < gnss_raw::kProfileSys; ++k)
     {
         SCOPED_TRACE(testing::Message() << "sys " << k);
@@ -647,8 +650,15 @@ TEST(ReceiverProfile, TheSdrDevV0Profile)
         EXPECT_EQ(p.sig[k].cn0_min_rr, 25.0f);
         EXPECT_EQ(p.sig[k].cn0_min_pr, m.sig[k].cn0_min_pr);
         EXPECT_EQ(p.sig[k].cn0_min_rr, m.sig[k].cn0_min_rr);
-        EXPECT_EQ(p.sig[k].pr_fused, k != GNSS_SYS_BDS);
-        EXPECT_TRUE(m.sig[k].pr_fused);   // the mosaic's (and every other profile's) fused
+        EXPECT_TRUE(p.sig[k].pr_fused);
+        EXPECT_EQ(p.sig[k].pr_needs_eph_rates, k == GNSS_SYS_BDS);
+        EXPECT_TRUE(m.sig[k].pr_fused);   // the mosaic's (and every other profile's) fused, whatever its ephemeris
+        for (const GnssReceiverProfile& o : {gnss_raw::lc86gProfile(), m, gnss_raw::px1105rProfile()})
+        {
+            EXPECT_FALSE(o.sig[k].pr_needs_eph_rates) << o.name;
+            EXPECT_FALSE(o.sig_l5[k].pr_needs_eph_rates) << o.name;
+        }
+        EXPECT_FALSE(p.sig_l5[k].pr_needs_eph_rates);   // (its L5-band code is not fused at all)
     }
     EXPECT_FALSE(p.sig[GNSS_SYS_GAL].half_cycle_unflagged);
     EXPECT_FALSE(p.sig[GNSS_SYS_BDS].half_cycle_unflagged);

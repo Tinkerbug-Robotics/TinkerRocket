@@ -1286,13 +1286,17 @@ TEST(RawGnssMeasStageV9, TheStoreKeepsTheBeetlesSizeByDefault)
 {
     // TR_EPH_CAPACITY is the mosaic build's alone (128); every other build,
     // the Beetle's among them, keeps the pool it had.
+    // Beside it only the BeiDou rates that wait for their ephemeris
+    // (addBdsRates: kPendingRates of them, under a kilobyte).
     struct Before
     {
         gps_eph_t pool[64];
         size_t    used;
     };
     static_assert(EphemerisStore::kCapacity == 64, "the default store holds 64");
-    static_assert(sizeof(EphemerisStore) == sizeof(Before), "the default store's size is unchanged");
+    static_assert(sizeof(EphemerisStore) >= sizeof(Before)
+                      && sizeof(EphemerisStore) - sizeof(Before) <= 64u * EphemerisStore::kPendingRates,
+                  "the default store's pool is unchanged");
     EphemerisStore store;
     EXPECT_EQ(store.size(), 0u);
 }
@@ -1488,4 +1492,83 @@ TEST(RawGnssMeasStageV9, AnEpochBuiltAboveTheFloorSaysWhatABuildAtTheFloorWouldH
     ASSERT_TRUE(small.offer(few.e, nav, ba));
     EXPECT_EQ(ba.n, few.e.epoch.n);
     EXPECT_EQ(ba.floor_trim, 0);
+}
+
+// ---- the gnss-sdr-dev board's BeiDou rates (4001 sub-type 9), behind each 1042 on the ephemeris path
+
+namespace
+{
+
+// The board's message for a decoded 1042's ephemeris (RtcmEphemeris.h decodeBdsRates' layout), as a payload.
+std::vector<uint8_t> bdsRatesPayload(const gps_eph_t& e, int iode_high, int32_t adot_lsb, int32_t dndot_lsb)
+{
+    std::vector<uint8_t> p(14, 0);
+    size_t pos = 0;
+    auto put = [&](uint32_t v, int bits) {
+        for (int k = bits - 1; k >= 0; --k, ++pos)
+            if ((v >> k) & 1u)
+                p[pos >> 3] |= static_cast<uint8_t>(0x80u >> (pos & 7));
+    };
+    put(4001, 12);
+    put(9, 4);
+    put(static_cast<uint32_t>(e.prn), 6);
+    put(static_cast<uint32_t>(e.week - 1356), 13);
+    put(static_cast<uint32_t>(e.toe / 8.0), 17);
+    put(static_cast<uint32_t>(e.iode | (iode_high << 5)), 8);
+    put(static_cast<uint32_t>(adot_lsb) & 0x1FFFFFFu, 25);
+    put(static_cast<uint32_t>(dndot_lsb) & 0x7FFFFFu, 23);
+    return p;
+}
+
+}  // namespace
+
+TEST(RawGnssStageV9, ABeidouEphemerissRatesReachItThroughTheEphemerisPath)
+{
+    RawGnssMeasStage st;
+    std::vector<gps_eph_t> bds;
+    for (int i = 0; i < kGoldenRmEphN; ++i)
+    {
+        const GoldenPayload& p = kGoldenRmEph[i];
+        gps_eph_t e;
+        ASSERT_TRUE(gnss_raw::decodeEphemeris(p.bytes, static_cast<size_t>(p.len),
+                                              RawGnssMeasStage::Config{}.default_week, e));
+        ASSERT_TRUE(st.onEphemeris(p.bytes, static_cast<size_t>(p.len)));
+        if (e.sys == GNSS_SYS_BDS)
+            bds.push_back(e);
+    }
+    ASSERT_GE(bds.size(), 1u);
+    const uint32_t added = st.stats().eph_added;
+    EXPECT_EQ(st.stats().eph_rates, 0u);
+    for (const gps_eph_t& e : bds)
+        EXPECT_EQ(st.ephemerides().select(GNSS_SYS_BDS, e.prn, e.toe)->rates, 0);
+
+    // another satellite's, and another issue's of this one: taken (they wait for theirs), and not this one's
+    gps_eph_t other = bds[0];
+    other.prn += 1;
+    const auto po = bdsRatesPayload(other, 5, 77, 77);
+    ASSERT_TRUE(st.onEphemeris(po.data(), po.size()));
+    other = bds[0];
+    other.toe += 3600.0;
+    const auto pn = bdsRatesPayload(other, 5, 77, 77);
+    ASSERT_TRUE(st.onEphemeris(pn.data(), pn.size()));
+    EXPECT_EQ(st.stats().eph_rates, 0u);
+    EXPECT_EQ(st.ephemerides().select(GNSS_SYS_BDS, bds[0].prn, bds[0].toe)->rates, 0);
+    // its own: its ephemeris has them, and nothing else is counted
+    const auto p0 = bdsRatesPayload(bds[0], 5, -5243, 500);
+    ASSERT_TRUE(st.onEphemeris(p0.data(), p0.size()));
+    EXPECT_EQ(st.stats().eph_rates, 1u);
+    EXPECT_EQ(st.stats().eph_added, added);
+    EXPECT_EQ(st.stats().eph_bad, 0u);
+    const gps_eph_t* h = st.ephemerides().select(GNSS_SYS_BDS, bds[0].prn, bds[0].toe);
+    ASSERT_NE(h, nullptr);
+    EXPECT_EQ(h->rates, 1);
+    EXPECT_EQ(h->adot, -5243 * 0x1p-21);
+    EXPECT_EQ(h->delta_n_dot, 500 * GPS_PI_ICD * 0x1p-57);
+    // its repeat (every 30 s) is taken and counts nothing
+    ASSERT_TRUE(st.onEphemeris(p0.data(), p0.size()));
+    EXPECT_EQ(st.stats().eph_rates, 1u);
+    // one cut short is not its message, nor an ephemeris: bad, as any payload that does not decode
+    EXPECT_FALSE(st.onEphemeris(p0.data(), p0.size() - 1));
+    EXPECT_EQ(st.stats().eph_bad, 1u);
+    EXPECT_EQ(st.ephemerides().size(), static_cast<size_t>(kGoldenRmEphN));
 }

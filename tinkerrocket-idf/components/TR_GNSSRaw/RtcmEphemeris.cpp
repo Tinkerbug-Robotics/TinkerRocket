@@ -192,4 +192,22 @@ bool decodeEphemeris(const uint8_t* payload, size_t len, int near_gps_week, gps_
     return true;
 }
 
+bool decodeBdsRates(const uint8_t* payload, size_t len, BdsRates& out)
+{
+    if (rtcmMessageType(payload, len) != kTrMessageNumber || len * 8 < 112 || getbitu(payload, 12, 4) != kTrBdsRates)
+        return false;
+    Reader r{payload, 16};
+    BdsRates b;
+    b.prn = static_cast<int>(r.u(6));
+    if (b.prn <= 5 || b.prn >= 59)
+        return false;                                      // GEO: as decode1042
+    b.week = static_cast<int>(r.u(13)) + 1356;
+    b.toe = r.u(17) * 8.0;
+    b.iode = static_cast<int>(r.u(8));
+    b.adot = r.s(25) * P2(-21);
+    b.delta_n_dot = r.s(23) * P2(-57) * SC;
+    out = b;
+    return true;
+}
+
 }  // namespace gnss_raw

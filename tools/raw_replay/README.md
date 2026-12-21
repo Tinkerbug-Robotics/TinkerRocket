@@ -828,7 +828,9 @@ repeats each every 30 s; a log's first seconds would have none). Use `raw_replay
 mosaic-only image).
 
 What `--receiver sdr` sets: `sdrDevProfile()` (ReceiverProfile.h: the mosaic's shape, BeiDou's B1C pilot on L1's
-carrier, 100 Hz epochs fused at 10 Hz, the Doppler from the bench), then everything `--receiver mosaic` sets for the
+carrier and its pseudorange fused only by an ephemeris that has its B-CNAV1 rates
+([below](#beidous-pseudoranges-the-boards-4001-sub-type-9-bds_rates_injectpy)), 100 Hz epochs fused at 10 Hz, the
+Doppler from the bench), then everything `--receiver mosaic` sets for the
 image (its flight profile, its flight safeguards, the firmware's heading defaults, the 30 ms hand-over, the restore
 sigmas) except the carrier wind-up's k, which is the Goblin helix's: 0 here. Each frame goes through
 `SdrRawEpoch.h` (the firmware's own, as the driver would run it): an epoch is made whole by its 4001, the board's
@@ -916,6 +918,45 @@ What is known, 2026-12-18:
   back and 0.04 m/s apart at the end.
 - **Not measured:** the lag through a burn, a flight with the bands held through it, and the P4's time for an
   epoch of up to twice the rows.
+
+### BeiDou's pseudoranges (the board's 4001 sub-type 9, `bds_rates_inject.py`)
+
+The board's B1C ephemerides are B-CNAV1 sets, sent as RTCM 1042, which has no field for the semi-major axis's rate
+(Adot) or the mean motion difference's (delta-n dot): an orbit built from the 1042 alone is up to ~18 m off in range
+within the set's two hours, so until 2026-12-20 the profile fused no BeiDou pseudorange (9 ranges for 24 Dopplers on
+the app's GNSS page that day). Since then the board sends the two behind each BeiDou 1042 in its own message (4001
+sub-type 9, 20 bytes: `RtcmEphemeris.h` `decodeBdsRates`), the store pairs them with their ephemeris by PRN, toe and
+the IODE's low 5 bits in either order (`EphemerisStore::addBdsRates`), `gnss/eph.c` places the satellite with them
+(A = A0 + Adot tk, n = n0 + delta-n + delta-n dot tk / 2), and the profile fuses a BeiDou pseudorange only where the
+orbit it is built by was solved with them (`GnssSignalProfile::pr_needs_eph_rates`). A board from before sends
+none: its BeiDou ranges stay out as they were, its Dopplers fused as they were. The replay hands the frames on as it
+does the ephemerides, a log's preloaded ones too, and its summary counts them ("N BeiDou rates frames (M
+ephemerides given theirs)").
+
+A recording from an older board has no such frame. `bds_rates_inject.py IN.rtcm3 OUT.rtcm3 --zero` writes it again
+with the frame the newer board would have sent behind each 1042, the rates 0: right for the RF rig, whose SignalSim
+files are made from a RINEX 3 navigation file (B-CNAV1 sets from its D1 records, which have none). For a recording
+under the sky, `--rinex NAV` takes them from a RINEX 4 navigation file's CNV1 records (each 1042 matched to its
+record by toe, IODE and semi-major axis); that path has not been run on a real file yet.
+
+What is known, 2026-12-20, from the rig's recordings of 2026-11-09 (GPS, Galileo and BeiDou, 8 BeiDou sets each;
+`--zero`), the same recording replayed without and with the frames, the innovations of the ranges fused (the
+replay's `--diag-from-s`, from T+60 s of the static file, T-60 to T+110 s of the flight):
+
+| recording | | ranges fused | mean, m | spread (1-sigma), m | 95 % under, m |
+|---|---|---|---|---|---|
+| `static2` (200 s, still) | GPS | 1,543 | -2.55 | 1.09 | 4.37 |
+| | Galileo | 151 | -3.55 | 3.47 | 13.80 |
+| | BeiDou | 385 (0 without) | -3.37 | 2.06 | 6.32 |
+| `hot3` (the hotshot flight) | GPS | 1,990 | -2.57 | 2.71 | 6.68 |
+| | Galileo | 292 | -2.39 | 2.60 | 6.17 |
+| | BeiDou | 438 (0 without) | -3.07 | 2.50 | 6.71 |
+
+Against the rig's truth (`score_sdr_rig.py`, median/95 %/largest): the static file's horizontal position 0.3/1.2/1.8
+m for 0.3/1.4/2.5 without, its velocity 0.01/0.03/0.06 m/s for 0.02/0.05/0.12, vertical position 1.8/1.9/2.2 m for
+1.8/1.8/2.0; the flight within 0.1 m and 0.02 m/s of the run without in every phase (its coast heading 0.18/0.24/0.26
+deg for 0.12/0.19/0.20). **Not measured:** sets whose rates are not 0, which only the sky sends (the orbit with them
+is held to the ICD's algorithm in `tests_cpp/test_gnss_raw.cpp`); a recording from a board that sends the frame.
 
 ### An RF-rig run (`sdr_rig_events.py`, `score_sdr_rig.py`)
 

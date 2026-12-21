@@ -234,6 +234,11 @@ TEST(SdrRtcmMessages, NumbersAndSubTypes)
         epochs++;
     }
     EXPECT_EQ(epochs, kSdrStreamEpochs);
+    // a BeiDou ephemeris's rates, as the board's encoder frames them (tests_cpp/test_gnss_raw.cpp decodes it)
+    const uint8_t rates[] = {0xD3, 0x00, 0x0E, 0xFA, 0x19, 0x6C, 0x87, 0xAA, 0x8C, 0x0A,
+                             0x7F, 0xF0, 0xEE, 0x00, 0x0D, 0x43, 0x10, 0x3D, 0xC9, 0xB5};
+    EXPECT_EQ(messageNumber(rates, sizeof(rates)), kTrMessage);
+    EXPECT_EQ(trSubType(rates, sizeof(rates)), sdr_rtcm::kTrBdsRates);
     EXPECT_EQ(messageNumber(nullptr, 0), 0);
     const uint8_t tiny[6] = {0xD3, 0, 0, 0, 0, 0};
     EXPECT_EQ(messageNumber(tiny, sizeof(tiny)), 0);

@@ -69,7 +69,7 @@ const RawMeasBuilder::SatState& RawMeasBuilder::satState(const gps_eph_t& e, int
         SatState& c = cache_[i];
         if (c.valid && c.sys == sys && c.prn == prn)
         {
-            if (c.iode == e.iode && c.toe == e.toe && cfg_.sat_refresh_s > 0.0
+            if (c.iode == e.iode && c.toe == e.toe && c.rates == (e.rates != 0) && cfg_.sat_refresh_s > 0.0
                 && std::fabs(gps_time_diff(t_sv, c.t_ref)) <= cfg_.sat_refresh_s)
             {
                 c.used = cache_tick_;
@@ -104,6 +104,7 @@ const RawMeasBuilder::SatState& RawMeasBuilder::satState(const gps_eph_t& e, int
     c.valid = true;
     c.iode = e.iode;
     c.toe = e.toe;
+    c.rates = e.rates != 0;
     c.t_ref = t_tx;
     for (int k = 0; k < 3; ++k)
     {
@@ -244,7 +245,10 @@ int RawMeasBuilder::next(const RawEpoch& ep, const EphemerisStore& eph, RawMeas*
         }
         // false: read for the transmit time alone (GnssSignalProfile::pr_fused); an L5-band code moved onto
         // the L1 band's as that band's
-        m.has_pr = moved ? sig_atm.pr_fused : sig.pr_fused;
+        const GnssSignalProfile& sig_pr = moved ? sig_atm : sig;
+        // ... and where the signal needs its ephemeris's rates, only by an orbit solved with them (c's: the
+        // rates come after the ephemeris, and a kept orbit may be from before)
+        m.has_pr = sig_pr.pr_fused && (!sig_pr.pr_needs_eph_rates || c.rates);
         m.pr = o.pr_m + corr;
         m.has_rr = o.has_rate && !(o.cn0_dbhz < sig.cn0_min_rr);
         m.rr = m.has_rr ? o.rate_mps + GNSS_C * c.clk_rate - trop_rate : 0.0;

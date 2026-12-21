@@ -291,7 +291,7 @@ def build(a):
         ready = int(mcu_us(fs)) + int(round((a.delay_ms * 1e-3 + cum * byte_s) * 1e6))
         if poll_us > 0:
             ready = poll_phase + -(-(ready - poll_phase) // poll_us) * poll_us
-        if XR.message_type(f) in SDR_EPH and fs < 0:
+        if XR.sdr_nav_frame(f) and fs < 0:
             ready = int(mcu_us(0.0))
         ev.append((ready, 5, f"R {ready} {f.hex()}"))
         n_r += 1
