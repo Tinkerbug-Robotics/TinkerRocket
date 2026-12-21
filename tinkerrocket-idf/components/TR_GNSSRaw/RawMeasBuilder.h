@@ -156,6 +156,10 @@ public:
         double bridge_sigma_m  = 3.0;     // a moved L5-band code's correlated sigma more, in quadrature: what its
                                           //   satellite's L5-minus-L1 code moves between the move's fit and the
                                           //   epoch (RF rig, 2026-11-24: 2-5 m pad to flight)
+        // An L5-band code fused as its own band's (a sig_l5 entry's pr_fused, RawMeasBuilder.cpp ownCode) needs
+        // an ionosphere model: the band's 1.79 of the L1 band's delay left in differs by satellite, metres of
+        // it. true lifts that, for a sky that has no ionosphere (a signal simulator's): never a real one's
+        bool   own_code_without_iono = false;
         const GnssSignalProfile& signal(int sys, int band) const
         {
             return band == kBandL5 ? sig_l5[sys] : sig[sys];
@@ -395,6 +399,9 @@ private:
     void atmoLite(const GnssSignalProfile& sig, const double rs[3], const double vs[3], double tow, LiteSat& a);
     void zenithLite();
     double tropoRateZenith() const;
+    // an L5-band code as its own band's: corr made that band's (RawMeasBuilder.cpp)
+    bool ownCode(const gps_eph_t& e, const GnssSignalProfile& sig, const GnssSignalProfile& sig_atm, double iono,
+                 double& corr) const;
     void beginLite(const RawEpoch& ep, bool spread);
 
     Config     cfg_;

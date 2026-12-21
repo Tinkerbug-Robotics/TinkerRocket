@@ -16,7 +16,8 @@ void EphemerisStore::clear()
     pending_next_ = 0;
 }
 
-bool EphemerisStore::addBdsRates(int prn, int week, double toe, int iode, double adot, double delta_n_dot)
+bool EphemerisStore::addBdsRates(int prn, int week, double toe, int iode, double adot, double delta_n_dot,
+                                 bool has_tgd5, double tgd5)
 {
     Rates r;
     r.used = true;
@@ -26,6 +27,8 @@ bool EphemerisStore::addBdsRates(int prn, int week, double toe, int iode, double
     r.toe = toe;
     r.adot = adot;
     r.delta_n_dot = delta_n_dot;
+    r.has_tgd5 = has_tgd5;
+    r.tgd5 = tgd5;
     for (size_t i = 0; i < used_; ++i)
     {
         if (!r.of(pool_[i]))

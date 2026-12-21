@@ -110,7 +110,9 @@ bool decode1046(const uint8_t* p, gps_eph_t& e)
     e.crc = r.s(16) * P2(-5);                              // DF309
     e.omega = r.s(32) * P2(-31) * SC;                      // DF310
     e.omega_dot = r.s(24) * P2(-43) * SC;                  // DF311
-    r.skip(10);                                            // DF312 BGD(E1,E5a)
+    const int32_t bgd5 = r.s(10);                          // DF312 BGD(E1,E5a); 0 = none (the board's rule)
+    e.tgd5 = bgd5 * P2(-32);
+    e.has_tgd5 = bgd5 != 0;
     e.tgd = r.s(10) * P2(-32);                             // DF313 BGD(E1,E5b), the I/NAV clock's
     r.skip(2 + 1);                                         // DF316 E5b health, DF317 E5b validity
     const uint32_t hs = r.u(2);                            // DF287 E1-B signal health
@@ -152,7 +154,9 @@ bool decode1042(const uint8_t* p, gps_eph_t& e)
     e.omega = r.s(32) * P2(-31) * SC;                      // DF511
     e.omega_dot = r.s(24) * P2(-43) * SC;                  // DF512
     e.tgd = r.s(10) * 1e-10;                               // DF513 TGD1, B1I
-    r.skip(10);                                            // DF514 TGD2
+    const int32_t tgd2 = r.s(10);                          // DF514 TGD2: the gnss-sdr-dev board's T_GDB2ap,
+    e.tgd5 = tgd2 * 1e-10;                                 //   0 = none (RtcmEphemeris.h)
+    e.has_tgd5 = tgd2 != 0;
     e.health = static_cast<int>(r.u(1));                   // DF515 SatH1
     return true;
 }
@@ -206,6 +210,12 @@ bool decodeBdsRates(const uint8_t* payload, size_t len, BdsRates& out)
     b.iode = static_cast<int>(r.u(8));
     b.adot = r.s(25) * P2(-21);
     b.delta_n_dot = r.s(23) * P2(-57) * SC;
+    if (len * 8 >= 128 && r.u(1) != 0)                     // the frame's second half (2026-12-21)
+    {
+        r.skip(3);
+        b.has_tgd5 = true;
+        b.tgd5 = r.s(12) * P2(-34);
+    }
     out = b;
     return true;
 }

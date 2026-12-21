@@ -584,6 +584,24 @@ static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
 #if defined(TR_RAW_L5) && TR_RAW_L5 && !TR_RAW_NAV_PX1105R
 #error "TR_RAW_L5 needs the PX1105R's raw-GNSS filter (TR_RAW_NAV_PX1105R=1): only its driver hands the L5 band over"
 #endif
+// The PX1105R's L5-band codes fused as their own band's pseudoranges
+// (2026-12-21; gnss repo docs/l5-range-fusion-plan.md): the rows the
+// gnss-sdr-dev board's TR_RAW_SDR_L5_PR builds, below. OFF until the owner
+// turns it on: -DTR_RAW_L5_PR=1, with TR_RAW_L5=1. A GPS L5 or Galileo E5a
+// code whose satellite has its L1-band code too is corrected as its own
+// band's and fused beside it, the receiver's delay between its bands (it
+// moves from one power-up to the next: CodeBridge.h) measured from those
+// pairs and taken off (L5CodeBias.h). Where the L1-band code is gone the
+// bridge moves the L5-band one onto it, as before. BeiDou B2a is not fused:
+// its group delay comes in no message this receiver forwards. The noise
+// numbers are the gnss-sdr-dev board's (ReceiverProfile.h enableL5Ranges):
+// UNMEASURED on this receiver, never replayed on its data, never flown.
+#ifndef TR_RAW_L5_PR
+#define TR_RAW_L5_PR 0
+#endif
+#if TR_RAW_L5_PR && !(defined(TR_RAW_L5) && TR_RAW_L5)
+#error "TR_RAW_L5_PR needs the PX1105R's L5 band handed over (TR_RAW_L5=1)"
+#endif
 // The L5 band's Dopplers from the gnss-sdr-dev board (2026-12-18, #2092): its
 // GPS L5, Galileo E5a and BeiDou B2a cells handed over with their Dopplers
 // beside the L1 band's (SdrRawEpoch.h l5_rates), each satellite's L5-band
@@ -612,6 +630,26 @@ static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
 #endif
 #if TR_RAW_SDR_L5 && !TR_RAW_NAV_SDR
 #error "TR_RAW_SDR_L5 needs the gnss-sdr-dev board's raw-GNSS filter (TR_RAW_NAV_SDR=1): only its driver hands those Dopplers over"
+#endif
+// The L5 band's codes from the gnss-sdr-dev board, fused as their own band's
+// pseudoranges (2026-12-21; gnss repo docs/l5-range-fusion-plan.md, level B).
+// OFF until the owner turns it on: -DTR_RAW_SDR_L5_PR=1. With it the
+// board's profile takes ReceiverProfile.h's enableL5Ranges: a GPS L5,
+// Galileo E5a or BeiDou B2a code is corrected as that band's (the ionosphere
+// at its carrier, the satellite's own group delay between the bands), the
+// board's delay between its bands is measured from the satellites with both
+// codes and taken off (L5CodeBias.h, in the measurement stage), and the row
+// goes to the filter as a pseudorange: its 19 states are what they were.
+// Needs TR_RAW_SDR_L5 (the L5 band's cells handed over at all) and an
+// ionosphere model in the filter: without one no L5-band code is fused.
+// What is known (tools/raw_replay/README.md, "The L5 band's codes"): four
+// sky recordings and two RF-rig flights replayed; never flown, never run on
+// the P4.
+#ifndef TR_RAW_SDR_L5_PR
+#define TR_RAW_SDR_L5_PR 0
+#endif
+#if TR_RAW_SDR_L5_PR && !TR_RAW_SDR_L5
+#error "TR_RAW_SDR_L5_PR needs the L5 band's cells from the gnss-sdr-dev board (TR_RAW_SDR_L5=1)"
 #endif
 
 #ifndef TR_RAW_MULTIBAND

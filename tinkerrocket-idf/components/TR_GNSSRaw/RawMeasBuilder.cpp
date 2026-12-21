@@ -118,6 +118,34 @@ const RawMeasBuilder::SatState& RawMeasBuilder::satState(const gps_eph_t& e, int
     return c;
 }
 
+// An L5-band code as its own band's (GnssSignalProfile::pr_fused on a sig_l5 entry): whether it can be, and then
+// corr (the L1 band's so far: the satellite clock less that band's group delay, the atmosphere at sig_atm's
+// carrier, of which iono is the ionosphere) made this band's --
+//   - the ionosphere at this carrier: (f_atm / f)^2 of the L1 band's, 1.79 of it for L5 against L1;
+//   - the satellite's own delay between the bands, where its message gives it (gps_eph_gd5): this code is that
+//     much longer than the one the clock is for. Without it, only a signal that does not need it (GPS).
+// Not without a receiver position and an ionosphere model: the band's ionosphere left in would be told from
+// the receiver's delay between the bands by nothing (L5CodeBias takes the pairs' mean for that delay).
+bool RawMeasBuilder::ownCode(const gps_eph_t& e, const GnssSignalProfile& sig, const GnssSignalProfile& sig_atm,
+                             double iono, double& corr) const
+{
+    if (!have_pos_ || (!iono_.valid && !cfg_.own_code_without_iono))
+        return false;
+    double gd = 0.0;
+    if (gps_eph_gd5(&e, &gd) != 0)
+        corr -= GNSS_C * gd;
+    else if (sig.pr_needs_gd5)
+        return false;
+    // (with no model the Klobuchar floor is what both bands' codes lost, 5 ns at the zenith: nothing of it is
+    // scaled to this band, in a sky that has no ionosphere: Config::own_code_without_iono)
+    if (iono_.valid)
+    {
+        const double f = sig_atm.carrier_hz / sig.carrier_hz;
+        corr -= (f * f - 1.0) * iono;
+    }
+    return true;
+}
+
 void RawMeasBuilder::markRelock(int sys, int prn, double tow)
 {
     if (sys < 0 || sys >= kSys || prn < 0 || prn >= kPrn)
@@ -199,6 +227,8 @@ int RawMeasBuilder::next(const RawEpoch& ep, const EphemerisStore& eph, RawMeas*
         // L1 band's (RawObs::pr_l1)
         const GnssSignalProfile& sig_atm = cfg_.sig[o.sys];
         const bool moved = o.band == kBandL5 && o.pr_l1;
+        // ... or as its own band's code, where the profile fuses that (ownCode, RawMeasBuilder.h)
+        const bool own = o.band == kBandL5 && !moved && sig.pr_fused;
         // each ephemeris keeps its own system's time: BeiDou runs 14 s behind GPS
         const double to_sys = o.sys == GNSS_SYS_BDS ? kBdtMinusGpst : 0.0;
         const gps_eph_t* e = eph.select(o.sys, o.prn, ep.tow_s + to_sys);
@@ -249,6 +279,9 @@ int RawMeasBuilder::next(const RawEpoch& ep, const EphemerisStore& eph, RawMeas*
         // ... and where the signal needs its ephemeris's rates, only by an orbit solved with them (c's: the
         // rates come after the ephemeris, and a kept orbit may be from before)
         m.has_pr = sig_pr.pr_fused && (!sig_pr.pr_needs_eph_rates || c.rates);
+        m.pr_own = false;
+        if (own)
+            m.pr_own = m.has_pr = m.has_pr && ownCode(*e, sig, sig_atm, iono, corr);
         m.pr = o.pr_m + corr;
         m.has_rr = o.has_rate && !(o.cn0_dbhz < sig.cn0_min_rr);
         m.rr = m.has_rr ? o.rate_mps + GNSS_C * c.clk_rate - trop_rate : 0.0;
@@ -262,6 +295,8 @@ int RawMeasBuilder::next(const RawEpoch& ep, const EphemerisStore& eph, RawMeas*
         const double step_hz = ep.rr_unrounded ? 0.0 : cfg_.doppler_step_hz;
         const double s_rr = std::hypot(s_rr_w, lam * step_hz / std::sqrt(12.0));
         double s_corr = cn0Sigma(cfg_.pr_corr_a, cfg_.pr_corr_b, cn0) * cfg_.pr_corr_scale;
+        if (m.pr_own)
+            s_corr = std::hypot(s_corr * static_cast<double>(sig.pr_corr_scale), static_cast<double>(sig.pr_corr_add_m));
         const double age = relockAge(o.sys, o.prn, ep.tow_s, o.band);
         const double fresh = std::exp(-age / cfg_.relock_tau_s);
         if (cfg_.relock_sigma_m > 0.0)
@@ -272,6 +307,8 @@ int RawMeasBuilder::next(const RawEpoch& ep, const EphemerisStore& eph, RawMeas*
         const double s_rel = cfg_.rr_relock_sigma * fresh;
         const double s_rr2 = s_rr * cfg_.rr_scale;
         m.sigma_pr = static_cast<float>(cn0Sigma(cfg_.pr_white_a, cfg_.pr_white_b, cn0));
+        if (m.pr_own)
+            m.sigma_pr *= sig.pr_white_scale;
         m.sigma_pr_corr = static_cast<float>(s_corr);
         m.tau_pr = static_cast<float>(cfg_.pr_tau_s);
         m.sigma_rr = static_cast<float>(std::sqrt(s_rr2 * s_rr2 + s_dyn * s_dyn + s_rel * s_rel));
