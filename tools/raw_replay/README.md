@@ -963,9 +963,16 @@ What is known, 2026-12-21 (replays only: never run on the P4, never flown):
   velocity, attitude and horizontal position within 0.1 of what they were.
 - **Against it: the PX1105R capture's vertical got worse.** It has no barometer, so the vertical is GNSS's alone:
   scatter D 0.99 m to 1.51 m and the mean 1.3 m lower over 1050 s, the horizontal unchanged (N / E 0.53 / 0.12 to
-  0.52 / 0.12 m). An L5-band code carries 1.79 of the ionosphere, so what the broadcast model leaves in is larger
-  on these rows than on the L1 band's, and an ionosphere error is a vertical one. Taking the ionosphere from the
-  two bands themselves (the plan's level C) is what removes it; level B alone is not shown to be worth turning on.
+  0.52 / 0.12 m). The cause is not separated. Two things are larger on these rows than on the L1 band's: what the
+  broadcast ionosphere model leaves in (1.79 of it at this carrier), and GPS's satellite delays between the bands,
+  which LNAV does not carry (one satellite's pair stood 3.3 m from its group's, the rest within 1 m). Level B alone
+  is not shown to be worth turning on.
+- **The pairs do not give the ionosphere on these recordings** (the plan's level C, looked at with the pairs'
+  innovations): a satellite's mean L5 - L1 goes against its L1-band row's mean innovation (correlation -0.69,
+  -0.36 and -0.18 on three recordings), which is the L1-band code's own error showing in the pair, not an
+  ionosphere error (that would go with it). Taking each satellite's ionosphere from its pair makes the L1-band rows
+  worse: their per-satellite means 0.9 m rms to 2.2 m. One zenith error for the whole sky fitted to the pairs by
+  elevation comes out at -0.4 +- 1.7 m, +1.2 +- 1.2 m and +0.4 +- 1.1 m: not told from zero in 5 to 17 minutes.
 - **No ionosphere model, no L5-band range:** the 12-21 recording of 213 s in which the board sent no set fused
   none, as built.
 
