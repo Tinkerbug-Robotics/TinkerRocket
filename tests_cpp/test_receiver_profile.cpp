@@ -45,6 +45,10 @@ void expectSameSignal(const GnssSignalProfile& a, const GnssSignalProfile& b)
     EXPECT_EQ(a.pr_fused, b.pr_fused);
     EXPECT_EQ(a.pr_needs_eph_rates, b.pr_needs_eph_rates);
     EXPECT_EQ(a.rr_sigma_scale, b.rr_sigma_scale);
+    EXPECT_EQ(a.pr_needs_gd5, b.pr_needs_gd5);
+    EXPECT_EQ(a.pr_white_scale, b.pr_white_scale);
+    EXPECT_EQ(a.pr_corr_scale, b.pr_corr_scale);
+    EXPECT_EQ(a.pr_corr_add_m, b.pr_corr_add_m);
 }
 
 void expectSameBuilder(const RawMeasBuilder::Config& a, const RawMeasBuilder::Config& b)
@@ -60,6 +64,7 @@ void expectSameBuilder(const RawMeasBuilder::Config& a, const RawMeasBuilder::Co
         expectSameSignal(a.sig_l5[k], b.sig_l5[k]);
     }
     EXPECT_EQ(a.bridge_sigma_m, b.bridge_sigma_m);
+    EXPECT_EQ(a.own_code_without_iono, b.own_code_without_iono);
     EXPECT_EQ(a.pr_white_a, b.pr_white_a);
     EXPECT_EQ(a.pr_white_b, b.pr_white_b);
     EXPECT_EQ(a.pr_corr_a, b.pr_corr_a);
@@ -265,15 +270,21 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // level_heading_free. p0_abias 0.981 -> 0.1, pinned there: both are every
 // board's, the Beetle's too -- its four flight logs left the pad 0.5 to 3.2
 // deg off their own accelerometers.)
+// (2026-12-21: an L5-band code fused as its own band's -- GnssSignalProfile's
+// pr_needs_gd5 (in its padding), pr_white_scale, pr_corr_scale and
+// pr_corr_add_m, in expectSameSignal: 40 -> 48, and the ten signals each of
+// the builder's Config and the profile hold 80 more, the builder's own_code_without_iono 8; the shadow's Config grew
+// by the builder's alone. Nothing changes for a profile that fuses none
+// (sig_l5[].pr_fused false, every profile's as it stands).)
 static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 616,
+static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 704,
               "RawMeasBuilder::Config changed: add the field to expectSameBuilder, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 40,
+static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 48,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 856,
+static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 936,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2624,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2712,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 

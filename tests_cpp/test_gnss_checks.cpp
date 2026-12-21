@@ -250,6 +250,46 @@ TEST(SatJumpCheck, ACodeJumpIsFlaggedAndTheNextEpochIsCleanAgain)
     EXPECT_EQ(c.check(m2.data(), static_cast<int>(m2.size()), 1002.0, pad, flagged), 0);
 }
 
+// An L5-band code fused as its own band's (RawMeas::pr_own) is a second range of its satellite, checked against
+// the L1 band's where it is built (L5CodeBias.h): the check neither judges it nor keeps it, so the satellite's
+// L1-band code is judged against its own last epoch whatever its twin does.
+TEST(SatJumpCheck, AnOwnBandL5CodeIsNotJudgedNorKept)
+{
+    double pad[3];
+    geo_to_ecef(kLla[0], kLla[1], kLla[2], pad);
+    auto withTwins = [&](double clock, double twin_off) {
+        auto m = epochAt(pad, pad, clock);
+        const size_t n = m.size();
+        for (size_t i = 0; i < n; ++i)
+        {
+            RawMeas t = m[i];
+            t.band = gnss_raw::kBandL5;
+            t.pr_own = true;
+            t.pr += twin_off;
+            m.push_back(t);
+        }
+        return m;
+    };
+    SatJumpCheck c, ref;
+    bool flagged[RawEpoch::kMaxObs], flagged_ref[RawEpoch::kMaxObs];
+    const auto r0 = epochAt(pad, pad, 0.0), r1 = epochAt(pad, pad, 3.0);
+    auto m0 = withTwins(0.0, -50.0);
+    c.check(m0.data(), static_cast<int>(m0.size()), 1000.0, pad, flagged);
+    c.commit(m0.data(), static_cast<int>(m0.size()), 1000.0, pad);
+    ref.check(r0.data(), static_cast<int>(r0.size()), 1000.0, pad, flagged_ref);
+    ref.commit(r0.data(), static_cast<int>(r0.size()), 1000.0, pad);
+    // the twins' codes all step 40 m (the board's delay measured anew): nothing is flagged, nothing more judged
+    auto m1 = withTwins(3.0, -90.0);
+    EXPECT_EQ(c.check(m1.data(), static_cast<int>(m1.size()), 1001.0, pad, flagged), 0);
+    EXPECT_EQ(ref.check(r1.data(), static_cast<int>(r1.size()), 1001.0, pad, flagged_ref), 0);
+    EXPECT_EQ(c.summary().judged, ref.summary().judged);
+    EXPECT_EQ(c.summary().judged, static_cast<int>(r1.size()));
+    EXPECT_EQ(c.summary().clock_m, ref.summary().clock_m);
+    EXPECT_EQ(c.summary().worst_m, ref.summary().worst_m);
+    for (size_t i = 0; i < m1.size(); ++i)
+        EXPECT_FALSE(flagged[i]);
+}
+
 TEST(SatJumpCheck, JudgesNothingWithTooFewOrAGap)
 {
     double pad[3];

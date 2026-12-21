@@ -288,6 +288,197 @@ TEST(RawGnssMeas, AnL5BandSignalGivesItsDopplerAndOnlyAMovedCode)
     }
 }
 
+// An L5-band code fused as its own band's (a sig_l5 entry's pr_fused: ReceiverProfile.h enableL5Ranges), in the
+// full build and the cheaper one. It leaves the builder corrected as that band's, with the receiver's delay
+// between the bands still in it (RawMeas::pr_own; L5CodeBias takes that out):
+//   - the ionosphere at its carrier: (f1/f5)^2 - 1 of the L1 band's more comes off;
+//   - Galileo's satellite's own delay between the bands comes off too, and without it in the ephemeris the code
+//     is not fused; GPS's has none to take and is fused without;
+//   - a signal that needs its ephemeris's rates (BeiDou's, as its L1-band code) is not fused without them;
+//   - not without an ionosphere model, nor without a receiver position;
+//   - its noise is the band's: the profile's scales on the model's, and what no message corrects in quadrature.
+// The L1-band rows and every Doppler are the same with it on or off.
+TEST(RawGnssMeas, AnL5BandCodeIsFusedAsItsOwnBands)
+{
+    const auto eps = parseEpochs();
+    ASSERT_EQ(eps.size(), 2u);
+    const double gamma = (GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ) * (GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ);
+    double lat, lon, hgt;
+    ecef_to_geo(kGoldenRmRx, &lat, &lon, &hgt);
+    for (bool lite : {false, true})
+    {
+        SCOPED_TRACE(lite ? "the cheaper build" : "the full build");
+        // the golden epoch with an L5-band twin of one satellite a system (it has no BeiDou one with an
+        // ephemeris: GPS and Galileo), the code 50 m short (the board's delay)
+        RawEpoch ep = eps[1];
+        int at[3] = {-1, -1, -1};
+        for (int i = 0; i < ep.n; ++i)
+            if (ep.obs[i].sys <= GNSS_SYS_BDS && at[ep.obs[i].sys] < 0 && ep.obs[i].has_pr && ep.obs[i].has_rate)
+                at[ep.obs[i].sys] = i;
+        ASSERT_GE(at[GNSS_SYS_GPS], 0);
+        ASSERT_GE(at[GNSS_SYS_GAL], 0);
+        const int n1 = ep.n;
+        for (int s = 0; s <= GNSS_SYS_GAL; ++s)
+        {
+            gnss_raw::RawObs l5 = ep.obs[at[s]];
+            l5.band = gnss_raw::kBandL5;
+            l5.has_phase = false;
+            l5.pr_m -= 50.0;
+            ep.obs[ep.n++] = l5;
+        }
+        // a store whose Galileo sets have their E5a delay or not, and their rates' mark or not
+        auto storeWith = [](bool gal_gd5, bool rates) {
+            EphemerisStore s;
+            for (int i = 0; i < kGoldenRmEphN; ++i)
+            {
+                gps_eph_t e;
+                EXPECT_TRUE(gnss_raw::decodeEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len),
+                                                      kNearWeek, e));
+                if (e.sys == GNSS_SYS_GAL)
+                {
+                    e.has_tgd5 = gal_gd5 ? 1 : 0;
+                    e.tgd5 = -3.0e-9;
+                    e.rates = rates ? 1 : 0;
+                }
+                s.add(e);
+            }
+            return s;
+        };
+        RawMeasBuilder::Config cfg;
+        cfg.lite = lite;
+        cfg.rr_relock_sigma = 0.0;             // every signal new here: no relock terms in the sigmas
+        cfg.relock_sigma_m = 0.0;
+        RawMeasBuilder::Config on = cfg;
+        gnss_raw::enableL5Ranges(on.sig_l5);
+        auto find = [](const RawMeas* m, int n, int sys, int prn, int band) -> const RawMeas* {
+            for (int i = 0; i < n; ++i)
+                if (m[i].sys == sys && m[i].prn == prn && m[i].band == band)
+                    return &m[i];
+            return nullptr;
+        };
+        RawMeas m0[RawEpoch::kMaxObs], m[RawEpoch::kMaxObs];
+        const EphemerisStore full = storeWith(true, true);
+        RawMeasBuilder b_off(cfg), b_on(on);
+        b_off.setIono(goldenIono());
+        b_on.setIono(goldenIono());
+        const int n = b_on.build(ep, full, kGoldenRmRx, 0.0, m, RawEpoch::kMaxObs);
+        ASSERT_EQ(b_off.build(ep, full, kGoldenRmRx, 0.0, m0, RawEpoch::kMaxObs), n);
+        ASSERT_GE(n, 4);
+        ASSERT_LE(n, n1 + 2);
+        // on or off: every L1-band row and every Doppler the same, and off no L5-band code
+        for (int i = 0; i < n; ++i)
+        {
+            ASSERT_EQ(m[i].sys, m0[i].sys);
+            ASSERT_EQ(m[i].band, m0[i].band);
+            EXPECT_EQ(m[i].has_rr, m0[i].has_rr);
+            EXPECT_EQ(m[i].rr, m0[i].rr);
+            EXPECT_EQ(m[i].sigma_rr, m0[i].sigma_rr);
+            EXPECT_FALSE(m0[i].pr_own);
+            if (m[i].band == gnss_raw::kBandL1)
+            {
+                EXPECT_EQ(m[i].has_pr, m0[i].has_pr);
+                EXPECT_EQ(m[i].pr, m0[i].pr);
+                EXPECT_EQ(m[i].sigma_pr_corr, m0[i].sigma_pr_corr);
+                EXPECT_FALSE(m[i].pr_own);
+            }
+            else
+            {
+                EXPECT_FALSE(m0[i].has_pr);
+            }
+        }
+        for (int s = 0; s <= GNSS_SYS_GAL; ++s)
+        {
+            SCOPED_TRACE(testing::Message() << "system " << s);
+            const int prn = ep.obs[at[s]].prn;
+            const RawMeas* l1 = find(m, n, s, prn, gnss_raw::kBandL1);
+            const RawMeas* l5 = find(m, n, s, prn, gnss_raw::kBandL5);
+            ASSERT_NE(l1, nullptr);
+            ASSERT_NE(l5, nullptr);
+            ASSERT_TRUE(l1->has_pr);
+            ASSERT_TRUE(l5->has_pr);
+            EXPECT_TRUE(l5->pr_own);
+            // the L1 band's ionosphere on this line of sight, as the model gives it
+            const double d[3] = {l1->sat_pos[0] - kGoldenRmRx[0], l1->sat_pos[1] - kGoldenRmRx[1],
+                                 l1->sat_pos[2] - kGoldenRmRx[2]};
+            double az, el;
+            gnss_az_el(lat, lon, d, &az, &el);
+            const gps_iono_t io = goldenIono();
+            const double f1 = GNSS_FREQ_L1_HZ / cfg.sig[s].carrier_hz;
+            const double iono1 = iono_klobuchar(&io, lat, lon, az, el, ep.tow_s) * f1 * f1;
+            ASSERT_GT(iono1, 1.0);
+            const gps_eph_t* e = full.select(s, prn, ep.tow_s);
+            ASSERT_NE(e, nullptr);
+            double gd = 0.0;
+            const bool has_gd = gps_eph_gd5(e, &gd) != 0;
+            EXPECT_EQ(has_gd, s != GNSS_SYS_GPS);
+            // (the code's own 50 m moved the transmit time by 170 ns: millimetres of orbit and clock)
+            const double f5 = cfg.sig[s].carrier_hz / GNSS_FREQ_L5_HZ;
+            const double want = -50.0 - (f5 * f5 - 1.0) * iono1 - (has_gd ? GNSS_C * gd : 0.0);
+            EXPECT_NEAR(l5->pr - l1->pr, want, 0.01);
+            if (s == GNSS_SYS_GPS)
+                EXPECT_NEAR(f5 * f5, gamma, 1e-12);
+            // its noise: the band's
+            const gnss_raw::GnssSignalProfile& sg = on.sig_l5[s];
+            EXPECT_NEAR(l5->sigma_pr, l1->sigma_pr * sg.pr_white_scale, 1e-6);
+            EXPECT_NEAR(l5->sigma_pr_corr,
+                        std::hypot(static_cast<double>(l1->sigma_pr_corr) * sg.pr_corr_scale,
+                                   static_cast<double>(sg.pr_corr_add_m)),
+                        1e-4);
+        }
+        // Galileo's without its delay: not fused, the Doppler still built; GPS's, with none to take, is
+        {
+            const EphemerisStore bare = storeWith(false, true);
+            RawMeasBuilder b(on);
+            b.setIono(goldenIono());
+            const int nb = b.build(ep, bare, kGoldenRmRx, 0.0, m, RawEpoch::kMaxObs);
+            for (int s = 0; s <= GNSS_SYS_GAL; ++s)
+            {
+                const RawMeas* l5 = find(m, nb, s, ep.obs[at[s]].prn, gnss_raw::kBandL5);
+                ASSERT_NE(l5, nullptr);
+                EXPECT_EQ(l5->has_pr, s == GNSS_SYS_GPS) << "system " << s;
+                EXPECT_EQ(l5->pr_own, s == GNSS_SYS_GPS);
+                EXPECT_TRUE(l5->has_rr);
+            }
+        }
+        // a signal that needs its ephemeris's rates (the profile's BeiDou; Galileo's stands in here): only with them
+        {
+            RawMeasBuilder::Config needs = on;
+            needs.sig_l5[GNSS_SYS_GAL].pr_needs_eph_rates = true;
+            for (bool rates : {false, true})
+            {
+                const EphemerisStore st = storeWith(true, rates);
+                RawMeasBuilder b(needs);
+                b.setIono(goldenIono());
+                const int nb = b.build(ep, st, kGoldenRmRx, 0.0, m, RawEpoch::kMaxObs);
+                const RawMeas* l5 = find(m, nb, GNSS_SYS_GAL, ep.obs[at[GNSS_SYS_GAL]].prn, gnss_raw::kBandL5);
+                ASSERT_NE(l5, nullptr);
+                EXPECT_EQ(l5->has_pr, rates);
+                EXPECT_EQ(l5->pr_own, rates);
+            }
+        }
+        // no ionosphere model: none fused, unless the sky is said to have none; no position: none either way
+        {
+            RawMeasBuilder b(on);
+            int nb = b.build(ep, full, kGoldenRmRx, 0.0, m, RawEpoch::kMaxObs);
+            for (int i = 0; i < nb; ++i)
+                if (m[i].band == gnss_raw::kBandL5)
+                    EXPECT_FALSE(m[i].has_pr || m[i].pr_own);
+            RawMeasBuilder::Config sim = on;
+            sim.own_code_without_iono = true;
+            RawMeasBuilder bs(sim);
+            nb = bs.build(ep, full, kGoldenRmRx, 0.0, m, RawEpoch::kMaxObs);
+            int fused = 0;
+            for (int i = 0; i < nb; ++i)
+                fused += m[i].band == gnss_raw::kBandL5 && m[i].has_pr && m[i].pr_own ? 1 : 0;
+            EXPECT_EQ(fused, 2);
+            nb = bs.build(ep, full, nullptr, 0.0, m, RawEpoch::kMaxObs);
+            for (int i = 0; i < nb; ++i)
+                if (m[i].band == gnss_raw::kBandL5)
+                    EXPECT_FALSE(m[i].has_pr || m[i].pr_own);
+        }
+    }
+}
+
 // A receiver whose profile gives its Doppler a step (the PX1105R: 1 Hz, from its stock image) and an epoch that
 // says its Dopplers came unrounded (RawEpoch::rr_unrounded: the e5weak images' frames): the step's rounding stays
 // out of their sigma on either band, in the full build and the cheaper one, and nothing else of a measurement

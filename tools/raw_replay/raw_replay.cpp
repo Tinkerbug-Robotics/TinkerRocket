@@ -272,6 +272,9 @@ struct Args
     bool sdr_raw_steps = false;      // an experiment: the board's clock steps left in its ranges (SdrRawEpoch.h)
     bool sdr_l5 = false;             // --sdr-l5 1: the board's L5-band cells with their Dopplers (GPS L5, Galileo E5a,
                                      //   BeiDou B2a: SdrRawEpoch.h l5_rates), as the image's TR_RAW_SDR_L5
+    int sdr_l5_pr = 0;               // --sdr-l5-pr 1: and their codes fused as their own band's (ReceiverProfile.h
+                                     //   enableL5Ranges, L5CodeBias.h), as the image's TR_RAW_SDR_L5_PR; needs --sdr-l5 1.
+                                     //   2, offline only: without an ionosphere model too (a simulated sky with none)
     int sdr_l5_min_lock_ms = -1;     // offline only: the lock time an L5-band cell brings its Doppler from (--sdr-l5),
                                      //   ms (-1: the reader's, 5000)
     std::string sdr_gps_iono;        // --gps-iono a0,..,b3: a GPS Klobuchar set as the board's, for a log made before
@@ -614,6 +617,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--sdr-keep-marked") a.sdr_keep_marked = true;
         else if (k == "--sdr-raw-steps") a.sdr_raw_steps = true;
         else if (k == "--sdr-l5") a.sdr_l5 = std::atoi(val()) != 0;
+        else if (k == "--sdr-l5-pr") a.sdr_l5_pr = std::atoi(val());
         else if (k == "--sdr-l5-min-lock-ms") a.sdr_l5_min_lock_ms = std::atoi(val());
         else if (k == "--gps-iono") a.sdr_gps_iono = val();
         else if (k == "--unaided") a.unaided = true;
@@ -1236,9 +1240,11 @@ void diagEpoch(RawGnssShadow& sh, const BuiltEpoch& b, int64_t t_us, uint8_t fla
             // the line of sight in NED, for the record
             const double un = Tm[0][0] * L.u[0] + Tm[0][1] * L.u[1] + Tm[0][2] * L.u[2];
             const double ue = Tm[1][0] * L.u[0] + Tm[1][1] * L.u[1] + Tm[1][2] * L.u[2];
-            std::printf("DIAG   sat %c%02d el %4.1f az %5.1f: pr innovation %+9.2f m (sigma %.1f+%.1f), Doppler "
+            // (an L5-band row's satellite with "/5" behind it; an L1-band row's as it always was)
+            std::printf("DIAG   sat %c%02d%s el %4.1f az %5.1f: pr innovation %+9.2f m (sigma %.1f+%.1f), Doppler "
                         "innovation %+7.2f m/s (sigma %.2f)",
-                        mi.sys == 0 ? 'G' : (mi.sys == 1 ? 'E' : 'C'), mi.prn, el, std::atan2(ue, un) * kR2D, y_pr,
+                        mi.sys == 0 ? 'G' : (mi.sys == 1 ? 'E' : 'C'), mi.prn, mi.band == gnss_raw::kBandL5 ? "/5" : "",
+                        el, std::atan2(ue, un) * kR2D, y_pr,
                         mi.sigma_pr, mi.sigma_pr_corr, y_rr, mi.sigma_rr);
             // and, for a check against the truth, the measurement and the geometry (ECEF)
             std::fprintf(stderr, "DIAGDATA %.3f %d %d %.4f %.5f %.4f %.4f %.4f %.6f %.6f %.6f %.4f %.4f %.4f %.5f %.5f %.5f "
@@ -2054,6 +2060,18 @@ int main(int argc, char** argv)
     if (mosaic)
         applyMosaicFlightProfile(rx);
 #endif
+#if RAW_REPLAY_SDR
+    // the gnss-sdr-dev board's L5-band codes fused as their own band's (main.cpp startRawShadow, TR_RAW_SDR_L5_PR)
+    if (a.sdr_l5_pr)
+    {
+        if (!sdr || !a.sdr_l5)
+        {
+            std::fprintf(stderr, "--sdr-l5-pr 1 needs --receiver sdr and --sdr-l5 1: the codes come with those cells\n");
+            return 2;
+        }
+        enableL5Ranges(rx.sig_l5);
+    }
+#endif
     // the mosaic build's bench macros, on the profile before it is applied (main.cpp startRawShadow)
     if (a.fuse_ms > 0.0)
         rx.fuse_epoch_period_s = a.fuse_ms * 1.0e-3;   // TR_BENCH_RAW_FUSE_MS
@@ -2131,6 +2149,8 @@ int main(int argc, char** argv)
                              "ignored\n");
 #endif
     applyReceiverProfile(rx, cfg);
+    if (a.sdr_l5_pr >= 2)
+        cfg.meas.own_code_without_iono = true;   // a simulated sky with no ionosphere (--sdr-l5-pr 2)
 #if RAW_REPLAY_SDR
     // where the board's Doppler means fall (the window's middle), as the V10 image sets it after the profile
     if (sdr)
@@ -5885,6 +5905,21 @@ int main(int argc, char** argv)
                          "epoch, %u dropped (no whole window)\n",
                          cfg.ekf.rr_lag_l5_s * 1000.0, c.l5_cells, c.l5_rates, c.l5_new, sdr_acfg.l5_min_lock_ms,
                          dm.l5_dopplers, dm.l5_means, dm.l5_alone, dm.l5_dropped);
+        if (a.sdr_l5_pr)
+        {
+            const gnss_raw::L5CodeBias& lb = stage.l5Bias();
+            const gnss_raw::L5CodeBiasStats& ls = lb.stats();
+            double off[2] = {0.0, 0.0};
+            uint32_t nb[2] = {0, 0};
+            lb.biasOf(gnss_raw::L5CodeBias::kGroupGps, off[0], nb[0]);
+            lb.biasOf(gnss_raw::L5CodeBias::kGroupGd, off[1], nb[1]);
+            std::fprintf(stderr,
+                         "  gnss-sdr-dev L5 band's codes (--sdr-l5-pr 1): the board's delay between the bands at the "
+                         "end %+.2f m by GPS's pairs (%u epochs), %+.2f m by Galileo's and BeiDou's (%u); in %u "
+                         "epochs %u rows fused (%u with no L1-band code to check against), %u waiting for a mean, %u "
+                         "off it, %u restarts\n",
+                         off[0], nb[0], off[1], nb[1], ls.epochs, ls.fused, ls.alone, ls.waiting, ls.gated, ls.restarts);
+        }
         std::fprintf(stderr, "  gnss-sdr-dev ionosphere: %d of the board's sets (4001 sub-type 4)%s, %d applied%s\n",
                      sdr_iono_frames, a.sdr_gps_iono.empty() || sdr_iono_off ? "" : " + --gps-iono's", sdr_iono_sets,
                      sdr_iono_off ? " (--gps-iono -: none taken)" : (sdr_iono_sets ? "" : ": the filter flew with NONE"));

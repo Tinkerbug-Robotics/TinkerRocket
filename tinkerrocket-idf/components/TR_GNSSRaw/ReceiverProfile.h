@@ -84,9 +84,20 @@ struct GnssSignalProfile
     bool   pr_needs_eph_rates = false;    // ... and then only by an ephemeris that has its B-CNAV1 rates
                                           // (gps_eph_t::rates): a receiver whose ephemerides reach the filter
                                           // through a message with no field for them (sdrDevProfile)
+    bool   pr_needs_gd5 = false;          // an L5-band code fused as its own band's (below): only by an
+                                          // ephemeris that has the satellite's L5 group delay (Galileo, BeiDou;
+                                          // GPS's is in CNAV alone, and its satellites share one offset). In
+                                          // the padding before rr_sigma_scale
     float  rr_sigma_scale = 1.0f;         // its Doppler's sigma over the profile's model (rr_white_*), which is
                                           // the L1 band's: a loop's noise is the same in hertz, so a longer
                                           // wavelength's is that much more in m/s (the L5 band's 1.339)
+    // An L5-band signal's code fused as its own band's (pr_fused on a sig_l5 entry; RawMeas::pr_own): the
+    // ionosphere at its carrier, the satellite's L5 group delay (gnss/eph.h gps_eph_gd5; pr_needs_gd5 above),
+    // and the receiver's delay between the bands from the pairs of an epoch (L5CodeBias.h). Its noise:
+    float  pr_white_scale = 1.0f;         // its code's white sigma over the profile's model (pr_white_*)
+    float  pr_corr_scale = 1.0f;          //   and its time-correlated one's (pr_corr_*, after pr_corr_scale)
+    float  pr_corr_add_m = 0.0f;          //   and more of that, in quadrature: what no message corrects (a GPS
+                                          //   satellite's own L5 group delay about its system's mean)
 };
 
 // The L5 band's signal of a system (RawObs band 1) where no profile names
@@ -105,6 +116,33 @@ inline GnssSignalProfile l5SignalDefault()
     s.pr_fused = false;
     s.rr_sigma_scale = static_cast<float>(GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ);
     return s;
+}
+
+// The gnss-sdr-dev board's L5-band codes fused as their own band's (TR_RAW_SDR_L5_PR; gnss/docs
+// l5-range-fusion-plan.md in the gnss repo): what l5SignalDefault leaves off. The numbers are the board's own
+// recordings' of 2026-12-19 and 12-21 (a V2 board under the sky, four power-ups; the RF rig, two flights):
+//   - the code's noise against its own Doppler, 1 s means about a line over 60 s: 0.19-0.24 m where the L1
+//     band's is 1.1-1.8 m (the sky, reflections near), 0.08-0.12 m for 0.12-0.45 m (the rig, none). A fifth of
+//     the model's time-correlated term is the sky's ratio; the white term is the model's as it is;
+//   - Galileo's and BeiDou's satellites agree on the board's delay within 0.9 and 1.7 m once each one's
+//     broadcast group delay is taken off (BeiDou's 11.3 m before it), so those two take the delay from their
+//     message and are fused only with it; GPS's, with none to take, spread 2.0-2.7 m about their mean, which
+//     goes in as that much more time-correlated sigma;
+//   - BeiDou's needs its ephemeris's rates as its L1-band code does.
+// UNMEASURED: anything in a real flight, and the delay over temperature.
+inline void enableL5Ranges(GnssSignalProfile sig_l5[])
+{
+    for (int k = 0; k <= GNSS_SYS_BDS; ++k)
+    {
+        sig_l5[k].pr_fused = true;
+        sig_l5[k].pr_corr_scale = 0.2f;
+    }
+    sig_l5[GNSS_SYS_GPS].pr_corr_add_m = 2.5f;
+    sig_l5[GNSS_SYS_GAL].pr_needs_gd5 = true;
+    sig_l5[GNSS_SYS_GAL].pr_corr_add_m = 1.0f;
+    sig_l5[GNSS_SYS_BDS].pr_needs_gd5 = true;
+    sig_l5[GNSS_SYS_BDS].pr_needs_eph_rates = true;
+    sig_l5[GNSS_SYS_BDS].pr_corr_add_m = 1.0f;
 }
 
 struct GnssReceiverProfile

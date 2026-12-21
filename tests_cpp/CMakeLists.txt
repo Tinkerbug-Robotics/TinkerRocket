@@ -2788,6 +2788,19 @@ target_include_directories(test_gnss_raw PRIVATE
 target_link_libraries(test_gnss_raw GTest::gtest_main)
 gtest_discover_tests(test_gnss_raw)
 
+# ---------- test_l5_code_bias ----------
+# L5CodeBias.h: the receiver's delay between its bands, measured from an
+# epoch's satellites with both codes and taken out of the L5-band codes a
+# filter fuses as their own (ReceiverProfile.h enableL5Ranges).
+add_executable(test_l5_code_bias test_l5_code_bias.cpp)
+target_include_directories(test_l5_code_bias PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${LIB_DIR}/TR_GNSSRaw
+    ${LIB_DIR}/TR_GNSSRaw/include
+)
+target_link_libraries(test_l5_code_bias GTest::gtest_main)
+gtest_discover_tests(test_l5_code_bias)
+
 # ---------- test_raw_gnss_meas ----------
 # The raw-GNSS measurement builder (#1600): two MSM7 epochs the Beetle's LC86G
 # sent on the COCOM rig, through the flight code's own parser (Lc86Parser),

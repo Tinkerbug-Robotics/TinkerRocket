@@ -69,6 +69,7 @@
 #include <cstdint>
 
 #include "EphemerisStore.h"
+#include "L5CodeBias.h"
 #include "RawMeas.h"
 #include "RawMeasBuilder.h"
 #include "RollThrough.h"
@@ -114,6 +115,10 @@ public:
         uint16_t default_week = 2440;    // until an epoch names the GPS week (2026-10)
         int      iono_max_age_days = 30; // broadcast parameters older than this are not used
         int      sat_cap = 0;            // satellites built an epoch at most (offer); 0: all
+        // the receiver's delay between its bands, for the L5-band codes the
+        // profile fuses as their own (L5CodeBias.h; nothing to do where it
+        // fuses none: meas.sig_l5[].pr_fused)
+        L5CodeBiasConfig l5_bias;
     };
 
     static constexpr int kCapGps = 4;          // GPS satellites the cap takes first, where there are any
@@ -159,6 +164,9 @@ public:
     // tracked without an ephemeris (the console, the pad status).
     void see(const TimedRawEpoch& e);
     // An epoch that will not be built: its satellites' lock ages only.
+    // The receiver's delay between its bands as the built epochs' pairs give
+    // it (L5CodeBias.h): its means, and what became of the own-band rows.
+    const L5CodeBias& l5Bias() const { return l5_bias_; }
     void noteEpoch(const RawEpoch& ep) { builder_.noteEpoch(ep); }
     // The receiver's climb rate (m/s, up) for the builds begun after it (the
     // troposphere's rate, RawMeasBuilder::setClimbRate). offer() takes it
@@ -233,6 +241,7 @@ private:
     Clock            clock_ = nullptr;
     EphemerisStore   store_;
     RawMeasBuilder   builder_;
+    L5CodeBias       l5_bias_;           // each built epoch's own-band L5 codes put on the L1 band's clock
     const TimedRawEpoch* e_ = nullptr;   // the epoch being built
     int64_t          t0_us_ = 0;
     uint16_t         week_ = 0;

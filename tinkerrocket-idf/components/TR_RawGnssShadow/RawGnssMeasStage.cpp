@@ -23,7 +23,7 @@ int16_t sat16s(int v)
 
 RawGnssMeasStage::RawGnssMeasStage() : RawGnssMeasStage(Config()) {}
 
-RawGnssMeasStage::RawGnssMeasStage(const Config& cfg) : cfg_(cfg), builder_(cfg.meas), cap_(cfg.sat_cap) {}
+RawGnssMeasStage::RawGnssMeasStage(const Config& cfg) : cfg_(cfg), builder_(cfg.meas), l5_bias_(cfg.l5_bias), cap_(cfg.sat_cap) {}
 
 bool RawGnssMeasStage::onEphemeris(const uint8_t* payload, size_t len)
 {
@@ -233,6 +233,8 @@ bool RawGnssMeasStage::next(BuiltEpoch& out, int max_obs)
         out.lock_age_s[i] = builder_.relockAge(out.meas[i].sys, out.meas[i].prn, out.tow_s);
     if (!builder_.done(e_->epoch))
         return false;
+    // the epoch is whole: its own-band L5 codes onto the L1 band's clock (L5CodeBias.h)
+    l5_bias_.apply(out.meas, out.n, out.tow_s);
     e_ = nullptr;
     return true;
 }
@@ -327,6 +329,7 @@ void RawGnssMeasStage::offerLite(const TimedRawEpoch& e, const ShadowNav& nav, c
     out.n = builder_.nextWith(use->epoch, store_, eph, out.meas, 0, RawEpoch::kMaxObs, RawEpoch::kMaxObs);
     for (int i = 0; i < out.n; ++i)
         out.lock_age_s[i] = builder_.relockAge(out.meas[i].sys, out.meas[i].prn, out.tow_s);
+    l5_bias_.apply(out.meas, out.n, out.tow_s);   // as next() does it
     out.build_us = static_cast<uint32_t>(now() - c0);
     st_.build_us = out.build_us;
     if (out.build_us > st_.build_us_max)

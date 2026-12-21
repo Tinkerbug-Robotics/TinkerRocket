@@ -518,6 +518,10 @@ int RawMeasBuilder::nextLite(const RawEpoch& ep, const EphemerisStore& eph, cons
         // ... and where the signal needs its ephemeris's rates, only by an orbit solved with them (c's: the
         // rates come after the ephemeris, and a kept orbit may be from before)
         m.has_pr = sig_pr.pr_fused && (!sig_pr.pr_needs_eph_rates || c.rates);
+        // ... or as its own band's code, where the profile fuses that (ownCode, RawMeasBuilder.cpp)
+        m.pr_own = false;
+        if (b == 1 && !moved && sig.pr_fused)
+            m.pr_own = m.has_pr = m.has_pr && ownCode(*e, sig, sig_atm, iono, corr);
         m.pr = o.pr_m + corr;
         m.has_rr = o.has_rate && !(o.cn0_dbhz < sig.cn0_min_rr);
         m.rr = m.has_rr ? o.rate_mps + GNSS_C * c.clk_rate - trop_rate : 0.0;
@@ -534,8 +538,15 @@ int RawMeasBuilder::nextLite(const RawEpoch& ep, const EphemerisStore& eph, cons
             a.sig_unrounded[b] = ep.rr_unrounded;
         }
         m.sigma_pr = a.sig_pr[b];
-        liteRelock(cfg_, relockAge(o.sys, o.prn, ep.tow_s, o.band), g_over_, a.sig_corr[b], a.sig_rr2[b],
-                   m.sigma_pr_corr, m.sigma_rr);
+        double s_corr = a.sig_corr[b];
+        if (m.pr_own)
+        {
+            // its own band's code: the band's noise over the model's (GnssSignalProfile)
+            m.sigma_pr *= sig.pr_white_scale;
+            s_corr = std::hypot(s_corr * static_cast<double>(sig.pr_corr_scale), static_cast<double>(sig.pr_corr_add_m));
+        }
+        liteRelock(cfg_, relockAge(o.sys, o.prn, ep.tow_s, o.band), g_over_, s_corr, a.sig_rr2[b], m.sigma_pr_corr,
+                   m.sigma_rr);
         if (moved && cfg_.bridge_sigma_m > 0.0)
             m.sigma_pr_corr = static_cast<float>(std::hypot(static_cast<double>(m.sigma_pr_corr), cfg_.bridge_sigma_m));
         m.tau_pr = static_cast<float>(cfg_.pr_tau_s);
