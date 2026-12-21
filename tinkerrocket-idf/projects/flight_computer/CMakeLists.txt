@@ -147,6 +147,12 @@ if(DEFINED TR_RAW_L5)
     add_compile_definitions(TR_RAW_L5=${TR_RAW_L5})
     message(STATUS "TR_RAW_L5=${TR_RAW_L5} -- the L5 band from the PX1105R set by hand")
 endif()
+# The PX1105R's L5-band codes as pseudoranges of their own band
+# (main/config.h; OFF by default): -DTR_RAW_L5_PR=1, with -DTR_RAW_L5=1.
+if(DEFINED TR_RAW_L5_PR)
+    add_compile_definitions(TR_RAW_L5_PR=${TR_RAW_L5_PR})
+    message(STATUS "TR_RAW_L5_PR=${TR_RAW_L5_PR} -- the PX1105R's L5-band codes set by hand")
+endif()
 # The L5 band's Dopplers from the gnss-sdr-dev board (main/config.h; on with
 # the board's raw-GNSS filter since 2026-12-19): its GPS L5, Galileo E5a and
 # BeiDou B2a Dopplers go to the raw-GNSS filter beside the L1 band's;
@@ -154,6 +160,12 @@ endif()
 if(DEFINED TR_RAW_SDR_L5)
     add_compile_definitions(TR_RAW_SDR_L5=${TR_RAW_SDR_L5})
     message(STATUS "TR_RAW_SDR_L5=${TR_RAW_SDR_L5} -- the L5 band's Dopplers from the gnss-sdr-dev board set by hand")
+endif()
+# The L5 band's codes from the gnss-sdr-dev board as pseudoranges of their own
+# band (main/config.h; OFF by default): -DTR_RAW_SDR_L5_PR=1 fuses them.
+if(DEFINED TR_RAW_SDR_L5_PR)
+    add_compile_definitions(TR_RAW_SDR_L5_PR=${TR_RAW_SDR_L5_PR})
+    message(STATUS "TR_RAW_SDR_L5_PR=${TR_RAW_SDR_L5_PR} -- the L5 band's codes from the gnss-sdr-dev board set by hand")
 endif()
 # Each satellite's other bands with its L1 band's Doppler (main/config.h; on in
 # the mosaic image): -DTR_RAW_MULTIBAND=0 flies the L1 band's Dopplers alone.

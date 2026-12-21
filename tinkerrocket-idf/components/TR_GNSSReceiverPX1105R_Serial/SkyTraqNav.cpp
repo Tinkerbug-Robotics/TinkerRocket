@@ -181,6 +181,9 @@ NavStatus decodeGal(const uint8_t (&w)[5][16], int prn, gps_eph_t& e)
     // Word type 5: ionosphere (6..46), BGD(E1,E5a) 47, BGD(E1,E5b) 57, E5b HS 67,
     // E1-B HS 69, E5b DVS 71, E1-B DVS 72, WN 73, TOW 85
     e.tgd = getbits(w5, 57, 10) * P2(-32);                // BGD(E1,E5b), the I/NAV clock's
+    const int32_t bgd5 = getbits(w5, 47, 10);             // BGD(E1,E5a): the E5a pilot's (gnss/eph.h gps_eph_gd5)
+    e.tgd5 = bgd5 * P2(-32);
+    e.has_tgd5 = bgd5 != 0 ? 1 : 0;                       // 0: none, as the RTCM decoders read it
     const uint32_t hs = getbitu(w5, 69, 2);
     const uint32_t dvs = getbitu(w5, 72, 1);
     e.health = static_cast<int>((hs << 1) | dvs);

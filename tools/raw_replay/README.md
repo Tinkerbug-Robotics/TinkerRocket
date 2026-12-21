@@ -919,6 +919,56 @@ What is known, 2026-12-18:
 - **Not measured:** the lag through a burn, a flight with the bands held through it, and the P4's time for an
   epoch of up to twice the rows.
 
+### The L5 band's codes (`--sdr-l5-pr 1`, `--l5-pr 1`; the images' `TR_RAW_SDR_L5_PR`, `TR_RAW_L5_PR`)
+
+Off in every image and in the replay unless asked (2026-12-21; the plan is the gnss repo's
+`docs/l5-range-fusion-plan.md`, level B). With it a profile's L5-band signals take `enableL5Ranges`
+(`ReceiverProfile.h`), and a GPS L5, Galileo E5a or BeiDou B2a code becomes a pseudorange row of its own beside its
+satellite's L1-band one:
+
+- **the builder corrects it as its own band's** (`RawMeasBuilder.cpp` `ownCode`, `RawMeas::pr_own`): the model's
+  ionosphere at its carrier (1.79 of the L1 band's), and the satellite's own group delay between the bands
+  (`gnss/eph.h` `gps_eph_gd5`: Galileo's BGD(E1,E5a), BeiDou's T_GDB2ap). Galileo's and BeiDou's are not fused without
+  that delay; GPS LNAV has none to take, and is fused with 2.5 m more of time-correlated sigma. BeiDou's needs its
+  ephemeris's rates as its L1-band code does. **None is fused without an ionosphere model**;
+- **the receiver's own delay between its bands is measured, not written down** (`L5CodeBias.h`, in the measurement
+  stage): each epoch's satellites with both codes give L5 minus L1, their median goes into a mean that forgets over
+  60 s, GPS apart from Galileo and BeiDou. A row is fused once its group's mean has 50 epochs behind it, with the
+  mean taken off; a row further than 10 m from it is not fused; 20 epochs standing 10 m off start the mean over;
+- **the filter is what it was:** 19 states, the row an ordinary pseudorange on the L1 band's clock. The pad survey
+  and the satellite jump check leave these rows alone.
+
+`--sdr-l5-pr 1` needs `--receiver sdr --sdr-l5 1`; `--sdr-l5-pr 2` (offline only) also lifts the ionosphere rule,
+for the RF rig's simulated sky, which has none. `--l5-pr 1` needs `--receiver px1105r --l5 1`: there the bridge
+still moves an L5-band code whose L1-band code is gone, and BeiDou B2a is never fused as its own (no message that
+receiver forwards carries its delay). A DIAG satellite line marks an L5-band row `/5` after its PRN, and the
+summary gives the delay at the end and the rows fused, waiting and refused.
+
+What is known, 2026-12-21 (replays only: never run on the P4, never flown):
+
+- **Off, nothing moves:** the 2026-12-21 sky recording replays to the same CSV, epochs file and DIAG output, byte
+  for byte, as on the tree before.
+- **The delay it finds is the one measured by hand.** gnss-sdr-dev board V2 under the sky, by GPS's pairs and by
+  Galileo's and BeiDou's: -52.4 / -54.2 m (12-21), -52.1 / -54.1 m and -52.8 / -54.5 m (12-19, two recordings); on
+  the RF rig -68.4 / -67.2 m and -63.3 / -62.4 m (two flights, another cable and levels). The PX1105R's 2026-09-26
+  outdoor capture: -42.1 / -40.6 m.
+- **The rows are clean.** Innovation rms after the first minute, L5-band rows against the same replay's L1-band
+  rows: board, sky 12-21, 1.80 / 1.61 / 0.98 m (GPS / Galileo / BeiDou) against 3.21 / 2.02 / 3.14 m; PX1105R 2.39 /
+  1.35 m (GPS / Galileo) against 4.06 / 2.59 m.
+- **A still antenna, the board, with the L5 band's Dopplers either way:** position scatter N / E 0.34 / 0.30 m to
+  0.17 / 0.22 m (12-21, 309 s), 0.69 / 0.89 to 0.62 / 0.89 m (12-19, 745 s), 0.32 / 0.21 to 0.39 / 0.16 m (12-19,
+  510 s). The barometer holds the vertical in these.
+- **Two RF-rig flights against truth** (`score_sdr_rig.py`, median / p95 / max): the vertical position in the
+  descent 4.0 / 4.4 / 4.5 m to 3.5 / 3.7 / 3.8 m, and 4.0 / 4.3 / 4.4 to 3.5 / 3.6 / 3.7 m; the boost, the coast,
+  velocity, attitude and horizontal position within 0.1 of what they were.
+- **Against it: the PX1105R capture's vertical got worse.** It has no barometer, so the vertical is GNSS's alone:
+  scatter D 0.99 m to 1.51 m and the mean 1.3 m lower over 1050 s, the horizontal unchanged (N / E 0.53 / 0.12 to
+  0.52 / 0.12 m). An L5-band code carries 1.79 of the ionosphere, so what the broadcast model leaves in is larger
+  on these rows than on the L1 band's, and an ionosphere error is a vertical one. Taking the ionosphere from the
+  two bands themselves (the plan's level C) is what removes it; level B alone is not shown to be worth turning on.
+- **No ionosphere model, no L5-band range:** the 12-21 recording of 213 s in which the board sent no set fused
+  none, as built.
+
 ### BeiDou's pseudoranges (the board's 4001 sub-type 9, `bds_rates_inject.py`)
 
 The board's B1C ephemerides are B-CNAV1 sets, sent as RTCM 1042, which has no field for the semi-major axis's rate

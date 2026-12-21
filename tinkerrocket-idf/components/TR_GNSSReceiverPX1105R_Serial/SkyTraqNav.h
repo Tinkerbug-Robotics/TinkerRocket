@@ -26,6 +26,9 @@
 //   - ura: GPS URA index, Galileo SISA, BeiDou URAI (as broadcast);
 //   - tgd: GPS T_GD, Galileo BGD(E1,E5b) (the I/NAV clock's), BeiDou TGD1
 //     (B1I): the group delay of the one signal of each system the filter uses;
+//   - tgd5 / has_tgd5: Galileo BGD(E1,E5a), for its E5a code fused as its own
+//     band's (TR_RAW_L5_PR). GPS LNAV has no L5 term and BeiDou's D1 none for
+//     B2a: none for those;
 //   - health 0 = usable: GPS the 6-bit SV health, Galileo
 //     (E1-B HS << 1) | E1-B DVS, BeiDou SatH1.
 //

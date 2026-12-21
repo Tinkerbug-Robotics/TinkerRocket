@@ -492,6 +492,36 @@ TEST(SkyTraqNav, BeidouSubframesOfTwoFramesAreRefused)
     EXPECT_EQ(nav2.counters().status[static_cast<size_t>(NavStatus::FRAME_MISMATCH)], 1u);
 }
 
+// Galileo's BGD(E1,E5a) (I/NAV word 5, the ten bits before BGD(E1,E5b)) is kept beside the clock's: the E5a
+// code's own delay, for that code fused as its own band's (gnss/eph.h gps_eph_gd5). GPS LNAV and BeiDou D1 give
+// none.
+TEST(SkyTraqNav, GalileoKeepsItsE5aGroupDelay)
+{
+    for (const fx::Golden& g : fx::kGoldens)
+    {
+        NavAssembler nav;
+        gps_eph_t eph{};
+        ASSERT_EQ(feed(nav, g, fx::kWeek, eph), NavStatus::EPHEMERIS) << g.label;
+        if (eph.sys != GNSS_SYS_GAL)
+        {
+            EXPECT_EQ(eph.has_tgd5, 0) << g.label;
+            double gd = 1.0;
+            EXPECT_EQ(gps_eph_gd5(&eph, &gd), 0) << g.label;
+            continue;
+        }
+        EXPECT_EQ(eph.has_tgd5, 1) << g.label;
+        // a whole number of its 2^-32 s, a few ns, and within 2 ns of the E5b one (the two pilots' paths)
+        const double lsb = eph.tgd5 * 4294967296.0;
+        EXPECT_EQ(lsb, std::round(lsb)) << g.label;
+        EXPECT_LT(std::fabs(eph.tgd5), 20e-9) << g.label;
+        EXPECT_LT(std::fabs(eph.tgd5 - eph.tgd), 2e-9) << g.label;
+        double gd = 0.0;
+        ASSERT_EQ(gps_eph_gd5(&eph, &gd), 1);
+        const double gamma = (GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ) * (GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ);
+        EXPECT_DOUBLE_EQ(gd, (gamma - 1.0) * eph.tgd5);
+    }
+}
+
 TEST(SkyTraqNav, GalileoCrcFailure)
 {
     const auto& g = golden("E11 IOD 58");

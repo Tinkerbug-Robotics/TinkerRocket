@@ -290,6 +290,8 @@ struct Args
                                      //   arrivals (the firmware's), or on the events file's K line (an ideal tag)
     bool px_glonass = false;         // --glonass 1: the PX1105R's GLONASS L1OF Dopplers as well (Px1105rRawEpoch.h),
                                      //   their orbits from --rinex (the flown image takes none)
+    bool px_l5_pr = false;           // --l5-pr 1: and their codes fused as their own band's where the satellite has its
+                                     //   L1-band code too (enableL5Ranges, L5CodeBias.h), as the image's TR_RAW_L5_PR
     bool px_l5 = false;              // --l5 1: the PX1105R's L5-band cells as well (GPS L5, Galileo E5a, BeiDou B2a:
                                      //   Px1105rRawEpoch.h l5, CodeBridge.h), as the image's TR_RAW_L5
     bool px_seed_locks = false;      // --px-seed-locks 1: a warm start (S lines) of a PX1105R log seeds its first epochs'
@@ -610,6 +612,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--px-stamp") a.px_stamp = val();
         else if (k == "--glonass") a.px_glonass = std::atoi(val()) != 0;
         else if (k == "--l5") a.px_l5 = std::atoi(val()) != 0;
+        else if (k == "--l5-pr") a.px_l5_pr = std::atoi(val()) != 0;
         else if (k == "--px-seed-locks") a.px_seed_locks = std::atoi(val()) != 0;
         else if (k == "--cold-start") a.cold_start = true;
         else if (k == "--sdr-latency-ms") a.sdr_latency_ms = std::atof(val());
@@ -2059,6 +2062,18 @@ int main(int argc, char** argv)
 #endif
     if (mosaic)
         applyMosaicFlightProfile(rx);
+#endif
+#if RAW_REPLAY_PX1105R
+    // the PX1105R's L5-band codes fused as their own band's (main.cpp startRawShadow, TR_RAW_L5_PR)
+    if (a.px_l5_pr)
+    {
+        if (!px || !a.px_l5)
+        {
+            std::fprintf(stderr, "--l5-pr 1 needs --receiver px1105r and --l5 1: the codes come with those cells\n");
+            return 2;
+        }
+        enableL5Ranges(rx.sig_l5);
+    }
 #endif
 #if RAW_REPLAY_SDR
     // the gnss-sdr-dev board's L5-band codes fused as their own band's (main.cpp startRawShadow, TR_RAW_SDR_L5_PR)
@@ -5871,6 +5886,20 @@ int main(int argc, char** argv)
                  st.last_stop,
                  st.heading_handoffs, CR(st.cr_built), CR(st.cr_in), CR(st.cr_used), nonfinite_rows,
                  unhealthy_rows);
+    if (a.px_l5_pr)
+    {
+        const gnss_raw::L5CodeBias& lb = stage.l5Bias();
+        const gnss_raw::L5CodeBiasStats& ls = lb.stats();
+        double off[2] = {0.0, 0.0};
+        uint32_t nb[2] = {0, 0};
+        lb.biasOf(gnss_raw::L5CodeBias::kGroupGps, off[0], nb[0]);
+        lb.biasOf(gnss_raw::L5CodeBias::kGroupGd, off[1], nb[1]);
+        std::fprintf(stderr,
+                     "  PX1105R L5 band's codes (--l5-pr 1): the receiver's delay between the bands at the end %+.2f m "
+                     "by GPS's pairs (%u epochs), %+.2f m by Galileo's (%u); in %u epochs %u rows fused (%u with no "
+                     "L1-band code to check against), %u waiting for a mean, %u off it, %u restarts\n",
+                     off[0], nb[0], off[1], nb[1], ls.epochs, ls.fused, ls.alone, ls.waiting, ls.gated, ls.restarts);
+    }
 #if RAW_REPLAY_SDR
     if (sdr)
     {

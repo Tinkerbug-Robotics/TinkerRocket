@@ -5785,6 +5785,15 @@ static void startRawShadow()
     // overrides below
     RAW_NAV_WHEN(RAW_IS_PX)
     gnss_raw::applyPx1105rFlightProfile(rx);
+#if TR_RAW_L5_PR
+    // and its L5-band codes fused as their own band's beside the L1 band's
+    // (config.h; off by default, unmeasured on this receiver)
+    RAW_NAV_WHEN(RAW_IS_PX)
+    {
+        gnss_raw::enableL5Ranges(rx.sig_l5);
+        ESP_LOGI(TAG, "[RAWGNSS] PX1105R: the L5 band's codes fused as their own band's (TR_RAW_L5_PR)");
+    }
+#endif
 #endif
 #if !(TR_RAW_NAV_MOSAIC || TR_RAW_NAV_PX1105R) || TR_RAW_NAV_AUTO
     RAW_NAV_WHEN(RAW_IS_SDR)
@@ -5795,6 +5804,13 @@ static void startRawShadow()
     // the means off (each fused epoch's own Dopplers), the other bench
     // overrides below as on the mosaic's
     gnss_raw::applySdrFlightProfile(rx);
+#if TR_RAW_SDR_L5_PR
+    // and its L5-band codes fused as their own band's (config.h; off by
+    // default): the stage's L5CodeBias takes the board's delay between its
+    // bands off each
+    gnss_raw::enableL5Ranges(rx.sig_l5);
+    ESP_LOGI(TAG, "[RAWGNSS] gnss-sdr-dev: the L5 band's codes fused as their own band's (TR_RAW_SDR_L5_PR)");
+#endif
 #if TR_RAW_NAV_RIG_REPLAY
     // The rig replay: its clock is set from the board's epochs as the line
     // placed them (TR_Sensor_Collector_Sim replayNoteEpoch), so the replayed
