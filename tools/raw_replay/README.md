@@ -975,7 +975,15 @@ still at the board's own median fix: no frames, `--zero` (what fusing the ranges
 
 `s133`'s BeiDou is as good as its Galileo. `s129`'s remainder is three satellites at 12-14 deg (C11 +5.7, C25 +8.8,
 C41 +6.6 m) beside GPS's and Galileo's own low ones in that recording (G24 +7.4 m at 18 deg, E23 +6.3 m at 17 deg):
-not the orbit's. **Not measured:** a recording from a board that sends the frame itself; a flight under the sky.
+not the orbit's.
+
+A board that sends the frame itself (V2, firmware f2e65389, 2026-12-21): its recorder's session of 7 minutes under
+the sky from a still antenna (`gnss-sdr-dev-v2-recorder-20261221/bds-rates-sky/rec_s156`), replayed as it was
+recorded, nothing added. 64 frames behind 64 BeiDou 1042s, five satellites' sets (C23, C24, C25, C33, C41), each
+paired with its ephemeris, Adot from -8.9 to +10.3 mm/s. The innovations of the ranges fused, whole run: GPS 3,064
+ranges, 3.06 m rms; Galileo 1,695, 2.01 m; BeiDou 1,612, 2.04 m (95 % under 3.82 m), the five satellites' means
+within 2.6 m (the largest C23's, at 18 deg). The board's rates were not compared with that day's broadcast file.
+**Not measured:** the same on a V9 itself (this is its filter replayed on a desk); a flight under the sky.
 
 ### An RF-rig run (`sdr_rig_events.py`, `score_sdr_rig.py`)
 
