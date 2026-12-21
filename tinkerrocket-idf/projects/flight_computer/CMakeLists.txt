@@ -141,14 +141,11 @@ if(DEFINED TR_RAW_GLONASS)
     add_compile_definitions(TR_RAW_GLONASS=${TR_RAW_GLONASS})
     message(STATUS "TR_RAW_GLONASS=${TR_RAW_GLONASS} -- GLONASS from the PX1105R set by hand")
 endif()
-# The L5 band from the PX1105R (main/config.h; off): -DTR_RAW_L5=1 hands its
-# GPS L5, Galileo E5a and BeiDou B2a cells to the raw-GNSS filter.
-if(DEFINED TR_RAW_L5)
-    add_compile_definitions(TR_RAW_L5=${TR_RAW_L5})
-    message(STATUS "TR_RAW_L5=${TR_RAW_L5} -- the L5 band from the PX1105R set by hand")
-endif()
+# The L5 band from the PX1105R (TR_RAW_L5): below, once the image's receiver
+# is known.
 # The PX1105R's L5-band codes as pseudoranges of their own band
-# (main/config.h; OFF by default): -DTR_RAW_L5_PR=1, with -DTR_RAW_L5=1.
+# (main/config.h; on wherever TR_RAW_L5 is, since 2026-12-21):
+# -DTR_RAW_L5_PR=0 keeps them out.
 if(DEFINED TR_RAW_L5_PR)
     add_compile_definitions(TR_RAW_L5_PR=${TR_RAW_L5_PR})
     message(STATUS "TR_RAW_L5_PR=${TR_RAW_L5_PR} -- the PX1105R's L5-band codes set by hand")
@@ -162,7 +159,8 @@ if(DEFINED TR_RAW_SDR_L5)
     message(STATUS "TR_RAW_SDR_L5=${TR_RAW_SDR_L5} -- the L5 band's Dopplers from the gnss-sdr-dev board set by hand")
 endif()
 # The L5 band's codes from the gnss-sdr-dev board as pseudoranges of their own
-# band (main/config.h; OFF by default): -DTR_RAW_SDR_L5_PR=1 fuses them.
+# band (main/config.h; on with TR_RAW_SDR_L5 since 2026-12-21):
+# -DTR_RAW_SDR_L5_PR=0 keeps them out.
 if(DEFINED TR_RAW_SDR_L5_PR)
     add_compile_definitions(TR_RAW_SDR_L5_PR=${TR_RAW_SDR_L5_PR})
     message(STATUS "TR_RAW_SDR_L5_PR=${TR_RAW_SDR_L5_PR} -- the L5 band's codes from the gnss-sdr-dev board set by hand")
@@ -767,6 +765,24 @@ if(TR_GNSS_AUTO_RAW)
 endif()
 if(DEFINED TR_BENCH_GNSS_HINT AND NOT TR_GNSS_AUTO_RAW)
     message(FATAL_ERROR "TR_BENCH_GNSS_HINT is for the one image (-DTR_GNSS_AUTO_RAW=1)")
+endif()
+# The L5 band from the PX1105R (main/config.h): its GPS L5, Galileo E5a and
+# BeiDou B2a cells handed to the raw-GNSS filter. On since 2026-12-21, the
+# owner's call, wherever the PX1105R's raw-GNSS filter is built (the PX1105R
+# image, the Tinker-Beetle V2's, and the one image); -DTR_RAW_L5=0 turns it
+# off (and with it the L5-band codes' rows, TR_RAW_L5_PR). Set here and not in
+# config.h because the PX1105R driver, a component, reads it too; here and not
+# above because the receiver's choice is only final by this line.
+if(NOT DEFINED TR_RAW_L5)
+    if((TR_GNSS_PX1105R AND (NOT DEFINED TR_RAW_GNSS_SHADOW OR TR_RAW_GNSS_SHADOW)) OR TR_GNSS_AUTO_RAW)
+        set(TR_RAW_L5 1)
+    endif()
+elseif(NOT TR_RAW_L5 AND DEFINED TR_RAW_L5_PR AND TR_RAW_L5_PR)
+    message(FATAL_ERROR "TR_RAW_L5_PR=1 needs the PX1105R's L5 band handed over: not with -DTR_RAW_L5=0")
+endif()
+if(DEFINED TR_RAW_L5)
+    add_compile_definitions(TR_RAW_L5=${TR_RAW_L5})
+    message(STATUS "TR_RAW_L5=${TR_RAW_L5} -- the L5 band from the PX1105R")
 endif()
 if(NOT DEFINED TR_GNSS_AUTO AND (TR_BOARD_V9 OR TR_BOARD_V10) AND NOT TR_GNSS_MOSAIC AND NOT TR_GNSS_SDR AND NOT TR_GNSS_PX1105R)
     set(TR_GNSS_AUTO ON)

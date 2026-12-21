@@ -23,6 +23,7 @@ TEST(SdrBoardConfig, OneNavigationFilterTheRawOne)
     EXPECT_EQ(TR_RAW_GNSS_PRIMARY, 1);
     EXPECT_EQ(TR_RAW_NAV_SDR, 1);
     EXPECT_EQ(TR_RAW_SDR_L5, 1);            // the board's L5-band Dopplers fused too (since 2026-12-19)
+    EXPECT_EQ(TR_RAW_SDR_L5_PR, 1);         // and its L5-band codes, as their own band's (since 2026-12-21)
     EXPECT_EQ(TR_RAW_NAV_P4, 1);
 #if defined(TR_RAW_NAV_MOSAIC)
     ADD_FAILURE() << "the mosaic image's own paths are on in the gnss-sdr-dev image";

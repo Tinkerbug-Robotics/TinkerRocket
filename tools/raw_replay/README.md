@@ -921,8 +921,11 @@ What is known, 2026-12-18:
 
 ### The L5 band's codes (`--sdr-l5-pr 1`, `--l5-pr 1`; the images' `TR_RAW_SDR_L5_PR`, `TR_RAW_L5_PR`)
 
-Off in every image and in the replay unless asked (2026-12-21; the plan is the gnss repo's
-`docs/l5-range-fusion-plan.md`, level B). With it a profile's L5-band signals take `enableL5Ranges`
+On in the images since 2026-12-21, the owner's call, for ground testing with an eye on slips and other trouble
+(`-DTR_RAW_SDR_L5_PR=0`, `-DTR_RAW_L5_PR=0` turn them off; the PX1105R's needs its L5 band handed over, `TR_RAW_L5`,
+on since the same day); off in the replay unless asked. The plan is the gnss repo's `docs/l5-range-fusion-plan.md`,
+level B. On a V9's P4, still under the sky for 16 minutes that day: 29 ranges an epoch for 16, an epoch with ranges
+69.5 ms of build and update at the median and 91.6 ms at the 99th percentile, the epoch's age steady at 206 ms. With it a profile's L5-band signals take `enableL5Ranges`
 (`ReceiverProfile.h`), and a GPS L5, Galileo E5a or BeiDou B2a code becomes a pseudorange row of its own beside its
 satellite's L1-band one:
 
