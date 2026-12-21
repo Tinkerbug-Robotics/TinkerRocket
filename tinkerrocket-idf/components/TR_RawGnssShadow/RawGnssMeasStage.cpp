@@ -33,7 +33,7 @@ bool RawGnssMeasStage::onEphemeris(const uint8_t* payload, size_t len)
     BdsRates br;
     if (decodeBdsRates(payload, len, br))
     {
-        if (store_.addBdsRates(br.prn, br.week, br.toe, br.iode, br.adot, br.delta_n_dot))
+        if (store_.addBdsRates(br.prn, br.week, br.toe, br.iode, br.adot, br.delta_n_dot, br.has_tgd5, br.tgd5))
             st_.eph_rates++;
         return true;
     }

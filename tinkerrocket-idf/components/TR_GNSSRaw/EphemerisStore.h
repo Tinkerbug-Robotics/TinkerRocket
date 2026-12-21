@@ -69,7 +69,10 @@ public:
     // find: the order the two come in does not matter (a pad context's
     // frames are not in the board's). True if an ephemeris took them now and
     // had not before.
-    bool addBdsRates(int prn, int week, double toe, int iode, double adot, double delta_n_dot);
+    // With them, where the message has it (has_tgd5), goes the B2a pilot's
+    // group delay at its full range; without, what the 1042 gave stays.
+    bool addBdsRates(int prn, int week, double toe, int iode, double adot, double delta_n_dot,
+                     bool has_tgd5 = false, double tgd5 = 0.0);
     static constexpr int kPendingRates = 16;
 
     // The ephemeris to place sys/prn by at time t (s of week in that system's
@@ -113,7 +116,8 @@ private:
     {
         bool   used = false;
         int    prn = 0, week = 0, iode = 0;
-        double toe = 0.0, adot = 0.0, delta_n_dot = 0.0;
+        double toe = 0.0, adot = 0.0, delta_n_dot = 0.0, tgd5 = 0.0;
+        bool   has_tgd5 = false;
         bool   of(const gps_eph_t& e) const
         {
             return used && e.sys == GNSS_SYS_BDS && e.prn == prn && e.toe == toe && e.week - week >= -1
@@ -124,6 +128,11 @@ private:
             e.adot = adot;
             e.delta_n_dot = delta_n_dot;
             e.rates = 1;
+            if (has_tgd5)
+            {
+                e.tgd5 = tgd5;
+                e.has_tgd5 = 1;
+            }
         }
     };
 

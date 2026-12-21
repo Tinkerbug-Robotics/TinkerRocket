@@ -135,6 +135,23 @@ static double clock_at(const gps_eph_t *e, double t)
     return e->af0 + e->af1 * tc + e->af2 * tc * tc + rel - e->tgd;
 }
 
+int gps_eph_gd5(const gps_eph_t *e, double *gd)
+{
+    if (!e->valid || !e->has_tgd5) {
+        return 0;
+    }
+    if (e->sys == GNSS_SYS_GAL) {
+        const double g = (GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ) * (GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ);
+        *gd = (g - 1.0) * e->tgd5;
+        return 1;
+    }
+    if (e->sys == GNSS_SYS_BDS) {
+        *gd = e->tgd5 - e->tgd;
+        return 1;
+    }
+    return 0;
+}
+
 void gps_sat_pos(const gps_eph_t *e, double t, double pos[3], double vel[3], double *clk)
 {
     if (e->sys == GNSS_SYS_GLO) {

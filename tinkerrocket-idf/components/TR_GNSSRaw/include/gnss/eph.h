@@ -59,6 +59,12 @@ typedef struct {
      * is metres off within the set's hours. */
     double adot, delta_n_dot;
     int rates;
+    /* The L5 band pilot's group delay, where the L1 band's message carries it (has_tgd5): Galileo BGD(E1,E5a),
+     * BeiDou T_GDB2ap (B-CNAV1's, from the gnss-sdr-dev board: its 1042's second delay field and, at full range,
+     * its own message behind it, RtcmEphemeris.h). GPS has none: its L5 term, ISC_L5Q5, is in CNAV alone. What an
+     * L5 band range takes of it: gps_eph_gd5. */
+    double tgd5;
+    int has_tgd5;
     /* GLONASS only (above): the state at tb, PZ-90.11, m, m/s, m/s^2, and the frequency number (-7..+6) */
     double glo_pos[3], glo_vel[3], glo_acc[3];
     int glo_k;
@@ -68,6 +74,17 @@ typedef struct {
     int valid;
     double alpha[4], beta[4];
 } gps_iono_t;
+
+/*
+ * How much longer the satellite's own group delays make its L5 band pilot's pseudorange than its L1 band signal's
+ * (the one tgd serves, and gps_sat_pos's clk with it), s: 1 with *gd set, 0 where the message does not say (GPS, or
+ * a set without tgd5). The gnss repo's function of the same name (receiver/core/nav/eph.c).
+ *   Galileo: a single-frequency user of X takes (f1/fX)^2 BGD from its clock (OS SIS ICD 5.1.5), so E5a's clock is
+ *     E1's less ((f1/f5)^2 - 1) BGD(E1,E5a), whichever pair the broadcast clock is for, and its range that much
+ *     longer.
+ *   BeiDou: a B1C pilot takes T_GDB1Cp and a B2a pilot T_GDB2ap from the B3I clock (B1C ICD 7.5, B2a ICD 7.5).
+ */
+int gps_eph_gd5(const gps_eph_t *e, double *gd);
 
 /*
  * Satellite position (ECEF at the transmit time, m) and clock correction (s,

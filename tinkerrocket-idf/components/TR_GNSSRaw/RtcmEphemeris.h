@@ -44,7 +44,14 @@ int fullGpsWeek(int week_mod_1024, int near_gps_week);
 // `health` is 0 for usable: GPS the 6-bit SV health, Galileo the E1-B signal
 // health and data validity ((HS << 1) | DVS), BeiDou SatH1. `tgd` is the
 // group delay for the signal the LC86G tracks: GPS TGD, Galileo BGD(E1,E5b)
-// (the I/NAV clock's), BeiDou TGD1 (B1I).
+// (the I/NAV clock's), BeiDou TGD1 (B1I). `tgd5` (with `has_tgd5`) is the L5
+// band pilot's, for a range on that band (gnss/eph.h gps_eph_gd5): Galileo's
+// BGD(E1,E5a), and a 1042's second delay. That field is TGD2 (B2I's) from a
+// D1 sender and T_GDB2ap (the B2a pilot's) from the gnss-sdr-dev board, whose
+// 1042s carry B-CNAV1 sets; only that board's profile fuses a BeiDou L5 band
+// range, so only its meaning is used. Either field at 0 is read as none, the
+// board's rule for a set without the delay or one past the field (a 1042's
+// ends at 51.1 ns, B-CNAV1's at 119 ns).
 bool decodeEphemeris(const uint8_t* payload, size_t len, int near_gps_week, gps_eph_t& out);
 
 // The gnss-sdr-dev board's B1C ephemerides are B-CNAV1 sets, whose orbit has
@@ -55,8 +62,12 @@ bool decodeEphemeris(const uint8_t* payload, size_t len, int near_gps_week, gps_
 // bits, MSB first -- 12 message number, 4 sub-type, 6 PRN, 13 BDT week and 17
 // toe (8 s) as the 1042 carries them, 8 IODE (the 1042's AODE is its low 5
 // bits), 25 Adot (signed, 2^-21 m/s), 23 delta-n dot (signed, pi 2^-57
-// rad/s^2), 4 reserved. EphemerisStore::addBdsRates pairs them with their
-// ephemeris.
+// rad/s^2), 4 reserved. Since 2026-12-21 the frame is 128 bits: the first of
+// those 4 says the set has its B2a pilot's group delay, T_GDB2ap, and 12 bits
+// (signed, 2^-34 s) and 4 reserved follow -- B-CNAV1's own width, where the
+// 1042's field stops at 51.1 ns (C12's is about 57 ns). The 112-bit frame
+// still reads, as one without the delay. EphemerisStore::addBdsRates pairs
+// them with their ephemeris.
 constexpr uint16_t kTrMessageNumber = 4001;   // TinkerRocket's message (SdrRtcm.h kTrMessage)
 constexpr uint8_t  kTrBdsRates      = 9;      // its sub-type
 struct BdsRates
@@ -67,6 +78,8 @@ struct BdsRates
     int    iode = 0;            // B-CNAV1's IODE, 8 bits
     double adot = 0.0;          // m/s
     double delta_n_dot = 0.0;   // rad/s^2
+    bool   has_tgd5 = false;    // tgd5 is the set's T_GDB2ap (the 128-bit frame's)
+    double tgd5 = 0.0;          // s
 };
 // True for a whole 4001 sub-type 9 payload of a BeiDou MEO or IGSO satellite
 // (the PRNs decodeEphemeris takes).
