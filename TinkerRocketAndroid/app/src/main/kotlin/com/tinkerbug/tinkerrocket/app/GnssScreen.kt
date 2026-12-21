@@ -199,7 +199,6 @@ private fun IonosphereCard(s: PadCalStatus, ionosphere: IonosphereSource?) {
                 }
                 PadCalReadout.ionosphereReason(s)?.let { QuietLine(it) }
             }
-            QuietLine(GnssReadout.IONOSPHERE_FOOTER)
         }
     }
 }

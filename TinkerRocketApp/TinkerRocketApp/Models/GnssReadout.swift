@@ -56,9 +56,9 @@ nonisolated enum GnssReadout {
         var rows: [PadCalStatus.Row] = []
         if s.aided {
             rows.append(.init(label: "Ranges", value: countText(s.usedRanges, s.refusedRanges)))
-            rows.append(.init(label: "Dopplers", value: countText(s.usedDopplers, s.refusedDopplers)))
             rows.append(.init(label: "Range residual RMS",
                               value: s.rangeResidualM.map { String(format: "%.2f m", $0) } ?? "none fused"))
+            rows.append(.init(label: "Dopplers", value: countText(s.usedDopplers, s.refusedDopplers)))
             rows.append(.init(label: "Doppler residual RMS",
                               value: s.dopplerResidualMps.map { String(format: "%.3f m/s", $0) } ?? "none fused"))
         } else {
@@ -142,11 +142,6 @@ nonisolated enum GnssReadout {
         return "set of \(PadCalStatus.day(gpsDay))"
     }
 
-    /// What the set is and where it comes from, under the section: one line.
-    static let ionosphereFooter =
-        "The eight numbers GPS broadcasts for the ionosphere: the receiver decodes them, "
-        + "or this phone downloads them from NOAA and sends them."
-
     /// Whether the phone's set is from before today: offline, the section
     /// then says it cannot get today's. The Download button shows whenever
     /// the phone is online.
@@ -156,7 +151,7 @@ nonisolated enum GnssReadout {
 
     static let ionosphereDownloadTitle = "Download Ionosphere"
     static let ionosphereDownloadingText = "Downloading the ionosphere…"
-    static let ionosphereOfflineText = "No internet: connect to download today's set."
+    static let ionosphereOfflineText = "No internet: connect to download the newest set."
 
     /// The last Download's result, nil before one.
     static func ionosphereDownloadText(_ outcome: IonosphereDownload?, todayGpsDay: Int) -> String? {
@@ -166,7 +161,9 @@ nonisolated enum GnssReadout {
         case .got(let day)? where day >= todayGpsDay:
             return "Downloaded the set of \(PadCalStatus.day(day)). A connected rocket gets it on its own."
         case .got(let day)?:
-            return "Today's file is not posted yet; this phone has the set of \(PadCalStatus.day(day))."
+            // "today" is the UTC day: in the evening west of Greenwich it is
+            // already tomorrow's file that is missing (2026-12-20, 8 PM EST)
+            return "This phone has the newest set NOAA has posted, of \(PadCalStatus.day(day))."
         case .failed?:
             return "The download failed; the phone keeps the set it has."
         }
