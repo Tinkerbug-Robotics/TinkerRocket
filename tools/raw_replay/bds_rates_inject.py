@@ -73,7 +73,7 @@ def read_cnv1(path):
                          "records are RINEX 4's")
 
     def four(line):
-        return [float(line[4 + 19 * k:23 + 19 * k].replace("D", "E").replace("d", "e") or "nan") for k in range(4)]
+        return [float(line[4 + 19 * k:23 + 19 * k].replace("D", "E").replace("d", "e").strip() or "nan") for k in range(4)]
     out = {}
     i = 0
     while i < len(lines):

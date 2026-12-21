@@ -937,7 +937,7 @@ A recording from an older board has no such frame. `bds_rates_inject.py IN.rtcm3
 with the frame the newer board would have sent behind each 1042, the rates 0: right for the RF rig, whose SignalSim
 files are made from a RINEX 3 navigation file (B-CNAV1 sets from its D1 records, which have none). For a recording
 under the sky, `--rinex NAV` takes them from a RINEX 4 navigation file's CNV1 records (each 1042 matched to its
-record by toe, IODE and semi-major axis); that path has not been run on a real file yet.
+record by toe, IODE and semi-major axis: all 16 sets of the two recordings below found theirs, the axis within 0.1 m).
 
 What is known, 2026-12-20, from the rig's recordings of 2026-11-09 (GPS, Galileo and BeiDou, 8 BeiDou sets each;
 `--zero`), the same recording replayed without and with the frames, the innovations of the ranges fused (the
@@ -955,8 +955,27 @@ replay's `--diag-from-s`, from T+60 s of the static file, T-60 to T+110 s of the
 Against the rig's truth (`score_sdr_rig.py`, median/95 %/largest): the static file's horizontal position 0.3/1.2/1.8
 m for 0.3/1.4/2.5 without, its velocity 0.01/0.03/0.06 m/s for 0.02/0.05/0.12, vertical position 1.8/1.9/2.2 m for
 1.8/1.8/2.0; the flight within 0.1 m and 0.02 m/s of the run without in every phase (its coast heading 0.18/0.24/0.26
-deg for 0.12/0.19/0.20). **Not measured:** sets whose rates are not 0, which only the sky sends (the orbit with them
-is held to the ICD's algorithm in `tests_cpp/test_gnss_raw.cpp`); a recording from a board that sends the frame.
+deg for 0.12/0.19/0.20).
+
+Under the sky the rates are not 0 (up to 6 mm/s of Adot on 2026-12-19: 44 m of radius in a set's two hours). Two
+recordings of that day from a still antenna (`gnss-sdr-dev-v2-l5-stage4-20261219`: `sky/rec_s129`, 839 s, the L5
+stage's switch toggled through it; `sky-pi/rec_86c7381e_s133`, 604 s), their rates from the day's merged broadcast
+file (BRD400DLR, RINEX 4.02), each replayed three ways on `sdr_rig_events.py` with a config that holds the antenna
+still at the board's own median fix: no frames, `--zero` (what fusing the ranges by the 1042 alone would do) and
+`--rinex`. The innovations of the ranges fused, whole run; no truth, so the filter's own position is the reference:
+
+| recording | rates | GPS rms, m | Galileo rms, m | BeiDou ranges | BeiDou rms, m | 95 % under, m | satellites' means, rms, m |
+|---|---|---|---|---|---|---|---|
+| `s133` | none | 3.60 | 2.45 | 0 | | | |
+| | 0 | 4.21 | 2.28 | 2,926 | 8.38 | 13.88 | 8.1 |
+| | the day's | 3.45 | 2.53 | 2,932 | 2.33 | 4.56 | 1.4 |
+| `s129` | none | 4.19 | 2.98 | 0 | | | |
+| | 0 | 4.23 | 3.43 | 3,566 | 7.83 | 13.02 | 7.4 |
+| | the day's | 4.36 | 3.00 | 3,567 | 4.93 | 9.77 | 5.2 |
+
+`s133`'s BeiDou is as good as its Galileo. `s129`'s remainder is three satellites at 12-14 deg (C11 +5.7, C25 +8.8,
+C41 +6.6 m) beside GPS's and Galileo's own low ones in that recording (G24 +7.4 m at 18 deg, E23 +6.3 m at 17 deg):
+not the orbit's. **Not measured:** a recording from a board that sends the frame itself; a flight under the sky.
 
 ### An RF-rig run (`sdr_rig_events.py`, `score_sdr_rig.py`)
 
