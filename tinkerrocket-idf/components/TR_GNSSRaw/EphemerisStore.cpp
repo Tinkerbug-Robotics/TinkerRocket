@@ -11,6 +11,41 @@ void EphemerisStore::clear()
 {
     std::memset(pool_, 0, sizeof(pool_));
     used_ = 0;
+    for (Rates& r : pending_)
+        r = Rates{};
+    pending_next_ = 0;
+}
+
+bool EphemerisStore::addBdsRates(int prn, int week, double toe, int iode, double adot, double delta_n_dot)
+{
+    Rates r;
+    r.used = true;
+    r.prn = prn;
+    r.week = week;
+    r.iode = iode;
+    r.toe = toe;
+    r.adot = adot;
+    r.delta_n_dot = delta_n_dot;
+    for (size_t i = 0; i < used_; ++i)
+    {
+        if (!r.of(pool_[i]))
+            continue;
+        const bool fresh = pool_[i].rates == 0;
+        r.into(pool_[i]);
+        return fresh;
+    }
+    // none held yet: kept for add(), in place of the same satellite's and toe's or else of the oldest
+    for (Rates& p : pending_)
+    {
+        if (p.used && p.prn == prn && p.toe == toe)
+        {
+            p = r;
+            return false;
+        }
+    }
+    pending_[pending_next_] = r;
+    pending_next_ = (pending_next_ + 1) % kPendingRates;
+    return false;
 }
 
 bool EphemerisStore::add(const gps_eph_t& e)
@@ -71,6 +106,18 @@ bool EphemerisStore::add(const gps_eph_t& e)
         ++used_;
     }
     pool_[slot] = e;
+    if (e.sys == GNSS_SYS_BDS && e.rates == 0)
+    {
+        for (Rates& p : pending_)
+        {
+            if (p.of(e))
+            {
+                p.into(pool_[slot]);   // its rates came first
+                p.used = false;
+                break;
+            }
+        }
+    }
     return true;
 }
 

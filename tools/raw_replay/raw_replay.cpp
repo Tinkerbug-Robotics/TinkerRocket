@@ -2568,7 +2568,7 @@ int main(int argc, char** argv)
     lc86::GnssTimeSync& sdr_line = *sdr_linep;
     sdr_rtcm::WeekCarry sdr_week_carry;   // #1722: the week across its turn, as the driver carries it
     std::unique_ptr<sdr_rtcm::SdrEpoch> sdr_ep(new sdr_rtcm::SdrEpoch());
-    int sdr_untimed = 0, sdr_fixes = 0, sdr_eph = 0, sdr_eph_pre = 0;
+    int sdr_untimed = 0, sdr_fixes = 0, sdr_eph = 0, sdr_eph_pre = 0, sdr_bds_rates = 0;
     // The ionosphere, as the image's GNSS task takes it (raw_iono_rule.h): the board's 4001 sub-type 4 as the
     // receiver's set; --gps-iono's set the same way at the first record (dated its day), for a log from before the
     // board sent one; "-" none at all
@@ -4348,16 +4348,21 @@ int main(int argc, char** argv)
                 const uint8_t* f = ev.bytes.data();
                 const size_t n = ev.bytes.size();
                 const uint16_t mt = sdr_rtcm::messageNumber(f, n);
-                if (mt == 1019 || mt == 1042 || mt == 1046)
+                const bool bds_rates = mt == sdr_rtcm::kTrMessage && sdr_rtcm::trSubType(f, n) == sdr_rtcm::kTrBdsRates;
+                if (mt == 1019 || mt == 1042 || mt == 1046 || bds_rates)
                 {
                     // its ephemerides to the stage as the LC86G's RTCM ones go, preloaded ones too (the board repeats
-                    // each every 30 s; a log begins long after it decoded them)
+                    // each every 30 s; a log begins long after it decoded them); a BeiDou one's B-CNAV1 rates (4001
+                    // sub-type 9, behind its 1042) the same way, as the driver queues them
                     if (n - 6 <= 72)
                     {
                         stage.onEphemeris(f + 3, n - 6);
                         sh.onEphemeris(f + 3, n - 6);
                     }
-                    (ev.flags == 1 ? sdr_eph_pre : sdr_eph)++;
+                    if (bds_rates)
+                        sdr_bds_rates++;
+                    else
+                        (ev.flags == 1 ? sdr_eph_pre : sdr_eph)++;
                     break;
                 }
                 if (mt == sdr_rtcm::kTrMessage)
@@ -5862,12 +5867,14 @@ int main(int argc, char** argv)
                      "  gnss-sdr-dev: MSM7 %u; epochs %u (off the fused grid %u), without their record %u, records "
                      "alone %u, short %u; cells %u kept (+ %u of the L5 band, %s), %u another "
                      "signal, %u past the cap; marked out: %u "
-                     "pseudoranges, %u Dopplers; untimed %d; fixes %d; ephemerides %d logged + %d preloaded; time "
+                     "pseudoranges, %u Dopplers; untimed %d; fixes %d; ephemerides %d logged + %d preloaded, %d BeiDou rates "
+                     "frames (%u ephemerides given theirs); time "
                      "sync: %s, drift %.2f ppm, 90%% of stamps within %.2f ms of the envelope, its rms %.3f ms, %u "
                      "samples, %u restarts\n",
                      c.msm, c.epochs, c.off_grid, c.no_record, c.lone_record, c.short_epochs, c.cells, c.l5_cells,
                      sdr_acfg.l5_rates ? "the next line's" : "their C/N0 alone",
                      c.other_signal, c.full, c.marked_pr, c.marked_rate, sdr_untimed, sdr_fixes, sdr_eph, sdr_eph_pre,
+                     sdr_bds_rates, stage.stats().eph_rates,
                      sdr_line.valid() ? "valid" : "NOT valid", sdr_line.driftPpm(), sdr_line.lateness90Ms(),
                      sdr_line.envelopeRmsMs(), sdr_line.samples(), sdr_line.restarts());
         if (sdr_acfg.l5_rates)

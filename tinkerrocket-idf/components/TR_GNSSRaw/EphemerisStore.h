@@ -21,6 +21,7 @@
 #include <cstddef>
 
 #include "gnss/eph.h"
+#include "gnss/types.h"
 
 namespace gnss_raw
 {
@@ -60,6 +61,17 @@ public:
     // it was new, or changed a held one's health or accuracy.
     bool add(const gps_eph_t& e);
 
+    // A BeiDou B-CNAV1 ephemeris's rates (RtcmEphemeris.h decodeBdsRates),
+    // which arrive apart from it: onto the ephemeris held for that satellite
+    // with the same toe, the week within one, and the IODE's low 5 bits (all
+    // a 1042 keeps), which then has them (gps_eph_t::rates). Where none is
+    // held yet they wait, the latest kPendingRates of them, for add() to
+    // find: the order the two come in does not matter (a pad context's
+    // frames are not in the board's). True if an ephemeris took them now and
+    // had not before.
+    bool addBdsRates(int prn, int week, double toe, int iode, double adot, double delta_n_dot);
+    static constexpr int kPendingRates = 16;
+
     // The ephemeris to place sys/prn by at time t (s of week in that system's
     // own time, as gnss/eph.h takes it): the one with toe nearest t, if within
     // kMaxAgeS of it and healthy, and no later issue held for the satellite is
@@ -97,8 +109,28 @@ public:
     static constexpr double kMaxAgeS = 7200.0;
 
 private:
+    struct Rates
+    {
+        bool   used = false;
+        int    prn = 0, week = 0, iode = 0;
+        double toe = 0.0, adot = 0.0, delta_n_dot = 0.0;
+        bool   of(const gps_eph_t& e) const
+        {
+            return used && e.sys == GNSS_SYS_BDS && e.prn == prn && e.toe == toe && e.week - week >= -1
+                   && e.week - week <= 1 && ((e.iode ^ iode) & 31) == 0;
+        }
+        void   into(gps_eph_t& e) const
+        {
+            e.adot = adot;
+            e.delta_n_dot = delta_n_dot;
+            e.rates = 1;
+        }
+    };
+
     gps_eph_t pool_[kCapacity];
     size_t    used_ = 0;
+    Rates     pending_[kPendingRates];
+    int       pending_next_ = 0;
 };
 
 }  // namespace gnss_raw

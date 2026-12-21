@@ -221,6 +221,7 @@ struct ShadowMeasStats
     uint32_t build_us;         // the last epoch's build, wall time (preempted by everything above it)
     uint32_t build_us_max;
     uint32_t capped_out;       // buildable satellites the stage's sat_cap left out, summed over the epochs built
+    uint32_t eph_rates;        // BeiDou ephemerides given their B-CNAV1 rates (the gnss-sdr-dev board's 4001/9)
 };
 
 // Lock-free ring, one producer and one consumer on any cores.

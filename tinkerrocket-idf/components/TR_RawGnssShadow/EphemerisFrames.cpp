@@ -12,9 +12,12 @@ bool EphemerisFrames::add(const uint8_t* payload, size_t len)
         return false;
     // DF002, the message number (12 bits), then the satellite's ID: 4 bits
     // for QZSS's 1044 (DF429), 6 for the rest (DF009, DF038, DF488, DF252)
+    // -- or the gnss-sdr-dev board's 4001: its sub-type's 4 bits, then (sub-type
+    // 9, a BeiDou ephemeris's rates: RtcmEphemeris.h) the PRN's 6
     const uint16_t msg = static_cast<uint16_t>((payload[0] << 4) | (payload[1] >> 4));
-    const uint8_t sat = msg == 1044 ? static_cast<uint8_t>(payload[1] & 0x0F)
-                                    : static_cast<uint8_t>(((payload[1] & 0x0F) << 2) | (payload[2] >> 6));
+    const uint8_t sat = msg == 1044   ? static_cast<uint8_t>(payload[1] & 0x0F)
+                        : msg == 4001 ? static_cast<uint8_t>(payload[2] >> 2)
+                                      : static_cast<uint8_t>(((payload[1] & 0x0F) << 2) | (payload[2] >> 6));
     int slot = -1;
     for (int i = 0; i < n_; ++i)
     {

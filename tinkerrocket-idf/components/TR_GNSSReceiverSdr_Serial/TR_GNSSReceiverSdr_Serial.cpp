@@ -505,9 +505,12 @@ void TR_GNSSReceiverSdrSerial::rawFrame(const uint8_t* frame, size_t len, uint16
         r.st.mean_n = r.assembler.config().mean.n >= 2 ? r.assembler.config().mean.n : 0;
         r.pending_set.store(false, std::memory_order_release);
     }
-    if (number == 1019 || number == 1042 || number == 1046)
+    if (number == 1019 || number == 1042 || number == 1046
+        || (number == sdr_rtcm::kTrMessage && sdr_rtcm::trSubType(frame, len) == sdr_rtcm::kTrBdsRates))
     {
-        // its payload, as the LC86G driver queues its ephemerides
+        // its payload, as the LC86G driver queues its ephemerides; a BeiDou
+        // one's rates (4001 sub-type 9) behind it on the same queue, in the
+        // board's order, for the same reader (RawGnssMeasStage::onEphemeris)
         const size_t n = len >= 6 ? len - 6 : 0;
         if (n == 0 || n > kEphMaxPayload)
         {

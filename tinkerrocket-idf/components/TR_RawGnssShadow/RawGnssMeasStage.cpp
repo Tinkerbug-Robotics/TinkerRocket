@@ -27,6 +27,16 @@ RawGnssMeasStage::RawGnssMeasStage(const Config& cfg) : cfg_(cfg), builder_(cfg.
 
 bool RawGnssMeasStage::onEphemeris(const uint8_t* payload, size_t len)
 {
+    // The gnss-sdr-dev board's BeiDou rates (its 4001 sub-type 9, behind each
+    // 1042): onto their ephemeris, whose pseudorange the board's profile
+    // fuses only with them (GnssSignalProfile::pr_needs_eph_rates).
+    BdsRates br;
+    if (decodeBdsRates(payload, len, br))
+    {
+        if (store_.addBdsRates(br.prn, br.week, br.toe, br.iode, br.adot, br.delta_n_dot))
+            st_.eph_rates++;
+        return true;
+    }
     gps_eph_t e;
     if (!decodeEphemeris(payload, len, week_ != 0 ? week_ : cfg_.default_week, e))
     {

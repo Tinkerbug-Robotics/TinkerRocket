@@ -81,6 +81,9 @@ struct GnssSignalProfile
                                           // channel's Costas loop, not a pilot's PLL
     bool   pr_fused = true;               // its pseudorange fused; false: still read for the transmit time
                                           // its Doppler is built at, never fused (RawMeas::has_pr false)
+    bool   pr_needs_eph_rates = false;    // ... and then only by an ephemeris that has its B-CNAV1 rates
+                                          // (gps_eph_t::rates): a receiver whose ephemerides reach the filter
+                                          // through a message with no field for them (sdrDevProfile)
     float  rr_sigma_scale = 1.0f;         // its Doppler's sigma over the profile's model (rr_white_*), which is
                                           // the L1 band's: a loop's noise is the same in hertz, so a longer
                                           // wavelength's is that much more in m/s (the L5 band's 1.339)
@@ -505,14 +508,18 @@ inline GnssReceiverProfile sdrDevProfile()
         p.sig[k].cn0_min_pr = 25.0f;   // the mosaic's floors (its v0): the rig's runs sat at 34-39 dB-Hz,
         p.sig[k].cn0_min_rr = 25.0f;   //   the bench's 20-52
     }
-    // No BeiDou pseudorange fused: the board sends its B1C ephemerides
-    // (B-CNAV1) as RTCM 1042, which has no field for the semi-major axis's
-    // rate (Adot) or the mean motion's (delta-n dot), so the orbit the filter
-    // builds misses Adot x (t - toe) -- up to ~18 m in range (review,
-    // 2026-11-12). Their Dopplers stay: the rate is off by about Adot, a
-    // fraction of a mm/s. The pseudorange is still read, for the transmit
+    // BeiDou's pseudorange fused only by an ephemeris that has its rates:
+    // the board sends its B1C ephemerides (B-CNAV1) as RTCM 1042, which has
+    // no field for the semi-major axis's rate (Adot) or the mean motion's
+    // (delta-n dot), so the orbit built from the 1042 alone misses
+    // Adot x (t - toe) -- up to ~18 m in range (review, 2026-11-12). The
+    // board sends the two behind each 1042 in its own message (4001 sub-type
+    // 9, RtcmEphemeris.h decodeBdsRates; a board from before sends none, and
+    // its BeiDou ranges stay out as they were). The Dopplers are fused either
+    // way: without the rates the range rate is off by about Adot, a fraction
+    // of a mm/s. The pseudorange is read either way too, for the transmit
     // time each Doppler is built at (RawMeasBuilder).
-    p.sig[GNSS_SYS_BDS].pr_fused = false;
+    p.sig[GNSS_SYS_BDS].pr_needs_eph_rates = true;
 
     // The L5 band, where the epoch reader hands its Dopplers over
     // (SdrRawEpoch.h l5_rates): 1176.45 MHz, the L1 band's floors, the

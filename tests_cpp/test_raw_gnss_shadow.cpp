@@ -3016,6 +3016,36 @@ TEST(EphemerisFrames, EachComesBackAsTheFrameTheReceiverSent)
     EXPECT_EQ(parser.rtcmEphFrames(), static_cast<uint32_t>(kGoldenRmEphN));
 }
 
+TEST(EphemerisFrames, ABeidouEphemerissRatesAreKeptBesideItBySatellite)
+{
+    // The gnss-sdr-dev board's 4001 sub-type 9 (12 bits of number, 4 of sub-type, then the PRN's 6): each
+    // satellite's latest, apart from its 1042 and from the next satellite's.
+    auto rates = [](uint8_t prn, uint8_t fill) {
+        std::vector<uint8_t> p(14, fill);
+        p[0] = 0xFA;                                   // 4001 = 0xFA1
+        p[1] = 0x19;                                   //   ... sub-type 9
+        p[2] = static_cast<uint8_t>((prn << 2) | (fill & 0x03));
+        return p;
+    };
+    gnss_raw::EphemerisFrames ef;
+    uint8_t out[PCX_EPH_MAX_FRAME];
+    auto e27 = ephPayload(1042, 27, 64);
+    const auto r27 = rates(27, 0x11), r27b = rates(27, 0x22), r28 = rates(28, 0x33), r43 = rates(43, 0x44);
+    ASSERT_TRUE(ef.add(e27.data(), e27.size()));
+    ASSERT_TRUE(ef.add(r27.data(), r27.size()));
+    ASSERT_TRUE(ef.add(r28.data(), r28.size()));
+    ASSERT_TRUE(ef.add(r43.data(), r43.size()));       // (27 and 43 share the PRN's low 4 bits)
+    EXPECT_EQ(ef.count(), 4);
+    ASSERT_TRUE(ef.add(r27b.data(), r27b.size()));     // C27's again: in its place
+    ASSERT_EQ(ef.count(), 4);
+    ASSERT_EQ(ef.frame(0, out, sizeof(out)), 70u);     // the 1042 still there
+    ASSERT_EQ(ef.frame(1, out, sizeof(out)), 20u);
+    EXPECT_TRUE(std::equal(r27b.begin(), r27b.end(), out + 3));
+    ASSERT_EQ(ef.frame(2, out, sizeof(out)), 20u);
+    EXPECT_TRUE(std::equal(r28.begin(), r28.end(), out + 3));
+    EXPECT_EQ(gnss_raw::EphemerisFrames::crc24q(out, 17), rtcm3::crc24q(out, 17));
+}
+
 TEST(EphemerisFrames, KeepsEachSatellitesLatestAndDropsTheOldestWhenFull)
 {
     gnss_raw::EphemerisFrames ef;

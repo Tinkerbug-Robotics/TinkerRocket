@@ -100,6 +100,16 @@ def message_type(frame: bytes) -> int:
     return (frame[3] << 4) | (frame[4] >> 4)
 
 
+SDR_EPH = (1019, 1042, 1046)   # the gnss-sdr-dev board's ephemerides: GPS, BeiDou, Galileo I/NAV
+TR_BDS_RATES = 9               # 4001's sub-type with a BeiDou ephemeris's B-CNAV1 rates, sent behind its 1042
+
+
+def sdr_nav_frame(frame: bytes) -> bool:
+    """A frame of the board's a replay hands the ephemeris store: an ephemeris, or a BeiDou one's rates."""
+    mt = message_type(frame)
+    return mt in SDR_EPH or (mt == 4001 and len(frame) > 4 and (frame[4] & 0x0F) == TR_BDS_RATES)
+
+
 class _Bits:
     def __init__(self, data: bytes):
         self.v = int.from_bytes(data, "big")

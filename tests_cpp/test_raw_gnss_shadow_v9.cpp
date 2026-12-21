@@ -3109,15 +3109,18 @@ TEST(RawGnssShadowV9, OutsideTheImuFreeDescentStandingDownChangesNothing)
 }
 
 
-// ---- the gnss-sdr-dev board's BeiDou: its Dopplers, not its pseudoranges
+// ---- the gnss-sdr-dev board's BeiDou: its Dopplers, and its pseudoranges once the ephemeris has its rates
 
-TEST(RawGnssShadowV9, TheSdrProfileBuildsEachBeidouSatelliteForItsDopplerAlone)
+TEST(RawGnssShadowV9, TheSdrProfileBuildsABeidouPseudorangeOnlyByAnEphemerisWithItsRates)
 {
     // RTCM 1042 carries no Adot for the board's B1C orbits (sdrDevProfile's
-    // pr_fused false for BeiDou): each BeiDou satellite is still built -- its
-    // pseudorange read for the transmit time its Doppler is built at -- with
-    // no pseudorange to fuse; GPS and Galileo keep theirs. The same in the
-    // cheaper build, and the mosaic's profile builds BeiDou's pseudorange.
+    // pr_needs_eph_rates for BeiDou): by a 1042 alone each BeiDou satellite is
+    // still built -- its pseudorange read for the transmit time its Doppler
+    // is built at -- with no pseudorange to fuse; GPS and Galileo keep theirs.
+    // The same in the cheaper build, and the mosaic's profile builds BeiDou's
+    // pseudorange. Once the board's rates reach the ephemeris
+    // (EphemerisStore::addBdsRates), the next epoch's BeiDou pseudoranges
+    // are built, each by an orbit solved again with them.
     for (int lite = 0; lite < 2; ++lite)
     {
         SCOPED_TRACE(lite ? "the cheaper build" : "the full build");
@@ -3164,5 +3167,56 @@ TEST(RawGnssShadowV9, TheSdrProfileBuildsEachBeidouSatelliteForItsDopplerAlone)
         EXPECT_EQ(n_bds_rr, n_bds);
         EXPECT_GT(n_other_pr, 0);
         EXPECT_GT(n_mosaic_bds_pr, 0);
+
+        // the rates arrive (an Adot of -2.5 mm/s each): the epoch 0.1 s on,
+        // well inside the time an orbit is kept, builds every BeiDou
+        // pseudorange, its satellite moved by the rates since toe
+        const gnss_raw::RawEpoch last = sky.epoch(kGoldenRmTowA + 1.9, kGoldenRmRx, v);
+        gnss_raw::RawMeas before[gnss_raw::RawEpoch::kMaxObs], after[gnss_raw::RawEpoch::kMaxObs];
+        const int nb = b.build(last, sky.store, kGoldenRmRx, 0.0, before, gnss_raw::RawEpoch::kMaxObs);
+        int given = 0;
+        for (int i = 0; i < kGoldenRmEphN; ++i)
+        {
+            gps_eph_t e;
+            if (gnss_raw::decodeEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len), kGoldenWeek,
+                                          e)
+                && e.sys == GNSS_SYS_BDS)
+                given += sky.store.addBdsRates(e.prn, e.week, e.toe, e.iode, -2.5e-3, 0.0) ? 1 : 0;
+        }
+        ASSERT_GT(given, 0);
+        const gnss_raw::RawEpoch next = sky.epoch(kGoldenRmTowA + 2.0, kGoldenRmRx, v);
+        const int na = b.build(next, sky.store, kGoldenRmRx, 0.0, after, gnss_raw::RawEpoch::kMaxObs);
+        ASSERT_EQ(na, nb);
+        int n_now = 0;
+        for (int i = 0; i < na; ++i)
+        {
+            if (after[i].sys != GNSS_SYS_BDS)
+            {
+                EXPECT_EQ(after[i].has_pr, before[i].has_pr);
+                continue;
+            }
+            n_now++;
+            EXPECT_FALSE(before[i].has_pr);
+            EXPECT_TRUE(after[i].has_pr) << "C" << int(after[i].prn);
+            EXPECT_TRUE(after[i].has_rr);
+            // 0.1 s of orbit is ~0.4 km; the rates' part is what is left of
+            // the radius' change once that is taken out
+            double r0 = 0.0, r1 = 0.0, vr = 0.0;
+            for (int k = 0; k < 3; ++k)
+            {
+                r0 += before[i].sat_pos[k] * before[i].sat_pos[k];
+                r1 += after[i].sat_pos[k] * after[i].sat_pos[k];
+                vr += before[i].sat_pos[k] * before[i].sat_vel[k];
+            }
+            r0 = std::sqrt(r0);
+            r1 = std::sqrt(r1);
+            const gps_eph_t* e = sky.store.select(GNSS_SYS_BDS, after[i].prn, next.tow_s - 14.0);
+            ASSERT_NE(e, nullptr);
+            EXPECT_EQ(e->rates, 1);
+            const double tk = gps_time_diff(next.tow_s - 14.0, e->toe);
+            EXPECT_NEAR(r1 - r0 - vr / r0 * 0.1, -2.5e-3 * tk, 0.02 + 1e-3 * std::fabs(2.5e-3 * tk))
+                << "C" << int(after[i].prn) << " tk " << tk;
+        }
+        EXPECT_GT(n_now, 0);
     }
 }

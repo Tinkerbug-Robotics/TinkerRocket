@@ -327,6 +327,7 @@ private:
         bool     valid = false;
         int      iode = 0;
         double   toe = 0.0;
+        bool     rates = false;      // solved with the ephemeris's B-CNAV1 rates (they come after it: solved again then)
         double   t_ref = 0.0;        // the system time it is at (a transmit time)
         double   pos[3] = {}, vel[3] = {}, acc[3] = {};
         double   clk = 0.0;          // s: with relativity, less the group delay
