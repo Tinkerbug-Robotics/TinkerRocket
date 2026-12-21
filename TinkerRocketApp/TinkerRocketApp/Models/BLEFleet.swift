@@ -38,7 +38,17 @@ class BLEFleet: NSObject, ObservableObject {
     @Published var discoveredDevices: [DiscoveredDevice] = []
 
     /// Currently connected devices (for now, max 1 — multi-connect in PR #4).
-    @Published var devices: [BLEDevice] = []
+    @Published var devices: [BLEDevice] = [] {
+        didSet {
+            for d in devices {
+                if let id = d.peripheralID { lastInstances[id] = d }
+            }
+        }
+    }
+
+    /// The last instance the fleet held for each peripheral, kept after it
+    /// drops (liveDevice). Not published: a screen's body reads it.
+    private var lastInstances: [UUID: BLEDevice] = [:]
 
     /// Registry of every device ever provisioned/seen, keyed by hardware
     /// unitID.  Lives on the fleet (not a view) because BLEDevice feeds it
@@ -189,12 +199,16 @@ class BLEFleet: NSObject, ObservableObject {
     /// out-computer OTA causes, for example) the kept object is a dead copy:
     /// `isConnected` stays false for good and its identity fields stop at the
     /// drop. Resolving by peripheral, the key `otaSessions` and `bsFocus`
-    /// already use, follows the link across that swap. Between the drop and
-    /// the reconnect there is no live instance, and the kept one, disconnected,
-    /// is the honest answer.
+    /// already use, follows the link across that swap. With no live instance
+    /// (between a drop and the reconnect, or after the link is gone) it is the
+    /// last one the fleet held for that peripheral, disconnected: the versions
+    /// it last heard, not the ones the screen was opened with. After a rocket
+    /// update the phone may drop once the check has read the new versions, and
+    /// the Device card read the pre-update ones under a green "Rocket updated"
+    /// (2026-12-20).
     func liveDevice(for device: BLEDevice) -> BLEDevice {
         guard let id = device.peripheralID else { return device }
-        return devices.first { $0.peripheralID == id } ?? device
+        return devices.first { $0.peripheralID == id } ?? lastInstances[id] ?? device
     }
 
     /// Convenience: the active device, or nil.
