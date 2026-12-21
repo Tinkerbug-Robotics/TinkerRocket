@@ -90,6 +90,38 @@ final class FirmwareUpdateLiveDeviceTests: XCTestCase {
         XCTAssertEqual(live.fcBoardRev, "v9")
     }
 
+    /// 2026-12-20, a V9 rocket update: "Rocket updated" listed both computers
+    /// on the new version, but the Device card above it still read the old
+    /// one. The check had read the rebuilt instance; then the phone dropped,
+    /// and with nothing live the screen fell back to the instance Settings
+    /// opened it with, from before the update. It must fall back to the last
+    /// instance the fleet held: what the rocket last said.
+    func testAfterTheLinkDropsAgain_theScreenKeepsTheLastVersionsHeard() {
+        let fleet = BLEFleet()
+        let oc = UUID()
+        let opened = LinkedDevice(oc)
+        connect(opened, to: fleet)
+        opened.firmwareVersion = "oc-before"
+        opened.fcFirmwareVersion = "fc-before"
+
+        drop(opened, from: fleet)
+        let rebuilt = LinkedDevice(oc)
+        connect(rebuilt, to: fleet)
+        rebuilt.firmwareVersion = "oc-after"
+        rebuilt.fcFirmwareVersion = "fc-after"
+        drop(rebuilt, from: fleet)
+
+        let shown = fleet.liveDevice(for: opened)
+        XCTAssertTrue(shown === rebuilt, "The last instance held, not the one the screen was opened on")
+        XCTAssertFalse(shown.isConnected)
+        XCTAssertEqual(shown.firmwareVersion, "oc-after")
+        XCTAssertEqual(shown.fcFirmwareVersion, "fc-after")
+
+        // and another rocket's last instance never stands in
+        let other = LinkedDevice(UUID())
+        XCTAssertTrue(fleet.liveDevice(for: other) === other)
+    }
+
     /// The other half of the screen: the OTA session, and the "Updated
     /// successfully" result it holds, must be the same object on both sides of
     /// the swap — that is why it lives on the fleet. And it must flash through

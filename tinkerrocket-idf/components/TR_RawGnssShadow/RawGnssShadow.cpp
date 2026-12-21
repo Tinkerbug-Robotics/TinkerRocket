@@ -274,10 +274,11 @@ void RawGnssShadow::navStatus(RawNavStatusData& out) const
     out.time_us = static_cast<uint32_t>(static_cast<int64_t>(std::llround(t * 1.0e6)));
     out.flags = static_cast<uint8_t>(RNS_RUNNING | (t - last_aided_t_ <= 2.0 ? RNS_AIDED : 0)
                                      | (headingUnset() ? RNS_HDG_UNSET : 0));
-    const RawGnssStats& rs = st_.last;
+    const RawGnssStats& rs = st_.last;          // the Dopplers: the last epoch's
+    const RawGnssStats& cs = last_code_;        // the ranges: the last epoch that took any
     auto u8 = [](int x) { return static_cast<uint8_t>(x < 0 ? 0 : (x > 255 ? 255 : x)); };
-    out.used_pr = u8(rs.used_pr);
-    out.rejected_pr = u8(rs.rejected_pr);
+    out.used_pr = u8(cs.used_pr);
+    out.rejected_pr = u8(cs.rejected_pr);
     out.used_rr = u8(rs.used_rr);
     out.rejected_rr = u8(rs.rejected_rr);
     double p2 = 0.0, v2 = 0.0;
@@ -296,7 +297,7 @@ void RawGnssShadow::navStatus(RawNavStatusData& out) const
     float att_sig[3];
     ekf_.attSigmaNed(att_sig);
     out.hdg_sigma_cdeg = u16(static_cast<double>(att_sig[2]) * kRad2Deg * 100.0);
-    out.pr_resid_cm = rs.used_pr > 0 ? u16(std::sqrt(rs.pr_y2 / rs.used_pr) * 100.0) : RNS_NO_RESID;
+    out.pr_resid_cm = cs.used_pr > 0 ? u16(std::sqrt(cs.pr_y2 / cs.used_pr) * 100.0) : RNS_NO_RESID;
     out.rr_resid_mmps = rs.used_rr > 0 ? u16(std::sqrt(rs.rr_y2 / rs.used_rr) * 1000.0) : RNS_NO_RESID;
 }
 
@@ -1666,6 +1667,7 @@ void RawGnssShadow::start(double t)
     att_hold_until_ = -1.0e9;
     rot_skip_until_ = -1.0e9;
     pr_period_k_ = -1;
+    last_code_ = RawGnssStats();
     fit_last_te_ = -1.0;
     if (cfg_.heading_mode == kHeadingAct)
     {
@@ -3303,6 +3305,11 @@ void RawGnssShadow::closeJob(double age, double t)
     st_.last_meas = n;
     st_.last_tow_ms = static_cast<uint32_t>(std::llround(std::fmod(built_.tow_s, 604800.0) * 1000.0));
     st_.epochs_applied++;
+    // the GNSS page's range rows: on a receiver fused faster than its code
+    // (pr_period_s, the sdr-dev board's 10 Hz) most epochs carry Dopplers
+    // only, and the once-a-second status would read "0 fused" nine times in ten
+    if (rs.used_pr + rs.rejected_pr > 0)
+        last_code_ = rs;
     // level_on_fused_epochs: an epoch that fused nothing says nothing of the
     // velocity's steadiness, nor that there are satellites (the outage)
     if (!cfg_.level_on_fused_epochs || rs.used_pr + rs.used_rr > 0)

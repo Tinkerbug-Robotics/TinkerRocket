@@ -1272,8 +1272,10 @@ public:
     // The navigation state the flight loop flies on (running = 0 before a start).
     void navState(ShadowNav& out) const;
     // The GNSS page's Navigation Filter section (RawNavStatusData): the last
-    // epoch's fused and refused measurements and their residuals' RMS, and
-    // the state's position, velocity and heading 1-sigmas now.
+    // epoch's fused and refused Dopplers, the last epoch whose pseudoranges
+    // went through the update (last_code_: once a second on a receiver fused
+    // faster, pr_period_s), their residuals' RMS, and the state's position,
+    // velocity and heading 1-sigmas now.
     void navStatus(RawNavStatusData& out) const;
     // A raw epoch, built here (not with external_build).
     void onEpoch(const TimedRawEpoch& e);
@@ -1614,6 +1616,7 @@ private:
     int           n_g_held_ = 0;
     double        holdGExcess(double te, double g);
     int64_t       pr_period_k_ = -1;    // pr_period_s: the period the code was last fused in (< 0: none since the start)
+    RawGnssStats  last_code_;           // the last applied epoch whose pseudoranges went through the update (navStatus)
     double        fit_last_te_ = -1.0;  // heading_fit_period_s: the last epoch the fit took (< 0: none this flight)
     bool          vert_latch_ = false;  // a vertical drop, and no epoch back within vert_release_mps since
     double        vert_latch_t_ = 0.0;  //   the filter's time it was set
