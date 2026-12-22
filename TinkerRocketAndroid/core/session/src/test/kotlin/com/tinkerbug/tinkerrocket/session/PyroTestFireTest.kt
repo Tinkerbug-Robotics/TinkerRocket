@@ -182,6 +182,31 @@ class PyroTestFireTest {
         assertEquals(listOf(23, 0), fw.framesStartingWith(23).last(), "and the test's log stops")
     }
 
+    /** A pack too high for the board: the phone cannot see it first, so the refusal is what says it. */
+    @Test
+    fun aFireRefusedForTheBattery_saysSo() = runTest {
+        val (session, fw) = directRocket()
+        val test = PyroTestFire(session, 2, backgroundScope)
+        test.open()
+        test.fire()
+        advanceTimeBy(10_100); runCurrent()
+        fw.emitFileOpsFrame(byteArrayOf(0xCE.toByte(), 36, 2, 3))
+        runCurrent()
+        assertEquals(Phase.IDLE, test.state.value.phase)
+        assertEquals("Rocket refused the fire — battery voltage too high", test.state.value.error)
+    }
+
+    /** iOS twin: PyroTestRefusalTests; the same strings. */
+    @Test
+    fun everyRefusalReasonHasItsOwnText() {
+        assertEquals("Rocket refused the fire — power is off", pyroFireRefusalText(1))
+        assertEquals("Rocket refused the fire — it is in flight", pyroFireRefusalText(2))
+        assertEquals("Rocket refused the fire — battery voltage too high", pyroFireRefusalText(3))
+        // A code this build does not know: its number, never another reason's text.
+        assertEquals("Rocket refused the fire — reason 0", pyroFireRefusalText(0))
+        assertEquals("Rocket refused the fire — reason 9", pyroFireRefusalText(9))
+    }
+
     // ── Base-station link (LoRa) ─────────────────────────────────────────
 
     @Test

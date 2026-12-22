@@ -777,6 +777,8 @@ private fun RelayRocketSection(
         )
     }
 
+    BatteryHighAdvisory(telemetry, Modifier.alpha(opacity))
+
     // The relayed frame's own status, worsened by the app's clock: a rocket
     // gone quiet keeps its last frame, which still says LIVE.  A paced rocket
     // between its frames on the ground draws as live (its last frame may be

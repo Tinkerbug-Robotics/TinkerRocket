@@ -508,6 +508,22 @@ struct TelemetryData: Codable {
         }
     }
 
+    /// Why the battery is red when it is not low: the pack is too high for the
+    /// board. The Beetle takes a 2S pack only, and a 3S fits its connector; over
+    /// 9.0 V the out computer refuses to arm until the pack is back under 8.8 V
+    /// (pack_overvoltage_policy.h). No key of its own: a battery is BAD either
+    /// under 7.0 V or for this, so the voltage says which. No figure either,
+    /// because a relayed voltage stops near 10 V. Quiet in flight, where a high
+    /// reading is shown bad without a refusal, so "won't arm" could be false.
+    /// Android twin: `batteryHighAdvisoryText(SensorHealth, Float?, String)`.
+    static func batteryHighAdvisoryText(battery: SensorHealth, volts: Float?, state: String) -> String? {
+        guard battery == .bad, let v = volts, v > 8.0, state != "INFLIGHT" else { return nil }
+        return "Battery voltage too high — won't arm. Use a 2S pack."
+    }
+    var batteryHighAdvisoryText: String? {
+        Self.batteryHighAdvisoryText(battery: battHealth, volts: voltage, state: state)
+    }
+
     /// #1553: the out computer dropped arm consent for 250 ms because the
     /// pack went over 30 A with consent up — a shorted e-match or harness
     /// mid-pulse.  Not quiet: the channel that tripped it likely did not

@@ -146,10 +146,10 @@ public sealed interface FileOpsMessage {
     public data class BsStorage(val stats: BaseStationStorageStats) : FileOpsMessage
 
     /**
-     * 0xCE — rail-off pyro-test refusal: the OC refused to queue a pyro
-     * test ([cmd] 35 continuity / 36 fire, [channel] 1..4) because the FC
-     * power rail is off — a held pyro command would deliver its fire/ARM
-     * pulse at the next power-on.  [reason] 1 = FC rail off.
+     * 0xCE — pyro-test refusal: the OC refused to queue a pyro test ([cmd]
+     * 35 continuity / 36 fire, [channel] 1..4).  [reason] 1 = FC rail off (a
+     * held pyro command would deliver its fire/ARM pulse at the next
+     * power-on), 2 = INFLIGHT, 3 = pack overvoltage (fire only).
      */
     public data class PyroRefusal(
         val cmd: Int,

@@ -28,6 +28,22 @@ final class BackportRenderTests: XCTestCase {
         return image.size
     }
 
+    /// The "battery too high" advisory is one line on the narrowest phone
+    /// (375 pt, less the dashboard's padding), and nothing at all otherwise.
+    func testBatteryHighAdvisory_isOneLine() throws {
+        var t = TelemetryData()
+        t.state = "READY"
+        t.voltage = 12.3
+        t.sensor_health = 3 << 10
+        let renderer = ImageRenderer(content: BatteryHighAdvisoryRow(telemetry: t).frame(width: 343))
+        renderer.scale = 3
+        let image = try XCTUnwrap(renderer.uiImage)
+        XCTAssertGreaterThan(image.size.height, 10)
+        XCTAssertLessThan(image.size.height, 24, "wrapped to a second line")
+        t.sensor_health = 1 << 10
+        XCTAssertNil(ImageRenderer(content: BatteryHighAdvisoryRow(telemetry: t)).uiImage)
+    }
+
     func testFlagChips_renderAllStates() throws {
         var off = TelemetryData()
         off.flight_status_bits = 0
