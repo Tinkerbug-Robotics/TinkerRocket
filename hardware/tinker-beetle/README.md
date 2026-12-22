@@ -4,7 +4,11 @@
 > repo called `rocket-computer-mini`. The old name stays below wherever it is
 > history: the fab tags (`rocket-computer-mini-v1.0.1`), and comparisons with
 > `rocket-computer`, which is now the [Tinker-Mantis](../tinker-mantis/). The
-> firmware calls this board `M1`.
+> firmware builds it with `-DTR_BOARD_M2=1`; `M1` was the V1, whose build is
+> retired.
+>
+> The current board is the **V3** (ordered 2026-12-11). Its first power-up:
+> [`first-article-bringup.md`](first-article-bringup.md).
 
 A reduced-capability flight computer. The design starts from a copy of
 [`rocket-computer/`](../tinker-mantis/) (since renamed `tinker-mantis/`) as it
@@ -116,8 +120,9 @@ per board at reel quantities (DigiKey, 700-1,400 boards), and its drawing gives 
 Left off from the carrier: its supply (LDO, header, ferrites; the receiver runs
 from `V_MCU_SWTCH`, as the LC86G did), the antenna-bias network and jumper (the
 patch is passive, so ANT_BIAS, pin 9, is open), the active-antenna bypass
-resistors, its PPS LED (`R66`/`D7` stay on `PPS`), and every test pad but
-`TP1` (RSTN) and `TP2` (BOOT_SEL), which are kept for reflashing the receiver.
+resistors, its PPS LED (`R66`/`D7` stay on `PPS`), and every test pad. `TP1` (RSTN)
+and `TP2` (BOOT_SEL) were kept at first; the V3 has neither, and carries `SW4`
+(`PX` on the silk) from BOOT_SEL to ground instead.
 `J9` (2026-11-20) is three pogo landing pads 2.54 mm apart, pad 1 squared: GND, the PX100's TXD and its RXD, so a
 USB-UART bridge can reach the receiver with the shield on. The flight computer (`U32` GPIO40) drives RXD too,
 so since 2026-11-21 it does so through `R149` (1 k): a bridge on pad 3 wins with the flight computer running,
@@ -134,10 +139,9 @@ reroute. An `RF` net class (0.18 mm on a 0.20 mm gap: 50 ohm coplanar over In1,
 scaled from the carrier's 0.16 mm; confirm in JLC's calculator) covers the RF
 nets, with the carrier's 0.15 mm fan-out allowance inside `U5`'s courtyard
 ([`tinker-beetle.kicad_dru`](tinker-beetle.kicad_dru)). Taoglas tunes the
-GVLB258.A on a 70 x 70 mm ground plane, so check it on the rig. Not yet updated
-for the swap: `power-budget.md` (LC86G figures), the fab notes, `bom.csv`, and
-the M1 firmware, which drives the LC86G; the PX100 talks SkyTraq binary, like
-the PX1105R.
+GVLB258.A on a 70 x 70 mm ground plane, so check it on the rig. The PX100 talks
+SkyTraq binary, like the PX1105R, and the M2 flight computer image drives it. Not yet updated
+for the swap: the receiver's current in `power-budget.md`, which is still the LC86G's.
 
 **C130 now stands upright** (2026-11-25, owner call; production review item 4). The can stands
 on its own two holes, 2.0 mm over the parts round them, in a printed TPU support staked with RTV
@@ -340,7 +344,7 @@ flight computer's firing order are in the firmware since #1900 (2026-12-03):
   stay.
 - At most two igniters fire at once.
 
-Open before the V3 order: in the model, two igniters fired together on a pack
+Still open when the V3 was ordered (2026-12-11): in the model, two igniters fired together on a pack
 softer than about 0.3 Ω sag `VBAT_CON` enough to trip the latch, and that fire is
 lost. Neither the latch nor the rules have been bench-tested; item 30 of the review
 is the check. A non-flight V10 has the same stage and can take `R151` as a bodge
@@ -473,6 +477,8 @@ bus, the power-monitor I2C and USB, and gains twelve spare pads.
 
 ## Design docs
 
+- [`first-article-bringup.md`](first-article-bringup.md) — the V3's first power-up, step
+  by step, with the checks open before a flight and what to do if USB does not appear.
 - [`power-budget.md`](power-budget.md) — the 3V3 rail: the inherited buck, the
   hold-up converter that now sits between it and the rail, the loads on both
   sides of the switch, and what charging the supercap adds. Concludes the
@@ -602,7 +608,10 @@ Three stale items were listed here; **all three are now resolved** (2026-09-03):
 
 ### The revision
 
-**2026-11-25: V2 ordered, V3 in work.** V2 went to JLCPCB (bare boards and stencils) as
+**2026-12-11: V3 ordered**, as `tinker-beetle-v3.0.0` (*Status* below). It is the only Beetle since the V1:
+no V2 board exists (owner, 2026-12-22).
+
+**2026-11-25: V2 ordered.** V2 went to JLCPCB (bare boards and stencils) as
 `tinker-beetle-v2.0.0` on d24524e8 (#1815), plotted from that tag; the package README is kept
 with the local plot in `gerbers/tinker-beetle-v2.0.0/`. The title blocks now read `V3`, so the
 back silkscreen (`Beetle\n${REVISION}`) says V3 for the next order. The V1 text below is history.
@@ -672,9 +681,10 @@ part lines (the 22 pF joins, the 9 pF crystal leaves), the crystal costs about $
 Beetle and the Tinker-Base now share the crystal and the cap. Check on the first article that the
 out computer's boot log shows no 32 kHz crystal fallback warning.
 
-**This board is `V1`.** The title block carries `(rev "V1")` and the back
-silkscreen renders `TR-Mini\n${REVISION}` from it, so the revision reaches the
-board from one place and cannot drift from the documentation.
+**How the revision reaches the board.** The title block carries it (`(rev "V3")` today)
+and the back silkscreen renders `Beetle\n${REVISION}` from it, so it comes from one
+place and cannot drift from the documentation. The rest of this section is the V1's
+history, when the text read `TR-Mini` and `V1`.
 
 `V1` is this board's own first revision. It is deliberately two characters, to
 match the `V10` / `V6` / `V4` convention on the other boards in this repo — a
@@ -697,6 +707,9 @@ there is gone.
 
 ## Status
 
+**2026-12-22: no V3 has been powered yet.** The first one follows
+[`first-article-bringup.md`](first-article-bringup.md), which also lists the checks open before a flight.
+
 **2026-12-11: V3 ordered, as `tinker-beetle-v3.0.0`.** The board file is the owner's 2026-12-11 save:
 main's V3 plus one GND via at (72.7, 125.75). Its fills equal a kicad-cli refill; DRC has 0 errors
 (the seven J2 lever-band courtyard overlaps are excluded again, re-keyed for V3 and commented in the
@@ -705,10 +718,7 @@ of block A were re-measured for V3 the same day. The 2026-12-01 review's layout 
 and 13 were not taken up before the order; the fab notes' *Still open* list carries the ones the
 assembler or first article must know about.
 
-**2026-11-25: V2 ordered, V3 in work.** V2 went to JLCPCB (bare boards and stencils) as
-`tinker-beetle-v2.0.0` on d24524e8 (#1815), plotted from that tag; the package README is kept
-with the local plot in `gerbers/tinker-beetle-v2.0.0/`. The title blocks now read `V3`, so the
-back silkscreen (`Beetle\n${REVISION}`) says V3 for the next order. The V1 text below is history.
+**2026-11-25: V2 ordered** (*The revision* above). No V2 board exists. The V1 text below is history.
 
 **Fabricated.** `V1` went out as `rocket-computer-mini-v1.0.1` on 2026-09-05,
 after its own review
@@ -775,9 +785,9 @@ The next spin's checklist is the *Still open* list in `FABRICATION-NOTES.md`;
 the bench items the review collected are on #993 and
 [#1211](https://github.com/Tinkerbug-Robotics/TinkerRocket/issues/1211).
 
-### Mounting holes (V2)
+### Mounting holes (V2 and V3)
 
-The V2 board is **26.83 × 70.35 mm** (Edge.Cuts centerline, 1 mm corner
+The board is **26.83 × 70.35 mm** (Edge.Cuts centerline, 1 mm corner
 radii). Its four M2 holes (2.2 mm plated, with
 3.8 mm DIN 965 pads front and back) form a rectangle **22.03 mm across and
 48.77 mm down** (48.79 on the left, 48.76 on the right; squared 2026-11-25):
@@ -792,7 +802,7 @@ radii). Its four M2 holes (2.2 mm plated, with
 The pads are deliberately on no net. Anything on the board that shorts to a
 screw or a ring then touches nothing, where a grounded ring would short it to
 `GND`. V1's reflow carrier, sleds and nose-cone plate (V1 was 22.55 × 69.62 mm)
-do not fit V2.
+do not fit it.
 
 ### Open items
 
