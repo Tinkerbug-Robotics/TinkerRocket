@@ -51,6 +51,23 @@ on:
       # there alone ran none of them (#1757).
       - 'tinkerrocket-idf/projects/flight_computer/**'
       - 'tinkerrocket-idf/projects/out_computer/**'
+      # test_check_internal_ram drives the tool and reads the M2 image's floor
+      # in the firmware workflow; test_raw_gnss_iram_placement reads the EKF's
+      # declarations behind the link fragment's names, and the flight profile;
+      # test_raw_bench_switches reads the replay harness beside main.cpp, and
+      # the way two of the Beetle's settings take from its profile to the
+      # PX1105R's driver, none of it in a host build.
+      - 'tools/check_internal_ram.py'
+      - '.github/workflows/firmware-build.yml'
+      - 'tinkerrocket-idf/components/TR_RawGnssEKF/TR_RawGnssEKF.h'
+      - 'tinkerrocket-idf/components/TR_RawGnssShadow/ReceiverProfileApply.h'
+      - 'tinkerrocket-idf/components/TR_GNSSRaw/ReceiverProfile.h'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverMosaic_Serial/MosaicRawEpoch.h'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverPX1105R_Serial/**'
+      - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
+      - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
+      - 'tools/raw_replay/raw_replay.cpp'
+      - 'tools/raw_replay/CMakeLists.txt'
       - '.github/workflows/unit-tests.yml'
   pull_request:
     paths:
@@ -78,6 +95,17 @@ on:
       - 'tinkerrocket-idf/projects/flight_computer/main/board/**'
       - 'tinkerrocket-idf/projects/flight_computer/**'
       - 'tinkerrocket-idf/projects/out_computer/**'
+      - 'tools/check_internal_ram.py'
+      - '.github/workflows/firmware-build.yml'
+      - 'tinkerrocket-idf/components/TR_RawGnssEKF/TR_RawGnssEKF.h'
+      - 'tinkerrocket-idf/components/TR_RawGnssShadow/ReceiverProfileApply.h'
+      - 'tinkerrocket-idf/components/TR_GNSSRaw/ReceiverProfile.h'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverMosaic_Serial/MosaicRawEpoch.h'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverPX1105R_Serial/**'
+      - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
+      - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
+      - 'tools/raw_replay/raw_replay.cpp'
+      - 'tools/raw_replay/CMakeLists.txt'
       - '.github/workflows/unit-tests.yml'
 
 jobs:

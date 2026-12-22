@@ -129,6 +129,7 @@ inline void applyReceiverProfile(const GnssReceiverProfile& p, RawGnssShadow::Co
     c.heading_fit_period_s = p.heading_fit_period_s;
     c.sat_cap = p.sat_cap;
     c.sat_cap_max = static_cast<int16_t>(p.sat_cap_max);
+    c.row_cap = p.row_cap;
     c.level.min_dt_s = p.level_min_dt_s;
     c.windup_k = p.windup_k;
     c.windup_monitor = p.windup_monitor;
@@ -457,6 +458,45 @@ inline void applySdrFlightSafeguards(RawGnssShadow::Config& c)
 inline void applyPx1105rFlightProfile(GnssReceiverProfile& p)
 {
     applyMosaicFlightProfile(p);
+}
+
+// The Tinker-Beetle V3's flight profile (its PX100 on an ESP32-S3; main.cpp's
+// startRawShadow under TR_BOARD_M2, tools/raw_replay's --receiver beetle): the
+// PX1105R image's with the rows an epoch may have held to what the S3 has time
+// for, the L1 band's first (RawGnssMeasStage.h, the row budget). The V9's and
+// V10's ESP32-P4 fuses 16 satellites on both their bands, up to 32 rows an
+// epoch, each a Doppler and once a second a code too. The S3 takes about
+// twice as long over a row: estimated from the V1's logs and the M2 image's
+// own code, 12 rows an epoch just fit its core 0 through a boost and 16 do
+// not, and an epoch that does not fit is dropped whole, its L1 band with it.
+// So:
+//   - at most 12 satellites by their L1-band rows, the same ones as with no
+//     L5 band (replayed, 12 did as well as 16 on both of the PX1105R's
+//     flights);
+//   - 12 rows in all. Under an open sky the L1 band fills them, as an image
+//     without the L5 band would; where it is short (a boost, a coast, an
+//     antenna turned away) the L5 band's rows take the places left, first
+//     from satellites the L1 band has lost.
+// And two rules for the L5 band's cells, which slip more than the L1 band's.
+// The V9's and V10's image has neither: on one of its two flights, replayed,
+// they moved the velocity by up to 0.5 m/s in the burn and 1.4 in the coast,
+// for no clear gain (on the other, by nothing before the descent).
+//   - one flagged as slipped gives no Doppler and no code that epoch
+//     (l5_slip_hold, Px1105rRawEpoch.h);
+//   - the L1 band's Dopplers alone decide whether an epoch goes in pairs, so
+//     its rows are averaged, or not, as with no L5 band (rr_pair_l1_decides,
+//     MosaicRawEpoch.h).
+// ESTIMATES, not measured on a Beetle V3: its bench measures them
+// (TR_BENCH_RAW_SAT_CAP, TR_BENCH_RAW_ROW_CAP; #1966).
+constexpr int kBeetleSatCap = 12;
+constexpr int kBeetleRowCap = 12;
+inline void applyBeetlePx100FlightProfile(GnssReceiverProfile& p)
+{
+    applyPx1105rFlightProfile(p);
+    p.sat_cap = kBeetleSatCap;
+    p.row_cap = kBeetleRowCap;
+    p.l5_slip_hold = true;
+    p.rr_pair_l1_decides = true;
 }
 
 // The PX1105R image's flight safeguards: the mosaic-only image's (none needs

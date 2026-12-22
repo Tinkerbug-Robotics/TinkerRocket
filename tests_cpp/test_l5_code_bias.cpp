@@ -289,3 +289,36 @@ TEST(L5CodeBias, TheMeanFollowsADriftAndNotAnEpochsNoise)
         }
     }
 }
+
+// With alone off (a row budget's stage) a row is fused only beside its satellite's L1-band code: one that would be
+// refused does not come in once its L1-band code is gone.
+TEST(L5CodeBias, WithAloneOffOnlyARowCheckedAgainstItsPairIsFused)
+{
+    std::vector<Sat> sky = kSky;
+    sky[0].l5_err = 14.0;                       // GPS 3, refused beside its L1-band code
+    for (const bool alone : {true, false})
+    {
+        SCOPED_TRACE(alone);
+        L5CodeBiasConfig cfg;
+        cfg.alone = alone;
+        L5CodeBias b(cfg);
+        double tow = 1000.0;
+        for (int k = 0; k < 80; ++k, tow += 0.1)
+        {
+            std::vector<RawMeas> m = rows(sky, 30.0, 12.0);
+            b.apply(m.data(), static_cast<int>(m.size()), tow);
+            if (k > 60)
+                EXPECT_EQ(fusedOwn(m), 5);
+        }
+        EXPECT_EQ(b.stats().unpaired, 0u);
+        const uint32_t before = b.stats().fused;
+        std::vector<Sat> lost = sky;
+        lost[0].has_l1 = false;                 // its L1-band row has no code
+        std::vector<RawMeas> m = rows(lost, 30.0, 12.0);
+        EXPECT_EQ(b.apply(m.data(), static_cast<int>(m.size()), tow), alone ? 6 : 5);
+        EXPECT_EQ(m[1].has_pr, alone);
+        EXPECT_TRUE(m[1].has_rr);               // its Doppler stays
+        EXPECT_EQ(b.stats().fused - before, alone ? 6u : 5u);
+        EXPECT_EQ(b.stats().unpaired, alone ? 0u : 1u);
+    }
+}

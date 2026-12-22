@@ -202,6 +202,8 @@ public:
         // after a gap then cost ~2.0 M instructions for four epochs, where
         // the solves at once cost 7.1 M on the first.
         bool     lite               = false;
+        bool     lite_l1_first      = false;   // those solves to the satellites with an L1-band row first (the
+                                               //   stage sets it with a row budget, RawGnssMeasStage.h)
         double   atmo_period_s      = 0.0;
         int      lite_solves        = 4;
     };

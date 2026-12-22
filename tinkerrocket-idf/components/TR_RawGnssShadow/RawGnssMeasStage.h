@@ -52,6 +52,43 @@
 // epoch built on the pad at the governor's cap just before the ignition is
 // worked as the floor's.
 //
+// The row budget (Config::row_cap, with sat_cap; 0, none, is every image's but
+// the Beetle V3's). A satellite tracked on both bands brings two rows, so
+// with the L5 band sat_cap alone lets an epoch grow to twice its rows, and an
+// L5-band row's C/N0 can win its satellite a place another's L1-band row
+// would have had. With a budget the L1 band goes first: the satellites are
+// picked from their L1-band rows alone, by the rules above and with holds
+// and masks of the L1 band's own, so they are the same ones as with no L5
+// band at all. The cheaper build solves their orbits first after a gap
+// (lite_l1_first); which orbits it finds stale can still differ from an
+// L1-band receiver's, an L5-band row having had one solved in between, so for
+// an epoch or two after a gap under its 5 s refresh an L1-band row or two may
+// come later than with no L5 band, or sooner. L5-band rows then fill what is
+// left of row_cap:
+// first the satellites with no L1-band row to pick (lost on L1, held on L5),
+// then the picked satellites' second band, each by C/N0 with the same hold,
+// and only a row with a Doppler to fuse or a code moved onto the L1 band's
+// (CodeBridge.h). A satellite the cap left out stays out on both bands. The
+// budget is never the L1 band's: with row_cap under sat_cap the picks still
+// come to sat_cap rows. Rows of satellites
+// known to be under the elevation mask are not counted (the build drops
+// them) and not filled with; one that has risen since is built all the same,
+// a row over the budget in that one epoch. An L5-band row left out is still
+// seen: its lock age, the pad status, the app's GNSS page and the log have
+// it. stats().l5_rows and l5_left_out count them. The cap governor is off
+// with a budget (RawGnssShadow::capGovConfig). The receiver's delay between
+// its bands (L5CodeBias.h) is measured from the pairs that were built, often
+// two or three where the L1 band nearly fills the budget. The middle of two is
+// their mean: one satellite's L5-band code 14 m off moves it 7, and then both
+// pass the 10 m gate. So with a budget an epoch adds to the delay only with
+// kBudgetBiasPairs satellites on both bands (of one of the delay's groups: GPS,
+// or Galileo and BeiDou), and own-band L5 codes are fused
+// only after stretches with that much room (eight L1-band rows or fewer of
+// the Beetle's 12). And only beside their satellite's L1-band code: with
+// fewer pairs than that a delay that changed goes unnoticed for up to 30 s,
+// and one with no pair has nothing to show it. (A satellite whose L1-band
+// cell is gone still has its L5-band code from CodeBridge.h, as the L1 band's.)
+//
 // The cheaper build (Config::meas.lite, RawMeasBuilder.h; off unless the
 // receiver profile's build_lite sets it): offer() then hands the builder the
 // filter's geodetic position as it has it (nav.lla, not worked back out of
@@ -115,6 +152,8 @@ public:
         uint16_t default_week = 2440;    // until an epoch names the GPS week (2026-10)
         int      iono_max_age_days = 30; // broadcast parameters older than this are not used
         int      sat_cap = 0;            // satellites built an epoch at most (offer); 0: all
+        int      row_cap = 0;            // with sat_cap: the L1 band's picks first, then L5-band rows up to this
+                                         //   many in all (above); 0: a pick on either band brings both
         // the receiver's delay between its bands, for the L5-band codes the
         // profile fuses as their own (L5CodeBias.h; nothing to do where it
         // fuses none: meas.sig_l5[].pr_fused)
@@ -122,6 +161,7 @@ public:
     };
 
     static constexpr int kCapGps = 4;          // GPS satellites the cap takes first, where there are any
+    static constexpr int kBudgetBiasPairs = 4;   // with a row budget, the pairs an epoch needs for the bands' delay
     static constexpr float kCapHoldDb = 3.0f;  // what a satellite built the epoch before counts more by
     static constexpr double kCapMaskRetryS = 10.0;   // how long a pick the build dropped under the mask is picked last
     // A toe at most this far from the receiver's time, as an ephemeris comes
@@ -221,11 +261,11 @@ private:
     // The systems the stage files, caps and builds: GPS, Galileo, BeiDou and GLONASS (QZSS's slot never
     // filled: no receiver's epoch carries it). Its per-system masks are by gnss_sys_t.
     static constexpr int kStageSys = GNSS_SYS_COUNT;
-    bool anyMasked() const
+    static bool any(const uint64_t (&sats)[kStageSys])
     {
         uint64_t m = 0;
         for (int s = 0; s < kStageSys; ++s)
-            m |= masked_[s];
+            m |= sats[s];
         return m != 0;
     }
     static bool stageSys(int sys) { return (sys >= GNSS_SYS_GPS && sys <= GNSS_SYS_BDS) || sys == GNSS_SYS_GLO; }
@@ -233,7 +273,10 @@ private:
     void chooseIono(bool in_flight, BuiltEpoch& out);
     void offerLite(const TimedRawEpoch& e, const ShadowNav& nav, const double r[3], BuiltEpoch& out);
     void capEpoch(const TimedRawEpoch& e);
+    int fillL5(const RawEpoch& in, int n, int8_t* state, const float* score, int rows);
     void capBuilt(BuiltEpoch& out);
+    static Config withBudget(const Config& cfg);
+    bool l1First() const { return cfg_.sat_cap > 0 && cfg_.row_cap > 0; }
     void floorKeep(BuiltEpoch& out) const;
     int64_t now() const { return clock_ ? clock_() : 0; }
 
@@ -263,6 +306,11 @@ private:
     uint64_t         floor_picked_[kStageSys] = {};  // of picked_ before the build, the first cfg_.sat_cap (cap_ above it)
     uint64_t         masked_[kStageSys] = {};
     double           masked_tow_ = 0.0;
+    // the row budget (row_cap): the same for the L5-band rows it filled with,
+    // so the L1 band's picks never turn on them
+    uint64_t         picked_l5_[kStageSys] = {};
+    uint64_t         masked_l5_[kStageSys] = {};
+    double           masked_l5_tow_ = 0.0;
     // the cheaper build: each observation's ephemeris as see() looked it up
     // for the epoch offer() builds (by e's observations; by the cap's picks)
     const gps_eph_t* eph_of_[RawEpoch::kMaxObs] = {};

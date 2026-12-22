@@ -96,17 +96,25 @@ sits below it, beside the builder, from the filter's start to the end of setup (
 flight's recovery included). The new layout's effect on `build_us`, the epoch age at close,
 I2S drops and a recovery boot's setup time has not been measured, on either the P4 or an S3.
 
-On the Beetle V2 the filter and the builder run from internal RAM (`raw_gnss_iram.lf`),
+On the Beetle V3 the filter and the builder run from internal RAM (`raw_gnss_iram.lf`),
 the placement measured on the Beetle V1's S3. That placement kept the cheaper epoch build
-(`RawMeasBuilderLite`) in flash, since the V1's profile never ran it; the V2 flies the
+(`RawMeasBuilderLite`) in flash, since the V1's profile never ran it; the V3 flies the
 PX1105R image's profile, which builds lite ten times a second. The cheaper build is now
 in internal RAM with the rest of the builder, and the RTCM ephemeris decoder, which the
 PX100 never feeds, is back in flash (#1796): 3.3 KB more internal RAM in all, which the
 first board's boot-time memory line has to show room for. The EKF has the same mismatch,
-left for now: the V2's profile shares an epoch's geometry among its updates and it always
-flies its antenna's offset, and the EKF's code for both stays in flash while the forms it
-does not use stay in internal RAM. How much core 0 any of this costs on the S3 is not
-measured: no Beetle V2 has been built.
+partly left for now: the V3's profile shares an epoch's geometry among its updates and it
+always flies its antenna's offset, and the EKF's code for both stays in flash. The two epoch
+units' forms it does not use (7 KB) are in flash too, and the magnetometer calibration's
+19 KB of samples are in PSRAM, because the filter's start needs the internal RAM; CI fails an
+M2 image that leaves less than `min_internal_free` (`tools/check_internal_ram.py`). How much
+core 0 any of this costs on the S3 is not measured: no Beetle V3 has been built. Its epochs
+are held to 12 rows, the L1 band's first and the L5 band's where those leave room, because the
+S3 is estimated to take about twice the P4's time over a row
+(`ReceiverProfileApply.h` `applyBeetlePx100FlightProfile`). That profile also has two
+rules the V9's and V10 board's PX1105R image does not: an L5-band cell its receiver flags as
+slipped gives no Doppler and no code that epoch, and the L1 band's Dopplers alone decide whether
+an epoch's are averaged in pairs.
 
 The IMU task reads the chip's FIFO where the board header turns that on
 (`ISM6_FIFO_CAPTURE`: the Tinker-Beetle and V9/V10; #1485), a burst at a time on the FIFO-threshold

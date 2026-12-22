@@ -580,7 +580,10 @@ static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
 // instant (rr_lag_l5_s), and its L5-band code fused only where its L1-band
 // code is gone, moved onto the L1 band's (CodeBridge.h). On since 2026-12-21,
 // the owner's call, wherever the PX1105R's raw-GNSS filter is built;
-// -DTR_RAW_L5=0 turns it off. Like TR_RAW_GLONASS, no default #define here:
+// -DTR_RAW_L5=0 turns it off. On the Tinker-Beetle V3 the L5 band's rows fill
+// only the places the L1 band leaves of its 12 an epoch, and a cell flagged as
+// slipped gives nothing
+// (ReceiverProfileApply.h applyBeetlePx100FlightProfile). Like TR_RAW_GLONASS, no default #define here:
 // the build sets it (flight_computer/CMakeLists.txt) because the PX1105R
 // driver reads it too, and reads 0 where it is not set.
 #if defined(TR_RAW_L5) && TR_RAW_L5 && !TR_RAW_NAV_PX1105R
@@ -600,8 +603,17 @@ static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
 // numbers are the gnss-sdr-dev board's (ReceiverProfile.h enableL5Ranges):
 // unmeasured on this receiver. What is known (tools/raw_replay/README.md,
 // "The L5 band's codes"): one still capture replayed, its horizontal
-// unchanged and its vertical scatter 1.5 m for 1.0; never flown, never run on
-// a flight computer.
+// unchanged and its vertical scatter 1.5 m for 1.0. And, not in there: three
+// still PX100 logs of 2026-12-14 replayed without a barometer, the V9's
+// and V10's image's height moved by 0.6, 2 and 7 m on average (the 7: one
+// satellite's L5-band code, 14 m off on average, taken in); never flown,
+// never run on a flight computer. On the Tinker-Beetle V3, whose row budget
+// leaves room for few satellites on both bands, the delay is measured only in
+// epochs with four such pairs (RawGnssMeasStage.h kBudgetBiasPairs) and a
+// code fused only beside its satellite's L1-band one: these codes join its
+// filter only after a stretch with eight L1-band rows or fewer, and none did
+// on those three logs (its height within 0.03 m of the
+// L1 band's alone).
 #ifndef TR_RAW_L5_PR
 #if defined(TR_RAW_L5) && TR_RAW_L5
 #define TR_RAW_L5_PR 1

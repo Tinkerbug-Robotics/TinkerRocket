@@ -862,6 +862,8 @@ public:
                                                  //   in the bool's padding, the Config keeps its size.)
         int      sat_cap = 0;                    // the GNSS task's stage: at most this many satellites built an
                                                  //   epoch (0: all)
+        int      row_cap = 0;                    //   and with it the L1 band's rows first, then L5-band rows up to
+                                                 //   this many in all (RawGnssMeasStage.h; 0: no budget)
         // A flight restored after a reboot (the navigation filter): its
         // start's 1-sigmas, every axis (0: the start's own -- the attitude the
         // seed's, known), and the snapshot's accelerometer bias
