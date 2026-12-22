@@ -57,6 +57,14 @@ public object AccelCalReadout {
     public const val NOT_READ: String = "Not read yet"
 
     public const val FACES_TITLE: String = "Six Faces"
+    /** What the Beetle's axes picture shows, for TalkBack. */
+    public const val BEETLE_AXES_DESCRIPTION: String =
+        "The Beetle's board axes, seen from the front and from the side. +X points toward the " +
+            "SMA end, +Y points left when you look at the front, and +Z points out of the " +
+            "front, the side with the square GNSS antenna."
+    /** The axes of a board the picture is not of. */
+    public const val BOARD_AXES: String =
+        "Board axes: +X forward, +Y left, +Z out of the component side."
     public const val FACES_HOW: String =
         "Set the board on each face in any order. The board must be still for 3 seconds " +
             "while it measures each face."
