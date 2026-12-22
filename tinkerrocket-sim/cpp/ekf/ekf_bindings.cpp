@@ -145,6 +145,11 @@ PYBIND11_MODULE(_ekf, m) {
         .def("get_on_pad", &GpsInsEKF::getOnPad)
         .def("set_pad_rate_update", &GpsInsEKF::setPadRateUpdate, py::arg("on"))
         .def("get_pad_rate_update", &GpsInsEKF::getPadRateUpdate)
+        // The pad's levelling leaves the accelerometer bias across the
+        // vertical alone; False, and set_accel_bias(0, 0, 0, 0.981**2) after
+        // init, is the filter before it.
+        .def("set_level_bias_hold", &GpsInsEKF::setLevelBiasHold, py::arg("on"))
+        .def("get_level_bias_hold", &GpsInsEKF::getLevelBiasHold)
         .def("pad_rate_blocks", &GpsInsEKF::padRateBlocks)
         .def("pad_rate_rejects", &GpsInsEKF::padRateRejects)
         // #1580: canopy mode (velocity/position GNSS-led under a parachute).
