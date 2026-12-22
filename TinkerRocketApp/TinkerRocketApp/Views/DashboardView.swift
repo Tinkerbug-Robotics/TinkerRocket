@@ -1944,9 +1944,9 @@ struct SimModeBannerView: View {
 }
 
 /// The pack is too high for this board (a 3S on the Beetle), so the out
-/// computer won't arm. The battery dot is red but does not say which way.
-/// One quiet line, nothing when there is nothing to say, and never a recolour
-/// of the state banner; red, not orange, because nothing would fire. Relayed
+/// computer refuses fire tests. The battery dot is red but does not say which
+/// way. One quiet line, nothing when there is nothing to say, and never a
+/// recolour of the state banner; red, to match the battery it explains. Relayed
 /// rockets too: health and voltage both ride LoRa, and a base station's own
 /// frame has no health to be bad. Android twin: `BatteryHighAdvisory`.
 struct BatteryHighAdvisoryRow: View {

@@ -318,10 +318,11 @@ TEST(ArmConsentScenario, FireTestOnThePad) {
 // The pack veto (pack_overvoltage_policy.h)
 // ---------------------------------------------------------------------------
 
-TEST(ArmConsentPack, ARefusedPackTakesBothReasonsAway) {
+TEST(ArmConsentPack, ARefusedPackTakesAFireTestAwayAndNeverAFlight) {
     EXPECT_EQ(withPackVeto(Reason::FireTest, true), Reason::None);
-    EXPECT_EQ(withPackVeto(Reason::Flight, true), Reason::None);
-    EXPECT_FALSE(pinHigh(withPackVeto(Reason::Flight, true)));
+    EXPECT_FALSE(pinHigh(withPackVeto(Reason::FireTest, true)));
+    EXPECT_EQ(withPackVeto(Reason::Flight, true), Reason::Flight);
+    EXPECT_TRUE(pinHigh(withPackVeto(Reason::Flight, true)));
 }
 
 TEST(ArmConsentPack, AGoodPackChangesNothingAndNoVerdictGivesConsent) {

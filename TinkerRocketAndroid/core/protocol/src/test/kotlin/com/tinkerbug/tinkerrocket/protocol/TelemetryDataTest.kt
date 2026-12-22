@@ -1235,7 +1235,7 @@ class TelemetryDataTest {
 
     @Test
     fun batteryHigh_saysWhyTheBatteryIsRed() {
-        val text = "Battery voltage too high — won't arm. Use a 2S pack."
+        val text = "Battery voltage too high. Use a 2S pack."
         // A 3S on the direct link, and one a base station relays (the voltage stops at 10 V).
         assertEquals(text, batteryHigh(3, "12.3"))
         assertEquals(text, batteryHigh(3, "10.0", "PRELAUNCH"))

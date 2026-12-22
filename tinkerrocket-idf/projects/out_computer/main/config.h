@@ -218,10 +218,10 @@ static_assert(!board_pins::INA_ALERT_DRIVES_ARM_TRIP || board_pins::ARM_CONSENT_
 static_assert(board_pins::INA_ALERT_DRIVES_ARM_TRIP,
               "board_m2.h: INA_ALERT_DRIVES_ARM_TRIP must stay true — ALERT (R150, Q15/Q16) pulls U9's gate low on the Beetle");
 #endif
-// Refusing to arm on a high pack holds OC_ARM_EN low, so it means nothing
-// without that pin (pack_overvoltage_policy.h).
-static_assert(!board_pins::OVERVOLTAGE_REFUSES_ARM || board_pins::ARM_CONSENT_PIN >= 0,
-              "OVERVOLTAGE_REFUSES_ARM needs the consent stage it holds down (ARM_CONSENT_PIN)");
+// A refused pack also takes OC_ARM_EN back from a fire test already staged, so
+// the refusal is only whole with that pin (pack_overvoltage_policy.h).
+static_assert(!board_pins::OVERVOLTAGE_REFUSES_FIRE_TEST || board_pins::ARM_CONSENT_PIN >= 0,
+              "OVERVOLTAGE_REFUSES_FIRE_TEST needs the consent stage it takes back (ARM_CONSENT_PIN)");
 #if TR_BOARD_M2
 // U11 and U16 are both on V_MCU_SWTCH, which PWR_PIN drops. false here would
 // cut the NAND's power with the flight log still open (power_off_policy.h).

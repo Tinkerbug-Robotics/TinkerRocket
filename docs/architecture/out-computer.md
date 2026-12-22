@@ -328,13 +328,13 @@ and a sim whose flag a missed link error cleared in the last nine frames before 
 The OC's other readers of the flag (the stray-Stop gate, the blind-window check,
 telemetry) still act on one frame, and none of them changes consent or a deployment.
 
-**A pack over 9 V stops the Beetle arming (`pack_overvoltage_policy.h`).** The board takes a
-2S pack only, and a 3S fits the same connector. Three readings in a row over 9.0 V on the
-ground mark the battery bad, so the apps say "Do not fly" and a direct link shows the
-measured voltage. Both fire-test commands are then refused, and `OC_ARM_EN` stays low until
-three in a row under 8.8 V. The verdict freezes at launch. In a real flight no reading can
-start a refusal, so a current monitor that goes wrong in the boost costs nothing, and none
-can lift one: a rocket launched with a refused pack deploys nothing. Other boards still
+**A pack over 9 V blocks the Beetle's fire tests (`pack_overvoltage_policy.h`).** The board takes a
+2S pack only, and a 3S fits the same connector. Three readings in a row over 9.0 V mark the
+battery bad, so the apps say "Do not fly" and a direct link shows the measured voltage. Both
+fire-test commands are then refused, and a fire test already staged loses `OC_ARM_EN`, until
+three in a row under 8.8 V. A flight is never refused (owner, 2026-12-22): a launched rocket
+fires its channels whatever the pack reads, so a current monitor that goes wrong in the boost
+costs nothing. Above about 12 V that puts pyro parts past their ratings. Other boards still
 treat a reading over 9 V as a failed one.
 
 **After a reset of the OC in flight, the FC's snapshot comes back from RTC memory or the

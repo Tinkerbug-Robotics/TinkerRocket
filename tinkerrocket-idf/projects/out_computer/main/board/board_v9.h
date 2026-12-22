@@ -60,7 +60,7 @@ struct board_pins
     static constexpr int INA_ALERT_PIN = -1;
     // No hardware arm trip either (Beetle V3 / Mantis V11 only).
     static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = false;
-    static constexpr bool OVERVOLTAGE_REFUSES_ARM = false;   // the Beetle only (pack_overvoltage_policy.h)
+    static constexpr bool OVERVOLTAGE_REFUSES_FIRE_TEST = false;   // the Beetle only (pack_overvoltage_policy.h)
     static constexpr int PG_RAIL_PIN = -1;
     static constexpr int VBUCK_OK_PIN = -1;
 

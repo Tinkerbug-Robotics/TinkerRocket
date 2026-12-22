@@ -31,7 +31,7 @@ class BatteryHighAdvisoryTest {
     @Test
     fun aThreeCellPack_getsTheLine() {
         show(battery = 3, volts = "12.3")
-        compose.onNodeWithText("won't arm. Use a 2S pack.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Battery voltage too high. Use a 2S pack.", substring = true).assertIsDisplayed()
     }
 
     @Test

@@ -101,10 +101,9 @@
 // gives it back so a later channel can still fire. That veto sits on top of
 // this rule and never raises the pin; pyro_fault_trip_policy.h has it.
 //
-// Pack overvoltage. On the Beetle a pack measured over 9 V on the ground vetoes
-// both reasons (withPackVeto()), for the flight as well as for a fire test.
-// pack_overvoltage_policy.h has the verdict, and why no in-flight reading can
-// start or lift it.
+// Pack overvoltage. On the Beetle a pack measured over 9 V vetoes consent for a
+// fire test (withPackVeto()), and never for a flight: a launched rocket fires on
+// whatever pack it has. pack_overvoltage_policy.h has the verdict.
 //
 // Pure so the decision table is host-testable (the inflight_refusal_policy.h
 // pattern). main.cpp owns the pin: serviceArmConsent() evaluates this every
@@ -191,11 +190,11 @@ inline Reason decide(bool fire_test_open, bool inflight_hold, bool inflight_is_s
     return Reason::None;
 }
 
-// A pack the board must not fire from (PackOvervoltage::State::refuse) takes
-// both reasons away. It never gives one.
+// A pack too high for the board (PackOvervoltage::State::refuse) takes a fire
+// test's consent away. It never touches a flight's, and never gives any.
 inline Reason withPackVeto(Reason due, bool pack_refused)
 {
-    return pack_refused ? Reason::None : due;
+    return (pack_refused && due == Reason::FireTest) ? Reason::None : due;
 }
 
 inline bool pinHigh(Reason r)

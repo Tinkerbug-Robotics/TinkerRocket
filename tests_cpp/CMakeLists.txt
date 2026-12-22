@@ -1999,8 +1999,8 @@ gtest_discover_tests(test_arm_consent_policy)
 
 # ---------- test_pack_overvoltage_policy (2026-12-22) ----------
 # The Tinker-Beetle's answer to a pack over 9 V (a 3S on a 2S-only board): report
-# it and refuse to arm, where the readings used to be thrown away as failed ones.
-# Load-bearing rows: no in-flight reading starts or lifts a refusal, a missing
+# it and refuse fire tests, where the readings used to be thrown away as failed
+# ones. Load-bearing rows: a flight fires whatever the pack reads, a missing
 # reading decides nothing, and one high reading is still a glitch. Pure header
 # in the OC project.
 add_executable(test_pack_overvoltage_policy test_pack_overvoltage_policy.cpp)

@@ -207,11 +207,11 @@ struct board_pins
     // image without it would cut every fire pulse short.
     static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = true;    // Q15/Q16 -> U9
     // A pack over 9.0 V is the wrong pack for this board (2S only): report it
-    // and refuse to arm (pack_overvoltage_policy.h), instead of discarding the
-    // reading as a failed one. Past about 12 V a fired channel puts its P-FET's
+    // and refuse fire tests (pack_overvoltage_policy.h), instead of discarding
+    // the reading as a failed one. A flight still fires. Past about 12 V a fired channel puts its P-FET's
     // gate and Q13's input beyond their 12 V ratings
     // (hardware/tinker-beetle/design-review-2026-12-01.md, item 22).
-    static constexpr bool OVERVOLTAGE_REFUSES_ARM = true;
+    static constexpr bool OVERVOLTAGE_REFUSES_FIRE_TEST = true;
     // No eFuse power-good line to this processor, and VBUCK_OK goes to the
     // flight computer (its GPIO3), not here.
     static constexpr int PG_RAIL_PIN = -1;

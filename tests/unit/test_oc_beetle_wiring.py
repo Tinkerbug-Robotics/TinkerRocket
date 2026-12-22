@@ -120,7 +120,7 @@ def test_the_beetle_takes_consent_back_before_it_waits_for_the_log():
 def test_a_high_reading_goes_to_the_policy_before_it_can_be_a_failed_read():
     commit = body(MAIN, "static bool commitPowerSample(float bus_v, float current_a)")
     assert "bus_v > POWER_READ_V_MAX || !acceptPackVoltage(bus_v)" in commit
-    assert ("POWER_READ_V_MAX = config::OVERVOLTAGE_REFUSES_ARM ? PackOvervoltage::kFullScaleV : POWER_BUS_V_MAX;"
+    assert ("POWER_READ_V_MAX = config::OVERVOLTAGE_REFUSES_FIRE_TEST ? PackOvervoltage::kFullScaleV : POWER_BUS_V_MAX;"
             in MAIN)
 
 
@@ -132,8 +132,7 @@ def test_both_downlinks_show_the_high_pack_as_bad():
 
 def test_consent_and_both_fire_tests_ask_the_verdict():
     consent = body(MAIN, "static void serviceArmConsent()")
-    assert "pack_real_flight = hold.refuse && !is_sim;" in consent
-    assert "ArmConsentPolicy::withPackVeto(due, packRefusesArm())" in consent
+    assert "ArmConsentPolicy::withPackVeto(due, packRefusesFireTest())" in consent
     # the veto is in what the pin gets, not only in the log
     assert consent.index("withPackVeto") < consent.index("armConsentApplyPin(wanted)")
     assert "const bool wanted = ArmConsentPolicy::pinHigh(why);" in consent
@@ -141,4 +140,4 @@ def test_consent_and_both_fire_tests_ask_the_verdict():
     fire = [m.start() for m in re.finditer(r"setPendingCommandWithConfig\(PYRO_FIRE_TEST,", MAIN)]
     assert len(fire) == 2
     for at in fire:
-        assert "else if (packRefusesArm())" in MAIN[at - 900:at]
+        assert "else if (packRefusesFireTest())" in MAIN[at - 900:at]

@@ -8,7 +8,7 @@
 // Beetle's.
 //
 // Two more per-board facts are pinned here because they came with this change
-// and must stay the Beetle's alone: the LoRa receive enable, and refusing to arm
+// and must stay the Beetle's alone: the LoRa receive enable, and refusing fire tests
 // on a high pack.
 
 #include <gtest/gtest.h>
@@ -89,7 +89,7 @@ TEST(PowerOffBoard, TheBeetleDrivesBothPartsOnTheDeadRailLow) {
 
 TEST(PowerOffBoard, TheBeetleDrivesItsReceiveEnableAndRefusesAHighPack) {
     EXPECT_EQ(config::LORA_RXEN_PIN, 42);
-    EXPECT_TRUE(config::OVERVOLTAGE_REFUSES_ARM);
+    EXPECT_TRUE(config::OVERVOLTAGE_REFUSES_FIRE_TEST);
 }
 
 #else
@@ -103,7 +103,7 @@ TEST(PowerOffBoard, EveryOtherBoardKeepsItsOrderAndItsPads) {
 
 TEST(PowerOffBoard, NoOtherBoardDrivesAReceiveEnableOrRefusesAHighPack) {
     EXPECT_EQ(config::LORA_RXEN_PIN, -1);
-    EXPECT_FALSE(config::OVERVOLTAGE_REFUSES_ARM);
+    EXPECT_FALSE(config::OVERVOLTAGE_REFUSES_FIRE_TEST);
 }
 
 #endif

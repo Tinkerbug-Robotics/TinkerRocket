@@ -90,7 +90,7 @@ static inline std::string itos(int v)
 #include "landed_lockout_policy.h"    // #317, #1235 item 5: no new log session after LANDED
 #include "fc_reboot_display_policy.h" // an FC-only reboot on the ground reads as a fresh boot
 #include "power_off_policy.h"         // the power-off order, and the pads it drives low
-#include "pack_overvoltage_policy.h"  // a pack over 9 V on the Beetle: report it, refuse to arm
+#include "pack_overvoltage_policy.h"  // a pack over 9 V on the Beetle: report it, refuse fire tests
 #include "arm_consent_policy.h"       // #1168: when the OC gives its half of the Beetle's pyro arm
 #include "pyro_fault_trip_policy.h"   // #1553: drop that consent on a shorted e-match mid-pulse
 #include "snapshot_answer_policy.h"   // when the OC may answer the FC's snapshot ask with "no flight"
@@ -2847,11 +2847,11 @@ static inline bool simStopIsStrayInflight()
 // the reading's health (#272/#303).
 static constexpr float   POWER_BUS_V_MIN      = 3.0f;   // below USB; still rejects 0 V failed reads
 static constexpr float   POWER_BUS_V_MAX      = 9.0f;
-// On a board that refuses to arm on a high pack (the Beetle) a reading over
+// On a board that refuses fire tests on a high pack (the Beetle) a reading over
 // 9 V is the pack, not a failed read: pack_overvoltage_policy.h decides, and
 // only a value the INA230 cannot measure is a failed read.
 static constexpr float   POWER_READ_V_MAX     =
-    config::OVERVOLTAGE_REFUSES_ARM ? PackOvervoltage::kFullScaleV : POWER_BUS_V_MAX;
+    config::OVERVOLTAGE_REFUSES_FIRE_TEST ? PackOvervoltage::kFullScaleV : POWER_BUS_V_MAX;
 static_assert(PackOvervoltage::kOverV == POWER_BUS_V_MAX,
               "the overvoltage line is where other boards stop believing the reading");
 // Invalidate cached power (-> battery N/A on the scorecard) only after this many
@@ -3489,23 +3489,21 @@ static void initSupplyStatus()
 }
 
 // The high-pack verdict (pack_overvoltage_policy.h; loop_oc only).
-// pack_real_flight is serviceArmConsent()'s word on whether a real flight is in
-// progress, which freezes the verdict. latest_power_bus_v is the voltage behind
-// latest_power_raw: that record's scale stops at 10 V.
+// latest_power_bus_v is the voltage behind latest_power_raw: that record's
+// scale stops at 10 V.
 static PackOvervoltage::State pack_overvoltage;
-static bool                   pack_real_flight   = false;
 static float                  latest_power_bus_v = NAN;
 
-static bool packRefusesArm()
+static bool packRefusesFireTest()
 {
-    return config::OVERVOLTAGE_REFUSES_ARM && pack_overvoltage.refuse;
+    return config::OVERVOLTAGE_REFUSES_FIRE_TEST && pack_overvoltage.refuse;
 }
 
 // The battery's health for both downlinks: shBatteryState(), or bad while the
 // pack is too high.
 static SensorHealthState ocBatteryState(float volts)
 {
-    if (config::OVERVOLTAGE_REFUSES_ARM && PackOvervoltage::showBad(pack_overvoltage, volts))
+    if (config::OVERVOLTAGE_REFUSES_FIRE_TEST && PackOvervoltage::showBad(pack_overvoltage, volts))
         return SH_BAD;
     return shBatteryState(volts);
 }
@@ -3514,7 +3512,7 @@ static SensorHealthState ocBatteryState(float volts)
 // 10 V scale would clip it, so a 3S pack reads as 12.3 V and not as 10.0 V.
 static float ocBatteryVolts(float record_volts)
 {
-    return config::OVERVOLTAGE_REFUSES_ARM && PackOvervoltage::isOver(latest_power_bus_v)
+    return config::OVERVOLTAGE_REFUSES_FIRE_TEST && PackOvervoltage::isOver(latest_power_bus_v)
                ? latest_power_bus_v : record_volts;
 }
 
@@ -3522,15 +3520,15 @@ static float ocBatteryVolts(float record_volts)
 // treated as a failed read.
 static bool acceptPackVoltage(float bus_v)
 {
-    if (!config::OVERVOLTAGE_REFUSES_ARM) return true;
+    if (!config::OVERVOLTAGE_REFUSES_FIRE_TEST) return true;
     const bool was    = pack_overvoltage.refuse;
-    const bool report = PackOvervoltage::onReading(pack_overvoltage, bus_v, pack_real_flight);
+    const bool report = PackOvervoltage::onReading(pack_overvoltage, bus_v);
     if (pack_overvoltage.refuse && !was)
         ESP_LOGE("PWR", "pack OVERVOLTAGE: %.2f V, over %.1f V. This board takes a 2S pack only. "
-                        "Refusing to arm: no fire test, and nothing fires in a flight",
+                        "Fire tests are refused. A flight would still fire: do not fly on it",
                  (double)bus_v, (double)PackOvervoltage::kOverV);
     else if (!pack_overvoltage.refuse && was)
-        ESP_LOGW("PWR", "pack %.2f V: overvoltage cleared, arming allowed again", (double)bus_v);
+        ESP_LOGW("PWR", "pack %.2f V: overvoltage cleared, fire tests allowed again", (double)bus_v);
     return report;
 }
 
@@ -5963,16 +5961,14 @@ static void serviceArmConsent()
         const bool     is_sim    = arm_consent_inflight_is_sim;
         const Reason   due       = ArmConsentPolicy::decide(test_open, hold.refuse, is_sim);
 
-        // A pack the board must not fire from vetoes both reasons. The verdict
-        // is the pad's: pack_real_flight freezes it (pack_overvoltage_policy.h).
-        pack_real_flight = hold.refuse && !is_sim;
-        const Reason   why       = ArmConsentPolicy::withPackVeto(due, packRefusesArm());
+        // A pack too high for the board vetoes a fire test, never a flight
+        // (pack_overvoltage_policy.h).
+        const Reason   why       = ArmConsentPolicy::withPackVeto(due, packRefusesFireTest());
         const bool     vetoed    = why != due;
         if (vetoed && !arm_consent_pack_noted)
-            ESP_LOGE("PYRO", "arm consent stays LOW (OC_ARM_EN, GPIO%d): the pack read over "
-                             "%.1f V on the ground, so this %s fires nothing",
-                     (int)config::ARM_CONSENT_PIN, (double)PackOvervoltage::kOverV,
-                     due == Reason::Flight ? "FLIGHT" : "fire test");
+            ESP_LOGE("PYRO", "arm consent LOW (OC_ARM_EN, GPIO%d): the pack reads over "
+                             "%.1f V, so this fire test fires nothing",
+                     (int)config::ARM_CONSENT_PIN, (double)PackOvervoltage::kOverV);
         arm_consent_pack_noted = vetoed;
 
         // Say once per simulated flight why consent stayed low: on the bench
@@ -9813,7 +9809,7 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         } else if (!pwr_pin_on) {
             ESP_LOGW("LORA", "UPLINK Pyro test fire CH%u refused: FC rail off "
                              "(queued fire would deliver at next power-on)", ch);
-        } else if (packRefusesArm()) {
+        } else if (packRefusesFireTest()) {
             ESP_LOGW("LORA", "UPLINK Pyro test fire CH%u refused: pack over %.1f V, 2S only",
                      ch, (double)PackOvervoltage::kOverV);
         } else if (ch == last_fire_uplink_ch && last_fire_uplink_ms != 0 &&
@@ -11350,7 +11346,7 @@ static void printStats()
             ble_telem.servo_current = p.servo_current;  // #850
             // The wrong pack is worth saying before anyone powers the rocket
             // on. With the rail off this frame otherwise carries no health.
-            if (packRefusesArm())
+            if (packRefusesFireTest())
                 ble_telem.sensor_health = shSet(0u, SH_BATT_SHIFT, SH_BAD);
         }
         else
@@ -16863,7 +16859,7 @@ static void loop_oc()
                 ble_app.sendPyroTestRefusal(36, ch, 1 /* FC rail off */);
                 ESP_LOGW("BLE", "Pyro test fire CH%u refused: FC rail off"
                                 " (queued fire would deliver at power-on)", ch);
-            } else if (packRefusesArm()) {
+            } else if (packRefusesFireTest()) {
                 // The wrong pack for this board (pack_overvoltage_policy.h).
                 // Consent would stay low anyway; say so instead of running a
                 // test that fires nothing.

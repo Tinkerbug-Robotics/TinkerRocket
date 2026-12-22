@@ -2045,9 +2045,9 @@ private data class StorageRow(
 
 /**
  * The pack is too high for this board (a 3S on the Beetle), so the out computer
- * won't arm. The battery dot is red but does not say which way. One quiet line,
- * nothing when there is nothing to say, and never a recolour of the state
- * banner; statusBad, not statusWarn, because nothing would fire. Relayed
+ * refuses fire tests. The battery dot is red but does not say which way. One
+ * quiet line, nothing when there is nothing to say, and never a recolour of the
+ * state banner; statusBad, to match the battery it explains. Relayed
  * rockets too: health and voltage both ride LoRa, and a base station's own
  * frame has no health to be bad. iOS twin: `BatteryHighAdvisoryRow`.
  */

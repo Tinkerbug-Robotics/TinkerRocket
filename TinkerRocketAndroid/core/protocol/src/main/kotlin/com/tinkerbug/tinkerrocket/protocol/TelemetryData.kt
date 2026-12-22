@@ -1243,18 +1243,18 @@ public fun holdupAdvisoryText(state: Int?, scapVolts: Float?): String? = when (H
 /**
  * Why the battery is red when it is not low: the pack is too high for the
  * board. The Beetle takes a 2S pack only, and a 3S fits its connector; over
- * 9.0 V the out computer refuses to arm until the pack is back under 8.8 V
+ * 9.0 V the out computer refuses fire tests until it is back under 8.8 V
  * (pack_overvoltage_policy.h). No key of its own: a battery is BAD either under
  * 7.0 V or for this, so the voltage says which. No figure either, because a
- * relayed voltage stops near 10 V. Quiet in flight, where a high reading is
- * shown bad without a refusal, so "won't arm" could be false.
+ * relayed voltage stops near 10 V. Quiet in flight, where nobody can change
+ * the pack and the channels fire anyway.
  *
  * iOS twin: `TelemetryData.batteryHighAdvisoryText(battery:volts:state:)`.
  */
 public fun batteryHighAdvisoryText(battery: TelemetryData.SensorHealth, volts: Float?, state: String): String? {
     if (battery != TelemetryData.SensorHealth.BAD || volts == null || !(volts > 8.0f)) return null
     if (state == "INFLIGHT") return null
-    return "Battery voltage too high — won't arm. Use a 2S pack."
+    return "Battery voltage too high. Use a 2S pack."
 }
 
 /**

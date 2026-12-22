@@ -22,7 +22,7 @@ struct board_pins
     static constexpr int ARM_CONSENT_PIN = -1;
     static constexpr int INA_ALERT_PIN = -1;     // #1553: none
     static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = false;   // no hardware arm trip
-    static constexpr bool OVERVOLTAGE_REFUSES_ARM = false;   // the Beetle only (pack_overvoltage_policy.h)
+    static constexpr bool OVERVOLTAGE_REFUSES_FIRE_TEST = false;   // the Beetle only (pack_overvoltage_policy.h)
     static constexpr int PG_RAIL_PIN = -1;       // #1593: V10 only
     static constexpr int VBUCK_OK_PIN = -1;      // #1593: V10 only
 

@@ -83,7 +83,7 @@ struct board_pins
 #else
     static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = false;   // GPIO18 only (V10)
 #endif
-    static constexpr bool OVERVOLTAGE_REFUSES_ARM = false;   // the Beetle only (pack_overvoltage_policy.h)
+    static constexpr bool OVERVOLTAGE_REFUSES_FIRE_TEST = false;   // the Beetle only (pack_overvoltage_policy.h)
 
     // --- Supply status inputs (#1409, #1593) ---
     // Read as plain inputs, no internal pulls (each has its own), and reported
