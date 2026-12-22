@@ -214,8 +214,6 @@ struct AccelCalibrationView: View {
                     .font(.headline)
                 Text("Removes accelerometer bias, which reduces bias and heading error. Calibrate once per flight computer. Repeat if dropped or after several weeks.")
                     .font(.subheadline).foregroundColor(.secondary)
-                Text("Measuring each axis straight up and straight down separates offset from tilt. Do it once per flight computer; the offset is stored on the board.")
-                    .font(.subheadline).foregroundColor(.secondary)
             }
             .padding(.vertical, 4)
         }

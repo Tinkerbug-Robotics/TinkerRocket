@@ -461,7 +461,6 @@ fun AccelCalScreen(
         // ── Why ─────────────────────────────────────────────────────────
         Section(AccelCalReadout.WHY_TITLE) {
             Caption(AccelCalReadout.WHY_TILT)
-            Caption(AccelCalReadout.WHY_FACES)
         }
 
         // ── Stored Offset ───────────────────────────────────────────────

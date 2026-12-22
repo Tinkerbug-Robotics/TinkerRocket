@@ -45,9 +45,6 @@ public object AccelCalReadout {
     public const val WHY_TILT: String =
         "Removes accelerometer bias, which reduces bias and heading error. Calibrate once per " +
             "flight computer. Repeat if dropped or after several weeks."
-    public const val WHY_FACES: String =
-        "Measuring each axis straight up and straight down separates offset from tilt. Do it " +
-            "once per flight computer; the offset is stored on the board."
 
     public const val STORED_TITLE: String = "Stored Offset"
     public const val READING: String = "Reading the flight computer…"
