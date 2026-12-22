@@ -1997,6 +1997,37 @@ target_include_directories(test_arm_consent_policy PRIVATE
 target_link_libraries(test_arm_consent_policy GTest::gtest_main)
 gtest_discover_tests(test_arm_consent_policy)
 
+# ---------- test_pack_overvoltage_policy (2026-12-22) ----------
+# The Tinker-Beetle's answer to a pack over 9 V (a 3S on a 2S-only board): report
+# it and refuse to arm, where the readings used to be thrown away as failed ones.
+# Load-bearing rows: no in-flight reading starts or lifts a refusal, a missing
+# reading decides nothing, and one high reading is still a glitch. Pure header
+# in the OC project.
+add_executable(test_pack_overvoltage_policy test_pack_overvoltage_policy.cpp)
+target_include_directories(test_pack_overvoltage_policy PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_pack_overvoltage_policy GTest::gtest_main)
+gtest_discover_tests(test_pack_overvoltage_policy)
+
+# ---------- test_power_off_policy (2026-12-22) ----------
+# The order of a commanded power-off and the pads driven low after it, against
+# each board's own config.h: the Tinker-Beetle's NAND loses its supply with the
+# rail, so its log closes first; every other board's order and pads are pinned
+# as they were. Built once per out computer board, the legacy ones included.
+foreach(BOARD V5 V7 V8 V9 V10 M2)
+    add_executable(test_power_off_policy_${BOARD} test_power_off_policy.cpp)
+    target_compile_definitions(test_power_off_policy_${BOARD} PRIVATE TR_BOARD_${BOARD}=1)
+    target_include_directories(test_power_off_policy_${BOARD} PRIVATE
+        ${SHIM_DIR}
+        ${LIB_DIR}/TR_RocketComputerTypes
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+    )
+    target_link_libraries(test_power_off_policy_${BOARD} GTest::gtest_main)
+    gtest_discover_tests(test_power_off_policy_${BOARD} TEST_PREFIX "${BOARD}.")
+endforeach()
+
 # ---------- test_cam_draw_policy (CENJARS 2026-11-01) ----------
 # The out computer's camera-rail verdict for the FC's RunCam start: running vs
 # dark from the #850 current monitor, debounced, with an unreadable monitor
@@ -2384,9 +2415,9 @@ endforeach()
 
 # ---------- test_oc_board_map ----------
 # The out computer's config.h, built for one board at a time: the antenna-offset
-# switch and the reset pull-up rule that the Tinker-Beetle V2 target put in code
-# every board compiles, and for M2 the V2 pin map itself (the seven signals the
-# 2026-11-21 layout moved, pinned beside everything that stayed). The firmware
+# switch and the reset pull-up rule that the Tinker-Beetle target put in code
+# every board compiles, and for M2 the Beetle V3 pin map itself (the seven signals
+# that moved from rev1, pinned beside everything that stayed). The firmware
 # build job compiles the whole M2 image too; this pins the map on the host.
 foreach(BOARD V9 V10 M2)
     add_executable(test_oc_board_map_${BOARD} test_oc_board_map.cpp)
@@ -2399,17 +2430,6 @@ foreach(BOARD V9 V10 M2)
     target_link_libraries(test_oc_board_map_${BOARD} GTest::gtest_main)
     gtest_discover_tests(test_oc_board_map_${BOARD} TEST_PREFIX "${BOARD}.")
 endforeach()
-# The Tinker-Beetle V3: the M2 map with TR_BEETLE_V3, whose INA230 ALERT drives
-# the hardware arm trip, so no Mask/Enable word may carry CNVR.
-add_executable(test_oc_board_map_M3 test_oc_board_map.cpp)
-target_compile_definitions(test_oc_board_map_M3 PRIVATE TR_BOARD_M2=1 TR_BEETLE_V3=1)
-target_include_directories(test_oc_board_map_M3 PRIVATE
-    ${SHIM_DIR}
-    ${LIB_DIR}/TR_RocketComputerTypes
-    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
-)
-target_link_libraries(test_oc_board_map_M3 GTest::gtest_main)
-gtest_discover_tests(test_oc_board_map_M3 TEST_PREFIX "M3.")
 # The Tinker-Mantis V11 (#1595): the V10 map with TR_MANTIS_V11, whose INA230
 # ALERT drives the hardware arm trip and still reaches GPIO18. The V10 build
 # above keeps pinning the V10's own words.

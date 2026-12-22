@@ -771,7 +771,7 @@ symbols replaced, the stale cached copies refreshed, a title block on every
 sheet. `ARM_GATE` is a sheet-local label by design, so its net is
 `/Pyro/ARM_GATE` — the name the docs use is the label, the path is KiCad's.
 
-**Firmware is the two-processor pair, and CI builds it.** The V2 runs
+**Firmware is the two-processor pair, and CI builds it.** The V3 runs
 [`projects/out_computer`](../../tinkerrocket-idf/projects/out_computer/) and
 [`projects/flight_computer`](../../tinkerrocket-idf/projects/flight_computer/)
 with `-DTR_BOARD_M2=1` — a `board_m2.h` in each — and `firmware-build.yml`

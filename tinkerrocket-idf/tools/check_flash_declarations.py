@@ -13,7 +13,7 @@ than to the PART means an image is safe on any board carrying at least that
 much flash, which removed the per-revision fork entirely for flight_computer
 and out_computer — they share one partition table across V7/V8/V9/V10 (and
 the retired Beetle V1), so the 16 MB overlays were buying nothing at all. (The
-Tinker-Beetle V2, M2, is the exception that needs a table of its own: its
+Tinker-Beetle, M2, is the exception that needs a table of its own: its
 parts are 4 MB, smaller than the shared table.)
 
 That fork is what went wrong twice: the original V7 boot loop (ec2a0728), and
@@ -49,7 +49,7 @@ BUILDS = [
     ("flight_computer V5/V7/V8", "flight_computer", ["sdkconfig.defaults"]),
     ("flight_computer V9", "flight_computer", ["sdkconfig.defaults", "sdkconfig.defaults.v9"]),
     ("flight_computer V10", "flight_computer", ["sdkconfig.defaults", "sdkconfig.defaults.v9"]),
-    # The Tinker-Beetle V2's flight computer: the same 4 MB in-package flash as
+    # The Tinker-Beetle's flight computer: the same 4 MB in-package flash as
     # its out computer. The PX1105R image's overlay sets no flash, so it is left
     # out here; flash4mb comes last in the project CMakeLists as it does here.
     ("flight_computer M2", "flight_computer",
@@ -57,7 +57,7 @@ BUILDS = [
     ("out_computer V5/V7/V8", "out_computer", ["sdkconfig.defaults"]),
     ("out_computer V9", "out_computer", ["sdkconfig.defaults", "sdkconfig.defaults.v9"]),
     ("out_computer V10", "out_computer", ["sdkconfig.defaults", "sdkconfig.defaults.v9"]),
-    # The Tinker-Beetle V2: the one out computer whose boot flash is 4 MB (in
+    # The Tinker-Beetle: the first out computer whose boot flash is 4 MB (in
     # the ESP32-S3FH4R2's package), with a partition table cut to fit it.
     ("out_computer M2", "out_computer",
      ["sdkconfig.defaults", "sdkconfig.defaults.v9", "sdkconfig.defaults.flash4mb"]),
@@ -80,9 +80,9 @@ BUILDS = [
 # flight computer; 16 MB on V9 and V10, docs/board-versioning.md). (The
 # retired Tinker-Beetle V1 fitted two W25Q128JVYIQ, U13 and U33.)
 BOARD_PAIRS = [
-    # The Tinker-Beetle V2: two ESP32-S3FH4R2, each booting from the 4 MB in
+    # The Tinker-Beetle V3: two ESP32-S3FH4R2, each booting from the 4 MB in
     # its package.
-    ("tinker-beetle V2", "flight_computer M2", "out_computer M2"),
+    ("tinker-beetle V3", "flight_computer M2", "out_computer M2"),
     ("tinker-mantis V9", "flight_computer V9", "out_computer V9"),
     ("tinker-mantis V10", "flight_computer V10", "out_computer V10"),
     # No tinker-mantis V11 pair: its two processors boot from different parts

@@ -89,6 +89,8 @@ static inline std::string itos(int v)
 #include "storage_health_policy.h"    // #281/#278, #1235 items 3/4: the storage go/no-go verdict
 #include "landed_lockout_policy.h"    // #317, #1235 item 5: no new log session after LANDED
 #include "fc_reboot_display_policy.h" // an FC-only reboot on the ground reads as a fresh boot
+#include "power_off_policy.h"         // the power-off order, and the pads it drives low
+#include "pack_overvoltage_policy.h"  // a pack over 9 V on the Beetle: report it, refuse to arm
 #include "arm_consent_policy.h"       // #1168: when the OC gives its half of the Beetle's pyro arm
 #include "pyro_fault_trip_policy.h"   // #1553: drop that consent on a shorted e-match mid-pulse
 #include "snapshot_answer_policy.h"   // when the OC may answer the FC's snapshot ask with "no flight"
@@ -2845,6 +2847,13 @@ static inline bool simStopIsStrayInflight()
 // the reading's health (#272/#303).
 static constexpr float   POWER_BUS_V_MIN      = 3.0f;   // below USB; still rejects 0 V failed reads
 static constexpr float   POWER_BUS_V_MAX      = 9.0f;
+// On a board that refuses to arm on a high pack (the Beetle) a reading over
+// 9 V is the pack, not a failed read: pack_overvoltage_policy.h decides, and
+// only a value the INA230 cannot measure is a failed read.
+static constexpr float   POWER_READ_V_MAX     =
+    config::OVERVOLTAGE_REFUSES_ARM ? PackOvervoltage::kFullScaleV : POWER_BUS_V_MAX;
+static_assert(PackOvervoltage::kOverV == POWER_BUS_V_MAX,
+              "the overvoltage line is where other boards stop believing the reading");
 // Invalidate cached power (-> battery N/A on the scorecard) only after this many
 // consecutive bad reads, so a one-off glitch holds last-good instead of flickering.
 static constexpr uint8_t POWER_BAD_READ_LIMIT = 3;
@@ -3479,11 +3488,58 @@ static void initSupplyStatus()
         installSupplyFallIsr(config::VBUCK_OK_PIN, &supply_rtc.vbuck_ok, "VBUCK_OK");
 }
 
+// The high-pack verdict (pack_overvoltage_policy.h; loop_oc only).
+// pack_real_flight is serviceArmConsent()'s word on whether a real flight is in
+// progress, which freezes the verdict. latest_power_bus_v is the voltage behind
+// latest_power_raw: that record's scale stops at 10 V.
+static PackOvervoltage::State pack_overvoltage;
+static bool                   pack_real_flight   = false;
+static float                  latest_power_bus_v = NAN;
+
+static bool packRefusesArm()
+{
+    return config::OVERVOLTAGE_REFUSES_ARM && pack_overvoltage.refuse;
+}
+
+// The battery's health for both downlinks: shBatteryState(), or bad while the
+// pack is too high.
+static SensorHealthState ocBatteryState(float volts)
+{
+    if (config::OVERVOLTAGE_REFUSES_ARM && PackOvervoltage::showBad(pack_overvoltage, volts))
+        return SH_BAD;
+    return shBatteryState(volts);
+}
+
+// The voltage to show on the direct link: the measured one where the record's
+// 10 V scale would clip it, so a 3S pack reads as 12.3 V and not as 10.0 V.
+static float ocBatteryVolts(float record_volts)
+{
+    return config::OVERVOLTAGE_REFUSES_ARM && PackOvervoltage::isOver(latest_power_bus_v)
+               ? latest_power_bus_v : record_volts;
+}
+
+// One good reading into the verdict. False = a single high reading, which is
+// treated as a failed read.
+static bool acceptPackVoltage(float bus_v)
+{
+    if (!config::OVERVOLTAGE_REFUSES_ARM) return true;
+    const bool was    = pack_overvoltage.refuse;
+    const bool report = PackOvervoltage::onReading(pack_overvoltage, bus_v, pack_real_flight);
+    if (pack_overvoltage.refuse && !was)
+        ESP_LOGE("PWR", "pack OVERVOLTAGE: %.2f V, over %.1f V. This board takes a 2S pack only. "
+                        "Refusing to arm: no fire test, and nothing fires in a flight",
+                 (double)bus_v, (double)PackOvervoltage::kOverV);
+    else if (!pack_overvoltage.refuse && was)
+        ESP_LOGW("PWR", "pack %.2f V: overvoltage cleared, arming allowed again", (double)bus_v);
+    return report;
+}
+
 static bool commitPowerSample(float bus_v, float current_a)
 {
     static uint8_t consec_bad = 0;
 
-    if (!(bus_v == bus_v) || bus_v < POWER_BUS_V_MIN || bus_v > POWER_BUS_V_MAX)
+    if (!(bus_v == bus_v) || bus_v < POWER_BUS_V_MIN || bus_v > POWER_READ_V_MAX ||
+        !acceptPackVoltage(bus_v))
     {
         if (consec_bad < 255) consec_bad++;
         if (consec_bad >= POWER_BAD_READ_LIMIT) latest_power_valid = false;
@@ -3542,6 +3598,7 @@ static bool commitPowerSample(float bus_v, float current_a)
     psi.cam_current   = cam_a;
     psi.servo_current = servo_a;
     sensor_converter.packPowerData(psi, latest_power_raw);
+    latest_power_bus_v = bus_v;
     latest_power_valid = true;
     return true;
 }
@@ -3649,7 +3706,7 @@ static void readINA230Power()
 #endif  // ESP_PLATFORM
 
 // ---------------------------------------------------------------------------
-//  Boot-flash guard for the Tinker-Beetle V2 and the Tinker-Mantis V11 — fail
+//  Boot-flash guard for the Tinker-Beetle and the Tinker-Mantis V11 — fail
 //  the BUILD, not the board.
 //
 //  Their out computers boot from the 4 MB of flash inside an ESP32-S3FH4R2,
@@ -3666,7 +3723,7 @@ static void readINA230Power()
 //  delete that build dir's sdkconfig and build again.
 // ---------------------------------------------------------------------------
 #if defined(ESP_PLATFORM) && TR_BOARD_M2 && !defined(CONFIG_ESPTOOLPY_FLASHSIZE_4MB)
-#error "Stale sdkconfig: a Tinker-Beetle V2 (TR_BOARD_M2) image must declare 4 MB of flash (CONFIG_ESPTOOLPY_FLASHSIZE_4MB, from sdkconfig.defaults.flash4mb) — its ESP32-S3FH4R2 has no more, and the bootloader of an 8 MB image refuses it. rm build_m2/sdkconfig && idf.py -B build_m2 -DTR_BOARD_M2=1 build"
+#error "Stale sdkconfig: a Tinker-Beetle (TR_BOARD_M2) image must declare 4 MB of flash (CONFIG_ESPTOOLPY_FLASHSIZE_4MB, from sdkconfig.defaults.flash4mb) — its ESP32-S3FH4R2 has no more, and the bootloader of an 8 MB image refuses it. rm build_m2/sdkconfig && idf.py -B build_m2 -DTR_BOARD_M2=1 build"
 #endif
 #if defined(ESP_PLATFORM) && TR_MANTIS_V11 && !defined(CONFIG_ESPTOOLPY_FLASHSIZE_4MB)
 #error "Stale sdkconfig: a Tinker-Mantis V11 (TR_MANTIS_V11) image must declare 4 MB of flash (CONFIG_ESPTOOLPY_FLASHSIZE_4MB, from sdkconfig.defaults.flash4mb) — its ESP32-S3FH4R2 has no more, and the bootloader of an 8 MB image refuses it. rm build_v11/sdkconfig && idf.py -B build_v11 -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 build"
@@ -4738,11 +4795,15 @@ static void blindWindowServiceWrite()
 // logger drains the ring and closes the session, g_finalize_pending stages the
 // index commit, TR_FlightLog writes it — and only main.cpp sees all three.
 //
-// NEVER REFUSES, unlike the mini's comms_prepare_power_off(). On the mini the
-// rail drop kills the NAND, so refusing genuinely protects the data. Here the
-// flash is powered regardless, PWR_PIN is already LOW by the time we run, the
-// reset IS the power-off, and cmd 8 sends no acknowledgement frame on OFF — so
-// a refusal would be an invisible half-off state the operator cannot diagnose.
+// The rail: on V9/V10 the NAND is powered regardless and PWR_PIN is already LOW
+// when a power-off gets here. On the Beetle the NAND is on that rail, so the
+// power-off runs this FIRST and drops the rail after (power_off_policy.h). The
+// OTA reboot runs it with the rail up on every board.
+//
+// NEVER REFUSES. The reset IS the power-off, and cmd 8 sends no acknowledgement
+// frame on OFF — so a refusal would be an invisible half-off state the operator
+// cannot diagnose. A close that runs out its time goes on to the reset with an
+// error logged; the unclosed tail is recoverable at the next boot.
 static constexpr uint32_t kQuiesceCloseTimeoutMs = 10000;
 static constexpr uint32_t kSpiParkTimeoutMs      = 250;
 static bool s_restart_quiesced = false;
@@ -5495,6 +5556,7 @@ static ArmConsentPolicy::FireTestWindow arm_consent_fire_test;
 static uint8_t                          arm_consent_fire_test_ch = 0;
 static ArmConsentPolicy::Reason         arm_consent_reason = ArmConsentPolicy::Reason::None;
 static bool                             arm_consent_sim_noted = false;
+static bool                             arm_consent_pack_noted = false;
 
 // ---------------------------------------------------------------------------
 //  #1553: fault-current trip
@@ -5899,7 +5961,19 @@ static void serviceArmConsent()
             ArmConsentPolicy::fireTestWindowOpen(arm_consent_fire_test, now_ms);
         const InflightHold hold  = inflightHold();
         const bool     is_sim    = arm_consent_inflight_is_sim;
-        const Reason   why       = ArmConsentPolicy::decide(test_open, hold.refuse, is_sim);
+        const Reason   due       = ArmConsentPolicy::decide(test_open, hold.refuse, is_sim);
+
+        // A pack the board must not fire from vetoes both reasons. The verdict
+        // is the pad's: pack_real_flight freezes it (pack_overvoltage_policy.h).
+        pack_real_flight = hold.refuse && !is_sim;
+        const Reason   why       = ArmConsentPolicy::withPackVeto(due, packRefusesArm());
+        const bool     vetoed    = why != due;
+        if (vetoed && !arm_consent_pack_noted)
+            ESP_LOGE("PYRO", "arm consent stays LOW (OC_ARM_EN, GPIO%d): the pack read over "
+                             "%.1f V on the ground, so this %s fires nothing",
+                     (int)config::ARM_CONSENT_PIN, (double)PackOvervoltage::kOverV,
+                     due == Reason::Flight ? "FLIGHT" : "fire test");
+        arm_consent_pack_noted = vetoed;
 
         // Say once per simulated flight why consent stayed low: on the bench
         // that line is the evidence the sim ran with the arm stage shut.
@@ -5946,6 +6020,10 @@ static void serviceArmConsent()
                              "last delivery",
                      (int)config::ARM_CONSENT_PIN, (unsigned)arm_consent_fire_test_ch,
                      (unsigned long)ArmConsentPolicy::kFireTestHoldMs);
+        }
+        else if (vetoed)
+        {
+            // Said above.
         }
         else if (was == Reason::Flight)
         {
@@ -8209,7 +8287,7 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
         // FC leaves battery N/A — only the OC reads POWERData).  2S-pack
         // thresholds; tunable, and #272 may refine the low-voltage policy.
         uint32_t sh = latest_non_sensor_valid ? ns.sensor_health : 0u;
-        lora.sensor_health = shSet(sh, SH_BATT_SHIFT, shBatteryState(power_si.voltage));
+        lora.sensor_health = shSet(sh, SH_BATT_SHIFT, ocBatteryState(power_si.voltage));
     }
 
     // #281/#278: fold in the OC-owned flight-log storage verdict regardless of
@@ -9735,6 +9813,9 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         } else if (!pwr_pin_on) {
             ESP_LOGW("LORA", "UPLINK Pyro test fire CH%u refused: FC rail off "
                              "(queued fire would deliver at next power-on)", ch);
+        } else if (packRefusesArm()) {
+            ESP_LOGW("LORA", "UPLINK Pyro test fire CH%u refused: pack over %.1f V, 2S only",
+                     ch, (double)PackOvervoltage::kOverV);
         } else if (ch == last_fire_uplink_ch && last_fire_uplink_ms != 0 &&
                    (millis() - last_fire_uplink_ms) < kFireDedupWindowMs) {
             ESP_LOGI("LORA", "UPLINK Pyro test fire CH%u: duplicate retry ignored", ch);
@@ -11264,9 +11345,13 @@ static void printStats()
             sensor_converter.convertPowerData(latest_power_raw, p);
             ble_telem.soc = p.soc;
             ble_telem.current = p.current;
-            ble_telem.voltage = p.voltage;
+            ble_telem.voltage = ocBatteryVolts(p.voltage);
             ble_telem.cam_current   = p.cam_current;    // #850
             ble_telem.servo_current = p.servo_current;  // #850
+            // The wrong pack is worth saying before anyone powers the rocket
+            // on. With the rail off this frame otherwise carries no health.
+            if (packRefusesArm())
+                ble_telem.sensor_health = shSet(0u, SH_BATT_SHIFT, SH_BAD);
         }
         else
         {
@@ -11827,7 +11912,7 @@ static void printStats()
         sensor_converter.convertPowerData(latest_power_raw, p);
         ble_telem.soc = p.soc;
         ble_telem.current = p.current;
-        ble_telem.voltage = p.voltage;
+        ble_telem.voltage = ocBatteryVolts(p.voltage);
         // #850: the rail currents ride the same INA230 sample as the pack, on
         // BOTH power states. They were only copied on the low-power path
         // above, so a direct BLE link showed them on the pre-power-on screen
@@ -11918,7 +12003,7 @@ static void printStats()
         if (latest_power_valid) {
             POWERDataSI p = {};
             sensor_converter.convertPowerData(latest_power_raw, p);
-            sh = shSet(sh, SH_BATT_SHIFT, shBatteryState(p.voltage));
+            sh = shSet(sh, SH_BATT_SHIFT, ocBatteryState(p.voltage));
         }
         sh = shSet(sh, SH_STORAGE_SHIFT, ocStorageHealth());  // #281/#278
         ble_telem.sensor_health = sh;
@@ -12491,7 +12576,7 @@ static bool initLoggingSubsystem()
             // at the next stored flight, wherever eviction's hole happened to
             // end (10.4-40 MB in the review's runs). A fifth is ~52 MB on the
             // V10 board (~4 min of the GNSS board's log) and ~26 MB on the
-            // Beetle V2 (~5 min). Measured with 10-13 MB flights, the card then
+            // Beetle (~5 min). Measured with 10-13 MB flights, the card then
             // keeps ~67% as history on average and never under ~60%; the dip
             // comes where the log wraps, as the hole left at the region's end
             // waits for the flights around it to go. A third kept ~46%, down to
@@ -13019,6 +13104,9 @@ static void initLoRaRadio()
         lora_cfg.dio1_pin = config::LORA_DIO1_PIN;
         lora_cfg.rst_pin = config::LORA_RST_PIN;
         lora_cfg.busy_pin = config::LORA_BUSY_PIN;
+        // The Beetle's E220 receives only with this driven high; -1 (every
+        // other board) leaves the driver's RF switch handling as it was.
+        lora_cfg.rxen_pin = config::LORA_RXEN_PIN;
         lora_cfg.spi_sck = config::LORA_SPI_SCK;
         lora_cfg.spi_miso = config::LORA_SPI_MISO;
         lora_cfg.spi_mosi = config::LORA_SPI_MOSI;
@@ -13495,7 +13583,7 @@ static void setup_oc()
             }
         }
 
-        // The Tinker-Beetle V2's ESP_I2S_WS is on MTCK (GPIO39), which the chip
+        // The Tinker-Beetle's ESP_I2S_WS is on MTCK (GPIO39), which the chip
         // pulls up after every reset (config::LINK_NET_ON_MTCK has the rule).
         // Turn the pull off: left on it feeds about 60 uA into the flight
         // computer's unpowered pad for the whole pad standby, until the first
@@ -14235,19 +14323,38 @@ static void executePowerOff()
             ESP_LOGE("PWR", "#1176: token clear at power-off FAILED");
     }
     rail_rtc = {kRailRtcMagic, 0, 1, 0};
-    digitalWrite(config::PWR_PIN, LOW);
-    if (config::GPS_PWR_PIN >= 0)
-    {
-        digitalWrite(config::GPS_PWR_PIN, LOW);  // drop GNSS rail in lockstep
-    }
 
-    // #834 item 2: get the log onto the NAND before the reset.
-    // AFTER the rail drop on purpose — the wait doubles as
-    // rail-discharge time (PWR_PIN is already LOW) and the FC's
-    // frame source is gone. BEFORE the GPIO teardown below,
-    // because gpio_reset_pin() detaches the pads from the SPI
-    // matrix, after which no NAND command can complete.
-    quiesceStorageForRestart("power-off");
+    // Drop the rail, and get the log onto the NAND before the reset (#834 item
+    // 2). Which comes first is a board fact (power_off_policy.h):
+    //   * NAND on the always-on +3V3 (every Mantis, the legacy boards): the log
+    //     AFTER the rail drop on purpose — the wait doubles as rail-discharge
+    //     time (PWR_PIN is already LOW) and the FC's frame source is gone.
+    //   * NAND on the switched rail (the Beetle): the log first, or the drop
+    //     cuts the NAND's power with the flight still open.
+    // Both come BEFORE the GPIO teardown below, because gpio_reset_pin()
+    // detaches the pads from the SPI matrix, after which no NAND command can
+    // complete.
+    if constexpr (config::NAND_ON_SWITCHED_RAIL && config::ARM_CONSENT_PIN >= 0)
+    {
+        // The FC keeps running while the log closes, and this task, the only
+        // one that lowers consent, does not come back. Take it back now: a
+        // fire-test window still open would otherwise stay open until the reset.
+        arm_consent_fire_test = {};
+        armConsentApplyPin(false);
+    }
+    for (const PowerOffPolicy::Step step : PowerOffPolicy::steps(config::NAND_ON_SWITCHED_RAIL))
+    {
+        if (step == PowerOffPolicy::Step::CloseLog)
+        {
+            quiesceStorageForRestart("power-off");
+            continue;
+        }
+        digitalWrite(config::PWR_PIN, LOW);
+        if (config::GPS_PWR_PIN >= 0)
+        {
+            digitalWrite(config::GPS_PWR_PIN, LOW);  // drop GNSS rail in lockstep
+        }
+    }
 
     // Prevent back-feed into peripherals whose VCC is about to
     // disappear: current from the still-powered OC side through a
@@ -14260,8 +14367,8 @@ static void executePowerOff()
     // source. (#9)
     //
     // #834 item 2: this list used to name "LoRa, NAND, MRAM" and
-    // lead with the SPI bus. Every part of that was wrong for this
-    // board, verified against the KiCad netlist:
+    // lead with the SPI bus. Every part of that was wrong for the
+    // V9, verified against the KiCad netlist:
     //   * U11 (GD5F2GQ5UE SPI NAND — "the flash") has VCC on +3V3,
     //     generated by U18 (TPS62152) whose EN is tied to its own
     //     AVIN: ALWAYS ON. It never loses power here, so there is
@@ -14282,6 +14389,11 @@ static void executePowerOff()
     // (There is no TPS22918 on this board either; the load
     // switches are U29/U30 TPS22810 and U26/U28 TPS22811.)
     //
+    // The Beetle is the opposite: U11 and its SPI radio (U16) are both
+    // on V_MCU_SWTCH, so the bus, both chip selects and the radio's
+    // receive enable are driven low there, and SPI_MISO, which the
+    // dead parts no longer drive, is left high-Z.
+    //
     // Split by direction: OC OUTPUTS into a soon-dead peripheral
     // get driven LOW; anything the peripheral drives is left
     // high-Z so we never contend with a still-powered part.
@@ -14291,14 +14403,7 @@ static void executePowerOff()
     // would just hold a break condition on a live receiver; the
     // back-feed this list exists to prevent only becomes possible
     // once the rail is gone.
-    static const gpio_num_t kSwitchedRailPins[] = {
-        (gpio_num_t)config::LORA_ACT_PIN,      // U29 EN -> LoRa rail
-        (gpio_num_t)config::LORA_UART_TX_PIN,  // OC -> J5 daughterboard
-        (gpio_num_t)config::LORA_SPI_SCK,      // V7 SPI-LoRa (-1 on V8+)
-        (gpio_num_t)config::LORA_SPI_MOSI,
-        (gpio_num_t)config::LORA_CS_PIN,
-        (gpio_num_t)config::LORA_RST_PIN,
-    };
+    static constexpr auto kSwitchedRailPins = PowerOffPolicy::drivenLowPins<config>();
     // I2S signals from the FC (slave RX on the OC) are handled
     // separately: they are FC OUTPUTS, and since #848 the FC can
     // legitimately still be POWERED here (its P4_EN_HOLD latch
@@ -14310,7 +14415,7 @@ static void executePowerOff()
     // reason these were ever in the driven-LOW list (#9).
     // #834 item 2: the LoRa lines the DAUGHTERBOARD drives join
     // them, for the same reason — and so do the flash's, which are
-    // simply left alone now: U11 stays powered, and the quiesce
+    // simply left alone on those boards: U11 stays powered, and the quiesce
     // above has parked the SPI mutex with CS HIGH and no byte on
     // the wire. (The park takes the mutex; it does NOT tear down
     // the SPI driver — see TR_LogToFlash::parkSpiBusForReset. It
@@ -14322,12 +14427,13 @@ static void executePowerOff()
         (gpio_num_t)config::I2S_DIN_PIN,
         (gpio_num_t)config::I2S_FSYNC_PIN,
         (gpio_num_t)config::LORA_UART_RX_PIN,  // J5 -> OC
-        (gpio_num_t)config::LORA_SPI_MISO,     // V7 SPI-LoRa (-1 on V8+)
+        (gpio_num_t)config::LORA_SPI_MISO,     // an SPI radio (the NAND's MISO too on the Beetle)
         (gpio_num_t)config::LORA_DIO1_PIN,
         (gpio_num_t)config::LORA_BUSY_PIN,
     };
-    for (gpio_num_t pin : kSwitchedRailPins) {
-        if ((int)pin < 0) continue;  // peripheral absent on this board (#411)
+    for (const int pin_no : kSwitchedRailPins) {
+        if (pin_no < 0) continue;  // peripheral absent on this board (#411)
+        const gpio_num_t pin = (gpio_num_t)pin_no;
         gpio_reset_pin(pin);
         gpio_set_direction(pin, GPIO_MODE_OUTPUT);
         gpio_set_pull_mode(pin, GPIO_FLOATING);
@@ -16757,6 +16863,13 @@ static void loop_oc()
                 ble_app.sendPyroTestRefusal(36, ch, 1 /* FC rail off */);
                 ESP_LOGW("BLE", "Pyro test fire CH%u refused: FC rail off"
                                 " (queued fire would deliver at power-on)", ch);
+            } else if (packRefusesArm()) {
+                // The wrong pack for this board (pack_overvoltage_policy.h).
+                // Consent would stay low anyway; say so instead of running a
+                // test that fires nothing.
+                ble_app.sendPyroTestRefusal(36, ch, 3 /* pack overvoltage */);
+                ESP_LOGW("BLE", "Pyro test fire CH%u refused: pack over %.1f V, 2S only",
+                         ch, (double)PackOvervoltage::kOverV);
             } else {
                 setPendingCommandWithConfig(PYRO_FIRE_TEST, PYRO_FIRE_TEST, &ch, 1);
                 ESP_LOGI("BLE", "Pyro test fire CH%u", ch);

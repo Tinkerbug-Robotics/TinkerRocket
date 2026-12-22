@@ -22,6 +22,7 @@ struct board_pins
     static constexpr int ARM_CONSENT_PIN = -1;
     static constexpr int INA_ALERT_PIN = -1;     // #1553: none
     static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = false;   // no hardware arm trip
+    static constexpr bool OVERVOLTAGE_REFUSES_ARM = false;   // the Beetle only (pack_overvoltage_policy.h)
     static constexpr int PG_RAIL_PIN = -1;       // #1593: V10 only
     static constexpr int VBUCK_OK_PIN = -1;      // #1593: V10 only
 
@@ -34,6 +35,9 @@ struct board_pins
     static constexpr int SPI_MISO = 35;
     static constexpr int SPI_MOSI = 38;
     static constexpr int NAND_CS = 36;
+    // false: a power-off keeps its order, the rail first and the log after
+    // (power_off_policy.h). Only the Beetle's NAND is on the switched rail.
+    static constexpr bool NAND_ON_SWITCHED_RAIL = false;
     // MR25H10 on the shared bus; -1 = no MRAM (RAM ring fallback).
     static constexpr int MRAM_CS = 34;
     // MRAM is fitted; the ring lives there. See board_v9.h.
@@ -66,6 +70,8 @@ struct board_pins
     static constexpr int LORA_DIO1_PIN = 9;
     static constexpr int LORA_RST_PIN = 17;
     static constexpr int LORA_BUSY_PIN = 13;
+    // L_RXEN reaches a pad here too, but this project has never driven it.
+    static constexpr int LORA_RXEN_PIN = -1;
 
     // --- Radio daughterboard host link (V8-only topology, #410) ---
     static constexpr int LORA_UART_TX_PIN = -1;

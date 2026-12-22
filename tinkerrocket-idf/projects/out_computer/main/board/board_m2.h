@@ -2,26 +2,21 @@
 
 #include <stdint.h>
 
-// Tinker-Beetle V2 pin map for the OUT COMPUTER (ESP32-S3FH4R2, U15).
+// Tinker-Beetle V3 pin map for the OUT COMPUTER (ESP32-S3FH4R2, U15).
 // Selected with TR_BOARD_M2=1:  idf.py -B build_m2 -DTR_BOARD_M2=1 build
 //
-// The Beetle V3 (in work) is this map plus one difference that changes what
-// this processor may write: U23's ALERT drives a hardware arm trip
-// (INA_ALERT_DRIVES_ARM_TRIP below). Its image adds TR_BEETLE_V3=1:
-//   idf.py -B build_m3 -DTR_BOARD_M2=1 -DTR_BEETLE_V3=1 build
-// It names itself M3 (TR_BOARD_REV_STR) and stamps "-m3" (version and OTA
-// suffix), so a V2 image is refused over the air on a V3 and the reverse.
-// No S3 pad moved between V2 and V3 as of 2026-11-26; walk the V3 netlist
-// again before a V3 image goes on a board, as for V2 below.
+// The V3 is the only Beetle with firmware. No V2 board (tag
+// tinker-beetle-v2.0.0) exists and rev1 (tag rocket-computer-mini-v1.0.1) is
+// retired, so neither has a build here (owner, 2026-12-22). The flag and this file keep
+// the name M2, which the flight computer's build shares; the image names
+// itself M3 (TR_BOARD_REV_STR) and stamps "-m3" (version and OTA suffix).
 //
-// Board files: hardware/tinker-beetle/, title block V2. V2 is IN WORK, not
-// ordered. Every constant below was taken on 2026-11-21 from a kicad-cli
-// netlist export of the working schematic, by walking U15's
-// pad -> pinfunction -> net, on the day the layout moved seven of this
-// processor's signals. Repeat that walk against the ordered commit before a V2
-// image goes on a board, and correct this file first if the two disagree.
-// rev1 (tag rocket-computer-mini-v1.0.1) is retired, and its header with it;
-// this file carries the reasoning of rev1's that still holds here.
+// Board files: hardware/tinker-beetle/, title block V3, ordered 2026-12-11 at
+// tag tinker-beetle-v3.0.0. Every pin below was checked on 2026-12-22 against
+// a kicad-cli netlist export of that tag, by walking U15's
+// pad -> pinfunction -> net. The V2's layout set this map on 2026-11-21 and no
+// U15 signal has moved since. This file carries the reasoning of rev1's header
+// that still holds here.
 //
 // ### This board has TWO ESP32-S3s, not an S3 and a P4 ###
 // rocket-computer splits the work between an ESP32-S3 out computer and an
@@ -41,13 +36,13 @@
 //   * no separate GNSS rail  — the receiver is on V_MCU_SWTCH too
 //
 // ### Not yet run on hardware ###
-// The other processor's map is flight_computer/main/board/board_m2.h. No V2
-// board has been built: nothing here has run on hardware.
+// The other processor's map is flight_computer/main/board/board_m2.h. No V3
+// has been powered yet: nothing here has run on hardware.
 //
 // ### Boot flash: 4 MB, in the package ###
-// U15 is an ESP32-S3FH4R2 on V2: it boots from the 4 MB of flash in its
+// U15 is an ESP32-S3FH4R2: it boots from the 4 MB of flash in its
 // package, and rev1's external 16 MB NOR is gone. The 8 MB every other board
-// of this project declares would stop a V2 in its bootloader, so an M2 build
+// of this project declares would stop this one in its bootloader, so an M2 build
 // takes sdkconfig.defaults.flash4mb: a 4 MB declaration and partitions_4mb.csv,
 // whose two app slots are 1.875 MB where the others have 3 MB. main.cpp
 // refuses to compile an M2 image that does not declare 4 MB.
@@ -57,7 +52,7 @@
 // board under U15's GPIO1-14 corner, so the signals on those pads had nowhere
 // to drop a via. They moved to pads on the other two sides of the package:
 //
-//   net             rev1 GPIO   V2 GPIO   V2 pad
+//   net             rev1 GPIO   GPIO now  pad now
 //   FC_EN_OC            7         48      36 (SPICLK_N)
 //   L_CS               13         47      37 (SPICLK_P)
 //   ESP_I2S_FSYNC       4         34      39
@@ -69,7 +64,7 @@
 // ESP_I2S_SD (3), ESP_SDA (5), ESP_SCL (6) and every other pin are where rev1
 // has them, and the flight computer's end of every net is unchanged. The link
 // GPIOs therefore no longer equal board_v9.h's, and this file is the only
-// place the V2's numbers live. config.h pins all seven with static_asserts.
+// place the Beetle's numbers live. config.h pins all seven with static_asserts.
 //
 // What the new pads do at reset, read from the ESP32-S3 datasheet v2.2
 // (Table 2-1 pin overview, Table 2-2 power-up glitches, Table 3-1 strapping
@@ -105,20 +100,14 @@
 //     restriction covers octal parts only.
 //   * FC_EN_OC reaches POWER_SWITCH through D12, a diode of its own. D9 is the
 //     flight computer's FC_EN_HOLD.
-//   * Still the same: the INA230's ALERT (U23 pin 3) is not connected, the
-//     radio and the NAND sit behind U30 on V_MCU_SWTCH, and the hold-up sense
-//     is R125/R126 into GPIO8.
+//   * The INA230's ALERT (U23 pin 3) drives a hardware arm trip, and reaches
+//     no pad of this processor (INA_ALERT_DRIVES_ARM_TRIP below).
+//   * Still the same: the radio and the NAND sit behind U30 on V_MCU_SWTCH,
+//     and the hold-up sense is R125/R126 into GPIO8.
 //
-// Spare pads on V2: GPIO1, 2, 4, 7, 9, 10, 12, 13, 14 (bare, and not reachable
+// Spare pads: GPIO1, 2, 4, 7, 9, 10, 12, 13, 14 (bare, and not reachable
 // in this layout) and GPIO43, 44, 45. GPIO43/44 keep the ROM console's reset
 // pull-ups and GPIO45 is the VDD_SPI strap.
-//
-// KNOWN FIRMWARE GAP, carried over from rev1: LORA_RXEN_PIN is still not
-// consumed by this project. TR_LoRa_Comms takes it (Config::rxen_pin), and
-// main.cpp does not pass it, so R142 holds the E220's receive-enable low. The
-// E220-900MM22S needs its RF switch driven; the base station has already been
-// bitten by an RXEN left floating in RX. Wire it up before trusting a link
-// budget.
 struct board_pins
 {
     // --- Flight-computer rail switch ---
@@ -129,7 +118,7 @@ struct board_pins
     // ground but NOT during a flight (flight_computer/main/board/board_m2.h has
     // the hold policy and the R84/C105 arithmetic).
     //
-    // MOVED on V2: GPIO7 -> GPIO48 (pad 36, SPICLK_N). The pad is a high-Z
+    // MOVED from rev1: GPIO7 -> GPIO48 (pad 36, SPICLK_N). The pad is a high-Z
     // input from reset until setup_oc() drives it, so R84 (100 k) holds
     // POWER_SWITCH low and the rail stays off, as on rev1; an out computer
     // reset in flight still relies on the R84/C105 window and the #825 rail
@@ -165,6 +154,11 @@ struct board_pins
     static constexpr int SPI_MISO = 35;      // M_MISO     (CONFIRMED)
     static constexpr int SPI_MOSI = 38;      // M_MOSI     (CONFIRMED)
     static constexpr int NAND_CS = 36;       // M_FLASH_CS (CONFIRMED)
+    // U11's VCC (pad 8) is V_MCU_SWTCH, the rail PWR_PIN drops. A power-off
+    // therefore closes the flight log BEFORE it drops the rail, and drives
+    // NAND_CS low after it (power_off_policy.h). Every other board's NAND is on
+    // the always-on +3V3 and keeps the other order.
+    static constexpr bool NAND_ON_SWITCHED_RAIL = true;   // U11.8 = V_MCU_SWTCH
     // No MRAM on this board and never was. As on V9/V10 this costs the FC's
     // in-flight reboot recovery and the dirty-ring replay their storage; the
     // NAND-log snapshot + boot tail-scan is the replacement.
@@ -202,23 +196,22 @@ struct board_pins
     // boot" for bench convenience; that silently collapses the design back to
     // a single-processor arm.
     static constexpr int ARM_CONSENT_PIN = 11;   // OC_ARM_EN (CONFIRMED)
-    // U23's ALERT (pin 3) is still not connected on V2, so the fault-current
-    // trip (pyro_fault_trip_policy.h) polls the shunt register, as on rev1.
-    // On the V3 it is wired, but to the hardware arm trip only, not to this
-    // processor: the poll stays this processor's half there too.
-    static constexpr int INA_ALERT_PIN = -1;     // U23 ALERT open (CONFIRMED)
-    // V3 (TR_BEETLE_V3): ALERT drives the hardware arm trip. R150 (100 k)
-    // pulls it up; low turns on Q15, and Q16 pulls U9's gate low (branch
-    // hardware/pyro-pfet-alert-trip, replacing the TPS2HC16 channel switches
-    // with the V10's P-FETs). Anything the INA230 puts on ALERT then holds U9
-    // off, so this image must never route CNVR there: with it in the guard
-    // (V2's word, SOL | CNVR) a V3 could not fire. The V2 as ordered keeps its
-    // TPS2HC16s and an open ALERT, and its words do not change.
-#if TR_BEETLE_V3
-    static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = true;    // Q15/Q16 -> U9 (V3)
-#else
-    static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = false;   // ALERT open (V2)
-#endif
+    // U23's ALERT (pin 3) reaches the hardware arm trip only, not a pad of this
+    // processor, so the fault-current trip (pyro_fault_trip_policy.h) polls the
+    // shunt register.
+    static constexpr int INA_ALERT_PIN = -1;     // not on U15 (CONFIRMED)
+    // ALERT drives the hardware arm trip: R150 (100 k) pulls it up; low turns
+    // on Q15, and Q16 pulls U9's gate low. Anything the INA230 puts on ALERT
+    // then holds U9 off, so this image must never route CNVR there: with it in
+    // the guard the board could not fire. A constant, not a build option: an
+    // image without it would cut every fire pulse short.
+    static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = true;    // Q15/Q16 -> U9
+    // A pack over 9.0 V is the wrong pack for this board (2S only): report it
+    // and refuse to arm (pack_overvoltage_policy.h), instead of discarding the
+    // reading as a failed one. Past about 12 V a fired channel puts its P-FET's
+    // gate and Q13's input beyond their 12 V ratings
+    // (hardware/tinker-beetle/design-review-2026-12-01.md, item 22).
+    static constexpr bool OVERVOLTAGE_REFUSES_ARM = true;
     // No eFuse power-good line to this processor, and VBUCK_OK goes to the
     // flight computer (its GPIO3), not here.
     static constexpr int PG_RAIL_PIN = -1;
@@ -240,7 +233,7 @@ struct board_pins
 
     // --- I2S slave RX (high-frequency telemetry from the FlightComputer) ---
     // Both ends must agree PER NET, not per role name. The flight computer's
-    // end is where rev1 has it; three of our four moved on V2.
+    // end is where rev1 has it; three of our four moved.
     //   ESP_I2S_BCLK = bit clock,   ESP_I2S_SD    = FC data out (our DIN),
     //   ESP_I2S_WS   = word select, ESP_I2S_FSYNC = frame sync.
     // ESP_I2S_FSYNC is a plain GPIO, not a peripheral signal: the FC pulses it
@@ -272,16 +265,16 @@ struct board_pins
     static constexpr int LORA_SPI_SCK = SPI_SCK;    // shared with the NAND
     static constexpr int LORA_SPI_MISO = SPI_MISO;  // shared with the NAND
     static constexpr int LORA_SPI_MOSI = SPI_MOSI;  // shared with the NAND
-    // MOVED on V2: GPIO13 -> GPIO47 (pad 37, SPICLK_P). High-Z from reset, so
+    // MOVED from rev1: GPIO13 -> GPIO47 (pad 37, SPICLK_P). High-Z from reset, so
     // R141 keeps the radio deselected until the driver takes the pin.
     static constexpr int LORA_CS_PIN = 47;   // L_CS   (CONFIRMED; was 13)
-    // MOVED on V2: GPIO14 -> GPIO41 (pad 47, MTDI). An input from the radio.
+    // MOVED from rev1: GPIO14 -> GPIO41 (pad 47, MTDI). An input from the radio.
     static constexpr int LORA_BUSY_PIN = 41; // L_BUSY (CONFIRMED; was 14)
     static constexpr int LORA_DIO1_PIN = 17; // L_DI01 (CONFIRMED)
     static constexpr int LORA_RST_PIN = 18;  // L_RST  (CONFIRMED)
     // RF switch receive-enable. DIO2 drives transmit-enable inside the module.
     //
-    // MOVED on V2: GPIO10 -> GPIO42 (pad 48, MTMS). What made GPIO10 right
+    // MOVED from rev1: GPIO10 -> GPIO42 (pad 48, MTMS). What made GPIO10 right
     // holds here: no strapping role and no reset pull, so R142 (100 k to GND)
     // keeps the receive path off from power-on until firmware drives the pin.
     //
@@ -301,7 +294,9 @@ struct board_pins
     // the V9 GPIO12 lesson). GPIO42 is not an RTC pad; gpio_hold_en() still
     // works on it in light sleep, through the digital pad hold.
     //
-    // NOT YET CONSUMED by this project: see the file header.
+    // The radio driver drives it: high in receive, low in transmit and standby
+    // (TR_LoRa_Comms Config::rxen_pin, set in initLoRaRadio()). Undriven, R142
+    // holds the receive path off and the rocket cannot hear its uplink.
     static constexpr int LORA_RXEN_PIN = 42; // L_RXEN (CONFIRMED; was 10)
 
     // --- No radio daughterboard on this board ---

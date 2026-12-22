@@ -41,7 +41,7 @@ The code sees one switch: `TR_STORE` (Swift compilation condition on iOS,
 app, **AppEdition.swift** and **AppEdition.kt**, which are kept in step case for case.
 
 A feature follows what the board has, not just the edition. The board files say it:
-`board_m2.h` (Beetle V2) has no servo outputs and no camera port, while `board_v10.h`
+`board_m2.h` (Beetle) has no servo outputs and no camera port, while `board_v10.h`
 (Mantis) has three servo outputs and a GoPro/RunCam port.
 
 | Feature | Store edition | Dev edition |

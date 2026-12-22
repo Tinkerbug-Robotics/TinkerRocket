@@ -60,6 +60,7 @@ struct board_pins
     static constexpr int INA_ALERT_PIN = -1;
     // No hardware arm trip either (Beetle V3 / Mantis V11 only).
     static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = false;
+    static constexpr bool OVERVOLTAGE_REFUSES_ARM = false;   // the Beetle only (pack_overvoltage_policy.h)
     static constexpr int PG_RAIL_PIN = -1;
     static constexpr int VBUCK_OK_PIN = -1;
 
@@ -72,6 +73,9 @@ struct board_pins
     static constexpr int SPI_MISO = 35;      // M_MISO     (CONFIRMED)
     static constexpr int SPI_MOSI = 38;      // M_MOSI     (CONFIRMED)
     static constexpr int NAND_CS = 36;       // M_FLASH_CS (CONFIRMED)
+    // +3V3, always on: a power-off cuts no power to the NAND, so it drops the
+    // rail first and closes the log after (power_off_policy.h).
+    static constexpr bool NAND_ON_SWITCHED_RAIL = false;
     // NO MRAM ON THIS BOARD. U12 (MR25H10) was deliberately deleted during the
     // V9 design, replaced by the S3RH2's in-package PSRAM — recorded in
     // hardware/tinker-mantis/prefab-review-2026-07-30.md ("I18. MRAM
@@ -175,6 +179,7 @@ struct board_pins
     static constexpr int LORA_DIO1_PIN = -1;
     static constexpr int LORA_RST_PIN = -1;
     static constexpr int LORA_BUSY_PIN = -1;
+    static constexpr int LORA_RXEN_PIN = -1;     // on the daughterboard, not here
 
     // --- Radio daughterboard host link (consumed by the UART-modem backend,
     //     #410; constants staged here so the pin map is complete) ---

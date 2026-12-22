@@ -34,17 +34,15 @@ string(TIMESTAMP TR_BUILD_DATE "%Y%m%d-%H%M" UTC)
 # matters at runtime and not only for provenance: the two select different
 # headers (V9/V10 has no MRAM), so a "-v8" image on V9 hardware is a real
 # misconfiguration, not just a mislabel.
-# TR_BEETLE_V3 (with TR_BOARD_M2) is the Tinker-Beetle V3: "-m3", so the OTA
-# receiver refuses a V2 image on a V3 (whose INA230 guard would put CNVR on the
-# ALERT that holds its arm off) and a V3 image on a V2.
+# TR_BOARD_M2 is the Tinker-Beetle V3: "-m3", the board, not the flag. A board
+# still running an older "-m2" image takes its first "-m3" one over USB: the
+# OTA receiver compares the whole suffix.
 # TR_MANTIS_V11 (with TR_BOARD_V10) is the Tinker-Mantis V11 (#1595): "-v11",
 # so the OTA receiver refuses a V10 image on a V11 (8 MB declared on a 4 MB
 # part, and CNVR on the ALERT that holds its arm off) and a V11 image on a V10.
 # The V9 and V10 keep their own images and suffixes.
-if(TR_BOARD_M2 AND TR_BEETLE_V3)
+if(TR_BOARD_M2)
     set(TR_BOARD_SUFFIX "-m3")
-elseif(TR_BOARD_M2)
-    set(TR_BOARD_SUFFIX "-m2")
 elseif(TR_BOARD_V10 AND TR_MANTIS_V11)
     set(TR_BOARD_SUFFIX "-v11")
 elseif(TR_BOARD_V10)
@@ -109,7 +107,7 @@ add_compile_definitions(TR_BOARD_OTA_SUFFIX="${TR_BOARD_SUFFIX}")
 # would silently carry CONFIG_SPIRAM into the next V8 build — the same
 # stale-cache trap as a wrong -DTR_BOARD_* flag, and just as quiet.
 if(TR_BOARD_V9 OR TR_BOARD_V10 OR TR_BOARD_M2)
-    # V10 is the same ESP32-S3RH2 as V9 (#1593). M2 (Tinker-Beetle V2) shares
+    # V10 is the same ESP32-S3RH2 as V9 (#1593). M2 (Tinker-Beetle V3) shares
     # the overlay: U15 is an ESP32-S3FH4R2 there, with the same 2 MB of
     # in-package quad PSRAM and its flash in the package, also quad, so the
     # log ring belongs in the same place. The file's V9-specific prose about
@@ -119,7 +117,7 @@ if(TR_BOARD_V9 OR TR_BOARD_V10 OR TR_BOARD_M2)
     if(TR_BOARD_M2)
         message(STATUS "out_computer: sdkconfig overlay sdkconfig.defaults.v9 (PSRAM on, QIO flash and a 32 KB I-cache, shared with M2)")
         # The one board whose boot flash is smaller than the base declares: the
-        # 4 MB inside the V2's ESP32-S3FH4R2, where rev1 had an external 16 MB
+        # 4 MB inside its ESP32-S3FH4R2, where rev1 had an external 16 MB
         # NOR. 8 MB on that part is the FATAL direction (the "Boot NOR size"
         # block in sdkconfig.defaults, and docs/board-versioning.md), so M2 takes
         # a second overlay with a partition table that fits 4 MB and the
@@ -130,8 +128,8 @@ if(TR_BOARD_V9 OR TR_BOARD_V10 OR TR_BOARD_M2)
         list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.defaults.flash4mb")
         message(STATUS "out_computer: sdkconfig overlay sdkconfig.defaults.flash4mb (4 MB boot flash in the package, partitions_4mb.csv)")
     elseif(TR_BOARD_V10 AND TR_MANTIS_V11)
-        # The Tinker-Mantis V11 (#1595): U15 is an ESP32-S3FH4R2, the Beetle
-        # V2's part, and the V10's U13 NOR is gone, so it boots from the 4 MB
+        # The Tinker-Mantis V11 (#1595): U15 is an ESP32-S3FH4R2, the Beetle's
+        # part, and the V10's U13 NOR is gone, so it boots from the 4 MB
         # in the package and takes the same second overlay, LAST for the same
         # reason. main.cpp refuses a V11 image without the 4 MB declaration.
         message(STATUS "out_computer: sdkconfig overlay sdkconfig.defaults.v9 (PSRAM on, QIO flash and a 32 KB I-cache, shared with V11)")

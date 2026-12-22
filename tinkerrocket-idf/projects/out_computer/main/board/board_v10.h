@@ -83,6 +83,7 @@ struct board_pins
 #else
     static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = false;   // GPIO18 only (V10)
 #endif
+    static constexpr bool OVERVOLTAGE_REFUSES_ARM = false;   // the Beetle only (pack_overvoltage_policy.h)
 
     // --- Supply status inputs (#1409, #1593) ---
     // Read as plain inputs, no internal pulls (each has its own), and reported
@@ -110,6 +111,9 @@ struct board_pins
     static constexpr int SPI_MISO = 35;      // M_MISO
     static constexpr int SPI_MOSI = 38;      // M_MOSI
     static constexpr int NAND_CS = 36;       // M_FLASH_CS (U11)
+    // +3V3, always on: a power-off cuts no power to the NAND, so it drops the
+    // rail first and closes the log after (power_off_policy.h).
+    static constexpr bool NAND_ON_SWITCHED_RAIL = false;
     // No MRAM, as on V9: U12 was deleted for the S3RH2's in-package PSRAM.
     // board_v9.h has the full consequences.
     static constexpr int MRAM_CS = -1;
@@ -143,6 +147,7 @@ struct board_pins
     static constexpr int LORA_DIO1_PIN = -1;
     static constexpr int LORA_RST_PIN = -1;
     static constexpr int LORA_BUSY_PIN = -1;
+    static constexpr int LORA_RXEN_PIN = -1;     // on the daughterboard, not here
     // Same J5 and the same crossed naming as V9 (board_v9.h): the cable pin
     // number is the only unambiguous reference. Do not swap these on bring-up.
     static constexpr int LORA_UART_TX_PIN = 11;  // LoRa_TX -> J5.4

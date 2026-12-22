@@ -770,8 +770,8 @@ TEST(PyroFaultTripPin, OneEmatchAtTheBenchsWorstDrawNeverTrips) {
 }
 
 TEST(PyroFaultTripPin, AShortUnderThirtyAmpsIsCutAndTheMainStillFires) {
-    // The drogue's harness shorts and U9 holds it at 14 A (the V10 and the
-    // Beetle V2, which have no desat latch); it draws only while consent is
+    // The drogue's harness shorts and U9 holds it at 14 A (the V10,
+    // which has no desat latch); it draws only while consent is
     // up. Cut on the fifth poll, consent back after the hold-off, and the
     // main's e-match then fires clean at the bench's worst draw.
     for (uint32_t loop_ms : {1u, 5u})
@@ -860,7 +860,7 @@ TEST(PyroFaultTripAlert, ConversionReadyStaysOffAWiredAlertPin) {
     // a trip every 280 us. The Mantis V10: wired, no hardware trip.
     EXPECT_EQ(solMaskEnable(true, false), kMeSol);
     EXPECT_EQ(solMaskEnable(true, false) & kMeCnvr, 0u);
-    // Unwired (the Beetle V2): keep the CNVR bit the rail-on path has always run with.
+    // Unwired, no hardware trip: keep the CNVR bit the rail-on path has always run with.
     EXPECT_EQ(solMaskEnable(false, false), (uint16_t)(kMeSol | kMeCnvr));
     // Transparent, active low: LEN (bit 0) and APOL (bit 1) clear either way.
     EXPECT_EQ(solMaskEnable(true, false) & 0x3u, 0u);
@@ -898,7 +898,7 @@ struct MaskEnableReg
 constexpr uint16_t kLeftovers[] = {
     0x0000,
     kMeCnvr,                          // any image's boot or idle word
-    (uint16_t)(kMeSol | kMeCnvr),     // a V2 image's guard (out computer reset mid-guard)
+    (uint16_t)(kMeSol | kMeCnvr),     // an image without the trip rule (out computer reset mid-guard)
     kMeSol,                           // a V10 image's guard
     0xFC03,                           // every function bit, LEN and APOL
     0xFFFF,
@@ -972,11 +972,11 @@ TEST(PyroFaultTripArmTrip, NoStateOfTheRegisterEverHoldsCnvr) {
 }
 
 TEST(PyroFaultTripArmTrip, BoardsWithoutTheTripWriteWhatTheyAlwaysHave) {
-    // The Beetle V2 (open ALERT) and the Mantis V10 (ALERT on GPIO18, no
-    // hardware trip): the words main.cpp wrote before the flag existed.
+    // The Mantis V10 (ALERT on GPIO18, no hardware trip), and an open ALERT,
+    // which no board with a consent stage has any more: the words main.cpp wrote before the flag existed.
     for (bool wired : {false, true})
     {
-        SCOPED_TRACE(wired ? "Mantis V10" : "Beetle V2");
+        SCOPED_TRACE(wired ? "Mantis V10" : "open ALERT");
         // Guard down: kMeCnvr, as pyroFaultGuard(false) always wrote.
         EXPECT_EQ(idleMaskEnable(wired, false), kMeCnvr);
         // Boot: TR_INA230::enableConversionReadyAlert(true) — CNVR OR'd into
@@ -986,17 +986,17 @@ TEST(PyroFaultTripArmTrip, BoardsWithoutTheTripWriteWhatTheyAlwaysHave) {
         EXPECT_FALSE(bootWritesMaskEnable(false, false));
         EXPECT_TRUE(bootWritesMaskEnable(true, false));
     }
-    EXPECT_EQ(solMaskEnable(false, false), (uint16_t)(kMeSol | kMeCnvr));   // V2
+    EXPECT_EQ(solMaskEnable(false, false), (uint16_t)(kMeSol | kMeCnvr));   // open ALERT
     EXPECT_EQ(solMaskEnable(true, false), kMeSol);                          // V10
 
-    // The V2's whole sequence, from power-on.
-    MaskEnableReg v2;
-    v2.boot(false, false);
-    EXPECT_EQ(v2.value, kMeCnvr);
-    v2.guard(true, false, false);
-    EXPECT_EQ(v2.value, (uint16_t)(kMeSol | kMeCnvr));
-    v2.guard(false, false, false);
-    EXPECT_EQ(v2.value, kMeCnvr);
+    // The open ALERT's whole sequence, from power-on.
+    MaskEnableReg open;
+    open.boot(false, false);
+    EXPECT_EQ(open.value, kMeCnvr);
+    open.guard(true, false, false);
+    EXPECT_EQ(open.value, (uint16_t)(kMeSol | kMeCnvr));
+    open.guard(false, false, false);
+    EXPECT_EQ(open.value, kMeCnvr);
 }
 
 // ---------------------------------------------------------------------------

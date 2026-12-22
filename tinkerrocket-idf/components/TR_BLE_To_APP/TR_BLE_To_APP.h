@@ -433,7 +433,9 @@ public:
     // Tell the app a pyro test command was refused (not queued) on the
     // file-ops characteristic.  Format:
     //   [0][0xCE marker] [1][refused BLE cmd: 35 cont / 36 fire]
-    //   [2][channel 1..4] [3][reason: 1 = FC power rail off]
+    //   [2][channel 1..4]
+    //   [3][reason: 1 = FC power rail off, 2 = rocket INFLIGHT,
+    //       3 = pack overvoltage (fire only)]
     // Binary (not a telemetry-char JSON) on purpose: an unknown "type" on
     // the telemetry characteristic falls through to the app's telemetry
     // decoder and lands as a phantom all-defaults frame on pre-refusal
