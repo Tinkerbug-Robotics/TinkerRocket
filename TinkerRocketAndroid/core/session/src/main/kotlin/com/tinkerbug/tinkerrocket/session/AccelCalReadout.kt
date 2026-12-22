@@ -58,10 +58,8 @@ public object AccelCalReadout {
 
     public const val FACES_TITLE: String = "Six Faces"
     public const val FACES_HOW: String =
-        "Board axes: +X forward (toward the nose when mounted nose-forward), +Y left, +Z out " +
-            "of the component side. Set the board or rocket on each face and hold it still for 3 s. " +
-            "Saves automatically after the sixth face; three optional 45° poses then open below."
-    public const val FACES_NO_PICK: String = "Any order: the app detects which face it's on."
+        "Set the board on each face in any order. The board must be still for 3 seconds " +
+            "while it measures each face."
     public const val NOW: String = "Now"
     /**
      * The rows' accessibility action — iOS's hint "Shows how to place the

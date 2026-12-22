@@ -508,7 +508,6 @@ fun AccelCalScreen(
         // ── Six Faces ───────────────────────────────────────────────────
         Section(AccelCalReadout.FACES_TITLE) {
             Caption(AccelCalReadout.FACES_HOW)
-            Caption(AccelCalReadout.FACES_NO_PICK)
             // boardRev: the board's flow changed (its status, its restart)
             val boardFaces = boardRev.let { board.status?.takeIf { s -> gnssBoard && s.boardPresent } }
                 ?.let { s -> if (board.started) BoardAlign.pairsByFace(s) else emptyMap() }

@@ -172,8 +172,9 @@ class AccelCalReadoutTest {
         assertEquals(Line("Hold it still", Tone.WARN), AccelCalReadout.live(LiveFace.Moving))
         assertEquals(Line("Waiting for the rocket's reading…"), AccelCalReadout.live(LiveFace.Waiting))
         assertEquals(
-            "Any order: the app detects which face it's on.",
-            AccelCalReadout.FACES_NO_PICK,
+            "Set the board on each face in any order. The board must be still for 3 seconds " +
+                "while it measures each face.",
+            AccelCalReadout.FACES_HOW,
         )
         assertEquals("Now", AccelCalReadout.NOW)
     }

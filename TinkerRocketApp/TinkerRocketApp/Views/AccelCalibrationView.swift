@@ -282,11 +282,8 @@ struct AccelCalibrationView: View {
         // turns. The measurement still names its face from its own reading.
         let live = self.live
         return Section("Six Faces") {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Board axes: +X forward (toward the nose when mounted nose-forward), +Y left, +Z out of the component side. Set the board or rocket on each face and hold it still for 3 s. Saves automatically after the sixth face; three optional 45° poses then open below.")
-                Text("Any order: the app detects which face it's on.")
-            }
-            .font(.caption).foregroundColor(.secondary)
+            Text("Set the board on each face in any order. The board must be still for 3 seconds while it measures each face.")
+                .font(.caption).foregroundColor(.secondary)
             ForEach(Face.allCases) { face in faceRow(face, isLive: live.face == face) }
             // The live line under the last face row, just above the Measure
             // button it leads to.
