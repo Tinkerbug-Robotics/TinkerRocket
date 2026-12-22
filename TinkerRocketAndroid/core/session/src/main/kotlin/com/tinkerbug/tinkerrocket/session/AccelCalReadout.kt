@@ -43,8 +43,8 @@ public object AccelCalReadout {
 
     public const val WHY_TITLE: String = "Six-Face Accelerometer Calibration"
     public const val WHY_TILT: String =
-        "On the pad, a small accelerometer offset looks like a tilt. In flight, that false " +
-            "tilt becomes a heading error in the boost."
+        "Removes accelerometer bias, which reduces bias and heading error. Calibrate once per " +
+            "flight computer. Repeat if dropped or after several weeks."
     public const val WHY_FACES: String =
         "Measuring each axis straight up and straight down separates offset from tilt. Do it " +
             "once per flight computer; the offset is stored on the board."
