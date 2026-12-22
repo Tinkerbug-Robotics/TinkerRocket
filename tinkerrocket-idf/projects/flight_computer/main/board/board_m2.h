@@ -2,14 +2,21 @@
 
 #include <stdint.h>
 
-// Tinker-Beetle V2 pin map for the FLIGHT COMPUTER (ESP32-S3FH4R2, U32).
+// Tinker-Beetle V3 pin map for the FLIGHT COMPUTER (ESP32-S3FH4R2, U32).
 // Selected with TR_BOARD_M2=1:  idf.py -B build_m2 -DTR_BOARD_M2=1 build
 //
+// The V3 is ordered (tag tinker-beetle-v3.0.0, 2026-12-11) and is the only
+// Beetle this image can meet: no V2 board (tag tinker-beetle-v2.0.0) exists
+// (owner, 2026-12-22), and the V1 is retired. The map was drawn for the V2,
+// which is why the flag, the image's name (M2) and the notes below say V2: U32's
+// pads carry the same nets on both. No V3 has been powered yet.
+//
 // Board files: hardware/tinker-beetle/ (TinkerRocket-Hardware), sheet
-// fc_esp32s3.kicad_sch, as of 2026-11-23. Every constant below was taken from
-// a kicad-cli netlist export of that schematic, compared pad by pad against the
-// V1 netlist (tag rocket-computer-mini-v1.0.1). Walk U32's pad -> pinfunction
-// -> net if you need to re-derive one.
+// fc_esp32s3.kicad_sch. The constants were taken on 2026-11-23 from a kicad-cli
+// netlist export, compared pad by pad against the V1 netlist (tag
+// rocket-computer-mini-v1.0.1), and every pin was checked again on 2026-12-22
+// against the V3 tag's netlist. Walk U32's pad -> pinfunction -> net if you need
+// to re-derive one.
 //
 // The V2 is the V1 with the GNSS receiver, the magnetometer and the boot flash
 // changed, and the IMU and magnetometer moved to the BACK of the board.
@@ -24,7 +31,7 @@
 //   21   15    32 kHz crystal            not connected
 //   22   16    32 kHz crystal            not connected
 //   30-35      external boot flash       not connected (flash in the package)
-//   36   48    not connected             IND_1 (D10, green)
+//   36   48    not connected             IND_1 (D10, red on the V3)
 //   37   47    not connected             PPS   (the PX100's 1PPS)
 //   49   43    IND_1                     not connected
 //
@@ -178,9 +185,10 @@ struct board_pins
     // --- GNSS antenna placement (IMU -> antenna, board frame, mm) ---
     // The patch is part of this board, so its raw-GNSS filter always flies
     // this offset (main.cpp antenna_cfg); there is no setting (BLE cmd 81) on
-    // the Beetle. Measured on the ordered V2 layout (tag tinker-beetle-v2.0.0)
-    // with KiCad's API: U2's centre (86.67, 149.54) on the back, AE1's
-    // (GVLB258.A, 25 x 25 x 8.12 mm) centre (83.72, 121.79) on the front. The
+    // the Beetle. Measured on the ordered V2 layout (tag tinker-beetle-v2.0.0;
+    // the V3's has U2 and AE1 in the same places) with KiCad's API: U2's centre
+    // (86.67, 149.54) on the back, AE1's (GVLB258.A, 25 x 25 x 8.12 mm) centre
+    // (83.72, 121.79) on the front. The
     // MMC5983MA's pins above put board +X at layout -y (toward J8) and +Y at
     // layout -x, so X = 149.54 - 121.79 = +27.75 and Y = 86.67 - 83.72 =
     // +2.95. Z: half the 1.63 mm board plus half the IMU's 0.83 mm under it,
@@ -264,17 +272,16 @@ struct board_pins
     static constexpr int SERVO_PIN_4 = -1;
 
     // --- Indicators ---
-    // TWO LEDs, both cathode-to-GND through 10 k, both driven high to light:
-    //   IND_1 -> R70 -> D10, GREEN -> GPIO48 (pad 36, SPICLK_N)
+    // TWO LEDs, both cathode-to-GND through 5.11 k, both driven high to light:
+    //   IND_1 -> R70 -> D10, RED   -> GPIO48 (pad 36, SPICLK_N)
     //   IND_2 -> R71 -> D11, BLUE  -> GPIO45 (VDD_SPI voltage strap)
-    // RED_LED_PIN is the code's name for the first indicator, not its colour:
-    // D10 became green in the V2's parts consolidation. IND_1 moved off GPIO43
+    // D10 was green on the V2 and is red again on the V3. IND_1 moved off GPIO43
     // (U0TXD), which is bare now. GPIO48 is an ordinary pad on this part
     // (its PSRAM is quad, so the octal pads are free) with no strap role and no
     // reset pull.
     //
     // GPIO45 (the VDD_SPI voltage strap) is safe as drawn, and the reason is
-    // the LED, not the resistor: 10 k in series with a BLUE die (Vf ~2.7-3.0
+    // the LED, not the resistor: 5.11 k in series with a BLUE die (Vf ~2.7-3.0
     // V) is non-conducting near 0 V, so at reset the branch pulls the same
     // direction as the pad's internal pull-down and VDD_SPI still latches
     // 3.3 V. Driving it high after boot lights it. Do not add a pull-up here,
@@ -285,7 +292,7 @@ struct board_pins
     // reset, so the first fraction of a second of boot output is lost, and
     // the mux serves one MCU at a time. GPIO44 (U0RXD) is FC_ARM, so UART0's
     // IO_MUX receive pad is spent.
-    static constexpr int RED_LED_PIN = 48;     // IND_1 (pad 36) -> D10 green
+    static constexpr int RED_LED_PIN = 48;     // IND_1 (pad 36) -> D10 red
     static constexpr int BLUE_LED_PIN = 45;    // IND_2 (pad 51) -> D11 blue (VDD_SPI strap)
 
     // The hold-up sense (V_SCAP_ADC) is the out computer's, as on the V1.
