@@ -210,7 +210,7 @@ struct AccelCalibrationView: View {
     private var whySection: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Six-Face Accelerometer Calibration")
+                Text("Six-Face Accelerometer Calibration and High/Low-G Alignment")
                     .font(.headline)
                 Text("Removes accelerometer bias, which reduces bias and heading error. Calibrate once per flight computer. Repeat if dropped or after several weeks.")
                     .font(.subheadline).foregroundColor(.secondary)

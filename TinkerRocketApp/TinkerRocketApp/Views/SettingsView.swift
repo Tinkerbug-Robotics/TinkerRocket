@@ -2905,14 +2905,9 @@ private struct BoardCalibrationRows: View {
         row("Gyro", icon: "gyroscope", cal.gyro, gyroText(cal.gyro)) {
             PadCalibrationView(device: device)
         }
-        // The high-g alignment ("hg_cal", the matrix that makes the high-g read
-        // as the low-g) is stored only by the six faces, so it opens the
-        // accelerometer's screen. A refinement, not a need: never orange.
-        row("High-g alignment", icon: "scale.3d", cal.highGAligned == true ? true : nil,
-            BoardCalibration.highGRowText(cal.highGAligned)) {
-            AccelCalibrationView(device: device)
-        }
-        .disabled(!canCalibrate)
+        // No row for the high-g alignment ("hg_cal"): the six faces store it
+        // with the accelerometer's offset, so the Accelerometer row is its way
+        // in, and that screen's Stored Offset says whether it is in use.
 
         if !canCalibrate {
             Label("Power on the rocket to run calibrations.", systemImage: "bolt.slash")

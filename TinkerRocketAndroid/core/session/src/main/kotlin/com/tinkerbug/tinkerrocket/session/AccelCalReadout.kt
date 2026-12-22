@@ -41,7 +41,8 @@ public object AccelCalReadout {
 
     public const val TITLE: String = "Accelerometer Calibration"
 
-    public const val WHY_TITLE: String = "Six-Face Accelerometer Calibration"
+    public const val WHY_TITLE: String =
+        "Six-Face Accelerometer Calibration and High/Low-G Alignment"
     public const val WHY_TILT: String =
         "Removes accelerometer bias, which reduces bias and heading error. Calibrate once per " +
             "flight computer. Repeat if dropped or after several weeks."
