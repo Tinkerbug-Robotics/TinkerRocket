@@ -3925,3 +3925,17 @@ target_include_directories(test_lora_hop_schedule PRIVATE
 )
 target_link_libraries(test_lora_hop_schedule GTest::gtest_main)
 gtest_discover_tests(test_lora_hop_schedule)
+
+# ---------- test_lora_image_cal_policy ----------
+# The hop retune's image calibration: once on the first hop into a band, not
+# again while the radio stays in it (LoRaImageCalPolicy.h). Pins the band
+# table to RadioLib's, every region's hop bands to one calibration band, and
+# the scan-outside-the-band case RadioLib's 20 MHz rule misses.
+add_executable(test_lora_image_cal_policy test_lora_image_cal_policy.cpp)
+target_include_directories(test_lora_image_cal_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_LoRa_Comms
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_image_cal_policy GTest::gtest_main)
+gtest_discover_tests(test_lora_image_cal_policy)
