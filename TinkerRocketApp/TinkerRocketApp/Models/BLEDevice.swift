@@ -2951,7 +2951,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         case 0xCB: parseSensorCalStatus(data)  // issue #132
         case 0xCC: parseRocketStorageStats(data)
         case 0xCD: parseBaseStationStorageStats(data)
-        case 0xCE: parsePyroTestRefusal(data)  // rail-off pyro refusal
+        case 0xCE: parsePyroTestRefusal(data)  // pyro-test refusal
         case 0xD0: parsePadCalStatus(data)     // pad calibration, #1600 phase 5
         case 0xD1: parseAccelCalStatus(data)   // accelerometer six-face calibration, #1629
         case 0xD2: parseSdrAlignStatus(data)   // the gnss-sdr-dev board's IMU mounting
@@ -3712,9 +3712,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
     }
 
-    /// 0xCE — rail-off pyro-test refusal (OC sendPyroTestRefusal).
+    /// 0xCE — pyro-test refusal (OC sendPyroTestRefusal).
     /// Frame: [0]=0xCE [1]=refused BLE cmd (35 cont / 36 fire) [2]=channel
-    /// [3]=reason (1 = FC power rail off).
+    /// [3]=reason (see PyroTestRefusal).
     private func parsePyroTestRefusal(_ data: Data) {
         let bytes = [UInt8](data)
         guard bytes.count >= 4, bytes[0] == 0xCE else {

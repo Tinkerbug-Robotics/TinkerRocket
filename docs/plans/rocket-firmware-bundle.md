@@ -43,7 +43,7 @@ image, and fine for the update to take a few minutes longer.
     (`firmware-ota/flightset-20261212/README.md` on the bench Mac).
 - Releases (`firmware-release.yml`) publish separate FC and OC images and a
   `manifest.json`. Only the Mantis V9 pair is released. The V10, V11 and the
-  Beetle V2 and V3 are flashed over USB or from hand-built files until each
+  Beetle V3 are flashed over USB or from hand-built files until each
   passes bring-up.
 
 ## Options considered
@@ -89,7 +89,6 @@ run a different board's FC image:
 | Tinker-Mantis V9 | `out_computer` (`v9`) | `flight_computer` (`v9`) |
 | Tinker-Mantis V10 | `out_computer` (`v10`) | `flight_computer` (`v10`) |
 | Tinker-Mantis V11 | `out_computer` (`v11`) | `flight_computer` (`v10`) |
-| Tinker-Beetle V2 | `out_computer` (`m2`) | `flight_computer` (`m2`) |
 | Tinker-Beetle V3 | `out_computer` (`m3`) | `flight_computer` (`m2`) |
 
 The app looks a pair up by the **OC's board**: the OC is the unit it is
@@ -361,7 +360,7 @@ Built:
 
 ## Bench check before release
 
-On a Mantis V10 and a Beetle V2, with no charges connected:
+On a Mantis V10 and a Beetle V3, with no charges connected:
 
 1. A normal upgrade. Time each step.
 2. The same bundle again on the same board: both flashed, verified, no false

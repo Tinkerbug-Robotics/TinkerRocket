@@ -469,6 +469,8 @@ private fun DeviceDashboardContent(
             }
         }
 
+        BatteryHighAdvisory(telemetry)
+
         // #1166: the hold-up supercap never charged — the out computer says so
         // once V_SCAP has sat under its charged bar for the grace window.  Same
         // quiet line and the same rule as the LoRa-off advisory: never a
@@ -2040,6 +2042,37 @@ private data class StorageRow(
     val total: Long,
     val autoEvicted: Boolean,
 )
+
+/**
+ * The pack is too high for this board (a 3S on the Beetle), so the out computer
+ * refuses fire tests. The battery dot is red but does not say which way. One
+ * quiet line, nothing when there is nothing to say, and never a recolour of the
+ * state banner; statusBad, to match the battery it explains. Relayed
+ * rockets too: health and voltage both ride LoRa, and a base station's own
+ * frame has no health to be bad. iOS twin: `BatteryHighAdvisoryRow`.
+ */
+@Composable
+internal fun BatteryHighAdvisory(telemetry: TelemetryData, modifier: Modifier = Modifier) {
+    val text = telemetry.batteryHighAdvisoryText ?: return
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    Row(
+        modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Filled.Warning,
+            contentDescription = null,
+            tint = tr.statusBad,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            "  $text",
+            style = MaterialTheme.typography.labelMedium,
+            color = tr.statusBad,
+        )
+    }
+}
 
 /**
  * #1082: iOS GnssAbsentBannerView twin — the flight computer's "GNSS absent,

@@ -810,6 +810,8 @@ struct ConnectedDashboardView: View {
             // --- Powered OFF (rocket only, confirmed by telemetry): show
             //     battery + power on button ---
             BatteryView(telemetry: device.telemetry, isBaseStation: false)
+            // The best time to say it: before the rocket is powered on.
+            BatteryHighAdvisoryRow(telemetry: device.telemetry)
 
             if device.features.railCurrent,
                device.telemetry.cam_current != nil || device.telemetry.servo_current != nil {
@@ -953,6 +955,9 @@ struct ConnectedDashboardView: View {
                     .buttonStyle(.plain)
                     .opacity(staleOpacity)
                 }
+
+                BatteryHighAdvisoryRow(telemetry: device.telemetry)
+                    .opacity(staleOpacity)
 
                 // #1166: the hold-up supercap never charged — the out computer
                 // says so once V_SCAP has sat under its charged bar for the
@@ -1935,6 +1940,29 @@ struct SimModeBannerView: View {
         .frame(maxWidth: .infinity)
         .background(Color.orange.opacity(0.1))
         .cornerRadius(10)
+    }
+}
+
+/// The pack is too high for this board (a 3S on the Beetle), so the out
+/// computer refuses fire tests. The battery dot is red but does not say which
+/// way. One quiet line, nothing when there is nothing to say, and never a
+/// recolour of the state banner; red, to match the battery it explains. Relayed
+/// rockets too: health and voltage both ride LoRa, and a base station's own
+/// frame has no health to be bad. Android twin: `BatteryHighAdvisory`.
+struct BatteryHighAdvisoryRow: View {
+    let telemetry: TelemetryData
+
+    var body: some View {
+        if let text = telemetry.batteryHighAdvisoryText {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle")
+                Text(text)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundColor(.red)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+        }
     }
 }
 

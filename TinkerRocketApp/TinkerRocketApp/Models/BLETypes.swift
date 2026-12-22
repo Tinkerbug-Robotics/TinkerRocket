@@ -9,16 +9,29 @@
 import Foundation
 import CoreBluetooth
 
-/// Rail-off pyro-test refusal (0xCE on the file_ops characteristic): the OC
-/// refused to queue a pyro test because the FC power rail is off — a held
-/// cmd would deliver its fire/ARM pulse at the next power-on.
+/// A pyro test the OC refused to queue (0xCE on the file_ops characteristic),
+/// and why. With the FC power rail off, for one, a held cmd would deliver its
+/// fire/ARM pulse at the next power-on.
 struct PyroTestRefusal: Equatable {
     let cmd: UInt8       // refused BLE cmd: 35 continuity / 36 fire
     let channel: UInt8   // 1..4
-    let reason: UInt8    // 1 = FC power rail off
+    let reason: UInt8    // 1 FC power rail off, 2 INFLIGHT, 3 pack overvoltage (fire only)
     /// Arrival stamp so consecutive refusals of the same channel still
     /// register as a change for SwiftUI onChange observers.
     let at: Date
+
+    /// What the test-fire screen says when the rocket refuses a fire. The
+    /// codes are append-only (TR_BLE_To_APP.h, sendPyroTestRefusal); one this
+    /// build does not know is given as its number rather than guessed at.
+    /// Android twin: `pyroFireRefusalText(Int)`; both apps say the same.
+    static func fireRefusalText(reason: UInt8) -> String {
+        switch reason {
+        case 1:  return "Rocket refused the fire — power is off"
+        case 2:  return "Rocket refused the fire — it is in flight"
+        case 3:  return "Rocket refused the fire — battery voltage too high"
+        default: return "Rocket refused the fire — reason \(reason)"
+        }
+    }
 }
 
 struct FileInfo: Identifiable, Codable, Equatable {

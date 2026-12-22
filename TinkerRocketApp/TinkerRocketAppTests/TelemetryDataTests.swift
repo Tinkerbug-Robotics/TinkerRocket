@@ -1090,6 +1090,37 @@ final class SizeDropDecodeTests: XCTestCase {
         XCTAssertNil(future.holdupAdvisoryText)
     }
 
+    // MARK: - Pack too high for the board
+    // Android twin: TelemetryDataTest, batteryHigh_*.
+
+    private func batteryHigh(_ health: Int, _ volts: String?, _ state: String = "READY") throws -> String? {
+        let vol = volts.map { ",\"vol\":\($0)" } ?? ""
+        return try decode("{\"st\":\"\(state)\",\"h\":\(health << 10)\(vol)}").batteryHighAdvisoryText
+    }
+
+    func testBatteryHigh_SaysWhyTheBatteryIsRed() throws {
+        let text = "Battery voltage too high. Use a 2S pack."
+        // A 3S on the direct link, and one a base station relays (the voltage stops at 10 V).
+        XCTAssertEqual(try batteryHigh(3, "12.3"), text)
+        XCTAssertEqual(try batteryHigh(3, "10.0", "PRELAUNCH"), text)
+        // Sagged under 9 V with the refusal still on: it lifts at 8.8 V.
+        XCTAssertEqual(try batteryHigh(3, "8.8"), text)
+        // The rail-off frame, before any state.
+        XCTAssertEqual(try decode("{\"h\":\(3 << 10),\"vol\":12.3}").batteryHighAdvisoryText, text)
+    }
+
+    func testBatteryHigh_QuietForEverythingElse() throws {
+        XCTAssertNil(try batteryHigh(3, "6.4"), "a flat pack is red too, and not for this")
+        XCTAssertNil(try batteryHigh(1, "8.4"))
+        XCTAssertNil(try batteryHigh(1, "8.7"), "a full high-voltage 2S")
+        XCTAssertNil(try batteryHigh(2, "7.1"))
+        XCTAssertNil(try batteryHigh(1, "9.5"), "the rocket decides, not the app")
+        XCTAssertNil(try batteryHigh(0, "12.0"), "no health: a base station's own frame, older firmware")
+        XCTAssertNil(try batteryHigh(3, nil))
+        XCTAssertNil(try batteryHigh(3, "12.3", "INFLIGHT"), "shown bad in flight without a refusal")
+        XCTAssertNil(TelemetryData.batteryHighAdvisoryText(battery: .bad, volts: .nan, state: "READY"))
+    }
+
     // MARK: - Pyro fault-current trip (#1553)
     // Android twin: TelemetryDataTest, pyroFault_*.
 

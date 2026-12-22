@@ -325,7 +325,7 @@ public class DeviceSession(
     public val contTestPendingUntil: StateFlow<Map<Int, Long>> = _contTestPendingUntil.asStateFlow()
 
     /**
-     * The last rail-off pyro refusal (0xCE) the out computer sent, stamped on
+     * The last pyro-test refusal (0xCE) the out computer sent, stamped on
      * arrival so two refusals of one channel are still two events (iOS
      * `pyroTestRefusal`). The test-fire screen aborts on a cmd-36 one.
      */
@@ -1191,7 +1191,7 @@ public class DeviceSession(
             is FileOpsMessage.RocketStorage -> _rocketStorage.value = msg.stats
             is FileOpsMessage.BsStorage -> _bsStorage.value = msg.stats
             is FileOpsMessage.PyroRefusal -> {
-                // Rail-off refusal: no reading is coming back, so close the
+                // Refused: no reading is coming back, so close the
                 // TESTING window instead of letting the spinner run out its
                 // 2.5 s implying a round trip happened.  A cmd-36 refusal is
                 // for the test-fire screen, which aborts on it.
@@ -2645,9 +2645,10 @@ public data class DeviceIdentity(
 )
 
 /**
- * A rail-off pyro refusal (0xCE, iOS `PyroTestRefusal`): [cmd] 35 continuity
- * or 36 fire, [channel] 1..4, [reason] 1 = FC rail off; [atMs] is the
- * session-clock arrival time.
+ * A pyro test the out computer refused (0xCE, iOS `PyroTestRefusal`): [cmd] 35
+ * continuity or 36 fire, [channel] 1..4, [reason] 1 = FC rail off, 2 =
+ * INFLIGHT, 3 = pack overvoltage (fire only); [atMs] is the session-clock
+ * arrival time.
  */
 public data class PyroTestRefusal(
     val cmd: Int,
@@ -2655,6 +2656,20 @@ public data class PyroTestRefusal(
     val reason: Int,
     val atMs: Long,
 )
+
+/**
+ * What the test-fire screen says when the rocket refuses a fire. The codes are
+ * append-only (TR_BLE_To_APP.h, sendPyroTestRefusal); one this build does not
+ * know is given as its number rather than guessed at.
+ *
+ * iOS twin: `PyroTestRefusal.fireRefusalText(reason:)`; both apps say the same.
+ */
+public fun pyroFireRefusalText(reason: Int): String = when (reason) {
+    1 -> "Rocket refused the fire — power is off"
+    2 -> "Rocket refused the fire — it is in flight"
+    3 -> "Rocket refused the fire — battery voltage too high"
+    else -> "Rocket refused the fire — reason $reason"
+}
 
 /** One rocket seen via this base-station link's LoRa relay (iOS RemoteRocket). */
 public data class RelayedRocket(

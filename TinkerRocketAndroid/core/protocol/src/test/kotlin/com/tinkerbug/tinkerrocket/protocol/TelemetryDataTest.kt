@@ -1225,6 +1225,39 @@ class TelemetryDataTest {
         assertNull(decodeOk("""{"hu":9}""").holdupAdvisoryText)
     }
 
+    // --- Pack too high for the board ---
+    // iOS twin: TelemetryDataTests, testBatteryHigh_*.
+
+    private fun batteryHigh(health: Int, volts: String?, state: String = "READY"): String? {
+        val vol = if (volts == null) "" else ""","vol":$volts"""
+        return decodeOk("""{"st":"$state","h":${health shl 10}$vol}""").batteryHighAdvisoryText
+    }
+
+    @Test
+    fun batteryHigh_saysWhyTheBatteryIsRed() {
+        val text = "Battery voltage too high. Use a 2S pack."
+        // A 3S on the direct link, and one a base station relays (the voltage stops at 10 V).
+        assertEquals(text, batteryHigh(3, "12.3"))
+        assertEquals(text, batteryHigh(3, "10.0", "PRELAUNCH"))
+        // Sagged under 9 V with the refusal still on: it lifts at 8.8 V.
+        assertEquals(text, batteryHigh(3, "8.8"))
+        // The rail-off frame, before any state.
+        assertEquals(text, decodeOk("""{"h":${3 shl 10},"vol":12.3}""").batteryHighAdvisoryText)
+    }
+
+    @Test
+    fun batteryHigh_quietForEverythingElse() {
+        assertNull(batteryHigh(3, "6.4"), "a flat pack is red too, and not for this")
+        assertNull(batteryHigh(1, "8.4"))
+        assertNull(batteryHigh(1, "8.7"), "a full high-voltage 2S")
+        assertNull(batteryHigh(2, "7.1"))
+        assertNull(batteryHigh(1, "9.5"), "the rocket decides, not the app")
+        assertNull(batteryHigh(0, "12.0"), "no health: a base station's own frame, older firmware")
+        assertNull(batteryHigh(3, null))
+        assertNull(batteryHigh(3, "12.3", "INFLIGHT"), "shown bad in flight without a refusal")
+        assertNull(batteryHighAdvisoryText(TelemetryData.SensorHealth.BAD, Float.NaN, "READY"))
+    }
+
     // --- Pyro fault-current trip (#1553) ---
     // iOS twin: TelemetryDataTests, testPyroFault_*.
 

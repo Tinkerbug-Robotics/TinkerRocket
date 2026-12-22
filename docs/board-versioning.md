@@ -121,7 +121,7 @@ every earlier one is 8 MB.**
 | rocket-computer (legacy) | V8 | `W25Q64` | 8 MB | predates the swap; confirmed by the board owner 2026-08-24 ("latest version only is 16 MB, others are 8"). No V8 artwork was ever committed, so there is no BOM to check it against |
 | tinker-mantis (was rocket-computer) | V9 (tag `rocket-computer-v9.0.0`) | U13 / U16 `W25Q128JVSIQ` | 16 MB | tag BOM. **Measured** at the first V9's bring-up, 2026-08-22: its out computer (`9c:13:9e:28:ab:5c`) reads `ef:4018` (Winbond, 16 MB), and a V9 FC logged `Detected size(16384k)` against an 8 MB header. (The row used to name `GD25Q128ESIG`, which reached the BOM on 2026-08-15, after this fab.) |
 | tinker-mantis | V10 (tag `tinker-mantis-v10.0.0`, ordered) | U13 / U16 `W25Q128JVYIQ` | 16 MB | tag BOM; the 24-ball WLCSP since 2026-09-13 (#1452), after `GD25Q128ESIG` from 2026-08-15. Ordered, not yet built. **Unmeasured** |
-| tinker-mantis | V11 (in work) | out computer: none, `U15` is an `ESP32-S3FH4R2`; flight computer: U16 `W25Q128JVYIQ` | OC 4 MB in the package; FC 16 MB | BOM (#1684). The out computer has a build of its own, `-DTR_BOARD_V10=1 -DTR_MANTIS_V11=1` (#1595), which declares 4 MB with `partitions_4mb.csv` (`sdkconfig.defaults.flash4mb`, as the Tinker-Beetle V2's out computer does) and stamps `-v11`. The V10 out computer image declares 8 MB, the fatal direction, and its `-v10` keeps the OTA receiver from putting it on a V11. The flight computer runs the V10 image. **Unmeasured** |
+| tinker-mantis | V11 (in work) | out computer: none, `U15` is an `ESP32-S3FH4R2`; flight computer: U16 `W25Q128JVYIQ` | OC 4 MB in the package; FC 16 MB | BOM (#1684). The out computer has a build of its own, `-DTR_BOARD_V10=1 -DTR_MANTIS_V11=1` (#1595), which declares 4 MB with `partitions_4mb.csv` (`sdkconfig.defaults.flash4mb`, as the Tinker-Beetle V3's out computer does) and stamps `-v11`. The V10 out computer image declares 8 MB, the fatal direction, and its `-v10` keeps the OTA receiver from putting it on a V11. The flight computer runs the V10 image. **Unmeasured** |
 | base-station (legacy) | V1, V2 | `W25Q64` | 8 MB | BOM history + confirmed by the board owner 2026-08-24 ("latest version only is 16 MB, others are 8") |
 | base-station (legacy) | V3 (PCB V5/V6) | U1 `GD25Q128ESIG` | 16 MB | BOM |
 | lora-daughterboard | as-built V3 | U22 `W25Q64JVXGIQ` | 8 MB | the board the firmware was written against; **measured** on two articles — `E0:72:A1:CA:F6:7C` and `E0:72:A1:CA:F6:48`, both GigaDevice `c8:6517` |
@@ -149,7 +149,7 @@ has gone wrong twice: the V7 boot loop below, and the Beetle V1's two
 processors declaring different sizes for one board.
 
 One board is the exception, because its parts are smaller than the shared
-tables: the Tinker-Beetle V2 (`-DTR_BOARD_M2=1`), whose two `ESP32-S3FH4R2`s
+tables: the Tinker-Beetle V3 (`-DTR_BOARD_M2=1`), whose two `ESP32-S3FH4R2`s
 each boot from 4 MB in the package. Each project's M2 build takes its own
 `sdkconfig.defaults.flash4mb`: a 4 MB declaration and a `partitions_4mb.csv`
 with the same partitions and the two app slots cut down. The out computer's
@@ -180,7 +180,7 @@ one `out_computer` uses for V9 PSRAM:
 
 The base value is deliberately the safe one, so a forgotten or unsupported flag
 costs a big board the top of its part rather than costing a small board its
-ability to boot. The Tinker-Beetle V2 is the first board the base is NOT safe
+ability to boot. The Tinker-Beetle V3 is the first board the base is NOT safe
 for, so its builds are guarded instead: each project's `main.cpp` refuses to
 compile an M2 image that does not declare 4 MB, which is what a build dir
 configured before the overlay existed would produce.
@@ -232,6 +232,13 @@ supersedes it, and the silkscreen major stays V2. The board now prints no name o
 the Base `bom.csv` was regenerated from its V2 schematic, and `tools/plot_gerbers.sh` now plots only
 the fab layers and split PTH/NPTH drill files. The title blocks still read V3, V2 and V2: the first
 copper change to any of these boards moves it to the next major before anything else.
+
+**2026-12-22 — the Tinker-Beetle V3 is the only Beetle in the firmware.** No V2 board
+exists (owner), so its out computer build is gone: `-DTR_BOARD_M2=1` now builds the V3 out
+computer, which names itself `M3` and stamps `-m3`, and the `-DTR_BEETLE_V3=1` variant
+flag is removed. A board running an older `-m2` out computer image takes its first `-m3`
+one over USB, because the OTA receiver compares the whole suffix. The flight computer still
+stamps `-m2`.
 
 **2026-11-25 — Tinker-Beetle V1 retired from the firmware.** The owner
 deprecated the Beetle V1 (rev1, tag `rocket-computer-mini-v1.0.1`): its

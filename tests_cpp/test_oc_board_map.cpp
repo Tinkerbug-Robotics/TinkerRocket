@@ -1,15 +1,16 @@
 // The out computer's board map, as config.h ships it for one board flag.
 //
 // Built once per board (tests_cpp/CMakeLists.txt). Two things are checked for
-// every board, because the Tinker-Beetle V2 target (TR_BOARD_M2) added them to
+// every board, because the Tinker-Beetle target (TR_BOARD_M2) added them to
 // code that all boards compile:
 //   * TR_OC_ANTENNA_OFFSET, which replaced ten per-board checks in main.cpp:
 //     the antenna offset is served everywhere but on the Beetle.
 //   * config::LINK_NET_ON_MTCK, which decides whether setup_oc() turns off the
-//     pull-up the chip puts on GPIO39 at reset. Only the V2 has a link net
+//     pull-up the chip puts on GPIO39 at reset. Only the Beetle has a link net
 //     there, so the block must compile to nothing on every other board.
-// The M2 build then pins the V2 map itself: the seven signals the 2026-11-21
-// layout moved, everything that stayed, and the rules a moved pin must keep.
+// The M2 build then pins the Beetle V3 map itself: the seven signals that moved
+// from rev1, everything that stayed, and the rules a moved pin must keep. M2 is
+// the V3 and nothing else: no V2 board exists (2026-12-22).
 #include <gtest/gtest.h>
 #include <SPI.h>       // host shim: SPI_MODE0, which the OC config.h names
 #include "config.h"    // the SHIPPED pins for this board (TR_BOARD_* from CMake)
@@ -56,9 +57,7 @@ std::vector<std::pair<std::string, int>> wiredPins()
         {"LoRa_ACT",            config::LORA_ACT_PIN},
         {"camera IMON",         config::CAM_IMON_GPIO},
         {"servo IMON",          config::SERVO_IMON_GPIO},
-#if TR_BOARD_M2
-        {"L_RXEN",              config::LORA_RXEN_PIN},   // only the Beetle's header names it
-#endif
+        {"L_RXEN",              config::LORA_RXEN_PIN},
     };
     std::vector<std::pair<std::string, int>> wired;
     for (const auto& p : all)
@@ -76,7 +75,7 @@ TEST(OcBoardMap, TheAntennaOffsetIsServedEverywhereButOnTheBeetle)
 #endif
 }
 
-TEST(OcBoardMap, OnlyTheBeetleV2HasALinkNetOnThePadTheChipPullsUp)
+TEST(OcBoardMap, OnlyTheBeetleHasALinkNetOnThePadTheChipPullsUp)
 {
     EXPECT_EQ(config::S3_MTCK_GPIO, 39);
 #if TR_BOARD_M2
@@ -89,9 +88,10 @@ TEST(OcBoardMap, OnlyTheBeetleV2HasALinkNetOnThePadTheChipPullsUp)
 
 TEST(OcBoardMap, OnlyTheBeetleV3AndMantisV11AlertsDriveTheArmTrip)
 {
-    // Q15/Q16 pull U9's gate low on INA_ALERT: the Beetle V3 (#1831) and the
-    // Mantis V11 (#1882), each a variant of its board's map (#1595).
-#if TR_BOARD_M2 && TR_BEETLE_V3
+    // Q15/Q16 pull U9's gate low on INA_ALERT: the Beetle V3 (#1831), which is
+    // every M2 build, and the Mantis V11 (#1882), a variant of the V10's map
+    // (#1595).
+#if TR_BOARD_M2
     EXPECT_TRUE(config::INA_ALERT_DRIVES_ARM_TRIP);
     EXPECT_EQ(config::INA_ALERT_PIN, -1) << "the V3's ALERT reaches the trip, not an S3 pin";
 #elif TR_BOARD_V10 && TR_MANTIS_V11
@@ -123,19 +123,13 @@ TEST(OcBoardMap, TheInaWordsForThisBoardKeepCnvrOffATripAlert)
     // SOL is what the guard arms on every board with a consent stage.
     if (config::ARM_CONSENT_PIN >= 0)
         EXPECT_NE(solMaskEnable(wired, trips) & kMeSol, 0u);
-#if TR_BOARD_M2 && !TR_BEETLE_V3
-    // The Beetle V2 as ordered: exactly the words it has always written.
-    EXPECT_EQ(solMaskEnable(wired, trips), (uint16_t)(kMeSol | kMeCnvr));
-    EXPECT_EQ(idleMaskEnable(wired, trips), kMeCnvr);
-    EXPECT_EQ(bootMaskEnable(0x0000, wired, trips), kMeCnvr);
-#endif
 #if TR_BOARD_V10 && !TR_MANTIS_V11
     // The Mantis V10 as ordered: exactly the words it has always written.
     EXPECT_EQ(solMaskEnable(wired, trips), kMeSol);
     EXPECT_EQ(idleMaskEnable(wired, trips), kMeCnvr);
     EXPECT_EQ(bootMaskEnable(0x0000, wired, trips), kMeCnvr);
 #endif
-#if TR_MANTIS_V11
+#if TR_MANTIS_V11 || TR_BOARD_M2
     // SOL while consent is up, and nothing on the pin otherwise.
     EXPECT_EQ(solMaskEnable(wired, trips), kMeSol);
     EXPECT_EQ(idleMaskEnable(wired, trips), 0u);
@@ -210,7 +204,7 @@ TEST(OcBoardV10, TheV10NamesItselfV10)
 
 #if TR_BOARD_M2
 
-TEST(OcBoardM2, TheSevenSignalsTheV2LayoutMovedAreOnTheirNewPads)
+TEST(OcBoardM2, TheSevenSignalsThatMovedFromRev1AreOnTheirNewPads)
 {
     EXPECT_EQ(config::PWR_PIN, 48);          // FC_EN_OC       pad 36  (rev1: 7)
     EXPECT_EQ(config::LORA_CS_PIN, 47);      // L_CS           pad 37  (rev1: 13)
@@ -301,36 +295,21 @@ TEST(OcBoardM2, TheHoldUpSenseStaysOnAdc1)
     EXPECT_LE(config::SCAP_ADC_PIN, 10);
 }
 
-#if TR_BEETLE_V3
-
-TEST(OcBoardM2, TheV3NamesItselfM3)
+TEST(OcBoardM2, TheImageNamesItselfM3)
 {
-    // A V3 image says so in the log and the flight log, and a board provisioned
-    // as a V2 does not match it (the OTA suffix "-m3" is CMake's, beside this).
+    // -DTR_BOARD_M2=1 is the flag and M3 the board: the image says so in the
+    // log and the flight log (the OTA suffix "-m3" is CMake's, pinned by
+    // tests/unit/test_oc_beetle_wiring.py). A board provisioned "M2" is a
+    // mismatch, and is reported as one.
     char norm[board_identity::kMaxRev + 1];
     board_identity::normalizeRev(TR_BOARD_REV_STR, norm, sizeof(norm));
     EXPECT_STREQ(norm, "M3");
+    // The flight log's one-byte code: family M (0x20), number 3, asserted.
     EXPECT_EQ(board_identity::encodeRevCode(TR_BOARD_REV_STR, true), 0xA3);
+    EXPECT_EQ(board_identity::encodeRevCode(TR_BOARD_REV_STR, false), 0x23);
     EXPECT_TRUE(board_identity::revsMatch(TR_BOARD_REV_STR, "M3"));
     EXPECT_FALSE(board_identity::revsMatch(TR_BOARD_REV_STR, "M2"));
 }
-
-#else
-
-TEST(OcBoardM2, TheBoardNameReducesToM2)
-{
-    char norm[board_identity::kMaxRev + 1];
-    board_identity::normalizeRev(TR_BOARD_REV_STR, norm, sizeof(norm));
-    EXPECT_STREQ(norm, "M2");
-    // The flight log's one-byte code: family M (0x20), number 2, asserted.
-    EXPECT_EQ(board_identity::encodeRevCode(TR_BOARD_REV_STR, true), 0xA2);
-    EXPECT_EQ(board_identity::encodeRevCode(TR_BOARD_REV_STR, false), 0x22);
-    // A V2 provisioned as "M2" matches this image; a rev1 board does not.
-    EXPECT_TRUE(board_identity::revsMatch(TR_BOARD_REV_STR, "M2"));
-    EXPECT_FALSE(board_identity::revsMatch(TR_BOARD_REV_STR, "M1"));
-}
-
-#endif   // TR_BEETLE_V3
 
 #endif   // TR_BOARD_M2
 

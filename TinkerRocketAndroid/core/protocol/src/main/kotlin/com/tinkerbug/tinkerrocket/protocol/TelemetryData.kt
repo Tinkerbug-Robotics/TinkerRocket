@@ -672,6 +672,9 @@ public data class TelemetryData(
     /** #1166: the one quiet advisory line for a hold-up cap that never charged, or null. */
     public val holdupAdvisoryText: String? get() = holdupAdvisoryText(holdupState, scapVoltage)
 
+    /** The pack is too high for the board: see the function of the same name. */
+    public val batteryHighAdvisoryText: String? get() = batteryHighAdvisoryText(battHealth, voltage, state)
+
     /** #1553: see [pyroFaultAdvisoryText]. */
     public val pyroFaultAdvisoryText: String? get() = pyroFaultAdvisoryText(pyroFaultTrips, pyroFaultPeakA)
 
@@ -1235,6 +1238,23 @@ public fun holdupAdvisoryText(state: Int?, scapVolts: Float?): String? = when (H
     // or an open joint. It used to read "charged".
     HoldupState.NOT_FITTED -> "Hold-up backup capacitor not detected"
     else -> null
+}
+
+/**
+ * Why the battery is red when it is not low: the pack is too high for the
+ * board. The Beetle takes a 2S pack only, and a 3S fits its connector; over
+ * 9.0 V the out computer refuses fire tests until it is back under 8.8 V
+ * (pack_overvoltage_policy.h). No key of its own: a battery is BAD either under
+ * 7.0 V or for this, so the voltage says which. No figure either, because a
+ * relayed voltage stops near 10 V. Quiet in flight, where nobody can change
+ * the pack and the channels fire anyway.
+ *
+ * iOS twin: `TelemetryData.batteryHighAdvisoryText(battery:volts:state:)`.
+ */
+public fun batteryHighAdvisoryText(battery: TelemetryData.SensorHealth, volts: Float?, state: String): String? {
+    if (battery != TelemetryData.SensorHealth.BAD || volts == null || !(volts > 8.0f)) return null
+    if (state == "INFLIGHT") return null
+    return "Battery voltage too high. Use a 2S pack."
 }
 
 /**

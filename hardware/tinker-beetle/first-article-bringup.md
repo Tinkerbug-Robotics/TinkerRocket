@@ -87,7 +87,7 @@ The letters have not been checked on a V3. Step 2 checks them.
 6. Build the out computer.
 
    ```bash
-   cd tinkerrocket-idf/projects/out_computer && idf.py -B build_m3 -DTR_BOARD_M2=1 -DTR_BEETLE_V3=1 build
+   cd tinkerrocket-idf/projects/out_computer && idf.py -B build_m3 -DTR_BOARD_M2=1 build
    ```
 7. Flash it.
 
@@ -113,9 +113,8 @@ The letters have not been checked on a V3. Step 2 checks them.
 
 There must be no `32k crystal failed at boot`.
 
-`-DTR_BEETLE_V3=1` is what makes the image an M3 while the out computer still has a separate V2 build.
-Once that build is gone, `-DTR_BOARD_M2=1` alone gives the M3 image and the extra flag does nothing. The
-`pin map` line is the proof either way.
+`-DTR_BOARD_M2=1` is the only Beetle build since 2026-12-22. An older checkout builds a V2 image from the same
+flag, so the `pin map` line is the proof.
 
 ## 3. Raise the switched rail
 
@@ -224,9 +223,11 @@ Unplug USB. Connect no igniters. Use a bench supply on `J3`, pin 2 (`+`) and pin
 | 1. Set 4.2 V | the board stays dark and draws under 1 mA |
 | 2. Raise the voltage slowly | it turns on between 6.7 and 7.2 V |
 | 3. Set 8.4 V | a normal start. The app's battery voltage agrees with the meter |
-| 4. Raise the voltage slowly | it turns off between 10.1 and 11.0 V, once the hold-up capacitor is empty |
-| 5. Go back to 8.4 V, turn the supply off, and time how long `D8` stays lit | several seconds, on the hold-up capacitor |
-| 6. Connect a real 2S pack on its normal leads | the same start. Capture the peak on `VBAT_CON` at `C9` with a scope |
+| 4. Raise it to 9.5 V | the app shows 9.5 V and "Battery voltage too high", with the rail off and on, and refuses a fire test. Arm consent (`OC_ARM_EN`, out computer GPIO11) stays low |
+| 5. Go back to 8.4 V | the line goes away |
+| 6. Raise the voltage slowly | it turns off between 10.1 and 11.0 V, once the hold-up capacitor is empty |
+| 7. Go back to 8.4 V, turn the supply off, and time how long `D8` stays lit | several seconds, on the hold-up capacitor |
+| 8. Connect a real 2S pack on its normal leads | the same start. Capture the peak on `VBAT_CON` at `C9` with a scope |
 
 More supply tests, up to a 12.6 V step, are in item 29 of
 [`design-review-2026-12-01.md`](design-review-2026-12-01.md).
@@ -312,7 +313,9 @@ calculated.
 
 ### Logging and updates
 
-- [ ] **Power off while logging.** The flight is listed, and complete, on the next boot.
+- [ ] **Power off while logging.** The flight is listed, and complete, on the next boot. The log and the radio are
+  on the rail this drops, so the out computer closes the log first: scope `FC_EN_OC`, which falls only after the
+  log says `power-off: storage quiesced`.
 - [ ] **An update over Bluetooth with a phone connected** (#1617, item 91), on both processors.
 
 These #1211 items are covered by the log checks above: 85 (no camera port), 86 (no servos), 87 (board name),

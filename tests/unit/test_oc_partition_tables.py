@@ -1,6 +1,6 @@
 """The out computer's two partition tables, and the switches that pick the 4 MB one.
 
-Every out computer boots from at least 8 MB of flash except the Tinker-Beetle V2's (-DTR_BOARD_M2=1, and its V3) and
+Every out computer boots from at least 8 MB of flash except the Tinker-Beetle's (-DTR_BOARD_M2=1) and
 the Tinker-Mantis V11's (-DTR_BOARD_V10=1 -DTR_MANTIS_V11=1, #1595): their ESP32-S3FH4R2 carries 4 MB in the package.
 An image that declares more flash than the part has stops in the bootloader, before any firmware runs, so those builds
 get partitions_4mb.csv and a 4 MB declaration from sdkconfig.defaults.flash4mb. None of those boards has flown, so

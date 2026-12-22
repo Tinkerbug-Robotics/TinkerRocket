@@ -171,7 +171,8 @@ def _pair_images(tmp_path, oc_version="abc12345-v9+20261211-1000",
 
 def test_the_pair_table_lists_every_rocket_board():
     by_board = {p["board"]: p for p in PAIRS}
-    assert set(by_board) == {"v9", "v10", "v11", "m2", "m3"}
+    # No "m2": the V3 is the only Beetle, and its out computer image is "-m3".
+    assert set(by_board) == {"v9", "v10", "v11", "m3"}
     # The two boards that fly another board's flight computer image.
     assert by_board["v11"]["fc_board"] == "v10"
     assert by_board["m3"]["fc_board"] == "m2"

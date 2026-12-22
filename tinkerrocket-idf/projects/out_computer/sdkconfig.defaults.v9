@@ -1,7 +1,7 @@
 # sdkconfig overlay applied ONLY to -DTR_BOARD_V9=1, -DTR_BOARD_V10=1 and
 # -DTR_BOARD_M2=1 builds, on top of sdkconfig.defaults.
 # Selected by the project CMakeLists, not by the build-dir name — see there.
-# M2 (the Tinker-Beetle V2, in work) is the one board here whose part is an
+# M2 (the Tinker-Beetle V3) is the one board here whose part is an
 # ESP32-S3FH4R2: the same 2 MB of quad PSRAM, and 4 MB of quad flash in the
 # package where the others boot from an external NOR. Both settings below hold
 # for it. The flash SIZE does not, and M2 takes sdkconfig.defaults.flash4mb on
@@ -30,7 +30,7 @@
 # one board's two processors disagreeing about their shared board's part
 # (#1310, found on the Beetle V1). partitions.csv ends at 0x624000 (6.14 MB),
 # so the 8 MB in sdkconfig.defaults covers every board this project builds for
-# but the Tinker-Beetle V2 (V7, V8, V9, V10; the V2 takes 4 MB,
+# but the Tinker-Beetle (V7, V8, V9, V10; the Beetle takes 4 MB,
 # sdkconfig.defaults.flash4mb), and a V9 or V10 build generates
 # CONFIG_ESPTOOLPY_FLASHSIZE="8MB".
 #
