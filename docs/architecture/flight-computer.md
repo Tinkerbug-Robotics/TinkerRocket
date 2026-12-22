@@ -419,6 +419,16 @@ These gates are worth knowing:
   recoverable from it. It comes back on under the chute: the vehicles spin and swing
   through thousands of degrees on the way down, and the gyro alone ends a real descent
   with a median 38° of tilt error against 5° with the correction on.
+- **The pad's levelling sets the tilt, never the sideways accelerometer bias.** At rest,
+  gravity gives the two only as a sum, and a rocket rocking on its rail throws the IMU
+  sideways in step with the twist, which the filter used to book as some of each. It left
+  the pad 0.15 to 1.75° off its accelerometer's own mean on its eight flights of 2026-10-24
+  to 12-06, with a false bias to match. Now the correction moves the bias along the
+  vertical only, GNSS on the pad does the same, and the bias starts at 0.05 m/s² instead
+  of 0.981. Those pads replayed for a minute end within 0.01°. In flight GNSS moves the
+  whole bias, as before. The cost is that an accelerometer that is off sideways tilts the
+  pad attitude by its offset over g (0.03 m/s² is 0.18°), which nothing at rest can show.
+  The raw-GNSS filter does the same (`level_bias_hold`, #2062).
 - **A saturated IMU is not measuring rotation** (#1190). When a raw sample since the last
   update had a gyro or high-g accelerometer axis at its rail, the filter holds its attitude
   (velocity and position carry on) until 50 ms after the last such sample: a vibration
