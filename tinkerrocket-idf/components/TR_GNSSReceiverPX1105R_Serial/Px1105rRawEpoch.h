@@ -22,7 +22,20 @@
 // carrier range rate is the L1 band's alone); its pseudorange as it came,
 // which the filter fuses only once CodeBridge.h has moved it onto the L1
 // band's (the receiver's own inter-band delay, tens of metres, and the
-// satellite's are in it).
+// satellite's are in it). With hold_l5_slips (the receiver profile's
+// l5_slip_hold, the Tinker-Beetle's alone) an L5-band cell whose slip flag is
+// set in this epoch gives neither its Doppler nor its code, only its C/N0 and
+// its lock (the app's GNSS page, the log); without it that cell goes as it
+// came. On the logs of 2026-12-10 to 12-14 such a Doppler sat
+// 0.7-1.1 m/s rms from its satellite's L1-band one, a settled one 0.2-0.35.
+// The one 50 ms after a flagged slip carries no flag and is about as far off
+// (0.85-0.97); it goes as it came either way, so the next grid epoch's pair mean still
+// has it in (0.5-0.6 m/s rms, about 2 % of those means): holding it too made
+// no clear difference to the replayed flights. This
+// receiver's stand-in for the gnss-sdr-dev board's 5 s hold after an L5-band
+// lock (SdrRawEpoch.h l5_min_lock_ms), which would have kept out nine in ten
+// of the 2026-12-13 flight's L5-band Dopplers.
+// The L1 band's cells go as they came, flagged or not, on every board.
 //
 // The standard receiver image also lists the signals its own fix leaves out
 // (SkyTraqBinary.h kIndReleased). Nothing here reads that flag: each becomes
@@ -170,6 +183,8 @@ struct Px1105rLockState
     bool    have_cut = false;
     int64_t cut_ms = 0;                              // the last clock jump (or a restart of the receiver's time)
     uint32_t slips = 0;
+    uint32_t l5_cells = 0;                           // L5-band cells read, at the receiver's own rate,
+    uint32_t l5_held = 0;                            //   and those of them held for a slip (their C/N0 alone)
 };
 
 // The receiver's clock, from its 0xDF: the bias to take off a time of week,
@@ -295,9 +310,10 @@ inline double epochGpsS(uint16_t week, uint32_t tow_ms, double dtr_ms)
 // noted into lk (they hold the satellite's lock from then on). Returns the
 // cells kept; out.n = 0 for an epoch with none. glonass: its GLONASS cells as
 // well (filterSystem); l5: its L5-band cells as well, after every L1-band one
-// (filterSignal). Without either, an L1-band epoch as before.
+// (filterSignal); hold_l5_slips: those flagged as slipped with neither Doppler
+// nor code (the header's). Without any, an L1-band epoch as before.
 inline int rawEpochFromE5(const skytraq::RawE5& in, Px1105rLockState& lk, gnss_raw::RawEpoch& out,
-                          bool glonass = false, bool l5 = false)
+                          bool glonass = false, bool l5 = false, bool hold_l5_slips = false)
 {
     out.n = 0;
     out.tow_s = in.tow_ms * 1.0e-3;
@@ -314,8 +330,8 @@ inline int rawEpochFromE5(const skytraq::RawE5& in, Px1105rLockState& lk, gnss_r
         if (sys < 0 || band != pass)
             continue;
         int64_t& slip = band == gnss_raw::kBandL5 ? lk.slip_l5_ms[sys][c.svid] : lk.slip_ms[sys][c.svid];
-        const bool has_pr = (c.ind & skytraq::kIndPr) && std::isfinite(c.pr_m) && c.pr_m > 0.0;
-        const bool has_rate = (c.ind & skytraq::kIndDoppler) && std::isfinite(c.doppler_hz);
+        bool has_pr = (c.ind & skytraq::kIndPr) && std::isfinite(c.pr_m) && c.pr_m > 0.0;
+        bool has_rate = (c.ind & skytraq::kIndDoppler) && std::isfinite(c.doppler_hz);
         const bool has_carrier = (c.ind & skytraq::kIndCarrier) && std::isfinite(c.carrier_cyc);
         if (!has_pr && !has_rate)
             continue;
@@ -323,6 +339,15 @@ inline int rawEpochFromE5(const skytraq::RawE5& in, Px1105rLockState& lk, gnss_r
         {
             slip = now;
             lk.slips++;
+        }
+        if (band == gnss_raw::kBandL5)
+        {
+            lk.l5_cells++;
+            if (hold_l5_slips && (c.ind & skytraq::kIndSlip))
+            {
+                has_pr = has_rate = false;   // its C/N0 and lock alone (the header's)
+                lk.l5_held++;
+            }
         }
         // the lock, held to the last slip and clock jump
         uint32_t lock = skytraq::lockTimeMinMs(c.lock_ind);

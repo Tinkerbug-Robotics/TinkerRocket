@@ -1838,6 +1838,11 @@ void SensorCollector::setGNSSL5Carrier(bool on)
     gnss_receiver.setL5Carrier(on);
 }
 
+void SensorCollector::setGNSSL5SlipHold(bool on)
+{
+    gnss_receiver.setL5SlipHold(on);
+}
+
 bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const
 {
     gnss_receiver.rawStats(out);
@@ -2008,6 +2013,11 @@ void SensorCollector::setGNSSRawEpochPeriodMs(uint32_t period_ms)
 void SensorCollector::setGNSSL5Carrier(bool on)
 {
     gnss_receiver.setL5Carrier(on);
+}
+
+void SensorCollector::setGNSSL5SlipHold(bool on)
+{
+    gnss_receiver.setL5SlipHold(on);
 }
 
 bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const

@@ -203,6 +203,10 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         // for the roll through a railed gyro's turn counter (RollThrough.h):
         // off unless set, and no L5-band rows (TR_RAW_L5) either way.
         void setL5Carrier(bool on);
+        // An L5-band cell flagged as slipped handed over with neither Doppler
+        // nor code (Px1105rRawEpoch.h hold_l5_slips; the receiver profile's
+        // l5_slip_hold, the Tinker-Beetle's alone): off unless set.
+        void setL5SlipHold(bool on);
         // The Dopplers in pairs: each 0xE5 off the grid read for its
         // Dopplers, and each grid epoch's averaged with them by
         // MosaicRawEpoch.h's rule (averageDopplerPairs) before it is handed
@@ -225,7 +229,9 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
             uint32_t decimated = 0;          // off the grid: nothing handed over (their Dopplers paired)
             uint32_t empty = 0;              // on the grid, with no cell the filter takes
             uint32_t dropped = 0;            // the queue was full
-            uint32_t slips = 0;              // cells with the cycle-slip flag
+            uint32_t slips = 0;              // cells with the cycle-slip flag, both bands
+            uint32_t l5_cells = 0;           // L5-band cells on the fused grid (TR_RAW_L5),
+            uint32_t l5_held = 0;            //   of them held for a slip (setL5SlipHold): C/N0 and lock alone
             // the receiver's clock (0xDF)
             uint32_t clock_jumps = 0;        // whole-millisecond steps of its bias
             uint32_t clock_restarts = 0;     // its time going back or skipping
@@ -373,6 +379,7 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
             bool          q_caps[3] = {};        // each made by xQueueCreateWithCaps (deleted with its own call)
             std::atomic<uint32_t> period_ms{0};
             std::atomic<bool> l5_carrier{false};   // setL5Carrier
+            std::atomic<bool> l5_slip_hold{false}; // setL5SlipHold
             std::atomic<bool> taking_epochs{false};
             std::atomic<bool> taking_eph{false};
             std::atomic<bool> taking_fix{false};

@@ -70,6 +70,7 @@ public:
         bool     glonass = false;        // its GLONASS cells as well (px1105r::rawEpochFromE5's glonass)
         bool     l5 = false;             // its L5-band cells as well (rawEpochFromE5's l5), their codes through
                                          //   the driver's bridge (CodeBridge.h)
+        bool     l5_slip_hold = false;   // the profile's: those flagged as slipped with neither Doppler nor code
     };
 
     enum class Kind : uint8_t
@@ -194,7 +195,7 @@ private:
             for (int i = 0; i < e5_.n; ++i)   // each GLONASS slot's frequency number, as the driver notes it
                 if (e5_.cell[i].gnss == skytraq::kGnssGlo)
                     nav_.noteGloFreq(e5_.cell[i].svid, static_cast<int>(e5_.cell[i].glo_freq) - 7);
-        const int cells = px1105r::rawEpochFromE5(e5_, lock_, te.epoch, cfg_.glonass, cfg_.l5);
+        const int cells = px1105r::rawEpochFromE5(e5_, lock_, te.epoch, cfg_.glonass, cfg_.l5, cfg_.l5_slip_hold);
         if (cfg_.l5)
             bridge_.apply(te.epoch);   // every epoch, as the driver
         n_.cells_listed += e5_.n_listed;

@@ -493,7 +493,11 @@ inline bool onFuseGrid(uint32_t tow_ms, uint32_t period_ms)
 // Where at least half of the grid epoch's Dopplers make pairs, each pair's
 // mean takes the grid epoch's place (the cell's C/N0, lock and sigma stay its
 // own) and each one left alone is dropped (its has_rate cleared: its code and
-// carrier stay); otherwise none is averaged.
+// carrier stay); otherwise none is averaged. With l1_decides (the receiver
+// profile's rr_pair_l1_decides, the Tinker-Beetle's alone) that half is of the
+// L1 band's Dopplers where there are any, the L5 band's where there are none:
+// the epoch goes in pairs, or not, as it would without its L5-band cells,
+// however those slip.
 
 // One off-grid epoch's Dopplers, as rawEpochFromMeasEpoch would have built
 // its cells: the satellite, whether it had a code and a Doppler, its C/N0,
@@ -528,6 +532,7 @@ struct MosaicDopplerPairConfig
     float    cn0_min[GNSS_SYS_COUNT] = {};     // dB-Hz by gnss_sys_t: the profile's cn0_min_rr, at both ends
     float    cn0_min_l5[GNSS_SYS_COUNT] = {};  //   and its L5-band signals' (RawObs band 1)
     double   max_diff_mps = 15.0;              // the pair at most this far apart
+    bool     l1_decides = false;               // half of the L1 band's Dopplers in pairs is enough, and needed (above)
 };
 
 // Counts since the pairing started (the driver's pair stats, the harness's
@@ -641,7 +646,8 @@ inline void dopplerSetFromRawEpoch(const gnss_raw::RawEpoch& e, int64_t rx_ms, M
 
 // A grid epoch's Dopplers (e, its receiver time rx_ms; clock_cut: a clock
 // jump or start-over at it) with prev's by the rule above: where at least
-// half of its usable Dopplers make pairs, each pair averaged and each usable
+// half of its usable Dopplers make pairs (with l1_decides, of the L1 band's
+// where it has any), each pair averaged and each usable
 // one left alone dropped; else e as it came. Returns how many were averaged:
 // e is to be handed over in pairs (TimedRawEpoch::rr_paired) if any were.
 // paired, if given, has bit i set for each cell i averaged. prev is only
@@ -659,10 +665,13 @@ inline int averageDopplerPairs(gnss_raw::RawEpoch& e, int64_t rx_ms, bool clock_
     auto usableAt = [&](int i) {
         return e.obs[i].has_rate && !(e.obs[i].cn0_dbhz < floor_of(e.obs[i].sys, e.obs[i].band));
     };
-    int usable = 0;
+    int usable = 0, usable_l1 = 0;
     for (int i = 0; i < e.n; ++i)
         if (usableAt(i))
+        {
             usable++;
+            usable_l1 += e.obs[i].band == gnss_raw::kBandL1 ? 1 : 0;
+        }
     if (usable == 0)
         return 0;
     st.epochs++;
@@ -694,12 +703,15 @@ inline int averageDopplerPairs(gnss_raw::RawEpoch& e, int64_t rx_ms, bool clock_
             return kDiff;
         return kPair;
     };
-    int n = 0;
+    int n = 0, n_l1 = 0;
     const MosaicDopplerCell* m = nullptr;
     for (int i = 0; i < e.n; ++i)
         if (usableAt(i) && mateOf(e.obs[i], m) == kPair)
+        {
             n++;
-    if (2 * n < usable)
+            n_l1 += e.obs[i].band == gnss_raw::kBandL1 ? 1 : 0;
+        }
+    if (c.l1_decides && usable_l1 > 0 ? 2 * n_l1 < usable_l1 : 2 * n < usable)
     {
         // too few pairs to take the epoch at their middle: as it came
         st.epochs_few++;

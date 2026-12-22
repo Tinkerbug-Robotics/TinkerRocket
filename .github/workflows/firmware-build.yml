@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - 'tinkerrocket-idf/**'
+      - 'tools/check_internal_ram.py'
       - '.github/workflows/firmware-build.yml'
   pull_request:
     paths:
       - 'tinkerrocket-idf/**'
+      - 'tools/check_internal_ram.py'
       - '.github/workflows/firmware-build.yml'
 
 # The `secrets` context isn't available in step-level `if:`, so surface the
@@ -97,10 +99,16 @@ jobs:
           # and there is no GNSS/LoRa rail switch of its own. Its image is
           # stamped "-m3", the board; the flight computer's "-m2". Built here but
           # not yet released (firmware-release.yml): no V3 has passed bring-up.
+          # min_internal_free: the bytes of internal RAM its flight computer's
+          # image has to leave, or its raw-GNSS filter, the one navigation
+          # filter it has, is not started (main.cpp startRawShadow). An
+          # estimate from the V1's boot logs (130.5 KB, and a little over)
+          # until a V3's first boot gives the real figure (#1966).
           - line: Tinker-Beetle
             project: flight_computer
             board: M2
             flags: -B build_m2 -DTR_BOARD_M2=1
+            min_internal_free: 136000
           - line: Tinker-Beetle
             project: out_computer
             board: M2
@@ -242,3 +250,13 @@ jobs:
         run: |
           . $IDF_PATH/export.sh
           idf.py ${{ matrix.flags }} build
+
+      - name: Check the internal RAM ${{ matrix.board }} leaves
+        if: ${{ matrix.min_internal_free }}
+        working-directory: tinkerrocket-idf/projects/${{ matrix.path || matrix.project }}
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          idf.py ${{ matrix.flags }} size --format json2 --output-file "$RUNNER_TEMP/size.json"
+          python3 "$GITHUB_WORKSPACE/tools/check_internal_ram.py" "$RUNNER_TEMP/size.json" \
+            --min-free ${{ matrix.min_internal_free }}

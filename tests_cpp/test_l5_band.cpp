@@ -168,6 +168,80 @@ TEST(Px1105rRawEpochL5, AnL5BandSlipIsItsOwn)
         }
 }
 
+TEST(Px1105rRawEpochL5, OnlyWithTheHoldDoesASlippedCellGiveNeitherDopplerNorCode)
+{
+    // hold_l5_slips, the Tinker-Beetle's (its profile's l5_slip_hold): an
+    // L5-band cell flagged as slipped is its C/N0 and lock alone, every other
+    // cell as without it. Without it, every other board's, that cell goes as
+    // any other.
+    skytraq::RawE5 e = fixtureE5();
+    int k5 = -1, k1 = -1;
+    for (int k = 0; k < e.n; ++k)
+        if (e.cell[k].gnss == skytraq::kGnssGps && e.cell[k].svid == 23)
+            (e.cell[k].sig == skytraq::kSigL5 ? k5 : k1) = k;
+    ASSERT_GE(k5, 0);
+    ASSERT_GE(k1, 0);
+    auto slippedCells = [&] {
+        uint32_t n = 0;
+        for (int k = 0; k < e.n; ++k)
+            n += e.cell[k].sig == skytraq::kSigL5 && (e.cell[k].ind & skytraq::kIndSlip) ? 1 : 0;
+        return n;
+    };
+    px1105r::Px1105rLockState lk_off, lk_on;
+    uint32_t held = 0;
+    // the capture as it came, then G23's L5-band cell flagged, then its L1-band
+    // one, then neither
+    for (int step = 0; step < 4; ++step)
+    {
+        SCOPED_TRACE(step);
+        auto flag = [&](int k, bool on) {
+            e.cell[k].ind = static_cast<uint8_t>(on ? e.cell[k].ind | skytraq::kIndSlip : e.cell[k].ind & ~skytraq::kIndSlip);
+        };
+        if (step > 0)
+        {
+            flag(k5, step == 1);
+            flag(k1, step == 2);
+            e.tow_ms += 50;
+        }
+        RawEpoch off, on;
+        px1105r::rawEpochFromE5(e, lk_off, off, false, true);
+        px1105r::rawEpochFromE5(e, lk_on, on, false, true, true);
+        ASSERT_EQ(off.n, 35);
+        ASSERT_EQ(on.n, off.n);
+        uint32_t gone = 0;
+        for (int i = 0; i < on.n; ++i)
+        {
+            const RawObs &a = off.obs[i], &b = on.obs[i];
+            SCOPED_TRACE(i);
+            EXPECT_EQ(a.sys, b.sys);
+            EXPECT_EQ(a.prn, b.prn);
+            EXPECT_EQ(a.band, b.band);
+            EXPECT_EQ(a.cn0_dbhz, b.cn0_dbhz);
+            EXPECT_EQ(a.lock_ms, b.lock_ms);
+            EXPECT_TRUE(a.has_rate);             // without the hold: every cell of the capture gives both
+            EXPECT_TRUE(a.has_pr);
+            EXPECT_EQ(b.has_rate, b.has_pr);
+            if (!b.has_rate)
+            {
+                gone++;
+                EXPECT_EQ(b.band, kBandL5);      // never an L1-band cell, flagged or not
+                EXPECT_EQ(b.lock_ms, 0u);
+                continue;
+            }
+            EXPECT_EQ(a.rate_mps, b.rate_mps);
+            EXPECT_EQ(a.pr_m, b.pr_m);
+        }
+        EXPECT_EQ(gone, slippedCells());
+        held += gone;
+        EXPECT_EQ(lk_on.l5_held, held);
+        EXPECT_EQ(lk_off.l5_held, 0u);
+        EXPECT_EQ(lk_on.slips, lk_off.slips);    // the slip itself is noted either way
+        EXPECT_EQ(lk_on.l5_cells, lk_off.l5_cells);
+        EXPECT_EQ(lk_on.l5_cells, 17u * (step + 1));
+    }
+    EXPECT_GE(held, 2u);                         // the capture has a slipped one of its own
+}
+
 TEST(Px1105rRawEpochL5, TheL5BandsCarriersRideAlongForTheTurnCounter)
 {
     // the roll's turn counter (RollThrough.h, off in every shipped profile)
@@ -388,6 +462,73 @@ TEST(MosaicDopplerPairsL5, APairIsOneBandsAndEachBandItsOwnFloor)
     mosaic::MosaicDopplerPairStats st2;
     mosaic::averageDopplerPairs(f, 1050, false, prev, cfg, st2);
     EXPECT_EQ(st2.alone_cn0, 1u);
+}
+
+TEST(MosaicDopplerPairsL5, WithL1DecidesAnEpochGoesInPairsAsItsL1BandAloneWould)
+{
+    // l1_decides (the Tinker-Beetle's profile): an epoch goes in pairs, or
+    // not, as the same epoch with no L5 band would -- the L5 band's cells,
+    // which slip more, neither keep the L1 band's out of pairs nor put them
+    // in. Without it, every other board's, both bands' Dopplers count.
+    mosaic::MosaicDopplerPairConfig cfg;
+    cfg.dt_ms = 50;
+    for (int k = 0; k < GNSS_SYS_COUNT; ++k)
+        cfg.cn0_min[k] = cfg.cn0_min_l5[k] = 25.0f;
+    // l1, l5: Dopplers on each band; of them with a mate in the epoch before
+    auto run = [&](bool l1_decides, int l1, int l1_mates, int l5, int l5_mates, mosaic::MosaicDopplerPairStats& st) {
+        cfg.l1_decides = l1_decides;
+        mosaic::MosaicDopplerSet prev;
+        prev.valid = true;
+        prev.rx_ms = 1000;
+        prev.n = 0;
+        RawEpoch e;
+        e.n = 0;
+        for (int band : {kBandL1, kBandL5})
+            for (int i = 0; i < (band == kBandL1 ? l1 : l5); ++i)
+            {
+                RawObs o = cell(GNSS_SYS_GPS, static_cast<uint8_t>(i + 1), static_cast<uint8_t>(band), 2.2e7);
+                o.rate_mps = 101.0;
+                o.lock_ms = 5050;
+                e.obs[e.n++] = o;
+                if (i >= (band == kBandL1 ? l1_mates : l5_mates))
+                    continue;
+                mosaic::MosaicDopplerCell& c = prev.c[prev.n++];
+                c.sys = o.sys;
+                c.prn = o.prn;
+                c.band = o.band;
+                c.has_rate = true;
+                c.cn0_dbhz = 40.0f;
+                c.lock_ms = 5000;
+                c.rate_mps = 100.0;
+            }
+        return mosaic::averageDopplerPairs(e, 1050, false, prev, cfg, st);
+    };
+    EXPECT_FALSE(cfg.l1_decides);            // off unless the profile sets it
+    {
+        // 6 of 14 in all, 6 of the L1 band's 8
+        mosaic::MosaicDopplerPairStats on, off;
+        EXPECT_EQ(run(true, 8, 6, 6, 0, on), 6);
+        EXPECT_EQ(on.epochs_few, 0u);
+        EXPECT_EQ(run(false, 8, 6, 6, 0, off), 0);
+        EXPECT_EQ(off.epochs_few, 1u);
+    }
+    {
+        // 11 of 16 in all, 3 of the L1 band's 8
+        mosaic::MosaicDopplerPairStats on, off;
+        EXPECT_EQ(run(true, 8, 3, 8, 8, on), 0);
+        EXPECT_EQ(on.epochs_few, 1u);
+        EXPECT_EQ(run(false, 8, 3, 8, 8, off), 11);
+        EXPECT_EQ(off.epochs_few, 0u);
+    }
+    for (bool l1_decides : {false, true})
+    {
+        SCOPED_TRACE(l1_decides);
+        mosaic::MosaicDopplerPairStats two, one, l1;
+        EXPECT_EQ(run(l1_decides, 0, 0, 4, 2, two), 2);   // no L1-band Doppler: the L5 band's decide
+        EXPECT_EQ(run(l1_decides, 0, 0, 4, 1, one), 0);
+        EXPECT_EQ(one.epochs_few, 1u);
+        EXPECT_EQ(run(l1_decides, 8, 4, 0, 0, l1), 4);    // no L5-band one: the same either way
+    }
 }
 
 // The PX1105R's frames say whether their Dopplers came unrounded (RawEpoch::rr_unrounded). A pair's mean takes

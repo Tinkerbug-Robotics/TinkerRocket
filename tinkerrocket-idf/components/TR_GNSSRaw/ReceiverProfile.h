@@ -174,6 +174,10 @@ struct GnssReceiverProfile
     int    sat_cap = 0;                   // at most this many satellites built an epoch (0: all)
     int    sat_cap_max = 0;               //   and the cap governor raises that to at most this while the filter
                                           //   keeps up (CapGovernor.h); at or under sat_cap: off, the cap fixed
+    int    row_cap = 0;                   // with sat_cap, the L1 band first: the satellites picked from their
+                                          //   L1-band rows alone, as with no L5 band, then L5-band rows up to this
+                                          //   many rows in all (RawGnssMeasStage.h; the governor is off then).
+                                          //   0: a satellite picked on either band brings every row it has
     bool   share_los = false;             // an epoch's geometry taken once and shared by its units, and
     bool   rr_float = false;              //   with it the Doppler's prediction in float (RawGnssEKFParams)
     double reject_persist_s = 0.0;        // a satellite refused this long running is let back in: the EKF's
@@ -202,6 +206,12 @@ struct GnssReceiverProfile
     // (applyMosaicFlightProfile), a bench image off again
     // (TR_BENCH_RAW_DOP_AVG=0).
     bool   rr_pair_avg = false;
+    // Two rules for a receiver that gives both bands, set by the
+    // Tinker-Beetle's flight profile alone (applyBeetlePx100FlightProfile):
+    bool   rr_pair_l1_decides = false;    // an epoch goes in pairs as its L1 band alone would (MosaicRawEpoch.h);
+                                          //   false: as all its Dopplers, both bands' together
+    bool   l5_slip_hold = false;          // an L5-band cell flagged as slipped gives no Doppler and no code that epoch
+                                          //   (the PX1105R's, Px1105rRawEpoch.h); false: it goes as it came
     double rr_pair_max_diff_mps = 15.0;   // the pair at most this far apart (300 m/s^2 over 50 ms)
     // The troposphere's rate off each Doppler as the receiver climbs
     // (RawMeasBuilder::Config::tropo_rate): the delay thins upward, and a

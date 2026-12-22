@@ -133,6 +133,7 @@ public:
     bool broadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setRawEpochPeriodMs(uint32_t period_ms);                // the mosaic's and the PX1105R's grid
     void setL5Carrier(bool on);                                  // the PX1105R's (the turn counter's L5 carriers)
+    void setL5SlipHold(bool on);                                 // the PX1105R's (its slipped L5-band cells)
     void setRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
                            bool l5_rates = false);                // the board's
     bool setRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c);
