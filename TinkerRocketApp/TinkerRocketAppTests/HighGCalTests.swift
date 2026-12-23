@@ -75,9 +75,9 @@ final class HighGCalTests: XCTestCase {
     // MARK: - Synthetic boards
 
     // A board's two accelerometers as real ones differ: reading = S a + offset,
-    // the high-g with a full 3x3 S. The fit must find l = M h - b with
+    // each with a full 3x3 S (row-major). The fit must find l = M h - b with
     // M = S_lg S_hg^-1 and b = M c_hg - o_lg.
-    private let sLG: [Double] = [1.0006, 0.9991, 1.0004]
+    private let sLG: [Double] = [1.0006, 0, 0, 0, 0.9991, 0, 0, 0, 1.0004]
     private let oLG: [Double] = [-0.0155, -0.1324, -0.0306]
     private let sHG: [Double] = [0.9921, -0.0047, 0.0030, 0.0029, 1.0068, -0.0054, -0.0016, 0.0051, 0.9880]
     private let cHG: [Double] = [0.98, -1.47, 0.62]
@@ -98,6 +98,14 @@ final class HighGCalTests: XCTestCase {
         }
     }
 
+    private func mul3(_ a: [Double], _ b: [Double]) -> [Double] {
+        (0..<9).map { k -> Double in
+            var t: Double = 0
+            for j in 0..<3 { t += a[3 * (k / 3) + j] * b[3 * j + k % 3] }
+            return t
+        }
+    }
+
     private func inv3(_ a: [Double]) -> [Double] {
         let c00: Double = a[4] * a[8] - a[5] * a[7]
         let c01: Double = a[5] * a[6] - a[3] * a[8]
@@ -110,12 +118,8 @@ final class HighGCalTests: XCTestCase {
     }
 
     /// M and b the fit should find on this board.
-    private func truth(sHG: [Double]? = nil, cHG: [Double]? = nil) -> (m: [Double], b: [Double]) {
-        let si = inv3(sHG ?? self.sHG)
-        var m = [Double](repeating: 0, count: 9)
-        for i in 0..<3 {
-            for j in 0..<3 { m[3 * i + j] = sLG[i] * si[3 * i + j] }
-        }
+    private func truth(sLG: [Double]? = nil, sHG: [Double]? = nil, cHG: [Double]? = nil) -> (m: [Double], b: [Double]) {
+        let m = mul3(sLG ?? self.sLG, inv3(sHG ?? self.sHG))
         let mc = mul(m, cHG ?? self.cHG)
         return (m, (0..<3).map { mc[$0] - oLG[$0] })
     }
@@ -132,9 +136,11 @@ final class HighGCalTests: XCTestCase {
     /// Six faces' captures: gravity tilted off each face's axis (towards an
     /// azimuth that turns face by face), each channel's mean of it with
     /// optional Gaussian noise of SD / sqrt(n), and the high-g's even-order
-    /// nonlinearity quad_i * a_i^2.
-    private func board(tilts: [String: Double], noiseSeed: UInt64? = nil, sHG: [Double]? = nil, cHG: [Double]? = nil,
-                       quad: [Double] = [0, 0, 0], withHighG: Bool = true) -> [Face: AccelSixFace.Capture] {
+    /// nonlinearity quad_i * a_i^2; `hgDrift` (m/s²) moves the high-g's
+    /// zero-g by that much a face, in the checklist's order (warming up).
+    private func board(tilts: [String: Double], noiseSeed: UInt64? = nil, sLG: [Double]? = nil, sHG: [Double]? = nil,
+                       cHG: [Double]? = nil, quad: [Double] = [0, 0, 0], hgDrift: Double = 0,
+                       withHighG: Bool = true) -> [Face: AccelSixFace.Capture] {
         var noise = noiseSeed.map { Gauss(rng: SplitMix(state: $0)) }
         var out: [Face: AccelSixFace.Capture] = [:]
         for (k, face) in Face.allCases.enumerated() {
@@ -144,11 +150,12 @@ final class HighGCalTests: XCTestCase {
             a[face.axis] = (face.up ? 1 : -1) * g * cos(t)
             a[(face.axis + 1) % 3] = g * sin(t) * cos(az)
             a[(face.axis + 2) % 3] = g * sin(t) * sin(az)
-            var l: [Double] = (0..<3).map { sLG[$0] * a[$0] + oLG[$0] }
+            let la = mul(sLG ?? self.sLG, a)
+            var l: [Double] = (0..<3).map { la[$0] + oLG[$0] }
             let sa = mul(sHG ?? self.sHG, a)
             var h: [Double] = (0..<3).map { i -> Double in
                 let q: Double = quad[i] * a[i] * a[i]
-                return sa[i] + (cHG ?? self.cHG)[i] + q
+                return sa[i] + (cHG ?? self.cHG)[i] + q + hgDrift * Double(k)
             }
             if noise != nil {
                 let n = Double(nSamples).squareRoot()
@@ -237,6 +244,70 @@ final class HighGCalTests: XCTestCase {
         let worse = try fit(board(tilts: userTilts, quad: [0, 0, 1.5 * q]))
         XCTAssertTrue(worse.problems.contains(.residual))
         XCTAssertFalse(worse.canSave)
+    }
+
+    // A same-IC board as a real one is: each channel's axes a little off
+    // orthogonal (the symmetric cross-axis terms, ~1 % on a MEMS part), the
+    // high-g turned 0.3 deg against the low-g, and the user's faces 4-9 deg off
+    // square. Neither channel's own gravity fit has cross-axis terms, so on
+    // tilted faces non-orthogonality moves each by mg and tenths of a percent:
+    // the agreement test set the high-g's fit against the low-g's through M
+    // until 2026-12, and on this board it reported a difference every run.
+    private let sLGSameIC: [Double] = [1.0006, 0.0090, -0.0070, 0.0090, 0.9991, 0.0080, -0.0070, 0.0080, 1.0004]
+    private var sHGSameIC: [Double] {
+        mul3([1, -0.0052, 0, 0.0052, 1, 0, 0, 0, 1],   // 0.3 deg about Z
+             [0.9921, -0.0100, 0.0090, -0.0100, 1.0068, -0.0110, 0.0090, -0.0110, 0.9880])
+    }
+
+    func testAStillSameICBoardPasses() throws {
+        let want = truth(sLG: sLGSameIC, sHG: sHGSameIC)
+        let faces = board(tilts: userTilts, sLG: sLGSameIC, sHG: sHGSameIC)
+        let low = try XCTUnwrap(AccelSixFace.solve(faces.mapValues(\.mean)))
+        let s = try fit(faces)
+        XCTAssertEqual(s.problems, [])
+        XCTAssertEqual(s.disagreeAxes, [])
+        for k in 0..<9 { XCTAssertEqual(s.matrix[k], want.m[k], accuracy: 2e-6) }
+        // the comparison that failed: M's diagonal against the two own fits'
+        // scale ratio, past its 3 sigma (0.18 %)
+        XCTAssertGreaterThan((0..<3).map { abs(s.matrix[4 * $0] - low.scale[$0] / s.ownScale[$0]) }.max()!, 0.002)
+        // like for like, the two fits are one fit: equal but for the wire's Float32
+        for i in 0..<3 {
+            XCTAssertEqual(s.diffOffset[i], 0, accuracy: 0.01 * mg)
+            XCTAssertEqual(s.diffScale[i], 0, accuracy: 1e-6)
+        }
+        XCTAssertEqual(s.agreementText, "Its own gravity fit agrees with the alignment to the low-g within their noise.")
+        XCTAssertTrue(s.canSave)
+        // with the bench's noise on every face: saved, and the agreement line quiet
+        var falseAlarms = 0
+        let trials = 200
+        for trial in 0..<trials {
+            let n = try fit(board(tilts: userTilts, noiseSeed: 2026 &+ UInt64(trial) &* 1_000_003,
+                                  sLG: sLGSameIC, sHG: sHGSameIC))
+            XCTAssertEqual(n.problems, [])
+            if !n.disagreeAxes.isEmpty { falseAlarms += 1 }
+        }
+        XCTAssertLessThan(Double(falseAlarms) / Double(trials), 0.02, "\(falseAlarms) false alarms in \(trials)")
+    }
+
+    func testARealMisalignmentOrABadHighGStillFails() throws {
+        let c = cos(2.5 * .pi / 180), sn = sin(2.5 * .pi / 180)
+        let turned = mul3([c, -sn, 0, sn, c, 0, 0, 0, 1], sHGSameIC)   // 2.5 deg off the low-g
+        let misaligned = try fit(board(tilts: userTilts, noiseSeed: 23, sLG: sLGSameIC, sHG: turned))
+        XCTAssertEqual(misaligned.problems, [.cross])
+        XCTAssertFalse(misaligned.canSave)
+        // Y read with the wrong sign
+        let flipped = sHGSameIC.enumerated().map { $0.offset / 3 == 1 ? -$0.element : $0.element }
+        let wrongSign = try fit(board(tilts: userTilts, noiseSeed: 24, sLG: sLGSameIC, sHG: flipped))
+        XCTAssertTrue(wrongSign.problems.contains(.scale))
+        XCTAssertFalse(wrongSign.canSave)
+        // a high-g whose zero-g walks 4 mg a face (warming up) no longer fits the low-g
+        let walked = try fit(board(tilts: userTilts, noiseSeed: 25, sLG: sLGSameIC, sHG: sHGSameIC, hgDrift: 4 * mg))
+        XCTAssertTrue(walked.problems.contains(.residual))
+        // and a nonlinear one on a non-orthogonal board is still told apart from it
+        let q = 4 * mg / (g * g)
+        let nonlinear = try fit(board(tilts: userTilts, sLG: sLGSameIC, sHG: sHGSameIC, quad: [0, 0, q]))
+        XCTAssertEqual(nonlinear.disagreeAxes, [2])
+        XCTAssertEqual(nonlinear.problems, [])
     }
 
     func testTheHighGRefusals() throws {

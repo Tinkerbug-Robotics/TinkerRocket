@@ -1577,7 +1577,10 @@ TEST(RawGnssEKF, AHeightHoldsTheVerticalAnIMUWouldLose)
 {
     // An accelerometer 0.3 m/s^2 strong in the vertical for 20 s: alone it
     // climbs 60 m; a height at the true one every 0.1 s (2 m sigma) holds it
-    // within a couple of metres
+    // within a couple of metres (0.7 m, the velocity 0.64 m/s). That error is
+    // three of p0_abias's 0.1 m/s^2: the height moves the velocity as far as
+    // the bias's doubt says the IMU may be off, and with the 0.981 before
+    // 2026-12-14 it held 0.15 m and 0.30 m/s.
     for (bool with_height : {false, true})
     {
         RawGnssEKF<float> f(quietParams());
@@ -1593,7 +1596,7 @@ TEST(RawGnssEKF, AHeightHoldsTheVerticalAnIMUWouldLose)
         if (with_height)
         {
             EXPECT_NEAR(f.lla()[2], kLla0[2], 3.0);
-            EXPECT_NEAR(f.velNed()[2], 0.0f, 0.5f);
+            EXPECT_NEAR(f.velNed()[2], 0.0f, 0.8f);
         }
         else
         {

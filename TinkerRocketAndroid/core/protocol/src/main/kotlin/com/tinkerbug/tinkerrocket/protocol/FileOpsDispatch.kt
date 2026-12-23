@@ -3,7 +3,7 @@ package com.tinkerbug.tinkerrocket.protocol
 /**
  * Demux for the FILE_OPS characteristic — multiple binary frame kinds plus
  * two JSON shapes share it, disambiguated by the FIRST byte.  JSON always
- * starts with '{' or '[', so the binary discriminators (0xAA/0xCA..0xD1)
+ * starts with '{' or '[', so the binary discriminators (0xAA/0xCA..0xD3)
  * can never collide with it.  A port of the switch in iOS
  * `BLEDevice.peripheral(_:didUpdateValueFor:)` plus each branch's parse
  * helper, including the outer length gates those helpers apply BEFORE
@@ -18,6 +18,9 @@ package com.tinkerbug.tinkerrocket.protocol
  *   0xD0 → pad-cal status          (gate: frame >= 41 → [PadCalStatus.decode])
  *   0xD1 → accel-cal status        (gate: frame >= 41 → [AccelCalStatus.decode])
  *   0xD2 → SDR board IMU mounting  (gate: frame >= 112 → [SdrAlignStatus.decode])
+ *   0xD3 → each satellite's C/N0   (gate: frame >= 11 → [GnssSatReport.decode])
+ *   0xD4 → its L5 band, the same   (gate: frame >= 11 → [GnssSatReport.decode], l5)
+ *   0xD5 → GNSS into the raw filter (gate: frame >= 21 → [RawNavStatus.decode])
  *   0x7B '{' → try ota_status JSON, else file-list parse (which fails on '{')
  *   anything else → file-list JSON array
  *
@@ -90,6 +93,21 @@ public object FileOpsDispatch {
                 SdrAlignStatus.decode(frame.copyOfRange(1, frame.size))
                     ?.let { FileOpsMessage.SdrAlign(it) }
             }
+            0xD5 -> {
+                // How GNSS feeds the raw-GNSS filter's state, for the GNSS
+                // page's Navigation Filter card.
+                if (frame.size < 1 + RawNavStatus.SIZE) return null
+                RawNavStatus.decode(frame.copyOfRange(1, frame.size))
+                    ?.let { FileOpsMessage.RawNav(it) }
+            }
+            0xD3, 0xD4 -> {
+                // The flight computer's per-satellite record, for the GNSS
+                // page (0xD4: a raw receiver's L5 band); decode refuses one
+                // whose entries are cut.
+                if (frame.size < 1 + GnssSatReport.HEADER_SIZE) return null
+                GnssSatReport.decode(frame.copyOfRange(1, frame.size))
+                    ?.let { FileOpsMessage.GnssSats(it, l5 = first == GnssSatReport.L5_MARKER) }
+            }
             0x7B -> {   // '{' → JSON object
                 OtaStatusUpdate.parse(frame)?.let { return FileOpsMessage.Ota(it) }
                 fileList(frame)
@@ -128,10 +146,10 @@ public sealed interface FileOpsMessage {
     public data class BsStorage(val stats: BaseStationStorageStats) : FileOpsMessage
 
     /**
-     * 0xCE — rail-off pyro-test refusal: the OC refused to queue a pyro
-     * test ([cmd] 35 continuity / 36 fire, [channel] 1..4) because the FC
-     * power rail is off — a held pyro command would deliver its fire/ARM
-     * pulse at the next power-on.  [reason] 1 = FC rail off.
+     * 0xCE — pyro-test refusal: the OC refused to queue a pyro test ([cmd]
+     * 35 continuity / 36 fire, [channel] 1..4).  [reason] 1 = FC rail off (a
+     * held pyro command would deliver its fire/ARM pulse at the next
+     * power-on), 2 = INFLIGHT, 3 = pack overvoltage (fire only).
      */
     public data class PyroRefusal(
         val cmd: Int,
@@ -160,6 +178,19 @@ public sealed interface FileOpsMessage {
      * 83.
      */
     public data class SdrAlign(val status: SdrAlignStatus) : FileOpsMessage
+
+    /**
+     * 0xD3 — the flight computer's per-satellite record (GNSS_SAT_MSG), about
+     * once a second on the ground, for the GNSS page's bars; 0xD4 ([l5]) a raw
+     * receiver's L5 band (GNSS_SAT_L5_MSG), with the L1 band's behind 0xD3.
+     */
+    public data class GnssSats(val report: GnssSatReport, val l5: Boolean = false) : FileOpsMessage
+
+    /**
+     * 0xD5 — how GNSS feeds the raw-GNSS filter's state (RAW_NAV_STATUS_MSG),
+     * once a second on the ground, for the GNSS page's Navigation Filter card.
+     */
+    public data class RawNav(val status: RawNavStatus) : FileOpsMessage
 
     /** '{' JSON with `"type":"ota_status"` (#8 phase 2). */
     public data class Ota(val status: OtaStatusUpdate) : FileOpsMessage

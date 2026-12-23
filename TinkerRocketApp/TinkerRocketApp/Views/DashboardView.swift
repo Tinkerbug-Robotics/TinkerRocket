@@ -537,6 +537,9 @@ struct DashboardView: View {
     /// syncer and store are all app-scoped objects that never change identity,
     /// so re-running this is a no-op.
     private func attachActiveDevice() {
+        // Before the announcer: setting it re-routes, and that routing pass
+        // writes the links' first line in the audio record (#2052).
+        fleet.audioEvents = .shared
         fleet.flightAnnouncer = flightAnnouncer
         // #813: lets a deployment be graded against this rocket's own
         // expected descent rates.  Weak on the announcer's side.
@@ -723,11 +726,12 @@ private struct FocusedRelaySection: View {
     @State private var collapsed = false
     @Environment(\.voiceCalloutsOn) private var voiceOn
 
-    private var identityLine: String? {
+    /// Its My Devices record: board and firmware from its last Bluetooth
+    /// link, and when that was.
+    private var record: KnownDevice? {
         guard let key = subject.key else { return nil }
         return fleet.knownDevices.rocket(networkID: key.networkID, rocketID: key.rocketID,
                                          name: subject.freshestRelay?.remote.unitName)
-            .flatMap { FirmwareStamp.identityLine(for: $0) }
     }
 
     var body: some View {
@@ -740,7 +744,8 @@ private struct FocusedRelaySection: View {
             RocketSectionHeader(subject: subject,
                                 collapsible: collapsible,
                                 collapsed: $collapsed,
-                                identityLine: identityLine,
+                                identityLine: record.flatMap { FirmwareStamp.identityLine(for: $0) },
+                                bluetoothSeen: record?.lastSeen,
                                 speaks: fleet.speaksFor(subject, voiceOn: voiceOn))
         }
         if collapsed {
@@ -805,6 +810,8 @@ struct ConnectedDashboardView: View {
             // --- Powered OFF (rocket only, confirmed by telemetry): show
             //     battery + power on button ---
             BatteryView(telemetry: device.telemetry, isBaseStation: false)
+            // The best time to say it: before the rocket is powered on.
+            BatteryHighAdvisoryRow(telemetry: device.telemetry)
 
             if device.features.railCurrent,
                device.telemetry.cam_current != nil || device.telemetry.servo_current != nil {
@@ -904,7 +911,9 @@ struct ConnectedDashboardView: View {
                 // and until now neither app read it. On a small MTU the Tier 1
                 // floor suppresses everything below it, so the frame carries
                 // only the Tier 1 prefix that fit plus "tr":1, and both
-                // dashboards look like a dead rocket during flight.
+                // dashboards look like a dead rocket during flight. Shown for
+                // "tr":1 alone: "tr":2 (Tier 1 whole, only the tail dropped)
+                // is every relayed frame with a fix, and says nothing new.
                 //
                 // Same rule as the lines around it: advisory only, never a
                 // recolour of the state banner. Held a few seconds because the
@@ -946,6 +955,9 @@ struct ConnectedDashboardView: View {
                     .buttonStyle(.plain)
                     .opacity(staleOpacity)
                 }
+
+                BatteryHighAdvisoryRow(telemetry: device.telemetry)
+                    .opacity(staleOpacity)
 
                 // #1166: the hold-up supercap never charged — the out computer
                 // says so once V_SCAP has sat under its charged bar for the
@@ -1105,7 +1117,8 @@ struct ConnectedDashboardView: View {
                 // battery so the operator still has a live indicator.
                 showBSOnlyBattery: device.isBaseStation && dataStatus == .syncing,
                 showsCamera: device.features.camera,
-                showsRailCurrent: device.features.railCurrent
+                showsRailCurrent: device.features.railCurrent,
+                gnssDetail: device.isBaseStation ? nil : device
             )
 
             if !device.isBaseStation {
@@ -1235,6 +1248,9 @@ struct RocketTelemetryCards: View {
     /// Whether the Rail Current card can show (AppFeatures.railCurrent): not
     /// for a board with no camera and no fin servos.
     var showsRailCurrent: Bool = true
+    /// The rocket on a DIRECT link: the Signal card's GNSS bar opens its GNSS
+    /// page. nil on a base-station link, where no 0xD0 frame comes.
+    var gnssDetail: BLEDevice? = nil
 
     var body: some View {
         Group {
@@ -1251,7 +1267,8 @@ struct RocketTelemetryCards: View {
                     locationManager: isBaseStation ? locationManager : nil,
                     rocketFix: isBaseStation ? rocketFix : nil,
                     trackingHealthy: trackingHealthy,
-                    baseNetworkID: baseNetworkID
+                    baseNetworkID: baseNetworkID,
+                    gnssDetail: gnssDetail
                 )
 
                 if showBSOnlyBattery {
@@ -1923,6 +1940,29 @@ struct SimModeBannerView: View {
         .frame(maxWidth: .infinity)
         .background(Color.orange.opacity(0.1))
         .cornerRadius(10)
+    }
+}
+
+/// The pack is too high for this board (a 3S on the Beetle), so the out
+/// computer refuses fire tests. The battery dot is red but does not say which
+/// way. One quiet line, nothing when there is nothing to say, and never a
+/// recolour of the state banner; red, to match the battery it explains. Relayed
+/// rockets too: health and voltage both ride LoRa, and a base station's own
+/// frame has no health to be bad. Android twin: `BatteryHighAdvisory`.
+struct BatteryHighAdvisoryRow: View {
+    let telemetry: TelemetryData
+
+    var body: some View {
+        if let text = telemetry.batteryHighAdvisoryText {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle")
+                Text(text)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundColor(.red)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+        }
     }
 }
 
@@ -4075,6 +4115,8 @@ struct SignalStrengthView: View {
     /// The base station's own network ID (0 before its identity readback),
     /// for the netid-drops line.
     var baseNetworkID: Int = 0
+    /// When set (a direct link), the GNSS bar opens this rocket's GNSS page.
+    var gnssDetail: BLEDevice? = nil
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     /// The app's network (onboarding / My Devices): which side the netid-drops
     /// line tells the user to move.
@@ -4149,17 +4191,23 @@ struct SignalStrengthView: View {
                         fillFraction: loraFill,
                         fillColor: loraColor,
                         label: "LoRa",
-                        valueText: loraText
+                        valueText: loraText,
+                        minWidthText: Self.loraMinWidthText(hopping: telemetry.hop_channel != nil)
                     )
                 }
 
-                // GNSS Satellites
-                ThermometerIndicator(
-                    fillFraction: gnssFill,
-                    fillColor: gnssColor,
-                    label: "GNSS",
-                    valueText: gnssText
-                )
+                // GNSS Satellites: on a direct link, a tap opens the GNSS page
+                if let gnssDetail {
+                    NavigationLink {
+                        GnssStatusView(device: gnssDetail)
+                    } label: {
+                        gnssIndicator(opensDetail: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the GNSS page")
+                } else {
+                    gnssIndicator(opensDetail: false)
+                }
 
                 // BLE RSSI
                 ThermometerIndicator(
@@ -4219,13 +4267,29 @@ struct SignalStrengthView: View {
     // MARK: - LoRa RSSI mapping (-130 to -30 dBm)
 
     private var loraText: String {
-        guard let rssi = telemetry.rssi else { return "--" }
+        Self.loraValueText(rssi: telemetry.rssi, hopChannel: telemetry.hop_channel)
+    }
+
+    static func loraValueText(rssi: Float?, hopChannel: Int?) -> String {
+        guard let rssi else { return "--" }
         // #150: while hopping, show the live channel index next to the
         // signal so the operator can see both ends walking the schedule.
-        if let hch = telemetry.hop_channel {
-            return String(format: "%.0f ch%d", rssi, hch)
+        if let hopChannel {
+            return String(format: "%.0f ch%d", rssi, hopChannel)
         }
         return String(format: "%.0f", rssi)
+    }
+
+    /// The narrowest the LoRa value may be drawn: a four-character RSSI
+    /// ("-100") and, while hopping, a two-digit channel.  The channel changes
+    /// with every hop and crosses 9 to 10 all the time, and the card's row is
+    /// centred, so each extra digit shifted every bar sideways.  Held to this
+    /// width, neither a channel going from 9 to 10 nor a reading going from
+    /// -99 to -100 dBm moves anything.  Only a three-digit channel (past 99,
+    /// at 125 kHz) heard at -100 dBm or below is wider, and widens it.  Android
+    /// twin: loraMinWidthText in DashboardScreen.kt.
+    static func loraMinWidthText(hopping: Bool) -> String {
+        hopping ? "-888 ch88" : "-888"
     }
 
     private var loraFill: Double {
@@ -4242,6 +4306,16 @@ struct SignalStrengthView: View {
     }
 
     // MARK: - GNSS Satellites (0 to 30)
+
+    private func gnssIndicator(opensDetail: Bool) -> some View {
+        ThermometerIndicator(
+            fillFraction: gnssFill,
+            fillColor: gnssColor,
+            label: "GNSS",
+            valueText: gnssText,
+            opensDetail: opensDetail
+        )
+    }
 
     private var gnssText: String {
         return "\(telemetry.num_sats)"
@@ -4286,6 +4360,13 @@ struct ThermometerIndicator: View {
     let fillColor: Color
     let label: String
     let valueText: String
+    /// When set, the value is never drawn narrower than this text would be,
+    /// so a value that gains a digit doesn't widen the column (and, the row
+    /// being centred, move the bars beside it).
+    var minWidthText: String? = nil
+    /// A tap opens a page with more (the GNSS bar on a direct link): a small
+    /// chevron beside the label says so.
+    var opensDetail: Bool = false
 
     private let barWidth: CGFloat = 22
     private let barHeight: CGFloat = 100
@@ -4310,15 +4391,29 @@ struct ThermometerIndicator: View {
             }
             .frame(width: barWidth, height: barHeight)
 
-            // Value
-            Text(valueText)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundColor(.primary)
+            // Value, over a hidden copy of minWidthText that holds the width
+            ZStack {
+                if let minWidthText {
+                    Text(minWidthText)
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+                Text(valueText)
+                    .foregroundColor(.primary)
+            }
+            .font(.system(.caption, design: .monospaced))
 
             // Label
-            Text(label)
-                .font(.caption2)
-                .foregroundColor(.secondary)
+            HStack(spacing: 2) {
+                Text(label)
+                if opensDetail {
+                    Image(systemName: "chevron.right")
+                        .imageScale(.small)
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.caption2)
+            .foregroundColor(.secondary)
         }
     }
 }

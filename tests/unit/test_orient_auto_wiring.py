@@ -41,15 +41,15 @@ def test_the_old_angles_are_gone():
 
 
 def test_the_window_decides_through_the_policy():
-    body = block_after(code(), "static void handleOrientationEstimate(const float up_rocket[3]) {")
+    body = block_after(code(), "static bool handleOrientationEstimate(const float up_rocket[3]) {")
     assert "if (off_deg > OrientAuto::kSnapDeg && (now_ms - last_warn_ms) > 10000U)" in body, "the MANUAL warning"
     decide = ("const bool active_exact = b2r_active_mode == ORIENT_MODE_AUTO_EXACT; "
               "const OrientAuto::Decision decision = OrientAuto::decide( off_deg, residual_deg, "
               "code == b2r_active_code && !active_exact, active_exact); "
-              "if (decision == OrientAuto::Decision::Keep) return;")
+              "if (decision == OrientAuto::Decision::Keep) return false;")
     assert body.count(decide) == 1
     assert ("if (decision == OrientAuto::Decision::Snap) { orientCodeToMatrix(code, R); mode = ORIENT_MODE_AUTO_SNAP; } "
-            "else { if (!orientMatrixFromNoseVector(n_board, R)) return; mode = ORIENT_MODE_AUTO_EXACT;") in body
+            "else { if (!orientMatrixFromNoseVector(n_board, R)) return false; mode = ORIENT_MODE_AUTO_EXACT;") in body
     # no angle decided here on its own
     assert not re.search(r"(off_deg|residual_deg) <=", body)
     # the residual is taken before the decision, from the board frame

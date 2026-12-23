@@ -11,7 +11,6 @@
     {"product": "tinker-mantis", "board": "v9",  "fc_board": "v9"},
     {"product": "tinker-mantis", "board": "v10", "fc_board": "v10"},
     {"product": "tinker-mantis", "board": "v11", "fc_board": "v10"},
-    {"product": "tinker-beetle", "board": "m2",  "fc_board": "m2"},
     {"product": "tinker-beetle", "board": "m3",  "fc_board": "m2"}
   ]
 }

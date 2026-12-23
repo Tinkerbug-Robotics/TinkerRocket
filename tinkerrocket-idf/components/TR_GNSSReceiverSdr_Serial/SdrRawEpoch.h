@@ -29,6 +29,35 @@
 // has to say so, ReceiverProfile.h sdrDevProfile). QZSS and anything else is
 // left out, as Lc86RawEpoch.h leaves it.
 //
+// And the L5 band's, where the board sends them: MSM signal 23 of each system
+// (GPS L5 Q, Galileo E5a Q, the BeiDou B2a pilot), handed over as band 1
+// (RawMeas.h kBandL5) after every L1-band cell, in the room those leave.
+// As they come (Config::l5_rates false) with the C/N0 and the lock time
+// alone: no pseudorange, no phase, no Doppler. That is what the app's GNSS
+// page shows of a band (the flight computer's gnss_sat_from_raw.h builds a
+// record a band from the epoch) and nothing the raw-GNSS filter takes: its
+// builder passes over a signal with no pseudorange, a mark finds nothing in
+// such a cell to leave out, and the Doppler means take only cells with a
+// Doppler. The filter's input is the L1 band's, cell for cell as it was
+// without them.
+//
+// With Config::l5_rates (the image's TR_RAW_SDR_L5, on since 2026-12-19;
+// tools/raw_replay's --sdr-l5, off unless asked) an L5-band cell brings its
+// Doppler as well, and its pseudorange for the transmit time that Doppler is
+// built at -- the
+// receiver profile keeps the L5 band's code itself out of the filter
+// (ReceiverProfile.h sdrDevProfile, pr_fused false). No phase. Three rules:
+//   - A mark names a satellite and no band, so it takes out of the L5-band
+//     cell what it takes out of the L1-band one.
+//   - kMarkNew is the L1-band signal's. An L5-band cell starts on its own,
+//     later, and its own lock time says how new it is: it brings a Doppler
+//     once that reaches Config::l5_min_lock_ms, and nothing measured before.
+//   - Its Doppler's mean is its own (SdrDopplerMean keeps a window a
+//     satellite and band), under the L5 band's own C/N0 floor. Whether a grid
+//     epoch goes with means or as it came the L1 band's Dopplers decide
+//     alone, as they did without the L5 band's, and those follow.
+// So every L1-band cell is handed over the same with the switch on as off.
+//
 // The Dopplers between the fused epochs (SdrDopplerMean, below; off unless
 // Config::mean asks): the board measures every 10 ms and the filter fuses
 // every 100, so nine of every ten epochs' Dopplers would never reach it. Each
@@ -40,8 +69,9 @@
 // at the window's middle (RawGnssEKFParams::rr_pair_lag_s, half the window's
 // span: 45 ms at 10 of 10 ms; ReceiverProfileApply.h sdrDopplerMeanLag).
 //
-// Everything the assembler keeps is a member (two epochs and one MSM7's cells,
-// ~7 kB): the driver holds it off its poll task's stack.
+// Everything the assembler keeps is a member (two epochs, one MSM7's cells and
+// an epoch's L5-band cells, ~8.2 kB): the driver holds it off its poll task's
+// stack.
 #ifndef SDR_RAW_EPOCH_H
 #define SDR_RAW_EPOCH_H
 
@@ -57,6 +87,10 @@ namespace sdr_rtcm
 {
 
 static constexpr double kC = 299792458.0;
+
+// The L5 band's signal in an MSM (RTCM 10403.3's signal masks): 23 is GPS
+// L5 Q, Galileo E5a Q and the BeiDou B2a pilot, all on 1176.45 MHz.
+static constexpr uint8_t kMsmSigL5 = 23;
 
 // An epoch made whole by its 4001 sub-type 1.
 struct SdrEpoch
@@ -102,18 +136,27 @@ struct SdrEpoch
 // otherwise the epoch goes as it came, every Doppler at the epoch's instant.
 // The clock's steps move no Doppler (only the code and carrier step), so a
 // window across one is whole.
+//
+// An L5-band cell's Doppler (band 1: SdrEpochAssembler::Config::l5_rates) has
+// a window of its own, by the same rules under its band's floor, and no say
+// in how the epoch goes: the counts and the half above are the L1 band's. In
+// an epoch that goes with means it takes its mean or is dropped; in one that
+// goes as it came it goes as it came.
 struct SdrDopplerMeanConfig
 {
     uint32_t n = 0;                             // epochs a mean takes: the fused period over the board's (0, 1: off)
     uint32_t period_ms = 10;                    // the board's epochs this far apart (its measurement mode's)
     double   max_step_mps = 5.0;                // consecutive Dopplers at most this far apart
     float    cn0_min[GNSS_SYS_COUNT] = {};      // dB-Hz by gnss_sys_t: the profile's cn0_min_rr, at every epoch
+    float    cn0_min_l5[GNSS_SYS_COUNT] = {};   //   and its L5-band signal's (sig_l5), for a band 1 cell's Doppler
 };
 
 // Counts since the assembler started: grid epochs handed over with means or
 // as they came (and why), then their usable Dopplers, averaged, left at their
 // epoch's instant with it, or dropped from an epoch of means by the first rule
-// each one failed. dopplers = means + alone_epoch + the three drops.
+// each one failed. dopplers = means + alone_epoch + the three drops. The L5
+// band's Dopplers are counted apart: l5_dopplers = l5_means + l5_alone +
+// l5_dropped.
 struct SdrDopplerMeanStats
 {
     uint32_t epochs = 0;          // grid epochs with a usable Doppler; handed over as they came:
@@ -127,6 +170,10 @@ struct SdrDopplerMeanStats
     uint32_t alone_step = 0;      //   dropped: two consecutive more than max_step_mps apart
     float    step_max_mps = 0.0f; // the largest step inside a window averaged
     float    spread_max_mps = 0.0f;   // the largest spread (max - min) of a window averaged
+    uint32_t l5_dopplers = 0;     // usable L5-band Dopplers in grid epochs
+    uint32_t l5_means = 0;        //   averaged, in an epoch that went with means
+    uint32_t l5_alone = 0;        //   left as they came, with their epoch
+    uint32_t l5_dropped = 0;      //   dropped from an epoch of means: no whole window of their own
 };
 
 class SdrDopplerMean
@@ -156,7 +203,7 @@ public:
             const gnss_raw::RawObs& o = e.obs[i];
             if (!usable(o))
                 continue;
-            Acc* a = find(o.sys, o.prn);
+            Acc* a = find(o);
             if (a == nullptr)
             {
                 if (nacc_ >= gnss_raw::RawEpoch::kMaxObs)
@@ -165,6 +212,7 @@ public:
                 *a = Acc{};
                 a->sys = o.sys;
                 a->prn = o.prn;
+                a->band = o.band;
                 a->lo = a->hi = static_cast<float>(o.rate_mps);
             }
             else
@@ -194,10 +242,11 @@ public:
     {
         if (!on())
             return 0;
-        int usable_n = 0;
+        // the L1 band's Dopplers decide how the epoch goes; the L5 band's follow (below)
+        int usable_n = 0, l5_n = 0;
         for (int i = 0; i < e.n; ++i)
             if (usable(e.obs[i]))
-                usable_n++;
+                (l5(e.obs[i]) ? l5_n : usable_n)++;
         int n = 0;
         if (usable_n > 0)
         {
@@ -211,7 +260,7 @@ public:
             else
             {
                 for (int i = 0; i < e.n; ++i)
-                    if (usable(e.obs[i]) && whyOf(e.obs[i]) == kOk)
+                    if (usable(e.obs[i]) && !l5(e.obs[i]) && whyOf(e.obs[i]) == kOk)
                         n++;
                 if (2 * n < usable_n)
                 {
@@ -224,9 +273,9 @@ public:
                     for (int i = 0; i < e.n; ++i)
                     {
                         gnss_raw::RawObs& o = e.obs[i];
-                        if (!usable(o))
+                        if (!usable(o) || l5(o))
                             continue;
-                        const Acc* a = find(o.sys, o.prn);
+                        const Acc* a = find(o);
                         switch (whyOf(o))
                         {
                         case kOk:
@@ -243,6 +292,30 @@ public:
                     }
                 }
             }
+        }
+        if (l5_n > 0)
+        {
+            st.l5_dopplers += static_cast<uint32_t>(l5_n);
+            if (n == 0)
+                st.l5_alone += static_cast<uint32_t>(l5_n);   // the epoch as it came, these with it
+            else
+                for (int i = 0; i < e.n; ++i)
+                {
+                    gnss_raw::RawObs& o = e.obs[i];
+                    if (!usable(o) || !l5(o))
+                        continue;
+                    if (whyOf(o) == kOk)
+                    {
+                        const Acc* a = find(o);
+                        o.rate_mps = a->sum / static_cast<double>(a->n);
+                        st.l5_means++;
+                    }
+                    else
+                    {
+                        o.has_rate = false;   // an epoch of means takes no Doppler at its own instant
+                        st.l5_dropped++;
+                    }
+                }
         }
         restart();
         return n;
@@ -262,6 +335,7 @@ private:
     struct Acc
     {
         uint8_t  sys = 0, prn = 0;
+        uint8_t  band = gnss_raw::kBandL1;
         uint8_t  why = kOk;     // the first rule it failed in this window
         uint16_t n = 0;         // epochs it had a usable Doppler in
         uint32_t lock = 0;      // its last lock time
@@ -270,21 +344,23 @@ private:
         float    lo = 0.0f, hi = 0.0f;   // their range
         float    step_max = 0.0f;
     };
+    static bool l5(const gnss_raw::RawObs& o) { return o.band == gnss_raw::kBandL5; }
     bool usable(const gnss_raw::RawObs& o) const
     {
         return o.has_rate && std::isfinite(o.rate_mps) &&
-               !(o.sys < GNSS_SYS_COUNT && o.cn0_dbhz < cfg_.cn0_min[o.sys]);
+               !(o.sys < GNSS_SYS_COUNT && o.cn0_dbhz < (l5(o) ? cfg_.cn0_min_l5[o.sys] : cfg_.cn0_min[o.sys]));
     }
-    Acc* find(uint8_t sys, uint8_t prn)
+    // a satellite's window, one a band
+    Acc* find(const gnss_raw::RawObs& o)
     {
         for (int i = 0; i < nacc_; ++i)
-            if (acc_[i].sys == sys && acc_[i].prn == prn)
+            if (acc_[i].sys == o.sys && acc_[i].prn == o.prn && acc_[i].band == o.band)
                 return &acc_[i];
         return nullptr;
     }
     uint8_t whyOf(const gnss_raw::RawObs& o)
     {
-        const Acc* a = find(o.sys, o.prn);
+        const Acc* a = find(o);
         if (a == nullptr || a->n != epochs_)
             return kMissing;
         return a->why;
@@ -309,6 +385,10 @@ public:
         bool drop_new_marked = true;   // kMarkNew: the pseudorange, phase and Doppler left out
         bool restore_steps = true;     // the step sum put back (see the top); false: the board's ranges as sent
         SdrDopplerMeanConfig mean;     // the Dopplers between the grid epochs averaged in (n 0: off)
+        bool l5_rates = false;         // an L5-band cell's Doppler handed over too, with its pseudorange for that
+                                       //   Doppler's transmit time (see the top); false: its C/N0 and lock time alone
+        uint32_t l5_min_lock_ms = 5000;   //   and only once the cell's own lock time is this (as a kMarkNew
+                                          //   holds back an L1-band signal's first seconds)
     };
     struct Counts
     {
@@ -319,10 +399,14 @@ public:
         uint32_t lone_record = 0;      // records with no MSMs of their time
         uint32_t short_epochs = 0;     // epochs with fewer cells than the record's observables
         uint32_t cells = 0;            // cells kept
+        uint32_t l5_cells = 0;         // L5-band cells kept beside them (their C/N0 and lock time alone)
         uint32_t other_signal = 0;     // cells of another signal or system, left out
         uint32_t marked_pr = 0;        // pseudoranges left out by a mark (every epoch, on the grid or not)
         uint32_t marked_rate = 0;      // Dopplers left out by a mark (the same)
-        uint32_t full = 0;             // cells past RawEpoch::kMaxObs
+        uint32_t full = 0;             // cells past RawEpoch::kMaxObs (the L5 band's first: they go in last)
+        uint32_t l5_rates = 0;         // L5-band cells handed over with their Doppler (Config::l5_rates; every epoch,
+                                       //   on the grid or not, and before the marks)
+        uint32_t l5_new = 0;           //   and held back: the cell's lock time under l5_min_lock_ms
     };
 
     SdrEpochAssembler() = default;
@@ -361,12 +445,20 @@ public:
         n_.epochs++;
         if (raw_cells_ < rec.nobs)
             n_.short_epochs++;
+        // the L5 band's cells, after every L1-band one. With their Dopplers
+        // (Config::l5_rates) before the marks and the window's note, which
+        // take from one what they take from an L1-band cell; without, after
+        // both: neither has anything to take from them
+        if (cfg_.l5_rates)
+            appendL5(ep_);
         // the board's marks, on every epoch: what they take out of one is
         // missing from a Doppler window too
         if (rec.has_tail)
             applyMarks(rec, ep_);
         const int64_t t_ms = static_cast<int64_t>(rec.week) * 604800000LL + rec.tow_ms;
         mean_.note(ep_, t_ms);
+        if (!cfg_.l5_rates)
+            appendL5(ep_);
         if (cfg_.fuse_period_ms != 0)
         {
             const int64_t k = static_cast<int64_t>(rec.week) * (604800000 / cfg_.fuse_period_ms) +
@@ -426,6 +518,45 @@ private:
         }
     }
 
+    // The epoch's L5-band cells into it as band 1, in the room the L1 band's
+    // left: what the app's GNSS page shows of one, and nothing measured --
+    // or, with Config::l5_rates, a settled cell's Doppler and the pseudorange
+    // that Doppler's transmit time is read from (both or neither: a Doppler
+    // with no pseudorange cannot be built).
+    void appendL5(gnss_raw::RawEpoch& e)
+    {
+        for (int i = 0; i < nl5_; i++)
+        {
+            if (e.n >= gnss_raw::RawEpoch::kMaxObs)
+            {
+                n_.full++;
+                continue;
+            }
+            gnss_raw::RawObs& o = e.obs[e.n++];
+            o = gnss_raw::RawObs();   // no pseudorange, phase or Doppler
+            o.sys = l5_[i].sys;
+            o.prn = l5_[i].prn;
+            o.band = gnss_raw::kBandL5;
+            o.cn0_dbhz = l5_[i].cn0_dbhz;
+            o.lock_ms = l5_[i].lock_ms;
+            n_.l5_cells++;
+            if (cfg_.l5_rates && l5_[i].has_pr && l5_[i].has_rate)
+            {
+                if (l5_[i].lock_ms < cfg_.l5_min_lock_ms)
+                {
+                    n_.l5_new++;
+                    continue;
+                }
+                o.has_pr = true;
+                o.pr_m = l5_[i].pr_m;
+                o.has_rate = true;
+                o.rate_mps = static_cast<double>(l5_[i].rate_mps);
+                n_.l5_rates++;
+            }
+        }
+        nl5_ = 0;
+    }
+
     void onMsm(const uint8_t* frame, size_t len)
     {
         n_.msm++;
@@ -448,6 +579,7 @@ private:
             tow_ms_ = h.gps_tow_ms;
             ep_ = gnss_raw::RawEpoch();
             raw_cells_ = 0;
+            nl5_ = 0;
         }
         for (size_t i = 0; i < h.n_cells && i < RTCM_MSM_CAP; i++)
         {
@@ -461,6 +593,25 @@ private:
                 case 2: sys = GNSS_SYS_GAL; want = 2; break;    // E1-C
                 case 3: sys = GNSS_SYS_BDS; want = 31; break;   // B1C pilot
                 default: n_.other_signal++; continue;
+            }
+            if (c.sig_id == kMsmSigL5)
+            {
+                // the L5 band's: kept until the record, to go in after every L1-band cell
+                if (nl5_ >= kL5Cap)
+                {
+                    n_.full++;
+                    continue;
+                }
+                L5Cell& l = l5_[nl5_++];
+                l.sys = sys;
+                l.prn = c.sv_id;
+                l.cn0_dbhz = c.cn0_dbhz;
+                l.lock_ms = c.lock_ms;
+                l.has_pr = std::isfinite(c.pseudorange_m);
+                l.pr_m = l.has_pr ? c.pseudorange_m : 0.0;
+                l.has_rate = std::isfinite(c.rate_mps);
+                l.rate_mps = l.has_rate ? c.rate_mps : 0.0f;
+                continue;
             }
             if (c.sig_id != want)
             {
@@ -491,6 +642,18 @@ private:
     // One MSM7 message's cells at most (RTCM's 64).
     static constexpr size_t RTCM_MSM_CAP = 64;
 
+    // An L5-band cell as kept from its MSM7 to its epoch's record.
+    struct L5Cell
+    {
+        uint8_t  sys = 0, prn = 0;
+        bool     has_pr = false, has_rate = false;
+        float    cn0_dbhz = 0.0f;
+        uint32_t lock_ms = 0;
+        float    rate_mps = 0.0f;   // its Doppler and pseudorange, for Config::l5_rates
+        double   pr_m = 0.0;
+    };
+    static constexpr int kL5Cap = gnss_raw::RawEpoch::kMaxObs;   // an epoch holds no more
+
     Config   cfg_;
     Counts   n_;
     bool     have_ = false;    // MSM cells of tow_ms_ collected, their record not yet come
@@ -499,6 +662,8 @@ private:
     int64_t  last_period_ = -1;   // the fused period the last epoch handed over fell in
     gnss_raw::RawEpoch ep_;
     rtcm3::MsmCell cells_[RTCM_MSM_CAP];   // one MSM7's (2 kB): a member, off the caller's stack
+    int      nl5_ = 0;         // the epoch's L5-band cells so far
+    L5Cell   l5_[kL5Cap];
     SdrDopplerMean mean_;
     SdrDopplerMeanStats mean_st_;
     WeekCarry week_carry_;   // #1722

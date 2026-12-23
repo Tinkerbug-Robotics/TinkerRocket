@@ -418,6 +418,135 @@ TEST(InertialVertical, RailedGyro_HoldsTheAttitude_ThenFails)
     }
 }
 
+// A vibration burst as Monarch's (BARC 2026-12-13): the gyro's nose-up axis
+// swings +1500 / -2700 dps sample to sample (a -600 dps mean the rocket never
+// turned at), and only every 8th sample reaches the rail.  `rail_via_accel`
+// reports that sample's rail on the high-g accelerometer instead.
+struct Burst
+{
+    float start_s = 0.0f;   // after ignition
+    float len_s = 0.2f;
+    int   rail_every = 8;
+    bool  rail_via_accel = false;
+};
+
+// Feeds the flight with `b` laid over it, launching 50 ms after ignition;
+// returns the worst pitch error (deg) from the end of the burst to apogee,
+// and leaves `iv` at apogee.
+float flyThroughBurst(InertialVertical& iv, const std::vector<Sample>& s, const Flight& fl, const Burst& b)
+{
+    const uint32_t t_ign = (uint32_t)std::llround(fl.pad_s * 1e6);
+    const uint32_t b0 = t_ign + (uint32_t)std::llround(b.start_s * 1e6);
+    const uint32_t b1 = b0 + (uint32_t)std::llround(b.len_s * 1e6);
+    const size_t ia = apogeeIndex(s, fl);
+    bool launched = false;
+    int k = 0;
+    float worst = 0.0f;
+    for (size_t i = 0; i <= ia; ++i)
+    {
+        Sample x = s[i];
+        bool g_rail = false, a_rail = false;
+        if (x.t_us >= b0 && x.t_us < b1)
+        {
+            if (k % b.rail_every == 0)
+            {
+                x.w[1] = 4100.0f;   // past a 4000 dps full scale
+                (b.rail_via_accel ? a_rail : g_rail) = true;
+            }
+            else
+                x.w[1] += (k % 2) ? 1500.0f : -2700.0f;
+            ++k;
+        }
+        iv.update(x.t_us, x.f, x.w, g_rail, a_rail);
+        if (!launched && x.t_us >= t_ign + 50000)
+        {
+            iv.launch(x.t_us);
+            launched = true;
+        }
+        if (iv.healthy() && x.t_us >= b1)
+            worst = std::fmax(worst, (float)(std::fabs(iv.pitchRad() - x.pitch) * 180.0 / kPi));
+    }
+    return worst;
+}
+
+TEST(InertialVertical, VibrationBurst_HoldsFromTheFirstRailToTheSettleAfterTheLast)
+{
+    Flight fl;
+    fl.end_s = 30.0f;
+    const auto s = fly(fl);
+    const size_t ia = apogeeIndex(s, fl);
+    Burst b;   // 200 ms from ignition, as Monarch's first
+    {
+        InertialVertical iv;
+        const float worst = flyThroughBurst(iv, s, fl, b);
+        ASSERT_TRUE(iv.healthy());
+        EXPECT_LT(worst, 1.0f) << "pitch error after the burst, deg";
+        EXPECT_NEAR(iv.vzUp(), s[ia].vz, 1.0f);
+    }
+    // Held over the railed samples only (the hold before 2026-12-18): the
+    // samples between took the burst's mean, and the pitch is far off.
+    {
+        InertialVertical iv;
+        iv.setShockSettle(0);
+        const float worst = flyThroughBurst(iv, s, fl, b);
+        ASSERT_TRUE(iv.healthy());
+        EXPECT_GT(worst, 30.0f);
+    }
+}
+
+TEST(InertialVertical, VibrationBurst_AHighGRailTripsTheHoldToo)
+{
+    Flight fl;
+    fl.end_s = 30.0f;
+    const auto s = fly(fl);
+    Burst b;
+    b.rail_via_accel = true;
+    InertialVertical iv;
+    const float worst = flyThroughBurst(iv, s, fl, b);
+    ASSERT_TRUE(iv.healthy());
+    EXPECT_LT(worst, 1.0f);
+}
+
+TEST(InertialVertical, VibrationBurst_MidBoost_TheGyroIsIntegratedAgainAfterTheSettle)
+{
+    // A burst 0.2 s after burnout (Monarch's second came at T+1.8 s, its
+    // burnout at 1.64), then the turn to apogee: a hold that never let go
+    // would freeze the pitch at the burst's; released, it follows the nose.
+    Flight fl;   // a ~1 km flight, as Monarch
+    fl.rail_deg = 75.0f;
+    fl.acc_g = 10.0f;
+    fl.burn_s = 1.6f;
+    fl.k = 2.0e-3f;
+    fl.end_s = 20.0f;
+    const auto s = fly(fl);
+    const size_t ia = apogeeIndex(s, fl);
+    Burst b;
+    b.start_s = 1.8f;
+    b.len_s = 0.3f;
+    const size_t i_end = (size_t)std::llround((fl.pad_s + b.start_s + b.len_s) * fl.rate_hz);
+    ASSERT_LT(i_end, ia);
+    EXPECT_GT((s[i_end].pitch - s[ia].pitch) * 180.0 / kPi, 20.0) << "the nose turns after the burst";
+    InertialVertical iv;
+    const float worst = flyThroughBurst(iv, s, fl, b);
+    ASSERT_TRUE(iv.healthy());
+    EXPECT_LT(worst, 1.0f);
+}
+
+TEST(InertialVertical, TheSettleDoesNotCountTowardTheRailLimit)
+{
+    // A rail every 40 ms for 1.2 s: the attitude is held the whole time, but
+    // only 30 railed samples (30 ms) count toward kMaxRailUs.
+    Flight fl;
+    fl.end_s = 5.0f;
+    const auto s = fly(fl);
+    Burst b;
+    b.len_s = 1.2f;
+    b.rail_every = 40;
+    InertialVertical iv;
+    flyThroughBurst(iv, s, fl, b);
+    EXPECT_TRUE(iv.healthy()) << iv.failReason();
+}
+
 TEST(InertialVertical, NonFiniteSampleInFlight_Fails)
 {
     Flight fl;

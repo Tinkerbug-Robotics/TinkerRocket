@@ -300,15 +300,15 @@ struct PyroTestView: View {
             }
         }
         .onChange(of: device.pyroTestRefusal) { refusal in
-            // Authoritative backstop: the OC refused an actual fire command
-            // (rail off at dispatch). The gates above should make this
-            // unreachable, but if a refusal does arrive mid-flow, abort
-            // through the SAFE path and say why.
+            // Authoritative backstop: the OC refused an actual fire command.
+            // The gates above catch a rail that is off, but not every reason
+            // is one the phone can see first (a pack too high for the board),
+            // so abort through the SAFE path and say why.
             guard let refusal, refusal.cmd == 36,
                   refusal.channel == UInt8(channel),
                   state == .countdown || state == .recording else { return }
             safeRocket()
-            errorMessage = "Rocket refused the fire — power is off"
+            errorMessage = PyroTestRefusal.fireRefusalText(reason: refusal.reason)
         }
         .onAppear {
             camera.configure()

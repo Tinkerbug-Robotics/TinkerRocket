@@ -6,7 +6,8 @@
 // ignition: a flight log of a short flight holds a handful, and a replay of
 // its raw measurements has to fetch the rest. So the latest payload of each
 // message and satellite the filter is handed (RTCM 1019 GPS, 1042 BeiDou,
-// 1046 Galileo; any other kept the same way) is kept here, and the pad
+// 1046 Galileo, and the gnss-sdr-dev board's 4001 sub-type 9 with a BeiDou
+// ephemeris's B-CNAV1 rates; any other kept the same way) is kept here, and the pad
 // context (RawGnssShadow::takePadContext) writes each back as a whole RTCM3
 // frame -- the same bytes the receiver framed -- in PAD_CONTEXT_MSG records
 // (PCX_EPH).

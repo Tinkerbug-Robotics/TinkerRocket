@@ -1,11 +1,11 @@
 # sdkconfig overlay applied ONLY to -DTR_BOARD_M2=1 builds (the Tinker-Beetle
-# V2 and V3) and -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 builds (the Tinker-Mantis
+# V3) and -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 builds (the Tinker-Mantis
 # V11, #1595), on top of sdkconfig.defaults and sdkconfig.defaults.v9. Selected
 # by the project CMakeLists, not by the build-dir name. The Mantis V9 and V10
 # never take it: their out computers boot from a 16 MB U13.
 #
 # It sets the one thing sdkconfig.defaults cannot share with this board: the
-# boot flash. The V2's out computer is an ESP32-S3FH4R2, which boots from the
+# boot flash. The Beetle's out computer is an ESP32-S3FH4R2, which boots from the
 # 4 MB of flash in its package; the external NOR every other board carries is
 # gone. The base declares 8 MB because partitions.csv ends at 6.14 MB, and on a
 # 4 MB part that is the FATAL direction: the bootloader finds less flash than

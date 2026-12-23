@@ -65,3 +65,26 @@ def test_the_profile_the_beetle_v2_flies_builds_lite():
     assert px and "applyMosaicFlightProfile(p);" in px.group(1)
     mosaic = re.search(r"inline void applyMosaicFlightProfile\([^)]*\)\s*\{(.*?)\n\}", text, flags=re.S)
     assert mosaic and re.search(r"p\.build_lite\s*=\s*true;", mosaic.group(1))
+
+
+def test_the_epoch_units_the_beetle_v3_never_runs_are_in_flash():
+    # by their mangled names, which ldgen matches as text: a changed name,
+    # parameter or class leaves the entry matching nothing, and 3.5 KB of the
+    # internal RAM the filter's start needs gone with no message
+    m = mapping(read(FRAGMENT), "libTR_RawGnssEKF.a")
+    begin = "_ZN8gnss_raw10RawGnssEKFIfE14beginGnssRawAsILb0EEEbPKNS_7RawMeasEidRNS_12RawGnssStatsE"
+    part = "_ZN8gnss_raw10RawGnssEKFIfE19updateGnssRawPartAsILb0EEEvPKNS_7RawMeasEiidRNS_12RawGnssStatsE"
+    assert m.get("TR_RawGnssEKF:" + begin) == "default"
+    assert m.get("TR_RawGnssEKF:" + part) == "default"
+    # on the Beetle's chip alone: a P4 bench image with share_los off runs them
+    assert re.search(r"^    if IDF_TARGET_ESP32S3 = y:\n        TR_RawGnssEKF:%s \(default\)\n        TR_RawGnssEKF:%s "
+                     r"\(default\)\n(?!        )" % (begin, part), read(FRAGMENT), flags=re.M)
+    # what those names encode, as declared
+    text = read(os.path.join(ROOT, "tinkerrocket-idf", "components", "TR_RawGnssEKF", "TR_RawGnssEKF.h"))
+    squeezed = re.sub(r"\s+", " ", text)
+    assert ("template <bool kShare> bool beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGnssStats& st);"
+            in squeezed)
+    assert ("template <bool kShare> void updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double age_s, "
+            "RawGnssStats& st);" in squeezed)
+    assert re.search(r"^namespace gnss_raw\b", text, flags=re.M)
+    assert re.search(r"template <typename \w+>\s*class RawGnssEKF\b", text)

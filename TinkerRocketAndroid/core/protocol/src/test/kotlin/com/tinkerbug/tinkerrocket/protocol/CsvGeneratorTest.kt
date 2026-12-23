@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -301,6 +302,39 @@ class CsvGeneratorTest {
         val row = fields(dataRows(csv)[0])
         assertEquals("100000.00", row[colPressure])
         assertEquals("0.00", row[colPressureAlt])
+    }
+
+    @Test
+    fun `summary max altitude leaves out the ignition and the charge pulse`() {
+        // 50 Hz barometer. The pad is 100000 Pa; the motor pulls it to 96000
+        // for the 40 ms before the launch flag at 3 s. The climb tops out at
+        // 93000 Pa at 10 s; the deployment flag rises at 10.5 s and the
+        // charge reads 2000 Pa low from 10.54 s to 11.5 s (BaroApogee).
+        val frames = ArrayList<ByteArray>()
+        for (i in 0..750) {
+            val t = i * 20_000L
+            var pa = when {
+                t < 3_000_000L -> 100_000.0
+                t <= 10_000_000L -> 100_000.0 - 1_000.0 * (t - 3_000_000L) / 1e6
+                else -> 93_000.0 + 200.0 * (t - 10_000_000L) / 1e6
+            }
+            if (t in 2_960_000L until 3_000_000L) pa = 96_000.0
+            if (t in 10_540_000L..11_500_000L) pa -= 2_000.0
+            frames.add(baroPa(t, pa.toLong()))
+            if (i % 5 == 0) {
+                frames.add(
+                    nonSensor(
+                        t = t,
+                        flags = if (t >= 3_000_000L) launchBit else 0,
+                        apogeeFlags = if (t >= 10_500_000L) 0x80 else 0,
+                    ),
+                )
+                frames.add(imuMini(t))
+            }
+        }
+        val (_, summary) = CsvGenerator().writeCsv(log(*frames.toTypedArray()))
+        val top = BaroApogee.altitude(93_000.0, 100_000.0)
+        assertEquals(top, assertNotNull(summary.maxAltitudeM), 1.0)
     }
 
     // ------------------------------------------------------------------

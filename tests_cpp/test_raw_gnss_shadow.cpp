@@ -374,9 +374,12 @@ TEST(RawGnssShadow, TakesTheWholeStateFromThePadUntilItHasAFixOfItsOwn)
     EXPECT_GE(sh.stats().resyncs, 1u);
     // taken whole (no fix of its own yet): 1,410 m, not the 1,400 it started at
     // (the level IMU this test feeds disagrees with the nose-up attitude
-    // taken with it, so the height wanders a few cm after the resync)
+    // taken with it, so the height wanders a few cm after the resync, and
+    // the levelling turns the attitude toward it: 0.2 deg in the 0.6 s (this
+    // component by 1.5e-3), where to 2026-12-14 it booked the difference
+    // to the accelerometer's bias and turned it 0.03 (1.8e-4))
     EXPECT_NEAR(sh.filter().lla()[2], 1410.0, 0.5);
-    EXPECT_NEAR(sh.filter().quat()[2], 0.70710678f, 1e-3f);
+    EXPECT_NEAR(sh.filter().quat()[2], 0.70710678f, 2e-3f);
     // in flight nothing is taken
     seed.lla[2] = 1500.0;
     seed.time_us = static_cast<uint32_t>(kT0 + 1100000);
@@ -1717,7 +1720,8 @@ TEST(RawGnssShadow, WithNoMagnetometerThePadLevellingKeepsTheHeadingUnknown)
         sig[free] = headingSigmaDeg(sh);
         err[free] = headingErrDeg(sh, pad.q_true);
         // the tilt learned either way: from p0_att's 40 deg to what a still
-        // pad can tell from an accelerometer bias of p0_abias's 0.1 g (#1626 K1)
+        // pad can tell from an accelerometer bias of p0_abias (#1626 K1: 0.6
+        // deg with its 0.1 m/s^2, 5.7 with the 0.1 g before 2026-12-14)
         float s[3];
         sh.filter().attSigmaNed(s);
         EXPECT_LT(s[0] * 180.0 / kPi, 6.0) << free;
@@ -3012,6 +3016,36 @@ TEST(EphemerisFrames, EachComesBackAsTheFrameTheReceiverSent)
     EXPECT_EQ(parser.rtcmEphFrames(), static_cast<uint32_t>(kGoldenRmEphN));
 }
 
+TEST(EphemerisFrames, ABeidouEphemerissRatesAreKeptBesideItBySatellite)
+{
+    // The gnss-sdr-dev board's 4001 sub-type 9 (12 bits of number, 4 of sub-type, then the PRN's 6): each
+    // satellite's latest, apart from its 1042 and from the next satellite's.
+    auto rates = [](uint8_t prn, uint8_t fill) {
+        std::vector<uint8_t> p(14, fill);
+        p[0] = 0xFA;                                   // 4001 = 0xFA1
+        p[1] = 0x19;                                   //   ... sub-type 9
+        p[2] = static_cast<uint8_t>((prn << 2) | (fill & 0x03));
+        return p;
+    };
+    gnss_raw::EphemerisFrames ef;
+    uint8_t out[PCX_EPH_MAX_FRAME];
+    auto e27 = ephPayload(1042, 27, 64);
+    const auto r27 = rates(27, 0x11), r27b = rates(27, 0x22), r28 = rates(28, 0x33), r43 = rates(43, 0x44);
+    ASSERT_TRUE(ef.add(e27.data(), e27.size()));
+    ASSERT_TRUE(ef.add(r27.data(), r27.size()));
+    ASSERT_TRUE(ef.add(r28.data(), r28.size()));
+    ASSERT_TRUE(ef.add(r43.data(), r43.size()));       // (27 and 43 share the PRN's low 4 bits)
+    EXPECT_EQ(ef.count(), 4);
+    ASSERT_TRUE(ef.add(r27b.data(), r27b.size()));     // C27's again: in its place
+    ASSERT_EQ(ef.count(), 4);
+    ASSERT_EQ(ef.frame(0, out, sizeof(out)), 70u);     // the 1042 still there
+    ASSERT_EQ(ef.frame(1, out, sizeof(out)), 20u);
+    EXPECT_TRUE(std::equal(r27b.begin(), r27b.end(), out + 3));
+    ASSERT_EQ(ef.frame(2, out, sizeof(out)), 20u);
+    EXPECT_TRUE(std::equal(r28.begin(), r28.end(), out + 3));
+    EXPECT_EQ(gnss_raw::EphemerisFrames::crc24q(out, 17), rtcm3::crc24q(out, 17));
+}
+
 TEST(EphemerisFrames, KeepsEachSatellitesLatestAndDropsTheOldestWhenFull)
 {
     gnss_raw::EphemerisFrames ef;
@@ -3702,6 +3736,32 @@ TEST(RawGnssShadow, BuiltInAGnssTaskItKeepsTheEphemeridesForThePadContextOnly)
     sh.padStatus(ps);
     EXPECT_EQ(ps.tracked, 12);
     EXPECT_EQ(ps.no_eph, 3);
+    EXPECT_EQ(ps.iono_from_rx, 0);   // no set yet
+}
+
+TEST(RawGnssShadow, ThePadStatusSaysWhoseIonosphereIsInUse)
+{
+    // The GNSS task hands the filter the set its rule chose, marked with its
+    // source: the 0xD0 names the stored (app) set's day, so once the
+    // receiver's own wins the app must not pair that day with this set's age
+    // (PCS_IONO_RX).
+    RawGnssShadow::Config cfg;
+    cfg.external_build = true;
+    RawGnssShadow sh(cfg);
+    gnss_raw::ShadowPadStatus ps;
+    gnss_raw::ShadowIono app = goldenIono(kGoldenDay - 43);
+    sh.setIono(app);
+    sh.padStatus(ps);
+    EXPECT_EQ(ps.iono_from_rx, 0);
+    gnss_raw::ShadowIono rx = goldenIono(kGoldenDay);
+    rx.raw[0] = 15;
+    rx.from_rx = 1;
+    sh.setIono(rx);
+    sh.padStatus(ps);
+    EXPECT_EQ(ps.iono_from_rx, 1);
+    sh.setIono(app);   // a later app set that wins (a newer day) clears it
+    sh.padStatus(ps);
+    EXPECT_EQ(ps.iono_from_rx, 0);
 }
 
 TEST(RawGnssShadow, ItsNavStateSaysWhetherItIsInFlight)
@@ -4249,20 +4309,35 @@ TEST(RawGnssShadow, TheHeadingFitLeavesAFilterThatIsNotLost)
     EXPECT_EQ(right.handed_at, -1);
     EXPECT_LT(std::fabs(gnss_raw::headingBetween(right.q_end, right.q_true)) * 180.0 / kPi, 2.0);
 
-    // Seeded 40 deg off, its GNSS turns it part of the way, its own 1-sigma
+    // Seeded 40 deg off, the filter's own GNSS turns it out in the boost: 0.06
+    // deg at the end, nothing handed over. (What the wrong heading puts into
+    // the velocity is the attitude's to answer for: the accelerometer's bias
+    // may take 0.1 m/s^2 of it, p0_abias.)
+    const BoostRun own = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 2.0, 0, 0.0);
+    EXPECT_EQ(own.st.heading_handoffs, 0u);
+    EXPECT_LT(std::fabs(gnss_raw::headingBetween(own.q_end, own.q_true)) * 180.0 / kPi, 1.0);
+
+    // The filter the hand-off is for is one that does not: here the one these
+    // flights were written with, its accelerometer bias free to 0.1 g (p0_abias
+    // to 2026-12-14) on a pad of 6 s, so the boost's sideways velocity error is
+    // booked to the bias. Its GNSS turns it part of the way, its own 1-sigma
     // still wide (30 deg at launch): never twice their 1-sigmas apart, it
     // stalls 22 deg off. Sure to 3 deg, the fit hands over, late but whole.
-    const BoostRun stalled = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 2.0, 0, 0.0);
+    const auto bias_free = [](RawGnssShadow::Config& c) { c.ekf.p0_abias = 0.981; };
+    const BoostRun stalled = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 2.0, 0, 0.0, 0.0,
+                                      RawGnssShadow::kGateHeading, 10.0, bias_free);
     EXPECT_EQ(stalled.st.heading_handoffs, 0u);
     EXPECT_GT(std::fabs(gnss_raw::headingBetween(stalled.q_end, stalled.q_true)) * 180.0 / kPi, 8.0);
-    const BoostRun sure = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 2.0, 0, 3.0);
+    const BoostRun sure = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 2.0, 0, 3.0, 0.0,
+                                   RawGnssShadow::kGateHeading, 10.0, bias_free);
     EXPECT_EQ(sure.st.heading_handoffs, 1u);
     ASSERT_GE(sure.handed_at, 0);
     EXPECT_LE(sure.recs[sure.handed_at].sigma_cdeg, 300);
     EXPECT_GT(std::fabs(sure.recs[sure.handed_at].filt_cdeg / 100.0), 8.0);
     EXPECT_LT(attErrDeg(sure.q_end, sure.q_true), 3.0);
     // and a looser apart takes the lost filter early
-    const BoostRun lost = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 1.0, 0, 0.0);
+    const BoostRun lost = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, 1.0, 0, 0.0, 0.0,
+                                   RawGnssShadow::kGateHeading, 10.0, bias_free);
     EXPECT_EQ(lost.st.heading_handoffs, 1u);
     ASSERT_GE(lost.handed_at, 0);
     EXPECT_LE(lost.recs[lost.handed_at].n, 4);
@@ -4447,7 +4522,9 @@ TEST(RawGnssShadow, TheApogeeCallEndsTheHeadingFitsHandOff)
     // hand over (on the 2026-10-24 RIM66 replays it claimed 8-10 deg for
     // headings 40-118 deg off), so the flight computer's apogee call ends it
     // for the flight, whichever threshold armed it. Called at T+0.5, before
-    // the fit is sure, it hands nothing over: the filter keeps its own.
+    // the fit is sure, it hands nothing over: the filter keeps its own, which
+    // its GNSS has turned from 40 deg off to 3.2 by the end and from 150 to
+    // 58 (a handed heading ends under 1).
     for (double err : {40.0, 150.0})
     {
         SCOPED_TRACE(err);
@@ -4457,7 +4534,7 @@ TEST(RawGnssShadow, TheApogeeCallEndsTheHeadingFitsHandOff)
         EXPECT_EQ(run.handed_at, -1);
         ASSERT_GE(run.recs.size(), 5u);
         EXPECT_TRUE(run.recs.back().flags & HFT_SOLVED);   // the fit still solves and logs
-        EXPECT_GT(std::fabs(gnss_raw::headingBetween(run.q_end, run.q_true)) * 180.0 / kPi, 4.0);
+        EXPECT_GT(std::fabs(gnss_raw::headingBetween(run.q_end, run.q_true)) * 180.0 / kPi, 2.0);
     }
     // and the older flights' hand-off at handoff_deg alike
     const BoostRun old = flyBoost(RawGnssShadow::kHeadingAct, 40.0, 0.0, 0.0, false, -1.0, -1, -1.0, 0.0,
@@ -4666,8 +4743,11 @@ TEST(RawGnssShadow, TheFullGateTakesThePadsTiltOutInTheBoost)
     // K1); the heading is right. In the boost the 10 g of thrust turns that
     // tilt into 1.7 m/s^2 the bias cannot make. With the full gate from
     // launch (kGateFullLaunch) GNSS takes it out: the boost's one epoch to
-    // 0.29 deg, the coast's epochs to 0.07. Through act's default gate, the
-    // heading's, it stays 0.97.
+    // 0.82 deg, the coast's epochs to 0.10. Through the heading's gate it
+    // stays 1.0. (The pad leaves the tilt 0.6 deg unsure, p0_abias's 0.1
+    // m/s^2 over g, as a pad of minutes does; with the 0.1 g before
+    // 2026-12-14 these 6 s left it 5.3 deg unsure, and the boost's one
+    // epoch took the tilt to 0.29.)
     const double by = kG * std::tan(1.0 * kPi / 180.0);
     const BoostRun hdg = flyBoost(RawGnssShadow::kHeadingAct, 0.0, by, 0.0, false, -1.0, -1, -1.0, 0.0,
                                   RawGnssShadow::kGateHeading);
@@ -4679,16 +4759,16 @@ TEST(RawGnssShadow, TheFullGateTakesThePadsTiltOutInTheBoost)
     EXPECT_NEAR(tiltErrDeg(hdg.q_burnout, hdg.q_true), h0, 0.02);
     EXPECT_NEAR(tiltErrDeg(hdg.q_end, hdg.q_true), h0, 0.02);
     const double f0 = tiltErrDeg(full.q_launch, full.q_true);
-    EXPECT_LT(tiltErrDeg(full.q_burnout, full.q_true), 0.5 * f0);
+    EXPECT_LT(tiltErrDeg(full.q_burnout, full.q_true), 0.9 * f0);
     EXPECT_LT(tiltErrDeg(full.q_end, full.q_true), 0.15 * f0);
     EXPECT_LT(attErrDeg(full.q_end, full.q_true), 0.5);
-    // Why the default is the heading's gate: with the heading 40 deg off (its
-    // own velocity error in the boost), the full gate puts some of it into
-    // the tilt -- 2 deg at burnout, 1.2 at the end -- where the heading's
-    // gate leaves the pad's 1.
+    // What the full gate costs: with the heading 40 deg off (its own
+    // velocity error in the boost), it puts some of that into the tilt --
+    // 1.55 deg at the end (0.65 at burnout; 2 and 1.2 with the 0.1 g
+    // before) -- where the heading's gate leaves the pad's 1.
     const BoostRun lost = flyBoost(RawGnssShadow::kHeadingAct, 40.0, by, 0.0, false, -1.0, -1, -1.0, 0.0,
                                    RawGnssShadow::kGateFullLaunch);
-    EXPECT_GT(tiltErrDeg(lost.q_burnout, lost.q_true), 1.5);
+    EXPECT_GT(tiltErrDeg(lost.q_end, lost.q_true), 1.3);
 }
 
 TEST(RawGnssShadow, ActLetsTheTiltGoToItsLaunchFloor)
@@ -5103,9 +5183,10 @@ ScreenRun flyScreen(const ScreenFlight& o)
         cfg.vert_release_mps = o.vrelease;
     cfg.meas.troposphere = false;
     // the accelerometer bias a long pad leaves (the bias's Gauss-Markov
-    // prior, 0.01 m/s^2, after minutes): 6 s from p0_abias's 0.1 g would
-    // leave the tilt 5.7 deg unsure, the boost's velocity 10 m/s, and the
-    // gate four times what it is on a real pad
+    // prior, 0.01 m/s^2, after minutes): 6 s from the 0.1 g p0_abias was
+    // when these were written (0.1 m/s^2 since 2026-12-14) would leave the
+    // tilt 5.7 deg unsure, the boost's velocity 10 m/s, and the gate four
+    // times what it is on a real pad
     cfg.ekf.p0_abias = 0.02;
     cfg.ekf.rr_median_order = o.rr_median_order;
     RawGnssShadow sh(cfg);
@@ -6926,9 +7007,12 @@ TEST(RawGnssShadow, TheRestoreHoldWaitsForATrustedSpeed)
 // #1769: the same reboot with GNSS never back. On the barometer alone the
 // horizontal velocity stays the restore's 20 m/s unsure, and grows: the fins
 // hold neutral to the end. That is the worst-axis test's choice, not the
-// vertical's: here the barometer has the climb rate right again (under 1 m/s
-// off) well before the vertical variance falls under the bound, which it
-// does only late in the coast, and a flight that is not straight up has a
+// vertical's: here the barometer has the climb rate right again (1.05 m/s
+// off 6 s after, 0.56 with the 0.1 g of accelerometer bias a restored filter
+// started with before 2026-12-14: the height moves the velocity as far as
+// that doubt says the IMU may be off) well before the vertical variance
+// falls under the bound, which it does only late in the coast, and a flight
+// that is not straight up has a
 // horizontal velocity the snapshot left as stale as its climb.
 TEST(RawGnssShadow, TheRestoreHoldHoldsOnTheBarometerAlone)
 {
@@ -6947,7 +7031,214 @@ TEST(RawGnssShadow, TheRestoreHoldHoldsOnTheBarometerAlone)
         EXPECT_GT(a.gain_hi_before_fix, 10.0) << names[rx];
         EXPECT_LT(a.release_s, 0.0) << names[rx];
         // what the vertical alone would have done: right from 6 s, trusted only late in the coast (past 10 s)
-        EXPECT_LT(a.vd_err_max_from_6s, 1.0) << names[rx];
+        EXPECT_LT(a.vd_err_max_from_6s, 1.5) << names[rx];
         EXPECT_GT(a.vert_trusted_s, 10.0) << names[rx];
     }
+}
+
+// ---- a pad calibration's gyro offsets, under the running filter (gyroOffsets) ----
+//
+// The gyro's zero-rate offsets change while the filter runs: every tick reads
+// lower by the step from then on. Given the change before its first tick, the
+// filter's bias moves by the step and its attitude is the one of the same pad
+// with no step; a filter started from a seed takes exactly the changes the
+// seed's bias had not.
+namespace
+{
+
+const float kGyroStep[3] = {0.0024f, -0.0049f, 0.0073f};   // rad/s: one, two and three offset counts
+const float kGyroBias[3] = {0.004f, 0.002f, -0.003f};
+
+ShadowSeed biasedSeed(int64_t t_us, const float wb[3])
+{
+    ShadowSeed s = padSeed(t_us);
+    for (int i = 0; i < 3; ++i)
+        s.gyro_bias[i] = wb[i];
+    s.gyro_bias_still = 1;
+    return s;
+}
+
+// still ticks at 200 Hz reading `gyro`, t0 (inclusive) to t1 (exclusive)
+void feedGyro(RawGnssShadow& sh, int64_t t0, int64_t t1, const float gyro[3])
+{
+    for (int64_t t = t0; t < t1; t += 5000)
+    {
+        ShadowImu s = still(t);
+        for (int i = 0; i < 3; ++i)
+            s.gyro[i] = gyro[i];
+        sh.onImu(s, t);
+    }
+}
+
+double quatAngleDeg(const RawGnssShadow& a, const RawGnssShadow& b)
+{
+    double d = 0.0;
+    for (int i = 0; i < 4; ++i)
+        d += static_cast<double>(a.filter().quat()[i]) * b.filter().quat()[i];
+    return 2.0 * std::acos(std::min(1.0, std::fabs(d))) * 180.0 / kPi;
+}
+
+}  // namespace
+
+TEST(RawGnssShadow, ToldAGyroOffsetChangeItsBiasMovesAndItsAttitudeDoesNot)
+{
+    float after[3];
+    for (int i = 0; i < 3; ++i)
+        after[i] = kGyroBias[i] - kGyroStep[i];
+    const int64_t t_step = kT0 + 10000000, t_end = kT0 + 20000000;
+
+    RawGnssShadow flown(everyTick()), told(everyTick()), untold(everyTick());
+    for (RawGnssShadow* sh : {&flown, &told, &untold})
+    {
+        sh->onSeed(biasedSeed(kT0, kGyroBias));
+        feedGyro(*sh, kT0, t_step, kGyroBias);
+        ASSERT_TRUE(sh->running());
+    }
+    feedGyro(flown, t_step, t_end, kGyroBias);
+    told.gyroOffsets(1, kGyroStep);
+    feedGyro(told, t_step, t_end, after);
+    feedGyro(untold, t_step, t_end, after);
+    ASSERT_TRUE(told.running());
+    ASSERT_TRUE(untold.running());
+
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(told.filter().gyroBias()[i] - flown.filter().gyroBias()[i], -kGyroStep[i], 2e-6) << "axis " << i;
+    EXPECT_LT(quatAngleDeg(told, flown), 0.01);
+    // the test can see a change that is not handed over: 10 s of the step as a rate
+    EXPECT_GT(quatAngleDeg(untold, flown), 0.5);
+}
+
+TEST(RawGnssShadow, AFilterStartedFromALaterSeedDoesNotTakeTheChangeTwice)
+{
+    float after[3];
+    for (int i = 0; i < 3; ++i)
+        after[i] = kGyroBias[i] - kGyroStep[i];
+    // the pad as it would be had the offsets always been the new ones
+    RawGnssShadow ref(everyTick());
+    ref.onSeed(biasedSeed(kT0, after));
+    feedGyro(ref, kT0, kT0 + 5000000, after);
+    ASSERT_TRUE(ref.running());
+
+    // the change, then a seed made after it (its bias in the new offsets' terms)
+    RawGnssShadow sh(everyTick());
+    sh.gyroOffsets(1, kGyroStep);
+    ShadowSeed s = biasedSeed(kT0, after);
+    s.gyro_shift_n = 1;
+    for (int i = 0; i < 3; ++i)
+        s.gyro_shift_total[i] = kGyroStep[i];
+    sh.onSeed(s);
+    feedGyro(sh, kT0, kT0 + 5000000, after);
+    ASSERT_TRUE(sh.running());
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(sh.filter().gyroBias()[i], ref.filter().gyroBias()[i], 1e-7) << "axis " << i;
+    EXPECT_LT(quatAngleDeg(sh, ref), 1e-4);
+}
+
+TEST(RawGnssShadow, AFilterStartedFromAnOlderSeedTakesTheChange)
+{
+    float after[3];
+    for (int i = 0; i < 3; ++i)
+        after[i] = kGyroBias[i] - kGyroStep[i];
+    RawGnssShadow ref(everyTick());
+    ref.onSeed(biasedSeed(kT0, after));
+    feedGyro(ref, kT0, kT0 + 5000000, after);
+    ASSERT_TRUE(ref.running());
+
+    // the seed was made before the change; the filter starts from it after
+    RawGnssShadow sh(everyTick());
+    sh.onSeed(biasedSeed(kT0, kGyroBias));
+    sh.gyroOffsets(1, kGyroStep);
+    feedGyro(sh, kT0, kT0 + 5000000, after);
+    ASSERT_TRUE(sh.running());
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(sh.filter().gyroBias()[i], ref.filter().gyroBias()[i], 2e-6) << "axis " << i;
+    EXPECT_LT(quatAngleDeg(sh, ref), 0.01);
+}
+
+TEST(RawGnssShadow, TwoGyroOffsetChangesAddUp)
+{
+    float mid[3], after[3], total[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        mid[i] = kGyroBias[i] - kGyroStep[i];
+        total[i] = kGyroStep[i] + 0.5f * kGyroStep[i];
+        after[i] = kGyroBias[i] - total[i];
+    }
+    RawGnssShadow flown(everyTick()), sh(everyTick());
+    for (RawGnssShadow* p : {&flown, &sh})
+    {
+        p->onSeed(biasedSeed(kT0, kGyroBias));
+        feedGyro(*p, kT0, kT0 + 4000000, kGyroBias);
+    }
+    feedGyro(flown, kT0 + 4000000, kT0 + 12000000, kGyroBias);
+    sh.gyroOffsets(1, kGyroStep);
+    feedGyro(sh, kT0 + 4000000, kT0 + 8000000, mid);
+    sh.gyroOffsets(2, total);
+    feedGyro(sh, kT0 + 8000000, kT0 + 12000000, after);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(sh.filter().gyroBias()[i] - flown.filter().gyroBias()[i], -total[i], 3e-6) << "axis " << i;
+    EXPECT_LT(quatAngleDeg(sh, flown), 0.01);
+}
+
+// The GNSS page's Navigation Filter section (navStatus): not running, all
+// zero and no residuals; running through the golden epochs, the last epoch's
+// counts as its log record has them, a residual RMS for each kind it fused,
+// and the state's 1-sigmas.
+TEST(RawGnssShadow, TheNavStatusSaysWhatTheLastEpochFusedAndHowWellItAgreed)
+{
+    RawGnssShadow::Config cfg = goldenStill();
+    cfg.primary = true;
+    cfg.min_step_s = 0.01;
+    RawGnssShadow sh(cfg);
+    RawNavStatusData ns;
+    sh.navStatus(ns);
+    EXPECT_EQ(ns.flags, 0);
+    EXPECT_EQ(ns.used_pr, 0);
+    EXPECT_EQ(ns.pr_resid_cm, RNS_NO_RESID);
+    EXPECT_EQ(ns.rr_resid_mmps, RNS_NO_RESID);
+
+    std::vector<TimedRawEpoch> epochs = goldenEpochs();
+    g_fake_us = 0;
+    sh.setClock(fakeClock);
+    for (int i = 0; i < kGoldenRmEphN; ++i)
+        sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
+    sh.onSeed(goldenSeed(kT0, false));
+    feedStill(sh, kT0, kT0 + 1000000);
+    ASSERT_TRUE(sh.running());
+    sh.navStatus(ns);
+    EXPECT_EQ(ns.flags & RNS_RUNNING, RNS_RUNNING);
+    EXPECT_EQ(ns.flags & RNS_AIDED, 0) << "no epoch yet";
+    int64_t t = kT0 + 1000000;
+    for (const TimedRawEpoch& e : epochs)
+    {
+        feedStill(sh, t, e.mcu_us + 20000);
+        t = e.mcu_us + 20000;
+        sh.onEpoch(e);
+    }
+    feedStill(sh, t, t + 100000);
+    ASSERT_GE(sh.stats().epochs_applied, 1u);
+    sh.navStatus(ns);
+    EXPECT_EQ(ns.flags & RNS_AIDED, RNS_AIDED);
+    const gnss_raw::RawGnssStats& last = sh.stats().last;
+    EXPECT_EQ(ns.used_pr, last.used_pr);
+    EXPECT_EQ(ns.rejected_pr, last.rejected_pr);
+    EXPECT_EQ(ns.used_rr, last.used_rr);
+    EXPECT_EQ(ns.rejected_rr, last.rejected_rr);
+    ASSERT_GT(last.used_pr, 0);
+    EXPECT_NEAR(ns.pr_resid_cm, std::sqrt(last.pr_y2 / last.used_pr) * 100.0, 0.5);
+    if (last.used_rr > 0)
+        EXPECT_NEAR(ns.rr_resid_mmps, std::sqrt(last.rr_y2 / last.used_rr) * 1000.0, 0.5);
+    else
+        EXPECT_EQ(ns.rr_resid_mmps, RNS_NO_RESID);
+    double p2 = 0.0;
+    for (int i = 0; i < 3; ++i)
+        p2 += std::pow(static_cast<double>(sh.filter().sigma(gnss_raw::RawGnssEKF<float>::kPos + i)), 2);
+    EXPECT_NEAR(ns.pos_sigma_cm, std::sqrt(p2) * 100.0, 0.5);
+    EXPECT_GT(ns.vel_sigma_mmps, 0);
+    EXPECT_GT(ns.hdg_sigma_cdeg, 0);
+    std::printf("nav status: pr %u fused %u refused, rms %.2f m; rr %u fused %u refused, rms %.3f m/s; "
+                "pos %.2f m vel %.3f m/s hdg %.1f deg\n",
+                ns.used_pr, ns.rejected_pr, ns.pr_resid_cm / 100.0, ns.used_rr, ns.rejected_rr,
+                ns.rr_resid_mmps == RNS_NO_RESID ? -1.0 : ns.rr_resid_mmps / 1000.0, ns.pos_sigma_cm / 100.0,
+                ns.vel_sigma_mmps / 1000.0, ns.hdg_sigma_cdeg / 100.0);
 }

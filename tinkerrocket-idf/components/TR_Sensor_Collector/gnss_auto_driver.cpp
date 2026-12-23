@@ -675,9 +675,14 @@ void TR_GNSSAuto::setL5Carrier(bool on)
     if (px_ != nullptr) px().setL5Carrier(on);
 }
 
-void TR_GNSSAuto::setRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+void TR_GNSSAuto::setL5SlipHold(bool on)
 {
-    if (sdr_ != nullptr) sdr().setRawEpochConfig(period_ms, mean);
+    if (px_ != nullptr) px().setL5SlipHold(on);
+}
+
+void TR_GNSSAuto::setRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean, bool l5_rates)
+{
+    if (sdr_ != nullptr) sdr().setRawEpochConfig(period_ms, mean, l5_rates);
 }
 
 bool TR_GNSSAuto::setRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c)

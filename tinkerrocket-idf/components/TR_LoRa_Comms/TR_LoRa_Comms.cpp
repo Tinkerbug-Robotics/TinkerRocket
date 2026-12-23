@@ -132,7 +132,10 @@ bool TR_LoRa_Comms::begin(const Config& cfg, bool debug)
         return false;
     }
 
-    st = radio_->setFrequency(cfg.freq_mhz);
+    // A chip fresh out of reset: no band is known yet, so the first hop
+    // calibrates (LoRaImageCalPolicy.h).
+    image_cal_band_ = lora_image_cal::Band::None;
+    st = setFrequencyRadioLib(cfg.freq_mhz);
     if (st != RADIOLIB_ERR_NONE)
     {
         stats_.last_error = st;
@@ -618,6 +621,20 @@ void TR_LoRa_Comms::serviceTxWatchdog()
 // Runtime reconfiguration
 // ============================================================================
 
+// Every retune but the hop: RadioLib's setFrequency(), which recalibrates the
+// image on a jump of 20 MHz or more.  The band hopToFrequencyMHz() knows the
+// chip to be calibrated for survives it only while the radio stays inside
+// that band (LoRaImageCalPolicy.h); a failed call may have calibrated and
+// then not tuned, so it leaves nothing known.
+int16_t TR_LoRa_Comms::setFrequencyRadioLib(float freq_mhz)
+{
+    const int16_t st = radio_->setFrequency(freq_mhz);
+    image_cal_band_ = (st == RADIOLIB_ERR_NONE)
+        ? lora_image_cal::afterRadioLibRetune(image_cal_band_, freq_mhz)
+        : lora_image_cal::Band::None;
+    return st;
+}
+
 // #1128: a rollback step that fails is the worst case in this whole function —
 // the chip is then at neither the requested config nor the previous one, while
 // cfg_* reports the previous one. It cannot be repaired from here (that is what
@@ -719,7 +736,7 @@ bool TR_LoRa_Comms::reconfigure(float freq_mhz, uint8_t sf, float bw_khz, uint8_
     }
     steps_done = 2;
 
-    LORA_STALL_INSTR("reconfigure setFrequency", st = radio_->setFrequency(freq_mhz));
+    LORA_STALL_INSTR("reconfigure setFrequency", st = setFrequencyRadioLib(freq_mhz));
     if (st != RADIOLIB_ERR_NONE)
     {
         stats_.last_error = st;
@@ -789,7 +806,7 @@ rollback:
     // against old_bw — it was the live pair on entry.
     if (debug_) ESP_LOGW(TAG, "LoRa reconfigure rolling back %d steps", steps_done);
     if (steps_done >= 4) rollbackStep("setCodingRate", radio_->setCodingRate(old_cr));
-    if (steps_done >= 3) rollbackStep("setFrequency", radio_->setFrequency(old_freq));
+    if (steps_done >= 3) rollbackStep("setFrequency", setFrequencyRadioLib(old_freq));
     if (steps_done >= 1) rollbackStep("setBandwidth", radio_->setBandwidth(old_bw));
     if (steps_done >= 2) rollbackStep("setSpreadingFactor", radio_->setSpreadingFactor(old_sf));
     if (was_rx) (void)startReceive();   // #1146 item 2
@@ -880,9 +897,9 @@ bool TR_LoRa_Comms::hopToFrequencyMHz(float freq_mhz)
     // Mirror the established pattern from reconfigure() / startScan():
     // mark RX as exited *before* issuing any SPI to the radio.  Two
     // reasons:
-    //   1. RadioLib's setFrequency on SX126x is multi-step (standby →
-    //      calibrateImage → setRfFreq → setOutputPower).  Field testing
-    //      crashed inside ESP-IDF's spi_bus_lock_bg_exit (NULL deref on
+    //   1. A retune is more than one SPI transaction (the first hop
+    //      into a band: standby → calibrateImage → setRfFreq).  Field
+    //      testing crashed inside ESP-IDF's spi_bus_lock_bg_exit (NULL deref on
     //      lock->acquiring_dev — a TOCTOU race in the driver's
     //      ISR-completion path) when these bursts overlapped with
     //      DIO1-ISR-triggered rx_done_ handling.
@@ -894,8 +911,39 @@ bool TR_LoRa_Comms::hopToFrequencyMHz(float freq_mhz)
     rx_mode_ = false;
     rx_done_ = false;
 
-    int16_t st;
-    LORA_STALL_INSTR("hopToFrequency setFrequency", st = radio_->setFrequency(freq_mhz));
+    // Image calibration is per band, so only the first hop into a band pays
+    // for it (LoRaImageCalPolicy.h).  RadioLib's own setFrequency() would
+    // redo it on every jump of 20 MHz or more: one hop in twenty across
+    // 902-928 MHz, each time with the bytes the chip already has.
+    const lora_image_cal::HopAction cal = lora_image_cal::hopAction(image_cal_band_, freq_mhz);
+    int16_t st = RADIOLIB_ERR_NONE;
+    if (cal == lora_image_cal::HopAction::RadioLibRule)
+    {
+        // Outside RadioLib's band table: its rule, as before.
+        LORA_STALL_INSTR("hopToFrequency setFrequency", st = setFrequencyRadioLib(freq_mhz));
+    }
+    else
+    {
+        if (cal == lora_image_cal::HopAction::CalibrateFirst)
+        {
+            // From standby, the state begin() calibrates in: a hop can arrive
+            // with the chip still receiving.  The startReceive() below brings
+            // a receiver back, as after every retune.
+            image_cal_band_ = lora_image_cal::Band::None;   // until it has succeeded
+            LORA_STALL_INSTR("hopToFrequency standby", st = radio_->standby());
+            if (st == RADIOLIB_ERR_NONE)
+            {
+                LORA_STALL_INSTR("hopToFrequency calibrateImage",
+                                 st = radio_->calibrateImage(freq_mhz));
+            }
+            if (st == RADIOLIB_ERR_NONE) image_cal_band_ = lora_image_cal::bandOf(freq_mhz);
+        }
+        if (st == RADIOLIB_ERR_NONE)
+        {
+            LORA_STALL_INSTR("hopToFrequency setFrequency",
+                             st = radio_->setFrequency(freq_mhz, /*skipCalibration=*/true));
+        }
+    }
     if (st != RADIOLIB_ERR_NONE)
     {
         stats_.last_error = st;
@@ -995,7 +1043,7 @@ void TR_LoRa_Comms::finishScan(const char* why)
     // codebase expects, and let rx_mode_ come from what the radio actually
     // did. The Done transition stays unconditional — that is the #567
     // invariant, and it is about the scan state machine, not the RX flag.
-    const int16_t fs_st = radio_->setFrequency(cfg_freq_mhz_);
+    const int16_t fs_st = setFrequencyRadioLib(cfg_freq_mhz_);
     if (fs_st != RADIOLIB_ERR_NONE)
     {
         stats_.last_error = fs_st;
@@ -1038,7 +1086,7 @@ void TR_LoRa_Comms::serviceScan()
         case ScanState::SetFreq:
         {
             const float f = scan_start_mhz_ + (scan_step_khz_ * (float)scan_idx_) / 1000.0f;
-            int16_t st = radio_->setFrequency(f);
+            int16_t st = setFrequencyRadioLib(f);
             if (st != RADIOLIB_ERR_NONE)
             {
                 stats_.last_error = st;

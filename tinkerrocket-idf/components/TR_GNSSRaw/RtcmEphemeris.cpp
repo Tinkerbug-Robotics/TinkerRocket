@@ -110,7 +110,9 @@ bool decode1046(const uint8_t* p, gps_eph_t& e)
     e.crc = r.s(16) * P2(-5);                              // DF309
     e.omega = r.s(32) * P2(-31) * SC;                      // DF310
     e.omega_dot = r.s(24) * P2(-43) * SC;                  // DF311
-    r.skip(10);                                            // DF312 BGD(E1,E5a)
+    const int32_t bgd5 = r.s(10);                          // DF312 BGD(E1,E5a); 0 = none (the board's rule)
+    e.tgd5 = bgd5 * P2(-32);
+    e.has_tgd5 = bgd5 != 0;
     e.tgd = r.s(10) * P2(-32);                             // DF313 BGD(E1,E5b), the I/NAV clock's
     r.skip(2 + 1);                                         // DF316 E5b health, DF317 E5b validity
     const uint32_t hs = r.u(2);                            // DF287 E1-B signal health
@@ -152,7 +154,9 @@ bool decode1042(const uint8_t* p, gps_eph_t& e)
     e.omega = r.s(32) * P2(-31) * SC;                      // DF511
     e.omega_dot = r.s(24) * P2(-43) * SC;                  // DF512
     e.tgd = r.s(10) * 1e-10;                               // DF513 TGD1, B1I
-    r.skip(10);                                            // DF514 TGD2
+    const int32_t tgd2 = r.s(10);                          // DF514 TGD2: the gnss-sdr-dev board's T_GDB2ap,
+    e.tgd5 = tgd2 * 1e-10;                                 //   0 = none (RtcmEphemeris.h)
+    e.has_tgd5 = tgd2 != 0;
     e.health = static_cast<int>(r.u(1));                   // DF515 SatH1
     return true;
 }
@@ -208,6 +212,17 @@ struct Writer
     void uq(int len, double value, double unit) { u(len, count(value, unit)); }
     void sq(int len, double value, double unit) { s(len, count(value, unit)); }
 };
+
+// The L5 band pilot's group delay, 10 bits in either message that has it. A
+// decode reads 0 as none, so a set whose flag says otherwise of its value
+// would not come back as it is.
+void delay5(const gps_eph_t& e, Writer& w, double unit)
+{
+    const long long n = w.count(e.tgd5, unit);
+    w.s(10, n);
+    if ((n != 0) != (e.has_tgd5 != 0))
+        w.ok = false;
+}
 
 // 1019: GPS LNAV ephemeris, 488 bits (decode1019's layout).
 bool encode1019(const gps_eph_t& e, Writer& w)
@@ -280,7 +295,7 @@ bool encode1046(const gps_eph_t& e, Writer& w)
     w.sq(16, e.crc, P2(-5));                               // DF309
     w.sq(32, e.omega, P2(-31) * SC);                       // DF310
     w.sq(24, e.omega_dot, P2(-43) * SC);                   // DF311
-    w.zero(10);                                            // DF312 BGD(E1,E5a)
+    delay5(e, w, P2(-32));                                 // DF312 BGD(E1,E5a)
     w.sq(10, e.tgd, P2(-32));                              // DF313 BGD(E1,E5b)
     w.zero(2 + 1);                                         // DF316 E5b health, DF317 E5b validity
     w.u(2, e.health >> 1);                                 // DF287 E1-B signal health
@@ -294,6 +309,8 @@ bool encode1042(const gps_eph_t& e, Writer& w)
 {
     if (e.prn <= 5 || e.prn >= 59)
         return false;                                      // GEO: decode1042 refuses it
+    if (e.rates != 0)
+        return false;                                      // B-CNAV1's rates: no field here (decodeBdsRates)
     w.u(12, 1042);                                         // DF002
     w.u(6, e.prn);                                         // DF488
     w.u(13, static_cast<long long>(e.week) - 1356);        // DF489: the toe's own week, BDT
@@ -321,7 +338,7 @@ bool encode1042(const gps_eph_t& e, Writer& w)
     w.sq(32, e.omega, P2(-31) * SC);                       // DF511
     w.sq(24, e.omega_dot, P2(-43) * SC);                   // DF512
     w.sq(10, e.tgd, 1e-10);                                // DF513 TGD1, B1I
-    w.zero(10);                                            // DF514 TGD2
+    delay5(e, w, 1e-10);                                   // DF514 TGD2
     w.u(1, e.health);                                      // DF515 SatH1
     return w.ok && w.pos == 511;
 }
@@ -358,6 +375,30 @@ bool decodeEphemeris(const uint8_t* payload, size_t len, int near_gps_week, gps_
         return false;
     e.valid = 1;
     out = e;
+    return true;
+}
+
+bool decodeBdsRates(const uint8_t* payload, size_t len, BdsRates& out)
+{
+    if (rtcmMessageType(payload, len) != kTrMessageNumber || len * 8 < 112 || getbitu(payload, 12, 4) != kTrBdsRates)
+        return false;
+    Reader r{payload, 16};
+    BdsRates b;
+    b.prn = static_cast<int>(r.u(6));
+    if (b.prn <= 5 || b.prn >= 59)
+        return false;                                      // GEO: as decode1042
+    b.week = static_cast<int>(r.u(13)) + 1356;
+    b.toe = r.u(17) * 8.0;
+    b.iode = static_cast<int>(r.u(8));
+    b.adot = r.s(25) * P2(-21);
+    b.delta_n_dot = r.s(23) * P2(-57) * SC;
+    if (len * 8 >= 128 && r.u(1) != 0)                     // the frame's second half (2026-12-21)
+    {
+        r.skip(3);
+        b.has_tgd5 = true;
+        b.tgd5 = r.s(12) * P2(-34);
+    }
+    out = b;
     return true;
 }
 

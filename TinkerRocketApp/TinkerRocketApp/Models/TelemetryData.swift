@@ -280,13 +280,21 @@ struct TelemetryData: Codable {
     var data_status: DataStatus = .live
     var data_age_ms: UInt32 = 0      // only meaningful when .stale
 
-    // #282: base station sets "tr":1 when a worst-case in-flight frame was
+    // #282: the firmware sets "tr" (1 or 2) when a worst-case frame was
     // trimmed to fit the BLE MTU window — low-priority tail fields (link
     // stats, unit name, active filename, some IMU detail) were dropped so the
     // recovery/dashboard-critical fields still got through.  The frame is
     // still valid; this just flags that it's partial so the absence of those
     // fields reads as "trimmed for bandwidth", not "sensor offline".
     var fields_trimmed: Bool = false
+
+    // Which trim it was. "tr":1 = a Tier 1 field (state, flags, position,
+    // altitude, battery) was left out, or firmware older than "tr":2, which
+    // sends 1 for every trim. "tr":2 = Tier 1 arrived whole and only attitude,
+    // IMU detail or diagnostics were left out: a base station's relay of a
+    // rocket with a fix trims like that on every frame. Only this one drives
+    // the dashboard's trim advisory (`BLEDevice.showTrimAdvisory`).
+    var tier1_trimmed: Bool = false
 
     // Pyro channel status (packed bitfield from "ps" JSON key, decoded in init).
     // New PCB: bit 0 = global armed (single shared ARM FET), then per-channel
@@ -498,6 +506,22 @@ struct TelemetryData: Codable {
         default:
             return nil
         }
+    }
+
+    /// Why the battery is red when it is not low: the pack is too high for the
+    /// board. The Beetle takes a 2S pack only, and a 3S fits its connector; over
+    /// 9.0 V the out computer refuses fire tests until it is back under 8.8 V
+    /// (pack_overvoltage_policy.h). No key of its own: a battery is BAD either
+    /// under 7.0 V or for this, so the voltage says which. No figure either,
+    /// because a relayed voltage stops near 10 V. Quiet in flight, where nobody
+    /// can change the pack and the channels fire anyway.
+    /// Android twin: `batteryHighAdvisoryText(SensorHealth, Float?, String)`.
+    static func batteryHighAdvisoryText(battery: SensorHealth, volts: Float?, state: String) -> String? {
+        guard battery == .bad, let v = volts, v > 8.0, state != "INFLIGHT" else { return nil }
+        return "Battery voltage too high. Use a 2S pack."
+    }
+    var batteryHighAdvisoryText: String? {
+        Self.batteryHighAdvisoryText(battery: battHealth, volts: voltage, state: state)
     }
 
     /// #1553: the out computer dropped arm consent for 250 ms because the
@@ -966,7 +990,11 @@ struct TelemetryData: Codable {
         let dsRaw = flexInt(.data_status) ?? 0                       // #571
         data_status = DataStatus(rawValue: dsRaw) ?? .live
         data_age_ms = UInt32(clamping: flexInt(.data_age_ms) ?? 0)   // #293: tolerant
-        fields_trimmed = (flexInt(.fields_trimmed) ?? 0) != 0        // #282
+        let trimRaw = flexInt(.fields_trimmed) ?? 0                  // #282
+        fields_trimmed = trimRaw != 0
+        // 2 is the one value that says Tier 1 is whole; 1, or a value this app
+        // predates, reads as the case the operator needs told about.
+        tier1_trimmed = trimRaw != 0 && trimRaw != 2
         // Absent on every frame from a running FC, and "bd" is absent on a
         // normal boot as well — lenient like hch/nidd, never an error.
         fc_boot_step = flexInt(.fc_boot_step)

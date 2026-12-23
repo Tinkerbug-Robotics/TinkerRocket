@@ -9,6 +9,7 @@ import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import kotlin.math.abs
 import kotlin.math.acos
+import kotlin.math.asin
 import kotlin.math.atan
 import kotlin.math.sqrt
 
@@ -29,7 +30,18 @@ import kotlin.math.sqrt
  * leaves g·(cos t_up − cos t_down)/2 behind, which reached ~6 mg on the
  * user's first hand-held run (faces 3.7-9.1° off square).  So the solve fits
  * all six faces together to |reading| = g — a sphere fit with a per-axis
- * scale, [solve] — which no tilt biases; the average only seeds it.
+ * scale, [solve]; the average only seeds it.
+ *
+ * That fit has no cross-axis terms, and six faces cannot give it any: six
+ * "one g long" equations, against an offset, three scales and three
+ * cross-axis terms.  A MEMS accelerometer's axes are ~1 % off orthogonal,
+ * and on a face a few degrees off square that cross-talk reads as offset:
+ * about 0.3-0.6 mg typically, 1.2-2.5 mg at the 95th percentile (2026-12-18,
+ * docs/plans/high-g-accel-cal.md).  Three more windows take it out: the
+ * board halfway between two axes ([Pose]), each pair's two axes up about
+ * 45° and the third level.  With them all in, [solve] fits nine unknowns —
+ * the offset and a symmetric scale-and-cross-axis matrix — to the nine
+ * windows.
  *
  * Board frame throughout: +X forward, +Y left, +Z up out of the component
  * side, whatever way the board sits in the rocket.  The offset is a property
@@ -46,7 +58,9 @@ import kotlin.math.sqrt
  * low-g and takes over at the low-g's rail with no step (RocketComputerTypes.h,
  * HG_CAL_*).  The high-g's own sphere fit is shown beside it as a check; when
  * the two disagree beyond their noise, the alignment to the low-g is what is
- * saved ([solveHighG]).
+ * saved ([solveHighG]).  The check runs the same sphere fit on the high-g the
+ * alignment predicts from the low-g, so the two fits see the same faces
+ * through the same model.
  */
 public object AccelSixFace {
 
@@ -107,6 +121,145 @@ public object AccelSixFace {
         }
     }
 
+    /**
+     * The three 45° poses: board axes [a] and [b] both about 45° from
+     * vertical, either way up (any of the pair's four diagonals: +Y -Z
+     * counts as the Y–Z pose), and the third ([level]) level.  Each puts
+     * gravity across a pair of axes, which is what shows their cross-talk.
+     * The signs do not matter to the fit (2000 simulated boards: the same
+     * 0.075 mg p95 on any diagonals as on the + ones).
+     */
+    public enum class Pose(public val a: Int, public val b: Int) {
+        XY(0, 1), XZ(0, 2), YZ(1, 2);
+
+        /** The axis that stays level. */
+        public val level: Int get() = 3 - a - b
+
+        /** "X–Y 45°". */
+        public val label: String get() = "${AXES[a]}–${AXES[b]} 45°"
+    }
+
+    /** Degrees: each of a pose's two axes at least this far above level. */
+    public const val POSE_MIN_UP_DEG: Double = 25.0
+
+    /** Degrees: a pose's third axis within this of level. */
+    public const val POSE_LEVEL_MAX_DEG: Double = 10.0
+
+    /**
+     * Degrees: a reading within this of one of a pose's diagonals, and not
+     * on or near a face, is that pose, short of its target.
+     */
+    public const val POSE_NEAR_DEG: Double = 40.0
+
+    /**
+     * Degrees: the live reading calls a pose on target only this far inside
+     * both limits, so a 3 s window that averages a fraction of a degree off
+     * what the live line showed still lands on target.
+     */
+    public const val POSE_LIVE_MARGIN_DEG: Double = 1.0
+
+    /**
+     * The most the three poses may multiply the offset's noise by, over the
+     * six faces' own ([poseGain]).  Each pose on its own target can still
+     * make a set the nine-window fit can barely solve — poses near the
+     * corners of their targets with faces tilted the wrong way — which turns
+     * the windows' noise into offset, by up to thousands of times.  A set at
+     * random is 1.15x, past 3x about once in 11,000.  Past 10x the six
+     * faces' fit stands: at 0.2 mg per window the nine windows then carry
+     * 1.4 mg rms per axis, more than the six faces' cross-talk bias in such
+     * sets (median ~1.7 mg at 1 % cross-axis).  Below ~7x the nine windows
+     * win nine times in ten, past 15x the six faces every time.
+     */
+    public const val POSE_GAIN_MAX: Double = 10.0
+
+    /**
+     * Degrees: a reading within this of a face's axis is that face, askew,
+     * rather than a pose short of its target. The pose floor
+     * ([POSE_MIN_UP_DEG]): no pose on its target comes this close to a face.
+     */
+    public const val FACE_NEAR_DEG: Double = 25.0
+
+    /**
+     * A still reading against the nearest [pose]: each board axis's angle
+     * above level ([upDeg], negative below), how far the reading is from the
+     * nearest of the pose's four diagonals ([offDeg]), and whether it is on
+     * target — both of the pose's axes at least [POSE_MIN_UP_DEG] from
+     * level, either way up, the third within [POSE_LEVEL_MAX_DEG] of level.
+     * The window rule keeps the nine windows well conditioned: no pose
+     * leaning far enough out of its plane to make the cross-axis terms hard
+     * to tell from the offset.
+     */
+    public data class PoseReading(val pose: Pose, val upDeg: List<Double>, val offDeg: Double) {
+        /** How far each of the pose's two axes is from level, whichever end is up. */
+        val upA: Double get() = abs(upDeg[pose.a])
+        val upB: Double get() = abs(upDeg[pose.b])
+
+        /** How far the third axis is from level. */
+        val levelDeg: Double get() = abs(upDeg[pose.level])
+
+        /**
+         * On target with [margin] degrees to spare on both limits: 0 for a
+         * measured window, [POSE_LIVE_MARGIN_DEG] for the live line.
+         */
+        public fun isOnTarget(margin: Double = 0.0): Boolean {
+            val floor = POSE_MIN_UP_DEG + margin
+            return upA >= floor && upB >= floor && levelDeg <= POSE_LEVEL_MAX_DEG - margin
+        }
+
+        val onTarget: Boolean get() = isOnTarget()
+
+        /** "+Y" or "-Z": the pose's axis [axis] with the end that is up. */
+        public fun signedAxis(axis: Int): String = (if (upDeg[axis] < 0) "-" else "+") + AXES[axis]
+
+        /** "+Y -Z": which of the pose's four diagonals it is on. */
+        val signedName: String get() = "${signedAxis(pose.a)} ${signedAxis(pose.b)}"
+
+        /**
+         * The live gauge's three bars: each of the pose's two axes against
+         * the 25° floor, the third against 10° of level, each green when its
+         * own limit is met with [margin] to spare.  All three green is
+         * exactly [isOnTarget] with that margin: the live line's "on target",
+         * the measurement's test with the margin added.
+         */
+        public fun gaugeRows(margin: Double = POSE_LIVE_MARGIN_DEG): List<PoseGaugeRow> {
+            val floor = POSE_MIN_UP_DEG + margin
+            return listOf(
+                PoseGaugeRow(signedAxis(pose.a), upA, isLevel = false, ok = upA >= floor),
+                PoseGaugeRow(signedAxis(pose.b), upB, isLevel = false, ok = upB >= floor),
+                PoseGaugeRow(
+                    AXES[pose.level].toString(), upDeg[pose.level], isLevel = true,
+                    ok = levelDeg <= POSE_LEVEL_MAX_DEG - margin,
+                ),
+            )
+        }
+    }
+
+    /**
+     * One bar of the live pose gauge ([PoseReading.gaugeRows]): [axis] "+Y",
+     * or the level axis's "X"; [deg] how far up (0-90) for a pose axis, the
+     * signed angle above level for the level axis; [ok] its own limit met.
+     */
+    public data class PoseGaugeRow(val axis: String, val deg: Double, val isLevel: Boolean, val ok: Boolean)
+
+    /** The pose a still reading is nearest, whichever way up, and where it is against it. */
+    public fun readPose(mean: List<Double>): PoseReading {
+        require(mean.size == 3) { "a reading has three axes, got ${mean.size}" }
+        val norm = sqrt(mean.sumOf { it * it })
+        val unit = if (norm > 0) mean.map { it / norm } else listOf(0.0, 0.0, 0.0)
+        val up = unit.map { Math.toDegrees(asin(it.coerceIn(-1.0, 1.0))) }
+        var best = Pose.XY
+        var bestCos = -2.0
+        for (p in Pose.entries) {
+            // The nearest of the pair's four diagonals, (±1, ±1)/√2.
+            val c = (abs(unit[p.a]) + abs(unit[p.b])) * sqrt(0.5)
+            if (c > bestCos) {
+                bestCos = c
+                best = p
+            }
+        }
+        return PoseReading(best, up, Math.toDegrees(acos(bestCos.coerceIn(-1.0, 1.0))))
+    }
+
     /** The face a still reading is, and how far its axis is off vertical. */
     public data class Reading(val face: Face, val tiltDeg: Double)
 
@@ -143,8 +296,24 @@ public object AccelSixFace {
      * measurement still tells its face from its own window.
      */
     public sealed interface LiveFace {
-        /** The face it reads, square or askew; null while waiting or moving. */
+        /** The face it reads, square or askew; null while waiting or moving, or on a pose. */
         public val face: Face? get() = null
+
+        /** The 45° pose it reads, on target or short of it; null otherwise. */
+        public val pose: Pose? get() = null
+
+        /** On [Pose]'s target: both its axes at least 25° up, the third within 10° of level. */
+        public data class OnPose(val reading: PoseReading) : LiveFace {
+            override val pose: Pose get() = reading.pose
+        }
+
+        /**
+         * Nearest [Pose] (within [POSE_NEAR_DEG] of halfway, and further
+         * than [FACE_NEAR_DEG] from every face), but not on its target.
+         */
+        public data class NearPose(val reading: PoseReading) : LiveFace {
+            override val pose: Pose get() = reading.pose
+        }
 
         /** No frame yet, a field missing from the newest one, or a mounting with no discrete code. */
         public data object Waiting : LiveFace
@@ -163,6 +332,22 @@ public object AccelSixFace {
         public data class On(override val face: Face, val tiltDeg: Double) : LiveFace
 
         /**
+         * As the faces see it, before the poses open: a pose is its nearest
+         * face, askew.
+         */
+        public val facesOnly: LiveFace
+            get() {
+                val r = when (this) {
+                    is OnPose -> this.reading
+                    is NearPose -> this.reading
+                    else -> return this
+                }
+                var axis = 0
+                for (i in 1..2) if (abs(r.upDeg[i]) > abs(r.upDeg[axis])) axis = i
+                return Askew(Face.of(axis, if (r.upDeg[axis] > 0) 1 else -1), 90.0 - abs(r.upDeg[axis]))
+            }
+
+        /**
          * On [face], under an auto-exact mounting, where the tilt cannot be
          * read back: the flight computer applies the exact rotation, and the
          * code beside it only names the board axis nearest "up", so the
@@ -175,9 +360,12 @@ public object AccelSixFace {
     /**
      * The mounting a reading is in: a discrete [code], and whether the flight
      * computer actually applies an [exact] rotation beside it (auto-exact,
-     * where the code is only the board axis nearest "up").
+     * where the code is only the board axis nearest "up") that the app does
+     * not know.  [rotation]: the rotation itself (row-major, v_rocket = R ·
+     * v_board), when the out computer sends it; the reading then turns back
+     * through it, and the tilt reads true.
      */
-    public data class LiveMounting(val code: Int, val exact: Boolean)
+    public data class LiveMounting(val code: Int, val exact: Boolean, val rotation: List<Double>? = null)
 
     /**
      * The live face from a rocket-frame low-g reading and the mounting it is
@@ -188,20 +376,55 @@ public object AccelSixFace {
      * and only once the reading has settled onto rocket +X.
      */
     public fun liveFace(rocket: List<Double>?, mounting: LiveMounting?): LiveFace {
-        if (rocket == null || mounting == null || !BoardOrientation.isValid(mounting.code)) {
-            return LiveFace.Waiting
-        }
-        val board = BoardOrientation.toBoard(mounting.code, rocket)
+        if (rocket == null || mounting == null) return LiveFace.Waiting
+        val rotation = mounting.rotation
+        if (rotation == null && !BoardOrientation.isValid(mounting.code)) return LiveFace.Waiting
+        val board = rotation?.let { BoardOrientation.toBoard(it, rocket) } ?: BoardOrientation.toBoard(mounting.code, rocket)
         val norm = sqrt(board.sumOf { it * it })
         if (abs(norm - G0) > LIVE_G_TOL_MPS2) return LiveFace.Moving
         if (mounting.exact && Math.toDegrees(acos((rocket[0] / norm).coerceIn(-1.0, 1.0))) > EXACT_SETTLED_DEG) {
             return LiveFace.Moving
         }
         val r = identify(board)
+        if (mounting.exact) return LiveFace.OnNoTilt(r.face)
+        return classify(board, r, margin = POSE_LIVE_MARGIN_DEG)
+    }
+
+    /**
+     * The live reading against its nearest pose, for the pose gauge: as
+     * [liveFace] reads it, null while it waits or moves, and under an exact
+     * mounting, which tells no angles.  The same [readPose] the measurement
+     * uses, so the gauge's bars are all green exactly when the live line is
+     * on a pose's target.
+     */
+    public fun livePose(rocket: List<Double>?, mounting: LiveMounting?): PoseReading? {
+        if (rocket == null || mounting == null || mounting.exact) return null
+        val rotation = mounting.rotation
+        if (rotation == null && !BoardOrientation.isValid(mounting.code)) return null
+        val board = rotation?.let { BoardOrientation.toBoard(it, rocket) } ?: BoardOrientation.toBoard(mounting.code, rocket)
+        val norm = sqrt(board.sumOf { it * it })
+        if (abs(norm - G0) > LIVE_G_TOL_MPS2) return null
+        return readPose(board)
+    }
+
+    /**
+     * A still board-frame reading, live or measured, as a face or a pose: a
+     * face within [TILT_MAX_DEG] ([LiveFace.On]); a pose on its target
+     * ([LiveFace.OnPose], with [margin] to spare); a face askew within
+     * [FACE_NEAR_DEG]; a pose short of its target within [POSE_NEAR_DEG] of
+     * a diagonal ([LiveFace.NearPose]); otherwise the face, askew
+     * ([LiveFace.Askew]).  With [poses] false (before the six faces are
+     * saved) no reading is a pose: a face askew instead.
+     */
+    private fun classify(board: List<Double>, r: Reading, poses: Boolean = true, margin: Double = 0.0): LiveFace {
+        if (r.tiltDeg <= TILT_MAX_DEG) return LiveFace.On(r.face, r.tiltDeg)
+        if (!poses) return LiveFace.Askew(r.face, r.tiltDeg)
+        val p = readPose(board)
         return when {
-            mounting.exact -> LiveFace.OnNoTilt(r.face)
-            r.tiltDeg > TILT_MAX_DEG -> LiveFace.Askew(r.face, r.tiltDeg)
-            else -> LiveFace.On(r.face, r.tiltDeg)
+            p.isOnTarget(margin) -> LiveFace.OnPose(p)
+            r.tiltDeg <= FACE_NEAR_DEG -> LiveFace.Askew(r.face, r.tiltDeg)
+            p.offDeg <= POSE_NEAR_DEG -> LiveFace.NearPose(p)
+            else -> LiveFace.Askew(r.face, r.tiltDeg)
         }
     }
 
@@ -213,15 +436,24 @@ public object AccelSixFace {
      * rocket's own link leaves "imo" out and reports the mounting in its
      * "imu_orient" message instead, re-sent as the pad auto-detect re-racks:
      * default, manual and snapped modes as they are, and auto-exact (mode 3)
-     * with its code marked [LiveMounting.exact].  Null: no hint.
+     * through the rotation the message carries ([reportedQuat], an out
+     * computer from 2026-12-18 on), else with its code marked
+     * [LiveMounting.exact].  Null: no hint.
      */
-    public fun liveMounting(imo: Int?, reportedCode: Int?, reportedMode: IMUOrientationMode): LiveMounting? {
+    public fun liveMounting(
+        imo: Int?,
+        reportedCode: Int?,
+        reportedMode: IMUOrientationMode,
+        reportedQuat: List<Double>? = null,
+    ): LiveMounting? {
         if (imo != null) return LiveMounting(imo and 0x1F, exact = false)
         val code = reportedCode ?: return null
         return when (reportedMode) {
             IMUOrientationMode.DEFAULT_MOUNTING, IMUOrientationMode.MANUAL, IMUOrientationMode.AUTO_SNAP ->
                 LiveMounting(code, exact = false)
-            IMUOrientationMode.AUTO_EXACT -> LiveMounting(code, exact = true)
+            IMUOrientationMode.AUTO_EXACT -> reportedQuat?.let { BoardOrientation.quatMatrix(it) }
+                ?.let { LiveMounting(code, exact = false, rotation = it) }
+                ?: LiveMounting(code, exact = true)
             IMUOrientationMode.UNKNOWN -> null
         }
     }
@@ -235,13 +467,30 @@ public object AccelSixFace {
         t: TelemetryData,
         reportedCode: Int? = null,
         reportedMode: IMUOrientationMode = IMUOrientationMode.UNKNOWN,
+        reportedQuat: List<Double>? = null,
     ): LiveFace {
         val x = t.lowGX ?: return LiveFace.Waiting
         val y = t.lowGY ?: return LiveFace.Waiting
         val z = t.lowGZ ?: return LiveFace.Waiting
         return liveFace(
             listOf(x.toDouble(), y.toDouble(), z.toDouble()),
-            liveMounting(t.imuOrientPacked, reportedCode, reportedMode),
+            liveMounting(t.imuOrientPacked, reportedCode, reportedMode, reportedQuat),
+        )
+    }
+
+    /** One telemetry frame against its nearest 45° pose, for the pose gauge ([livePose]). */
+    public fun livePose(
+        t: TelemetryData,
+        reportedCode: Int? = null,
+        reportedMode: IMUOrientationMode = IMUOrientationMode.UNKNOWN,
+        reportedQuat: List<Double>? = null,
+    ): PoseReading? {
+        val x = t.lowGX ?: return null
+        val y = t.lowGY ?: return null
+        val z = t.lowGZ ?: return null
+        return livePose(
+            listOf(x.toDouble(), y.toDouble(), z.toDouble()),
+            liveMounting(t.imuOrientPacked, reportedCode, reportedMode, reportedQuat),
         )
     }
 
@@ -255,19 +504,38 @@ public object AccelSixFace {
 
         /** Its axis is more than [TILT_MAX_DEG] off vertical. */
         public data class Tilted(val face: Face, val tiltDeg: Double) : Verdict
+
+        /** On a 45° pose's target: kept.  [replaced]: as [Accepted]'s. */
+        public data class PoseAccepted(val reading: PoseReading, val replaced: Boolean) : Verdict
+
+        /** Nearest a 45° pose, but short of its target. */
+        public data class PoseOff(val reading: PoseReading) : Verdict
     }
 
     /**
      * A finished window ([Measurement.Finished]: DONE or FAILED), judged in
      * the script's order: FAILED is never used, whatever it reads; otherwise
      * the face it reads is kept if its axis is within [TILT_MAX_DEG] of
-     * vertical.  [captured] is what the checklist holds already.
+     * vertical, and a 45° pose when it is on the pose's target — as the live
+     * line tells them apart.  [captured] and [capturedPoses] are what the
+     * checklist holds already; [poses] false before the six faces are saved,
+     * when no window is a pose.
      */
-    public fun judge(window: AccelCalStatus, captured: Set<Face>): Verdict {
+    public fun judge(
+        window: AccelCalStatus,
+        captured: Set<Face>,
+        capturedPoses: Set<Pose> = emptySet(),
+        poses: Boolean = true,
+    ): Verdict {
         if (window.faceState == AccelFaceState.FAILED) return Verdict.Moved
-        val r = identify(window.faceMean.map { it.toDouble() })
-        if (r.tiltDeg > TILT_MAX_DEG) return Verdict.Tilted(r.face, r.tiltDeg)
-        return Verdict.Accepted(r.face, r.tiltDeg, replaced = r.face in captured)
+        val mean = window.faceMean.map { it.toDouble() }
+        val r = identify(mean)
+        return when (val c = classify(mean, r, poses)) {
+            is LiveFace.On -> Verdict.Accepted(c.face, c.tiltDeg, replaced = c.face in captured)
+            is LiveFace.OnPose -> Verdict.PoseAccepted(c.reading, replaced = c.pose in capturedPoses)
+            is LiveFace.NearPose -> Verdict.PoseOff(c.reading)
+            else -> Verdict.Tilted(r.face, r.tiltDeg)
+        }
     }
 
     /** The fit, in m/s² and the board frame. */
@@ -285,7 +553,22 @@ public object AccelSixFace {
         val iterations: Int,
         /** The largest | |k ⊙ (m − b)| − g | over the six faces at the end, m/s². */
         val maxResidualMps2: Double,
+        /**
+         * With the three 45° poses: each pair's cross-axis term, X–Y, X–Z,
+         * Y–Z, as a fraction (the sensor's symmetric cross-talk, −K_ij over
+         * √(K_ii K_jj)); null for the six faces alone.
+         */
+        val cross: List<Double>? = null,
+        /** With the poses: the six faces' own offset, which the nine-window fit replaces. */
+        val sixFaceOffset: List<Double>? = null,
+        /** With all three poses: how many times the six faces' own offset noise the nine windows leave. */
+        val poseGain: Double? = null,
+        /** The three poses were not used, their gain past [POSE_GAIN_MAX]: the pose to measure again. */
+        val redoPose: Pose? = null,
     ) {
+        /** The nine-window fit, cross-axis included. */
+        public val withPoses: Boolean get() = cross != null
+
         public val offsetMg: List<Double> get() = offset.map { mg(it) }
 
         /** Each scale as a % from 1. */
@@ -306,11 +589,157 @@ public object AccelSixFace {
         public val wireOffset: List<Float> get() = offset.map { it.toFloat() }
     }
 
+    /** The three poses' [gain] over the six faces' own offset noise, and the pose to measure again. */
+    public data class PoseGain(val gain: Double, val redo: Pose)
+
+    /**
+     * The three poses' gain and the pose to measure again: how many times
+     * the six faces' own offset noise (σ / √2, from two square opposite
+     * faces) the nine windows leave, from their directions about the six
+     * faces' [offset]; and the pose whose window, set square on its own
+     * diagonal (45°, level), brings the gain down most.  Null short of three
+     * poses.  Identical in the iOS app and tools/accel_cal_six_face.py.
+     */
+    public fun poseGain(faces: Map<Face, List<Double>>, poses: Map<Pose, List<Double>>, offset: List<Double>): PoseGain? {
+        if (Face.entries.any { it !in faces } || Pose.entries.any { it !in poses }) return null
+        fun unit(m: List<Double>): DoubleArray {
+            val d = DoubleArray(3) { m[it] - offset[it] }
+            val n = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+            return DoubleArray(3) { d[it] / n }
+        }
+        val dirs = (Face.entries.map { faces.getValue(it) } + Pose.entries.map { poses.getValue(it) }).map(::unit)
+        var best = Double.POSITIVE_INFINITY
+        var redo = Pose.entries[0]
+        for ((k, pose) in Pose.entries.withIndex()) {
+            val u = dirs[6 + k]
+            val ideal = DoubleArray(3)
+            for (ax in listOf(pose.a, pose.b)) ideal[ax] = if (u[ax] < 0) -sqrt(0.5) else sqrt(0.5)
+            val trial = dirs.toMutableList().also { it[6 + k] = ideal }
+            val gk = gainOf(trial)
+            if (gk < best) {
+                best = gk
+                redo = pose
+            }
+        }
+        return PoseGain(gainOf(dirs), redo)
+    }
+
+    /**
+     * √2 times the largest row norm of J⁻¹'s offset rows, J the nine
+     * windows' fit linearised at K = I, one row [u_x², u_y², u_z², 2u_xu_y,
+     * 2u_xu_z, 2u_yu_z, −u_x, −u_y, −u_z] per window direction u; infinite
+     * when the nine cannot be solved.
+     */
+    private fun gainOf(dirs: List<DoubleArray>): Double {
+        val rows = dirs.map { u ->
+            doubleArrayOf(u[0] * u[0], u[1] * u[1], u[2] * u[2], 2 * u[0] * u[1], 2 * u[0] * u[2], 2 * u[1] * u[2],
+                -u[0], -u[1], -u[2])
+        }
+        val jt = Array(9) { c -> DoubleArray(9) { r -> rows[r][c] } }
+        var worst = 0.0
+        for (i in 0..2) {
+            val x = solveLinear(jt, DoubleArray(9) { if (it == 6 + i) 1.0 else 0.0 })
+            if (x == null || x.any { !it.isFinite() }) return Double.POSITIVE_INFINITY
+            worst = maxOf(worst, sqrt(x.sumOf { it * it }))
+        }
+        return sqrt(2.0) * worst
+    }
+
+    /**
+     * The offset from the six faces, and with all three 45° [poses] from
+     * the nine windows together: |K (m − b)| = g on every window, b the
+     * offset and K symmetric (three scales and three cross-axis terms) —
+     * nine unknowns, nine windows, fitted exactly.  Gauss-Newton, seeded
+     * with the six faces' fit and no cross-talk; the same steps, stopping
+     * rule and limits.  Short of three poses, when the six faces' own fit
+     * fails, or with three poses whose gain is past [POSE_GAIN_MAX] (then
+     * with the pose to measure again), the six faces' fit as it is.
+     * Identical in the iOS app and tools/accel_cal_six_face.py.
+     */
+    public fun solve(faces: Map<Face, List<Double>>, poses: Map<Pose, List<Double>>, g: Double = G0): Solution {
+        val six = solve(faces, g)
+        if (!six.converged || Pose.entries.any { it !in poses }) return six
+        val weak = poseGain(faces, poses, six.offset)
+        if (weak != null && !(weak.gain <= POSE_GAIN_MAX)) return six.copy(poseGain = weak.gain, redoPose = weak.redo)
+        val means = Face.entries.map { faces.getValue(it) } + Pose.entries.map { poses.getValue(it) }
+        // p = (b_x, b_y, b_z, K_xx, K_yy, K_zz, K_xy, K_xz, K_yz).
+        val p = DoubleArray(9)
+        for (ax in 0..2) {
+            p[ax] = six.offset[ax]
+            p[3 + ax] = 1.0 / six.scale[ax]
+        }
+        var stoppedOnStep = false
+        var iterations = 0
+        while (iterations < FIT_MAX_ITERATIONS) {
+            iterations++
+            val (r, jac) = fullResidualsAndJacobian(means, p, g) ?: break
+            val jtj = Array(9) { i -> DoubleArray(9) { j -> means.indices.sumOf { f -> jac[f][i] * jac[f][j] } } }
+            val rhs = DoubleArray(9) { i -> -means.indices.sumOf { f -> jac[f][i] * r[f] } }
+            val dp = solveLinear(jtj, rhs) ?: break
+            for (i in 0..8) p[i] += dp[i]
+            if (dp.maxOf { abs(it) } < FIT_STEP_TOL) {
+                stoppedOnStep = true
+                break
+            }
+        }
+        val maxResidual =
+            fullResidualsAndJacobian(means, p, g)?.first?.maxOf { abs(it) } ?: Double.POSITIVE_INFINITY
+        val k = listOf(p[3], p[4], p[5])
+        return Solution(
+            offset = listOf(p[0], p[1], p[2]),
+            scale = k.map { 1.0 / it },
+            converged = stoppedOnStep && maxResidual < FIT_RESIDUAL_TOL_MPS2,
+            iterations = iterations,
+            maxResidualMps2 = maxResidual,
+            cross = listOf(6 to (0 to 1), 7 to (0 to 2), 8 to (1 to 2)).map { (pi, ij) ->
+                -p[pi] / sqrt(k[ij.first] * k[ij.second])
+            },
+            sixFaceOffset = six.offset,
+            poseGain = weak?.gain,
+        )
+    }
+
+    /**
+     * Each window's r = |v| − g with v = K (m − b), K symmetric from
+     * p[3..8], and its Jacobian row: dr/db = −K v / |v|, dr/dK_ii =
+     * d_i v_i / |v|, dr/dK_ij = (v_i d_j + v_j d_i) / |v| (d = m − b); null
+     * when a window sits exactly on the offset.
+     */
+    private fun fullResidualsAndJacobian(
+        means: List<List<Double>>,
+        p: DoubleArray,
+        g: Double,
+    ): Pair<DoubleArray, Array<DoubleArray>>? {
+        val kk = arrayOf(
+            doubleArrayOf(p[3], p[6], p[7]),
+            doubleArrayOf(p[6], p[4], p[8]),
+            doubleArrayOf(p[7], p[8], p[5]),
+        )
+        val r = DoubleArray(means.size)
+        val jac = Array(means.size) { DoubleArray(9) }
+        for ((f, m) in means.withIndex()) {
+            val d = DoubleArray(3) { m[it] - p[it] }
+            val v = DoubleArray(3) { i -> (0..2).sumOf { j -> kk[i][j] * d[j] } }
+            val n = sqrt(v.sumOf { it * it })
+            if (!(n > 0.0)) return null
+            r[f] = n - g
+            for (i in 0..2) {
+                jac[f][i] = -(0..2).sumOf { j -> kk[i][j] * v[j] } / n
+                jac[f][3 + i] = d[i] * v[i] / n
+            }
+            jac[f][6] = (v[0] * d[1] + v[1] * d[0]) / n
+            jac[f][7] = (v[0] * d[2] + v[2] * d[0]) / n
+            jac[f][8] = (v[1] * d[2] + v[2] * d[1]) / n
+        }
+        return r to jac
+    }
+
     /**
      * The sphere fit over all six faces' mean readings, m/s²: the offset b
      * and per-axis k = 1 / scale that put every face at |k ⊙ (m − b)| = g.
-     * Six faces, six unknowns, so it fits exactly, and a face that is a few
-     * degrees off square is still a point on that sphere: nothing to bias.
+     * Six faces, six unknowns, so it fits exactly: a face a few degrees off
+     * square biases it only through the axes' cross-talk, which it has no
+     * terms for (the poses' fit above does).
      * Gauss-Newton, seeded with b = the per-axis average and k = 1; each step
      * solves the normal equations (JᵀJ) dp = −Jᵀr with partial pivoting.
      * Identical in the iOS app and tools/accel_cal_six_face.py.
@@ -403,6 +832,70 @@ public object AccelSixFace {
         return out
     }
 
+    // ── Leaving the screen ─────────────────────────────────────────────
+
+    /**
+     * What leaving the screen would lose (2026-12-18): faces and poses
+     * measured on this visit that no save the read-back confirmed holds. The
+     * screen keeps them only while it is open, so while there are any, or a
+     * window is being measured, every way out asks first; once a save is
+     * confirmed, leaving loses nothing. Each accepted window counts, a
+     * re-measure too, so one measured after a save is caught.  iOS:
+     * `AccelSixFace.LeaveGuard`.
+     */
+    public data class LeaveGuard(
+        /** Windows accepted on this visit. */
+        val measured: Int = 0,
+        /** [measured] at the last confirmed save; -1 after a confirmed clear, which leaves what is still on the screen unsaved. */
+        val saved: Int = 0,
+        /** [measured] when the save in flight went out. */
+        val saving: Int? = null,
+        /** A save on this visit was confirmed. */
+        val savedThisVisit: Boolean = false,
+    ) {
+        public fun captured(): LeaveGuard = copy(measured = measured + 1)
+        public fun saveSent(): LeaveGuard = copy(saving = measured)
+
+        /**
+         * A save's or a clear's read-back answered. An unconfirmed save keeps
+         * [saving], so reading it back again can still confirm it.
+         */
+        public fun writeAnswered(save: Boolean, confirmed: Boolean): LeaveGuard = when {
+            !confirmed -> this
+            save -> saving?.let { copy(saved = it, savedThisVisit = true, saving = null) } ?: this
+            else -> copy(saved = -1, savedThisVisit = false)
+        }
+
+        /** Start Over dropped the captures: nothing left to lose. */
+        public fun startedOver(): LeaveGuard = copy(saved = measured, saving = null)
+
+        /** Leaving now would lose a window being measured, or measured windows not yet saved. */
+        public fun loses(measuring: Boolean, hasCaptures: Boolean): Boolean =
+            measuring || (hasCaptures && measured != saved)
+
+        /** The ask's message, with [faces] and [poses] captured now. */
+        public fun text(faces: Int, poses: Int): String {
+            if (faces + poses == 0 || measured == saved) return "A measurement is running. Leaving drops it."
+            if (savedThisVisit) {
+                return "Your last save stays on the flight computer. What you measured after it is not saved, " +
+                    "and leaving drops it."
+            }
+            val parts = listOfNotNull(count(faces, "face"), count(poses, "pose"))
+            val one = faces + poses == 1
+            return "The ${parts.joinToString(" and ")} measured here ${if (one) "is" else "are"} not saved yet. " +
+                "Leaving drops ${if (one) "it" else "them"}."
+        }
+
+        public companion object {
+            public const val TITLE: String = "Leave the calibration?"
+            public const val LEAVE: String = "Leave"
+            public const val STAY: String = "Stay"
+
+            private fun count(n: Int, noun: String): String? =
+                if (n == 0) null else "$n $noun${if (n == 1) "" else "s"}"
+        }
+    }
+
     // ── The high-g, aligned to the low-g ─────────────────────────────────
 
     /**
@@ -467,8 +960,15 @@ public object AccelSixFace {
         val ownScale: List<Double>,
         val impliedZero: List<Double>,
         /**
-         * Per axis: the alignment less the own fit (offset, m/s²; scale), the
-         * difference's 1-sigma, and the axes where it is past 3 sigma.
+         * The same sphere fit on the high-g the alignment predicts from the
+         * low-g, M⁻¹ (l + b) on each face: what the own fit is held to.
+         */
+        val predictedOffset: List<Double>,
+        val predictedScale: List<Double>,
+        /**
+         * Per axis: the predicted fit less the own fit (offset, m/s²), the own
+         * scale over the predicted less 1, each difference's 1-sigma, and the
+         * axes where one is past 3 sigma.
          */
         val diffOffset: List<Double>,
         val diffScale: List<Double>,
@@ -550,22 +1050,36 @@ public object AccelSixFace {
         val sigM = (0..8).map { k -> sigRow[k / 3] * sqrt(xtxInv[k % 3][k % 3]) }
         val sigB = (0..2).map { sigRow[it] * sqrt(xtxInv[3][3]) }
 
-        // the high-g's own gravity fit, and what the alignment says it should have found
+        // The high-g's own gravity fit, against the same fit on the high-g the
+        // alignment predicts from the low-g, M⁻¹ (l + b), face by face.  Like
+        // for like: the sphere fit has no cross-axis terms, so on faces a few
+        // degrees off square each channel's non-orthogonality (~1 % on a MEMS
+        // part) moves its own fit by mg and tenths of a percent.  Set against
+        // the low-g's fit through M (until 2026-12) that flagged most good
+        // boards; on the same faces it cancels, and what is left is what the
+        // high-g reads that the alignment does not explain.
         val own = solve(Face.entries.withIndex().associate { (f, face) -> face to h[f] }, g)
         val mInv = invert(Array(3) { r -> DoubleArray(3) { c -> m[3 * r + c] } }) ?: return HighGResult.Singular
-        val zero = mul(DoubleArray(9) { mInv[it / 3][it % 3] }, (0..2).map { b[it] + lowG.offset[it] })
-        val dOff = (0..2).map { zero[it] - own.offset[it] }
-        val dScl = (0..2).map { m[4 * it] - lowG.scale[it] / own.scale[it] }
+        val mInvFlat = DoubleArray(9) { mInv[it / 3][it % 3] }
+        val zero = mul(mInvFlat, (0..2).map { b[it] + lowG.offset[it] })
+        val predicted = solve(
+            Face.entries.withIndex().associate { (f, face) -> face to mul(mInvFlat, (0..2).map { l[f][it] + b[it] }) },
+            g,
+        )
+        val dOff = (0..2).map { predicted.offset[it] - own.offset[it] }
+        val dScl = (0..2).map { own.scale[it] / predicted.scale[it] - 1.0 }
         val sdOff = ArrayList<Double>(3)
         val sdScl = ArrayList<Double>(3)
         val disagree = ArrayList<Int>()
         for (i in 0..2) {
-            val up = Face.entries.indexOf(Face.of(i, 1))
-            val down = Face.entries.indexOf(Face.of(i, -1))
-            val ownVar = sh[up][i] * sh[up][i] / n[up] + sh[down][i] * sh[down][i] / n[down] +
-                2 * HG_NOISE_FLOOR_MPS2 * HG_NOISE_FLOOR_MPS2
-            sdOff += sqrt(ownVar / 4 + sigB[i] * sigB[i] + HG_AGREE_FLOOR_OFFSET_MPS2 * HG_AGREE_FLOOR_OFFSET_MPS2)
-            sdScl += sqrt(ownVar / (4 * g * g) + sigM[4 * i] * sigM[4 * i] + HG_AGREE_FLOOR_SCALE * HG_AGREE_FLOOR_SCALE)
+            // the axis's up and down faces set its offset and scale in both fits: their row-i noise, as in sigRow
+            val v = listOf(Face.of(i, 1), Face.of(i, -1)).sumOf { face ->
+                val f = Face.entries.indexOf(face)
+                val hv = (0..2).sumOf { j -> (m[3 * i + j] * sh[f][j]).let { it * it } }
+                (sl[f][i] * sl[f][i] + hv) / n[f] + HG_NOISE_FLOOR_MPS2 * HG_NOISE_FLOOR_MPS2
+            }
+            sdOff += sqrt(v / 4 + HG_AGREE_FLOOR_OFFSET_MPS2 * HG_AGREE_FLOOR_OFFSET_MPS2)
+            sdScl += sqrt(v / (4 * g * g) + HG_AGREE_FLOOR_SCALE * HG_AGREE_FLOOR_SCALE)
             if (!(abs(dOff[i]) <= HG_AGREE_SIGMAS * sdOff[i] && abs(dScl[i]) <= HG_AGREE_SIGMAS * sdScl[i])) {
                 disagree += i
             }
@@ -582,6 +1096,7 @@ public object AccelSixFace {
                 matrix = m.toList(), bias = b.toList(), residualRms = rms, residualMax = worst,
                 sigmaMatrix = sigM, sigmaBias = sigB,
                 ownOffset = own.offset, ownScale = own.scale, impliedZero = zero,
+                predictedOffset = predicted.offset, predictedScale = predicted.scale,
                 diffOffset = dOff, diffScale = dScl, sigmaDiffOffset = sdOff, sigmaDiffScale = sdScl,
                 disagreeAxes = disagree, problems = problems,
             ),

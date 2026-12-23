@@ -746,6 +746,20 @@ target_include_directories(test_frame_restart_policy PRIVATE
 target_link_libraries(test_frame_restart_policy GTest::gtest_main)
 gtest_discover_tests(test_frame_restart_policy)
 
+# ---------- test_auto_pad_cal_policy ----------
+# The pad calibration the flight computer opens by itself in PRELAUNCH
+# (flight_computer/main/auto_pad_cal_policy.h): after a run of still,
+# near-vertical windows; cancelled when the run breaks; once a boot.
+add_executable(test_auto_pad_cal_policy test_auto_pad_cal_policy.cpp
+    ${LIB_DIR}/TR_Orientation/TR_Orientation.cpp
+)
+target_include_directories(test_auto_pad_cal_policy PRIVATE
+    ${LIB_DIR}/TR_Orientation                      # the real estimator's windows
+    ${LIB_DIR}/../projects/flight_computer/main   # auto_pad_cal_policy.h
+)
+target_link_libraries(test_auto_pad_cal_policy GTest::gtest_main)
+gtest_discover_tests(test_auto_pad_cal_policy)
+
 # ---------- test_guided_clock_policy ----------
 # #1786: when guidance comes back after a drop-out, the guided branch's step
 # starts over (flight_computer/main/guided_clock_policy.h) for the guidance law
@@ -1550,6 +1564,23 @@ target_include_directories(test_roll_readback_policy PRIVATE
 target_link_libraries(test_roll_readback_policy GTest::gtest_main)
 gtest_discover_tests(test_roll_readback_policy)
 
+# ---------- test_imu_orient_message ----------
+# The OC's "imu_orient" config message (out_computer/main/imu_orient_message.h,
+# pure): the FC's mounting code, mode, name and setting, and the rotation "q"
+# so the apps can turn lx/ly/lz back into the board's frame on AUTO-exact;
+# re-sent when the code, the mode or the rotation changes. The test checks q
+# against the real TR_Orientation.
+add_executable(test_imu_orient_message test_imu_orient_message.cpp
+    ${LIB_DIR}/TR_Orientation/TR_Orientation.cpp
+)
+target_include_directories(test_imu_orient_message PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+    ${LIB_DIR}/TR_Orientation
+)
+target_link_libraries(test_imu_orient_message GTest::gtest_main)
+gtest_discover_tests(test_imu_orient_message)
+
 # ---------- test_cmd_queue_session_policy (#1105) ----------
 # The OC relay queue and its serving slot outlive the FC, and the slot advances
 # only on polls it receives, so an FC reset inside a repeat window froze it on
@@ -1966,6 +1997,37 @@ target_include_directories(test_arm_consent_policy PRIVATE
 target_link_libraries(test_arm_consent_policy GTest::gtest_main)
 gtest_discover_tests(test_arm_consent_policy)
 
+# ---------- test_pack_overvoltage_policy (2026-12-22) ----------
+# The Tinker-Beetle's answer to a pack over 9 V (a 3S on a 2S-only board): report
+# it and refuse fire tests, where the readings used to be thrown away as failed
+# ones. Load-bearing rows: a flight fires whatever the pack reads, a missing
+# reading decides nothing, and one high reading is still a glitch. Pure header
+# in the OC project.
+add_executable(test_pack_overvoltage_policy test_pack_overvoltage_policy.cpp)
+target_include_directories(test_pack_overvoltage_policy PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_pack_overvoltage_policy GTest::gtest_main)
+gtest_discover_tests(test_pack_overvoltage_policy)
+
+# ---------- test_power_off_policy (2026-12-22) ----------
+# The order of a commanded power-off and the pads driven low after it, against
+# each board's own config.h: the Tinker-Beetle's NAND loses its supply with the
+# rail, so its log closes first; every other board's order and pads are pinned
+# as they were. Built once per out computer board, the legacy ones included.
+foreach(BOARD V5 V7 V8 V9 V10 M2)
+    add_executable(test_power_off_policy_${BOARD} test_power_off_policy.cpp)
+    target_compile_definitions(test_power_off_policy_${BOARD} PRIVATE TR_BOARD_${BOARD}=1)
+    target_include_directories(test_power_off_policy_${BOARD} PRIVATE
+        ${SHIM_DIR}
+        ${LIB_DIR}/TR_RocketComputerTypes
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+    )
+    target_link_libraries(test_power_off_policy_${BOARD} GTest::gtest_main)
+    gtest_discover_tests(test_power_off_policy_${BOARD} TEST_PREFIX "${BOARD}.")
+endforeach()
+
 # ---------- test_cam_draw_policy (CENJARS 2026-11-01) ----------
 # The out computer's camera-rail verdict for the FC's RunCam start: running vs
 # dark from the #850 current monitor, debounced, with an unreadable monitor
@@ -2195,6 +2257,18 @@ gtest_discover_tests(test_sensor_staleness_policy)
 # and not INFLIGHT, and a comms side that is INFLIGHT with no reference adopts
 # the flight side's own from the snapshot it already streams, once. Pure header
 # in TR_RocketComputerTypes, used by the OC.
+# ---------- test_baro_restart_policy ----------
+# When the sensor task restarts a BMP585 that stopped converting
+# (TR_Sensor_Collector/baro_restart_policy.h, pure): 50 ms silent, a soft reset,
+# re-initialised 5 ms later, again every 0.5 s while it stays silent; a healthy
+# one, or one whose task was only away, never.
+add_executable(test_baro_restart_policy test_baro_restart_policy.cpp)
+target_include_directories(test_baro_restart_policy PRIVATE
+    ${LIB_DIR}/TR_Sensor_Collector
+)
+target_link_libraries(test_baro_restart_policy GTest::gtest_main)
+gtest_discover_tests(test_baro_restart_policy)
+
 add_executable(test_ground_baseline_policy test_ground_baseline_policy.cpp)
 target_include_directories(test_ground_baseline_policy PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -2203,6 +2277,21 @@ target_include_directories(test_ground_baseline_policy PRIVATE
 )
 target_link_libraries(test_ground_baseline_policy GTest::gtest_main)
 gtest_discover_tests(test_ground_baseline_policy)
+
+# ---------- test_live_maxima_policy ----------
+# The maxima the comms side reports as the flight happens (Monarch 2026-12-13):
+# a pad reference that never uses the newest 0.5 s of pad samples (the motor's
+# ignition transient), a max altitude with each deployment charge's pressure
+# pulse cut out, and a max speed that stops at the FC's master apogee. Pure
+# header in TR_RocketComputerTypes, used by the OC.
+add_executable(test_live_maxima_policy test_live_maxima_policy.cpp)
+target_include_directories(test_live_maxima_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_live_maxima_policy GTest::gtest_main)
+gtest_discover_tests(test_live_maxima_policy)
 
 # ---------- test_pwr_hold_release_policy (#1137 item 9) ----------
 # Whether the FC may hand its rail back at LANDED. Pure, and the wraparound
@@ -2326,9 +2415,9 @@ endforeach()
 
 # ---------- test_oc_board_map ----------
 # The out computer's config.h, built for one board at a time: the antenna-offset
-# switch and the reset pull-up rule that the Tinker-Beetle V2 target put in code
-# every board compiles, and for M2 the V2 pin map itself (the seven signals the
-# 2026-11-21 layout moved, pinned beside everything that stayed). The firmware
+# switch and the reset pull-up rule that the Tinker-Beetle target put in code
+# every board compiles, and for M2 the Beetle V3 pin map itself (the seven signals
+# that moved from rev1, pinned beside everything that stayed). The firmware
 # build job compiles the whole M2 image too; this pins the map on the host.
 foreach(BOARD V9 V10 M2)
     add_executable(test_oc_board_map_${BOARD} test_oc_board_map.cpp)
@@ -2341,17 +2430,6 @@ foreach(BOARD V9 V10 M2)
     target_link_libraries(test_oc_board_map_${BOARD} GTest::gtest_main)
     gtest_discover_tests(test_oc_board_map_${BOARD} TEST_PREFIX "${BOARD}.")
 endforeach()
-# The Tinker-Beetle V3: the M2 map with TR_BEETLE_V3, whose INA230 ALERT drives
-# the hardware arm trip, so no Mask/Enable word may carry CNVR.
-add_executable(test_oc_board_map_M3 test_oc_board_map.cpp)
-target_compile_definitions(test_oc_board_map_M3 PRIVATE TR_BOARD_M2=1 TR_BEETLE_V3=1)
-target_include_directories(test_oc_board_map_M3 PRIVATE
-    ${SHIM_DIR}
-    ${LIB_DIR}/TR_RocketComputerTypes
-    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
-)
-target_link_libraries(test_oc_board_map_M3 GTest::gtest_main)
-gtest_discover_tests(test_oc_board_map_M3 TEST_PREFIX "M3.")
 # The Tinker-Mantis V11 (#1595): the V10 map with TR_MANTIS_V11, whose INA230
 # ALERT drives the hardware arm trip and still reaches GPIO18. The V10 build
 # above keeps pinning the V10's own words.
@@ -2545,7 +2623,8 @@ gtest_discover_tests(test_sdr_rtcm)
 # The gnss-sdr-dev board's epochs as the raw-GNSS filter takes them
 # (TR_GNSSReceiverSdr_Serial/SdrRawEpoch.h): made whole by their 4001, the
 # board's clock steps put back into every range, its marks obeyed, the fused
-# grid, a lost or lone record; on the board's recorded stream.
+# grid, a lost or lone record; on the board's recorded stream. And the L5
+# band's cells: after every L1-band one, with a C/N0 and a lock time alone.
 add_executable(test_sdr_raw_epoch test_sdr_raw_epoch.cpp
     ${LIB_DIR}/TR_GNSSReceiverSdr_Serial/SdrRtcm.cpp
     ${LIB_DIR}/TR_GNSSReceiverLC86_Serial/Rtcm3Msm.cpp
@@ -2728,6 +2807,19 @@ target_include_directories(test_gnss_raw PRIVATE
 )
 target_link_libraries(test_gnss_raw GTest::gtest_main)
 gtest_discover_tests(test_gnss_raw)
+
+# ---------- test_l5_code_bias ----------
+# L5CodeBias.h: the receiver's delay between its bands, measured from an
+# epoch's satellites with both codes and taken out of the L5-band codes a
+# filter fuses as their own (ReceiverProfile.h enableL5Ranges).
+add_executable(test_l5_code_bias test_l5_code_bias.cpp)
+target_include_directories(test_l5_code_bias PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${LIB_DIR}/TR_GNSSRaw
+    ${LIB_DIR}/TR_GNSSRaw/include
+)
+target_link_libraries(test_l5_code_bias GTest::gtest_main)
+gtest_discover_tests(test_l5_code_bias)
 
 # ---------- test_raw_gnss_meas ----------
 # The raw-GNSS measurement builder (#1600): two MSM7 epochs the Beetle's LC86G
@@ -3010,6 +3102,21 @@ target_include_directories(test_pad_survey PRIVATE
 )
 target_link_libraries(test_pad_survey GTest::gtest_main)
 gtest_discover_tests(test_pad_survey)
+
+# ---------- test_gnss_sat_from_raw ----------
+# The per-satellite record from a raw epoch (flight_computer/main/
+# gnss_sat_from_raw.h: the PX1105R, the mosaic-G5 and the gnss-sdr-dev board,
+# for the app's GNSS page) and the record as the out computer forwards it
+# behind 0xD3 (RocketComputerTypes.h gnssSatForApp).
+add_executable(test_gnss_sat_from_raw test_gnss_sat_from_raw.cpp)
+target_include_directories(test_gnss_sat_from_raw PRIVATE
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/TR_GNSSRaw
+    ${LIB_DIR}/TR_GNSSRaw/include
+    ${LIB_DIR}/../projects/flight_computer/main   # gnss_sat_from_raw.h only
+)
+target_link_libraries(test_gnss_sat_from_raw GTest::gtest_main)
+gtest_discover_tests(test_gnss_sat_from_raw)
 
 # ---------- test_pad_average ----------
 # #1783: the pad average the survey measures against
@@ -3569,8 +3676,9 @@ gtest_discover_tests(test_json_escape)
 # ---------- test_telemetry_json_packer (#282 / #283) ----------
 # The BLE telemetry frame's fit rules: each field at the width it really prints
 # (a number was charged 24 B, which trimmed frames up to ~30 B short of the
-# window), never past the window, "tr":1 when anything was left
-# out, and the Tier 1 floor. TelemetryJsonPacker.h is pure; TR_BLE_To_APP.cpp
+# window), never past the window, "tr" when anything was left
+# out (1 when Tier 1 lost a field, 2 when only Tiers 2 and 3 did), and the
+# Tier 1 floor. TelemetryJsonPacker.h is pure; TR_BLE_To_APP.cpp
 # builds the frame with it.
 add_executable(test_telemetry_json_packer test_telemetry_json_packer.cpp)
 target_include_directories(test_telemetry_json_packer PRIVATE
@@ -3817,3 +3925,17 @@ target_include_directories(test_lora_hop_schedule PRIVATE
 )
 target_link_libraries(test_lora_hop_schedule GTest::gtest_main)
 gtest_discover_tests(test_lora_hop_schedule)
+
+# ---------- test_lora_image_cal_policy ----------
+# The hop retune's image calibration: once on the first hop into a band, not
+# again while the radio stays in it (LoRaImageCalPolicy.h). Pins the band
+# table to RadioLib's, every region's hop bands to one calibration band, and
+# the scan-outside-the-band case RadioLib's 20 MHz rule misses.
+add_executable(test_lora_image_cal_policy test_lora_image_cal_policy.cpp)
+target_include_directories(test_lora_image_cal_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_LoRa_Comms
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_image_cal_policy GTest::gtest_main)
+gtest_discover_tests(test_lora_image_cal_policy)

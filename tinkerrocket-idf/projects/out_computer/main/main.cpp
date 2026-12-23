@@ -89,6 +89,8 @@ static inline std::string itos(int v)
 #include "storage_health_policy.h"    // #281/#278, #1235 items 3/4: the storage go/no-go verdict
 #include "landed_lockout_policy.h"    // #317, #1235 item 5: no new log session after LANDED
 #include "fc_reboot_display_policy.h" // an FC-only reboot on the ground reads as a fresh boot
+#include "power_off_policy.h"         // the power-off order, and the pads it drives low
+#include "pack_overvoltage_policy.h"  // a pack over 9 V on the Beetle: report it, refuse fire tests
 #include "arm_consent_policy.h"       // #1168: when the OC gives its half of the Beetle's pyro arm
 #include "pyro_fault_trip_policy.h"   // #1553: drop that consent on a shorted e-match mid-pulse
 #include "snapshot_answer_policy.h"   // when the OC may answer the FC's snapshot ask with "no flight"
@@ -102,6 +104,7 @@ static inline std::string itos(int v)
 #include "antenna_readback_policy.h"  // whose GNSS antenna offset the config readback serves
 #endif
 #include "roll_readback_policy.h"     // #1708: whose roll control / gain schedule the readback serves (every board)
+#include "imu_orient_message.h"       // the imu_orient config message: mounting code, mode and rotation
 
 #include <TR_I2C_Interface.h>
 #include <TR_I2S_Stream.h>
@@ -128,6 +131,7 @@ static inline std::string itos(int v)
 #include <TR_FlightLog.h>
 #include <SnapshotTailScan.h>   // #846: boot re-seed of the snapshot cache
 #include <ground_baseline_policy.h>   // #1150: the pad reference after an in-flight OC reset
+#include <live_maxima_policy.h>       // the pad reference, max altitude and max speed the field sees
 #include <flight_snapshot_answer.h>   // the snapshot answer as the FC reads it, and "no flight"
 #include <TR_NandBackend_esp.h>
 #include <NvsBitmapStore.h>
@@ -2418,6 +2422,19 @@ static float pressure_alt_m = 0.0f;
 static float pressure_alt_rate_mps = 0.0f;
 static float max_alt_m = 0.0f;
 static float max_speed_mps = 0.0f;
+// live_maxima_policy.h: what max_alt_m, max_speed_mps and the tracked pad
+// reference come from (Monarch 2026-12-13: an ignition sample as the pad, a
+// charge pulse as the apogee, the canopy's filter speed as the max). All three
+// are fed from processFrame() on the I2S Parse task alone; max_alt_m and
+// max_speed_mps stay the copies the LoRa and BLE builders read.
+static live_maxima::PadReference pad_reference;
+static live_maxima::ChargeCutMax alt_max_policy;
+static live_maxima::SpeedMax     speed_max_policy;
+// The previous NonSensor frame's deployment and pyro-fired bits, for their
+// edges. Zero at boot, so an OC that joins a flight just after a charge treats
+// the bits it finds set as charges now and keeps their ringing out too.
+static uint8_t prev_ns_apogee_flags = 0;
+static uint8_t prev_ns_pyro_status  = 0;
 
 static uint32_t lora_tx_ok = 0;
 static uint32_t lora_tx_fail = 0;
@@ -2525,6 +2542,8 @@ static inline OutStatusQueryData snapshotQueryCfg()
 // letting the app verify an FC OTA / detect a rollback against the FC's *own*
 // version (the OC's "fw" never changes on an FC-only update). Re-published when
 // it changes mid-connection (an FC OTA never drops the OC<->app BLE link).
+// Emptied when the FC reports ready_to_boot for a relayed image, so the old
+// image's version cannot stand in for the new one's.
 static char          fc_fw_version[40]  = {0};
 // #773 step 2: what each BOARD says it is, as distinct from what its image was
 // built for. Empty means unprovisioned, which is reported as its own state and
@@ -2562,10 +2581,10 @@ static uint16_t imuRateMaxNow()
 
 // FC's active board→rocket mounting orientation, mirrored from the v3
 // status query.  Re-published to the app when it changes mid-connection
-// (the pad auto-detect can re-orient any time before launch).
-static volatile bool imu_orient_dirty    = false;
-static uint8_t       imu_orient_pub_code = 0xFF;   // last published (0xFF = never)
-static uint8_t       imu_orient_pub_mode = 0xFF;
+// (the pad auto-detect can re-orient any time before launch): its code, its
+// mode or, on AUTO-exact, the rotation itself (imu_orient_message.h).
+static volatile bool imu_orient_dirty = false;
+static ImuOrientMessage::Published imu_orient_pub;   // last published (code 0xFF = never)
 
 // FC's full config report (#915), mirrored from CONFIG_REPORT_MSG.  This is
 // the ONLY source for the settings the app could not otherwise see — servo
@@ -2828,6 +2847,13 @@ static inline bool simStopIsStrayInflight()
 // the reading's health (#272/#303).
 static constexpr float   POWER_BUS_V_MIN      = 3.0f;   // below USB; still rejects 0 V failed reads
 static constexpr float   POWER_BUS_V_MAX      = 9.0f;
+// On a board that refuses fire tests on a high pack (the Beetle) a reading over
+// 9 V is the pack, not a failed read: pack_overvoltage_policy.h decides, and
+// only a value the INA230 cannot measure is a failed read.
+static constexpr float   POWER_READ_V_MAX     =
+    config::OVERVOLTAGE_REFUSES_FIRE_TEST ? PackOvervoltage::kFullScaleV : POWER_BUS_V_MAX;
+static_assert(PackOvervoltage::kOverV == POWER_BUS_V_MAX,
+              "the overvoltage line is where other boards stop believing the reading");
 // Invalidate cached power (-> battery N/A on the scorecard) only after this many
 // consecutive bad reads, so a one-off glitch holds last-good instead of flickering.
 static constexpr uint8_t POWER_BAD_READ_LIMIT = 3;
@@ -3462,11 +3488,56 @@ static void initSupplyStatus()
         installSupplyFallIsr(config::VBUCK_OK_PIN, &supply_rtc.vbuck_ok, "VBUCK_OK");
 }
 
+// The high-pack verdict (pack_overvoltage_policy.h; loop_oc only).
+// latest_power_bus_v is the voltage behind latest_power_raw: that record's
+// scale stops at 10 V.
+static PackOvervoltage::State pack_overvoltage;
+static float                  latest_power_bus_v = NAN;
+
+static bool packRefusesFireTest()
+{
+    return config::OVERVOLTAGE_REFUSES_FIRE_TEST && pack_overvoltage.refuse;
+}
+
+// The battery's health for both downlinks: shBatteryState(), or bad while the
+// pack is too high.
+static SensorHealthState ocBatteryState(float volts)
+{
+    if (config::OVERVOLTAGE_REFUSES_FIRE_TEST && PackOvervoltage::showBad(pack_overvoltage, volts))
+        return SH_BAD;
+    return shBatteryState(volts);
+}
+
+// The voltage to show on the direct link: the measured one where the record's
+// 10 V scale would clip it, so a 3S pack reads as 12.3 V and not as 10.0 V.
+static float ocBatteryVolts(float record_volts)
+{
+    return config::OVERVOLTAGE_REFUSES_FIRE_TEST && PackOvervoltage::isOver(latest_power_bus_v)
+               ? latest_power_bus_v : record_volts;
+}
+
+// One good reading into the verdict. False = a single high reading, which is
+// treated as a failed read.
+static bool acceptPackVoltage(float bus_v)
+{
+    if (!config::OVERVOLTAGE_REFUSES_FIRE_TEST) return true;
+    const bool was    = pack_overvoltage.refuse;
+    const bool report = PackOvervoltage::onReading(pack_overvoltage, bus_v);
+    if (pack_overvoltage.refuse && !was)
+        ESP_LOGE("PWR", "pack OVERVOLTAGE: %.2f V, over %.1f V. This board takes a 2S pack only. "
+                        "Fire tests are refused. A flight would still fire: do not fly on it",
+                 (double)bus_v, (double)PackOvervoltage::kOverV);
+    else if (!pack_overvoltage.refuse && was)
+        ESP_LOGW("PWR", "pack %.2f V: overvoltage cleared, fire tests allowed again", (double)bus_v);
+    return report;
+}
+
 static bool commitPowerSample(float bus_v, float current_a)
 {
     static uint8_t consec_bad = 0;
 
-    if (!(bus_v == bus_v) || bus_v < POWER_BUS_V_MIN || bus_v > POWER_BUS_V_MAX)
+    if (!(bus_v == bus_v) || bus_v < POWER_BUS_V_MIN || bus_v > POWER_READ_V_MAX ||
+        !acceptPackVoltage(bus_v))
     {
         if (consec_bad < 255) consec_bad++;
         if (consec_bad >= POWER_BAD_READ_LIMIT) latest_power_valid = false;
@@ -3525,6 +3596,7 @@ static bool commitPowerSample(float bus_v, float current_a)
     psi.cam_current   = cam_a;
     psi.servo_current = servo_a;
     sensor_converter.packPowerData(psi, latest_power_raw);
+    latest_power_bus_v = bus_v;
     latest_power_valid = true;
     return true;
 }
@@ -3632,7 +3704,7 @@ static void readINA230Power()
 #endif  // ESP_PLATFORM
 
 // ---------------------------------------------------------------------------
-//  Boot-flash guard for the Tinker-Beetle V2 and the Tinker-Mantis V11 — fail
+//  Boot-flash guard for the Tinker-Beetle and the Tinker-Mantis V11 — fail
 //  the BUILD, not the board.
 //
 //  Their out computers boot from the 4 MB of flash inside an ESP32-S3FH4R2,
@@ -3649,7 +3721,7 @@ static void readINA230Power()
 //  delete that build dir's sdkconfig and build again.
 // ---------------------------------------------------------------------------
 #if defined(ESP_PLATFORM) && TR_BOARD_M2 && !defined(CONFIG_ESPTOOLPY_FLASHSIZE_4MB)
-#error "Stale sdkconfig: a Tinker-Beetle V2 (TR_BOARD_M2) image must declare 4 MB of flash (CONFIG_ESPTOOLPY_FLASHSIZE_4MB, from sdkconfig.defaults.flash4mb) — its ESP32-S3FH4R2 has no more, and the bootloader of an 8 MB image refuses it. rm build_m2/sdkconfig && idf.py -B build_m2 -DTR_BOARD_M2=1 build"
+#error "Stale sdkconfig: a Tinker-Beetle (TR_BOARD_M2) image must declare 4 MB of flash (CONFIG_ESPTOOLPY_FLASHSIZE_4MB, from sdkconfig.defaults.flash4mb) — its ESP32-S3FH4R2 has no more, and the bootloader of an 8 MB image refuses it. rm build_m2/sdkconfig && idf.py -B build_m2 -DTR_BOARD_M2=1 build"
 #endif
 #if defined(ESP_PLATFORM) && TR_MANTIS_V11 && !defined(CONFIG_ESPTOOLPY_FLASHSIZE_4MB)
 #error "Stale sdkconfig: a Tinker-Mantis V11 (TR_MANTIS_V11) image must declare 4 MB of flash (CONFIG_ESPTOOLPY_FLASHSIZE_4MB, from sdkconfig.defaults.flash4mb) — its ESP32-S3FH4R2 has no more, and the bootloader of an 8 MB image refuses it. rm build_v11/sdkconfig && idf.py -B build_v11 -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1 build"
@@ -4076,10 +4148,21 @@ static void updateDerivedAltitudeFromBMP()
     // of the flight. A flight this OC did not watch from the pad gets its
     // reference from the FC's own snapshot instead (SNAPSHOT_MSG branch);
     // until that lands, pressure_alt holds at 0 rather than lying.
+    //
+    // The reference is not the newest sample, though: the motor lighting pulls
+    // the bay's pressure down before the FC detects launch (Monarch
+    // 2026-12-13: from 90 ms early, 6.7 kPa at the deepest), and the last pad
+    // sample became a reference 287 m above the pad. PadReference keeps the
+    // newest 0.5 s out of it; for the first 0.75 s of pad samples after a boot
+    // there is nothing that old yet, and the newest sample stands in as before.
+    const uint32_t bmp_t_us = latest_bmp_raw.time_us;
     if (ground_baseline::trackFromBaro(latest_non_sensor_valid,
                                        latest_rocket_state == INFLIGHT))
     {
-        ground_pressure_pa = p;
+        pad_reference.add(bmp_t_us, p);
+        float ref_pa = p;
+        (void)pad_reference.reference(bmp_t_us, ref_pa);
+        ground_pressure_pa = ref_pa;
         ground_pressure_set = true;
     }
 
@@ -4094,11 +4177,16 @@ static void updateDerivedAltitudeFromBMP()
 
     // Altitude rate now comes from FlightComputer KF via NonSensorData
     // (no local finite-difference needed).
-    // Reject physically impossible altitudes (corrupt I2S frames). The band is
-    // the policy's, so the #1150 snapshot adoption cannot latch what this won't.
-    if (pressure_alt_m > ground_baseline::kMaxAltMinM &&
-        pressure_alt_m < ground_baseline::kMaxAltMaxM)
-        max_alt_m = std::max(max_alt_m, pressure_alt_m);
+    // The maximum: ChargeCutMax drops physically impossible altitudes (corrupt
+    // I2S frames; the band is ground_baseline's, so the #1150 snapshot
+    // adoption cannot latch what this won't), takes each 50 ms bin's median,
+    // and leaves out every deployment charge's pressure pulse (charges arrive
+    // on NonSensor frames). Without a reference there is no altitude to keep.
+    if (ground_pressure_set)
+    {
+        alt_max_policy.addSample(bmp_t_us, pressure_alt_m);
+        max_alt_m = alt_max_policy.max();
+    }
 }
 
 static void updateDerivedSpeedFromNonSensor()
@@ -4120,16 +4208,40 @@ static void updateDerivedSpeedFromNonSensor()
     const float u = (float)latest_non_sensor.u_vel / 100.0f;
     const float speed = sqrtf(e * e + n * n + u * u);
 
-    // Reject physically impossible speeds (corrupt I2S frames can produce garbage)
-    if (speed > ground_baseline::kMaxSpeedMps)
-        return;
-
+    // SpeedMax rejects physically impossible speeds (corrupt I2S frames can
+    // produce garbage), pauses while a per-detector apogee flag is up, and
+    // stops for good at the FC's master apogee: the per-detector flags are
+    // leaky counters that let go on the descent, and the filter's unaided
+    // speed under canopy got in (Monarch 2026-12-13: 1,288 m/s).
     const bool alt_apogee = nsFlagSet(latest_non_sensor.flags, NSF_ALT_APOGEE);
     const bool vel_apogee = nsFlagSet(latest_non_sensor.flags, NSF_VEL_APOGEE);
-    if (!alt_apogee && !vel_apogee)
+    const bool master_apogee = nsFlagSet(latest_non_sensor.apogee_flags, NSF2_MASTER_APOGEE);
+    speed_max_policy.add(speed, master_apogee, alt_apogee || vel_apogee);
+    max_speed_mps = speed_max_policy.max();
+}
+
+// The charges the barometer must not count toward max_alt: the FC's
+// deployment-detected edge, and each pyro channel's fired edge (set at the END
+// of its pulse; ChargeCutMax::pyroFiredAt moves it back to the start). Then the
+// clock moves on, so a barometer that went quiet still has its last bins counted.
+static void updateChargeCutFromNonSensor()
+{
+    const uint32_t t_us = latest_non_sensor.time_us;
+    const uint8_t  af   = latest_non_sensor.apogee_flags;
+    const uint8_t  ps   = latest_non_sensor.pyro_status;
+    if ((af & NSF2_DEPLOYED) && !(prev_ns_apogee_flags & NSF2_DEPLOYED))
+        alt_max_policy.chargeAt(t_us);
+    static constexpr uint8_t kFired[4] = { PSF_CH1_FIRED, PSF_CH2_FIRED,
+                                           PSF_CH3_FIRED, PSF_CH4_FIRED };
+    for (uint8_t bit : kFired)
     {
-        max_speed_mps = std::max(max_speed_mps, speed);
+        if ((ps & bit) && !(prev_ns_pyro_status & bit))
+            alt_max_policy.pyroFiredAt(t_us);
     }
+    prev_ns_apogee_flags = af;
+    prev_ns_pyro_status  = ps;
+    alt_max_policy.tick(t_us);
+    max_alt_m = alt_max_policy.max();
 }
 
 // ==========================================================================
@@ -4681,11 +4793,15 @@ static void blindWindowServiceWrite()
 // logger drains the ring and closes the session, g_finalize_pending stages the
 // index commit, TR_FlightLog writes it — and only main.cpp sees all three.
 //
-// NEVER REFUSES, unlike the mini's comms_prepare_power_off(). On the mini the
-// rail drop kills the NAND, so refusing genuinely protects the data. Here the
-// flash is powered regardless, PWR_PIN is already LOW by the time we run, the
-// reset IS the power-off, and cmd 8 sends no acknowledgement frame on OFF — so
-// a refusal would be an invisible half-off state the operator cannot diagnose.
+// The rail: on V9/V10 the NAND is powered regardless and PWR_PIN is already LOW
+// when a power-off gets here. On the Beetle the NAND is on that rail, so the
+// power-off runs this FIRST and drops the rail after (power_off_policy.h). The
+// OTA reboot runs it with the rail up on every board.
+//
+// NEVER REFUSES. The reset IS the power-off, and cmd 8 sends no acknowledgement
+// frame on OFF — so a refusal would be an invisible half-off state the operator
+// cannot diagnose. A close that runs out its time goes on to the reset with an
+// error logged; the unclosed tail is recoverable at the next boot.
 static constexpr uint32_t kQuiesceCloseTimeoutMs = 10000;
 static constexpr uint32_t kSpiParkTimeoutMs      = 250;
 static bool s_restart_quiesced = false;
@@ -5438,6 +5554,7 @@ static ArmConsentPolicy::FireTestWindow arm_consent_fire_test;
 static uint8_t                          arm_consent_fire_test_ch = 0;
 static ArmConsentPolicy::Reason         arm_consent_reason = ArmConsentPolicy::Reason::None;
 static bool                             arm_consent_sim_noted = false;
+static bool                             arm_consent_pack_noted = false;
 
 // ---------------------------------------------------------------------------
 //  #1553: fault-current trip
@@ -5842,7 +5959,17 @@ static void serviceArmConsent()
             ArmConsentPolicy::fireTestWindowOpen(arm_consent_fire_test, now_ms);
         const InflightHold hold  = inflightHold();
         const bool     is_sim    = arm_consent_inflight_is_sim;
-        const Reason   why       = ArmConsentPolicy::decide(test_open, hold.refuse, is_sim);
+        const Reason   due       = ArmConsentPolicy::decide(test_open, hold.refuse, is_sim);
+
+        // A pack too high for the board vetoes a fire test, never a flight
+        // (pack_overvoltage_policy.h).
+        const Reason   why       = ArmConsentPolicy::withPackVeto(due, packRefusesFireTest());
+        const bool     vetoed    = why != due;
+        if (vetoed && !arm_consent_pack_noted)
+            ESP_LOGE("PYRO", "arm consent LOW (OC_ARM_EN, GPIO%d): the pack reads over "
+                             "%.1f V, so this fire test fires nothing",
+                     (int)config::ARM_CONSENT_PIN, (double)PackOvervoltage::kOverV);
+        arm_consent_pack_noted = vetoed;
 
         // Say once per simulated flight why consent stayed low: on the bench
         // that line is the evidence the sim ran with the arm stage shut.
@@ -5889,6 +6016,10 @@ static void serviceArmConsent()
                              "last delivery",
                      (int)config::ARM_CONSENT_PIN, (unsigned)arm_consent_fire_test_ch,
                      (unsigned long)ArmConsentPolicy::kFireTestHoldMs);
+        }
+        else if (vetoed)
+        {
+            // Said above.
         }
         else if (was == Reason::Flight)
         {
@@ -6136,7 +6267,9 @@ static bool isKnownMessageType(uint8_t type)
         case FC_BOOT_STATUS_MSG:     // FC→OC over I2C during setup_fc — boot progress
         case CONFIG_REPORT_MSG:      // FC→OC over I2S — full config report (#915)
         case PYRO_ASCENT_REPORT_MSG: // FC→OC over I2S with each report — the ascent limits it holds
-        case GNSS_SAT_MSG:           // FC→OC over I2S — per-satellite C/N0 every GNSS epoch, log-only
+        case GNSS_SAT_MSG:           // FC→OC over I2S — per-satellite C/N0, logged; to the app behind 0xD3 at 1 Hz
+        case GNSS_SAT_L5_MSG:        // FC→OC over I2S — a raw receiver's L5 band, the same; behind 0xD4
+        case RAW_NAV_STATUS_MSG:     // FC→OC over I2S at 1 Hz on the ground — how GNSS feeds the raw-GNSS filter; behind 0xD5
         case GNSS_RTCM_MSG:          // FC→OC over I2S — the GNSS receiver's raw RTCM3 frames, log-only
         case RAW_GNSS_EKF_MSG:       // FC→OC over I2S at 10 Hz — the raw-GNSS shadow filter (#1600), log-only
         case PAD_CAL_STATUS_MSG:     // FC→OC over I2S at 1 Hz on the ground — pad calibration progress (#1600 phase 5)
@@ -6855,9 +6988,12 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
                 orientQuatToMatrix(q, R);
                 sensor_converter.configureBoardToRocket(R);
 
-                // Surface changes to the app (pre-arm orientation display).
-                if (last_query_cfg.b2r_code != imu_orient_pub_code ||
-                    last_query_cfg.b2r_mode != imu_orient_pub_mode)
+                // Surface changes to the app (pre-arm orientation display,
+                // and the six-face calibration's live line): the code, the
+                // mode, or the rotation, which AUTO-exact re-derives under
+                // the same code.
+                if (ImuOrientMessage::changed(imu_orient_pub, last_query_cfg.b2r_code,
+                                              last_query_cfg.b2r_mode, last_query_cfg.b2r_q))
                 {
                     imu_orient_dirty = true;
                 }
@@ -6998,6 +7134,43 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         if (payload_len >= sizeof(PadCalStatusData))
         {
             ble_app.sendPadCalStatus(payload, sizeof(PadCalStatusData));
+        }
+    }
+    else if (type == RAW_NAV_STATUS_MSG)
+    {
+        // How GNSS feeds the raw-GNSS filter's state, once a second on the
+        // ground: logged like every frame, and forwarded to the app's GNSS
+        // page on file-ops behind 0xD5 (RAW_NAV_APP_MARKER).
+        if (payload_len >= sizeof(RawNavStatusData))
+        {
+            ble_app.sendRawNavStatus(payload, sizeof(RawNavStatusData));
+        }
+    }
+    else if (type == GNSS_SAT_MSG || type == GNSS_SAT_L5_MSG)
+    {
+        // The per-satellite record: logged like every frame, and forwarded
+        // to the app's GNSS page on file-ops behind 0xD3 (a raw receiver's
+        // L5 band behind 0xD4), each at most once a second (a u-blox sends
+        // one each epoch, in flight too; a raw receiver's flight computer
+        // one a second on the ground).
+        // Only the entries with a signal, as many as one notification holds
+        // (185-byte MTU: 28; a good sky tracks 20-27).
+        const bool l5 = (type == GNSS_SAT_L5_MSG);
+        static uint32_t gnss_sat_app_ms[2] = {0, 0};
+        static bool gnss_sat_app_sent[2] = {false, false};
+        const uint32_t now_ms = millis();
+        if (!gnss_sat_app_sent[l5] || now_ms - gnss_sat_app_ms[l5] >= GNSS_SAT_APP_PERIOD_MS)
+        {
+            uint8_t rec[GNSS_SAT_HEADER_BYTES + GNSS_SAT_MAX_BLOCKS * sizeof(GNSSSatBlock)];
+            size_t cap = ble_app.getMaxChunkDataSize();
+            cap = (cap > 1) ? cap - 1 : 0;   // the marker
+            if (cap > sizeof(rec)) cap = sizeof(rec);
+            const size_t n = gnssSatForApp(payload, payload_len, rec, cap);
+            if (n > 0 && ble_app.sendGnssSatReport(rec, n, l5 ? GNSS_SAT_L5_APP_MARKER : GNSS_SAT_APP_MARKER))
+            {
+                gnss_sat_app_ms[l5] = now_ms;
+                gnss_sat_app_sent[l5] = true;
+            }
         }
     }
     else if (type == FC_STATUS_MSG)
@@ -7158,6 +7331,19 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
                 fc_ota_state = (uint8_t)board_identity::OtaState::Pending;
                 fc_identity_dirty = true;
             }
+            // And the version is the old image's until the new one says its
+            // own: forget it, so the app reads "unknown" (no answer yet) and
+            // waits, rather than reading the old string as the FC having gone
+            // back. An image that never pushes its version then ends as "not
+            // reported" in the app, not as a rollback (2026-12-19). A real
+            // rollback still shows: the old image boots and pushes the old
+            // version again. One byte, so the publisher reads either the old
+            // string or an empty one.
+            if (!dup && st.state == OTA_RELAY_READY_TO_BOOT && fc_fw_version[0] != '\0')
+            {
+                fc_fw_version[0] = '\0';
+                fc_identity_dirty = true;
+            }
             if (!dup && !defer_ready)
             {
                 last_relay_state_ = st.state;
@@ -7263,8 +7449,13 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             {
                 max_alt_m = 0.0f;
                 max_speed_mps = 0.0f;
+                alt_max_policy.reset();
+                speed_max_policy.reset();
                 pressure_alt_rate_mps = 0.0f;
-                ground_pressure_set = false;  // Re-acquire ground pressure for new flight
+                // Re-acquire ground pressure for new flight. pad_reference keeps
+                // its history: those samples are this pad's, and the reference
+                // comes back on the next baro frame instead of 0.75 s later.
+                ground_pressure_set = false;
 
                 // Pre-create log file now so there's no NAND stall at launch.
                 //
@@ -7289,6 +7480,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             // KF-filtered altitude rate from FlightComputer (or sim equivalent)
             pressure_alt_rate_mps = (float)latest_non_sensor.baro_alt_rate_dmps * 0.1f;
             updateDerivedSpeedFromNonSensor();
+            updateChargeCutFromNonSensor();
 
             // Adopt the FlightComputer's live guidance_enabled state (carried
             // in pyro_status bit 5) as the source of truth. FC broadcasts this
@@ -7387,8 +7579,10 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
                         case ground_baseline::Verdict::Adopt:
                             ground_pressure_pa  = adopt.ground_pressure_pa;
                             ground_pressure_set = true;
-                            max_alt_m     = std::max(max_alt_m, adopt.max_alt_m);
-                            max_speed_mps = std::max(max_speed_mps, adopt.max_speed_mps);
+                            alt_max_policy.foldIn(adopt.max_alt_m);
+                            speed_max_policy.foldIn(adopt.max_speed_mps);
+                            max_alt_m     = alt_max_policy.max();
+                            max_speed_mps = speed_max_policy.max();
                             ESP_LOGW("OC", "#1150: joined a flight in progress — pad "
                                            "reference %.0f Pa, max_alt %.1f m and "
                                            "max_speed %.1f m/s adopted from the FC's "
@@ -8025,9 +8219,9 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
     // #390: board→rocket orientation rides flags2 bits 1-7 so the base
     // station can display the mounting without a BLE link to this rocket.
     // Source is last_query_cfg — the LIVE FC status-query cache, refreshed
-    // every poll regardless of BLE state.  (NOT imu_orient_pub_*: those
-    // latch only on app-BLE-connected paths, so they're absent in the
-    // BS-only field case and go stale if the FC re-orients on the pad
+    // every poll regardless of BLE state.  (NOT imu_orient_pub: that
+    // latches only on app-BLE-connected paths, so it is absent in the
+    // BS-only field case and goes stale if the FC re-orients on the pad
     // after the app disconnects — a confidently WRONG display.)
     // Wire mode 0 = "not reported" (also what pre-#390 firmware and a
     // zero-init last_query_cfg produce), so nothing false can render.
@@ -8089,7 +8283,7 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
         // FC leaves battery N/A — only the OC reads POWERData).  2S-pack
         // thresholds; tunable, and #272 may refine the low-voltage policy.
         uint32_t sh = latest_non_sensor_valid ? ns.sensor_health : 0u;
-        lora.sensor_health = shSet(sh, SH_BATT_SHIFT, shBatteryState(power_si.voltage));
+        lora.sensor_health = shSet(sh, SH_BATT_SHIFT, ocBatteryState(power_si.voltage));
     }
 
     // #281/#278: fold in the OC-owned flight-log storage verdict regardless of
@@ -8595,16 +8789,13 @@ static void sendImuOrientation()
         (orient_snap.flags & (1U << ConfigReportData::F_ORIENT_FROM_NVS)) != 0U;
     const uint8_t reported_set =
         fc_remembers ? orient_snap.imu_orient_setting : cfg_imu_orient;
-    char buf[112];
-    snprintf(buf, sizeof(buf),
-             "{\"type\":\"imu_orient\",\"code\":%u,\"mode\":%u,\"name\":\"%s\",\"set\":%u}",
-             (unsigned)q.b2r_code,
-             (unsigned)q.b2r_mode,
-             orientCodeName(q.b2r_code),
-             (unsigned)reported_set);
+    // "q" is the rotation the FC and the OC's own conversions apply, so the
+    // app can turn lx/ly/lz back into the board's frame (imu_orient_message.h).
+    char buf[ImuOrientMessage::kBufLen];
+    ImuOrientMessage::format(buf, sizeof(buf), q.b2r_code, q.b2r_mode, orientCodeName(q.b2r_code),
+                             reported_set, q.b2r_q);
     enqueueConfigReadback(String(buf));   // #398 item 3
-    imu_orient_pub_code = q.b2r_code;
-    imu_orient_pub_mode = q.b2r_mode;
+    imu_orient_pub = ImuOrientMessage::published(q.b2r_code, q.b2r_mode, q.b2r_q);
     ESP_LOGI("CFG", "Queued imu_orient (%s, mode %u)",
              orientCodeName(q.b2r_code),
              (unsigned)q.b2r_mode);
@@ -9618,6 +9809,9 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         } else if (!pwr_pin_on) {
             ESP_LOGW("LORA", "UPLINK Pyro test fire CH%u refused: FC rail off "
                              "(queued fire would deliver at next power-on)", ch);
+        } else if (packRefusesFireTest()) {
+            ESP_LOGW("LORA", "UPLINK Pyro test fire CH%u refused: pack over %.1f V, 2S only",
+                     ch, (double)PackOvervoltage::kOverV);
         } else if (ch == last_fire_uplink_ch && last_fire_uplink_ms != 0 &&
                    (millis() - last_fire_uplink_ms) < kFireDedupWindowMs) {
             ESP_LOGI("LORA", "UPLINK Pyro test fire CH%u: duplicate retry ignored", ch);
@@ -11147,9 +11341,13 @@ static void printStats()
             sensor_converter.convertPowerData(latest_power_raw, p);
             ble_telem.soc = p.soc;
             ble_telem.current = p.current;
-            ble_telem.voltage = p.voltage;
+            ble_telem.voltage = ocBatteryVolts(p.voltage);
             ble_telem.cam_current   = p.cam_current;    // #850
             ble_telem.servo_current = p.servo_current;  // #850
+            // The wrong pack is worth saying before anyone powers the rocket
+            // on. With the rail off this frame otherwise carries no health.
+            if (packRefusesFireTest())
+                ble_telem.sensor_health = shSet(0u, SH_BATT_SHIFT, SH_BAD);
         }
         else
         {
@@ -11710,7 +11908,7 @@ static void printStats()
         sensor_converter.convertPowerData(latest_power_raw, p);
         ble_telem.soc = p.soc;
         ble_telem.current = p.current;
-        ble_telem.voltage = p.voltage;
+        ble_telem.voltage = ocBatteryVolts(p.voltage);
         // #850: the rail currents ride the same INA230 sample as the pack, on
         // BOTH power states. They were only copied on the low-power path
         // above, so a direct BLE link showed them on the pre-power-on screen
@@ -11801,7 +11999,7 @@ static void printStats()
         if (latest_power_valid) {
             POWERDataSI p = {};
             sensor_converter.convertPowerData(latest_power_raw, p);
-            sh = shSet(sh, SH_BATT_SHIFT, shBatteryState(p.voltage));
+            sh = shSet(sh, SH_BATT_SHIFT, ocBatteryState(p.voltage));
         }
         sh = shSet(sh, SH_STORAGE_SHIFT, ocStorageHealth());  // #281/#278
         ble_telem.sensor_health = sh;
@@ -12374,7 +12572,7 @@ static bool initLoggingSubsystem()
             // at the next stored flight, wherever eviction's hole happened to
             // end (10.4-40 MB in the review's runs). A fifth is ~52 MB on the
             // V10 board (~4 min of the GNSS board's log) and ~26 MB on the
-            // Beetle V2 (~5 min). Measured with 10-13 MB flights, the card then
+            // Beetle (~5 min). Measured with 10-13 MB flights, the card then
             // keeps ~67% as history on average and never under ~60%; the dip
             // comes where the log wraps, as the hole left at the region's end
             // waits for the flights around it to go. A third kept ~46%, down to
@@ -12902,6 +13100,9 @@ static void initLoRaRadio()
         lora_cfg.dio1_pin = config::LORA_DIO1_PIN;
         lora_cfg.rst_pin = config::LORA_RST_PIN;
         lora_cfg.busy_pin = config::LORA_BUSY_PIN;
+        // The Beetle's E220 receives only with this driven high; -1 (every
+        // other board) leaves the driver's RF switch handling as it was.
+        lora_cfg.rxen_pin = config::LORA_RXEN_PIN;
         lora_cfg.spi_sck = config::LORA_SPI_SCK;
         lora_cfg.spi_miso = config::LORA_SPI_MISO;
         lora_cfg.spi_mosi = config::LORA_SPI_MOSI;
@@ -13378,7 +13579,7 @@ static void setup_oc()
             }
         }
 
-        // The Tinker-Beetle V2's ESP_I2S_WS is on MTCK (GPIO39), which the chip
+        // The Tinker-Beetle's ESP_I2S_WS is on MTCK (GPIO39), which the chip
         // pulls up after every reset (config::LINK_NET_ON_MTCK has the rule).
         // Turn the pull off: left on it feeds about 60 uA into the flight
         // computer's unpowered pad for the whole pad standby, until the first
@@ -14118,19 +14319,38 @@ static void executePowerOff()
             ESP_LOGE("PWR", "#1176: token clear at power-off FAILED");
     }
     rail_rtc = {kRailRtcMagic, 0, 1, 0};
-    digitalWrite(config::PWR_PIN, LOW);
-    if (config::GPS_PWR_PIN >= 0)
-    {
-        digitalWrite(config::GPS_PWR_PIN, LOW);  // drop GNSS rail in lockstep
-    }
 
-    // #834 item 2: get the log onto the NAND before the reset.
-    // AFTER the rail drop on purpose — the wait doubles as
-    // rail-discharge time (PWR_PIN is already LOW) and the FC's
-    // frame source is gone. BEFORE the GPIO teardown below,
-    // because gpio_reset_pin() detaches the pads from the SPI
-    // matrix, after which no NAND command can complete.
-    quiesceStorageForRestart("power-off");
+    // Drop the rail, and get the log onto the NAND before the reset (#834 item
+    // 2). Which comes first is a board fact (power_off_policy.h):
+    //   * NAND on the always-on +3V3 (every Mantis, the legacy boards): the log
+    //     AFTER the rail drop on purpose — the wait doubles as rail-discharge
+    //     time (PWR_PIN is already LOW) and the FC's frame source is gone.
+    //   * NAND on the switched rail (the Beetle): the log first, or the drop
+    //     cuts the NAND's power with the flight still open.
+    // Both come BEFORE the GPIO teardown below, because gpio_reset_pin()
+    // detaches the pads from the SPI matrix, after which no NAND command can
+    // complete.
+    if constexpr (config::NAND_ON_SWITCHED_RAIL && config::ARM_CONSENT_PIN >= 0)
+    {
+        // The FC keeps running while the log closes, and this task, the only
+        // one that lowers consent, does not come back. Take it back now: a
+        // fire-test window still open would otherwise stay open until the reset.
+        arm_consent_fire_test = {};
+        armConsentApplyPin(false);
+    }
+    for (const PowerOffPolicy::Step step : PowerOffPolicy::steps(config::NAND_ON_SWITCHED_RAIL))
+    {
+        if (step == PowerOffPolicy::Step::CloseLog)
+        {
+            quiesceStorageForRestart("power-off");
+            continue;
+        }
+        digitalWrite(config::PWR_PIN, LOW);
+        if (config::GPS_PWR_PIN >= 0)
+        {
+            digitalWrite(config::GPS_PWR_PIN, LOW);  // drop GNSS rail in lockstep
+        }
+    }
 
     // Prevent back-feed into peripherals whose VCC is about to
     // disappear: current from the still-powered OC side through a
@@ -14143,8 +14363,8 @@ static void executePowerOff()
     // source. (#9)
     //
     // #834 item 2: this list used to name "LoRa, NAND, MRAM" and
-    // lead with the SPI bus. Every part of that was wrong for this
-    // board, verified against the KiCad netlist:
+    // lead with the SPI bus. Every part of that was wrong for the
+    // V9, verified against the KiCad netlist:
     //   * U11 (GD5F2GQ5UE SPI NAND — "the flash") has VCC on +3V3,
     //     generated by U18 (TPS62152) whose EN is tied to its own
     //     AVIN: ALWAYS ON. It never loses power here, so there is
@@ -14165,6 +14385,11 @@ static void executePowerOff()
     // (There is no TPS22918 on this board either; the load
     // switches are U29/U30 TPS22810 and U26/U28 TPS22811.)
     //
+    // The Beetle is the opposite: U11 and its SPI radio (U16) are both
+    // on V_MCU_SWTCH, so the bus, both chip selects and the radio's
+    // receive enable are driven low there, and SPI_MISO, which the
+    // dead parts no longer drive, is left high-Z.
+    //
     // Split by direction: OC OUTPUTS into a soon-dead peripheral
     // get driven LOW; anything the peripheral drives is left
     // high-Z so we never contend with a still-powered part.
@@ -14174,14 +14399,7 @@ static void executePowerOff()
     // would just hold a break condition on a live receiver; the
     // back-feed this list exists to prevent only becomes possible
     // once the rail is gone.
-    static const gpio_num_t kSwitchedRailPins[] = {
-        (gpio_num_t)config::LORA_ACT_PIN,      // U29 EN -> LoRa rail
-        (gpio_num_t)config::LORA_UART_TX_PIN,  // OC -> J5 daughterboard
-        (gpio_num_t)config::LORA_SPI_SCK,      // V7 SPI-LoRa (-1 on V8+)
-        (gpio_num_t)config::LORA_SPI_MOSI,
-        (gpio_num_t)config::LORA_CS_PIN,
-        (gpio_num_t)config::LORA_RST_PIN,
-    };
+    static constexpr auto kSwitchedRailPins = PowerOffPolicy::drivenLowPins<config>();
     // I2S signals from the FC (slave RX on the OC) are handled
     // separately: they are FC OUTPUTS, and since #848 the FC can
     // legitimately still be POWERED here (its P4_EN_HOLD latch
@@ -14193,7 +14411,7 @@ static void executePowerOff()
     // reason these were ever in the driven-LOW list (#9).
     // #834 item 2: the LoRa lines the DAUGHTERBOARD drives join
     // them, for the same reason — and so do the flash's, which are
-    // simply left alone now: U11 stays powered, and the quiesce
+    // simply left alone on those boards: U11 stays powered, and the quiesce
     // above has parked the SPI mutex with CS HIGH and no byte on
     // the wire. (The park takes the mutex; it does NOT tear down
     // the SPI driver — see TR_LogToFlash::parkSpiBusForReset. It
@@ -14205,12 +14423,13 @@ static void executePowerOff()
         (gpio_num_t)config::I2S_DIN_PIN,
         (gpio_num_t)config::I2S_FSYNC_PIN,
         (gpio_num_t)config::LORA_UART_RX_PIN,  // J5 -> OC
-        (gpio_num_t)config::LORA_SPI_MISO,     // V7 SPI-LoRa (-1 on V8+)
+        (gpio_num_t)config::LORA_SPI_MISO,     // an SPI radio (the NAND's MISO too on the Beetle)
         (gpio_num_t)config::LORA_DIO1_PIN,
         (gpio_num_t)config::LORA_BUSY_PIN,
     };
-    for (gpio_num_t pin : kSwitchedRailPins) {
-        if ((int)pin < 0) continue;  // peripheral absent on this board (#411)
+    for (const int pin_no : kSwitchedRailPins) {
+        if (pin_no < 0) continue;  // peripheral absent on this board (#411)
+        const gpio_num_t pin = (gpio_num_t)pin_no;
         gpio_reset_pin(pin);
         gpio_set_direction(pin, GPIO_MODE_OUTPUT);
         gpio_set_pull_mode(pin, GPIO_FLOATING);
@@ -16640,6 +16859,13 @@ static void loop_oc()
                 ble_app.sendPyroTestRefusal(36, ch, 1 /* FC rail off */);
                 ESP_LOGW("BLE", "Pyro test fire CH%u refused: FC rail off"
                                 " (queued fire would deliver at power-on)", ch);
+            } else if (packRefusesFireTest()) {
+                // The wrong pack for this board (pack_overvoltage_policy.h).
+                // Consent would stay low anyway; say so instead of running a
+                // test that fires nothing.
+                ble_app.sendPyroTestRefusal(36, ch, 3 /* pack overvoltage */);
+                ESP_LOGW("BLE", "Pyro test fire CH%u refused: pack over %.1f V, 2S only",
+                         ch, (double)PackOvervoltage::kOverV);
             } else {
                 setPendingCommandWithConfig(PYRO_FIRE_TEST, PYRO_FIRE_TEST, &ch, 1);
                 ESP_LOGI("BLE", "Pyro test fire CH%u", ch);

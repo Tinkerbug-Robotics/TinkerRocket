@@ -15,7 +15,9 @@
 //     sub-type 3 its state before its first fix, sub-type 4 the GPS broadcast
 //     ionosphere it has (RTCM has no message for it), when it changes and
 //     again every 30 s, sub-type 5 its IMU's mounting (below);
-//   - its ephemerides, 1019, 1046 and 1042, each new one and again every 30 s.
+//   - its ephemerides, 1019, 1046 and 1042, each new one and again every 30 s,
+//     and behind each 1042 a 4001 sub-type 9 with the two orbit terms of a
+//     B-CNAV1 set that 1042 has no field for (Adot, delta-n dot).
 // It sends nothing before its first fix (no time, no epochs).
 //
 // Rtcm3Framer pulls the frames whose CRC-24Q checks out of the byte stream,
@@ -40,6 +42,8 @@ static constexpr uint8_t  kTrFix       = 2;
 static constexpr uint8_t  kTrStatus    = 3;         // before the board has GPS time: once a second
 static constexpr uint8_t  kTrIono      = 4;         // the GPS broadcast ionosphere it has
 static constexpr uint8_t  kTrAlign     = 5;         // its IMU's mounting: once a second, and on each change
+static constexpr uint8_t  kTrBdsRates  = 9;         // a BeiDou ephemeris's B-CNAV1 rates, behind its 1042
+                                                    //   (gnss_raw::decodeBdsRates reads it, RtcmEphemeris.h)
 static constexpr size_t   kMaxFrame    = 3 + 1023 + 3;   // preamble and length, the payload, the CRC
 
 // The message number of a whole frame (the 12 bits after its 3-byte header);

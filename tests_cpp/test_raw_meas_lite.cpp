@@ -534,6 +534,93 @@ TEST(RawMeasLite, TheStageBuildsTheSamePicks)
     }
 }
 
+// The stage with the L5 band's codes fused as their own (ReceiverProfile.h enableL5Ranges), in the full build and
+// the cheaper one: every GPS satellite's L5-band twin, 50 m short of its L1-band code by the receiver's delay
+// between the bands, leaves the stage unfused until L5CodeBias has its mean, then fused on the L1 band's clock,
+// the delay gone to millimetres. The L1-band rows are the ones a stage without the switch builds.
+TEST(RawMeasLite, TheStageFusesAnL5BandCodeOnceItsDelayIsKnown)
+{
+    const std::vector<RawEpoch> eps = parseEpochs();
+    for (bool lite_build : {false, true})
+    {
+        SCOPED_TRACE(lite_build ? "the cheaper build" : "the full build");
+        gnss_raw::RawGnssMeasStage::Config c0, c1;
+        c0.meas = mosaicLike(lite_build);
+        c0.meas.own_code_without_iono = true;      // (the stage is handed no ionosphere here)
+        c1 = c0;
+        gnss_raw::enableL5Ranges(c1.meas.sig_l5);
+        gnss_raw::RawGnssMeasStage off(c0), on(c1);
+        for (int i = 0; i < kGoldenRmEphN; ++i)
+        {
+            ASSERT_TRUE(off.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len)));
+            ASSERT_TRUE(on.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len)));
+        }
+        gnss_raw::ShadowNav nav = {};
+        nav.running = 1;
+        double r[3];
+        receiverAt(0, 0.0, r, nav.lla);
+        static gnss_raw::BuiltEpoch b0, b1;
+        const uint32_t min_n = c1.l5_bias.min_n;
+        int twins = 0;
+        for (uint32_t k = 0; k < min_n + 10; ++k)
+        {
+            gnss_raw::TimedRawEpoch te;
+            te.epoch = epochAt(eps[1], static_cast<int>(k));
+            const int n1 = te.epoch.n;
+            twins = 0;
+            for (int i = 0; i < n1 && te.epoch.n < RawEpoch::kMaxObs; ++i)
+                if (te.epoch.obs[i].sys == GNSS_SYS_GPS && te.epoch.obs[i].has_pr)
+                {
+                    gnss_raw::RawObs l5 = te.epoch.obs[i];
+                    l5.band = gnss_raw::kBandL5;
+                    l5.has_phase = false;
+                    l5.pr_m -= 50.0;
+                    te.epoch.obs[te.epoch.n++] = l5;
+                    twins++;
+                }
+            ASSERT_GE(twins, 4);
+            te.mcu_us = 1000000 + 100000 * k;
+            te.gps_week = kGoldenWeek;
+            ASSERT_TRUE(off.offer(te, nav, b0));
+            ASSERT_TRUE(on.offer(te, nav, b1));
+            SCOPED_TRACE(testing::Message() << "epoch " << k);
+            ASSERT_EQ(b0.n, b1.n);
+            int fused = 0;
+            for (int i = 0; i < b1.n; ++i)
+            {
+                const RawMeas& m = b1.meas[i];
+                ASSERT_EQ(m.sys, b0.meas[i].sys);
+                ASSERT_EQ(m.prn, b0.meas[i].prn);
+                ASSERT_EQ(m.band, b0.meas[i].band);
+                EXPECT_EQ(m.rr, b0.meas[i].rr);
+                if (m.band == gnss_raw::kBandL1)
+                {
+                    EXPECT_EQ(m.pr, b0.meas[i].pr);
+                    EXPECT_EQ(m.has_pr, b0.meas[i].has_pr);
+                    EXPECT_FALSE(m.pr_own);
+                    continue;
+                }
+                EXPECT_FALSE(b0.meas[i].has_pr);
+                if (!m.has_pr)
+                    continue;
+                fused++;
+                EXPECT_TRUE(m.pr_own);
+                for (int j = 0; j < b1.n; ++j)
+                    if (b1.meas[j].band == gnss_raw::kBandL1 && b1.meas[j].sys == m.sys && b1.meas[j].prn == m.prn)
+                        EXPECT_NEAR(m.pr, b1.meas[j].pr, 0.01);
+            }
+            EXPECT_EQ(fused, k + 1 >= min_n ? twins : 0);
+        }
+        double off_m = 0.0;
+        uint32_t n = 0;
+        ASSERT_TRUE(on.l5Bias().biasOf(gnss_raw::L5CodeBias::kGroupGps, off_m, n));
+        EXPECT_NEAR(off_m, -50.0, 0.01);
+        EXPECT_EQ(n, min_n + 10);
+        EXPECT_EQ(on.l5Bias().stats().fused, 11u * static_cast<uint32_t>(twins));   // from the min_n-th epoch on
+        EXPECT_EQ(off.l5Bias().stats().epochs, 0u);
+    }
+}
+
 TEST(RawMeasLite, TheTroposphereFollowsALowSatellite)
 {
     // The fixture's orbits for two hours, a second every 30 s, ten 10 Hz

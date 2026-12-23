@@ -146,8 +146,15 @@ public object FleetDashboard {
 
     // ── Section header text (iOS RocketSectionHeader) ────────────────────
 
-    /** "Direct BLE", "via Base 1", "via Base 1 · 12 s ago", "… · lost, last heard 3 min ago". */
-    public fun sourceLine(subject: RocketSubject, nowMs: Long): String {
+    /**
+     * "Direct BLE", "via Base 1", "via Base 1 · 12 s ago", and once nothing
+     * has heard the rocket for a minute "via Base 1 · lost, last seen over LoRa
+     * 3 minutes ago". [bluetoothSeenMs]: when it last reported over Bluetooth
+     * (its My Devices record), so the lost line can name whichever link heard
+     * it last. While any link hears it, no "last seen" is shown.
+     * iOS `RocketSectionHeader.sourceLine`.
+     */
+    public fun sourceLine(subject: RocketSubject, nowMs: Long, bluetoothSeenMs: Long? = null): String {
         if (subject.direct?.session?.isConnected?.value == true) return "Direct BLE"
         val relay = subject.freshestRelay ?: return "No link"
         val via = "via ${relay.baseStation.session.displayName}"
@@ -156,10 +163,24 @@ public object FleetDashboard {
             is RocketFreshness.Paced ->
                 "$via · every ${LoraPadPacing.gapText(f.everyMs)}, last ${RocketFreshness.ageText(f.ageMs)} ago"
             is RocketFreshness.Stale -> "$via · ${f.ageMs / 1000} s ago"
-            is RocketFreshness.Lost -> f.lastSeenMs?.let { seen ->
-                "$via · lost, last heard ${(nowMs - seen) / 60_000} min ago"
-            } ?: "$via · lost"
+            is RocketFreshness.Lost ->
+                lastSeenText(f.lastSeenMs, bluetoothSeenMs, nowMs)?.let { "$via · lost, $it" } ?: "$via · lost"
         }
+    }
+
+    /**
+     * "last seen over LoRa 3 minutes ago" or "last seen over Bluetooth 2 days
+     * ago": whichever link heard the rocket last (LoRa on a tie), or null when
+     * neither ever did. Both times are wall-clock ms. iOS
+     * `RocketSectionHeader.lastSeenText`.
+     */
+    public fun lastSeenText(loraMs: Long?, bluetoothMs: Long?, nowMs: Long): String? {
+        val (link, seen) = when {
+            bluetoothMs != null && (loraMs == null || bluetoothMs > loraMs) -> "Bluetooth" to bluetoothMs
+            loraMs != null -> "LoRa" to loraMs
+            else -> return null
+        }
+        return "last seen over $link ${FirmwareStamp.relative(seen, nowMs)}"
     }
 
     /**

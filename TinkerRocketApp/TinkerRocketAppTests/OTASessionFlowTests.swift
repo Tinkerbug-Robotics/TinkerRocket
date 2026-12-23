@@ -343,6 +343,82 @@ final class OTASessionFlowTests: XCTestCase {
         }
     }
 
+    /// A state the session ends in.
+    private static func isOutcome(_ state: OTASession.State) -> Bool {
+        switch state {
+        case .verified, .rollbackDetected, .versionNotReported, .failed: return true
+        default: return false
+        }
+    }
+
+    /// Bench 2026-12-19: a bench image with a built-in replay flight went onto
+    /// the FC whole and ran, but it never reports its version, so the out
+    /// computer said "unknown" before and after. The app called that a
+    /// rollback: "Still running the previous firmware (unknown)".
+    func testUnknownVersionBeforeAndAfter_isNotReportedNotARollback() async throws {
+        let link = ScriptedLink(firmwareVersion: "oc-v1", fcFirmwareVersion: "unknown")
+        let session = makeSession(LinkBox(link))
+        session.start(data: espImage("fc-v2"), targetIsFC: true)
+        try await waitUntil("begin") { link.beginCalls.count == 1 }
+        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
+        try await waitUntil("finish") { link.finishCount == 1 }
+        link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
+        try await waitUntil("verdict") { Self.isOutcome(session.state) }
+        XCTAssertEqual(session.state, .versionNotReported(sentVersion: "fc-v2"))
+    }
+
+    /// The out computer now forgets the FC's version at ready_to_boot, so an
+    /// image that never reports reads "unknown" after a known version before.
+    /// That is not a new version either.
+    func testKnownVersionThenUnknown_isNotReportedNotVerified() async throws {
+        let link = ScriptedLink(firmwareVersion: "oc-v1", fcFirmwareVersion: "fc-v1")
+        let session = makeSession(LinkBox(link))
+        session.start(data: espImage("fc-v2"), targetIsFC: true)
+        try await waitUntil("begin") { link.beginCalls.count == 1 }
+        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
+        try await waitUntil("finish") { link.finishCount == 1 }
+        link.fcFirmwareVersion = "unknown"
+        link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
+        try await waitUntil("verdict") { Self.isOutcome(session.state) }
+        XCTAssertEqual(session.state, .versionNotReported(sentVersion: "fc-v2"))
+    }
+
+    /// The fix must not cost the good case: "unknown" first, then the image
+    /// reports its version, verifies.
+    func testUnknownThenTheSentVersion_verifies() async throws {
+        let link = ScriptedLink(firmwareVersion: "oc-v1", fcFirmwareVersion: "unknown")
+        let session = makeSession(LinkBox(link))
+        session.start(data: espImage("fc-v2"), targetIsFC: true)
+        try await waitUntil("begin") { link.beginCalls.count == 1 }
+        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
+        try await waitUntil("finish") { link.finishCount == 1 }
+        link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
+        try await waitUntil("FC rebooting") { session.state == .rebooting }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(session.state, .rebooting, "\"unknown\" must not end the wait")
+        link.fcFirmwareVersion = "fc-v2"
+        try await waitUntil("verified") { session.state == .verified(newVersion: "fc-v2") }
+    }
+
+    /// Bench 2026-12-19: a 3,082,656 B FC image's erase and hand-over took
+    /// 14.2 s, and two tries of it ran out of the flat 20 s. The window now
+    /// grows with the image: 32 s for this one.
+    func testFcBegin_aLargeImageGetsTheLongerWindow() async throws {
+        let link = ScriptedLink()
+        let session = makeSession(LinkBox(link))
+        session.start(data: image(3_082_656), targetIsFC: true)
+        try await waitUntil("begin") { link.beginCalls.count == 1 }
+        let waitStarted = Date()
+        try await waitUntil("FC begin timeout") { self.failureReason(session.state) != nil }
+        // 32 s is 160 ms scaled; the 20 s floor would have ended it at 100 ms.
+        // A lower bound only, so a slow runner cannot fail it.
+        XCTAssertGreaterThan(Date().timeIntervalSince(waitStarted), 0.15,
+                             "the 20 s floor must not cut off a 3 MB image's erase")
+        let reason = failureReason(session.state) ?? ""
+        XCTAssertTrue(reason.contains("within 32s"), "reports the window it waited: \(reason)")
+        XCTAssertEqual(link.chunks.count, 0)
+    }
+
     func testVerifyFailedDuringPump_abortsAndReportsFirmwareError() async throws {
         let link = ScriptedLink()
         link.failAtChunk = 2

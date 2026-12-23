@@ -45,6 +45,7 @@ public:
     int  setBootPartition() override;
     int  restoreBootPartition() override;   // #1142 item 2
     void abort() override;
+    int  readBack(size_t offset, uint8_t* buf, size_t len) override;
 
     Erase eraseMode() const { return erase_; }
 

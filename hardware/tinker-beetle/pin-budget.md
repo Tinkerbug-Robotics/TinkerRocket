@@ -466,9 +466,9 @@ crystal, so the radio must never be configured for a DIO3-powered TCXO. Ours is
 floating, matching the daughterboard.
 
 **Firmware already supports this** — `TR_LoRa_Comms::Config` carries `rxen_pin`,
-and both `radio_board` and `base_station` set it. **But the out-computer firmware
-defines no `LORA_RXEN_PIN`**, so the pin will do nothing until the board map for
-this board declares it. That map has to be written from scratch anyway.
+and `radio_board`, `base_station` and, since 2026-12-22, `out_computer` set it. The
+out computer's map names the pin (`board_m2.h`, `LORA_RXEN_PIN` = GPIO42 on the V3);
+until then nothing passed it to the driver and `R142` held receive off.
 
 Worth knowing: the base-station firmware records this exact defect having bitten
 before — *"was defined but never driven — RXEN floated in RX"*. A floating

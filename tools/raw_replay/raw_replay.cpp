@@ -225,6 +225,10 @@ struct Args
     // a calibrated IMU (the pad's hand calibration): these subtracted from every tick, and the pad state the
     // filter would have had with it (its attitude, accelerometer bias, the gyro bias it had less what came off)
     double acc_sub[3] = {}, gyro_sub[3] = {};
+    double gyro_step[3] = {};          // --gyro-step x,y,z: comes off the gyro from --gyro-step-at-s on
+    double gyro_step_at_s = 1e300;     //   (log time, s): a pad calibration's offsets changing under the filter
+    bool   gyro_step_told = false;     // --gyro-step-told 1: and the filter is told (RawGnssShadow::gyroOffsets), as
+    bool   gyro_step_given = false;    //   the flight computer's raw task tells it before the first such tick
     bool have_pad_quat = false, have_pad_ab = false;
     double pad_quat[4] = {1, 0, 0, 0}, pad_ab[3] = {}, pad_wb_sub[3] = {};
     int every = 1;               // a CSV row every this many steps
@@ -238,6 +242,8 @@ struct Args
     int fit_latched = -1;                   // heading_fit_latched (1): the fit takes the Dopplers the change check's
                                             //   latch holds (a RAW_REPLAY_FITLATCH build; -1: the firmware's)
     double mag_recent_s = -1.0;      // heading_mag_recent_s (5 s)
+    int level_bias_hold = -1;        // RawGnssEKFParams::level_bias_hold (--level-bias-hold 0|1; -1: the filter's)
+    double p0_abias = -1.0;          // RawGnssEKFParams::p0_abias, m/s^2 (--p0-abias X; < 0: the filter's)
     int level_heading_free = -1;     // RawGnssEKFParams::level_heading_free (1)
     int mag_flags = 2;               // each magnetometer sample's ShadowMag flags: 2 the rig's field (a sim's, the
                                      //   truth's: kShadowMagSim), 1 calibrated, 0 neither (refused)
@@ -266,6 +272,7 @@ struct Args
     bool fw_defaults = false;        // the heading's settings at the firmware's defaults unless given (bitident.sh)
     // the V8/V9 with the mosaic-G5 (RAW_REPLAY_MOSAIC builds)
     std::string receiver = "lc86g";  // --receiver (--profile): the receiver profile and the build it flies with
+    bool beetle = false;             // --receiver beetle: px1105r with the Tinker-Beetle V3's flight profile
     // the gnss-sdr-dev board (--receiver sdr, a RAW_REPLAY_SDR build): its epochs placed by their arrivals with this
     // output delay taken off (GnssTimeSync's latency_s: uncalibrated, 0), and its marks obeyed unless kept
     double sdr_latency_ms = 0.0;
@@ -275,6 +282,13 @@ struct Args
     double line_min_span_s = -1.0;
     bool sdr_keep_marked = false;
     bool sdr_raw_steps = false;      // an experiment: the board's clock steps left in its ranges (SdrRawEpoch.h)
+    bool sdr_l5 = false;             // --sdr-l5 1: the board's L5-band cells with their Dopplers (GPS L5, Galileo E5a,
+                                     //   BeiDou B2a: SdrRawEpoch.h l5_rates), as the image's TR_RAW_SDR_L5
+    int sdr_l5_pr = 0;               // --sdr-l5-pr 1: and their codes fused as their own band's (ReceiverProfile.h
+                                     //   enableL5Ranges, L5CodeBias.h), as the image's TR_RAW_SDR_L5_PR; needs --sdr-l5 1.
+                                     //   2, offline only: without an ionosphere model too (a simulated sky with none)
+    int sdr_l5_min_lock_ms = -1;     // offline only: the lock time an L5-band cell brings its Doppler from (--sdr-l5),
+                                     //   ms (-1: the reader's, 5000)
     std::string sdr_gps_iono;        // --gps-iono a0,..,b3: a GPS Klobuchar set as the board's, for a log made before
                                      // the board sent its own (4001 sub-type 4); "-" takes none, even the board's
     double px_latency_ms = -1.0;     // --px-latency-ms: the PX1105R's time sync latency (-1: none, as the driver's on
@@ -288,6 +302,8 @@ struct Args
                                      //   arrivals (the firmware's), or on the events file's K line (an ideal tag)
     bool px_glonass = false;         // --glonass 1: the PX1105R's GLONASS L1OF Dopplers as well (Px1105rRawEpoch.h),
                                      //   their orbits from --rinex (the flown image takes none)
+    bool px_l5_pr = false;           // --l5-pr 1: and their codes fused as their own band's where the satellite has its
+                                     //   L1-band code too (enableL5Ranges, L5CodeBias.h), as the image's TR_RAW_L5_PR
     bool px_l5 = false;              // --l5 1: the PX1105R's L5-band cells as well (GPS L5, Galileo E5a, BeiDou B2a:
                                      //   Px1105rRawEpoch.h l5, CodeBridge.h), as the image's TR_RAW_L5
     bool px_seed_locks = false;      // --px-seed-locks 1: a warm start (S lines) of a PX1105R log seeds its first epochs'
@@ -317,6 +333,8 @@ struct Args
     bool have_seed_gyro = false;     // --seed-gyro-dps: the cold start's gyro bias given, not the ring's mean
     double seed_gyro_dps[3] = {};    //   (body FRD, deg/s): a log that begins while the payload turns
     int sat_cap = -1;                // TR_BENCH_RAW_SAT_CAP: the stage's satellites an epoch (-1: the profile's)
+    int row_cap = -1;                // TR_BENCH_RAW_ROW_CAP: its rows an epoch in all, the L1 band's first (-1: the
+                                     //   profile's; 0: no budget)
     int cap_max = -1;                // TR_BENCH_RAW_CAP_MAX: the cap governor's ceiling (-1: the profile's, off)
     double slice_us = -1.0;          // TR_BENCH_RAW_SLICE_US: the filter's slice a step (-1: the profile's 2500)
     double fuse_ms = -1.0;           // TR_BENCH_RAW_FUSE_MS: the fused epochs' period (-1: the profile's)
@@ -432,6 +450,7 @@ void usage()
                  "  [--half-cycle-repair 0|1] [--mag-error-deg X] [--recorded-mag-error-deg X]\n"
                  "  [--epoch-delay-ms X] [--no-match-ages] [--age-lead-ms X] [--fc-unit-us X] [--reanchor]\n"
                  "  [--t-base-s X] [--pad lat,lon,h] [--every N]\n"
+                 "  [--gyro-step x,y,z --gyro-step-at-s T [--gyro-step-told 1]]\n"
                  "  [--acc-sub x,y,z] [--gyro-sub x,y,z] [--pad-quat w,x,y,z] [--pad-ab x,y,z] [--pad-wb-sub x,y,z]\n"
                  "  [--gate-full-from-apogee] [--gate-full-at-s X] [--burnout-s X] [--act-from-apogee] [--act-at-s X]\n"
                  "  [--epoch-shift-ms X] [--diag-from-s X --diag-to-s Y]\n"
@@ -443,12 +462,14 @@ void usage()
                  "  [--corrupt-rr-mps lo,hi] [--corrupt-pr-m lo,hi] [--corrupt-pr-epoch]\n"
                  "  [--boost-screen 0|1|2] [--boost-screen-g X] [--pad-sigma-fallback-deg X] [--mag-recent-s X]\n"
                  "  [--pad-sigma-unset-deg X] [--handoff-unset-deg X] [--fit-latched 0|1]\n"
+                 "  [--level-bias-hold 0|1] [--p0-abias X]\n"
                  "  [--level-heading-free 0|1] [--mag-flags N] [--compare-sequential] [--no-apogee-flag] [--apogee-call-s T]\n"
                  "  [--max-epoch-age-s X] [--vert-check-mps X] [--boost-screen-window-s X] [--rr-dyn-tau-s X]\n"
                  "  [--rr-dyn-sigma X] [--vert-release-mps X] [--rr-fit-gate X] [--fw-defaults] [--digest FILE]\n"
                  "  [--truth-t0-tow X]\n"
-                 "  the mosaic-G5 (a RAW_REPLAY_MOSAIC build): [--receiver lc86g|mosaic|sdr|px1105r] [--cold-start] [--unaided]\n"
+                 "  the mosaic-G5 (a RAW_REPLAY_MOSAIC build): [--receiver lc86g|mosaic|sdr|px1105r|beetle] [--cold-start] [--unaided]\n"
                  "  the gnss-sdr-dev board (--receiver sdr): [--sdr-latency-ms X] [--sdr-keep-marked] [--sdr-raw-steps]\n"
+                 "    [--sdr-l5 0|1] [--sdr-l5-min-lock-ms X]\n"
                  "  the clock lines the replay builds (--receiver sdr; px1105r --px-tag sync): [--line-min-span-s X]\n"
                  "  [--gps-iono a0,a1,a2,a3,b0,b1,b2,b3|-]\n"
                  "  [--dv-imu-free-off 0|1]\n"
@@ -458,7 +479,7 @@ void usage()
                  "  [--seed-heading-error-deg X] [--reject-persist-rr N] [--rr-median-order 0|1] [--clock-recenter 0|1]\n"
                  "  [--truth-nav FILE]\n"
                  "  [--seed-gyro-dps x,y,z]\n"
-                 "  [--sat-cap N] [--fuse-ms X] [--flight-state log|quorum] [--time-tag-from-boot]\n"
+                 "  [--sat-cap N] [--row-cap N] [--fuse-ms X] [--flight-state log|quorum] [--time-tag-from-boot]\n"
                  "  [--rr-pair-avg 0|1] [--rr-pair-max-diff X] [--rr-pair-sigma X] [--sim-fuse-grid] [--rr-lag-ms X]\n"
                  "  [--tropo-rate 0|1]\n"
                  "  [--sim-pair-exact]\n"
@@ -580,6 +601,8 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--fit-latched") a.fit_latched = std::atoi(val());
         else if (k == "--mag-recent-s") a.mag_recent_s = std::atof(val());
         else if (k == "--level-heading-free") a.level_heading_free = std::atoi(val());
+        else if (k == "--level-bias-hold") a.level_bias_hold = std::atoi(val());
+        else if (k == "--p0-abias") a.p0_abias = std::atof(val());
         else if (k == "--mag-flags") a.mag_flags = std::atoi(val());
         else if (k == "--compare-sequential") a.compare_sequential = true;
         else if (k == "--no-apogee-flag") a.apogee_flag = false;
@@ -598,18 +621,38 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--records-out") a.records_out = val();
         else if (k == "--fw-defaults") a.fw_defaults = true;
         else if (k == "--truth-t0-tow") a.truth_t0_tow = std::atof(val());
-        else if (k == "--receiver" || k == "--profile") a.receiver = val();
+        else if (k == "--receiver" || k == "--profile")
+        {
+            a.receiver = val();
+            // the Tinker-Beetle V3: the PX1105R image with the Beetle's flight profile and, as its build has them on
+            // (flight_computer/CMakeLists.txt, main/config.h), the L5 band and its codes; --l5 and --l5-pr after it
+            // still change them
+            a.beetle = a.receiver == "beetle";
+            if (a.beetle)
+            {
+                a.receiver = "px1105r";
+                a.px_l5 = a.px_l5_pr = true;
+            }
+        }
         else if (k == "--px-latency-ms") a.px_latency_ms = std::atof(val());
         else if (k == "--px-tag") a.px_tag = val();
         else if (k == "--px-stamp") a.px_stamp = val();
         else if (k == "--glonass") a.px_glonass = std::atoi(val()) != 0;
-        else if (k == "--l5") a.px_l5 = std::atoi(val()) != 0;
+        else if (k == "--l5")
+        {
+            a.px_l5 = std::atoi(val()) != 0;
+            a.px_l5_pr = a.px_l5_pr && (a.px_l5 || !a.beetle);   // the Beetle's build: TR_RAW_L5=0 takes TR_RAW_L5_PR with it
+        }
+        else if (k == "--l5-pr") a.px_l5_pr = std::atoi(val()) != 0;
         else if (k == "--px-seed-locks") a.px_seed_locks = std::atoi(val()) != 0;
         else if (k == "--cold-start") a.cold_start = true;
         else if (k == "--sdr-latency-ms") a.sdr_latency_ms = std::atof(val());
         else if (k == "--line-min-span-s") a.line_min_span_s = std::atof(val());
         else if (k == "--sdr-keep-marked") a.sdr_keep_marked = true;
         else if (k == "--sdr-raw-steps") a.sdr_raw_steps = true;
+        else if (k == "--sdr-l5") a.sdr_l5 = std::atoi(val()) != 0;
+        else if (k == "--sdr-l5-pr") a.sdr_l5_pr = std::atoi(val());
+        else if (k == "--sdr-l5-min-lock-ms") a.sdr_l5_min_lock_ms = std::atoi(val());
         else if (k == "--gps-iono") a.sdr_gps_iono = val();
         else if (k == "--unaided") a.unaided = true;
         else if (k == "--rinex") a.rinex.push_back(val());
@@ -658,6 +701,7 @@ bool parseArgs(int argc, char** argv, Args& a)
                                            &a.seed_gyro_dps[2]) == 3;
         }
         else if (k == "--sat-cap") a.sat_cap = std::atoi(val());
+        else if (k == "--row-cap") a.row_cap = std::atoi(val());
         else if (k == "--build-lite")
         {
             // alone, on; with 0 or 1 after it, that (--build-lite 0: the mosaic image's flight profile's off)
@@ -767,6 +811,13 @@ bool parseArgs(int argc, char** argv, Args& a)
             if (std::sscanf(val(), "%lf,%lf,%lf", &a.acc_sub[0], &a.acc_sub[1], &a.acc_sub[2]) != 3)
                 return false;
         }
+        else if (k == "--gyro-step")
+        {
+            if (std::sscanf(val(), "%lf,%lf,%lf", &a.gyro_step[0], &a.gyro_step[1], &a.gyro_step[2]) != 3)
+                return false;
+        }
+        else if (k == "--gyro-step-at-s") a.gyro_step_at_s = std::atof(val());
+        else if (k == "--gyro-step-told") a.gyro_step_told = std::atoi(val()) != 0;
         else if (k == "--gyro-sub")
         {
             if (std::sscanf(val(), "%lf,%lf,%lf", &a.gyro_sub[0], &a.gyro_sub[1], &a.gyro_sub[2]) != 3)
@@ -1224,9 +1275,11 @@ void diagEpoch(RawGnssShadow& sh, const BuiltEpoch& b, int64_t t_us, uint8_t fla
             // the line of sight in NED, for the record
             const double un = Tm[0][0] * L.u[0] + Tm[0][1] * L.u[1] + Tm[0][2] * L.u[2];
             const double ue = Tm[1][0] * L.u[0] + Tm[1][1] * L.u[1] + Tm[1][2] * L.u[2];
-            std::printf("DIAG   sat %c%02d el %4.1f az %5.1f: pr innovation %+9.2f m (sigma %.1f+%.1f), Doppler "
+            // (an L5-band row's satellite with "/5" behind it; an L1-band row's as it always was)
+            std::printf("DIAG   sat %c%02d%s el %4.1f az %5.1f: pr innovation %+9.2f m (sigma %.1f+%.1f), Doppler "
                         "innovation %+7.2f m/s (sigma %.2f)",
-                        mi.sys == 0 ? 'G' : (mi.sys == 1 ? 'E' : 'C'), mi.prn, el, std::atan2(ue, un) * kR2D, y_pr,
+                        mi.sys == 0 ? 'G' : (mi.sys == 1 ? 'E' : 'C'), mi.prn, mi.band == gnss_raw::kBandL5 ? "/5" : "",
+                        el, std::atan2(ue, un) * kR2D, y_pr,
                         mi.sigma_pr, mi.sigma_pr_corr, y_rr, mi.sigma_rr);
             // and, for a check against the truth, the measurement and the geometry (ECEF)
             std::fprintf(stderr, "DIAGDATA %.3f %d %d %.4f %.5f %.4f %.4f %.4f %.6f %.6f %.6f %.4f %.4f %.4f %.5f %.5f %.5f "
@@ -1875,7 +1928,7 @@ int main(int argc, char** argv)
     const bool nav = mosaic || sdr;
     if (a.receiver != "lc86g" && !nav)
     {
-        std::fprintf(stderr, "--receiver is lc86g, mosaic, sdr or px1105r, not %s\n", a.receiver.c_str());
+        std::fprintf(stderr, "--receiver is lc86g, mosaic, sdr, px1105r or beetle, not %s\n", a.receiver.c_str());
         return 2;
     }
 #if !(RAW_REPLAY_MOSAIC && RAW_REPLAY_PX1105R)
@@ -1907,12 +1960,12 @@ int main(int argc, char** argv)
         return 2;
     }
 #if !RAW_REPLAY_MOSAIC
-    if (mosaic || a.cold_start || a.unaided || !a.rinex.empty() || a.quorum || a.sat_cap >= 0 || a.fuse_ms > 0.0 ||
+    if (mosaic || a.cold_start || a.unaided || !a.rinex.empty() || a.quorum || a.sat_cap >= 0 || a.row_cap >= 0 || a.fuse_ms > 0.0 ||
         a.share_los >= 0 || a.flight_state == "quorum" || a.time_tag_from_boot || a.assume_finetime ||
         a.seed_heading_error_deg != 0.0 || !a.truth_nav.empty() || a.tropo_rate >= 0)
     {
         std::fprintf(stderr, "this build has no mosaic-G5 path (RAW_REPLAY_MOSAIC=OFF): --receiver mosaic, "
-                             "--cold-start, --unaided, --rinex, --quorum, --sat-cap, --fuse-ms, --share-los, --tropo-rate, "
+                             "--cold-start, --unaided, --rinex, --quorum, --sat-cap, --row-cap, --fuse-ms, --share-los, --tropo-rate, "
                              "--flight-state quorum, --time-tag-from-boot, --assume-finetime, "
                              "--seed-heading-error-deg and --truth-nav need it\n");
         return 2;
@@ -2081,17 +2134,54 @@ int main(int argc, char** argv)
 #endif
 #if RAW_REPLAY_PX1105R
     if (px)
-        applyPx1105rFlightProfile(rx);   // the PX1105R image's (main.cpp startRawShadow, TR_GNSS_DRIVER_PX1105R)
+        a.beetle ? applyBeetlePx100FlightProfile(rx)   // the Tinker-Beetle V3's (main.cpp startRawShadow, TR_BOARD_M2)
+                 : applyPx1105rFlightProfile(rx);   // the PX1105R image's (main.cpp startRawShadow, TR_GNSS_DRIVER_PX1105R)
     else
 #endif
     if (mosaic)
         applyMosaicFlightProfile(rx);
+#endif
+#if RAW_REPLAY_PX1105R
+    // the PX1105R's L5-band codes fused as their own band's (main.cpp startRawShadow, TR_RAW_L5_PR)
+    if (a.px_l5_pr)
+    {
+        if (!px || !a.px_l5)
+        {
+            std::fprintf(stderr, "--l5-pr 1 needs --receiver px1105r and --l5 1: the codes come with those cells\n");
+            return 2;
+        }
+        enableL5Ranges(rx.sig_l5);
+    }
+#endif
+#if RAW_REPLAY_SDR
+    // the gnss-sdr-dev board's L5-band codes fused as their own band's (main.cpp startRawShadow, TR_RAW_SDR_L5_PR)
+    if (a.sdr_l5_pr)
+    {
+        if (!sdr || !a.sdr_l5)
+        {
+            std::fprintf(stderr, "--sdr-l5-pr 1 needs --receiver sdr and --sdr-l5 1: the codes come with those cells\n");
+            return 2;
+        }
+        enableL5Ranges(rx.sig_l5);
+    }
 #endif
     // the mosaic build's bench macros, on the profile before it is applied (main.cpp startRawShadow)
     if (a.fuse_ms > 0.0)
         rx.fuse_epoch_period_s = a.fuse_ms * 1.0e-3;   // TR_BENCH_RAW_FUSE_MS
     if (a.sat_cap >= 0)
         rx.sat_cap = a.sat_cap;                         // TR_BENCH_RAW_SAT_CAP
+    if (a.row_cap >= 0)
+        rx.row_cap = a.row_cap;                         // TR_BENCH_RAW_ROW_CAP
+    if (rx.row_cap > 0 && rx.sat_cap <= 0)
+    {
+        std::fprintf(stderr, "--row-cap %d: no satellite cap (--sat-cap), so no row budget\n", rx.row_cap);
+        rx.row_cap = 0;                                 // as main.cpp
+    }
+    else if (rx.row_cap > 0 && rx.row_cap < rx.sat_cap)
+    {
+        std::fprintf(stderr, "--row-cap %d is under the satellite cap: %d rows\n", rx.row_cap, rx.sat_cap);
+        rx.row_cap = rx.sat_cap;                        // the L1 band's picks alone come to that many rows
+    }
     if (a.tropo_rate >= 0)
         rx.rr_tropo_rate = a.tropo_rate != 0;           // TR_BENCH_RAW_TROPO_RATE
 #if RAW_REPLAY_BUILD_LITE
@@ -2164,6 +2254,8 @@ int main(int argc, char** argv)
                              "ignored\n");
 #endif
     applyReceiverProfile(rx, cfg);
+    if (a.sdr_l5_pr >= 2)
+        cfg.meas.own_code_without_iono = true;   // a simulated sky with no ionosphere (--sdr-l5-pr 2)
 #if RAW_REPLAY_SDR
     // where the board's Doppler means fall (the window's middle), as the V10 image sets it after the profile
     if (sdr)
@@ -2317,6 +2409,10 @@ int main(int argc, char** argv)
     if (a.level_heading_free >= 0)
         cfg.ekf.level_heading_free = a.level_heading_free != 0;
 #endif
+    if (a.level_bias_hold >= 0)
+        cfg.ekf.level_bias_hold = a.level_bias_hold != 0;
+    if (a.p0_abias >= 0.0)
+        cfg.ekf.p0_abias = a.p0_abias;
     if (a.max_epoch_age_s > 0.0)
         cfg.max_epoch_age_s = a.max_epoch_age_s;
 #if !RAW_REPLAY_OLD
@@ -2579,7 +2675,13 @@ int main(int argc, char** argv)
     sdr_acfg.mean.period_ms = static_cast<uint32_t>(std::llround(rx.raw_epoch_period_s * 1000.0));
     sdr_acfg.mean.max_step_mps = rx.rr_pair_max_diff_mps;
     for (int k = 0; k < GNSS_SYS_COUNT; ++k)
+    {
         sdr_acfg.mean.cn0_min[k] = rx.sig[k].cn0_min_rr;
+        sdr_acfg.mean.cn0_min_l5[k] = rx.sig_l5[k].cn0_min_rr;
+    }
+    sdr_acfg.l5_rates = a.sdr_l5;    // the image's TR_RAW_SDR_L5 (main.cpp startRawShadow)
+    if (a.sdr_l5_min_lock_ms >= 0)
+        sdr_acfg.l5_min_lock_ms = static_cast<uint32_t>(a.sdr_l5_min_lock_ms);
     std::unique_ptr<sdr_rtcm::SdrEpochAssembler> sdr_asmp(new sdr_rtcm::SdrEpochAssembler(sdr_acfg));
     sdr_rtcm::SdrEpochAssembler& sdr_asm = *sdr_asmp;
     int sdr_late = 0;
@@ -2591,7 +2693,7 @@ int main(int argc, char** argv)
     lc86::GnssTimeSync& sdr_line = *sdr_linep;
     sdr_rtcm::WeekCarry sdr_week_carry;   // #1722: the week across its turn, as the driver carries it
     std::unique_ptr<sdr_rtcm::SdrEpoch> sdr_ep(new sdr_rtcm::SdrEpoch());
-    int sdr_untimed = 0, sdr_fixes = 0, sdr_eph = 0, sdr_eph_pre = 0;
+    int sdr_untimed = 0, sdr_fixes = 0, sdr_eph = 0, sdr_eph_pre = 0, sdr_bds_rates = 0;
     // The ionosphere, as the image's GNSS task takes it (raw_iono_rule.h): the board's 4001 sub-type 4 as the
     // receiver's set; --gps-iono's set the same way at the first record (dated its day), for a log from before the
     // board sent one; "-" none at all
@@ -2645,6 +2747,7 @@ int main(int argc, char** argv)
         fcfg.pair_cfg.cn0_min_l5[k] = rx.sig_l5[k].cn0_min_rr;
     }
     fcfg.pair_cfg.max_diff_mps = rx.rr_pair_max_diff_mps;
+    fcfg.pair_cfg.l1_decides = rx.rr_pair_l1_decides;
     // a sim's epochs (X) take the same rule here: the ones between the grid's read for their Dopplers only
     const bool sim_grid = a.sim_fuse_grid || rx.rr_pair_avg;
     std::unique_ptr<mosaic::MosaicDopplerSet> sim_prevp(new mosaic::MosaicDopplerSet());
@@ -3070,6 +3173,7 @@ int main(int argc, char** argv)
     pcfg.pair_cfg = fcfg.pair_cfg;
     pcfg.glonass = a.px_glonass;
     pcfg.l5 = a.px_l5;
+    pcfg.l5_slip_hold = rx.l5_slip_hold;
     std::unique_ptr<rr::SkyTraqFeed> pxfeedp(new rr::SkyTraqFeed(pcfg));
     rr::SkyTraqFeed& pxfeed = *pxfeedp;
 #if RAW_REPLAY_PADEPH
@@ -4394,16 +4498,21 @@ int main(int argc, char** argv)
                 const uint8_t* f = ev.bytes.data();
                 const size_t n = ev.bytes.size();
                 const uint16_t mt = sdr_rtcm::messageNumber(f, n);
-                if (mt == 1019 || mt == 1042 || mt == 1046)
+                const bool bds_rates = mt == sdr_rtcm::kTrMessage && sdr_rtcm::trSubType(f, n) == sdr_rtcm::kTrBdsRates;
+                if (mt == 1019 || mt == 1042 || mt == 1046 || bds_rates)
                 {
                     // its ephemerides to the stage as the LC86G's RTCM ones go, preloaded ones too (the board repeats
-                    // each every 30 s; a log begins long after it decoded them)
+                    // each every 30 s; a log begins long after it decoded them); a BeiDou one's B-CNAV1 rates (4001
+                    // sub-type 9, behind its 1042) the same way, as the driver queues them
                     if (n - 6 <= 72)
                     {
                         stage.onEphemeris(f + 3, n - 6);
                         sh.onEphemeris(f + 3, n - 6);
                     }
-                    (ev.flags == 1 ? sdr_eph_pre : sdr_eph)++;
+                    if (bds_rates)
+                        sdr_bds_rates++;
+                    else
+                        (ev.flags == 1 ? sdr_eph_pre : sdr_eph)++;
                     break;
                 }
                 if (mt == sdr_rtcm::kTrMessage)
@@ -4791,7 +4900,15 @@ int main(int argc, char** argv)
             for (int i = 0; i < 3; ++i)
             {
                 s.acc[i] = static_cast<float>(ev.v[i] - a.acc_sub[i]);
-                s.gyro[i] = static_cast<float>(ev.v[3 + i] - a.gyro_sub[i]);
+                s.gyro[i] = static_cast<float>(ev.v[3 + i] - a.gyro_sub[i]
+                                               - (ev.t_us * 1e-6 >= a.gyro_step_at_s ? a.gyro_step[i] : 0.0));
+            }
+            if (a.gyro_step_told && !a.gyro_step_given && ev.t_us * 1e-6 >= a.gyro_step_at_s)
+            {
+                a.gyro_step_given = true;
+                const float total[3] = {static_cast<float>(a.gyro_step[0]), static_cast<float>(a.gyro_step[1]),
+                                        static_cast<float>(a.gyro_step[2])};
+                sh.gyroOffsets(1, total);
             }
             s.flags = static_cast<uint8_t>(ev.flags);
 #if RAW_REPLAY_MULTIBAND
@@ -5604,6 +5721,9 @@ int main(int argc, char** argv)
                                  "\"fuse_ms\": %.0f, ",
                              a.receiver.c_str(), cold ? 1 : 0, a.unaided ? 1 : 0, cfg.sat_cap,
                              fusedEpochPeriod(rx) * 1000.0);
+                if (cfg.row_cap > 0)
+                    std::fprintf(ej, "\"row_cap\": %d, \"l5_rows\": %lu, \"l5_left_out\": %lu, ", cfg.row_cap,
+                                 static_cast<unsigned long>(ms.l5_rows), static_cast<unsigned long>(ms.l5_left_out));
 #if RAW_REPLAY_BUILD_LITE
                 std::fprintf(ej, "\"build_lite\": %d, ", rx.build_lite ? 1 : 0);
 #endif
@@ -5914,6 +6034,22 @@ int main(int argc, char** argv)
                  st.last_stop,
                  st.heading_handoffs, CR(st.cr_built), CR(st.cr_in), CR(st.cr_used), nonfinite_rows,
                  unhealthy_rows);
+    if (a.px_l5_pr)
+    {
+        const gnss_raw::L5CodeBias& lb = stage.l5Bias();
+        const gnss_raw::L5CodeBiasStats& ls = lb.stats();
+        double off[2] = {0.0, 0.0};
+        uint32_t nb[2] = {0, 0};
+        lb.biasOf(gnss_raw::L5CodeBias::kGroupGps, off[0], nb[0]);
+        lb.biasOf(gnss_raw::L5CodeBias::kGroupGd, off[1], nb[1]);
+        std::fprintf(stderr,
+                     "  PX1105R L5 band's codes (--l5-pr 1): the receiver's delay between the bands at the end %+.2f m "
+                     "by GPS's pairs (%u epochs), %+.2f m by Galileo's (%u); in %u epochs %u rows fused (%u with no "
+                     "L1-band code to check against), %u waiting for a mean, %u off it, %u left out with nothing to "
+                     "check them against, %u restarts\n",
+                     off[0], nb[0], off[1], nb[1], ls.epochs, ls.fused, ls.alone, ls.waiting, ls.gated, ls.unpaired,
+                     ls.restarts);
+    }
 #if RAW_REPLAY_SDR
     if (sdr)
     {
@@ -5928,14 +6064,41 @@ int main(int argc, char** argv)
                      static_cast<double>(dm.step_max_mps), static_cast<double>(dm.spread_max_mps), sdr_late);
         std::fprintf(stderr,
                      "  gnss-sdr-dev: MSM7 %u; epochs %u (off the fused grid %u), without their record %u, records "
-                     "alone %u, short %u; cells %u kept, %u another signal, %u past the cap; marked out: %u "
-                     "pseudoranges, %u Dopplers; untimed %d; fixes %d; ephemerides %d logged + %d preloaded; time "
+                     "alone %u, short %u; cells %u kept (+ %u of the L5 band, %s), %u another "
+                     "signal, %u past the cap; marked out: %u "
+                     "pseudoranges, %u Dopplers; untimed %d; fixes %d; ephemerides %d logged + %d preloaded, %d BeiDou rates "
+                     "frames (%u ephemerides given theirs); time "
                      "sync: %s, drift %.2f ppm, 90%% of stamps within %.2f ms of the envelope, its rms %.3f ms, %u "
                      "samples, %u restarts\n",
-                     c.msm, c.epochs, c.off_grid, c.no_record, c.lone_record, c.short_epochs, c.cells, c.other_signal,
-                     c.full, c.marked_pr, c.marked_rate, sdr_untimed, sdr_fixes, sdr_eph, sdr_eph_pre,
+                     c.msm, c.epochs, c.off_grid, c.no_record, c.lone_record, c.short_epochs, c.cells, c.l5_cells,
+                     sdr_acfg.l5_rates ? "the next line's" : "their C/N0 alone",
+                     c.other_signal, c.full, c.marked_pr, c.marked_rate, sdr_untimed, sdr_fixes, sdr_eph, sdr_eph_pre,
+                     sdr_bds_rates, stage.stats().eph_rates,
                      sdr_line.valid() ? "valid" : "NOT valid", sdr_line.driftPpm(), sdr_line.lateness90Ms(),
                      sdr_line.envelopeRmsMs(), sdr_line.samples(), sdr_line.restarts());
+        if (sdr_acfg.l5_rates)
+            std::fprintf(stderr,
+                         "  gnss-sdr-dev L5 band (--sdr-l5 1, each %.0f ms after its L1-band Doppler's instant): of "
+                         "its %u cells %u handed over with their Doppler (before the marks), %u held back under %u ms "
+                         "of lock; in the grid's epochs %u usable Dopplers: %u averaged, %u as they came with their "
+                         "epoch, %u dropped (no whole window)\n",
+                         cfg.ekf.rr_lag_l5_s * 1000.0, c.l5_cells, c.l5_rates, c.l5_new, sdr_acfg.l5_min_lock_ms,
+                         dm.l5_dopplers, dm.l5_means, dm.l5_alone, dm.l5_dropped);
+        if (a.sdr_l5_pr)
+        {
+            const gnss_raw::L5CodeBias& lb = stage.l5Bias();
+            const gnss_raw::L5CodeBiasStats& ls = lb.stats();
+            double off[2] = {0.0, 0.0};
+            uint32_t nb[2] = {0, 0};
+            lb.biasOf(gnss_raw::L5CodeBias::kGroupGps, off[0], nb[0]);
+            lb.biasOf(gnss_raw::L5CodeBias::kGroupGd, off[1], nb[1]);
+            std::fprintf(stderr,
+                         "  gnss-sdr-dev L5 band's codes (--sdr-l5-pr 1): the board's delay between the bands at the "
+                         "end %+.2f m by GPS's pairs (%u epochs), %+.2f m by Galileo's and BeiDou's (%u); in %u "
+                         "epochs %u rows fused (%u with no L1-band code to check against), %u waiting for a mean, %u "
+                         "off it, %u restarts\n",
+                         off[0], nb[0], off[1], nb[1], ls.epochs, ls.fused, ls.alone, ls.waiting, ls.gated, ls.restarts);
+        }
         std::fprintf(stderr, "  gnss-sdr-dev ionosphere: %d of the board's sets (4001 sub-type 4)%s, %d applied%s\n",
                      sdr_iono_frames, a.sdr_gps_iono.empty() || sdr_iono_off ? "" : " + --gps-iono's", sdr_iono_sets,
                      sdr_iono_off ? " (--gps-iono -: none taken)" : (sdr_iono_sets ? "" : ": the filter flew with NONE"));

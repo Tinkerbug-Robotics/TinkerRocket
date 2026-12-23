@@ -41,7 +41,7 @@ The code sees one switch: `TR_STORE` (Swift compilation condition on iOS,
 app, **AppEdition.swift** and **AppEdition.kt**, which are kept in step case for case.
 
 A feature follows what the board has, not just the edition. The board files say it:
-`board_m2.h` (Beetle V2) has no servo outputs and no camera port, while `board_v10.h`
+`board_m2.h` (Beetle) has no servo outputs and no camera port, while `board_v10.h`
 (Mantis) has three servo outputs and a GoPro/RunCam port.
 
 | Feature | Store edition | Dev edition |
@@ -49,6 +49,7 @@ A feature follows what the board has, not just the edition. The board files say 
 | Servo control, PID gains, servo calibration, control mode, roll control, roll profile, guidance, fin layout | Hidden | Shown, except while a Beetle is connected |
 | Servo Test, Ground Test, Drift Cast's "Send to Unit" (the guidance aim point; iOS only so far) | Hidden | Shown, except while a Beetle is connected |
 | Camera settings, the Start Camera control, the Camera status badge, camera in the rocket summary, pre-flight "camera recording" check | Hidden | Shown, except while a Beetle is connected |
+| The GNSS board (gnss-sdr-dev): its IMU mounting and accelerometer calibration on the six-face accelerometer screen | Hidden (the Beetle has its own receiver, the PX100) | Shown while the board reports, except while a Beetle is connected |
 | Firmware catalog: flight and out computer images | Beetle images, plus images built for every board | All |
 | Firmware catalog: base station images | All | All |
 | A connected rocket that is not a Beetle | Connects; a notice says the board is not supported, and its board-specific screens stay hidden | Fully supported |

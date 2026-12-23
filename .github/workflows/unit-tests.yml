@@ -51,6 +51,16 @@ on:
       # there alone ran none of them (#1757).
       - 'tinkerrocket-idf/projects/flight_computer/**'
       - 'tinkerrocket-idf/projects/out_computer/**'
+      # test_check_internal_ram drives the tool and reads the M2 image's floor
+      # in the firmware workflow; test_raw_gnss_iram_placement reads the EKF's
+      # declarations behind the link fragment's names, and the flight profile;
+      # test_raw_bench_switches reads the replay harness beside main.cpp, and
+      # the way two of the Beetle's settings take from its profile to the
+      # PX1105R's driver, none of it in a host build.
+      - 'tools/check_internal_ram.py'
+      - '.github/workflows/firmware-build.yml'
+      - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
+      - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
       # test_px1105r_pad_eph_replay builds tools/raw_replay's harness and its
       # synthetic-log generator from the firmware's own components, and runs a
       # PX1105R flight log through extract.py into a replay with no --rinex.
@@ -97,6 +107,10 @@ on:
       - 'tinkerrocket-idf/projects/flight_computer/main/board/**'
       - 'tinkerrocket-idf/projects/flight_computer/**'
       - 'tinkerrocket-idf/projects/out_computer/**'
+      - 'tools/check_internal_ram.py'
+      - '.github/workflows/firmware-build.yml'
+      - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
+      - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
       # test_px1105r_pad_eph_replay builds tools/raw_replay's harness and its
       # synthetic-log generator from the firmware's own components, and runs a
       # PX1105R flight log through extract.py into a replay with no --rinex.

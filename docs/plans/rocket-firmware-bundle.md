@@ -43,7 +43,7 @@ image, and fine for the update to take a few minutes longer.
     (`firmware-ota/flightset-20261212/README.md` on the bench Mac).
 - Releases (`firmware-release.yml`) publish separate FC and OC images and a
   `manifest.json`. Only the Mantis V9 pair is released. The V10, V11 and the
-  Beetle V2 and V3 are flashed over USB or from hand-built files until each
+  Beetle V3 are flashed over USB or from hand-built files until each
   passes bring-up.
 
 ## Options considered
@@ -89,7 +89,6 @@ run a different board's FC image:
 | Tinker-Mantis V9 | `out_computer` (`v9`) | `flight_computer` (`v9`) |
 | Tinker-Mantis V10 | `out_computer` (`v10`) | `flight_computer` (`v10`) |
 | Tinker-Mantis V11 | `out_computer` (`v11`) | `flight_computer` (`v10`) |
-| Tinker-Beetle V2 | `out_computer` (`m2`) | `flight_computer` (`m2`) |
 | Tinker-Beetle V3 | `out_computer` (`m3`) | `flight_computer` (`m2`) |
 
 The app looks a pair up by the **OC's board**: the OC is the unit it is
@@ -179,7 +178,7 @@ That keeps the logic simple and repairs a run that was left half done.
 | 1. Hold settings | Settings sends are paused for this rocket (see the rules below). | at once | none |
 | 2. First computer | The OC on an upgrade, the FC on a downgrade (see the rules below). Before an FC transfer, step 3 runs first. For the OC: transfer, restart, reconnect, new version reported. | `OTASession` reports verified | existing limits; reconnect 60 s |
 | 2a. Confirm | Wait while the new image confirms itself (see "Knowing it is done"). Nothing may restart that computer before then: in a downgrade the OC's restart cuts the FC's power, and an FC image that had not confirmed itself would roll back at its next boot. | The computer reports its image confirmed. Firmware that does not report it: OC, its first telemetry, then 5 s; FC, 20 s | OC: 30 s for the telemetry, then 30 s. FC: 60 s |
-| 3. Power the FC on | The OC's restart turned the FC off. The app sends cmd 8 with the rail on, again every 10 s while the rail still reads off. | The FC reports a version and can take an image: its flight loop runs, or it waits in rescue mode | 90 s (a healthy boot is about 25 s; the rescue plan's longest normal boot is about 50 s) |
+| 3. Power the FC on | The OC's restart turned the FC off. The app sends cmd 8 with the rail on, again every 10 s while the rail still reads off. | The FC can take an image (its flight loop runs, or it waits in rescue mode) and reports a version, or has taken updates for 15 s without one: an image that never reports (a bench image with a built-in replay flight built before #2095) still gets the new one, which reports its own | 90 s (a healthy boot is about 25 s; the rescue plan's longest normal boot is about 50 s) |
 | 4. Second computer | The FC through the relay (or the OC on a downgrade), then its confirm wait as in 2a. | verified | existing limits |
 | 5. Check | Power the FC on again if the last step was the OC's (a downgrade). Read both versions. | Both report the versions sent | 90 s for the FC to start |
 | 6. Release settings | Put the rail back off if it was off when the run started. Settings sends resume, and anything queued is sent now, to the new pair. | at once | none |
@@ -240,6 +239,10 @@ link drops:
 - A computer that rolled back (`OTASession` reports `rollbackDetected`) ends the
   run with that message and leaves Finish update in place: the user can retry
   or flash the old pair.
+- A computer that took the image but reported no version (`OTASession` reports
+  `versionNotReported`; "unknown" is no answer, never a version) ends the run
+  the same way, with a message that says the update could not be checked. It
+  is not called a rollback.
 
 ### Knowing it is done
 
@@ -279,7 +282,9 @@ its next restart, which brings Finish update back.
   (bench 2026-09-10, quoted in `OTASession.awaitFinish`); a 1.0 MB V10 OC image
   would take about 45 s. Then the restart and reconnect, up to 60 s.
 - FC power-on: about 25 s for a healthy boot.
-- FC: the slot erase (the app allows 20 s), then the relay, capped at 20 kB/s
+- FC: the slot erase (the app allows 20 s, more for an image over 1.5 MB:
+  8 s plus 0.5 s for each 64 KB, 32 s for a full 3 MB slot;
+  `OTATimeouts.beginSeconds`), then the relay, capped at 20 kB/s
   (`OTATimeouts.fcRelayMaxBytesPerSec`): about 65 s for a 1.3 MB Mantis FC
   image. Then a restart and about 8 s until it reports in.
 - Confirm waits: about 5 s for the OC, 20 s for the FC.
@@ -355,7 +360,7 @@ Built:
 
 ## Bench check before release
 
-On a Mantis V10 and a Beetle V2, with no charges connected:
+On a Mantis V10 and a Beetle V3, with no charges connected:
 
 1. A normal upgrade. Time each step.
 2. The same bundle again on the same board: both flashed, verified, no false

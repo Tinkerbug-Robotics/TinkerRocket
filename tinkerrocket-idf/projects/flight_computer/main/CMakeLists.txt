@@ -90,7 +90,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 #   idf.py -B build_v8 -DTR_BOARD_V8=1 build   # V8 bench boards
 #   idf.py -B build_v9 -DTR_BOARD_V9=1 build   # Tinker-Mantis V9 (tag rocket-computer-v9.0.0)
 #   idf.py -B build_v10 -DTR_BOARD_V10=1 build # Tinker-Mantis V10 (tag tinker-mantis-v10.0.0)
-#   idf.py -B build_m2 -DTR_BOARD_M2=1 build   # Tinker-Beetle V2 (in work; ESP32-S3FH4R2 FC, 4 MB flash)
+#   idf.py -B build_m2 -DTR_BOARD_M2=1 build   # Tinker-Beetle V3 (ordered 2026-12-11; ESP32-S3FH4R2 FC, 4 MB flash)
 #
 # Unlike the other projects there is no default here, because the failure is
 # silent and pyrotechnic: V8 and V9 disagree on PYRO_ARM (5 vs 16) and swap
@@ -117,7 +117,7 @@ if(_tr_board_flag_count EQUAL 0)
         "-DTR_BOARD_V5=1 / -DTR_BOARD_V7=1 / -DTR_BOARD_V8=1 / -DTR_BOARD_V9=1 / "
         "-DTR_BOARD_V10=1 / -DTR_BOARD_M2=1 (V9 is the Tinker-Mantis as fabbed at tag "
         "rocket-computer-v9.0.0, V10 the Tinker-Mantis as ordered at tag "
-        "tinker-mantis-v10.0.0; M2 is the Tinker-Beetle V2, "
+        "tinker-mantis-v10.0.0; M2 is the Tinker-Beetle V3, "
         "hardware/tinker-beetle, whose flight computer is an ESP32-S3 rather "
         "than a P4; V5 is the archived TinkerRocket Full V5). There is no "
         "default: the pyro maps all differ and a wrong map fires the wrong "
@@ -205,7 +205,7 @@ if(TR_BOARD_M2 AND NOT CONFIG_SPIRAM)
         "${CMAKE_BINARY_DIR}/sdkconfig has CONFIG_SPIRAM off. Use a fresh build dir, or delete that sdkconfig.")
 endif()
 if(TR_BOARD_M2)
-    message(STATUS "flight_computer: board pin map M2 (main/board/board_m2.h, Tinker-Beetle V2, ESP32-S3, IMU and magnetometer on the back)")
+    message(STATUS "flight_computer: board pin map M2 (main/board/board_m2.h, Tinker-Beetle V3, ESP32-S3, IMU and magnetometer on the back)")
 elseif(TR_BOARD_V10)
     message(STATUS "flight_computer: board pin map V10 (main/board/board_v10.h, arm on GPIO33 + OC consent)")
 elseif(TR_BOARD_V9)

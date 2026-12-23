@@ -81,9 +81,23 @@ struct GnssSignalProfile
                                           // channel's Costas loop, not a pilot's PLL
     bool   pr_fused = true;               // its pseudorange fused; false: still read for the transmit time
                                           // its Doppler is built at, never fused (RawMeas::has_pr false)
+    bool   pr_needs_eph_rates = false;    // ... and then only by an ephemeris that has its B-CNAV1 rates
+                                          // (gps_eph_t::rates): a receiver whose ephemerides reach the filter
+                                          // through a message with no field for them (sdrDevProfile)
+    bool   pr_needs_gd5 = false;          // an L5-band code fused as its own band's (below): only by an
+                                          // ephemeris that has the satellite's L5 group delay (Galileo, BeiDou;
+                                          // GPS's is in CNAV alone, and its satellites share one offset). In
+                                          // the padding before rr_sigma_scale
     float  rr_sigma_scale = 1.0f;         // its Doppler's sigma over the profile's model (rr_white_*), which is
                                           // the L1 band's: a loop's noise is the same in hertz, so a longer
                                           // wavelength's is that much more in m/s (the L5 band's 1.339)
+    // An L5-band signal's code fused as its own band's (pr_fused on a sig_l5 entry; RawMeas::pr_own): the
+    // ionosphere at its carrier, the satellite's L5 group delay (gnss/eph.h gps_eph_gd5; pr_needs_gd5 above),
+    // and the receiver's delay between the bands from the pairs of an epoch (L5CodeBias.h). Its noise:
+    float  pr_white_scale = 1.0f;         // its code's white sigma over the profile's model (pr_white_*)
+    float  pr_corr_scale = 1.0f;          //   and its time-correlated one's (pr_corr_*, after pr_corr_scale)
+    float  pr_corr_add_m = 0.0f;          //   and more of that, in quadrature: what no message corrects (a GPS
+                                          //   satellite's own L5 group delay about its system's mean)
 };
 
 // The L5 band's signal of a system (RawObs band 1) where no profile names
@@ -102,6 +116,33 @@ inline GnssSignalProfile l5SignalDefault()
     s.pr_fused = false;
     s.rr_sigma_scale = static_cast<float>(GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ);
     return s;
+}
+
+// The gnss-sdr-dev board's L5-band codes fused as their own band's (TR_RAW_SDR_L5_PR; gnss/docs
+// l5-range-fusion-plan.md in the gnss repo): what l5SignalDefault leaves off. The numbers are the board's own
+// recordings' of 2026-12-19 and 12-21 (a V2 board under the sky, four power-ups; the RF rig, two flights):
+//   - the code's noise against its own Doppler, 1 s means about a line over 60 s: 0.19-0.24 m where the L1
+//     band's is 1.1-1.8 m (the sky, reflections near), 0.08-0.12 m for 0.12-0.45 m (the rig, none). A fifth of
+//     the model's time-correlated term is the sky's ratio; the white term is the model's as it is;
+//   - Galileo's and BeiDou's satellites agree on the board's delay within 0.9 and 1.7 m once each one's
+//     broadcast group delay is taken off (BeiDou's 11.3 m before it), so those two take the delay from their
+//     message and are fused only with it; GPS's, with none to take, spread 2.0-2.7 m about their mean, which
+//     goes in as that much more time-correlated sigma;
+//   - BeiDou's needs its ephemeris's rates as its L1-band code does.
+// UNMEASURED: anything in a real flight, and the delay over temperature.
+inline void enableL5Ranges(GnssSignalProfile sig_l5[])
+{
+    for (int k = 0; k <= GNSS_SYS_BDS; ++k)
+    {
+        sig_l5[k].pr_fused = true;
+        sig_l5[k].pr_corr_scale = 0.2f;
+    }
+    sig_l5[GNSS_SYS_GPS].pr_corr_add_m = 2.5f;
+    sig_l5[GNSS_SYS_GAL].pr_needs_gd5 = true;
+    sig_l5[GNSS_SYS_GAL].pr_corr_add_m = 1.0f;
+    sig_l5[GNSS_SYS_BDS].pr_needs_gd5 = true;
+    sig_l5[GNSS_SYS_BDS].pr_needs_eph_rates = true;
+    sig_l5[GNSS_SYS_BDS].pr_corr_add_m = 1.0f;
 }
 
 struct GnssReceiverProfile
@@ -133,6 +174,10 @@ struct GnssReceiverProfile
     int    sat_cap = 0;                   // at most this many satellites built an epoch (0: all)
     int    sat_cap_max = 0;               //   and the cap governor raises that to at most this while the filter
                                           //   keeps up (CapGovernor.h); at or under sat_cap: off, the cap fixed
+    int    row_cap = 0;                   // with sat_cap, the L1 band first: the satellites picked from their
+                                          //   L1-band rows alone, as with no L5 band, then L5-band rows up to this
+                                          //   many rows in all (RawGnssMeasStage.h; the governor is off then).
+                                          //   0: a satellite picked on either band brings every row it has
     bool   share_los = false;             // an epoch's geometry taken once and shared by its units, and
     bool   rr_float = false;              //   with it the Doppler's prediction in float (RawGnssEKFParams)
     double reject_persist_s = 0.0;        // a satellite refused this long running is let back in: the EKF's
@@ -161,6 +206,12 @@ struct GnssReceiverProfile
     // (applyMosaicFlightProfile), a bench image off again
     // (TR_BENCH_RAW_DOP_AVG=0).
     bool   rr_pair_avg = false;
+    // Two rules for a receiver that gives both bands, set by the
+    // Tinker-Beetle's flight profile alone (applyBeetlePx100FlightProfile):
+    bool   rr_pair_l1_decides = false;    // an epoch goes in pairs as its L1 band alone would (MosaicRawEpoch.h);
+                                          //   false: as all its Dopplers, both bands' together
+    bool   l5_slip_hold = false;          // an L5-band cell flagged as slipped gives no Doppler and no code that epoch
+                                          //   (the PX1105R's, Px1105rRawEpoch.h); false: it goes as it came
     double rr_pair_max_diff_mps = 15.0;   // the pair at most this far apart (300 m/s^2 over 50 ms)
     // The troposphere's rate off each Doppler as the receiver climbs
     // (RawMeasBuilder::Config::tropo_rate): the delay thins upward, and a
@@ -474,11 +525,19 @@ inline GnssReceiverProfile mosaicG5Profile()
 // signal a system (GPS L1 C/A, Galileo E1-C, BeiDou B1C pilot), each epoch
 // made whole by its 4001 and put on the board's unstepped clock
 // (SdrRawEpoch.h). Fused as the mosaic is, at 10 Hz on the GPS-time grid.
+// Its L5-band cells (GPS L5, Galileo E5a, BeiDou B2a) come with a C/N0 alone,
+// for the app's GNSS page, unless the epoch reader is asked for their
+// Dopplers (SdrRawEpoch.h l5_rates, the image's TR_RAW_SDR_L5; on): the
+// L5-band signals named here are for those.
 // Each number's source:
 //   "bench 11/02": the V10's OC log of 2026-11-02 (flight_20261102_213043,
 //     52 s, the board on its bench antenna, static);
 //   "the mosaic's": its number kept, for the reason given there;
-//   "the board": what its firmware does (gnss repo, receiver/README.md).
+//   "the board": what its firmware does (gnss repo, receiver/README.md);
+//   "flight 12/13": the V10's OC log of 2026-12-13 (flight_20261213_165816,
+//     the board's stream through a flight: 13 satellites with both bands on
+//     the pad, about 5 from the ignition to the apogee, none from there until
+//     just before the landing).
 inline GnssReceiverProfile sdrDevProfile()
 {
     GnssReceiverProfile p = mosaicG5Profile();
@@ -497,19 +556,45 @@ inline GnssReceiverProfile sdrDevProfile()
         p.sig[k].cn0_min_pr = 25.0f;   // the mosaic's floors (its v0): the rig's runs sat at 34-39 dB-Hz,
         p.sig[k].cn0_min_rr = 25.0f;   //   the bench's 20-52
     }
-    // No BeiDou pseudorange fused: the board sends its B1C ephemerides
-    // (B-CNAV1) as RTCM 1042, which has no field for the semi-major axis's
-    // rate (Adot) or the mean motion's (delta-n dot), so the orbit the filter
-    // builds misses Adot x (t - toe) -- up to ~18 m in range (review,
-    // 2026-11-12). Their Dopplers stay: the rate is off by about Adot, a
-    // fraction of a mm/s. The pseudorange is still read, for the transmit
+    // BeiDou's pseudorange fused only by an ephemeris that has its rates:
+    // the board sends its B1C ephemerides (B-CNAV1) as RTCM 1042, which has
+    // no field for the semi-major axis's rate (Adot) or the mean motion's
+    // (delta-n dot), so the orbit built from the 1042 alone misses
+    // Adot x (t - toe) -- up to ~18 m in range (review, 2026-11-12). The
+    // board sends the two behind each 1042 in its own message (4001 sub-type
+    // 9, RtcmEphemeris.h decodeBdsRates; a board from before sends none, and
+    // its BeiDou ranges stay out as they were). The Dopplers are fused either
+    // way: without the rates the range rate is off by about Adot, a fraction
+    // of a mm/s. The pseudorange is read either way too, for the transmit
     // time each Doppler is built at (RawMeasBuilder).
-    p.sig[GNSS_SYS_BDS].pr_fused = false;
+    p.sig[GNSS_SYS_BDS].pr_needs_eph_rates = true;
+
+    // The L5 band, where the epoch reader hands its Dopplers over
+    // (SdrRawEpoch.h l5_rates): 1176.45 MHz, the L1 band's floors, the
+    // Doppler's sigma the wavelength's ratio over the L1 band's model (flight
+    // 12/13, the pad: the two bands' fused Dopplers' second differences
+    // 100 ms apart, 0.010 against 0.013 m/s). Their code never: it carries
+    // the board's delay between the bands and each system's group delay,
+    // which the filter has no state for, and it is read for the transmit
+    // time alone. No carrier on this band.
+    for (int k = 0; k <= GNSS_SYS_BDS; ++k)
+    {
+        p.sig_l5[k] = l5SignalDefault();
+        p.sig_l5[k].cn0_min_pr = 25.0f;
+        p.sig_l5[k].cn0_min_rr = 25.0f;
+    }
 
     // timing: each observable carried to the whole millisecond along its own
     // Doppler (the board), so the Doppler is the tag's; 100 epochs a second,
     // fused every 10th
     p.rr_lag_s = 0.0;
+    p.rr_lag_l5_s = 0.008;          // flight 12/13, the coast (T+3 s to the apogee, 5 satellites, 1867 pairs of
+                                    //   the board's epochs): each satellite's L5-band Doppler is its L1-band one
+                                    //   8.4 +- 0.4 ms later, by satellite 0 to 14 (a fit of their difference to the
+                                    //   L1 Doppler's own rate; the same fit reads an L1 Doppler one epoch late as
+                                    //   10.0 ms). The cells with 5 s of lock alone, as l5_rates hands them over:
+                                    //   6.2 +- 0.8 ms (508 pairs, 2 satellites). One flight: UNMEASURED on a
+                                    //   bench, and through a burn
     p.epoch_latency_s = 0.0;        // the time sync's line (uncalibrated: no 1PPS on the V1 board)
     p.raw_epoch_period_s = 0.01;    // the board's measurement mode, 100 Hz
     p.fuse_epoch_period_s = 0.1;    // the mosaic's: 10 Hz

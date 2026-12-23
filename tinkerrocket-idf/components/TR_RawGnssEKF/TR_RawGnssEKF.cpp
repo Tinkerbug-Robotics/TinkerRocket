@@ -1030,7 +1030,7 @@ T RawGnssEKF<T>::prVariance(const RawMeas& m) const
 template <typename T>
 int RawGnssEKF<T>::scalarUpdate(const int* hidx, const T* hval, int hn, T y, T R, T gate, T att,
                                 T dx[N], T* nis, uint32_t kmask, const T* att_axis, const T* att_off_axis,
-                                T off_keep)
+                                T off_keep, const T* ab_axis)
 {
     T HP[N] = {};
     for (int m = 0; m < hn; ++m)
@@ -1064,6 +1064,15 @@ int RawGnssEKF<T>::scalarUpdate(const int* hidx, const T* hval, int hn, T y, T R
         for (int i = 0; i < N; ++i)
             if (!(kmask & (1u << i)))
                 K[i] = T(0);
+    if (ab_axis != nullptr)
+    {
+        // the accelerometer bias's correction along the axis only (the
+        // Joseph form below keeps P exact for the gain so altered: the bias
+        // across the axis keeps its estimate and its variance)
+        const T d = ab_axis[0] * K[kAccBias] + ab_axis[1] * K[kAccBias + 1] + ab_axis[2] * K[kAccBias + 2];
+        for (int a = 0; a < 3; ++a)
+            K[kAccBias + a] = ab_axis[a] * d;
+    }
     if (att_off_axis != nullptr)
     {
         // nothing about the axis: the attitude's and the gyro bias's
@@ -1227,6 +1236,12 @@ void RawGnssEKF<T>::updateAccelLevel(const T acc[3])
     // gate (att_gate_vertical), which keeps only them.
     const T vert[3] = {M[0][2], M[1][2], M[2][2]};
     const T* off = p_.level_heading_free ? vert : nullptr;
+    // and the accelerometer bias's rows across the vertical
+    // (level_bias_hold): at rest that part comes with the tilt as one sum,
+    // and what parts them is the body's motion, which on a rail or under a
+    // canopy is not gravity's. Along the vertical the bias is the reading's
+    // length against g, and stays the levelling's.
+    const T* ab_along = p_.level_bias_hold ? vert : nullptr;
     // One vector update with R = accel_var I, as three scalar ones on the
     // same linearization: each innovation less what the rows before it
     // already corrected, the correction injected once at the end.
@@ -1238,7 +1253,8 @@ void RawGnssEKF<T>::updateAccelLevel(const T acc[3])
         for (int m = 0; m < 3; ++m)
             yr -= val[r][m] * dx_sum[idx[r][m]];
         T dx[N];
-        if (scalarUpdate(idx[r], val[r], 3, yr, R, T(0), T(1), dx, nullptr, 0xFFFFFFFFu, nullptr, off) == 1)
+        if (scalarUpdate(idx[r], val[r], 3, yr, R, T(0), T(1), dx, nullptr, 0xFFFFFFFFu, nullptr, off, T(0),
+                         ab_along) == 1)
             for (int i = 0; i < N; ++i)
                 dx_sum[i] += dx[i];
     }

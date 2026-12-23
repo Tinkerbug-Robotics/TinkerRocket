@@ -138,6 +138,15 @@ void expectSameEph(const gps_eph_t& want, const gps_eph_t& got)
     EXPECT_EQ(got.af1, want.af1);
     EXPECT_EQ(got.af2, want.af2);
     EXPECT_EQ(got.tgd, want.tgd);
+    // the L5 band's delay, and what a range on that band takes of it
+    EXPECT_EQ(got.has_tgd5, want.has_tgd5);
+    EXPECT_EQ(got.tgd5, want.tgd5);
+    double gd_got = 0.0, gd_want = 0.0;
+    EXPECT_EQ(gps_eph_gd5(&got, &gd_got), gps_eph_gd5(&want, &gd_want));
+    EXPECT_EQ(gd_got, gd_want);
+    EXPECT_EQ(got.rates, want.rates);
+    EXPECT_EQ(got.adot, want.adot);
+    EXPECT_EQ(got.delta_n_dot, want.delta_n_dot);
 }
 
 // The satellite's position, velocity and clock from both, through the span
@@ -226,10 +235,12 @@ gnss_raw::ShadowImu still(int64_t t_us, uint8_t flags)
 TEST(RtcmEphemerisEncode, APx1105rEphemerisComesBackBitForBitWithItsOrbit)
 {
     int n_sys[3] = {};
+    int n_delay5 = 0;
     for (const auto& g : fx::kGoldens)
     {
         SCOPED_TRACE(g.label);
         const gps_eph_t e = assembled(g);
+        n_delay5 += e.sys == GNSS_SYS_GAL && e.has_tgd5 != 0 ? 1 : 0;
         uint8_t msg[gnss_raw::kEphemerisPayloadMax];
         const size_t n = encodeEphemeris(e, msg, sizeof(msg));
         ASSERT_EQ(n, payloadLen(e.sys));
@@ -247,6 +258,8 @@ TEST(RtcmEphemerisEncode, APx1105rEphemerisComesBackBitForBitWithItsOrbit)
     EXPECT_EQ(n_sys[GNSS_SYS_GPS], 3);
     EXPECT_EQ(n_sys[GNSS_SYS_GAL], 3);
     EXPECT_EQ(n_sys[GNSS_SYS_BDS], 3);
+    // the real Galileo sets have the L5 band's delay to lose
+    EXPECT_EQ(n_delay5, 3);
 }
 
 TEST(RtcmEphemerisEncode, AReceiversOwnMessageComesBackAsItsBytes)
@@ -273,13 +286,11 @@ TEST(RtcmEphemerisEncode, AReceiversOwnMessageComesBackAsItsBytes)
                 clearBits(want, 486, 2);    // DF103 L2 P data flag, DF137 fit interval
                 break;
             case GNSS_SYS_GAL:
-                clearBits(want, 476, 10);   // DF312 BGD(E1,E5a)
                 clearBits(want, 496, 3);    // DF316 E5b signal health, DF317 E5b data validity
                 clearBits(want, 502, 2);    // reserved
                 break;
             default:
-                clearBits(want, 500, 10);   // DF514 TGD2
-                break;
+                break;                      // 1042: every field
         }
         EXPECT_EQ(std::vector<uint8_t>(msg, msg + n), want);
         n_sys[e.sys]++;
@@ -350,13 +361,11 @@ TEST(RtcmEphemerisEncode, AnyMessageAReceiverCouldSendComesBackAsItsBytes)
                     clearBits(want, 486, 2);         // DF103, DF137
                     break;
                 case GNSS_SYS_GAL:
-                    clearBits(want, 476, 10);        // DF312
                     clearBits(want, 496, 3);         // DF316, DF317
                     clearBits(want, 502, 2);         // reserved
                     break;
                 default:
-                    clearBits(want, 500, 10);        // DF514
-                    break;
+                    break;                           // every field
             }
             ASSERT_EQ(std::vector<uint8_t>(out, out + n), want);
             // and what the message says comes back, every field
@@ -459,6 +468,31 @@ TEST(RtcmEphemerisEncode, ExactOrNothing)
     EXPECT_TRUE(refused(e));
     e = bds;
     e.week = 1355;                                  // before BeiDou time began
+    EXPECT_TRUE(refused(e));
+    // the L5 band's delay: a decode reads 0 as none, so a set that says it has
+    // one of 0, or has one and says not, would come back as another
+    for (const gps_eph_t& set : {gal, bds})
+    {
+        const double unit = set.sys == GNSS_SYS_GAL ? std::ldexp(1.0, -32) : 1e-10;
+        e = set;
+        e.has_tgd5 = 1;
+        e.tgd5 = -512.0 * unit;
+        EXPECT_FALSE(refused(e));
+        e.tgd5 = 512.0 * unit;                      // one past the 10 bits
+        EXPECT_TRUE(refused(e));
+        e.tgd5 = 20.5 * unit;
+        EXPECT_TRUE(refused(e));
+        e.tgd5 = 0.0;
+        EXPECT_TRUE(refused(e));
+        e.has_tgd5 = 0;
+        EXPECT_FALSE(refused(e));
+        e.tgd5 = 20.0 * unit;
+        EXPECT_TRUE(refused(e));
+    }
+    // a B-CNAV1 set with its rates: 1042 has no field for them, and without
+    // them its orbit is metres off
+    e = bds;
+    e.rates = 1;
     EXPECT_TRUE(refused(e));
     // not a number
     e = gps;

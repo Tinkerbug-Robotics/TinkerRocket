@@ -41,7 +41,7 @@ MARK = "FrameRestart::frameChanged(frame_restart, millis());"
 def test_every_frame_change_that_clears_a_running_filter_is_marked():
     src = code()
     assert '#include "frame_restart_policy.h"' in src
-    snap = block_after(src, "static void handleOrientationEstimate(const float up_rocket[3]) {")
+    snap = block_after(src, "static bool handleOrientationEstimate(const float up_rocket[3]) {")
     # a running filter, or a restart still pending: marked again
     WHEN = "FrameRestart::marks(frame_restart, ekf_initialized)"
     assert ("if (" + WHEN + ") { ekf_initialized = false; " + MARK) in snap
@@ -66,7 +66,7 @@ def test_the_held_fix_and_the_rings_refill_are_tracked():
             "FrameRestart::sampleTaken(frame_restart);")
     assert src.count(ring) == 1
     # the ring's sample is taken before the start decides, after the estimator
-    assert src.index("handleOrientationEstimate(up_rocket);") < src.index(ring) < src.index("const bool frame_init =")
+    assert src.index("if (handleOrientationEstimate(up_rocket)) AutoPadCal::breakRun(auto_pad_cal);") < src.index(ring) < src.index("const bool frame_init =")
 
 
 def test_the_filter_starts_through_the_rule_from_the_held_fix():

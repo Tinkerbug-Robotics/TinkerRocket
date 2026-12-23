@@ -46,7 +46,7 @@ def v3(time_us: int, flags: int, scap_mv: int, i2s: int, gnss: int, raw: int, se
 
 def test_registered_with_every_firmware_size():
     assert pfd.MSG_FC_STATUS == 0x92
-    assert pfd.MSG_EXPECTED_LEN[0x92] == (5, 7, 23, 24, 26)
+    assert pfd.MSG_EXPECTED_LEN[0x92] == (5, 7, 23, 24, 26, 31)
     assert pfd.FCS_SCAP_SENSE == SENSE
     assert pfd.FCS_SCAP_NO_READING == 0xFFFF
 
@@ -191,6 +191,33 @@ def test_v5_says_what_the_receiver_tracks(tmp_path):
     assert rows[1]["i2s_drops"] == 0                                    # and v3's counts
 
 
+def v6(time_us: int, restarts: int, restarts_ok: int, chip_id: int) -> bytes:
+    return v5(time_us, 0, 0, 7, 42) + struct.pack("<HHB", restarts, restarts_ok, chip_id)
+
+
+def test_v6_counts_the_barometers_restarts(tmp_path):
+    # v6 appends the barometer's restarts since boot: soft resets sent a BMP585
+    # that stopped converting, those it answered, and the chip ID the last one
+    # read back. Monarch's (BARC 2026-12-13) went silent and the log could not
+    # say whether the chip was dead; v1-v5 frames carry none.
+    p = tmp_path / "flight_fcs_v6.bin"
+    p.write_bytes(
+        frame(v5(1_000_000, 0, 0, 7, 42))                 # an FC from before v6
+        + frame(v6(1_200_000, 0, 0, 0))                   # no restart yet
+        + frame(v6(1_400_000, 1, 1, 0x50))                # silent once, it answered and came back
+        + frame(v6(1_600_000, 9, 1, 0xFF))                # silent again: eight more, no chip talking
+        + frame(v6(1_800_000, 65535, 65535, 0x51))        # both counts saturated
+        + frame(v6(2_000_000, 1, 1, 0x50)[:30])           # 30 bytes: no version, skipped
+        + b"\x00" * 16)
+    records, _stats, _config = pfd.parse_binary_file(str(p))
+    rows = records["FcStatus"]
+    assert [r["time_us"] for r in rows] == [1_000_000, 1_200_000, 1_400_000, 1_600_000, 1_800_000]
+    assert [r["baro_restarts"] for r in rows] == [None, 0, 1, 9, 65535]
+    assert [r["baro_restarts_ok"] for r in rows] == [None, 0, 1, 1, 65535]
+    assert [r["baro_chip_id"] for r in rows] == [None, 0, 0x50, 0xFF, 0x51]
+    assert rows[2]["gnss_tracked"] == 7 and rows[2]["gnss_cn0_max"] == 42   # v6 keeps v5's tracking
+
+
 def test_older_frames_have_no_tracking(tmp_path):
     p = tmp_path / "flight_fcs_old.bin"
     p.write_bytes(
@@ -203,6 +230,7 @@ def test_older_frames_have_no_tracking(tmp_path):
     rows = records["FcStatus"]
     assert len(rows) == 4
     assert all(r["gnss_tracked"] is None and r["gnss_cn0_max"] is None for r in rows)
+    assert all(r["baro_restarts"] is None and r["baro_chip_id"] is None for r in rows)
 
 
 def row(t_s, i2s, gnss=0, raw=0, send=0):

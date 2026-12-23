@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <cstring>
 #include <type_traits>
 
@@ -43,7 +44,12 @@ void expectSameSignal(const GnssSignalProfile& a, const GnssSignalProfile& b)
     EXPECT_EQ(a.phase_sigma45_m, b.phase_sigma45_m);
     EXPECT_EQ(a.half_cycle_unflagged, b.half_cycle_unflagged);
     EXPECT_EQ(a.pr_fused, b.pr_fused);
+    EXPECT_EQ(a.pr_needs_eph_rates, b.pr_needs_eph_rates);
     EXPECT_EQ(a.rr_sigma_scale, b.rr_sigma_scale);
+    EXPECT_EQ(a.pr_needs_gd5, b.pr_needs_gd5);
+    EXPECT_EQ(a.pr_white_scale, b.pr_white_scale);
+    EXPECT_EQ(a.pr_corr_scale, b.pr_corr_scale);
+    EXPECT_EQ(a.pr_corr_add_m, b.pr_corr_add_m);
 }
 
 void expectSameBuilder(const RawMeasBuilder::Config& a, const RawMeasBuilder::Config& b)
@@ -59,6 +65,7 @@ void expectSameBuilder(const RawMeasBuilder::Config& a, const RawMeasBuilder::Co
         expectSameSignal(a.sig_l5[k], b.sig_l5[k]);
     }
     EXPECT_EQ(a.bridge_sigma_m, b.bridge_sigma_m);
+    EXPECT_EQ(a.own_code_without_iono, b.own_code_without_iono);
     EXPECT_EQ(a.pr_white_a, b.pr_white_a);
     EXPECT_EQ(a.pr_white_b, b.pr_white_b);
     EXPECT_EQ(a.pr_corr_a, b.pr_corr_a);
@@ -97,6 +104,7 @@ void expectSameEkf(const RawGnssEKFParams& a, const RawGnssEKFParams& b)
     EXPECT_EQ(a.accel_var, b.accel_var);
     EXPECT_EQ(a.a_noise_per_g, b.a_noise_per_g);
     EXPECT_EQ(a.level_heading_free, b.level_heading_free);
+    EXPECT_EQ(a.level_bias_hold, b.level_bias_hold);
     EXPECT_EQ(a.mag_sigma_ut, b.mag_sigma_ut);
     EXPECT_EQ(a.mag_tilt_sigma_mps2, b.mag_tilt_sigma_mps2);
     EXPECT_EQ(a.mag_r_floor, b.mag_r_floor);
@@ -180,6 +188,7 @@ void expectSameShadowSettings(const RawGnssShadow::Config& a, const RawGnssShado
     EXPECT_EQ(a.rr_dyn_window_s, b.rr_dyn_window_s);
     EXPECT_EQ(a.heading_fit_period_s, b.heading_fit_period_s);
     EXPECT_EQ(a.sat_cap, b.sat_cap);
+    EXPECT_EQ(a.row_cap, b.row_cap);
     EXPECT_EQ(a.sat_cap_max, b.sat_cap_max);
     EXPECT_EQ(a.level.min_dt_s, b.level.min_dt_s);
     EXPECT_EQ(a.descent_imu_free, b.descent_imu_free);
@@ -214,6 +223,7 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
     EXPECT_EQ(a.fuse_epoch_period_s, b.fuse_epoch_period_s);
     EXPECT_EQ(a.pr_period_s, b.pr_period_s);
     EXPECT_EQ(a.sat_cap, b.sat_cap);
+    EXPECT_EQ(a.row_cap, b.row_cap);
     EXPECT_EQ(a.reject_persist_s, b.reject_persist_s);
     EXPECT_EQ(a.level_min_dt_s, b.level_min_dt_s);
     EXPECT_EQ(a.heading_fit_period_s, b.heading_fit_period_s);
@@ -224,6 +234,8 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
     EXPECT_EQ(a.windup_monitor, b.windup_monitor);
     EXPECT_EQ(a.build_lite, b.build_lite);
     EXPECT_EQ(a.rr_pair_avg, b.rr_pair_avg);
+    EXPECT_EQ(a.rr_pair_l1_decides, b.rr_pair_l1_decides);
+    EXPECT_EQ(a.l5_slip_hold, b.l5_slip_hold);
     EXPECT_EQ(a.rr_pair_max_diff_mps, b.rr_pair_max_diff_mps);
     EXPECT_EQ(a.rr_tropo_rate, b.rr_tropo_rate);
     EXPECT_EQ(a.epoch_slice_us, b.epoch_slice_us);
@@ -257,15 +269,32 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // TheShadowSafeguardDefaultsAreTheBeetles, its Beetle V2 values in
 // test_roll_through.cpp. 2026-12-07: the turn counter's anchor, check and
 // magnetometer-offset values, 2568 -> 2624, pinned there too.)
+// (2026-12-14: RawGnssEKFParams::level_bias_hold, the levelling off the
+// accelerometer bias across the vertical, in expectSameEkf and pinned in
+// TheShadowSafeguardDefaultsAreTheBeetles: it took the padding after
+// level_heading_free. p0_abias 0.981 -> 0.1, pinned there: both are every
+// board's, the Beetle's too -- its four flight logs left the pad 0.5 to 3.2
+// deg off their own accelerometers.)
+// (2026-12-21: the row budget, the Beetle V3's row_cap: the profile's in its
+// padding, the shadow's Config 8 more.)
+// (2026-12-22: its two rules for the L5 band's cells, rr_pair_l1_decides and
+// l5_slip_hold: the profile's, in its padding; the driver's to act on, so none
+// in the shadow's Config.)
+// (2026-12-21: an L5-band code fused as its own band's -- GnssSignalProfile's
+// pr_needs_gd5 (in its padding), pr_white_scale, pr_corr_scale and
+// pr_corr_add_m, in expectSameSignal: 40 -> 48, and the ten signals each of
+// the builder's Config and the profile hold 80 more, the builder's own_code_without_iono 8; the shadow's Config grew
+// by the builder's alone. Nothing changes for a profile that fuses none
+// (sig_l5[].pr_fused false, every profile's as it stands).)
 static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 616,
+static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 704,
               "RawMeasBuilder::Config changed: add the field to expectSameBuilder, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 40,
+static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 48,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 856,
+static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 936,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2624,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2720,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 
@@ -631,7 +660,9 @@ TEST(ReceiverProfile, TheSdrDevV0Profile)
     EXPECT_EQ(gnss_raw::profileFor(gnss_raw::kRxSdrDev).type, gnss_raw::kRxSdrDev);
     // BeiDou's B1C pilot on L1's carrier, every system on L1; the pilots flag
     // their half cycles; the mosaic's 25 dB-Hz floors (review, 2026-11-12);
-    // BeiDou's pseudoranges not fused (RTCM 1042 has no Adot for B1C's orbit)
+    // BeiDou's pseudoranges fused, but only by an ephemeris that has its
+    // B-CNAV1 rates (RTCM 1042 has no Adot for B1C's orbit: the board's 4001
+    // sub-type 9 brings it) -- a rule no other receiver's profile has
     for (int k = 0; k < gnss_raw::kProfileSys; ++k)
     {
         SCOPED_TRACE(testing::Message() << "sys " << k);
@@ -640,8 +671,15 @@ TEST(ReceiverProfile, TheSdrDevV0Profile)
         EXPECT_EQ(p.sig[k].cn0_min_rr, 25.0f);
         EXPECT_EQ(p.sig[k].cn0_min_pr, m.sig[k].cn0_min_pr);
         EXPECT_EQ(p.sig[k].cn0_min_rr, m.sig[k].cn0_min_rr);
-        EXPECT_EQ(p.sig[k].pr_fused, k != GNSS_SYS_BDS);
-        EXPECT_TRUE(m.sig[k].pr_fused);   // the mosaic's (and every other profile's) fused
+        EXPECT_TRUE(p.sig[k].pr_fused);
+        EXPECT_EQ(p.sig[k].pr_needs_eph_rates, k == GNSS_SYS_BDS);
+        EXPECT_TRUE(m.sig[k].pr_fused);   // the mosaic's (and every other profile's) fused, whatever its ephemeris
+        for (const GnssReceiverProfile& o : {gnss_raw::lc86gProfile(), m, gnss_raw::px1105rProfile()})
+        {
+            EXPECT_FALSE(o.sig[k].pr_needs_eph_rates) << o.name;
+            EXPECT_FALSE(o.sig_l5[k].pr_needs_eph_rates) << o.name;
+        }
+        EXPECT_FALSE(p.sig_l5[k].pr_needs_eph_rates);   // (its L5-band code is not fused at all)
     }
     EXPECT_FALSE(p.sig[GNSS_SYS_GAL].half_cycle_unflagged);
     EXPECT_FALSE(p.sig[GNSS_SYS_BDS].half_cycle_unflagged);
@@ -664,6 +702,23 @@ TEST(ReceiverProfile, TheSdrDevV0Profile)
     EXPECT_EQ(p.clock_step_m, m.clock_step_m);   // its steps go back in before the filter (SdrRawEpoch.h)
     EXPECT_EQ(p.sat_cap, m.sat_cap);
     EXPECT_EQ(p.cr_mode, gnss_raw::kCarrierOff);
+    // its L5 band (GPS L5, Galileo E5a, BeiDou B2a), for the Dopplers its
+    // epoch reader hands over only where asked (SdrRawEpoch.h l5_rates): the
+    // L1 band's floor on the Doppler, the code read and never fused, no
+    // carrier, and each L5-band Doppler 8 ms behind its L1-band one (the
+    // 2026-12-13 flight's coast). The mosaic's has none of these
+    for (int k = GNSS_SYS_GPS; k <= GNSS_SYS_BDS; ++k)
+    {
+        SCOPED_TRACE(testing::Message() << "L5 sys " << k);
+        EXPECT_EQ(p.sig_l5[k].carrier_hz, GNSS_FREQ_L5_HZ);
+        EXPECT_EQ(p.sig_l5[k].cn0_min_rr, p.sig[k].cn0_min_rr);
+        EXPECT_EQ(p.sig_l5[k].cn0_min_pr, 25.0f);
+        EXPECT_FALSE(p.sig_l5[k].pr_fused);
+        EXPECT_EQ(p.sig_l5[k].cn0_min_cr, 99.0f);
+        EXPECT_EQ(m.sig_l5[k].cn0_min_rr, 0.0f);
+    }
+    EXPECT_EQ(p.rr_lag_l5_s, 0.008);
+    EXPECT_EQ(m.rr_lag_l5_s, 0.0);
 }
 
 TEST(ReceiverProfile, TheSdrImagesFlightProfileAndItsDopplerMeans)
@@ -1373,6 +1428,49 @@ TEST(ReceiverProfile, TheMosaicFlightProfileIsTheOwnersSetAndNothingElse)
     EXPECT_EQ(def.sat_cap, 0);
 }
 
+TEST(ReceiverProfile, TheBeetleV3sIsThePx1105rImagesWithItsRowsHeld)
+{
+    // applyBeetlePx100FlightProfile: the PX1105R image's flight profile in
+    // every field but the two caps and the two rules for the L5 band's cells,
+    // and no other image has any of the four
+    GnssReceiverProfile px = gnss_raw::px1105rProfile(), b = gnss_raw::px1105rProfile();
+    gnss_raw::applyPx1105rFlightProfile(px);
+    gnss_raw::applyBeetlePx100FlightProfile(b);
+    EXPECT_EQ(b.sat_cap, 12);
+    EXPECT_EQ(b.row_cap, 12);
+    EXPECT_EQ(b.sat_cap_max, 0);                          // no governor: it steps satellites, not rows
+    RawGnssShadow::Config c;
+    gnss_raw::applyReceiverProfile(b, c);
+    EXPECT_EQ(c.sat_cap, 12);
+    EXPECT_EQ(c.row_cap, 12);
+    // and on to the stage the GNSS task builds with, the governor off
+    // whatever ceiling a bench image gives it
+    EXPECT_EQ(RawGnssShadow::stageConfig(c).sat_cap, 12);
+    EXPECT_EQ(RawGnssShadow::stageConfig(c).row_cap, 12);
+    c.external_build = true;
+    c.sat_cap_max = 24;
+    EXPECT_FALSE(std::unique_ptr<RawGnssShadow>(new RawGnssShadow(c))->capGovernor().on());
+    c.row_cap = 0;
+    EXPECT_TRUE(std::unique_ptr<RawGnssShadow>(new RawGnssShadow(c))->capGovernor().on());
+    EXPECT_TRUE(b.l5_slip_hold);
+    EXPECT_TRUE(b.rr_pair_l1_decides);
+    b.sat_cap = px.sat_cap;
+    b.row_cap = px.row_cap;
+    b.l5_slip_hold = false;
+    b.rr_pair_l1_decides = false;
+    expectSameNumbers(px, b);
+    GnssReceiverProfile mo = gnss_raw::mosaicG5Profile(), sd = gnss_raw::sdrDevProfile();
+    gnss_raw::applyMosaicFlightProfile(mo);
+    gnss_raw::applySdrFlightProfile(sd);
+    for (const GnssReceiverProfile& p : {gnss_raw::lc86gProfile(), mo, sd, px})
+    {
+        SCOPED_TRACE(p.name);
+        EXPECT_EQ(p.row_cap, 0);
+        EXPECT_FALSE(p.l5_slip_hold);
+        EXPECT_FALSE(p.rr_pair_l1_decides);
+    }
+}
+
 TEST(ReceiverProfile, EveryImagesHistoryFloorIsUnderItsStep)
 {
     // #1626 E8: RawGnssShadow spaces the IMU history to reach its oldest
@@ -1551,6 +1649,7 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_FALSE(c.level_on_fused_epochs);
     EXPECT_EQ(c.sat_cap, 0);
     EXPECT_EQ(c.sat_cap_max, 0);                          // the cap governor: off
+    EXPECT_EQ(c.row_cap, 0);                              // no row budget
     const gnss_raw::CapGovernor::Config g;                // its thresholds, its own (the shadow sets the rest)
     EXPECT_EQ(g.floor, 0);
     EXPECT_EQ(g.ceiling, 0);
@@ -1605,6 +1704,7 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_EQ(e.w_markov_tau, 50.0);
     EXPECT_EQ(e.accel_var, 0.25);
     EXPECT_TRUE(e.level_heading_free);
+    EXPECT_TRUE(e.level_bias_hold);
     EXPECT_EQ(e.mag_sigma_ut, 0.5);
     EXPECT_EQ(e.mag_tilt_sigma_mps2, 0.05);
     EXPECT_EQ(e.mag_r_floor, 0.0027);
@@ -1629,7 +1729,7 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_EQ(e.p0_vel, 1.0);
     EXPECT_EQ(e.p0_att, 0.34906);
     EXPECT_EQ(e.p0_hdg, 0.5);
-    EXPECT_EQ(e.p0_abias, 0.981);
+    EXPECT_EQ(e.p0_abias, 0.1);
     EXPECT_EQ(e.p0_wbias, 0.01745);
     EXPECT_FALSE(e.gravity_wgs84);
     EXPECT_EQ(e.hist_spacing_s, 0.004);

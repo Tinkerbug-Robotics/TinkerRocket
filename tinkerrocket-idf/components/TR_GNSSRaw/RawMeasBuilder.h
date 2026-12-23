@@ -156,6 +156,10 @@ public:
         double bridge_sigma_m  = 3.0;     // a moved L5-band code's correlated sigma more, in quadrature: what its
                                           //   satellite's L5-minus-L1 code moves between the move's fit and the
                                           //   epoch (RF rig, 2026-11-24: 2-5 m pad to flight)
+        // An L5-band code fused as its own band's (a sig_l5 entry's pr_fused, RawMeasBuilder.cpp ownCode) needs
+        // an ionosphere model: the band's 1.79 of the L1 band's delay left in differs by satellite, metres of
+        // it. true lifts that, for a sky that has no ionosphere (a signal simulator's): never a real one's
+        bool   own_code_without_iono = false;
         const GnssSignalProfile& signal(int sys, int band) const
         {
             return band == kBandL5 ? sig_l5[sys] : sig[sys];
@@ -198,6 +202,8 @@ public:
         // after a gap then cost ~2.0 M instructions for four epochs, where
         // the solves at once cost 7.1 M on the first.
         bool     lite               = false;
+        bool     lite_l1_first      = false;   // those solves to the satellites with an L1-band row first (the
+                                               //   stage sets it with a row budget, RawGnssMeasStage.h)
         double   atmo_period_s      = 0.0;
         int      lite_solves        = 4;
     };
@@ -327,6 +333,7 @@ private:
         bool     valid = false;
         int      iode = 0;
         double   toe = 0.0;
+        bool     rates = false;      // solved with the ephemeris's B-CNAV1 rates (they come after it: solved again then)
         double   t_ref = 0.0;        // the system time it is at (a transmit time)
         double   pos[3] = {}, vel[3] = {}, acc[3] = {};
         double   clk = 0.0;          // s: with relativity, less the group delay
@@ -394,6 +401,9 @@ private:
     void atmoLite(const GnssSignalProfile& sig, const double rs[3], const double vs[3], double tow, LiteSat& a);
     void zenithLite();
     double tropoRateZenith() const;
+    // an L5-band code as its own band's: corr made that band's (RawMeasBuilder.cpp)
+    bool ownCode(const gps_eph_t& e, const GnssSignalProfile& sig, const GnssSignalProfile& sig_atm, double iono,
+                 double& corr) const;
     void beginLite(const RawEpoch& ep, bool spread);
 
     Config     cfg_;

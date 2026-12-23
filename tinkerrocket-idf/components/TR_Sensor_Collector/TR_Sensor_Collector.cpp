@@ -530,15 +530,7 @@ void SensorCollector::begin(uint8_t imu_execution_core)
         {
             ESP_LOGI(SC_TAG, "BMP585 OK. chip_id = 0x%02X", bmp585.readChipId());
 
-            // Continuous mode ignores the ODR register (datasheet §4.3.6) —
-            // throughput is determined solely by OSR settings.  OSR x1/x1
-            // yields ~460 Hz.
-            bmp_ok = bmp_ok && bmp585.setTemperatureOversampling(TR_BMP585::Oversampling::x1);
-            bmp_ok = bmp_ok && bmp585.setPressureOversampling(TR_BMP585::Oversampling::x1);
-            bmp_ok = bmp_ok && bmp585.setIirFilter(TR_BMP585::IirCoeff::Bypass,
-                                                   TR_BMP585::IirCoeff::Bypass);
-            bmp_ok = bmp_ok && bmp585.enableDataReadyInterrupt(true, false, true, false);
-            bmp_ok = bmp_ok && bmp585.setPowerMode(TR_BMP585::PowerMode::Continuous);
+            bmp_ok = bmp_ok && configureBmp585_();
 
             if (!bmp_ok)
             {
@@ -1159,10 +1151,14 @@ void SensorCollector::pollIMUdata(void* parameter)
                 {
                     self->bmp585_stale_irq_drops += (bmp_pending - 1);
                 }
+                // A pulse banked across a restart's soft reset is not a
+                // conversion: the reset chip is not converting.
+                if (!baro_restart::resetting(self->bmp_restart_))
                 {
                     TR_BMP585::BmpCompFrame f = {};
                     if (self->bmp585.readCompFrame(f))
                     {
+                        baro_restart::heard(self->bmp_restart_, f.t_us);
                         if (xSemaphoreTake(self->bmp585DataSemaphore, 0) == pdTRUE)
                         {
                             self->bmp585_data.time_us = f.t_us;
@@ -1179,6 +1175,32 @@ void SensorCollector::pollIMUdata(void* parameter)
                 if (bmp_elapsed > self->pt_bmp_max_us)
                 {
                     self->pt_bmp_max_us = bmp_elapsed;
+                }
+            }
+
+            // A barometer gone silent is restarted (baro_restart_policy.h):
+            // after this pass's read, so a pulse banked while this task was
+            // away is read before the silence is judged. Only one that came
+            // up at boot: a board without one has nothing to restart.
+            if (self->bmp585_online_)
+            {
+                const uint32_t rs_t0 = time_us();
+                const baro_restart::Action act = baro_restart::step(self->bmp_restart_, rs_t0);
+                if (act == baro_restart::Action::Reset)
+                {
+                    self->bmp585_restarts_++;
+                    (void)self->bmp585.restartBegin();
+                }
+                else if (act == baro_restart::Action::Reinit)
+                {
+                    const bool ok = self->bmp585.restartFinish() && self->configureBmp585_();
+                    self->bmp585_restart_id_ = self->bmp585.readChipIdCached();
+                    if (ok) self->bmp585_restarts_ok_++;
+                }
+                if (act != baro_restart::Action::None)
+                {
+                    const uint32_t rs_elapsed = time_us() - rs_t0;
+                    if (rs_elapsed > self->pt_bmp_max_us) self->pt_bmp_max_us = rs_elapsed;
                 }
             }
         }
@@ -1816,6 +1838,11 @@ void SensorCollector::setGNSSL5Carrier(bool on)
     gnss_receiver.setL5Carrier(on);
 }
 
+void SensorCollector::setGNSSL5SlipHold(bool on)
+{
+    gnss_receiver.setL5SlipHold(on);
+}
+
 bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const
 {
     gnss_receiver.rawStats(out);
@@ -1875,9 +1902,10 @@ bool SensorCollector::getGNSSEphemerisDecoded(gps_eph_t& out)
     return gnss_receiver.takeEphemeris(out);
 }
 
-void SensorCollector::setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+void SensorCollector::setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                                            bool l5_rates)
 {
-    gnss_receiver.setRawEpochConfig(period_ms, mean);
+    gnss_receiver.setRawEpochConfig(period_ms, mean, l5_rates);
 }
 
 bool SensorCollector::gnssBoardHeard() const
@@ -1941,9 +1969,10 @@ uint32_t SensorCollector::gnssPollStackFree() const
 #endif
 
 #if defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
-void SensorCollector::setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+void SensorCollector::setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                                            bool l5_rates)
 {
-    gnss_receiver.setRawEpochConfig(period_ms, mean);
+    gnss_receiver.setRawEpochConfig(period_ms, mean, l5_rates);
 }
 
 bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const
@@ -1984,6 +2013,11 @@ void SensorCollector::setGNSSRawEpochPeriodMs(uint32_t period_ms)
 void SensorCollector::setGNSSL5Carrier(bool on)
 {
     gnss_receiver.setL5Carrier(on);
+}
+
+void SensorCollector::setGNSSL5SlipHold(bool on)
+{
+    gnss_receiver.setL5SlipHold(on);
 }
 
 bool SensorCollector::getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const
@@ -2293,6 +2327,20 @@ void IRAM_ATTR SensorCollector::onISM6HG256Int1()
     {
         portYIELD_FROM_ISR();
     }
+}
+
+bool SensorCollector::configureBmp585_()
+{
+    // Continuous mode ignores the ODR register (datasheet §4.3.6) —
+    // throughput is determined solely by OSR settings.  OSR x1/x1
+    // yields ~460 Hz.
+    bool ok = bmp585.setTemperatureOversampling(TR_BMP585::Oversampling::x1);
+    ok = ok && bmp585.setPressureOversampling(TR_BMP585::Oversampling::x1);
+    ok = ok && bmp585.setIirFilter(TR_BMP585::IirCoeff::Bypass,
+                                   TR_BMP585::IirCoeff::Bypass);
+    ok = ok && bmp585.enableDataReadyInterrupt(true, false, true, false);
+    ok = ok && bmp585.setPowerMode(TR_BMP585::PowerMode::Continuous);
+    return ok;
 }
 
 void IRAM_ATTR SensorCollector::onBMP585IntTrampoline(void* /*arg*/)

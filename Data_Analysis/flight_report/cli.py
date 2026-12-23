@@ -82,6 +82,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Output file (single flight) or directory. Default: next to the .bin.",
     )
     p_run.add_argument(
+        "--ork",
+        type=Path,
+        default=None,
+        help="The rocket's OpenRocket design, drawn in the Flight Replay (one flight "
+             "only). Without it, <log stem>.ork or the only .ork beside the log is used.",
+    )
+    p_run.add_argument(
         "--limit",
         type=int,
         default=None,
@@ -153,6 +160,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.limit:
         flights = flights[: args.limit]
+
+    if args.ork is not None:
+        if len(flights) != 1:
+            print(f"--ork names one rocket's design, but {len(flights)} flights were found. "
+                  "Run one flight with it, or keep <log stem>.ork beside each log.",
+                  file=sys.stderr)
+            return 1
+        if not args.ork.is_file():
+            print(f"--ork: no such file: {args.ork}", file=sys.stderr)
+            return 1
+        flights[0].metadata["ork_path"] = str(args.ork.resolve())
 
     levels = [LEVEL_FLIGHT]
 

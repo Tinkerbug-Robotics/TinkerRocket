@@ -25,6 +25,13 @@ final class OTASession: ObservableObject {
         case rebooting                                            // disconnected, waiting up to 60 s for reconnect
         case verified(newVersion: String)                         // new fw confirmed on reconnect
         case rollbackDetected(version: String)                    // post-reboot fw same as pre-flash fw
+        /// The device took the whole image and restarted, but reported no
+        /// version ("unknown" or nothing) within the window, so the app cannot
+        /// tell which image runs. Not a rollback: before = after = "unknown"
+        /// said nothing about the image (2026-12-19, a bench image with a
+        /// built-in replay flight that never reported its version).
+        /// `sentVersion` is the image's own, "" when it carries none.
+        case versionNotReported(sentVersion: String)
         case failed(reason: String)
     }
 
@@ -188,8 +195,10 @@ final class OTASession: ObservableObject {
         // ---- 3. Wait for status=ready ----
         // The FC relay round-trip (BLE -> OC -> I2C poll -> FC erases ota_1 ->
         // I2S -> OC -> BLE) is far slower than a local OTA's begin, so give it
-        // a much longer window before declaring failure (#8 Phase 4).
-        let beginTimeoutS = OTATimeouts.seconds(.begin, targetIsFC: targetIsFC)
+        // a much longer window before declaring failure (#8 Phase 4), and the
+        // FC's erase grows with the image (OTATimeouts.beginSeconds).
+        let beginTimeoutS = OTATimeouts.beginSeconds(targetIsFC: targetIsFC,
+                                                     imageBytes: fileData.count)
         do {
             try await awaitOtaState(.ready, timeout: beginTimeoutS)
         } catch is CancellationError {
@@ -383,17 +392,23 @@ final class OTASession: ObservableObject {
         // makes the same-build case decidable and narrows the rollback verdict
         // to the one case where it is sound.
         let want = imageVersion
+        // "unknown" is what the out computer sends when it holds no FC version
+        // (RocketUpdatePlan.isKnown): it is the absence of an answer, never a
+        // version to compare. Read as one, "unknown" before and after looked
+        // like an unchanged version and so like a rollback.
         _ = await waitFor(timeout: fwTimeout) { [weak self] in
             let fw = (targetIsFC ? self?.device?.fcFirmwareVersion
                                  : self?.device?.firmwareVersion) ?? ""
-            guard !fw.isEmpty else { return false }
+            guard RocketUpdatePlan.isKnown(fw) else { return false }
             return fw == want || fw != preFlash
         }
         if Task.isCancelled { return }   // see cancel(): a cancelled wait is not a rollback
         let postFw = (targetIsFC ? device?.fcFirmwareVersion
                                  : device?.firmwareVersion) ?? ""
-        if postFw.isEmpty {
-            state = .failed(reason: "Reconnected but device didn't publish a firmware version within \(Int(fwTimeout))s")
+        if !RocketUpdatePlan.isKnown(postFw) {
+            // The image went in whole (ready_to_boot) and the device restarted;
+            // it just has not said what it runs.
+            state = .versionNotReported(sentVersion: want)
         } else if !want.isEmpty && postFw == want {
             // Running what we sent. Conclusive whether or not it moved.
             state = .verified(newVersion: postFw)

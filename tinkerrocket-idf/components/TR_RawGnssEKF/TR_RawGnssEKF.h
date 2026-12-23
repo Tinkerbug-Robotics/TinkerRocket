@@ -157,6 +157,34 @@ struct RawGnssEKFParams
     // heading keeps its own now. With a magnetometer the pad's heading is the
     // magnetometer's either way.
     bool   level_heading_free = true;
+    // The levelling leaves the accelerometer bias across the vertical as it
+    // is: of its gain on the bias only the part along the vertical is kept
+    // (the body frame's, as the heading's rows above), Joseph form. At rest
+    // gravity gives the tilt and the bias across it only as a sum, and a
+    // rocket rocking on its rail offers the filter a false way to part them:
+    // it turns about the rail, not about the IMU, so the accelerometer's
+    // sideways reading goes with the twist, and the only thing the filter
+    // has that turns with the body is gravity. It leans its vertical to
+    // match and books the mean as a bias. On the 2026-12-13 flight (a V9 up
+    // the rail in a 10 mph wind: 0.09 deg rms of twist at 1-5 Hz, the
+    // reading 22 and -62 m/s^2 per radian of it across the two axes) the
+    // filter flew with 0.91 m/s^2 of bias and its tilt 5.3 deg off its own
+    // accelerometer's mean, to a sigma of 0.014 m/s^2; the accelerometer was
+    // right to 0.03 m/s^2 (its rest readings in five poses). Every flight
+    // log since 2026-10-24 has it, 0.5 to 5.3 deg. That pad replayed for
+    // 250 s with its motion at 1/2/4/8 times, tilt off the accelerometer's
+    // mean at the end: 5.3/9.7/16.5/26.0 deg as flown; 0.04/0.08/0.16/0.32
+    // with this and p0_abias 0.1; 0.42/0.71/2.5/13 with this and p0_abias
+    // left at 0.981 (the tilt wanders alone as far as the bias's variance
+    // says it may); 0.08/0.27/0.95/3.4 with p0_abias 0.05 and the gain left
+    // (it goes as the motion squared). Across the vertical the bias is the
+    // calibration's on the pad and GNSS's in flight. Along it the levelling
+    // still learns it: the reading's length against g is no tilt's doing,
+    // and on the pad that is the nose's axis. Held there too, a 3 s pad
+    // launched with 0.084 m/s^2 of doubt along the nose where it has 0.029,
+    // and a receiver's 8 m/s Doppler step in the boost moved the velocity
+    // 0.82 m/s where it moves 0.27 (test_doppler_change.cpp, flyStep).
+    bool   level_bias_hold = true;
     // The magnetometer as a heading (TR_GpsInsEKF's, #1578/#1304)
     double mag_sigma_ut   = 0.5;       // the field's noise per axis, uT
     double mag_tilt_sigma_mps2 = 0.05; // the accelerometer's, as a tilt reference
@@ -353,7 +381,24 @@ struct RawGnssEKFParams
     // levelled tilt itself nears float's floor. The flight filter takes 30 deg
     // about the vertical on the pad (PAD_HEADING_SIGMA_DEG).
     double p0_pos = 10.0, p0_vel = 1.0, p0_att = 0.34906, p0_hdg = 0.5;
-    double p0_abias = 0.981, p0_wbias = 0.01745;
+    // p0_abias: what a calibrated accelerometer holds. With the levelling it
+    // is how far the pad's tilt may sit from the accelerometer's mean: 0.1
+    // m/s^2 is 0.6 deg; it was 0.981 (0.1 g, 5.7 deg), and the 2026-12-13
+    // pad took 5.3 (level_bias_hold). 0.05 to 0.2 replay alike with
+    // level_bias_hold; 0.3 lets 1.4 deg through at 8 times that pad's
+    // motion. An accelerometer off by more tilts the pad's attitude by its
+    // offset over g whatever this is: nothing at rest tells the two apart.
+    // After minutes on a pad the bias's sigma is the Gauss-Markov's (0.007
+    // to 0.03 m/s^2 at launch on every flight log), whatever this is. On a
+    // pad of seconds, or after a restore, it is also what a boost's velocity
+    // error may be booked to in place of the attitude: from a heading 120
+    // deg off, 1.5 s at 3 g turned the heading 21 deg and booked 0.98 m/s^2
+    // of bias and 5.6 deg of tilt at 0.981; 76 deg, 0.24 m/s^2 and 2.8 deg
+    // at 0.1 (test_doppler_change.cpp, flyDv). What it costs there: a
+    // height alone holds the vertical velocity less tightly (0.64 m/s for
+    // 0.30 against an accelerometer 0.3 m/s^2 off; after a restore on the
+    // barometer alone the climb rate 1.05 m/s off for 0.56).
+    double p0_abias = 0.1, p0_wbias = 0.01745;
     double p0_clk_bias = 30.0, p0_clk_drift = 5.0, p0_isb = 30.0;
     // Gravity: a constant 9.807 (GpsInsEKF's G_NOMINAL; GpsInsEKF itself has
     // run WGS84 normal gravity since #1530), or WGS84 normal gravity
@@ -442,6 +487,9 @@ struct RawGnssStats
 {
     int    used_pr = 0, used_rr = 0;
     int    rejected_pr = 0, rejected_rr = 0;
+    // the fused updates' innovations squared, summed (m^2, (m/s)^2): with
+    // used_pr / used_rr their RMS, how well the epoch agreed with the state
+    double pr_y2 = 0.0, rr_y2 = 0.0;
     int    clock_jump_ms = 0;          // a whole-millisecond clock step taken
     double clock_step_m = 0.0;         // a common pseudorange step taken that was not (past
                                        // clock_step_m, or past the gate: clock_recenter, #1626 E3)
@@ -964,6 +1012,20 @@ public:
     const T* quat() const { return q_; }
     const T* accelBias() const { return ab_; }
     const T* gyroBias() const { return wb_; }
+    // The gyro's zero-rate offsets changed under the running filter: every
+    // sample reads d lower from now on (rad/s, body FRD), so the IMU's bias
+    // is d lower too and the rate the filter works with is what it was
+    // (GpsInsEKF::shiftGyroBias). Through a rail the nose axis's bias is the
+    // one kept aside (wb_[0] is the roll's rate then).
+    void shiftGyroBias(const T d[3])
+    {
+        if (rt_on_)
+            rt_wbx_ -= d[0];
+        else
+            wb_[0] -= d[0];
+        wb_[1] -= d[1];
+        wb_[2] -= d[2];
+    }
     double clockBias() const { return clk_b_; }
     T clockDrift() const { return clk_d_; }
     T isb(int sys) const;                       // gnss_sys_t; GPS is the reference: 0
@@ -1097,10 +1159,12 @@ private:
     // (the levelling, the vertical: the attitude about it and the gyro bias
     // along it keep their estimates and covariance). off_keep: the share of
     // those rows along att_off_axis kept instead (0, the levelling's: none;
-    // the GNSS rows' hdg_obs_mode scale).
+    // the GNSS rows' hdg_obs_mode scale). ab_axis: the gain's accelerometer
+    // bias rows projected onto this body-frame unit vector (the levelling,
+    // the vertical: level_bias_hold).
     int    scalarUpdate(const int* hidx, const T* hval, int hn, T y, T R, T gate, T att,
                         T dx[N], T* nis, uint32_t kmask = 0xFFFFFFFFu, const T* att_axis = nullptr,
-                        const T* att_off_axis = nullptr, T off_keep = T(0));
+                        const T* att_off_axis = nullptr, T off_keep = T(0), const T* ab_axis = nullptr);
     // The gain's attitude rows as the GNSS updates have them: scaled by att,
     // and (att_axis) the attitude's and gyro bias's projected onto that axis
     // (gnssAttAxis: the vertical in the body frame with att_gate_vertical,

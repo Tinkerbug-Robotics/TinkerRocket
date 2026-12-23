@@ -82,8 +82,13 @@ def inv3(a):
     return m
 
 
+def as_matrix(s):
+    """A channel's S: a scale per axis (a list), or a full 3x3 (scale, cross-axis)."""
+    return s if isinstance(s[0], list) else [[s[i] if i == j else 0.0 for j in range(3)] for i in range(3)]
+
+
 def truth_alignment(s_lg=S_LG, s_hg=S_HG, o_lg=O_LG, c_hg=C_HG):
-    M = matmul([[s_lg[i] if i == j else 0.0 for j in range(3)] for i in range(3)], inv3(s_hg))
+    M = matmul(as_matrix(s_lg), inv3(s_hg))
     b = [sum(M[i][j] * c_hg[j] for j in range(3)) - o_lg[i] for i in range(3)]
     return [x for row in M for x in row], b
 
@@ -97,7 +102,7 @@ def board_faces(tilts, rng, s_lg=S_LG, s_hg=S_HG, o_lg=O_LG, c_hg=C_HG, noise=0.
         a[ax] = sg * G * math.cos(math.radians(t))
         other = (ax + rng.choice((1, 2))) % 3
         a[other] += rng.choice((1, -1)) * G * math.sin(math.radians(t))
-        l = [s_lg[i] * a[i] + o_lg[i] for i in range(3)]
+        l = [sum(as_matrix(s_lg)[i][j] * a[j] for j in range(3)) + o_lg[i] for i in range(3)]
         h = [sum(s_hg[i][j] * a[j] for j in range(3)) + c_hg[i] + quad[i] * a[i] ** 2 for i in range(3)]
         if noise:
             l = [x + rng.gauss(0, noise * SD_LG / math.sqrt(N)) for x in l]
@@ -162,6 +167,60 @@ def test_a_disagreeing_high_g_is_flagged_and_the_low_g_alignment_still_saved():
     assert "residual" in hg["problems"]
 
 
+# A same-IC board as a real one is: each channel's axes a little off orthogonal (the symmetric cross-axis terms,
+# ~1 % on a MEMS part), the high-g turned 0.3 deg against the low-g, and the faces hand-placed 4-9 deg off square.
+# The two channels' own gravity fits have no cross-axis terms, so non-orthogonality on tilted faces moves each by
+# mg and tenths of a percent: the agreement test compared the high-g's fit with the low-g's fit through M until
+# 2026-12, and on this board it reported a difference on every run. Now it fits the same faces both ways.
+S_LG_SAME_IC = [[1.0006, 0.0090, -0.0070], [0.0090, 0.9991, 0.0080], [-0.0070, 0.0080, 1.0004]]
+S_HG_SAME_IC = matmul([[1.0, -0.0052, 0.0], [0.0052, 1.0, 0.0], [0.0, 0.0, 1.0]],   # 0.3 deg about Z
+                      [[0.9921, -0.0100, 0.0090], [-0.0100, 1.0068, -0.0110], [0.0090, -0.0110, 0.9880]])
+
+
+def test_a_still_same_ic_board_passes():
+    rng = random.Random(1629)
+    M_true, b_true = truth_alignment(s_lg=S_LG_SAME_IC, s_hg=S_HG_SAME_IC)
+    fc = board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=S_HG_SAME_IC)
+    off, scl, hg = both_fits(fc)
+    assert hg["problems"] == [] and hg["disagree"] == []
+    assert max(abs(hg["matrix"][k] - M_true[k]) for k in range(9)) < 1e-9
+    # the comparison that failed: M's diagonal against the two own fits' scale ratio, past its 3 sigma (0.18 %)
+    old_d_scl = [hg["matrix"][4 * i] - scl[i] / hg["own"]["scale"][i] for i in range(3)]
+    assert max(abs(x) for x in old_d_scl) > 0.002
+    # like for like, the two fits are the same fit: on a board this affine they agree exactly
+    assert max(abs(hg["d_offset"][i]) for i in range(3)) < 1e-9
+    assert max(abs(hg["d_scale"][i]) for i in range(3)) < 1e-12
+    # with the bench's noise on every face: saved, and the agreement line quiet
+    false_alarms, trials = 0, 400
+    for _ in range(trials):
+        _, _, hg = both_fits(board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=S_HG_SAME_IC, noise=1.0))
+        assert hg["problems"] == []
+        false_alarms += bool(hg["disagree"])
+    assert false_alarms / trials < 0.02
+
+
+def test_a_real_misalignment_or_a_bad_high_g_still_fails():
+    rng = random.Random(23)
+    c, s = math.cos(math.radians(2.5)), math.sin(math.radians(2.5))
+    turned = matmul([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], S_HG_SAME_IC)    # 2.5 deg off the low-g
+    _, _, hg = both_fits(board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=turned, noise=1.0))
+    assert hg["problems"] == ["cross"]
+    flipped = [row[:] for row in S_HG_SAME_IC]
+    flipped[1] = [-x for x in flipped[1]]                                           # Y read with the wrong sign
+    _, _, hg = both_fits(board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=flipped, noise=1.0))
+    assert "scale" in hg["problems"]
+    # a high-g whose zero-g walks 4 mg a face (warming up) no longer fits the low-g: not saved
+    fc = board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=S_HG_SAME_IC, noise=1.0)
+    for k, key in enumerate(sorted(fc)):
+        fc[key]["hg"]["mean"] = [x + 4e-3 * G * k for x in fc[key]["hg"]["mean"]]
+    _, _, hg = both_fits(fc)
+    assert "residual" in hg["problems"]
+    # and a nonlinear one on a non-orthogonal board is still told apart from it
+    q = 4e-3 * G / G ** 2
+    _, _, hg = both_fits(board_faces(USER_TILTS, rng, s_lg=S_LG_SAME_IC, s_hg=S_HG_SAME_IC, quad=(0.0, 0.0, q)))
+    assert hg["disagree"] == [2] and hg["problems"] == []
+
+
 def test_the_high_g_refusals():
     rng = random.Random(9)
     s = [[1.045, 0, 0], [0, 1, 0], [0, 0, 1]]        # a ratio 4.5 % off: no ISM6 is trimmed that badly
@@ -201,3 +260,148 @@ def test_check_puts_the_stored_correction_on_a_new_attitude():
     d = acs.check_face({"mean": l, "hg": {"mean": h}}, {"hg": {"matrix": M, "bias": b}})
     assert max(abs(x) for x in d) < 1e-9
     assert acs.check_face({"mean": l, "hg": None}, {"hg": {"matrix": M, "bias": b}}) is None
+
+
+# -- The three 45-degree poses (2026-12-18): the axes' cross-talk, which six faces cannot see -------------------------
+
+S_CROSS = [[1.0006, 0.0090, -0.0070], [0.0090, 0.9991, 0.0080], [-0.0070, 0.0080, 1.0004]]
+
+
+def posed(pose, in_plane=45.0, level=0.0):
+    t, l = math.radians(in_plane), math.radians(level)
+    u = [0.0, 0.0, 0.0]
+    u[pose[0]] = math.cos(t) * math.cos(l)
+    u[pose[1]] = math.sin(t) * math.cos(l)
+    u[3 - pose[0] - pose[1]] = math.sin(l)
+    return u
+
+
+def cross_board(u, offset, s):
+    return [offset[i] + G * sum(s[i][j] * u[j] for j in range(3)) for i in range(3)]
+
+
+def test_a_pose_is_on_target_with_both_axes_twenty_five_up_and_the_third_ten_of_level():
+    for pose in acs.POSES:
+        p, up, off, on = acs.which_pose([G * x for x in posed(pose)])
+        assert p == pose and on and off < 1e-6
+        assert abs(up[pose[0]] - 45) < 1e-9 and abs(up[pose[1]] - 45) < 1e-9
+    assert acs.which_pose([G * x for x in posed((0, 2), 27, 9.5)])[3]
+    assert not acs.which_pose([G * x for x in posed((0, 2), 45, 10.5)])[3]
+    assert not acs.which_pose([G * x for x in posed((0, 2), 66, 0)])[3]
+    # as the apps tell them: a face, a face askew, a pose, a pose short of its target
+    assert acs.classify([G * x for x in posed((0, 1), 81)])[:2] == ("face", (1, 1))
+    assert acs.classify([G * x for x in posed((0, 1), 75)])[:2] == ("askew", (1, 1))
+    assert acs.classify([G * x for x in posed((1, 2))])[:2] == ("pose", (1, 2))
+    assert acs.classify([G * x for x in posed((0, 1), 45, 15)])[:2] == ("near", (0, 1))
+    assert acs.classify([G / math.sqrt(3)] * 3)[0] == "near"
+    # any of a pair's four diagonals is that pose
+    assert acs.classify([G * math.sqrt(0.5), -G * math.sqrt(0.5), 0.0])[:2] == ("pose", (0, 1))
+
+
+def test_any_diagonal_is_the_pose_and_the_users_plus_y_minus_z_is_kept():
+    for pose in acs.POSES:
+        for sa, sb in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+            u = posed(pose, 40, 4)
+            u[pose[0]] *= sa
+            u[pose[1]] *= sb
+            p, up, off, on = acs.which_pose([G * x for x in u])
+            assert p == pose and on
+            assert abs(off - math.degrees(math.acos(math.cos(math.radians(5)) * math.cos(math.radians(4))))) < 1e-6
+    # the user's first try (2026-12-18): the + diagonals alone called it +Y UP, 41 deg off vertical
+    mean = [-0.472, 7.406, -6.404]
+    kind, which, up = acs.classify(mean)
+    assert (kind, which) == ("pose", (1, 2))
+    assert acs.pose_angles(which, up) == "+Y 49 deg up, -Z 41 deg up, X 3 deg off level"
+    assert acs.pose_name(which) == "Y-Z 45deg"
+
+
+def test_the_cross_talk_biases_the_six_faces_and_the_three_poses_take_it_out():
+    o = [30e-3 * G, -46e-3 * G, 12e-3 * G]
+    fc = {}
+    for (ax, sg), t in USER_TILTS.items():
+        u = [0.0, 0.0, 0.0]
+        u[ax] = sg * math.cos(math.radians(t))
+        u[(ax + 1) % 3] = math.sin(math.radians(t))   # an axis's two faces lean alike
+        fc[(ax, sg)] = {"mean": cross_board(u, o, S_CROSS)}
+    poses = {p: {"mean": cross_board(posed(p), o, S_CROSS)} for p in acs.POSES}
+    b6, _, ok6 = acs.solve(fc, G)
+    assert ok6 and max(abs(b6[i] - o[i]) for i in range(3)) / G * 1e3 > 1.0
+    b, scl, ok, cross = acs.solve_with_poses(fc, poses, G)
+    assert ok and max(abs(b[i] - o[i]) for i in range(3)) / G * 1e3 < 0.01
+    for n, (i, j) in enumerate(((0, 1), (0, 2), (1, 2))):
+        assert abs(cross[n] - S_CROSS[i][j]) < 2e-4
+    # two poses of three: the six faces' fit, as it is
+    del poses[(1, 2)]
+    assert acs.solve_with_poses(fc, poses, G) == (b6, acs.solve(fc, G)[1], ok6, None)
+
+
+def test_over_many_boards_the_poses_leave_only_the_noise():
+    rng = random.Random(20261218)
+    six_errs, nine_errs = [], []
+    for _ in range(200):
+        s = [[1 + rng.gauss(0, 0.004) if i == j else rng.gauss(0, 0.01) for j in range(3)] for i in range(3)]
+        o = [rng.gauss(0, 15e-3 * G) for _ in range(3)]
+
+        def noisy(v):
+            return [x + rng.gauss(0, 0.05e-3 * G) for x in v]
+
+        fc = {}
+        for ax in range(3):
+            for sg in (1, -1):
+                t, az = math.radians(rng.uniform(0, 10)), rng.uniform(0, 2 * math.pi)
+                u = [0.0, 0.0, 0.0]
+                u[ax] = sg * math.cos(t)
+                u[(ax + 1) % 3] = math.sin(t) * math.cos(az)
+                u[(ax + 2) % 3] = math.sin(t) * math.sin(az)
+                fc[(ax, sg)] = {"mean": noisy(cross_board(u, o, s))}
+        poses = {p: {"mean": noisy(cross_board(posed(p, rng.uniform(27, 63), rng.uniform(-9.5, 9.5)), o, s))}
+                 for p in acs.POSES}
+        b6 = acs.solve(fc, G)[0]
+        b, _, ok, _ = acs.solve_with_poses(fc, poses, G)
+        assert ok
+        six_errs += [abs(b6[i] - o[i]) / G * 1e3 for i in range(3)]
+        nine_errs += [abs(b[i] - o[i]) / G * 1e3 for i in range(3)]
+    p95 = lambda v: sorted(v)[int(len(v) * 0.95)]  # noqa: E731
+    assert p95(six_errs) > 1.0
+    assert p95(nine_errs) < 0.15 and max(nine_errs) < 0.4
+
+
+
+# Faces 9.3 deg off square, each leaning its own way (toward axis, sign), and three poses each on its target near a
+# corner: a set the screen keeps window by window, which the nine-window fit can barely solve.
+WEAK_LEAN = {(0, 1): (1, -1), (0, -1): (2, -1), (1, 1): (2, 1), (1, -1): (0, -1), (2, 1): (0, -1), (2, -1): (1, -1)}
+WEAK_POSES = {(0, 1): (28, 8.5, 1, -1), (0, 2): (62, 8.5, 1, -1), (1, 2): (62, 8.5, 1, 1)}
+
+
+def signed_posed(pose, in_plane=45.0, level=0.0, sa=1, sb=1):
+    u = posed(pose, in_plane, level)
+    u[pose[0]] *= sa
+    u[pose[1]] *= sb
+    return u
+
+
+def test_three_poses_that_cannot_separate_the_cross_talk_leave_the_six_faces_fit():
+    """At 0.2 mg per window this set's nine-window offset is off by 3.9 mg rms (17 mg at worst), the six faces' by
+    0.28 mg: gain 36, so the six faces' fit stands, and X-Z measured again square brings the nine windows back."""
+    o = [0.0, 0.0, 0.0]
+    fc = {}
+    for (ax, sg), (k, lean) in WEAK_LEAN.items():
+        u = [0.0, 0.0, 0.0]
+        u[ax] = sg * math.cos(math.radians(9.3))
+        u[k] = lean * math.sin(math.radians(9.3))
+        fc[(ax, sg)] = {"mean": cross_board(u, o, S_CROSS)}
+    assert all(acs.classify(f["mean"])[0] == "face" for f in fc.values())
+    poses = {p: {"mean": cross_board(signed_posed(p, *v), o, S_CROSS)} for p, v in WEAK_POSES.items()}
+    assert all(acs.classify(poses[p]["mean"])[:2] == ("pose", p) for p in acs.POSES)
+    b6, s6, ok6 = acs.solve(fc, G)
+    gain, redo = acs.pose_gain(fc, poses, b6)
+    assert 35 < gain < 37 and redo == (0, 2)
+    assert acs.solve_with_poses(fc, poses, G) == (b6, s6, ok6, None)
+    poses[redo] = {"mean": cross_board(signed_posed(redo, 45, 0, 1, -1), o, S_CROSS)}
+    assert acs.pose_gain(fc, poses, b6)[0] < 2.5
+    off, _, converged, cross = acs.solve_with_poses(fc, poses, G)
+    assert converged and cross is not None and max(abs(x) for x in off) < 1e-6
+    # halfway on every pose and square faces: the gain is the faces' own, one
+    square = {(ax, sg): {"mean": [G * sg if i == ax else 0.0 for i in range(3)]} for ax in range(3) for sg in (1, -1)}
+    halfway = {p: {"mean": [G * x for x in posed(p)]} for p in acs.POSES}
+    assert abs(acs.pose_gain(square, halfway, [0.0, 0.0, 0.0])[0] - 1.0) < 1e-9

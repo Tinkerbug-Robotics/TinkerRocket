@@ -16,8 +16,8 @@ find, verify and flash these.
 | | [`out_computer`](out_computer/) | `idf.py -B build_v9 -DTR_BOARD_V9=1 build` | ESP32-S3 | `tinker-mantis-out_computer-V9.bin` |
 | **Tinker-Mantis** V10 | [`flight_computer`](flight_computer/) | `idf.py -B build_v10 -DTR_BOARD_V10=1 build` | ESP32-P4 | not released until a V10 passes bring-up (#1593) |
 | | [`out_computer`](out_computer/) | `idf.py -B build_v10 -DTR_BOARD_V10=1 build` | ESP32-S3 | not released until a V10 passes bring-up |
-| **Tinker-Beetle** V2 | [`flight_computer`](flight_computer/) | `idf.py -B build_m2 -DTR_BOARD_M2=1 build` | ESP32-S3 | not released until a V2 passes bring-up |
-| | [`out_computer`](out_computer/) | `idf.py -B build_m2 -DTR_BOARD_M2=1 build` | ESP32-S3 | not released until a V2 passes bring-up |
+| **Tinker-Beetle** V3 | [`flight_computer`](flight_computer/) | `idf.py -B build_m2 -DTR_BOARD_M2=1 build` | ESP32-S3 | not released until a V3 passes bring-up |
+| | [`out_computer`](out_computer/) | `idf.py -B build_m2 -DTR_BOARD_M2=1 build` | ESP32-S3 | not released until a V3 passes bring-up |
 | **Tinker-Base** | [`base_station`](base_station/) | `idf.py -B build_v4 -DTR_BS_BOARD=4 build` | ESP32-S3 | `tinker-base-base_station-V3.bin` — the V3 image, until V4 has run on hardware |
 | LoRa daughterboard (Tinker-Mantis) | [`radio_board`](radio_board/) | `idf.py build` | ESP32-S3 | `lora-daughterboard-radio_board.bin` |
 
@@ -65,7 +65,7 @@ with the app's file picker or over USB.
 
 The Tinker-Beetle V1 (rev1, its LC86G and QMC5883P) and the single-MCU mini
 firmware before it were retired on 2026-11-25 and have no build any more; the
-Tinker-Beetle V2 (`-DTR_BOARD_M2=1`) carries the board forward.
+Tinker-Beetle V3 (`-DTR_BOARD_M2=1`) carries the board forward. No V2 was built.
 
 The legacy pin maps stay inside the projects they belong to because those
 projects are the product firmware too: a V8 build is the same code as a

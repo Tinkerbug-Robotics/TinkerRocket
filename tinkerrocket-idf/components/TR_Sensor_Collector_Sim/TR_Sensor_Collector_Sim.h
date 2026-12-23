@@ -105,6 +105,7 @@ public:
 #endif
     void setGNSSRawEpochPeriodMs(uint32_t period_ms) { real_.setGNSSRawEpochPeriodMs(period_ms); }
     void setGNSSL5Carrier(bool on) { real_.setGNSSL5Carrier(on); }
+    void setGNSSL5SlipHold(bool on) { real_.setGNSSL5SlipHold(on); }
     bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c)
     {
         return real_.setGNSSRawDopplerPairing(c);
@@ -115,9 +116,10 @@ public:
     }
     void noteGNSSRollRate(float p_rps) { real_.noteGNSSRollRate(p_rps); }
     bool getGNSSEphemerisDecoded(gps_eph_t& out) { return real_.getGNSSEphemerisDecoded(out); }
-    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                               bool l5_rates = false)
     {
-        real_.setGNSSRawEpochConfig(period_ms, mean);
+        real_.setGNSSRawEpochConfig(period_ms, mean, l5_rates);
     }
 #elif defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC
     // The mosaic-only image's GPS ionosphere, by the same rule: a real sky's
@@ -163,6 +165,7 @@ public:
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms) { real_.setGNSSRawEpochPeriodMs(period_ms); }
     void setGNSSL5Carrier(bool on) { real_.setGNSSL5Carrier(on); }
+    void setGNSSL5SlipHold(bool on) { real_.setGNSSL5SlipHold(on); }
     bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c)
     {
         return real_.setGNSSRawDopplerPairing(c);
@@ -175,9 +178,10 @@ public:
     // sky's day as the mosaic's, by the same rule (getGNSSBroadcastIono).
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     uint16_t replaySkyGpsDay() const { return replay_sky_day_.load(std::memory_order_acquire); }
-    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                               bool l5_rates = false)
     {
-        real_.setGNSSRawEpochConfig(period_ms, mean);
+        real_.setGNSSRawEpochConfig(period_ms, mean, l5_rates);
     }
 #endif
 

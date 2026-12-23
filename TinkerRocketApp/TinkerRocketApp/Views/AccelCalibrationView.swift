@@ -54,6 +54,9 @@ struct AccelCalibrationView: View {
     /// When the open face window's MEASURING frame came: drives the 3 s bar.
     @State private var windowOpenedAt: Date?
     @State private var confirmClear = false
+    /// Asking before leaving with measurements not saved.
+    @State private var confirmLeave = false
+    @Environment(\.dismiss) private var dismiss
 
     private typealias Face = AccelSixFace.Face
 
@@ -99,9 +102,10 @@ struct AccelCalibrationView: View {
     /// A high-g alignment is stored on the board.
     private var highGStored: Bool { status?.highG?.isStored == true }
 
-    /// The gnss-sdr-dev board's report, when the rocket has the board.
+    /// The gnss-sdr-dev board's report, when the rocket has the board and
+    /// this build shows it (AppFeatures.gnssBoard).
     private var boardStatus: SdrAlignStatus? {
-        guard let s = board.status, s.boardPresent else { return nil }
+        guard device.features.gnssBoard, let s = board.status, s.boardPresent else { return nil }
         return s
     }
 
@@ -117,6 +121,7 @@ struct AccelCalibrationView: View {
             whySection
             storedSection
             facesSection
+            if flow.posesOpen { posesSection }
             if let solution = flow.captures.solution { resultSection(solution) }
             if let highG = flow.captures.highG { highGSection(highG) }
             if let b = boardStatus { boardSection(b) }
@@ -124,6 +129,32 @@ struct AccelCalibrationView: View {
         }
         .navigationTitle("Accelerometer Calibration")
         .navigationBarTitleDisplayMode(.inline)
+        // With faces or poses measured and not yet saved, or one being
+        // measured, a swipe must not close the screen and drop them: the
+        // sheet's swipe-down is off, and the back button (hiding it turns
+        // the edge swipe off too) gives way to one that asks first.
+        .interactiveDismissDisabled(flow.leaveLoses)
+        .navigationBarBackButtonHidden(flow.leaveLoses)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if flow.leaveLoses {
+                    Button(action: { confirmLeave = true }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.backward").fontWeight(.semibold)
+                            Text("Back")
+                        }
+                    }
+                    .accessibilityLabel("Back")
+                }
+            }
+        }
+        .confirmationDialog(AccelSixFace.LeaveGuard.title, isPresented: $confirmLeave,
+                            titleVisibility: .visible) {
+            Button(AccelSixFace.LeaveGuard.leave, role: .destructive) { dismiss() }
+            Button(AccelSixFace.LeaveGuard.stay, role: .cancel) { }
+        } message: {
+            Text(flow.leaveText)
+        }
         .onAppear {
             // The faces take a minute or two of handling the rocket: keep the
             // screen awake, as the pad calibration does. Connecting already
@@ -238,29 +269,40 @@ struct AccelCalibrationView: View {
         }
     }
 
+    /// The live face as this stage of the screen reads it: before the six
+    /// faces are saved no reading is a pose, so a board tipped between two
+    /// faces reads as a face askew, as its measurement would.
+    private var live: AccelSixFace.LiveFace {
+        let raw = device.accelLiveFace
+        return flow.posesOpen ? raw : raw.facesOnly
+    }
+
     private var facesSection: some View {
         // From the newest telemetry frame: a hint that follows the board as it
         // turns. The measurement still names its face from its own reading.
-        let live = device.accelLiveFace
+        let live = self.live
         return Section("Six Faces") {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Board axes: +X forward (toward the nose when mounted nose-forward), +Y left, +Z out of the component side. Set the board or rocket on each face and hold it still for 3 s. Saves automatically after the sixth face.")
+                Text("Board axes: +X forward (toward the nose when mounted nose-forward), +Y left, +Z out of the component side. Set the board or rocket on each face and hold it still for 3 s. Saves automatically after the sixth face; three optional 45° poses then open below.")
                 Text("Any order: the app detects which face it's on.")
             }
             .font(.caption).foregroundColor(.secondary)
-            liveRow(live)
             ForEach(Face.allCases) { face in faceRow(face, isLive: live.face == face) }
+            // The live line under the last face row, just above the Measure
+            // button it leads to.
+            liveRow(live)
             if let face = flow.placementFace {
                 Label(face.placementText, systemImage: "info.circle")
                     .font(.callout).foregroundColor(.secondary)
             }
-            measureRow(live)
-            if let report = flow.lastFace, !flow.isMeasuring { faceReportRow(report) }
+            // Once the poses are open the button and its report move under
+            // them, the step the screen is on.
+            if !flow.posesOpen { measureBlock(live) }
             if let again = board.again, boardStatus != nil {
                 Label(again.text, systemImage: "arrow.triangle.2.circlepath")
                     .font(.callout).foregroundColor(.orange)
             }
-            if !flow.captures.faces.isEmpty {
+            if !flow.captures.faces.isEmpty || !flow.captures.poses.isEmpty {
                 Button("Start Over") { flow.startOver() }
                     .font(.callout)
                     .disabled(flow.isBusy)
@@ -268,13 +310,45 @@ struct AccelCalibrationView: View {
         }
     }
 
-    /// The live line at the top of the checklist.
+    /// The three optional 45° poses, once the six faces are saved: the live
+    /// gauge (each named axis's angle up against the 25° floor, the third
+    /// against 10° of level, all green exactly when the measurement would
+    /// keep it), a row per pose, and the Measure button.
+    private var posesSection: some View {
+        let live = self.live
+        return Section(AccelSixFace.Pose.sectionTitle) {
+            Text(AccelSixFace.Pose.howText).font(.caption).foregroundColor(.secondary)
+            if live.isExact {
+                Label(AccelSixFace.Pose.autoText, systemImage: "info.circle")
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                PoseGauge(live: live, reading: device.accelLivePose)
+            }
+            ForEach(AccelSixFace.Pose.allCases) { pose in poseRow(pose, live: live) }
+            if let redo = flow.captures.solution?.redoPoseText {
+                Label(redo, systemImage: "info.circle").font(.caption).foregroundColor(.secondary)
+            }
+            if let pose = flow.placementPose {
+                Label(pose.placementText, systemImage: "info.circle")
+                    .font(.callout).foregroundColor(.secondary)
+            }
+            measureBlock(live)
+        }
+    }
+
+    /// The Measure button, and what the last window came to.
+    @ViewBuilder private func measureBlock(_ live: AccelSixFace.LiveFace) -> some View {
+        measureRow(live)
+        if let report = flow.lastFace, !flow.isMeasuring { faceReportRow(report) }
+    }
+
+    /// The live line under the six face rows.
     private func liveRow(_ live: AccelSixFace.LiveFace) -> some View {
         let icon: String
         let color: Color
         switch live {
-        case .on:      icon = "cube.fill"; color = .accentColor
-        case .askew:   icon = "exclamationmark.triangle.fill"; color = .orange
+        case .on, .onPose: icon = "cube.fill"; color = .accentColor
+        case .askew, .nearPose: icon = "exclamationmark.triangle.fill"; color = .orange
         case .moving:  icon = "hand.raised.fill"; color = .orange
         case .waiting: icon = "hourglass"; color = .secondary
         }
@@ -305,6 +379,35 @@ struct AccelCalibrationView: View {
         }
         .listRowBackground(isLive ? Color.accentColor.opacity(0.12) : nil)
         .accessibilityHint("Shows how to place the board for this face")
+    }
+
+    /// A pose row: the pose, how to hold it, its two angles once captured,
+    /// and the tint and "Now" tag while the board is on its target (the
+    /// gauge above shows the live angles). Tapping it shows how to set the
+    /// board.
+    private func poseRow(_ pose: AccelSixFace.Pose, live: AccelSixFace.LiveFace) -> some View {
+        let capture = flow.captures.poses[pose]
+        var isOn = false
+        if case .onPose(let r) = live, r.pose == pose { isOn = true }
+        return Button(action: { flow.showPlacement(pose) }) {
+            HStack(spacing: 12) {
+                Image(systemName: capture == nil ? "circle" : "checkmark.circle.fill")
+                    .foregroundColor(capture == nil ? .secondary : .green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(pose.name).foregroundColor(.primary)
+                    Text(pose.howTo).font(.caption).foregroundColor(.secondary)
+                }
+                Spacer()
+                if let c = capture {
+                    Text(AccelSixFace.readPose(c.mean).capturedText)
+                        .font(.caption).monospacedDigit().foregroundColor(.secondary)
+                }
+                if isOn { nowTag }
+            }
+            .contentShape(Rectangle())
+        }
+        .listRowBackground(isOn ? Color.accentColor.opacity(0.12) : nil)
+        .accessibilityHint("Shows how to place the board for this pose")
     }
 
     /// Whether the GNSS board holds this face, and its pairs.
@@ -347,7 +450,9 @@ struct AccelCalibrationView: View {
             // says, since the measurement judges the face itself.
             // Dark blue and filled: the button to press at each face.
             Button(action: measure) {
-                Label(AccelSixFace.measureLabel(live: live, allCaptured: flow.captures.isComplete),
+                Label(AccelSixFace.measureLabel(live: live, allCaptured: flow.captures.isComplete,
+                                               posesOpen: flow.posesOpen,
+                                               posesComplete: flow.captures.posesComplete),
                       systemImage: "scope")
                     .frame(maxWidth: .infinity)
             }
@@ -382,8 +487,11 @@ struct AccelCalibrationView: View {
                     }
                 }
             }
-            Text(AccelSixFace.Solution.solvedTogetherText)
+            Text(s.solvedText)
                 .font(.caption).foregroundColor(.secondary)
+            if let moved = s.posesMovedText {
+                Text(moved).font(.caption).monospacedDigit().foregroundColor(.secondary)
+            }
             if let text = s.cannotSaveText {
                 Label(text, systemImage: "xmark.octagon.fill").foregroundColor(.red)
             }
@@ -450,9 +558,12 @@ struct AccelCalibrationView: View {
                     Text(h.residualText)
                 }
                 .font(.caption).monospacedDigit().foregroundColor(.secondary)
+                // The two fits' cross-check, said quietly either way: what is
+                // saved is the alignment to the low-g, so a difference here
+                // changes nothing and does not earn the warn colour.
                 Label(h.agreementText, systemImage: h.disagreeAxes.isEmpty ? "checkmark.circle" : "info.circle")
-                    .font(.callout)
-                    .foregroundColor(h.disagreeAxes.isEmpty ? .secondary : .orange)
+                    .font(.caption).monospacedDigit()
+                    .foregroundColor(.secondary)
                 if let problem = h.problemText {
                     Label("Not saved: \(problem)", systemImage: "xmark.octagon.fill").foregroundColor(.red)
                 } else {
@@ -574,7 +685,8 @@ struct AccelCalibrationView: View {
 
     /// Send the board's command and arm its timeout.
     private func runBoard(_ command: BoardAlignFlow.Command?) {
-        guard let command else { return }
+        // Never a word to a GNSS board this build does not show (AppFeatures.gnssBoard).
+        guard let command, device.features.gnssBoard else { return }
         let gen = board.generation
         device.sendSdrAlignCommand(op: command.op, id: command.id)
         DispatchQueue.main.asyncAfter(deadline: .now() + BoardAlignFlow.timeout) {
@@ -602,5 +714,76 @@ struct AccelCalibrationView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
             run(flow.timedOut(gen))
         }
+    }
+}
+
+/// The live pose gauge, under the poses once the six faces are saved: a line
+/// naming the nearest pose and what to change, then a bar per axis -- each of
+/// the pose's two axes against the 25° floor (0-90° up; the tick at 45°), the
+/// third against 10° of level (±45°). A bar is green on its own limit, orange
+/// off it; all three green is exactly the live line on the pose's target, the
+/// measurement's own test (`PoseReading.isOnTarget`) with a degree to spare.
+private struct PoseGauge: View {
+    let live: AccelSixFace.LiveFace
+    /// nil while the board moves or the reading waits.
+    let reading: AccelSixFace.PoseReading?
+
+    private var onTarget: Bool {
+        if case .onPose = live { return true }
+        return false
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(live.gaugeText, systemImage: onTarget ? "checkmark.circle.fill" : "scope")
+                .font(.callout.weight(.semibold))
+                .foregroundColor(onTarget ? .green : reading == nil ? .secondary : .orange)
+            if let r = reading {
+                ForEach(Array(r.gaugeRows().enumerated()), id: \.offset) { _, row in bar(row) }
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func bar(_ row: AccelSixFace.PoseGaugeRow) -> some View {
+        let range: ClosedRange<Double> = row.isLevel ? -45...45 : 0...90
+        let band: ClosedRange<Double> = row.isLevel
+            ? -AccelSixFace.poseLevelMaxDeg...AccelSixFace.poseLevelMaxDeg
+            : AccelSixFace.poseMinUpDeg...90
+        let tint: Color = row.ok ? .green : .orange
+        return HStack(spacing: 8) {
+            Text(row.axis)
+                .font(.caption.monospaced().weight(.semibold))
+                .frame(width: 26, alignment: .leading)
+            GeometryReader { geo in
+                let w = geo.size.width
+                let span = range.upperBound - range.lowerBound
+                let x = { (d: Double) -> CGFloat in
+                    CGFloat((min(max(d, range.lowerBound), range.upperBound) - range.lowerBound) / span) * w
+                }
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.secondary.opacity(0.18)).frame(height: 8)
+                    Capsule().fill(Color.green.opacity(0.35))
+                        .frame(width: x(band.upperBound) - x(band.lowerBound), height: 8)
+                        .offset(x: x(band.lowerBound))
+                    Rectangle().fill(Color.secondary.opacity(0.6))
+                        .frame(width: 1.5, height: 12)
+                        .offset(x: x(row.isLevel ? 0 : 45) - 0.75)
+                    Circle().fill(tint)
+                        .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
+                        .frame(width: 16, height: 16)
+                        .offset(x: x(row.deg) - 8)
+                }
+                .frame(height: 16)
+            }
+            .frame(height: 16)
+            Text(row.text)
+                .font(.caption).monospacedDigit()
+                .foregroundColor(tint)
+                .frame(width: 86, alignment: .trailing)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(row.axis) \(row.text)\(row.ok ? "" : ", not yet")")
     }
 }

@@ -6,7 +6,7 @@
 
 // When the OC gives its half of the Beetle's two-processor pyro arm.
 //
-// On the Beetle (TR_BOARD_M2, and the retired V1) the squib return FET U9 closes only while BOTH
+// On the Beetle (TR_BOARD_M2) the squib return FET U9 closes only while BOTH
 // FC_ARM (FC GPIO44) and OC_ARM_EN (OC GPIO11, config::ARM_CONSENT_PIN) are
 // high: Q12 and Q14 in series pull Q13's base, and Q13 drives U9's gate from
 // the pack. With U9 open the return reaches ground only through R73 (2.2 k),
@@ -101,6 +101,10 @@
 // gives it back so a later channel can still fire. That veto sits on top of
 // this rule and never raises the pin; pyro_fault_trip_policy.h has it.
 //
+// Pack overvoltage. On the Beetle a pack measured over 9 V vetoes consent for a
+// fire test (withPackVeto()), and never for a flight: a launched rocket fires on
+// whatever pack it has. pack_overvoltage_policy.h has the verdict.
+//
 // Pure so the decision table is host-testable (the inflight_refusal_policy.h
 // pattern). main.cpp owns the pin: serviceArmConsent() evaluates this every
 // loop_oc pass, and once more the moment a fire test is staged.
@@ -184,6 +188,13 @@ inline Reason decide(bool fire_test_open, bool inflight_hold, bool inflight_is_s
     if (inflight_hold && !inflight_is_sim) return Reason::Flight;
     if (fire_test_open)                    return Reason::FireTest;
     return Reason::None;
+}
+
+// A pack too high for the board (PackOvervoltage::State::refuse) takes a fire
+// test's consent away. It never touches a flight's, and never gives any.
+inline Reason withPackVeto(Reason due, bool pack_refused)
+{
+    return (pack_refused && due == Reason::FireTest) ? Reason::None : due;
 }
 
 inline bool pinHigh(Reason r)

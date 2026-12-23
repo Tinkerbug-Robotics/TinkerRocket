@@ -31,12 +31,14 @@ static double frel_of(const gps_eph_t *e)
     return e->sys == GNSS_SYS_GPS ? GPS_F_REL : GAL_F_REL;
 }
 
-/* Eccentric anomaly at t. */
+/* Eccentric anomaly at t. B-CNAV1's mean motion grows at delta_n_dot, which its M takes at half (BDS-SIS-ICD-B1C
+ * 1.0, 7.2.3; the receiver's own eph.c). */
 static double ecc_anomaly(const gps_eph_t *e, double t)
 {
     double a = e->sqrt_a * e->sqrt_a;
-    double n = sqrt(mu_of(e) / (a * a * a)) + e->delta_n;
-    double m = e->m0 + n * gps_time_diff(t, e->toe);
+    const double tk = gps_time_diff(t, e->toe);
+    double n = sqrt(mu_of(e) / (a * a * a)) + e->delta_n + 0.5 * e->delta_n_dot * tk;
+    double m = e->m0 + n * tk;
     double ek = m;
     for (int i = 0; i < 30; i++) {
         double next = m + e->e * sin(ek);
@@ -50,8 +52,8 @@ static double ecc_anomaly(const gps_eph_t *e, double t)
 
 static void position(const gps_eph_t *e, double t, double pos[3])
 {
-    double a = e->sqrt_a * e->sqrt_a;
     double tk = gps_time_diff(t, e->toe);
+    double a = e->sqrt_a * e->sqrt_a + e->adot * tk;   /* B-CNAV1: A0 at toe, growing at Adot */
     double ek = ecc_anomaly(e, t);
     double nu = atan2(sqrt(1.0 - e->e * e->e) * sin(ek), cos(ek) - e->e);
     double phi = nu + e->omega;
@@ -131,6 +133,23 @@ static double clock_at(const gps_eph_t *e, double t)
     double tc = gps_time_diff(t, e->toc);
     double rel = frel_of(e) * e->e * e->sqrt_a * sin(ecc_anomaly(e, t));
     return e->af0 + e->af1 * tc + e->af2 * tc * tc + rel - e->tgd;
+}
+
+int gps_eph_gd5(const gps_eph_t *e, double *gd)
+{
+    if (!e->valid || !e->has_tgd5) {
+        return 0;
+    }
+    if (e->sys == GNSS_SYS_GAL) {
+        const double g = (GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ) * (GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ);
+        *gd = (g - 1.0) * e->tgd5;
+        return 1;
+    }
+    if (e->sys == GNSS_SYS_BDS) {
+        *gd = e->tgd5 - e->tgd;
+        return 1;
+    }
+    return 0;
 }
 
 void gps_sat_pos(const gps_eph_t *e, double t, double pos[3], double vel[3], double *clk)

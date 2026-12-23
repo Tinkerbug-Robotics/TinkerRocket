@@ -55,12 +55,16 @@ TEST(RocketComputerTypes, KnownSizes) {
     // v5 appends what the receiver tracks, fix or no fix (two bytes: its
     // satellites with a signal, and the strongest signal); v4 (24 B) stays
     // a length decoders and the out computer must still accept.
-    EXPECT_EQ(sizeof(FcStatusData),    26u);
+    // v6 appends the barometer's restarts (two counts and the chip ID the
+    // last one read back); v5 (26 B) stays a length decoders and the out
+    // computer must still accept.
+    EXPECT_EQ(sizeof(FcStatusData),    31u);
     EXPECT_EQ(FC_STATUS_V1_SIZE,       5u);
     EXPECT_EQ(FC_STATUS_V2_SIZE,       7u);
     EXPECT_EQ(FC_STATUS_V3_SIZE,       23u);
     EXPECT_EQ(FC_STATUS_V4_SIZE,       24u);
     EXPECT_EQ(FC_STATUS_V5_SIZE,       26u);
+    EXPECT_EQ(FC_STATUS_V6_SIZE,       31u);
     EXPECT_EQ(offsetof(FcStatusData, time_us), 0u);
     EXPECT_EQ(offsetof(FcStatusData, flags),   4u);
     EXPECT_EQ(offsetof(FcStatusData, scap_mv), 5u);
@@ -71,6 +75,9 @@ TEST(RocketComputerTypes, KnownSizes) {
     EXPECT_EQ(offsetof(FcStatusData, gnss_imu_why), 23u);
     EXPECT_EQ(offsetof(FcStatusData, gnss_tracked), 24u);
     EXPECT_EQ(offsetof(FcStatusData, gnss_cn0_max), 25u);
+    EXPECT_EQ(offsetof(FcStatusData, baro_restarts), 26u);
+    EXPECT_EQ(offsetof(FcStatusData, baro_restarts_ok), 28u);
+    EXPECT_EQ(offsetof(FcStatusData, baro_chip_id), 30u);
     EXPECT_EQ(sizeof(LoRaFrameHeader), 7u);   // #850: shared prefix, both frames
     EXPECT_EQ(sizeof(LoRaFastData),   55u);  // #850: 5-of-6 slots
     EXPECT_EQ(sizeof(LoRaSlowData),   24u);  // #850: 1-of-6 slots; v6: + status; v7: + region
@@ -2298,6 +2305,8 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         MT(PAD_CAL_PENDING),
         MT(PAD_CAL_CONFIG_MSG),
         MT(PAD_CAL_STATUS_MSG),
+        // how GNSS feeds the raw-GNSS filter, to the app behind 0xD5.
+        MT(RAW_NAV_STATUS_MSG),
         // #1508: the receiver's fix and raw measurements against the IMU, log-only.
         MT(GNSS_CHECK_MSG),
         // the raw-GNSS filter's attitude 1-sigma and IMU biases, log-only.
@@ -2337,6 +2346,8 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         // and settings, and the FC's report of the limits it holds (0x71-0x73).
         MT(PYRO_ASCENT_TRACE_MSG),    MT(PYRO_ASCENT_SETTINGS_MSG),
         MT(PYRO_ASCENT_REPORT_MSG),
+        // a raw receiver's L5-band satellite record, after the ascent ones (0x74).
+        MT(GNSS_SAT_L5_MSG),
     };
 #undef MT
 
@@ -2405,7 +2416,10 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
     // 129 = 126 + the ascent records: PYRO_ASCENT_TRACE_MSG /
     //       PYRO_ASCENT_SETTINGS_MSG (0x71/0x72) and PYRO_ASCENT_REPORT_MSG
     //       (0x73, the FC's report of the ascent limits it holds).
-    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 129u)
+    // 130 = 129 + GNSS_SAT_L5_MSG (0x74), a raw receiver's L5 band.
+    // 131 = 130 + RAW_NAV_STATUS_MSG (0x75), how GNSS feeds the raw-GNSS
+    //       filter, for the GNSS page.
+    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 131u)
         << "Message-type count changed: update the registry in this test to "
            "match the '### Message Types from In ESP32 ###' header block.";
 }

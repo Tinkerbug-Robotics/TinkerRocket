@@ -9,8 +9,8 @@ final class IonosphereStoreTests: XCTestCase {
 
     // 2026-10-13T12:00:00Z: GPS day 17082, the file of day-of-year 286.
     private let now = Date(timeIntervalSince1970: 1_791_892_800)
-    private let todayURL = "https://geodesy.noaa.gov/corsdata/rinex/2026/286/brdc2860.26n.gz"
-    private let yesterdayURL = "https://geodesy.noaa.gov/corsdata/rinex/2026/285/brdc2850.26n.gz"
+    private let todayURL = "https://noaa-cors-pds.s3.amazonaws.com/rinex/2026/286/brdc2860.26n.gz"
+    private let yesterdayURL = "https://noaa-cors-pds.s3.amazonaws.com/rinex/2026/285/brdc2850.26n.gz"
     private let broadcast = [21, 0, -2, 0, 60, -1, -4, 3]
 
     // The header of NOAA's brdc2860.26n, as KlobucharTests has it.
@@ -223,6 +223,32 @@ teqc  2019Feb25     CORS-ADM Account    20261013 10:45:02UTCPGM / RUN BY / DATE
         try await waitUntil { !s.isRefreshing }
         XCTAssertEqual(net.requests, [todayURL])
         XCTAssertEqual(cache.load(), s.held, "and it is kept")
+    }
+
+    @MainActor
+    func testTheGnssPagesDownloadSaysHowItWent() async throws {
+        let (cache, _) = scratchCache()
+        // Neither file reads: failed, and the phone still holds none
+        let none = store(FakeNet(), cache)
+        XCTAssertNil(none.lastDownload)
+        none.download()
+        try await waitUntil { none.lastDownload != nil }
+        XCTAssertEqual(none.lastDownload, .failed)
+        XCTAssertFalse(none.isRefreshing)
+        XCTAssertNil(none.held)
+        // Only yesterday's is posted: got, and dated yesterday
+        let early = store(FakeNet([yesterdayURL: Self.gzip(header, name: "brdc2850.26n")]), cache)
+        early.download()
+        try await waitUntil { early.lastDownload != nil }
+        XCTAssertEqual(early.lastDownload, .got(gpsDay: 17081))
+        XCTAssertFalse(early.isCurrent)
+        // Today's: got, current, and the page's "today" is the URL's day
+        let later = store(FakeNet([todayURL: Self.gzip(header)]), cache)
+        later.download()
+        try await waitUntil { later.lastDownload != nil }
+        XCTAssertEqual(later.lastDownload, .got(gpsDay: 17082))
+        XCTAssertEqual(later.todayGpsDay, 17082)
+        XCTAssertTrue(later.isCurrent)
     }
 
     @MainActor

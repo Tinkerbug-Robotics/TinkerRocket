@@ -326,6 +326,95 @@ class OtaSessionTest {
     }
 
     /**
+     * Bench 2026-12-19: a bench image with a built-in replay flight went onto
+     * the FC whole and ran, but it never reports its version, so the out
+     * computer said "unknown" before and after.  The app called that a
+     * rollback: "Still running the previous firmware (unknown)".
+     */
+    @Test
+    fun unknownVersionBeforeAndAfter_isNotReportedNotARollback() = runTest {
+        val r = rig(fcIdentityJson = """{"type":"fc_identity","fc_fw":"unknown"}""")
+        advanceTimeBy(1_200); runCurrent()
+        r.ota.start(espImage("fc-v2"), targetIsFc = true)
+        advanceTimeBy(100); runCurrent()
+        r.fw.emitOtaStatus("ready")
+        advanceTimeBy(500); runCurrent()
+        r.fw.emitOtaStatus("ready_to_boot")
+        advanceTimeBy(200); runCurrent()
+        advanceTimeBy(OtaSession.FW_TIMEOUT_FC_MS + 1_500); runCurrent()
+
+        val st = r.ota.state.value
+        assertIs<OtaSession.State.VersionNotReported>(st, "not a rollback: $st")
+        assertEquals("fc-v2", st.sentVersion)
+    }
+
+    /**
+     * The out computer now forgets the FC's version at ready_to_boot, so an
+     * image that never reports reads "unknown" after a known version before.
+     * That is not a new version either.
+     */
+    @Test
+    fun knownVersionThenUnknown_isNotReportedNotVerified() = runTest {
+        val r = rig(fcIdentityJson = """{"type":"fc_identity","fc_fw":"fc-v1"}""")
+        advanceTimeBy(1_200); runCurrent()
+        assertEquals("fc-v1", r.sessionRef()?.identity?.value?.fcFirmwareVersion)
+        r.ota.start(espImage("fc-v2"), targetIsFc = true)
+        advanceTimeBy(100); runCurrent()
+        r.fw.emitOtaStatus("ready")
+        advanceTimeBy(500); runCurrent()
+        r.fw.emitTelemetryJson("""{"type":"fc_identity","fc_fw":"unknown"}""")
+        r.fw.emitOtaStatus("ready_to_boot")
+        advanceTimeBy(200); runCurrent()
+        advanceTimeBy(OtaSession.FW_TIMEOUT_FC_MS + 1_500); runCurrent()
+
+        val st = r.ota.state.value
+        assertIs<OtaSession.State.VersionNotReported>(st, "not verified: $st")
+        assertEquals("fc-v2", st.sentVersion)
+    }
+
+    /** The fix must not cost the good case: "unknown" first, then the sent version. */
+    @Test
+    fun unknownThenTheSentVersion_verifies() = runTest {
+        val r = rig(fcIdentityJson = """{"type":"fc_identity","fc_fw":"unknown"}""")
+        advanceTimeBy(1_200); runCurrent()
+        r.ota.start(espImage("fc-v2"), targetIsFc = true)
+        advanceTimeBy(100); runCurrent()
+        r.fw.emitOtaStatus("ready")
+        advanceTimeBy(500); runCurrent()
+        r.fw.emitOtaStatus("ready_to_boot")
+        advanceTimeBy(10_000); runCurrent()
+        assertIs<OtaSession.State.Rebooting>(r.ota.state.value, "\"unknown\" must not end the wait")
+        r.fw.emitTelemetryJson("""{"type":"fc_identity","fc_fw":"fc-v2"}""")
+        advanceTimeBy(500); runCurrent()
+
+        val st = r.ota.state.value
+        assertIs<OtaSession.State.Verified>(st)
+        assertEquals("fc-v2", st.newVersion)
+    }
+
+    /**
+     * Bench 2026-12-19: a 3,082,656 B FC image's erase and hand-over took
+     * 14.2 s, and two tries of it ran out of the flat 20 s.  The window now
+     * grows with the image: 32 s for this one.
+     */
+    @Test
+    fun fcBegin_aLargeImageGetsTheLongerWindow() = runTest {
+        val r = rig()
+        advanceTimeBy(1_200); runCurrent()
+        r.ota.start(image(3_082_656), targetIsFc = true)
+        advanceTimeBy(OtaSession.BEGIN_TIMEOUT_FC_MS + 500); runCurrent()
+        assertFalse(
+            r.ota.state.value is OtaSession.State.Failed,
+            "the 20 s floor must not cut off a 3 MB image's erase",
+        )
+        advanceTimeBy(32_000L - OtaSession.BEGIN_TIMEOUT_FC_MS); runCurrent()
+        val st = r.ota.state.value
+        assertIs<OtaSession.State.Failed>(st)
+        assertTrue("within 32s" in st.reason, st.reason)
+        assertEquals(0, r.fw.otaChunks.size)
+    }
+
+    /**
      * The other half of #1337: narrowing the rollback verdict must not delete
      * it.  When the image carried a DIFFERENT version and the device comes
      * back on the old one, the bootloader really did revert.

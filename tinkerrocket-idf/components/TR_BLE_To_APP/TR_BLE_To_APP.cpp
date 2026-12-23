@@ -1727,6 +1727,29 @@ void TR_BLE_To_APP::sendSensorCalStatus(const uint8_t* status_bytes, size_t len)
     }
 }
 
+void TR_BLE_To_APP::sendRawNavStatus(const uint8_t* status_bytes, size_t len)
+{
+    if (!device_connected_ || status_bytes == nullptr || len == 0) return;
+    // 0xD5 marker (RAW_NAV_APP_MARKER) + payload (sizeof(RawNavStatusData)); cap defensively.
+    constexpr size_t MAX_PAYLOAD = 64;
+    if (len > MAX_PAYLOAD) len = MAX_PAYLOAD;
+
+    uint8_t buf[1 + MAX_PAYLOAD];
+    buf[0] = 0xD5;
+    memcpy(&buf[1], status_bytes, len);
+
+    int rc = notify_data(conn_handle_, file_ops_val_handle_, buf, 1 + len);
+    if (rc != 0)
+    {
+        static uint32_t fail_count = 0;
+        if ((fail_count++ % 32) == 0)
+        {
+            ESP_LOGW(BLE_TAG, "Raw-nav status notify failed, rc=%d (count=%lu)",
+                     rc, (unsigned long)fail_count);
+        }
+    }
+}
+
 void TR_BLE_To_APP::sendPadCalStatus(const uint8_t* status_bytes, size_t len)
 {
     if (!device_connected_ || status_bytes == nullptr || len == 0) return;
@@ -1795,6 +1818,32 @@ void TR_BLE_To_APP::sendSdrAlignStatus(const uint8_t* status_bytes, size_t len)
                      rc, (unsigned long)fail_count);
         }
     }
+}
+
+bool TR_BLE_To_APP::sendGnssSatReport(const uint8_t* record_bytes, size_t len, uint8_t marker)
+{
+    if (!device_connected_ || record_bytes == nullptr || len == 0) return false;
+    // The marker (0xD3, or 0xD4 for the L5 band) + the record as the out computer trimmed it to one
+    // notification (GNSSSatData: 10 + 6 * 32 = 202 B at most); cap defensively.
+    constexpr size_t MAX_PAYLOAD = 202;
+    if (len > MAX_PAYLOAD) len = MAX_PAYLOAD;
+
+    uint8_t buf[1 + MAX_PAYLOAD];
+    buf[0] = marker;
+    memcpy(&buf[1], record_bytes, len);
+
+    int rc = notify_data(conn_handle_, file_ops_val_handle_, buf, 1 + len);
+    if (rc != 0)
+    {
+        static uint32_t fail_count = 0;
+        if ((fail_count++ % 32) == 0)
+        {
+            ESP_LOGW(BLE_TAG, "GNSS satellites notify failed, rc=%d (count=%lu)",
+                     rc, (unsigned long)fail_count);
+        }
+        return false;
+    }
+    return true;
 }
 
 void TR_BLE_To_APP::sendStorageStats(uint8_t marker, const uint8_t* bytes, size_t len)
@@ -2000,16 +2049,17 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // notification when the finished JSON exceeds (negotiated_mtu_ - 3), so
     // building past that window silently blacked out the live dashboard during
     // the highest-information phase of flight. Instead the low-priority tail
-    // falls off and the frame carries "tr":1: a trimmed-but-valid frame always
-    // goes out. Before the MTU exchange completes the window is the 23-B default,
-    // so only the top of Tier 1 fits, which is correct.
+    // falls off and the frame carries "tr" (2 when only Tiers 2 and 3 lost
+    // fields, 1 when Tier 1 did): a trimmed-but-valid frame always goes out.
+    // Before the MTU exchange completes the window is the 23-B default, so only
+    // the top of Tier 1 fits, which is correct.
     //
     // TelemetryJsonPacker.h holds the fit rules: each field at the width it
     // really prints (2026-11-22; a number used to be charged 24 B, which trimmed
-    // frames up to ~30 B short of the window), the bytes held back
-    // for "tr":1, and the Tier 1 floor. Fields go in below in priority order,
-    // recovery- and dashboard-critical first, so what falls off is what the
-    // operator can most afford to lose live.
+    // frames up to ~30 B short of the window), the bytes held back for "tr",
+    // what its 1 and 2 mean, and the Tier 1 floor. Fields go in below in
+    // priority order, recovery- and dashboard-critical first, so what falls off
+    // is what the operator can most afford to lose live.
     tr_ble::TelemetryJsonPacker pk(buf, sizeof(buf), maxNotifyBytes());
     auto addFloat  = [&](const char* key, float value, int decimals)  { pk.addFloat(key, value, decimals); };
     auto addDouble = [&](const char* key, double value, int decimals) { pk.addDouble(key, value, decimals); };
@@ -2029,10 +2079,11 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // "Never sacrificed" in the sense that nothing BELOW this tier is emitted
     // once any of it has been dropped (see the floor at the Tier 2 boundary).
     // Under a genuinely tiny MTU some of Tier 1 can still be lost — the frame
-    // then carries only what fit, plus "tr":1. It is not a guarantee that every
-    // field here always ships; it is a guarantee that they outrank everything
-    // that follows, which is what the old wording wrongly implied was already
-    // true.
+    // then carries only what fit, plus "tr":1 (the value the apps show their
+    // trim advisory for; "tr":2 says Tier 1 went in whole). It is not a
+    // guarantee that every field here always ships; it is a guarantee that
+    // they outrank everything that follows, which is what the old wording
+    // wrongly implied was already true.
 
     // #570: source rocket id FIRST — it is the multi-rocket DEMUX KEY. The BS
     // relays every rocket on one characteristic and the app attributes each
@@ -2345,9 +2396,10 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // relay, no room) the apps show the fix's count alone, as before.
     if (data.gnss_track != 0xFFFF) { pk.addUintIfRoom("gt", data.gnss_track); }
 
-    // #282: if any field was dropped to stay under the MTU window, "tr":1 tells
-    // the app, so the partial frame isn't a silent blackout. Its bytes are held
-    // back from every fit check, so it always fits.
+    // #282: if any field was dropped to stay under the MTU window, "tr" tells
+    // the app, so the partial frame isn't a silent blackout: 1 when a Tier 1
+    // field went, 2 when only Tiers 2 and 3 did (the apps stay quiet for 2).
+    // Its bytes are held back from every fit check, so it always fits.
     pk.finish();
 
     return String(buf);
@@ -2564,6 +2616,9 @@ void TR_BLE_To_APP::handleOtaFinish()
     }
     ESP_LOGI(BLE_TAG, "OTA_FINISH (bytes_written=%u)", (unsigned)ota_receiver_.bytesWritten());
     TR_OTA_Receiver::Error e = ota_receiver_.finish();
+    if (ota_receiver_.streamHashDisagreed())
+        ESP_LOGW(BLE_TAG, "OTA: the hash kept while receiving disagreed; the image read back from "
+                          "flash matches, so it is accepted");
     if (e == TR_OTA_Receiver::Error::Ok)
     {
         // Defer the actual reboot by 500ms so the ready_to_boot status

@@ -292,16 +292,16 @@ public class PyroTestFire(
     }
 
     /**
-     * The out computer refused this channel's fire (rail off at dispatch).
-     * The guards should make it unreachable; if it comes, abort through SAFE
-     * and say why.
+     * The out computer refused this channel's fire. The guards catch a rail
+     * that is off, but not every reason is one the phone can see first (a pack
+     * too high for the board), so abort through SAFE and say why.
      */
     private fun onRefusal(refusal: PyroTestRefusal) {
         val phase = _state.value.phase
         if (refusal.cmd != 36 || refusal.channel != channel) return
         if (phase != Phase.COUNTDOWN && phase != Phase.AFTER_FIRE) return
         safe()
-        _state.update { it.copy(error = "Rocket refused the fire — power is off") }
+        _state.update { it.copy(error = pyroFireRefusalText(refusal.reason)) }
     }
 
     /**

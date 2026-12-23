@@ -103,6 +103,12 @@ public:
     // -> NED, scalar first: Quat2DCM(q) is NED -> body) and the still gyro's
     // mean (rad/s). Every epoch taken so far is forgotten.
     void start(const float q_seed[4], const float gyro_bias[3], double t0);
+    // The gyro's offsets changed: every sample reads d lower from now on
+    // (rad/s), and so does the bias the fit integrates with.
+    void shiftGyroBias(const float d[3])
+    {
+        for (int i = 0; i < 3; ++i) wb_[i] -= d[i];
+    }
     void reset();
     bool started() const { return started_; }
     double t0() const { return t0_; }

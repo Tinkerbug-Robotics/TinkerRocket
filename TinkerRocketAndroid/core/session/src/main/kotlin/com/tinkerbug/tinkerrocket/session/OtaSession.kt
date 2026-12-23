@@ -65,6 +65,15 @@ public class OtaSession(
          * [runFlow] (#1337).
          */
         public data class RollbackDetected(val version: String) : State
+        /**
+         * The device took the whole image and restarted, but reported no
+         * version ("unknown" or nothing) within the window, so the app cannot
+         * tell which image runs.  Not a rollback: before = after = "unknown"
+         * said nothing about the image (2026-12-19, a bench image with a
+         * built-in replay flight that never reported its version).
+         * [sentVersion] is the image's own, "" when it carries none.
+         */
+        public data class VersionNotReported(val sentVersion: String) : State
         public data class Failed(val reason: String) : State
     }
 
@@ -171,7 +180,8 @@ public class OtaSession(
         // poll, in 0 ms, with a stale token (#1049).
         begin.clearOtaStatus()
         begin.sendCommandFrame(Commands.otaBegin(targetIsFc, image.size.toLong(), sha))
-        val beginTimeout = if (targetIsFc) BEGIN_TIMEOUT_FC_MS else BEGIN_TIMEOUT_MS
+        // The FC's erase grows with the image (OtaTimeouts.beginMillis).
+        val beginTimeout = OtaTimeouts.beginMillis(targetIsFc, image.size.toLong())
         if (!awaitOtaState(OtaStatusUpdate.State.READY, beginTimeout)) {
             // A refused begin is answered, not ignored: verify_failed with a
             // token (bad_payload, bad_target, inflight_refused — #1106).  The
@@ -340,16 +350,20 @@ public class OtaSession(
         val fwTimeout = if (targetIsFc) FW_TIMEOUT_FC_MS else FW_TIMEOUT_MS
         val pre = preFlashVersion
         val want = imageVersion
+        //
+        // "unknown" is what the out computer sends when it holds no FC version
+        // (RocketUpdatePlan.isKnown): it is the absence of an answer, never a
+        // version to compare.  Read as one, "unknown" before and after looked
+        // like an unchanged version and so like a rollback.
         val settled = awaitPredicate(fwTimeout) {
-            val fw = versionFor(targetIsFc)
-            !fw.isNullOrEmpty() && (fw == want || fw != pre)
+            val fw = versionFor(targetIsFc).orEmpty()
+            RocketUpdatePlan.isKnown(fw) && (fw == want || fw != pre)
         }
         val post = versionFor(targetIsFc).orEmpty()
         _state.value = when {
-            post.isEmpty() -> State.Failed(
-                "Reconnected but device didn't publish a firmware version " +
-                    "within ${fwTimeout / 1000}s",
-            )
+            // The image went in whole (ready_to_boot) and the device restarted;
+            // it just has not said what it runs.
+            !RocketUpdatePlan.isKnown(post) -> State.VersionNotReported(want)
             // Running what we sent.  Conclusive whether or not it differs from
             // what was there before.
             want.isNotEmpty() && post == want -> State.Verified(post)

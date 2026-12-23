@@ -66,8 +66,10 @@ inline constexpr uint32_t kLeadMs   = 15;    // on the channel this long before 
 inline constexpr uint32_t kTailMs   = 15;    // ...and this long after its predicted end
 inline constexpr uint32_t kStaleMs  = 3000;  // silent this long: searched in turns too (lost)
 // One retune of the base station's radio. Assumed, not measured: a retune is a
-// few SPI commands, plus an image calibration on a jump of 20 MHz or more
-// (RadioLib), and the UART radio board adds a transfer over its link.
+// few SPI commands, and the UART radio board adds a transfer over its link.
+// The image calibration is no longer part of it: the radio driver calibrates
+// on the first hop into a band and not again (LoRaImageCalPolicy.h), where
+// RadioLib's rule added it to every jump of 20 MHz or more.
 inline constexpr uint32_t kRetuneMs = 5;
 inline constexpr uint8_t  kHome     = 0xFF;  // "the session channel" where a channel index goes
 // A timed frame within this of a phase is on it (the windows give kLeadMs plus

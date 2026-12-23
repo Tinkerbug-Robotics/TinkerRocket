@@ -100,6 +100,12 @@ PYBIND11_MODULE(_ekf, m) {
              py::arg("lat_rad"), py::arg("lon_rad"), py::arg("alt_m"))
         .def("set_velocity", &GpsInsEKF::setVelocity,
              py::arg("vn"), py::arg("ve"), py::arg("vd"))
+        .def("shift_gyro_bias",
+             [](GpsInsEKF& e, float x, float y, float z) {
+                 const float d[3] = {x, y, z};
+                 e.shiftGyroBias(d);
+             },
+             "The gyro's zero-rate offsets changed: every sample reads this much lower (rad/s, body FRD)")
         .def("set_gyro_bias", &GpsInsEKF::setGyroBias,
              py::arg("x_rps"), py::arg("y_rps"), py::arg("z_rps"), py::arg("var_rps2"),
              "#1412: inject converged gyro bias + its variance (rad/s, (rad/s)^2).")
@@ -133,6 +139,19 @@ PYBIND11_MODULE(_ekf, m) {
         .def("set_nose_first_flight", &GpsInsEKF::setNoseFirstFlight,
              py::arg("nose_first"))
         .def("get_nose_first_flight", &GpsInsEKF::getNoseFirstFlight)
+        // The pad's rate update: the caller says when the rocket stands on its
+        // rail; set_pad_rate_update(False) is the filter before it.
+        .def("set_on_pad", &GpsInsEKF::setOnPad, py::arg("on_pad"))
+        .def("get_on_pad", &GpsInsEKF::getOnPad)
+        .def("set_pad_rate_update", &GpsInsEKF::setPadRateUpdate, py::arg("on"))
+        .def("get_pad_rate_update", &GpsInsEKF::getPadRateUpdate)
+        // The pad's levelling leaves the accelerometer bias across the
+        // vertical alone; False, and set_accel_bias(0, 0, 0, 0.981**2) after
+        // init, is the filter before it.
+        .def("set_level_bias_hold", &GpsInsEKF::setLevelBiasHold, py::arg("on"))
+        .def("get_level_bias_hold", &GpsInsEKF::getLevelBiasHold)
+        .def("pad_rate_blocks", &GpsInsEKF::padRateBlocks)
+        .def("pad_rate_rejects", &GpsInsEKF::padRateRejects)
         // #1580: canopy mode (velocity/position GNSS-led under a parachute).
         .def("under_canopy", &GpsInsEKF::underCanopy)
         // #1578: the attitude covariance from tilt / heading 1σ (NED-frame).

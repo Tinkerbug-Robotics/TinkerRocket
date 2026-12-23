@@ -68,11 +68,11 @@ GAL    2.5250E+01  2.3438E-01  4.3640E-03  0.0000E+00       IONOSPHERIC CORR
         assertEquals(17082, Klobuchar.gpsDay(LocalDate.of(2026, 10, 13)))
         assertEquals(LocalDate.of(2026, 10, 13), Klobuchar.date(17082))
         assertEquals(
-            "https://geodesy.noaa.gov/corsdata/rinex/2026/286/brdc2860.26n.gz",
+            "https://noaa-cors-pds.s3.amazonaws.com/rinex/2026/286/brdc2860.26n.gz",
             Klobuchar.noaaUrl(LocalDate.of(2026, 10, 13)),
         )
         assertEquals(
-            "https://geodesy.noaa.gov/corsdata/rinex/2027/001/brdc0010.27n.gz",
+            "https://noaa-cors-pds.s3.amazonaws.com/rinex/2027/001/brdc0010.27n.gz",
             Klobuchar.noaaUrl(LocalDate.of(2027, 1, 1)),
         )
     }

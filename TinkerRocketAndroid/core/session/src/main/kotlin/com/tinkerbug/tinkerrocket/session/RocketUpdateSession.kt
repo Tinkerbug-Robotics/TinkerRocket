@@ -240,6 +240,13 @@ public class RocketUpdateSession(
             when (val st = ota.state.value) {
                 is OtaSession.State.Verified -> return
                 is OtaSession.State.RollbackDetected -> throw wentBack(computer, st.version)
+                // The image went in whole, but a run has to check versions to
+                // go on, and this one cannot.
+                is OtaSession.State.VersionNotReported -> throw RunError(
+                    "The ${computer.label} took the new image and restarted but has not " +
+                        "reported its version, so the update cannot be checked. Make sure " +
+                        "the rocket is on, then tap Finish update.",
+                )
                 is OtaSession.State.Failed -> throw RunError("Updating the ${computer.label} failed: ${st.reason}")
                 else -> delay(POLL_MS)
             }
@@ -301,20 +308,33 @@ public class RocketUpdateSession(
     }
 
     /**
-     * Power the flight computer on if it is off, and wait until it reports a
-     * version and can take an image.
+     * Power the flight computer on if it is off, and wait until it can take
+     * an image and has reported its version, or has taken updates for
+     * [FLIGHT_COMPUTER_VERSION_GRACE_MS] without one.
+     *
+     * Bench 2026-12-19: a flight computer that ran an image that never reports
+     * held a whole-rocket run here for the full 90 s, and the run ended with
+     * "did not start … Check the battery", though the flight computer was up.
+     * A version is not needed to send an image (OtaSession reads "unknown" as
+     * no answer), and check() still compares both versions at the end.
      */
     private suspend fun startFlightComputer() {
         link?.let { if (it.flightComputerServesUpdates && RocketUpdatePlan.isKnown(it.identity.value.fcFirmwareVersion)) return }
         _phase.value = Phase.StartingFlightComputer
         var waited = 0L
         var lastPowerOnAt: Long? = null
+        var servingSince: Long? = null
         while (waited < FLIGHT_COMPUTER_START_MS) {
             currentCoroutineContext().ensureActive()
             val l = link
             if (l != null && l.isConnected.value) {
-                if (l.flightComputerServesUpdates && RocketUpdatePlan.isKnown(l.identity.value.fcFirmwareVersion)) {
-                    return
+                if (l.flightComputerServesUpdates) {
+                    if (RocketUpdatePlan.isKnown(l.identity.value.fcFirmwareVersion)) return
+                    val since = servingSince ?: waited
+                    servingSince = since
+                    if (waited - since >= FLIGHT_COMPUTER_VERSION_GRACE_MS) return
+                } else {
+                    servingSince = null
                 }
                 val rail = l.hasReceivedTelemetry.value && l.telemetry.value.pwrPinOn
                 val due = lastPowerOnAt?.let { waited - it >= POWER_ON_RETRY_MS } ?: true
@@ -326,6 +346,9 @@ public class RocketUpdateSession(
             delay(POLL_MS)
             waited += POLL_MS
         }
+        // Up and taking updates when the window closed, just not yet past the
+        // grace: it started, so go on.
+        link?.let { if (it.isConnected.value && it.flightComputerServesUpdates) return }
         throw RunError(
             "The flight computer did not start within " +
                 "${FLIGHT_COMPUTER_START_MS / 1000} s. Check the battery and try " +
@@ -371,6 +394,17 @@ public class RocketUpdateSession(
          * (fc-rescue-mode.md).
          */
         public const val FLIGHT_COMPUTER_START_MS: Long = 90_000
+
+        /**
+         * A flight computer that runs and takes updates but has reported no
+         * version for this long has none to report, and the run goes on
+         * without one: the image it gets next reports its own.  A normal image
+         * reports on its first poll and every 2 s after, so this is margin.
+         * One that never does: a bench image with a built-in replay flight
+         * built before #2095, which skips every report while its sim runs
+         * (bench 2026-12-19).
+         */
+        public const val FLIGHT_COMPUTER_VERSION_GRACE_MS: Long = 15_000
 
         /**
          * Firmware that does not say whether its image has confirmed itself:
@@ -431,6 +465,7 @@ public class RocketUpdateSession(
         private fun isTerminal(st: OtaSession.State): Boolean =
             st is OtaSession.State.Verified ||
                 st is OtaSession.State.RollbackDetected ||
+                st is OtaSession.State.VersionNotReported ||
                 st is OtaSession.State.Failed
     }
 }

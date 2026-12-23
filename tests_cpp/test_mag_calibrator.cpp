@@ -10,6 +10,8 @@
 #include <TR_MagCalibrator.h>
 #include <RocketComputerTypes.h>
 #include <math.h>
+#include <string.h>
+#include <memory>
 
 namespace {
 
@@ -867,4 +869,42 @@ TEST(MagCalibratorMmc, FitsAnMmcHardIronAndTheOffsetTakesItOut) {
         b2 += ut * ut;
     }
     EXPECT_NEAR(sqrt(b2), 50.3, 0.5);
+}
+
+// The Tinker-Beetle V3's: the samples elsewhere (PSRAM), given to the
+// calibrator at setup -- and a board that has no memory for them.
+TEST(MagCalibratorStorage, WithoutItsSamplesItNeverStartsAndWithThemItIsTheSame) {
+    MagCalibratorCore core(nullptr);
+    EXPECT_FALSE(core.hasStorage());
+    core.start();
+    EXPECT_EQ((int)core.getState(), (int)MagCalibratorCore::State::ABORTED);
+    core.setLiveAccel(0, 0, 1000);
+    core.addSample(300, 0, 0);          // nowhere to put it
+    EXPECT_FALSE(core.computeFit());
+    EXPECT_NE((int)core.getState(), (int)MagCalibratorCore::State::SAMPLING);
+
+    std::unique_ptr<MagCalibratorCore::Samples> mem(new MagCalibratorCore::Samples);
+    memset((void*)mem.get(), 0xA5, sizeof(*mem));     // as heap memory comes: never read before it is written
+    core.setStorage(mem.get());
+    ASSERT_TRUE(core.hasStorage());
+    MagCalibrator own;
+    for (MagCalibratorCore* cal : {&core, static_cast<MagCalibratorCore*>(&own)}) {
+        cal->start();
+        ASSERT_EQ((int)cal->getState(), (int)MagCalibratorCore::State::SAMPLING);
+        for (int k = 0; k < 1200; k++) {
+            const double th = acos(1.0 - 2.0 * ((k * 7) % 1200 + 0.5) / 1200.0), ph = 2.399963 * k;
+            const double u[3] = {sin(th) * cos(ph), sin(th) * sin(ph), cos(th)};
+            cal->setLiveAccel((int16_t)(1000 * u[0]), (int16_t)(1000 * u[1]), (int16_t)(1000 * u[2]));
+            cal->addSample((int16_t)(333 * u[0] + 40), (int16_t)(333 * u[1] - 25), (int16_t)(333 * u[2] + 10));
+        }
+        EXPECT_TRUE(cal->computeFit());
+    }
+    int16_t a[3], b[3]; float ra, rb, ea, eb; uint8_t ja, jb;
+    core.getResult(a[0], a[1], a[2], ra, ea, ja);
+    own.getResult(b[0], b[1], b[2], rb, eb, jb);
+    for (int i = 0; i < 3; i++) EXPECT_EQ(a[i], b[i]);
+    EXPECT_EQ(ra, rb);
+    EXPECT_EQ(ea, eb);
+    EXPECT_EQ((int)ja, (int)jb);
+    EXPECT_NEAR(a[0], 40, 2);
 }

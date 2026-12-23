@@ -155,6 +155,11 @@ struct RawMeas
     bool    has_pr;
     bool    has_rr;
     uint8_t band = kBandL1;   // its signal's band (RawObs::band), in the padding before sat_pos
+    // pr is its own L5-band code (not one moved onto its satellite's L1-band code, RawObs::pr_l1): corrected as
+    // that band's (the ionosphere at its carrier, its group delay), and with the receiver's delay between the
+    // bands still in it until L5CodeBias takes that out. What keeps one L1-band code's history a satellite (the
+    // pad survey, the jump check) passes it by. In the same padding.
+    bool    pr_own = false;
     double  sat_pos[3];   // m
     double  sat_vel[3];   // m/s
     double  sat_acc[3];   // m/s^2, to predict a late Doppler

@@ -191,7 +191,9 @@ bool RawMeasBuilder::liteObs(const RawEpoch& ep, const EphemerisStore& eph, cons
 // from ep.obs[from] on must be solved to be built (not keptLite): which of
 // those the epoch's solves left go to, in the cap's order
 // (RawGnssMeasStage::capEpoch) -- GPS first, then by C/N0, a tie to the lower
-// system, then the lower PRN. Once an epoch, at its first such satellite.
+// system, then the lower PRN. With lite_l1_first a satellite with an L1-band
+// observation goes before every one seen on the L5 band alone. Once an epoch,
+// at its first such satellite.
 void RawMeasBuilder::rankLite(const RawEpoch& ep, const EphemerisStore& eph, const gps_eph_t* const* eph_of, int from)
 {
     static_assert(RawEpoch::kMaxObs <= 64, "an epoch's observations, a bit each");
@@ -214,6 +216,8 @@ void RawMeasBuilder::rankLite(const RawEpoch& ep, const EphemerisStore& eph, con
         }
     }
     auto better = [&](const RawObs& a, const RawObs& b) {
+        if (cfg_.lite_l1_first && a.band != b.band)
+            return a.band == kBandL1;
         const bool ga = a.sys == GNSS_SYS_GPS, gb = b.sys == GNSS_SYS_GPS;
         if (ga != gb)
             return ga;
@@ -254,7 +258,8 @@ int RawMeasBuilder::satSlotLite(const gps_eph_t& e, int sys, int prn, double t_s
     if (slot >= 0)
     {
         SatState& c = cache_[slot];
-        if (kept && ((c.iode == e.iode && c.toe == e.toe && gps_time_diff(t_sv, lite_[slot].t_next) < 0.0)
+        if (kept && ((c.iode == e.iode && c.toe == e.toe && c.rates == (e.rates != 0)
+                      && gps_time_diff(t_sv, lite_[slot].t_next) < 0.0)
                      || (lite_spread_ && lite_solved_ + lite_reserved_ >= cfg_.lite_solves)))
         {
             c.used = cache_tick_;
@@ -290,6 +295,7 @@ int RawMeasBuilder::satSlotLite(const gps_eph_t& e, int sys, int prn, double t_s
     c.valid = true;
     c.iode = e.iode;
     c.toe = e.toe;
+    c.rates = e.rates != 0;
     c.t_ref = t_tx;
     for (int k = 0; k < 3; ++k)
     {
@@ -512,7 +518,14 @@ int RawMeasBuilder::nextLite(const RawEpoch& ep, const EphemerisStore& eph, cons
         // false: read for the transmit time alone (GnssSignalProfile::pr_fused); an L5-band code moved onto
         // the L1 band's as that band's
         const bool moved = b == 1 && o.pr_l1;
-        m.has_pr = moved ? sig_atm.pr_fused : sig.pr_fused;
+        const GnssSignalProfile& sig_pr = moved ? sig_atm : sig;
+        // ... and where the signal needs its ephemeris's rates, only by an orbit solved with them (c's: the
+        // rates come after the ephemeris, and a kept orbit may be from before)
+        m.has_pr = sig_pr.pr_fused && (!sig_pr.pr_needs_eph_rates || c.rates);
+        // ... or as its own band's code, where the profile fuses that (ownCode, RawMeasBuilder.cpp)
+        m.pr_own = false;
+        if (b == 1 && !moved && sig.pr_fused)
+            m.pr_own = m.has_pr = m.has_pr && ownCode(*e, sig, sig_atm, iono, corr);
         m.pr = o.pr_m + corr;
         m.has_rr = o.has_rate && !(o.cn0_dbhz < sig.cn0_min_rr);
         m.rr = m.has_rr ? o.rate_mps + GNSS_C * c.clk_rate - trop_rate : 0.0;
@@ -529,8 +542,15 @@ int RawMeasBuilder::nextLite(const RawEpoch& ep, const EphemerisStore& eph, cons
             a.sig_unrounded[b] = ep.rr_unrounded;
         }
         m.sigma_pr = a.sig_pr[b];
-        liteRelock(cfg_, relockAge(o.sys, o.prn, ep.tow_s, o.band), g_over_, a.sig_corr[b], a.sig_rr2[b],
-                   m.sigma_pr_corr, m.sigma_rr);
+        double s_corr = a.sig_corr[b];
+        if (m.pr_own)
+        {
+            // its own band's code: the band's noise over the model's (GnssSignalProfile)
+            m.sigma_pr *= sig.pr_white_scale;
+            s_corr = std::hypot(s_corr * static_cast<double>(sig.pr_corr_scale), static_cast<double>(sig.pr_corr_add_m));
+        }
+        liteRelock(cfg_, relockAge(o.sys, o.prn, ep.tow_s, o.band), g_over_, s_corr, a.sig_rr2[b], m.sigma_pr_corr,
+                   m.sigma_rr);
         if (moved && cfg_.bridge_sigma_m > 0.0)
             m.sigma_pr_corr = static_cast<float>(std::hypot(static_cast<double>(m.sigma_pr_corr), cfg_.bridge_sigma_m));
         m.tau_pr = static_cast<float>(cfg_.pr_tau_s);

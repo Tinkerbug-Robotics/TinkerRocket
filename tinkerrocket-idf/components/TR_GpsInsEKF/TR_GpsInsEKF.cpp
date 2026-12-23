@@ -166,6 +166,12 @@ void GpsInsEKF::resetFilterState() {
     shock_held_s_      = 0.0f;
     shock_gate_trips_  = 0;
     shock_hold_ticks_  = 0;
+
+    // The pad's rate update: a block and the counts belong to the run; whether
+    // the rocket is on the pad, and the switch, are the caller's and survive.
+    padRateReset();
+    padRateBlocks_  = 0;
+    padRateRejects_ = 0;
 }
 
 // ─── Init: shared core ──────────────────────────────────────────────
@@ -390,6 +396,10 @@ void GpsInsEKF::updateCore(bool use_ahrs_acc,
         accelMeasUpdate(aMeas);
         TR_LP_LAP(EKF_ACCEL);
     }
+
+    // 8b. The pad's rate update: on the rail a second's mean rate is the
+    //     gyro's bias (see setOnPad).
+    padRateFeed(wMeas, aMeas);
 
     // 9. Magnetometer heading update — scalar Kalman, heading only (accel owns
     //    tilt, mag owns heading, so the two are complementary, not competing).
@@ -939,6 +949,91 @@ void GpsInsEKF::applyScalarMeasUpdate(const int* hidx, const float* hval,
     stabilizeP();
 }
 
+// ─── The pad's rate update (see setOnPad) ──────────────────────────────
+// Each tick adds its sample to a block; a block of PAD_RATE_BLOCK_S at rest
+// gives three scalar updates, z = the block's mean rate per axis, H = 1 on that
+// axis's gyro bias.  The gain reaches the gyro bias only (k_zero_mask): a rate
+// measurement says nothing of the position, velocity or accelerometer bias, and
+// the attitude is the levelling's and the magnetometer's.  No #508 gate: this
+// measures the bias itself, and the rest limits are its consistency test.
+void GpsInsEKF::padRateFeed(const float wMeas[3], const float aMeas[3]) {
+    if (!(padRateUpdate_ && onPad_)) { padRateReset(); return; }
+    const float f = std::sqrt(aMeas[0]*aMeas[0] + aMeas[1]*aMeas[1] + aMeas[2]*aMeas[2]);
+    if (!std::isfinite(f) || !std::isfinite(wMeas[0]) || !std::isfinite(wMeas[1]) ||
+        !std::isfinite(wMeas[2])) {
+        padRateReset();
+        return;
+    }
+    if (padBlkN_ == 0) {
+        for (int a = 0; a < 3; a++) {
+            padBlkW0_[a] = wMeas[a];
+            padBlkW_[a] = 0.0f; padBlkW2_[a] = 0.0f;
+            padBlkWmin_[a] = wMeas[a]; padBlkWmax_[a] = wMeas[a];
+        }
+        padBlkF_ = 0.0f; padBlkFmin_ = f; padBlkFmax_ = f;
+        padBlkA_[0] = 0.0f; padBlkA_[1] = 0.0f; padBlkA_[2] = 0.0f;
+        padBlkT_s_ = 0.0f; padBlkHeld_ = false;
+    }
+    if (shock_hold_active_) padBlkHeld_ = true;
+    const float dt = dt_s_;
+    for (int a = 0; a < 3; a++) {
+        const float d = wMeas[a] - padBlkW0_[a];
+        padBlkW_[a]  += d * dt;
+        padBlkW2_[a] += d * d * dt;
+        if (wMeas[a] < padBlkWmin_[a]) padBlkWmin_[a] = wMeas[a];
+        if (wMeas[a] > padBlkWmax_[a]) padBlkWmax_[a] = wMeas[a];
+    }
+    padBlkF_ += f * dt;
+    for (int a = 0; a < 3; a++) padBlkA_[a] += aMeas[a] * dt;
+    if (f < padBlkFmin_) padBlkFmin_ = f;
+    if (f > padBlkFmax_) padBlkFmax_ = f;
+    padBlkT_s_ += dt;
+    ++padBlkN_;
+    if (padBlkT_s_ < PAD_RATE_BLOCK_S) return;
+
+    // The block is full: at rest?
+    const float T = padBlkT_s_;
+    bool rest = !padBlkHeld_;
+    float m[3], var[3];
+    for (int a = 0; a < 3; a++) {
+        const float dm = padBlkW_[a] / T;
+        m[a] = padBlkW0_[a] + dm;
+        var[a] = padBlkW2_[a] / T - dm * dm;
+        if (!(var[a] > 0.0f)) var[a] = 0.0f;
+        rest = rest && std::fabs(m[a]) < PAD_REST_MEAN_RPS
+                    && (padBlkWmax_[a] - padBlkWmin_[a]) < PAD_REST_RANGE_RPS;
+    }
+    rest = rest && (padBlkFmax_ - padBlkFmin_) < PAD_REST_F_RANGE_MPS2
+                && std::fabs(padBlkF_ / T - G_NOMINAL) < PAD_REST_F_TOL_MPS2;
+    // and its mean specific force points where the last block's did: the
+    // first block after a start is only the next one's reference
+    const float an = std::sqrt(padBlkA_[0]*padBlkA_[0] + padBlkA_[1]*padBlkA_[1] + padBlkA_[2]*padBlkA_[2]);
+    const bool had_prev = padHavePrev_;
+    if (an > 0.0f) {
+        const float dir[3] = {padBlkA_[0] / an, padBlkA_[1] / an, padBlkA_[2] / an};
+        rest = rest && had_prev && (dir[0]*padPrevDir_[0] + dir[1]*padPrevDir_[1] + dir[2]*padPrevDir_[2]) > PAD_REST_DIR_COS;
+        for (int a = 0; a < 3; a++) padPrevDir_[a] = dir[a];
+        padHavePrev_ = true;
+    } else {
+        rest = false;
+        padHavePrev_ = false;
+    }
+    padRateBlockReset();
+    if (!rest) { if (had_prev) ++padRateRejects_; return; }
+    ++padRateBlocks_;
+
+    static constexpr uint16_t PAD_RATE_K_MASK = (uint16_t)(0x7FFFu & ~(0x7u << 12));
+    static_assert(PAD_RATE_K_MASK == 0x0FFF, "the mask must leave states 12-14 only");
+    for (int a = 0; a < 3; a++) {
+        const int   hidx[1] = {12 + a};
+        const float hval[1] = {1.0f};
+        const float R = PAD_RATE_SIGMA0_RPS * PAD_RATE_SIGMA0_RPS
+                      + PAD_RATE_SWAY_K * PAD_RATE_SWAY_K * var[a];
+        applyScalarMeasUpdate(hidx, hval, 1, m[a] - wBias_rps_[a], R, 1e-12f,
+                              /*gate_gyro_bias=*/false, PAD_RATE_K_MASK);
+    }
+}
+
 // ─── #1418: zero-velocity update after landing ─────────────────────────
 // Three scalar updates on the velocity states with z = 0.  Position and
 // velocity correct; attitude (6-8) and the bias triads (9-14) are masked out
@@ -974,6 +1069,18 @@ void GpsInsEKF::landedZeroVelocityUpdate(bool landed, uint32_t now_us) {
 void GpsInsEKF::refreshGravity() {
     g_mps2_   = normalGravity(pEst_D_rrm_[0], pEst_D_rrm_[2]);
     Fs_[5][2] = +2.0f*g_mps2_/EARTH_RADIUS;
+}
+
+// Of a gain K (15 x M) the accelerometer bias's rows (9-11) keep only their
+// part along `axis`, a body-frame unit vector (setLevelBiasHold).  Before the
+// Joseph form, which is exact for any gain: the bias across the axis keeps its
+// estimate and its variance.
+template <int M>
+static void accelBiasGainAlong(float (&K)[15][M], const float axis[3]) {
+    for (int j = 0; j < M; j++) {
+        const float d = axis[0]*K[9][j] + axis[1]*K[10][j] + axis[2]*K[11][j];
+        for (int a = 0; a < 3; a++) K[9 + a][j] = axis[a] * d;
+    }
 }
 
 void GpsInsEKF::accelMeasUpdate(const float aMeas[3]) {
@@ -1051,6 +1158,14 @@ void GpsInsEKF::accelMeasUpdate(const float aMeas[3]) {
         for (int j = 0; j < 3; j++) {
             K[12][j] = 0.0f; K[13][j] = 0.0f; K[14][j] = 0.0f;
         }
+    }
+
+    // The levelling leaves the accelerometer bias across the vertical as it
+    // is: at rest that part comes with the tilt as one sum, and what seems to
+    // part them is the rocket's rocking, not gravity (see setLevelBiasHold).
+    if (levelBiasHold_) {
+        const float down[3] = {T_NED2B[0][2], T_NED2B[1][2], T_NED2B[2][2]};
+        accelBiasGainAlong(K, down);
     }
 
     // State correction: xk = K * y
@@ -1495,6 +1610,18 @@ void GpsInsEKF::measUpdate(double pMeas_D_rrm[3], float vMeas_NED_mps[3]) {
             K[7][j] *= cos4p;
             K[8][j] *= cos4p;
         }
+    }
+
+    // On the pad a still fix says of the tilt and the accelerometer bias
+    // across the vertical what the levelling does, their sum, and with the
+    // attitude rows gated above all of it would go to the bias: held there
+    // too, by the same rule (see setLevelBiasHold).  In flight the bias is
+    // GNSS's to learn, as before.
+    if (levelBiasHold_ && onPad_) {
+        float T_NED2B[3][3];
+        Quat2DCM(T_NED2B, quat_BL_);
+        const float down[3] = {T_NED2B[0][2], T_NED2B[1][2], T_NED2B[2][2]};
+        accelBiasGainAlong(K, down);
     }
 
     // #1579: while the GNSS vertical is held out (GnssAscentGate) the vertical

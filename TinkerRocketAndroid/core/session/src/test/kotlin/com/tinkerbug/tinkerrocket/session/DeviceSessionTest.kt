@@ -1523,6 +1523,52 @@ class DeviceSessionTest {
         assertNull(h.session.padCalStatus.value)
     }
 
+    /** [marker] then a GNSSSatData record: one GPS entry a C/N0. */
+    private fun satFrame(marker: Int, vararg cno: Int): ByteArray {
+        val f = ByteArray(1 + 10 + 6 * cno.size)
+        f[0] = marker.toByte()
+        f[9] = cno.size.toByte()    // num_svs
+        f[10] = cno.size.toByte()   // num_blocks
+        cno.forEachIndexed { i, c ->
+            val at = 11 + 6 * i
+            f[at + 1] = (i + 1).toByte()   // svId: G01, G02, ...
+            f[at + 2] = c.toByte()
+            f[at + 3] = (-128).toByte()    // no place
+            f[at + 4] = 0xFF.toByte()
+        }
+        return f
+    }
+
+    /**
+     * The GNSS page's bars: 0xD3 fills gnssSignals and 0xD4, a raw receiver's
+     * L5 band, gnssSignalsL5; neither touches the other or the file list,
+     * and a disconnect wipes both.
+     */
+    @Test
+    fun gnssSatRecords_eachBandItsOwnHistory_wipedOnDisconnect() = runTest {
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        assertFalse(h.session.gnssSignals.value.hasReport)
+        assertFalse(h.session.gnssSignalsL5.value.hasReport)
+
+        h.fw.emitFileOpsFrame(satFrame(0xD3, 44, 41, 38))
+        runCurrent()
+        assertEquals(3, h.session.gnssSignals.value.trackedNow)
+        assertFalse(h.session.gnssSignalsL5.value.hasReport)
+
+        h.fw.emitFileOpsFrame(satFrame(0xD4, 40))
+        runCurrent()
+        assertEquals(3, h.session.gnssSignals.value.trackedNow)
+        assertEquals(1, h.session.gnssSignalsL5.value.trackedNow)
+        assertTrue(h.session.files.value.isEmpty())
+
+        h.fw.fireDisconnect()
+        runCurrent()
+        assertFalse(h.session.gnssSignals.value.hasReport)
+        assertFalse(h.session.gnssSignalsL5.value.hasReport)
+    }
+
     // ── The broadcast ionosphere on its own (command 84) ─────────────────
 
     /** A phone holding [held], whose network never answers. */
@@ -1845,8 +1891,29 @@ class DeviceSessionTest {
         runCurrent()
         assertEquals(AccelSixFace.LiveFace.OnNoTilt(AccelSixFace.Face.Z_UP), h.session.accelLiveFace.first())
 
+        // An out computer that sends the rotation: a board in the +X +Z pose,
+        // read straight up the nose, turned back through it to its angles.
+        h.fw.emitTelemetryJson(
+            """{"type":"imu_orient","code":0,"mode":3,"name":"+X","set":255,"q":[0.9239,0.0000,0.3827,0.0000]}""",
+        )
+        h.fw.emitTelemetryJson("""{"st":"READY","fs":16,"lx":9.8,"ly":0.0,"lz":0.0}""")
+        runCurrent()
+        val pose = assertIs<AccelSixFace.LiveFace.OnPose>(h.session.accelLiveFace.first())
+        assertEquals(AccelSixFace.Pose.XZ, pose.reading.pose)
+        assertEquals(45.0, pose.reading.upDeg[0], 0.01)
+        // A message without it (the rotation is per message): as before.
+        h.fw.emitTelemetryJson("""{"type":"imu_orient","code":0,"mode":3,"name":"+X","set":255}""")
+        runCurrent()
+        assertNull(h.session.imuOrientationQuat.value)
+        assertEquals(AccelSixFace.LiveFace.OnNoTilt(AccelSixFace.Face.X_UP), h.session.accelLiveFace.first())
+
+        h.fw.emitTelemetryJson(
+            """{"type":"imu_orient","code":0,"mode":3,"name":"+X","set":255,"q":[0.9239,0.0000,0.3827,0.0000]}""",
+        )
+        runCurrent()
         h.fw.fireDisconnect()
         runCurrent()
+        assertNull(h.session.imuOrientationQuat.value)
         assertNull(h.session.imuOrientationCode.value)
         assertSame(AccelSixFace.LiveFace.Waiting, h.session.accelLiveFace.first())
     }
