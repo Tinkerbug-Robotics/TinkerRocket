@@ -81,8 +81,8 @@ import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.FlightComputerNotice
 import com.tinkerbug.tinkerrocket.session.SettingsAccess
-import com.tinkerbug.tinkerrocket.session.pyroPathBlockFlow
 import com.tinkerbug.tinkerrocket.session.settingsAccess
+import com.tinkerbug.tinkerrocket.session.pyroPathBlockFlow
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay

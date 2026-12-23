@@ -639,10 +639,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         rssiTimer?.invalidate()
         rssiTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.peripheral?.readRSSI()
+            self?.refreshPyroPathBlock()
             // #390: piggyback the focused-rocket staleness overlay on the
             // same tick so it advances even when no frames arrive.
             self?.refreshFocusedRelayFreshness()
-            self?.refreshPyroPathBlock()
         }
     }
 
