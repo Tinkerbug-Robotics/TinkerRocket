@@ -21,6 +21,7 @@ def code(*path):
 
 
 OC = code("projects", "out_computer", "main", "main.cpp")
+FC = code("projects", "flight_computer", "main", "main.cpp")
 BLE = code("components", "TR_BLE_To_APP", "TR_BLE_To_APP.cpp")
 
 
@@ -113,3 +114,28 @@ def test_the_rocket_refuses_an_old_uplink_before_it_opens_the_duplicate_window()
     assert uplink[gate:].split("}", 1)[0].rstrip().endswith("return;")
     assert gate < uplink.index("if (cmd == 1)")
     assert gate < uplink.index("last_fire_uplink_ms = millis();")
+
+
+# ---- the flight computer: the answer staged for its poll ----
+
+
+def test_the_flight_computer_times_its_answers():
+    read = FC[FC.index("i2c_interface.masterRead(combined_buf, COMBINED_READ_SIZE, 50);"):]
+    block = between(read, "if (query_ok) { const uint32_t answer_ms = time_ms();", "}")
+    # The gap before this answer first, then the new mark.
+    assert (block.index("oc_answer_gap_ms = oc_last_answer.ageMs(answer_ms);")
+            < block.index("oc_last_answer.mark(answer_ms);"))
+    assert FC.count("oc_last_answer.mark(") == 1
+    # Until there was one, the age is unknown, and that is too old.
+    assert "static uint32_t oc_answer_gap_ms = UINT32_MAX;" in FC
+
+
+def test_the_flight_computer_refuses_a_test_that_may_have_waited():
+    chain = FC[FC.index("if (oc_cmd_dedup.take(oc_polled, out_pending_command, out_pending_epoch) != 0U) {"):]
+    gate = chain.index("else if (PyroTestAgePolicy::refuseOnFlightComputer(out_pending_command, "
+                       "oc_answer_gap_ms)) {")
+    assert "ESP_LOGW(" in chain[gate:].split("else if", 2)[1]
+    assert chain.index("if (!oc_cmd_gate.admits(out_pending_command))") < gate
+    for cmd in ("PYRO_CONT_TEST", "PYRO_FIRE_TEST"):
+        assert gate < chain.index(f"else if (out_pending_command == {cmd})")
+        assert FC.count(f"out_pending_command == {cmd}") == 1   # no second way in
