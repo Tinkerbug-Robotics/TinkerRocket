@@ -95,6 +95,7 @@ def test_the_app_hears_of_a_test_the_flight_computer_never_got():
     retire = between(OC, "static void retireStalePyroTests() {", "static bool camera_recording_requested")
     staged = between(retire, "if (serving.cmd != 0U && serving_staged > 0U) {", "}")
     assert "refuseOldPyroTest" not in staged
+    assert "} else if (serving.cmd != 0U) { refuseOldPyroTest(serving); }" in retire
 
 
 # ---- the out computer: LoRa ----
@@ -107,6 +108,9 @@ def test_the_rocket_knows_how_long_an_uplink_can_have_waited():
     age = service.index("const uint32_t uplink_age_ms = uplink_inbox.ageMs(inbox_ms);")
     # After the modem's UART is emptied into the inbox, and before any early return.
     assert drain < mark < age < service.index("if (!lora_comms.canSend()) return;")
+    # And the command gets it.
+    assert re.findall(r"(?<!void )processUplinkCommand\([^;]*;", OC) == [
+        "processUplinkCommand(cmd, &rx_buf[6], payload_len, pkt_rid, uplink_age_ms);"]
 
 
 def test_the_rocket_refuses_an_old_uplink_before_it_opens_the_duplicate_window():
@@ -151,7 +155,9 @@ def test_the_base_station_refuses_an_old_relay():
     age = relay.index("const uint32_t age_ms = ble_app.getCommandAgeMs();")
     refuse = relay.index("else if (PyroTestAgePolicy::refuseOnArrival(inner_cmd, age_ms)) {")
     answer = relay.index("ble_app.sendPyroTestRefusal(inner_cmd, ch, PyroTestAgePolicy::kRefusalTooOld);")
-    assert age < refuse < answer < relay.index("buildUplinkPacket(")
+    # One young enough still enters the queue with the time it has waited.
+    assert age < refuse < answer < relay.index("buildUplinkPacket(inner_cmd, inner_payload, inner_len, target_rid, "
+                                               "config::UPLINK_RETRIES, age_ms);")
 
 
 def test_the_uplink_queue_keeps_the_arrival_time():
