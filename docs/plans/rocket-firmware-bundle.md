@@ -197,11 +197,11 @@ its new firmware…") and shows the transfer's progress bar under it.
   OC goes first.
 - **No settings reach the rocket between the two steps.** Today they can,
   without the user doing anything: at each connection `ActiveRocketSyncer`
-  sends the groups edited offline (`pendingGroups`), and the pyro group is one
-  of them. The reconnect after the OC's restart is such a connection. So while
-  a run is open:
-  - the syncer still reads the rocket's settings, but sends nothing: no
-    offline groups, no profile switch push, no Send All;
+  sends the groups the board is owed (edits made while it was away, a move to
+  another rocket), and the pyro group is one of them. The reconnect after the
+  OC's restart is such a connection. So while a run is open:
+  - the syncer still reads the board's settings, but sends nothing; the board
+    stays owed what it is owed;
   - the settings screens for that rocket show "Firmware update not finished"
     and the FC's settings are locked (`SettingsAccess.firmwareUpdating`), the
     same way they are while the FC is not running;
@@ -303,7 +303,7 @@ Built:
 
 - iOS: `RocketUpdatePlan`, `RocketUpdateStore`, `RocketUpdateSession`, the
   "Update the rocket" section of the firmware screen (`RocketUpdateSection`), the
-  settings hold in `ActiveRocketSyncer` (`settingsHold`, `resumeAfterHold`) and
+  settings hold in `ActiveRocketSyncer` (`settingsHold`) and
   `SettingsAccess.firmwareUpdating`, wired in `DashboardView`.
 - Android: the same in `core/session`, `FirmwareUpdateScreen` and
   `SettingsScreen`.

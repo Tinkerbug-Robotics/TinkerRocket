@@ -16132,13 +16132,10 @@ static void loop_fc()
                     //
                     // The config report is re-sent below so it carries what the
                     // rocket actually holds rather than what was just offered.
-                    // Both apps' syncers ADOPT that report (rocket wins) rather
-                    // than re-pushing on a mismatch, so the refused waypoint is
-                    // replaced by the real one in the editor — but note they
-                    // adopt on ATTACH, not on every report, so an operator who
-                    // stays connected sees the correction on the next attach.
-                    // Adopt-not-repush is also why a rejection cannot turn into
-                    // a push loop between app and rocket.
+                    // The apps know this gate's limits and do not send a profile
+                    // it refuses (settings_limits.json); one that gets here
+                    // anyway is written once, not again and again, so a rejection
+                    // cannot turn into a push loop between app and rocket.
                     RollProfileData incoming;
                     memcpy(&incoming, cfg_payload, sizeof(RollProfileData));
                     const RollProfileRc prof_rc = rollProfileRc(incoming);

@@ -2,6 +2,12 @@
 
 Issue: [#915](https://github.com/Tinkerbug-Robotics/TinkerRocket-Hardware/issues/915)
 
+**Since 2026-12-22** a rocket (the airframe) has one set of settings and a board flies in one rocket at a time, so what
+happens on connect is decided by [Rockets and devices](rockets-and-devices.md): the board is sent what its rocket owns
+and it is not known to hold, and is read for the rest. What this page found out about the firmware, the config
+report and the provenance keys still holds, and so does its reason: a board is never sent settings nobody chose for it.
+The rule below, and the word "profile", are the 2026-08 model's.
+
 A rocket that has been configured should stay configured, and a phone should be
 able to connect to any rocket in the field without changing it. That is a
 precedence decision, not a persistence one — the retention already works.

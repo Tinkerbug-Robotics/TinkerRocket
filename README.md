@@ -601,7 +601,7 @@ Multiple users at the same field are isolated via three layers:
 
 1. **Network ID** -- each user picks a network name on first app launch, hashed to a 1-byte ID. Devices only process packets matching their network.
 2. **LoRa syncword** -- configurable via the app's LoRa settings. Different syncwords prevent radio-level decoding of other users' packets.
-3. **Rocket ID** -- within a network, each rocket has a unique ID (1-254) so the base station can track and route to individual rockets.
+3. **Rocket ID** (**Board ID** in the apps) -- within a network, each flight computer has a unique ID (1-254) so the base station can track and route to individual rockets.
 
 ### LoRa Frame Format
 
@@ -659,7 +659,7 @@ Full detail in the [iOS App architecture page](docs/architecture/ios-app.md).
 
 ### First-Launch Onboarding
 
-On first app launch, the user picks a network name (e.g. "My Backyard", "Skyhawks Club"). This is hashed to a `network_id` and pushed to every device on first connect. When connecting to a new device (unknown `unit_id`), a provisioning sheet lets the user name the device and assign a rocket ID.
+On first app launch, the user picks a network name (e.g. "My Backyard", "Skyhawks Club"). This is hashed to a `network_id` and pushed to every device on first connect. When connecting to a new device (unknown `unit_id`), a setup sheet lets the user name the board, set its Board ID and pick the rocket it flies in.
 
 ### Command Relay
 

@@ -46,7 +46,7 @@ it cannot see are marked ⚠ MANUAL. Finish with `tools/preflight_protocol.sh`.
 | Grown log struct | New length gate in ALL decoders (C, Swift, Kotlin, Python), fixture regen, CSV column append (comma-free names! #514), EKF replay |
 | New telemetry JSON key | Ranked insertion in the builder (#282), lenient-optional decode in both apps (ints via flexInt; floats/strings strict — mirror iOS exactly), fixture for the trimmed form |
 | New file_ops frame | Discriminator must not collide with `{`/`[`/0xAA/0xCA–0xCF; both apps' demux ladders; full-frame fixture (discriminator byte included) |
-| Config field | The six-way lockstep: `config.h` default == RocketProfile default in BOTH apps (a wrong default silently re-tunes the rocket on connect), NVS, readback JSON key + sentinel semantics, gtest |
+| Config field | The six-way lockstep: `config.h` default == RocketProfile default in BOTH apps (it is what a rocket nobody set shows, and how the app tells a set value from an unset one), NVS, readback JSON key + sentinel semantics, gtest. A field in a config group also joins that group's copy, compare and report in both apps (`ConfigGroup`, docs/plans/rockets-and-devices.md); a limit the firmware checks also goes into `tests_cpp/fixtures/app_behavior/settings_limits.json` |
 
 ## C. One-command local gate
 
