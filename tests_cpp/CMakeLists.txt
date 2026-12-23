@@ -180,6 +180,19 @@ target_include_directories(test_uplink_address_policy PRIVATE
 target_link_libraries(test_uplink_address_policy GTest::gtest_main)
 gtest_discover_tests(test_uplink_address_policy)
 
+# ---------- test_pyro_test_age_policy ----------
+# PyroTestAgePolicy.h is header-only and shared by all three boards: a pyro
+# test that waited too long on its way (the out computer's Bluetooth ring
+# during a file download, its LoRa inbox, its queue for the flight computer, the
+# base station's uplink queue) is refused instead of run late.
+add_executable(test_pyro_test_age_policy test_pyro_test_age_policy.cpp)
+target_include_directories(test_pyro_test_age_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_pyro_test_age_policy GTest::gtest_main)
+gtest_discover_tests(test_pyro_test_age_policy)
+
 # ---------- test_roll_tuning_bounds ----------
 # #1727: the bounds the FC takes the roll and guidance tuning values within,
 # from the config frames and the boot's NVS load alike
