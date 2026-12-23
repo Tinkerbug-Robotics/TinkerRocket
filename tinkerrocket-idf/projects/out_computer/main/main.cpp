@@ -81,7 +81,7 @@ static inline std::string itos(int v)
 #include <esp_adc/adc_cali_scheme.h>
 #include "dedup_reboot_policy.h"
 #include "cmd_queue_dedupe_policy.h"  // #837 item 11: pyro tests key on channel
-#include "cmd_queue_session_policy.h" // #1105: retire one-shots when the FC reports a boot
+#include "cmd_queue_session_policy.h" // #1105: retire one-shots when the FC reports a boot, and old pyro tests
 #include "cmd_queue_admit_policy.h"   // #1116: two slots held back for OTA_FINISH/ABORT
 #include "inflight_refusal_policy.h"  // #1162: INFLIGHT gates hold through a silent FC
 #include "restore_radio_defer_policy.h" // #1715: a restore boot hears the FC before the radio
@@ -127,6 +127,7 @@ static inline std::string itos(int v)
 #include <ServoConfigGate.h>    // #1141 item 3: shared servo-config acceptance gate (host-tested)
 #include <PidConfigGate.h>      // #1727: shared roll PID config acceptance gate (host-tested)
 #include <UplinkAddressPolicy.h> // #1724: pyro tests must name one rocket (host-tested)
+#include <PyroTestAgePolicy.h>   // a pyro test that waited too long is refused, not run late (host-tested)
 #include <TR_INA230.h>
 #include <TR_FlightLog.h>
 #include <SnapshotTailScan.h>   // #846: boot re-seed of the snapshot cache
@@ -701,11 +702,16 @@ static volatile uint8_t retiring_out_command = 0U;
 // so a reset inside a repeat window freezes it on the command being served.
 // One-shot actuating commands (cmdIsOneShotActuating) are retired from both
 // when the FC reports a boot — see cmd_queue_session_policy.h.
+// EXCEPTION 3: a pyro test must reach the FC while it still means "now". The
+// queue moves only on FC polls, so one that waits for an FC that hangs, or for
+// this loop to come back from a file download, is retired from both once it is
+// older than PyroTestAgePolicy.h allows (retireStalePyroTests).
 struct QueuedCommand
 {
     uint8_t cmd;
     uint8_t cfg_type;
     uint8_t cfg_len;
+    uint32_t arrived_ms;   // millis() when the command reached this board
     uint8_t cfg[sizeof(RollProfileData)];
 };
 // Sync burst is ~13-15 commands. #837 item 11 raised this from 16: the two
@@ -713,7 +719,7 @@ struct QueuedCommand
 // channels can hold 4 slots where the id-only dedupe collapsed them into 1.
 // 15 + 4 = 19 would have overflowed a 16-deep queue and dropped a pyro test
 // on the floor (logged, but invisible to the operator) if a profile sync were
-// still draining. Costs 4 x sizeof(QueuedCommand) = 320 B of static RAM.
+// still draining. Costs 4 x sizeof(QueuedCommand) = 336 B of static RAM.
 static constexpr size_t CMD_QUEUE_DEPTH = 20;
 static QueuedCommand cmd_queue[CMD_QUEUE_DEPTH];
 static size_t cmd_queue_head  = 0;   // index of next entry to pop
@@ -725,6 +731,7 @@ static uint32_t cmd_queue_drops = 0;            // overflow drops (surfaced in s
 static uint8_t serving_cfg_type = 0;
 static uint8_t serving_cfg_len  = 0;
 static uint8_t serving_cfg[sizeof(RollProfileData)] = {};
+static uint32_t serving_arrived_ms = 0;         // QueuedCommand::arrived_ms of the slot's command
 static bool    cmd_idle_gap_pending = false;    // serve one cmd=0 poll between commands
 #if defined(TR_TEST_CFG_DROP)
 // Bench-only hook (the "-cfgdrop" image; -DTR_TEST_CFG_DROP=1).  BLE cmd 200
@@ -750,8 +757,11 @@ static volatile uint8_t test_cfg_drop_type  = 0;
 // snapshotted from the caller's own buffer, so any task may call this).
 // BLE callbacks run on core 0, the LoRa/main loop on core 1 — the critical
 // section covers both enqueue and pop.
+// age_ms: how long the command had already waited on this board when the caller
+// got it. Only the pyro tests need it: their age limit counts from arrival.
 static void setPendingCommandWithConfig(uint8_t cmd, uint8_t msg_type,
-                                        const void* data, size_t len)
+                                        const void* data, size_t len,
+                                        uint32_t age_ms = 0)
 {
     if (cmd == 0U)   // legacy "clear serving slot" (internal use only)
     {
@@ -764,6 +774,7 @@ static void setPendingCommandWithConfig(uint8_t cmd, uint8_t msg_type,
     entry.cfg_type = msg_type;
     if (len > sizeof(entry.cfg)) len = sizeof(entry.cfg);
     entry.cfg_len = (uint8_t)len;
+    entry.arrived_ms = millis() - age_ms;
     if (len > 0 && data != nullptr) memcpy(entry.cfg, data, len);
 
     const bool front = cmdIsFrontPriority(cmd);
@@ -801,6 +812,7 @@ static void setPendingCommandWithConfig(uint8_t cmd, uint8_t msg_type,
             }
             q.cfg_type = entry.cfg_type;
             q.cfg_len  = entry.cfg_len;
+            q.arrived_ms = entry.arrived_ms;   // the newest tap is the one that counts
             if (entry.cfg_len > 0) memcpy(q.cfg, entry.cfg, entry.cfg_len);
             portEXIT_CRITICAL(&cmd_queue_mux);
             return;
@@ -908,6 +920,22 @@ static inline void bumpCmdServeEpoch()
 // missed. Policy in cmd_queue_session_policy.h.
 static volatile bool fc_boot_retire_pending = false;
 
+// Empty the serving slot before its repeats are done, and say what it held.
+// The caller holds cmd_queue_mux. The next answer to the FC reports cmd=0 (#368
+// reset edge).
+static CmdQueueRetired emptyServingSlotLocked()
+{
+    CmdQueueRetired held = {0U, 0U};
+    held.cmd = pending_out_command;
+    held.sel = (serving_cfg_len > 0) ? serving_cfg[0] : 0U;
+    pending_out_command = 0U;
+    serving_cfg_len = 0;
+    serving_cfg_type = 0;
+    cmd_delivery_count = 0;
+    cmd_idle_gap_pending = true;
+    return held;
+}
+
 // #1105: runs inside queueOutStatusResponse() before it reads the serving
 // slot, once per boot report. Clears the slot if it holds a one-shot actuating
 // command and drops every such entry from the queue; the survivors keep their
@@ -924,14 +952,8 @@ static void retireOneShotCommandsForFcBoot()
     portENTER_CRITICAL(&cmd_queue_mux);
     if (cmdQueueRetireServingOnFcBoot(pending_out_command))
     {
-        serving.cmd = pending_out_command;
-        serving.sel = (serving_cfg_len > 0) ? serving_cfg[0] : 0U;
+        serving = emptyServingSlotLocked();
         serving_retired = true;
-        pending_out_command = 0U;
-        serving_cfg_len = 0;
-        serving_cfg_type = 0;
-        cmd_delivery_count = 0;
-        cmd_idle_gap_pending = true;   // this poll reports cmd=0 (#368 reset edge)
     }
     n_dropped = cmdQueueRetireOneShots(cmd_queue, cmd_queue_head, cmd_queue_count,
                                        dropped, CMD_QUEUE_DEPTH);
@@ -949,6 +971,57 @@ static void retireOneShotCommandsForFcBoot()
         ESP_LOGW("OC", "FC boot reported: dropped queued one-shot cmd 0x%02X (sel=%u) — "
                        "issued to the previous FC session, not replayed (#1105)",
                  (unsigned)dropped[i].cmd, (unsigned)dropped[i].sel);
+    }
+}
+
+// The FC never saw this one: log it, and tell the app that nothing ran.
+static void refuseOldPyroTest(const CmdQueueRetired& test)
+{
+    ESP_LOGW("OC", "Pyro test cmd 0x%02X CH%u refused: the FC did not take it in time, and it is not "
+                   "run late", (unsigned)test.cmd, (unsigned)test.sel);
+    ble_app.sendPyroTestRefusal(PyroTestAgePolicy::bleCmdOf(test.cmd), test.sel,
+                                PyroTestAgePolicy::kRefusalTooOld);
+}
+
+// A pyro test the FC did not take in time (PyroTestAgePolicy.h) goes from the
+// serving slot and the queue, and the app is told. Runs before every serve, so
+// an old one is never handed to the FC, and once per loop pass, so it is gone
+// while the FC is still silent and not only at its next poll. loop_oc only:
+// the serving slot has no other writer.
+static void retireStalePyroTests()
+{
+    CmdQueueRetired dropped[CMD_QUEUE_DEPTH];
+    CmdQueueRetired serving = {0U, 0U};
+    uint8_t serving_staged = 0;
+
+    portENTER_CRITICAL(&cmd_queue_mux);
+    // Taken inside: an entry is stamped before it gets in, so none is newer
+    // than this, and a new command can't look ancient.
+    const uint32_t now_ms = millis();
+    if (PyroTestAgePolicy::refuseInFcQueue(pending_out_command, now_ms - serving_arrived_ms))
+    {
+        serving_staged = cmd_delivery_count;
+        serving = emptyServingSlotLocked();
+    }
+    const size_t n_dropped = cmdQueueRetireStalePyroTests(cmd_queue, cmd_queue_head, cmd_queue_count,
+                                                          now_ms, dropped, CMD_QUEUE_DEPTH);
+    portEXIT_CRITICAL(&cmd_queue_mux);
+
+    if (serving.cmd != 0U && serving_staged > 0U)
+    {
+        // Staged for the FC at least once, so the FC may have run it: no
+        // refusal to the app, which would say that it did not.
+        ESP_LOGW("OC", "Pyro test cmd 0x%02X CH%u: staged %u of %u times for the FC, too old for the "
+                       "rest", (unsigned)serving.cmd, (unsigned)serving.sel,
+                 (unsigned)serving_staged, (unsigned)CMD_REPEAT_LIMIT);
+    }
+    else if (serving.cmd != 0U)
+    {
+        refuseOldPyroTest(serving);
+    }
+    for (size_t i = 0; i < n_dropped && i < CMD_QUEUE_DEPTH; i++)
+    {
+        refuseOldPyroTest(dropped[i]);
     }
 }
 static bool camera_recording_requested = false;
@@ -4958,6 +5031,7 @@ static void queueOutStatusResponse(bool ready)
         fc_boot_retire_pending = false;
         retireOneShotCommandsForFcBoot();
     }
+    retireStalePyroTests();   // nor a pyro test that waited too long for this poll
 
     // #366: serving-slot lifecycle.  When idle, first serve one cmd=0 poll
     // (the FC's dedup reset edge — #368), then pop the next queued command
@@ -4979,6 +5053,7 @@ static void queueOutStatusResponse(bool ready)
                 const QueuedCommand& q = cmd_queue[cmd_queue_head];
                 serving_cfg_type = q.cfg_type;
                 serving_cfg_len  = q.cfg_len;
+                serving_arrived_ms = q.arrived_ms;
                 if (q.cfg_len > 0) memcpy(serving_cfg, q.cfg, q.cfg_len);
                 pending_out_command = q.cmd;
                 cmd_queue_head = (cmd_queue_head + 1) % CMD_QUEUE_DEPTH;
@@ -9638,8 +9713,9 @@ static void serviceChannelSetSave()
     }
 }
 
+// age_ms: how long the frame can have waited here for this loop, at most.
 static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t payload_len,
-                                 uint8_t target_rid)
+                                 uint8_t target_rid, uint32_t age_ms)
 {
     ESP_LOGI("LORA", "UPLINK RX cmd=%u payload_len=%u", cmd, (unsigned)payload_len);
 
@@ -9687,6 +9763,18 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         ESP_LOGW("LORA", "UPLINK cmd=%u refused: addressed to rid %u, not this "
                          "rocket (%u); a pyro test must name one rocket (#1724)",
                  cmd, (unsigned)target_rid, (unsigned)rocket_id);
+        return;
+    }
+
+    // Nor when it may have waited in the radio's inbox while this loop was busy,
+    // say with a file for a phone (PyroTestAgePolicy.h). Refused here, before
+    // the duplicate window of cmd 36 opens, so the next repeat of the same
+    // command counts if it comes fresh.
+    if (PyroTestAgePolicy::refuseOnArrival(cmd, age_ms))
+    {
+        ESP_LOGW("LORA", "UPLINK cmd=%u CH%u refused: it may have waited %lu ms (limit %lu)",
+                 cmd, (unsigned)(payload_len >= 1 ? payload[0] : 0U), (unsigned long)age_ms,
+                 (unsigned long)PyroTestAgePolicy::kMaxAgeMs);
         return;
     }
 
@@ -9775,7 +9863,7 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
             ESP_LOGW("LORA", "UPLINK Pyro continuity test CH%u refused: FC rail"
                              " off (queued arm pulse would deliver at power-on)", ch);
         } else {
-            setPendingCommandWithConfig(PYRO_CONT_TEST, PYRO_CONT_TEST, &ch, 1);
+            setPendingCommandWithConfig(PYRO_CONT_TEST, PYRO_CONT_TEST, &ch, 1, age_ms);
             ESP_LOGI("LORA", "UPLINK Pyro continuity test CH%u", ch);
         }
     }
@@ -9818,7 +9906,7 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         } else {
             last_fire_uplink_ch = ch;
             last_fire_uplink_ms = millis();
-            setPendingCommandWithConfig(PYRO_FIRE_TEST, PYRO_FIRE_TEST, &ch, 1);
+            setPendingCommandWithConfig(PYRO_FIRE_TEST, PYRO_FIRE_TEST, &ch, 1, age_ms);
             ESP_LOGI("LORA", "UPLINK Pyro test fire CH%u", ch);
         }
     }
@@ -10341,6 +10429,14 @@ static void serviceLoRaUplink()
 
     lora_comms.service();  // Complete any pending TX (auto-enters RX after TX)
 
+    // How long the frame read below can have waited: no longer than since the
+    // inbox was last seen empty. Asked on every pass, right after service() has
+    // emptied the modem's UART and before the early returns.
+    static PyroTestAgePolicy::LastClear uplink_inbox;
+    const uint32_t inbox_ms = millis();
+    if (!lora_comms.rxWaiting()) uplink_inbox.mark(inbox_ms);
+    const uint32_t uplink_age_ms = uplink_inbox.ageMs(inbox_ms);
+
     // Watchdog BEFORE the canSend() gate. Below it, the watchdog only ran in
     // the state where it has nothing to do: a stuck TX means canSend() is
     // false, which returned out of this function right here — so the one
@@ -10431,7 +10527,7 @@ static void serviceLoRaUplink()
                     // Read before the command runs: a cmd 10 retunes the radio.
                     const bool heard_on_visit = rendezvousVisiting();
                     logUplinkRx(ls, cmd, LORA_UL_ACCEPTED);
-                    processUplinkCommand(cmd, &rx_buf[6], payload_len, pkt_rid);
+                    processUplinkCommand(cmd, &rx_buf[6], payload_len, pkt_rid, uplink_age_ms);
                     lora_uplink_rx_count++;
                     last_uplink_rx_ms = millis();
                     if (hop_active_) hop_session_uplink_count++;
@@ -14625,6 +14721,10 @@ static void loop_oc()
         }
     }
 
+    // A pyro test the FC has not come for goes on time, every pass, even when
+    // no poll comes.
+    retireStalePyroTests();
+
     // Arm consent (arm_consent_policy.h), every pass: the flight hold follows
     // the FC's reported state within one pass, and a fire-test window closes
     // on time. Outside the pwr_pin_on gate so consent can drop whatever the
@@ -16809,8 +16909,16 @@ static void loop_oc()
             const uint8_t* payload = ble_app.getCommandPayload();
             const size_t plen = ble_app.getCommandPayloadLength();
             uint8_t ch = (plen >= 1) ? payload[0] : 0;
+            const uint32_t age_ms = ble_app.getCommandAgeMs();
             if (ch < 1 || ch > 4) {
                 ESP_LOGW("BLE", "Pyro continuity test: invalid channel %u", ch);
+            } else if (PyroTestAgePolicy::refuseOnArrival(35, age_ms)) {
+                // It sat in the Bluetooth ring while this loop was busy, most
+                // likely streaming a file to the phone. The test arms the
+                // channel, and the operator meant then, not now.
+                ble_app.sendPyroTestRefusal(35, ch, PyroTestAgePolicy::kRefusalTooOld);
+                ESP_LOGW("BLE", "Pyro continuity test CH%u refused: it waited %lu ms (limit %lu)", ch,
+                         (unsigned long)age_ms, (unsigned long)PyroTestAgePolicy::kMaxAgeMs);
             } else if (inflightHold().refuse) {
                 // #1147 item 9: the LoRa twin of this command refuses while
                 // INFLIGHT; the BLE half never inherited the rule. Reachable
@@ -16829,7 +16937,7 @@ static void loop_oc()
                 ESP_LOGW("BLE", "Pyro continuity test CH%u refused: FC rail off"
                                 " (queued arm pulse would deliver at power-on)", ch);
             } else {
-                setPendingCommandWithConfig(PYRO_CONT_TEST, PYRO_CONT_TEST, &ch, 1);
+                setPendingCommandWithConfig(PYRO_CONT_TEST, PYRO_CONT_TEST, &ch, 1, age_ms);
                 ESP_LOGI("BLE", "Pyro continuity test CH%u", ch);
             }
         }
@@ -16839,8 +16947,16 @@ static void loop_oc()
             const uint8_t* payload = ble_app.getCommandPayload();
             const size_t plen = ble_app.getCommandPayloadLength();
             uint8_t ch = (plen >= 1) ? payload[0] : 0;
+            const uint32_t age_ms = ble_app.getCommandAgeMs();
             if (ch < 1 || ch > 4) {
                 ESP_LOGW("BLE", "Pyro test fire: invalid channel %u", ch);
+            } else if (PyroTestAgePolicy::refuseOnArrival(36, age_ms)) {
+                // It sat in the Bluetooth ring while this loop was busy, most
+                // likely streaming a file to the phone. That countdown is long
+                // over, and somebody may be at the rocket by now.
+                ble_app.sendPyroTestRefusal(36, ch, PyroTestAgePolicy::kRefusalTooOld);
+                ESP_LOGW("BLE", "Pyro test fire CH%u refused: it waited %lu ms (limit %lu)", ch,
+                         (unsigned long)age_ms, (unsigned long)PyroTestAgePolicy::kMaxAgeMs);
             } else if (inflightHold().refuse) {
                 // #1147 item 9: the LoRa twin of this command refuses while
                 // INFLIGHT; the BLE half never inherited the rule. Reachable
@@ -16867,7 +16983,7 @@ static void loop_oc()
                 ESP_LOGW("BLE", "Pyro test fire CH%u refused: pack over %.1f V, 2S only",
                          ch, (double)PackOvervoltage::kOverV);
             } else {
-                setPendingCommandWithConfig(PYRO_FIRE_TEST, PYRO_FIRE_TEST, &ch, 1);
+                setPendingCommandWithConfig(PYRO_FIRE_TEST, PYRO_FIRE_TEST, &ch, 1, age_ms);
                 ESP_LOGI("BLE", "Pyro test fire CH%u", ch);
             }
         }

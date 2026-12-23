@@ -7,6 +7,10 @@
 // retired from both; everything else (a config sync queued across power-on)
 // keeps its place and order.
 //
+// The queue also outlives the moment a pyro test was meant for: it moves only
+// on FC polls, so a test fire waits in it while the FC hangs. A pyro test that
+// is too old (PyroTestAgePolicy.h) is retired from both without a boot.
+//
 // The ring compaction is the policy, so these drive the real template with a
 // stand-in QueuedCommand, including the wrap-around cases.
 
@@ -28,6 +32,7 @@ struct Entry
     uint8_t cfg_type;
     uint8_t cfg_len;
     uint8_t cfg[4];
+    uint32_t arrived_ms = 0;
 };
 
 constexpr size_t kDepth = 8;
@@ -40,6 +45,12 @@ Entry cmdOnly(uint8_t cmd)
 Entry withChannel(uint8_t cmd, uint8_t ch)
 {
     return Entry{cmd, cmd, 1, {ch, 0, 0, 0}};
+}
+
+Entry arrivedAt(Entry e, uint32_t ms)
+{
+    e.arrived_ms = ms;
+    return e;
 }
 
 // Fill ring[head..] FIFO-style, wrapping, the way setPendingCommandWithConfig
@@ -178,6 +189,85 @@ TEST(CmdQueueSessionPolicy, RecordCapIsHonouredButTheCountIsNot)
     EXPECT_EQ(cmdQueueRetireOneShots(ring, 0, count, nullptr, 0), 1u);
     EXPECT_EQ(count, 1u);
     EXPECT_EQ(ring[0].cmd, SERVO_CONFIG_PENDING);
+}
+
+// ---- a pyro test the FC did not take in time -------------------------------
+
+TEST(CmdQueueStalePyroTests, AFireTheHungFcNeverCameForIsRetired)
+{
+    // The operator taps FIRE at 10.000 s. The FC has just stopped polling.
+    Entry ring[kDepth] = {};
+    size_t count = load(ring, 0, {arrivedAt(withChannel(PYRO_FIRE_TEST, 2), 10000)});
+    CmdQueueRetired out[kDepth];
+    // At the limit it may still be served ...
+    EXPECT_EQ(cmdQueueRetireStalePyroTests(ring, 0, count, 10000 + PyroTestAgePolicy::kMaxAgeMs,
+                                           out, kDepth), 0u);
+    EXPECT_EQ(count, 1u);
+    // ... and a millisecond later it is gone, long before the FC is back.
+    EXPECT_EQ(cmdQueueRetireStalePyroTests(ring, 0, count, 10001 + PyroTestAgePolicy::kMaxAgeMs,
+                                           out, kDepth), 1u);
+    EXPECT_EQ(count, 0u);
+    EXPECT_EQ(out[0].cmd, PYRO_FIRE_TEST);
+    EXPECT_EQ(out[0].sel, 2u);
+}
+
+TEST(CmdQueueStalePyroTests, OnlyTheOldOnesGoAndTheRestKeepsItsOrder)
+{
+    // A profile sync that has waited for minutes stays, and so does a one-shot
+    // that is not a pyro test. A pyro test that has just come in stays too.
+    Entry ring[kDepth] = {};
+    size_t count = load(ring, 0, {arrivedAt(withChannel(PYRO_FIRE_TEST, 1), 1000),
+                                  arrivedAt(withChannel(PYRO_CONT_TEST, 3), 1000),
+                                  arrivedAt(withChannel(PYRO_CONT_TEST, 4), 99000),
+                                  arrivedAt(cmdOnly(SERVO_CONFIG_PENDING), 500),
+                                  arrivedAt(cmdOnly(SERVO_TEST_PENDING), 500),
+                                  arrivedAt(cmdOnly(PID_CONFIG_PENDING), 600)});
+    CmdQueueRetired out[kDepth];
+    EXPECT_EQ(cmdQueueRetireStalePyroTests(ring, 0, count, 100000, out, kDepth), 2u);
+    EXPECT_EQ(count, 4u);
+    EXPECT_EQ(cmdsInOrder(ring, 0, count),
+              (std::vector<uint8_t>{PYRO_CONT_TEST, SERVO_CONFIG_PENDING, SERVO_TEST_PENDING,
+                                    PID_CONFIG_PENDING}));
+    EXPECT_EQ(ring[0].cfg[0], 4u);
+    EXPECT_EQ(ring[0].arrived_ms, 99000u) << "the stamp moves with its entry";
+    EXPECT_EQ(out[0].cmd, PYRO_FIRE_TEST);
+    EXPECT_EQ(out[1].cmd, PYRO_CONT_TEST);
+    EXPECT_EQ(out[1].sel, 3u);
+}
+
+TEST(CmdQueueStalePyroTests, FourContinuityTestsInARowAllGetTheirTurn)
+{
+    // Tapped within a second; the FC takes one a second. The last is served
+    // about 4.5 s after its tap, past the limit of a fire.
+    Entry ring[kDepth] = {};
+    size_t head = 0;
+    size_t count = load(ring, head, {arrivedAt(withChannel(PYRO_CONT_TEST, 1), 1000),
+                                     arrivedAt(withChannel(PYRO_CONT_TEST, 2), 1300),
+                                     arrivedAt(withChannel(PYRO_CONT_TEST, 3), 1600),
+                                     arrivedAt(withChannel(PYRO_CONT_TEST, 4), 1900)});
+    for (uint32_t now = 2000; count > 0; now += 1100)
+    {
+        ASSERT_EQ(cmdQueueRetireStalePyroTests(ring, head, count, now, nullptr, 0), 0u) << now;
+        head = (head + 1) % kDepth;   // served
+        count--;
+    }
+}
+
+TEST(CmdQueueStalePyroTests, WorksAcrossTheRingWrapAndTheClockWrap)
+{
+    // millis() starts over between the arrivals and now.
+    const uint32_t before_wrap = 0xFFFFFFFFu - 500u;
+    Entry ring[kDepth] = {};
+    const size_t head = kDepth - 1;   // slots 7, 0, 1
+    size_t count = load(ring, head, {arrivedAt(withChannel(PYRO_FIRE_TEST, 1), before_wrap),
+                                     arrivedAt(cmdOnly(PID_CONFIG_PENDING), before_wrap),
+                                     arrivedAt(withChannel(PYRO_FIRE_TEST, 2), 1400)});
+    EXPECT_EQ(cmdQueueRetireStalePyroTests(ring, head, count, 1000 + 400, nullptr, 0), 0u)
+        << "1.9 s old is not too old";
+    EXPECT_EQ(cmdQueueRetireStalePyroTests(ring, head, count, 1600, nullptr, 0), 1u);
+    EXPECT_EQ(cmdsInOrder(ring, head, count),
+              (std::vector<uint8_t>{PID_CONFIG_PENDING, PYRO_FIRE_TEST}));
+    EXPECT_EQ(ring[(head + 1) % kDepth].cfg[0], 2u);
 }
 
 }  // namespace

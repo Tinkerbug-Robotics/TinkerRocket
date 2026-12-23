@@ -1,0 +1,115 @@
+"""A pyro continuity test or test fire that waited too long is refused, wherever it waited.
+
+The out computer's loop takes no command while it streams a flight file, so a test fire sent meanwhile used to run
+when the file was over. The rules are in PyroTestAgePolicy.h, BleCommandRing.h and cmd_queue_session_policy.h,
+host-tested in tests_cpp/. The boards' main.cpp files are not host-built, so this reads them for the calls.
+"""
+import os
+import re
+
+ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+IDF = os.path.join(ROOT, "tinkerrocket-idf")
+
+
+def code(*path):
+    with open(os.path.join(IDF, *path)) as fh:
+        text = fh.read()
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    text = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+    text = re.sub(r"\s+", " ", text)
+    return re.sub(r"\s+\)", ")", re.sub(r"\(\s+", "(", text))
+
+
+OC = code("projects", "out_computer", "main", "main.cpp")
+BLE = code("components", "TR_BLE_To_APP", "TR_BLE_To_APP.cpp")
+
+
+def between(text, start, end):
+    i = text.index(start)
+    return text[i:text.index(end, i + len(start))]
+
+
+# ---- the out computer: Bluetooth ----
+
+
+def test_a_command_is_stamped_when_it_arrives_not_when_it_is_taken():
+    write = between(BLE, "void TR_BLE_To_APP::onCommandWrite(", "cmd_ring_.push(")
+    assert "entry.arrived_ms = millis();" in write
+
+
+def test_the_out_computer_refuses_an_old_test_before_anything_else():
+    for cmd, end in ((35, "else if (ble_cmd == 36)"), (36, "else if (ble_cmd == 40)")):
+        handler = between(OC, f"else if (ble_cmd == {cmd})", end)
+        age = handler.index("const uint32_t age_ms = ble_app.getCommandAgeMs();")
+        refuse = handler.index(f"else if (PyroTestAgePolicy::refuseOnArrival({cmd}, age_ms)) {{")
+        answer = handler.index(f"ble_app.sendPyroTestRefusal({cmd}, ch, PyroTestAgePolicy::kRefusalTooOld);")
+        assert age < refuse < answer
+        assert answer < handler.index("inflightHold().refuse") < handler.index("setPendingCommandWithConfig(")
+
+
+def test_every_pyro_test_enters_the_queue_with_the_time_it_has_waited():
+    calls = re.findall(r"setPendingCommandWithConfig\(PYRO_(?:FIRE|CONT)_TEST,[^;]*;", OC)
+    assert len(calls) == 4   # Bluetooth and LoRa, two commands each
+    for call in calls:
+        assert call.endswith("&ch, 1, age_ms);"), call
+
+
+# ---- the out computer: the queue for the flight computer ----
+
+
+def test_the_queue_keeps_the_arrival_time():
+    enqueue = between(OC, "static void setPendingCommandWithConfig(", "static void setPendingCommand(uint8_t cmd)")
+    assert "entry.arrived_ms = millis() - age_ms;" in enqueue
+    assert "q.arrived_ms = entry.arrived_ms;" in enqueue   # a repeated tap takes the queued one's place
+    serve = between(OC, "static void queueOutStatusResponse(bool ready) {", "const uint8_t cmd = pending_out_command;")
+    assert "serving_arrived_ms = q.arrived_ms;" in serve
+
+
+def test_an_old_test_is_retired_before_every_answer_and_on_every_pass():
+    serve = between(OC, "static void queueOutStatusResponse(bool ready) {", "const uint8_t cmd = pending_out_command;")
+    assert serve.index("retireStalePyroTests();") < serve.index("if (pending_out_command == 0U)")
+    loop = OC[OC.index("static void loop_oc() {"):]
+    assert loop.index("retireStalePyroTests();") < loop.index("if (pwr_pin_on) {")
+
+
+def test_the_clock_is_read_inside_the_lock():
+    # An entry another task queued between the two would be newer than now, and look 49 days old.
+    retire = between(OC, "static void retireStalePyroTests() {", "static bool camera_recording_requested")
+    lock = retire.index("portENTER_CRITICAL(&cmd_queue_mux);")
+    clock = retire.index("const uint32_t now_ms = millis();")
+    unlock = retire.index("portEXIT_CRITICAL(&cmd_queue_mux);")
+    assert lock < clock < retire.index("PyroTestAgePolicy::refuseInFcQueue(pending_out_command, "
+                                       "now_ms - serving_arrived_ms)") < unlock
+    assert clock < retire.index("cmdQueueRetireStalePyroTests(") < unlock
+    # Nothing slow, and no Bluetooth, under the lock.
+    assert "ESP_LOG" not in retire[lock:unlock] and "refuseOldPyroTest" not in retire[lock:unlock]
+
+
+def test_the_app_hears_of_a_test_the_flight_computer_never_got():
+    refuse = between(OC, "static void refuseOldPyroTest(", "static void retireStalePyroTests() {")
+    assert ("ble_app.sendPyroTestRefusal(PyroTestAgePolicy::bleCmdOf(test.cmd), test.sel, "
+            "PyroTestAgePolicy::kRefusalTooOld);") in refuse
+    # Not of one that was staged: the flight computer may have run it.
+    retire = between(OC, "static void retireStalePyroTests() {", "static bool camera_recording_requested")
+    staged = between(retire, "if (serving.cmd != 0U && serving_staged > 0U) {", "}")
+    assert "refuseOldPyroTest" not in staged
+
+
+# ---- the out computer: LoRa ----
+
+
+def test_the_rocket_knows_how_long_an_uplink_can_have_waited():
+    service = between(OC, "static void serviceLoRaUplink() {", "lora_comms.readPacket(")
+    drain = service.index("lora_comms.service();")
+    mark = service.index("if (!lora_comms.rxWaiting()) uplink_inbox.mark(inbox_ms);")
+    age = service.index("const uint32_t uplink_age_ms = uplink_inbox.ageMs(inbox_ms);")
+    # After the modem's UART is emptied into the inbox, and before any early return.
+    assert drain < mark < age < service.index("if (!lora_comms.canSend()) return;")
+
+
+def test_the_rocket_refuses_an_old_uplink_before_it_opens_the_duplicate_window():
+    uplink = OC[OC.index("static void processUplinkCommand("):]
+    gate = uplink.index("if (PyroTestAgePolicy::refuseOnArrival(cmd, age_ms)) {")
+    assert uplink[gate:].split("}", 1)[0].rstrip().endswith("return;")
+    assert gate < uplink.index("if (cmd == 1)")
+    assert gate < uplink.index("last_fire_uplink_ms = millis();")

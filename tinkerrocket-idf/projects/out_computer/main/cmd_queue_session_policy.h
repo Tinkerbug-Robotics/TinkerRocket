@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "PyroTestAgePolicy.h"
 #include "RocketComputerTypes.h"
 
 // #1105: retire one-shot actuating commands at an FC session boundary.
@@ -26,6 +27,12 @@
 // only writer — so the first poll of the new session is served from a clean
 // slot. The FC refuses such a command independently (oc_cmd_session_gate.h),
 // which covers the case where every boot frame was missed.
+//
+// A pyro test is retired without a boot, too, once it is old
+// (PyroTestAgePolicy.h). The queue moves only on FC polls, and the FC stops
+// polling when it hangs or while a launch detector counts, and the OC stops
+// answering while it streams a file. A test fire that waited through that used
+// to be delivered at the first poll afterwards.
 //
 // Pure: the ring compaction below is the whole policy, templated on the entry
 // type so the host suite can drive it with a stand-in QueuedCommand and cover
@@ -52,21 +59,21 @@ inline bool cmdIsFrontPriority(uint8_t cmd)
     return cmd == PYRO_FIRE_TEST || cmd == PYRO_CONT_TEST;
 }
 
-// Drop every one-shot actuating entry from the FIFO ring [head, head+count)
-// mod N, preserving the order of the survivors; head is unchanged, count is
-// updated. Entry must expose `cmd`, `cfg_len` and `cfg[]` (QueuedCommand does).
-// Up to `out_cap` retired entries are recorded in `out`; the return value is
-// the total retired, which can exceed out_cap. The caller owns the locking.
-template <typename Entry, size_t N>
-inline size_t cmdQueueRetireOneShots(Entry (&ring)[N], size_t head, size_t& count,
-                                     CmdQueueRetired* out, size_t out_cap)
+// Drop every entry `retire` picks from the FIFO ring [head, head+count) mod N,
+// preserving the order of the survivors; head is unchanged, count is updated.
+// Entry must expose `cmd`, `cfg_len` and `cfg[]` (QueuedCommand does). Up to
+// `out_cap` retired entries are recorded in `out`; the return value is the
+// total retired, which can exceed out_cap. The caller owns the locking.
+template <typename Entry, size_t N, typename Retire>
+inline size_t cmdQueueRetireIf(Entry (&ring)[N], size_t head, size_t& count, Retire retire,
+                               CmdQueueRetired* out, size_t out_cap)
 {
     size_t kept = 0;
     size_t retired = 0;
     for (size_t i = 0; i < count; i++)
     {
         const size_t src = (head + i) % N;
-        if (cmdIsOneShotActuating(ring[src].cmd))
+        if (retire(ring[src]))
         {
             if (out != nullptr && retired < out_cap)
             {
@@ -85,4 +92,28 @@ inline size_t cmdQueueRetireOneShots(Entry (&ring)[N], size_t head, size_t& coun
     }
     count = kept;
     return retired;
+}
+
+// The FC booted: every one-shot actuating entry goes.
+template <typename Entry, size_t N>
+inline size_t cmdQueueRetireOneShots(Entry (&ring)[N], size_t head, size_t& count,
+                                     CmdQueueRetired* out, size_t out_cap)
+{
+    return cmdQueueRetireIf(ring, head, count,
+                            [](const Entry& e) { return cmdIsOneShotActuating(e.cmd); },
+                            out, out_cap);
+}
+
+// Every pyro test the FC did not take in time goes. Entry must also expose
+// `arrived_ms`, millis() when the command reached this board. now_ms must not
+// be older than any entry's stamp, or a new command would look ancient.
+template <typename Entry, size_t N>
+inline size_t cmdQueueRetireStalePyroTests(Entry (&ring)[N], size_t head, size_t& count,
+                                           uint32_t now_ms, CmdQueueRetired* out, size_t out_cap)
+{
+    return cmdQueueRetireIf(ring, head, count,
+                            [now_ms](const Entry& e) {
+                                return PyroTestAgePolicy::refuseInFcQueue(e.cmd, now_ms - e.arrived_ms);
+                            },
+                            out, out_cap);
 }

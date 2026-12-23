@@ -81,6 +81,13 @@ public:
     // to its own loop time on 0.
     virtual uint32_t lastRxDoneMs() const { return 0; }
 
+    // A received frame may be waiting for readPacket(). When in doubt true: the
+    // out computer reads "false" as "whatever comes now is new", and refuses a
+    // pyro test that may have waited (PyroTestAgePolicy.h). Call it after
+    // service(). readPacket() returning false does not say the same: it also
+    // does for a frame it drops, with others behind it. Answers locally.
+    virtual bool rxWaiting() const = 0;
+
     // ---- Spectrum scan (pre-launch collision avoidance; BS caller, #414) --
     // Mirrors the TR_LoRa_Comms scan surface exactly (same call-site-audit
     // rule as above — this is the set the BS application uses). Contract:

@@ -27,13 +27,13 @@ BS = code(BS_MAIN)
 
 def test_the_rocket_refuses_a_pyro_test_not_addressed_to_it():
     start = OC.index("static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t payload_len, "
-                     "uint8_t target_rid) {")
+                     "uint8_t target_rid, uint32_t age_ms) {")
     body = OC[start:]
     gate = body.index("if (UplinkAddressPolicy::refuseOnRocket(cmd, target_rid, rocket_id)) {")
     assert body[gate:].split("}", 1)[0].rstrip().endswith("return;")
     assert gate < body.index("if (cmd == 1)")
     assert gate < body.index("else if (cmd == 35 && payload_len >= 1)")
-    assert "processUplinkCommand(cmd, &rx_buf[6], payload_len, pkt_rid);" in OC
+    assert "processUplinkCommand(cmd, &rx_buf[6], payload_len, pkt_rid, uplink_age_ms);" in OC
 
 
 def test_the_base_station_never_relays_a_pyro_test_to_every_rocket():
