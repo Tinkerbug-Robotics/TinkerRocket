@@ -2021,7 +2021,8 @@ public class DeviceSession(
      * `sendPyroContTest`): relayed in the cmd-50 envelope to the FOCUSED
      * rocket. Never broadcast — a pyro command must name its rocket — and
      * refused, with no TESTING window, when that rocket ID looks like two
-     * rockets: both would act on it.
+     * rockets: both would act on it.  On a direct link it is refused the same
+     * way while [pyroPathBlock] says that it would wait there.
      */
     public fun sendPyroContTest(channel: Int) {
         sessionScope.launch {
@@ -2030,6 +2031,7 @@ public class DeviceSession(
                 if (isDuplicateIdSuspected(rid)) return@launch
                 Commands.relayToRocket(rid, Commands.pyroContTest(channel))
             } else {
+                if (pyroPathBlock() != null) return@launch
                 Commands.pyroContTest(channel)
             }
             val window = if (isBaseStation) CONT_TEST_PENDING_WINDOW_RELAY_MS
@@ -2041,8 +2043,20 @@ public class DeviceSession(
     }
 
     /**
+     * Why no pyro command may go out on a direct link now, or null (iOS
+     * `pyroPathBlock`). From the last frame's own time at every call.
+     */
+    public fun pyroPathBlock(nowMs: Long = clock()): PyroPathBlock? = pyroPathBlockOf(
+        connected = _isConnected.value,
+        relay = isBaseStation,
+        downloading = _downloadState.value.active,
+        telemetryAgeMs = lastTelemetryAtMs?.let { nowMs - it },
+    )
+
+    /**
      * True when a pyro command sent right now will actually go out (iOS
-     * `pyroCommandPathReady`). Direct link: connected. Base-station link:
+     * `pyroCommandPathReady`). Direct link: connected, and nothing in
+     * [pyroPathBlock], or the command would wait there. Base-station link:
      * connected AND a focused rocket heard live within
      * [RELAY_STALE_THRESHOLD_MS] — a base station that has not heard the
      * rocket would queue a blind uplink into silence (no ACK, #285) — AND that
@@ -2053,7 +2067,7 @@ public class DeviceSession(
      */
     public fun pyroCommandPathReady(nowMs: Long = clock()): Boolean {
         if (!_isConnected.value) return false
-        if (!isBaseStation) return true
+        if (!isBaseStation) return pyroPathBlock(nowMs) == null
         val focus = _focusRocketId.value ?: return false
         val remote = _remoteRockets.value.firstOrNull { it.rocketId == focus } ?: return false
         if (remote.duplicateIdSuspected(nowMs)) return false
@@ -2076,6 +2090,7 @@ public class DeviceSession(
                 if (isDuplicateIdSuspected(rid)) return@launch
                 Commands.relayToRocket(rid, Commands.pyroFire(channel))
             } else {
+                if (pyroPathBlock() != null) return@launch
                 Commands.pyroFire(channel)
             }
             writeCommand(frame)
@@ -2647,7 +2662,8 @@ public data class DeviceIdentity(
 /**
  * A pyro test the out computer refused (0xCE, iOS `PyroTestRefusal`): [cmd] 35
  * continuity or 36 fire, [channel] 1..4, [reason] 1 = FC rail off, 2 =
- * INFLIGHT, 3 = pack overvoltage (fire only); [atMs] is the session-clock
+ * INFLIGHT, 3 = pack overvoltage (fire only), 4 = it waited too long on the
+ * board (a base station sends this one too); [atMs] is the session-clock
  * arrival time.
  */
 public data class PyroTestRefusal(
@@ -2668,6 +2684,8 @@ public fun pyroFireRefusalText(reason: Int): String = when (reason) {
     1 -> "Rocket refused the fire — power is off"
     2 -> "Rocket refused the fire — it is in flight"
     3 -> "Rocket refused the fire — battery voltage too high"
+    // Not "Rocket": the base station refuses a relayed one the same way.
+    4 -> "Fire refused — the command waited too long"
     else -> "Rocket refused the fire — reason $reason"
 }
 

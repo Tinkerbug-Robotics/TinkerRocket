@@ -53,11 +53,13 @@ import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.PyroPathBlock
 import com.tinkerbug.tinkerrocket.session.PyroTestFire
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.FireBlock
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Phase
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Verdict
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Video
+import com.tinkerbug.tinkerrocket.session.pyroPathBlockFlow
 import kotlinx.coroutines.delay
 
 /** The dashboard tool route that opens the test fire for [channel]. */
@@ -149,9 +151,11 @@ internal fun PyroTestFireScreen(session: DeviceSession, channel: Int, onClose: (
     val relay = session.isBaseStation
     val focus by session.focusRocketId.collectAsState()
     val dataStatus by session.effectiveDataStatus.collectAsState()
+    val path by remember(session) { session.pyroPathBlockFlow() }
+        .collectAsState(initial = session.pyroPathBlock())
     // The shared-ID check reads the relayed roster, which moves with the frames.
     val block = PyroTestFire.fireBlockOf(
-        connected, relay, telemetry.pwrPinOn, session.focusedRocketIdShared(),
+        connected, relay, telemetry.pwrPinOn, session.focusedRocketIdShared(), path,
     )
     val verdict = test.verdict(testing, connected, dataStatus, focus, continuity)
 
@@ -416,6 +420,12 @@ private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block:
                     onClick = { test.fire() },
                 )
                 when (block) {
+                    FireBlock.SENDING_FILE, FireBlock.NO_TELEMETRY -> Text(
+                        if (block == FireBlock.SENDING_FILE) PyroPathBlock.SENDING_FILE.text
+                        else PyroPathBlock.NO_TELEMETRY.text,
+                        color = tr.statusWarn,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                     FireBlock.RAIL_OFF -> Text(
                         "Rocket power is off",
                         color = tr.statusWarn,

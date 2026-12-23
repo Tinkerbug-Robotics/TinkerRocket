@@ -23,7 +23,9 @@ import kotlinx.coroutines.launch
  * every guard still holds, re-checked at that instant:
  * - the command path is ready ([DeviceSession.pyroCommandPathReady]): on a
  *   base-station link, the followed rocket was heard live within 3 s and no
- *   second rocket shares its ID;
+ *   second rocket shares its ID; on a direct link, the rocket is not sending a
+ *   file and was heard within 3 s ([PyroPathBlock]), since a fire would wait
+ *   there and go off later;
  * - on a base-station link, it still follows the rocket this test was opened
  *   for: the #1052 heal can re-pin the focus to another rocket on the air;
  * - on a direct link, the flight computer's rail is on: the out computer
@@ -103,7 +105,7 @@ public class PyroTestFire(
     }
 
     /** Why FIRE is disabled, or null when it is not. */
-    public enum class FireBlock { NOT_CONNECTED, RAIL_OFF, ID_SHARED }
+    public enum class FireBlock { NOT_CONNECTED, SENDING_FILE, NO_TELEMETRY, RAIL_OFF, ID_SHARED }
 
     /** The stand-back answer after a fire over LoRa. */
     public enum class Verdict {
@@ -157,6 +159,7 @@ public class PyroTestFire(
         relay = session.isBaseStation,
         powerPinOn = session.telemetry.value.pwrPinOn,
         idShared = session.focusedRocketIdShared(),
+        path = session.pyroPathBlock(),
     )
 
     /** Start the countdown.  Does nothing while blocked or already running. */
@@ -262,10 +265,7 @@ public class PyroTestFire(
     private fun fireNow(): Boolean {
         val relay = session.isBaseStation
         if (!session.pyroCommandPathReady()) {
-            stopShort(
-                if (relay) "Rocket LoRa link not ready — no fire command sent"
-                else "Link lost before fire — no fire command sent",
-            )
+            stopShort(pathNotReadyText())
             return false
         }
         if (relay && session.focusRocketId.value != latchedTargetRid) {
@@ -284,6 +284,14 @@ public class PyroTestFire(
         return true
     }
 
+    /**
+     * Why no fire went out at T-0 when [DeviceSession.pyroCommandPathReady]
+     * said no.  iOS twin: `PyroTestView.pathNotReadyText`; the same texts.
+     */
+    private fun pathNotReadyText(): String = session.pyroPathBlock()?.noFireText
+        ?: if (session.isBaseStation) "Rocket LoRa link not ready — no fire command sent"
+        else "Link lost before fire — no fire command sent"
+
     private fun stopShort(error: String) {
         ticker = null
         stopLoggingIfStarted()
@@ -295,12 +303,18 @@ public class PyroTestFire(
      * The out computer refused this channel's fire. The guards catch a rail
      * that is off, but not every reason is one the phone can see first (a pack
      * too high for the board), so abort through SAFE and say why.
+     *
+     * A board that was busy says so late, after the post-fire window: that run
+     * is over, but its fire never happened, so it gets the reason too.
      */
     private fun onRefusal(refusal: PyroTestRefusal) {
-        val phase = _state.value.phase
         if (refusal.cmd != 36 || refusal.channel != channel) return
-        if (phase != Phase.COUNTDOWN && phase != Phase.AFTER_FIRE) return
-        safe()
+        val s = _state.value
+        when (s.phase) {
+            Phase.COUNTDOWN, Phase.AFTER_FIRE -> safe()
+            Phase.DONE -> if (!s.fired) return
+            Phase.IDLE -> return
+        }
         _state.update { it.copy(error = pyroFireRefusalText(refusal.reason)) }
     }
 
@@ -363,14 +377,21 @@ public class PyroTestFire(
         /** How long after the fire before the re-test. */
         public const val AFTER_FIRE_S: Int = 5
 
-        /** iOS `canFire`, inverted: why FIRE is disabled, or null. */
+        /**
+         * iOS `canFire`, inverted: why FIRE is disabled, or null.  [path] is
+         * [DeviceSession.pyroPathBlock]; it comes before the rail, which is as
+         * old as the last frame.
+         */
         public fun fireBlockOf(
             connected: Boolean,
             relay: Boolean,
             powerPinOn: Boolean,
             idShared: Boolean,
+            path: PyroPathBlock?,
         ): FireBlock? = when {
             !connected -> FireBlock.NOT_CONNECTED
+            path == PyroPathBlock.SENDING_FILE -> FireBlock.SENDING_FILE
+            path == PyroPathBlock.NO_TELEMETRY -> FireBlock.NO_TELEMETRY
             // A base station has no rail signal: the relay never carries it.
             !relay && !powerPinOn -> FireBlock.RAIL_OFF
             idShared -> FireBlock.ID_SHARED
