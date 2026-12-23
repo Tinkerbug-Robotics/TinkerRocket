@@ -31,7 +31,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
 
     // Auto steps — verified from telemetry / app state, never hand-checked.
     case connected                    // rocket powered on & telemetry flowing
-    case settingsSynced               // profile reconciled with the rocket (#915)
+    case settingsSynced               // the board has the rocket's settings (#915)
     case gnssFix                      // usable GNSS solution
     case loraRegion                   // a LoRa region in force, so the radio transmits (#2019)
     case cameraRecording              // camera reports recording
@@ -323,12 +323,13 @@ struct PreflightAutoContext {
     var isRelay: Bool = false
     var telemetry: TelemetryData = TelemetryData()
     var syncState: ActiveRocketSyncer.SyncState = .idle
+    /// The settings of the rocket whose checklist this is.
     var profile: RocketProfile? = nil
-    /// The flight computer's guidance on/off against the profile's.
+    /// The flight computer's guidance on/off against those settings'.
     var guidance: GuidanceStateCheck = .notApplicable
     /// Whether the rocket's board has a camera port (AppFeatures.camera). A
-    /// profile defaults to RunCam, so without this a Beetle, which has no
-    /// camera, would wait on "Not recording" forever.
+    /// rocket's settings default to RunCam, so without this a Beetle, which has
+    /// no camera, would wait on "Not recording" forever.
     var cameraAvailable: Bool = true
     /// The rocket's own settings have been read over the direct link.
     var rocketConfigRead: Bool = false
@@ -407,24 +408,15 @@ enum PreflightChecklist {
 
         case .settingsSynced:
             if ctx.isRelay { return .notApplicable("Needs a direct connection") }
-            // Read and adopted is not enough when the rocket will fly
-            // something else: a guidance send can be lost after the adopt,
-            // and the profile then shows a guidance the flight computer does
-            // not hold (GTV Blue, 2026-11-01).  Unverified does not block —
+            // Synced is not enough when the rocket will fly something else: a
+            // guidance send can be acknowledged and still not reach the flight
+            // computer (GTV Blue, 2026-11-01).  Unverified does not block —
             // older out computers never say — the header carries that line.
             if ctx.guidance.isMismatch, let line = ctx.guidance.message {
                 return .pending(line)
             }
-            switch ctx.syncState {
-            // #915: adopted means the app read the rocket's own settings and
-            // brought the profile into line — app and vehicle agree, which is
-            // exactly what this step asks.  The changed groups are surfaced
-            // as their own line, not as a blocked checklist item.
-            case .synced, .adopted:   return .satisfied
-            case .noProfile: return .pending("No active rocket selected")
-            case .failed(let reason): return .pending(reason)
-            default:         return .pending("Rocket settings not read yet")
-            }
+            if ctx.syncState == .synced { return .satisfied }
+            return .pending(ctx.syncState.text ?? "Rocket settings not read yet")
 
         case .gnssFix:
             guard ctx.hasTelemetry else { return .pending("Waiting for telemetry") }
@@ -501,8 +493,8 @@ enum PreflightChecklist {
         return PreflightProgress(done: done, total: items.count)
     }
 
-    /// Pyro channels (1–4) enabled in the profile — the set continuity and
-    /// arming are judged against.
+    /// Pyro channels (1–4) enabled in the rocket's settings — the set
+    /// continuity and arming are judged against.
     /// `PyroTriggerMode` — 0 = time after apogee, 1 = altitude on descent,
     /// 2/3 = time after launch/burnout (staging, air start: not deployments).
     private static let triggerAltitudeOnDescent: UInt8 = 1

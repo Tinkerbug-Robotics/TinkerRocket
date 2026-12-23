@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.LeBuffer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -13,7 +14,8 @@ import com.tinkerbug.tinkerrocket.protocol.HighGCalApply
 import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.SensorCalStatus
-import java.util.Locale
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 /**
  * Scripted [BleTransport] modeling an OC / BS peripheral for virtual-time
@@ -44,7 +46,12 @@ import java.util.Locale
  *    then and in every later cmd 20 answer;
  *  - with an [accelCal] board, cmds 76, 77 and 80 answer with its 0xD1
  *    frame as the flight computer does (#1629), the high-g part included
- *    unless it models an older flight or out computer.
+ *    unless it models an older flight or out computer;
+ *  - a command's write is acknowledged at once, or when a test lets it be
+ *    ([holdsAcknowledgementOf]), or never ([refusesWriteOf]).
+ *
+ * With [answersCommands] off it only records and acknowledges, and the test
+ * plays every report.
  *
  * Every reply has a per-op latency knob so tests can order events
  * deterministically under runTest virtual time.  All GATT ops are recorded
@@ -135,6 +142,32 @@ public class FakeFirmware(
     public var powerToggleReplyDelayMs: Long? = null
 
     /**
+     * false: this firmware answers nothing by itself.  Commands are recorded
+     * and acknowledged, and a test plays every report ([emitTelemetryJson]).
+     */
+    public var answersCommands: Boolean = true
+
+    /**
+     * Commands whose acknowledgement waits for [acknowledgeWrites]: recorded
+     * and answered as ever, but the write is not over until then.
+     */
+    public var holdsAcknowledgementOf: (ByteArray) -> Boolean = { false }
+    private val heldWrites = mutableListOf<CompletableDeferred<Unit>>()
+
+    /** Acknowledge the held writes up to the [n]th, counted from 1 since this firmware was made. */
+    public fun acknowledgeWrites(n: Int) {
+        heldWrites.take(n).forEach { it.complete(Unit) }
+    }
+
+    /** The [n]th held write fails, counted as by [acknowledgeWrites]. */
+    public fun failWrite(n: Int) {
+        heldWrites[n - 1].completeExceptionally(IllegalStateException("write not acknowledged"))
+    }
+
+    /** Commands the board never acknowledges: the write fails. */
+    public var refusesWriteOf: (ByteArray) -> Boolean = { false }
+
+    /**
      * true: a cmd 34 frame is taken as the rocket's pyro config (a shorter
      * one zero-filled, as the out computer does; none refused) and stated
      * back as the flight computer's: config_pyro, then config_pyro_lim, at
@@ -200,7 +233,9 @@ public class FakeFirmware(
         }
         if (char == TrCharacteristic.COMMAND && bytes.isNotEmpty()) {
             commandFrames += bytes.copyOf()
-            handleCommand(bytes[0].toInt() and 0xFF, bytes.copyOfRange(1, bytes.size))
+            if (refusesWriteOf(bytes)) throw IllegalStateException("write not acknowledged")
+            if (answersCommands) handleCommand(bytes[0].toInt() and 0xFF, bytes.copyOfRange(1, bytes.size))
+            if (holdsAcknowledgementOf(bytes)) CompletableDeferred<Unit>().also { heldWrites += it }.await()
         }
     }
 
@@ -785,7 +820,9 @@ public class FakeFirmware(
             val climb = FloatArray(4) { f.f32() }
             val untilTilt = IntArray(4) { f.u8() }
             val untilMaxMs = IntArray(4) { f.u16() }
-            fun fmt(v: Double, decimals: Int) = String.format(Locale.ROOT, "%.${decimals}f", v)
+            // The firmware's printf, which goes by the value's exact binary digits.
+            fun fmt(v: Float, decimals: Int) =
+                BigDecimal(v.toDouble()).setScale(decimals, RoundingMode.HALF_EVEN).toPlainString()
             val pyro = StringBuilder("{\"type\":\"config_pyro\"")
             val lim = StringBuilder("{\"type\":\"config_pyro_lim\"")
             var anyAscent = false
@@ -793,15 +830,15 @@ public class FakeFirmware(
                 val n = i + 1
                 val ascent = PyroTriggerRule.isAscent(mode[i])
                 pyro.append(",\"p${n}e\":${en[i]},\"p${n}m\":${mode[i]}")
-                pyro.append(",\"p${n}v\":${fmt(value[i].toDouble(), if (ascent) 2 else 1)}")
+                pyro.append(",\"p${n}v\":${fmt(value[i], if (ascent) 2 else 1)}")
                 if (!ascent) continue
                 anyAscent = true
                 pyro.append(",\"p${n}t\":${tilt[i]}")
                 val te = if (ever[i] != 0) ever[i] else tilt[i]
                 val h = if (height[i] != 0f) height[i] else PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M
                 val c = if (climb[i] != 0f) climb[i] else PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS
-                lim.append(",\"p${n}te\":$te,\"p${n}h\":${fmt(h.toDouble(), 1)},\"p${n}c\":${fmt(c.toDouble(), 1)}")
-                lim.append(",\"p${n}ut\":${untilTilt[i]},\"p${n}um\":${fmt(untilMaxMs[i] / 1000.0, 2)}")
+                lim.append(",\"p${n}te\":$te,\"p${n}h\":${fmt(h, 1)},\"p${n}c\":${fmt(c, 1)}")
+                lim.append(",\"p${n}ut\":${untilTilt[i]},\"p${n}um\":${fmt(untilMaxMs[i] * 0.001f, 2)}")
             }
             pyro.append(",\"src\":\"fc\",\"fnv\":true}")
             lim.append(",\"src\":\"fc\"}")

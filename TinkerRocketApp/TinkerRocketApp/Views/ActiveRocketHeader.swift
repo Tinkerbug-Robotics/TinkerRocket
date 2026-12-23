@@ -2,10 +2,11 @@
 //  ActiveRocketHeader.swift
 //  TinkerRocketApp
 //
-//  Top-of-dashboard summary of the active rocket profile (issue #132):
-//  name + a few key settings + the connect-time sync status.  Tapping it
-//  opens the rocket picker.  On a base-station connection it's read-only and
-//  reminds the user that settings are edited on the rocket.
+//  Top-of-dashboard summary of the rocket the connected board flies in (issue
+//  #132): name + a few key settings + the board's sync status.  Tapping it
+//  opens the rocket picker.  On a base-station connection it is of the active
+//  rocket, read-only, and reminds the user that settings are edited on the
+//  rocket.
 //
 
 import SwiftUI
@@ -16,7 +17,7 @@ struct ActiveRocketHeader: View {
     @EnvironmentObject var syncer: ActiveRocketSyncer
 
     var body: some View {
-        // On a base station the active rocket is read-only — the picker isn't
+        // On a base station the rocket is read-only — the picker isn't
         // reachable here (you change/manage rockets connected directly to a
         // rocket).  So the header navigates only for a direct rocket link.
         if device.isBaseStation {
@@ -27,13 +28,18 @@ struct ActiveRocketHeader: View {
         }
     }
 
+    /// A board connected directly says which one it is about a second after
+    /// it connects. Until then its rocket is not known.
+    private var isIdentified: Bool { device.isBaseStation || !device.unitID.isEmpty }
+
     private var card: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let settings = store.settings(onScreen: device)
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                // Always the rocket glyph (this header is about the active
-                // rocket profile), accent-tinted to read as tappable.
+                // Always the rocket glyph (this header is about the rocket),
+                // accent-tinted to read as tappable.
                 DeviceTypeIcon(type: .rocket, size: 20, tint: .custom(.accentColor))
-                Text(store.activeProfile?.name ?? "No rocket selected")
+                Text(isIdentified ? settings?.name ?? "No rocket selected" : "Identifying board\u{2026}")
                     .font(.headline)
                     .foregroundColor(.primary)
                 Spacer()
@@ -43,12 +49,12 @@ struct ActiveRocketHeader: View {
                 }
             }
 
-            if let p = store.activeProfile {
+            if let p = settings {
                 Text(keyline(p))
                     .font(.caption).foregroundColor(.secondary)
-                // The keyline is the profile; this is the flight computer's
-                // own word on guidance, when the two disagree or it has not
-                // given one (GuidanceStateCheck).
+                // The keyline is the rocket's settings; this is the flight
+                // computer's own word on guidance, when the two disagree or it
+                // has not given one (GuidanceStateCheck).
                 // Guidance flies the fins: no line for a board without them.
                 if device.features.finControl {
                     GuidanceStateLine(check: GuidanceStateCheck.evaluate(
@@ -56,7 +62,7 @@ struct ActiveRocketHeader: View {
                         isConnected: device.isConnected,
                         isBaseStation: device.isBaseStation))
                 }
-            } else if !device.isBaseStation {
+            } else if !device.isBaseStation && isIdentified {
                 Text("Tap to pick or create a rocket.")
                     .font(.caption).foregroundColor(.secondary)
             }
@@ -65,7 +71,7 @@ struct ActiveRocketHeader: View {
                 Text("Settings are edited on the rocket.")
                     .font(.caption2).foregroundColor(.secondary)
             } else {
-                SyncStatusRow(state: syncer.syncState)
+                SyncStatusRow(state: syncer.state(of: device))
             }
         }
         .padding()
@@ -90,15 +96,18 @@ struct ActiveRocketHeader: View {
         }
         let anyPyro = p.pyro1Enabled || p.pyro2Enabled || p.pyro3Enabled || p.pyro4Enabled
         parts.append(anyPyro ? "Pyro on" : "Pyro off")
-        parts.append(p.magCal == nil ? "Uncalibrated" : "Cal saved")
+        // The calibration is the board's, and a base station has none.
+        if !device.isBaseStation {
+            parts.append(store.calibrations(of: device.unitID).mag == nil ? "Uncalibrated" : "Cal saved")
+        }
         return parts.joined(separator: " \u{2022} ")
     }
 }
 
 /// One line saying whether the flight computer holds the guidance setting the
-/// profile shows: red when it will fly something else, orange when nothing
-/// from it confirms a guidance profile, nothing otherwise.  Shared by this
-/// header and Settings' Control Mode section.
+/// rocket's settings show: red when it will fly something else, orange when
+/// nothing from it confirms that guidance is on, nothing otherwise.  Shared by
+/// this header and Settings' Control Mode section.
 struct GuidanceStateLine: View {
     let check: GuidanceStateCheck
 

@@ -238,10 +238,10 @@ public object PyroTriggerRule {
      *  rocket would refuse the whole frame and keep what it holds. */
     public fun anyRefused(channels: List<PyroChannelConfig>): Boolean = firstRefused(channels) != null
 
-    /** The whole-profile push's status when it held the pyro config back. */
+    /** The sync state's reason when the pyro config is held back. */
     public fun notSentText(channel: Int): String =
-        "Pyro settings not sent: channel $channel's trigger is outside what the rocket accepts, " +
-            "so it kept its own. Everything else was sent."
+        "Pyro settings not sent: channel $channel's trigger is outside what the rocket accepts. " +
+            "Change it in the rocket's settings."
 
     /** A field's text as a number, or null. `toFloatOrNull()` alone takes
      *  "NaN" and "Infinity", and an overflowing literal comes back infinite.

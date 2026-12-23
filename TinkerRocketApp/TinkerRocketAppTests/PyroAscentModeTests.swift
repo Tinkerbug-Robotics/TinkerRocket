@@ -11,17 +11,8 @@ import XCTest
 /// readback carries "p<n>t" for an ascent channel, and its own
 /// config_pyro_lim frame "p<n>te", "p<n>h", "p<n>c", "p<n>ut" and "p<n>um".
 /// Delay until has its own tests in PyroDelayUntilTests.
+@MainActor
 final class PyroAscentModeTests: XCTestCase {
-
-    private var tempDir: URL!
-    private var defaults: UserDefaults!
-
-    override func setUp() {
-        super.setUp()
-        tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defaults = UserDefaults(suiteName: "pyro-ascent-tests-\(UUID().uuidString)")
-    }
 
     private func makeRocket() -> BLEDevice {
         let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
@@ -31,14 +22,6 @@ final class PyroAscentModeTests: XCTestCase {
 
     private func feed(_ rocket: BLEDevice, _ json: String) {
         rocket.parseTelemetryData(json.data(using: .utf8))
-    }
-
-    private func settleMainQueue(_ turns: Int = 5) {
-        for _ in 0..<turns {
-            let exp = expectation(description: "main-queue turn")
-            DispatchQueue.main.async { exp.fulfill() }
-            wait(for: [exp], timeout: 1)
-        }
     }
 
     // MARK: - The rule
@@ -456,7 +439,6 @@ final class PyroAscentModeTests: XCTestCase {
         feed(rocket, #"{"type":"config_pyro","p1e":true,"p1m":0,"p1v":2.5,"p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"p4e":true,"p4m":2,"p4v":0.75,"p4t":15,"src":"fc","fnv":true}"#)
         XCTAssertNil(rocket.rocketConfig?.pyro3MaxTiltEverDeg, "config_pyro does not carry it")
         XCTAssertNil(rocket.rocketConfig?.pyro3AscentMinHeightM)
-        XCTAssertTrue(rocket.rocketConfig?.pyroAscentLimitsMissing == true)
         feed(rocket, #"{"type":"config_pyro_lim","p3te":55,"p3h":152.4,"p3c":45.7,"p4te":90,"p4h":30.5,"p4c":20.0,"src":"fc"}"#)
         let cfg = rocket.rocketConfig
         XCTAssertEqual(cfg?.pyro3MaxTiltEverDeg, 55)
@@ -470,7 +452,6 @@ final class PyroAscentModeTests: XCTestCase {
         XCTAssertNil(cfg?.pyro1MaxTiltEverDeg, "a recovery channel's is not reported")
         XCTAssertNil(cfg?.pyro1AscentMinHeightM)
         XCTAssertNil(cfg?.pyro2AscentMinClimbMps)
-        XCTAssertTrue(cfg?.pyroAscentLimitsMissing == false)
 
         // A config_pyro on its own does not clear them...
         feed(rocket, #"{"type":"config_pyro","p3e":true,"p3m":0,"p3v":2.0,"p4e":true,"p4m":2,"p4v":0.75,"p4t":15,"src":"fc","fnv":true}"#)
@@ -538,9 +519,10 @@ final class PyroAscentModeTests: XCTestCase {
         XCTAssertEqual(rocket.rocketConfig?.pyro2TriggerMode, 2)
     }
 
-    // MARK: - Adoption into the profile
+    // MARK: - Read into the rocket
 
-    /// A readback that agrees with the profile's defaults on every pyro field.
+    /// A flight computer's readback that agrees with the defaults on every pyro
+    /// field.
     private func matchingPyroConfig(_ p: RocketProfile) -> RocketConfig {
         var c = RocketConfig()
         let ch = ActiveRocketSyncer.pyroChannels(p)
@@ -548,11 +530,28 @@ final class PyroAscentModeTests: XCTestCase {
         c.pyro2Enabled = ch[1].enabled; c.pyro2TriggerMode = ch[1].mode; c.pyro2TriggerValue = ch[1].value
         c.pyro3Enabled = ch[2].enabled; c.pyro3TriggerMode = ch[2].mode; c.pyro3TriggerValue = ch[2].value
         c.pyro4Enabled = ch[3].enabled; c.pyro4TriggerMode = ch[3].mode; c.pyro4TriggerValue = ch[3].value
+        c.pyroSource = .flightComputer
+        c.pyroStoredOnFlightComputer = true
+        c.pyroLimitsSource = .flightComputer
         return c
     }
 
-    private func pyroLabels(_ labels: [String]) -> [String] {
-        labels.filter { $0.hasPrefix("Pyro ") }
+    /// Whether the rocket took the board's pyro config. The four channels are
+    /// one group: any of them is named "Pyro". (Each had a name of its own
+    /// while settings were kept per board.)
+    private func readsPyro(_ p: inout RocketProfile, from cfg: RocketConfig) -> Bool {
+        BoardRig.read(&p, from: cfg).contains(.pyro)
+    }
+
+    /// The board reports `cfg`, and then the same with channel 4 changed, for
+    /// which the rocket takes all four: `check` holds both times.
+    private func readTwice(_ p: inout RocketProfile, _ cfg: RocketConfig, _ check: (RocketProfile) -> Void) {
+        var cfg = cfg
+        XCTAssertFalse(readsPyro(&p, from: cfg))
+        check(p)
+        cfg.pyro4TriggerValue += 5
+        XCTAssertTrue(readsPyro(&p, from: cfg))
+        check(p)
     }
 
     func testAReportedTiltIsAdoptedForAnAscentChannel() {
@@ -560,15 +559,15 @@ final class PyroAscentModeTests: XCTestCase {
         var cfg = matchingPyroConfig(p)
         cfg.pyro3Enabled = true; cfg.pyro3TriggerMode = 3; cfg.pyro3TriggerValue = 1.25
         cfg.pyro3MaxTiltDeg = 25
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), ["Pyro 3"])
+        XCTAssertTrue(readsPyro(&p, from: cfg))
         XCTAssertEqual(p.pyro3TriggerMode, 3)
         XCTAssertEqual(p.pyro3TriggerValue, 1.25)
         XCTAssertEqual(p.pyro3MaxTiltDeg, 25)
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [], "idempotent")
+        XCTAssertFalse(readsPyro(&p, from: cfg), "idempotent")
 
-        // A tilt-only difference names the channel.
+        // A tilt-only difference counts.
         p.pyro3MaxTiltDeg = 30
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), ["Pyro 3"])
+        XCTAssertTrue(readsPyro(&p, from: cfg))
         XCTAssertEqual(p.pyro3MaxTiltDeg, 25)
     }
 
@@ -578,16 +577,16 @@ final class PyroAscentModeTests: XCTestCase {
         var cfg = matchingPyroConfig(p)
         cfg.pyro3MaxTiltDeg = p.pyro3MaxTiltDeg
         cfg.pyro3MaxTiltEverDeg = 45
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), ["Pyro 3"],
-                       "a since-launch-only difference names the channel")
+        XCTAssertTrue(readsPyro(&p, from: cfg),
+                      "a since-launch-only difference counts")
         XCTAssertEqual(p.pyro3MaxTiltEverDeg, 45)
         XCTAssertEqual(p.pyro3MaxTiltDeg, PyroTriggerRule.defaultMaxTiltDeg)
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [], "idempotent")
+        XCTAssertFalse(readsPyro(&p, from: cfg), "idempotent")
     }
 
     /// Where the rocket does not report a since-launch tilt (a recovery
     /// channel, or firmware from before it that still reports p<n>t), the
-    /// profile keeps its own.
+    /// rocket keeps its own.
     func testAnUnreportedSinceLaunchTiltIsLeftAlone() {
         var p = RocketProfile.makeDefault(name: "x")
         p.pyro1MaxTiltEverDeg = 70
@@ -597,10 +596,11 @@ final class PyroAscentModeTests: XCTestCase {
         cfg.pyro1MaxTiltEverDeg = 30   // the cache holds one, but channel 1 is a recovery channel
         cfg.pyro2MaxTiltDeg = p.pyro2MaxTiltDeg   // ascent: the tilt when it fires reported...
         cfg.pyro2MaxTiltEverDeg = nil  // ...but not the one since launch
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [])
-        XCTAssertEqual(p.pyro1MaxTiltEverDeg, 70)
-        XCTAssertEqual(p.pyro2MaxTiltEverDeg, 80)
-        XCTAssertEqual(p.pyro3MaxTiltEverDeg, PyroTriggerRule.defaultMaxTiltEverDeg)
+        readTwice(&p, cfg) { p in
+            XCTAssertEqual(p.pyro1MaxTiltEverDeg, 70)
+            XCTAssertEqual(p.pyro2MaxTiltEverDeg, 80)
+            XCTAssertEqual(p.pyro3MaxTiltEverDeg, PyroTriggerRule.defaultMaxTiltEverDeg)
+        }
     }
 
     func testAReportedMinHeightAndClimbAreAdoptedForAnAscentChannel() {
@@ -609,21 +609,21 @@ final class PyroAscentModeTests: XCTestCase {
         var cfg = matchingPyroConfig(p)
         cfg.pyro2AscentMinHeightM = 30.5
         cfg.pyro2AscentMinClimbMps = 20
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), ["Pyro 2"])
+        XCTAssertTrue(readsPyro(&p, from: cfg))
         XCTAssertEqual(p.pyro2AscentMinHeightM, 30.5)
         XCTAssertEqual(p.pyro2AscentMinClimbMps, 20)
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [], "idempotent")
+        XCTAssertFalse(readsPyro(&p, from: cfg), "idempotent")
 
         // They cross the wire to 0.1: 30.54 is the 30.5 reported.
         p.pyro2AscentMinHeightM = 30.54
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [])
-        // A climb-only difference names the channel.
+        XCTAssertFalse(readsPyro(&p, from: cfg))
+        // A climb-only difference counts.
         p.pyro2AscentMinClimbMps = 20.2
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), ["Pyro 2"])
+        XCTAssertTrue(readsPyro(&p, from: cfg))
         XCTAssertEqual(p.pyro2AscentMinClimbMps, 20)
     }
 
-    /// Not reported (no config_pyro_lim), or a recovery channel: the profile keeps its own.
+    /// Not reported (no config_pyro_lim), or a recovery channel: the rocket keeps its own.
     func testAnUnreportedMinHeightAndClimbAreLeftAlone() {
         var p = RocketProfile.makeDefault(name: "x")
         p.pyro1AscentMinHeightM = 40; p.pyro1AscentMinClimbMps = 41
@@ -634,25 +634,28 @@ final class PyroAscentModeTests: XCTestCase {
         cfg.pyro1AscentMinClimbMps = 15
         cfg.pyro2AscentMinHeightM = nil  // ascent, not reported
         cfg.pyro2AscentMinClimbMps = nil
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [])
-        XCTAssertEqual([p.pyro1AscentMinHeightM, p.pyro1AscentMinClimbMps], [40, 41])
-        XCTAssertEqual([p.pyro2AscentMinHeightM, p.pyro2AscentMinClimbMps], [50, 51])
+        readTwice(&p, cfg) { p in
+            XCTAssertEqual([p.pyro1AscentMinHeightM, p.pyro1AscentMinClimbMps], [40, 41])
+            XCTAssertEqual([p.pyro2AscentMinHeightM, p.pyro2AscentMinClimbMps], [50, 51])
+        }
     }
 
-    /// Where the rocket does not report a lockout (a recovery channel, older
-    /// firmware, or an ascent channel without the key), the profile keeps its own.
-    func testAnUnreportedTiltIsLeftAlone() {
+    /// The max tilt when it fires comes with the channel. An ascent channel
+    /// reported without the key keeps the rocket's own; a recovery channel has
+    /// none, and goes back to the default when the channels are read.
+    func testATiltThatIsNotReported() {
         var p = RocketProfile.makeDefault(name: "x")
         p.pyro1MaxTiltDeg = 33
         p.pyro2MaxTiltDeg = 34
         p.pyro2TriggerMode = 2; p.pyro2TriggerValue = 1
         var cfg = matchingPyroConfig(p)
-        cfg.pyro1MaxTiltDeg = 20   // the cache holds one, but channel 1 is a recovery channel
+        cfg.pyro1MaxTiltDeg = 25   // the cache holds one, but channel 1 is a recovery channel
         cfg.pyro2MaxTiltDeg = nil  // ascent, not reported
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [])
-        XCTAssertEqual(p.pyro1MaxTiltDeg, 33)
-        XCTAssertEqual(p.pyro2MaxTiltDeg, 34)
-        XCTAssertEqual(p.pyro3MaxTiltDeg, PyroTriggerRule.defaultMaxTiltDeg)
+        XCTAssertFalse(readsPyro(&p, from: cfg))
+        XCTAssertEqual([p.pyro1MaxTiltDeg, p.pyro2MaxTiltDeg], [33, 34], "no difference, so nothing is read")
+        cfg.pyro4TriggerValue += 5
+        XCTAssertTrue(readsPyro(&p, from: cfg))
+        XCTAssertEqual([p.pyro1MaxTiltDeg, p.pyro2MaxTiltDeg], [PyroTriggerRule.defaultMaxTiltDeg, 34])
     }
 
     /// An ascent delay crosses the wire to 0.01 s, so 0.75 and 0.8 differ.
@@ -662,11 +665,11 @@ final class PyroAscentModeTests: XCTestCase {
         var cfg = matchingPyroConfig(p)
         cfg.pyro1TriggerValue = 0.75
         cfg.pyro1MaxTiltDeg = p.pyro1MaxTiltDeg
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), ["Pyro 1"])
+        XCTAssertTrue(readsPyro(&p, from: cfg))
         XCTAssertEqual(p.pyro1TriggerValue, 0.75)
         // and 0.754 is the 0.75 on the wire
         p.pyro1TriggerValue = 0.754
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [])
+        XCTAssertFalse(readsPyro(&p, from: cfg))
     }
 
     func testThePyroGroupCoversTheTilt() {
@@ -750,15 +753,12 @@ final class PyroAscentModeTests: XCTestCase {
         #"{"type":"config_identity","uid":"boardA","un":"GTV","nid":5,"rid":1,"dt":"R","fw":"test"}"#
 
     /// The connect burst (config, config_pyro, then config_pyro_lim when
-    /// given, then config_identity), then `lateFrames` after the connect-time
-    /// adoption has run.
+    /// given, then config_identity) of a board that is owed nothing, and
+    /// without the limits the wait for them. Then `lateFrames`.
     private func connect(pyroFrame: String, limFrame: String? = nil,
                          lateFrames: [String] = []) -> RocketProfile? {
-        let syncer = ActiveRocketSyncer()
-        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        let mine = store.add(name: "GTV")
-        store.update(mine.id) {
-            $0.lastUsedUnitID = "boardA"
+        let rig = BoardRig(unitID: "boardA")
+        rig.rocket("GTV", own: Set(ConfigGroup.allCases), delivered: true) {
             $0.pyro3MaxTiltDeg = 30
             $0.pyro4MaxTiltDeg = 35
             $0.pyro3MaxTiltEverDeg = 70
@@ -768,19 +768,17 @@ final class PyroAscentModeTests: XCTestCase {
             $0.pyro3AscentMinClimbMps = 25
             $0.pyro4AscentMinClimbMps = 26
         }
-        store.setActive(mine.id)
-
-        let rocket = makeRocket()
-        syncer.attach(device: rocket, store: store)
-        feed(rocket, Self.configFrame)
-        feed(rocket, pyroFrame)
-        if let limFrame { feed(rocket, limFrame) }
-        feed(rocket, Self.identityFrame)
-        settleMainQueue()
-        for frame in lateFrames { feed(rocket, frame) }
-        if !lateFrames.isEmpty { settleMainQueue() }
-        withExtendedLifetime(syncer) {}
-        return store.activeProfile
+        rig.connect()
+        rig.power(.on)
+        rig.feed(Self.configFrame)
+        rig.feed(pyroFrame)
+        if let limFrame { rig.feed(limFrame) }
+        rig.feed(Self.identityFrame)
+        if limFrame == nil { rig.waitRunsOut() }
+        for frame in lateFrames { rig.feed(frame) }
+        XCTAssertEqual(rig.sent, [])
+        XCTAssertEqual(rig.syncer.syncState, .synced)
+        return rig.store.activeProfile
     }
 
     private static let ascentChannel3 =
@@ -792,8 +790,8 @@ final class PyroAscentModeTests: XCTestCase {
         XCTAssertEqual(p?.pyro3TriggerMode, 3)
         XCTAssertEqual(p?.pyro3TriggerValue, 1.25)
         XCTAssertEqual(p?.pyro3MaxTiltDeg, 25)
-        XCTAssertEqual(p?.pyro4MaxTiltDeg, 35, "not reported: the profile's own")
-        XCTAssertEqual(p?.pyro3MaxTiltEverDeg, 70, "no config_pyro_lim (older firmware): the profile's own")
+        XCTAssertEqual(p?.pyro4MaxTiltDeg, PyroTriggerRule.defaultMaxTiltDeg, "a recovery channel has none")
+        XCTAssertEqual(p?.pyro3MaxTiltEverDeg, 70, "no config_pyro_lim (older firmware): the rocket's own")
         XCTAssertEqual(p?.pyro3AscentMinHeightM, 20)
         XCTAssertEqual(p?.pyro3AscentMinClimbMps, 25)
     }
@@ -805,13 +803,13 @@ final class PyroAscentModeTests: XCTestCase {
         XCTAssertEqual(p?.pyro3MaxTiltEverDeg, 50)
         XCTAssertEqual(p?.pyro3AscentMinHeightM, 30.5)
         XCTAssertEqual(p?.pyro3AscentMinClimbMps, 18)
-        XCTAssertEqual(p?.pyro4MaxTiltEverDeg, 75, "channel 4 is a recovery channel: the profile's own")
+        XCTAssertEqual(p?.pyro4MaxTiltEverDeg, 75, "channel 4 is a recovery channel: the rocket's own")
         XCTAssertEqual(p?.pyro4AscentMinHeightM, 21)
         XCTAssertEqual(p?.pyro4AscentMinClimbMps, 26)
     }
 
-    /// config_pyro_lim landing after the connect-time adoption is adopted
-    /// when it lands, on its own.
+    /// config_pyro_lim landing after the rest was read is read when it lands,
+    /// on its own.
     func testALateConfigPyroLimIsAdopted() {
         let p = connect(pyroFrame: Self.ascentChannel3,
                         lateFrames: [#"{"type":"config_pyro_lim","p3te":45,"p3h":100.0,"p3c":40.0,"src":"fc"}"#])
@@ -822,11 +820,12 @@ final class PyroAscentModeTests: XCTestCase {
         XCTAssertEqual(p?.pyro4AscentMinHeightM, 21)
     }
 
-    func testOlderFirmwareLeavesTheProfilesTiltAlone() {
+    /// Firmware from before the ascent modes reports only recovery channels, so
+    /// their limits stay the rocket's own.
+    func testOlderFirmwareLeavesTheRocketsAscentLimitsAlone() {
         let p = connect(pyroFrame: #"{"type":"config_pyro","p1e":false,"p1m":0,"p1v":1.0,"p2e":false,"p2m":0,"p2v":100.0,"p3e":true,"p3m":0,"p3v":2.0,"p4e":false,"p4m":0,"p4v":0.0,"src":"fc","fnv":true}"#)
         XCTAssertEqual(p?.pyro3TriggerValue, 2.0)
-        XCTAssertEqual(p?.pyro3MaxTiltDeg, 30)
-        XCTAssertEqual(p?.pyro4MaxTiltDeg, 35)
+        XCTAssertEqual(p?.pyro3MaxTiltDeg, PyroTriggerRule.defaultMaxTiltDeg, "this one comes with the channel")
         XCTAssertEqual(p?.pyro3MaxTiltEverDeg, 70)
         XCTAssertEqual(p?.pyro4MaxTiltEverDeg, 75)
         XCTAssertEqual(p?.pyro3AscentMinHeightM, 20)

@@ -126,7 +126,7 @@ final class RocketUpdateSession: ObservableObject {
     var timeScale: Double = 1.0
 
     /// Called with the hardware id once a run has finished and the settings
-    /// hold is lifted, so the profile syncer can send what it held back.
+    /// hold is lifted, so the settings syncer can send what it held back.
     var onFinished: ((String) -> Void)?
 
     private let linkLookup: () -> (any RocketUpdateLink)?

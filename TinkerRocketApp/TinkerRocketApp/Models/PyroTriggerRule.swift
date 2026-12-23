@@ -417,10 +417,10 @@ enum PyroTriggerRule {
         firstRefused(channels) != nil
     }
 
-    /// The whole-profile push's status when it held the pyro config back.
+    /// The sync state's reason when the pyro config is held back.
     static func notSentText(channel: Int) -> String {
-        "Pyro settings not sent: channel \(channel)'s trigger is outside what the rocket accepts, "
-            + "so it kept its own. Everything else was sent."
+        "Pyro settings not sent: channel \(channel)'s trigger is outside what the rocket accepts. "
+            + "Change it in the rocket's settings."
     }
 
     /// The value a pyro editor would send for its text field, in canonical

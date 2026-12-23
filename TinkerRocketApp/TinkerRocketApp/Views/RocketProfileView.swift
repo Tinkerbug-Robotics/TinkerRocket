@@ -2,10 +2,9 @@
 //  RocketProfileView.swift
 //  TinkerRocketApp
 //
-//  The Rockets list (docs/plans/rockets-and-devices.md; was the profile list,
-//  issue #132). Each rocket opens its page (RocketDetailView): its own
-//  settings and the boards flown in it. Reached from the front page and from
-//  the dashboard's rocket button.
+//  The Rockets list (docs/plans/rockets-and-devices.md, issue #132). Each
+//  rocket opens its page (RocketDetailView): its settings and the boards in
+//  it. Reached from the front page and from the dashboard's rocket button.
 //
 //  With a board connected directly it is only a picker (user, 2026-12-05):
 //  the rockets, a check on the one the board flies in, tap one to fly it
@@ -51,6 +50,8 @@ struct RocketProfileView: View {
             }
         }
         .navigationTitle(isConnectedRocket ? "Choose Rocket" : "Rockets")
+        // The board it is moved with is the one that is synced.
+        .onAppear { if let device { fleet.makeActive(device) } }
         .alert("New Rocket", isPresented: $showingNewForBoard) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
@@ -121,7 +122,7 @@ struct RocketProfileView: View {
                 .foregroundColor(isCurrent ? .blue : .secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(rocket.name).foregroundColor(.primary)
-                Text(boardsLine(store.boardSettings(in: rocket.id).compactMap(\.lastUsedUnitID)))
+                Text(boardsLine(store.boards(in: rocket.id)))
                     .font(.caption).foregroundColor(.secondary).lineLimit(1)
             }
             Spacer()
@@ -151,17 +152,7 @@ struct RocketProfileView: View {
 
     private var pickMessage: String {
         guard let id = pendingPickId, let device else { return "" }
-        return Self.pickMessage(
-            readBefore: store.settings(rocketId: id, unitID: device.unitID)?.boardReadAt != nil)
-    }
-
-    /// The same words as the rocket page's Move Here for a connected board: a
-    /// set read before is sent to the board, pyro channels included; a new
-    /// one is read from it.
-    static func pickMessage(readBefore: Bool) -> String {
-        readBefore
-            ? "Its settings in this rocket, pyro channels included, are sent to the board now."
-            : "Its settings in this rocket are read from the board now."
+        return BoardMove(owned: store.owned(by: id), family: device.boardFamily).text
     }
 
     // MARK: - The list (nothing connected directly)
@@ -171,7 +162,7 @@ struct RocketProfileView: View {
             Section(header: Text("Rockets"),
                     footer: Text(store.rockets.isEmpty
                                  ? "No rockets yet. Add one, or pick \u{201C}New rocket\u{201D} when setting up a new board."
-                                 : "Each rocket keeps its recovery settings, checklist, and settings for each board flown in it.")) {
+                                 : "Each rocket keeps its settings, recovery numbers and checklist.")) {
                 ForEach(store.rockets) { rocket in
                     rocketRow(rocket)
                 }
@@ -216,8 +207,8 @@ struct RocketProfileView: View {
             }
             Button("Cancel", role: .cancel) { pendingDeleteId = nil }
         } message: {
-            Text("Deletes its settings for every board, calibrations included, and its checklist. "
-                 + "The boards themselves are unchanged. This can't be undone.")
+            Text("Deletes its settings and its checklist. Its boards become unassigned; "
+                 + "nothing on them changes. This can't be undone.")
         }
     }
 
@@ -228,7 +219,6 @@ struct RocketProfileView: View {
         // now is the fleet's direct link.
         let flying = store.activeRocket?.id == rocket.id
             && (fleet.directRocket?.isConnected ?? false)
-        let boards = store.boardSettings(in: rocket.id).compactMap(\.lastUsedUnitID)
         return NavigationLink {
             RocketDetailView(rocketId: rocket.id)
         } label: {
@@ -241,7 +231,7 @@ struct RocketProfileView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rocket.name)
                         .foregroundColor(flying ? .blue : .primary)
-                    Text(boardsLine(boards))
+                    Text(boardsLine(store.boards(in: rocket.id)))
                         .font(.caption).foregroundColor(.secondary).lineLimit(1)
                 }
             }
@@ -282,48 +272,56 @@ struct RocketProfileView: View {
 
 }
 
-/// The connect-time sync section for a board connected directly: its sync
-/// status, the rocket it flies in, what was read or sent, the calibration
-/// prompts, and the settings the app can't verify with Send All beside them
-/// (UnverifiedSettingsRow: only then, and only with the flight computer up).
+/// The sync section for a board connected directly: its sync status, the
+/// rocket it flies in, what was read or sent, the calibration prompts, and the
+/// settings the app can't verify with Send All beside them
+/// (UnverifiedSettingsRow: only then, and once the board is matched). Send All
+/// is there after a write that failed, too.
 /// At the top of the board's Settings screen (it used to sit on the Rockets
 /// screen, which is now only the picker; Android's twin is RocketSyncSection
 /// in SettingsScreen.kt).
 struct RocketSyncSection: View {
+    @ObservedObject var device: BLEDevice
     @EnvironmentObject var store: RocketProfileStore
     @EnvironmentObject var syncer: ActiveRocketSyncer
-    /// False while the flight computer is off or not running: every group
-    /// Send All writes is the flight computer's, so there is nothing to send.
-    var flightComputerUp = true
 
     var body: some View {
+        let rocket = store.rocket(store.rocketOfBoard(device.unitID))
         Section {
-            SyncStatusRow(state: syncer.syncState)
+            SyncStatusRow(state: syncer.state(of: device))
+            // The line above says that Send All writes the settings again.
+            if syncer.isAttached(device), syncer.writeFailed, syncer.unreportedGroups.isEmpty {
+                SendAllButton(send: syncer.sendAllSettings)
+            }
 
-            if let rocket = store.activeRocket {
+            if let rocket {
                 Label("Flying in \(rocket.name)", systemImage: "airplane")
             }
 
-            if let created = syncer.createdProfileName {
-                advisory("Read this board\u{2019}s settings into \u{201C}\(created)\u{201D}.",
-                         systemImage: "arrow.down.circle", color: .blue)
-            }
-            if !syncer.sentOfflineGroups.isEmpty {
-                advisory("Sent changes made offline: \(syncer.sentOfflineGroups.joined(separator: ", ")).",
-                         systemImage: "arrow.up.circle", color: .blue)
-            }
+            // The rest is about the board the syncer is attached to.
+            if syncer.isAttached(device) {
+                if !syncer.readGroups.isEmpty {
+                    advisory(ActiveRocketSyncer.readText(syncer.readGroups, first: syncer.isFirstRead,
+                                                         rocket: rocket?.name ?? "the rocket"),
+                             systemImage: "arrow.down.circle", color: .blue)
+                }
+                if !syncer.sentGroups.isEmpty {
+                    advisory(ActiveRocketSyncer.sentText(syncer.sentGroups),
+                             systemImage: "arrow.up.circle", color: .blue)
+                }
 
-            calAdvisoryView("magnetometer", advisory: syncer.magCalAdvisory) {
-                syncer.importRocketCalIntoActiveProfile()
-            }
-            calAdvisoryView("sensor", advisory: syncer.sensorCalAdvisory) {
-                syncer.importRocketSensorCalIntoActiveProfile()
-            }
+                calAdvisoryView("magnetometer", advisory: syncer.magCalAdvisory) {
+                    syncer.saveMagCalFromBoard()
+                }
+                calAdvisoryView("sensor", advisory: syncer.sensorCalAdvisory) {
+                    syncer.saveSensorCalFromBoard()
+                }
 
-            if !syncer.unreportedGroups.isEmpty {
-                UnverifiedSettingsRow(groups: syncer.unreportedGroups,
-                                      canSend: flightComputerUp && store.activeProfile != nil,
-                                      send: syncer.pushProfileToRocket)
+                if !syncer.unreportedGroups.isEmpty {
+                    UnverifiedSettingsRow(groups: syncer.unreportedGroups,
+                                          canSend: syncer.isMatched(device),
+                                          send: syncer.sendAllSettings)
+                }
             }
         }
     }
@@ -338,14 +336,11 @@ struct RocketSyncSection: View {
         case .missing:
             advisory("No \(kind) calibration saved. Run calibration in Settings.",
                      systemImage: "exclamationmark.triangle", color: .orange)
-        case .boardMismatch(let savedOn, let current):
-            advisory("The saved \(kind) calibration is from board \(short(savedOn)), not this board (\(short(current))). Re-run calibration.",
-                     systemImage: "exclamationmark.triangle.fill", color: .orange)
         case .rocketHasUnsavedCal:
             VStack(alignment: .leading, spacing: 6) {
                 advisory("This board has an unsaved \(kind) calibration. Save it?",
                          systemImage: "square.and.arrow.down", color: .blue)
-                Button("Save \(kind.capitalized) Cal to Profile", action: onImport)
+                Button("Save \(kind.capitalized) Calibration", action: onImport)
                     .buttonStyle(.bordered)
             }
         }
@@ -355,21 +350,16 @@ struct RocketSyncSection: View {
         Label(text, systemImage: systemImage)
             .font(.caption).foregroundColor(color)
     }
-
-    /// Shorten a long hardware id for display.
-    private func short(_ id: String) -> String {
-        id.count > 8 ? "\u{2026}" + id.suffix(6) : id
-    }
 }
 
-/// The settings the connected rocket doesn't report back, and Send All Settings
+/// The settings the connected board doesn't report back, and Send All Settings
 /// beside them: it appears only when it has a job (user, 2026-12-05: "can we
 /// only have it appear when needed?"). Everywhere else the app and the board
-/// already agree without it: the board's own settings are read on connect
-/// (#915), an edit goes to the board as it is made (#144), edits made offline
-/// go on connect, and a board moved into a rocket takes that rocket's settings.
-/// What is left is a setting the app can't check, which only a deliberate push
-/// makes true, and only with the flight computer up to take it (`canSend`).
+/// already agree without it: the board is sent what its rocket owns and read
+/// for the rest. What is left is a setting the app can't check, which only a
+/// deliberate push makes true. Not before the board is matched (`canSend`): it
+/// may still report them, and its own settings would be overwritten unread.
+/// What it can't take at the moment is sent when it can.
 struct UnverifiedSettingsRow: View {
     let groups: [String]
     let canSend: Bool
@@ -377,14 +367,19 @@ struct UnverifiedSettingsRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Can't verify: \(groups.joined(separator: ", ")). This rocket doesn't report them, so saved values are shown.",
-                  systemImage: "eye.slash")
+            Label(ActiveRocketSyncer.unreportedText(groups), systemImage: "eye.slash")
                 .font(.caption).foregroundColor(.secondary)
-            if canSend {
-                Button("Send All Settings to Rocket", action: send)
-                    .buttonStyle(.bordered)
-            }
+            if canSend { SendAllButton(send: send) }
         }
+    }
+}
+
+private struct SendAllButton: View {
+    let send: () -> Void
+
+    var body: some View {
+        Button("Send All Settings to Board", action: send)
+            .buttonStyle(.bordered)
     }
 }
 
@@ -393,39 +388,28 @@ struct SyncStatusRow: View {
     let state: ActiveRocketSyncer.SyncState
 
     var body: some View {
+        if let text = state.text {
+            Label(text, systemImage: look.icon)
+                .font(.caption).foregroundColor(look.color)
+        }
+    }
+
+    private var look: (icon: String, color: Color) {
         switch state {
-        case .idle:
-            EmptyView()
-        case .awaitingSync:
-            // #375: a connected-but-not-reconciled rocket used to render as
-            // silent .idle/EmptyView — invisible, so a rocket whose settings
-            // the app had never seen could reach the pad unnoticed.
-            Label("Reading this rocket's settings…", systemImage: "arrow.down.circle")
-                .font(.caption).foregroundColor(.orange)
-        case .noProfile:
-            Label("No active rocket. Pick one for this board's settings",
-                  systemImage: "questionmark.circle")
-                .font(.caption).foregroundColor(.secondary)
+        case .idle, .reading:
+            return ("arrow.down.circle", .orange)
         case .needsRocket:
-            Label("Not in a rocket yet. Pick one to read its settings",
-                  systemImage: "questionmark.circle")
-                .font(.caption).foregroundColor(.orange)
-        case .syncing:
-            Label("Sending settings to rocket…", systemImage: "arrow.triangle.2.circlepath")
-                .font(.caption).foregroundColor(.secondary)
+            return ("questionmark.circle", .orange)
+        case .waitingForPower(let groups):
+            return ("power.circle", groups.isEmpty ? .secondary : .orange)
+        case .waitingInFlight, .waitingForDownload:
+            return ("clock", .orange)
+        case .sending, .confirmingPyro:
+            return ("arrow.triangle.2.circlepath", .secondary)
         case .synced:
-            Label("Settings match this board", systemImage: "checkmark.circle.fill")
-                .font(.caption).foregroundColor(.green)
-        case .adopted(let groups):
-            // #915: informational, not a fault — the rocket kept flying what
-            // it had and the profile was brought into line with it.  Stays a
-            // quiet line; the rocket-state banner is not recoloured for this.
-            Label("Updated from this board: \(groups.joined(separator: ", "))",
-                  systemImage: "arrow.down.circle.fill")
-                .font(.caption).foregroundColor(.blue)
-        case .failed(let reason):
-            Label(reason, systemImage: "xmark.circle.fill")
-                .font(.caption).foregroundColor(.red)
+            return ("checkmark.circle.fill", .green)
+        case .failed:
+            return ("xmark.circle.fill", .red)
         }
     }
 }

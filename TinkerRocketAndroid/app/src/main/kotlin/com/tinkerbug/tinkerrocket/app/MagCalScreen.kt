@@ -100,10 +100,10 @@ fun MagCalScreen(
             verifyMin = null
             verifyMax = null
         }
-        // #132: snapshot a freshly-accepted cal into the active profile
-        // (board-tagged) so the syncer re-applies it on connect.
+        // #132: save a freshly-accepted cal for this board, so the syncer
+        // re-applies it on connect.
         if (s.subType == MagCalSubType.APPLIED && ranCalThisSession) {
-            syncer?.importRocketCalIntoActiveProfile(System.currentTimeMillis())
+            syncer?.saveMagCalFromBoard(System.currentTimeMillis())
         }
     }
 

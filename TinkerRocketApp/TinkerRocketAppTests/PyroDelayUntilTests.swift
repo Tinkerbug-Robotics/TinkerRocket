@@ -8,17 +8,8 @@ import XCTest
 /// The rule mirrors firmware PyroConfigGate.h (PYRO_CFG_REJ_UNTIL_TILT,
 /// PYRO_CFG_REJ_UNTIL_MAX); cmd 34 carries it at offsets 64 (u8 tilt, 0 = off)
 /// and 68 (u16 LE ms); config_pyro_lim reports it as "p<n>ut" and "p<n>um".
+@MainActor
 final class PyroDelayUntilTests: XCTestCase {
-
-    private var tempDir: URL!
-    private var defaults: UserDefaults!
-
-    override func setUp() {
-        super.setUp()
-        tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defaults = UserDefaults(suiteName: "pyro-until-tests-\(UUID().uuidString)")
-    }
 
     private func makeRocket() -> BLEDevice {
         let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
@@ -28,14 +19,6 @@ final class PyroDelayUntilTests: XCTestCase {
 
     private func feed(_ rocket: BLEDevice, _ json: String) {
         rocket.parseTelemetryData(json.data(using: .utf8))
-    }
-
-    private func settleMainQueue(_ turns: Int = 5) {
-        for _ in 0..<turns {
-            let exp = expectation(description: "main-queue turn")
-            DispatchQueue.main.async { exp.fulfill() }
-            wait(for: [exp], timeout: 1)
-        }
     }
 
     /// An ascent channel (time after burnout, delay 1.25 s, tilt when it
@@ -330,13 +313,13 @@ final class PyroDelayUntilTests: XCTestCase {
         feed(rocket, #"{"type":"config_pyro_lim","p2te":75,"p2h":40.0,"p2c":25.5,"src":"fc"}"#)
         XCTAssertNil(rocket.rocketConfig?.pyro2UntilTiltDeg, "not reported: nil, never off")
         XCTAssertNil(rocket.rocketConfig?.pyro2UntilMaxDelayS)
-        XCTAssertTrue(rocket.rocketConfig?.pyroAscentLimitsMissing == false,
-                      "the other limits landed: no re-adopt waits on these")
+        XCTAssertEqual(rocket.rocketConfig?.pyro2MaxTiltEverDeg, 75, "the other limits landed")
     }
 
-    // MARK: - Adoption into the profile
+    // MARK: - Read into the rocket
 
-    /// A readback that agrees with the profile on every pyro field it sets.
+    /// A flight computer's readback that agrees with the settings on every pyro
+    /// field it sets.
     private func matchingPyroConfig(_ p: RocketProfile) -> RocketConfig {
         var c = RocketConfig()
         let ch = ActiveRocketSyncer.pyroChannels(p)
@@ -344,11 +327,16 @@ final class PyroDelayUntilTests: XCTestCase {
         c.pyro2Enabled = ch[1].enabled; c.pyro2TriggerMode = ch[1].mode; c.pyro2TriggerValue = ch[1].value
         c.pyro3Enabled = ch[2].enabled; c.pyro3TriggerMode = ch[2].mode; c.pyro3TriggerValue = ch[2].value
         c.pyro4Enabled = ch[3].enabled; c.pyro4TriggerMode = ch[3].mode; c.pyro4TriggerValue = ch[3].value
+        c.pyroSource = .flightComputer
+        c.pyroStoredOnFlightComputer = true
+        c.pyroLimitsSource = .flightComputer
         return c
     }
 
-    private func pyroLabels(_ labels: [String]) -> [String] {
-        labels.filter { $0.hasPrefix("Pyro ") }
+    /// Whether the rocket took the board's pyro config: the four channels are
+    /// one group.
+    private func readsPyro(_ p: inout RocketProfile, from cfg: RocketConfig) -> Bool {
+        BoardRig.read(&p, from: cfg).contains(.pyro)
     }
 
     func testReportedOnIsAdopted() {
@@ -357,44 +345,66 @@ final class PyroDelayUntilTests: XCTestCase {
         var cfg = matchingPyroConfig(p)
         cfg.pyro3UntilTiltDeg = 12
         cfg.pyro3UntilMaxDelayS = 15.5
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), ["Pyro 3"])
+        XCTAssertTrue(readsPyro(&p, from: cfg))
         XCTAssertTrue(p.pyro3UntilOn)
         XCTAssertEqual(p.pyro3UntilTiltDeg, 12)
         XCTAssertEqual(p.pyro3UntilMaxDelayS, 15.5)
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [], "idempotent")
+        XCTAssertFalse(readsPyro(&p, from: cfg), "idempotent")
 
         // The max delay comes back to 0.01 s: 15.504 is the 15.50 reported.
         p.pyro3UntilMaxDelayS = 15.504
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [])
-        // A max-delay-only or tilt-only difference names the channel.
+        XCTAssertFalse(readsPyro(&p, from: cfg))
+        // A max-delay-only or tilt-only difference counts.
         p.pyro3UntilMaxDelayS = 15.52
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), ["Pyro 3"])
+        XCTAssertTrue(readsPyro(&p, from: cfg))
         XCTAssertEqual(p.pyro3UntilMaxDelayS, 15.5)
         p.pyro3UntilTiltDeg = 11
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), ["Pyro 3"])
+        XCTAssertTrue(readsPyro(&p, from: cfg))
         XCTAssertEqual(p.pyro3UntilTiltDeg, 12)
     }
 
-    func testReportedOffSwitchesTheProfileOffAndKeepsItsValues() {
+    /// The rocket is sent whole milliseconds and works the seconds out from
+    /// those, so a third decimal of 5 comes back rounded its own way: 15.405 s
+    /// as 15.41. Whatever max delay it holds, what it reports is that one, and
+    /// what it reports of 0.02 s more is not.
+    func testEveryMaxDelayIsTheOneTheRocketReportsOfIt() {
+        func reported(_ ms: Int) -> Float { Float(String(format: "%.2f", Float(ms) * 0.001))! }
+        XCTAssertEqual(reported(15_405), 15.41)
+        var own = RocketProfile.makeDefault(name: "x")
+        own.pyro1Enabled = true; own.pyro1TriggerMode = 2; own.pyro1TriggerValue = 0
+        own.pyro1UntilOn = true
+        var read = own
+        var wrong: [Int] = []
+        for ms in 0...60_000 {
+            own.pyro1UntilMaxDelayS = Float(ms) / 1000
+            read.pyro1UntilMaxDelayS = reported(ms)
+            let holds = ConfigGroup.pyro.sameOnWire(read, own)
+            read.pyro1UntilMaxDelayS = reported(ms + 20)
+            if !holds || ConfigGroup.pyro.sameOnWire(read, own) { wrong.append(ms) }
+        }
+        XCTAssertEqual(wrong, [])
+    }
+
+    func testReportedOffSwitchesItOffAndKeepsItsValues() {
         var p = RocketProfile.makeDefault(name: "x")
         p.pyro2Enabled = true; p.pyro2TriggerMode = 2; p.pyro2TriggerValue = 0.5
         p.pyro2UntilOn = true; p.pyro2UntilTiltDeg = 14; p.pyro2UntilMaxDelayS = 25
         var cfg = matchingPyroConfig(p)
         cfg.pyro2UntilTiltDeg = 0
         cfg.pyro2UntilMaxDelayS = 0
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), ["Pyro 2"])
+        XCTAssertTrue(readsPyro(&p, from: cfg))
         XCTAssertFalse(p.pyro2UntilOn)
         XCTAssertEqual(p.pyro2UntilTiltDeg, 14, "kept for when it is switched back on")
         XCTAssertEqual(p.pyro2UntilMaxDelayS, 25)
         // Both off: the values are not on the wire, so they never differ.
         p.pyro2UntilTiltDeg = 30; p.pyro2UntilMaxDelayS = 50
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [])
+        XCTAssertFalse(readsPyro(&p, from: cfg))
         XCTAssertEqual(p.pyro2UntilTiltDeg, 30)
         XCTAssertEqual(p.pyro2UntilMaxDelayS, 50)
     }
 
     /// Not reported (older firmware, no config_pyro_lim yet), or a recovery
-    /// channel: the profile keeps its own.
+    /// channel: the rocket keeps its own.
     func testUnreportedOrRecoveryIsLeftAlone() {
         var p = RocketProfile.makeDefault(name: "x")
         p.pyro1UntilOn = true; p.pyro1UntilTiltDeg = 11; p.pyro1UntilMaxDelayS = 21
@@ -404,11 +414,14 @@ final class PyroDelayUntilTests: XCTestCase {
         cfg.pyro1UntilTiltDeg = 0      // the cache holds one, but channel 1 is a recovery channel
         cfg.pyro1UntilMaxDelayS = 5
         cfg.pyro2UntilTiltDeg = nil    // ascent, not reported
-        XCTAssertEqual(pyroLabels(ActiveRocketSyncer.adopt(&p, from: cfg)), [])
-        XCTAssertEqual([p.pyro1UntilOn, p.pyro2UntilOn], [true, true])
-        XCTAssertEqual([p.pyro1UntilTiltDeg, p.pyro2UntilTiltDeg], [11, 12])
-        XCTAssertEqual([p.pyro1UntilMaxDelayS, p.pyro2UntilMaxDelayS], [21, 22])
-        XCTAssertFalse(p.pyro3UntilOn)
+        for change in [Float(0), 5] {  // the second time channel 4 differs, for which all four are taken
+            cfg.pyro4TriggerValue += change
+            XCTAssertEqual(readsPyro(&p, from: cfg), change != 0)
+            XCTAssertEqual([p.pyro1UntilOn, p.pyro2UntilOn], [true, true])
+            XCTAssertEqual([p.pyro1UntilTiltDeg, p.pyro2UntilTiltDeg], [11, 12])
+            XCTAssertEqual([p.pyro1UntilMaxDelayS, p.pyro2UntilMaxDelayS], [21, 22])
+            XCTAssertFalse(p.pyro3UntilOn)
+        }
     }
 
     // MARK: - Connect burst, end to end
@@ -420,28 +433,23 @@ final class PyroDelayUntilTests: XCTestCase {
     private static let ascentChannel3 =
         #"{"type":"config_pyro","p1e":false,"p1m":0,"p1v":1.0,"p2e":false,"p2m":0,"p2v":100.0,"p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"p4e":false,"p4m":0,"p4v":0.0,"src":"fc","fnv":true}"#
 
+    /// A board that is owed nothing, in a rocket with values of its own.
     private func connect(limFrame: String?, lateFrames: [String] = []) -> RocketProfile? {
-        let syncer = ActiveRocketSyncer()
-        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        let mine = store.add(name: "GTV")
-        store.update(mine.id) {
-            $0.lastUsedUnitID = "boardA"
+        let rig = BoardRig(unitID: "boardA")
+        rig.rocket("GTV", own: Set(ConfigGroup.allCases), delivered: true) {
             $0.pyro3UntilTiltDeg = 8; $0.pyro3UntilMaxDelayS = 18
             $0.pyro4UntilOn = true; $0.pyro4UntilTiltDeg = 9; $0.pyro4UntilMaxDelayS = 19
         }
-        store.setActive(mine.id)
-
-        let rocket = makeRocket()
-        syncer.attach(device: rocket, store: store)
-        feed(rocket, Self.configFrame)
-        feed(rocket, Self.ascentChannel3)
-        if let limFrame { feed(rocket, limFrame) }
-        feed(rocket, Self.identityFrame)
-        settleMainQueue()
-        for frame in lateFrames { feed(rocket, frame) }
-        if !lateFrames.isEmpty { settleMainQueue() }
-        withExtendedLifetime(syncer) {}
-        return store.activeProfile
+        rig.connect()
+        rig.power(.on)
+        rig.feed(Self.configFrame)
+        rig.feed(Self.ascentChannel3)
+        if let limFrame { rig.feed(limFrame) }
+        rig.feed(Self.identityFrame)
+        for frame in lateFrames { rig.feed(frame) }
+        XCTAssertEqual(rig.sent, [])
+        XCTAssertEqual(rig.syncer.syncState, .synced)
+        return rig.store.activeProfile
     }
 
     func testTheRocketsDelayUntilIsAdoptedOnConnect() {
@@ -449,7 +457,7 @@ final class PyroDelayUntilTests: XCTestCase {
         XCTAssertEqual(p?.pyro3UntilOn, true)
         XCTAssertEqual(p?.pyro3UntilTiltDeg, 12)
         XCTAssertEqual(p?.pyro3UntilMaxDelayS, 20)
-        XCTAssertEqual(p?.pyro4UntilOn, true, "channel 4 is a recovery channel: the profile's own")
+        XCTAssertEqual(p?.pyro4UntilOn, true, "channel 4 is a recovery channel: the rocket's own")
         XCTAssertEqual(p?.pyro4UntilTiltDeg, 9)
     }
 
@@ -461,7 +469,7 @@ final class PyroDelayUntilTests: XCTestCase {
         XCTAssertEqual(p?.pyro3UntilMaxDelayS, 30.5)
     }
 
-    func testFirmwareFromBeforeItLeavesTheProfileAlone() {
+    func testFirmwareFromBeforeItLeavesTheRocketAlone() {
         let p = connect(limFrame: #"{"type":"config_pyro_lim","p3te":60,"p3h":15.0,"p3c":15.0,"src":"fc"}"#)
         XCTAssertEqual(p?.pyro3UntilOn, false)
         XCTAssertEqual(p?.pyro3UntilTiltDeg, 8)
@@ -514,16 +522,16 @@ final class PyroDelayUntilTests: XCTestCase {
         }
     }
 
-    /// The whole-profile push sends the profile's delay until, and holds a
+    /// Sending the rocket's pyro group sends its delay until, and holds a
     /// refused one back.
-    func testTheProfilePushSendsIt() throws {
+    func testSendingThePyroGroupSendsIt() throws {
         var p = RocketProfile.makeDefault(name: "x")
         p.pyro3Enabled = true; p.pyro3TriggerMode = 3; p.pyro3TriggerValue = 15; p.pyro3MaxTiltDeg = 25
         p.pyro3UntilOn = true; p.pyro3UntilTiltDeg = 12; p.pyro3UntilMaxDelayS = 20
         let rocket = makeRocket()
         var sent: Data?
         rocket.commandTap = { cmd, payload in if cmd == 34 { sent = payload } }
-        XCTAssertTrue(ActiveRocketSyncer.send(.pyro, profile: p, to: rocket))
+        ActiveRocketSyncer.send(.pyro, profile: p, to: rocket)
         let bytes = try XCTUnwrap(sent.map { [UInt8]($0) })
         XCTAssertEqual(Array(bytes[64..<68]), [0, 0, 12, 0])
         XCTAssertEqual(UInt16(bytes[72]) | UInt16(bytes[73]) << 8, 20000)
@@ -531,7 +539,7 @@ final class PyroDelayUntilTests: XCTestCase {
         sent = nil
         p.pyro3UntilMaxDelayS = 10   // under its 15 s delay
         XCTAssertEqual(PyroTriggerRule.firstRefused(ActiveRocketSyncer.pyroChannels(p)), 3)
-        XCTAssertFalse(ActiveRocketSyncer.send(.pyro, profile: p, to: rocket))
+        ActiveRocketSyncer.send(.pyro, profile: p, to: rocket)
         XCTAssertNil(sent)
     }
 

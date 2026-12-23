@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.session.BoardMove
 import com.tinkerbug.tinkerrocket.session.DeviceIdentityPusher
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.NetworkIdentity
@@ -149,6 +150,7 @@ fun DeviceProvisioningDialog(
     val rocketList by (
         rockets?.rockets ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
         ).collectAsState()
+    val known by store.devices.collectAsState()
     val currentRocket = rockets?.rocketOfBoard(unitId)?.id
     val choosesRocket = !isBaseStation && rockets != null && fleetScope != null
     // Never a silent guess: the board's rocket, New rocket when there are
@@ -163,7 +165,7 @@ fun DeviceProvisioningDialog(
         scope.launch {
             val rid = (choice as? RocketPick.Existing)?.rocketId
                 ?: st.addRocket(newName.ifBlank { boardName }).id
-            st.moveBoard(unitId, rid, boardName)
+            st.moveBoard(unitId, rid)
         }
     }
 
@@ -217,9 +219,11 @@ fun DeviceProvisioningDialog(
                     )
                 }
                 if (choosesRocket) {
+                    // A new rocket owns nothing.
+                    val owned = (rocketChoice as? RocketPick.Existing)?.let { rockets?.ownedBy(it.rocketId) }.orEmpty()
                     Text("Rocket", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "The rocket this board flies in. Its settings are read from the board.",
+                        "The rocket this board flies in. ${BoardMove(owned, boardFamily(unitId, known)).text}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

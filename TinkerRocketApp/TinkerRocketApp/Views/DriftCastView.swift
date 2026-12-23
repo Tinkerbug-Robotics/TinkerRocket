@@ -1009,9 +1009,9 @@ struct DriftCastView: View {
 
     // MARK: - Rocket sync (#191)
 
-    /// The rocket this cast is for: the one given, else the active board's.
+    /// The rocket this cast is for: the one given, else the active one.
     private var castRocket: Rocket? {
-        profileStore.rocket(rocketId ?? profileStore.activeProfile?.rocketId)
+        profileStore.rocket(rocketId ?? profileStore.activeId)
     }
 
     /// Mirror the rocket's recovery fields into the editable strings.
@@ -1026,11 +1026,11 @@ struct DriftCastView: View {
         mainDeploy = formatFieldValue(r.mainDeployAltAglFt)
     }
 
-    /// Persist a parsed-valid field edit into the rocket (the store copies
-    /// recovery to each board's settings). Runs on every keystroke, so it
-    /// must be tolerant: unparseable or non-positive mid-edit strings are
-    /// ignored, and writing the value the rocket already holds is suppressed
-    /// (blocks the seeding echo and pointless updatedAt bumps / disk writes).
+    /// Persist a parsed-valid field edit into the rocket. Runs on every
+    /// keystroke, so it must be tolerant: unparseable or non-positive mid-edit
+    /// strings are ignored, and writing the value the rocket already holds is
+    /// suppressed (blocks the seeding echo and pointless updatedAt bumps / disk
+    /// writes).
     private func writeBackToRocket(_ kp: WritableKeyPath<Rocket, Double>, _ s: String) {
         guard let r = castRocket, let v = Double(s), v > 0, r[keyPath: kp] != v else { return }
         profileStore.updateRocket(r.id) { $0[keyPath: kp] = v }

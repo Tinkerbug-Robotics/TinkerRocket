@@ -1,37 +1,18 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
+import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.double
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.float
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
-/**
- * Per-rocket settings profile (#132) — port of iOS RocketProfile.swift.
- * Since docs/plans/rockets-and-devices.md it is one BOARD's settings set in
- * one [Rocket] ([rocketId], [lastUsedUnitID]); its recovery fields are kept
- * for the file format and the migration only (recovery lives on the rocket).
- * Its values can reach a board (the pending groups at connect, Send all), so
- * EVERY DEFAULT HERE MUST EQUAL the firmware config.h factory default — a
- * mismatch silently re-tunes the rocket.  Pinned by FirmwareDefaultsTest
- * against the config.h values.
- *
- * Stored JSON is SCHEMA-IDENTICAL to iOS Codable output (key names, Apple-
- * epoch dates as Double seconds since 2001-01-01, uppercase UUID strings,
- * nil fields omitted) so profiles could round-trip across platforms.
- */
 /**
  * #1054: the wire widths the settings integers are encoded at. The screen used
  * to show 40000 for a Servo Hz field whose cmd-12 frame carried -25536, because
@@ -46,34 +27,37 @@ public object WireBounds {
     public val U16: IntRange = 0..65535
 }
 
+/**
+ * A [Rocket]'s settings (docs/plans/rockets-and-devices.md): one record per
+ * rocket, whichever boards fly in it — port of iOS RocketProfile.swift.
+ *
+ * A board in the rocket is sent the groups in [ownedGroups] and read for the
+ * rest.  A group the rocket does not own holds a default, or what a board
+ * reported without vouching for it: shown, never sent.  A default can still
+ * reach a board (Send All), so EVERY DEFAULT HERE MUST EQUAL the firmware
+ * config.h factory default — a mismatch silently re-tunes the rocket.  Pinned
+ * by FirmwareDefaultsTest against the config.h values.
+ *
+ * [name], [notes] and the recovery fields are the rocket's own, copied here by
+ * [RocketProfileStore.updateRocket] for the readers of the active settings
+ * (screens, flight records, voice callouts, landing predictor, Drift Cast).
+ *
+ * Stored JSON is SCHEMA-IDENTICAL to iOS Codable output (key names, Apple-
+ * epoch dates as Double seconds since 2001-01-01, uppercase UUID strings).
+ */
 public data class RocketProfile(
     // Identity / meta
+    /** The rocket's id. */
     val id: UUID = UUID.randomUUID(),
     val name: String,
     val notes: String = "",
     val createdAtMs: Long,
     val updatedAtMs: Long,
     /**
-     * The board this settings set is for (docs/plans/rockets-and-devices.md);
-     * null = the rocket's starting settings.  No longer exclusive: one board
-     * can have a set in each of several rockets, but at most one per rocket.
+     * The config groups the rocket has a chosen value for: a person set it,
+     * or a board vouched for it ([SettingsLink.vouches]).  Only these are sent.
      */
-    val lastUsedUnitID: String? = null,
-    /** The [Rocket] this settings set belongs to; null only before migration. */
-    val rocketId: UUID? = null,
-    /**
-     * Config groups edited offline (or owed after a move), raw
-     * [ActiveRocketSyncer.ConfigGroup] names, sent at the board's next
-     * connection in this rocket.  Kept as strings so a name this build does
-     * not know round-trips untouched.
-     */
-    val pendingGroups: List<String> = emptyList(),
-    /**
-     * When settings were last read from or sent to the board, epoch ms; null
-     * = never (the set holds only defaults, so a move into its rocket reads
-     * the board rather than overwriting it).
-     */
-    val boardReadAtMs: Long? = null,
+    val ownedGroups: Set<ConfigGroup> = emptySet(),
 
     // Rocket toggles
     val servoControlEnabled: Boolean = true,
@@ -240,10 +224,6 @@ public data class RocketProfile(
     val mainDeployAltAglFt: Double = 700.0,
     // ballisticDragK was dropped 2026-11-27: the live coast uses
     // LandingCast.COAST_DRAG_K (docs/plans/rockets-and-devices.md).
-
-    // Calibration (board-specific)
-    val magCal: MagCalData? = null,
-    val sensorCal: SensorCalData? = null,
 ) {
     /** #449 derived fin calibration — endpoint angles are ±travel/2, always. */
     public val finMinDeg: Float get() = -finTravelDeg / 2.0f
@@ -253,15 +233,71 @@ public data class RocketProfile(
     public val antennaOffset: AntennaOffset
         get() = AntennaOffset.of(antennaOffsetKnown, antennaXMm, antennaYMm, antennaZMm)
 
-    /** This profile holding [offset]; unknown stores zeros. */
+    /** These settings holding [offset]; unknown stores zeros. */
     public fun withAntennaOffset(offset: AntennaOffset): RocketProfile {
         val o = AntennaOffset.of(offset.known, offset.xMm, offset.yMm, offset.zMm)
         return copy(antennaOffsetKnown = o.known, antennaXMm = o.xMm, antennaYMm = o.yMm, antennaZMm = o.zMm)
     }
 
-    /** [pendingGroups] this build knows, in wire order. */
-    public val pendingConfigGroups: List<ActiveRocketSyncer.ConfigGroup>
-        get() = ActiveRocketSyncer.ConfigGroup.entries.filter { it.name in pendingGroups }
+    /** Each pyro channel's settings as one value, channel 1 first. */
+    public val pyroChannels: List<PyroChannelConfig>
+        get() = listOf(
+            PyroChannelConfig(
+                pyro1Enabled, pyro1TriggerMode, pyro1TriggerValue, pyro1MaxTiltDeg, pyro1MaxTiltEverDeg,
+                pyro1MinHeightM, pyro1MinClimbMps, pyro1UntilTiltOn, pyro1UntilTiltDeg, pyro1UntilMaxDelayS,
+            ),
+            PyroChannelConfig(
+                pyro2Enabled, pyro2TriggerMode, pyro2TriggerValue, pyro2MaxTiltDeg, pyro2MaxTiltEverDeg,
+                pyro2MinHeightM, pyro2MinClimbMps, pyro2UntilTiltOn, pyro2UntilTiltDeg, pyro2UntilMaxDelayS,
+            ),
+            PyroChannelConfig(
+                pyro3Enabled, pyro3TriggerMode, pyro3TriggerValue, pyro3MaxTiltDeg, pyro3MaxTiltEverDeg,
+                pyro3MinHeightM, pyro3MinClimbMps, pyro3UntilTiltOn, pyro3UntilTiltDeg, pyro3UntilMaxDelayS,
+            ),
+            PyroChannelConfig(
+                pyro4Enabled, pyro4TriggerMode, pyro4TriggerValue, pyro4MaxTiltDeg, pyro4MaxTiltEverDeg,
+                pyro4MinHeightM, pyro4MinClimbMps, pyro4UntilTiltOn, pyro4UntilTiltDeg, pyro4UntilMaxDelayS,
+            ),
+        )
+
+    public val anyPyroOn: Boolean get() = pyro1Enabled || pyro2Enabled || pyro3Enabled || pyro4Enabled
+
+    /** These settings with the four pyro [channels], channel 1 first. */
+    public fun withPyroChannels(channels: List<PyroChannelConfig>): RocketProfile {
+        val (c1, c2, c3, c4) = channels
+        return copy(
+            pyro1Enabled = c1.enabled, pyro1TriggerMode = c1.mode, pyro1TriggerValue = c1.value,
+            pyro1MaxTiltDeg = c1.maxTiltDeg, pyro1MaxTiltEverDeg = c1.maxTiltEverDeg,
+            pyro1MinHeightM = c1.minHeightM, pyro1MinClimbMps = c1.minClimbMps,
+            pyro1UntilTiltOn = c1.untilTiltOn, pyro1UntilTiltDeg = c1.untilTiltDeg,
+            pyro1UntilMaxDelayS = c1.untilMaxDelayS,
+            pyro2Enabled = c2.enabled, pyro2TriggerMode = c2.mode, pyro2TriggerValue = c2.value,
+            pyro2MaxTiltDeg = c2.maxTiltDeg, pyro2MaxTiltEverDeg = c2.maxTiltEverDeg,
+            pyro2MinHeightM = c2.minHeightM, pyro2MinClimbMps = c2.minClimbMps,
+            pyro2UntilTiltOn = c2.untilTiltOn, pyro2UntilTiltDeg = c2.untilTiltDeg,
+            pyro2UntilMaxDelayS = c2.untilMaxDelayS,
+            pyro3Enabled = c3.enabled, pyro3TriggerMode = c3.mode, pyro3TriggerValue = c3.value,
+            pyro3MaxTiltDeg = c3.maxTiltDeg, pyro3MaxTiltEverDeg = c3.maxTiltEverDeg,
+            pyro3MinHeightM = c3.minHeightM, pyro3MinClimbMps = c3.minClimbMps,
+            pyro3UntilTiltOn = c3.untilTiltOn, pyro3UntilTiltDeg = c3.untilTiltDeg,
+            pyro3UntilMaxDelayS = c3.untilMaxDelayS,
+            pyro4Enabled = c4.enabled, pyro4TriggerMode = c4.mode, pyro4TriggerValue = c4.value,
+            pyro4MaxTiltDeg = c4.maxTiltDeg, pyro4MaxTiltEverDeg = c4.maxTiltEverDeg,
+            pyro4MinHeightM = c4.minHeightM, pyro4MinClimbMps = c4.minClimbMps,
+            pyro4UntilTiltOn = c4.untilTiltOn, pyro4UntilTiltDeg = c4.untilTiltDeg,
+            pyro4UntilMaxDelayS = c4.untilMaxDelayS,
+        )
+    }
+
+    /** These settings as [rocket]'s: its id, name, notes and recovery numbers. */
+    internal fun inStepWith(rocket: Rocket): RocketProfile = copy(
+        id = rocket.id,
+        name = rocket.name,
+        notes = rocket.notes,
+        drogueRateFps = rocket.drogueRateFps,
+        mainRateFps = rocket.mainRateFps,
+        mainDeployAltAglFt = rocket.mainDeployAltAglFt,
+    )
 
     public val controlModeLabel: String
         get() = when {
@@ -324,27 +360,6 @@ public data class ProfileRollWaypoint(
     val mode: Int = 0,
 )
 
-public data class MagCalData(
-    val offsetX: Int,
-    val offsetY: Int,
-    val offsetZ: Int,
-    val fieldRuT: Float,
-    val residualUT: Float,
-    val calibratedOnUnitID: String,
-    val calibratedAtMs: Long,
-)
-
-public data class SensorCalData(
-    val gyroX: Int,
-    val gyroY: Int,
-    val gyroZ: Int,
-    val hgX: Float,
-    val hgY: Float,
-    val hgZ: Float,
-    val calibratedOnUnitID: String,
-    val calibratedAtMs: Long,
-)
-
 /**
  * iOS-schema-identical JSON codec.  Decode-with-defaults for EVERY field
  * (a missing key never fails the profile — the iOS custom decoder rule that
@@ -355,25 +370,18 @@ public data class SensorCalData(
  */
 public object RocketProfileCodec {
 
-    private const val APPLE_EPOCH_OFFSET_S = 978307200.0  // 2001-01-01T00:00:00Z
+    public fun encode(p: RocketProfile): String = json(p).toString()
 
-    private fun appleDate(ms: Long): JsonPrimitive =
-        JsonPrimitive(ms / 1000.0 - APPLE_EPOCH_OFFSET_S)
+    /** Whether a settings file can hold [p]: a NaN or an infinity is no JSON. */
+    internal fun canHold(p: RocketProfile): Boolean = json(p).isFinite()
 
-    private fun JsonObject.dateMs(key: String, default: Long): Long =
-        (this[key] as? JsonPrimitive)?.doubleOrNull
-            ?.let { ((it + APPLE_EPOCH_OFFSET_S) * 1000.0).toLong() } ?: default
-
-    public fun encode(p: RocketProfile): String = buildJsonObject {
-        put("id", JsonPrimitive(p.id.toString().uppercase()))
+    private fun json(p: RocketProfile): JsonObject = buildJsonObject {
+        put("id", jsonOf(p.id))
         put("name", JsonPrimitive(p.name))
         put("notes", JsonPrimitive(p.notes))
         put("createdAt", appleDate(p.createdAtMs))
         put("updatedAt", appleDate(p.updatedAtMs))
-        p.lastUsedUnitID?.let { put("lastUsedUnitID", JsonPrimitive(it)) }
-        p.rocketId?.let { put("rocketId", JsonPrimitive(it.toString().uppercase())) }
-        put("pendingGroups", buildJsonArray { p.pendingGroups.forEach { add(JsonPrimitive(it)) } })
-        p.boardReadAtMs?.let { put("boardReadAt", appleDate(it)) }
+        put("ownedGroups", ConfigGroups.toJson(p.ownedGroups))
         put("servoControlEnabled", JsonPrimitive(p.servoControlEnabled))
         put("gainScheduleEnabled", JsonPrimitive(p.gainScheduleEnabled))
         put("useAngleControl", JsonPrimitive(p.useAngleControl))
@@ -429,7 +437,7 @@ public object RocketProfileCodec {
                 p.rollWaypoints.forEach { wp ->
                     add(
                         buildJsonObject {
-                            put("id", JsonPrimitive(wp.id.toString().uppercase()))
+                            put("id", jsonOf(wp.id))
                             put("timeSeconds", JsonPrimitive(wp.timeSeconds))
                             put("angleDeg", JsonPrimitive(wp.angleDeg))
                             put("mode", JsonPrimitive(wp.mode))
@@ -481,36 +489,7 @@ public object RocketProfileCodec {
         put("drogueRateFps", JsonPrimitive(p.drogueRateFps))
         put("mainRateFps", JsonPrimitive(p.mainRateFps))
         put("mainDeployAltAglFt", JsonPrimitive(p.mainDeployAltAglFt))
-        p.magCal?.let { cal ->
-            put(
-                "magCal",
-                buildJsonObject {
-                    put("offsetX", JsonPrimitive(cal.offsetX))
-                    put("offsetY", JsonPrimitive(cal.offsetY))
-                    put("offsetZ", JsonPrimitive(cal.offsetZ))
-                    put("fieldR_uT", JsonPrimitive(cal.fieldRuT))
-                    put("residualUT", JsonPrimitive(cal.residualUT))
-                    put("calibratedOnUnitID", JsonPrimitive(cal.calibratedOnUnitID))
-                    put("calibratedAt", appleDate(cal.calibratedAtMs))
-                },
-            )
-        }
-        p.sensorCal?.let { cal ->
-            put(
-                "sensorCal",
-                buildJsonObject {
-                    put("gyroX", JsonPrimitive(cal.gyroX))
-                    put("gyroY", JsonPrimitive(cal.gyroY))
-                    put("gyroZ", JsonPrimitive(cal.gyroZ))
-                    put("hgX", JsonPrimitive(cal.hgX))
-                    put("hgY", JsonPrimitive(cal.hgY))
-                    put("hgZ", JsonPrimitive(cal.hgZ))
-                    put("calibratedOnUnitID", JsonPrimitive(cal.calibratedOnUnitID))
-                    put("calibratedAt", appleDate(cal.calibratedAtMs))
-                },
-            )
-        }
-    }.toString()
+    }
 
     /** Returns null only on unparseable JSON or a missing `name` (iOS parity). */
     public fun decode(text: String, nowMs: Long): RocketProfile? {
@@ -518,10 +497,7 @@ public object RocketProfileCodec {
         val d = RocketProfile(name = "", createdAtMs = nowMs, updatedAtMs = nowMs)
         val name = o.str("name") ?: return null
 
-        fun uuid(key: String): UUID? =
-            o.str(key)?.let { runCatching { UUID.fromString(it) }.getOrNull() }
-
-        // #1054: these five reach the wire as i16/u16. The controls clamp on
+        // #1054: some reach the wire as i16/u16. The controls clamp on
         // entry now, but a profile written before that (or hand-edited /
         // imported JSON) can still carry a value the encoder would have to
         // narrow — clamp on the way in so the profile can never hold a value
@@ -548,19 +524,12 @@ public object RocketProfileCodec {
         } ?: AntennaOffset.UNKNOWN
 
         return RocketProfile(
-            id = uuid("id") ?: UUID.randomUUID(),
+            id = o.uuid("id") ?: UUID.randomUUID(),
             name = name,
             notes = o.str("notes") ?: d.notes,
-            createdAtMs = o.dateMs("createdAt", d.createdAtMs),
-            updatedAtMs = o.dateMs("updatedAt", d.updatedAtMs),
-            lastUsedUnitID = o.str("lastUsedUnitID"),
-            rocketId = uuid("rocketId"),
-            pendingGroups = (o["pendingGroups"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
-                ?.distinct()
-                ?: d.pendingGroups,
-            boardReadAtMs = (o["boardReadAt"] as? JsonPrimitive)?.doubleOrNull
-                ?.let { ((it + APPLE_EPOCH_OFFSET_S) * 1000.0).toLong() },
+            createdAtMs = o.dateMs("createdAt") ?: d.createdAtMs,
+            updatedAtMs = o.dateMs("updatedAt") ?: d.updatedAtMs,
+            ownedGroups = ConfigGroups.fromJson(o["ownedGroups"]),
             servoControlEnabled = o.bool("servoControlEnabled") ?: d.servoControlEnabled,
             gainScheduleEnabled = o.bool("gainScheduleEnabled") ?: d.gainScheduleEnabled,
             useAngleControl = o.bool("useAngleControl") ?: d.useAngleControl,
@@ -611,10 +580,10 @@ public object RocketProfileCodec {
             antennaXMm = antenna.xMm,
             antennaYMm = antenna.yMm,
             antennaZMm = antenna.zMm,
-            servoBias1 = o.int("servoBias1") ?: d.servoBias1,
-            servoBias2 = o.int("servoBias2") ?: d.servoBias2,
-            servoBias3 = o.int("servoBias3") ?: d.servoBias3,
-            servoBias4 = o.int("servoBias4") ?: d.servoBias4,
+            servoBias1 = (o.int("servoBias1") ?: d.servoBias1).coerceIn(WireBounds.I16),
+            servoBias2 = (o.int("servoBias2") ?: d.servoBias2).coerceIn(WireBounds.I16),
+            servoBias3 = (o.int("servoBias3") ?: d.servoBias3).coerceIn(WireBounds.I16),
+            servoBias4 = (o.int("servoBias4") ?: d.servoBias4).coerceIn(WireBounds.I16),
             servoHz = (o.int("servoHz") ?: d.servoHz).coerceIn(WireBounds.I16),
             servoMinUs = servoMinUs,
             servoMaxUs = servoMaxUs,
@@ -634,8 +603,7 @@ public object RocketProfileCodec {
             rollWaypoints = (o["rollWaypoints"] as? JsonArray)?.mapNotNull { el ->
                 val wp = el as? JsonObject ?: return@mapNotNull null
                 ProfileRollWaypoint(
-                    id = wp.str("id")?.let { runCatching { UUID.fromString(it) }.getOrNull() }
-                        ?: UUID.randomUUID(),
+                    id = wp.uuid("id") ?: UUID.randomUUID(),
                     timeSeconds = wp.float("timeSeconds") ?: return@mapNotNull null,
                     angleDeg = wp.float("angleDeg") ?: return@mapNotNull null,
                     mode = wp.int("mode") ?: 0,
@@ -697,41 +665,8 @@ public object RocketProfileCodec {
             mainRateFps = o.dbl("mainRateFps") ?: d.mainRateFps,
             mainDeployAltAglFt = o.dbl("mainDeployAltAglFt") ?: d.mainDeployAltAglFt,
             // "ballisticDragK" (dropped 2026-11-27) in older files is ignored.
-            magCal = (o["magCal"] as? JsonObject)?.let { c ->
-                MagCalData(
-                    offsetX = c.int("offsetX") ?: return@let null,
-                    offsetY = c.int("offsetY") ?: return@let null,
-                    offsetZ = c.int("offsetZ") ?: return@let null,
-                    fieldRuT = c.float("fieldR_uT") ?: 0f,
-                    residualUT = c.float("residualUT") ?: 0f,
-                    calibratedOnUnitID = c.str("calibratedOnUnitID") ?: "",
-                    calibratedAtMs = c.dateMs("calibratedAt", nowMs),
-                )
-            },
-            sensorCal = (o["sensorCal"] as? JsonObject)?.let { c ->
-                SensorCalData(
-                    gyroX = c.int("gyroX") ?: return@let null,
-                    gyroY = c.int("gyroY") ?: return@let null,
-                    gyroZ = c.int("gyroZ") ?: return@let null,
-                    hgX = c.float("hgX") ?: 0f,
-                    hgY = c.float("hgY") ?: 0f,
-                    hgZ = c.float("hgZ") ?: 0f,
-                    calibratedOnUnitID = c.str("calibratedOnUnitID") ?: "",
-                    calibratedAtMs = c.dateMs("calibratedAt", nowMs),
-                )
-            },
         )
     }
-
-    // JsonObject accessors (tolerant: wrong type → null → default).
-    private fun JsonObject.str(k: String) =
-        (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-    private fun JsonObject.bool(k: String) =
-        (this[k] as? JsonPrimitive)?.let { runCatching { it.boolean }.getOrNull() }
-
-    private fun JsonObject.int(k: String) =
-        (this[k] as? JsonPrimitive)?.let { runCatching { it.int }.getOrNull() }
 
     /**
      * A stored trigger mode, 0-3.  One outside that is clamped into the
@@ -739,16 +674,4 @@ public object RocketProfileCodec {
      * mode must never become a motor igniter or a separation charge.
      */
     private fun pyroMode(m: Int): Int = if (m in 0..3) m else m.coerceIn(0, 1)
-
-    private fun JsonObject.float(k: String) =
-        (this[k] as? JsonPrimitive)?.let { runCatching { it.float }.getOrNull() }
-
-    private fun JsonObject.dbl(k: String) =
-        (this[k] as? JsonPrimitive)?.let { runCatching { it.double }.getOrNull() }
-
-    private fun JsonObject.intList(k: String) =
-        (this[k] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.let { p -> runCatching { p.int }.getOrNull() } }
-
-    private fun JsonObject.boolList(k: String) =
-        (this[k] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.let { p -> runCatching { p.boolean }.getOrNull() } }
 }

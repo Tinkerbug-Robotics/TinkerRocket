@@ -7,6 +7,8 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import java.io.File
+import java.math.BigDecimal
+import java.util.Locale
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -16,19 +18,25 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.protocol.CameraTypeSource
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
+import com.tinkerbug.tinkerrocket.protocol.PyroConfigSource
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
+import com.tinkerbug.tinkerrocket.protocol.RocketConfig
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlin.test.assertContentEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 
 /**
  * THE defaults pin: every RocketProfile default must equal the firmware
- * config.h factory default — the profile is pushed on connect and OVERRIDES
- * the FC, so a wrong default silently re-tunes the rocket.  Values cite
- * tinkerrocket-idf/projects/flight_computer/main/config.h.
+ * config.h factory default.  What a rocket owns is sent to its boards and
+ * OVERRIDES the FC, and Send All makes every value shown the rocket's own, so
+ * a wrong default silently re-tunes it; and a value that differs from the
+ * default is how an older build's settings are told from ones nobody set.
+ * Values cite tinkerrocket-idf/projects/flight_computer/main/config.h.
  */
 class FirmwareDefaultsTest {
 
@@ -95,9 +103,8 @@ class RocketProfileCodecTest {
     fun roundTrip_preservesEverything() {
         val original = RocketProfile.makeDefault("Atlas", nowMs = 1_753_000_000_000).copy(
             notes = "test",
-            lastUsedUnitID = "a1b2",
+            ownedGroups = setOf(ConfigGroup.PID, ConfigGroup.ROLL_PROFILE),
             rollWaypoints = listOf(ProfileRollWaypoint(timeSeconds = 1.5f, angleDeg = 90f)),
-            magCal = MagCalData(-321, 456, -789, 48.2f, 3.7f, "a1b2", 1_753_000_000_000),
             pidKp = 0.5f,
             finTravelDeg = 90f,
         )
@@ -107,7 +114,7 @@ class RocketProfileCodecTest {
         assertEquals(original.name, decoded.name)
         assertEquals(original.pidKp, decoded.pidKp)
         assertEquals(original.finTravelDeg, decoded.finTravelDeg)
-        assertEquals(original.magCal, decoded.magCal)
+        assertEquals(original.ownedGroups, decoded.ownedGroups)
         assertEquals(original.rollWaypoints.single().angleDeg, decoded.rollWaypoints.single().angleDeg)
         // Apple-epoch date round trip (ms precision within 1 ms of double math)
         assertTrue(kotlin.math.abs(original.createdAtMs - decoded.createdAtMs) <= 1)
@@ -120,7 +127,7 @@ class RocketProfileCodecTest {
         assertEquals("Old", decoded.name)
         assertEquals(0.12f, decoded.pidKp)
         assertEquals(333, decoded.servoHz)
-        assertNull(decoded.magCal)
+        assertEquals(emptySet(), decoded.ownedGroups)
     }
 
     /** A profile saved before the tilt limits were settable gets the firmware's. */
@@ -486,72 +493,77 @@ class RocketProfileStoreTest {
         val active = MemProfileStorage()
         val (store, dir) = tempStore(active)
         val rocket = store.addRocket("Atlas")
-        val p = assertNotNull(store.moveBoard("boardA", rocket.id))
-        store.setActive(p.id)
+        store.moveBoard("boardA", rocket.id)
+        store.setActive(rocket.id)
 
         val reloaded = RocketProfileStore(dir, active) { 2000 }
         assertEquals(listOf("Atlas"), reloaded.rockets.value.map { it.name })
         assertEquals(1, reloaded.profiles.value.size)
-        assertEquals(rocket.id, reloaded.profiles.value.single().rocketId)
-        assertEquals(p.id, reloaded.activeId.value)
-        assertEquals(p.id, reloaded.activeProfile?.id)
+        assertEquals(rocket.id, reloaded.profiles.value.single().id, "the settings have the rocket's id")
+        assertEquals(rocket.id, reloaded.activeId.value)
+        assertEquals(rocket.id, reloaded.activeProfile?.id)
         assertEquals(rocket.id, reloaded.activeRocket?.id)
-        assertEquals(rocket.id, reloaded.rocketOfBoard("boardA")?.id, "the map survives a reload")
+        assertEquals(rocket.id, reloaded.rocketOfBoard("boardA")?.id, "the boards survive a reload")
     }
 
     @Test
     fun corruptFile_losesOneProfileNotTheSet() {
         val (store, dir) = tempStore()
         val rocket = store.addRocket("Good")
-        store.addBoard("boardA", rocket.id)
-        File(dir, "${UUID.randomUUID().toString().uppercase()}.json").writeText("{corrupt")
-        File(File(dir, "rockets"), "${UUID.randomUUID().toString().uppercase()}.json").writeText("{corrupt")
+        store.moveBoard("boardA", rocket.id)
+        // The rockets, their settings, and the records an older build left.
+        for (folder in listOf("rockets", "rocket_settings", "rocket_profiles")) {
+            File(dir, folder).mkdirs()
+            File(File(dir, folder), "${UUID.randomUUID().toString().uppercase()}.json").writeText("{corrupt")
+        }
 
         val reloaded = RocketProfileStore(dir, MemProfileStorage()) { 0 }
         assertEquals(listOf("Good"), reloaded.rockets.value.map { it.name })
         assertEquals(1, reloaded.profiles.value.size)
+        assertEquals(rocket.id, reloaded.rocketOfBoard("boardA")?.id)
     }
 
     @Test
-    fun update_bumpsUpdatedAtAndPersists() {
+    fun edit_bumpsUpdatedAtAndPersists() {
         val active = MemProfileStorage()
-        val (store, dir) = tempStore(active)
+        val (_, dir) = tempStore(active)
+        var now = 1_000L
+        val store = RocketProfileStore(dir, active) { now }
         val rocket = store.addRocket("Tune")
-        val p = assertNotNull(store.addBoard("boardA", rocket.id))
-        store.update(p.id) { it.copy(pidKp = 0.5f) }
-        val reloaded = RocketProfileStore(dir, active) { 0 }
-        assertEquals(0.5f, reloaded.profiles.value.single().pidKp)
+        now = 5_000L
+        store.edit(rocket.id) { it.copy(pidKp = 0.5f) }
+        val saved = RocketProfileStore(dir, active) { 0 }.profiles.value.single()
+        assertEquals(0.5f, saved.pidKp)
+        assertEquals(5_000L, saved.updatedAtMs)
+        assertEquals(1_000L, saved.createdAtMs)
     }
 
     @Test
     fun duplicate_dropsTheBoardAndItsCalibrations() {
-        // #1058: the calibrations are board-specific and must leave with the
-        // board, as they do on iOS — a copy that keeps a mag cal tagged with
-        // the source board reports a board mismatch forever.  Now: the first
-        // board's settings become the copy's starting settings, with no board.
+        // #1058: the calibrations are board-specific and must stay with the
+        // board, as they do on iOS.  They were in the settings that were
+        // copied; now they are the board's own, and a copy has no board.
         val (store, _) = tempStore()
         val rocket = store.addRocket("Kit")
         store.updateRocket(rocket.id) { it.copy(notes = "54 mm", drogueRateFps = 70.0) }
-        val set = assertNotNull(store.moveBoard("a1b2", rocket.id))
-        store.update(set.id) {
-            it.copy(pidKp = 0.3f, magCal = MagCalData(-321, 456, -789, 48.2f, 3.7f, "a1b2", 1_000))
-        }
+        store.moveBoard("a1b2", rocket.id)
+        store.edit(rocket.id) { it.copy(pidKp = 0.3f) }
+        store.saveMagCal("a1b2", MagCalData(-321, 456, -789, 48.2f, 3.7f, "a1b2", 1_000))
         val copy = assertNotNull(store.duplicateRocket(rocket.id))
         assertEquals("Kit copy", copy.name, "iOS naming")
         assertEquals("54 mm", copy.notes)
         assertEquals(70.0, copy.drogueRateFps)
-        assertTrue(store.boardSettings(copy.id).isEmpty(), "no boards in the copy")
-        val starting = assertNotNull(store.startingSettings(copy.id))
-        assertEquals(0.3f, starting.pidKp)
-        assertNull(starting.lastUsedUnitID)
-        assertNull(starting.magCal)
-        assertNull(starting.sensorCal)
-        assertNull(starting.boardReadAtMs)
-        assertTrue(starting.pendingGroups.isEmpty())
+        assertTrue(store.boardsIn(copy.id).isEmpty(), "no boards in the copy")
+        val settings = assertNotNull(store.settingsOf(copy.id))
+        assertEquals(0.3f, settings.pidKp)
+        assertEquals("Kit copy", settings.name)
+        assertEquals(70.0, settings.drogueRateFps)
+        assertEquals(setOf(ConfigGroup.PID), settings.ownedGroups)
         // The source keeps everything, and the board stays where it was.
-        val source = assertNotNull(store.settings(rocket.id, "a1b2"))
-        assertEquals("a1b2", source.magCal?.calibratedOnUnitID)
+        assertEquals(0.3f, store.settingsOf(rocket.id)?.pidKp)
+        assertEquals("a1b2", store.calibrationsOf("a1b2").mag?.calibratedOnUnitID)
         assertEquals(rocket.id, store.rocketOfBoard("a1b2")?.id)
+        assertEquals(setOf("a1b2"), store.boards.value.keys)
     }
 
     @Test
@@ -563,72 +575,97 @@ class RocketProfileStoreTest {
     }
 }
 
+private class Rig(
+    val syncer: ActiveRocketSyncer,
+    val session: DeviceSession,
+    val fw: FakeFirmware,
+    val store: RocketProfileStore,
+)
+
+private const val READY = """{"st":"READY","fs":16}"""
+
+/** The flight computer is off: the out computer answers for it, with its own copies. */
+private const val RAIL_OFF = """{"st":"READY","fs":0}"""
+
 /**
- * Syncer over a REAL DeviceSession + FakeFirmware — iOS ActiveRocketSyncerTests
- * semantics: push-on-ready, whole-profile command set, optimistic synced,
- * BS never pushed, cal advisories, suggestion.
+ * boardA on a link where the fake firmware answers the connect by itself
+ * (RocketSettingsCasesTest and ActiveRocketSyncerTest play every frame).  With
+ * [makeRocket] it flies in "Atlas Profile", which has [flown]'s settings, and
+ * the board has them too; without [flown] the rocket is new and owns nothing.
  */
-class ActiveRocketSyncerTest {
-
-    private class Rig(
-        val syncer: ActiveRocketSyncer,
-        val session: DeviceSession,
-        val fw: FakeFirmware,
-        val store: RocketProfileStore,
+private fun TestScope.rig(
+    identityJson: String? =
+        """{"type":"config_identity","uid":"boardA","un":"Atlas","nid":5,"rid":1,"dt":"R"}""",
+    makeRocket: Boolean = true,
+    telemetry: String = READY,
+    flown: (RocketProfile) -> RocketProfile = { it },
+): Rig {
+    val fw = FakeFirmware(backgroundScope).apply {
+        configIdentityJson = identityJson
+    }
+    val session = DeviceSession(
+        scope = backgroundScope,
+        transport = fw,
+        connectedDeviceName = "TR-R-Atlas",
+        clock = { currentTime },
     )
+    session.start()
+    runCurrent()
+    fw.emitTelemetryJson(telemetry)
+    runCurrent()
 
-    private fun TestScope.rig(
-        identityJson: String? =
-            """{"type":"config_identity","uid":"boardA","un":"Atlas","nid":5,"rid":1,"dt":"R"}""",
-        makeProfile: Boolean = true,
-        mutate: (RocketProfile) -> RocketProfile = { it },
-    ): Rig {
-        val fw = FakeFirmware(backgroundScope).apply {
-            configIdentityJson = identityJson
-        }
-        val session = DeviceSession(
-            scope = backgroundScope,
-            transport = fw,
-            connectedDeviceName = "TR-R-Atlas",
-            clock = { currentTime },
-        )
-        session.start()
-        runCurrent()
-
-        val dir = File.createTempFile("prof", "").let { f -> f.delete(); File(f.path).apply { mkdirs() } }
-        val store = RocketProfileStore(dir, MemProfileStorage()) { currentTime }
-        if (makeProfile) {
-            // The rocket boardA flies in, holding its settings set.  A test
-            // that names the board in [mutate] means a set read from it
-            // before (what was a bound profile); otherwise the set is new,
-            // never read (what was a profile created from the readback).
-            val known = mutate(RocketProfile.makeDefault("probe", 0)).lastUsedUnitID != null
-            val rocket = store.addRocket("Atlas Profile")
-            val set = assertNotNull(store.moveBoard("boardA", rocket.id))
-            store.update(set.id) { mutate(it).copy(boardReadAtMs = if (known) 0L else null) }
-            store.setActive(set.id)
-        }
-
-        val syncer = ActiveRocketSyncer(backgroundScope)
-        return Rig(syncer, session, fw, store)
+    val dir = File.createTempFile("prof", "").let { f -> f.delete(); File(f.path).apply { mkdirs() } }
+    val store = RocketProfileStore(dir, MemProfileStorage()) { currentTime }
+    if (makeRocket) {
+        val rocket = store.addRocket("Atlas Profile")
+        store.moveBoard("boardA", rocket.id)
+        store.edit(rocket.id, mutate = flown)
+        store.delivered("boardA", store.owedTo("boardA"))
+        store.setActive(rocket.id)
     }
 
-    private fun Rig.sentCommandIds(): List<Int> = fw.commandFrames.map { it[0].toInt() }
+    val syncer = ActiveRocketSyncer(backgroundScope)
+    return Rig(syncer, session, fw, store)
+}
+
+private fun Rig.sentCommandIds(): List<Int> = fw.commandFrames.map { it[0].toInt() }
+
+/** From now on and for [ms] the board is heard running its flight computer. */
+private fun TestScope.hear(r: Rig, ms: Long) {
+    for (passed in 0..ms step 500) {
+        if (passed > 0) advanceTimeBy(500)
+        r.fw.emitTelemetryJson(READY)
+        runCurrent()
+    }
+}
+
+/** It is heard until its flight computer has had the time to take everything written to it. */
+private fun TestScope.takesAll(r: Rig) {
+    while (r.session.settingsLink.value.run { taken < writes }) hear(r, 500)
+}
+
+/**
+ * Syncer over a REAL DeviceSession + FakeFirmware — iOS ActiveRocketSyncerTests
+ * semantics: a connect that sends nothing, what is read at connect and from the
+ * reports that come later, each command as sent, Send All, BS never sent to,
+ * the board's calibrations; and what a readback says of the settings (pure).
+ */
+class BoardSettingsSyncTest {
 
     /**
-     * #915: connecting is not a command.  A board whose settings set in its
-     * rocket was never read gets the board's own settings read into it, and
-     * NOTHING flight-affecting is written — only the two cal READs, which ask
-     * rather than tell.
+     * #915: connecting is not a command.  A board in a rocket that owns
+     * nothing has its own settings read into that, and NOTHING
+     * flight-affecting is written — only the two cal READs, which ask rather
+     * than tell.
      */
     @Test
-    fun connect_writesNoConfig_andReadsTheBoardIntoItsNewSet() = runTest {
+    fun connect_writesNoConfig_andReadsTheBoardIntoItsNewRocket() = runTest {
         val r = rig()
-        val setId = assertNotNull(r.store.activeId.value)
-        assertNull(r.store.activeProfile?.boardReadAtMs, "never read")
+        val rocketId = assertNotNull(r.store.activeId.value)
+        assertEquals(emptySet(), r.store.ownedBy(rocketId), "nothing set, nothing read")
         r.syncer.attach(r.session, r.store)
         runCurrent()
-        assertIs<ActiveRocketSyncer.SyncState.AwaitingSync>(r.syncer.syncState.value)
+        assertIs<ActiveRocketSyncer.SyncState.Reading>(r.syncer.syncState.value)
 
         advanceTimeBy(1100)   // choreography: config + identity land
         runCurrent()
@@ -638,69 +675,70 @@ class ActiveRocketSyncerTest {
         for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 11, 34)) {
             assertTrue(cmd !in sent, "cmd $cmd was pushed on connect (sent: $sent)")
         }
-        // Cal is still READ (a question, not a write) — the set has none.
+        // Cal is still READ (a question, not a write) — the app has none of it.
         assertTrue(61 in sent && 63 in sent, "cal reads still go out")
 
-        // The board's set took the board's own settings, and was read now.
-        assertEquals(setId, r.store.activeId.value)
-        assertEquals(setId, r.syncer.boundSettingsId.value)
-        assertEquals("boardA", r.store.activeProfile?.lastUsedUnitID)
+        // The board's rocket took the board's own settings.
+        assertEquals(rocketId, r.store.activeId.value)
+        assertEquals(rocketId, r.syncer.matchedRocketId.value)
         assertEquals(0.08f, r.store.activeProfile?.pidKp, "FakeFirmware's kp")
-        assertNotNull(r.store.activeProfile?.boardReadAtMs)
-        assertTrue(r.syncer.sentOfflineGroups.value.isEmpty())
+        assertTrue(ConfigGroup.PID in r.store.ownedBy(rocketId))
+        assertTrue(r.syncer.exchange.value.firstRead)
+        assertTrue(r.syncer.exchange.value.sent.isEmpty())
         assertIs<ActiveRocketSyncer.SyncState.Synced>(r.syncer.syncState.value)
     }
 
-    /** A board in a rocket makes its set there active, silently. */
+    /** A board in a rocket makes that the active one, silently. */
     @Test
-    fun knownBoard_bindsItsSetInItsRocket_insteadOfPushingTheActiveOne() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA", pidKp = 0.5f) }
+    fun knownBoard_makesItsRocketActive_insteadOfPushingTheActiveOne() = runTest {
+        val r = rig { it.copy(pidKp = 0.5f) }
         val mine = assertNotNull(r.store.activeId.value)
         val other = r.store.addRocket("Other")
-        val otherSet = assertNotNull(r.store.moveBoard("boardB", other.id))
-        r.store.setActive(otherSet.id)
+        r.store.moveBoard("boardB", other.id)
+        r.store.edit(other.id) { it.copy(pidKp = 0.9f, cameraType = 1) }
+        r.store.setActive(other.id)
 
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
-        assertEquals(mine, r.store.activeId.value, "the board's own set wins")
+        assertEquals(mine, r.store.activeId.value, "the board's own rocket wins")
         assertEquals(2, r.store.profiles.value.size, "nothing was created")
         for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 11, 34)) {
-            assertTrue(cmd !in r.sentCommandIds(), "binding must not push cmd $cmd")
+            assertTrue(cmd !in r.sentCommandIds(), "making it active must not push cmd $cmd")
         }
     }
 
     /** The old #132 behaviour, now reachable only on purpose. */
     @Test
-    fun explicitPush_sendsTheWholeProfile() = runTest {
+    fun sendAll_sendsEverySetting() = runTest {
         val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
         val before = r.fw.commandFrames.size
-        r.syncer.pushProfileToRocket()
+        r.syncer.sendAllSettings()
         runCurrent()
 
         val sent = r.sentCommandIds().drop(before).toSet()
         for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34)) {
-            assertTrue(cmd in sent, "cmd $cmd missing from the explicit push (sent: $sent)")
+            assertTrue(cmd in sent, "cmd $cmd missing from Send All (sent: $sent)")
         }
         assertFalse(11 in sent, "cmd 11 (piezo sounds) is retired and must not be sent")
-        assertIs<ActiveRocketSyncer.SyncState.Syncing>(r.syncer.syncState.value)
-        advanceTimeBy(ActiveRocketSyncer.SYNCED_DELAY_MS)
-        runCurrent()
+        val all = ConfigGroup.entries.toSet()
+        assertEquals(ActiveRocketSyncer.SyncState.Sending(all), r.syncer.syncState.value, "acknowledged, not taken yet")
+        takesAll(r)
         assertIs<ActiveRocketSyncer.SyncState.Synced>(r.syncer.syncState.value)
-        assertEquals("boardA", r.store.activeProfile?.lastUsedUnitID)
+        assertEquals(all, r.syncer.exchange.value.sent)
     }
 
     @Test
-    fun roleFlip_afterIdentityLands_reattachesAsBaseStation() = runTest {
+    fun roleFlip_afterIdentityLands_isIdleAsABaseStation() = runTest {
         // The SUBSONIC case (#375): the advertised name parses as a rocket,
         // but the config_identity readback says base station.  The syncer
-        // must fall through to a re-attach on its own — not stick in
-        // AwaitingSync forever (nobody re-calls attach for it).
+        // must notice on its own — not stick in Reading forever (nobody
+        // re-calls attach for it).
         val r = rig(
             identityJson =
                 """{"type":"config_identity","uid":"bs1","un":"SUBSONIC","nid":5,"dt":"B"}""",
@@ -708,43 +746,43 @@ class ActiveRocketSyncerTest {
         val before = r.fw.commandFrames.size
         r.syncer.attach(r.session, r.store)
         runCurrent()
-        assertIs<ActiveRocketSyncer.SyncState.AwaitingSync>(r.syncer.syncState.value)
+        assertIs<ActiveRocketSyncer.SyncState.Reading>(r.syncer.syncState.value)
 
         advanceTimeBy(2000)   // identity lands, role corrects to BS
         runCurrent()
         assertIs<ActiveRocketSyncer.SyncState.Idle>(r.syncer.syncState.value)
         // The session's own connect choreography still runs (cmd 20 etc.) —
-        // only PROFILE writes are forbidden on a BS link.
-        val profileCmds = setOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 11, 34, 55, 61, 62, 63)
+        // only SETTINGS writes are forbidden on a BS link.
+        val settingsCmds = setOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 11, 34, 55, 61, 62, 63)
         val sentAfter = r.sentCommandIds().drop(before)
         assertTrue(
-            sentAfter.none { it in profileCmds },
-            "profile writes to a BS: $sentAfter",
+            sentAfter.none { it in settingsCmds },
+            "settings writes to a BS: $sentAfter",
         )
     }
 
-    // -- #1472: the camera type is adopted only from the flight computer -----
+    // -- #1472: the camera type is read only from the flight computer --------
 
     /** config_pyro carrying the FC's camera type (or none, pre-#1472). */
-    private fun pyroJson(camTail: String): String =
+    private fun pyroJson(camTail: String, src: String = "fc"): String =
         """{"type":"config_pyro","p1e":true,"p1m":0,"p1v":1.0,"p2e":false,"p2m":1,""" +
             """"p2v":100.0,"p3e":false,"p3m":0,"p3v":0.0,"p4e":false,"p4m":0,"p4v":0.0,""" +
-            """"src":"fc","fnv":true$camTail}"""
+            """"src":"$src","fnv":true$camTail}"""
 
     private fun configJson(camt: Int): String =
         FakeFirmware.DEFAULT_CONFIG_JSON.replace("\"camt\":2", "\"camt\":$camt")
 
-    private fun Rig.adoptedGroups(): List<String> =
-        (syncer.syncState.value as? ActiveRocketSyncer.SyncState.Adopted)?.groups.orEmpty()
+    /** What the rocket took from the board on this connection. */
+    private fun Rig.readGroups(): Set<ConfigGroup> = syncer.exchange.value.read
 
     /**
      * The 2026-09-22 bench state with the fix in both boards: the FC is in
-     * GoPro mode, the OC's cache says RunCam, the profile says GoPro.  The
-     * readback carries the FC's type, so the profile keeps it.
+     * GoPro mode, the OC's cache says RunCam, the rocket says GoPro.  The
+     * readback carries the FC's type, so the rocket keeps it.
      */
     @Test
-    fun benchState_profileKeepsTheFlightComputersGoPro() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA", cameraType = 1) }
+    fun benchState_theRocketKeepsTheFlightComputersGoPro() = runTest {
+        val r = rig { it.copy(cameraType = 1) }
         r.fw.configJson = configJson(camt = 1)   // the OC serves the FC's type now
         r.fw.configPyroJson = pyroJson(""","camt":1,"camsrc":"fc","camfnv":true""")
         r.syncer.attach(r.session, r.store)
@@ -752,18 +790,18 @@ class ActiveRocketSyncerTest {
         runCurrent()
 
         assertEquals(1, r.store.activeProfile?.cameraType)
-        assertFalse(ActiveRocketSyncer.GROUP_CAMERA in r.adoptedGroups())
+        assertFalse(ConfigGroup.CAMERA in r.readGroups())
         assertFalse("Camera" in r.syncer.unreportedGroups.value)
     }
 
     /**
      * The same boards behind an out computer that predates #1472: its camt is
-     * the RunCam cache.  The old rule adopted it (the bug); now the profile
-     * keeps GoPro and the app says it cannot verify the camera.
+     * the RunCam cache.  The rocket keeps GoPro and the app says it cannot
+     * verify the camera.
      */
     @Test
-    fun preFixOutComputer_itsCachedCameraIsNotAdopted() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA", cameraType = 1) }
+    fun preFixOutComputer_itsCachedCameraIsNotRead() = runTest {
+        val r = rig { it.copy(cameraType = 1) }
         r.fw.configJson = configJson(camt = 2)
         r.fw.configPyroJson = pyroJson("")
         r.syncer.attach(r.session, r.store)
@@ -771,47 +809,48 @@ class ActiveRocketSyncerTest {
         runCurrent()
 
         assertEquals(1, r.store.activeProfile?.cameraType,
-            "the OC's cached RunCam must not overwrite the profile")
-        assertFalse(ActiveRocketSyncer.GROUP_CAMERA in r.adoptedGroups())
+            "the OC's cached RunCam must not overwrite the rocket's")
+        assertFalse(ConfigGroup.CAMERA in r.readGroups())
         assertTrue("Camera" in r.syncer.unreportedGroups.value)
     }
 
     /**
      * Connected with the rail off: only the OC's cache is on offer, so the
-     * profile keeps its own; when the FC's report lands the FC's type is
-     * adopted — and said so.
+     * rocket keeps its own; when the FC's report lands the FC's type is read
+     * — and said so.
      */
     @Test
-    fun railOffAtConnect_theFlightComputersTypeIsAdoptedWhenItArrives() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA", cameraType = 1) }
+    fun railOffAtConnect_theFlightComputersTypeIsReadWhenItArrives() = runTest {
+        val r = rig(telemetry = RAIL_OFF) { it.copy(cameraType = 1) }
         r.fw.configJson = configJson(camt = 2)
-        r.fw.configPyroJson = pyroJson(""","camt":2,"camsrc":"oc"""")
+        r.fw.configPyroJson = pyroJson(""","camt":2,"camsrc":"oc"""", src = "oc")
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
         assertEquals(1, r.store.activeProfile?.cameraType)
         assertTrue("Camera" in r.syncer.unreportedGroups.value)
+        assertEquals(ActiveRocketSyncer.SyncState.WaitingForPower(emptySet()), r.syncer.syncState.value)
 
         // Rail on: the FC boots, reports RunCam, the OC re-publishes.
+        r.fw.emitTelemetryJson(READY)
         r.fw.emitTelemetryJson(pyroJson(""","camt":2,"camsrc":"fc","camfnv":true"""))
         runCurrent()
 
         assertEquals(2, r.store.activeProfile?.cameraType,
             "the flight computer's own type is the rocket's camera")
-        assertTrue(ActiveRocketSyncer.GROUP_CAMERA in r.adoptedGroups())
+        assertTrue(ConfigGroup.CAMERA in r.readGroups())
         assertFalse("Camera" in r.syncer.unreportedGroups.value)
     }
 
     /**
-     * "Camera" can now sit in unreportedGroups for good (an OC that predates
-     * "camsrc"), so the #915 re-adopt must key on the report groups alone —
-     * otherwise the fin layout / guidance / roll groups would never be
-     * adopted from such a rocket.
+     * "Camera" can sit in unreportedGroups for good (an OC that predates
+     * "camsrc"): the fin layout / guidance / roll groups of the #915 report
+     * are read from such a rocket all the same.
      */
     @Test
-    fun reportGroupsAreStillReAdopted_whileTheCameraStaysUnverified() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA") }
+    fun reportGroupsAreStillRead_whileTheCameraStaysUnverified() = runTest {
+        val r = rig()
         r.fw.configPyroJson = pyroJson("")
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
@@ -830,12 +869,12 @@ class ActiveRocketSyncerTest {
         runCurrent()
 
         assertEquals(40, r.store.activeProfile?.servoBias2,
-            "the report groups are adopted even though the camera is unverified")
+            "the report groups are read even though the camera is unverified")
         assertEquals(listOf("Camera"), r.syncer.unreportedGroups.value)
     }
 
     @Test
-    fun pushGroup_sendsOnlyThatGroup_andKeepsSynced() = runTest {
+    fun anEdit_sendsOnlyItsGroup_andIsSynced() = runTest {
         val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
@@ -843,24 +882,26 @@ class ActiveRocketSyncerTest {
         assertIs<ActiveRocketSyncer.SyncState.Synced>(r.syncer.syncState.value)
 
         val before = r.fw.commandFrames.size
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PID)
+        r.store.edit(assertNotNull(r.store.activeId.value)) { it.copy(pidKp = 0.5f) }
         runCurrent()
-        // Self-apply (#144): the edit sends exactly one PID frame and the
-        // badge stays Synced — no whole-profile re-push, no state churn.
+        // Self-apply (#144): the edit sends exactly one PID frame, and once
+        // the board has it the badge says Synced — nothing else is sent again.
+        assertEquals(ActiveRocketSyncer.SyncState.Sending(setOf(ConfigGroup.PID)), r.syncer.syncState.value)
+        takesAll(r)
         assertEquals(listOf(13), r.sentCommandIds().drop(before))
         assertIs<ActiveRocketSyncer.SyncState.Synced>(r.syncer.syncState.value)
     }
 
-    /** cmd 65 carries the profile's tilt limits in its 53-byte form. */
+    /** cmd 65 carries the rocket's tilt limits in its 53-byte form. */
     @Test
-    fun pushGroup_guidance_sendsTheProfilesTiltLimits() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA", pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f) }
+    fun aGuidanceEdit_sendsTheTiltLimits() = runTest {
+        val r = rig { it.copy(pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f) }
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
         val before = r.fw.commandFrames.size
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.GUIDANCE)
+        r.store.edit(assertNotNull(r.store.activeId.value)) { it.copy(pnNavGain = 4f) }
         runCurrent()
         val frame = r.fw.commandFrames.drop(before).single()
         assertEquals(BleCommandId.GUIDANCE_CONFIG, frame[0].toInt())
@@ -871,12 +912,12 @@ class ActiveRocketSyncerTest {
     }
 
     /**
-     * config_tilt lands between config_guid and config_roll, so the #915
-     * re-adopt takes the tilt limits with the guidance parameters.
+     * config_tilt lands between config_guid and config_roll: the tilt limits
+     * are read with the guidance parameters.
      */
     @Test
-    fun theExtrasReAdopt_takesTheReportedTiltLimits() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA") }
+    fun theLateReport_carriesTheTiltLimits() = runTest {
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -887,13 +928,13 @@ class ActiveRocketSyncerTest {
 
         assertEquals(25f, r.store.activeProfile?.pnTiltLimitBoostDeg)
         assertEquals(32.5f, r.store.activeProfile?.pnTiltLimitCoastDeg)
-        assertTrue(ActiveRocketSyncer.GROUP_GUIDANCE_PARAMS in r.adoptedGroups())
+        assertTrue(ConfigGroup.GUIDANCE in r.readGroups())
     }
 
     /** No config_tilt (older firmware): the report still lands, the limits stay. */
     @Test
-    fun theExtrasReAdopt_withoutConfigTilt_keepsTheProfilesTiltLimits() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA", pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f) }
+    fun theLateReport_withoutConfigTilt_keepsTheRocketsTiltLimits() = runTest {
+        val r = rig { it.copy(pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f) }
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -902,23 +943,24 @@ class ActiveRocketSyncerTest {
         runCurrent()
 
         val cfg = assertNotNull(r.session.rocketConfig.value)
-        assertFalse(cfg.configReportGroupsMissing)
+        assertEquals(listOf("Camera"), r.syncer.unreportedGroups.value, "the report is in")
         assertNull(cfg.guidanceTilt)
-        assertEquals(40, r.store.activeProfile?.servoBias2, "the extras re-adopt ran")
+        assertEquals(40, r.store.activeProfile?.servoBias2)
+        assertEquals(3f, r.store.activeProfile?.pnNavGain, "the guidance parameters were read")
         assertEquals(25f, r.store.activeProfile?.pnTiltLimitBoostDeg)
         assertEquals(32.5f, r.store.activeProfile?.pnTiltLimitCoastDeg)
     }
 
     /**
-     * cmd 81 carries the profile's offset, and the cached readback follows at
+     * cmd 81 carries the rocket's offset, and the cached readback follows at
      * once (iOS sendAntennaOffsetConfig) — but only on a rocket that reported
      * the setting, so firmware without it is never painted as having it. The
      * mirror is what was sent, not the flight computer's report, so it is not
      * marked as the flight computer's until the next readback says so.
      */
     @Test
-    fun pushGroup_antennaOffset_sendsCmd81_andMirrorsTheReadback() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA") }
+    fun anAntennaOffsetEdit_sendsCmd81_andMirrorsTheReadback() = runTest {
+        val r = rig()
         r.fw.configJson = antennaConfigJson(""""antk":0,"antx":0,"anty":0,"antz":0,"antsrc":"fc"""")
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
@@ -927,9 +969,8 @@ class ActiveRocketSyncerTest {
         assertEquals(true, r.session.rocketConfig.value?.antennaOffsetFromFlightComputer)
 
         val id = assertNotNull(r.store.activeId.value)
-        r.store.update(id) { it.withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
+        r.store.edit(id) { it.withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
         val before = r.fw.commandFrames.size
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.ANTENNA_OFFSET)
         runCurrent()
 
         val frames = r.fw.commandFrames.drop(before)
@@ -945,12 +986,12 @@ class ActiveRocketSyncerTest {
     /**
      * The out computer's copy of the last cmd 81 it relayed ("antsrc":"oc",
      * or no key from an out computer that predates it) is not the flight
-     * computer's offset: the profile keeps its own.
+     * computer's offset: the rocket keeps its own.
      */
     @Test
-    fun connect_theOutComputersAntennaOffsetIsNotAdopted() = runTest {
+    fun connect_theOutComputersAntennaOffsetIsNotRead() = runTest {
         for (src in listOf(""","antsrc":"oc"""", "")) {
-            val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
+            val r = rig { it.withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
             r.fw.configJson = antennaConfigJson(""""antk":0,"antx":0,"anty":0,"antz":0$src""")
             r.syncer.attach(r.session, r.store)
             advanceTimeBy(1100)
@@ -958,155 +999,163 @@ class ActiveRocketSyncerTest {
 
             assertEquals(AntennaOffset.UNKNOWN, r.session.rocketConfig.value?.antennaOffset, src)
             assertEquals(AntennaOffset(true, 312, -25, 4), r.store.activeProfile?.antennaOffset, src)
-            assertFalse(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups(), src)
+            assertFalse(ConfigGroup.ANTENNA_OFFSET in r.readGroups(), src)
             r.syncer.detach()
         }
     }
 
     @Test
-    fun connect_theFlightComputersAntennaOffsetIsAdopted() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
+    fun connect_theFlightComputersAntennaOffsetIsRead() = runTest {
+        val r = rig { it.withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
         r.fw.configJson = antennaConfigJson(""""antk":0,"antx":0,"anty":0,"antz":0,"antsrc":"fc"""")
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
         assertEquals(AntennaOffset.UNKNOWN, r.store.activeProfile?.antennaOffset)
-        assertTrue(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups())
+        assertTrue(ConfigGroup.ANTENNA_OFFSET in r.readGroups())
+    }
+
+    /**
+     * boardA connected with the rail off, in a rocket whose offset is
+     * (312, -25, 4): the out computer answers with its own copies, the offset
+     * it relayed last (10, 20, 30) among them.
+     */
+    private fun TestScope.railOffRig(): Rig {
+        val r = rig(telemetry = RAIL_OFF) { it.withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
+        r.fw.configJson = antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc"""")
+        r.fw.configPyroJson = pyroJson("", src = "oc")
+        r.syncer.attach(r.session, r.store)
+        advanceTimeBy(1100)
+        runCurrent()
+        return r
+    }
+
+    /** The flight computer boots, and what the out computer re-publishes is its own: its offset is [antenna]. */
+    private fun TestScope.railOn(r: Rig, antenna: String) {
+        for (frame in listOf(READY, pyroJson(""), antennaConfigJson("""$antenna,"antsrc":"fc""""))) {
+            r.fw.emitTelemetryJson(frame)
+            runCurrent()
+        }
     }
 
     /**
      * Connected with the rail off: only the out computer's copy is on offer,
-     * so the profile keeps its own; when the flight computer's report lands
-     * (the out computer sends the readback again) its offset is adopted, and
-     * said so — the camera's late adopt.
+     * so the rocket keeps its own; when the flight computer's report lands
+     * (the out computer sends the readback again) its offset is read, and said
+     * so — as the camera's.
      */
     @Test
-    fun railOffAtConnect_theFlightComputersAntennaOffsetIsAdoptedWhenItArrives() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
-        r.fw.configJson = antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc"""")
-        r.syncer.attach(r.session, r.store)
-        advanceTimeBy(1100)
-        runCurrent()
+    fun railOffAtConnect_theFlightComputersAntennaOffsetIsReadWhenItArrives() = runTest {
+        val r = railOffRig()
         assertEquals(AntennaOffset(true, 312, -25, 4), r.store.activeProfile?.antennaOffset)
-        assertFalse(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups())
+        assertFalse(ConfigGroup.ANTENNA_OFFSET in r.readGroups())
 
-        r.fw.emitTelemetryJson(antennaConfigJson(""""antk":1,"antx":100,"anty":0,"antz":-50,"antsrc":"fc""""))
-        runCurrent()
+        railOn(r, """"antk":1,"antx":100,"anty":0,"antz":-50""")
 
         assertEquals(AntennaOffset(true, 100, 0, -50), r.store.activeProfile?.antennaOffset,
             "the flight computer's own offset is the rocket's")
-        assertTrue(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups())
+        assertTrue(ConfigGroup.ANTENNA_OFFSET in r.readGroups())
     }
 
-    /** The same, with the flight computer agreeing with the profile: nothing to say. */
+    /** The same, with the flight computer agreeing with the rocket: nothing to say. */
     @Test
-    fun railOffAtConnect_aFlightComputerThatAgreesIsNoAdoption() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
-        r.fw.configJson = antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc"""")
-        r.syncer.attach(r.session, r.store)
-        advanceTimeBy(1100)
-        runCurrent()
-        val before = r.syncer.syncState.value
+    fun railOffAtConnect_aFlightComputerThatAgreesChangesNothing() = runTest {
+        val r = railOffRig()
+        assertEquals(ActiveRocketSyncer.SyncState.WaitingForPower(emptySet()), r.syncer.syncState.value)
 
-        r.fw.emitTelemetryJson(antennaConfigJson(""""antk":1,"antx":312,"anty":-25,"antz":4,"antsrc":"fc""""))
-        runCurrent()
+        railOn(r, """"antk":1,"antx":312,"anty":-25,"antz":4""")
 
         assertEquals(true, r.session.rocketConfig.value?.antennaOffsetFromFlightComputer)
         assertEquals(AntennaOffset(true, 312, -25, 4), r.store.activeProfile?.antennaOffset)
-        assertFalse(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups())
-        assertEquals(before, r.syncer.syncState.value)
+        assertFalse(ConfigGroup.ANTENNA_OFFSET in r.readGroups())
+        assertEquals(ActiveRocketSyncer.SyncState.Synced, r.syncer.syncState.value)
     }
 
     /**
-     * Moving the board to another rocket disarms it: the set now bound was
-     * not the one the one-shot armed on.  Its new set is read (never read
-     * before), the old one keeps its offset.
+     * Moved to a new rocket before the report comes: that one takes the flight
+     * computer's offset, as it takes everything the board holds (it used to be
+     * left at Unknown).  The rocket the board left keeps its own.
      */
     @Test
-    fun railOffAtConnect_aMoveDisarmsTheLateAntennaAdopt() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
+    fun railOffAtConnect_afterAMoveTheLateOffsetIsTheNewRockets() = runTest {
+        val r = railOffRig()
         val first = assertNotNull(r.store.activeId.value)
-        r.fw.configJson = antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc"""")
-        r.syncer.attach(r.session, r.store)
-        advanceTimeBy(1100)
-        runCurrent()
 
         val backup = r.store.addRocket("Backup")
         r.store.moveBoard("boardA", backup.id)
         runCurrent()
-        assertEquals(r.store.settings(backup.id, "boardA")?.id, r.store.activeId.value)
-        r.fw.emitTelemetryJson(antennaConfigJson(""""antk":1,"antx":100,"anty":0,"antz":-50,"antsrc":"fc""""))
-        runCurrent()
-
+        assertEquals(backup.id, r.store.activeId.value)
         assertEquals(AntennaOffset.UNKNOWN, r.store.activeProfile?.antennaOffset)
-        assertEquals(AntennaOffset(true, 312, -25, 4),
-            r.store.profiles.value.first { it.id == first }.antennaOffset)
-        assertFalse(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups())
+        railOn(r, """"antk":1,"antx":100,"anty":0,"antz":-50""")
+
+        assertEquals(AntennaOffset(true, 100, 0, -50), r.store.activeProfile?.antennaOffset)
+        assertTrue(ConfigGroup.ANTENNA_OFFSET in r.readGroups())
+        assertEquals(AntennaOffset(true, 312, -25, 4), r.store.settingsOf(first)?.antennaOffset)
     }
 
     /**
-     * The user sets the offset after it armed: with the rail off the cmd 81
-     * waits in the out computer, and the flight computer's boot report still
-     * carries its old value as its own.  That report is not the rocket
-     * disagreeing with the phone: the user's value stands, nothing is said,
-     * and the one-shot is spent.
+     * The user sets the offset with the rail off: nothing is sent until the
+     * flight computer runs (the cmd 81 used to wait in the out computer), and
+     * its boot report still carries its old value as its own.  That report is
+     * not the rocket disagreeing with the phone: the user's value stands, and
+     * is sent.
      */
     @Test
     fun railOffAtConnect_anOffsetTheUserSetSinceIsNotOverwrittenByTheLateReport() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
-        r.fw.configJson = antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc"""")
-        r.syncer.attach(r.session, r.store)
-        advanceTimeBy(1100)
-        runCurrent()
-        val before = r.syncer.syncState.value
+        val r = railOffRig()
 
         val id = assertNotNull(r.store.activeId.value)
-        r.store.update(id) { it.withAntennaOffset(AntennaOffset(true, 50, 60, 70)) }
+        r.store.edit(id) { it.withAntennaOffset(AntennaOffset(true, 50, 60, 70)) }
         val sent = r.fw.commandFrames.size
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.ANTENNA_OFFSET)
         runCurrent()
-        assertContentEquals(Commands.antennaOffset(true, 50, 60, 70), r.fw.commandFrames.drop(sent).single())
+        assertEquals(sent, r.fw.commandFrames.size)
+        assertEquals(
+            ActiveRocketSyncer.SyncState.WaitingForPower(setOf(ConfigGroup.ANTENNA_OFFSET)), r.syncer.syncState.value,
+        )
 
-        r.fw.emitTelemetryJson(antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"fc""""))
-        runCurrent()
+        railOn(r, """"antk":1,"antx":10,"anty":20,"antz":30""")
 
+        assertContentEquals(
+            Commands.antennaOffset(true, 50, 60, 70),
+            r.fw.commandFrames.drop(sent).single { it[0].toInt() == BleCommandId.ANTENNA_OFFSET },
+        )
         assertEquals(AntennaOffset(true, 10, 20, 30), r.session.rocketConfig.value?.antennaOffset)
         assertEquals(true, r.session.rocketConfig.value?.antennaOffsetFromFlightComputer)
         assertEquals(AntennaOffset(true, 50, 60, 70), r.store.activeProfile?.antennaOffset,
             "the user's offset stands")
-        assertFalse(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups())
-        assertEquals(before, r.syncer.syncState.value)
+        assertFalse(ConfigGroup.ANTENNA_OFFSET in r.readGroups())
+        takesAll(r)
+        assertEquals(ActiveRocketSyncer.SyncState.Synced, r.syncer.syncState.value)
 
-        // Spent: a later report of the flight computer's is not adopted either.
+        // Sent on this connection: a later report of the flight computer's is not read either.
         r.fw.emitTelemetryJson(antennaConfigJson(""""antk":1,"antx":100,"anty":0,"antz":-50,"antsrc":"fc""""))
         runCurrent()
         assertEquals(AntennaOffset(true, 50, 60, 70), r.store.activeProfile?.antennaOffset)
-        assertFalse(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups())
+        assertFalse(ConfigGroup.ANTENNA_OFFSET in r.readGroups())
     }
 
     /**
-     * #1775: the PYRO push never sends a config the rocket would refuse. The
-     * Settings screen pushes on every toggle, so a channel switched to
-     * altitude before its value is set would send 0 m; held back, the rocket
-     * keeps what it holds, and once the value passes the config goes.
+     * #1775: a pyro config the rocket would refuse is never sent.  The
+     * Settings screen saves every toggle, so a channel switched to altitude
+     * before its value is set would send 0 m; held back, the rocket keeps what
+     * it holds, and once the value passes the config goes.
      */
     @Test
     fun pyroPush_aConfigTheRocketWouldRefuseIsHeldBack() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA") }
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
         val id = assertNotNull(r.store.activeId.value)
-        r.store.update(id) { it.copy(pyro3Enabled = true, pyro3TriggerMode = 1, pyro3TriggerValue = 0f) }
+        r.store.edit(id) { it.copy(pyro3Enabled = true, pyro3TriggerMode = 1, pyro3TriggerValue = 0f) }
         val sent = r.fw.commandFrames.size
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
         runCurrent()
         assertTrue(r.fw.commandFrames.drop(sent).none { it[0].toInt() == BleCommandId.PYRO_CONFIG })
+        assertEquals(ActiveRocketSyncer.SyncState.Failed(PyroTriggerRule.notSentText(3)), r.syncer.syncState.value)
 
-        r.store.update(id) { it.copy(pyro3TriggerValue = 150f) }
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
+        r.store.edit(id) { it.copy(pyro3TriggerValue = 150f) }
         runCurrent()
         assertEquals(1, r.fw.commandFrames.drop(sent).count { it[0].toInt() == BleCommandId.PYRO_CONFIG })
     }
@@ -1118,14 +1167,14 @@ class ActiveRocketSyncerTest {
      */
     @Test
     fun pyroPush_carriesEachChannelsTiltLockout() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA") }
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
         // Edited after the connect, which took the rocket's channels.
         val id = assertNotNull(r.store.activeId.value)
-        r.store.update(id) {
+        r.store.edit(id) {
             it.copy(
                 pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 25,
                 pyro4MaxTiltDeg = 33, pyro3MaxTiltEverDeg = 70, pyro3MinHeightM = 152.4f, pyro3MinClimbMps = 45.72f,
@@ -1137,7 +1186,6 @@ class ActiveRocketSyncerTest {
             )
         }
         val sent = r.fw.commandFrames.size
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
         runCurrent()
         val frame = r.fw.commandFrames.drop(sent).single()
         assertEquals(BleCommandId.PYRO_CONFIG, frame[0].toInt())
@@ -1177,27 +1225,27 @@ class ActiveRocketSyncerTest {
     /** An ascent channel with no tilt lockout the rocket takes is held back. */
     @Test
     fun pyroPush_anAscentChannelsRefusedTiltIsHeldBack() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA") }
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
         val id = assertNotNull(r.store.activeId.value)
-        r.store.update(id) {
+        r.store.edit(id) {
             it.copy(pyro2Enabled = true, pyro2TriggerMode = 2, pyro2TriggerValue = 0.5f, pyro2MaxTiltDeg = 50)
         }
         val sent = r.fw.commandFrames.size
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
         runCurrent()
         assertTrue(r.fw.commandFrames.drop(sent).none { it[0].toInt() == BleCommandId.PYRO_CONFIG })
 
-        r.store.update(id) { it.copy(pyro2MaxTiltDeg = 45) }
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
+        r.store.edit(id) { it.copy(pyro2MaxTiltDeg = 45) }
         runCurrent()
         assertEquals(1, r.fw.commandFrames.drop(sent).count { it[0].toInt() == BleCommandId.PYRO_CONFIG })
+        takesAll(r)
 
         // A since-launch tilt under the tilt when it fires, or a floor the
-        // rocket refuses: held back the same way.
+        // rocket refuses: held back the same way.  Set right again it is what
+        // the rocket has, so nothing goes then either.
         for (bad in listOf<(RocketProfile) -> RocketProfile>(
             { it.copy(pyro2MaxTiltEverDeg = 44) },
             { it.copy(pyro2MaxTiltEverDeg = 91) },
@@ -1212,45 +1260,46 @@ class ActiveRocketSyncerTest {
             // The delay moved past the max delay.
             { it.copy(pyro2UntilTiltOn = true, pyro2TriggerValue = 10.5f) },
         )) {
-            r.store.update(id) { bad(it) }
+            r.store.edit(id) { bad(it) }
             val before = r.fw.commandFrames.size
-            r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
             runCurrent()
             assertTrue(r.fw.commandFrames.drop(before).none { it[0].toInt() == BleCommandId.PYRO_CONFIG })
-            r.store.update(id) {
+            assertEquals(ActiveRocketSyncer.SyncState.Failed(PyroTriggerRule.notSentText(2)), r.syncer.syncState.value)
+            r.store.edit(id) {
                 it.copy(
                     pyro2MaxTiltEverDeg = 60, pyro2MinHeightM = 15f, pyro2MinClimbMps = 15f,
                     pyro2TriggerValue = 0.5f, pyro2UntilTiltOn = false, pyro2UntilTiltDeg = 10,
                     pyro2UntilMaxDelayS = 10f,
                 )
             }
+            runCurrent()
+            assertEquals(before, r.fw.commandFrames.size)
+            assertEquals(ActiveRocketSyncer.SyncState.Synced, r.syncer.syncState.value)
         }
-        val before = r.fw.commandFrames.size
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
-        runCurrent()
-        assertEquals(1, r.fw.commandFrames.drop(before).count { it[0].toInt() == BleCommandId.PYRO_CONFIG })
 
         // Off, its values are not read: the same refused pair goes (as 0 and 0).
-        r.store.update(id) { it.copy(pyro2UntilTiltOn = false, pyro2UntilTiltDeg = 0, pyro2UntilMaxDelayS = 99f) }
+        r.store.edit(id) { it.copy(pyro2UntilTiltOn = false, pyro2UntilTiltDeg = 0, pyro2UntilMaxDelayS = 99f) }
         val offBefore = r.fw.commandFrames.size
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
         runCurrent()
         val off = r.fw.commandFrames.drop(offBefore).single { it[0].toInt() == BleCommandId.PYRO_CONFIG }
         assertEquals(List(12) { 0 }, off.drop(65).map { it.toInt() and 0xFF })
         // And on, with a predicted tilt and max delay it takes: sent.
-        r.store.update(id) { it.copy(pyro2UntilTiltOn = true, pyro2UntilTiltDeg = 45, pyro2UntilMaxDelayS = 0.5f) }
+        r.store.edit(id) { it.copy(pyro2UntilTiltOn = true, pyro2UntilTiltDeg = 45, pyro2UntilMaxDelayS = 0.5f) }
         val onBefore = r.fw.commandFrames.size
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
         runCurrent()
         val on = r.fw.commandFrames.drop(onBefore).single { it[0].toInt() == BleCommandId.PYRO_CONFIG }
         assertEquals(listOf(0, 45, 0, 0), on.slice(65..68).map { it.toInt() and 0xFF })
         assertEquals(500, (on[71].toInt() and 0xFF) or ((on[72].toInt() and 0xFF) shl 8))
     }
 
-    /** config_pyro's "p<n>t" lands in the profile at connect, with the channel. */
+    /**
+     * config_pyro's "p<n>t" is read with the channel.  Only once the other
+     * limits had the time to come (config_pyro_lim, which this firmware does
+     * not have): the rocket has channels of its own.
+     */
     @Test
-    fun connect_adoptsAnAscentChannelsReportedTilt() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA", pyro1MaxTiltDeg = 33) }
+    fun connect_readsAnAscentChannelsReportedTilt() = runTest {
+        val r = rig { it.copy(pyro1MaxTiltDeg = 33) }
         r.fw.configPyroJson =
             """{"type":"config_pyro","p1e":true,"p1m":0,"p1v":1.0,"p2e":false,"p2m":1,"p2v":100.0,""" +
                 """"p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"p4e":true,"p4m":2,"p4v":0.75,"p4t":15,""" +
@@ -1258,6 +1307,8 @@ class ActiveRocketSyncerTest {
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
+        assertFalse(ConfigGroup.PYRO in r.readGroups())
+        hear(r, ActiveRocketSyncer.ANSWER_WAIT_MS)
 
         val p = assertNotNull(r.store.activeProfile)
         assertEquals(3, p.pyro3TriggerMode)
@@ -1266,26 +1317,25 @@ class ActiveRocketSyncerTest {
         assertEquals(2, p.pyro4TriggerMode)
         assertEquals(0.75f, p.pyro4TriggerValue)
         assertEquals(15, p.pyro4MaxTiltDeg)
-        // Channel 1 is a recovery channel: no p1t, so the profile keeps its own.
-        assertEquals(33, p.pyro1MaxTiltDeg)
-        assertTrue("Pyro 3" in r.adoptedGroups() && "Pyro 4" in r.adoptedGroups(), "${r.adoptedGroups()}")
+        // Channel 1 is a recovery channel, which has none: the default again.
+        assertEquals(PyroTriggerRule.DEFAULT_MAX_TILT_DEG, p.pyro1MaxTiltDeg)
+        assertTrue(ConfigGroup.PYRO in r.readGroups(), "${r.readGroups()}")
     }
 
     /**
      * config_pyro_lim, right after config_pyro in the connect burst: the
-     * ascent channels' since-launch tilt and floors land in the profile.
+     * ascent channels' since-launch tilt and floors are read too.
      */
     @Test
-    fun connect_adoptsTheAscentChannelsReportedLimits() = runTest {
+    fun connect_readsTheAscentChannelsReportedLimits() = runTest {
         val r = rig {
             it.copy(
-                lastUsedUnitID = "boardA",
                 pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 25,
                 pyro4Enabled = true, pyro4TriggerMode = 2, pyro4TriggerValue = 0.75f, pyro4MaxTiltDeg = 15,
                 pyro1MaxTiltEverDeg = 33,
             )
         }
-        // Channels 1 and 2 as the profile has them, so only the limits differ.
+        // Channels 1 and 2 as the rocket has them, so only the limits differ.
         r.fw.configPyroJson =
             """{"type":"config_pyro","p3e":true,"p3m":3,"p3v":1.25,"p3t":25,"p4e":true,"p4m":2,"p4v":0.75,"p4t":15,""" +
                 """"src":"fc","fnv":true}"""
@@ -1301,20 +1351,19 @@ class ActiveRocketSyncerTest {
         assertEquals(45.7f, p.pyro3MinClimbMps)
         assertEquals(45, p.pyro4MaxTiltEverDeg)
         assertEquals(15f, p.pyro4MinHeightM)
-        // Channel 1 is a recovery channel: the profile keeps its own.
+        // Channel 1 is a recovery channel: the rocket keeps its own.
         assertEquals(33, p.pyro1MaxTiltEverDeg)
-        assertEquals(listOf("Pyro 3", "Pyro 4"), r.adoptedGroups().filter { it.startsWith("Pyro") })
+        assertTrue(ConfigGroup.PYRO in r.readGroups(), "${r.readGroups()}")
     }
 
     /**
-     * A config_pyro_lim that comes after the connect-time pass (or on its
-     * own) is still taken, by the same rule, and named.
+     * A config_pyro_lim that comes later than the rest (or on its own) is
+     * still read, by the same rule, and named.
      */
     @Test
-    fun aLateConfigPyroLim_isAdoptedWhenItLands() = runTest {
+    fun aLateConfigPyroLim_isReadWhenItLands() = runTest {
         val r = rig {
             it.copy(
-                lastUsedUnitID = "boardA",
                 pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 25,
             )
         }
@@ -1324,7 +1373,7 @@ class ActiveRocketSyncerTest {
         advanceTimeBy(1100)
         runCurrent()
         assertEquals(60, r.store.activeProfile?.pyro3MaxTiltEverDeg)
-        assertFalse(r.adoptedGroups().any { it.startsWith("Pyro") }, "${r.adoptedGroups()}")
+        assertFalse(ConfigGroup.PYRO in r.readGroups(), "${r.readGroups()}")
 
         r.fw.emitTelemetryJson("""{"type":"config_pyro_lim","p3te":70,"p3h":30.5,"p3c":20.0,"src":"fc"}""")
         runCurrent()
@@ -1332,15 +1381,15 @@ class ActiveRocketSyncerTest {
         assertEquals(70, p.pyro3MaxTiltEverDeg)
         assertEquals(30.5f, p.pyro3MinHeightM)
         assertEquals(20f, p.pyro3MinClimbMps)
-        assertTrue("Pyro 3" in r.adoptedGroups(), "${r.adoptedGroups()}")
+        assertTrue(ConfigGroup.PYRO in r.readGroups(), "${r.readGroups()}")
+        assertTrue(34 !in r.sentCommandIds())
     }
 
-    /** A late config_pyro_lim never undoes a PYRO send this attach. */
+    /** A late config_pyro_lim never undoes a pyro config sent on this connection. */
     @Test
-    fun aLateConfigPyroLim_leavesAPyroSentThisAttach() = runTest {
+    fun aLateConfigPyroLim_leavesWhatWasSentOnThisConnection() = runTest {
         val r = rig {
             it.copy(
-                lastUsedUnitID = "boardA",
                 pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 25,
             )
         }
@@ -1350,8 +1399,7 @@ class ActiveRocketSyncerTest {
         advanceTimeBy(1100)
         runCurrent()
         val id = assertNotNull(r.store.activeId.value)
-        r.store.update(id) { it.copy(pyro3MaxTiltEverDeg = 80) }
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
+        r.store.edit(id) { it.copy(pyro3MaxTiltEverDeg = 80) }
         runCurrent()
 
         r.fw.emitTelemetryJson("""{"type":"config_pyro_lim","p3te":70,"p3h":30.5,"p3c":20.0,"src":"fc"}""")
@@ -1359,19 +1407,19 @@ class ActiveRocketSyncerTest {
         val p = assertNotNull(r.store.activeProfile)
         assertEquals(80, p.pyro3MaxTiltEverDeg)
         assertEquals(15f, p.pyro3MinHeightM)
+        assertEquals(ActiveRocketSyncer.SyncState.ConfirmingPyro, r.syncer.syncState.value, "other limits confirm nothing")
     }
 
     /**
      * The whole round trip at connect: a cmd-34 frame with delay until on
      * (the encoder), stated back by the fake out computer as the firmware
      * builds config_pyro + config_pyro_lim from it, parsed by the session and
-     * adopted into a settings set that had it off.
+     * read into a rocket that had it off.
      */
     @Test
-    fun connect_adoptsDelayUntil_fromTheReadbackOfACmd34Frame() = runTest {
+    fun connect_readsDelayUntil_fromTheReadbackOfACmd34Frame() = runTest {
         val r = rig {
             it.copy(
-                lastUsedUnitID = "boardA",
                 pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 25,
                 pyro4Enabled = true, pyro4TriggerMode = 2, pyro4TriggerValue = 0.75f, pyro4MaxTiltDeg = 15,
                 // Channel 4 held on here; the rocket has it off.
@@ -1407,25 +1455,24 @@ class ActiveRocketSyncerTest {
         assertEquals(false, p.pyro4UntilTiltOn)
         assertEquals(7, p.pyro4UntilTiltDeg)
         assertEquals(20f, p.pyro4UntilMaxDelayS)
-        assertTrue("Pyro 3" in r.adoptedGroups() && "Pyro 4" in r.adoptedGroups(), "${r.adoptedGroups()}")
-        // And the set, sent back, is the very frame the rocket holds.
+        assertTrue(ConfigGroup.PYRO in r.readGroups(), "${r.readGroups()}")
+        // And sent back, it is the very frame the rocket holds.
         val sent = r.fw.commandFrames.size
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
+        r.syncer.sendAllSettings()
         runCurrent()
         val back = r.fw.commandFrames.drop(sent).single { it[0].toInt() == BleCommandId.PYRO_CONFIG }
         assertContentEquals(frame, back)
     }
 
     /**
-     * After a PYRO push, the fake rocket states back what it took (as the
+     * After a pyro edit, the fake rocket states back what it took (as the
      * flight computer's report does), and the session's readback carries
-     * delay until as sent.
+     * delay until as sent: that is what confirms it.
      */
     @Test
-    fun pyroPush_theRocketsReadbackCarriesDelayUntil() = runTest {
+    fun aPyroEdit_isConfirmedByTheReadbackThatCarriesDelayUntil() = runTest {
         val r = rig {
             it.copy(
-                lastUsedUnitID = "boardA",
                 pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 25,
             )
         }
@@ -1438,20 +1485,22 @@ class ActiveRocketSyncerTest {
 
         r.fw.pyroConfigEcho = true
         val id = assertNotNull(r.store.activeId.value)
-        r.store.update(id) { it.copy(pyro3UntilTiltOn = true, pyro3UntilTiltDeg = 20, pyro3UntilMaxDelayS = 30f) }
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
-        runCurrent()
+        r.store.edit(id) { it.copy(pyro3UntilTiltOn = true, pyro3UntilTiltDeg = 20, pyro3UntilMaxDelayS = 30f) }
+        // The app asks for the report once the flight computer has had the time to take it.
+        takesAll(r)
         val cfg = assertNotNull(r.session.rocketConfig.value)
         assertEquals(20, cfg.pyro3UntilTiltDeg)
         assertEquals(30f, cfg.pyro3UntilMaxDelayS)
-        assertEquals(com.tinkerbug.tinkerrocket.protocol.PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroLimitsSource)
+        assertEquals(PyroConfigSource.FLIGHT_COMPUTER, cfg.pyroLimitsSource)
+        assertEquals(ActiveRocketSyncer.SyncState.Synced, r.syncer.syncState.value)
         // The next connect's readback says the same.
         assertTrue("\"p3ut\":20,\"p3um\":30.00" in assertNotNull(r.fw.configPyroLimJson))
 
-        // Switched off: the rocket reports 0, and the set keeps its values.
-        r.store.update(id) { it.copy(pyro3UntilTiltOn = false) }
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PYRO)
+        // Switched off: the rocket reports 0, and the settings keep its values.
+        r.store.edit(id) { it.copy(pyro3UntilTiltOn = false) }
         runCurrent()
+        takesAll(r)
+        assertEquals(ActiveRocketSyncer.SyncState.Synced, r.syncer.syncState.value)
         assertEquals(0, r.session.rocketConfig.value?.pyro3UntilTiltDeg)
         val p = assertNotNull(r.store.activeProfile)
         assertEquals(false, p.pyro3UntilTiltOn)
@@ -1459,20 +1508,23 @@ class ActiveRocketSyncerTest {
         assertEquals(30f, p.pyro3UntilMaxDelayS)
     }
 
-    /** An out computer that predates the ascent modes sends no "p<n>t": nothing changes. */
+    /** Firmware that reports none of an ascent channel's limits: the channel is read, the rocket keeps its own limits. */
     @Test
-    fun connect_withoutReportedTilts_keepsTheProfiles() = runTest {
+    fun connect_withoutReportedTilts_keepsTheRockets() = runTest {
         val r = rig {
             it.copy(
-                lastUsedUnitID = "boardA", pyro3MaxTiltDeg = 25, pyro4MaxTiltDeg = 15,
+                pyro3MaxTiltDeg = 25, pyro4MaxTiltDeg = 15,
                 pyro3MaxTiltEverDeg = 70, pyro3MinHeightM = 30.5f, pyro4MinClimbMps = 20f,
             )
         }
+        r.fw.configPyroJson =
+            """{"type":"config_pyro","p1e":true,"p3e":true,"p3m":3,"p3v":1.25,"p4e":true,"p4m":2,"p4v":0.75}"""
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
         val p = assertNotNull(r.store.activeProfile)
+        assertEquals(listOf(true, false, true, true), p.pyroChannels.map { it.enabled })
         assertEquals(25, p.pyro3MaxTiltDeg)
         assertEquals(15, p.pyro4MaxTiltDeg)
         assertEquals(70, p.pyro3MaxTiltEverDeg)
@@ -1484,106 +1536,96 @@ class ActiveRocketSyncerTest {
     }
 
     /**
-     * #1775: the whole-profile push with a pyro trigger the rocket would
-     * refuse sends everything else and says the deployment settings did not
-     * go, instead of Synced.
+     * #1775: Send All with a pyro trigger the rocket would refuse sends
+     * everything else and says the deployment settings did not go, instead of
+     * Synced.
      */
     @Test
-    fun pushProfile_aRefusedPyroConfigIsHeldBackAndSaysSo() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA") }
+    fun sendAll_aRefusedPyroConfigIsHeldBackAndSaysSo() = runTest {
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
         val id = assertNotNull(r.store.activeId.value)
-        r.store.update(id) { it.copy(pyro2Enabled = true, pyro2TriggerMode = 1, pyro2TriggerValue = 0f) }
+        r.store.edit(id) { it.copy(pyro2Enabled = true, pyro2TriggerMode = 1, pyro2TriggerValue = 0f) }
         val sent = r.fw.commandFrames.size
-        r.syncer.pushProfileToRocket()
+        r.syncer.sendAllSettings()
         runCurrent()
         val frames = r.fw.commandFrames.drop(sent)
         assertTrue(frames.none { it[0].toInt() == BleCommandId.PYRO_CONFIG })
-        assertTrue(frames.isNotEmpty(), "everything else still goes")
-        advanceTimeBy(ActiveRocketSyncer.SYNCED_DELAY_MS + 100)
-        runCurrent()
         assertEquals(
-            ActiveRocketSyncer.SyncState.Failed(com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule.notSentText(2)),
+            listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81),
+            frames.map { it[0].toInt() }.filterNot { it == 61 || it == 63 }, "everything else still goes",
+        )
+        assertEquals(
+            ActiveRocketSyncer.SyncState.Failed(PyroTriggerRule.notSentText(2)),
             r.syncer.syncState.value,
         )
 
-        r.store.update(id) { it.copy(pyro2TriggerValue = 150f) }
-        r.syncer.pushProfileToRocket()
-        advanceTimeBy(ActiveRocketSyncer.SYNCED_DELAY_MS + 100)
-        runCurrent()
+        r.store.edit(id) { it.copy(pyro2TriggerValue = 150f) }
+        takesAll(r)
         assertEquals(1, r.fw.commandFrames.drop(sent).count { it[0].toInt() == BleCommandId.PYRO_CONFIG })
         assertEquals(ActiveRocketSyncer.SyncState.Synced, r.syncer.syncState.value)
     }
 
     /**
-     * Send all with the rail off: the cmd 81 carries the profile's offset
-     * unchanged, so the profile still holds what the one-shot armed with, but
-     * the send is the user's act.  The flight computer's boot report (its old
-     * value, as "fc") is not adopted over it.
+     * Send all with the rail off: the rocket's offset is as it was, but the
+     * send is the user's act.  It waits for the flight computer (as an edit
+     * does), and the boot report (its old value, as "fc") is not read over it.
      */
     @Test
-    fun railOffAtConnect_sendAllDisarmsTheLateAntennaAdopt() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
-        r.fw.configJson = antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc"""")
-        r.syncer.attach(r.session, r.store)
-        advanceTimeBy(1100)
-        runCurrent()
+    fun railOffAtConnect_sendAllIsNotOverwrittenByTheLateReport() = runTest {
+        val r = railOffRig()
 
         val sent = r.fw.commandFrames.size
-        r.syncer.pushProfileToRocket()
+        r.syncer.sendAllSettings()
         runCurrent()
+        assertEquals(sent, r.fw.commandFrames.size)
+
+        railOn(r, """"antk":1,"antx":10,"anty":20,"antz":30""")
+
         assertContentEquals(
             Commands.antennaOffset(true, 312, -25, 4),
             r.fw.commandFrames.drop(sent).single { it[0].toInt() == BleCommandId.ANTENNA_OFFSET },
         )
-        advanceTimeBy(ActiveRocketSyncer.SYNCED_DELAY_MS)
-        runCurrent()
-
-        r.fw.emitTelemetryJson(antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"fc""""))
-        runCurrent()
-
         assertEquals(AntennaOffset(true, 10, 20, 30), r.session.rocketConfig.value?.antennaOffset)
         assertEquals(true, r.session.rocketConfig.value?.antennaOffsetFromFlightComputer)
         assertEquals(AntennaOffset(true, 312, -25, 4), r.store.activeProfile?.antennaOffset,
-            "the pushed offset stands")
-        assertFalse(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups())
+            "the offset sent stands")
+        assertFalse(ConfigGroup.ANTENNA_OFFSET in r.readGroups())
     }
 
     /**
      * The user changes the offset and sets it back before the flight computer
-     * reports: the profile holds the offset the one-shot armed with again,
-     * but both sends were the user's.  The boot report's old value is not
-     * adopted over them.
+     * reports: the rocket's offset is the one it had, but both edits were the
+     * user's.  The boot report's old value is not read over them, and only the
+     * last is sent.
      */
     @Test
     fun railOffAtConnect_anOffsetChangedAndSetBackIsNotOverwrittenByTheLateReport() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
-        r.fw.configJson = antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc"""")
-        r.syncer.attach(r.session, r.store)
-        advanceTimeBy(1100)
-        runCurrent()
-        val before = r.syncer.syncState.value
+        val r = railOffRig()
 
         val id = assertNotNull(r.store.activeId.value)
         val sent = r.fw.commandFrames.size
         for (offset in listOf(AntennaOffset(true, 50, 60, 70), AntennaOffset(true, 312, -25, 4))) {
-            r.store.update(id) { it.withAntennaOffset(offset) }
-            r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.ANTENNA_OFFSET)
+            r.store.edit(id) { it.withAntennaOffset(offset) }
             runCurrent()
         }
-        assertEquals(listOf(81, 81), r.sentCommandIds().drop(sent))
+        assertEquals(sent, r.fw.commandFrames.size)
 
-        r.fw.emitTelemetryJson(antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"fc""""))
-        runCurrent()
+        railOn(r, """"antk":1,"antx":10,"anty":20,"antz":30""")
 
+        assertContentEquals(
+            Commands.antennaOffset(true, 312, -25, 4),
+            r.fw.commandFrames.drop(sent).single { it[0].toInt() == BleCommandId.ANTENNA_OFFSET },
+        )
         assertEquals(true, r.session.rocketConfig.value?.antennaOffsetFromFlightComputer)
         assertEquals(AntennaOffset(true, 312, -25, 4), r.store.activeProfile?.antennaOffset,
             "the user's offset stands")
-        assertFalse(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups())
-        assertEquals(before, r.syncer.syncState.value)
+        assertFalse(ConfigGroup.ANTENNA_OFFSET in r.readGroups())
+        takesAll(r)
+        assertEquals(ActiveRocketSyncer.SyncState.Synced, r.syncer.syncState.value)
     }
 
     /**
@@ -1597,7 +1639,7 @@ class ActiveRocketSyncerTest {
         )
         fw.emitTelemetryJson(
             """{"type":"config_guid","gng":3.00,"gma":30.0,"gaf":0.50,"gmf":15.0,"gms":30.0,""" +
-                """"gcd":0,"gtm":0,"gte":0.0,"gtn":0.0,"gta":0.0,"gkp":0.00,"gkd":0.00,"glw":0}""",
+                """"gcd":0,"gtm":0,"gte":0.0,"gtn":0.0,"gta":0.0,"gkp":0.00,"gkd":0.00,"glw":0,"gen":false}""",
         )
         tilt?.let { fw.emitTelemetryJson(it) }
         fw.emitTelemetryJson("""{"type":"config_roll","n":0,"wp":[]}""")
@@ -1605,113 +1647,96 @@ class ActiveRocketSyncerTest {
 
     /**
      * The same user edit, with the report groups also missing at connect (the
-     * out computer's normal boot state): the extras re-adopt is armed beside
-     * the antenna's.  When the rail comes up the flight computer's boot report
-     * (its old offset, as "fc") lands, then the report groups, which carry it
-     * along; the extras re-adopt takes those groups but never the antenna.
-     * The user's value stands.
+     * out computer's normal boot state).  When the rail comes up the flight
+     * computer's boot report (its old offset, as "fc") lands, then the report
+     * groups, which carry it along: those are read, and the user's offset
+     * stands.
      */
     @Test
-    fun railOffAtConnect_theExtrasReAdoptDoesNotOverwriteAnOffsetTheUserSetSince() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
-        r.fw.configJson = antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc"""")
-        r.syncer.attach(r.session, r.store)
-        advanceTimeBy(1100)
-        runCurrent()
-        assertEquals(true, r.session.rocketConfig.value?.configReportGroupsMissing, "no report groups at connect")
+    fun railOffAtConnect_theReportGroupsDoNotOverwriteAnOffsetTheUserSetSince() = runTest {
+        val r = railOffRig()
+        assertTrue("Fin layout" in r.syncer.unreportedGroups.value, "no report groups at connect")
         assertEquals(0, r.store.activeProfile?.servoBias2)
 
         val id = assertNotNull(r.store.activeId.value)
-        r.store.update(id) { it.withAntennaOffset(AntennaOffset(true, 50, 60, 70)) }
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.ANTENNA_OFFSET)
+        r.store.edit(id) { it.withAntennaOffset(AntennaOffset(true, 50, 60, 70)) }
         runCurrent()
 
-        r.fw.emitTelemetryJson(antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"fc""""))
-        runCurrent()
+        railOn(r, """"antk":1,"antx":10,"anty":20,"antz":30""")
         r.emitConfigReport(servoBias2 = 40)
         runCurrent()
 
         val cfg = assertNotNull(r.session.rocketConfig.value)
-        assertFalse(cfg.configReportGroupsMissing)
+        assertEquals(listOf("Camera"), r.syncer.unreportedGroups.value, "the report groups are in")
         assertEquals(AntennaOffset(true, 10, 20, 30), cfg.antennaOffset)
         assertEquals(true, cfg.antennaOffsetFromFlightComputer)
-        assertEquals(40, r.store.activeProfile?.servoBias2, "the extras re-adopt ran")
+        assertEquals(40, r.store.activeProfile?.servoBias2)
         assertEquals(AntennaOffset(true, 50, 60, 70), r.store.activeProfile?.antennaOffset,
             "the user's offset stands")
-        assertFalse(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups())
+        assertFalse(ConfigGroup.ANTENNA_OFFSET in r.readGroups())
     }
 
     /**
-     * The extras re-adopt still takes the other groups, and adds what it
-     * changed to what was already said: here the late antenna adopt's
-     * "GNSS antenna offset", which it used to replace.
+     * What a later report brings is added to what was already said to be read:
+     * here the "GNSS antenna offset" of the boot report.
      */
     @Test
-    fun railOffAtConnect_theExtrasReAdoptTakesTheOtherGroups_andAddsToTheAdoptedSet() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
-        r.fw.configJson = antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc"""")
-        r.syncer.attach(r.session, r.store)
-        advanceTimeBy(1100)
-        runCurrent()
+    fun railOffAtConnect_theReportGroupsAddToWhatWasRead() = runTest {
+        val r = railOffRig()
 
-        r.fw.emitTelemetryJson(antennaConfigJson(""""antk":1,"antx":100,"anty":0,"antz":-50,"antsrc":"fc""""))
-        runCurrent()
-        val said = r.adoptedGroups()
-        assertTrue(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in said)
+        railOn(r, """"antk":1,"antx":100,"anty":0,"antz":-50""")
+        val said = r.readGroups()
+        assertTrue(ConfigGroup.ANTENNA_OFFSET in said)
 
         r.emitConfigReport(servoBias2 = 40)
         runCurrent()
 
         assertEquals(40, r.store.activeProfile?.servoBias2)
         assertEquals(AntennaOffset(true, 100, 0, -50), r.store.activeProfile?.antennaOffset)
-        val groups = r.adoptedGroups()
-        assertEquals(said, groups.take(said.size), "what was said stands: $groups")
-        assertTrue(ActiveRocketSyncer.GROUP_SERVO_TRIM_24 in groups, "$groups")
-        assertEquals(groups.distinct(), groups)
+        val groups = r.readGroups()
+        assertFalse(ConfigGroup.SERVO in said, "$said")
+        assertEquals(
+            said + setOf(ConfigGroup.SERVO, ConfigGroup.FIN_LAYOUT, ConfigGroup.GUIDANCE, ConfigGroup.ROLL_PROFILE),
+            groups,
+        )
     }
 
     /**
-     * The extras re-adopt never takes the antenna, even when the late antenna
-     * adopt never armed: here the connect-time readback lacks the setting (a
-     * lost frame), so nothing armed it, and the readback the report groups
-     * carry along holds the flight computer's offset.  The profile keeps its
-     * own; the other groups are adopted.
+     * The connect-time readback lacks the antenna setting (a lost frame), and
+     * the flight computer's own offset comes later.  The user has not set it
+     * since, so it is what the rocket has: it is read, whenever it comes (the
+     * rocket used to keep its own then).
      */
     @Test
-    fun theExtrasReAdoptNeverTakesTheAntenna_evenWhenTheLateAntennaAdoptNeverArmed() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA").withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
+    fun aFlightComputersOffset_firstReportedAfterTheConnect_isRead() = runTest {
+        val r = rig { it.withAntennaOffset(AntennaOffset(true, 312, -25, 4)) }
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
         val atConnect = assertNotNull(r.session.rocketConfig.value)
-        assertNull(atConnect.antennaOffset, "no antenna at connect: the late antenna adopt is not armed")
-        assertTrue(atConnect.configReportGroupsMissing, "no report groups at connect")
+        assertNull(atConnect.antennaOffset, "no antenna at connect")
+        assertEquals(AntennaOffset(true, 312, -25, 4), r.store.activeProfile?.antennaOffset)
 
         r.fw.emitTelemetryJson(antennaConfigJson(""""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"fc""""))
         runCurrent()
         r.emitConfigReport(servoBias2 = 40)
         runCurrent()
 
-        val cfg = assertNotNull(r.session.rocketConfig.value)
-        assertFalse(cfg.configReportGroupsMissing)
-        assertEquals(AntennaOffset(true, 10, 20, 30), cfg.antennaOffset)
-        assertEquals(true, cfg.antennaOffsetFromFlightComputer)
-        assertEquals(40, r.store.activeProfile?.servoBias2, "the extras re-adopt ran")
-        assertEquals(AntennaOffset(true, 312, -25, 4), r.store.activeProfile?.antennaOffset)
-        assertFalse(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET in r.adoptedGroups())
+        assertEquals(40, r.store.activeProfile?.servoBias2)
+        assertEquals(AntennaOffset(true, 10, 20, 30), r.store.activeProfile?.antennaOffset)
+        assertTrue(ConfigGroup.ANTENNA_OFFSET in r.readGroups())
     }
 
     @Test
-    fun pushGroup_antennaOffset_doesNotInventTheSettingOnOlderFirmware() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA") }
+    fun anAntennaOffsetEdit_doesNotInventTheSettingOnOlderFirmware() = runTest {
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
         assertNotNull(r.session.rocketConfig.value)
 
         val id = assertNotNull(r.store.activeId.value)
-        r.store.update(id) { it.withAntennaOffset(AntennaOffset(true, 10, 20, 30)) }
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.ANTENNA_OFFSET)
+        r.store.edit(id) { it.withAntennaOffset(AntennaOffset(true, 10, 20, 30)) }
         runCurrent()
 
         assertTrue(81 in r.sentCommandIds(), "an out computer without cmd 81 ignores it")
@@ -1719,22 +1744,19 @@ class ActiveRocketSyncerTest {
     }
 
     /**
-     * A board in no rocket waits: nothing is read into a set, nothing is
-     * sent, no set is made, until the user puts it in one — then the connect
-     * goes on from finding its rocket (step 3).
+     * A board in no rocket waits: nothing is read, nothing is sent, no rocket
+     * is made, until the user puts it in one — then the connect goes on.
      */
     @Test
     fun aBoardInNoRocket_waits_thenGoesOnWhenPutInOne() = runTest {
-        val r = rig(makeProfile = false)
+        val r = rig(makeRocket = false)
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
-        val waiting = assertIs<ActiveRocketSyncer.SyncState.NeedsRocket>(r.syncer.syncState.value)
-        assertEquals("boardA", waiting.unitId)
-        assertEquals("Atlas", waiting.boardName)
-        assertNull(r.syncer.boundSettingsId.value)
-        assertTrue(r.store.profiles.value.isEmpty(), "no set is made for it")
+        assertEquals(ActiveRocketSyncer.SyncState.NeedsRocket(), r.syncer.syncState.value)
+        assertNull(r.syncer.matchedRocketId.value)
+        assertTrue(r.store.profiles.value.isEmpty(), "no rocket is made for it")
         assertNull(r.store.activeProfile)
         val sent = r.sentCommandIds().toSet()
         for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34, 55, 62)) {
@@ -1744,8 +1766,7 @@ class ActiveRocketSyncerTest {
         // (#1629); the syncer's own reads wait with everything else.
         assertEquals(1, r.sentCommandIds().count { it == 61 })
         assertEquals(1, r.sentCommandIds().count { it == 63 })
-        r.syncer.pushProfileToRocket()
-        r.syncer.pushGroup(ActiveRocketSyncer.ConfigGroup.PID)
+        r.syncer.sendAllSettings()
         runCurrent()
         assertTrue(r.sentCommandIds().none { it == 13 || it == 12 }, "nothing of anybody's is sent")
 
@@ -1754,12 +1775,12 @@ class ActiveRocketSyncerTest {
         r.store.moveBoard("boardA", rocket.id)
         runCurrent()
 
-        val set = assertNotNull(r.store.settings(rocket.id, "boardA"))
-        assertEquals(set.id, r.store.activeId.value)
-        assertEquals(set.id, r.syncer.boundSettingsId.value)
+        assertEquals(rocket.id, r.store.activeId.value)
+        assertEquals(rocket.id, r.syncer.matchedRocketId.value)
         assertEquals(0.08f, r.store.activeProfile?.pidKp, "read from the board")
         assertIs<ActiveRocketSyncer.SyncState.Synced>(r.syncer.syncState.value)
-        assertTrue(r.sentCommandIds().none { it == 13 }, "a new set is read, not sent")
+        assertTrue(r.sentCommandIds().none { it == 13 }, "a new rocket is read into, not sent")
+        assertEquals(2, r.sentCommandIds().count { it == 61 }, "and its own calibration read goes out")
     }
 
     @Test
@@ -1774,37 +1795,33 @@ class ActiveRocketSyncerTest {
         advanceTimeBy(2000)
         runCurrent()
         assertIs<ActiveRocketSyncer.SyncState.Idle>(r.syncer.syncState.value)
-        assertEquals(before, r.fw.commandFrames.size, "no profile writes to a BS")
+        assertEquals(before, r.fw.commandFrames.size, "no settings writes to a BS")
     }
 
+    /**
+     * A calibration is the board's it was made on.  One of another board that
+     * flew in this rocket is never pushed: this board is asked for its own.
+     */
     @Test
-    fun calOnAnotherBoard_warnsInsteadOfPushing() = runTest {
-        // Bound to this board (#915) so it is the profile the connect reconciles;
-        // its cal, though, was captured on a different one.
-        val r = rig(
-            mutate = {
-                it.copy(
-                    lastUsedUnitID = "boardA",
-                    magCal = MagCalData(1, 2, 3, 48f, 3f, "OTHERBOARD", 0),
-                )
-            },
-        )
+    fun calOnAnotherBoard_isNotPushed() = runTest {
+        val r = rig()
+        val rocketId = assertNotNull(r.store.activeId.value)
+        r.store.moveBoard("OTHERBOARD", rocketId)
+        r.store.saveMagCal("OTHERBOARD", MagCalData(1, 2, 3, 48f, 3f, "OTHERBOARD", 0))
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
-        val adv = assertIs<ActiveRocketSyncer.CalAdvisory.BoardMismatch>(r.syncer.magCalAdvisory.value)
-        assertEquals("OTHERBOARD", adv.savedOn)
-        assertEquals("boardA", adv.current)
-        // Mismatch → no cmd 55 apply, and no cmd 61 read of the syncer's own:
-        // the one 61 is the session's connect-time calibration read (#1629).
         assertTrue(55 !in r.sentCommandIds())
-        assertEquals(1, r.sentCommandIds().count { it == 61 })
+        // The session's connect-time calibration read (#1629), and the
+        // syncer's own: the app has none of this board.
+        assertEquals(2, r.sentCommandIds().count { it == 61 })
+        assertNull(r.store.calibrationsOf("boardA").mag)
     }
 
     @Test
     fun rocketAppliedCal_offersImport() = runTest {
-        // Bound profile with no cal → connect-time READ.
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA") })
+        // The app has no cal of this board → connect-time READ.
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -1819,22 +1836,22 @@ class ActiveRocketSyncerTest {
     }
 
     /**
-     * The import stores the cal tagged with the connected board's id — that
-     * tag is what lets the syncer re-apply it, and only it, next connect.
+     * The import stores the cal in the connected board's record, tagged with
+     * its id: the board it is pushed to at the next connect, and no other.
      */
     @Test
     fun import_tagsTheCalWithTheBoardId() = runTest {
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA") })
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
         r.fw.emitFileOpsFrame(r.fw.magCalStatusFrame(subType = 3))
         runCurrent()
-        r.syncer.importRocketCalIntoActiveProfile(nowMs = 7)
+        r.syncer.saveMagCalFromBoard(nowMs = 7)
         runCurrent()
 
-        val cal = assertNotNull(r.store.activeProfile?.magCal)
+        val cal = assertNotNull(r.store.calibrationsOf("boardA").mag)
         assertEquals("boardA", cal.calibratedOnUnitID)
         assertEquals(7, cal.calibratedAtMs)
         assertIs<ActiveRocketSyncer.CalAdvisory.None>(r.syncer.magCalAdvisory.value)
@@ -1842,10 +1859,8 @@ class ActiveRocketSyncerTest {
 
     /**
      * Item 45: the same import BEFORE the identity readback lands must store
-     * nothing.  A cal tagged "" is permanently poisonous — no real board id is
-     * empty, so magCalSyncAction would take WarnMismatch every connect from
-     * then on and never push it.  iOS refuses the same way
-     * (MagCalView.swift:110).
+     * nothing.  A cal of the board "" would never be pushed: no real board id
+     * is empty.  iOS refuses the same way (MagCalView.swift:110).
      *
      * Reachable from the Mag Cal screen, which imports on APPLIED as soon as
      * the user accepts a calibration it ran — it does not wait for the sync
@@ -1862,29 +1877,27 @@ class ActiveRocketSyncerTest {
 
         r.fw.emitFileOpsFrame(r.fw.magCalStatusFrame(subType = 3))
         runCurrent()
-        r.syncer.importRocketCalIntoActiveProfile(nowMs = 7)
+        r.syncer.saveMagCalFromBoard(nowMs = 7)
         runCurrent()
-        assertNull(r.store.activeProfile?.magCal, "no cal may be stored without a board id")
+        assertEquals(setOf("boardA"), r.store.boards.value.keys)
+        assertNull(r.store.calibrationsOf("boardA").mag, "no cal may be stored without a board id")
 
         // The late identity readback: the very same import now has to work.
         r.fw.emitTelemetryJson(
             """{"type":"config_identity","uid":"boardA","un":"Atlas","nid":5,"rid":1,"dt":"R"}""",
         )
         runCurrent()
-        r.syncer.importRocketCalIntoActiveProfile(nowMs = 9)
+        r.syncer.saveMagCalFromBoard(nowMs = 9)
         runCurrent()
-        assertEquals("boardA", r.store.activeProfile?.magCal?.calibratedOnUnitID)
+        assertEquals("boardA", r.store.calibrationsOf("boardA").mag?.calibratedOnUnitID)
     }
 
     /**
-     * #1059: the SENSOR cal has the same import as the mag cal now. Android
-     * had only the mag half, so the card said "the rocket has a calibration
-     * this profile doesn't (run calibration to save one)" with no Import
-     * button and no way to run one.
+     * #1059: the SENSOR cal has the same import as the mag cal.
      */
     @Test
     fun sensorCalImport_tagsTheCalWithTheBoardId() = runTest {
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA") })
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -1892,9 +1905,9 @@ class ActiveRocketSyncerTest {
             r.fw.sensorCalStatusFrame(gyroX = 11, gyroY = -22, gyroZ = 33, hgZ = 9.75f),
         )
         runCurrent()
-        r.syncer.importRocketSensorCalIntoActiveProfile(nowMs = 7)
+        r.syncer.saveSensorCalFromBoard(nowMs = 7)
         runCurrent()
-        val cal = assertNotNull(r.store.activeProfile?.sensorCal)
+        val cal = assertNotNull(r.store.calibrationsOf("boardA").sensor)
         assertEquals(11, cal.gyroX)
         assertEquals(-22, cal.gyroY)
         assertEquals(9.75f, cal.hgZ)
@@ -1905,9 +1918,9 @@ class ActiveRocketSyncerTest {
 
     /**
      * #1629: a confirmed high-g save on the six-face screen hands its bias to
-     * the active profile's sensor cal when that cal is this board's — else the
-     * connect-time push would put the older bias back under the new alignment
-     * — and to nothing else.
+     * the sensor cal saved for the board it saved to — else the connect-time
+     * push would put the older bias back under the new alignment — and to
+     * nothing else.
      */
     @Test
     fun aHighGSave_givesThisBoardsSensorCalTheNewBias_andNoOtherBoards() = runTest {
@@ -1915,58 +1928,60 @@ class ActiveRocketSyncerTest {
             gyroX = 3, gyroY = -2, gyroZ = 1, hgX = -0.65f, hgY = -0.57f, hgZ = 0.91f,
             calibratedOnUnitID = "boardA", calibratedAtMs = 5,
         )
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA", sensorCal = cal) })
+        val r = rig()
+        r.store.saveSensorCal("boardA", cal)
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
         r.syncer.adoptHighGBias("boardA", listOf(-0.6512f, 1.48f, -0.3127f))
         runCurrent()
-        val got = assertNotNull(r.store.activeProfile?.sensorCal)
+        val got = assertNotNull(r.store.calibrationsOf("boardA").sensor)
         assertEquals(listOf(-0.6512f, 1.48f, -0.3127f), listOf(got.hgX, got.hgY, got.hgZ))
         assertEquals(cal.copy(hgX = got.hgX, hgY = got.hgY, hgZ = got.hgZ), got, "the gyro and the tag stay")
 
         // Another board's save leaves this board's cal alone.
         r.syncer.adoptHighGBias("boardB", listOf(0f, 0f, 0f))
         runCurrent()
-        assertEquals(got, r.store.activeProfile?.sensorCal)
+        assertEquals(got, r.store.calibrationsOf("boardA").sensor)
+        assertNull(r.store.calibrationsOf("boardB").sensor)
     }
 
     @Test
     fun sensorCalImport_refusesAnInvalidCalAndAnEmptyBoardId() = runTest {
-        // An invalid cal is not a cal; and a cal tagged "" would take
-        // WarnMismatch on every later connect (the mag twin above).
+        // An invalid cal is not a cal; and a cal of the board "" would never
+        // be pushed (the mag twin above).
         val r = rig(identityJson = null)
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
         r.fw.emitFileOpsFrame(r.fw.sensorCalStatusFrame(valid = false, gyroX = 1))
         runCurrent()
-        r.syncer.importRocketSensorCalIntoActiveProfile(nowMs = 7)
+        r.syncer.saveSensorCalFromBoard(nowMs = 7)
         runCurrent()
-        assertNull(r.store.activeProfile?.sensorCal, "invalid: nothing stored")
+        assertNull(r.store.calibrationsOf("boardA").sensor, "invalid: nothing stored")
         r.fw.emitFileOpsFrame(r.fw.sensorCalStatusFrame(gyroX = 5))
         runCurrent()
-        r.syncer.importRocketSensorCalIntoActiveProfile(nowMs = 8)
+        r.syncer.saveSensorCalFromBoard(nowMs = 8)
         runCurrent()
-        assertNull(r.store.activeProfile?.sensorCal, "valid but no board id yet: still nothing")
+        assertNull(r.store.calibrationsOf("boardA").sensor, "valid but no board id yet: still nothing")
         r.fw.emitTelemetryJson(
             """{"type":"config_identity","uid":"boardA","un":"Atlas","nid":5,"rid":1,"dt":"R"}""",
         )
         runCurrent()
-        r.syncer.importRocketSensorCalIntoActiveProfile(nowMs = 9)
+        r.syncer.saveSensorCalFromBoard(nowMs = 9)
         runCurrent()
-        assertEquals("boardA", r.store.activeProfile?.sensorCal?.calibratedOnUnitID)
+        assertEquals("boardA", r.store.calibrationsOf("boardA").sensor?.calibratedOnUnitID)
     }
 
     /**
      * #1059 second half: the on-pad RUN.  cmd 21 goes out, the FC's ~10 s
      * window ends in a SENSOR_CAL_STATUS frame, and that frame lands in the
-     * active profile board-tagged — iOS's pendingCalSnapshot flow, keyed on
-     * the frame instead of a blind 12 s timer.
+     * board's record — iOS's pendingCalSnapshot flow, keyed on the frame
+     * instead of a blind 12 s timer.
      */
     @Test
     fun onPadSensorCal_sendsCmd21AndSnapshotsTheAnswer() = runTest {
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA") })
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -1975,7 +1990,7 @@ class ActiveRocketSyncerTest {
         runCurrent()
         assertEquals(before + 1, r.fw.commandFrames.size, "exactly one frame on the way in")
         assertEquals(BleCommandId.SENSOR_CAL_RUN, r.fw.commandFrames.last()[0].toInt())
-        assertNull(r.store.activeProfile?.sensorCal, "nothing saved before the answer")
+        assertNull(r.store.calibrationsOf("boardA").sensor, "nothing saved before the answer")
 
         advanceTimeBy(10_000)
         r.fw.emitFileOpsFrame(
@@ -1986,7 +2001,7 @@ class ActiveRocketSyncerTest {
         assertTrue(result.ranWindow, "10 s is a window")
         assertTrue(result.saved)
         assertEquals(10_000, result.elapsedMs)
-        val cal = assertNotNull(r.store.activeProfile?.sensorCal)
+        val cal = assertNotNull(r.store.calibrationsOf("boardA").sensor)
         assertEquals(11, cal.gyroX)
         assertEquals(-22, cal.gyroY)
         assertEquals(9.75f, cal.hgZ)
@@ -2001,7 +2016,7 @@ class ActiveRocketSyncerTest {
         // already open).  The frame has no failure field, so the elapsed time
         // is the only tell — and a StateFlow would have swallowed the equal
         // value entirely, which is why the session carries every frame.
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA") })
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -2022,13 +2037,13 @@ class ActiveRocketSyncerTest {
         // keeping it is right — and the advisory that offered the import is
         // cleared, not re-raised by the answer.
         assertTrue(result.saved)
-        assertEquals(5, r.store.activeProfile?.sensorCal?.gyroX)
+        assertEquals(5, r.store.calibrationsOf("boardA").sensor?.gyroX)
         assertIs<ActiveRocketSyncer.CalAdvisory.None>(r.syncer.sensorCalAdvisory.value)
     }
 
     @Test
-    fun onPadSensorCal_noAnswerTimesOutAndLeavesTheProfileAlone() = runTest {
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA") })
+    fun onPadSensorCal_noAnswerTimesOutAndSavesNothing() = runTest {
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -2037,13 +2052,13 @@ class ActiveRocketSyncerTest {
         advanceTimeBy(ActiveRocketSyncer.SENSOR_CAL_RUN_TIMEOUT_MS + 1)
         runCurrent()
         assertIs<ActiveRocketSyncer.SensorCalRun.NoAnswer>(run.await())
-        assertNull(r.store.activeProfile?.sensorCal)
+        assertNull(r.store.calibrationsOf("boardA").sensor)
     }
 
     @Test
     fun onPadSensorCal_anAnswerBeforeTheBoardIdIsKeptOnTheRocketButNotSaved() = runTest {
-        // Same guard as the import: a cal tagged "" would take WarnMismatch on
-        // every later connect.  The run reports it so the screen can say why.
+        // Same guard as the import: a cal of the board "" would never be
+        // pushed.  The run reports it so the screen can say why.
         val r = rig(identityJson = null)
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
@@ -2056,7 +2071,7 @@ class ActiveRocketSyncerTest {
         val result = assertIs<ActiveRocketSyncer.SensorCalRun.Answered>(run.await())
         assertTrue(result.ranWindow)
         assertFalse(result.saved)
-        assertNull(r.store.activeProfile?.sensorCal)
+        assertNull(r.store.calibrationsOf("boardA").sensor)
     }
 
     // ── #1600 phase 5: the pad calibration (cmd 75; 21 for older firmware) ──
@@ -2070,7 +2085,7 @@ class ActiveRocketSyncerTest {
      */
     @Test
     fun padCal_aRocketSending0xD0GetsCmd75Only() = runTest {
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA") })
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -2093,7 +2108,7 @@ class ActiveRocketSyncerTest {
         assertEquals(10_000, answered.elapsedMs)
         assertTrue(answered.ranWindow)
         assertTrue(answered.saved)
-        val cal = assertNotNull(r.store.activeProfile?.sensorCal)
+        val cal = assertNotNull(r.store.calibrationsOf("boardA").sensor)
         assertEquals(11, cal.gyroX)
         assertEquals("boardA", cal.calibratedOnUnitID)
         assertEquals(listOf(75), r.sentCommandIds().drop(before), "no command 21 behind it")
@@ -2106,7 +2121,7 @@ class ActiveRocketSyncerTest {
      */
     @Test
     fun padCal_no0xD0Within3sFallsBackToCmd21() = runTest {
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA") })
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -2131,13 +2146,13 @@ class ActiveRocketSyncerTest {
         assertEquals(10_000, answered.elapsedMs, "timed from the 21, as the legacy flow times it")
         assertTrue(answered.ranWindow)
         assertTrue(answered.saved)
-        assertEquals(7, r.store.activeProfile?.sensorCal?.gyroX)
+        assertEquals(7, r.store.calibrationsOf("boardA").sensor?.gyroX)
     }
 
     /** A rocket whose first 0xD0 answers the 75 itself is new firmware too. */
     @Test
     fun padCal_a0xD0InsideTheProbeKeepsCmd75() = runTest {
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA") })
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -2168,7 +2183,7 @@ class ActiveRocketSyncerTest {
      */
     @Test
     fun padCal_aRefusalIsAnsweredAtOnceAndIsNotAWindow() = runTest {
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA") })
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -2191,7 +2206,7 @@ class ActiveRocketSyncerTest {
 
     @Test
     fun padCal_noAnswerFromNewFirmwareTimesOutWithoutA21() = runTest {
-        val r = rig(mutate = { it.copy(lastUsedUnitID = "boardA") })
+        val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -2205,7 +2220,7 @@ class ActiveRocketSyncerTest {
         val result = run.await()
         assertFalse(result.legacy)
         assertIs<ActiveRocketSyncer.SensorCalRun.NoAnswer>(result.sensorCal)
-        assertNull(r.store.activeProfile?.sensorCal)
+        assertNull(r.store.calibrationsOf("boardA").sensor)
         assertEquals(listOf(75), r.sentCommandIds().drop(before))
     }
 
@@ -2221,47 +2236,67 @@ class ActiveRocketSyncerTest {
     }
 
     /**
-     * Moving the connected board back to a rocket it flew in re-binds it there
-     * and sends that rocket's settings for it (the board still holds the
-     * rocket it just left).  #915 kept "a profile switch pushes" as the one
-     * explicit act; the move is that act now.
+     * Moving the connected board to a rocket that has all its settings sends
+     * them (the board still holds the ones of the rocket it just left).  #915
+     * kept "a profile switch pushes" as the one explicit act; the move is
+     * that act now.  It sends what that rocket owns, not every setting.
      */
     @Test
-    fun aMoveWhileAttached_rebinds_andSendsTheSetItHadThere() = runTest {
-        val r = rig { it.copy(lastUsedUnitID = "boardA") }
-        val first = assertNotNull(r.store.activeProfile)
+    fun aMoveWhileAttached_sendsTheSettingsOfTheRocketItMovesTo() = runTest {
+        val r = rig()
+        val first = assertNotNull(r.store.activeId.value)
         val earlier = r.store.addRocket("Earlier")
-        val there = assertNotNull(r.store.addBoard("boardA", earlier.id))
-        r.store.update(there.id) { it.copy(pidKp = 0.5f, boardReadAtMs = 0L) }
+        r.store.edit(earlier.id, own = ConfigGroup.entries.toSet()) { it.copy(pidKp = 0.5f) }
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
         val afterFirst = r.fw.commandFrames.size
+        val left = assertNotNull(r.store.settingsOf(first))
 
         r.store.moveBoard("boardA", earlier.id)
         runCurrent()
 
-        assertEquals(there.id, r.store.activeId.value)
-        assertEquals(there.id, r.syncer.boundSettingsId.value)
+        assertEquals(earlier.id, r.store.activeId.value)
+        assertEquals(earlier.id, r.syncer.matchedRocketId.value)
         val sent = r.sentCommandIds().drop(afterFirst).toSet()
-        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 34)) {
+        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34)) {
             assertTrue(cmd in sent, "cmd $cmd missing from the move's send (sent: $sent)")
         }
-        assertEquals(0.5f, r.store.activeProfile?.pidKp, "the set it had there stands")
-        assertEquals(ActiveRocketSyncer.ConfigGroup.entries, r.syncer.sentOfflineGroups.value)
-        assertTrue(r.store.activeProfile!!.pendingGroups.isEmpty(), "nothing owed after the send")
-        assertEquals(first.id, r.store.settings(first.rocketId!!, "boardA")?.id, "the old set stays")
+        assertEquals(0.5f, r.store.activeProfile?.pidKp, "that rocket's settings stand")
+        takesAll(r)
+        assertEquals(ConfigGroup.entries.toSet(), r.syncer.exchange.value.sent)
+        assertTrue(r.syncer.exchange.value.read.isEmpty())
+        assertTrue(r.store.owedTo("boardA").isEmpty(), "nothing owed once the board has them")
+        assertEquals(left, r.store.settingsOf(first), "the rocket it left keeps its own")
     }
 
-    // ── #915: the precedence rule (pure) ─────────────────────────────────
+    // ── What a readback says of the settings (pure) ──────────────────────
+
+    /** Settings with a readback taken over them, and the groups that changed. */
+    private class Read(val profile: RocketProfile, val changed: List<ConfigGroup>)
+
+    /**
+     * All that [cfg] reports, taken over [p]: what a rocket that owns nothing
+     * is read as.  Of a group a rocket owns only what the board vouches for is
+     * taken (ConfigGroupReportTest).
+     */
+    private fun read(p: RocketProfile, cfg: RocketConfig): Read {
+        val link = SettingsLink(report = cfg, mainReported = true, pyroReportedAt = 0)
+        val differing = ConfigGroup.entries.filter { g ->
+            link.reported(g, over = p)?.let { !ConfigGroups.sameOnWire(it, p, g) } ?: false
+        }
+        return Read(
+            differing.fold(p) { to, g -> ConfigGroups.copy(g, from = link.reported(g, over = p)!!, to = to) }, differing,
+        )
+    }
 
     /**
      * A readback whose values all match RocketProfile's factory defaults, so
      * a test only has to state the field it cares about.
      */
-    private fun matchingConfig(): com.tinkerbug.tinkerrocket.protocol.RocketConfig {
+    private fun matchingConfig(): RocketConfig {
         val p = RocketProfile.makeDefault("x", nowMs = 0)
-        return com.tinkerbug.tinkerrocket.protocol.RocketConfig(
+        return RocketConfig(
             servoBias1 = p.servoBias1, servoHz = p.servoHz,
             servoMinUs = p.servoMinUs, servoMaxUs = p.servoMaxUs,
             pidKp = p.pidKp, pidKi = p.pidKi, pidKd = p.pidKd,
@@ -2276,8 +2311,9 @@ class ActiveRocketSyncerTest {
             rollGainsReported = true,
             guidanceEnabled = p.guidanceEnabled, cameraType = p.cameraType,
             // #1472: current firmware with the rail up — the FC's own type.
-            cameraSource = com.tinkerbug.tinkerrocket.protocol.CameraTypeSource.FLIGHT_COMPUTER,
+            cameraSource = CameraTypeSource.FLIGHT_COMPUTER,
             imuOrientSetting = p.imuOrientSetting, imuRateHz = p.imuRateHz,
+            pyroSource = PyroConfigSource.FLIGHT_COMPUTER, pyroStoredOnFlightComputer = true,
             pyro1Enabled = p.pyro1Enabled, pyro1TriggerMode = p.pyro1TriggerMode,
             pyro1TriggerValue = p.pyro1TriggerValue,
             pyro2Enabled = p.pyro2Enabled, pyro2TriggerMode = p.pyro2TriggerMode,
@@ -2292,44 +2328,26 @@ class ActiveRocketSyncerTest {
     @Test
     fun agreement_reportsNothingChanged() {
         val p = RocketProfile.makeDefault("Rolly Polly", 0)
-        assertEquals(emptyList(), ActiveRocketSyncer.adopt(p, matchingConfig()).changed)
+        assertEquals(emptyList(), read(p, matchingConfig()).changed)
     }
 
     @Test
-    fun rocketValue_overwritesTheProfile() {
+    fun aReportedValue_overwritesTheRockets() {
         val p = RocketProfile.makeDefault("Rolly Polly", 0).copy(pidKp = 0.30f)
-        val r = ActiveRocketSyncer.adopt(p, matchingConfig().copy(pidKp = 0.12f))
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_PID_GAINS), r.changed)
+        val r = read(p, matchingConfig().copy(pidKp = 0.12f))
+        assertEquals(listOf(ConfigGroup.PID), r.changed)
         assertEquals(0.12f, r.profile.pidKp)
-    }
-
-    /** takeAntenna = false: the extras re-adopt's call, every time. */
-    @Test
-    fun withoutTheAntenna_theProfileKeepsItsOffset_andItIsNotNamed() {
-        val p = RocketProfile.makeDefault("Goblin", 0).withAntennaOffset(AntennaOffset(true, 50, 60, 70))
-        val cfg = matchingConfig().copy(
-            antennaOffset = AntennaOffset(true, 10, 20, 30),
-            antennaOffsetFromFlightComputer = true,
-        )
-
-        val taken = ActiveRocketSyncer.adopt(p, cfg)
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET), taken.changed)
-        assertEquals(AntennaOffset(true, 10, 20, 30), taken.profile.antennaOffset)
-
-        val kept = ActiveRocketSyncer.adopt(p, cfg, takeAntenna = false)
-        assertEquals(emptyList(), kept.changed)
-        assertEquals(AntennaOffset(true, 50, 60, 70), kept.profile.antennaOffset)
     }
 
     /**
      * The whole point of #915: the rocket the phone connected to must come
-     * away flying what it already had, and the profile must say so.
+     * away flying what it already had, and its settings must say so.
      */
     @Test
     fun anotherAirframesOrientation_doesNotSurvive() {
         val p = RocketProfile.makeDefault("Wrong airframe", 0).copy(imuOrientSetting = 7)
-        val r = ActiveRocketSyncer.adopt(p, matchingConfig().copy(imuOrientSetting = 0xFF))
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_IMU_ORIENTATION), r.changed)
+        val r = read(p, matchingConfig().copy(imuOrientSetting = 0xFF))
+        assertEquals(listOf(ConfigGroup.IMU_ORIENT), r.changed)
         assertEquals(0xFF, r.profile.imuOrientSetting)
     }
 
@@ -2338,33 +2356,33 @@ class ActiveRocketSyncerTest {
     fun wireRounding_isNotADifference() {
         val p = RocketProfile.makeDefault("x", 0)
             .copy(pidKp = 0.120004f, kpAngle = 2.001f, pyro2TriggerValue = 100.04f)
-        assertEquals(emptyList(), ActiveRocketSyncer.adopt(p, matchingConfig()).changed)
+        assertEquals(emptyList(), read(p, matchingConfig()).changed)
     }
 
     /**
      * #253 sentinels mean "the firmware is on its own default", and
-     * RocketConfig then holds the APP's defaults — adopting those would
-     * overwrite a deliberately-tuned profile with a number nobody chose.
+     * RocketConfig then holds the APP's defaults — reading those would
+     * overwrite deliberately-tuned settings with a number nobody chose.
      */
     @Test
     fun unreportedRollGains_areLeftAlone() {
         val p = RocketProfile.makeDefault("x", 0).copy(rateCapDps = 120f, kpAngle = 5f)
-        val r = ActiveRocketSyncer.adopt(p, matchingConfig().copy(rollGainsReported = false))
+        val r = read(p, matchingConfig().copy(rollGainsReported = false))
         assertEquals(emptyList(), r.changed)
         assertEquals(120f, r.profile.rateCapDps)
         assertEquals(5f, r.profile.kpAngle)
     }
 
     @Test
-    fun theRocketsGnssLogSetting_isAdopted() {
+    fun theRocketsGnssLogSetting_isRead() {
         val p = RocketProfile.makeDefault("x", 0)
-        val r = ActiveRocketSyncer.adopt(
+        val r = read(
             p, matchingConfig().copy(gnssLogSetting = RocketProfile.GNSS_LOG_REDUCED),
         )
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_GNSS_LOG), r.changed)
+        assertEquals(listOf(ConfigGroup.GNSS_LOG), r.changed)
         assertEquals(RocketProfile.GNSS_LOG_REDUCED, r.profile.gnssLogSetting)
-        // Firmware without the setting leaves the profile's value alone.
-        val kept = ActiveRocketSyncer.adopt(r.profile, matchingConfig().copy(gnssLogSetting = null))
+        // Firmware without the setting leaves the rocket's value alone.
+        val kept = read(r.profile, matchingConfig().copy(gnssLogSetting = null))
         assertEquals(emptyList(), kept.changed)
         assertEquals(RocketProfile.GNSS_LOG_REDUCED, kept.profile.gnssLogSetting)
     }
@@ -2374,21 +2392,21 @@ class ActiveRocketSyncerTest {
         matchingConfig().copy(antennaOffset = offset, antennaOffsetFromFlightComputer = offset != null)
 
     @Test
-    fun theRocketsAntennaOffset_isAdopted() {
+    fun theRocketsAntennaOffset_isRead() {
         val p = RocketProfile.makeDefault("x", 0)
-        val r = ActiveRocketSyncer.adopt(p, fcAntenna(AntennaOffset(true, 312, -25, 4)))
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET), r.changed)
+        val r = read(p, fcAntenna(AntennaOffset(true, 312, -25, 4)))
+        assertEquals(listOf(ConfigGroup.ANTENNA_OFFSET), r.changed)
         assertEquals(AntennaOffset(true, 312, -25, 4), r.profile.antennaOffset)
         // The same value again is not a change.
-        val same = ActiveRocketSyncer.adopt(r.profile, fcAntenna(AntennaOffset(true, 312, -25, 4)))
+        val same = read(r.profile, fcAntenna(AntennaOffset(true, 312, -25, 4)))
         assertEquals(emptyList(), same.changed)
-        // Firmware without the setting leaves the profile's value alone.
-        val kept = ActiveRocketSyncer.adopt(r.profile, fcAntenna(null))
+        // Firmware without the setting leaves the rocket's value alone.
+        val kept = read(r.profile, fcAntenna(null))
         assertEquals(emptyList(), kept.changed)
         assertEquals(AntennaOffset(true, 312, -25, 4), kept.profile.antennaOffset)
-        // The rocket's Unknown is adopted too, and stores zeros.
-        val unknown = ActiveRocketSyncer.adopt(r.profile, fcAntenna(AntennaOffset.UNKNOWN))
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_ANTENNA_OFFSET), unknown.changed)
+        // The board's Unknown is read too, and stores zeros.
+        val unknown = read(r.profile, fcAntenna(AntennaOffset.UNKNOWN))
+        assertEquals(listOf(ConfigGroup.ANTENNA_OFFSET), unknown.changed)
         assertFalse(unknown.profile.antennaOffsetKnown)
         assertEquals(0, unknown.profile.antennaXMm)
     }
@@ -2396,14 +2414,13 @@ class ActiveRocketSyncerTest {
     /**
      * Only the flight computer's own report ("antsrc":"fc"). The out
      * computer's copy of the last cmd 81 it relayed — the rail off, or a
-     * flight computer too old to report it — is not adopted, whatever it
-     * holds.
+     * flight computer too old to report it — is not read, whatever it holds.
      */
     @Test
-    fun theOutComputersAntennaOffset_isNotAdopted() {
+    fun theOutComputersAntennaOffset_isNotRead() {
         val p = RocketProfile.makeDefault("x", 0).withAntennaOffset(AntennaOffset(true, 312, -25, 4))
         for (copy in listOf(AntennaOffset.UNKNOWN, AntennaOffset(true, 10, 20, 30))) {
-            val r = ActiveRocketSyncer.adopt(
+            val r = read(
                 p, matchingConfig().copy(antennaOffset = copy, antennaOffsetFromFlightComputer = false),
             )
             assertEquals(emptyList(), r.changed, "$copy")
@@ -2411,11 +2428,11 @@ class ActiveRocketSyncerTest {
         }
     }
 
-    /** Firmware too old to report a field leaves the profile's value alone. */
+    /** Firmware too old to report a field leaves the rocket's value alone. */
     @Test
     fun fieldsThisFirmwareNeverReports_areKept() {
         val p = RocketProfile.makeDefault("x", 0).copy(imuOrientSetting = 7, imuRateHz = 1920)
-        val r = ActiveRocketSyncer.adopt(
+        val r = read(
             p, matchingConfig().copy(imuOrientSetting = null, imuRateHz = null),
         )
         assertEquals(emptyList(), r.changed)
@@ -2423,15 +2440,15 @@ class ActiveRocketSyncerTest {
         assertEquals(1920, r.profile.imuRateHz)
     }
 
-    /** Adoption may not silently reset what it cannot see. */
+    /** A readback may not silently reset what it does not show. */
     @Test
-    fun unreportedGroups_surviveAdoption() {
+    fun unreportedGroups_areKept() {
         val p = RocketProfile.makeDefault("x", 0).copy(
             servoBias2 = 40, finTravelDeg = 90f, finRingMode = 1,
             pnNavGain = 9f,
             rollWaypoints = listOf(ProfileRollWaypoint(timeSeconds = 1f, angleDeg = 90f)),
         )
-        val r = ActiveRocketSyncer.adopt(p, matchingConfig())
+        val r = read(p, matchingConfig())
         assertEquals(40, r.profile.servoBias2)
         assertEquals(90f, r.profile.finTravelDeg)
         assertEquals(1, r.profile.finRingMode)
@@ -2439,22 +2456,25 @@ class ActiveRocketSyncerTest {
         assertEquals(1, r.profile.rollWaypoints.size)
     }
 
+    /** The channels are one group, sent in one command. */
     @Test
-    fun eachPyroChannel_isNamedSeparately() {
+    fun everyPyroChannel_isRead_asOneGroup() {
         val p = RocketProfile.makeDefault("x", 0)
         val cfg = matchingConfig().copy(
             pyro1Enabled = !p.pyro1Enabled,
             pyro3TriggerValue = p.pyro3TriggerValue + 50f,
         )
-        val r = ActiveRocketSyncer.adopt(p, cfg)
-        assertEquals(listOf("Pyro 1", "Pyro 3"), r.changed)
+        val r = read(p, cfg)
+        assertEquals(listOf(ConfigGroup.PYRO), r.changed)
+        assertEquals(!p.pyro1Enabled, r.profile.pyro1Enabled)
+        assertEquals(p.pyro3TriggerValue + 50f, r.profile.pyro3TriggerValue)
     }
 
-    /** "p<n>t" reported: adopted, and the channel named; not reported: left alone. */
+    /** "p<n>t" reported: read; not reported: left alone. */
     @Test
-    fun pyroTilt_isAdoptedWhenReported_andLeftAloneWhenNot() {
+    fun pyroTilt_isReadWhenReported_andLeftAloneWhenNot() {
         val p = RocketProfile.makeDefault("x", 0).copy(pyro3MaxTiltDeg = 33)
-        val kept = ActiveRocketSyncer.adopt(p, matchingConfig())
+        val kept = read(p, matchingConfig())
         assertEquals(emptyList(), kept.changed)
         assertEquals(33, kept.profile.pyro3MaxTiltDeg)
 
@@ -2462,24 +2482,20 @@ class ActiveRocketSyncerTest {
         val cfg = matchingConfig().copy(
             pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 25,
         )
-        val taken = ActiveRocketSyncer.adopt(staging, cfg)
-        assertEquals(listOf("Pyro 3"), taken.changed)
+        val taken = read(staging, cfg)
+        assertEquals(listOf(ConfigGroup.PYRO), taken.changed)
         assertEquals(25, taken.profile.pyro3MaxTiltDeg)
         // Agreeing: no change.
-        assertEquals(emptyList(), ActiveRocketSyncer.adopt(taken.profile, cfg).changed)
-        // Kept for a group sent this attach.
-        val held = ActiveRocketSyncer.adopt(staging, cfg, keep = setOf(ActiveRocketSyncer.ConfigGroup.PYRO))
-        assertEquals(emptyList(), held.changed)
-        assertEquals(33, held.profile.pyro3MaxTiltDeg)
+        assertEquals(emptyList(), read(taken.profile, cfg).changed)
     }
 
     /**
-     * "p<n>te", "p<n>h", "p<n>c" (config_pyro_lim): adopted for a channel the
-     * rocket has in an ascent mode that reports them; the profile keeps its
-     * own when they are absent or the channel is a recovery one.
+     * "p<n>te", "p<n>h", "p<n>c" (config_pyro_lim): read for a channel the
+     * board has in an ascent mode that reports them; the rocket keeps its own
+     * when they are absent or the channel is a recovery one.
      */
     @Test
-    fun pyroLimits_areAdoptedForAnAscentChannelThatReportsThem() {
+    fun pyroLimits_areReadForAnAscentChannelThatReportsThem() {
         val p = RocketProfile.makeDefault("x", 0).copy(
             pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f,
             pyro3MaxTiltEverDeg = 50, pyro3MinHeightM = 20f, pyro3MinClimbMps = 25f,
@@ -2489,41 +2505,37 @@ class ActiveRocketSyncerTest {
             pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 20,
         )
         // Not reported (older firmware, or no config_pyro_lim yet): kept.
-        val kept = ActiveRocketSyncer.adopt(p, staging)
+        val kept = read(p, staging)
         assertEquals(emptyList(), kept.changed)
         assertEquals(50, kept.profile.pyro3MaxTiltEverDeg)
         assertEquals(20f, kept.profile.pyro3MinHeightM)
         assertEquals(25f, kept.profile.pyro3MinClimbMps)
 
-        // Reported for the ascent channel: taken, and the channel named.
-        val reported = staging.copy(
+        // Reported for the ascent channel: taken.
+        val limits = staging.copy(pyroLimitsSource = PyroConfigSource.FLIGHT_COMPUTER)
+        val reported = limits.copy(
             pyro3MaxTiltEverDeg = 70, pyro3MinHeightM = 152.4f, pyro3MinClimbMps = 45.7f,
-            pyroLimitsSource = com.tinkerbug.tinkerrocket.protocol.PyroConfigSource.FLIGHT_COMPUTER,
             // Channel 1 is a recovery channel: whatever is held for it is not read.
             pyro1MaxTiltEverDeg = 80, pyro1MinHeightM = 99f,
         )
-        val taken = ActiveRocketSyncer.adopt(p, reported)
-        assertEquals(listOf("Pyro 3"), taken.changed)
+        val taken = read(p, reported)
+        assertEquals(listOf(ConfigGroup.PYRO), taken.changed)
         assertEquals(70, taken.profile.pyro3MaxTiltEverDeg)
         assertEquals(152.4f, taken.profile.pyro3MinHeightM)
         assertEquals(45.7f, taken.profile.pyro3MinClimbMps)
         assertEquals(33, taken.profile.pyro1MaxTiltEverDeg)
         assertEquals(40f, taken.profile.pyro1MinHeightM)
         // Agreeing: no change.
-        assertEquals(emptyList(), ActiveRocketSyncer.adopt(taken.profile, reported).changed)
-        // Each alone names the channel.
-        assertEquals(listOf("Pyro 3"), ActiveRocketSyncer.adopt(p, staging.copy(pyro3MaxTiltEverDeg = 70)).changed)
-        assertEquals(listOf("Pyro 3"), ActiveRocketSyncer.adopt(p, staging.copy(pyro3MinHeightM = 30f)).changed)
-        assertEquals(listOf("Pyro 3"), ActiveRocketSyncer.adopt(p, staging.copy(pyro3MinClimbMps = 30f)).changed)
-        // Kept for a group sent this attach.
-        val held = ActiveRocketSyncer.adopt(p, reported, keep = setOf(ActiveRocketSyncer.ConfigGroup.PYRO))
-        assertEquals(emptyList(), held.changed)
-        assertEquals(50, held.profile.pyro3MaxTiltEverDeg)
+        assertEquals(emptyList(), read(taken.profile, reported).changed)
+        // Each alone is a change.
+        assertEquals(listOf(ConfigGroup.PYRO), read(p, limits.copy(pyro3MaxTiltEverDeg = 70)).changed)
+        assertEquals(listOf(ConfigGroup.PYRO), read(p, limits.copy(pyro3MinHeightM = 30f)).changed)
+        assertEquals(listOf(ConfigGroup.PYRO), read(p, limits.copy(pyro3MinClimbMps = 30f)).changed)
     }
 
     /**
      * The floors cross the wire at 1 decimal: one that agrees there keeps the
-     * profile's own value (15 m entered as 49 ft is 14.935 m, read back 14.9).
+     * rocket's own value (15 m entered as 49 ft is 14.935 m, read back 14.9).
      */
     @Test
     fun pyroFloors_areComparedAtOneDecimal() {
@@ -2534,24 +2546,25 @@ class ActiveRocketSyncerTest {
         val cfg = matchingConfig().copy(
             pyro4Enabled = true, pyro4TriggerMode = 2, pyro4TriggerValue = 0.75f, pyro4MaxTiltDeg = 20,
             pyro4MaxTiltEverDeg = 60, pyro4MinHeightM = 14.9f, pyro4MinClimbMps = 15.0f,
+            pyroLimitsSource = PyroConfigSource.FLIGHT_COMPUTER,
         )
-        val same = ActiveRocketSyncer.adopt(p, cfg)
+        val same = read(p, cfg)
         assertEquals(emptyList(), same.changed)
         assertEquals(14.935f, same.profile.pyro4MinHeightM)
         assertEquals(15.04f, same.profile.pyro4MinClimbMps)
-        val moved = ActiveRocketSyncer.adopt(p, cfg.copy(pyro4MinHeightM = 15.1f))
-        assertEquals(listOf("Pyro 4"), moved.changed)
+        val moved = read(p, cfg.copy(pyro4MinHeightM = 15.1f))
+        assertEquals(listOf(ConfigGroup.PYRO), moved.changed)
         assertEquals(15.1f, moved.profile.pyro4MinHeightM)
     }
 
     /**
      * Delay until ("p<n>ut", "p<n>um", config_pyro_lim) by the same rule:
-     * taken for a channel the rocket has in an ascent mode that reports it;
-     * "p<n>ut" 0 turns it off and keeps the profile's values; the max delay
+     * read for a channel the board has in an ascent mode that reports it;
+     * "p<n>ut" 0 turns it off and keeps the rocket's values; the max delay
      * is compared at its 2 decimals.
      */
     @Test
-    fun pyroDelayUntil_isAdoptedForAnAscentChannelThatReportsIt() {
+    fun pyroDelayUntil_isReadForAnAscentChannelThatReportsIt() {
         val p = RocketProfile.makeDefault("x", 0).copy(
             pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f,
             pyro3UntilTiltOn = false, pyro3UntilTiltDeg = 8, pyro3UntilMaxDelayS = 20f,
@@ -2561,21 +2574,21 @@ class ActiveRocketSyncerTest {
             pyro3Enabled = true, pyro3TriggerMode = 3, pyro3TriggerValue = 1.25f, pyro3MaxTiltDeg = 20,
         )
         // Not reported (older firmware, or no config_pyro_lim yet): kept.
-        val kept = ActiveRocketSyncer.adopt(p, staging)
+        val kept = read(p, staging)
         assertEquals(emptyList(), kept.changed)
         assertEquals(false, kept.profile.pyro3UntilTiltOn)
         assertEquals(8, kept.profile.pyro3UntilTiltDeg)
         assertEquals(20f, kept.profile.pyro3UntilMaxDelayS)
 
-        // Reported on: taken, and the channel named.
+        // Reported on: taken.
         val on = staging.copy(
             pyro3UntilTiltDeg = 12, pyro3UntilMaxDelayS = 15f,
-            pyroLimitsSource = com.tinkerbug.tinkerrocket.protocol.PyroConfigSource.FLIGHT_COMPUTER,
+            pyroLimitsSource = PyroConfigSource.FLIGHT_COMPUTER,
             // Channel 1 is a recovery channel: whatever is held for it is not read.
             pyro1UntilTiltDeg = 0, pyro1UntilMaxDelayS = 0f,
         )
-        val taken = ActiveRocketSyncer.adopt(p, on)
-        assertEquals(listOf("Pyro 3"), taken.changed)
+        val taken = read(p, on)
+        assertEquals(listOf(ConfigGroup.PYRO), taken.changed)
         assertEquals(true, taken.profile.pyro3UntilTiltOn)
         assertEquals(12, taken.profile.pyro3UntilTiltDeg)
         assertEquals(15f, taken.profile.pyro3UntilMaxDelayS)
@@ -2583,38 +2596,33 @@ class ActiveRocketSyncerTest {
         assertEquals(5, taken.profile.pyro1UntilTiltDeg)
         assertEquals(7f, taken.profile.pyro1UntilMaxDelayS)
         // Agreeing: no change; the max delay at 2 decimals.
-        assertEquals(emptyList(), ActiveRocketSyncer.adopt(taken.profile, on).changed)
+        assertEquals(emptyList(), read(taken.profile, on).changed)
         val close = taken.profile.copy(pyro3UntilMaxDelayS = 15.004f)
-        assertEquals(emptyList(), ActiveRocketSyncer.adopt(close, on).changed)
-        assertEquals(15.004f, ActiveRocketSyncer.adopt(close, on).profile.pyro3UntilMaxDelayS)
-        val moved = ActiveRocketSyncer.adopt(taken.profile, on.copy(pyro3UntilMaxDelayS = 15.01f))
-        assertEquals(listOf("Pyro 3"), moved.changed)
+        assertEquals(emptyList(), read(close, on).changed)
+        assertEquals(15.004f, read(close, on).profile.pyro3UntilMaxDelayS)
+        val moved = read(taken.profile, on.copy(pyro3UntilMaxDelayS = 15.01f))
+        assertEquals(listOf(ConfigGroup.PYRO), moved.changed)
         assertEquals(15.01f, moved.profile.pyro3UntilMaxDelayS)
-        // Each alone names the channel.
-        assertEquals(listOf("Pyro 3"), ActiveRocketSyncer.adopt(taken.profile, on.copy(pyro3UntilTiltDeg = 13)).changed)
+        // Each alone is a change.
+        assertEquals(listOf(ConfigGroup.PYRO), read(taken.profile, on.copy(pyro3UntilTiltDeg = 13)).changed)
 
-        // Reported off: off here, the profile's tilt and max delay kept.
+        // Reported off: off here, the rocket's tilt and max delay kept.
         val off = on.copy(pyro3UntilTiltDeg = 0, pyro3UntilMaxDelayS = 0f)
-        val turnedOff = ActiveRocketSyncer.adopt(taken.profile, off)
-        assertEquals(listOf("Pyro 3"), turnedOff.changed)
+        val turnedOff = read(taken.profile, off)
+        assertEquals(listOf(ConfigGroup.PYRO), turnedOff.changed)
         assertEquals(false, turnedOff.profile.pyro3UntilTiltOn)
         assertEquals(12, turnedOff.profile.pyro3UntilTiltDeg)
         assertEquals(15f, turnedOff.profile.pyro3UntilMaxDelayS)
         // Off on both sides: nothing to take, whatever values each holds.
-        assertEquals(emptyList(), ActiveRocketSyncer.adopt(p, off).changed)
-        assertEquals(8, ActiveRocketSyncer.adopt(p, off).profile.pyro3UntilTiltDeg)
+        assertEquals(emptyList(), read(p, off).changed)
+        assertEquals(8, read(p, off).profile.pyro3UntilTiltDeg)
 
         // On with no max delay reported: the tilt taken, the max delay kept.
-        val noMax = ActiveRocketSyncer.adopt(p, on.copy(pyro3UntilMaxDelayS = null))
-        assertEquals(listOf("Pyro 3"), noMax.changed)
+        val noMax = read(p, on.copy(pyro3UntilMaxDelayS = null))
+        assertEquals(listOf(ConfigGroup.PYRO), noMax.changed)
         assertEquals(true, noMax.profile.pyro3UntilTiltOn)
         assertEquals(12, noMax.profile.pyro3UntilTiltDeg)
         assertEquals(20f, noMax.profile.pyro3UntilMaxDelayS)
-
-        // Kept for a group sent this attach.
-        val held = ActiveRocketSyncer.adopt(p, on, keep = setOf(ActiveRocketSyncer.ConfigGroup.PYRO))
-        assertEquals(emptyList(), held.changed)
-        assertEquals(false, held.profile.pyro3UntilTiltOn)
     }
 
     /** An ascent delay crosses the wire at 2 decimals, so it is compared at 2. */
@@ -2624,24 +2632,24 @@ class ActiveRocketSyncerTest {
             pyro4Enabled = true, pyro4TriggerMode = 2, pyro4TriggerValue = 0.75f, pyro4MaxTiltDeg = 20,
         )
         val air = RocketProfile.makeDefault("x", 0).copy(pyro4Enabled = true, pyro4TriggerMode = 2)
-        assertEquals(listOf("Pyro 4"), ActiveRocketSyncer.adopt(air.copy(pyro4TriggerValue = 0.72f), cfg).changed)
-        assertEquals(emptyList(), ActiveRocketSyncer.adopt(air.copy(pyro4TriggerValue = 0.7504f), cfg).changed)
-        assertEquals(0.75f, ActiveRocketSyncer.adopt(air.copy(pyro4TriggerValue = 0.72f), cfg).profile.pyro4TriggerValue)
+        assertEquals(listOf(ConfigGroup.PYRO), read(air.copy(pyro4TriggerValue = 0.72f), cfg).changed)
+        assertEquals(emptyList(), read(air.copy(pyro4TriggerValue = 0.7504f), cfg).changed)
+        assertEquals(0.75f, read(air.copy(pyro4TriggerValue = 0.72f), cfg).profile.pyro4TriggerValue)
     }
 
     @Test
-    fun adoption_isIdempotent() {
+    fun aReadbackReadAgain_changesNothing() {
         val p = RocketProfile.makeDefault("x", 0).copy(cameraType = 0)
         val cfg = matchingConfig().copy(cameraType = 1)
-        val first = ActiveRocketSyncer.adopt(p, cfg)
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_CAMERA), first.changed)
+        val first = read(p, cfg)
+        assertEquals(listOf(ConfigGroup.CAMERA), first.changed)
         assertEquals(
-            emptyList(), ActiveRocketSyncer.adopt(first.profile, cfg).changed,
+            emptyList(), read(first.profile, cfg).changed,
         )
     }
 
     @Test
-    fun adoption_takesOnlyTheFlightComputersRollControlAndGainSchedule() {
+    fun onlyTheFlightComputersRollControlAndGainScheduleAreRead() {
         // #1708: "sensrc" / "gssrc":"oc" (or absent) is the out computer's
         // copy of the last cmd 14 / cmd 22, which the FC may not hold.
         val p = RocketProfile.makeDefault("x", 0).copy(servoControlEnabled = true, gainScheduleEnabled = true)
@@ -2649,30 +2657,30 @@ class ActiveRocketSyncerTest {
             servoEnabled = false, gainScheduleEnabled = false,
             servoEnabledFromFlightComputer = false, gainScheduleFromFlightComputer = false,
         )
-        val kept = ActiveRocketSyncer.adopt(p, oc)
-        assertFalse(kept.changed.contains(ActiveRocketSyncer.GROUP_SERVO_CONTROL))
-        assertFalse(kept.changed.contains(ActiveRocketSyncer.GROUP_GAIN_SCHEDULE))
+        val kept = read(p, oc)
+        assertFalse(kept.changed.contains(ConfigGroup.SERVO_ENABLE))
+        assertFalse(kept.changed.contains(ConfigGroup.GAIN_SCHEDULE))
         assertTrue(kept.profile.servoControlEnabled)
         assertTrue(kept.profile.gainScheduleEnabled)
 
         val fc = oc.copy(servoEnabledFromFlightComputer = true, gainScheduleFromFlightComputer = true)
-        val taken = ActiveRocketSyncer.adopt(p, fc)
-        assertTrue(taken.changed.contains(ActiveRocketSyncer.GROUP_SERVO_CONTROL))
-        assertTrue(taken.changed.contains(ActiveRocketSyncer.GROUP_GAIN_SCHEDULE))
+        val taken = read(p, fc)
+        assertTrue(taken.changed.contains(ConfigGroup.SERVO_ENABLE))
+        assertTrue(taken.changed.contains(ConfigGroup.GAIN_SCHEDULE))
         assertFalse(taken.profile.servoControlEnabled)
         assertFalse(taken.profile.gainScheduleEnabled)
     }
 
     @Test
-    fun adoption_eachRollSettingFollowsItsOwnSource() {
+    fun eachRollSettingFollowsItsOwnSource() {
         val p = RocketProfile.makeDefault("x", 0).copy(servoControlEnabled = true, gainScheduleEnabled = true)
         val cfg = matchingConfig().copy(
             servoEnabled = false, gainScheduleEnabled = false,
             servoEnabledFromFlightComputer = true, gainScheduleFromFlightComputer = false,
         )
-        val r = ActiveRocketSyncer.adopt(p, cfg)
-        assertTrue(r.changed.contains(ActiveRocketSyncer.GROUP_SERVO_CONTROL))
-        assertFalse(r.changed.contains(ActiveRocketSyncer.GROUP_GAIN_SCHEDULE))
+        val r = read(p, cfg)
+        assertTrue(r.changed.contains(ConfigGroup.SERVO_ENABLE))
+        assertFalse(r.changed.contains(ConfigGroup.GAIN_SCHEDULE))
         assertFalse(r.profile.servoControlEnabled)
         assertTrue(r.profile.gainScheduleEnabled)
     }
@@ -2725,7 +2733,7 @@ class ActiveRocketSyncerTest {
     @Test
     fun fullReport_withNoDisagreement_changesNothing() {
         val p = RocketProfile.makeDefault("x", 0)
-        assertEquals(emptyList(), ActiveRocketSyncer.adopt(p, fullyReportingConfig()).changed)
+        assertEquals(emptyList(), read(p, fullyReportingConfig()).changed)
     }
 
     /**
@@ -2733,13 +2741,13 @@ class ActiveRocketSyncerTest {
      * airframe used to be invisible AND unverifiable.
      */
     @Test
-    fun finLayout_isAdoptedFromTheRocket() {
+    fun finLayout_isReadFromTheRocket() {
         val p = RocketProfile.makeDefault("x", 0).copy(
             finServoAtSlot = listOf(4, 3, 2, 1),
             finRollReverse = listOf(true, false, false, false),
         )
-        val r = ActiveRocketSyncer.adopt(p, fullyReportingConfig())
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_FIN_LAYOUT), r.changed)
+        val r = read(p, fullyReportingConfig())
+        assertEquals(listOf(ConfigGroup.FIN_LAYOUT), r.changed)
         assertEquals(listOf(1, 2, 3, 4), r.profile.finServoAtSlot)
         assertEquals(listOf(false, false, false, false), r.profile.finRollReverse)
         assertEquals(0, r.profile.finRingMode)
@@ -2747,48 +2755,42 @@ class ActiveRocketSyncerTest {
         val rotated = fullyReportingConfig().copy(
             servoExtras = servoExtras().copy(finAzimuths = listOf(45f, 135f, 225f, 315f)),
         )
-        assertEquals(1, ActiveRocketSyncer.adopt(r.profile, rotated).profile.finRingMode)
+        assertEquals(1, read(r.profile, rotated).profile.finRingMode)
     }
 
     @Test
-    fun servoTrim_andFinTravel_areAdopted() {
+    fun servoTrim_andFinTravel_areRead() {
         val p = RocketProfile.makeDefault("x", 0)
             .copy(servoBias3 = 55, finTravelDeg = 90f)
-        val r = ActiveRocketSyncer.adopt(p, fullyReportingConfig())
-        assertEquals(
-            listOf(
-                ActiveRocketSyncer.GROUP_SERVO_TRIM_24,
-                ActiveRocketSyncer.GROUP_FIN_TRAVEL,
-            ),
-            r.changed,
-        )
+        val r = read(p, fullyReportingConfig())
+        assertEquals(listOf(ConfigGroup.SERVO), r.changed)
         assertEquals(0, r.profile.servoBias3)
         assertEquals(120f, r.profile.finTravelDeg)
     }
 
     @Test
-    fun guidanceParameters_areAdopted() {
+    fun guidanceParameters_areRead() {
         val p = RocketProfile.makeDefault("x", 0).copy(pnNavGain = 9f, pnGuidanceLaw = 1)
-        val r = ActiveRocketSyncer.adopt(p, fullyReportingConfig())
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_GUIDANCE_PARAMS), r.changed)
+        val r = read(p, fullyReportingConfig())
+        assertEquals(listOf(ConfigGroup.GUIDANCE), r.changed)
         assertEquals(5.0f, r.profile.pnNavGain)
         assertEquals(0, r.profile.pnGuidanceLaw)
     }
 
     @Test
-    fun guidanceTiltLimits_areAdoptedWhenReported() {
+    fun guidanceTiltLimits_areReadWhenReported() {
         val p = RocketProfile.makeDefault("x", 0)
         val tilt = com.tinkerbug.tinkerrocket.protocol.GuidanceTilt(boostDeg = 25f, coastDeg = 32.5f)
-        val r = ActiveRocketSyncer.adopt(p, fullyReportingConfig().copy(guidanceTilt = tilt))
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_GUIDANCE_PARAMS), r.changed)
+        val r = read(p, fullyReportingConfig().copy(guidanceTilt = tilt))
+        assertEquals(listOf(ConfigGroup.GUIDANCE), r.changed)
         assertEquals(25f, r.profile.pnTiltLimitBoostDeg)
         assertEquals(32.5f, r.profile.pnTiltLimitCoastDeg)
 
         // With the other guidance parameters also differing, one group.
-        val both = ActiveRocketSyncer.adopt(
+        val both = read(
             p.copy(pnNavGain = 9f), fullyReportingConfig().copy(guidanceTilt = tilt),
         )
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_GUIDANCE_PARAMS), both.changed)
+        assertEquals(listOf(ConfigGroup.GUIDANCE), both.changed)
         assertEquals(5.0f, both.profile.pnNavGain)
         assertEquals(25f, both.profile.pnTiltLimitBoostDeg)
 
@@ -2796,38 +2798,38 @@ class ActiveRocketSyncerTest {
         val same = com.tinkerbug.tinkerrocket.protocol.GuidanceTilt(15.0f, 20.0f)
         assertEquals(
             emptyList(),
-            ActiveRocketSyncer.adopt(
+            read(
                 p.copy(pnTiltLimitBoostDeg = 15.04f), fullyReportingConfig().copy(guidanceTilt = same),
             ).changed,
         )
     }
 
-    /** Older firmware sends no config_tilt: the profile keeps its own limits. */
+    /** Older firmware sends no config_tilt: the rocket keeps its own limits. */
     @Test
     fun guidanceTiltLimits_areLeftAloneWhenNotReported() {
         val p = RocketProfile.makeDefault("x", 0)
             .copy(pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f)
-        val r = ActiveRocketSyncer.adopt(p, fullyReportingConfig())
+        val r = read(p, fullyReportingConfig())
         assertEquals(emptyList(), r.changed)
         assertEquals(25f, r.profile.pnTiltLimitBoostDeg)
         assertEquals(32.5f, r.profile.pnTiltLimitCoastDeg)
-        assertEquals(emptyList(), fullyReportingConfig().unreportedGroups)
+        assertEquals(emptyList(), fullyReportingConfig().unreportedGroups(family = null))
     }
 
     /**
      * "No waypoints" and "we can't see the waypoints" must not be the same
-     * thing: one clears the profile's roll profile, the other must not.
+     * thing: one clears the rocket's roll profile, the other must not.
      */
     @Test
     fun emptyWaypointList_isAnAnswer_butNullIsNot() {
         val withWps = RocketProfile.makeDefault("x", 0).copy(
             rollWaypoints = listOf(ProfileRollWaypoint(timeSeconds = 1f, angleDeg = 90f)),
         )
-        val reported = ActiveRocketSyncer.adopt(withWps, fullyReportingConfig())
-        assertEquals(listOf(ActiveRocketSyncer.GROUP_ROLL_PROFILE), reported.changed)
+        val reported = read(withWps, fullyReportingConfig())
+        assertEquals(listOf(ConfigGroup.ROLL_PROFILE), reported.changed)
         assertTrue(reported.profile.rollWaypoints.isEmpty(), "the rocket flies rate-only")
 
-        val unreported = ActiveRocketSyncer.adopt(
+        val unreported = read(
             withWps, fullyReportingConfig().copy(rollWaypoints = null),
         )
         assertEquals(emptyList(), unreported.changed)
@@ -2838,14 +2840,14 @@ class ActiveRocketSyncerTest {
     }
 
     /**
-     * Pre-report firmware, and the mini (no servo/fin/guidance hardware): the
-     * profile keeps its own and the app says it cannot check.
+     * Pre-report firmware: the rocket keeps its own and the app says it cannot
+     * check.
      */
     @Test
     fun aGroupTheRocketCannotReport_isNamedAndLeftAlone() {
         val p = RocketProfile.makeDefault("x", 0).copy(servoBias2 = 40, pnNavGain = 9f)
         val cfg = matchingConfig()   // no extras at all
-        val r = ActiveRocketSyncer.adopt(p, cfg)
+        val r = read(p, cfg)
         assertEquals(emptyList(), r.changed)
         assertEquals(40, r.profile.servoBias2)
         assertEquals(9f, r.profile.pnNavGain)
@@ -2854,10 +2856,10 @@ class ActiveRocketSyncerTest {
                 "Servo trim 2-4", "Fin travel", "Fin layout",
                 "Guidance parameters", "Roll profile",
             ),
-            cfg.unreportedGroups,
+            cfg.unreportedGroups(family = null),
         )
         assertEquals(
-            emptyList(), fullyReportingConfig().unreportedGroups,
+            emptyList(), fullyReportingConfig().unreportedGroups(family = null),
             "a reporting rocket leaves nothing unverifiable",
         )
     }
@@ -2866,64 +2868,61 @@ class ActiveRocketSyncerTest {
     fun azimuthsThatDoNotDescribeFourSlots_areRefused() {
         // Two servos claiming the same slot can't be inverted into a mapping;
         // guessing one would put the wrong servo on the wrong fin.
-        assertNull(ActiveRocketSyncer.slotsFromAzimuths(listOf(0f, 0f, 180f, 270f)))
-        assertNull(ActiveRocketSyncer.slotsFromAzimuths(listOf(0f, 90f, 180f)))
+        assertNull(slotsFromAzimuths(listOf(0f, 0f, 180f, 270f)))
+        assertNull(slotsFromAzimuths(listOf(0f, 90f, 180f)))
         assertEquals(
             listOf(2, 3, 4, 1),
-            ActiveRocketSyncer.slotsFromAzimuths(listOf(270f, 0f, 90f, 180f)),
+            slotsFromAzimuths(listOf(270f, 0f, 90f, 180f)),
         )
     }
 
-    // -- A board flies in the rocket the map names (#915 bench regression) --
+    // -- A board flies in the rocket it was put in (#915 bench regression) --
 
     /**
      * Bench 2026-08-25: assign a second profile to a rocket, connect to a
      * different rocket, come back — and the selection had reverted, decided
-     * by name.  Now a board can hold a set in two rockets on purpose; the map
-     * says which one it flies, whatever the names.
+     * by name.  A board is in one rocket: the one the user last put it in,
+     * whatever the names and whichever rocket is the active one.
      */
     @Test
-    fun aBoardInTwoRockets_fliesTheOneTheMapNames() = runTest {
-        val r = rig(makeProfile = false)
+    fun aBoardPutInAnotherRocket_fliesThatOne() = runTest {
+        val r = rig(makeRocket = false)
         val alpha = r.store.addRocket("Alpha")   // sorts FIRST by name
         val zulu = r.store.addRocket("Zulu")
         r.store.moveBoard("boardA", alpha.id)
-        val chosen = assertNotNull(r.store.moveBoard("boardA", zulu.id))   // the user's later choice
-        r.store.setActive(r.store.settings(alpha.id, "boardA")?.id)   // simulate being elsewhere
+        r.store.moveBoard("boardA", zulu.id)   // the user's later choice
+        r.store.setActive(alpha.id)   // simulate being elsewhere
 
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
-        assertEquals(chosen.id, r.store.activeId.value, "the board comes back on the rocket the user put it in")
-        assertNotNull(r.store.settings(alpha.id, "boardA"), "its set in the other rocket stays")
-        assertEquals(listOf("Alpha", "Zulu"), r.store.rocketsContaining("boardA").map { it.name })
+        assertEquals(zulu.id, r.store.activeId.value, "the board comes back on the rocket the user put it in")
+        assertEquals(zulu.id, r.syncer.matchedRocketId.value)
+        assertEquals(emptyList(), r.store.boardsIn(alpha.id))
+        assertEquals(0.12f, r.store.settingsOf(alpha.id)?.pidKp, "nothing is read into the other")
     }
 
     /**
-     * Step 2's fallback: no map entry (a store from before the map) — the
-     * newest set naming the board wins, decided by updatedAt, never by name,
-     * and the map takes it.
+     * A board the app has no rocket for is not given the active one, nor the
+     * one named like it (its settings used to go into the newest set that
+     * named the board): the user picks.
      */
     @Test
-    fun noMapEntry_theNewestSetNamingTheBoardWins_andSetsTheMap() = runTest {
-        val r = rig(makeProfile = false)
-        val alpha = r.store.addRocket("Alpha")
-        val zulu = r.store.addRocket("Zulu")
-        val a = assertNotNull(r.store.addBoard("boardA", alpha.id))
-        advanceTimeBy(10)
-        val z = assertNotNull(r.store.addBoard("boardA", zulu.id))   // newer
-        advanceTimeBy(10)
-        r.store.setActive(a.id)
-        assertNull(r.store.rocketOfBoard("boardA"))
+    fun aBoardWithNoRecord_isNotGivenARocket() = runTest {
+        val r = rig(makeRocket = false)
+        val atlas = r.store.addRocket("Atlas")
+        r.store.setActive(atlas.id)
 
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
 
-        assertEquals(z.id, r.store.activeId.value)
-        assertEquals(zulu.id, r.store.rocketOfBoard("boardA")?.id)
-        assertEquals(z.id, r.store.profileBoundTo("boardA")?.id)
+        assertEquals(ActiveRocketSyncer.SyncState.NeedsRocket(), r.syncer.syncState.value)
+        assertNull(r.store.rocketOfBoard("boardA"))
+        assertEquals(emptySet(), r.store.ownedBy(atlas.id))
+        assertEquals(0.12f, r.store.settingsOf(atlas.id)?.pidKp)
+        assertNull(r.store.activeId.value, "Atlas's recovery and checklist are not this board's")
     }
 }
 
@@ -2932,25 +2931,45 @@ class ActiveRocketSyncerTest {
  *
  * The gate read `cfg != null && id.unitId != null`. `DeviceIdentity.unitId` is
  * a non-nullable String defaulting to "", so the id half was a CONSTANT TRUE
- * and the gate collapsed to the config half — which, by the gate's own comment,
- * arrives before the identity readback.
+ * and the gate collapsed to the config half — which arrives before the
+ * identity readback.
  *
- * The consequence was not a late sync but a WRONG one.  onReadyToSync ran with
- * unitId == "": bindProfileToBoard bailed on the empty id, so adoptRocketConfig
- * wrote the connected rocket's settings into whatever profile was ACTIVE, and
- * syncCal took magCalSyncAction's mismatch branch — the mag and sensor apply
- * frames were never sent and a BoardMismatch advisory was raised against an
- * empty id.  The collector is a first(), so nothing re-ran it when the real id
- * landed — the rocket flew on whatever calibration was in its NVS.
+ * The consequence was not a late sync but a WRONG one, against the board "":
+ * the connected board's settings went into whatever rocket was ACTIVE, and its
+ * calibrations were taken for another board's and never sent — the rocket flew
+ * on whatever calibration was in its NVS.
  */
 class SyncGateTest {
 
     @Test
-    fun gateStaysShutUntilBothHalvesArePresent() {
+    fun gateStaysShutUntilBothHalvesArePresent() = runTest {
         // The ordering that broke it: config first, identity later.
-        assertTrue(!ActiveRocketSyncer.readyToSync(hasConfig = false, unitId = ""))
-        assertTrue(!ActiveRocketSyncer.readyToSync(hasConfig = true, unitId = ""))
-        assertTrue(ActiveRocketSyncer.readyToSync(hasConfig = true, unitId = "A1B2C3"))
+        val r = rig(identityJson = null)
+        val identity = """{"type":"config_identity","uid":"boardA","un":"Atlas","nid":5,"rid":1,"dt":"R"}"""
+        r.syncer.attach(r.session, r.store)
+        advanceTimeBy(1100)
+        runCurrent()
+        assertNotNull(r.session.rocketConfig.value, "the config is in")
+        assertEquals(ActiveRocketSyncer.SyncState.Reading, r.syncer.syncState.value)
+        assertNull(r.syncer.matchedRocketId.value)
+        r.fw.emitTelemetryJson(identity)
+        runCurrent()
+        assertEquals(ActiveRocketSyncer.SyncState.Synced, r.syncer.syncState.value)
+        r.syncer.detach()
+
+        // And the other half alone.
+        val late = rig()
+        late.fw.configJson = null
+        late.fw.configPyroJson = null
+        late.syncer.attach(late.session, late.store)
+        advanceTimeBy(1100)
+        runCurrent()
+        assertEquals("boardA", late.session.identity.value.unitId)
+        assertEquals(ActiveRocketSyncer.SyncState.Reading, late.syncer.syncState.value)
+        late.fw.emitTelemetryJson(FakeFirmware.DEFAULT_CONFIG_JSON)
+        late.fw.emitTelemetryJson(FakeFirmware.DEFAULT_CONFIG_PYRO_JSON)
+        runCurrent()
+        assertEquals(ActiveRocketSyncer.SyncState.Synced, late.syncer.syncState.value)
     }
 
     @Test
@@ -2961,33 +2980,47 @@ class SyncGateTest {
     }
 
     @Test
-    fun configWithoutIdentityDoesNotOpenTheGate() {
+    fun configWithoutIdentityDoesNotOpenTheGate() = runTest {
         // Named separately because this is the exact case that shipped: the
         // cmd-20 config frame lands ~1 s in, config_identity a beat later.
-        assertTrue(
-            !ActiveRocketSyncer.readyToSync(hasConfig = true, unitId = ""),
-            "syncing on the config frame alone pushes calibration against an empty unit id",
-        )
+        val r = rig(identityJson = null) { it.copy(cameraType = 1) }
+        val active = assertNotNull(r.store.activeProfile)
+        r.syncer.attach(r.session, r.store)
+        advanceTimeBy(1100 + ActiveRocketSyncer.ANSWER_WAIT_MS)
+        runCurrent()
+        assertEquals(0.08f, r.session.rocketConfig.value?.pidKp, "the board's own differs")
+        assertEquals(active, r.store.activeProfile, "and is not read into the active rocket")
+        assertEquals(setOf("boardA"), r.store.boards.value.keys, "nor is a board \"\" kept")
+        r.syncer.sendAllSettings()
+        runCurrent()
+        assertTrue(r.sentCommandIds().none { it == 13 || it == 34 })
+        assertEquals(active, r.store.activeProfile)
     }
 
     @Test
-    fun syncingAgainstAnEmptyUnitIdWouldMismatchNotPush() {
-        // Why the gate matters, rather than just when it opens. A stored cal is
-        // never calibratedOnUnitID == "", so an empty id takes the else branch.
-        val cal = MagCalData(
-            offsetX = 1, offsetY = 2, offsetZ = 3,
-            fieldRuT = 50f, residualUT = 1f,
-            calibratedOnUnitID = "A1B2C3", calibratedAtMs = 0,
+    fun theCalibrationsWaitForTheUnitId() = runTest {
+        // Why the gate matters, rather than just when it opens: against the
+        // board "" this one's calibrations were another board's.
+        val r = rig(identityJson = null)
+        r.store.saveMagCal(
+            "boardA",
+            MagCalData(
+                offsetX = 1, offsetY = 2, offsetZ = 3,
+                fieldRuT = 50f, residualUT = 1f,
+                calibratedOnUnitID = "boardA", calibratedAtMs = 0,
+            ),
         )
-        assertIs<ActiveRocketSyncer.Companion.CalAction.WarnMismatch>(
-            ActiveRocketSyncer.magCalSyncAction(cal, ""),
-        )
-        assertIs<ActiveRocketSyncer.Companion.CalAction.Push>(
-            ActiveRocketSyncer.magCalSyncAction(cal, "A1B2C3"),
-        )
-    }
+        r.syncer.attach(r.session, r.store)
+        advanceTimeBy(1100)
+        runCurrent()
+        assertEquals(0, r.sentCommandIds().count { it == 55 })
 
+        r.fw.emitTelemetryJson("""{"type":"config_identity","uid":"boardA","un":"Atlas","nid":5,"rid":1,"dt":"R"}""")
+        runCurrent()
+        assertEquals(1, r.sentCommandIds().count { it == 55 })
+    }
 }
+
 /**
  * #1054: the settings integers that reach the wire as i16/u16 cannot be
  * stored — or encoded — outside that width. The screen used to show 40000
@@ -2999,9 +3032,13 @@ class WireWidthBoundsTest {
     fun decoder_clampsTheWireWidthFields() {
         val json = """
             {"id":"p1","name":"Over","createdMs":0,"servoHz":40000,"servoMinUs":-40000,
-             "servoMaxUs":32767,"rollDelayMs":70000,"pnCoastDelayMs":-5}
+             "servoMaxUs":32767,"rollDelayMs":70000,"pnCoastDelayMs":-5,
+             "servoBias1":40000,"servoBias2":-40000,"servoBias3":70000,"servoBias4":-120}
         """.trimIndent()
         val p = assertNotNull(RocketProfileCodec.decode(json, nowMs = 0))
+        assertEquals(
+            listOf(32767, -32768, 32767, -120), listOf(p.servoBias1, p.servoBias2, p.servoBias3, p.servoBias4),
+        )
         assertEquals(32767, p.servoHz)
         assertEquals(-32768, p.servoMinUs)
         assertEquals(32767, p.servoMaxUs, "an in-range value is untouched")
@@ -3034,7 +3071,7 @@ class WireWidthBoundsTest {
 
 /**
  * #1090: the readback comparison must round exactly as the firmware
- * serialises — `snprintf("%.*f", decimals, (double)v)` — or a profile whose
+ * serialises — `snprintf("%.*f", decimals, (double)v)` — or a setting whose
  * value sits on a rounding edge is "different" on one platform and identical
  * on the other, and gets silently overwritten on every connect.
  */
@@ -3044,23 +3081,55 @@ class ReadbackRoundingTest {
     fun tiesRoundToEven_likeTheFirmwaresPrintf() {
         // -20.25f is exactly representable; C (and Swift's String(format:))
         // give "-20.2", Java's String.format would give "-20.3".
-        assertTrue(ActiveRocketSyncer.same(-20.25f, -20.2f, 1))
-        assertFalse(ActiveRocketSyncer.same(-20.25f, -20.3f, 1))
-        assertTrue(ActiveRocketSyncer.same(0.125f, 0.1f, 1))
-        assertTrue(ActiveRocketSyncer.same(2.675f, 2.67f, 2))
+        assertTrue(ConfigGroups.sameOnWire(-20.25f, -20.2f, 1))
+        assertFalse(ConfigGroups.sameOnWire(-20.25f, -20.3f, 1))
+        assertTrue(ConfigGroups.sameOnWire(0.125f, 0.1f, 1))
+        assertTrue(ConfigGroups.sameOnWire(2.675f, 2.67f, 2))
     }
 
     @Test
     fun nonTieEdgeThatUsedToDiffer() {
         // -20.05f is really -20.049999…, so "%.1f" is "-20.0" — the case the
         // old iOS Float multiply rounded to -201 and called different.
-        assertTrue(ActiveRocketSyncer.same(-20.05f, -20.0f, 1))
+        assertTrue(ConfigGroups.sameOnWire(-20.05f, -20.0f, 1))
+    }
+
+    /**
+     * The board works an ascent channel's max delay out from the milliseconds
+     * it was sent (`until_max_ms * 1e-3f`).  So whatever third decimal a person
+     * typed, the rocket's is the one it prints, and 0.01 s to either side is
+     * another.
+     */
+    @Test
+    fun aMaxDelayIsWhatTheBoardPrintsOfIt_toTheMillisecond() {
+        fun channel(maxDelayS: Float) = RocketProfile.makeDefault("", 0).copy(
+            pyro1TriggerMode = PyroTriggerRule.MODE_TIME_AFTER_LAUNCH,
+            pyro1UntilTiltOn = true, pyro1UntilMaxDelayS = maxDelayS,
+        )
+        val step = BigDecimal("0.01")
+        var ties = 0
+        for (ms in 1..60_000) {
+            val onBoard = ms * 0.001f
+            var printed = BigDecimal(String.format(Locale.ROOT, "%.2f", onBoard))
+            // Of a tie Java prints the upper one, C the one with the even digit: 0.12 for 0.125.
+            val roundedUpBy = printed - BigDecimal(onBoard.toDouble())
+            if (roundedUpBy.compareTo(BigDecimal("0.005")) == 0 && printed.unscaledValue().testBit(0)) {
+                printed -= step
+                ties += 1
+            }
+            val rocket = channel(ms / 1000f)
+            fun isReportedAs(delay: BigDecimal) = ConfigGroups.sameOnWire(rocket, channel(delay.toFloat()), ConfigGroup.PYRO)
+            assertTrue(isReportedAs(printed), "$ms ms is printed $printed")
+            assertFalse(isReportedAs(printed + step), "$ms ms is printed $printed")
+            assertFalse(printed >= step && isReportedAs(printed - step), "$ms ms is printed $printed")
+        }
+        assertTrue(ties > 0)
     }
 
     @Test
     fun genuineDifferencesAreStillDifferences() {
-        assertFalse(ActiveRocketSyncer.same(0.12f, 0.13f, 2))
-        assertFalse(ActiveRocketSyncer.same(1.0f, 2.0f, 0))
-        assertTrue(ActiveRocketSyncer.same(0.1234f, 0.1234f, 4))
+        assertFalse(ConfigGroups.sameOnWire(0.12f, 0.13f, 2))
+        assertFalse(ConfigGroups.sameOnWire(1.0f, 2.0f, 0))
+        assertTrue(ConfigGroups.sameOnWire(0.1234f, 0.1234f, 4))
     }
 }

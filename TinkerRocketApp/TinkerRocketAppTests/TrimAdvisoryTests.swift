@@ -45,8 +45,6 @@ final class TrimAdvisoryTests: XCTestCase {
     func testTier1TrimHoldsFiveSeconds() {
         let r = makeRocket()
         r.parseTelemetryData(frame(tr: 1))
-        // The stamp is the frame's wall-clock arrival; step the seam from it.
-        now = Date()
         now = now.addingTimeInterval(4.5)
         XCTAssertTrue(r.showTrimAdvisory)
         now = now.addingTimeInterval(1.0)

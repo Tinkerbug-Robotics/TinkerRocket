@@ -4,6 +4,7 @@ import com.tinkerbug.tinkerrocket.protocol.RocketConfig
 import com.tinkerbug.tinkerrocket.protocol.RocketGuidanceExtras
 import com.tinkerbug.tinkerrocket.protocol.TelemetryCharMessage
 import com.tinkerbug.tinkerrocket.protocol.TelemetryDispatch
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -121,13 +122,16 @@ class GuidanceStateCheckTest {
     // ── Adoption ──
 
     @Test fun adoptionTakesOnlyTheFlightComputersOnOff() {
-        val stale = ActiveRocketSyncer.adopt(profile(false), config(fc = null, ge = true))
-        assertFalse(stale.profile.guidanceEnabled, "the out computer's copy is not adopted")
-        assertFalse(ActiveRocketSyncer.GROUP_GUIDANCE_ENABLE in stale.changed)
+        fun link(c: RocketConfig) = SettingsLink(report = c, mainReported = true)
+        val stale = link(config(fc = null, ge = true))
+        val kept = stale.reported(ConfigGroup.GUIDANCE, over = profile(false))
+        assertEquals(false, kept?.guidanceEnabled, "the out computer's copy is not adopted")
+        assertFalse(stale.vouches(ConfigGroup.GUIDANCE), "nor does it make the group the rocket's own")
 
-        val fc = ActiveRocketSyncer.adopt(profile(false), config(fc = true))
-        assertTrue(fc.profile.guidanceEnabled, "the flight computer's own word wins (#915)")
-        assertTrue(ActiveRocketSyncer.GROUP_GUIDANCE_ENABLE in fc.changed)
+        val fc = link(config(fc = true))
+        val taken = fc.reported(ConfigGroup.GUIDANCE, over = profile(false))
+        assertEquals(true, taken?.guidanceEnabled, "the flight computer's own word wins (#915)")
+        assertTrue(fc.vouches(ConfigGroup.GUIDANCE))
     }
 
     // ── Preflight ──

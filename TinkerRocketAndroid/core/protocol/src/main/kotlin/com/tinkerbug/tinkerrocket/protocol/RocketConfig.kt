@@ -77,7 +77,7 @@ public data class ReportedRollWaypoint(val timeS: Float, val angleDeg: Float)
 /**
  * GNSS antenna offset (cmd 81) — port of iOS `AntennaOffset`: from the flight
  * computer's IMU to the GNSS antenna's phase center, mm along the board's own
- * axes, or unknown.  One value for the profile, the
+ * axes, or unknown.  One value for the rocket's settings, the
  * `"antk"/"antx"/"anty"/"antz"` readback and the cmd-81 frame.  Unknown
  * always carries zeros, as it goes on the wire — build it through [of] or
  * use [UNKNOWN].
@@ -137,8 +137,8 @@ public data class RocketConfig(
     val servoMaxUs: Int = 2000,                 // i16, "smx"
     // #915: match RocketProfile and config.h KP/KI/KD/MIN_CMD/MAX_CMD, the
     // same alignment #407 and #561 made for the servo fields.  These defaults
-    // survive into the profile whenever a readback omits the key, so a stale
-    // set here is a silent re-tune.
+    // survive into the rocket's settings whenever a readback omits the key, so
+    // a stale set here is a silent re-tune.
     val pidKp: Float = 0.12f,                   // "kp"
     val pidKi: Float = 0.01f,                   // "ki"
     val pidKd: Float = 0.0f,                    // "kd"
@@ -152,7 +152,7 @@ public data class RocketConfig(
      *  off, a command still on its way, or a flight computer too old to
      *  report it), which the flight computer may not hold; an out computer
      *  that predates the keys reads the same. Only the flight computer's is
-     *  adopted into the profile. */
+     *  read into the rocket's settings. */
     val servoEnabledFromFlightComputer: Boolean = false,   // "sensrc"
     val gainScheduleFromFlightComputer: Boolean = false,   // "gssrc"
     val useAngleControl: Boolean = false,       // "ac"
@@ -170,8 +170,8 @@ public data class RocketConfig(
     /**
      * True once the rocket reported real roll-control gains rather than the
      * #253 "use firmware default" sentinels.  Until then the three fields
-     * above hold the APP's defaults, not the rocket's values — #915 adoption
-     * must not mistake them for a report.  Not a wire field.
+     * above hold the APP's defaults, not the rocket's values, and are no
+     * report.  Not a wire field.
      */
     val rollGainsReported: Boolean = false,
     /**
@@ -207,8 +207,8 @@ public data class RocketConfig(
      *  ("antsrc":"fc"). False for the out computer's copy of the last cmd 81
      *  it relayed ("oc": the rail off, or a flight computer too old to report
      *  it), which the flight computer may not hold; an out computer that
-     *  predates the key reads the same. Only the flight computer's is adopted
-     *  into the profile. */
+     *  predates the key reads the same. Only the flight computer's is read
+     *  into the rocket's settings. */
     val antennaOffsetFromFlightComputer: Boolean = false,   // "antsrc"
     val loraFreqMHz: Float? = null,             // "lf"
     val loraSF: Int? = null,                    // u8?, "lsf"
@@ -276,7 +276,7 @@ public data class RocketConfig(
      * config_pyro only).  The rocket reports one only for a channel in an
      * ascent mode (2, 3), so null = never reported, and a frame without the
      * key keeps the value held here: a channel in a recovery mode has no
-     * tilt limit the rocket reads, and the profile keeps its own.
+     * tilt limit the rocket reads, and the settings keep their own.
      */
     val pyro1MaxTiltDeg: Int? = null,           // u8, "p1t"
     val pyro2MaxTiltDeg: Int? = null,
@@ -336,8 +336,7 @@ public data class RocketConfig(
     /**
      * `config_tilt`.  null = not reported: the frame comes only from a flight
      * computer whose report carries the limits, so an older one never sends
-     * it and flies its compiled limits.  Not one of the groups
-     * [configReportGroupsMissing] waits on, for that reason.
+     * it and flies its compiled limits.
      */
     val guidanceTilt: GuidanceTilt? = null,
     /**
@@ -363,46 +362,18 @@ public data class RocketConfig(
 
     /**
      * True when [cameraType] is the mode the flight computer will drive
-     * (#1472) — the only camera type the profile may adopt.
+     * (#1472) — the only camera type read into the rocket's settings.
      */
     public val cameraIsFlightComputerSourced: Boolean
         get() = cameraSource == CameraTypeSource.FLIGHT_COMPUTER
 
     /**
-     * Guidance on/off as the flight computer holds it — the only value the
-     * profile may adopt or a screen may present as the rocket's.  null = not
-     * vouched for (see [RocketGuidanceExtras.enabled]).
+     * Guidance on/off as the flight computer holds it — the only value read
+     * into the rocket's settings, or that a screen may present as the board's.
+     * null = not vouched for (see [RocketGuidanceExtras.enabled]).
      */
     public val guidanceEnabledOnFlightComputer: Boolean?
         get() = guidanceExtras?.enabled
-
-    /**
-     * True while any of the three #915 config-report groups is still missing.
-     * The connect-time re-adopt waits on exactly this, NOT on
-     * [unreportedGroups] being empty: that list also names the camera (#1472),
-     * which an out computer that predates `"camsrc"` never verifies — waiting
-     * on it would stop the fin layout, guidance and roll groups from ever
-     * being re-adopted from such a rocket.
-     */
-    public val configReportGroupsMissing: Boolean
-        get() = servoExtras == null || guidanceExtras == null || rollWaypoints == null
-
-    /**
-     * Setting groups this rocket does not report back.  Empty once the config
-     * report has landed; the pre-#915 list on firmware that can't send one.
-     * "Camera" whenever the camera type the rocket reported is not the flight
-     * computer's own (#1472): rail off, a pre-v3 flight computer, or an out
-     * computer that predates the provenance key.
-     */
-    public val unreportedGroups: List<String>
-        get() = buildList {
-            if (servoExtras == null) {
-                addAll(listOf("Servo trim 2-4", "Fin travel", "Fin layout"))
-            }
-            if (guidanceExtras == null) add("Guidance parameters")
-            if (rollWaypoints == null) add("Roll profile")
-            if (cameraSource != null && !cameraIsFlightComputerSourced) add("Camera")
-        }
 }
 
 /**
@@ -433,11 +404,10 @@ public enum class PyroConfigSource(public val wire: String?) {
  *
  * The `config` frame's `"camt"` has no provenance, and on firmware before
  * #1472 it was always the out computer's copy of the last cmd 33 it relayed —
- * which the flight computer may never have applied.  The app adopted it into
- * the profile on connect and "Send all" then wrote it to the FC, which is how a
- * GoPro rocket could be switched to RunCam mode.  Since #1472 the camera type
- * also rides `config_pyro` with a `"camsrc"` key, and only a
- * flight-computer-sourced value is adopted.
+ * which the flight computer may never have applied.  Read into the rocket's
+ * settings and sent back by "Send all", it could switch a GoPro rocket to
+ * RunCam mode.  Since #1472 the camera type also rides `config_pyro` with a
+ * `"camsrc"` key, and only a flight-computer-sourced value is read.
  */
 public enum class CameraTypeSource {
     /**

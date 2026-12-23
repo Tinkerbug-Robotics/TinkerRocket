@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import java.io.File
 import java.util.UUID
 import kotlin.test.AfterTest
@@ -303,33 +304,34 @@ class PreflightTest {
         )
     }
 
+    /**
+     * Done only while the board is known to have every setting of its rocket;
+     * in any other state the step says what the sync line says.  (#915:
+     * settings taken from the board leave it Synced too, with the groups on a
+     * line of their own.  They had a state, Adopted.)
+     */
     @Test
     fun settingsSynced_followsSyncerState() {
-        assertEquals(
-            PreflightAutoStatus.Satisfied,
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.SETTINGS_SYNCED,
-                connectedCtx(syncState = ActiveRocketSyncer.SyncState.Synced),
-            ),
-        )
+        fun step(state: ActiveRocketSyncer.SyncState) =
+            PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, connectedCtx(syncState = state))
+        assertEquals(PreflightAutoStatus.Satisfied, step(ActiveRocketSyncer.SyncState.Synced))
         assertEquals(
             PreflightAutoStatus.Pending("Rocket settings not read yet"),
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.SETTINGS_SYNCED,
-                connectedCtx(syncState = ActiveRocketSyncer.SyncState.AwaitingSync),
-            ),
+            step(ActiveRocketSyncer.SyncState.Idle),
         )
-        // #915: the app took the rocket's own settings — the two agree, which
-        // is what this step checks.  What changed rides its own status line.
-        assertEquals(
-            PreflightAutoStatus.Satisfied,
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.SETTINGS_SYNCED,
-                connectedCtx(
-                    syncState = ActiveRocketSyncer.SyncState.Adopted(listOf("PID gains")),
-                ),
-            ),
-        )
+        listOf(
+            ActiveRocketSyncer.SyncState.Reading to "Reading this board's settings...",
+            ActiveRocketSyncer.SyncState.NeedsRocket() to "Not in a rocket. Choose the rocket this board flies in",
+            ActiveRocketSyncer.SyncState.WaitingForPower(emptySet()) to "Power on the rocket to check its settings.",
+            ActiveRocketSyncer.SyncState.WaitingForPower(setOf(ConfigGroup.PYRO)) to "Power on the rocket to send: Pyro.",
+            ActiveRocketSyncer.SyncState.WaitingInFlight(setOf(ConfigGroup.PYRO)) to "Not sent in flight: Pyro.",
+            ActiveRocketSyncer.SyncState.WaitingForDownload(setOf(ConfigGroup.PYRO)) to
+                "Not sent during a file download: Pyro.",
+            ActiveRocketSyncer.SyncState.Sending(setOf(ConfigGroup.PID, ConfigGroup.PYRO)) to
+                "Sending the rocket's settings to this board: PID gains, Pyro...",
+            ActiveRocketSyncer.SyncState.ConfirmingPyro to "Waiting for the flight computer to confirm: Pyro.",
+            ActiveRocketSyncer.SyncState.Failed("The reason.") to "The reason.",
+        ).forEach { (state, text) -> assertEquals(PreflightAutoStatus.Pending(text), step(state)) }
         // A relay link can't sync — N/A, not pending-forever.
         assertEquals(
             PreflightAutoStatus.NotApplicable("Needs a direct connection"),

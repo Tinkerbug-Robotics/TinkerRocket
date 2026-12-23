@@ -129,10 +129,8 @@ fun DriftCastScreen(
             .apply()
     }
 
-    // Seed the apogee and descent fields from the board's ROCKET once (iOS
-    // seedFromActiveProfile; recovery lives on the rocket since
-    // docs/plans/rockets-and-devices.md); the write-back guard below swallows
-    // the echo.
+    // Seed the apogee and descent fields from the rocket once (iOS
+    // seedFromRocket); the write-back guard below swallows the echo.
     val store = container.profileStore
     fun targetRocket(): com.tinkerbug.tinkerrocket.session.Rocket? =
         rocketId?.let(store::rocket) ?: store.activeRocket

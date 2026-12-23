@@ -2,14 +2,15 @@
 //  ActiveRocketSyncerTests.swift
 //  TinkerRocketAppTests
 //
-//  Pure decision logic for the connect-time reconcile (issues #132, #915):
-//  the rocket-wins adoption rule, mag-cal push/warn/read, and the soft
-//  profile suggestion.
+//  What a board that is owed nothing is read for (issues #132, #915): its
+//  values win over the rocket's, at the precision it reports them. And its
+//  calibrations: pushed from the board's record, or asked for.
 //
 
 import XCTest
 @testable import TinkerRocketApp
 
+@MainActor
 final class ActiveRocketSyncerTests: XCTestCase {
 
     private func cal(on unitID: String) -> MagCalData {
@@ -18,7 +19,7 @@ final class ActiveRocketSyncerTests: XCTestCase {
                    calibratedOnUnitID: unitID, calibratedAt: Date())
     }
 
-    // MARK: - Adoption: the rocket wins (#915)
+    // MARK: - Adoption: the board wins (#915)
 
     /// A readback whose values all match RocketProfile's factory defaults, so
     /// a test only has to state the field it cares about.
@@ -59,12 +60,14 @@ final class ActiveRocketSyncerTests: XCTestCase {
         c.pyro4Enabled = p.pyro4Enabled
         c.pyro4TriggerMode = p.pyro4TriggerMode
         c.pyro4TriggerValue = p.pyro4TriggerValue
+        c.pyroSource = .flightComputer
+        c.pyroStoredOnFlightComputer = true
         return c
     }
 
     func testAgreementReportsNothingChanged() {
         var p = RocketProfile.makeDefault(name: "Rolly Polly")
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: matchingConfig()), [])
+        XCTAssertEqual(BoardRig.read(&p, from: matchingConfig()), [])
     }
 
     func testRocketValueOverwritesTheProfile() {
@@ -72,20 +75,20 @@ final class ActiveRocketSyncerTests: XCTestCase {
         p.pidKp = 0.30
         var cfg = matchingConfig()
         cfg.pidKp = 0.12
-        let changed = ActiveRocketSyncer.adopt(&p, from: cfg)
-        XCTAssertEqual(changed, [ActiveRocketSyncer.groupPidGains])
+        let changed = BoardRig.read(&p, from: cfg)
+        XCTAssertEqual(changed, [.pid])
         XCTAssertEqual(p.pidKp, 0.12, "the rocket's gain wins, not the phone's")
     }
 
     /// The whole point of #915: the rocket the phone connected to must come
-    /// away flying what it already had, and the profile must say so.
+    /// away flying what it already had, and the rocket's settings must say so.
     func testAnotherAirframesOrientationDoesNotSurvive() {
         var p = RocketProfile.makeDefault(name: "Wrong airframe")
         p.imuOrientSetting = 7            // manual, from a different rocket
         var cfg = matchingConfig()
         cfg.imuOrientSetting = 0xFF       // this rocket is on pad auto-detect
-        let changed = ActiveRocketSyncer.adopt(&p, from: cfg)
-        XCTAssertEqual(changed, [ActiveRocketSyncer.groupImuOrientation])
+        let changed = BoardRig.read(&p, from: cfg)
+        XCTAssertEqual(changed, [.imuOrient])
         XCTAssertEqual(p.imuOrientSetting, 0xFF)
     }
 
@@ -100,25 +103,25 @@ final class ActiveRocketSyncerTests: XCTestCase {
         cfg.pidKp = 0.12
         cfg.kpAngle = 2.0
         cfg.pyro2TriggerValue = 100.0
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg), [])
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [])
     }
 
     /// #253 sentinels mean "the firmware is on its own default", and
     /// RocketConfig then holds the APP's defaults — adopting those would
-    /// overwrite a deliberately-tuned profile with a number nobody chose.
+    /// overwrite deliberately-tuned settings with a number nobody chose.
     func testUnreportedRollGainsAreLeftAlone() {
         var p = RocketProfile.makeDefault(name: "x")
         p.rateCapDps = 120
         p.kpAngle = 5
         var cfg = matchingConfig()
         cfg.rollGainsReported = false     // rocket sent the sentinels
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg), [])
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [])
         XCTAssertEqual(p.rateCapDps, 120)
         XCTAssertEqual(p.kpAngle, 5)
     }
 
     /// Firmware too old to report orientation / IMU rate leaves those nil;
-    /// the profile keeps its own rather than being reset to an invention.
+    /// the rocket keeps its own rather than being reset to an invention.
     func testFieldsThisFirmwareNeverReportsAreKept() {
         var p = RocketProfile.makeDefault(name: "x")
         p.imuOrientSetting = 7
@@ -126,7 +129,7 @@ final class ActiveRocketSyncerTests: XCTestCase {
         var cfg = matchingConfig()
         cfg.imuOrientSetting = nil
         cfg.imuRateHz = nil
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg), [])
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [])
         XCTAssertEqual(p.imuOrientSetting, 7)
         XCTAssertEqual(p.imuRateHz, 1920)
     }
@@ -140,7 +143,7 @@ final class ActiveRocketSyncerTests: XCTestCase {
         p.finRingMode = 1
         p.pnNavGain = 9
         p.rollWaypoints = [RollWaypoint(timeSeconds: 1, angleDeg: 90)]
-        _ = ActiveRocketSyncer.adopt(&p, from: matchingConfig())
+        _ = BoardRig.read(&p, from: matchingConfig())
         XCTAssertEqual(p.servoBias2, 40)
         XCTAssertEqual(p.finTravelDeg, 90)
         XCTAssertEqual(p.finRingMode, 1)
@@ -148,12 +151,15 @@ final class ActiveRocketSyncerTests: XCTestCase {
         XCTAssertEqual(p.rollWaypoints.count, 1)
     }
 
-    func testEachPyroChannelIsNamedSeparately() {
+    /// The four channels are one group, named once: they are one command, and
+    /// one board's four are owed to the rocket's other boards together. (Each
+    /// channel had a label of its own while settings were kept per board.)
+    func testAnyPyroChannelIsAdoptedAsPyro() {
         var p = RocketProfile.makeDefault(name: "x")
         var cfg = matchingConfig()
         cfg.pyro1Enabled = !p.pyro1Enabled
         cfg.pyro3TriggerValue = p.pyro3TriggerValue + 50
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg), ["Pyro 1", "Pyro 3"])
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [.pyro])
         XCTAssertEqual(p.pyro1Enabled, cfg.pyro1Enabled)
         XCTAssertEqual(p.pyro3TriggerValue, cfg.pyro3TriggerValue)
     }
@@ -163,9 +169,9 @@ final class ActiveRocketSyncerTests: XCTestCase {
         p.cameraType = 0
         var cfg = matchingConfig()
         cfg.cameraType = 1
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg),
-                       [ActiveRocketSyncer.groupCamera])
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg), [],
+        XCTAssertEqual(BoardRig.read(&p, from: cfg),
+                       [.camera])
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [],
                        "a second connect with the same rocket reports nothing")
     }
 
@@ -186,7 +192,7 @@ final class ActiveRocketSyncerTests: XCTestCase {
             minSpeed: p.pnMinSpeed, coastDelayMs: p.pnCoastDelayMs,
             targetMode: p.pnTargetMode, targetE: p.pnTargetE, targetN: p.pnTargetN,
             targetAltM: p.pnTargetAltM, kpPos: p.pnKpPos, kdVel: p.pnKdVel,
-            guidanceLaw: p.pnGuidanceLaw)
+            guidanceLaw: p.pnGuidanceLaw, enabled: p.guidanceEnabled)
     }
 
     /// A rocket that reports everything and agrees about all of it.
@@ -200,7 +206,7 @@ final class ActiveRocketSyncerTests: XCTestCase {
 
     func testFullReportWithNoDisagreementChangesNothing() {
         var p = RocketProfile.makeDefault(name: "x")
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: fullyReportingConfig()), [])
+        XCTAssertEqual(BoardRig.read(&p, from: fullyReportingConfig()), [])
     }
 
     /// The group that motivated the firmware work: a fin layout from another
@@ -210,13 +216,13 @@ final class ActiveRocketSyncerTests: XCTestCase {
         p.finServoAtSlot = [4, 3, 2, 1]
         p.finRollReverse = [true, false, false, false]
         var cfg = fullyReportingConfig()
-        let changed = ActiveRocketSyncer.adopt(&p, from: cfg)
-        XCTAssertEqual(changed, [ActiveRocketSyncer.groupFinLayout])
+        let changed = BoardRig.read(&p, from: cfg)
+        XCTAssertEqual(changed, [.finLayout])
         XCTAssertEqual(p.finServoAtSlot, [1, 2, 3, 4])
         XCTAssertEqual(p.finRollReverse, [false, false, false, false])
         XCTAssertEqual(p.finRingMode, 0)
         cfg.servoExtras?.finAzimuths = [45, 135, 225, 315]
-        _ = ActiveRocketSyncer.adopt(&p, from: cfg)
+        _ = BoardRig.read(&p, from: cfg)
         XCTAssertEqual(p.finRingMode, 1, "the 45°-rotated ring reads as ×")
     }
 
@@ -224,9 +230,8 @@ final class ActiveRocketSyncerTests: XCTestCase {
         var p = RocketProfile.makeDefault(name: "x")
         p.servoBias3 = 55
         p.finTravelDeg = 90
-        let changed = ActiveRocketSyncer.adopt(&p, from: fullyReportingConfig())
-        XCTAssertEqual(changed, [ActiveRocketSyncer.groupServoTrim24,
-                                 ActiveRocketSyncer.groupFinTravel])
+        let changed = BoardRig.read(&p, from: fullyReportingConfig())
+        XCTAssertEqual(changed, [.servo])
         XCTAssertEqual(p.servoBias3, 0)
         XCTAssertEqual(p.finTravelDeg, 120, "travel is the reported span")
     }
@@ -235,43 +240,46 @@ final class ActiveRocketSyncerTests: XCTestCase {
         var p = RocketProfile.makeDefault(name: "x")
         p.pnNavGain = 9
         p.pnGuidanceLaw = 1
-        let changed = ActiveRocketSyncer.adopt(&p, from: fullyReportingConfig())
-        XCTAssertEqual(changed, [ActiveRocketSyncer.groupGuidanceParams])
+        let changed = BoardRig.read(&p, from: fullyReportingConfig())
+        XCTAssertEqual(changed, [.guidance])
         XCTAssertEqual(p.pnNavGain, 5.0)
         XCTAssertEqual(p.pnGuidanceLaw, 0)
     }
 
-    /// config_tilt: adopted under the guidance-parameters group, named once
-    /// even when the rest of the group differs too.
+    /// config_tilt: adopted under the guidance group, named once even when the
+    /// rest of the group differs too.
     func testTiltLimitsAreAdoptedWhenReported() {
         var p = RocketProfile.makeDefault(name: "x")
         var cfg = fullyReportingConfig()
         cfg.guidanceTilt = RocketGuidanceTilt(boostDeg: 25, coastDeg: 32.5)
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg),
-                       [ActiveRocketSyncer.groupGuidanceParams])
+        XCTAssertEqual(BoardRig.read(&p, from: cfg),
+                       [.guidance])
         XCTAssertEqual(p.pnTiltLimitBoostDeg, 25)
         XCTAssertEqual(p.pnTiltLimitCoastDeg, 32.5)
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg), [], "idempotent")
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [], "idempotent")
 
         p.pnNavGain = 9
         p.pnTiltLimitCoastDeg = 20
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg),
-                       [ActiveRocketSyncer.groupGuidanceParams])
+        XCTAssertEqual(BoardRig.read(&p, from: cfg),
+                       [.guidance])
         XCTAssertEqual(p.pnNavGain, 5.0)
         XCTAssertEqual(p.pnTiltLimitCoastDeg, 32.5)
     }
 
-    /// Firmware without the setting sends no config_tilt: the profile keeps its own.
+    /// Firmware without the setting sends no config_tilt: the rocket keeps its own.
     func testUnreportedTiltLimitsAreLeftAlone() {
         var p = RocketProfile.makeDefault(name: "x")
         p.pnTiltLimitBoostDeg = 10
         p.pnTiltLimitCoastDeg = 45
         let cfg = fullyReportingConfig()
         XCTAssertNil(cfg.guidanceTilt)
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg), [])
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [])
+        p.pnNavGain = 9
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [.guidance], "for another of its values")
+        XCTAssertEqual(p.pnNavGain, 5.0)
         XCTAssertEqual(p.pnTiltLimitBoostDeg, 10)
         XCTAssertEqual(p.pnTiltLimitCoastDeg, 45)
-        XCTAssertEqual(cfg.unreportedGroups, [], "not a group of its own")
+        XCTAssertEqual(cfg.unreportedGroups(on: nil), [], "not a group of its own")
     }
 
     func testTiltLimitsCompareToOneDecimal() {
@@ -279,25 +287,25 @@ final class ActiveRocketSyncerTests: XCTestCase {
         p.pnTiltLimitBoostDeg = 15.01
         var cfg = fullyReportingConfig()
         cfg.guidanceTilt = RocketGuidanceTilt(boostDeg: 15.0, coastDeg: 20.0)
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg), [],
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [],
                        "the readback carries one decimal")
     }
 
     /// "No waypoints" and "we can't see the waypoints" must not be the same
-    /// thing: one clears the profile's roll profile, the other must not.
+    /// thing: one clears the rocket's roll profile, the other must not.
     func testEmptyWaypointListIsAnAnswerButNilIsNot() {
         var reported = RocketProfile.makeDefault(name: "x")
         reported.rollWaypoints = [RollWaypoint(timeSeconds: 1, angleDeg: 90)]
         var cfg = fullyReportingConfig()
         cfg.rollWaypoints = []
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&reported, from: cfg),
-                       [ActiveRocketSyncer.groupRollProfile])
+        XCTAssertEqual(BoardRig.read(&reported, from: cfg),
+                       [.rollProfile])
         XCTAssertTrue(reported.rollWaypoints.isEmpty, "the rocket flies rate-only")
 
         var unreported = RocketProfile.makeDefault(name: "x")
         unreported.rollWaypoints = [RollWaypoint(timeSeconds: 1, angleDeg: 90)]
         cfg.rollWaypoints = nil
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&unreported, from: cfg), [])
+        XCTAssertEqual(BoardRig.read(&unreported, from: cfg), [])
         XCTAssertEqual(unreported.rollWaypoints.count, 1,
                        "a rocket that can't report waypoints must not erase them")
     }
@@ -307,26 +315,27 @@ final class ActiveRocketSyncerTests: XCTestCase {
         var cfg = fullyReportingConfig()
         cfg.rollWaypoints = [ReportedRollWaypoint(timeSeconds: 2.0, angleDeg: 45.0),
                              ReportedRollWaypoint(timeSeconds: 5.0, angleDeg: 180.0)]
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg),
-                       [ActiveRocketSyncer.groupRollProfile])
+        XCTAssertEqual(BoardRig.read(&p, from: cfg),
+                       [.rollProfile])
         XCTAssertEqual(p.rollWaypoints.map(\.timeSeconds), [2.0, 5.0])
         XCTAssertEqual(p.rollWaypoints.map(\.angleDeg), [45.0, 180.0])
     }
 
-    /// Pre-report firmware, and the mini (no servo/fin/guidance hardware):
-    /// the profile keeps its own and the app says it cannot check.
+    /// Pre-report firmware: the rocket keeps its own and the app says it
+    /// cannot check. Not on a board that has no servos: nothing is missing.
     func testAGroupTheRocketCannotReportIsNamedAndLeftAlone() {
         var p = RocketProfile.makeDefault(name: "x")
         p.servoBias2 = 40
         p.pnNavGain = 9
         let cfg = matchingConfig()   // no extras at all
-        XCTAssertEqual(ActiveRocketSyncer.adopt(&p, from: cfg), [])
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [])
         XCTAssertEqual(p.servoBias2, 40)
         XCTAssertEqual(p.pnNavGain, 9)
-        XCTAssertEqual(cfg.unreportedGroups,
+        XCTAssertEqual(cfg.unreportedGroups(on: nil),
                        ["Servo trim 2-4", "Fin travel", "Fin layout",
                         "Guidance parameters", "Roll profile"])
-        XCTAssertEqual(fullyReportingConfig().unreportedGroups, [],
+        XCTAssertEqual(cfg.unreportedGroups(on: .beetle), [])
+        XCTAssertEqual(fullyReportingConfig().unreportedGroups(on: nil), [],
                        "a reporting rocket leaves nothing unverifiable")
     }
 
@@ -341,50 +350,75 @@ final class ActiveRocketSyncerTests: XCTestCase {
                        [2, 3, 4, 1])
     }
 
-    // MARK: - Mag cal action
+    // MARK: - Mag cal
 
-    func testNoProfileCalAsksRocket() {
-        let action = ActiveRocketSyncer.magCalSyncAction(profileCal: nil,
-                                                         deviceUnitID: "BOARD1")
-        XCTAssertEqual(action, .readRocket)
+    /// Connects a board that is in a rocket and owed nothing.
+    private func connectedRig(saving: (RocketProfileStore) -> Void = { _ in }) -> BoardRig {
+        let rig = BoardRig(unitID: "BOARD1")
+        saving(rig.store)
+        rig.rocket()
+        rig.connectAndReport()
+        return rig
     }
 
-    func testMatchingBoardPushesCal() {
-        let c = cal(on: "BOARD1")
-        let action = ActiveRocketSyncer.magCalSyncAction(profileCal: c,
-                                                         deviceUnitID: "BOARD1")
-        XCTAssertEqual(action, .push(c))
+    /// How often the syncer asked the board for a cal it has: the device asks
+    /// once itself, when its role is known (#1629).
+    private func requests(_ command: UInt8, _ rig: BoardRig) -> Int { rig.payloads(of: command).count - 1 }
+
+    func testNoSavedCalAsksTheBoard() {
+        let rig = connectedRig()
+        XCTAssertEqual(requests(61, rig), 1)
+        XCTAssertEqual(rig.payloads(of: 55), [])
     }
 
-    func testDifferentBoardWarns() {
-        let c = cal(on: "BOARD1")
-        let action = ActiveRocketSyncer.magCalSyncAction(profileCal: c,
-                                                         deviceUnitID: "BOARD2")
-        XCTAssertEqual(action, .warnMismatch(savedOn: "BOARD1", current: "BOARD2"))
+    func testTheBoardsOwnCalIsPushed() {
+        let rig = connectedRig { $0.saveMagCal(self.cal(on: "BOARD1"), for: "BOARD1") }
+        XCTAssertEqual(rig.payloads(of: 55), [Data([1, 0, 2, 0, 3, 0, 0, 0, 0x40, 0x42, 0, 0, 0, 0x40])],
+                       "offsets 1, 2, 3, then 48 and 2 as floats")
+        XCTAssertEqual(requests(61, rig), 0)
     }
 
-    // MARK: - Sensor cal action
+    /// A cal from another board makes heading drift. It cannot be kept for this
+    /// one, so there is nothing to push and nothing to warn of (there was,
+    /// while the cal was kept with a rocket's settings).
+    func testAnotherBoardsCalIsNotKeptForThisOne() {
+        let rig = connectedRig {
+            $0.saveMagCal(self.cal(on: "BOARD2"), for: "BOARD1")
+            $0.saveMagCal(self.cal(on: "BOARD2"), for: "BOARD2")
+        }
+        XCTAssertNil(rig.store.calibrations(of: "BOARD1").mag)
+        XCTAssertEqual(rig.payloads(of: 55), [])
+        XCTAssertEqual(requests(61, rig), 1)
+    }
+
+    // MARK: - Sensor cal
 
     private func sensorCal(on unitID: String) -> SensorCalData {
-        SensorCalData(gyroX: 1, gyroY: 2, gyroZ: 3, hgX: 0.1, hgY: 0.2, hgZ: 0.3,
+        SensorCalData(gyroX: 1, gyroY: 2, gyroZ: 3, hgX: 0.5, hgY: 1, hgZ: 2,
                       calibratedOnUnitID: unitID, calibratedAt: Date())
     }
 
-    func testNoProfileSensorCalAsksRocket() {
-        XCTAssertEqual(ActiveRocketSyncer.sensorCalSyncAction(profileCal: nil,
-                                                              deviceUnitID: "B1"), .readRocket)
+    func testNoSavedSensorCalAsksTheBoard() {
+        let rig = connectedRig()
+        XCTAssertEqual(requests(63, rig), 1)
+        XCTAssertEqual(rig.payloads(of: 62), [])
     }
 
-    func testMatchingBoardPushesSensorCal() {
-        let c = sensorCal(on: "B1")
-        XCTAssertEqual(ActiveRocketSyncer.sensorCalSyncAction(profileCal: c,
-                                                              deviceUnitID: "B1"), .push(c))
+    func testTheBoardsOwnSensorCalIsPushed() {
+        let rig = connectedRig { $0.saveSensorCal(self.sensorCal(on: "BOARD1"), for: "BOARD1") }
+        XCTAssertEqual(rig.payloads(of: 62), [Data([1, 0, 2, 0, 3, 0, 0, 0, 0, 0x3F, 0, 0, 0x80, 0x3F, 0, 0, 0, 0x40])],
+                       "gyro 1, 2, 3, then the high-g bias 0.5, 1, 2 as floats")
+        XCTAssertEqual(requests(63, rig), 0)
     }
 
-    func testDifferentBoardWarnsSensorCal() {
-        let c = sensorCal(on: "B1")
-        XCTAssertEqual(ActiveRocketSyncer.sensorCalSyncAction(profileCal: c, deviceUnitID: "B2"),
-                       .warnMismatch(savedOn: "B1", current: "B2"))
+    func testAnotherBoardsSensorCalIsNotKeptForThisOne() {
+        let rig = connectedRig {
+            $0.saveSensorCal(self.sensorCal(on: "BOARD2"), for: "BOARD1")
+            $0.saveSensorCal(self.sensorCal(on: "BOARD2"), for: "BOARD2")
+        }
+        XCTAssertNil(rig.store.calibrations(of: "BOARD1").sensor)
+        XCTAssertEqual(rig.payloads(of: 62), [])
+        XCTAssertEqual(requests(63, rig), 1)
     }
 
     func testSensorCalDataFromStatusTagsBoard() {
@@ -395,34 +429,6 @@ final class ActiveRocketSyncerTests: XCTestCase {
         XCTAssertEqual(data.gyroZ, -5)
         XCTAssertEqual(data.hgZ, 9.7, accuracy: 1e-4)
         XCTAssertEqual(data.calibratedOnUnitID, "B9")
-    }
-
-    // MARK: - Suggestion
-
-    func testSuggestionMatchesLastUsedBoard() {
-        var a = RocketProfile.makeDefault(name: "A"); a.lastUsedUnitID = "BOARD1"
-        var b = RocketProfile.makeDefault(name: "B"); b.lastUsedUnitID = "BOARD2"
-        let s = ActiveRocketSyncer.suggestedProfile(in: [a, b], active: nil, unitID: "BOARD2")
-        XCTAssertEqual(s, b.id)
-    }
-
-    func testNoSuggestionWhenActiveAlreadyMatches() {
-        var a = RocketProfile.makeDefault(name: "A"); a.lastUsedUnitID = "BOARD1"
-        // Active profile already the one flown on this board → nothing to suggest.
-        let s = ActiveRocketSyncer.suggestedProfile(in: [a], active: a.id, unitID: "BOARD1")
-        XCTAssertNil(s)
-    }
-
-    func testNoSuggestionForUnknownBoard() {
-        var a = RocketProfile.makeDefault(name: "A"); a.lastUsedUnitID = "BOARD1"
-        let s = ActiveRocketSyncer.suggestedProfile(in: [a], active: nil, unitID: "NEVER_SEEN")
-        XCTAssertNil(s)
-    }
-
-    func testNoSuggestionForEmptyUnitID() {
-        var a = RocketProfile.makeDefault(name: "A"); a.lastUsedUnitID = ""
-        let s = ActiveRocketSyncer.suggestedProfile(in: [a], active: nil, unitID: "")
-        XCTAssertNil(s)
     }
 
     // MARK: - MagCalData snapshot from a status frame

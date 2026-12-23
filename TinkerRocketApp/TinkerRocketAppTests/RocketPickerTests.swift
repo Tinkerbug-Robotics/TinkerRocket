@@ -102,11 +102,32 @@ final class RocketPickerTests: XCTestCase {
         XCTAssertEqual(setup.store.rocketOfBoard("BOARD1"), setup.atlas.id)
     }
 
-    func testTheMessageSaysWhetherSettingsAreSentOrRead() {
-        XCTAssertEqual(RocketProfileView.pickMessage(readBefore: true),
-                       "Its settings in this rocket, pyro channels included, are sent to the board now.")
-        XCTAssertEqual(RocketProfileView.pickMessage(readBefore: false),
-                       "Its settings in this rocket are read from the board now.")
+    /// What is sent is what the rocket owns and the board can use. (It hung on
+    /// whether the board had been read in this rocket before.)
+    func testTheMessageSaysWhetherSettingsAreSentOrRead() async throws {
+        let setup = makeBoardInRocket()
+        let root = await host(RocketProfileView(device: setup.device), setup)
+        try await tap("Borealis", in: root)
+        var shown = await presentedAlert(root)
+        var dialog = try XCTUnwrap(shown)
+        XCTAssertEqual(dialog.message, "The board's settings, pyro channels included, are read into the rocket.",
+                       "Borealis owns nothing")
+        try press("Cancel", in: dialog)
+        await settle()
+
+        setup.store.edit(setup.borealis.id) { $0.pyro1Enabled = true; $0.cameraType = 1 }
+        await settle()
+        try await tap("Borealis", in: root)
+        shown = await presentedAlert(root)
+        dialog = try XCTUnwrap(shown)
+        XCTAssertEqual(dialog.message, "The rocket's settings are sent to the board: Camera, Pyro."
+                       + " Anything not set on the rocket is read from the board.")
+        try press("Cancel", in: dialog)
+        XCTAssertEqual(BoardMove(owned: [.camera, .pyro], family: .beetle).text,
+                       "The rocket's settings are sent to the board: Pyro."
+                       + " Anything not set on the rocket is read from the board.", "a Beetle has no camera port")
+        XCTAssertEqual(BoardMove(owned: Set(ConfigGroup.allCases), family: .beetle).text,
+                       "The rocket's settings are sent to the board: IMU mounting, IMU rate, GNSS log, Pyro.")
     }
 
     func testWithNothingConnectedItIsTheRocketsList() async throws {

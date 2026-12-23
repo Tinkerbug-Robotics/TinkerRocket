@@ -351,8 +351,8 @@ class PyroTriggerRuleTest {
             ),
         )
         assertEquals(
-            "Pyro settings not sent: channel 3's trigger is outside what the rocket accepts, " +
-                "so it kept its own. Everything else was sent.",
+            "Pyro settings not sent: channel 3's trigger is outside what the rocket accepts. " +
+                "Change it in the rocket's settings.",
             PyroTriggerRule.notSentText(3),
         )
     }

@@ -97,8 +97,9 @@ struct FileManagerView: View {
                     } else {
                         if !displayedFiles.isEmpty {
                             Button("Select") { isSelecting = true }
-                                .foregroundColor(.blue)
+                                .foregroundColor(device.isBusyWithFile ? .gray : .blue)
                                 .padding(.trailing, 4)
+                                .disabled(device.isBusyWithFile)
                         }
                         Button(action: {
                             print("Requesting file list...")
@@ -135,6 +136,12 @@ struct FileManagerView: View {
                     }
                     .padding(.horizontal)
                     .padding(.bottom, 8)
+                } else if device.sendsFile {
+                    Text(BLEDevice.sendsFileText)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .padding(.horizontal)
+                        .padding(.bottom, 8)
                 }
 
                 // CSV generation progress
@@ -233,9 +240,8 @@ struct FileManagerView: View {
                                     onDownload: {
                                         print("Download button tapped for: \(file.name)")
 
-                                        let profile = profileStore.profile(boundToUnitID: device.unitID)
-                                        device.downloadAndCacheFlight(file.name,
-                                                                      rocketProfile: profile?.name) { success in
+                                        let rocket = profileStore.rocketName(ofBoard: device.unitID)
+                                        device.downloadAndCacheFlight(file.name, rocketProfile: rocket) { success in
                                             if success {
                                                 print("[DOWNLOAD] Success: \(file.name)")
                                             } else {
@@ -307,11 +313,11 @@ struct FileManagerView: View {
                                 }
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 8)
-                                .background(selection.isEmpty ? Color.gray : Color.red)
+                                .background(selection.isEmpty || device.isBusyWithFile ? Color.gray : Color.red)
                                 .foregroundColor(.white)
                                 .cornerRadius(8)
                             }
-                            .disabled(selection.isEmpty)
+                            .disabled(selection.isEmpty || device.isBusyWithFile)
                         }
                         .padding(.horizontal)
                         .padding(.bottom, 10)
@@ -499,9 +505,10 @@ struct FileRow: View {
                 // Delete button
                 Button(action: onDelete) {
                     Image(systemName: "trash")
-                        .foregroundColor(.red)
+                        .foregroundColor(device.isBusyWithFile ? .gray : .red)
                 }
                 .buttonStyle(BorderlessButtonStyle())
+                .disabled(device.isBusyWithFile)
             }
         }
         .padding(.vertical, 4)
@@ -537,7 +544,7 @@ struct FileRow: View {
         if !device.isConnected { return true }
         // #1076: one transfer at a time — do not offer the tap that would
         // have wedged the first row.
-        if device.isDownloading { return true }
+        if device.isBusyWithFile { return true }
         let state = device.getDownloadState(for: file.name)
         return state == .downloading || state == .generatingCSV || state == .completed
     }

@@ -38,12 +38,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.BoardMove
+import com.tinkerbug.tinkerrocket.session.BoardRecord
+import com.tinkerbug.tinkerrocket.session.ConfigGroups
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.PreflightChecklist
 import com.tinkerbug.tinkerrocket.session.Rocket
-import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketPick
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineScope
@@ -52,10 +55,9 @@ import java.util.UUID
 
 /**
  * Rockets (docs/plans/rockets-and-devices.md, "Screens"): the list of rockets,
- * one rocket's screen (name, notes, recovery, pre-flight checklist, the
- * boards flown in it), and a board's settings set in a rocket — the settings
- * screen opened for that set, live when the board is connected and flying
- * here, offline (edits queued) otherwise.
+ * one rocket's screen (name, notes, settings, recovery, pre-flight checklist,
+ * the boards that fly in it), and its settings: the settings screen opened for
+ * the rocket, whatever is connected.
  *
  * Reached from the front page (no device) and from the connected
  * dashboard's rocket button, where [session] is the directly connected
@@ -74,7 +76,7 @@ fun RocketsNavigator(
     initialRocketId: UUID? = null,
 ) {
     var rocketId by remember { mutableStateOf(initialRocketId) }
-    var settingsId by remember { mutableStateOf<UUID?>(null) }
+    var settingsFor by remember { mutableStateOf<UUID?>(null) }
     var checklistFor by remember { mutableStateOf<UUID?>(null) }
     var reverseCastFor by remember { mutableStateOf<UUID?>(null) }
     // With a board connected: the list (rename, delete, rocket pages) is
@@ -83,27 +85,21 @@ fun RocketsNavigator(
     val store = container.profileStore
     val rockets by store.rockets.collectAsState()
 
-    // The Reverse Drift Cast, from a board's Guidance settings: seeded from
-    // that board's rocket, and reachable offline.
+    // The Reverse Drift Cast, from a rocket's Guidance settings: seeded from
+    // that rocket, and reachable offline.
     reverseCastFor?.let { id ->
         DriftCastScreen(container = container, onBack = { reverseCastFor = null }, rocketId = id)
         return
     }
-    settingsId?.let { id ->
+    settingsFor?.let { id ->
         SettingsScreen(
             store = store,
             syncer = container.syncer,
             fleetScope = container.fleetScope,
-            session = session,
-            preflight = container.preflightStore,
-            network = container.networkStore,
             knownDevices = container.knownDevices,
-            settingsId = id,
-            onBack = { settingsId = null },
+            rocketId = id,
+            onBack = { settingsFor = null },
             onOpenReverseDriftCast = { reverseCastFor = it },
-            // A live board with an unfinished whole-rocket update stays
-            // locked here too (iOS SettingsView reads the store everywhere).
-            rocketUpdates = container.rocketUpdates,
         )
         return
     }
@@ -122,7 +118,7 @@ fun RocketsNavigator(
             rocketId = id,
             container = container,
             session = session,
-            onOpenSettings = { settingsId = it },
+            onOpenSettings = { settingsFor = id },
             onOpenChecklist = { checklistFor = id },
             // Opened straight onto this rocket (My Devices): back goes back there.
             onBack = { if (initialRocketId != null) onBack() else rocketId = null },
@@ -166,8 +162,8 @@ fun RocketsNavigator(
  * The rockets, a check on the one [unitId] flies in, "New rocket" and "Edit
  * rockets": nothing else (user, 2026-12-05: "just let me pick the rocket I
  * want to fly this board in this time. calibration and other settings can be
- * done once it is picked"). Tapping another rocket asks first, in the rocket
- * page's "Move here" words, then moves the board and calls [onDone]. iOS twin:
+ * done once it is picked"). Tapping another rocket asks first
+ * ([FlyInRocketDialog]), then moves the board and calls [onDone]. iOS twin:
  * RocketProfileView's picker.
  */
 @Composable
@@ -181,9 +177,8 @@ internal fun RocketPickerScreen(
     onEdit: () -> Unit,
 ) {
     val rockets by store.rockets.collectAsState()
-    val profiles by store.profiles.collectAsState()
-    val boardMap by store.rocketOfBoardMap.collectAsState()
-    val current = boardMap[unitId]
+    val boards by store.boards.collectAsState()
+    val current = boards[unitId]?.rocketId
     var pending by remember { mutableStateOf<Rocket?>(null) }
     var naming by remember { mutableStateOf(false) }
 
@@ -197,11 +192,9 @@ internal fun RocketPickerScreen(
         }
         Text("Fly $board in", style = MaterialTheme.typography.titleSmall)
         rockets.forEach { rocket ->
-            val boards = profiles.filter { it.rocketId == rocket.id && it.lastUsedUnitID != null }
             PickRow(
                 name = rocket.name,
-                subtitle = if (boards.isEmpty()) "No boards"
-                else boards.joinToString(", ") { boardName(it.lastUsedUnitID!!, known) },
+                subtitle = boardsLine(rocket.id, boards, known),
                 isCurrent = rocket.id == current,
                 onClick = { if (rocket.id == current) onDone() else pending = rocket },
             )
@@ -212,21 +205,16 @@ internal fun RocketPickerScreen(
     }
 
     pending?.let { r ->
-        val readBefore = profiles.firstOrNull {
-            it.rocketId == r.id && it.lastUsedUnitID == unitId
-        }?.boardReadAtMs != null
-        AlertDialog(
-            onDismissRequest = { pending = null },
-            title = { Text("Fly $board in ${r.name}?") },
-            text = { Text(rocketPickMessage(readBefore)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    pending = null
-                    fleetScope.launch { store.moveBoard(unitId, r.id, board) }
-                    onDone()
-                }) { Text("Fly here") }
+        FlyInRocketDialog(
+            board = board,
+            rocket = r,
+            move = BoardMove(store.ownedBy(r.id), boardFamily(unitId, known)),
+            onDismiss = { pending = null },
+            onConfirm = {
+                pending = null
+                fleetScope.launch { store.moveBoard(unitId, r.id) }
+                onDone()
             },
-            dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } },
         )
     }
     if (naming) {
@@ -239,7 +227,7 @@ internal fun RocketPickerScreen(
                 if (name.isNotBlank()) {
                     fleetScope.launch {
                         val r = store.addRocket(name.trim())
-                        store.moveBoard(unitId, r.id, board)
+                        store.moveBoard(unitId, r.id)
                     }
                     onDone()
                 }
@@ -248,13 +236,32 @@ internal fun RocketPickerScreen(
     }
 }
 
-/**
- * The picker's confirm, the rocket page's "Move here" words for a connected
- * board: a set read before is sent, pyro channels included; a new one is read.
- */
-internal fun rocketPickMessage(readBefore: Boolean): String =
-    if (readBefore) "Its settings in this rocket, pyro channels included, are sent to the board now."
-    else "Its settings in this rocket are read from the board now."
+/** The question before a board goes in another rocket: what it is sent is said first. */
+@Composable
+private fun FlyInRocketDialog(
+    board: String,
+    rocket: Rocket,
+    move: BoardMove,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Fly $board in ${rocket.name}?") },
+        text = { Text(move.text) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("Fly here") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** The move in a sentence, for the prompts that put a board in a rocket. */
+internal val BoardMove.text: String
+    get() = when {
+        sends.isEmpty() -> "The board's settings, pyro channels included, are read into the rocket."
+        reads.isEmpty() -> "The rocket's settings are sent to the board: ${ConfigGroups.labels(sends)}."
+        else -> "The rocket's settings are sent to the board: ${ConfigGroups.labels(sends)}. " +
+            "Anything not set on the rocket is read from the board."
+    }
 
 @Composable
 private fun PickRow(name: String, subtitle: String, isCurrent: Boolean, onClick: () -> Unit) {
@@ -295,8 +302,7 @@ private fun RocketsListScreen(
     val store = container.profileStore
     val fleetScope = container.fleetScope
     val rockets by store.rockets.collectAsState()
-    val profiles by store.profiles.collectAsState()
-    val boardMap by store.rocketOfBoardMap.collectAsState()
+    val boards by store.boards.collectAsState()
     val known by container.knownDevices.devices.collectAsState()
     val identity by (
         session?.identity ?: kotlinx.coroutines.flow.MutableStateFlow(
@@ -304,7 +310,7 @@ private fun RocketsListScreen(
         )
         ).collectAsState()
     val connectedRocketId = identity.unitId.takeIf { it.isNotEmpty() && session?.isBaseStation == false }
-        ?.let { boardMap[it] }
+        ?.let { boards[it]?.rocketId }
 
     var adding by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Rocket?>(null) }
@@ -319,24 +325,15 @@ private fun RocketsListScreen(
             Text("Rockets", style = MaterialTheme.typography.titleLarge)
         }
 
-
         if (rockets.isEmpty()) {
             SettingsCaption(
                 "No rockets yet. Add one, or pick “New rocket” when setting up a new board.",
             )
         }
         rockets.forEach { rocket ->
-            val boards = profiles.filter { it.rocketId == rocket.id && it.lastUsedUnitID != null }
-            val hasStarting = profiles.any { it.rocketId == rocket.id && it.lastUsedUnitID == null }
             RocketRow(
                 rocket = rocket,
-                subtitle = buildString {
-                    append(
-                        if (boards.isEmpty()) "No boards"
-                        else boards.joinToString(", ") { boardName(it.lastUsedUnitID!!, known) },
-                    )
-                    if (hasStarting) append(" · starting settings")
-                },
+                subtitle = boardsLine(rocket.id, boards, known),
                 connectedHere = rocket.id == connectedRocketId,
                 onClick = { onOpen(rocket.id) },
                 onRename = { renaming = rocket },
@@ -375,9 +372,7 @@ private fun RocketsListScreen(
         )
     }
     deleting?.let { r ->
-        DeleteRocketDialog(r, profiles.count { it.rocketId == r.id && it.lastUsedUnitID != null }, onDismiss = {
-            deleting = null
-        }) {
+        DeleteRocketDialog(r, onDismiss = { deleting = null }) {
             deleting = null
             fleetScope.launch { store.deleteRocket(r.id) }
         }
@@ -433,16 +428,14 @@ private fun RocketRow(
 }
 
 @Composable
-private fun DeleteRocketDialog(rocket: Rocket, boards: Int, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+private fun DeleteRocketDialog(rocket: Rocket, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Delete “${rocket.name}”?") },
         text = {
             Text(
-                "Deletes its settings for " +
-                    (if (boards == 1) "its board" else "its $boards boards") +
-                    ", calibrations included, and its checklist. The boards themselves are " +
-                    "unchanged. This can't be undone.",
+                "Deletes its settings and its checklist. Its boards become unassigned; nothing on them " +
+                    "changes. This can't be undone.",
             )
         },
         confirmButton = {
@@ -459,7 +452,7 @@ private fun RocketDetailScreen(
     rocketId: UUID,
     container: AppContainer,
     session: DeviceSession?,
-    onOpenSettings: (UUID) -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenChecklist: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -467,8 +460,7 @@ private fun RocketDetailScreen(
     val store = container.profileStore
     val fleetScope = container.fleetScope
     val rockets by store.rockets.collectAsState()
-    val profiles by store.profiles.collectAsState()
-    val boardMap by store.rocketOfBoardMap.collectAsState()
+    val boards by store.boards.collectAsState()
     val known by container.knownDevices.devices.collectAsState()
     val master by container.preflightStore.master.collectAsState()
     val configs by container.preflightStore.configs.collectAsState()
@@ -485,8 +477,9 @@ private fun RocketDetailScreen(
     val rocket = rockets.firstOrNull { it.id == rocketId }
     var renaming by remember { mutableStateOf(false) }
     var addingBoard by remember { mutableStateOf(false) }
-    var moving by remember { mutableStateOf<RocketProfile?>(null) }
-    var removing by remember { mutableStateOf<RocketProfile?>(null) }
+    // Boards by hardware ID: picked to fly here, and to be taken out.
+    var moving by remember { mutableStateOf<String?>(null) }
+    var removing by remember { mutableStateOf<String?>(null) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -508,6 +501,11 @@ private fun RocketDetailScreen(
             }
         }
 
+        SettingsSectionCard("Rocket Settings") {
+            SettingsCaption("What a board in this rocket is sent.")
+            OutlinedButton(onClick = onOpenSettings) { Text("Edit settings…") }
+        }
+
         RocketRecoverySection(rocket) { mutate -> fleetScope.launch { store.updateRocket(rocket.id, mutate) } }
 
         SettingsSectionCard("Pre-flight checklist") {
@@ -519,54 +517,22 @@ private fun RocketDetailScreen(
         }
 
         // ── Boards ───────────────────────────────────────────────────────
-        val sets = profiles.filter { it.rocketId == rocket.id && it.lastUsedUnitID != null }
-            .sortedBy { it.createdAtMs }
-        val starting = profiles.firstOrNull { it.rocketId == rocket.id && it.lastUsedUnitID == null }
+        val here = boardsIn(rocket.id, boards)
         SettingsSectionCard("Boards") {
-            if (sets.isEmpty()) {
+            if (here.isEmpty()) {
                 SettingsCaption(
                     "No boards yet. Add one from My Devices, or pick this rocket when setting " +
                         "up a new board.",
                 )
             }
-            sets.forEach { set ->
-                val unit = set.lastUsedUnitID!!
-                val current = boardMap[unit]
-                val flyingHere = current == rocket.id
+            here.forEach { (unit, board) ->
                 BoardRow(
                     name = boardName(unit, known),
                     type = boardTypeLabel(unit, known),
-                    status = when {
-                        flyingHere -> "Flying in this rocket"
-                        current != null -> "Now in ${rockets.firstOrNull { it.id == current }?.name ?: "another rocket"}"
-                        else -> "Not in a rocket"
-                    },
-                    flyingHere = flyingHere,
                     connected = unit == connectedUnit,
-                    queued = set.pendingConfigGroups.size,
-                    onOpen = { onOpenSettings(set.id) },
-                    onMoveHere = if (flyingHere) null else ({
-                        if (unit == connectedUnit) moving = set
-                        else fleetScope.launch { store.moveBoard(unit, rocket.id, boardName(unit, known)) }
-                    }),
-                    onRemove = { removing = set },
+                    queued = (board.owed intersect ConfigGroups.applyingTo(boardFamily(unit, known))).size,
+                    onRemove = { removing = unit },
                 )
-            }
-            starting?.let { st ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { onOpenSettings(st.id) }.padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Starting settings", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "Used for the first board added to this rocket.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text("›", style = MaterialTheme.typography.titleMedium)
-                }
             }
             OutlinedButton(onClick = { addingBoard = true }) { Text("Add board…") }
         }
@@ -586,8 +552,7 @@ private fun RocketDetailScreen(
     if (addingBoard && rocket != null) {
         // My Devices' flight computers that are not in this rocket yet.
         val candidates = known.filter { rec ->
-            rec.provisioned && rec.deviceType == BleDeviceType.ROCKET &&
-                profiles.none { it.rocketId == rocket.id && it.lastUsedUnitID == rec.unitID }
+            rec.provisioned && rec.deviceType == BleDeviceType.ROCKET && boards[rec.unitID]?.rocketId != rocket.id
         }
         AlertDialog(
             onDismissRequest = { addingBoard = false },
@@ -605,16 +570,7 @@ private fun RocketDetailScreen(
                         Row(
                             Modifier.fillMaxWidth().clickable {
                                 addingBoard = false
-                                val name = rec.effectiveName.ifEmpty { rec.unitID }
-                                fleetScope.launch {
-                                    // A board in no rocket flies in this one; one in
-                                    // another rocket stays there until moved here.
-                                    if (store.rocketOfBoard(rec.unitID) == null) {
-                                        store.moveBoard(rec.unitID, rocket.id, name)
-                                    } else {
-                                        store.addBoard(rec.unitID, rocket.id, name)
-                                    }
-                                }
+                                moving = rec.unitID
                             }.padding(vertical = 10.dp),
                         ) {
                             Column {
@@ -632,101 +588,63 @@ private fun RocketDetailScreen(
             confirmButton = { TextButton(onClick = { addingBoard = false }) { Text("Cancel") } },
         )
     }
-    moving?.let { set ->
-        val unit = set.lastUsedUnitID!!
-        val name = boardName(unit, known)
-        AlertDialog(
-            onDismissRequest = { moving = null },
-            title = { Text("Move $name to ${rocket?.name ?: "this rocket"}?") },
-            text = {
-                Text(
-                    if (set.boardReadAtMs != null) {
-                        "Its settings in this rocket are sent to $name now."
-                    } else {
-                        "Its settings in this rocket are read from $name now."
-                    },
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
+    if (rocket != null) {
+        moving?.let { unit ->
+            FlyInRocketDialog(
+                board = boardName(unit, known),
+                rocket = rocket,
+                move = BoardMove(store.ownedBy(rocket.id), boardFamily(unit, known)),
+                onDismiss = { moving = null },
+                onConfirm = {
                     moving = null
-                    rocket?.let { r -> fleetScope.launch { store.moveBoard(unit, r.id, name) } }
-                }) { Text("Move") }
-            },
-            dismissButton = { TextButton(onClick = { moving = null }) { Text("Cancel") } },
-        )
-    }
-    removing?.let { set ->
-        val unit = set.lastUsedUnitID!!
-        val name = boardName(unit, known)
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text("Remove $name from ${rocket?.name ?: "this rocket"}?") },
-            text = {
-                Text(
-                    "Its settings in this rocket are deleted. The board stays in My Devices" +
-                        if (boardMap[unit] == rocketId) {
-                            " and asks for a rocket at its next connect."
-                        } else {
-                            "."
-                        },
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    removing = null
-                    fleetScope.launch { store.removeBoard(unit, rocketId) }
-                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
-        )
+                    fleetScope.launch { store.moveBoard(unit, rocket.id) }
+                },
+            )
+        }
+        removing?.let { unit ->
+            AlertDialog(
+                onDismissRequest = { removing = null },
+                title = { Text("Remove ${boardName(unit, known)} from ${rocket.name}?") },
+                text = {
+                    Text(
+                        "The board keeps the settings it has now, pyro channels included. No settings are " +
+                            "read or sent until it is in a rocket again. ${rocket.name} keeps its settings.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        removing = null
+                        fleetScope.launch { store.unassignBoard(unit) }
+                    }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+            )
+        }
     }
 }
 
 @Composable
-private fun BoardRow(
-    name: String,
-    type: String,
-    status: String,
-    flyingHere: Boolean,
-    connected: Boolean,
-    queued: Int,
-    onOpen: () -> Unit,
-    onMoveHere: (() -> Unit)?,
-    onRemove: () -> Unit,
-) {
-    val tr = TrTheme.colors
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.bodyLarge)
+private fun BoardRow(name: String, type: String, connected: Boolean, queued: Int, onRemove: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(name, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                type + (if (connected) " · connected" else ""),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (queued > 0) {
                 Text(
-                    type + (if (connected) " · connected" else ""),
+                    if (queued == 1) "1 change queued" else "$queued changes queued",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = TrTheme.colors.statusPending,
                 )
-                Text(
-                    status,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (flyingHere) tr.statusOk else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (queued > 0) {
-                    Text(
-                        if (queued == 1) "1 change queued" else "$queued changes queued",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tr.statusPending,
-                    )
-                }
             }
-            Text("›", style = MaterialTheme.typography.titleMedium)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            onMoveHere?.let { OutlinedButton(onClick = it) { Text("Move here") } }
-            TextButton(onClick = onRemove) { Text("Remove", color = MaterialTheme.colorScheme.error) }
-        }
+        TextButton(onClick = onRemove) { Text("Remove", color = MaterialTheme.colorScheme.error) }
     }
 }
 
@@ -795,33 +713,33 @@ internal fun RocketPick?.isComplete(newName: String): Boolean = when (this) {
 /**
  * Put a board in a rocket: the Settings screen's "Change rocket" and the
  * dashboard's "Which rocket is <board> in?" (a set-up board in no rocket).
- * Moving a connected board into a rocket whose settings for it were read
- * before sends them now; the dialog says so before the user confirms.
- * Nothing is chosen for the user except the rocket it is in now, or New
- * rocket when there are none; Move stays disabled until a choice.
+ * The rocket's settings are sent to the board, and the dialog says so before
+ * the user confirms.  Nothing is chosen for the user except the rocket it is
+ * in now, or New rocket when there are none; Move stays disabled until a
+ * choice.
  */
 @Composable
 internal fun ChangeRocketDialog(
     unitId: String,
     boardName: String,
+    family: BoardFamily?,
     store: RocketProfileStore,
     fleetScope: CoroutineScope,
-    connected: Boolean,
     title: String,
+    /** A rocket was chosen; the board is moved in the background. */
     onDone: () -> Unit,
+    /** Closed without a choice. */
+    onDismiss: () -> Unit = onDone,
     dismissLabel: String = "Cancel",
 ) {
     val rockets by store.rockets.collectAsState()
-    val boardMap by store.rocketOfBoardMap.collectAsState()
-    val profiles by store.profiles.collectAsState()
-    val current = boardMap[unitId]
+    val boards by store.boards.collectAsState()
+    val current = boards[unitId]?.rocketId
     var selected by remember(unitId) { mutableStateOf(RocketPick.default(current, rockets.size)) }
     var newName by remember(unitId) { mutableStateOf(boardName) }
     val target = (selected as? RocketPick.Existing)?.rocketId
-    val sendsNow = connected && target != null && target != current &&
-        profiles.firstOrNull { it.rocketId == target && it.lastUsedUnitID == unitId }?.boardReadAtMs != null
     AlertDialog(
-        onDismissRequest = onDone,
+        onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -830,9 +748,8 @@ internal fun ChangeRocketDialog(
                     when {
                         selected == null -> "Pick the rocket $boardName flies in, or a new one."
                         target != null && target == current -> "$boardName flies in this rocket now."
-                        sendsNow -> "Its settings in that rocket are sent to $boardName now."
-                        connected -> "Its settings are read from $boardName into that rocket now."
-                        else -> "Its settings in that rocket are used the next time it connects."
+                        // A new rocket owns nothing.
+                        else -> BoardMove(target?.let { store.ownedBy(it) }.orEmpty(), family).text
                     },
                 )
             }
@@ -845,12 +762,12 @@ internal fun ChangeRocketDialog(
                     onDone()
                     fleetScope.launch {
                         val rid = target ?: store.addRocket(newName.trim()).id
-                        store.moveBoard(unitId, rid, boardName)
+                        store.moveBoard(unitId, rid)
                     }
                 },
             ) { Text(if (pick == RocketPick.New) "Create and move" else "Move") }
         },
-        dismissButton = { TextButton(onClick = onDone) { Text(dismissLabel) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(dismissLabel) } },
     )
 }
 
@@ -858,6 +775,16 @@ internal fun ChangeRocketDialog(
 
 internal fun boardName(unitId: String, known: List<KnownDevice>): String =
     known.firstOrNull { it.unitID == unitId }?.effectiveName?.ifEmpty { null } ?: unitId
+
+internal fun boardFamily(unitId: String, known: List<KnownDevice>): BoardFamily? =
+    known.firstOrNull { it.unitID == unitId }?.boardFamily
+
+/** The boards that fly in [rocketId], by hardware ID. */
+internal fun boardsIn(rocketId: UUID, boards: Map<String, BoardRecord>): Map<String, BoardRecord> =
+    boards.filterValues { it.rocketId == rocketId }.toSortedMap()
+
+private fun boardsLine(rocketId: UUID, boards: Map<String, BoardRecord>, known: List<KnownDevice>): String =
+    boardsIn(rocketId, boards).keys.joinToString { boardName(it, known) }.ifEmpty { "No boards" }
 
 private fun boardTypeLabel(unitId: String, known: List<KnownDevice>): String =
     when (known.firstOrNull { it.unitID == unitId }?.deviceType) {

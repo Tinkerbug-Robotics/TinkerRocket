@@ -1,27 +1,23 @@
 package com.tinkerbug.tinkerrocket.session
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.double
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import java.util.UUID
 
 /**
- * One rocket (docs/plans/rockets-and-devices.md): the airframe the user flies,
- * holding its own app-side settings and one board settings set
- * ([RocketProfile] with [RocketProfile.rocketId] = [id]) per board flown in it.
+ * One rocket (docs/plans/rockets-and-devices.md): the airframe the user flies.
+ * What the boards that fly in it are sent is its [RocketProfile], with the same
+ * id.
  *
- * The recovery figures moved here from the profile: they describe the
- * airframe's descent, not a board, and are never sent to a board.  They feed
- * the voice callouts, the landing predictor, Drift Prediction and the Reverse
- * Drift Cast.  [apogeeAglFt] is a Drift Prediction input only: it is not
- * copied into the board settings sets, and the live landing predictor uses
- * the flight itself.  Drogues always open at apogee, and there is no drag
- * setting: the live coast uses a fixed k (docs/plans/rockets-and-devices.md,
- * "Drogue at apogee", "Drag k is fixed").
+ * The recovery figures describe the airframe's descent and are never sent to a
+ * board.  They feed the voice callouts, the landing predictor, Drift
+ * Prediction and the Reverse Drift Cast.  [apogeeAglFt] is a Drift Prediction
+ * input only: it is not copied into the settings, and the live landing
+ * predictor uses the flight itself.  Drogues always open at apogee, and there
+ * is no drag setting: the live coast uses a fixed k
+ * (docs/plans/rockets-and-devices.md, "Drogue at apogee", "Drag k is fixed").
  *
  * Stored one file per rocket under `filesDir/rockets/<UUID>.json`, in the
  * iOS Codable shape: Apple reference-date seconds, uppercase UUIDs.
@@ -48,17 +44,8 @@ public data class Rocket(
 /** iOS-schema JSON for [Rocket]; decode-with-defaults, like [RocketProfileCodec]. */
 public object RocketCodec {
 
-    private const val APPLE_EPOCH_OFFSET_S = 978307200.0  // 2001-01-01T00:00:00Z
-
-    private fun appleDate(ms: Long): JsonPrimitive =
-        JsonPrimitive(ms / 1000.0 - APPLE_EPOCH_OFFSET_S)
-
-    private fun JsonObject.dateMs(key: String, default: Long): Long =
-        (this[key] as? JsonPrimitive)?.doubleOrNull
-            ?.let { ((it + APPLE_EPOCH_OFFSET_S) * 1000.0).toLong() } ?: default
-
     public fun encode(r: Rocket): String = buildJsonObject {
-        put("id", JsonPrimitive(r.id.toString().uppercase()))
+        put("id", jsonOf(r.id))
         put("name", JsonPrimitive(r.name))
         put("notes", JsonPrimitive(r.notes))
         put("createdAt", appleDate(r.createdAtMs))
@@ -77,21 +64,19 @@ public object RocketCodec {
      */
     public fun decode(text: String, nowMs: Long): Rocket? {
         val o = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return null
-        val name = (o["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
-        val id = (o["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: return null
+        val name = o.str("name") ?: return null
+        val id = o.uuid("id") ?: return null
         val d = Rocket.makeDefault(name, nowMs)
-        fun dbl(k: String) = (o[k] as? JsonPrimitive)?.let { runCatching { it.double }.getOrNull() }
         return Rocket(
             id = id,
             name = name,
-            notes = (o["notes"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: d.notes,
-            createdAtMs = o.dateMs("createdAt", d.createdAtMs),
-            updatedAtMs = o.dateMs("updatedAt", d.updatedAtMs),
-            drogueRateFps = dbl("drogueRateFps") ?: d.drogueRateFps,
-            mainRateFps = dbl("mainRateFps") ?: d.mainRateFps,
-            mainDeployAltAglFt = dbl("mainDeployAltAglFt") ?: d.mainDeployAltAglFt,
-            apogeeAglFt = dbl("apogeeAglFt") ?: d.apogeeAglFt,
+            notes = o.str("notes") ?: d.notes,
+            createdAtMs = o.dateMs("createdAt") ?: d.createdAtMs,
+            updatedAtMs = o.dateMs("updatedAt") ?: d.updatedAtMs,
+            drogueRateFps = o.dbl("drogueRateFps") ?: d.drogueRateFps,
+            mainRateFps = o.dbl("mainRateFps") ?: d.mainRateFps,
+            mainDeployAltAglFt = o.dbl("mainDeployAltAglFt") ?: d.mainDeployAltAglFt,
+            apogeeAglFt = o.dbl("apogeeAglFt") ?: d.apogeeAglFt,
         )
     }
 }

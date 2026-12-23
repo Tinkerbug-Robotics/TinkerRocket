@@ -74,7 +74,8 @@ struct DeviceProvisioningSheet: View {
                 }
 
                 if !device.isBaseStation {
-                    RocketChoiceSection(choice: $rocketChoice, newName: $newRocketName)
+                    RocketChoiceSection(choice: $rocketChoice, newName: $newRocketName,
+                                        family: device.boardFamily)
                 }
 
                 // #150: Network section restored — the firmware persists

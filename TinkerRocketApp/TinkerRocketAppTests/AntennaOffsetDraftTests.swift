@@ -3,8 +3,9 @@ import XCTest
 @testable import TinkerRocketApp
 
 /// The GNSS antenna offset section on the real Settings screen (cmd 81).
-/// Each commit is written to the rocket, and a Measured offset of zeros tells
-/// the navigation filter the antenna sits on the IMU, with tight doubt. So
+/// Each commit is saved to the rocket, which its syncer sends to the board, and
+/// a Measured offset of zeros tells the navigation filter the antenna sits on
+/// the IMU, with tight doubt. So
 /// the switch to Measured starts the three fields empty, and a commit (a
 /// field losing focus, or Settings closing) with any of them empty or
 /// invalid stores and sends nothing.
@@ -61,7 +62,7 @@ final class AntennaOffsetDraftTests: XCTestCase {
         let fields = try antennaFields(root)
         XCTAssertEqual(fields.count, 3)
         XCTAssertEqual(fields.map { $0.text ?? "" }, ["", "", ""],
-                       "an Unknown profile's zeros are no measurement")
+                       "an Unknown setting's zeros are no measurement")
         XCTAssertEqual(fields.map { $0.placeholder ?? "" }, ["", "", ""],
                        "a grey 0 would look like a zero entered")
         // The picker and the three fields; the error row waits for typing.
@@ -196,33 +197,41 @@ final class AntennaOffsetDraftTests: XCTestCase {
 
     // MARK: - The screen
 
-    /// Settings on a connected, running rocket whose readback carries the
+    /// Settings on a connected, running board whose readback carries the
     /// setting (so the section is unlocked): `report` from `source`, the
-    /// profile's own offset from the flight computer unless a test says
-    /// otherwise. Every command the rocket is sent is recorded.
+    /// rocket's own offset from the flight computer unless a test says
+    /// otherwise. The board has all its rocket's settings, and the syncer is
+    /// done with it. Every command the board is sent is recorded.
     private func openSettings(profile offset: AntennaOffset, report: AntennaOffset? = nil,
                               source: String = "fc") async
         -> (RocketProfileStore, UIViewController) {
         let fleet = BLEFleet()
         let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        let id = store.add(name: "Atlas").id
-        store.setActive(id)
-        store.update(id) { $0.antennaOffset = offset }
+        let id = store.addRocket(name: "Atlas").id
+        store.edit(id) { $0.antennaOffset = offset }
+        store.moveBoard("BOARD1", to: id)
+        store.delivered([.antennaOffset], to: "BOARD1")
 
         let rocket = LinkedDevice(UUID())
         fleet.devices.append(rocket)
         rocket.isConnected = true
         rocket.commandTap = { [weak self] in self?.sent.append(($0, $1)) }
-        rocket.parseTelemetryData(#"{"st":"READY","fs":16}"#.data(using: .utf8)!)
+        let syncer = ActiveRocketSyncer()
+        syncer.attach(device: rocket, store: store)
+        rocket.receive(BoardPower.on.rawValue)
         let r = report ?? offset
-        rocket.parseTelemetryData("""
+        rocket.receive("""
             {"type":"config","antk":\(r.known ? 1 : 0),"antx":\(r.xMm),"anty":\(r.yMm),"antz":\(r.zMm),"antsrc":"\(source)"}
-            """.data(using: .utf8)!)
+            """)
+        rocket.receive(report: "config_pyro")
+        rocket.receive(report: "config_identity", ["uid": "BOARD1"])
+        await settle(0.1)
+        XCTAssertEqual(syncer.syncState, .synced)
 
         let root = await host(SettingsView(device: rocket)
             .environmentObject(fleet)
             .environmentObject(store)
-            .environmentObject(ActiveRocketSyncer()))
+            .environmentObject(syncer))
         return (store, root)
     }
 

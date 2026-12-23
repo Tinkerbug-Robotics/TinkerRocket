@@ -158,13 +158,15 @@ nonisolated struct AppFeatures: Equatable {
 }
 
 extension BLEDevice {
-    /// The rocket's board family, from what this link has heard. nil on a
-    /// base station: its own firmware carries a board suffix too ("-v5" on a
-    /// Tinker-Base V2), which names a base-station board, not a rocket's.
+    /// The rocket's board family, from what this link has heard, else from the
+    /// board's record in My Devices. nil on a base station: its own firmware
+    /// carries a board suffix too ("-v5" on a Tinker-Base V2), which names a
+    /// base-station board, not a rocket's.
     var boardFamily: BoardFamily? {
         guard !isBaseStation else { return nil }
         return BoardFamily.of(fcBoard: fcBoardRev, ocBoard: ocBoardRev,
                               fcFirmware: fcFirmwareVersion, ocFirmware: firmwareVersion)
+            ?? fleet?.knownDevices.device(for: unitID)?.boardFamily
     }
 
     /// What this build shows for this rocket.

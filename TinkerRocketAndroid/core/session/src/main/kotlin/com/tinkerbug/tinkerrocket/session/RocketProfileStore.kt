@@ -1,104 +1,126 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.util.UUID
 
 /**
- * Where the active settings-set id, the board → rocket map and the migration
- * flag persist (iOS: UserDefaults; Android: SharedPreferences "rocket_profiles"
- * keys `active_id`, `rocket_of_board`, `rockets_migrated_v2`).  The map and the
- * flag have do-nothing defaults so a test double that only cares about the
- * active id stays two lines; such a store forgets the map across a reload and
- * re-runs the (idempotent) migration on every load.
+ * Where the active rocket's id persists (iOS: UserDefaults; Android:
+ * SharedPreferences "rocket_profiles", key `active_rocket`), and what the
+ * builds before 2026-12-22 kept beside it (`active_id`, `rocket_of_board`,
+ * `rockets_migrated_v2`), which converting their store reads.  Those have
+ * do-nothing defaults so a test double that only cares about the active rocket
+ * stays two lines.
  */
 public interface ActiveProfileStorage {
     public fun loadActiveId(): String?
     public fun saveActiveId(id: String?)
 
-    /** The board → rocket map as a JSON object of unitID → uppercase UUID. */
-    public fun loadRocketOfBoardJson(): String? = null
-    public fun saveRocketOfBoardJson(json: String) {}
+    /** The older builds' active settings record, by its own id. */
+    public fun loadOlderActiveId(): String? = null
 
+    /** Their board → rocket map, a JSON object of unitID → uppercase UUID. */
+    public fun loadRocketOfBoardJson(): String? = null
+
+    /** Whether each of their profiles has a rocket (2026-11-27). */
     public fun loadRocketsMigrated(): Boolean = false
     public fun saveRocketsMigrated(done: Boolean) {}
 }
 
 /**
- * Rockets and the board settings sets in them (docs/plans/rockets-and-devices.md).
+ * Rockets, their settings, and the boards that fly in them
+ * (docs/plans/rockets-and-devices.md).
  *
- * A [Rocket] is one file under [rocketsDirectory]; a board settings set (a
- * [RocketProfile] with [RocketProfile.rocketId]) is one file under
- * [directory], as profiles always were.  A rocket holds at most one set per
- * board ([RocketProfile.lastUsedUnitID]) plus, optionally, one set with no
- * board: its starting settings, which the first board added takes over.  A
- * board can have a set in several rockets; it flies in ONE, the last it was
- * in, held in the board → rocket map ([rocketOfBoardMap]).
- *
- * A corrupt file loses one rocket or one set, never the lot.  Atomic writes
- * (temp + rename).  Single-writer: call mutators from the fleet dispatcher.
+ * Under [directory]: a file per [Rocket] (`rockets/`), a file per rocket's
+ * settings ([RocketProfile], `rocket_settings/`), and one file for all boards
+ * ([BoardRecord], `boards.json`), which alone says which rocket a board is in.
+ * A rocket always has settings.  A corrupt file loses one rocket or its
+ * settings, never the lot.  Atomic writes (temp + rename), and none that fails
+ * is an error to the caller ([save], [boardsUnsaved]).  Single-writer: call mutators from the
+ * fleet dispatcher.
  */
 public class RocketProfileStore(
     private val directory: File,
     private val activeStorage: ActiveProfileStorage,
-    private val rocketsDirectory: File = File(directory, "rockets"),
     /** Deleting a rocket also deletes its pre-flight config (keyed by rocket id). */
     private val preflight: PreflightStore? = null,
+    /** A board's family as My Devices has it; null = not known. */
+    private val family: (unitId: String) -> BoardFamily? = { null },
+    /** Where a failed write goes, with what could not be written. */
+    private val logError: (String, Throwable) -> Unit = { _, _ -> },
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
-    private val _profiles = MutableStateFlow<List<RocketProfile>>(emptyList())
-
-    /** Every board settings set, starting settings included. */
-    public val profiles: StateFlow<List<RocketProfile>> = _profiles.asStateFlow()
+    private val rocketsDirectory = File(directory, "rockets")
+    private val settingsDirectory = File(directory, "rocket_settings")
+    private val boardsFile = File(directory, "boards.json")
+    private val olderDirectory = File(directory, "rocket_profiles")
 
     private val _rockets = MutableStateFlow<List<Rocket>>(emptyList())
 
     /** Every rocket, sorted by name. */
     public val rockets: StateFlow<List<Rocket>> = _rockets.asStateFlow()
 
-    private val _rocketOfBoard = MutableStateFlow<Map<String, UUID>>(emptyMap())
+    private val _profiles = MutableStateFlow<List<RocketProfile>>(emptyList())
 
-    /** unitID → the rocket the board is in now (the last one it was in). */
-    public val rocketOfBoardMap: StateFlow<Map<String, UUID>> = _rocketOfBoard.asStateFlow()
+    /** Every rocket's settings. */
+    public val profiles: StateFlow<List<RocketProfile>> = _profiles.asStateFlow()
+
+    private val _boards = MutableStateFlow<Map<String, BoardRecord>>(emptyMap())
+
+    /** What is kept for each flight computer, by hardware ID. */
+    public val boards: StateFlow<Map<String, BoardRecord>> = _boards.asStateFlow()
+
+    private val _boardsUnsaved = MutableStateFlow(false)
+
+    /**
+     * What is kept for the boards could not be written: opened again, the app
+     * would not know which rocket a board was put in, or what it is owed.
+     */
+    public val boardsUnsaved: StateFlow<Boolean> = _boardsUnsaved.asStateFlow()
+
+    /** Why the app took a board out of its rocket; not kept across a restart. */
+    private val reasons = mutableMapOf<String, UnassignReason>()
 
     private val _activeId = MutableStateFlow<UUID?>(null)
+
+    /** The rocket of the board connected last; null while [suspendActive] holds. */
     public val activeId: StateFlow<UUID?> = _activeId.asStateFlow()
+    private var savedActiveId: UUID? = null
 
-    /** The active settings set: the connected board's set in its rocket, or the last one. */
-    public val activeProfile: RocketProfile?
-        get() = _activeId.value?.let { profile(it) }
-
-    /** The rocket of the active settings set. */
     public val activeRocket: Rocket?
-        get() = activeProfile?.rocketId?.let { rocket(it) }
+        get() = _activeId.value?.let { rocket(it) }
+
+    /** The active rocket's settings. */
+    public val activeProfile: RocketProfile?
+        get() = _activeId.value?.let { settingsOf(it) }
+
+    // What is in memory and not on disk yet ([save]).
+    private var boardsToWrite = false
+    private val settingsToWrite = mutableSetOf<UUID>()
+    private val rocketsToWrite = mutableSetOf<UUID>()
+    private val rocketsToDelete = mutableSetOf<UUID>()
+
+    /** The older build's records that were converted, until they are moved away ([finishConversion]). */
+    private var converted: List<File>? = null
 
     init {
         load()
-        loadRockets()
-        loadMap()
-        if (!activeStorage.loadRocketsMigrated()) {
-            migrate()
-            activeStorage.saveRocketsMigrated(true)
-        }
-        _activeId.value = activeStorage.loadActiveId()
-            ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
-            ?.takeIf { id -> _profiles.value.any { it.id == id } }
     }
 
     // ── Rockets ──────────────────────────────────────────────────────────
 
     public fun rocket(id: UUID): Rocket? = _rockets.value.firstOrNull { it.id == id }
 
+    /** A new rocket: factory defaults, owning nothing, no boards. */
     public fun addRocket(name: String): Rocket {
         val rocket = Rocket.makeDefault(dedupedRocketName(name.trim().ifEmpty { "Rocket" }), nowMs())
-        _rockets.value = sortedRockets(_rockets.value + rocket)
-        saveRocket(rocket)
+        add(rocket, RocketProfile.makeDefault(rocket.name, rocket.createdAtMs).inStepWith(rocket))
         return rocket
     }
 
@@ -107,45 +129,38 @@ public class RocketProfileStore(
         val name = newName.trim()
         if (name.isEmpty() || name == current.name) return
         updateRocket(id) { it.copy(name = dedupedRocketName(name)) }
-        val renamed = rocket(id)?.name ?: return
-        // The sets' own names are display only ("<rocket> · <board>"); keep
-        // them in step without touching their updatedAt, which the
-        // "newest set for a board" rule reads.
-        _profiles.value.filter { it.rocketId == id }.forEach { p ->
-            val board = p.name.removePrefix("${current.name} · ").takeIf { it != p.name }
-            rewrite(p.copy(name = setName(renamed, p.lastUsedUnitID, board)))
-        }
     }
 
+    /** Its settings hold a copy of its name, notes and recovery numbers, kept in step here. */
     public fun updateRocket(id: UUID, mutate: (Rocket) -> Rocket) {
-        val updated = _rockets.value.map { r ->
-            if (r.id == id) mutate(r).copy(id = r.id, updatedAtMs = nowMs()) else r
-        }
-        _rockets.value = sortedRockets(updated)
-        updated.firstOrNull { it.id == id }?.let { saveRocket(it) }
+        val rocket = mutate(rocket(id) ?: return).copy(id = id, updatedAtMs = nowMs())
+        keep(rocket)
+        val settings = settingsOf(id)
+        val inStep = settings?.inStepWith(rocket)
+        if (inStep != null && inStep != settings) keep(inStep)
+        save()
     }
 
-    /** The rocket, its board settings, the map entries naming it and its pre-flight config. */
+    /** The rocket, its settings and its pre-flight config.  Its boards become Unassigned. */
     public fun deleteRocket(id: UUID) {
+        keep(_boards.value.mapValues { (_, b) -> if (b.rocketId == id) b.unassigned(last = null) else b })
+        if (savedActiveId == id) setActive(null)
         _rockets.value = _rockets.value.filterNot { it.id == id }
-        rocketFileFor(id).delete()
-        val gone = _profiles.value.filter { it.rocketId == id }
-        _profiles.value = _profiles.value.filterNot { it.rocketId == id }
-        gone.forEach { fileFor(it.id).delete() }
-        val map = _rocketOfBoard.value.filterValues { it != id }
-        if (map != _rocketOfBoard.value) setMap(map)
-        if (_activeId.value != null && gone.any { it.id == _activeId.value }) setActive(null)
+        _profiles.value = _profiles.value.filterNot { it.id == id }
+        rocketsToWrite -= id
+        settingsToWrite -= id
+        rocketsToDelete += id
+        save()
         preflight?.deleteConfig(id)
     }
 
     /**
-     * A copy with a new id named "<name> copy": notes and recovery come along;
-     * the source's starting settings, or else its first board's settings,
-     * become the copy's starting settings, with the board and the
-     * calibrations dropped (#1058: those are board-specific).  No boards.
+     * A copy with a new id named "<name> copy": notes, recovery, settings and
+     * the groups it owns come along; no boards.
      */
     public fun duplicateRocket(id: UUID): Rocket? {
         val source = rocket(id) ?: return null
+        val settings = settingsOf(id) ?: return null
         val now = nowMs()
         val copy = source.copy(
             id = UUID.randomUUID(),
@@ -153,307 +168,471 @@ public class RocketProfileStore(
             createdAtMs = now,
             updatedAtMs = now,
         )
-        _rockets.value = sortedRockets(_rockets.value + copy)
-        saveRocket(copy)
-        val seed = startingSettings(id) ?: boardSettings(id).firstOrNull()
-        if (seed != null) {
-            val starting = seed.copy(
-                id = UUID.randomUUID(),
-                name = setName(copy.name, null, null),
-                createdAtMs = now,
-                updatedAtMs = now,
-                rocketId = copy.id,
-                lastUsedUnitID = null,
-                pendingGroups = emptyList(),
-                boardReadAtMs = null,
-                magCal = null,
-                sensorCal = null,
-            )
-            _profiles.value = _profiles.value + starting
-            save(starting)
-        }
+        add(copy, settings.copy(createdAtMs = now, updatedAtMs = now).inStepWith(copy))
         return copy
     }
 
-    // ── Settings sets in a rocket ────────────────────────────────────────
-
-    public fun profile(id: UUID): RocketProfile? = _profiles.value.firstOrNull { it.id == id }
-
-    /** The rocket's settings sets that have a board, the first board added first. */
-    public fun boardSettings(rocketId: UUID): List<RocketProfile> =
-        _profiles.value.filter { it.rocketId == rocketId && it.lastUsedUnitID != null }
-            .sortedBy { it.createdAtMs }
-
-    /** The rocket's settings with no board, for the first board added to it. */
-    public fun startingSettings(rocketId: UUID): RocketProfile? =
-        _profiles.value.firstOrNull { it.rocketId == rocketId && it.lastUsedUnitID == null }
-
-    public fun settings(rocketId: UUID, unitId: String): RocketProfile? =
-        _profiles.value.firstOrNull { it.rocketId == rocketId && it.lastUsedUnitID == unitId }
-
-    /** Every rocket [unitId] has settings in, by name. */
-    public fun rocketsContaining(unitId: String): List<Rocket> {
-        if (unitId.isEmpty()) return emptyList()
-        val ids = _profiles.value.filter { it.lastUsedUnitID == unitId }.mapNotNull { it.rocketId }.toSet()
-        return _rockets.value.filter { it.id in ids }
+    private fun add(rocket: Rocket, settings: RocketProfile) {
+        keep(settings)
+        keep(rocket)
+        save()
     }
 
-    /** The rocket the board is in now (the map), or null. */
-    public fun rocketOfBoard(unitId: String): Rocket? =
-        _rocketOfBoard.value[unitId]?.let { rocket(it) }
+    // ── A rocket's settings ──────────────────────────────────────────────
+
+    /** Never null for a rocket that exists. */
+    public fun settingsOf(rocketId: UUID): RocketProfile? = _profiles.value.firstOrNull { it.id == rocketId }
+
+    public fun ownedBy(rocketId: UUID): Set<ConfigGroup> = settingsOf(rocketId)?.ownedGroups.orEmpty()
 
     /**
-     * The board's settings set in [rocketId], creating it if missing: from the
-     * rocket's starting settings when there are some (they become this
-     * board's, every group pending, so they are sent at its first connect),
-     * otherwise factory defaults never read from the board.  Does not move the
-     * board (see [moveBoard]).
+     * A person's edit, from any screen: the rocket owns every group it
+     * changed, and [own] besides, and every board in the rocket is owed them,
+     * a connected one included.  Only config-group values can change here.
      */
-    public fun addBoard(unitId: String, rocketId: UUID, boardName: String? = null): RocketProfile? {
-        if (unitId.isEmpty()) return null
-        val rocket = rocket(rocketId) ?: return null
-        settings(rocketId, unitId)?.let { return it }
-        val starting = startingSettings(rocketId)
-        val set = if (starting != null) {
-            starting.copy(
-                name = setName(rocket.name, unitId, boardName),
-                lastUsedUnitID = unitId,
-                pendingGroups = ActiveRocketSyncer.ConfigGroup.entries.map { it.name },
-                updatedAtMs = nowMs(),
-            )
-        } else {
-            RocketProfile.makeDefault(setName(rocket.name, unitId, boardName), nowMs())
-                .copy(rocketId = rocketId, lastUsedUnitID = unitId)
-        }
-        _profiles.value = _profiles.value.filterNot { it.id == set.id } + set
-        save(set)
-        return set
+    public fun edit(rocketId: UUID, own: Set<ConfigGroup> = emptySet(), mutate: (RocketProfile) -> RocketProfile) {
+        val before = settingsOf(rocketId) ?: return
+        val after = mutate(before)
+        val changed = ConfigGroups.changed(before, after)
+        write(rocketId, after, changed, own = changed + own, except = null)
     }
 
     /**
-     * Put the board in [rocketId] (adding it if needed) and make that the
-     * rocket it flies in.  A set read from the board before holds the
-     * settings it had in this rocket, while the board itself holds the old
-     * rocket's: every group becomes pending, so they are sent at the next
-     * connection.  Moving a board into the rocket it is already in changes
-     * nothing.
+     * What was read from the board [unitId]: [changed] groups of [values]
+     * become its rocket's, and it owns those the board [vouched] for.  The
+     * rocket's other boards are owed them.
      */
-    public fun moveBoard(unitId: String, rocketId: UUID, boardName: String? = null): RocketProfile? {
-        val set = addBoard(unitId, rocketId, boardName) ?: return null
-        if (_rocketOfBoard.value[unitId] == rocketId) return set
-        val moved = if (set.boardReadAtMs != null) {
-            update(set.id) {
-                it.copy(pendingGroups = ActiveRocketSyncer.ConfigGroup.entries.map { g -> g.name })
-            }
-            profile(set.id) ?: set
-        } else {
-            set
-        }
-        setMap(_rocketOfBoard.value + (unitId to rocketId))
-        return moved
-    }
-
-    /** Delete the board's settings in [rocketId]; the board leaves it if it was flying there. */
-    public fun removeBoard(unitId: String, rocketId: UUID) {
-        val set = settings(rocketId, unitId)
-        if (set != null) {
-            _profiles.value = _profiles.value.filterNot { it.id == set.id }
-            fileFor(set.id).delete()
-            if (_activeId.value == set.id) setActive(null)
-        }
-        if (_rocketOfBoard.value[unitId] == rocketId) setMap(_rocketOfBoard.value - unitId)
+    public fun take(
+        unitId: String,
+        values: RocketProfile,
+        changed: Set<ConfigGroup>,
+        vouched: Set<ConfigGroup>,
+    ) {
+        val rocketId = _boards.value[unitId]?.rocketId ?: return
+        write(rocketId, values, changed, own = vouched, except = unitId)
     }
 
     /**
-     * #1658: the board's settings set in the rocket it is in now, falling back
-     * to the newest set naming it.  Same as iOS `profile(boundToUnitID:)`.
+     * Send All to [unitId], a board of [family]: a person sent what the screen
+     * showed, so the rocket owns every group that applies to the board, and
+     * the board is owed them all.  Pyro only when it is owned or a channel is
+     * on: four channels off that nobody set are only the default.  Returns the
+     * groups.
      */
-    public fun profileBoundTo(unitId: String): RocketProfile? {
-        if (unitId.isEmpty()) return null
-        _rocketOfBoard.value[unitId]?.let { rid -> settings(rid, unitId)?.let { return it } }
-        return newestSetFor(unitId)
+    public fun sendAll(unitId: String, family: BoardFamily?): Set<ConfigGroup> {
+        val rocketId = _boards.value[unitId]?.rocketId ?: return emptySet()
+        val settings = settingsOf(rocketId) ?: return emptySet()
+        val groups = ConfigGroups.applyingTo(family)
+            .filter { it != ConfigGroup.PYRO || it in settings.ownedGroups || settings.anyPyroOn }.toSet()
+        write(rocketId, settings, changed = emptySet(), own = groups, except = null)
+        owe(unitId, groups)
+        return groups
     }
 
     /**
-     * #1676: the settings of a board heard through a base station (iOS
-     * `profile(networkID:rocketID:name:knownDevices:)`): (network, rocket ID)
-     * names its My Devices record ([KnownDeviceStore.rocket], with the relayed
-     * [name] picking between two records that share the ID), and that
-     * record's unit ID names the bound settings ([profileBoundTo]), offline
-     * edits included. Null when the board has never been on a direct
-     * Bluetooth link (no record, so no unit ID) or has no settings: never the
-     * [activeProfile], which belongs to whichever board was connected last.
+     * The one way a rocket's settings change.  The [changed] groups get
+     * [values]' contents and the [own] groups become the rocket's; every board
+     * in the rocket [except] one is owed what is now the rocket's and changed
+     * or newly its own.  A newly owned group is owed even where the values
+     * match: the other boards were never known to hold it.
+     */
+    private fun write(
+        rocketId: UUID,
+        values: RocketProfile,
+        changed: Set<ConfigGroup>,
+        own: Set<ConfigGroup>,
+        except: String?,
+    ) {
+        val before = settingsOf(rocketId) ?: return
+        val newly = own - before.ownedGroups
+        if (changed.isEmpty() && newly.isEmpty()) return
+        val owned = before.ownedGroups + newly
+        val after = changed.fold(before) { p, g -> ConfigGroups.copy(g, from = values, to = p) }
+            .copy(ownedGroups = owned, updatedAtMs = nowMs())
+        // A NaN or an infinity is not taken, as on iOS.  A NaN is not the same
+        // as itself: no board would ever be said to hold it.
+        if (!RocketProfileCodec.canHold(after)) return
+        val owe = owned intersect (changed + newly)
+        keep(
+            _boards.value.mapValues { (unitId, b) ->
+                if (b.rocketId == rocketId && unitId != except) b.copy(owed = b.owed + owe) else b
+            },
+        )
+        keep(after)
+        save()
+    }
+
+    // ── Boards ───────────────────────────────────────────────────────────
+
+    /** The rocket the board flies in now; null = Unassigned. */
+    public fun rocketOfBoard(unitId: String): Rocket? = _boards.value[unitId]?.rocketId?.let { rocket(it) }
+
+    /** The rocket an Unassigned board was last in, while it exists. */
+    public fun lastRocketOf(unitId: String): Rocket? = _boards.value[unitId]?.lastRocketId?.let { rocket(it) }
+
+    /** Hardware IDs of the boards flying in [rocketId], sorted. */
+    public fun boardsIn(rocketId: UUID): List<String> =
+        _boards.value.filterValues { it.rocketId == rocketId }.keys.sorted()
+
+    /** What the board has not confirmed yet of what its rocket owns. */
+    public fun owedTo(unitId: String): Set<ConfigGroup> = _boards.value[unitId]?.owed.orEmpty()
+
+    /** Why the app itself took the board out of its rocket, when it did since the app started. */
+    public fun unassignReason(unitId: String): UnassignReason? = reasons[unitId]
+
+    /**
+     * Put the board in [rocketId].  It holds other settings than that rocket's,
+     * whether or not it was in it before, so it is owed everything the rocket
+     * owns.  Nothing when it is in it already.
+     */
+    public fun moveBoard(unitId: String, rocketId: UUID) {
+        val settings = settingsOf(rocketId) ?: return
+        val board = _boards.value[unitId] ?: BoardRecord()
+        if (unitId.isEmpty() || board.rocketId == rocketId) return
+        reasons -= unitId
+        saveBoard(unitId, board.copy(rocketId = rocketId, lastRocketId = null, owed = settings.ownedGroups))
+    }
+
+    /** Take the board out of its rocket: nothing is read from it or sent to it until it is in one again. */
+    public fun unassignBoard(unitId: String, reason: UnassignReason? = null) {
+        val board = _boards.value[unitId] ?: return
+        val left = board.rocketId ?: return
+        if (reason != null) reasons[unitId] = reason
+        saveBoard(unitId, board.unassigned(last = left))
+    }
+
+    private fun BoardRecord.unassigned(last: UUID?) = copy(rocketId = null, lastRocketId = last, owed = emptySet())
+
+    private fun saveBoard(unitId: String, board: BoardRecord) {
+        if (keep(_boards.value + (unitId to board))) save()
+    }
+
+    /** The board has confirmed [groups]. */
+    public fun delivered(unitId: String, groups: Set<ConfigGroup>) {
+        val board = _boards.value[unitId] ?: return
+        saveBoard(unitId, board.copy(owed = board.owed - groups))
+    }
+
+    public fun owe(unitId: String, groups: Set<ConfigGroup>) {
+        val board = _boards.value[unitId] ?: return
+        saveBoard(unitId, board.copy(owed = board.owed + groups))
+    }
+
+    public fun calibrationsOf(unitId: String): BoardCalibrations =
+        _boards.value[unitId].let { BoardCalibrations(it?.magCal, it?.sensorCal) }
+
+    /**
+     * Works for an Unassigned board too: a calibration is the board's, not a
+     * rocket's.  Nothing for one with a number that is not finite.
+     */
+    public fun saveMagCal(unitId: String, cal: MagCalData) {
+        if (unitId.isEmpty() || !cal.isFinite) return
+        saveBoard(unitId, (_boards.value[unitId] ?: BoardRecord()).copy(magCal = cal.copy(calibratedOnUnitID = unitId)))
+    }
+
+    /** As [saveMagCal]. */
+    public fun saveSensorCal(unitId: String, cal: SensorCalData) {
+        if (unitId.isEmpty() || !cal.isFinite) return
+        saveBoard(
+            unitId,
+            (_boards.value[unitId] ?: BoardRecord()).copy(sensorCal = cal.copy(calibratedOnUnitID = unitId)),
+        )
+    }
+
+    // ── What readers ask about a board ───────────────────────────────────
+
+    /**
+     * #1658: the settings of the board's current rocket, or null (iOS
+     * `profile(boundToUnitID:)`).  What the rocket says, not always what the
+     * board holds: see [settingsHeldBy].
+     */
+    public fun profileBoundTo(unitId: String): RocketProfile? = rocketOfBoard(unitId)?.let { settingsOf(it.id) }
+
+    /**
+     * The settings of the board's rocket when the board is known to hold their
+     * [group]: the rocket owns it and the board is not owed it.  For showing a
+     * board's settings without a report from it.
+     */
+    public fun settingsHeldBy(unitId: String, group: ConfigGroup): RocketProfile? =
+        profileBoundTo(unitId)?.takeIf { group in it.ownedGroups && group !in owedTo(unitId) }
+
+    /**
+     * #1676: the settings a board heard through a base station holds for
+     * [group] (iOS `profile(networkID:rocketID:name:knownDevices:)`):
+     * (network, board ID) names its My Devices record ([KnownDeviceStore.rocket],
+     * with the relayed [name] picking between two records that share the ID),
+     * and that record's unit ID the settings ([settingsHeldBy]).  Null when the
+     * board has never been on a direct Bluetooth link (no record, so no unit
+     * ID), is in no rocket, or is not known to hold them: never the
+     * [activeProfile], which belongs to the board connected last.
      */
     public fun profileFor(
         networkId: Int,
         rocketId: Int,
         name: String?,
         knownDevices: KnownDeviceStore,
+        group: ConfigGroup,
     ): RocketProfile? {
         val record = knownDevices.rocket(networkId, rocketId, name) ?: return null
-        return profileBoundTo(record.unitID)
+        return settingsHeldBy(record.unitID, group)
     }
 
-    /** The most recently updated set naming [unitId] in an existing rocket. */
-    internal fun newestSetFor(unitId: String): RocketProfile? =
-        _profiles.value.filter { it.lastUsedUnitID == unitId && it.rocketId?.let(::rocket) != null }
-            .maxByOrNull { it.updatedAtMs }
+    /** The rocket to name a flight downloaded from the board after: its current one, else its last. */
+    public fun flightRocketOf(unitId: String): Rocket? = rocketOfBoard(unitId) ?: lastRocketOf(unitId)
 
-    /** The syncer's step 2 fallback: record that the board is in [rocketId]. */
-    internal fun noteRocketOfBoard(unitId: String, rocketId: UUID) {
-        if (unitId.isEmpty() || _rocketOfBoard.value[unitId] == rocketId) return
-        setMap(_rocketOfBoard.value + (unitId to rocketId))
-    }
+    // ── The active rocket ────────────────────────────────────────────────
 
+    /** Never sends anything to a board. */
     public fun setActive(id: UUID?) {
-        _activeId.value = id?.takeIf { candidate -> _profiles.value.any { it.id == candidate } }
-        activeStorage.saveActiveId(_activeId.value?.toString()?.uppercase())
-    }
-
-    public fun update(id: UUID, mutate: (RocketProfile) -> RocketProfile) {
-        val updated = _profiles.value.map { p ->
-            if (p.id == id) mutate(p).copy(id = p.id, updatedAtMs = nowMs()) else p
+        val next = id?.takeIf { rocket(it) != null }
+        if (next != savedActiveId) {
+            savedActiveId = next
+            activeStorage.saveActiveId(next?.toString()?.uppercase())
         }
-        _profiles.value = updated
-        updated.firstOrNull { it.id == id }?.let { save(it) }
+        _activeId.value = next
     }
 
     /**
-     * An edit with the board away: like [update], and every group whose fields
-     * changed joins [RocketProfile.pendingGroups], to be sent the next time
-     * that board connects in this rocket.
+     * No active rocket, while the board connected is in none: a rocket shown
+     * then would be some other board's.  In memory only: [restoreActive] brings
+     * the saved one back.
      */
-    public fun updateOffline(id: UUID, mutate: (RocketProfile) -> RocketProfile) {
-        val before = profile(id) ?: return
-        val after = mutate(before)
-        val changed = ConfigGroups.changed(before, after)
-        update(id) { after.copy(pendingGroups = ConfigGroups.union(before.pendingGroups, changed)) }
+    public fun suspendActive() {
+        _activeId.value = null
     }
 
-    /** The board's settings were just read from or sent to it: nothing is owed. */
-    public fun markBoardRead(id: UUID) {
-        update(id) { it.copy(pendingGroups = emptyList(), boardReadAtMs = nowMs()) }
+    public fun restoreActive() {
+        _activeId.value = savedActiveId
     }
 
-    /**
-     * The active settings set with its rocket's recovery figures in the
-     * recovery fields: what the landing predictor and the voice callouts read
-     * (recovery from the rocket, pyro channels from the board's set).
-     */
-    public fun activeFlightProfile(): RocketProfile? {
-        val p = activeProfile ?: return null
-        val r = activeRocket ?: return p
-        return p.copy(
-            drogueRateFps = r.drogueRateFps,
-            mainRateFps = r.mainRateFps,
-            mainDeployAltAglFt = r.mainDeployAltAglFt,
+    // ── Loading ──────────────────────────────────────────────────────────
+
+    private fun load() {
+        val now = nowMs()
+        _rockets.value = sortedRockets(rocketsDirectory.jsonFiles().mapNotNull { f -> f.decoded { RocketCodec.decode(it, now) } })
+        _boards.value = boardsFile.decoded { BoardRecordCodec.decode(it, now) }.orEmpty()
+        // The rocket's own file has the last word on its name and recovery.
+        _profiles.value = _rockets.value.mapNotNull { r ->
+            fileOf(settingsDirectory, r.id).decoded { RocketProfileCodec.decode(it, now) }?.inStepWith(r)
+        }
+        convertOlderStore(now)
+        // What an app killed between two writes can leave: a board in a rocket
+        // that is gone, or owed a group whose edit never reached the settings.
+        keep(
+            _boards.value.mapValues { (_, b) ->
+                when {
+                    b.rocketId == null -> if (b.owed.isEmpty()) b else b.copy(owed = emptySet())
+                    rocket(b.rocketId) == null -> b.unassigned(last = null)
+                    else -> b.copy(owed = b.owed intersect ownedBy(b.rocketId))
+                }
+            },
         )
+        save()
+        savedActiveId = activeStorage.loadActiveId()
+            ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+            ?.takeIf { rocket(it) != null }
+        _activeId.value = savedActiveId
     }
 
-    // ── Migration ────────────────────────────────────────────────────────
+    /**
+     * Rockets from a build before 2026-12-22, or added by one since, have no
+     * settings file: each gets its settings from that build's records
+     * ([ConvertedRocket]), and every board that build knew gets a record with
+     * its newest calibrations.  Nothing old is touched before all of that is
+     * on disk ([finishConversion]), so until then the next load does it again.
+     */
+    private fun convertOlderStore(now: Long) {
+        val files = olderDirectory.jsonFiles()
+            .mapNotNull { f -> f.decoded { OlderRecord.decode(it, now) }?.let { f to it } }
+        var records = files.map { (_, record) -> record }
+        var rocketOfBoard = olderRocketOfBoard()
+        if (!activeStorage.loadRocketsMigrated()) {
+            records = giveRockets(records)
+            rocketOfBoard = boardsClaimedBy(records) + rocketOfBoard
+        }
+
+        val boards = _boards.value.toMutableMap()
+        val unknown = rocketOfBoard.filterKeys { it !in boards }
+        for (rocket in _rockets.value.filter { settingsOf(it.id) == null }) {
+            val here = unknown.filterValues { it == rocket.id }.keys
+            val converted = ConvertedRocket(rocket, records.filter { it.rocketId == rocket.id }, here, family)
+            keep(converted.settings)
+            for ((unitId, owed) in converted.owed) {
+                boards[unitId] = if (owed != null) BoardRecord(rocket.id, owed = owed) else BoardRecord(lastRocketId = rocket.id)
+                if (owed == null) reasons[unitId] = UnassignReason.DIFFERED
+            }
+        }
+        // Put by an older build in a rocket that was converted before: the
+        // board's settings there are not the rocket's.
+        for ((unitId, rocketId) in unknown) if (unitId !in boards) boards[unitId] = BoardRecord(lastRocketId = rocketId)
+
+        val mags = records.mapNotNull { it.magCal }
+        val sensors = records.mapNotNull { it.sensorCal }
+        val named = records.mapNotNull { it.unitId } + mags.map { it.calibratedOnUnitID } +
+            sensors.map { it.calibratedOnUnitID }
+        for (unitId in named.filter { it.isNotEmpty() }.distinct()) {
+            val board = boards[unitId] ?: BoardRecord()
+            boards[unitId] = board.copy(
+                magCal = (listOfNotNull(board.magCal) + mags.filter { it.calibratedOnUnitID == unitId })
+                    .maxByOrNull { it.calibratedAtMs },
+                sensorCal = (listOfNotNull(board.sensorCal) + sensors.filter { it.calibratedOnUnitID == unitId })
+                    .maxByOrNull { it.calibratedAtMs },
+            )
+        }
+        keep(boards)
+
+        if (activeStorage.loadActiveId() == null) {
+            val older = activeStorage.loadOlderActiveId()
+            records.firstOrNull { it.settings.id.toString().equals(older, ignoreCase = true) }?.rocketId
+                ?.let { activeStorage.saveActiveId(it.toString().uppercase()) }
+        }
+        // One whose rocket is not there (its file can't be read, say) was
+        // converted into nothing, and stays for the day it is.
+        converted = files.zip(records) { (file, _), record -> file.takeIf { record.rocketId?.let(::rocket) != null } }
+            .filterNotNull()
+    }
 
     /**
-     * Once (`rockets_migrated_v2`): every profile with no rocket becomes a
-     * rocket with the profile's id, name, notes, recovery and dates (unless a
-     * rocket with that id exists).  A profile with a board keeps it, read at
-     * its last update, and puts the board in the map; several claiming one
-     * board resolve to the most recently updated (the #915 rule).  An
-     * unbound profile becomes the rocket's starting settings.  Profile
-     * dates are kept: nothing about the settings changed.
+     * What the conversion made is on disk.  The records it was made from go
+     * where no build looks for them: an older one run afterwards finds its
+     * rockets and no records, so it reads each board and sends nothing.
      */
-    private fun migrate() {
-        val unmigrated = _profiles.value.filter { it.rocketId == null }
-        if (unmigrated.isEmpty()) return
-        var rockets = _rockets.value
-        val migrated = unmigrated.map { p ->
-            if (rockets.none { it.id == p.id }) {
-                val r = Rocket(
+    private fun finishConversion() {
+        val files = converted ?: return
+        converted = null
+        if (!activeStorage.loadRocketsMigrated()) activeStorage.saveRocketsMigrated(true)
+        val aside = File(olderDirectory, "Before 2026-12-22")
+        for (f in files) logged("${f.name} could not be moved") { aside.mkdirs(); move(f, File(aside, f.name)) }
+    }
+
+    private fun olderRocketOfBoard(): Map<String, UUID> {
+        val text = activeStorage.loadRocketOfBoardJson() ?: return emptyMap()
+        val o = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return emptyMap()
+        return o.keys.mapNotNull { unitId -> o.uuid(unitId)?.let { unitId to it } }.toMap()
+    }
+
+    /**
+     * Once (`rockets_migrated_v2`): every record with no rocket becomes a
+     * rocket with the record's id, name, notes, recovery and dates (unless a
+     * rocket with that id exists).  A record with a board was read at its last
+     * update; one without is the rocket's starting settings.
+     */
+    private fun giveRockets(records: List<OlderRecord>): List<OlderRecord> = records.map { record ->
+        if (record.rocketId != null) return@map record
+        val p = record.settings
+        if (rocket(p.id) == null) {
+            keep(
+                Rocket(
                     id = p.id, name = p.name, notes = p.notes,
                     createdAtMs = p.createdAtMs, updatedAtMs = p.updatedAtMs,
                     drogueRateFps = p.drogueRateFps, mainRateFps = p.mainRateFps,
                     mainDeployAltAglFt = p.mainDeployAltAglFt,
-                )
-                rockets = rockets + r
-                saveRocket(r)
-            }
-            p.copy(
-                rocketId = p.id,
-                boardReadAtMs = if (p.lastUsedUnitID != null) p.boardReadAtMs ?: p.updatedAtMs else null,
+                ),
             )
         }
-        _rockets.value = sortedRockets(rockets)
-        val byId = migrated.associateBy { it.id }
-        _profiles.value = _profiles.value.map { byId[it.id] ?: it }
-        migrated.forEach { save(it) }
-
-        var map = _rocketOfBoard.value
-        migrated.mapNotNull { it.lastUsedUnitID }.distinct().forEach { unit ->
-            if (unit in map) return@forEach
-            val winner = _profiles.value.filter { it.lastUsedUnitID == unit && it.rocketId != null }
-                .maxByOrNull { it.updatedAtMs } ?: return@forEach
-            map = map + (unit to winner.rocketId!!)
-        }
-        if (map != _rocketOfBoard.value) setMap(map)
-    }
-
-    // ── Disk ─────────────────────────────────────────────────────────────
-
-    private fun fileFor(id: UUID) = File(directory, "${id.toString().uppercase()}.json")
-
-    private fun rocketFileFor(id: UUID) = File(rocketsDirectory, "${id.toString().uppercase()}.json")
-
-    private fun load() {
-        directory.mkdirs()
-        val loaded = directory.listFiles { f -> f.isFile && f.extension == "json" }
-            .orEmpty()
-            .mapNotNull { f ->
-                // Skip-corrupt: one bad file loses one profile, never the set.
-                runCatching { RocketProfileCodec.decode(f.readText(), nowMs()) }.getOrNull()
-            }
-        _profiles.value = loaded
-    }
-
-    private fun loadRockets() {
-        rocketsDirectory.mkdirs()
-        val loaded = rocketsDirectory.listFiles { f -> f.isFile && f.extension == "json" }
-            .orEmpty()
-            .mapNotNull { f -> runCatching { RocketCodec.decode(f.readText(), nowMs()) }.getOrNull() }
-        _rockets.value = sortedRockets(loaded)
-    }
-
-    private fun loadMap() {
-        val text = activeStorage.loadRocketOfBoardJson() ?: return
-        val obj = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
-        _rocketOfBoard.value = obj.mapNotNull { (unit, v) ->
-            val s = (v as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@mapNotNull null
-            runCatching { UUID.fromString(s) }.getOrNull()?.let { unit to it }
-        }.toMap()
-    }
-
-    private fun setMap(map: Map<String, UUID>) {
-        _rocketOfBoard.value = map
-        activeStorage.saveRocketOfBoardJson(
-            JsonObject(map.mapValues { JsonPrimitive(it.value.toString().uppercase()) }).toString(),
+        record.copy(
+            rocketId = p.id,
+            boardReadAtMs = if (record.unitId != null) record.boardReadAtMs ?: p.updatedAtMs else null,
         )
     }
 
-    /** Saves [p] as it is, without stamping updatedAt (see [renameRocket]). */
-    private fun rewrite(p: RocketProfile) {
-        _profiles.value = _profiles.value.map { if (it.id == p.id) p else it }
-        save(p)
+    /** Each board's rocket by its records: of several, the one last updated (the #915 rule). */
+    private fun boardsClaimedBy(records: List<OlderRecord>): Map<String, UUID> =
+        records.filter { it.unitId != null && it.rocketId != null }.groupBy { it.unitId!! }
+            .mapValues { (_, claims) -> claims.maxBy { it.settings.updatedAtMs }.rocketId!! }
+
+    // ── Disk ─────────────────────────────────────────────────────────────
+
+    private fun fileOf(dir: File, id: UUID) = File(dir, "${id.toString().uppercase()}.json")
+
+    private fun File.jsonFiles(): List<File> = listFiles { f -> f.isFile && f.extension == "json" }.orEmpty().toList()
+
+    /** Null for a file that is missing or that [decode] can't read: one bad file loses only itself. */
+    private fun <T> File.decoded(decode: (String) -> T?): T? =
+        if (isFile) runCatching { decode(readText()) }.getOrNull() else null
+
+    /** In memory, for the next [save].  False when nothing changed. */
+    private fun keep(boards: Map<String, BoardRecord>): Boolean {
+        if (boards == _boards.value) return false
+        _boards.value = boards
+        boardsToWrite = true
+        return true
     }
 
-    private fun save(profile: RocketProfile) =
-        atomicWrite(directory, fileFor(profile.id), RocketProfileCodec.encode(profile))
+    private fun keep(settings: RocketProfile) {
+        _profiles.value = _profiles.value.filterNot { it.id == settings.id } + settings
+        settingsToWrite += settings.id
+    }
 
-    private fun saveRocket(rocket: Rocket) =
-        atomicWrite(rocketsDirectory, rocketFileFor(rocket.id), RocketCodec.encode(rocket))
+    private fun keep(rocket: Rocket) {
+        _rockets.value = sortedRockets(_rockets.value.filterNot { it.id == rocket.id } + rocket)
+        rocketsToWrite += rocket.id
+    }
 
-    private fun atomicWrite(dir: File, file: File, text: String) {
-        dir.mkdirs()
-        val tmp = File(dir, "${file.name}.tmp")
+    /**
+     * Write what is not on disk yet, in an order that is safe to be killed in:
+     *
+     * 1. The first settings of a rocket.  One without them is taken for an
+     *    older build's, and converted.
+     * 2. The boards, before the settings an edit changed.  A board is then owed
+     *    something it already has, which is harmless; the other way round the
+     *    edit would be undone by the board's next report.
+     * 3. The settings and the rockets.
+     * 4. A deleted rocket's files, its settings last.
+     *
+     * A write that fails (a full disk, say) is tried again at the next change
+     * and by [saveAgain]: memory has what it was to write.  What comes after 1
+     * and 2 waits for them.
+     */
+    private fun save() {
+        if (writeFirstSettings() && writeBoards()) {
+            settingsToWrite.toList().forEach(::writeSettings)
+            rocketsToWrite.toList().forEach(::writeRocket)
+            rocketsToDelete.removeAll { isGone(fileOf(rocketsDirectory, it)) && isGone(fileOf(settingsDirectory, it)) }
+            if (settingsToWrite.isEmpty() && rocketsToWrite.isEmpty()) finishConversion()
+        }
+        _boardsUnsaved.value = boardsToWrite
+    }
+
+    /** Try once more what could not be written: there may be room again. */
+    public fun saveAgain(): Unit = save()
+
+    private fun writeFirstSettings(): Boolean =
+        settingsToWrite.filter { !fileOf(settingsDirectory, it).isFile }.all(::writeSettings)
+
+    private fun writeBoards(): Boolean {
+        if (boardsToWrite) boardsToWrite = !wrote(boardsFile, BoardRecordCodec.encode(_boards.value))
+        return !boardsToWrite
+    }
+
+    private fun writeSettings(id: UUID): Boolean {
+        val settings = settingsOf(id)
+        val written = settings == null || wrote(fileOf(settingsDirectory, id), RocketProfileCodec.encode(settings))
+        if (written) settingsToWrite -= id
+        return written
+    }
+
+    private fun writeRocket(id: UUID) {
+        val rocket = rocket(id)
+        if (rocket == null || wrote(fileOf(rocketsDirectory, id), RocketCodec.encode(rocket))) rocketsToWrite -= id
+    }
+
+    /** Atomic: the file has the old text or the new one. */
+    private fun wrote(file: File, text: String): Boolean = logged("${file.name} could not be written") {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
         tmp.writeText(text)
-        check(tmp.renameTo(file) || file.let { tmp.copyTo(it, overwrite = true); tmp.delete(); true })
+        move(tmp, file)
+    }
+
+    private fun isGone(file: File): Boolean = file.delete() || !file.exists()
+
+    /** Whether [action] went through.  If not, [logError] is told [failure] and why. */
+    private fun logged(failure: String, action: () -> Unit): Boolean =
+        runCatching(action).onFailure { logError(failure, it) }.isSuccess
+
+    private fun move(from: File, to: File) {
+        check(from.renameTo(to) || run { from.copyTo(to, overwrite = true); from.delete(); true })
     }
 
     private fun sortedRockets(list: List<Rocket>) =
@@ -466,8 +645,4 @@ public class RocketProfileStore(
         while ("$name $i" in names) i++
         return "$name $i"
     }
-
-    private fun setName(rocketName: String, unitId: String?, boardName: String?): String =
-        if (unitId == null) "$rocketName · starting settings"
-        else "$rocketName · ${boardName?.takeIf { it.isNotBlank() } ?: unitId}"
 }

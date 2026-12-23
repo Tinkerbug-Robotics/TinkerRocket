@@ -692,7 +692,6 @@ class CommandsGoldenTest {
         assertEquals(listOf(82, 1), Commands.loraTxSlots(true).map { it.toInt() })
         assertEquals(listOf(82, 0), Commands.loraTxSlots(false).map { it.toInt() })
         assertEquals(listOf(22, 0), Commands.gainScheduleEnable(false).map { it.toInt() })
-        assertEquals(listOf(32, 1), Commands.guidanceEnable(true).map { it.toInt() })
         assertEquals(listOf(35, 2), Commands.pyroContTest(2).map { it.toInt() })
         assertEquals(listOf(36, 3), Commands.pyroFire(3).map { it.toInt() })
         assertEquals(listOf(46, 1), Commands.bsLogging(true).map { it.toInt() })

@@ -90,7 +90,7 @@ public class RocketUpdateSession(
 
     /**
      * Called with the hardware id once a run has finished and the settings
-     * hold is lifted, so the profile syncer can send what it held back. On
+     * hold is lifted, so the settings syncer can send what it held back. On
      * [scope].
      */
     public var onFinished: ((String) -> Unit)? = null

@@ -137,7 +137,7 @@ fun DeviceManagerScreen(
     network: AppNetworkStore,
     fleetScope: CoroutineScope,
     onBack: () -> Unit,
-    /** The rockets, for a flight computer's Rockets section; null leaves it out. */
+    /** The rockets, for a flight computer's Rocket section; null leaves it out. */
     rockets: RocketProfileStore? = null,
     /** Opens a rocket's screen from that section. */
     onOpenRocket: ((java.util.UUID) -> Unit)? = null,
@@ -533,43 +533,34 @@ private fun KnownDeviceDetail(
             }
         }
 
-        // docs/plans/rockets-and-devices.md: a flight computer's rockets, and
-        // the one it flies in now (its board holds one settings set: the last
-        // rocket it was in).
+        // docs/plans/rockets-and-devices.md: the rocket a flight computer flies
+        // in.
         if (rec.deviceType == BleDeviceType.ROCKET && rockets != null) {
             val rocketList by rockets.rockets.collectAsState()
-            val profiles by rockets.profiles.collectAsState()
-            val boardMap by rockets.rocketOfBoardMap.collectAsState()
-            val inRockets = rocketList.filter { r ->
-                profiles.any { it.rocketId == r.id && it.lastUsedUnitID == unitID }
-            }
+            val boards by rockets.boards.collectAsState()
+            val rocket = boards[unitID]?.rocketId?.let { id -> rocketList.firstOrNull { it.id == id } }
             Card {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Rockets", style = MaterialTheme.typography.titleMedium)
-                    if (inRockets.isEmpty()) {
+                    Text("Rocket", style = MaterialTheme.typography.titleMedium)
+                    if (rocket != null) {
                         Text(
-                            "Not in a rocket yet. Add it from Rockets, or pick one at its next connect.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            rocket.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.fillMaxWidth()
+                                .let { m -> onOpenRocket?.let { open -> m.clickable { open(rocket.id) } } ?: m }
+                                .padding(vertical = 6.dp),
                         )
                     }
-                    inRockets.forEach { r ->
-                        val now = boardMap[unitID] == r.id
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .let { m -> onOpenRocket?.let { open -> m.clickable { open(r.id) } } ?: m }
-                                .padding(vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(r.name, style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                if (now) "Flies in it now" else "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (now) tr.statusOk else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    Text(
+                        if (rocket != null) {
+                            "A board flies in one rocket at a time, with that rocket's settings. " +
+                                "Move it from a rocket's page."
+                        } else {
+                            "Not in a rocket. Add it from Rockets, or pick one when it is connected."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -710,7 +701,10 @@ private fun KnownDeviceDetail(
             confirmButton = {
                 TextButton(onClick = {
                     showForget = false
-                    fleetScope.launch { store.forget(unitID) }
+                    fleetScope.launch {
+                        store.forget(unitID)
+                        rockets?.unassignBoard(unitID)
+                    }
                     onBack()
                 }) { Text("Forget Device", color = MaterialTheme.colorScheme.error) }
             },

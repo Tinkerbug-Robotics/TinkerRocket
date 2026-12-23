@@ -41,8 +41,8 @@ import kotlin.math.sin
  * (FinConfigData, cmd 66).  Nose-down ring (looking from the nose aft: +Z up,
  * +Y right); "+" (on-axis) or "×" (45°); per-SERVO tilt + roll reverses; a
  * servo jog (servo-test path, cmd 24/25) confirms direction on the bench.
- * Pure presentation: values in, edit closures out — the parent owns the
- * profile and sends the config.
+ * Pure presentation: values in, edit closures out — the parent changes the
+ * rocket's settings.
  */
 @Composable
 fun FinLayoutEditor(
@@ -51,6 +51,8 @@ fun FinLayoutEditor(
     reverse: List<Boolean>,
     rollReverse: List<Boolean>,
     canJog: Boolean,
+    /** Why the servos can't be moved now, though they could be; null: they can. */
+    jogHold: String?,
     finMinDeg: Float,
     finMaxDeg: Float,
     onSetRingMode: (Int) -> Unit,
@@ -230,17 +232,18 @@ fun FinLayoutEditor(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = canJog, onClick = { jog(-10.0, selectedServo, reverse, finMinDeg, finMaxDeg, onJogAngles) }) {
+            OutlinedButton(enabled = canJog && jogHold == null, onClick = { jog(-10.0, selectedServo, reverse, finMinDeg, finMaxDeg, onJogAngles) }) {
                 Text("−10°")
             }
             OutlinedButton(enabled = canJog, onClick = onJogStop) { Text("Stop") }
-            OutlinedButton(enabled = canJog, onClick = { jog(10.0, selectedServo, reverse, finMinDeg, finMaxDeg, onJogAngles) }) {
+            OutlinedButton(enabled = canJog && jogHold == null, onClick = { jog(10.0, selectedServo, reverse, finMinDeg, finMaxDeg, onJogAngles) }) {
                 Text("+10°")
             }
         }
-        if (!canJog) {
+        val reason = if (canJog) jogHold else "Connect and power on the rocket to jog the servos."
+        if (reason != null) {
             Text(
-                "Connect and power on the rocket to jog the servos.",
+                reason,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

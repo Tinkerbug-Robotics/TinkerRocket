@@ -3,38 +3,38 @@ package com.tinkerbug.tinkerrocket.session
 import com.tinkerbug.tinkerrocket.protocol.RocketConfig
 
 /**
- * Does the flight computer hold the guidance setting the profile shows?
- * Port of iOS `GuidanceStateCheck`.
+ * Does the flight computer hold the guidance setting the rocket's settings
+ * (`profile`) show?  Port of iOS `GuidanceStateCheck`.
  *
  * GTV Blue, 2026-11-01: the app showed station-keeping ON and the flight
- * computer flew with it OFF.  Every screen showed the profile, and the one
- * value the out computer reported (`"ge"`) was its own copy.  The flight
+ * computer flew with it OFF.  Every screen showed the app's own value, and the
+ * one the out computer reported (`"ge"`) was its own copy.  The flight
  * computer's own on/off now rides config_guid (`"gen"`), and this compares the
- * profile against that and nothing else.  Pure, so the cases are unit-tested.
+ * settings against that and nothing else.  Pure, so the cases are unit-tested.
  */
 public sealed interface GuidanceStateCheck {
-    /** The flight computer holds what the profile shows. */
+    /** The flight computer holds what the settings show. */
     public data object Agrees : GuidanceStateCheck
 
-    /** Profile says guidance; the flight computer has it off. */
+    /** The settings say guidance; the flight computer has it off. */
     public data object RocketOff : GuidanceStateCheck
 
-    /** The flight computer has guidance on; the profile says roll control. */
+    /** The flight computer has guidance on; the settings say roll control. */
     public data object RocketOn : GuidanceStateCheck
 
     /** Both on, flying different laws (0 = PN, 1 = station-keep). */
     public data class LawDiffers(val rocket: Int, val profile: Int) : GuidanceStateCheck
 
-    /** Profile says guidance and nothing from the flight computer confirms it. */
+    /** The settings say guidance and nothing from the flight computer confirms it. */
     public data class Unverified(val why: String) : GuidanceStateCheck
 
     /**
-     * Profile says roll control and the flight computer is not reporting:
+     * The settings say roll control and the flight computer is not reporting:
      * nothing to warn about.
      */
     public data object NotApplicable : GuidanceStateCheck
 
-    /** The rocket will not fly what the profile shows. */
+    /** The rocket will not fly what the settings show. */
     public val isMismatch: Boolean
         get() = this is RocketOff || this is RocketOn || this is LawDiffers
 

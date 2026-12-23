@@ -9,7 +9,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.BoardMove
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +48,7 @@ class RocketPickerScreenTest {
     private var edits = 0
 
     init {
-        store.moveBoard("BOARD1", atlas.id, "RC V9")
+        store.moveBoard("BOARD1", atlas.id)
     }
 
     private fun show() {
@@ -74,8 +77,7 @@ class RocketPickerScreenTest {
         }
         assertEquals("one check, on the rocket it flies in",
             1, compose.onAllNodesWithContentDescription("Flies in this rocket now").fetchSemanticsNodes().size)
-        assertEquals("no sync section", 0, count("Send all"))
-        assertEquals(0, count("Send All Settings to Rocket"))
+        assertEquals("no sync section", 0, count("Send All Settings to Board"))
     }
 
     @Test
@@ -83,11 +85,11 @@ class RocketPickerScreenTest {
         show()
         compose.onNodeWithText("Borealis").performClick()
         compose.onNodeWithText("Fly RC V9 in Borealis?").assertIsDisplayed()
-        assertEquals("nothing moves before the confirm", atlas.id, store.rocketOfBoardMap.value["BOARD1"])
+        assertEquals("nothing moves before the confirm", atlas.id, store.rocketOfBoard("BOARD1")?.id)
 
         compose.onNodeWithText("Fly here").performClick()
         compose.waitForIdle()
-        assertEquals(borealis.id, store.rocketOfBoardMap.value["BOARD1"])
+        assertEquals(borealis.id, store.rocketOfBoard("BOARD1")?.id)
         assertEquals(1, done)
     }
 
@@ -97,7 +99,7 @@ class RocketPickerScreenTest {
         compose.onNodeWithText("Borealis").performClick()
         compose.onNodeWithText("Cancel").performClick()
         compose.waitForIdle()
-        assertEquals(atlas.id, store.rocketOfBoardMap.value["BOARD1"])
+        assertEquals(atlas.id, store.rocketOfBoard("BOARD1")?.id)
         assertEquals(0, done)
         assertEquals(0, count("Fly RC V9 in Borealis?"))
     }
@@ -108,7 +110,7 @@ class RocketPickerScreenTest {
         compose.onNodeWithText("Atlas").performClick()
         compose.waitForIdle()
         assertEquals(0, count("Fly RC V9 in Atlas?"))
-        assertEquals(atlas.id, store.rocketOfBoardMap.value["BOARD1"])
+        assertEquals(atlas.id, store.rocketOfBoard("BOARD1")?.id)
         assertEquals(1, done)
     }
 
@@ -122,7 +124,7 @@ class RocketPickerScreenTest {
         compose.waitForIdle()
         val comet = store.rockets.value.firstOrNull { it.name == "Comet" }
         assertNotNull("a rocket named Comet", comet)
-        assertEquals(comet!!.id, store.rocketOfBoardMap.value["BOARD1"])
+        assertEquals(comet!!.id, store.rocketOfBoard("BOARD1")?.id)
         assertEquals(1, done)
     }
 
@@ -133,12 +135,35 @@ class RocketPickerScreenTest {
         assertEquals(1, edits)
     }
 
+    /**
+     * The rocket has one set of settings, so whether the board was in it
+     * before makes no difference: what the rocket owns is sent, pyro named
+     * with the rest, and the rest is read.
+     */
     @Test
     fun theConfirmSaysWhetherSettingsAreSentOrRead() {
         assertEquals(
-            "Its settings in this rocket, pyro channels included, are sent to the board now.",
-            rocketPickMessage(readBefore = true),
+            "The board's settings, pyro channels included, are read into the rocket.",
+            BoardMove(owned = emptySet(), family = BoardFamily.BEETLE).text,
         )
-        assertEquals("Its settings in this rocket are read from the board now.", rocketPickMessage(readBefore = false))
+        assertEquals(
+            "The rocket's settings are sent to the board: IMU mounting, IMU rate, GNSS log, Pyro.",
+            BoardMove(owned = ConfigGroup.entries.toSet(), family = BoardFamily.BEETLE).text,
+        )
+        assertEquals(
+            "The rocket's settings are sent to the board: IMU rate, Pyro. " +
+                "Anything not set on the rocket is read from the board.",
+            BoardMove(owned = setOf(ConfigGroup.PYRO, ConfigGroup.IMU_RATE), family = BoardFamily.MANTIS).text,
+        )
+    }
+
+    /** The question names what this rocket would send. */
+    @Test
+    fun theQuestionNamesWhatThePickedRocketSends() {
+        store.edit(borealis.id) { it.copy(imuRateHz = 960) }
+        show()
+        compose.onNodeWithText("Borealis").performClick()
+        compose.onNodeWithText("The rocket's settings are sent to the board: IMU rate.", substring = true)
+            .assertIsDisplayed()
     }
 }

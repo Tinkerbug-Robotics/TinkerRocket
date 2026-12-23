@@ -63,7 +63,7 @@ public enum class DeploymentKind {
 
 /**
  * The flyer's own numbers for what a good descent looks like, from the active
- * [RocketProfile]. Absent when no profile is selected — the detector still
+ * rocket's settings. Absent when no rocket is active — the detector still
  * reports deployments, it just cannot grade them.
  */
 public data class RecoveryProfile(
@@ -83,7 +83,7 @@ public data class RecoveryProfile(
     val pyroMainAglM: Double? = null,
 ) {
     public companion object {
-        /** The profile stores recovery figures in feet and fps; this is SI. */
+        /** The settings hold recovery figures in feet and fps; this is SI. */
         private const val M_PER_FT: Double = 0.3048
 
         /** `RocketProfile.pyroNTriggerMode` value for "altitude on descent"

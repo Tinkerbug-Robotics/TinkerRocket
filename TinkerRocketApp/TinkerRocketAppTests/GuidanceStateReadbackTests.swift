@@ -7,17 +7,8 @@ import XCTest
 /// guidance config wrote "on" into the app's view of the rocket whether or
 /// not the flight computer ever applied it.  The flight computer's own on/off
 /// now rides config_guid ("gen"), and the app compares against that alone.
+@MainActor
 final class GuidanceStateReadbackTests: XCTestCase {
-
-    private var tempDir: URL!
-    private var defaults: UserDefaults!
-
-    override func setUp() {
-        super.setUp()
-        tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defaults = UserDefaults(suiteName: "guidance-readback-tests-\(UUID().uuidString)")
-    }
 
     private func makeRocket() -> BLEDevice {
         let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
@@ -27,14 +18,6 @@ final class GuidanceStateReadbackTests: XCTestCase {
 
     private func feed(_ rocket: BLEDevice, _ json: String) {
         rocket.parseTelemetryData(json.data(using: .utf8))
-    }
-
-    private func settleMainQueue(_ turns: Int = 5) {
-        for _ in 0..<turns {
-            let exp = expectation(description: "main-queue turn")
-            DispatchQueue.main.async { exp.fulfill() }
-            wait(for: [exp], timeout: 1)
-        }
     }
 
     /// Everything matches RocketProfile's defaults except what a test passes.
@@ -47,7 +30,7 @@ final class GuidanceStateReadbackTests: XCTestCase {
     }
     private static let identityFrame =
         #"{"type":"config_identity","uid":"boardA","un":"GTV","nid":5,"rid":1,"dt":"R","fw":"test"}"#
-    // The other two #915 report frames: the extras re-adopt waits on all three.
+    // The other two #915 report frames.
     private static let servoFrame =
         #"{"type":"config_servo","sb2":0,"sb3":0,"sb4":0,"fmn":-60.0,"fmx":60.0,"faz":[0.0,90.0,180.0,270.0],"frv":0,"frrv":0}"#
     private static let rollFrame = #"{"type":"config_roll","n":0,"wp":[]}"#
@@ -193,13 +176,11 @@ final class GuidanceStateReadbackTests: XCTestCase {
     func testAdoptionTakesOnlyTheFlightComputersOnOff() {
         var p = profile(guidance: false)
         var c = config(fc: nil, ge: true)
-        XCTAssertFalse(ActiveRocketSyncer.adopt(&p, from: c)
-                           .contains(ActiveRocketSyncer.groupGuidanceEnable))
+        XCTAssertFalse(BoardRig.read(&p, from: c).contains(.guidance))
         XCTAssertFalse(p.guidanceEnabled, "the out computer's copy is not adopted")
 
         c.guidanceExtras?.enabled = true
-        XCTAssertTrue(ActiveRocketSyncer.adopt(&p, from: c)
-                          .contains(ActiveRocketSyncer.groupGuidanceEnable))
+        XCTAssertTrue(BoardRig.read(&p, from: c).contains(.guidance))
         XCTAssertTrue(p.guidanceEnabled, "the flight computer's own word wins (#915)")
     }
 
@@ -220,36 +201,35 @@ final class GuidanceStateReadbackTests: XCTestCase {
 
     // MARK: - End to end
 
-    /// GTV Blue with the fix: the profile says station-keep, the out
-    /// computer's NVS says "ge":true, the flight computer holds it off.  The
-    /// rocket wins on connect, so the profile now shows it off; and when the
-    /// user turns it back on and that send is lost, the check says so.
+    /// GTV Blue with the fix: the rocket says station-keep and the board is
+    /// owed nothing, the out computer's NVS says "ge":true, the flight
+    /// computer holds it off.  The board wins on connect, so the rocket now
+    /// shows it off; and when the user turns it back on and that send is lost,
+    /// the check says so, and the board stays owed it.
     func testGtvBlue_ConnectThenALostSend() {
-        let syncer = ActiveRocketSyncer()
-        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        let mine = store.add(name: "GTV")
-        store.update(mine.id) {
-            $0.lastUsedUnitID = "boardA"; $0.guidanceEnabled = true; $0.pnGuidanceLaw = 1
+        let rig = BoardRig(unitID: "boardA")
+        rig.rocket("GTV", own: Set(ConfigGroup.allCases), delivered: true) {
+            $0.guidanceEnabled = true; $0.pnGuidanceLaw = 1
         }
-        store.setActive(mine.id)
-
-        let rocket = makeRocket()
-        syncer.attach(device: rocket, store: store)
-        feed(rocket, Self.configFrame(ge: true))
-        feed(rocket, Self.identityFrame)
-        settleMainQueue()
-        XCTAssertEqual(store.activeProfile?.guidanceEnabled, true,
-                       "nothing from the flight computer yet: the profile is left alone")
-        XCTAssertEqual(check(store.activeProfile, rocket.rocketConfig),
+        rig.connect(answersWrites: false)
+        rig.power(.on)
+        rig.feed(Self.configFrame(ge: true))
+        rig.report("config_pyro")
+        rig.feed(Self.identityFrame)
+        XCTAssertEqual(rig.store.activeProfile?.guidanceEnabled, true,
+                       "nothing from the flight computer yet: the rocket's is left alone")
+        XCTAssertEqual(check(rig.store.activeProfile, rig.device.rocketConfig),
                        .unverified("flight computer not reporting (power it on)"))
 
-        feed(rocket, Self.servoFrame)
-        feed(rocket, Self.guidFrame(law: 1, genTail: #","gen":false"#))
-        feed(rocket, Self.rollFrame)
-        settleMainQueue()
-        XCTAssertEqual(store.activeProfile?.guidanceEnabled, false, "the flight computer's off is adopted")
+        rig.feed(Self.servoFrame)
+        rig.feed(Self.guidFrame(law: 1, genTail: #","gen":false"#))
+        rig.feed(Self.rollFrame)
+        XCTAssertEqual(rig.store.activeProfile?.guidanceEnabled, false, "the flight computer's off is adopted")
 
-        store.update(mine.id) { $0.guidanceEnabled = true }   // the user re-enables; the send is lost
-        XCTAssertEqual(check(store.activeProfile, rocket.rocketConfig), .rocketOff)
+        rig.edit { $0.guidanceEnabled = true }   // the user re-enables; the send is lost
+        XCTAssertEqual(rig.sent, [.guidance])
+        XCTAssertEqual(check(rig.store.activeProfile, rig.device.rocketConfig), .rocketOff)
+        rig.disconnect()
+        XCTAssertEqual(rig.owed, [.guidance], "sent again at the next connect")
     }
 }

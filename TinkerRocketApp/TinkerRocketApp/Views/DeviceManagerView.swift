@@ -14,6 +14,7 @@ import SwiftUI
 struct DeviceManagerView: View {
     @ObservedObject var fleet: BLEFleet
     @ObservedObject var store: KnownDeviceStore
+    @EnvironmentObject private var rockets: RocketProfileStore
 
     init(fleet: BLEFleet) {
         _fleet = ObservedObject(initialValue: fleet)
@@ -143,7 +144,10 @@ struct DeviceManagerView: View {
                     deviceRow(rec)
                 }
                 .swipeActions(edge: .trailing) {
-                    Button(role: .destructive) { store.forget(rec.unitID) } label: {
+                    Button(role: .destructive) {
+                        store.forget(rec.unitID)
+                        rockets.unassignBoard(rec.unitID)
+                    } label: {
                         Label("Forget", systemImage: "trash")
                     }
                 }
@@ -265,28 +269,15 @@ struct KnownDeviceDetailView: View {
     @State private var showForgetConfirm = false
     @EnvironmentObject private var rockets: RocketProfileStore
 
-    /// The rockets this flight computer has settings in, and the one it flies
-    /// in now (docs/plans/rockets-and-devices.md).
-    private func rocketsSection(_ rec: KnownDevice) -> some View {
-        let current = rockets.rocketOfBoard(rec.unitID)
-        let list = rockets.rockets(containing: rec.unitID)
-        return Section(header: Text("Rockets"),
-                       footer: Text("It flies with its settings from the last rocket it was in. Move it from a rocket's page.")) {
-            if list.isEmpty {
-                Text("Not in a rocket yet. Add it from Rockets, or pick one at its next connect.").foregroundColor(.secondary)
-            }
-            ForEach(list) { r in
-                NavigationLink {
-                    RocketDetailView(rocketId: r.id)
-                } label: {
-                    HStack {
-                        Text(r.name)
-                        Spacer()
-                        if r.id == current {
-                            Text("Flies in it now").font(.caption).foregroundColor(.green)
-                        }
-                    }
-                }
+    /// The rocket this flight computer flies in
+    /// (docs/plans/rockets-and-devices.md).
+    private func rocketSection(_ rec: KnownDevice) -> some View {
+        Section(header: Text("Rocket"),
+                footer: Text("A board flies in one rocket at a time, with that rocket's settings. Move it from a rocket's page.")) {
+            if let rocket = rockets.rocket(rockets.rocketOfBoard(rec.unitID)) {
+                NavigationLink(rocket.name) { RocketDetailView(rocketId: rocket.id) }
+            } else {
+                Text("Not in a rocket. Add it from Rockets, or pick one when it is connected.").foregroundColor(.secondary)
             }
         }
     }
@@ -356,7 +347,7 @@ struct KnownDeviceDetailView: View {
             // station, which has no rocket ID to edit.
             if rec.deviceType == .rocket {
                 rocketIDSection(rec, connected: connected)
-                rocketsSection(rec)
+                rocketSection(rec)
             }
 
             networkSection(rec, mismatch: mismatch, connected: connected)
@@ -439,6 +430,7 @@ struct KnownDeviceDetailView: View {
                             isPresented: $showForgetConfirm, titleVisibility: .visible) {
             Button("Forget Device", role: .destructive) {
                 store.forget(unitID)
+                rockets.unassignBoard(unitID)
                 dismiss()
             }
         }

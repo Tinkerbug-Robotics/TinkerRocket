@@ -245,7 +245,7 @@ final class LandingLogTests: XCTestCase {
         let store = RocketProfileStore(directory: tempDir.appendingPathComponent("profiles"), defaults: defaults)
         let rocketProfile = store.addRocket(name: "Fleet")
         store.moveBoard("U1", to: rocketProfile.id)
-        store.setActive(store.settings(rocketId: rocketProfile.id, unitID: "U1")?.id)
+        store.setActive(rocketProfile.id)
         fleet.landingPredictor.profileStore = store
         fleet.landingPredictor.windFetcher = { _, _, _ in throw URLError(.notConnectedToInternet) }
 

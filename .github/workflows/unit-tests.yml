@@ -68,6 +68,10 @@ on:
       - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
       - 'tools/raw_replay/raw_replay.cpp'
       - 'tools/raw_replay/CMakeLists.txt'
+      # test_pyro_config_gate_wiring reads both apps' sources: only the settings
+      # sync sends a pyro config, and it holds back one the rocket would refuse.
+      - 'TinkerRocketApp/TinkerRocketApp/**'
+      - 'TinkerRocketAndroid/**/src/main/**'
       - '.github/workflows/unit-tests.yml'
   pull_request:
     paths:
@@ -106,6 +110,8 @@ on:
       - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
       - 'tools/raw_replay/raw_replay.cpp'
       - 'tools/raw_replay/CMakeLists.txt'
+      - 'TinkerRocketApp/TinkerRocketApp/**'
+      - 'TinkerRocketAndroid/**/src/main/**'
       - '.github/workflows/unit-tests.yml'
 
 jobs:

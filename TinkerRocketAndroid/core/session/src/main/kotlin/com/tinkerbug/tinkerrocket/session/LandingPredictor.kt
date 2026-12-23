@@ -32,7 +32,7 @@ import java.util.Locale
  * the recovery walk has a target.
  *
  * Descent (alt_apo or vU ≤ 0.5): cast from the current GNSS position with
- * the profile's rates + cached wind.  Post-burnout coast (#191 item 1):
+ * the active rocket's rates + cached wind.  Post-burnout coast (#191 item 1):
  * ballistic-with-drag on the EKF velocity to apogee, then the descent
  * cast.  Boost never predicts — no thrust model.
  *
@@ -221,8 +221,7 @@ public class LandingPredictor(
 
         val vU = (t.altitudeRate ?: 0f).toDouble()
         val descending = t.pastApogee || vU <= 0.5
-        // Recovery from the active rocket, the pyro channels from its board's set.
-        val profile = profileStore?.activeFlightProfile() ?: return
+        val profile = profileStore?.activeProfile ?: return
 
         // pressure_alt is baro; operators tare to launch → treat as AGL.
         val altAglFt = DriftCast.mToFt((t.pressureAlt ?: 0f).toDouble())

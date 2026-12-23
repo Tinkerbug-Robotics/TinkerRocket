@@ -143,17 +143,31 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertEqual(PreflightChecklist.autoStatus(.connected, in: ctx), .satisfied)
     }
 
+    /// Done only while the board is known to have every setting of its rocket;
+    /// in any other state the step says what the sync line says.  (#915:
+    /// settings taken from the board leave it `synced` too, with the groups on
+    /// a line of their own.  They had a state, `adopted`.)
     func testSettingsSyncedFollowsSyncerState() {
         XCTAssertEqual(PreflightChecklist.autoStatus(
             .settingsSynced, in: connectedCtx(syncState: .synced)), .satisfied)
         XCTAssertEqual(PreflightChecklist.autoStatus(
-            .settingsSynced, in: connectedCtx(syncState: .awaitingSync)),
+            .settingsSynced, in: connectedCtx(syncState: .idle)),
             .pending("Rocket settings not read yet"))
-        // #915: the app took the rocket's own settings — the two agree, which
-        // is what this step checks.  What changed rides its own status line.
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .settingsSynced, in: connectedCtx(syncState: .adopted(["PID gains"]))),
-            .satisfied)
+        let pending: [(ActiveRocketSyncer.SyncState, String)] = [
+            (.reading, "Reading this board's settings..."),
+            (.needsRocket(nil), "Not in a rocket. Choose the rocket this board flies in"),
+            (.waitingForPower([]), "Power on the rocket to check its settings."),
+            (.waitingForPower([.pyro]), "Power on the rocket to send: Pyro."),
+            (.waitingInFlight([.pyro]), "Not sent in flight: Pyro."),
+            (.waitingForDownload([.pyro]), "Not sent during a file download: Pyro."),
+            (.sending([.pid, .pyro]), "Sending the rocket's settings to this board: PID gains, Pyro..."),
+            (.confirmingPyro, "Waiting for the flight computer to confirm: Pyro."),
+            (.failed("The reason."), "The reason."),
+        ]
+        for (state, text) in pending {
+            XCTAssertEqual(PreflightChecklist.autoStatus(
+                .settingsSynced, in: connectedCtx(syncState: state)), .pending(text))
+        }
         // A relay link can't sync — N/A, not pending-forever.
         XCTAssertEqual(PreflightChecklist.autoStatus(
             .settingsSynced, in: connectedCtx(isRelay: true, syncState: .idle)),

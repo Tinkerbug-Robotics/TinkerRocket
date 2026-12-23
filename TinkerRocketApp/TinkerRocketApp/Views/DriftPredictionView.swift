@@ -55,8 +55,7 @@ struct DriftPredictionView: View {
     /// The last rocket used here, else the active one, else the first.
     private var rocketId: UUID? {
         if let id = UUID(uuidString: savedRocketId), store.rocket(id) != nil { return id }
-        if let id = store.activeProfile?.rocketId, store.rocket(id) != nil { return id }
-        return store.rockets.first?.id
+        return store.activeRocket?.id ?? store.rockets.first?.id
     }
 
     private var rocket: Rocket { store.rocket(rocketId) ?? scratch }

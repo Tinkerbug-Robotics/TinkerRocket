@@ -2,8 +2,8 @@ package com.tinkerbug.tinkerrocket.session
 
 /**
  * #1629: what one flight computer holds for calibration, as last read from
- * the board itself — never from a rocket profile, which describes what the
- * app saved, not what the board flies with.  iOS twin: `BoardCalibration`
+ * the board itself — never from the app's record of it, which describes what
+ * the app saved, not what the board flies with.  iOS twin: `BoardCalibration`
  * (Models/BoardCalibration.swift); the two must say the same things.
  *
  * Each answer is null until the board has said it: "not read yet" must never

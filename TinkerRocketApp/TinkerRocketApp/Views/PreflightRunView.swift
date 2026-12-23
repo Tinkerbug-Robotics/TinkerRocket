@@ -2,8 +2,8 @@
 //  PreflightRunView.swift
 //  TinkerRocketApp
 //
-//  Run the active rocket's pre-flight checklist at the pad.  Manual steps
-//  are checked off by hand; auto steps render their live verified state
+//  Run the pre-flight checklist of the rocket on screen, at the pad.  Manual
+//  steps are checked off by hand; auto steps render their live verified state
 //  from telemetry / sync status and can't be tapped — the list only
 //  completes when the app has actually observed each condition.
 //
@@ -12,6 +12,29 @@
 //
 
 import SwiftUI
+
+private extension PreflightAutoContext {
+    /// What is known through `device`, the link on screen, whose rocket has the
+    /// settings of `profile`.
+    @MainActor
+    init(device: BLEDevice, profile: RocketProfile, syncer: ActiveRocketSyncer) {
+        self.init(isConnected: device.isConnected,
+                  hasTelemetry: device.hasReceivedTelemetry,
+                  isRelay: device.isBaseStation,
+                  telemetry: device.telemetry,
+                  syncState: syncer.state(of: device),
+                  profile: profile,
+                  guidance: device.features.finControl
+                      ? GuidanceStateCheck.evaluate(
+                          profile: profile, config: device.rocketConfig,
+                          isConnected: device.isConnected,
+                          isBaseStation: device.isBaseStation)
+                      : .notApplicable,
+                  cameraAvailable: device.features.camera,
+                  rocketConfigRead: !device.isBaseStation && device.rocketConfig != nil,
+                  loraRegion: device.isBaseStation ? nil : device.rocketConfig?.loraRegion)
+    }
+}
 
 struct PreflightRunView: View {
     @ObservedObject var device: BLEDevice
@@ -26,21 +49,16 @@ struct PreflightRunView: View {
     var body: some View {
         NavigationView {
             Group {
-                if let profile = profileStore.activeProfile {
+                if let profile {
                     checklist(for: profile)
+                } else if device.isBaseStation {
+                    noChecklist("No active rocket",
+                                "Pick one with the dashboard's rocket icon to run its checklist.")
+                } else if device.unitID.isEmpty {
+                    noChecklist(nil, ActiveRocketSyncer.readingText)
                 } else {
-                    VStack(spacing: 12) {
-                        Image(systemName: "checklist")
-                            .font(.largeTitle)
-                            .foregroundColor(.secondary)
-                        Text("No active rocket")
-                            .font(.headline)
-                        Text("Pick one with the dashboard's rocket icon to run its checklist.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding()
+                    noChecklist("Not in a rocket",
+                                "Choose the rocket this board flies in to run its checklist.")
                 }
             }
             .navigationTitle("Preflight")
@@ -49,18 +67,18 @@ struct PreflightRunView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
                 }
-                if let profile = profileStore.activeProfile {
+                if let profile {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Reset") { confirmReset = true }
-                            .disabled(preflight.config(for: profile.checklistKey)?.checked.isEmpty ?? true)
+                            .disabled(preflight.config(for: profile.id)?.checked.isEmpty ?? true)
                     }
                 }
             }
             .confirmationDialog("Reset checklist?", isPresented: $confirmReset,
                                 titleVisibility: .visible) {
                 Button("Uncheck All Steps", role: .destructive) {
-                    if let id = profileStore.activeProfile?.checklistKey {
-                        preflight.resetRun(for: id)
+                    if let profile {
+                        preflight.resetRun(for: profile.id)
                     }
                 }
             } message: {
@@ -69,13 +87,33 @@ struct PreflightRunView: View {
         }
     }
 
+    private var profile: RocketProfile? { profileStore.settings(onScreen: device) }
+
+    /// The page without a rocket to check, and why.
+    private func noChecklist(_ title: String?, _ reason: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "checklist")
+                .font(.largeTitle)
+                .foregroundColor(.secondary)
+            if let title {
+                Text(title)
+                    .font(.headline)
+            }
+            Text(reason)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding()
+    }
+
     // MARK: - Checklist body
 
     private func checklist(for profile: RocketProfile) -> some View {
-        let items = preflight.effectiveItems(for: profile.checklistKey)
-        let ctx = autoContext(profile: profile)
+        let items = preflight.effectiveItems(for: profile.id)
+        let ctx = PreflightAutoContext(device: device, profile: profile, syncer: syncer)
         let progress = PreflightChecklist.progress(items: items,
-                                                   config: preflight.config(for: profile.checklistKey),
+                                                   config: preflight.config(for: profile.id),
                                                    ctx: ctx)
         return List {
             Section {
@@ -136,9 +174,9 @@ struct PreflightRunView: View {
     }
 
     private func manualRow(_ item: PreflightItem, profile: RocketProfile) -> some View {
-        let checked = preflight.isChecked(item.id, for: profile.checklistKey)
+        let checked = preflight.isChecked(item.id, for: profile.id)
         return Button {
-            preflight.setChecked(item.id, checked: !checked, for: profile.checklistKey)
+            preflight.setChecked(item.id, checked: !checked, for: profile.id)
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: checked ? "checkmark.circle.fill" : "circle")
@@ -200,33 +238,15 @@ struct PreflightRunView: View {
             Image(systemName: "minus.circle").foregroundColor(.secondary)
         }
     }
-
-    private func autoContext(profile: RocketProfile) -> PreflightAutoContext {
-        PreflightAutoContext(isConnected: device.isConnected,
-                             hasTelemetry: device.hasReceivedTelemetry,
-                             isRelay: device.isBaseStation,
-                             telemetry: device.telemetry,
-                             syncState: syncer.syncState,
-                             profile: profile,
-                             guidance: device.features.finControl
-                                 ? GuidanceStateCheck.evaluate(
-                                     profile: profile, config: device.rocketConfig,
-                                     isConnected: device.isConnected,
-                                     isBaseStation: device.isBaseStation)
-                                 : .notApplicable,
-                             cameraAvailable: device.features.camera,
-                             rocketConfigRead: !device.isBaseStation && device.rocketConfig != nil,
-                             loraRegion: device.isBaseStation ? nil : device.rocketConfig?.loraRegion)
-    }
 }
 
 // MARK: - Dashboard advisory
 
 /// One quiet line below the rocket state banner: checklist progress for
-/// the active rocket, tap to open the run sheet.  Deliberately compact —
+/// the rocket on screen, tap to open the run sheet.  Deliberately compact —
 /// it must not add dashboard clutter, and it never recolors the state
 /// banner (design decision 2026-08-22: sensor-health owns that).
-/// Renders nothing when the active rocket has no checklist.
+/// Renders nothing when that rocket has no checklist.
 struct PreflightAdvisoryRow: View {
     @ObservedObject var device: BLEDevice
     @EnvironmentObject var preflight: PreflightStore
@@ -235,28 +255,12 @@ struct PreflightAdvisoryRow: View {
     let onTap: () -> Void
 
     var body: some View {
-        if let profile = profileStore.activeProfile {
-            let items = preflight.effectiveItems(for: profile.checklistKey)
+        if let profile = profileStore.settings(onScreen: device) {
+            let items = preflight.effectiveItems(for: profile.id)
             if !items.isEmpty {
-                let ctx = PreflightAutoContext(isConnected: device.isConnected,
-                                               hasTelemetry: device.hasReceivedTelemetry,
-                                               isRelay: device.isBaseStation,
-                                               telemetry: device.telemetry,
-                                               syncState: syncer.syncState,
-                                               profile: profile,
-                                               guidance: device.features.finControl
-                                                   ? GuidanceStateCheck.evaluate(
-                                                       profile: profile, config: device.rocketConfig,
-                                                       isConnected: device.isConnected,
-                                                       isBaseStation: device.isBaseStation)
-                                                   : .notApplicable,
-                                               cameraAvailable: device.features.camera,
-                                               rocketConfigRead: !device.isBaseStation
-                                                   && device.rocketConfig != nil,
-                                               loraRegion: device.isBaseStation
-                                                   ? nil : device.rocketConfig?.loraRegion)
+                let ctx = PreflightAutoContext(device: device, profile: profile, syncer: syncer)
                 let progress = PreflightChecklist.progress(items: items,
-                                                           config: preflight.config(for: profile.checklistKey),
+                                                           config: preflight.config(for: profile.id),
                                                            ctx: ctx)
                 Button(action: onTap) {
                     HStack(spacing: 6) {

@@ -22,8 +22,7 @@
 //  Older firmware ignores 75 and never sends 0xD0. BLEDevice.startPadCalibration
 //  then sends 21 after 3 s, and this screen runs the flow it always ran for
 //  21: a 12 s spinner and a gravity check from telemetry. Either way the 0xCB
-//  readback at the window's close is snapshotted into the active profile
-//  (#132), as it always was.
+//  readback at the window's close is saved in the app for this board (#132).
 //
 
 import SwiftUI
@@ -45,7 +44,7 @@ struct PadCalibrationView: View {
     /// Which start the timers belong to, so a stale one cannot end a newer one.
     @State private var startGeneration = 0
     /// Set when the user kicks off a cal so the next sensor-cal readback gets
-    /// snapshotted into the active profile (#132) — not arbitrary frames.
+    /// saved for this board (#132) — not arbitrary frames.
     @State private var pendingCalSnapshot = false
     @State private var showGravityWarning = false
     @State private var gravityMag: Float = 0.0
@@ -89,14 +88,13 @@ struct PadCalibrationView: View {
         } message: {
             Text("Low-g accelerometer reads \(UnitFormatter.acceleration(Double(gravityMag), system: unitSystem)), \(String(format: "%.1f", gravityError))% off gravity (\(UnitFormatter.acceleration(9.80665, system: unitSystem))). Consider running a bench calibration before flight.")
         }
-        // Snapshot the freshly-run sensor cal into the active profile (#132),
-        // tagged with this board's id so the syncer re-applies it on connect.
-        // The 0xCB frame comes at the window's close for 75 and 21 alike.
+        // Save the freshly-run sensor cal for this board (#132), so the syncer
+        // re-applies it on connect. The 0xCB frame comes at the window's close
+        // for 75 and 21 alike.
         .onChange(of: device.sensorCalStatus) { newStatus in
-            guard pendingCalSnapshot, let s = newStatus, s.valid,
-                  !device.unitID.isEmpty, let id = store.activeId else { return }
+            guard pendingCalSnapshot, let s = newStatus, s.valid, !device.unitID.isEmpty else { return }
             pendingCalSnapshot = false
-            store.update(id) { $0.sensorCal = SensorCalData(status: s, unitID: device.unitID) }
+            store.saveSensorCal(SensorCalData(status: s, unitID: device.unitID), for: device.unitID)
         }
         .onChange(of: device.padCalStatus) { newStatus in
             guard let s = newStatus else { return }

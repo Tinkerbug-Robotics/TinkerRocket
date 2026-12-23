@@ -7,12 +7,12 @@
 //  checked state of the current run (docs/plans/rockets-and-devices.md).
 //
 //  Persistence mirrors RocketProfileStore: JSON files under Application
-//  Support (PreflightChecklist/master.json + one <profile-uuid>.json per
+//  Support (PreflightChecklist/master.json + one <rocket-uuid>.json per
 //  configured rocket), so a corrupt file loses one rocket's diff, never
 //  the master or the set.  The directory is injectable for unit tests.
 //
-//  A config file whose profile was since deleted is inert (nothing lists
-//  it) — deleteConfig(_:) is called from the profile-delete UI, and any
+//  A config file whose rocket was since deleted is inert (nothing lists
+//  it) — deleteConfig(_:) is called from the rocket-delete UI, and any
 //  orphan that slips through is a few hundred bytes of harmless JSON.
 //
 
@@ -172,7 +172,7 @@ final class PreflightStore: ObservableObject {
         items.insert(contentsOf: moving, at: dest)
     }
 
-    /// Drop a rocket's whole config (called when its profile is deleted).
+    /// Drop a rocket's whole config (called when the rocket is deleted).
     func deleteConfig(for profileId: UUID) {
         guard configs[profileId] != nil else { return }
         configs.removeValue(forKey: profileId)

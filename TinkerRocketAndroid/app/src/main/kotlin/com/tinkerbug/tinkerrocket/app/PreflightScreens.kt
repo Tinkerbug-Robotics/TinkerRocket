@@ -80,8 +80,7 @@ fun PreflightMasterScreen(
 ) {
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
-    // Checklists are keyed by ROCKET id (docs/plans/rockets-and-devices.md);
-    // migrated rockets reuse their profile's id, so old configs carry over.
+    // Checklists are keyed by rocket id (docs/plans/rockets-and-devices.md).
     val rocketList by profiles.rockets.collectAsState()
 
     // A rocket's checklist is an internal sub-screen (the SavedFlights →
@@ -350,6 +349,18 @@ fun PreflightRocketConfigScreen(
 
 // ── Run screen (dashboard tool route "preflight") ───────────────────────
 
+/**
+ * The rocket whose checklist goes with the link on screen: the one its board
+ * flies in, or with a base station the active one.
+ */
+@Composable
+private fun rememberPreflightRocketId(session: DeviceSession, profiles: RocketProfileStore): java.util.UUID? {
+    val identity by session.identity.collectAsState()
+    val boards by profiles.boards.collectAsState()
+    val activeId by profiles.activeId.collectAsState()
+    return if (session.isBaseStation) activeId else boards[identity.unitId]?.rocketId
+}
+
 @Composable
 fun PreflightRunScreen(
     session: DeviceSession,
@@ -363,11 +374,11 @@ fun PreflightRunScreen(
     val configs by preflight.configs.collectAsState()
     val profileList by profiles.profiles.collectAsState()
     val rocketList by profiles.rockets.collectAsState()
-    val activeId by profiles.activeId.collectAsState()
-    // The active rocket's checklist; the board's settings set in it feeds
-    // the auto steps (pyro, guidance).
-    val profile = profileList.firstOrNull { it.id == activeId }
-    val rocket = profile?.rocketId?.let { rid -> rocketList.firstOrNull { it.id == rid } }
+    val identity by session.identity.collectAsState()
+    // The rocket's settings feed the auto steps (pyro, guidance).
+    val rocketId = rememberPreflightRocketId(session, profiles)
+    val profile = profileList.firstOrNull { it.id == rocketId }
+    val rocket = rocketList.firstOrNull { it.id == rocketId }
 
     var confirmReset by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
@@ -389,7 +400,12 @@ fun PreflightRunScreen(
 
         if (profile == null || rocket == null) {
             Text(
-                "No active rocket. Connect a board that's in a rocket to run its checklist.",
+                when {
+                    session.isBaseStation ->
+                        "No active rocket. Connect a board that's in a rocket to run its checklist."
+                    identity.unitId.isEmpty() -> ActiveRocketSyncer.SyncState.Reading.text.orEmpty()
+                    else -> "Not in a rocket. Choose the rocket this board flies in to run its checklist."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 16.dp),
             )
@@ -508,10 +524,10 @@ fun PreflightRunScreen(
 
 /**
  * One quiet line below the rocket state banner: checklist progress for the
- * active rocket, tap to open the run screen.  Deliberately compact — it
+ * rocket on screen, tap to open the run screen.  Deliberately compact — it
  * must not add dashboard clutter, and it never recolors the state banner
  * (design decision 2026-08-22: sensor health owns that).  Renders nothing
- * when the active rocket has no checklist.
+ * when that rocket has no checklist.
  */
 @Composable
 fun PreflightAdvisoryLine(
@@ -524,12 +540,10 @@ fun PreflightAdvisoryLine(
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
     val profileList by profiles.profiles.collectAsState()
-    val activeId by profiles.activeId.collectAsState()
-    val profile = profileList.firstOrNull { it.id == activeId } ?: return
-    // Keyed by the active rocket (docs/plans/rockets-and-devices.md).
-    val rocketId = profile.rocketId ?: return
+    val rocketId = rememberPreflightRocketId(session, profiles)
+    val profile = profileList.firstOrNull { it.id == rocketId } ?: return
 
-    val config = configs[rocketId]
+    val config = configs[profile.id]
     val items = PreflightChecklist.effectiveItems(master, config)
     if (items.isEmpty()) return
 
@@ -572,8 +586,7 @@ private fun preflightContext(
     val telemetry by session.telemetry.collectAsState()
     val connected by session.isConnected.collectAsState()
     val hasTelemetry by session.hasReceivedTelemetry.collectAsState()
-    val syncState = syncer?.syncState?.collectAsState()?.value
-        ?: ActiveRocketSyncer.SyncState.Idle
+    val syncState = syncer?.let { rememberSyncState(it, session) } ?: ActiveRocketSyncer.SyncState.Idle
     val features = rememberFeatures(session)
     val rocketConfig by session.rocketConfig.collectAsState()
     val direct = !session.isBaseStation

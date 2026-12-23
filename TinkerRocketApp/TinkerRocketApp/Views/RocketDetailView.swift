@@ -2,10 +2,10 @@
 //  RocketDetailView.swift
 //  TinkerRocketApp
 //
-//  A rocket's page: its own settings (name, notes, recovery, pre-flight
-//  checklist) and the boards flown in it, each with its own settings, all
-//  reachable with nothing connected. Design: docs/plans/rockets-and-devices.md.
-//  Android twin: RocketScreens.kt.
+//  A rocket's page: its name, notes, settings, recovery and pre-flight
+//  checklist, and the boards that fly in it, all reachable with nothing
+//  connected. Design: docs/plans/rockets-and-devices.md. Android twin:
+//  RocketScreens.kt.
 //
 
 import SwiftUI
@@ -36,15 +36,31 @@ enum RocketChoice: Hashable {
     }
 }
 
+extension BoardMove {
+    /// The move in a sentence, for the prompts that put a board in a rocket.
+    var text: String {
+        if sends.isEmpty { return "The board's settings, pyro channels included, are read into the rocket." }
+        let sent = "The rocket's settings are sent to the board: \(ConfigGroup.names(ConfigGroup.ordered(sends)))."
+        return reads.isEmpty ? sent : sent + " Anything not set on the rocket is read from the board."
+    }
+}
+
 /// The "Rocket" section: an existing rocket or a new one with a name.
 struct RocketChoiceSection: View {
     @Binding var choice: RocketChoice
     @Binding var newName: String
-    var footer: String = "The rocket this board flies in. Its settings are read from the board."
+    /// The board's family, which says what the choice sends to it.
+    let family: BoardFamily?
     @EnvironmentObject var store: RocketProfileStore
 
+    /// A new rocket has no settings yet: it only reads.
+    private var move: BoardMove {
+        guard case .existing(let id) = choice else { return BoardMove(owned: [], family: family) }
+        return BoardMove(owned: store.owned(by: id), family: family)
+    }
+
     var body: some View {
-        Section(header: Text("Rocket"), footer: Text(footer)) {
+        Section(header: Text("Rocket"), footer: Text("The rocket this board flies in. \(move.text)")) {
             Picker("Rocket", selection: $choice) {
                 if !store.rockets.isEmpty {
                     Text("Choose…").tag(RocketChoice.unchosen)
@@ -63,7 +79,7 @@ struct RocketChoiceSection: View {
 }
 
 /// For a connected, set-up board that is in no rocket (its rocket was
-/// deleted, or it was set up before rockets with no profile): pick one.
+/// deleted, or the app took the board out of it): pick one.
 struct WhichRocketSection: View {
     @ObservedObject var device: BLEDevice
     @EnvironmentObject var store: RocketProfileStore
@@ -78,7 +94,7 @@ struct WhichRocketSection: View {
                 Text("Nothing is read from or sent to this board until it is in a rocket.")
                     .font(.caption).foregroundColor(.secondary)
             }
-            RocketChoiceSection(choice: $choice, newName: $newName)
+            RocketChoiceSection(choice: $choice, newName: $newName, family: device.boardFamily)
             Section {
                 Button("Use This Rocket") {
                     choice.apply(unitID: device.unitID, newName: newName, store: store)
@@ -109,8 +125,7 @@ struct RocketDetailView: View {
 
     @State private var nameText = ""
     @State private var showAddBoard = false
-    @State private var editing: BoardSettingsTarget?
-    @State private var moveCandidate: String?
+    @State private var showSettings = false
     @State private var removeCandidate: String?
 
     private var rocket: Rocket? { store.rocket(rocketId) }
@@ -127,6 +142,14 @@ struct RocketDetailView: View {
                         set: { v in store.updateRocket(rocketId) { $0.notes = v } }),
                               axis: .vertical)
                         .lineLimit(1...4)
+                }
+
+                Section {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Label("Rocket Settings", systemImage: "gearshape")
+                    }
                 }
 
                 boardsSection
@@ -153,61 +176,32 @@ struct RocketDetailView: View {
             AddBoardSheet(rocketId: rocketId)
                 .environmentObject(fleet)
         }
-        .sheet(item: $editing) { target in
-            BoardSettingsHost(target: target)
+        .sheet(isPresented: $showSettings) {
+            RocketSettingsHost(rocketId: rocketId)
                 .environmentObject(fleet)
-        }
-        .confirmationDialog(moveTitle, isPresented: Binding(
-            get: { moveCandidate != nil }, set: { if !$0 { moveCandidate = nil } }),
-                            titleVisibility: .visible) {
-            if let unit = moveCandidate {
-                Button("Move Here") {
-                    store.moveBoard(unit, to: rocketId)
-                    moveCandidate = nil
-                }
-            }
-            Button("Cancel", role: .cancel) { moveCandidate = nil }
-        } message: {
-            Text(moveMessage)
         }
         .confirmationDialog("Remove this board from the rocket?", isPresented: Binding(
             get: { removeCandidate != nil }, set: { if !$0 { removeCandidate = nil } }),
                             titleVisibility: .visible) {
             if let unit = removeCandidate {
                 Button("Remove \(boardName(unit))", role: .destructive) {
-                    store.removeBoard(unit, from: rocketId)
+                    store.unassignBoard(unit)
                     removeCandidate = nil
                 }
             }
             Button("Cancel", role: .cancel) { removeCandidate = nil }
         } message: {
-            Text("Its settings in this rocket are deleted. The board stays in My Devices.")
+            Text("The board keeps the settings it has now, pyro channels included. No settings are read or sent "
+                 + "until it is in a rocket again. \(rocket?.name ?? "The rocket") keeps its settings.")
         }
     }
 
     // MARK: Boards
 
-    @ViewBuilder
     private var boardsSection: some View {
-        let boards = store.boardSettings(in: rocketId)
         Section(header: Text("Boards"),
-                footer: Text("A board flies with its settings from the last rocket it was in. Tap one to edit them, connected or not.")) {
-            ForEach(boards) { s in
-                if let unit = s.lastUsedUnitID {
-                    boardRow(s, unit: unit)
-                }
-            }
-            if let start = store.startingSettings(of: rocketId) {
-                Button {
-                    editing = BoardSettingsTarget(settingsID: start.id, unitID: nil)
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Starting settings").foregroundColor(.primary)
-                        Text("Used for the first board added to this rocket.")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
-                }
-            }
+                footer: Text("The boards that fly in this rocket. They have its settings.")) {
+            ForEach(store.boards(in: rocketId), id: \.self) { boardRow($0) }
             Button {
                 showAddBoard = true
             } label: {
@@ -216,71 +210,31 @@ struct RocketDetailView: View {
         }
     }
 
-    private func boardRow(_ s: RocketProfile, unit: String) -> some View {
-        let current = store.rocketOfBoard(unit)
-        let here = current == rocketId
-        let connected = fleet.connectedDevice(unitID: unit) != nil
-        let queued = ConfigGroup.parse(s.pendingGroups).count
+    private func boardRow(_ unit: String) -> some View {
+        let queued = store.owed(to: unit)
+            .intersection(ConfigGroup.applying(to: fleet.knownDevices.device(for: unit)?.boardFamily)).count
         return HStack(spacing: 12) {
-            Button {
-                editing = BoardSettingsTarget(settingsID: s.id, unitID: unit)
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "cpu")
-                        .foregroundColor(here ? .blue : .secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(boardName(unit)).foregroundColor(.primary)
-                            if connected {
-                                Circle().fill(Color.green).frame(width: 7, height: 7)
-                            }
-                        }
-                        if here {
-                            Text("Flying in this rocket").font(.caption).foregroundColor(.green)
-                        } else if let other = store.rocket(current) {
-                            Text("Now in \(other.name)").font(.caption).foregroundColor(.secondary)
-                        } else {
-                            Text("Not in a rocket").font(.caption).foregroundColor(.orange)
-                        }
-                        if queued > 0 {
-                            Text("\(queued) change\(queued == 1 ? "" : "s") queued")
-                                .font(.caption).foregroundColor(.orange)
-                        }
+            Image(systemName: "cpu")
+                .foregroundColor(.blue)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(boardName(unit)).foregroundColor(.primary)
+                    if fleet.connectedDevice(unitID: unit) != nil {
+                        Circle().fill(Color.green).frame(width: 7, height: 7)
                     }
-                    Spacer()
                 }
-                .contentShape(Rectangle())
+                if queued > 0 {
+                    Text("\(queued) change\(queued == 1 ? "" : "s") queued")
+                        .font(.caption).foregroundColor(.orange)
+                }
             }
-            .buttonStyle(.borderless)
-
-            if !here {
-                Button("Move Here") { moveCandidate = unit }
-                    .buttonStyle(.bordered)
-                    .font(.caption)
-            }
+            Spacer()
         }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) { removeCandidate = unit } label: {
                 Label("Remove", systemImage: "minus.circle")
             }
         }
-    }
-
-    private var moveTitle: String {
-        guard let unit = moveCandidate else { return "" }
-        return "Fly \(boardName(unit)) in \(rocket?.name ?? "this rocket")?"
-    }
-
-    private var moveMessage: String {
-        guard let unit = moveCandidate else { return "" }
-        let readBefore = store.settings(rocketId: rocketId, unitID: unit)?.boardReadAt != nil
-        let connected = fleet.connectedDevice(unitID: unit) != nil
-        if !readBefore {
-            return "Its settings in this rocket are read from the board \(connected ? "now" : "when it next connects")."
-        }
-        return connected
-            ? "Its settings in this rocket, pyro channels included, are sent to the board now."
-            : "Its settings in this rocket, pyro channels included, are sent to the board when it next connects."
     }
 
     private func boardName(_ unit: String) -> String {
@@ -300,48 +254,31 @@ struct RocketDetailView: View {
     }
 }
 
-/// A board's settings in a rocket, opened from the rocket page.
-struct BoardSettingsTarget: Identifiable {
-    let settingsID: UUID
-    /// nil for the rocket's starting settings.
-    let unitID: String?
-    var id: UUID { settingsID }
-}
-
-/// Opens the settings screen live when that board is connected and flying in
-/// this rocket, otherwise offline on a stand-in device that is never connected.
-struct BoardSettingsHost: View {
-    let target: BoardSettingsTarget
-    @EnvironmentObject var fleet: BLEFleet
-    @EnvironmentObject var store: RocketProfileStore
+/// A rocket's settings, opened from its page: the settings screen on a stand-in
+/// device that is never connected, so it edits the rocket whatever is.
+struct RocketSettingsHost: View {
+    let rocketId: UUID
     /// A rocket-type name, so the screen lays out a flight computer's settings.
     @StateObject private var standIn = BLEDevice(peripheral: nil, name: "TR-R-Offline")
 
     var body: some View {
-        if let unit = target.unitID, let live = fleet.connectedDevice(unitID: unit),
-           store.activeId == target.settingsID {
-            SettingsView(device: live)
-        } else {
-            SettingsView(device: standIn, settingsID: target.settingsID)
-        }
+        SettingsView(device: standIn, rocketId: rocketId)
     }
 }
 
-/// Add a set-up flight computer to a rocket. A board in no rocket starts
-/// flying in this one; a board already in another rocket stays there until
-/// it is moved here from the rocket page.
+/// Put a set-up flight computer in a rocket, out of the one it is in.
 struct AddBoardSheet: View {
     let rocketId: UUID
     @EnvironmentObject var fleet: BLEFleet
     @EnvironmentObject var store: RocketProfileStore
     @Environment(\.dismiss) var dismiss
+    @State private var candidate: KnownDevice?
 
     var body: some View {
         NavigationStack {
             List {
                 let candidates = fleet.knownDevices.devices.filter {
-                    $0.provisioned && $0.deviceType == .rocket
-                        && store.settings(rocketId: rocketId, unitID: $0.unitID) == nil
+                    $0.provisioned && $0.deviceType == .rocket && store.rocketOfBoard($0.unitID) != rocketId
                 }
                 if candidates.isEmpty {
                     Text("Every flight computer in My Devices is already in this rocket. Set up a new board to add it.")
@@ -349,12 +286,7 @@ struct AddBoardSheet: View {
                 }
                 ForEach(candidates) { rec in
                     Button {
-                        if store.rocketOfBoard(rec.unitID) == nil {
-                            store.moveBoard(rec.unitID, to: rocketId)
-                        } else {
-                            store.addBoard(rec.unitID, to: rocketId)
-                        }
-                        dismiss()
+                        candidate = rec
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(rec.effectiveName).foregroundColor(.primary)
@@ -371,6 +303,22 @@ struct AddBoardSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+            .confirmationDialog(
+                "Fly \(candidate?.effectiveName ?? "this board") in \(store.rocket(rocketId)?.name ?? "this rocket")?",
+                isPresented: Binding(get: { candidate != nil }, set: { if !$0 { candidate = nil } }),
+                titleVisibility: .visible
+            ) {
+                if let rec = candidate {
+                    Button("Move Here") {
+                        store.moveBoard(rec.unitID, to: rocketId)
+                        candidate = nil
+                        dismiss()
+                    }
+                }
+                Button("Cancel", role: .cancel) { candidate = nil }
+            } message: {
+                Text(BoardMove(owned: store.owned(by: rocketId), family: candidate?.boardFamily).text)
             }
         }
     }

@@ -4,9 +4,9 @@ import XCTest
 
 /// Settings follows the fleet's live BLEDevice through a reconnect
 /// (DashboardSheetLiveDeviceTests), and its Form picks a different layout from
-/// device state: base station, no rocket profile, rocket off, flight computer
-/// not running, flight computer running. So a reconnect, or the flight
-/// computer rebooting, changes the layout under a screen pushed from it, and
+/// device state: base station, board in no rocket, not read yet, rocket off,
+/// flight computer not running, flight computer running. So a reconnect, or the
+/// flight computer rebooting, changes the layout under a screen pushed from it, and
 /// the firmware screen always meets one of them, because every flash ends in a
 /// reboot. Its row sits in a different branch of the Form in each layout, and a
 /// destination NavigationLink whose row moves is popped: the update would
@@ -56,9 +56,40 @@ final class SettingsNavigationTests: XCTestCase {
 
     /// A telemetry frame; fs bit 0x10 is the FC power rail (pwr_pin_on).
     private func feed(_ device: BLEDevice, railOn: Bool, state: String = "READY") {
-        device.parseTelemetryData("""
+        device.receive("""
             {"st":"\(state)","fs":\(railOn ? 16 : 0)}
-            """.data(using: .utf8)!)
+            """)
+    }
+
+    /// Board BOARD1 reports its settings and says who it is, as at every
+    /// connect with its flight computer running: it is matched to its rocket
+    /// then, and Settings shows the rocket's settings.
+    private func report(_ device: BLEDevice) {
+        device.receive(report: "config")
+        device.receive(report: "config_pyro")
+        device.receive(report: "config_identity", ["uid": "BOARD1"])
+    }
+
+    /// Rocket Atlas with board BOARD1 in it.
+    private func makeStoreWithBoard() -> RocketProfileStore {
+        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
+        store.moveBoard("BOARD1", to: store.addRocket(name: "Atlas").id)
+        return store
+    }
+
+    /// Settings over BOARD1, connected, running and matched to Atlas.
+    private func hostSettings(of board: BLEDevice, _ fleet: BLEFleet, _ store: RocketProfileStore,
+                              _ syncer: ActiveRocketSyncer) async -> UIViewController {
+        connect(board, to: fleet)
+        syncer.attach(device: board, store: store)
+        feed(board, railOn: true)
+        report(board)
+        await settle(0.1)
+        XCTAssertTrue(syncer.isMatched(board))
+        return await host(SettingsView(device: board)
+            .environmentObject(fleet)
+            .environmentObject(store)
+            .environmentObject(syncer))
     }
 
     // MARK: - Tests
@@ -67,7 +98,7 @@ final class SettingsNavigationTests: XCTestCase {
     /// from the peripheral's cached name, which iOS can lose across a flash:
     /// "Unknown", so `.unknown` until the identity readback lands. Settings
     /// reads it as not a base station and swaps the base-station layout for
-    /// the no-profile one, then back when the readback says "B".
+    /// the "not read yet" one, then back when the readback says "B".
     func testABaseStationReboot_keepsTheFirmwareScreenUp() async throws {
         let fleet = BLEFleet()
         let store = RocketProfileStore(directory: tempDir, defaults: defaults)
@@ -101,24 +132,19 @@ final class SettingsNavigationTests: XCTestCase {
         XCTAssertEqual(pushedTitle(root), "Firmware update")
     }
 
-    /// An out-computer flash on a rocket with a profile. The OC reboots and the
+    /// An out-computer flash on a board in a rocket. The OC reboots and the
     /// rebuilt BLEDevice's first frame reports the flight computer's rail off,
     /// which swaps the rocket's tabbed layout for the rocket-off one (the
     /// firmware row moves from the General tab to the top level), then back
-    /// when the rail comes on.
+    /// when the rail comes on and the board has been read. (It came back with
+    /// the rail; now the settings are not shown as the board's before that.)
     func testAnOutComputerReboot_keepsTheFirmwareScreenUp() async throws {
         let fleet = BLEFleet()
-        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        store.setActive(store.add(name: "Atlas").id)
+        let store = makeStoreWithBoard()
+        let syncer = ActiveRocketSyncer()
         let link = UUID()
         let opened = LinkedDevice(link)
-        connect(opened, to: fleet)
-        feed(opened, railOn: true)
-
-        let root = await host(SettingsView(device: opened)
-            .environmentObject(fleet)
-            .environmentObject(store)
-            .environmentObject(ActiveRocketSyncer()))
+        let root = await hostSettings(of: opened, fleet, store, syncer)
         // The General tab: the tab picker, the sync section, Rocket, Recovery, Calibration, IMU
         // Mounting, IMU Logging Rate, GNSS Logging, GNSS Antenna Offset, Radio,
         // Network (after the region, hidden here with no "lrg" readback),
@@ -128,6 +154,7 @@ final class SettingsNavigationTests: XCTestCase {
         drop(opened, from: fleet)
         let rebuilt = LinkedDevice(link)
         connect(rebuilt, to: fleet)
+        syncer.attach(device: rebuilt, store: store)   // the dashboard's part
         feed(rebuilt, railOn: false)
         await settle()
         XCTAssertEqual(pushedTitle(root), "Firmware update",
@@ -135,6 +162,11 @@ final class SettingsNavigationTests: XCTestCase {
 
         feed(rebuilt, railOn: true)
         await settle()
+        XCTAssertEqual(pushedTitle(root), "Firmware update", "The board is being read again")
+
+        report(rebuilt)
+        await settle()
+        XCTAssertTrue(syncer.isMatched(rebuilt))
         XCTAssertEqual(pushedTitle(root), "Firmware update")
     }
 
@@ -145,16 +177,9 @@ final class SettingsNavigationTests: XCTestCase {
     /// then back once the FC runs.
     func testAFlightComputerReboot_keepsTheFirmwareScreenUp() async throws {
         let fleet = BLEFleet()
-        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        store.setActive(store.add(name: "Atlas").id)
         let oc = LinkedDevice(UUID())
-        connect(oc, to: fleet)
-        feed(oc, railOn: true)
-
-        let root = await host(SettingsView(device: oc)
-            .environmentObject(fleet)
-            .environmentObject(store)
-            .environmentObject(ActiveRocketSyncer()))
+        let syncer = ActiveRocketSyncer(), store = makeStoreWithBoard()
+        let root = await hostSettings(of: oc, fleet, store, syncer)
         // The General tab, as above: Firmware follows Radio and Network.
         try await open(row: IndexPath(item: 1, section: 11), expecting: "Firmware update", in: root)
 
@@ -195,16 +220,8 @@ final class SettingsNavigationTests: XCTestCase {
     /// NavigationStack. They must still open.
     func testTheDestinationLinksStillOpen() async throws {
         let fleet = BLEFleet()
-        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        store.setActive(store.add(name: "Atlas").id)
-        let rocket = LinkedDevice(UUID())
-        connect(rocket, to: fleet)
-        feed(rocket, railOn: true)
-
-        let root = await host(SettingsView(device: rocket)
-            .environmentObject(fleet)
-            .environmentObject(store)
-            .environmentObject(ActiveRocketSyncer()))
+        let syncer = ActiveRocketSyncer(), store = makeStoreWithBoard()
+        let root = await hostSettings(of: LinkedDevice(UUID()), fleet, store, syncer)
         // Calibration (after the sync section, Rocket and Recovery): the board's four status rows
         // (#1629), each the link to its calibration. Gyro is the third.
         try await open(row: IndexPath(item: 2, section: 4), expecting: "Gyro Calibration", in: root)
@@ -214,16 +231,8 @@ final class SettingsNavigationTests: XCTestCase {
     /// Accelerometer status row, for a rocket that is connected and powered.
     func testTheAccelerometerCalibrationOpens() async throws {
         let fleet = BLEFleet()
-        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        store.setActive(store.add(name: "Atlas").id)
-        let rocket = LinkedDevice(UUID())
-        connect(rocket, to: fleet)
-        feed(rocket, railOn: true)
-
-        let root = await host(SettingsView(device: rocket)
-            .environmentObject(fleet)
-            .environmentObject(store)
-            .environmentObject(ActiveRocketSyncer()))
+        let syncer = ActiveRocketSyncer(), store = makeStoreWithBoard()
+        let root = await hostSettings(of: LinkedDevice(UUID()), fleet, store, syncer)
         // Calibration: the board's status rows (#1629), each a link;
         // Accelerometer is the second.
         try await open(row: IndexPath(item: 1, section: 4), expecting: "Accelerometer Calibration", in: root)
@@ -235,16 +244,8 @@ final class SettingsNavigationTests: XCTestCase {
     func testTheMagnetometerAndHighGRowsOpen() async throws {
         for (item, title) in [(0, "Mag Calibration"), (3, "Accelerometer Calibration")] {
             let fleet = BLEFleet()
-            let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-            store.setActive(store.add(name: "Atlas").id)
-            let rocket = LinkedDevice(UUID())
-            connect(rocket, to: fleet)
-            feed(rocket, railOn: true)
-
-            let root = await host(SettingsView(device: rocket)
-                .environmentObject(fleet)
-                .environmentObject(store)
-                .environmentObject(ActiveRocketSyncer()))
+            let syncer = ActiveRocketSyncer(), store = makeStoreWithBoard()
+            let root = await hostSettings(of: LinkedDevice(UUID()), fleet, store, syncer)
             try await open(row: IndexPath(item: item, section: 4), expecting: title, in: root)
         }
     }

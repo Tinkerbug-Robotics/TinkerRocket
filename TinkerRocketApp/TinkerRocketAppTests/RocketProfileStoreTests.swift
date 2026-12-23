@@ -2,27 +2,31 @@
 //  RocketProfileStoreTests.swift
 //  TinkerRocketAppTests
 //
-//  CRUD, persistence, legacy migration, and Codable round-trip for the
-//  per-rocket profile store (issue #132).
+//  The store of the rockets, their settings and their boards (issue #132;
+//  docs/plans/rockets-and-devices.md): rockets and persistence, what an edit
+//  and a board's report leave each board owed, moves, calibrations, the active
+//  rocket, corrupt files, the settings of the builds before #132, and the
+//  settings file. The stores of the builds in between: OlderStoreTests.
 //
 
 import XCTest
 @testable import TinkerRocketApp
 
+@MainActor
 final class RocketProfileStoreTests: XCTestCase {
 
     private var tempDir: URL!
     private var suiteName: String!
     private var defaults: UserDefaults!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("ProfileTests-\(UUID().uuidString)", isDirectory: true)
         suiteName = "ProfileTests-\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         try? FileManager.default.removeItem(at: tempDir)
         defaults.removePersistentDomain(forName: suiteName)
     }
@@ -31,213 +35,712 @@ final class RocketProfileStoreTests: XCTestCase {
         RocketProfileStore(directory: tempDir, defaults: defaults)
     }
 
-    // MARK: - CRUD
+    /// Every file of the store, by its path in it.
+    private func files() throws -> [String: Data] { try filesOnDisk(in: tempDir) }
 
-    func testAddCreatesProfileAndPersists() {
+    private func settingsFile(_ id: UUID) -> URL {
+        tempDir.appendingPathComponent("RocketSettings/\(id.uuidString).json")
+    }
+
+    // MARK: - Rockets
+
+    func testAddCreatesARocketWithItsSettingsAndPersists() {
         let store = makeStore()
         XCTAssertTrue(store.profiles.isEmpty)
 
-        let p = store.add(name: "Big Bertha")
+        let r = store.addRocket(name: "Big Bertha")
         XCTAssertEqual(store.profiles.count, 1)
-        XCTAssertEqual(p.name, "Big Bertha")
-        // add() must not auto-activate.
+        XCTAssertEqual(r.name, "Big Bertha")
+        // Adding must not auto-activate.
         XCTAssertNil(store.activeId)
+        // Factory defaults, with a file from the start, and nothing in them is
+        // the rocket's own yet.
+        XCTAssertEqual(store.settings(of: r.id)?.name, "Big Bertha")
+        XCTAssertEqual(store.owned(by: r.id), [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: settingsFile(r.id).path))
 
         // A fresh store over the same dir reloads it.
         let reloaded = makeStore()
         XCTAssertEqual(reloaded.profiles.count, 1)
         XCTAssertEqual(reloaded.profiles.first?.name, "Big Bertha")
+        XCTAssertEqual(reloaded.rockets, store.rockets)
+        XCTAssertEqual(reloaded.profiles, store.profiles)
     }
 
     func testAddDedupesNames() {
         let store = makeStore()
-        store.add(name: "Arcas")
-        store.add(name: "Arcas")
-        store.add(name: "Arcas")
+        store.addRocket(name: "Arcas")
+        store.addRocket(name: "Arcas")
+        store.addRocket(name: "Arcas")
         let names = store.profiles.map { $0.name }.sorted()
         XCTAssertEqual(names, ["Arcas", "Arcas 2", "Arcas 3"])
     }
 
-    func testDuplicateDropsMagCalAndRenames() {
+    /// The calibrations are not in a rocket's settings any more, but the board
+    /// they are kept with stays behind all the same.
+    func testDuplicateDropsMagCalAndRenames() throws {
         let store = makeStore()
-        let src = store.add(name: "Source")
-        store.update(src.id) {
-            $0.pidKp = 0.42
-            $0.magCal = MagCalData(offsetX: 1, offsetY: 2, offsetZ: 3,
-                                   fieldR_uT: 48, residualUT: 2,
-                                   calibratedOnUnitID: "ABC123",
-                                   calibratedAt: Date())
-            $0.sensorCal = SensorCalData(gyroX: 4, gyroY: 5, gyroZ: 6,
-                                         hgX: 0.1, hgY: 0.2, hgZ: 0.3,
-                                         calibratedOnUnitID: "ABC123",
-                                         calibratedAt: Date())
-        }
+        let src = store.addRocket(name: "Source")
+        store.edit(src.id) { $0.pidKp = 0.42 }
+        store.updateRocket(src.id) { $0.notes = "54 mm"; $0.apogeeAglFt = 4000 }
+        store.moveBoard("ABC123", to: src.id)
+        store.saveMagCal(magCal(on: "ABC123"), for: "ABC123")
+        store.saveSensorCal(sensorCal(on: "ABC123"), for: "ABC123")
 
-        let copy = store.duplicate(src.id)
-        XCTAssertNotNil(copy)
-        XCTAssertEqual(copy?.name, "Source copy")
-        XCTAssertEqual(copy?.pidKp, 0.42)          // tuning copied
-        XCTAssertNil(copy?.magCal)                  // cal NOT copied (board-specific)
-        XCTAssertNil(copy?.sensorCal)               // sensor cal NOT copied either
-        XCTAssertNil(copy?.lastUsedUnitID)
-        XCTAssertNotEqual(copy?.id, src.id)
+        let copy = try XCTUnwrap(store.duplicateRocket(src.id))
+        XCTAssertEqual(copy.name, "Source copy")
+        XCTAssertEqual(copy.notes, "54 mm")
+        XCTAssertEqual(copy.apogeeAglFt, 4000)
+        for s in [store, makeStore()] {
+            XCTAssertEqual(s.settings(of: copy.id)?.pidKp, 0.42)       // tuning copied
+            XCTAssertEqual(s.settings(of: copy.id)?.name, "Source copy")
+            XCTAssertEqual(s.owned(by: copy.id), [.pid])
+            XCTAssertEqual(s.boards(in: copy.id), [])                  // and no board
+            XCTAssertEqual(s.boards(in: src.id), ["ABC123"])
+        }
+        XCTAssertNotEqual(copy.id, src.id)
         XCTAssertEqual(store.profiles.count, 2)
+        // Its own from now on.
+        store.edit(copy.id) { $0.pidKp = 0.1 }
+        XCTAssertEqual(store.settings(of: src.id)?.pidKp, 0.42)
     }
 
     func testRenamePersists() {
         let store = makeStore()
-        let p = store.add(name: "Old")
-        store.rename(p.id, to: "New")
+        let r = store.addRocket(name: "Old")
+        store.renameRocket(r.id, to: "New")
         XCTAssertEqual(store.profiles.first?.name, "New")
         XCTAssertEqual(makeStore().profiles.first?.name, "New")
+        store.renameRocket(r.id, to: "  ")
+        XCTAssertEqual(store.rocket(r.id)?.name, "New")
     }
 
     func testDeleteRemovesFileAndClearsActive() {
         let store = makeStore()
-        let a = store.add(name: "A")
+        let a = store.addRocket(name: "A")
         store.setActive(a.id)
         XCTAssertEqual(store.activeId, a.id)
 
-        store.delete(a.id)
+        store.deleteRocket(a.id)
         XCTAssertTrue(store.profiles.isEmpty)
         XCTAssertNil(store.activeId)
-        // The on-disk file is gone too.
+        // The on-disk files are gone too.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: settingsFile(a.id).path))
+        XCTAssertTrue(makeStore().rockets.isEmpty)
         XCTAssertTrue(makeStore().profiles.isEmpty)
+        XCTAssertNil(makeStore().activeId)
     }
 
-    func testDeleteActiveFallsBackToAnotherProfile() {
+    // MARK: - #1043: deleting is not choosing another
+
+    /// Deleting the active one made another active, which a connected board
+    /// was then sent: a swipe at the pad sent another airframe's PYRO TRIGGER
+    /// MODES to the rocket. The successor was marked as a fallback for the
+    /// syncer. There is none to mark any more: no rocket is active then, and
+    /// a change of the active rocket sends nothing.
+    func testDeletingTheActiveRocketMakesNoOtherActive() {
         let store = makeStore()
-        let a = store.add(name: "A")
-        let b = store.add(name: "B")
+        let a = store.addRocket(name: "A")
+        let b = store.addRocket(name: "B")
         store.setActive(a.id)
-        store.delete(a.id)
-        // Active falls back to a remaining profile rather than going nil.
-        XCTAssertEqual(store.activeId, b.id)
-    }
 
-    // MARK: - #1043: the delete fallback is not a user choice
-
-    /// `delete(_:)` keeps moving `activeId` to a survivor, but it now says so.
-    /// `ActiveRocketSyncer` treats any `activeId` change as the explicit "make
-    /// this rocket fly these settings" act and pushes 13 config frames plus
-    /// calibration to a connected board — so without this marker, a swipe at
-    /// the pad sent another airframe's PYRO TRIGGER MODES to the rocket and
-    /// rebound the board to it.
-    func testDeletingTheActiveProfileMarksTheFallback() {
-        let store = makeStore()
-        let a = store.add(name: "A")
-        let b = store.add(name: "B")
-        store.setActive(a.id)
-        XCTAssertNil(store.deleteFallbackActiveId)
-
-        store.delete(a.id)
-        XCTAssertEqual(store.activeId, b.id)
-        XCTAssertEqual(store.deleteFallbackActiveId, b.id,
-                       "the successor must be flagged as a fallback, not a user choice")
-    }
-
-    /// Deleting a profile that is NOT active changes nothing about the active
-    /// one, so there is no fallback to mark.
-    func testDeletingAnInactiveProfileMarksNothing() {
-        let store = makeStore()
-        let a = store.add(name: "A")
-        let b = store.add(name: "B")
-        store.setActive(a.id)
-        store.delete(b.id)
-        XCTAssertEqual(store.activeId, a.id)
-        XCTAssertNil(store.deleteFallbackActiveId)
-    }
-
-    /// Deleting the last profile leaves no successor — iOS then hits the same
-    /// no-profile guard as Android and pushes nothing, which is why the
-    /// divergence only ever appeared when a profile survived.
-    func testDeletingTheLastProfileLeavesNoFallback() {
-        let store = makeStore()
-        let a = store.add(name: "A")
-        store.setActive(a.id)
-        store.delete(a.id)
+        store.deleteRocket(a.id)
         XCTAssertNil(store.activeId)
-        XCTAssertNil(store.deleteFallbackActiveId)
+        XCTAssertNil(makeStore().activeId)
+        XCTAssertNotNil(store.settings(of: b.id))
     }
 
-    /// An explicit pick IS a user choice, and must clear a stale marker so the
-    /// next switch pushes normally.
-    func testExplicitSetActiveClearsTheFallbackMarker() {
+    /// Deleting a rocket that is NOT active changes nothing about the active
+    /// one.
+    func testDeletingAnInactiveRocketKeepsTheActiveOne() {
         let store = makeStore()
-        let a = store.add(name: "A")
-        let b = store.add(name: "B")
-        let c = store.add(name: "C")
+        let a = store.addRocket(name: "A")
+        let b = store.addRocket(name: "B")
         store.setActive(a.id)
-        store.delete(a.id)
-        XCTAssertNotNil(store.deleteFallbackActiveId)
-
-        store.setActive(c.id)
-        XCTAssertNil(store.deleteFallbackActiveId,
-                     "picking a profile by hand must not be mistaken for a delete fallback")
-        XCTAssertEqual(store.activeId, c.id)
-        _ = b
+        store.deleteRocket(b.id)
+        XCTAssertEqual(store.activeId, a.id)
+        XCTAssertEqual(makeStore().activeId, a.id)
     }
 
-    /// The marker is consumed once; a second read must not suppress a real
-    /// later switch.
-    func testClearingTheMarkerIsIdempotent() {
-        let store = makeStore()
-        let a = store.add(name: "A")
-        _ = store.add(name: "B")
-        store.setActive(a.id)
-        store.delete(a.id)
-        store.clearDeleteFallbackMarker()
-        XCTAssertNil(store.deleteFallbackActiveId)
-        store.clearDeleteFallbackMarker()
-        XCTAssertNil(store.deleteFallbackActiveId)
-    }
+    // MARK: - The active rocket
 
     func testSetActivePersistsAcrossReload() {
         let store = makeStore()
-        store.add(name: "A")
-        let b = store.add(name: "B")
+        store.addRocket(name: "A")
+        let b = store.addRocket(name: "B")
         store.setActive(b.id)
 
         let reloaded = makeStore()
         XCTAssertEqual(reloaded.activeId, b.id)
         XCTAssertEqual(reloaded.activeProfile?.name, "B")
+        XCTAssertEqual(reloaded.activeRocket, b)
+    }
+
+    /// Suspended while a board in no rocket is connected: the choice is only
+    /// put aside, also when the app is closed meanwhile.
+    func testASuspendedActiveRocketComesBack() {
+        let store = makeStore()
+        let r = store.addRocket(name: "A").id
+        store.setActive(r)
+        store.suspendActive()
+        XCTAssertNil(store.activeId)
+        XCTAssertNil(store.activeProfile)
+        XCTAssertNil(store.activeRocket)
+        XCTAssertEqual(makeStore().activeId, r)
+        store.restoreActive()
+        XCTAssertEqual(store.activeId, r)
+
+        store.suspendActive()
+        store.deleteRocket(r)
+        store.restoreActive()
+        XCTAssertNil(store.activeId, "deleted meanwhile")
+        XCTAssertNil(makeStore().activeId)
+    }
+
+    func testDanglingActiveIdReconciled() {
+        let store = makeStore()
+        let a = store.addRocket(name: "A")
+        store.setActive(a.id)
+        store.deleteRocket(a.id)
+        // Manually point active at a now-nonexistent id, then reload.
+        defaults.set(UUID().uuidString, forKey: "activeRocketId")
+        let reloaded = makeStore()
+        XCTAssertNil(reloaded.activeId)
+    }
+
+    // MARK: - Edits
+
+    /// A rocket with boards A and B in it, and another rocket with board C.
+    private func storeWithBoards() -> (store: RocketProfileStore, rocket: UUID) {
+        let store = makeStore()
+        let id = store.addRocket(name: "R").id
+        store.moveBoard("A", to: id)
+        store.moveBoard("B", to: id)
+        store.moveBoard("C", to: store.addRocket(name: "S").id)
+        return (store, id)
     }
 
     func testUpdateBumpsTimestamp() {
         let store = makeStore()
-        let p = store.add(name: "A")
-        let before = p.updatedAt
+        let r = store.addRocket(name: "A")
+        let before = store.settings(of: r.id)!.updatedAt
         // Ensure a measurable delta.
         Thread.sleep(forTimeInterval: 0.01)
-        store.update(p.id) { $0.cameraType = 1 }
+        store.edit(r.id) { $0.cameraType = 1 }
         let after = store.profiles.first!.updatedAt
         XCTAssertGreaterThan(after, before)
         XCTAssertEqual(store.profiles.first?.cameraType, 1)
+    }
+
+    func testAnEditOwnsAndOwesExactlyTheGroupsItChanges() {
+        let (store, id) = storeWithBoards()
+        store.edit(id) { $0.pidKp = 0.5; $0.pyro2Enabled = true }
+        XCTAssertEqual(store.owned(by: id), [.pid, .pyro])
+        XCTAssertEqual(store.owed(to: "A"), [.pid, .pyro])
+        XCTAssertEqual(store.owed(to: "B"), [.pid, .pyro])
+        XCTAssertEqual(store.owed(to: "C"), [], "in another rocket")
+
+        store.delivered([.pid, .pyro], to: "A")
+        store.edit(id) { $0.pidKi = 0.1 }
+        XCTAssertEqual(store.owned(by: id), [.pid, .pyro], "what is owned only grows")
+        XCTAssertEqual(store.owed(to: "A"), [.pid])
+        XCTAssertEqual(store.owed(to: "B"), [.pid, .pyro], "still owed what it has not confirmed")
+
+        let reloaded = makeStore()
+        XCTAssertEqual(reloaded.profiles, store.profiles)
+        XCTAssertEqual(reloaded.boards, store.boards)
+    }
+
+    func testAnEditThatChangesNothingWritesNothing() throws {
+        let (store, id) = storeWithBoards()
+        store.edit(id) { $0.rollWaypoints = [RollWaypoint(timeSeconds: 1, angleDeg: 90)] }
+        store.delivered([.rollProfile], to: "A")
+        let before = try files()
+
+        store.edit(id) { $0.pidKp = 0.12 }   // as it was
+        // The editor gives a waypoint a new id, and `mode` is not a setting.
+        store.edit(id) { $0.rollWaypoints = [RollWaypoint(timeSeconds: 1, angleDeg: 90, mode: .nullRate)] }
+        // Not the rocket's name and recovery: those are `updateRocket`'s.
+        store.edit(id) { $0.name = "Other"; $0.mainRateFps = 99; $0.notes = "x"; $0.ownedGroups = [.pyro] }
+
+        XCTAssertEqual(try files(), before)
+        XCTAssertEqual(store.owned(by: id), [.rollProfile])
+        XCTAssertEqual(store.owed(to: "A"), [])
+        XCTAssertEqual(store.settings(of: id)?.name, "R")
+        XCTAssertEqual(store.settings(of: id)?.mainRateFps, 12)
+    }
+
+    /// The pyro channels confirmed as they are shown: owned and owed though no
+    /// value changed.
+    func testAGroupConfirmedAsShownIsOwnedAndOwed() {
+        let (store, id) = storeWithBoards()
+        store.edit(id, own: [.pyro]) { _ in }
+        XCTAssertEqual(store.owned(by: id), [.pyro])
+        XCTAssertEqual(store.owed(to: "A"), [.pyro])
+        XCTAssertEqual(store.owed(to: "B"), [.pyro])
+
+        store.delivered([.pyro], to: "A")
+        store.edit(id, own: [.pyro]) { _ in }
+        XCTAssertEqual(store.owed(to: "A"), [], "it was the rocket's already")
+    }
+
+    /// NaN cannot be written to a file: after a restart the app would not know
+    /// what a board was sent.
+    func testANumberNoFileCanHoldIsNotTaken() throws {
+        let (store, id) = storeWithBoards()
+        let before = try files()
+        store.edit(id) { $0.pidKp = .nan; $0.cameraType = 1 }
+        XCTAssertEqual(store.settings(of: id)?.pidKp, 0.12)
+        XCTAssertEqual(store.owned(by: id), [])
+        XCTAssertEqual(store.owed(to: "A"), [])
+        XCTAssertEqual(try files(), before)
+    }
+
+    // MARK: - What a board reported
+
+    func testWhatABoardReportedIsOwedToTheOthersOnly() throws {
+        let (store, id) = storeWithBoards()
+        var read = try XCTUnwrap(store.settings(of: id))
+        read.pidKp = 0.5
+        read.cameraType = 1
+        read.servoHz = 50
+        // PID changed. The IMU rate is as it was, but now the board vouches for
+        // it. The camera is not vouched for: shown, not owned. The servo group
+        // is not one the caller says changed.
+        store.take(read, changed: [.pid, .camera], vouched: [.pid, .imuRate], from: "A")
+        XCTAssertEqual(store.settings(of: id)?.pidKp, 0.5)
+        XCTAssertEqual(store.settings(of: id)?.cameraType, 1)
+        XCTAssertEqual(store.settings(of: id)?.servoHz, 333)
+        XCTAssertEqual(store.owned(by: id), [.pid, .imuRate])
+        XCTAssertEqual(store.owed(to: "A"), [])
+        XCTAssertEqual(store.owed(to: "B"), [.pid, .imuRate], "never known to hold either, whatever the values")
+        XCTAssertEqual(store.owed(to: "C"), [])
+
+        store.delivered([.pid, .imuRate], to: "B")
+        let before = try files()
+        store.take(read, changed: [], vouched: [.pid, .imuRate], from: "A")
+        XCTAssertEqual(try files(), before, "nothing new in it")
+        store.take(read, changed: [.servo], vouched: [.servo], from: "NOWHERE")
+        XCTAssertEqual(try files(), before, "a board in no rocket")
+    }
+
+    /// The app may be killed between the two writes of a change. The boards'
+    /// comes first: one is then owed something it has. The other way round an
+    /// edit would be undone by the next report.
+    func testTheBoardsAreOwedBeforeTheSettingsAreSaved() throws {
+        let (store, id) = storeWithBoards()
+        store.edit(id) { $0.pidKp = 0.2 }
+        let written = try ["Boards.json", "RocketSettings/\(id.uuidString).json"].map { path in
+            let file = tempDir.appendingPathComponent(path).path
+            return try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date)
+        }
+        XCTAssertLessThan(written[0], written[1])
+        store.delivered([.pid], to: "A")
+        store.delivered([.pid], to: "B")
+
+        // The settings can no longer be written, as if the app were gone by then.
+        let folder = tempDir.appendingPathComponent("RocketSettings").path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+
+        store.edit(id) { $0.pidKp = 0.3; $0.imuRateHz = 960 }
+        var reloaded = makeStore()
+        XCTAssertEqual(reloaded.settings(of: id)?.pidKp, 0.2)
+        XCTAssertEqual(reloaded.owned(by: id), [.pid])
+        XCTAssertEqual(reloaded.owed(to: "A"), [.pid], "cut to what the rocket owns")
+        XCTAssertEqual(reloaded.owed(to: "B"), [.pid])
+
+        // The same for what was read from board A.
+        reloaded.delivered([.pid], to: "A")
+        reloaded.delivered([.pid], to: "B")
+        var read = try XCTUnwrap(reloaded.settings(of: id))
+        read.pidKp = 0.4
+        reloaded.take(read, changed: [.pid], vouched: [.pid], from: "A")
+        reloaded = makeStore()
+        XCTAssertEqual(reloaded.settings(of: id)?.pidKp, 0.2, "read again at its next connect")
+        XCTAssertEqual(reloaded.owed(to: "A"), [])
+        XCTAssertEqual(reloaded.owed(to: "B"), [.pid])
+    }
+
+    // MARK: - A file that cannot be written
+
+    /// A folder in its place, so that nothing can be written there.
+    private func block(_ url: URL) throws {
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+    }
+
+    /// The settings without what the boards are owed: after a restart the
+    /// board's next report would undo the edit. So neither is written. The
+    /// change stays in memory, and both are tried again at the next one, of
+    /// whatever it is.
+    func testNoSettingsAreSavedWithoutWhatTheBoardsAreOwed() throws {
+        let (store, id) = storeWithBoards()
+        store.edit(id) { $0.pidKp = 0.2 }
+        store.delivered([.pid], to: "A")
+        let saved = try Data(contentsOf: settingsFile(id))
+        let boards = tempDir.appendingPathComponent("Boards.json")
+
+        try block(boards)
+        store.edit(id) { $0.pidKp = 0.3 }
+        XCTAssertEqual(store.settings(of: id)?.pidKp, 0.3)
+        XCTAssertEqual(store.owed(to: "A"), [.pid])
+        XCTAssertEqual(try Data(contentsOf: settingsFile(id)), saved)
+        store.updateRocket(id) { $0.mainRateFps = 20 }
+        let other = store.addRocket(name: "T")
+        XCTAssertEqual(try Data(contentsOf: settingsFile(id)), saved)
+        XCTAssertNil(try files()["Rockets/\(other.id.uuidString).json"], "a rocket is never without its settings")
+
+        try FileManager.default.removeItem(at: boards)
+        store.saveMagCal(magCal(on: "C"), for: "C")
+        let reloaded = makeStore()
+        XCTAssertEqual(reloaded.boards, store.boards)
+        XCTAssertEqual(reloaded.rockets, store.rockets)
+        XCTAssertEqual(reloaded.profiles, store.profiles)
+        XCTAssertEqual(reloaded.settings(of: id)?.pidKp, 0.3)
+        XCTAssertEqual(reloaded.owed(to: "A"), [.pid])
+    }
+
+    /// Which rocket a board is in, and what it is owed: until that is written
+    /// the store says so, and it can be tried again without a change.
+    func testTheStoreSaysThatTheBoardsAreNotSaved() throws {
+        let (store, id) = storeWithBoards()
+        let comet = store.addRocket(name: "Comet").id
+        let boards = tempDir.appendingPathComponent("Boards.json")
+        try block(settingsFile(id))
+        store.edit(id) { $0.pidKp = 0.3 }
+        XCTAssertFalse(store.boardsUnsaved, "only the rocket's settings are not")
+
+        try block(boards)
+        store.moveBoard("A", to: comet)
+        XCTAssertTrue(store.boardsUnsaved)
+        store.saveAgain()
+        XCTAssertTrue(store.boardsUnsaved)
+        try FileManager.default.removeItem(at: boards)
+        store.saveAgain()
+        XCTAssertFalse(store.boardsUnsaved)
+        XCTAssertEqual(makeStore().rocketOfBoard("A"), comet)
+    }
+
+    func testAnEditWhoseSettingsCouldNotBeSavedIsSavedWithTheNextChange() throws {
+        let (store, id) = storeWithBoards()
+        let written = try Data(contentsOf: settingsFile(id))
+        try block(settingsFile(id))
+        store.edit(id) { $0.pidKp = 0.3 }
+        XCTAssertEqual(makeStore().settings(of: id)?.pidKp, 0.12)
+        try FileManager.default.removeItem(at: settingsFile(id))
+        try written.write(to: settingsFile(id))
+
+        // The board's own answer is a change like any other.
+        store.delivered([.pid], to: "A")
+        let reloaded = makeStore()
+        XCTAssertEqual(reloaded.settings(of: id)?.pidKp, 0.3)
+        XCTAssertEqual(reloaded.owned(by: id), [.pid])
+        XCTAssertEqual(reloaded.owed(to: "A"), [])
+        XCTAssertEqual(reloaded.owed(to: "B"), [.pid])
+
+        // Once it is saved it is not written again.
+        try FileManager.default.removeItem(at: settingsFile(id))
+        store.delivered([.pid], to: "B")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: settingsFile(id).path))
+    }
+
+    /// The app may be killed after any step of it: a board is out of the rocket
+    /// before that goes, and a rocket goes before its settings.
+    func testARocketIsDeletedAfterItsBoardsAndBeforeItsSettings() throws {
+        let (store, id) = storeWithBoards()
+        store.edit(id) { $0.pidKp = 0.5 }
+        store.deleteRocket(id)
+        let times = try ["Boards.json", "Rockets", "RocketSettings"].map { path in
+            let file = tempDir.appendingPathComponent(path).path
+            return try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date)
+        }
+        XCTAssertLessThan(times[0], times[1])
+        XCTAssertLessThan(times[1], times[2])
+    }
+
+    /// Deleted while its changes could not be saved: it does not come back.
+    func testADeletedRocketIsNotSavedAgain() throws {
+        let (store, id) = storeWithBoards()
+        let boards = tempDir.appendingPathComponent("Boards.json")
+        try block(boards)
+        store.edit(id) { $0.pidKp = 0.5 }
+        store.updateRocket(id) { $0.notes = "54 mm" }
+        store.deleteRocket(id)
+        try FileManager.default.removeItem(at: boards)
+        store.saveMagCal(magCal(on: "A"), for: "A")
+        XCTAssertFalse(try files().keys.contains { $0.contains(id.uuidString) })
+        XCTAssertEqual(makeStore().rockets.map(\.name), ["S"])
+        XCTAssertNil(makeStore().rocketOfBoard("A"))
+    }
+
+    // MARK: - Boards
+
+    func testAMovedBoardIsOwedEverythingTheRocketOwns() {
+        let store = makeStore()
+        let a = store.addRocket(name: "A").id, b = store.addRocket(name: "B").id
+        store.edit(a) { $0.pidKp = 0.5; $0.cameraType = 0 }
+        store.moveBoard("X", to: a)
+        XCTAssertEqual(store.owed(to: "X"), [.pid, .camera])
+        store.delivered([.pid, .camera], to: "X")
+        store.moveBoard("X", to: a)
+        XCTAssertEqual(store.owed(to: "X"), [], "it is there already")
+
+        store.moveBoard("X", to: b)
+        XCTAssertEqual(store.boards(in: a), [])
+        XCTAssertEqual(store.boards(in: b), ["X"])
+        XCTAssertEqual(store.owed(to: "X"), [], "B owns nothing")
+        store.moveBoard("X", to: a)
+        XCTAssertEqual(store.owed(to: "X"), [.pid, .camera], "here before, but it holds B's settings now")
+
+        store.unassignBoard("X")
+        store.moveBoard("X", to: a)
+        XCTAssertEqual(store.owed(to: "X"), [.pid, .camera], "nor is it known what it holds after that")
+        XCTAssertNil(store.lastRocket(of: "X"))
+        store.moveBoard("X", to: UUID())
+        XCTAssertEqual(store.rocketOfBoard("X"), a, "no such rocket")
+    }
+
+    func testAnUnassignedBoardStaysSoAcrossAReload() {
+        let store = makeStore()
+        let a = store.addRocket(name: "A").id
+        store.edit(a) { $0.pidKp = 0.5 }
+        store.moveBoard("X", to: a)
+        store.unassignBoard("X", reason: .erased)
+        store.unassignBoard("UNKNOWN")
+        for s in [store, makeStore()] {
+            XCTAssertNil(s.rocketOfBoard("X"))
+            XCTAssertEqual(s.lastRocket(of: "X"), a)
+            XCTAssertEqual(s.owed(to: "X"), [])
+            XCTAssertNil(s.profile(boundToUnitID: "X"))
+            XCTAssertEqual(s.rocketName(ofBoard: "X"), "A", "where a flight downloaded from it is filed")
+            XCTAssertEqual(s.owned(by: a), [.pid], "the rocket keeps its settings")
+            XCTAssertNil(s.boards["UNKNOWN"])
+        }
+        XCTAssertEqual(store.unassignReason(of: "X"), .erased)
+        XCTAssertNil(makeStore().unassignReason(of: "X"), "only until the app is closed")
+        store.moveBoard("X", to: a)
+        XCTAssertNil(store.unassignReason(of: "X"))
+    }
+
+    func testTheBoardsOfADeletedRocketStayUnassignedAcrossAReload() {
+        let (store, id) = storeWithBoards()
+        store.edit(id) { $0.pidKp = 0.5 }
+        store.saveMagCal(magCal(on: "A"), for: "A")
+        store.deleteRocket(id)
+        for s in [store, makeStore()] {
+            for board in ["A", "B"] {
+                XCTAssertNil(s.rocketOfBoard(board))
+                XCTAssertNil(s.lastRocket(of: board), "there is no such rocket")
+                XCTAssertEqual(s.owed(to: board), [])
+                XCTAssertNil(s.rocketName(ofBoard: board))
+            }
+            XCTAssertNotNil(s.rocketOfBoard("C"))
+            XCTAssertNotNil(s.calibrations(of: "A").mag)
+        }
+    }
+
+    /// Unassigned from it first, then the rocket deleted: the name would be of
+    /// a rocket that is not there.
+    func testALastRocketThatIsDeletedIsForgotten() {
+        let store = makeStore()
+        let a = store.addRocket(name: "A").id
+        store.moveBoard("X", to: a)
+        store.unassignBoard("X")
+        store.deleteRocket(a)
+        for s in [store, makeStore()] {
+            XCTAssertNil(s.lastRocket(of: "X"))
+            XCTAssertNil(s.rocketName(ofBoard: "X"))
+        }
+    }
+
+    // MARK: - Send All
+
+    func testSendAllOwnsAndOwesWhatAppliesButNotPyroNobodySet() {
+        let (store, id) = storeWithBoards()
+        let all = Set(ConfigGroup.allCases), noPyro = all.subtracting([.pyro])
+        XCTAssertEqual(store.sendAll(to: "A", family: .mantis), noPyro)
+        XCTAssertEqual(store.owned(by: id), noPyro)
+        XCTAssertEqual(store.owed(to: "A"), noPyro)
+        XCTAssertEqual(store.owed(to: "B"), noPyro, "the rocket's own from now on, so it is B's, too")
+
+        store.delivered(all, to: "A")
+        store.delivered(all, to: "B")
+        XCTAssertEqual(store.sendAll(to: "A", family: nil), noPyro)
+        XCTAssertEqual(store.owed(to: "A"), noPyro, "again, though it was confirmed")
+        XCTAssertEqual(store.owed(to: "B"), [], "nothing changed for the other board")
+
+        store.edit(id, own: [.pyro]) { _ in }
+        XCTAssertEqual(store.sendAll(to: "A", family: .mantis), all, "four channels off, but chosen")
+        XCTAssertEqual(store.sendAll(to: "NOWHERE", family: nil), [])
+    }
+
+    func testSendAllToABeetleOwesOnlyWhatItHas() {
+        let (store, id) = storeWithBoards()
+        XCTAssertEqual(store.sendAll(to: "A", family: .beetle), [.imuOrient, .imuRate, .gnssLog])
+        XCTAssertEqual(store.owned(by: id), [.imuOrient, .imuRate, .gnssLog])
+
+        // A channel that is on, though the rocket does not own the group: a
+        // board reported it without saying whose copy it is.
+        var read = store.settings(of: id)!
+        read.pyro1Enabled = true
+        store.take(read, changed: [.pyro], vouched: [], from: "A")
+        XCTAssertEqual(store.sendAll(to: "A", family: .beetle), [.imuOrient, .imuRate, .gnssLog, .pyro])
+        XCTAssertEqual(store.owned(by: id), [.imuOrient, .imuRate, .gnssLog, .pyro])
+    }
+
+    // MARK: - Calibrations
+
+    private func magCal(on board: String, x: Int16 = 1) -> MagCalData {
+        MagCalData(offsetX: x, offsetY: 2, offsetZ: 3, fieldR_uT: 48, residualUT: 2, calibratedOnUnitID: board,
+                   calibratedAt: Date(timeIntervalSince1970: 1_700_000_000))
+    }
+
+    private func sensorCal(on board: String, x: Int16 = 4) -> SensorCalData {
+        SensorCalData(gyroX: x, gyroY: 5, gyroZ: 6, hgX: 0.1, hgY: 0.2, hgZ: 0.3, calibratedOnUnitID: board,
+                      calibratedAt: Date(timeIntervalSince1970: 1_700_000_000))
+    }
+
+    /// They are the board's, whatever rocket it is in, and with none at all.
+    func testCalibrationsFollowTheBoard() {
+        let store = makeStore()
+        store.saveMagCal(magCal(on: "X"), for: "X")
+        store.saveSensorCal(sensorCal(on: "X"), for: "X")
+        XCTAssertNil(store.rocketOfBoard("X"), "saved for a board in no rocket")
+
+        let a = store.addRocket(name: "A").id, b = store.addRocket(name: "B").id
+        store.moveBoard("X", to: a)
+        store.moveBoard("X", to: b)
+        store.unassignBoard("X")
+        for s in [store, makeStore()] {
+            XCTAssertEqual(s.calibrations(of: "X").mag, magCal(on: "X"))
+            XCTAssertEqual(s.calibrations(of: "X").sensor, sensorCal(on: "X"))
+        }
+        store.saveMagCal(magCal(on: "X", x: 9), for: "X")
+        store.saveSensorCal(sensorCal(on: "X", x: 9), for: "X")
+        for s in [store, makeStore()] {
+            XCTAssertEqual(s.calibrations(of: "X").mag?.offsetX, 9, "the last one saved")
+            XCTAssertEqual(s.calibrations(of: "X").sensor?.gyroX, 9)
+        }
+        XCTAssertNil(store.calibrations(of: "OTHER").mag)
+    }
+
+    /// A number no file can hold: with it in one board's record, no board could
+    /// be saved any more.
+    func testACalibrationThatIsNotFiniteIsNotSaved() throws {
+        let store = makeStore()
+        store.saveMagCal(magCal(on: "X"), for: "X")
+        let before = try files()
+        var mag = magCal(on: "X", x: 9), sensor = sensorCal(on: "X")
+        mag.residualUT = .nan
+        sensor.hgZ = -.infinity
+        XCTAssertFalse(store.saveMagCal(mag, for: "X"))
+        XCTAssertFalse(store.saveSensorCal(sensor, for: "X"))
+        XCTAssertEqual(try files(), before)
+        XCTAssertEqual(store.calibrations(of: "X").mag?.offsetX, 1)
+        XCTAssertNil(store.calibrations(of: "X").sensor)
+
+        XCTAssertTrue(store.saveSensorCal(sensorCal(on: "X"), for: "X"))
+        XCTAssertEqual(makeStore().boards, store.boards)
+    }
+
+    /// Applied to a board it was not made on, one makes the heading drift
+    /// (#1074: and a board has no hardware ID yet just after connecting).
+    func testAnotherBoardsCalibrationIsNotSaved() {
+        let store = makeStore()
+        store.saveMagCal(magCal(on: "X"), for: "Y")
+        store.saveSensorCal(sensorCal(on: "X"), for: "Y")
+        store.saveMagCal(magCal(on: ""), for: "")
+        store.saveSensorCal(sensorCal(on: ""), for: "")
+        XCTAssertEqual(store.boards, [:])
     }
 
     // MARK: - Resilience
 
     func testCorruptFileSkippedOnLoad() throws {
         let store = makeStore()
-        store.add(name: "Good")
-        // Drop a garbage .json next to the real one.
-        let junk = tempDir.appendingPathComponent("\(UUID().uuidString).json")
-        try Data("not json".utf8).write(to: junk)
+        store.addRocket(name: "Good")
+        // Drop a garbage .json next to each real one, and one where the older
+        // builds kept theirs.
+        for folder in ["Rockets", "RocketSettings", ""] {
+            let junk = tempDir.appendingPathComponent(folder).appendingPathComponent("\(UUID().uuidString).json")
+            try Data("not json".utf8).write(to: junk)
+        }
 
         let reloaded = makeStore()
         XCTAssertEqual(reloaded.profiles.count, 1)
         XCTAssertEqual(reloaded.profiles.first?.name, "Good")
     }
 
-    func testDanglingActiveIdReconciled() {
-        let store = makeStore()
-        let a = store.add(name: "A")
-        store.setActive(a.id)
-        store.delete(a.id)
-        // Manually point active at a now-nonexistent id, then reload.
-        defaults.set(UUID().uuidString, forKey: "activeRocketProfileId")
+    /// The boards of a rocket whose file cannot be read are in no rocket: the
+    /// next connect asks, and sends nothing.
+    func testACorruptRocketFileLeavesItsBoardsUnassigned() throws {
+        let (store, id) = storeWithBoards()
+        store.edit(id) { $0.pidKp = 0.5 }
+        try Data("not json".utf8).write(to: tempDir.appendingPathComponent("Rockets/\(id.uuidString).json"))
+
         let reloaded = makeStore()
-        XCTAssertNil(reloaded.activeId)
+        XCTAssertEqual(reloaded.rockets.map(\.name), ["S"])
+        XCTAssertNil(reloaded.rocketOfBoard("A"))
+        XCTAssertNil(reloaded.lastRocket(of: "A"))
+        XCTAssertEqual(reloaded.owed(to: "A"), [])
+        XCTAssertNotNil(reloaded.rocketOfBoard("C"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: settingsFile(id).path), "nothing is thrown away")
+    }
+
+    /// Settings that cannot be read are nobody's choice: the rocket owns
+    /// nothing, so its board is read at the next connect and sent nothing.
+    func testCorruptSettingsAreFactoryDefaultsNobodyChose() throws {
+        let (store, id) = storeWithBoards()
+        store.edit(id) { $0.pyro1Enabled = true }
+        try Data("not json".utf8).write(to: settingsFile(id))
+
+        let reloaded = makeStore()
+        XCTAssertEqual(reloaded.rocket(id)?.name, "R")
+        XCTAssertEqual(reloaded.settings(of: id)?.name, "R")
+        XCTAssertEqual(reloaded.settings(of: id)?.pyro1Enabled, false)
+        XCTAssertEqual(reloaded.owned(by: id), [])
+        XCTAssertEqual(reloaded.rocketOfBoard("A"), id)
+        XCTAssertEqual(reloaded.owed(to: "A"), [])
+    }
+
+    func testACorruptBoardsFileLeavesEveryBoardUnassigned() throws {
+        let (store, id) = storeWithBoards()
+        store.edit(id) { $0.pidKp = 0.5 }
+        try Data("not json".utf8).write(to: tempDir.appendingPathComponent("Boards.json"))
+
+        let reloaded = makeStore()
+        XCTAssertEqual(reloaded.boards, [:])
+        XCTAssertEqual(reloaded.settings(of: id)?.pidKp, 0.5)
+        reloaded.moveBoard("A", to: id)
+        XCTAssertEqual(makeStore().owed(to: "A"), [.pid])
+    }
+
+    func testOneBadBoardRecordCostsOneBoard() throws {
+        let (_, id) = storeWithBoards()
+        let url = tempDir.appendingPathComponent("Boards.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["A"] = ["rocketId": 7]
+        json["B"] = ["rocketId": id.uuidString, "owed": ["PID", "NO SUCH GROUP"], "later": true]
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+
+        let reloaded = makeStore()
+        XCTAssertNil(reloaded.rocketOfBoard("A"))
+        XCTAssertEqual(reloaded.rocketOfBoard("B"), id)
+        XCTAssertEqual(reloaded.owed(to: "B"), [], "PID is not the rocket's")
+        XCTAssertNotNil(reloaded.rocketOfBoard("C"))
+    }
+
+    /// Loading a store that is whole writes nothing.
+    func testLoadingChangesNothingOnDisk() throws {
+        let (store, id) = storeWithBoards()
+        store.edit(id) { $0.pidKp = 0.5 }
+        store.unassignBoard("C")
+        store.saveMagCal(magCal(on: "A"), for: "A")
+        store.setActive(id)
+        let before = try files()
+        for _ in 0..<2 { _ = makeStore() }
+        XCTAssertEqual(try files(), before)
     }
 
     // MARK: - Codable round-trip
@@ -258,23 +761,34 @@ final class RocketProfileStoreTests: XCTestCase {
         p.drogueRateFps = 55.0
         p.mainRateFps = 14.0
         p.mainDeployAltAglFt = 600.0
-        p.magCal = MagCalData(offsetX: -5, offsetY: 6, offsetZ: 7,
-                              fieldR_uT: 49.5, residualUT: 1.5,
-                              calibratedOnUnitID: "DEAD::BEEF",
-                              calibratedAt: Date(timeIntervalSince1970: 1_700_000_000))
-        p.sensorCal = SensorCalData(gyroX: -8, gyroY: 9, gyroZ: -10,
-                                    hgX: 0.05, hgY: -0.06, hgZ: 9.81,
-                                    calibratedOnUnitID: "DEAD::BEEF",
-                                    calibratedAt: Date(timeIntervalSince1970: 1_700_000_500))
+        p.owned = [.pyro, .servo, .pid]
 
         let data = try JSONEncoder().encode(p)
         let back = try JSONDecoder().decode(RocketProfile.self, from: data)
         XCTAssertEqual(p, back)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["ownedGroups"] as? [String], ["SERVO", "PID", "PYRO"], "in the order they are sent")
+    }
+
+    /// The calibrations moved from the settings to the board's record.
+    func testBoardRecordCodableRoundTrip() throws {
+        var r = BoardRecord(rocketId: UUID(), owed: [.pyro, .camera])
+        r.lastRocketId = UUID()
+        r.magCal = MagCalData(offsetX: -5, offsetY: 6, offsetZ: 7,
+                              fieldR_uT: 49.5, residualUT: 1.5,
+                              calibratedOnUnitID: "DEAD::BEEF",
+                              calibratedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        r.sensorCal = SensorCalData(gyroX: -8, gyroY: 9, gyroZ: -10,
+                                    hgX: 0.05, hgY: -0.06, hgZ: 9.81,
+                                    calibratedOnUnitID: "DEAD::BEEF",
+                                    calibratedAt: Date(timeIntervalSince1970: 1_700_000_500))
+        XCTAssertEqual(try JSONDecoder().decode(BoardRecord.self, from: JSONEncoder().encode(r)), r)
+        XCTAssertEqual(try JSONDecoder().decode(BoardRecord.self, from: Data("{}".utf8)), BoardRecord())
     }
 
     /// Pre-#156 profile JSON (no recovery fields) must still load — the
     /// store does `try? decode(...)` and silently drops failures, so a
-    /// regression here would erase saved profiles on app upgrade.  Also
+    /// regression here would erase saved settings on app upgrade.  Also
     /// carries the retired "soundsEnabled" key, which must be ignored.
     func testLegacyProfileMissingRecoveryFieldsLoads() throws {
         let legacyJSON = """
@@ -307,6 +821,7 @@ final class RocketProfileStoreTests: XCTestCase {
         XCTAssertEqual(p.drogueRateFps, 60.0)
         XCTAssertEqual(p.mainRateFps, 12.0)
         XCTAssertEqual(p.mainDeployAltAglFt, 700.0)
+        XCTAssertEqual(p.owned, [], "a file from before the rocket owned groups")
     }
 
     // MARK: - Migration
@@ -340,6 +855,8 @@ final class RocketProfileStoreTests: XCTestCase {
         XCTAssertEqual(p.rollWaypoints.count, 2)
         XCTAssertEqual(p.rollWaypoints[0].mode, .nullRate)
         XCTAssertEqual(p.rollWaypoints[1].angleDeg, 45)
+        XCTAssertEqual(p.owned, [.servo, .pid, .servoEnable, .rollControl, .rollProfile, .camera],
+                       "what the user had set, and no more")
     }
 
     func testMigrationRunsOnlyOnce() {

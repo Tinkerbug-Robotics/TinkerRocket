@@ -6,8 +6,8 @@
 //  cmd 66).  A nose-down ring (looking from the nose aft: +Z up, +Y right) where each
 //  servo sits at a fin position; the ring is "+" (on-axis) or "×" (45°); each fin can be
 //  reversed; and a servo jog (reuses the servo-test path) confirms deflection direction
-//  on the bench.  Pure presentation: values in, edit closures out — the parent owns the
-//  profile and sends the config.
+//  on the bench.  Pure presentation: values in, edit closures out — the parent saves
+//  them to the rocket.
 //
 
 import SwiftUI
@@ -19,7 +19,9 @@ struct FinLayoutView: View {
     let reverse: [Bool]            // per-servo (1-4) tilt (pitch/yaw) reverse
     let rollReverse: [Bool]        // per-servo (1-4) roll reverse (independent)
     let canJog: Bool
-    // Fin-angle endpoints the jog may command, from the active profile's fin
+    /// Why the servos can't be moved now, though they could be; nil: they can.
+    let jogHold: String?
+    // Fin-angle endpoints the jog may command, from the rocket's fin
     // calibration (#407) — same clamp ServoTestView uses, so a narrow-travel
     // model never jogs past its calibrated deflection. Defaults to ±20°.
     var finMinDeg: Double = -20
@@ -153,13 +155,15 @@ struct FinLayoutView: View {
                     .font(.caption).foregroundColor(.secondary)
                 HStack(spacing: 8) {
                     Button { jog(-10) } label: { Label("−10°", systemImage: "minus") }
+                        .disabled(jogHold != nil)
                     Button { jogStop() } label: { Label("Stop", systemImage: "stop.fill") }
                     Button { jog(10) } label: { Label("+10°", systemImage: "plus") }
+                        .disabled(jogHold != nil)
                 }
                 .buttonStyle(.bordered)
                 .disabled(!canJog)
-                if !canJog {
-                    Text("Connect and power on the rocket to jog the servos.")
+                if let reason = canJog ? jogHold : "Connect and power on the rocket to jog the servos." {
+                    Text(reason)
                         .font(.caption2).foregroundColor(.secondary)
                 }
             }
@@ -217,7 +221,7 @@ struct FinLayoutView: View {
         var angles = [0.0, 0.0, 0.0, 0.0]
         // Apply the per-servo reverse so the jog reflects the controller's "+".
         let target = (reverse.indices.contains(idx) && reverse[idx]) ? -deg : deg
-        // Clamp the commanded angle to the profile's fin-cal range (#407) so the
+        // Clamp the commanded angle to the rocket's fin-cal range (#407) so the
         // jog can't over-deflect on a narrow-travel model. The FC clamps too, but
         // matching it here keeps the app honest about what it sends.
         let lo = Swift.min(finMinDeg, finMaxDeg)

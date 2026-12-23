@@ -93,9 +93,6 @@ struct MagCalView: View {
         }
         .navigationTitle("Mag Calibration")
         .navigationBarTitleDisplayMode(.inline)
-        // Snapshot a freshly-accepted cal into the active rocket profile (#132),
-        // tagged with this board's id so the syncer can re-apply it on connect
-        // and warn if a different board is later used.
         .onChange(of: device.magCalStatus) { newStatus in
             // Mark that a real run happened this session the moment we see
             // a live cal frame, so a later APPLIED shows the Saved banner
@@ -117,13 +114,10 @@ struct MagCalView: View {
                 verifyMinUT = nil
                 verifyMaxUT = nil
             }
-            // (#132) snapshot a freshly-accepted cal into the active
-            // rocket profile, tagged with this board's id so the
-            // syncer can re-apply it on connect and warn if a
-            // different board is later used.
-            guard let s = newStatus, s.subType == .applied,
-                  !device.unitID.isEmpty, let id = store.activeId else { return }
-            store.update(id) { $0.magCal = MagCalData(status: s, unitID: device.unitID) }
+            // (#132) save a freshly-accepted cal for this board, so the syncer
+            // can re-apply it on connect.
+            guard let s = newStatus, s.subType == .applied, !device.unitID.isEmpty else { return }
+            store.saveMagCal(MagCalData(status: s, unitID: device.unitID), for: device.unitID)
         }
         .onDisappear {
             // #1037: the uncontrolled exits — a swipe-down on the hosting

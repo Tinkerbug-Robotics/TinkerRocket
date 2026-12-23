@@ -84,6 +84,15 @@ struct KnownDevice: Identifiable, Codable, Equatable {
     var effectiveNetworkID: UInt8 { pendingNetworkID ?? networkID }
     var effectiveRocketID: UInt8 { pendingRocketID ?? rocketID }
 
+    /// The flight computer's family, from what it last reported. nil when it
+    /// has not been read since those fields existed, and for a base station:
+    /// its firmware carries a board suffix too, which names no rocket's board.
+    var boardFamily: BoardFamily? {
+        guard deviceType == .rocket else { return nil }
+        return BoardFamily.of(fcBoard: fcBoard, ocBoard: ocBoard,
+                              fcFirmware: fcFirmware, ocFirmware: ocFirmware)
+    }
+
     init(unitID: String) {
         self.unitID = unitID
     }
@@ -419,12 +428,20 @@ final class KnownDeviceStore: ObservableObject {
 
     // MARK: - Persistence
 
+    private static func stored(in defaults: UserDefaults) -> [KnownDevice] {
+        defaults.data(forKey: storeKey)
+            .flatMap { try? JSONDecoder().decode([KnownDevice].self, from: $0) } ?? []
+    }
+
     private func load() {
-        guard let data = defaults.data(forKey: Self.storeKey),
-              let decoded = try? JSONDecoder().decode([KnownDevice].self, from: data)
-        else { return }
-        devices = decoded
+        devices = Self.stored(in: defaults)
         sortDevices()
+    }
+
+    /// What the registry, as stored, says a board is: for RocketProfileStore,
+    /// which is loaded without a registry.
+    static func storedFamily(of unitID: String, defaults: UserDefaults = .standard) -> BoardFamily? {
+        stored(in: defaults).first { $0.unitID == unitID }?.boardFamily
     }
 
     private func persist() {

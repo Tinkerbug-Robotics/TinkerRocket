@@ -2,12 +2,12 @@
 //  ServoTestView.swift
 //  TinkerRocketApp
 //
-//  Manual servo test mode. Presents a slider per servo spanning the active
-//  profile's fin calibration (servo_min_us<->finMinDeg, servo_max_us<->
-//  finMaxDeg), so the test can command the full mechanical travel — different
-//  models use different servos/cals, so the range is per-profile, not a fixed
-//  ±20. Angles are sent to the rocket in real time. On dismiss, servos return
-//  to their midpoints.
+//  Manual servo test mode. Presents a slider per servo spanning the rocket's
+//  fin calibration (servo_min_us<->finMinDeg, servo_max_us<->finMaxDeg), so
+//  the test can command the full mechanical travel — different models use
+//  different servos/cals, so the range is per-rocket, not a fixed ±20. Angles
+//  are sent to the rocket in real time. On dismiss, servos return to their
+//  midpoints.
 //
 
 import SwiftUI
@@ -16,7 +16,7 @@ struct ServoTestView: View {
     @ObservedObject var device: BLEDevice
     @Environment(\.dismiss) var dismiss
 
-    // Fin-angle endpoints the test may command, from the active profile's fin
+    // Fin-angle endpoints the test may command, from the rocket's fin
     // calibration. Falls back to ±20° when no calibration is available.
     var finMinDeg: Double = -20
     var finMaxDeg: Double = 20
@@ -24,10 +24,13 @@ struct ServoTestView: View {
     /// sent, and this says why.
     var unavailableReason: String? = nil
 
-    /// A relayed rocket's fin limits live in its profile, and a profile binds
-    /// to a board only over a direct Bluetooth link.
+    /// A relayed rocket's fin limits are known only once its board has been
+    /// read or sent them over a direct Bluetooth link.
     static let unboundRelayReason =
-        "Connect to this rocket over Bluetooth once to bind its profile"
+        "Connect to this rocket over Bluetooth once to load its fin limits"
+
+    /// Why nothing is sent now: there is no test here, or its angles wait.
+    private var hold: String? { unavailableReason ?? device.servoTestHold }
 
     @State private var angles: [Double] = [0, 0, 0, 0]
 
@@ -41,9 +44,9 @@ struct ServoTestView: View {
     var body: some View {
         NavigationView {
             Form {
-                if let unavailableReason {
+                if let hold {
                     Section {
-                        Label(unavailableReason, systemImage: "link.badge.plus")
+                        Label(hold, systemImage: unavailableReason == nil ? "clock" : "link.badge.plus")
                             .foregroundColor(.orange)
                     }
                 }
@@ -68,7 +71,7 @@ struct ServoTestView: View {
                             .onChange(of: angles[index]) { _ in
                                 sendAngles()
                             }
-                            .disabled(unavailableReason != nil)
+                            .disabled(hold != nil)
                         }
                         .padding(.vertical, 4)
                     }
@@ -86,8 +89,8 @@ struct ServoTestView: View {
                         .frame(maxWidth: .infinity)
                         .foregroundColor(.white)
                     }
-                    .listRowBackground(unavailableReason == nil ? Color.blue : Color.gray)
-                    .disabled(unavailableReason != nil)
+                    .listRowBackground(hold == nil ? Color.blue : Color.gray)
+                    .disabled(hold != nil)
                 }
             }
             .navigationTitle("Servo Test")
@@ -102,6 +105,10 @@ struct ServoTestView: View {
             .onAppear {
                 // Send initial zero angles
                 sendAngles()
+            }
+            .onChange(of: hold) { hold in
+                // After a wait, what the sliders show.
+                if hold == nil { sendAngles() }
             }
             .onDisappear {
                 // Stop servo test — servos return to midpoints. Nothing was

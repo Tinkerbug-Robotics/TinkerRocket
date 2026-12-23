@@ -78,7 +78,7 @@ import java.time.temporal.ChronoUnit
 fun FilesScreen(
     device: FleetDevice<DeviceSession>,
     fleetScope: CoroutineScope,
-    /** #1658: the downloaded flight records the rocket profile bound to this unit. */
+    /** #1658: the downloaded flight records the rocket this unit is in. */
     profileStore: RocketProfileStore? = null,
 ) {
     // Post-flight chart route: set = show the chart for that cached CSV.
@@ -94,6 +94,9 @@ fun FilesScreen(
     val page by session.currentPage.collectAsState()
     val hasMore by session.hasMoreFiles.collectAsState()
     val downloadState by session.downloadState.collectAsState()
+    // The board may still send a file whose download failed.
+    val sendsFile by session.sendsFile.collectAsState()
+    val busy = downloadState.active || sendsFile
     val context = LocalContext.current
     val unitId = session.identity.collectAsState().value.unitId
 
@@ -178,7 +181,7 @@ fun FilesScreen(
                 if (files.isNotEmpty()) {
                     TextButton(
                         onClick = { selecting = true },
-                        enabled = !downloadState.active,
+                        enabled = !busy,
                     ) { Text("Select", color = tr.savedFlights) }
                 }
                 Row(
@@ -218,6 +221,13 @@ fun FilesScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+        }
+        if (sendsFile && !downloadState.active) {
+            Text(
+                DeviceSession.SENDS_FILE_TEXT,
+                style = MaterialTheme.typography.bodySmall,
+                color = tr.statusWarn,
+            )
         }
         // Android-only transient status line (download/CSV/delete results) —
         // iOS reports CSV progress with a dedicated banner instead; our
@@ -322,7 +332,7 @@ fun FilesScreen(
             items(files, key = { it.name }) { file ->
                 FileRow(
                     file = file,
-                    busy = downloadState.active,
+                    busy = busy,
                     onDownload = {
                         status = null
                         fleetScope.launch {
@@ -383,7 +393,7 @@ fun FilesScreen(
                     )
                 }
                 Box(Modifier.weight(1f))
-                val deleteEnabled = selection.isNotEmpty() && !downloadState.active
+                val deleteEnabled = selection.isNotEmpty() && !busy
                 Row(
                     Modifier
                         .background(
@@ -600,11 +610,7 @@ private fun downloadSource(session: DeviceSession, profileStore: RocketProfileSt
     return FlightSource(
         unitId = text(id.unitId),
         unitName = text(id.unitName),
-        // The board's current rocket's name (JSON key unchanged), docs/plans/rockets-and-devices.md.
-        rocketProfile = profileStore?.let { st ->
-            st.rocketOfBoard(id.unitId)?.name
-                ?: st.profileBoundTo(id.unitId)?.rocketId?.let { st.rocket(it)?.name }
-        },
+        rocketProfile = profileStore?.flightRocketOf(id.unitId)?.name,
         rocketId = if (id.unitId.isNotEmpty()) id.rocketId else null,
         fcBoard = id.fcBoardRev,
         ocBoard = id.ocBoardRev,

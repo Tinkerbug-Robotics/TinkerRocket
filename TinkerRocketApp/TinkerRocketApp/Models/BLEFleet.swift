@@ -167,7 +167,7 @@ class BLEFleet: NSObject, ObservableObject {
 
     /// Called with a board's hardware id when a rocket update on it has
     /// finished and the settings hold is lifted. The dashboard points it at
-    /// the profile syncer, which then sends what it held back.
+    /// the settings syncer, which then sends what it held back.
     var onRocketUpdateFinished: ((String) -> Void)?
 
     /// Get-or-create the rocket update driver for `device`.
@@ -380,10 +380,9 @@ class BLEFleet: NSObject, ObservableObject {
     /// cancelled every connection in a loop, but the FIRST didDisconnect
     /// consumed it — so with a base station and a rocket both up (an
     /// explicitly supported pairing), the second device fell through to the
-    /// automatic-reconnect ladder and came back ~1 s later. On the resulting
-    /// didConnect the syncer re-attached and re-pushed the whole active
-    /// profile, sendPyroConfig included, to a rocket the user had just
-    /// disconnected from.
+    /// automatic-reconnect ladder and came back ~1 s later, to a board the
+    /// user had just disconnected from: the syncer would attach to it and send
+    /// what it is owed, pyro included.
     ///
     /// Per-peripheral, so each cancel is matched by exactly the callback it
     /// caused. It also fixes a second-order leak of the old Bool: disconnect()
@@ -411,17 +410,24 @@ class BLEFleet: NSObject, ObservableObject {
     // connection resolves (didConnect / didFailToConnect / didDisconnect).
     private var connectingPeripherals: [UUID: CBPeripheral] = [:]
 
+    /// What the boards' last connections left open of their settings. Every
+    /// connection has a BLEDevice of its own; the board and what waits in its
+    /// memory stay the same.
+    private let leftOpenSettings = LeftOpenSettings()
+
     // #390: fleet-level views (roster, units bar) derive from state that
     // lives on child objects (device.remoteRockets, identity readbacks).
     // BLEFleet doesn't otherwise republish when a child mutates, so forward
     // each device's objectWillChange while it is connected.
     private var deviceObservers: [UUID: AnyCancellable] = [:]
 
-    /// Wire a freshly connected device into the fleet: back-reference,
-    /// focus re-seed (sticky across the BLEDevice recreation on reconnect),
-    /// and child-change forwarding for roster-derived views.
+    /// Wire a freshly connected device into the fleet: back-reference, what
+    /// the board's last connection left open, focus re-seed (sticky across the
+    /// BLEDevice recreation on reconnect), and child-change forwarding for
+    /// roster-derived views.
     private func adopt(_ device: BLEDevice, peripheralID: UUID) {
         device.fleet = self
+        device.leftOpenSettings = leftOpenSettings
         // #547: seed the type from the known-device registry before the
         // config_identity readback — renamed devices carry no TR- prefix
         // and can mis-parse via the legacy substring check.
@@ -461,25 +467,58 @@ class BLEFleet: NSObject, ObservableObject {
         didSet { routeDeviceBindings() }
     }
 
-    /// Where the profile syncer binds, called with nil when no direct rocket
-    /// link exists.  A closure rather than the syncer itself so the BLE layer
-    /// stays free of profile-layer types — and so the routing is testable
-    /// without building a real syncer and store.
+    /// Where the settings syncer attaches, called with nil when no direct
+    /// rocket link exists.  A closure rather than the syncer itself so the BLE
+    /// layer stays free of settings-layer types — and so the routing is
+    /// testable without building a real syncer and store.
     ///
     /// Same story as `flightAnnouncer`: this used to be decided inside
     /// `DashboardView.attachActiveDevice()`, so a reconnect while the app was
     /// backgrounded left the syncer bound to a dead BLEDevice.  Lower stakes
-    /// than the voice bug — an unsynced rocket shows `.awaitingSync` rather
-    /// than going quiet — but the same defect, and #375 exists precisely
+    /// than the voice bug — an unsynced rocket shows `.reading` rather than
+    /// going quiet — but the same defect, and #375 exists precisely
     /// because silent non-sync is how an unsynced rocket reached the pad.
     var onDirectRocketChange: ((BLEDevice?) -> Void)? {
         didSet { routeProfileSync() }
     }
 
-    /// The connected direct rocket link, if there is one.  Profiles only push
-    /// over a direct link.
+    /// The flight computer whose settings are synced.  Of those connected
+    /// directly it is the active device, else the one it was, else the one
+    /// connected first.  nil when there is none: settings only go over a
+    /// direct link.
     var directRocket: BLEDevice? {
-        devices.first { $0.isConnected && $0.deviceType == .rocket }
+        let connected = devices.filter { $0.isConnected && $0.deviceType == .rocket }
+        return [activeDevice, boundRocket].compactMap { $0 }.first { device in connected.contains { $0 === device } }
+            ?? connected.first
+    }
+
+    /// The one handed to `onDirectRocketChange` last.
+    private weak var boundRocket: BLEDevice?
+
+    /// The settings or the tools of `device` are opened: it is the active
+    /// device now, so its settings are the ones synced.  Not a base station:
+    /// it takes none, and the toolbar is its own while it is connected.
+    func makeActive(_ device: BLEDevice) {
+        guard device.isConnected, device.deviceType == .rocket, let id = device.peripheralID,
+              activeDeviceID != id else { return }
+        activeDeviceID = id
+    }
+
+    /// The link of the board whose settings or tools are open, nil with none.
+    /// They stay open while a firmware update restarts the board.
+    var openedLink: UUID? {
+        didSet {
+            if let openedLink, let device = device(forLink: openedLink) { makeActive(device) }
+        }
+    }
+
+    /// The boards to ask about setting them up, the first in front: never set
+    /// up on this phone, and not asked about on this connection.  The flight
+    /// computer whose settings are synced comes before the active device: with
+    /// a base station active it is the one connected beside it.
+    var boardsToSetUp: [BLEDevice] {
+        [directRocket, activeDevice].compactMap { $0 }
+            .filter { !knownDevices.isProvisioned($0.unitID) && !$0.asked.contains(.setUp) }
     }
 
     /// The link that speaks: the foreground base station, and only ever a
@@ -589,7 +628,9 @@ class BLEFleet: NSObject, ObservableObject {
     /// for the same device+store pair and deliberately falls through to a full
     /// re-attach for a new object, which is exactly the reconnect case.
     func routeProfileSync() {
-        onDirectRocketChange?(directRocket)
+        let rocket = directRocket
+        boundRocket = rocket
+        onDirectRocketChange?(rocket)
     }
 
     /// Re-route on the fleet-level changes that can move the voice device or
@@ -772,7 +813,7 @@ class BLEFleet: NSObject, ObservableObject {
     /// precedence): the firmware advertises the raw user-set name, so a
     /// renamed device either parses .unknown or — worse — mis-parses via
     /// the legacy substring check (a rocket called "SUBSONIC" reads as a
-    /// base station), and a wrong role at connect latches the profile
+    /// base station), and a wrong role at connect latches the settings
     /// syncer (#375).  Prefers the scan-time DiscoveredDevice identity:
     /// peripheral.name is iOS-cached and can be nil/stale after a
     /// re-flash, while the scan response carried the real name.  The
@@ -985,9 +1026,12 @@ extension BLEFleet {
         devices.append(device)
 
         // A board that connects never takes the dashboard from one already on
-        // it: it becomes active only when nothing is.
+        // it: it becomes active only when nothing is, or when it is back from a
+        // restart with its settings or tools still open.
         if activeDeviceID == nil {
             activeDeviceID = id
+        } else if openedLink == id {
+            makeActive(device)
         }
 
         statusMessage = "Connected to \(name)"

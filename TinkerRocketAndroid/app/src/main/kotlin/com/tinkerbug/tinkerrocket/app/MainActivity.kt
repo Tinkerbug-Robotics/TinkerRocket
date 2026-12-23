@@ -85,6 +85,23 @@ class MainActivity : ComponentActivity() {
         refreshPermissionState()
     }
 
+    // What the phone had no room for is tried again: storage is freed outside
+    // the app, and the app is most often ended while it is out of sight.
+    override fun onStart() {
+        super.onStart()
+        saveRocketsAgain()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        saveRocketsAgain()
+    }
+
+    private fun saveRocketsAgain() {
+        val container = (application as TinkerRocketApp).container
+        container.fleetScope.launch { container.profileStore.saveAgain() }
+    }
+
     // A .trfw handed to the instance already on top (a sender's
     // FLAG_ACTIVITY_SINGLE_TOP) arrives here rather than in onCreate.
     override fun onNewIntent(intent: Intent) {
@@ -179,77 +196,16 @@ class MainActivity : ComponentActivity() {
                     val active by fleet.activeDeviceId.collectAsState()
                     val activeDevice = active?.let { devices[it] }
 
-                    // #1057: first-connect provisioning. The identity readback
-                    // lands ~1 s after connect and carries the board's unit id;
-                    // the registry says whether this app has ever set that
-                    // board up. Both halves already existed — isProvisioned /
-                    // markProvisioned had no callers outside their unit tests.
-                    val provisioningIdentity by (
-                        activeDevice?.session?.identity
-                            ?: kotlinx.coroutines.flow.MutableStateFlow(
-                                com.tinkerbug.tinkerrocket.session.DeviceIdentity(),
-                            )
-                        ).collectAsState()
-                    var provisioningDismissedFor by remember { mutableStateOf<String?>(null) }
-                    val appNetworkId by container.networkStore.id.collectAsState()
-                    val needsProvisioning = activeDevice != null &&
-                        provisioningIdentity.unitId.isNotEmpty() &&
-                        provisioningIdentity.unitId != provisioningDismissedFor &&
-                        !container.knownDevices.isProvisioned(provisioningIdentity.unitId)
-                    if (needsProvisioning && activeDevice != null) {
-                        // #1676: the network the board will be on once saved
-                        // (the app's, which Save pushes, else its own), and the
-                        // IDs other boards hold there: the registry's and every
-                        // rocket the fleet hears. Keep the board's own ID only
-                        // while nobody else holds it; two rockets under one ID
-                        // interleave on the base station and block each
-                        // other's pyro commands.
-                        val targetNetworkId =
-                            if (appNetworkId > 0) appNetworkId else provisioningIdentity.networkId
-                        val takenRocketIds = fleet.rocketIdsInUse(targetNetworkId, provisioningIdentity.unitId)
-                        DeviceProvisioningDialog(
-                            unitId = provisioningIdentity.unitId,
-                            initialName = provisioningIdentity.unitName
-                                .ifEmpty { activeDevice.advertisedName },
-                            initialRocketId = com.tinkerbug.tinkerrocket.session.KnownDeviceStore
-                                .provisioningRocketID(provisioningIdentity.rocketId, takenRocketIds),
-                            takenRocketIds = takenRocketIds,
-                            isBaseStation = activeDevice.session.isBaseStation,
-                            appNetworkId = appNetworkId,
-                            store = container.knownDevices,
-                            pusher = activeDevice.session,
-                            onDone = { provisioningDismissedFor = provisioningIdentity.unitId },
-                            // docs/plans/rockets-and-devices.md: and which rocket it is in.
-                            rockets = container.profileStore,
-                            fleetScope = container.fleetScope,
-                        )
-                    }
-
-                    // A set-up board in no rocket (its rocket was deleted, or it
-                    // was removed from it): the syncer waits, reading and sending
-                    // nothing, until the user puts it in one.  The real fleet
-                    // only: the syncer follows its active device.
-                    val syncState by container.syncer.syncState.collectAsState()
-                    var whichRocketDismissedFor by remember { mutableStateOf<String?>(null) }
-                    val waiting = syncState as? com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState.NeedsRocket
-                    if (activeDevice != null && !needsProvisioning && waiting != null &&
-                        waiting.unitId == provisioningIdentity.unitId &&
-                        waiting.unitId != whichRocketDismissedFor &&
-                        // Just set up: the sheet's own choice is on its way.
-                        waiting.unitId != provisioningDismissedFor &&
-                        container.knownDevices.isProvisioned(waiting.unitId)
-                    ) {
-                        ChangeRocketDialog(
-                            unitId = waiting.unitId,
-                            boardName = waiting.boardName,
-                            store = container.profileStore,
-                            fleetScope = container.fleetScope,
-                            connected = true,
-                            title = "Which rocket is ${waiting.boardName} in?",
-                            onDone = { whichRocketDismissedFor = waiting.unitId },
-                            dismissLabel = "Not now",
-                        )
-                    }
+                    BoardQuestions(
+                        connected = devices.values,
+                        active = activeDevice,
+                        syncer = container.syncer,
+                        rockets = container.profileStore,
+                        knownDevices = container.knownDevices,
+                        appNetworkId = appNetworkId,
+                        fleetScope = container.fleetScope,
+                        rocketIdsInUse = fleet::rocketIdsInUse,
+                    )
 
                     // #1063: OBSERVE the session's state, don't just read a
                     // plain map. runningOta() over a non-snapshot mutableMapOf
@@ -267,7 +223,7 @@ class MainActivity : ComponentActivity() {
                         otaState !is com.tinkerbug.tinkerrocket.session.OtaSession.State.Idle
                     }
 
-                    // Voice and profile sync for the REAL fleet are bound at
+                    // Voice and settings sync for the REAL fleet are bound at
                     // process scope in AppContainer, not here: a LaunchedEffect
                     // cannot re-bind them after a mid-flight drop that happens
                     // while the app is backgrounded (paused Recomposer, and the
@@ -430,7 +386,6 @@ class MainActivity : ComponentActivity() {
                                             syncer = container.syncer,
                                             fleetScope = container.fleetScope,
                                             session = activeDevice.session,
-                                            preflight = container.preflightStore,
                                             // #624: lets the Network section fix a
                                             // drifted device ID without first
                                             // disconnecting to reach My Devices.
@@ -500,7 +455,7 @@ class MainActivity : ComponentActivity() {
                                 // Where a rocket lands from the forecast
                                 // winds — runs with no device, like the iOS
                                 // front-page entry.  The Reverse Drift Cast
-                                // moved to a board's Guidance settings
+                                // moved to a rocket's Guidance settings
                                 // (docs/plans/rockets-and-devices.md).
                                 DriftPredictionScreen(
                                     container = container,

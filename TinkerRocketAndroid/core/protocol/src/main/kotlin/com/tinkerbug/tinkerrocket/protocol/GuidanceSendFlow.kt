@@ -170,7 +170,7 @@ public sealed interface GuidanceSendOutcome {
  * - Confirmed is self-authenticating (fresh ACCEPTED + GEO_ACTIVE +
  *   coordinate match after a real seq advance) and settles immediately.
  * - Rejected / Mismatch frames are only PROVISIONAL: an interleaved cmd-65
- *   apply (connect-time profile sync, settings self-apply) also bumps seq
+ *   apply (the settings sync's) also bumps seq
  *   while carrying a STALE rc, so the true accept may still be one poll
  *   behind. The provisional reason settles as Failed only at timeout, and a
  *   later genuine Confirmed upgrades over it.

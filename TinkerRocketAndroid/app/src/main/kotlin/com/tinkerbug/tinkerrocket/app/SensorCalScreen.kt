@@ -66,9 +66,8 @@ import java.util.Locale
  * older one ([IonosphereOffer]), which is firmware from before command 84.
  *
  * The logic lives elsewhere: [ActiveRocketSyncer.runPadCalibration] sends
- * command 75 — or 21 to a
- * rocket that predates it — and snapshots the 0xCB answer into the active
- * profile; [PadCalReadout] words the 0xD0 status.  This screen is the
+ * command 75 — or 21 to a rocket that predates it — and saves the 0xCB answer
+ * for this board; [PadCalReadout] words the 0xD0 status.  This screen is the
  * button, the live status and the report.
  *
  * Two shapes, by firmware.  A rocket sending 0xD0 frames gets the live
@@ -318,9 +317,9 @@ private fun SavedCal(status: SensorCalStatus, saved: Boolean) {
     val tr = TrTheme.colors
     val units = LocalUnitSystem.current
     Text(
-        if (saved) "Saved to the active profile."
-        else "Not saved: no active profile, or the board ID hasn't arrived yet. " +
-            "Settings offers Import once it has.",
+        if (saved) "Saved in the app for this board."
+        else "Not saved: the board ID hasn't arrived yet. " +
+            "Settings offers to save it once it has.",
         style = MaterialTheme.typography.bodySmall,
         color = if (saved) MaterialTheme.colorScheme.onSurfaceVariant else tr.statusWarn,
     )

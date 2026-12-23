@@ -177,13 +177,14 @@ public data class PreflightAutoContext(
     val isRelay: Boolean = false,
     val telemetry: TelemetryData = TelemetryData(),
     val syncState: ActiveRocketSyncer.SyncState = ActiveRocketSyncer.SyncState.Idle,
+    /** The active rocket's settings. */
     val profile: RocketProfile? = null,
-    /** The flight computer's guidance on/off against the profile's. */
+    /** The flight computer's guidance on/off against those settings'. */
     val guidance: GuidanceStateCheck = GuidanceStateCheck.NotApplicable,
     /**
      * Whether the rocket's board has a camera port (AppFeatures.camera). A
-     * profile defaults to RunCam, so without this a Beetle, which has no
-     * camera, would wait on "Not recording" forever.
+     * rocket's settings default to RunCam, so without this a Beetle, which has
+     * no camera, would wait on "Not recording" forever.
      */
     val cameraAvailable: Boolean = true,
     /** The rocket's own settings have been read over the direct link. */
@@ -279,29 +280,14 @@ public object PreflightChecklist {
 
             PreflightItemKind.SETTINGS_SYNCED -> when {
                 ctx.isRelay -> PreflightAutoStatus.NotApplicable("Needs a direct connection")
-                // Read and adopted is not enough when the rocket will fly
-                // something else: a guidance send can be lost after the adopt,
-                // and the profile then shows a guidance the flight computer
-                // does not hold (GTV Blue, 2026-11-01).  Unverified does not
+                // Synced is not enough when the rocket will fly something else:
+                // a guidance send can be acknowledged and still not reach the
+                // flight computer (GTV Blue, 2026-11-01).  Unverified does not
                 // block — older out computers never say — the header carries it.
                 ctx.guidance.isMismatch ->
                     PreflightAutoStatus.Pending(ctx.guidance.message ?: "Rocket guidance differs")
-                // #915: Adopted means the app read the rocket's own settings and
-                // brought the profile into line — app and vehicle agree, which is
-                // exactly what this step asks.  The changed groups are surfaced as
-                // their own line, not as a blocked checklist item.
-                ctx.syncState is ActiveRocketSyncer.SyncState.Synced ||
-                    ctx.syncState is ActiveRocketSyncer.SyncState.Adopted ->
-                    PreflightAutoStatus.Satisfied
-                ctx.syncState is ActiveRocketSyncer.SyncState.NoProfile ->
-                    PreflightAutoStatus.Pending("No active rocket selected")
-                ctx.syncState is ActiveRocketSyncer.SyncState.NeedsRocket ->
-                    PreflightAutoStatus.Pending("Board is in no rocket")
-                ctx.syncState is ActiveRocketSyncer.SyncState.Failed ->
-                    PreflightAutoStatus.Pending(
-                        (ctx.syncState as ActiveRocketSyncer.SyncState.Failed).message,
-                    )
-                else -> PreflightAutoStatus.Pending("Rocket settings not read yet")
+                ctx.syncState == ActiveRocketSyncer.SyncState.Synced -> PreflightAutoStatus.Satisfied
+                else -> PreflightAutoStatus.Pending(ctx.syncState.text ?: "Rocket settings not read yet")
             }
 
             PreflightItemKind.GNSS_FIX -> {
@@ -396,7 +382,7 @@ public object PreflightChecklist {
         return PreflightProgress(done = done, total = items.size)
     }
 
-    /** Pyro channels (1–4) enabled in the profile. */
+    /** Pyro channels (1–4) enabled in the rocket's settings. */
     public fun enabledPyroChannels(p: RocketProfile): List<Int> = buildList {
         if (p.pyro1Enabled) add(1)
         if (p.pyro2Enabled) add(2)

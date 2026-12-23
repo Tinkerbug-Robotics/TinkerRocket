@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -156,6 +157,14 @@ public data class KnownDevice(
     public val effectiveName: String get() = pendingName ?: name
     public val effectiveNetworkID: Int get() = pendingNetworkID ?: networkID
     public val effectiveRocketID: Int get() = pendingRocketID ?: rocketID
+
+    /**
+     * The flight computer's family, from what it last reported.  Null when it
+     * has not been read since those fields existed, and for a base station:
+     * its firmware carries a board suffix too, which names no flight computer.
+     */
+    public val boardFamily: BoardFamily?
+        get() = if (deviceType == BleDeviceType.ROCKET) BoardFamily.of(fcBoard, ocBoard, fcFirmware, ocFirmware) else null
 
     /** [firmwareSeenRefSeconds] as Unix epoch milliseconds. */
     public val firmwareSeenEpochMillis: Long?

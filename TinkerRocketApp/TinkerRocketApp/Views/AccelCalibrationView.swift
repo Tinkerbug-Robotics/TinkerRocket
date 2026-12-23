@@ -597,14 +597,14 @@ struct AccelCalibrationView: View {
         }
     }
 
-    /// A confirmed high-g save: the active profile's sensor cal (this
-    /// board's) takes the new bias, so the connect-time push keeps it.
+    /// A confirmed high-g save: the board's saved sensor cal takes the new
+    /// bias, so the connect-time push keeps it.
     private func highGWritten(_ w: AccelCalFlow.HighGWriteReport) {
-        guard w.confirmed, case .save(_, let bias) = w.write, let id = store.activeId,
+        guard w.confirmed, case .save(_, let bias) = w.write,
               let updated = ActiveRocketSyncer.sensorCalAfterHighGSave(
-                profileCal: store.activeProfile?.sensorCal, deviceUnitID: device.unitID, bias: bias)
+                saved: store.calibrations(of: device.unitID).sensor, bias: bias)
         else { return }
-        store.update(id) { $0.sensorCal = updated }
+        store.saveSensorCal(updated, for: device.unitID)
     }
 
     /// A save's or a clear's outcome; with no answer, a way to read it back.

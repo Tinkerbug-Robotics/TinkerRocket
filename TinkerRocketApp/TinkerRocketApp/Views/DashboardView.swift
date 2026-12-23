@@ -38,6 +38,16 @@ enum DashboardSheet: Identifiable {
         }
     }
 
+    /// The board it is about, nil for the one that is about none.
+    var device: BLEDevice? {
+        switch self {
+        case .simulator(let d), .settings(let d), .servoTest(let d), .frequencyScan(let d), .preflight(let d):
+            return d
+        case .driftCast:
+            return nil
+        }
+    }
+
     /// The same sheet, on the instance the fleet holds NOW for its device.
     ///
     /// A case keeps the BLEDevice the sheet was opened with, and BLEFleet
@@ -117,9 +127,6 @@ struct DashboardView: View {
     @EnvironmentObject private var syncer: ActiveRocketSyncer
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     @State private var activeSheet: DashboardSheet?
-    /// The board whose "which rocket" prompt the user dismissed.
-    @State private var dismissedWhichRocketFor: String?
-    @State private var showProvisioning = false
 
     /// Toolbar speaker icon — color reflects audio session readiness so the
     /// operator can verify voice is alive at a glance before launch:
@@ -413,6 +420,9 @@ struct DashboardView: View {
         .onChange(of: fleet.foregroundBSID) { _ in
             attachActiveDevice()   // #390: voice follows the foreground pair
         }
+        // A whole-rocket update has begun, and holds every settings send: the
+        // sync line says so. (Its end comes through the fleet, below.)
+        .onReceive(RocketUpdateStore.shared.$running) { _ in syncer.refresh() }
         .sheet(item: $activeSheet) { sheet in
             Group {
                 // Resolved here, not when the sheet opened: this closure runs
@@ -431,21 +441,24 @@ struct DashboardView: View {
                 case .servoTest(let device):
                     // A base station relays the test to its focused rocket, so
                     // the fin limits are THAT rocket's — never the active
-                    // profile, which belongs to the last direct link. No bound
-                    // profile means no known limits, so no test.
-                    let profile = device.isBaseStation
+                    // one's, which belongs to the last direct link — and only
+                    // when its board is known to hold them. On a direct link
+                    // they are the board's rocket's, once the board is matched.
+                    // No known limits, no test.
+                    let settings = device.isBaseStation
                         ? device.focusRocketID.flatMap { rid in
                             profileStore.profile(
                                 networkID: device.networkID, rocketID: rid,
                                 name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
-                                knownDevices: fleet.knownDevices)
+                                knownDevices: fleet.knownDevices, holding: .servo)
                         }
-                        : profileStore.activeProfile
+                        : syncer.isMatched(device) ? profileStore.profile(boundToUnitID: device.unitID) : nil
                     ServoTestView(device: device,
-                                  finMinDeg: Double(profile?.finMinDeg ?? -20),
-                                  finMaxDeg: Double(profile?.finMaxDeg ?? 20),
-                                  unavailableReason: device.isBaseStation && profile == nil
-                                      ? ServoTestView.unboundRelayReason : nil)
+                                  finMinDeg: Double(settings?.finMinDeg ?? -20),
+                                  finMaxDeg: Double(settings?.finMaxDeg ?? 20),
+                                  unavailableReason: settings != nil ? nil
+                                      : device.isBaseStation ? ServoTestView.unboundRelayReason
+                                      : syncer.waitingText(for: device))
                 case .frequencyScan(let device):
                     // #150: restored — the scan pipeline (cmd 60 → 0xAA
                     // blob → scanSamples) survived #136 intact; while
@@ -461,34 +474,10 @@ struct DashboardView: View {
             // FirmwareUpdateView the OTASession (#15 second pass).
             .environmentObject(fleet)
         }
-        .sheet(isPresented: $showProvisioning) {
-            if let device = fleet.activeDevice {
-                DeviceProvisioningSheet(device: device, store: fleet.knownDevices, fleet: fleet)
-            }
-        }
-        // A set-up board in no rocket (its rocket was deleted, or it predates
-        // rockets with no profile): ask which rocket it is in. It closes by
-        // itself once one is picked; dismissed, it stays away for that board
-        // (the Rockets page still offers the choice).
-        .sheet(isPresented: Binding(
-            get: {
-                guard syncer.syncState == .needsRocket, !showProvisioning,
-                      let device = fleet.directRocket, !device.unitID.isEmpty,
-                      fleet.knownDevices.isProvisioned(device.unitID) else { return false }
-                return dismissedWhichRocketFor != device.unitID
-            },
-            set: { shown in
-                if !shown { dismissedWhichRocketFor = fleet.directRocket?.unitID }
-            }
-        )) {
-            if let device = fleet.directRocket {
-                NavigationStack {
-                    Form { WhichRocketSection(device: device) }
-                        .navigationTitle("Choose Rocket")
-                        .navigationBarTitleDisplayMode(.inline)
-                }
-            }
-        }
+        // Of two flight computers connected directly, the one whose settings or
+        // tools are open is synced.
+        .onChange(of: activeSheet?.id) { _ in fleet.openedLink = activeSheet?.device?.peripheralID }
+        .modifier(BoardPrompts(fleet: fleet))
         .sheet(isPresented: Binding(
             // #394: only present the "Add Device" sheet for an explicit user
             // scan, not for a background reconnect/auto-scan that happens to
@@ -511,17 +500,9 @@ struct DashboardView: View {
                 }
             }
         }
-        .onChange(of: fleet.activeDevice?.unitID) { newID in
-            // When config_identity readback populates the unitID,
-            // show provisioning sheet if this is a new device.
-            guard let id = newID, !id.isEmpty,
-                  !fleet.knownDevices.isProvisioned(id),
-                  !showProvisioning else { return }
-            showProvisioning = true
-        }
     }
 
-    /// Point the profile syncer and the flight announcer at the right links
+    /// Point the settings syncer and the flight announcer at the right links
     /// (#375, #390). Called from every lifecycle edge that can change which
     /// BLEDevice objects exist or matter: appear, connect/disconnect, device
     /// list changes (reconnects create a new object), pair switches.
@@ -530,7 +511,7 @@ struct DashboardView: View {
     ///
     /// Both used to be DECIDED here, and must not be: these are view
     /// callbacks, and SwiftUI does not run them while the app is backgrounded,
-    /// so a reconnect behind the operator's back left voice and profile sync
+    /// so a reconnect behind the operator's back left voice and settings sync
     /// wired to a dead BLEDevice for the rest of the flight.  `BLEFleet` owns
     /// both bindings now (see `BLEFleet.flightAnnouncer` and
     /// `onDirectRocketChange`).  What is left is idempotent: the announcer,
@@ -548,8 +529,8 @@ struct DashboardView: View {
         // closed; it reads the active rocket's recovery settings from here.
         fleet.landingPredictor.profileStore = profileStore
 
-        // Profiles only push over a direct rocket link; the base station is a
-        // read-only display and never receives one.
+        // Settings only go over a direct rocket link; the base station is a
+        // read-only display and never receives any.
         fleet.onDirectRocketChange = { [syncer, profileStore] rocket in
             if let rocket {
                 syncer.attach(device: rocket, store: profileStore)
@@ -566,9 +547,7 @@ struct DashboardView: View {
                                                    runningOC: rocket.firmwareVersion,
                                                    runningFC: rocket.fcFirmwareVersion)
         }
-        fleet.onRocketUpdateFinished = { [syncer] unit in
-            syncer.resumeAfterHold(unitID: unit)
-        }
+        fleet.onRocketUpdateFinished = { [syncer] _ in syncer.refresh() }
     }
 }
 
@@ -896,7 +875,7 @@ struct ConnectedDashboardView: View {
                     .opacity(staleOpacity)
 
                 // Pre-flight checklist advisory: one quiet progress line for
-                // the active rocket, right under the state banner.  Advisory
+                // the rocket on screen, right under the state banner.  Advisory
                 // only — it never recolors the banner (sensor health owns
                 // that) and renders nothing when no checklist is configured.
                 PreflightAdvisoryRow(device: device) {
@@ -1028,10 +1007,10 @@ struct ConnectedDashboardView: View {
                 }
 
                 // #1629: what this board's flight computer lacks for
-                // calibration, as the board said it — never the profile, and
-                // never a calibration not read yet. Same quiet line and rule
-                // as the advisories above: no recolour, no arm block. It
-                // opens Settings, which lists each sensor.
+                // calibration, as the board said it — never what the app has
+                // saved, and never a calibration not read yet. Same quiet line
+                // and rule as the advisories above: no recolour, no arm block.
+                // It opens Settings, which lists each sensor.
                 if !device.isBaseStation,
                    let calLine = device.calibration.notCalibratedLine {
                     Button { activeSheet = .settings(device) } label: {
@@ -1128,21 +1107,22 @@ struct ConnectedDashboardView: View {
                 // armed/fired bits exist on this path, continuity comes from
                 // the health scorecard, and a tile tap opens the stand-back
                 // LoRa test rather than the config sheet.
-                // The FOCUSED rocket's own profile — the active profile is
-                // whichever rocket was last connected over Bluetooth, which
-                // with three rockets on one base station is usually another
-                // one. Unbound (never on a direct link): channels show off.
-                let focusedProfile = device.focusRocketID.flatMap { rid in
+                // The FOCUSED rocket's own settings — the active rocket is
+                // whichever was last connected over Bluetooth, which with three
+                // rockets on one base station is usually another one. Its board
+                // not known to hold them (never on a direct link, or owed an
+                // edit): the triggers are unknown.
+                let focusedSettings = device.focusRocketID.flatMap { rid in
                     profileStore.profile(
                         networkID: device.networkID, rocketID: rid,
                         name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
-                        knownDevices: fleet.knownDevices)
+                        knownDevices: fleet.knownDevices, holding: .pyro)
                 }
                 PyroChannelsView(
                     device: device,
                     relayMode: true,
                     configProvider: { ch in
-                        let p = focusedProfile
+                        let p = focusedSettings
                         switch ch {
                         case 1: return (p?.pyro1Enabled ?? false, p?.pyro1TriggerMode ?? 0, p?.pyro1TriggerValue ?? 0)
                         case 2: return (p?.pyro2Enabled ?? false, p?.pyro2TriggerMode ?? 0, p?.pyro2TriggerValue ?? 0)
@@ -1151,7 +1131,7 @@ struct ConnectedDashboardView: View {
                         }
                     },
                     onTest: { pyroTestChannel = $0 },
-                    unknownConfigNote: focusedProfile == nil ? PyroChannelsView.unboundRelayPyroNote : nil)
+                    unknownConfigNote: focusedSettings == nil ? PyroChannelsView.unboundRelayPyroNote : nil)
                 // Stand-back pyro test over LoRa. Presented from the cards
                 // themselves — this branch is a view sequence, not a single
                 // container, so there is nothing else to hang it on.
@@ -3032,6 +3012,7 @@ struct StatusBadge: View {
 
 struct PyroChannelsView: View {
     @ObservedObject var device: BLEDevice
+    @EnvironmentObject private var store: RocketProfileStore
     /// Base-station relay mode. The LoRa downlink carries no pyro_status, so
     /// the armed/fired bits simply do not exist on this path, and the BS sends
     /// no config_pyro — hence the caller supplies the trigger config and a
@@ -3041,9 +3022,9 @@ struct PyroChannelsView: View {
     var configProvider: ((Int) -> (enabled: Bool, mode: UInt8, value: Float))? = nil
     /// Relay mode: open the stand-back LoRa test for this channel.
     var onTest: ((Int) -> Void)? = nil
-    /// Relay mode with no profile bound to the rocket: its trigger settings
-    /// are not known, so the tiles say so instead of "Disabled" and this line
-    /// says why. The stand-back test still works — it needs no profile.
+    /// Relay mode when the rocket's trigger settings are not known: the tiles
+    /// say so instead of "Disabled" and this line says why. The stand-back
+    /// test still works — it needs none.
     var unknownConfigNote: String? = nil
 
     static let unboundRelayPyroNote =
@@ -3074,7 +3055,7 @@ struct PyroChannelsView: View {
 
             // #1231: one quiet line, only when the tiles are NOT showing what
             // the flight computer will fire on — or it holds nothing at all.
-            // Never on a relay: those tiles are the profile by construction.
+            // Never on a relay: those tiles are the app's own settings.
             if !relayMode, let note = pyroProvenanceNote {
                 Text(note)
                     .font(.caption2)
@@ -3102,7 +3083,7 @@ struct PyroChannelsView: View {
         switch cfg.pyroSource {
         case .flightComputer:
             return cfg.pyroStoredOnFlightComputer == false
-                ? "Flight computer has no deployment settings. Send settings to set them."
+                ? "Flight computer has no deployment settings. Set a channel to store them."
                 : nil
         case .outComputerCache:
             return device.telemetry.pwr_pin_on
@@ -3151,7 +3132,8 @@ struct PyroChannelsView: View {
         VStack(alignment: .leading, spacing: 6) {
             // Tap to configure — or, on a relay link, to open the stand-back
             // LoRa test. Configuring is not possible there: cmd 34 would go to
-            // the base station, which has no pyro config to set.
+            // the base station, which has no pyro config to set. Nor is it for
+            // a board in no rocket: it is the rocket's channels that are set.
             Button {
                 if relayMode {
                     onTest?(channel)
@@ -3198,6 +3180,7 @@ struct PyroChannelsView: View {
                 }
             }
             .buttonStyle(.plain)
+            .disabled(!relayMode && store.rocketOfBoard(device.unitID) == nil)
 
             // Test continuity button (only when not in flight, and only with
             // the FC rail up — the OC refuses cmd 35 rail-off, since a queued
@@ -3244,12 +3227,18 @@ struct PyroChannelsView: View {
     }
 }
 
+/// Edits one pyro channel of the rocket the connected board is in. Nothing is
+/// sent from here: the syncer sends the board what it is then owed.
 struct PyroConfigSheet: View {
     @ObservedObject var device: BLEDevice
     @EnvironmentObject var store: RocketProfileStore
+    @EnvironmentObject var syncer: ActiveRocketSyncer
     let channel: Int
     @Environment(\.dismiss) var dismiss
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+
+    /// The rocket whose channel the fields hold; nil until they are loaded.
+    @State private var rocketId: UUID?
 
     @State private var enabled: Bool = false
     // 0 = time after apogee, 1 = altitude on descent, 2 = time after launch,
@@ -3350,31 +3339,25 @@ struct PyroConfigSheet: View {
 
     private var isAscent: Bool { PyroTriggerRule.isAscent(UInt8(clamping: triggerMode)) }
 
-    /// The four channels as the rocket holds them. An ascent limit the
-    /// rocket has reported none of (a recovery channel's, which it neither
-    /// reads nor reports, or one firmware from before it never sends) is the
-    /// active profile's, as the whole-profile push would send it; with no
-    /// profile, the defaults.
-    private func heldChannels(_ cfg: RocketConfig) -> [PyroChannelConfig] {
-        let fallback = ActiveRocketSyncer.pyroChannels(store.activeProfile ?? RocketProfile(name: ""))
-        return cfg.pyroChannels { fallback[$0 - 1] }
+    /// The rocket's four channels as saved, once the fields are loaded.
+    private var savedChannels: [PyroChannelConfig]? {
+        store.settings(of: rocketId).map { ActiveRocketSyncer.pyroChannels($0) }
     }
 
-    /// #1775: another enabled channel the rocket holds with a trigger it
+    /// #1775: another enabled channel of the rocket with a trigger the board
     /// refuses (a config saved before the check). Save sends all four, and the
     /// rocket refuses the whole frame, so that one must be set first.
     private var otherRefusedChannel: Int? {
-        guard let cfg = device.rocketConfig else { return nil }
-        let held = heldChannels(cfg)
+        guard let saved = savedChannels else { return nil }
         return (1...4).first { ch in
-            ch != channel && PyroTriggerRule.anyRefused([held[ch - 1]])
+            ch != channel && PyroTriggerRule.anyRefused([saved[ch - 1]])
         }
     }
 
-    /// #1775: Save sends only a config the rocket accepts; it would refuse any
+    /// #1775: Save takes only a config the rocket accepts; it would refuse any
     /// other and keep the one it holds.
     private var canSave: Bool {
-        if otherRefusedChannel != nil { return false }
+        if !isLoaded || otherRefusedChannel != nil { return false }
         guard enabled else { return true }
         guard let v = pendingValue else { return false }
         guard isAscent else {
@@ -3448,132 +3431,27 @@ struct PyroConfigSheet: View {
 
     /// The max delay caption, red while it holds Save off. Its floor is the
     /// delay as entered (the stored delay while that is not a number, as
-    /// saveAndSend falls back).
+    /// `save` falls back).
     private var untilMaxCaptionOK: Bool {
         guard enabled, untilOn else { return true }
         guard let m = pendingUntilMax else { return false }
         return PyroTriggerRule.acceptsUntilMaxDelay(m, delay: pendingValue ?? loadedValue)
     }
 
+    /// The fields hold the channel of the rocket the board is in.
+    private var isLoaded: Bool {
+        rocketId != nil && rocketId == store.rocketOfBoard(device.unitID)
+    }
+
     var body: some View {
         NavigationView {
             Form {
-                Toggle("Enabled", isOn: $enabled)
-
-                Picker("Trigger", selection: $triggerMode) {
-                    Text("Time after apogee").tag(0)
-                    Text("Altitude on descent").tag(1)
-                    Text("Time after launch").tag(2)
-                    Text("Time after burnout").tag(3)
-                }
-
-                HStack {
-                    Text(PyroTriggerRule.isAltitude(UInt8(clamping: triggerMode))
-                         ? "Altitude (\(UnitFormatter.altitudeUnit(unitSystem)))"
-                         : "\(PyroTriggerRule.valueLabel(mode: UInt8(clamping: triggerMode), untilOn: untilOn)) (s)")
-                    Spacer()
-                    TextField("Value", text: $triggerValue)
-                        .keyboardType(.decimalPad)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 100)
-                }
-
-                // Always present, so the Form's rows do not change while the
-                // value field has focus; red while Save is held off.
-                Text(captionText)
-                    .font(.caption)
-                    .foregroundColor(canSave ? .secondary : .red)
-
-                // Staging / air start: the two tilt limits. These rows change
-                // with the trigger picker only, never while a field is typed in.
-                if isAscent {
-                    HStack {
-                        Text("Max tilt since launch (\u{00B0})")
-                        Spacer()
-                        TextField("\(PyroTriggerRule.defaultMaxTiltEverDeg)", text: $tiltEverText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 100)
-                    }
-                    Text(PyroTriggerRule.tiltEverRangeText(whenItFires: pendingTilt))
-                        .font(.caption)
-                        .foregroundColor(tiltEverCaptionOK ? .secondary : .red)
-                    HStack {
-                        Text("Max tilt when it fires (\u{00B0})")
-                        Spacer()
-                        TextField("\(PyroTriggerRule.defaultMaxTiltDeg)", text: $tiltText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 100)
-                    }
-                    Text(PyroTriggerRule.tiltRangeText)
-                        .font(.caption)
-                        .foregroundColor(tiltCaptionOK ? .secondary : .red)
-                    HStack {
-                        Text("Min height above pad (\(UnitFormatter.altitudeUnit(unitSystem)))")
-                        Spacer()
-                        TextField(PyroTriggerRule.minHeightText(PyroTriggerRule.defaultAscentMinHeightM,
-                                                                unitSystem: unitSystem),
-                                  text: $minHeightText)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 100)
-                    }
-                    Text(PyroTriggerRule.minHeightRangeText(unitSystem: unitSystem))
-                        .font(.caption)
-                        .foregroundColor(minHeightCaptionOK ? .secondary : .red)
-                    HStack {
-                        Text("Min climb rate (\(UnitFormatter.speedUnit(unitSystem)))")
-                        Spacer()
-                        TextField(PyroTriggerRule.minClimbText(PyroTriggerRule.defaultAscentMinClimbMps,
-                                                               unitSystem: unitSystem),
-                                  text: $minClimbText)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 100)
-                    }
-                    Text(PyroTriggerRule.minClimbRangeText(unitSystem: unitSystem))
-                        .font(.caption)
-                        .foregroundColor(minClimbCaptionOK ? .secondary : .red)
-                    // Delay until: its two rows change with the switch only.
-                    Toggle("Delay until predicted tilt", isOn: untilOnBinding)
-                    if untilOn {
-                        HStack {
-                            Text("Predicted tilt (\u{00B0})")
-                            Spacer()
-                            TextField("\(PyroTriggerRule.defaultUntilTiltDeg)", text: $untilTiltText)
-                                .keyboardType(.numberPad)
-                                .multilineTextAlignment(.trailing)
-                                .frame(width: 100)
-                        }
-                        // One row for the help and the range, as in Settings.
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(PyroTriggerRule.untilTiltHelpText)
-                                .foregroundColor(.secondary)
-                            Text(PyroTriggerRule.untilTiltRangeText(whenItFires: pendingTilt))
-                                .foregroundColor(untilTiltCaptionOK ? .secondary : .red)
-                        }
-                        .font(.caption)
-                        HStack {
-                            Text("Max delay (s)")
-                            Spacer()
-                            TextField(PyroTriggerRule.untilMaxDelayText(PyroTriggerRule.defaultUntilMaxDelaySeconds),
-                                      text: $untilMaxText)
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                                .frame(width: 100)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(PyroTriggerRule.untilMaxDelayHelpText)
-                                .foregroundColor(.secondary)
-                            Text(PyroTriggerRule.untilMaxDelayRangeText(delay: pendingValue))
-                                .foregroundColor(untilMaxCaptionOK ? .secondary : .red)
-                        }
-                        .font(.caption)
-                    }
-                    Text(PyroTriggerRule.ascentHelpText)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                // Until the channels are matched they may still change to the
+                // ones the board reports, and their limits with them.
+                if isLoaded {
+                    channelFields
+                } else {
+                    Text(syncer.waitingText(for: device)).foregroundColor(.secondary)
                 }
             }
             .navigationTitle("Pyro Channel \(channel)")
@@ -3583,54 +3461,157 @@ struct PyroConfigSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { saveAndSend(); dismiss() }
+                    Button("Save") { save(); dismiss() }
                         .disabled(!canSave)
                 }
             }
-            .onAppear { loadCurrent() }
+            .onAppear { loadOnceMatched() }
+            .onChange(of: syncer.isPyroMatched) { _ in loadOnceMatched() }
         }
     }
 
-    func loadCurrent() {
-        guard let cfg = device.rocketConfig else { return }
-        switch channel {
-        case 1:
-            enabled = cfg.pyro1Enabled
-            triggerMode = Int(cfg.pyro1TriggerMode)
-            triggerValue = formatTriggerValue(cfg.pyro1TriggerValue, mode: triggerMode)
-        case 2:
-            enabled = cfg.pyro2Enabled
-            triggerMode = Int(cfg.pyro2TriggerMode)
-            triggerValue = formatTriggerValue(cfg.pyro2TriggerValue, mode: triggerMode)
-        case 3:
-            enabled = cfg.pyro3Enabled
-            triggerMode = Int(cfg.pyro3TriggerMode)
-            triggerValue = formatTriggerValue(cfg.pyro3TriggerValue, mode: triggerMode)
-        case 4:
-            enabled = cfg.pyro4Enabled
-            triggerMode = Int(cfg.pyro4TriggerMode)
-            triggerValue = formatTriggerValue(cfg.pyro4TriggerValue, mode: triggerMode)
-        default: break
+    private func loadOnceMatched() {
+        guard !isLoaded, syncer.isPyroMatched(device) else { return }
+        rocketId = store.rocketOfBoard(device.unitID)
+        loadCurrent()
+    }
+
+    @ViewBuilder
+    private var channelFields: some View {
+        Toggle("Enabled", isOn: $enabled)
+
+        Picker("Trigger", selection: $triggerMode) {
+            Text("Time after apogee").tag(0)
+            Text("Altitude on descent").tag(1)
+            Text("Time after launch").tag(2)
+            Text("Time after burnout").tag(3)
         }
+
+        HStack {
+            Text(PyroTriggerRule.isAltitude(UInt8(clamping: triggerMode))
+                 ? "Altitude (\(UnitFormatter.altitudeUnit(unitSystem)))"
+                 : "\(PyroTriggerRule.valueLabel(mode: UInt8(clamping: triggerMode), untilOn: untilOn)) (s)")
+            Spacer()
+            TextField("Value", text: $triggerValue)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 100)
+        }
+
+        // Always present, so the Form's rows do not change while the
+        // value field has focus; red while Save is held off.
+        Text(captionText)
+            .font(.caption)
+            .foregroundColor(canSave ? .secondary : .red)
+
+        // Staging / air start: the two tilt limits. These rows change
+        // with the trigger picker only, never while a field is typed in.
+        if isAscent {
+            HStack {
+                Text("Max tilt since launch (\u{00B0})")
+                Spacer()
+                TextField("\(PyroTriggerRule.defaultMaxTiltEverDeg)", text: $tiltEverText)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 100)
+            }
+            Text(PyroTriggerRule.tiltEverRangeText(whenItFires: pendingTilt))
+                .font(.caption)
+                .foregroundColor(tiltEverCaptionOK ? .secondary : .red)
+            HStack {
+                Text("Max tilt when it fires (\u{00B0})")
+                Spacer()
+                TextField("\(PyroTriggerRule.defaultMaxTiltDeg)", text: $tiltText)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 100)
+            }
+            Text(PyroTriggerRule.tiltRangeText)
+                .font(.caption)
+                .foregroundColor(tiltCaptionOK ? .secondary : .red)
+            HStack {
+                Text("Min height above pad (\(UnitFormatter.altitudeUnit(unitSystem)))")
+                Spacer()
+                TextField(PyroTriggerRule.minHeightText(PyroTriggerRule.defaultAscentMinHeightM,
+                                                        unitSystem: unitSystem),
+                          text: $minHeightText)
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 100)
+            }
+            Text(PyroTriggerRule.minHeightRangeText(unitSystem: unitSystem))
+                .font(.caption)
+                .foregroundColor(minHeightCaptionOK ? .secondary : .red)
+            HStack {
+                Text("Min climb rate (\(UnitFormatter.speedUnit(unitSystem)))")
+                Spacer()
+                TextField(PyroTriggerRule.minClimbText(PyroTriggerRule.defaultAscentMinClimbMps,
+                                                       unitSystem: unitSystem),
+                          text: $minClimbText)
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 100)
+            }
+            Text(PyroTriggerRule.minClimbRangeText(unitSystem: unitSystem))
+                .font(.caption)
+                .foregroundColor(minClimbCaptionOK ? .secondary : .red)
+            // Delay until: its two rows change with the switch only.
+            Toggle("Delay until predicted tilt", isOn: untilOnBinding)
+            if untilOn {
+                HStack {
+                    Text("Predicted tilt (\u{00B0})")
+                    Spacer()
+                    TextField("\(PyroTriggerRule.defaultUntilTiltDeg)", text: $untilTiltText)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 100)
+                }
+                // One row for the help and the range, as in Settings.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PyroTriggerRule.untilTiltHelpText)
+                        .foregroundColor(.secondary)
+                    Text(PyroTriggerRule.untilTiltRangeText(whenItFires: pendingTilt))
+                        .foregroundColor(untilTiltCaptionOK ? .secondary : .red)
+                }
+                .font(.caption)
+                HStack {
+                    Text("Max delay (s)")
+                    Spacer()
+                    TextField(PyroTriggerRule.untilMaxDelayText(PyroTriggerRule.defaultUntilMaxDelaySeconds),
+                              text: $untilMaxText)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 100)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PyroTriggerRule.untilMaxDelayHelpText)
+                        .foregroundColor(.secondary)
+                    Text(PyroTriggerRule.untilMaxDelayRangeText(delay: pendingValue))
+                        .foregroundColor(untilMaxCaptionOK ? .secondary : .red)
+                }
+                .font(.caption)
+            }
+            Text(PyroTriggerRule.ascentHelpText)
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private func loadCurrent() {
+        guard let saved = savedChannels?[channel - 1] else { return }
+        enabled = saved.enabled
+        triggerMode = Int(saved.mode)
         loadedMode = triggerMode
-        loadedText = triggerValue
-        switch channel {
-        case 1: loadedValue = cfg.pyro1TriggerValue
-        case 2: loadedValue = cfg.pyro2TriggerValue
-        case 3: loadedValue = cfg.pyro3TriggerValue
-        case 4: loadedValue = cfg.pyro4TriggerValue
-        default: break
-        }
-        if (1...4).contains(channel) {
-            let held = heldChannels(cfg)[channel - 1]
-            loadedTilt = held.maxTiltDeg
-            loadedTiltEver = held.maxTiltEverDeg
-            loadedMinHeight = held.minHeightM
-            loadedMinClimb = held.minClimbMps
-            untilOn = held.untilOn
-            loadedUntilTilt = held.untilTiltDeg
-            loadedUntilMax = held.untilMaxDelayS
-        }
+        loadedValue = saved.value
+        loadedText = formatTriggerValue(saved.value, mode: triggerMode)
+        triggerValue = loadedText
+        loadedTilt = saved.maxTiltDeg
+        loadedTiltEver = saved.maxTiltEverDeg
+        loadedMinHeight = saved.minHeightM
+        loadedMinClimb = saved.minClimbMps
+        untilOn = saved.untilOn
+        loadedUntilTilt = saved.untilTiltDeg
+        loadedUntilMax = saved.untilMaxDelayS
         tiltText = String(loadedTilt)
         tiltEverText = String(loadedTiltEver)
         loadedMinHeightText = PyroTriggerRule.minHeightText(loadedMinHeight, unitSystem: unitSystem)
@@ -3652,115 +3633,27 @@ struct PyroConfigSheet: View {
         return String(format: "%.0f", UnitFormatter.metersToDisplay(Double(v), system: unitSystem))
     }
 
-    func saveAndSend() {
+    private func save() {
         // #1775: Save is disabled unless canSave; this guards a call that
-        // bypasses the button. A disabled channel whose text does not parse
-        // keeps its stored value: it is never read, and never sent as 0.
-        guard canSave else { return }
-        let val = pendingValue ?? loadedValue
-        // A disabled channel's, or a recovery channel's, tilt text that does
-        // not parse keeps the stored limit, as the value does.
-        let tilt = pendingTilt ?? loadedTilt
-        let tiltEver = pendingTiltEver ?? loadedTiltEver
-        let minHeight = pendingMinHeight ?? loadedMinHeight
-        let minClimb = pendingMinClimb ?? loadedMinClimb
-        // Delay until as the readback carries it: the predicted tilt, 0 when
-        // off (heldChannels then keeps the profile's two values).
-        let untilTilt: UInt8 = untilOn ? (pendingUntilTilt ?? loadedUntilTilt) : 0
-        let untilMax = pendingUntilMax ?? loadedUntilMax
-        guard var cfg = device.rocketConfig else { return }
-        switch channel {
-        case 1:
-            cfg.pyro1Enabled = enabled
-            cfg.pyro1TriggerMode = UInt8(triggerMode)
-            cfg.pyro1TriggerValue = val
-            cfg.pyro1MaxTiltDeg = tilt
-            cfg.pyro1MaxTiltEverDeg = tiltEver
-            cfg.pyro1AscentMinHeightM = minHeight
-            cfg.pyro1AscentMinClimbMps = minClimb
-            cfg.pyro1UntilTiltDeg = untilTilt
-            cfg.pyro1UntilMaxDelayS = untilMax
-        case 2:
-            cfg.pyro2Enabled = enabled
-            cfg.pyro2TriggerMode = UInt8(triggerMode)
-            cfg.pyro2TriggerValue = val
-            cfg.pyro2MaxTiltDeg = tilt
-            cfg.pyro2MaxTiltEverDeg = tiltEver
-            cfg.pyro2AscentMinHeightM = minHeight
-            cfg.pyro2AscentMinClimbMps = minClimb
-            cfg.pyro2UntilTiltDeg = untilTilt
-            cfg.pyro2UntilMaxDelayS = untilMax
-        case 3:
-            cfg.pyro3Enabled = enabled
-            cfg.pyro3TriggerMode = UInt8(triggerMode)
-            cfg.pyro3TriggerValue = val
-            cfg.pyro3MaxTiltDeg = tilt
-            cfg.pyro3MaxTiltEverDeg = tiltEver
-            cfg.pyro3AscentMinHeightM = minHeight
-            cfg.pyro3AscentMinClimbMps = minClimb
-            cfg.pyro3UntilTiltDeg = untilTilt
-            cfg.pyro3UntilMaxDelayS = untilMax
-        case 4:
-            cfg.pyro4Enabled = enabled
-            cfg.pyro4TriggerMode = UInt8(triggerMode)
-            cfg.pyro4TriggerValue = val
-            cfg.pyro4MaxTiltDeg = tilt
-            cfg.pyro4MaxTiltEverDeg = tiltEver
-            cfg.pyro4AscentMinHeightM = minHeight
-            cfg.pyro4AscentMinClimbMps = minClimb
-            cfg.pyro4UntilTiltDeg = untilTilt
-            cfg.pyro4UntilMaxDelayS = untilMax
-        default: return
-        }
-        device.rocketConfig = cfg
-        let channels = heldChannels(cfg)
-        device.sendPyroConfig(channels: channels)
-        // Persist pyro config to the active rocket profile too (#132) so the
-        // connect-time syncer doesn't push a stale value back over this edit.
-        if let id = store.activeId {
-            store.update(id) {
-                $0.pyro1Enabled = cfg.pyro1Enabled
-                $0.pyro1TriggerMode = cfg.pyro1TriggerMode
-                $0.pyro1TriggerValue = cfg.pyro1TriggerValue
-                $0.pyro2Enabled = cfg.pyro2Enabled
-                $0.pyro2TriggerMode = cfg.pyro2TriggerMode
-                $0.pyro2TriggerValue = cfg.pyro2TriggerValue
-                $0.pyro3Enabled = cfg.pyro3Enabled
-                $0.pyro3TriggerMode = cfg.pyro3TriggerMode
-                $0.pyro3TriggerValue = cfg.pyro3TriggerValue
-                $0.pyro4Enabled = cfg.pyro4Enabled
-                $0.pyro4TriggerMode = cfg.pyro4TriggerMode
-                $0.pyro4TriggerValue = cfg.pyro4TriggerValue
-                $0.pyro1MaxTiltDeg = channels[0].maxTiltDeg
-                $0.pyro2MaxTiltDeg = channels[1].maxTiltDeg
-                $0.pyro3MaxTiltDeg = channels[2].maxTiltDeg
-                $0.pyro4MaxTiltDeg = channels[3].maxTiltDeg
-                $0.pyro1MaxTiltEverDeg = channels[0].maxTiltEverDeg
-                $0.pyro2MaxTiltEverDeg = channels[1].maxTiltEverDeg
-                $0.pyro3MaxTiltEverDeg = channels[2].maxTiltEverDeg
-                $0.pyro4MaxTiltEverDeg = channels[3].maxTiltEverDeg
-                $0.pyro1AscentMinHeightM = channels[0].minHeightM
-                $0.pyro2AscentMinHeightM = channels[1].minHeightM
-                $0.pyro3AscentMinHeightM = channels[2].minHeightM
-                $0.pyro4AscentMinHeightM = channels[3].minHeightM
-                $0.pyro1AscentMinClimbMps = channels[0].minClimbMps
-                $0.pyro2AscentMinClimbMps = channels[1].minClimbMps
-                $0.pyro3AscentMinClimbMps = channels[2].minClimbMps
-                $0.pyro4AscentMinClimbMps = channels[3].minClimbMps
-                $0.pyro1UntilOn = channels[0].untilOn
-                $0.pyro2UntilOn = channels[1].untilOn
-                $0.pyro3UntilOn = channels[2].untilOn
-                $0.pyro4UntilOn = channels[3].untilOn
-                $0.pyro1UntilTiltDeg = channels[0].untilTiltDeg
-                $0.pyro2UntilTiltDeg = channels[1].untilTiltDeg
-                $0.pyro3UntilTiltDeg = channels[2].untilTiltDeg
-                $0.pyro4UntilTiltDeg = channels[3].untilTiltDeg
-                $0.pyro1UntilMaxDelayS = channels[0].untilMaxDelayS
-                $0.pyro2UntilMaxDelayS = channels[1].untilMaxDelayS
-                $0.pyro3UntilMaxDelayS = channels[2].untilMaxDelayS
-                $0.pyro4UntilMaxDelayS = channels[3].untilMaxDelayS
-            }
-        }
+        // bypasses the button.
+        guard canSave, let rocketId, var channels = savedChannels else { return }
+        let saved = channels[channel - 1]
+        // A disabled channel's text that does not parse keeps its stored
+        // value: it is never read, and never sent as 0. The same for a
+        // disabled or a recovery channel's ascent limits, and for delay
+        // until's two values with it off.
+        channels[channel - 1] = (enabled: enabled, mode: UInt8(clamping: triggerMode),
+                                 value: pendingValue ?? saved.value,
+                                 maxTiltDeg: pendingTilt ?? saved.maxTiltDeg,
+                                 maxTiltEverDeg: pendingTiltEver ?? saved.maxTiltEverDeg,
+                                 minHeightM: pendingMinHeight ?? saved.minHeightM,
+                                 minClimbMps: pendingMinClimb ?? saved.minClimbMps,
+                                 untilOn: untilOn,
+                                 untilTiltDeg: untilOn ? pendingUntilTilt ?? saved.untilTiltDeg : saved.untilTiltDeg,
+                                 untilMaxDelayS: untilOn ? pendingUntilMax ?? saved.untilMaxDelayS
+                                     : saved.untilMaxDelayS)
+        // Saving states all four channels, so they become the rocket's own.
+        store.edit(rocketId, own: [.pyro]) { $0.setPyroChannels(channels) }
     }
 }
 
@@ -3875,6 +3768,7 @@ struct ControlsView: View {
 
 struct TestingControlsView: View {
     @ObservedObject var device: BLEDevice
+    @EnvironmentObject private var store: RocketProfileStore
     @Binding var activeSheet: DashboardSheet?
     @State private var showSimWarning = false
 
@@ -3903,6 +3797,12 @@ struct TestingControlsView: View {
         return isOnPadState
             && !device.simLaunched
             && !device.groundTestActive
+    }
+
+    /// A direct board's fin limits are its rocket's, so one in no rocket has
+    /// no fin test.
+    private var canStartServoTest: Bool {
+        canStartGroundTest && (device.isBaseStation || store.rocketOfBoard(device.unitID) != nil)
     }
 
     var body: some View {
@@ -3987,10 +3887,10 @@ struct TestingControlsView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
                         .foregroundColor(.white)
-                        .background(canStartGroundTest ? Color.teal : Color.teal.opacity(0.4))
+                        .background(canStartServoTest ? Color.teal : Color.teal.opacity(0.4))
                         .cornerRadius(10)
                     }
-                    .disabled(!canStartGroundTest)
+                    .disabled(!canStartServoTest)
                 }
 
                 // #150: Frequency Scan, back on this card (the #390 detail

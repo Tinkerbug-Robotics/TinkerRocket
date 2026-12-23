@@ -22,8 +22,9 @@ import com.tinkerbug.tinkerrocket.session.GuidanceStateCheck
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 
 /**
- * The flight computer's guidance on/off against [profile]'s, live from the
- * session (iOS: `GuidanceStateCheck.evaluate` at each call site).
+ * The flight computer's guidance on/off against the rocket's settings
+ * ([profile]), live from the session (iOS: `GuidanceStateCheck.evaluate` at
+ * each call site).
  */
 @Composable
 fun rememberGuidanceStateCheck(session: DeviceSession, profile: RocketProfile?): GuidanceStateCheck {
@@ -39,10 +40,10 @@ fun rememberGuidanceStateCheck(session: DeviceSession, profile: RocketProfile?):
 
 /**
  * One line saying whether the flight computer holds the guidance setting the
- * profile shows: red when it will fly something else, orange when nothing
- * from it confirms a guidance profile, nothing otherwise (iOS
- * `GuidanceStateLine`).  On the dashboard it is one more advisory line, under
- * the same rule as the others: it never recolours the state banner.
+ * rocket's settings show: red when it will fly something else, orange when
+ * they have guidance on and nothing from it confirms that, nothing otherwise
+ * (iOS `GuidanceStateLine`).  On the dashboard it is one more advisory line,
+ * under the same rule as the others: it never recolours the state banner.
  */
 @Composable
 fun GuidanceStateLine(check: GuidanceStateCheck, modifier: Modifier = Modifier) {

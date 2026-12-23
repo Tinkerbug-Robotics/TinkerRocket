@@ -477,7 +477,6 @@ class TelemetryDispatchTest {
         assertEquals(2, cfg.cameraType)
         assertEquals(CameraTypeSource.CONFIG_FRAME, cfg.cameraSource)
         assertFalse(cfg.cameraIsFlightComputerSourced)
-        assertTrue("Camera" in cfg.unreportedGroups)
     }
 
     @Test
@@ -490,12 +489,10 @@ class TelemetryDispatchTest {
         assertEquals(1, cfg.cameraType)
         assertEquals(CameraTypeSource.FLIGHT_COMPUTER, cfg.cameraSource)
         assertTrue(cfg.cameraIsFlightComputerSourced)
-        assertFalse("Camera" in cfg.unreportedGroups)
 
         cfg = pyro("""{"type":"config_pyro","p1e":true,"camt":2,"camsrc":"oc"}""", cfg)
         assertEquals(2, cfg.cameraType)
         assertEquals(CameraTypeSource.OUT_COMPUTER_CACHE, cfg.cameraSource)
-        assertTrue("Camera" in cfg.unreportedGroups)
     }
 
     @Test
@@ -527,20 +524,6 @@ class TelemetryDispatchTest {
         // The mini has no camera: its config frame carries no camt.
         val cfg = config("""{"type":"config","shz":333}""", previous = null)
         assertNull(cfg.cameraSource)
-        assertFalse("Camera" in cfg.unreportedGroups)
-    }
-
-    @Test
-    fun `an unverified camera does not hold back the report groups`() {
-        // configReportGroupsMissing is what the #915 re-adopt waits on.
-        val cfg = RocketConfig(
-            cameraSource = CameraTypeSource.CONFIG_FRAME,
-            servoExtras = RocketServoExtras(0, 0, 0, -60f, 60f, listOf(0f, 90f, 180f, 270f), 0, 0),
-            guidanceExtras = RocketGuidanceExtras(3f, 30f, 0.5f, 15f, 30f, 0, 0, 0f, 0f, 0f, 0f, 0f, 0),
-            rollWaypoints = emptyList(),
-        )
-        assertFalse(cfg.configReportGroupsMissing)
-        assertEquals(listOf("Camera"), cfg.unreportedGroups)
     }
 
     // ── guidance tilt limits (config_tilt) ────────────────────────────────
@@ -572,15 +555,8 @@ class TelemetryDispatchTest {
             ),
         )
         assertEquals(3f, msg.extras?.navGain)
-        // A rocket that sent only config_guid has no tilt to report, and the
-        // tilt limits are not a group the #915 re-adopt waits on.
-        val cfg = RocketConfig(
-            servoExtras = RocketServoExtras(0, 0, 0, -60f, 60f, listOf(0f, 90f, 180f, 270f), 0, 0),
-            guidanceExtras = msg.extras,
-            rollWaypoints = emptyList(),
-        )
-        assertNull(cfg.guidanceTilt)
-        assertFalse(cfg.configReportGroupsMissing)
+        // A rocket that sent only config_guid has no tilt to report.
+        assertNull(RocketConfig(guidanceExtras = msg.extras).guidanceTilt)
     }
 
     @Test
