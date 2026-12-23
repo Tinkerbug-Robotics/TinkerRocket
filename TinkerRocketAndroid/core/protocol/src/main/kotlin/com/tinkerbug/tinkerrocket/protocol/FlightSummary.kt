@@ -171,14 +171,17 @@ public data class FlightSource(
     /** Firmware stamps, "<sha>[-dirty]+<build>". */
     val fcFw: String? = null,
     val ocFw: String? = null,
-    /** The GNSS receiver the flight computer found ("u-blox", "mosaic-G5"). */
+    /**
+     * The GNSS receiver the flight flew with ("u-blox", "mosaic-G5"), from the
+     * log's PCX_GNSS record; "none" when that says no receiver was running.
+     * Without the record, the one the flight computer reports at download.
+     */
     val fcGnss: String? = null,
     /**
-     * #2054: the GNSS receiver's own firmware version ("3.6.0 1.7.33 230831"
-     * for a PX1105R/PX100; empty for receivers that report none). Log-only — it
-     * has no live fc_identity field — so unlike [fcGnss] it is present only when
-     * the log carries a PCX_GNSS record. It does NOT distinguish the e5weak
-     * image from its base (a provenance stamp, not image verification).
+     * #2054: that receiver's own firmware version ("3.6.0 1.7.33 230831" for a
+     * PX1105R/PX100; null for receivers that report none). Log-only — it has no
+     * live fc_identity field. It does NOT distinguish the e5weak image from its
+     * base (a provenance stamp, not image verification).
      */
     val fcGnssFw: String? = null,
     /** When this phone downloaded the flight, ISO 8601 UTC. */
@@ -214,7 +217,8 @@ public data class FlightSource(
         /**
          * The log's record wins for what it knows: the computer that wrote the
          * log, its name and IDs as they were at the flight, its board and
-         * firmware. The live identity at download fills the rest (the bound
+         * firmware, and the GNSS receiver that flew (another may be fitted by
+         * the download). The live identity at download fills the rest (the bound
          * profile, the flight computer, when) and anything the log lacks.
          * Same as iOS `FlightSource.merged`.
          */
@@ -230,8 +234,8 @@ public data class FlightSource(
                 ocBoard = log.ocBoard ?: live.ocBoard,
                 fcFw = live.fcFw ?: log.fcFw,
                 ocFw = log.ocFw ?: live.ocFw,
-                fcGnss = live.fcGnss ?: log.fcGnss,
-                fcGnssFw = live.fcGnssFw ?: log.fcGnssFw,
+                fcGnss = log.fcGnss ?: live.fcGnss,
+                fcGnssFw = log.fcGnssFw ?: live.fcGnssFw,
                 downloadedAt = live.downloadedAt ?: log.downloadedAt,
             )
         }

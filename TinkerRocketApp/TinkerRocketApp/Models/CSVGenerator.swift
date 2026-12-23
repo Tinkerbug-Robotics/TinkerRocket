@@ -400,25 +400,24 @@ nonisolated class CSVGenerator {
         // #1658: the out computer's own record of which computer wrote the
         // log, when its firmware wrote one. Repeated ~1 Hz; the last one is
         // kept. The app adds what only it knows at download (FlightSource.merged).
-        // #2054: the flight computer's one-shot PCX_GNSS pad-context record
-        // names the GNSS receiver + firmware that flew. Unlike the live
-        // fc_identity (model only, and empty on a dead link at download) it
-        // rides every log, so both the model and the firmware version survive a
-        // dead link — the dead link is what emptied the destroyed 65mm unit's
-        // field (2026-11-21). live.fc_gnss still wins in FlightSource.merged;
-        // the log fills only what the link could not.
+        // #2054: the flight computer's PCX_GNSS pad-context record, written
+        // 5 s after launch, names the GNSS receiver + firmware that flew. The
+        // live fc_identity names whichever receiver is fitted at download, and
+        // none on a dead link, so where the log has the record
+        // FlightSource.merged takes the receiver from it. A log without one
+        // (older firmware, or no flight of 5 s) leaves both fields to the link.
         let logSource: FlightSource? = {
             let oc = frames
                 .last(where: { $0.type == MessageType.ocIdentity.rawValue })
                 .flatMap { try? OcIdentityData(from: $0.payload) }
-            let gnss = frames
-                .compactMap { $0.type == MessageType.padContext.rawValue
-                    ? PadContextGnss(padContextPayload: $0.payload) : nil }
-                .last
+            let gnss = PadContextGnss.flown(frames.compactMap {
+                $0.type == MessageType.padContext.rawValue
+                    ? PadContextGnss(padContextPayload: $0.payload) : nil
+            })
             guard oc != nil || gnss != nil else { return nil }
             var source = oc.map(FlightSource.init(log:)) ?? FlightSource()
             if let gnss {
-                source.fc_gnss = gnss.modelName
+                source.fc_gnss = gnss.summaryName
                 source.fc_gnss_fw = gnss.firmwareVersion
             }
             return source
@@ -755,13 +754,14 @@ nonisolated struct FlightSource: Codable, Sendable, Equatable {
     /// Firmware stamps, "<sha>[-dirty]+<build>".
     var fc_fw: String?
     var oc_fw: String?
-    /// The GNSS receiver the flight computer found ("u-blox", "mosaic-G5").
+    /// The GNSS receiver the flight flew with ("u-blox", "mosaic-G5"), from the
+    /// log's PCX_GNSS record; "none" when that says no receiver was running.
+    /// Without the record, the one the flight computer reports at download.
     var fc_gnss: String?
-    /// #2054: the GNSS receiver's own firmware version ("3.6.0 1.7.33 230831"
-    /// for a PX1105R/PX100; empty for receivers that report none). Log-only — it
-    /// has no live fc_identity field — so unlike fc_gnss it is present only when
-    /// the log carries a PCX_GNSS record. It does NOT distinguish the e5weak
-    /// image from its base (a provenance stamp, not image verification).
+    /// #2054: that receiver's own firmware version ("3.6.0 1.7.33 230831" for a
+    /// PX1105R/PX100; nil for receivers that report none). Log-only — it has no
+    /// live fc_identity field. It does NOT distinguish the e5weak image from its
+    /// base (a provenance stamp, not image verification).
     var fc_gnss_fw: String?
     /// When this phone downloaded the flight, ISO 8601 UTC.
     var downloaded_at: String?
@@ -779,7 +779,8 @@ extension FlightSource {
 
     /// The log's record wins for what it knows: the computer that wrote the
     /// log, its name and IDs as they were at the flight, its board and
-    /// firmware. The live identity at download fills the rest (the bound
+    /// firmware, and the GNSS receiver that flew (another may be fitted by the
+    /// download). The live identity at download fills the rest (the bound
     /// profile, the flight computer, when) and anything the log lacks.
     static func merged(log: FlightSource?, live: FlightSource?) -> FlightSource? {
         guard let log else { return live }
@@ -793,8 +794,8 @@ extension FlightSource {
             oc_board: log.oc_board ?? live.oc_board,
             fc_fw: live.fc_fw ?? log.fc_fw,
             oc_fw: log.oc_fw ?? live.oc_fw,
-            fc_gnss: live.fc_gnss ?? log.fc_gnss,
-            fc_gnss_fw: live.fc_gnss_fw ?? log.fc_gnss_fw,
+            fc_gnss: log.fc_gnss ?? live.fc_gnss,
+            fc_gnss_fw: log.fc_gnss_fw ?? live.fc_gnss_fw,
             downloaded_at: live.downloaded_at ?? log.downloaded_at
         )
     }

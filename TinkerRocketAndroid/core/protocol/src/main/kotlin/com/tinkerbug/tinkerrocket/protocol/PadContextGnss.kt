@@ -2,13 +2,13 @@ package com.tinkerbug.tinkerrocket.protocol
 
 /**
  * PadContextGnss (#2054, PCX_GNSS = kind 10 of MSG_PAD_CONTEXT 0x9E): which
- * GNSS receiver and firmware this flight flew, written once at launch. Port of
- * iOS `PadContextGnss`; layout pinned in RocketComputerTypes.h (a 41-byte body).
+ * GNSS receiver and firmware this flight flew, written 5 s after launch by
+ * firmware from 2026-12-13 on. Port of iOS `PadContextGnss`; layout pinned in
+ * RocketComputerTypes.h (a 41-byte body).
  *
  * The live fc_identity carries the receiver MODEL ("fc_gnss") but no firmware
- * version, and a dead link at download leaves even the model empty — what
- * emptied the destroyed 65mm unit's field (2026-11-21). This record rides every
- * log, so both the model and the firmware version survive a dead link.
+ * version, a dead link at download leaves even the model empty, and it names
+ * the receiver fitted then, which may not be the one that flew.
  * `version` is the PX1105R/PX100's SkyTraq string ("3.6.0 1.7.33 230831");
  * empty where the receiver reports none or there is no receiver (type NONE).
  *
@@ -37,10 +37,27 @@ public data class PadContextGnss(
     /** The receiver's firmware version string, or null when it reported none. */
     val firmwareVersion: String? get() = version.ifEmpty { null }
 
+    /**
+     * What the flight summary calls the receiver: its model, "none" when the
+     * flight computer had no receiver running, or the bare type number for one
+     * this app predates. Never null, so the record always answers for the flight
+     * and the receiver fitted at download never stands in for it.
+     */
+    val summaryName: String get() = modelName ?: if (gnssType == 0) "none" else "unknown (type $gnssType)"
+
     public companion object {
         public const val KIND: Int = 10    // RocketComputerTypes.h PCX_GNSS
         private const val HEADER_LEN = 7   // PadContextHeader: uint32 time_us + kind + part + parts
         private const val BODY_LEN = 41    // uint8 gnss_type + char version[40]
+
+        /**
+         * The record that speaks for the flight, of all in its log: the last
+         * that names a receiver, else the last. A flight computer that restarts
+         * in flight writes a second one, and after a crash it leaves the
+         * receiver out, so that one says none.
+         */
+        public fun flown(records: List<PadContextGnss>): PadContextGnss? =
+            records.lastOrNull { it.gnssType != 0 } ?: records.lastOrNull()
 
         /**
          * Decodes a MSG_PAD_CONTEXT (0x9E) payload, or null unless it is a

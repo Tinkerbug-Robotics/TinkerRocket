@@ -122,9 +122,7 @@ final class FlightSourceTests: XCTestCase {
         XCTAssertEqual(back, source)
     }
 
-    /// The firmware version has no live source, so the merge always takes it
-    /// from the log; the model, which does have a live source, falls back to the
-    /// log only when the link was dead at download.
+    /// The log carries both, so neither needs the link at download.
     func testGnssSurvivesADeadLink() {
         let log = FlightSource(fc_gnss: "PX1105R", fc_gnss_fw: "3.6.0 1.7.33 230831")
         let live = FlightSource(fc_gnss: "PX1105R", downloaded_at: "2026-12-13T00:00:00Z")
@@ -136,6 +134,67 @@ final class FlightSourceTests: XCTestCase {
             log: log, live: FlightSource(downloaded_at: "2026-12-13T00:00:00Z"))
         XCTAssertEqual(deadLink?.fc_gnss, "PX1105R", "the model survives a dead link")
         XCTAssertEqual(deadLink?.fc_gnss_fw, "3.6.0 1.7.33 230831")
+    }
+
+    /// Flown with one receiver, downloaded with another fitted: the summary
+    /// names the one that flew, and never one's model with another's firmware.
+    func testTheReceiverThatFlewWinsOverTheOneFittedAtDownload() {
+        let log = FlightSource(fc_gnss: "PX1105R", fc_gnss_fw: "3.6.0 1.7.33 230831")
+        let swapped = FlightSource.merged(log: log, live: FlightSource(fc_gnss: "u-blox"))
+        XCTAssertEqual(swapped?.fc_gnss, "PX1105R")
+        XCTAssertEqual(swapped?.fc_gnss_fw, "3.6.0 1.7.33 230831")
+
+        // A log without the record leaves the model to the link, as before.
+        let old = FlightSource.merged(log: FlightSource(unit_name: "Atlas"),
+                                      live: FlightSource(fc_gnss: "u-blox"))
+        XCTAssertEqual(old?.fc_gnss, "u-blox")
+        XCTAssertNil(old?.fc_gnss_fw)
+    }
+
+    /// The converter reads the receiver out of a whole log, picks the record
+    /// that names one, and lets no later receiver stand in for "none".
+    func testTheConverterReadsTheReceiverFromTheLog() throws {
+        func source(_ records: [(type: UInt8, version: String)]) throws -> FlightSource {
+            var log = try Data(contentsOf: WireFixtures.url("csv/tiny_flight.bin"))
+            for r in records { log.append(gnssFrame(type: r.type, version: r.version)) }
+            let bin = tempDir.appendingPathComponent("gnss_\(UUID().uuidString).bin")
+            try log.write(to: bin)
+            let summary = try CSVGenerator().generateCSV(from: bin, to: bin.appendingPathExtension("csv"))
+            return try XCTUnwrap(summary.source)
+        }
+        let live = FlightSource(fc_gnss: "u-blox")
+
+        let flown = try source([(5, "3.6.0 1.7.33 230831")])
+        XCTAssertEqual(flown.fc_gnss, "PX1105R")
+        XCTAssertEqual(flown.fc_gnss_fw, "3.6.0 1.7.33 230831")
+        XCTAssertEqual(flown.unit_id, "9e8a1b2c", "beside the out computer's part")
+
+        // A crash restart in flight leaves the receiver out and writes again.
+        let restarted = try source([(5, "3.6.0 1.7.33 230831"), (0, "")])
+        XCTAssertEqual(restarted.fc_gnss, "PX1105R")
+        XCTAssertEqual(restarted.fc_gnss_fw, "3.6.0 1.7.33 230831")
+        XCTAssertEqual(try source([(2, ""), (5, "x")]).fc_gnss, "PX1105R", "of two named, the later")
+
+        // No receiver running is an answer; so is one this app predates.
+        XCTAssertEqual(FlightSource.merged(log: try source([(0, "")]), live: live)?.fc_gnss, "none")
+        XCTAssertEqual(FlightSource.merged(log: try source([(99, "x")]), live: live)?.fc_gnss, "unknown (type 99)")
+
+        // No record: the link's.
+        XCTAssertNil(try source([]).fc_gnss)
+        XCTAssertEqual(FlightSource.merged(log: try source([]), live: live)?.fc_gnss, "u-blox")
+    }
+
+    /// A PCX_GNSS record as it sits in a log: preamble, type, length, payload, CRC16.
+    private func gnssFrame(type: UInt8, version: String) -> Data {
+        var payload: [UInt8] = [0, 0, 0, 0, PadContextGnss.kind, 0, 1, type]
+        payload += Array(version.utf8) + [UInt8](repeating: 0, count: 40 - version.utf8.count)
+        let body = [MessageType.padContext.rawValue, UInt8(payload.count)] + payload
+        var crc: UInt16 = 0
+        for byte in body {
+            crc ^= UInt16(byte) << 8
+            for _ in 0..<8 { crc = crc & 0x8000 != 0 ? (crc << 1) ^ 0x8001 : crc << 1 }
+        }
+        return Data([0xAA, 0x55, 0xAA, 0x55] + body + [UInt8(crc >> 8), UInt8(crc & 0xFF)])
     }
 
     /// PadContextGnss decodes a well-formed PCX_GNSS record, and only that.

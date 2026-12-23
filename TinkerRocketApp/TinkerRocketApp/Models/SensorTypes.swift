@@ -508,13 +508,13 @@ nonisolated struct OcIdentityData {
 // MARK: - Pad Context: GNSS receiver + firmware (#2054, PCX_GNSS)
 
 /// PadContextGnss (PCX_GNSS = kind 10 of MSG_PAD_CONTEXT 0x9E): which GNSS
-/// receiver and firmware this flight flew, written once at launch. Layout
-/// pinned in RocketComputerTypes.h (`PadContextGnss`, a 41-byte body).
+/// receiver and firmware this flight flew, written 5 s after launch by firmware
+/// from 2026-12-13 on. Layout pinned in RocketComputerTypes.h
+/// (`PadContextGnss`, a 41-byte body).
 ///
 /// The live fc_identity carries the receiver MODEL ("fc_gnss") but no firmware
-/// version, and a dead link at download leaves even the model empty — what
-/// emptied the destroyed 65mm unit's field (2026-11-21). This record rides
-/// every log, so both the model and the firmware version survive a dead link.
+/// version, a dead link at download leaves even the model empty, and it names
+/// the receiver fitted then, which may not be the one that flew.
 /// `version` is the PX1105R/PX100's SkyTraq string ("3.6.0 1.7.33 230831");
 /// empty where the receiver reports none or there is no receiver (type NONE).
 ///
@@ -559,6 +559,22 @@ nonisolated struct PadContextGnss {
 
     /// The receiver's firmware version string, or nil when it reported none.
     var firmwareVersion: String? { version.isEmpty ? nil : version }
+
+    /// What the flight summary calls the receiver: its model, "none" when the
+    /// flight computer had no receiver running, or the bare type number for one
+    /// this app predates. Never nil, so the record always answers for the flight
+    /// and the receiver fitted at download never stands in for it.
+    var summaryName: String {
+        modelName ?? (gnssType == 0 ? "none" : "unknown (type \(gnssType))")
+    }
+
+    /// The record that speaks for the flight, of all in its log: the last that
+    /// names a receiver, else the last. A flight computer that restarts in
+    /// flight writes a second one, and after a crash it leaves the receiver out,
+    /// so that one says none.
+    static func flown(_ records: [PadContextGnss]) -> PadContextGnss? {
+        records.last { $0.gnssType != 0 } ?? records.last
+    }
 }
 
 // MARK: - Raw Packed Data Structures
