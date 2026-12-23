@@ -109,6 +109,9 @@ struct PyroTestView: View {
     // continuity verdict must not render for a test that never fired (guard
     // failure, video error before T-0).
     @State private var firedThisTest = false
+    // The re-test after this run's fire was refused. No reading came after the
+    // fire, and what the rocket still reports is from before it.
+    @State private var retestRefused = false
     // BS path: the rocket this test was opened FOR, latched on appear. The
     // #390 focus self-heal can re-pin a stale focus to a DIFFERENT rocket
     // that is still on the air — without the latch, a fire tapped for rocket
@@ -318,6 +321,9 @@ struct PyroTestView: View {
             }
             errorMessage = PyroTestRefusal.fireRefusalText(reason: refusal.reason)
         }
+        .onChange(of: device.contTestRefusal) { refusal in
+            if firedThisTest, refusal?.channel == UInt8(channel) { retestRefused = true }
+        }
         .onAppear {
             camera.configure()
             // Latch which rocket this test is FOR (BS path; nil on direct
@@ -488,6 +494,14 @@ struct PyroTestView: View {
         }
     }
 
+    /// The reading the verdict may use. After a refused re-test the rocket still
+    /// reports the one from before the fire, which says nothing about the charge
+    /// now. Android twin: `PyroTestFire.verdict`.
+    static func readingAfterFire(_ reported: BLEDevice.PyroContinuity,
+                                 retestRefused: Bool) -> BLEDevice.PyroContinuity {
+        retestRefused ? .noData : reported
+    }
+
     /// Post-fire verdict, BS/LoRa path. Only a measured SH_BAD from a live
     /// stream of the latched rocket earns green; every no-data state renders
     /// the explicit treat-as-live warning instead.
@@ -507,7 +521,7 @@ struct PyroTestView: View {
             // channel that isn't armed for this flight, and those bits report
             // NA for it forever — which used to make every such test end in
             // "could not confirm" no matter what the wire actually measured.
-            switch continuity {
+            switch Self.readingAfterFire(continuity, retestRefused: retestRefused) {
             case .open:
                 Text("Continuity gone — charge fired")
                     .font(.subheadline.weight(.semibold))
@@ -613,6 +627,7 @@ struct PyroTestView: View {
         }
         errorMessage = nil
         firedThisTest = false
+        retestRefused = false
         // Per-run, like errorMessage and firedThisTest.  Leaving this set was
         // the whole of #838 item 2: a second test that aborted still wore the
         // first one's green checkmark.
