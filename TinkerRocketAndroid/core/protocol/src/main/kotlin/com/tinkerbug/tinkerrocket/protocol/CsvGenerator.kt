@@ -372,10 +372,31 @@ public class CsvGenerator {
         // #1658: the out computer's own record of which computer wrote the
         // log, when its firmware wrote one. Repeated ~1 Hz; like iOS, the LAST
         // frame is decoded. The app adds what only it knows at download.
-        val logSource: FlightSource? = frames
-            .lastOrNull { it.type == MsgType.OC_IDENTITY }
-            ?.let { OcIdentityData.decode(it.payload) }
-            ?.let(FlightSource::fromLog)
+        // #2054: the flight computer's PCX_GNSS pad-context record, written
+        // 5 s after launch, names the GNSS receiver + firmware that flew. The
+        // live fc_identity names whichever receiver is fitted at download, and
+        // none on a dead link, so where the log has the record
+        // FlightSource.merged takes the receiver from it. A log without one
+        // (older firmware, or no flight of 5 s) leaves both fields to the link.
+        val logSource: FlightSource? = run {
+            val oc = frames
+                .lastOrNull { it.type == MsgType.OC_IDENTITY }
+                ?.let { OcIdentityData.decode(it.payload) }
+            val gnss = PadContextGnss.flown(
+                frames.mapNotNull { if (it.type == MsgType.PAD_CONTEXT) PadContextGnss.decode(it.payload) else null },
+            )
+            when {
+                oc == null && gnss == null -> null
+                else -> {
+                    val base = oc?.let(FlightSource::fromLog) ?: FlightSource()
+                    if (gnss != null) {
+                        base.copy(fcGnss = gnss.summaryName, fcGnssFw = gnss.firmwareVersion)
+                    } else {
+                        base
+                    }
+                }
+            }
+        }
 
         // #1099: a non-finite value cannot be JSON-encoded; sanitise where the
         // numbers are made, as iOS's CSVGenerator does, so the two stay twins.
