@@ -675,9 +675,10 @@ inline GnssReceiverProfile px1105rProfile()
 
     // timing
     p.rr_lag_l5_s = 0.040;          // An L5-band Doppler's delay behind its satellite's L1-band one follows how
-    p.rr_l5_hold_ms = 800;          //   long its channel has held its carrier since its last slip, whatever its
-                                    //   strength (2026-12-22): next to none from 0.8 s on (a step of its lock
-                                    //   time indicator), and before that a spread of delays, for which the
+    p.rr_l5_hold_ms = 800;          //   long its channel has held its carrier since its last slip (2026-12-22):
+                                    //   next to none from 0.8 s on (a step of its lock time indicator) at
+                                    //   30 dB-Hz and up -- the few held that long below it were still 48 to
+                                    //   80 ms late -- and before that a spread of delays, for which the
                                     //   40 ms every one took until then is kept. Its code has no such delay
     p.rr_lag_s = 0.025;             // rig flights: its Doppler is its carrier's change over the 50 ms before
                                     //   the tag, whole hertz (residual 0.047 m/s median = the step's at 25 ms,
