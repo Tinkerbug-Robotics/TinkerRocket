@@ -169,7 +169,26 @@ def test_the_base_station_sends_no_test_that_waited_too_long():
     service = BS[BS.index("static void serviceUplink() {"):]
     assert service.index("dropOldPyroTests();") < service.index("uplink_q.head();") < service.index("lora_comms.send(")
     drop = between(BS, "static void dropOldPyroTests() {", "static uint32_t chanKey(")
-    assert "if (!PyroTestAgePolicy::refuseInRelayQueue(e.cmd(), now - e.arrived_ms)) continue;" in drop
+    assert "(i = bs_pyro_relay::firstTooOld(uplink_q, now)) < uplink_q.size();" in drop
+    assert "if (i == 0) popUplinkHead(); else uplink_q.removeAt(i);" in drop
     # The app hears of one that never went on air, not of one the rocket may have run.
     assert "if (sent == 0) ble_app.sendPyroTestRefusal(cmd, ch, PyroTestAgePolicy::kRefusalTooOld);" in drop
     assert "tx->sent++;" in service[service.index("if (lora_comms.send(tx->buf, tx->len)) {"):].split("else {", 1)[0]
+
+
+def test_a_relayed_test_does_not_wait_behind_the_log_command():
+    build = between(BS, "static bool buildUplinkPacket(", "static void popUplinkHead() {")
+    # After the push, and only in a queue that was not empty. A new head starts its own clocks.
+    assert (build.index("uplink_q.push(") < build.index("if (was_idle) {")
+            < build.index("else if (bs_pyro_relay::place(uplink_q)) { startUplinkHead(); }"))
+    assert BS.count("bs_pyro_relay::place(") == 1   # a second call would swallow the news of a new head
+    head = between(BS, "static void startUplinkHead() {", "}")
+    assert "uplink_defer_start_ms = 0;" in head and "uplink_gap_budget.reset();" in head
+
+
+def test_continuity_tests_take_turns_after_each_transmission():
+    service = BS[BS.index("static void serviceUplink() {"):]
+    sent = service[service.index("if (lora_comms.send(tx->buf, tx->len)) {"):].split("else {", 1)[0]
+    turn = sent.index("(void)bs_pyro_relay::takeTurns(uplink_q);")
+    assert sent.index("tx->sent++;") < turn
+    assert "tx->" not in sent[turn:]   # it may be another command's place now

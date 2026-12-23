@@ -127,6 +127,19 @@ public:
     // The i-th queued command, 0 = head. i < size().
     const Entry& at(size_t i) const { return slots_[(head_ + i) % kDepth]; }
 
+    // Put the command at place `from` at place `to`, nearer to the head; the
+    // ones it passes move back by one and keep their order.
+    void bringForward(size_t from, size_t to)
+    {
+        if (from >= count_ || to >= from) return;
+        const Entry e = at(from);
+        for (size_t k = from; k > to; k--)
+        {
+            slots_[(head_ + k) % kDepth] = slots_[(head_ + k - 1) % kDepth];
+        }
+        slots_[(head_ + to) % kDepth] = e;
+    }
+
     // Take the i-th command out; the ones behind it move up and keep their order.
     void removeAt(size_t i)
     {

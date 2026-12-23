@@ -44,6 +44,7 @@
 #include "bs_log_policy.h"        // parseSequentialFilename() (#137)
 #include "bs_uplink_policy.h"     // mayTransmitUplink() scan gate (#379)
 #include "bs_uplink_queue.h"      // uplink command FIFO (#502)
+#include "bs_pyro_relay.h"        // a relayed pyro test's place in it, and when it is too old
 #include "bs_uplink_txwin.h"      // TX-in-the-RX-gap window policy (#506)
 #include "bs_dup_detect.h"        // duplicate rocket-ID flag (three-rocket support)
 #include "bs_name_cache.h"        // each rocket's last name, kept across restarts
@@ -3799,6 +3800,14 @@ static void sendCurrentConfig()
 // SECTION: LoRa uplink to the rocket
 // ==========================================================================
 
+// Another command is at the head of the queue now: its own defer clock (#506)
+// and gap budget.
+static void startUplinkHead()
+{
+    uplink_defer_start_ms = 0;
+    uplink_gap_budget.reset();
+}
+
 /// Build an uplink packet with routing header.
 /// target_rid: destination rocket_id (0xFF = broadcast to all rockets in network)
 /// retries: number of TX attempts.  Defaults to config::UPLINK_RETRIES (8) for
@@ -3847,6 +3856,12 @@ static bool buildUplinkPacket(uint8_t cmd, const uint8_t* payload, size_t payloa
         uplink_last_tx_ms = 0;
         uplink_gap_budget.reset();   // a new head command: a fresh gap budget
     }
+    // A pyro test means now: it does not wait for the log command's repeats,
+    // nor for a heartbeat's.
+    else if (bs_pyro_relay::place(uplink_q))
+    {
+        startUplinkHead();
+    }
 
     ESP_LOGI(TAG, "[UPLINK] Queued cmd=%u -> rid=%u payload=%u bytes, %u retries (queue=%u)",
              cmd, target_rid, (unsigned)payload_len, (unsigned)retries,
@@ -3863,8 +3878,7 @@ static void popUplinkHead()
     if (tx == nullptr) return;
     if (tx->cmd() == LORA_CMD_TX_SLOT_ADJUST) txSlotAdjustDone(tx->buf[2]);
     uplink_q.pop();
-    uplink_defer_start_ms = 0;   // #506: don't carry this command's defer clock over
-    uplink_gap_budget.reset();
+    startUplinkHead();
 }
 
 // A pyro test still waiting for its turn on the air, or for the rest of its
@@ -3875,13 +3889,9 @@ static void popUplinkHead()
 static void dropOldPyroTests()
 {
     const uint32_t now = millis();
-    for (size_t i = uplink_q.size(); i-- > 0;)
+    for (size_t i; (i = bs_pyro_relay::firstTooOld(uplink_q, now)) < uplink_q.size();)
     {
         const bs_uplink_queue::Entry& e = uplink_q.at(i);
-        // Nothing left to send: serviceUplink retires it as any other command.
-        if (e.retries_left == 0) continue;
-        if (!PyroTestAgePolicy::refuseInRelayQueue(e.cmd(), now - e.arrived_ms)) continue;
-
         const uint8_t cmd  = e.cmd();
         const uint8_t ch   = e.firstPayloadByte();
         const uint8_t sent = e.sent;
@@ -4300,6 +4310,9 @@ static void serviceUplink()
         // #285: "blind" + "unconfirmed" so the log is not mistaken for an ACK.
         ESP_LOGI(TAG, "[UPLINK] blind TX cmd=%u, %u attempt(s) left (unconfirmed, no ACK)",
                  (unsigned)tx->cmd(), tx->retries_left);
+        // Continuity tests of several channels share the air. The gap budget
+        // goes on: it bounds what the gate adds to all of them together.
+        (void)bs_pyro_relay::takeTurns(uplink_q);   // tx is not the head any more
     }
     else
     {

@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <vector>
+
 #include "bs_uplink_queue.h"
 
 using bs_uplink_queue::Entry;
@@ -341,6 +343,40 @@ TEST(BsUplinkQueue, RemoveAtTakesOneOutAndKeepsTheOrder) {
             EXPECT_EQ(q.at(3).cmd(), 50);
         }
     }
+}
+
+TEST(BsUplinkQueue, BringForwardPutsOneNearerToTheHeadAndKeepsTheOthersInOrder) {
+    // From and to every place, with the ring starting at every slot.
+    for (size_t first = 0; first < bs_uplink_queue::kDepth; first++) {
+        for (size_t from = 0; from < 5; from++) {
+            for (size_t to = 0; to < 5; to++) {
+                Queue q;
+                for (size_t i = 0; i < first; i++) { push(q, 99); q.pop(); }
+                std::vector<int> want;
+                for (uint8_t c = 1; c <= 5; c++) { push(q, c); want.push_back(c); }
+                q.bringForward(from, to);
+                if (to < from) {
+                    want.erase(want.begin() + from);
+                    want.insert(want.begin() + to, (int)from + 1);
+                }
+                std::vector<int> got;
+                for (size_t i = 0; i < q.size(); i++) got.push_back(q.at(i).cmd());
+                EXPECT_EQ(got, want) << "slot " << first << ", " << from << " to " << to;
+            }
+        }
+    }
+}
+
+TEST(BsUplinkQueue, BringForwardFromPastTheEndDoesNothing) {
+    Queue q;
+    q.bringForward(0, 0);
+    push(q, 1);
+    push(q, 2);
+    q.bringForward(2, 0);
+    q.bringForward(7, 1);
+    EXPECT_EQ(q.size(), 2u);
+    EXPECT_EQ(q.at(0).cmd(), 1);
+    EXPECT_EQ(q.at(1).cmd(), 2);
 }
 
 TEST(BsUplinkQueue, RemoveAtPastTheEndDoesNothing) {
