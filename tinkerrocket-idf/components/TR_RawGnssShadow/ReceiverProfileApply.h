@@ -59,6 +59,7 @@ inline void applyReceiverProfile(const GnssReceiverProfile& p, RawMeasBuilder::C
     c.relock_gap_s = p.relock_gap_s;
     c.rr_dyn_sigma = p.rr_dyn_sigma;
     c.rr_relock_sigma = p.rr_relock_sigma;
+    c.rr_l5_hold_ms = p.rr_l5_hold_ms;
     c.carrier = p.cr_mode != kCarrierOff;
     c.cr_min_lock_ms = p.cr_min_lock_ms;
     // the epochs it builds: consecutive ones are the fused grid's apart

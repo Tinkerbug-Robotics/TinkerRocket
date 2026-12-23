@@ -160,6 +160,9 @@ struct RawMeas
     // bands still in it until L5CodeBias takes that out. What keeps one L1-band code's history a satellite (the
     // pad survey, the jump check) passes it by. In the same padding.
     bool    pr_own = false;
+    // rr is an L5-band Doppler whose channel has held its carrier the profile's rr_l5_hold_ms: taken at the L1-band
+    // rows' instant, not rr_lag_l5_s before it. false for every other row. In the same padding.
+    bool    rr_settled = false;
     double  sat_pos[3];   // m
     double  sat_vel[3];   // m/s
     double  sat_acc[3];   // m/s^2, to predict a late Doppler

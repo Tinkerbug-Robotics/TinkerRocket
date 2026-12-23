@@ -82,6 +82,7 @@ void expectSameBuilder(const RawMeasBuilder::Config& a, const RawMeasBuilder::Co
     EXPECT_EQ(a.relock_gap_s, b.relock_gap_s);
     EXPECT_EQ(a.rr_dyn_sigma, b.rr_dyn_sigma);
     EXPECT_EQ(a.rr_relock_sigma, b.rr_relock_sigma);
+    EXPECT_EQ(a.rr_l5_hold_ms, b.rr_l5_hold_ms);
     EXPECT_EQ(a.sat_refresh_s, b.sat_refresh_s);
     EXPECT_EQ(a.carrier, b.carrier);
     EXPECT_EQ(a.cr_min_lock_ms, b.cr_min_lock_ms);
@@ -206,6 +207,7 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
         expectSameSignal(a.sig_l5[k], b.sig_l5[k]);
     }
     EXPECT_EQ(a.rr_lag_l5_s, b.rr_lag_l5_s);
+    EXPECT_EQ(a.rr_l5_hold_ms, b.rr_l5_hold_ms);
     RawMeasBuilder::Config ca, cb;
     gnss_raw::applyReceiverProfile(a, ca);
     gnss_raw::applyReceiverProfile(b, cb);
@@ -286,15 +288,18 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // the builder's Config and the profile hold 80 more, the builder's own_code_without_iono 8; the shadow's Config grew
 // by the builder's alone. Nothing changes for a profile that fuses none
 // (sig_l5[].pr_fused false, every profile's as it stands).)
+// (2026-12-22: rr_l5_hold_ms, how long an L5-band Doppler keeps its lag: the
+// profile's and the builder's, 8 each with its padding, in expectSameNumbers
+// and expectSameBuilder; the shadow's Config grew by the builder's alone.)
 static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 704,
+static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 712,
               "RawMeasBuilder::Config changed: add the field to expectSameBuilder, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 48,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 936,
+static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 944,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2720,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2728,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 
@@ -1426,6 +1431,31 @@ TEST(ReceiverProfile, TheMosaicFlightProfileIsTheOwnersSetAndNothingElse)
     EXPECT_FALSE(def.ekf.rr_float);
     EXPECT_EQ(def.ekf.rr_pair_lag_s, 0.0);
     EXPECT_EQ(def.sat_cap, 0);
+}
+
+TEST(ReceiverProfile, OnlyThePx1105rsL5BandDopplersSettle)
+{
+    // rr_l5_hold_ms, on to the builder that marks the rows (RawMeas::rr_settled):
+    // the PX1105R's, as the V9 and V10 board fly it and as the Tinker-Beetle
+    // V3 does. Every other receiver's L5-band Dopplers keep the lag their
+    // profile gives them, the gnss-sdr-dev board's its own 8 ms.
+    GnssReceiverProfile px = gnss_raw::px1105rProfile(), be = px, mo = gnss_raw::mosaicG5Profile(),
+                        sd = gnss_raw::sdrDevProfile();
+    gnss_raw::applyPx1105rFlightProfile(px);
+    gnss_raw::applyBeetlePx100FlightProfile(be);
+    gnss_raw::applyMosaicFlightProfile(mo);
+    gnss_raw::applySdrFlightProfile(sd);
+    for (const GnssReceiverProfile& p : {px, be, gnss_raw::lc86gProfile(), mo, sd})
+    {
+        SCOPED_TRACE(p.name);
+        const bool ours = p.type == gnss_raw::kRxPx1105r;
+        RawGnssShadow::Config c;
+        c.meas.rr_l5_hold_ms = 1;             // whatever it held before
+        gnss_raw::applyReceiverProfile(p, c);
+        EXPECT_EQ(c.meas.rr_l5_hold_ms, ours ? 800u : 0u);
+        EXPECT_EQ(c.ekf.rr_lag_l5_s, ours ? 0.040 : p.type == sd.type ? 0.008 : 0.0);
+    }
+    EXPECT_EQ(RawMeasBuilder::Config().rr_l5_hold_ms, 0u);
 }
 
 TEST(ReceiverProfile, TheBeetleV3sIsThePx1105rImagesWithItsRowsHeld)
