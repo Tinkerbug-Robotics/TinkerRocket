@@ -6,8 +6,8 @@ with only fixes has no per-satellite signal, and the section stays out.
 
 Each lane names its satellite's elevation at the start of the log. Where the
 receiver reports none (RTCM3 has no such field, and it is all the GNSS board
-sends) the elevation is worked out from the ephemerides in the log, for the
-satellites it holds one for, and the section says which it did.
+sends) the elevation is worked out from the ephemerides in the log, or is the
+one the flight computer worked out, and the section says which it did.
 
 The format is the RF rig's C/N0 waterfall laid out for a flight: one lane a
 satellite, one mark a measurement epoch, colored on a fixed scale (red weak,
@@ -149,10 +149,12 @@ def _phase_rows(log: gnss_cn0.Cn0Log, count: np.ndarray, ev) -> dict[str, str]:
 
 def _elevations(log: gnss_cn0.Cn0Log) -> tuple[str, Optional[str]]:
     """How the key says the lanes are ordered, and the table's row on the
-    elevations worked out from the log's ephemerides (None when none were)."""
+    elevations that were worked out (None when none were)."""
     sats = {(ln.sys, ln.prn): ln for ln in log.lanes}     # a satellite's two bands share one
-    worked = [ln for ln in sats.values() if ln.elev_computed]
-    reported = [ln for ln in sats.values() if ln.elev is not None and not ln.elev_computed]
+    whose = [ln.elev_from for ln in sats.values()]
+    reported, by_log, by_fc = (whose.count(w) for w in (
+        gnss_cn0.RECEIVER, gnss_cn0.LOG, gnss_cn0.FLIGHT_COMPUTER))
+    worked = by_log + by_fc
     without = [sats[k].name for k in sorted(sats, key=lambda k: (gnss_cn0.SYSTEMS.index(k[0]), k[1]))
                if sats[k].elev is None]
     if not worked and not reported:
@@ -161,14 +163,16 @@ def _elevations(log: gnss_cn0.Cn0Log) -> tuple[str, Optional[str]]:
     if not worked:
         return where, None
     last = "; a satellite it can't be worked out for has none and comes last" if without else ""
+    how_log = "from the ephemerides in the log and its first fix"
+    how_fc = "by the flight computer on the ground"
+    how = (f", {by_log} {how_log} and {by_fc} {how_fc}" if by_log and by_fc
+           else f" {how_log if by_log else how_fc}")
     if reported:
-        where += f" ({len(worked)} worked out from the ephemerides in the log{last})"
-        row = (f"{len(reported)} of {len(sats)} satellites as the receiver reported them, "
-               f"{len(worked)} worked out from the ephemerides in the log and its first fix")
+        where += f" ({worked} worked out from the satellites' ephemerides{last})"
+        row = f"{reported} of {len(sats)} satellites as the receiver reported them, {worked} worked out{how}"
     else:
-        where += f" (worked out from the ephemerides in the log, as the receiver reports none{last})"
-        row = (f"worked out for {len(worked)} of {len(sats)} satellites from the ephemerides in the "
-               f"log and its first fix; the receiver reports none")
+        where += f" (worked out from the satellites' ephemerides, as the receiver reports none{last})"
+        row = f"worked out for {worked} of {len(sats)} satellites{how}; the receiver reports none"
     glonass = [n for n in without if n.startswith("R")]      # gnss_ephemeris leaves GLONASS out
     others = [n for n in without if n not in glonass]
     if others:

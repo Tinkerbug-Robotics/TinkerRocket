@@ -3,8 +3,8 @@
 Some receivers say where each satellite is in the sky (a SkyTraq 0xE8, a
 Septentrio SatVisibility, a u-blox satellite list). RTCM3 measurements do not:
 an MSM frame is pseudoranges, phases and C/N0, and nothing about azimuth or
-elevation. The TinkerRocket GNSS board sends only RTCM3, so its logs reach the
-GNSS Signal section with no elevations at all.
+elevation. The TinkerRocket GNSS board sends only RTCM3, so it never says where
+its satellites are.
 
 What such a log does carry is the ephemerides the receiver decoded, as RTCM3
 1019 (GPS), 1042 (BeiDou), 1044 (QZSS) and 1045/1046 (Galileo F/NAV and I/NAV).
@@ -31,9 +31,9 @@ from typing import Iterable, Optional
 
 WEEK_S = 604_800.0
 BDS_GPS_S = 14.0                  # BeiDou time runs 14 s behind GPS time
-# An ephemeris is fitted to a few hours around its reference time. Past this the
-# orbit is still good to a fraction of a degree, but it is no longer the one the
-# satellite is broadcasting, and a log should not be holding it.
+# An ephemeris is fitted to a few hours around its reference time, and past this
+# it is no longer the one the satellite is broadcasting. The flight computer's
+# own limit (RawGnssMeasStage's kEphMaxOffsetS).
 MAX_AGE_S = 4 * 3600.0
 # How far a set is sent ahead of its reference time (GPS, QZSS) or behind it at
 # the turn of a week (Galileo, BeiDou): _offset_s.
@@ -153,9 +153,10 @@ def decode(frame: bytes) -> Optional[Ephemeris]:
         cic=s(cic, c_w) * c_s, cis=s(cis, c_w) * c_s,
     )
     # A frame of zeros, or one from a receiver that sends the message before it
-    # has the orbit, decodes to a satellite at the Earth's centre. Every
-    # navigation satellite is between 20,000 and 42,200 km out and nearly
-    # circular (QZSS, the most eccentric, is 0.075).
+    # has the orbit, decodes to a satellite at the Earth's centre. A navigation
+    # satellite's orbit has a semi-major axis of 25,500 to 42,200 km, and is
+    # close to a circle but for QZSS's (0.075) and those of Galileo's E14 and
+    # E18, launched into the wrong orbit (about 0.16).
     if eph.prn == 0 or not 4500.0 <= eph.sqrt_a <= 6600.0 or eph.e >= 0.2 or eph.toe_s >= WEEK_S:
         return None
     return eph

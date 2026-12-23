@@ -2449,7 +2449,8 @@ def _eph_frame(msg: int, sv: int, **orbit: float) -> bytes:
 def test_ephemeris_messages_decode_to_the_orbit_they_carry() -> None:
     """GPS, QZSS, Galileo and BeiDou keep the same fifteen orbit fields at four
     sets of offsets, three widths and three scales. Each field gets its own
-    value here, signed ones negative, so no two can be swapped unseen."""
+    value here, so no two can be swapped unseen, and each signed one goes
+    through once with either sign."""
     import math
 
     from flight_report import gnss_ephemeris as ge
@@ -2462,14 +2463,17 @@ def test_ephemeris_messages_decode_to_the_orbit_they_carry() -> None:
             "crs": 2.0 ** -5, "crc": 2.0 ** -5, "cuc": 2.0 ** -29, "cus": 2.0 ** -29,
             "cic": 2.0 ** -29, "cis": 2.0 ** -29, "toe_s": 0.0}
     rollover = {"G": 1024, "J": 1024, "E": 4096, "C": 8192}
+    unsigned = ("week", "sqrt_a", "e", "toe_s")
+    turned = {name: v if name in unsigned else -v for name, v in orbit.items()}
     for msg, sys_, sv in ((1019, "G", 17), (1044, "J", 3), (1045, "E", 9), (1046, "E", 31), (1042, "C", 44)):
-        eph = ge.decode(_eph_frame(msg, sv, **orbit))
-        assert eph is not None and (eph.sys, eph.prn) == (sys_, sv), msg
-        assert (eph.week - 2449) % rollover[sys_] == 0, (msg, eph.week)
-        for name, want in orbit.items():
-            if name == "week":
-                continue
-            assert abs(getattr(eph, name) - want) <= step[name], (msg, name, getattr(eph, name), want)
+        for sent in (orbit, turned):
+            eph = ge.decode(_eph_frame(msg, sv, **sent))
+            assert eph is not None and (eph.sys, eph.prn) == (sys_, sv), msg
+            assert (eph.week - 2449) % rollover[sys_] == 0, (msg, eph.week)
+            for name, tol in step.items():
+                assert abs(getattr(eph, name) - sent[name]) <= tol, (msg, name, getattr(eph, name), sent[name])
+    # Galileo's E14 and E18 were left in orbits this far from a circle.
+    assert ge.decode(_eph_frame(1046, 14, **{**orbit, "sqrt_a": 5289.4, "e": 0.162})).prn == 14
 
     assert ge.decode(_msm(1077, 5000, [7], [2], [44.0])) is None, "a measurement is not an orbit"
     assert ge.decode(_eph_frame(1019, 17, **orbit)[:40]) is None, "a frame cut short"
@@ -2731,7 +2735,7 @@ def test_gnss_signal_works_out_the_elevations_a_receiver_does_not_report() -> No
     assert row.startswith("worked out for 2 of 3 satellites from the ephemerides in the log")
     assert row.endswith("No usable ephemeris in the log for G04")
     note = result.charts[0]["note"]
-    assert "worked out from the ephemerides in the log, as the receiver reports none" in note
+    assert "worked out from the satellites' ephemerides, as the receiver reports none" in note
     assert "a satellite it can't be worked out for has none and comes last" in note
 
     # Without a fix there is nowhere to look up from, and the log is as it was.
@@ -2752,12 +2756,69 @@ def test_a_reported_elevation_stands_over_one_worked_out() -> None:
     flight = _gnss_flight_with_ephemerides(listed=True)
     log = gnss_cn0.read(flight)
     assert log.source.startswith("RTCM3"), "the measurements are still the richer source"
-    assert {ln.name: (ln.elev, ln.elev_computed) for ln in log.lanes}["G09"] == (33.0, False)
-    assert [ln.name for ln in log.lanes if ln.elev_computed] == ["C22"]
+    assert {ln.name: (ln.elev, ln.elev_from) for ln in log.lanes}["G09"] == (33.0, gnss_cn0.RECEIVER)
+    assert [ln.name for ln in log.lanes if ln.elev_from == gnss_cn0.LOG] == ["C22"]
     result = gnss_signal.analyze(flight)
     assert result.metrics["Elevations"].startswith(
         "1 of 3 satellites as the receiver reported them, 1 worked out from the ephemerides")
-    assert "(1 worked out from the ephemerides in the log; a satellite it can't" in result.charts[0]["note"]
+    assert "(1 worked out from the satellites' ephemerides; a satellite it can't" in result.charts[0]["note"]
+
+
+def test_the_flight_computers_own_satellite_list_is_not_the_receivers_word(monkeypatch) -> None:
+    """Beside a receiver that gives raw epochs the satellite list is the flight
+    computer's own, once a second on the ground, with elevations it worked out.
+    A GNSS board reports none, so the section must not say it did; and what the
+    log's ephemerides give, which is finer, goes first."""
+    from flight_report import gnss_cn0
+    from flight_report.modules import gnss_signal
+
+    def with_list(**elevs: int):
+        """The flight from a GNSS board (its own 4001 frame in the stream), with
+        a list placing these satellites; -128 is one it could not place."""
+        flight = _gnss_flight_with_ephemerides()
+        flight.records["GNSS_RTCM"].insert(0, {"time_us": 1_000_000, "part": 0, "parts": 1,
+                                               "data": _rtcm3(format(4001, "012b") + "0" * 100)})
+        flight.records["GNSS_SAT"] = [{"time_us": 1_000_000, "itow_ms": 400_000_000, "sats": [
+            {"gnss_id": {"G": 0, "C": 3}[n[0]], "sv_id": int(n[1:]), "elev_deg": el, "cno_dbhz": 30}
+            for n, el in elevs.items()]}]
+        return flight
+
+    flight = with_list(G04=41, G09=80, C22=20)
+    log = gnss_cn0.read(flight)
+    assert log.receiver == gnss_cn0.GNSS_BOARD
+    assert {ln.name: (round(ln.elev), ln.elev_from) for ln in log.lanes} == {
+        "G09": (90, gnss_cn0.LOG), "G04": (41, gnss_cn0.FLIGHT_COMPUTER), "C22": (17, gnss_cn0.LOG)}
+    result = gnss_signal.analyze(flight)
+    assert result.metrics["Elevations"] == (
+        "worked out for 3 of 3 satellites, 2 from the ephemerides in the log and its first fix and 1 by the "
+        "flight computer on the ground; the receiver reports none")
+    assert "worked out from the satellites' ephemerides, as the receiver reports none)" in result.charts[0]["note"]
+
+    # Not placed by either: named, as before.
+    row = gnss_signal.analyze(with_list(G04=-128, G09=80)).metrics["Elevations"]
+    assert row.startswith("worked out for 2 of 3 satellites from the ephemerides in the log")
+    assert row.endswith("the receiver reports none. No usable ephemeris in the log for G04")
+    # The flight computer's alone: a log with no fix to work from.
+    alone = with_list(G04=41)
+    del alone.records["GNSS"]
+    assert gnss_signal.analyze(alone).metrics["Elevations"].startswith(
+        "worked out for 1 of 3 satellites by the flight computer on the ground; the receiver reports none")
+
+    # The other two that give raw epochs, the mosaic and the PX1105R, do report
+    # elevations of their own; the list is still not theirs.
+    epochs = [{"tow": 400_000_000 + 50 * k, "arr": 1_000_000 + 50_000 * k,
+               "m": {("G", 4, "L1"): {"L1 C/A": (0, 40.0)}, ("G", 9, "L1"): {"L1 C/A": (0, 40.0)}}}
+              for k in range(30)]
+    for kind in ("sbf", "skytraq"):
+        monkeypatch.setattr(gnss_cn0, "split_gnss_raw_frames",
+                            lambda _f, kind=kind: {"rtcm3": [], "sbf": [], "skytraq": [], kind: [b"x"]})
+        monkeypatch.setattr(gnss_cn0, f"_read_{kind}",
+                            lambda _f: (("raw", "A receiver", epochs, 30, 1.0, []), {("G", 9): 55.0}))
+        flight = with_list(G04=41, G09=80)
+        assert {ln.name: (ln.elev, ln.elev_from) for ln in gnss_cn0.read(flight).lanes} == {
+            "G09": (55.0, gnss_cn0.RECEIVER), "G04": (41.0, gnss_cn0.FLIGHT_COMPUTER)}, kind
+        assert gnss_signal.analyze(flight).metrics["Elevations"] == (
+            "1 of 2 satellites as the receiver reported them, 1 worked out by the flight computer on the ground")
 
 
 def test_elevations_use_the_ephemerides_the_flight_computer_held_at_launch() -> None:
@@ -2791,7 +2852,7 @@ def test_elevations_use_the_ephemerides_the_flight_computer_held_at_launch() -> 
     bad[20] ^= 0x10
     assert lanes(_gnss_flight_with_ephemerides(held=(bytes(bad),)))["G04"] is None
 
-    # A raw receiver's log with no RTCM3 in it at all takes them too (a PX1105R's).
+    # A log with no RTCM3 in it at all takes them too.
     import numpy as np
 
     raw = _gnss_flight_with_ephemerides(listed=True, held=(_overhead("C", 22),))
@@ -2800,7 +2861,7 @@ def test_elevations_use_the_ephemerides_the_flight_computer_held_at_launch() -> 
         r["sats"].append({"gnss_id": 3, "sv_id": 22, "elev_deg": -91, "cno_dbhz": 35})
     log = gnss_cn0.read(raw)
     assert log.source.startswith("satellite list")
-    assert [(ln.name, ln.elev_computed) for ln in log.lanes] == [("G09", False), ("C22", True)]
+    assert [(ln.name, ln.elev_from) for ln in log.lanes] == [("G09", gnss_cn0.RECEIVER), ("C22", gnss_cn0.LOG)]
     assert np.isclose(log.lanes[1].elev, 90.0, atol=0.01)
 
 
@@ -2840,11 +2901,11 @@ def test_the_elevation_row_says_what_is_missing_and_why() -> None:
     missing; and a satellite a hair under the horizon is at 0, not -0."""
     from types import SimpleNamespace
 
-    from flight_report.gnss_cn0 import Lane
+    from flight_report.gnss_cn0 import LOG, Lane
     from flight_report.modules import gnss_signal
 
     def lane(sys_, prn, elev=None):
-        return Lane(sys=sys_, prn=prn, band="L1", signal="", elev=elev, elev_computed=elev is not None)
+        return Lane(sys=sys_, prn=prn, band="L1", signal="", elev=elev, elev_from=None if elev is None else LOG)
 
     where, row = gnss_signal._elevations(SimpleNamespace(lanes=[lane("G", 9, 50.0), lane("R", 7), lane("R", 1)]))
     assert row.endswith("the receiver reports none. Not worked out for GLONASS (R01, R07)")
