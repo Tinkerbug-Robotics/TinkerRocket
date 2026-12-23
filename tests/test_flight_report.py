@@ -2415,12 +2415,15 @@ _EPH_BITS = {1019: 488, 1044: 485, 1045: 496, 1046: 504, 1042: 511}
 _EPH_UNITS = {1019: (2.0 ** -5, 2.0 ** -29, 16.0), 1044: (2.0 ** -5, 2.0 ** -29, 16.0),
               1045: (2.0 ** -5, 2.0 ** -29, 60.0), 1046: (2.0 ** -5, 2.0 ** -29, 60.0),
               1042: (2.0 ** -6, 2.0 ** -31, 8.0)}
+# The GPS week each message's week 0 was: Galileo's count began on 1999-08-22,
+# BeiDou's on 2006-01-01.
+_EPH_WEEK0 = {1019: 0, 1044: 0, 1045: 1024, 1046: 1024, 1042: 1356}
 
 
 def _eph_frame(msg: int, sv: int, **orbit: float) -> bytes:
     """An RTCM3 ephemeris frame carrying `orbit` (SI units and radians, the names
-    of gnss_ephemeris.Ephemeris; a field not given is 0). Every field that is
-    not the orbit's is all ones, so a read that strays into one shows."""
+    of gnss_ephemeris.Ephemeris; a field not given is 0) and `week`, a whole GPS
+    week. Every other field is all ones, so a read that strays into one shows."""
     import math
 
     cr, c, toe = _EPH_UNITS[msg]
@@ -2435,6 +2438,8 @@ def _eph_frame(msg: int, sv: int, **orbit: float) -> bytes:
            "crs": orbit.get("crs", 0.0) / cr, "crc": orbit.get("crc", 0.0) / cr,
            "cuc": orbit.get("cuc", 0.0) / c, "cus": orbit.get("cus", 0.0) / c,
            "cic": orbit.get("cic", 0.0) / c, "cis": orbit.get("cis", 0.0) / c}
+    if "week" in orbit:
+        raw["week"] = orbit["week"] - _EPH_WEEK0[msg]       # the mask below is the rollover
     bits = "".join(format(round(raw[name]) & ((1 << w) - 1), f"0{w}b") if name in raw else "1" * w
                    for name, w in _EPH_FIELDS[msg])
     assert len(bits) == _EPH_BITS[msg], (msg, len(bits))
@@ -2449,23 +2454,27 @@ def test_ephemeris_messages_decode_to_the_orbit_they_carry() -> None:
 
     from flight_report import gnss_ephemeris as ge
 
-    orbit = dict(sqrt_a=5153.6543, e=0.0123456, toe_s=230_400.0, m0=-1.234567, omega=2.345678,
+    orbit = dict(week=2449, sqrt_a=5153.6543, e=0.0123456, toe_s=230_400.0, m0=-1.234567, omega=2.345678,
                  omega0=-2.987654, i0=0.9599311, delta_n=4.5e-9, omega_dot=-8.1e-9, idot=-3.3e-10,
                  crs=-88.5, crc=211.25, cuc=-4.6e-6, cus=9.1e-6, cic=-1.2e-7, cis=7.4e-8)
     step = {"sqrt_a": 2.0 ** -19, "e": 2.0 ** -33, "m0": 1.5e-9, "omega": 1.5e-9, "omega0": 1.5e-9,
             "i0": 1.5e-9, "delta_n": 3.6e-13, "omega_dot": 3.6e-13, "idot": 3.6e-13,
             "crs": 2.0 ** -5, "crc": 2.0 ** -5, "cuc": 2.0 ** -29, "cus": 2.0 ** -29,
             "cic": 2.0 ** -29, "cis": 2.0 ** -29, "toe_s": 0.0}
-    for msg, sys_, sv in ((1019, "G", 17), (1044, "J", 3), (1046, "E", 31), (1042, "C", 44)):
+    rollover = {"G": 1024, "J": 1024, "E": 4096, "C": 8192}
+    for msg, sys_, sv in ((1019, "G", 17), (1044, "J", 3), (1045, "E", 9), (1046, "E", 31), (1042, "C", 44)):
         eph = ge.decode(_eph_frame(msg, sv, **orbit))
         assert eph is not None and (eph.sys, eph.prn) == (sys_, sv), msg
+        assert (eph.week - 2449) % rollover[sys_] == 0, (msg, eph.week)
         for name, want in orbit.items():
+            if name == "week":
+                continue
             assert abs(getattr(eph, name) - want) <= step[name], (msg, name, getattr(eph, name), want)
-    assert ge.decode(_eph_frame(1045, 9, **orbit)).sys == "E", "F/NAV keeps its orbit where I/NAV does"
 
     assert ge.decode(_msm(1077, 5000, [7], [2], [44.0])) is None, "a measurement is not an orbit"
     assert ge.decode(_eph_frame(1019, 17, **orbit)[:40]) is None, "a frame cut short"
     assert ge.decode(_eph_frame(1019, 17)) is None, "a frame of zeros: no orbit has sqrt(A) = 0"
+    assert ge.decode(_eph_frame(1019, 0, **orbit)) is None, "there is no satellite 0"
     assert math.isclose(ge.decode(_eph_frame(1042, 44, **orbit)).toe_s, 230_400.0)
 
 
@@ -2480,7 +2489,7 @@ def test_satellite_position_follows_the_orbit_and_the_earths_turn() -> None:
     from flight_report import gnss_ephemeris as ge
 
     mu, rate = 3.986005e14, 7.2921151467e-5
-    zero = dict(e=0.0, delta_n=0.0, omega=0.0, omega_dot=0.0, idot=0.0,
+    zero = dict(week=2449, e=0.0, delta_n=0.0, omega=0.0, omega_dot=0.0, idot=0.0,
                 cuc=0.0, cus=0.0, crc=0.0, crs=0.0, cic=0.0, cis=0.0)
     toe = 259_200.0
     lon = math.radians(-75.0)
@@ -2519,10 +2528,115 @@ def test_satellite_position_follows_the_orbit_and_the_earths_turn() -> None:
     meo = ge.satellite_ecef(ge.Ephemeris(sys="C", prn=20, **geo), 7200.0 + ge.BDS_GPS_S)
     assert abs(ge.elevation_deg(meo, 0.0, 110.5, 0.0) - 90.0) > 1.0
 
+    # The horizon is the ellipsoid's, not a sphere's. WGS84 puts 45 N 0 E at
+    # (4517590.879, 0, 4487348.409): from there a satellite due north along the
+    # ground's tangent is on the horizon, and one along its normal overhead.
+    x0, z0, c45 = 4_517_590.879, 4_487_348.409, math.sqrt(0.5)
+    assert abs(ge.elevation_deg((x0 - 2e7 * c45, 0.0, z0 + 2e7 * c45), 45.0, 0.0, 0.0)) < 1e-7
+    assert abs(ge.elevation_deg((x0 + 2e7 * c45, 0.0, z0 + 2e7 * c45), 45.0, 0.0, 0.0) - 90.0) < 1e-4
+    up = 3_000.0 * c45
+    assert abs(ge.elevation_deg((x0 + up - 2e7 * c45, 0.0, z0 + up + 2e7 * c45), 45.0, 0.0, 3_000.0)) < 1e-7
+
     # The nearest ephemeris is the one used, and one hours old is not used at all.
     stale = ge.Ephemeris(sys="G", prn=4, toe_s=toe - 7200.0, sqrt_a=5153.7, m0=0.0, omega0=0.0, i0=0.0, **zero)
-    assert abs(ge.elevations([stale, flat, stale], toe, 0.0, -75.0, 0.0)[("G", 4)] - 90.0) < 1e-4
-    assert ge.elevations([flat], toe + ge.MAX_AGE_S + 16.0, 0.0, -75.0, 0.0) == {}
+    assert abs(ge.elevations([stale, flat, stale], 2449, toe, 0.0, -75.0, 0.0)[("G", 4)] - 90.0) < 1e-4
+    assert ge.elevations([flat], 2449, toe + ge.MAX_AGE_S + 16.0, 0.0, -75.0, 0.0) == {}
+
+
+def test_satellite_position_agrees_with_the_orbit_turned_out_by_matrices() -> None:
+    """Every term of the broadcast orbit at once, none of them zero, against the
+    same orbit put together another way: start from the eccentric anomaly, so
+    Kepler's equation is only ever run forwards, and turn the ellipse into place
+    with rotation matrices. A term dropped, swapped or of the wrong sign moves
+    the satellite by metres or more, and they agree to a millimetre."""
+    import numpy as np
+
+    from flight_report import gnss_ephemeris as ge
+
+    def r1(a):
+        return np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+
+    def r3(a):
+        return np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+
+    gps, gal, bds = (3.986005e14, 7.2921151467e-5), (3.986004418e14, 7.2921151467e-5), (3.986004418e14, 7.292115e-5)
+    toe, omega, omega0, i0, e = 230_400.0, 0.7, -2.1, 0.96, 0.075
+    dn, omd, idot = 4.5e-9, -8.1e-9, -3.3e-10
+    cuc, cus, crc, crs, cic, cis = -4.6e-6, 9.1e-6, 211.25, -88.5, -1.2e-7, 2.4e-7
+    for sys_, prn, sqrt_a, (mu, turn) in (
+            ("G", 17, 5153.7, gps), ("J", 3, 6493.4, gps), ("E", 31, 5440.6, gal),
+            ("C", 20, 5282.6, bds), ("C", 6, 6493.4, bds), ("C", 58, 6493.4, bds),
+            ("C", 1, 6493.4, bds), ("C", 5, 6493.4, bds), ("C", 59, 6493.4, bds), ("C", 63, 6493.4, bds)):
+        for tk, big_e in ((0.0, 1.9), (5400.0, -0.8), (-7000.0, 2.7)):
+            a = sqrt_a ** 2
+            m0 = big_e - e * np.sin(big_e) - (np.sqrt(mu / a ** 3) + dn) * tk
+            eph = ge.Ephemeris(sys=sys_, prn=prn, week=2449, toe_s=toe, sqrt_a=sqrt_a, e=e, m0=m0, delta_n=dn,
+                               omega=omega, omega0=omega0, omega_dot=omd, i0=i0, idot=idot, cuc=cuc, cus=cus,
+                               crc=crc, crs=crs, cic=cic, cis=cis)
+            p, q = a * (np.cos(big_e) - e), a * np.sqrt(1 - e * e) * np.sin(big_e)
+            phi = np.arctan2(q, p) + omega
+            wave = np.array([np.cos(2 * phi), np.sin(2 * phi)])
+            u = phi + wave @ (cuc, cus)
+            r = np.hypot(p, q) + wave @ (crc, crs)
+            inc = i0 + idot * tk + wave @ (cic, cis)
+            plane = r1(inc) @ (r * np.cos(u), r * np.sin(u), 0.0)
+            # Greenwich has turned through turn * (toe + tk) since the week began.
+            # BeiDou's document turns the axes of a geostationary satellite's
+            # frame by -5 degrees, which turns the satellite by +5.
+            if sys_ == "C" and (prn <= 5 or prn >= 59):
+                want = r3(-turn * tk) @ r1(np.radians(5.0)) @ r3(omega0 + omd * tk - turn * toe) @ plane
+            else:
+                want = r3(omega0 + omd * tk - turn * (toe + tk)) @ plane
+            at = toe + tk + (14.0 if sys_ == "C" else 0.0)       # BeiDou's clock is 14 s behind GPS's
+            assert np.allclose(ge.satellite_ecef(eph, at), want, rtol=0, atol=1e-3), (sys_, prn, tk)
+
+
+def test_an_ephemeris_whole_weeks_old_is_not_todays() -> None:
+    """A receiver hands over stored copies, and the flight computer holds some of
+    them: on five Beetle logs 1 to 11 weeks old. Where such a copy's time of week
+    is today's only its week number tells, and its satellite is by then somewhere
+    else. The rule is the flight computer's own, and so are these cases
+    (tests_cpp/test_eph_week_check.cpp)."""
+    from flight_report import gnss_ephemeris as ge
+
+    def near(sys_: str, week: int, toe: float, now_week: int, now: float, prn: int = 20) -> bool:
+        msg = {"G": 1019, "J": 1044, "E": 1046, "C": 1042}[sys_]
+        eph = ge.decode(_eph_frame(msg, prn if sys_ != "J" else 3, week=week, toe_s=toe, sqrt_a=5153.7))
+        return bool(ge.elevations([eph], now_week, now, 40.0, -75.0, 0.0))
+
+    noon, limit = 302_400.0, ge.MAX_AGE_S
+    assert limit == 4 * 3600.0, "RawGnssMeasStage's kEphMaxOffsetS"
+    for sys_ in "GJEC":
+        lag = 14.0 if sys_ == "C" else 0.0
+        for d, ok in ((0.0, True), (limit, True), (limit + 1.0, False), (-limit, True), (-limit - 1.0, False)):
+            assert near(sys_, 2449, noon, 2449, noon + lag + d) is ok, (sys_, d)
+        for weeks in (-11, -2, -1, 1, 2):
+            assert not near(sys_, 2449 + weeks, noon, 2449, noon), (sys_, weeks)
+    # A week field that starts again (GPS's at 1024) is still the week it was.
+    assert near("G", 3 * 1024 - 1, noon, 3 * 1024 - 1, noon) and near("G", 3 * 1024, noon, 3 * 1024, noon)
+    assert not near("G", 3 * 1024 - 1, noon, 3 * 1024, noon) and not near("G", 3 * 1024, noon, 3 * 1024 - 1, noon)
+
+    # The week is the one it was sent in. A GPS set goes out up to 2 h ahead of
+    # its reference time, so late on Saturday it carries the week before that's.
+    for sys_ in "GJ":
+        assert near(sys_, 2449, 0.0, 2449, 604_790.0) and near(sys_, 2449, 0.0, 2450, 30.0)
+        assert near(sys_, 2450, 0.0, 2449, 604_790.0) and near(sys_, 2450, 0.0, 2450, 30.0), "the next week's own"
+        assert near(sys_, 2449, 7200.0, 2450, 30.0) and not near(sys_, 2449, 7216.0, 2450, 30.0)
+        assert near(sys_, 2449, 3600.0, 2449, 603_000.0) and not near(sys_, 2449, 3600.0, 2449, 600_000.0)
+        assert not near(sys_, 2450, 604_192.0, 2450, 64.0), "a GPS set is not sent after its time"
+    # Galileo and BeiDou send theirs after it: just past the turn, the week after's.
+    for sys_ in "EC":
+        assert near(sys_, 2450, 604_200.0, 2450, 65.0)
+        assert near(sys_, 2450, 601_200.0 if sys_ == "E" else 601_192.0, 2450, 30.0)
+        assert not near(sys_, 2450, 601_140.0 if sys_ == "E" else 601_128.0, 2450, 30.0)
+    assert not near("E", 2449, 0.0, 2449, 604_790.0) and not near("C", 2449, 600.0, 2450, 30.0)
+
+    # Of two copies the one of the day is used, whichever comes first.
+    today = ge.decode(_eph_frame(1019, 20, week=2449, toe_s=noon - 7200.0, sqrt_a=5153.7, m0=0.3))
+    old = ge.decode(_eph_frame(1019, 20, week=2446, toe_s=noon, sqrt_a=5153.7, m0=2.0))
+    alone = ge.elevations([today], 2449, noon, 40.0, -75.0, 0.0)
+    assert alone and ge.elevations([old, today], 2449, noon, 40.0, -75.0, 0.0) == alone
+    assert ge.elevations([today, old], 2449, noon, 40.0, -75.0, 0.0) == alone
 
 
 def test_elevations_from_real_ephemerides_match_a_receiver_that_reports_them() -> None:
@@ -2544,36 +2658,58 @@ def test_elevations_from_real_ephemerides_match_a_receiver_that_reports_them() -
     assert all(gnss_cn0._rtcm_ok(f) for f in frames)
     ephs = [ge.decode(f) for f in frames]
     assert [(e.sys, e.prn) for e in ephs] == [("G", 4), ("E", 6), ("C", 20)]
-    got = ge.elevations(ephs, 58_347.1, 39.47, -75.29, 0.0)
+    # The place to a tenth of a degree, which is worth 0.2 degrees of elevation.
+    got = ge.elevations(ephs, 2449, 58_347.1, 39.5, -75.3, 0.0)
     for key, reported in ((("G", 4), 65), (("E", 6), 58), (("C", 20), 43)):
         assert abs(got[key] - reported) <= 0.6, (key, got[key], reported)
 
 
-def _gnss_flight_with_ephemerides(fix: bool = True, listed: bool = False):
+_EPH_WEEK = 2449                  # the week of _gnss_flight_with_ephemerides()
+
+
+def _dated(week: int = _EPH_WEEK, tow_s: float = 400_000.0) -> dict:
+    """A GNSS record's UTC date and time at a GPS week and time of week."""
+    from datetime import datetime, timedelta
+
+    t = datetime(1980, 1, 6) + timedelta(seconds=week * 604_800 + tow_s - 18)
+    return dict(year=t.year, month=t.month, day=t.day, hour=t.hour, minute=t.minute, second=t.second, milli_sec=0)
+
+
+def _overhead(sys_: str, prn: int, lon_deg: float = -75.0, week: int = _EPH_WEEK, toe_s: float = 400_000.0) -> bytes:
+    """An ephemeris frame of a satellite straight above the equator at a
+    longitude, at 400,000 s into the week."""
+    import math
+
+    tow, turn = 400_000.0, 7.2921151467e-5
+    msg = {"G": 1019, "C": 1042}[sys_]
+    mu = 3.986005e14
+    if sys_ == "C":
+        tow, turn, mu = tow - 14.0, 7.292115e-5, 3.986004418e14
+    m0 = math.radians(lon_deg) + turn * tow - math.sqrt(mu / 5153.7 ** 6) * (tow - toe_s)
+    return _eph_frame(msg, prn, week=week, toe_s=toe_s, sqrt_a=5153.7, i0=0.0,
+                      m0=(m0 + math.pi) % (2 * math.pi) - math.pi)
+
+
+def _gnss_flight_with_ephemerides(fix: bool = True, listed: bool = False, stream: bool = True,
+                                  held: tuple[bytes, ...] = ()):
     """_gnss_flight() from a receiver that sends its ephemerides too: G09's and
     C22's, not G04's, each for a satellite straight above (0 N, 75 W) at the
     log's first epoch (C22 60 degrees of longitude east of it), and a fix there.
-    `listed` adds a satellite list that reports G09 at 33 degrees."""
-    import math
-
+    `listed` adds a satellite list that reports G09 at 33 degrees; without
+    `stream` the receiver sends no ephemeris; `held` are the frames the flight
+    computer held at launch, in the pad context."""
     flight = _gnss_flight()
     recs = flight.records
-    tow = 400_000.0
-    circular = dict(sqrt_a=5153.7, toe_s=tow, i0=0.0)
-    g_rate, c_rate = 7.2921151467e-5, 7.292115e-5
-
-    def wrap(x: float) -> float:
-        return (x + math.pi) % (2 * math.pi) - math.pi
-
-    for k, frame in enumerate((
-            _eph_frame(1019, 9, m0=wrap(math.radians(-75.0) + g_rate * tow), **circular),
-            _eph_frame(1042, 22, m0=wrap(math.radians(-15.0) + c_rate * (tow - 16.0)),
-                       **{**circular, "toe_s": tow - 16.0}),
-    )):
-        recs["GNSS_RTCM"].insert(2 + k, {"time_us": 1_050_000 + k, "part": 0, "parts": 1, "data": frame})
+    if stream:
+        for k, frame in enumerate((_overhead("G", 9), _overhead("C", 22, lon_deg=-15.0, toe_s=399_984.0))):
+            recs["GNSS_RTCM"].insert(2 + k, {"time_us": 1_050_000 + k, "part": 0, "parts": 1, "data": frame})
+    if held:
+        recs["PadContext"] = [{"time_us": 2_500_000, "kind": "cal", "part": 0, "parts": 1}] + [
+            {"time_us": 2_600_000 + k, "kind": "eph", "part": k, "parts": len(held), "frame": f}
+            for k, f in enumerate(held)]
     if fix:
-        recs["GNSS"] = [{"time_us": 1_000_000, "fix_mode": 0, "lat": 0.0, "lon": 0.0, "alt_m": 0.0},
-                        {"time_us": 1_100_000, "fix_mode": 3, "lat": 0.0, "lon": -75.0, "alt_m": 30.0}]
+        recs["GNSS"] = [{"time_us": 1_000_000, "fix_mode": 0, "lat": 0.0, "lon": 0.0, "alt_m": 0.0, **_dated()},
+                        {"time_us": 1_100_000, "fix_mode": 3, "lat": 0.0, "lon": -75.0, "alt_m": 30.0, **_dated()}]
     if listed:
         recs["GNSS_SAT"] = [{"time_us": 1_000_000 + 1_000_000 * k, "itow_ms": 400_000_000 + 1000 * k,
                              "sats": [{"gnss_id": 0, "sv_id": 9, "elev_deg": 33, "cno_dbhz": 30}]}
@@ -2593,10 +2729,10 @@ def test_gnss_signal_works_out_the_elevations_a_receiver_does_not_report() -> No
     assert lanes == ["G09  90°", "G04     ", "C22  17°"], lanes
     row = result.metrics["Elevations"]
     assert row.startswith("worked out for 2 of 3 satellites from the ephemerides in the log")
-    assert row.endswith("No ephemeris in the log for G04")
+    assert row.endswith("No usable ephemeris in the log for G04")
     note = result.charts[0]["note"]
     assert "worked out from the ephemerides in the log, as the receiver reports none" in note
-    assert "a satellite without an ephemeris in the log has none and comes last" in note
+    assert "a satellite it can't be worked out for has none and comes last" in note
 
     # Without a fix there is nowhere to look up from, and the log is as it was.
     bare = gnss_signal.analyze(_gnss_flight_with_ephemerides(fix=False))
@@ -2621,7 +2757,104 @@ def test_a_reported_elevation_stands_over_one_worked_out() -> None:
     result = gnss_signal.analyze(flight)
     assert result.metrics["Elevations"].startswith(
         "1 of 3 satellites as the receiver reported them, 1 worked out from the ephemerides")
-    assert "(1 worked out from the ephemerides in the log; a satellite without" in result.charts[0]["note"]
+    assert "(1 worked out from the ephemerides in the log; a satellite it can't" in result.charts[0]["note"]
+
+
+def test_elevations_use_the_ephemerides_the_flight_computer_held_at_launch() -> None:
+    """The receiver sends each ephemeris only now and then, most of them before
+    the log began; the flight computer writes the ones it held into the pad
+    context after launch. On a real flight they were eight satellites the
+    section said had no ephemeris in the log. Some of what it holds is a stored
+    copy weeks old, which is not to be used."""
+    from flight_report import gnss_cn0
+    from flight_report.modules import gnss_signal
+
+    def lanes(flight):
+        return {ln.name: None if ln.elev is None else round(ln.elev, 1) for ln in gnss_cn0.read(flight).lanes}
+
+    held = (_overhead("G", 4), _overhead("G", 9), _overhead("C", 22, lon_deg=-15.0, toe_s=399_984.0))
+    both = _gnss_flight_with_ephemerides(held=held[:1])
+    assert lanes(both) == {"G04": 90.0, "G09": 90.0, "C22": 16.7}
+    row = gnss_signal.analyze(both).metrics["Elevations"]
+    assert row.startswith("worked out for 3 of 3 satellites") and "No usable" not in row
+    assert "comes last" not in gnss_signal.analyze(both).charts[0]["note"]
+    assert lanes(_gnss_flight_with_ephemerides(stream=False, held=held)) == lanes(both), "with none in the stream"
+
+    # G04's copy is a week old: its time of week is the log's own, the week is not.
+    old = _gnss_flight_with_ephemerides(held=(_overhead("G", 4, week=_EPH_WEEK - 1),))
+    assert lanes(old) == {"G04": None, "G09": 90.0, "C22": 16.7}
+    assert gnss_signal.analyze(old).metrics["Elevations"].endswith("No usable ephemeris in the log for G04")
+    # Two as near in time: the receiver's own, sent in the flight, is the one used.
+    assert lanes(_gnss_flight_with_ephemerides(held=(_overhead("G", 9, lon_deg=-15.0),)))["G09"] == 90.0
+    # One that lost a bit on the way in fails its checksum.
+    bad = bytearray(held[0])
+    bad[20] ^= 0x10
+    assert lanes(_gnss_flight_with_ephemerides(held=(bytes(bad),)))["G04"] is None
+
+    # A raw receiver's log with no RTCM3 in it at all takes them too (a PX1105R's).
+    import numpy as np
+
+    raw = _gnss_flight_with_ephemerides(listed=True, held=(_overhead("C", 22),))
+    del raw.records["GNSS_RTCM"]
+    for r in raw.records["GNSS_SAT"]:
+        r["sats"].append({"gnss_id": 3, "sv_id": 22, "elev_deg": -91, "cno_dbhz": 35})
+    log = gnss_cn0.read(raw)
+    assert log.source.startswith("satellite list")
+    assert [(ln.name, ln.elev_computed) for ln in log.lanes] == [("G09", False), ("C22", True)]
+    assert np.isclose(log.lanes[1].elev, 90.0, atol=0.01)
+
+
+def test_the_first_fix_is_a_dated_3d_one() -> None:
+    """The place and the week both come from it. A u-blox's fix type 5 is time
+    only and carries whatever position it last had; without a date there is no
+    telling a stored ephemeris from today's, so nothing is worked out."""
+    from flight_report import gnss_cn0
+
+    here = {"lat": 0.0, "lon": -75.0, "alt_m": 30.0}
+    good = {"fix_mode": 3, **here, **_dated(tow_s=400_001.0)}
+    gps_s, place = gnss_cn0._first_fix({"GNSS": [
+        {"fix_mode": 5, "lat": 50.0, "lon": 10.0, "alt_m": 0.0, **_dated()},
+        {"fix_mode": 2, "lat": 50.0, "lon": 10.0, "alt_m": 0.0, **_dated()},
+        {"fix_mode": 3, "lat": 0.0, "lon": 0.0, "alt_m": 0.0, **_dated()},
+        {"fix_mode": 3, "lat": float("nan"), "lon": 10.0, "alt_m": 0.0, **_dated()},
+        {"fix_mode": 3, "lat": 50.0, "lon": 10.0, "alt_m": 0.0, **{**_dated(), "year": 0, "month": 0, "day": 0}},
+        good, {**good, "lat": 40.0}]})
+    assert place == (0.0, -75.0, 30.0) and gps_s == _EPH_WEEK * 604_800 + 400_001.0
+    assert gnss_cn0._first_fix({"GNSS": [{**good, "fix_mode": 4}]})[1] == place, "with dead reckoning"
+    assert gnss_cn0._first_fix({"GNSS": [{"fix_mode": 3, **here}]}) is None
+    assert gnss_cn0._first_fix({}) is None
+
+    # A log that starts just before the week turns, its first fix just after.
+    flight = _gnss_flight_with_ephemerides()
+    flight.records["GNSS"] = [{"fix_mode": 3, **here, **_dated(_EPH_WEEK + 1, 2.0)}]
+    epochs = [{"tow": 604_799_000, "arr": 1}]
+    frame = _eph_frame(1019, 9, week=_EPH_WEEK, toe_s=600_000.0, sqrt_a=5153.7)
+    assert list(gnss_cn0._computed_elevations(flight.records, [(0, frame)], epochs)) == [("G", 9)]
+    # And a fix a second ahead of the first epoch is in that epoch's week.
+    flight.records["GNSS"] = [{"fix_mode": 3, **here, **_dated(_EPH_WEEK, 604_798.0)}]
+    assert list(gnss_cn0._computed_elevations(flight.records, [(0, frame)], epochs)) == [("G", 9)]
+
+
+def test_the_elevation_row_says_what_is_missing_and_why() -> None:
+    """GLONASS has ephemerides in a log and none is read, so it is not called
+    missing; and a satellite a hair under the horizon is at 0, not -0."""
+    from types import SimpleNamespace
+
+    from flight_report.gnss_cn0 import Lane
+    from flight_report.modules import gnss_signal
+
+    def lane(sys_, prn, elev=None):
+        return Lane(sys=sys_, prn=prn, band="L1", signal="", elev=elev, elev_computed=elev is not None)
+
+    where, row = gnss_signal._elevations(SimpleNamespace(lanes=[lane("G", 9, 50.0), lane("R", 7), lane("R", 1)]))
+    assert row.endswith("the receiver reports none. Not worked out for GLONASS (R01, R07)")
+    assert "comes last" in where
+    _where, row = gnss_signal._elevations(SimpleNamespace(
+        lanes=[lane("G", 9, 50.0), lane("C", 36), lane("R", 1), lane("G", 26)]))
+    assert row.endswith("No usable ephemeris in the log for G26, C36. Not worked out for GLONASS (R01)")
+
+    assert [gnss_signal._label(lane("G", 9, el)) for el in (-0.3, 0.3, 7.6, -1.2, 90.0)] == [
+        "G09   0°", "G09   0°", "G09   8°", "G09  -1°", "G09  90°"]
 
 
 def test_waterfall_epoch_axis_round_trips_through_the_step_encoding() -> None:

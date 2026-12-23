@@ -9,9 +9,10 @@ GNSS Signal section with no elevations at all.
 What such a log does carry is the ephemerides the receiver decoded, as RTCM3
 1019 (GPS), 1042 (BeiDou), 1044 (QZSS) and 1045/1046 (Galileo F/NAV and I/NAV).
 An ephemeris gives the satellite's position at any time near it, and with the
-receiver's own position that is an elevation. Only the satellites whose
-ephemeris came by while the log was recording get one: a receiver sends each
-only now and then, and a flight log is a couple of minutes long.
+receiver's own position that is an elevation. They come two ways: in the
+receiver's stream while the log was recording (a receiver sends each only now
+and then, and a flight log is a couple of minutes long), and in the pad context,
+the ones the flight computer's filter held at launch, whenever they were sent.
 
 GLONASS (1020) is left out: its ephemeris is a position and velocity to
 integrate, not an orbit, and the GNSS board does not track GLONASS.
@@ -34,6 +35,10 @@ BDS_GPS_S = 14.0                  # BeiDou time runs 14 s behind GPS time
 # orbit is still good to a fraction of a degree, but it is no longer the one the
 # satellite is broadcasting, and a log should not be holding it.
 MAX_AGE_S = 4 * 3600.0
+# How far a set is sent ahead of its reference time (GPS, QZSS) or behind it at
+# the turn of a week (Galileo, BeiDou): _offset_s.
+LEAD_S = 7200.0
+LAG_S = 3600.0
 
 # WGS84, and each system's own gravitational constant and Earth rate.
 _WGS84_A = 6_378_137.0
@@ -49,6 +54,7 @@ class Ephemeris:
 
     sys: str                      # "G", "E", "C" or "J"
     prn: int
+    week: int                     # week sent, counted as GPS weeks are, less whole rollovers
     toe_s: float                  # reference time, s into the system's own week
     sqrt_a: float
     e: float
@@ -71,19 +77,24 @@ class Ephemeris:
 # header (the 12-bit message number is bits 0-11). The fifteen orbit fields run
 # in one order in all four -- Crs, delta n, M0, Cuc, e, Cus, sqrt(A), toe, Cic,
 # OMEGA0, Cis, i0, Crc, omega, OMEGA-dot -- and differ only in three widths and
-# scales: (system, satellite (offset, width), IDOT's offset, the block's offset,
-# Crs/Crc (width, scale), Cuc/Cus/Cic/Cis (width, scale), toe (width, s)).
+# scales: (system, satellite (offset, width), week (offset, width), IDOT's offset,
+# the block's offset, Crs/Crc (width, scale), Cuc/Cus/Cic/Cis (width, scale),
+# toe (width, s)).
 # RTCM 10403.3's ephemeris messages; the offsets of the satellite, sqrt(A) and
 # toe are the ones extract_gnss_rtcm.EPH_LAYOUT reads (1045 is laid out as 1046
 # through the orbit).
 _LAYOUT = {
-    1019: ("G", (12, 6), 34, 128, (16, 2.0 ** -5), (16, 2.0 ** -29), (16, 16.0)),
-    1044: ("J", (12, 4), 430, 86, (16, 2.0 ** -5), (16, 2.0 ** -29), (16, 16.0)),
-    1045: ("E", (12, 6), 48, 134, (16, 2.0 ** -5), (16, 2.0 ** -29), (14, 60.0)),
-    1046: ("E", (12, 6), 48, 134, (16, 2.0 ** -5), (16, 2.0 ** -29), (14, 60.0)),
-    1042: ("C", (12, 6), 35, 133, (18, 2.0 ** -6), (18, 2.0 ** -31), (17, 8.0)),
+    1019: ("G", (12, 6), (18, 10), 34, 128, (16, 2.0 ** -5), (16, 2.0 ** -29), (16, 16.0)),
+    1044: ("J", (12, 4), (446, 10), 430, 86, (16, 2.0 ** -5), (16, 2.0 ** -29), (16, 16.0)),
+    1045: ("E", (12, 6), (18, 12), 48, 134, (16, 2.0 ** -5), (16, 2.0 ** -29), (14, 60.0)),
+    1046: ("E", (12, 6), (18, 12), 48, 134, (16, 2.0 ** -5), (16, 2.0 ** -29), (14, 60.0)),
+    1042: ("C", (12, 6), (18, 13), 35, 133, (18, 2.0 ** -6), (18, 2.0 ** -31), (17, 8.0)),
 }
 MESSAGES = frozenset(_LAYOUT)
+# The GPS week each system's week 0 was, and how many weeks its field counts
+# before it starts again.
+_WEEK0 = {"G": 0, "J": 0, "E": 1024, "C": 1356}
+_ROLLOVER = {"G": 1 << 10, "J": 1 << 10, "E": 1 << 12, "C": 1 << 13}
 
 _SEMICIRCLE_31 = math.pi * 2.0 ** -31        # an angle in 2^-31 semicircles
 _SEMICIRCLE_43 = math.pi * 2.0 ** -43        # a rate in 2^-43 semicircles a second
@@ -104,7 +115,7 @@ def decode(frame: bytes) -> Optional[Ephemeris]:
     layout = _LAYOUT.get(message_type(frame))
     if layout is None:
         return None
-    sys_, (sv_at, sv_w), idot_at, at, (cr_w, cr_s), (c_w, c_s), (toe_w, toe_s) = layout
+    sys_, (sv_at, sv_w), (wk_at, wk_w), idot_at, at, (cr_w, cr_s), (c_w, c_s), (toe_w, toe_s) = layout
     body = frame[3:-3]
     n = 8 * len(body)
     v = int.from_bytes(body, "big")
@@ -117,7 +128,7 @@ def decode(frame: bytes) -> Optional[Ephemeris]:
         return x - (1 << w) if x >> (w - 1) else x
 
     widths = (cr_w, 16, 32, c_w, 32, c_w, 32, toe_w, c_w, 32, c_w, 32, cr_w, 32, 24)
-    if n < max(at + sum(widths), idot_at + 14):
+    if n < max(at + sum(widths), idot_at + 14, wk_at + wk_w):
         return None
     pos = [at]
     for w in widths[:-1]:
@@ -126,6 +137,7 @@ def decode(frame: bytes) -> Optional[Ephemeris]:
 
     eph = Ephemeris(
         sys=sys_, prn=u(sv_at, sv_w),
+        week=u(wk_at, wk_w) + _WEEK0[sys_],
         toe_s=u(toe, toe_w) * toe_s,
         sqrt_a=u(sqrt_a, 32) * 2.0 ** -19,
         e=u(e, 32) * 2.0 ** -33,
@@ -150,9 +162,37 @@ def decode(frame: bytes) -> Optional[Ephemeris]:
 
 
 def _age_s(eph: Ephemeris, gps_tow_s: float) -> float:
-    """Seconds from the ephemeris's reference time to a GPS time of week, across a week's end."""
+    """Seconds from the ephemeris's reference time to a GPS time of week, across a
+    week's end. By time of week alone, so whole weeks do not show: _offset_s."""
     t = gps_tow_s - (BDS_GPS_S if eph.sys == "C" else 0.0)
     return (t - eph.toe_s + WEEK_S / 2) % WEEK_S - WEEK_S / 2
+
+
+def _offset_s(eph: Ephemeris, gps_week: int, gps_tow_s: float) -> float:
+    """How far the ephemeris's reference time is from a GPS week and time of week,
+    seconds either way, its own week counted.
+
+    A receiver can send, and the flight computer hold, a stored copy weeks old
+    whose time of week is today's. The rule is the flight computer's own
+    (EphWeek::offsetS, TR_RawGnssShadow/eph_week_check.h): the week in the
+    message is the week it was sent, so
+      - a GPS or QZSS set, sent up to two hours before its reference time, can
+        carry the week before that time's;
+      - a Galileo or BeiDou set, sent after its reference time, can carry the
+        week after it.
+    So for a few hours around a week's turn a copy exactly a week old can still
+    pass, as it can there.
+    """
+    toe = eph.toe_s + (BDS_GPS_S if eph.sys == "C" else 0.0)
+    span = _ROLLOVER[eph.sys]
+    weeks = (eph.week - gps_week + span // 2) % span - span // 2
+    d = weeks * WEEK_S + toe - gps_tow_s
+    best = abs(d)
+    if eph.sys in "GJ" and toe <= LEAD_S and d + WEEK_S <= LEAD_S:
+        best = min(best, abs(d + WEEK_S))
+    if eph.sys in "EC" and toe >= WEEK_S - LAG_S:
+        best = min(best, abs(d - WEEK_S))
+    return best
 
 
 def satellite_ecef(eph: Ephemeris, gps_tow_s: float) -> tuple[float, float, float]:
@@ -207,17 +247,18 @@ def elevation_deg(sat: tuple[float, float, float], lat_deg: float, lon_deg: floa
     return math.degrees(math.asin(max(-1.0, min(1.0, sum(c * k for c, k in zip(d, up)) / rng))))
 
 
-def elevations(ephemerides: Iterable[Ephemeris], gps_tow_s: float,
+def elevations(ephemerides: Iterable[Ephemeris], gps_week: int, gps_tow_s: float,
                lat_deg: float, lon_deg: float, height_m: float) -> dict[tuple[str, int], float]:
-    """{(system, PRN): elevation deg} at a GPS time of week, seen from a place.
+    """{(system, PRN): elevation deg} at a GPS week and time of week, seen from a place.
 
-    A satellite sent more than once takes the ephemeris nearest the time; one
-    whose nearest is more than MAX_AGE_S away is left out.
+    A satellite sent more than once takes the ephemeris nearest the time, the
+    first given of two as near; one whose nearest is more than MAX_AGE_S away is
+    left out.
     """
-    best: dict[tuple[str, int], Ephemeris] = {}
+    best: dict[tuple[str, int], tuple[float, Ephemeris]] = {}
     for eph in ephemerides:
-        key = (eph.sys, eph.prn)
-        if key not in best or abs(_age_s(eph, gps_tow_s)) < abs(_age_s(best[key], gps_tow_s)):
-            best[key] = eph
+        key, off = (eph.sys, eph.prn), _offset_s(eph, gps_week, gps_tow_s)
+        if off <= MAX_AGE_S and (key not in best or off < best[key][0]):
+            best[key] = (off, eph)
     return {key: elevation_deg(satellite_ecef(eph, gps_tow_s), lat_deg, lon_deg, height_m)
-            for key, eph in best.items() if abs(_age_s(eph, gps_tow_s)) <= MAX_AGE_S}
+            for key, (_off, eph) in best.items()}

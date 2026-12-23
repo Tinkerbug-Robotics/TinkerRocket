@@ -104,7 +104,7 @@ def _satellites(log: gnss_cn0.Cn0Log) -> np.ndarray:
 
 def _label(ln: gnss_cn0.Lane) -> str:
     band = "" if ln.band == "L1" else f" {ln.band}"
-    el = f"{ln.elev:3.0f}°" if ln.elev is not None else "    "
+    el = f"{round(ln.elev):3d}°" if ln.elev is not None else "    "
     return f"{ln.name}{band} {el}"
 
 
@@ -160,7 +160,7 @@ def _elevations(log: gnss_cn0.Cn0Log) -> tuple[str, Optional[str]]:
     where = "with its elevation at the start of the log beside it, highest first in each system"
     if not worked:
         return where, None
-    last = "; a satellite without an ephemeris in the log has none and comes last" if without else ""
+    last = "; a satellite it can't be worked out for has none and comes last" if without else ""
     if reported:
         where += f" ({len(worked)} worked out from the ephemerides in the log{last})"
         row = (f"{len(reported)} of {len(sats)} satellites as the receiver reported them, "
@@ -169,8 +169,12 @@ def _elevations(log: gnss_cn0.Cn0Log) -> tuple[str, Optional[str]]:
         where += f" (worked out from the ephemerides in the log, as the receiver reports none{last})"
         row = (f"worked out for {len(worked)} of {len(sats)} satellites from the ephemerides in the "
                f"log and its first fix; the receiver reports none")
-    if without:
-        row += f". No ephemeris in the log for {', '.join(without)}"
+    glonass = [n for n in without if n.startswith("R")]      # gnss_ephemeris leaves GLONASS out
+    others = [n for n in without if n not in glonass]
+    if others:
+        row += f". No usable ephemeris in the log for {', '.join(others)}"
+    if glonass:
+        row += f". Not worked out for GLONASS ({', '.join(glonass)})"
     return where, row
 
 

@@ -21,9 +21,11 @@ Elevations. A lane carries its satellite's elevation at the start of the log,
 and the lanes of a system go highest first. Three of the four sources report
 one (SBF SatVisibility, SkyTraq 0xE8, the satellite list); RTCM3 does not, and
 the GNSS board sends nothing else. For a satellite no source reports, the
-elevation is worked out from its broadcast ephemeris where the RTCM3 holds one
-(gnss_ephemeris), as seen from the log's first fix at its first epoch, and the
-lane says so (Lane.elev_computed). A satellite with neither has none.
+elevation is worked out from its broadcast ephemeris (gnss_ephemeris) where the
+RTCM3 or the pad context (PadContext, 0x9E: the ones the flight computer held at
+launch) holds one of the day, as seen from the log's first fix at its first
+epoch, and the lane says so (Lane.elev_computed). A satellite with neither has
+none.
 
 Time. Each epoch carries the receiver's own GPS time stamp. Where the log has
 the flight computer's GPS-to-MCU clock line (GnssClock, 0x9D) the stamp goes
@@ -41,6 +43,7 @@ import math
 import struct
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -497,30 +500,49 @@ def _read_gnss_sat(recs) -> Optional[tuple]:
 
 
 # ----------------------------------------------------------------- elevations
-def _first_fix(recs) -> Optional[tuple[float, float, float]]:
-    """(latitude deg, longitude deg, height m) of the log's first 3D fix, or None.
+def _gps_s(r) -> Optional[float]:
+    """GPS seconds (weeks counted) of a fix's own UTC date and time, or None
+    before the receiver has the date."""
+    try:
+        if r["year"] < 2020:
+            return None
+        utc = datetime(r["year"], r["month"], r["day"], r["hour"], r["minute"], r["second"])
+    except (KeyError, ValueError, TypeError):
+        return None
+    return (utc - datetime(1980, 1, 6)).total_seconds() + (r.get("milli_sec") or 0) / 1000.0 + GPS_UTC_LEAP_S
 
-    Any fix of the flight would do: a kilometre on the ground is three
-    thousandths of a degree of elevation.
+
+def _first_fix(recs) -> Optional[tuple[float, tuple[float, float, float]]]:
+    """(GPS seconds, (latitude deg, longitude deg, height m)) of the log's first
+    dated 3D fix, or None.
+
+    Any fix of the flight would do: a kilometre on the ground is about a
+    hundredth of a degree of elevation.
     """
     for r in recs.get("GNSS") or []:
-        lat, lon, alt = r.get("lat"), r.get("lon"), r.get("alt_m")
-        if (r.get("fix_mode") or 0) < 3 or lat is None or lon is None or alt is None:
+        lat, lon, alt, gps_s = r.get("lat"), r.get("lon"), r.get("alt_m"), _gps_s(r)
+        # 3 is a 3D fix, 4 a u-blox's with dead reckoning; its 5 is time only.
+        if r.get("fix_mode") not in (3, 4) or lat is None or lon is None or alt is None or gps_s is None:
             continue
         if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(alt)) or abs(lat) > 90.0:
             continue
         if abs(lat) <= 1e-9 and abs(lon) <= 1e-9:         # the receiver's (0, 0) before a fix
             continue
-        return float(lat), float(lon), float(alt)
+        return gps_s, (float(lat), float(lon), float(alt))
     return None
 
 
 def _computed_elevations(recs, frames, epochs) -> dict[tuple[str, int], float]:
-    """{(system, PRN): elevation deg} for each satellite with an ephemeris among
-    the log's RTCM3 frames, seen from its first fix at its first epoch; {} when
-    the log has no ephemeris or no fix."""
+    """{(system, PRN): elevation deg} for each satellite with an ephemeris of the
+    day among the log's RTCM3 frames or in its pad context, seen from its first
+    fix at its first epoch; {} when the log has no ephemeris or no dated fix.
+
+    The pad context's are the ones the flight computer held at launch, most of
+    them sent before the log began. Some receivers hand over stored copies weeks
+    old, which it may hold too; the fix's date tells them apart."""
+    held = [r["frame"] for r in recs.get("PadContext") or [] if r["kind"] == "eph"]
     ephs = []
-    for _t, f in frames:
+    for f in [f for _t, f in frames] + held:
         # The message number first: on the GNSS board's stream all but a few
         # frames in a thousand are measurements, so only the ephemerides get
         # the CRC here.
@@ -529,11 +551,13 @@ def _computed_elevations(recs, frames, epochs) -> dict[tuple[str, int], float]:
         eph = gnss_ephemeris.decode(f)
         if eph is not None:
             ephs.append(eph)
-    here = _first_fix(recs) if ephs and epochs else None
-    if here is None:
+    fix = _first_fix(recs) if ephs and epochs else None
+    if fix is None:
         return {}
+    gps_s, here = fix
     tow_s = min(epochs, key=lambda e: e["arr"])["tow"] / 1000.0
-    return gnss_ephemeris.elevations(ephs, tow_s, *here)
+    week = round((gps_s - tow_s) / gnss_ephemeris.WEEK_S)
+    return gnss_ephemeris.elevations(ephs, week, tow_s, *here)
 
 
 # --------------------------------------------------------------------- the log
@@ -668,7 +692,7 @@ def read(flight) -> Optional[Cn0Log]:
     _n, _rank, source, dropped = max(candidates, key=lambda c: (c[0], -c[1]))
     # What the receiver reported stands; the ephemerides fill in the rest.
     worked_out = {k: v for k, v in _computed_elevations(recs, rtcm3, source[2]).items()
-                  if k not in elev} if rtcm3 else {}
+                  if k not in elev}
     elev.update(worked_out)
     return _build(flight, source, elev, dropped, frozenset(worked_out))
 
