@@ -5752,6 +5752,7 @@ namespace
 
 constexpr double kLambdaL1 = 299792458.0 / GNSS_FREQ_L1_HZ;
 constexpr double kLambdaB1I = 299792458.0 / 1561.098e6;
+constexpr double kLambdaL5 = 299792458.0 / GNSS_FREQ_L5_HZ;
 
 struct SpinOpts
 {
@@ -5768,6 +5769,12 @@ struct SpinOpts
     double sigma_rr = 0.05;     // the sky's Doppler noise
     double pair_lag_s = 0.0;    // > 0: every epoch handed over in pairs (the Dopplers in pairs, exp/v9-dop-avg), its
                                 // Dopplers this much further back (RawGnssEKFParams::rr_pair_lag_s)
+    double lag_l5_s = 0.0;      // RawGnssEKFParams::rr_lag_l5_s
+    int    l5 = 0;              // 1: each GPS and Galileo satellite's L5-band Doppler too, lag_l5_s before its L1-band
+                                // one, with the wind-up it had then at its own wavelength; 2: those alone
+    bool   geom = false;        // RawGnssShadow::Config::windup_geom
+    bool   settled = false;     // the L5-band Dopplers marked settled (RawMeas::rr_settled) and measured, with their
+                                // wind-up, at the L1 band's instant
 };
 
 struct SpinRun
@@ -5778,6 +5785,31 @@ struct SpinRun
     float  lever_last = 0.0f;   // the change check's lever allowance, its last epoch's
     double te_last = 0.0;       // the last epoch handed over: its tag, s of MCU time from the start
 };
+
+// Beside each GPS and Galileo row of a built epoch, its L5-band Doppler: the row again with e5's rate for e1's. alone:
+// the L1 band's Dopplers left out. settled: marked as RawMeas::rr_settled.
+void addL5Rows(const gnss_raw::RawEpoch& e1, const gnss_raw::RawEpoch& e5, bool alone, bool settled,
+               gnss_raw::BuiltEpoch& b)
+{
+    const int n = b.n;
+    for (int k = 0; k < n; ++k)
+    {
+        gnss_raw::RawMeas m = b.meas[k];
+        if (alone)
+            b.meas[k].has_rr = false;
+        for (int j = 0; j < e1.n && m.sys != GNSS_SYS_BDS; ++j)
+            if (e1.obs[j].sys == m.sys && e1.obs[j].prn == m.prn)
+            {
+                m.rr += e5.obs[j].rate_mps - e1.obs[j].rate_mps;
+                m.band = gnss_raw::kBandL5;
+                m.rr_settled = settled;
+                m.has_pr = false;
+                b.lock_age_s[b.n] = b.lock_age_s[k];
+                b.meas[b.n++] = m;
+                break;
+            }
+    }
+}
 
 // flyCarrier's pad and boost, the carrier off, rolling at o.rev_s from ignition, each epoch's Dopplers carrying the
 // wind-up of an antenna on the nose (RawGnssWindup.h's rollRate, each system's wavelength: GPS and Galileo L1/E1's,
@@ -5803,11 +5835,13 @@ SpinRun flySpin(const SpinOpts& o, double t_end = 12.0)
     cfg.meas.carrier = false;
     cfg.ekf.att_exact = true;
     cfg.windup_k = o.k_fix;
+    cfg.windup_geom = o.geom;
     cfg.windup_monitor = o.monitor;
     cfg.dv_check = o.dv_check;
     cfg.dv_lever_mode = o.dv_lever_mode;
     cfg.dv_lever_radial_m = o.dv_lever_radial_m;
     cfg.ekf.rr_pair_lag_s = o.pair_lag_s;
+    cfg.ekf.rr_lag_l5_s = o.lag_l5_s;
     if (o.gal_b1i)
         cfg.ekf.cr_carrier_hz[GNSS_SYS_GAL] = 1561.098e6;
     RawGnssShadow sh(cfg);
@@ -5838,6 +5872,7 @@ SpinRun flySpin(const SpinOpts& o, double t_end = 12.0)
     std::vector<std::array<double, 3>> vel_hist;
     int next_epoch = 1;
     std::vector<TimedRawEpoch> due;
+    std::vector<gnss_raw::RawEpoch> due_l5;     // beside each: the same satellites' L5-band Dopplers
     for (double t = dt; t <= t_end + 1e-9; t += dt)
     {
         double a_n[3] = {0.0, 0.0, 0.0};
@@ -5863,9 +5898,11 @@ SpinRun flySpin(const SpinOpts& o, double t_end = 12.0)
         sh.onImu(s, t64);
         if (t + 1e-9 >= next_epoch)
         {
-            const int lag_steps = static_cast<int>(std::lround(rr_lag / dt));
-            const auto& vl = vel_hist[vel_hist.size() > static_cast<size_t>(lag_steps)
-                                          ? vel_hist.size() - 1 - lag_steps : 0];
+            auto velAgo = [&](double lag_s) {
+                const size_t steps = static_cast<size_t>(std::lround(lag_s / dt));
+                return vel_hist[vel_hist.size() > steps ? vel_hist.size() - 1 - steps : 0];
+            };
+            const auto vl = velAgo(rr_lag);
             double dr[3], r[3], vlag_e[3];
             nedToEcefVec(p_ned, dr);
             nedToEcefVec(vl.data(), vlag_e);
@@ -5888,13 +5925,34 @@ SpinRun flySpin(const SpinOpts& o, double t_end = 12.0)
             e.mcu_us = t64;
             e.gps_week = kGoldenWeek;
             e.rr_paired = o.pair_lag_s > 0.0 ? 1 : 0;
+            if (o.l5 != 0)
+            {
+                const double lag5 = rr_lag + (o.settled ? 0.0 : o.lag_l5_s);
+                nedToEcefVec(velAgo(lag5).data(), vlag_e);
+                gnss_raw::RawEpoch e5 = sky.epoch(sky.tow0 + next_epoch, r, vlag_e);
+                for (int j = 0; j < e5.n; ++j)
+                    e5.obs[j].rate_mps += gnss_raw::windup::rollRate(kLambdaL5, o.k_true, rollAt(t - lag5));
+                due_l5.push_back(e5);
+            }
             due.push_back(e);
             next_epoch++;
         }
         while (!due.empty() && t64 - due.front().mcu_us >= 200000)
         {
             te_last = static_cast<double>(due.front().mcu_us - kT0) * 1e-6;
-            offerBuilt(sh, stage, due.front(), built);
+            if (o.l5 == 0)
+                offerBuilt(sh, stage, due.front(), built);
+            else
+            {
+                gnss_raw::ShadowNav nav;
+                sh.navState(nav);
+                if (stage.offer(due.front(), nav, built))
+                {
+                    addL5Rows(due.front().epoch, due_l5.front(), o.l5 == 2, o.settled, built);
+                    sh.onBuilt(built);
+                }
+                due_l5.erase(due_l5.begin());
+            }
             due.erase(due.begin());
         }
     }
@@ -5970,6 +6028,81 @@ TEST(RawGnssShadow, ThroughASpinUpAnEpochInPairsHasItsWindupTakenAtThePairsMiddl
     EXPECT_EQ(on.st.windup_misses, 0u);
     EXPECT_NEAR(on.st.windup_last_p_rps, a * (on.te_last - lag - 4.0), a * 0.01);
     EXPECT_NEAR(on.drift_end, on.drift_true, 0.05);
+}
+
+TEST(RawGnssShadow, ThroughASpinUpAnL5BandDopplerHasItsWindupTakenAtItsOwnInstant)
+{
+    // An L5-band Doppler is measured rr_lag_l5_s before the L1 band's (the PX1105R's 40 ms here), and so is its
+    // wind-up. At 2 rev/s more each second it had 0.02 m/s less then than at the L1 band's instant. With each taken
+    // off as it was at its own instant the clock drift is that of the same flight without any wind-up, from both
+    // bands' Dopplers and from the L5 band's alone, the epochs in pairs or not, from the roll or Wu's in full; the
+    // rate logged is still the L1 band's.
+    SpinOpts o;
+    o.spinup_rev_s2 = 2.0;
+    o.k_fix = 0.99;
+    o.sigma_rr = 0.0005;
+    o.lag_l5_s = 0.040;
+    const double a = 2.0 * 2.0 * kPi;
+    ASSERT_NEAR(gnss_raw::windup::rollRate(kLambdaL5, 0.99, a * o.lag_l5_s), -0.0202, 1e-4);
+    for (const int l5 : {1, 2})
+        for (const double pair_lag : {0.0, 0.025})
+            for (const bool geom : {false, true})
+            {
+                SCOPED_TRACE(testing::Message() << "l5 " << l5 << ", pair lag " << pair_lag << ", geom " << geom);
+                o.l5 = l5;
+                o.pair_lag_s = pair_lag;
+                o.geom = geom;
+                const SpinRun on = flySpin(o, 9.0);
+                SpinOpts n = o;
+                n.k_true = n.k_fix = 0.0;
+                const SpinRun none = flySpin(n, 9.0);
+                const double lag = gnss_raw::RawGnssEKFParams().rr_lag_s + pair_lag;
+                EXPECT_GE(on.st.windup_epochs, 5u);
+                EXPECT_EQ(on.st.windup_misses, 0u);
+                EXPECT_NEAR(on.st.windup_last_p_rps, a * (on.te_last - lag - 4.0), a * 0.01);
+                EXPECT_NEAR(on.drift_end, none.drift_end, 0.004);   // the rate is held over each 10 ms step
+            }
+}
+
+TEST(RawGnssShadow, ThroughASpinUpASettledL5BandDopplerHasItsWindupTakenAtTheL1BandsInstant)
+{
+    // An L5-band Doppler marked settled is taken at the L1 band's instant, with the wind-up it had then: off at its
+    // own, 40 ms before, it would leave 0.02 m/s through this spin-up.
+    SpinOpts o;
+    o.spinup_rev_s2 = 2.0;
+    o.k_fix = 0.99;
+    o.sigma_rr = 0.0005;
+    o.lag_l5_s = 0.040;
+    o.settled = true;
+    for (const int l5 : {1, 2})
+        for (const bool geom : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << "l5 " << l5 << ", geom " << geom);
+            o.l5 = l5;
+            o.geom = geom;
+            const SpinRun on = flySpin(o, 9.0);
+            SpinOpts n = o;
+            n.k_true = n.k_fix = 0.0;
+            const SpinRun none = flySpin(n, 9.0);
+            EXPECT_NEAR(on.drift_end, none.drift_end, 0.004);
+        }
+}
+
+TEST(RawGnssShadow, AnL5BandDopplerWhoseInstantTheHistoryNoLongerHoldsTakesTheL1BandsRate)
+{
+    // An L5-band lag past the 0.64 s the rates are kept for: the L1 band's instant is held and the L5 band's is not.
+    // Its Dopplers have the wind-up of the L1 band's instant taken off, all of it at a steady 10 rev/s (2.5 m/s),
+    // rather than none.
+    SpinOpts o;
+    o.k_fix = 0.99;
+    o.lag_l5_s = 0.6;
+    o.l5 = 2;
+    const SpinRun on = flySpin(o, 9.0);
+    o.k_true = o.k_fix = 0.0;
+    const SpinRun none = flySpin(o, 9.0);
+    EXPECT_GE(on.st.windup_epochs, 5u);
+    EXPECT_EQ(on.st.windup_misses, 0u);
+    EXPECT_NEAR(on.drift_end, none.drift_end, 0.004);
 }
 
 TEST(RawGnssShadow, TheMonitorReadsTheRollRateFromTwoWavelengthsAndSetsItAgainstTheGyro)
