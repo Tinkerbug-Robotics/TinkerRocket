@@ -25,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined._3dRotation
 import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material3.AlertDialog
@@ -1806,8 +1805,8 @@ private fun GateNotice(title: String, body: String, detail: String? = null, warn
  * #1629: what this flight computer holds for calibration, one row per sensor,
  * as the board said it (never the profile). Each row is also the way into the
  * screen that calibrates it (a null opener leaves the row plain), as on iOS.
- * The high-g alignment ("hg_cal") is stored only by the six faces, so it opens
- * the accelerometer's screen. A child composable so the Settings screen itself
+ * The high-g alignment ("hg_cal") has no row: the six faces store it with the
+ * accelerometer's offset, so the Accelerometer row is its way in. A child composable so the Settings screen itself
  * still reads no live state (#361).
  */
 @Composable
@@ -1871,15 +1870,6 @@ internal fun BoardCalibrationRows(
     val gyroText = padCal?.takeIf { it.calState == com.tinkerbug.tinkerrocket.protocol.PadCalState.RUNNING }
         ?.let { "${it.calProgress}%" } ?: BoardCalibration.rowText(cal.gyro)
     row("Gyro", Icons.Outlined._3dRotation, cal.gyro, gyroText, onOpenGyroCal)
-    // A refinement, not a need: never orange.
-    row(
-        "High-g alignment",
-        Icons.Outlined.Hub,
-        cal.highGAligned?.takeIf { it },
-        BoardCalibration.highGRowText(cal.highGAligned),
-        onOpenAccelCal,
-        canCalibrate,
-    )
 }
 
 @Composable

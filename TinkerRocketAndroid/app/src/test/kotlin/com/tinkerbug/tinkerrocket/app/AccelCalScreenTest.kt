@@ -582,7 +582,7 @@ class AccelCalScreenTest {
         powered(fc)
         open(session)
         compose.onNodeWithText("Waiting for the rocket's reading…").assertExists()
-        compose.onNodeWithText("Any order: the app detects which face it's on.").assertExists()
+        compose.onNodeWithText(AccelCalReadout.FACES_HOW).assertExists()
 
         leaningOnPlusY(fc, tiltDeg = 5.0)
         compose.onNodeWithText("On now: +Y UP (left side up), 5° off vertical").assertExists()

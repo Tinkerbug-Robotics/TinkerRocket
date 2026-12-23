@@ -229,11 +229,11 @@ final class SettingsNavigationTests: XCTestCase {
         try await open(row: IndexPath(item: 1, section: 4), expecting: "Accelerometer Calibration", in: root)
     }
 
-    /// The Calibration section's other two rows: Magnetometer opens its
-    /// calibration, and High-g alignment, stored only by the six faces, opens
-    /// the accelerometer's.
-    func testTheMagnetometerAndHighGRowsOpen() async throws {
-        for (item, title) in [(0, "Mag Calibration"), (3, "Accelerometer Calibration")] {
+    /// The Calibration section's Magnetometer row opens its calibration. The
+    /// high-g alignment has no row: the six faces store it, so Accelerometer
+    /// (above) is its way in.
+    func testTheMagnetometerRowOpens() async throws {
+        for (item, title) in [(0, "Mag Calibration")] {
             let fleet = BLEFleet()
             let store = RocketProfileStore(directory: tempDir, defaults: defaults)
             store.setActive(store.add(name: "Atlas").id)

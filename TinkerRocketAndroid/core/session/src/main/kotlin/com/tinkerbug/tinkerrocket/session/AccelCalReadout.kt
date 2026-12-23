@@ -41,13 +41,11 @@ public object AccelCalReadout {
 
     public const val TITLE: String = "Accelerometer Calibration"
 
-    public const val WHY_TITLE: String = "Six-Face Accelerometer Calibration"
+    public const val WHY_TITLE: String =
+        "Six-Face Accelerometer Calibration and High/Low-G Alignment"
     public const val WHY_TILT: String =
-        "On the pad, a small accelerometer offset looks like a tilt. In flight, that false " +
-            "tilt becomes a heading error in the boost."
-    public const val WHY_FACES: String =
-        "Measuring each axis straight up and straight down separates offset from tilt. Do it " +
-            "once per flight computer; the offset is stored on the board."
+        "Removes accelerometer bias, which reduces bias and heading error. Calibrate once per " +
+            "flight computer. Repeat if dropped or after several weeks."
 
     public const val STORED_TITLE: String = "Stored Offset"
     public const val READING: String = "Reading the flight computer…"
@@ -57,11 +55,17 @@ public object AccelCalReadout {
     public const val NOT_READ: String = "Not read yet"
 
     public const val FACES_TITLE: String = "Six Faces"
+    /** What the Beetle's axes picture shows, for TalkBack. */
+    public const val BEETLE_AXES_DESCRIPTION: String =
+        "The Beetle's board axes, seen from the front and from the side. +X points toward the " +
+            "SMA end, +Y points left when you look at the front, and +Z points out of the " +
+            "front, the side with the square GNSS antenna."
+    /** The axes of a board the picture is not of. */
+    public const val BOARD_AXES: String =
+        "Board axes: +X forward, +Y left, +Z out of the component side."
     public const val FACES_HOW: String =
-        "Board axes: +X forward (toward the nose when mounted nose-forward), +Y left, +Z out " +
-            "of the component side. Set the board or rocket on each face and hold it still for 3 s. " +
-            "Saves automatically after the sixth face; three optional 45° poses then open below."
-    public const val FACES_NO_PICK: String = "Any order: the app detects which face it's on."
+        "Set the board on each face in any order. The board must be still for 3 seconds " +
+            "while it measures each face."
     public const val NOW: String = "Now"
     /**
      * The rows' accessibility action — iOS's hint "Shows how to place the

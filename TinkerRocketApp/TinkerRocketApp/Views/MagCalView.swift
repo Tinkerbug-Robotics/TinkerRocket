@@ -168,7 +168,7 @@ struct MagCalView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Magnetometer Hard-Iron Calibration")
                         .font(.headline)
-                    Text("Removes the board's fixed magnetic offset so the magnetometer reads Earth's field. Run once per board, and again after hardware changes near the magnetometer.")
+                    Text("Calibrate with the rocket assembled as it will fly. Removes the rocket's fixed magnetic offset so the magnetometer reads the true heading.")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }
@@ -205,7 +205,7 @@ struct MagCalView: View {
                 }
             }
 
-            Section(footer: Text("Calibrate with the rocket assembled as it will fly.")) {
+            Section {
                 // Start button — greyed out when the rocket isn't in a
                 // valid state (in-flight, or telemetry not connected /
                 // powered).  No explanatory text below; the visual state

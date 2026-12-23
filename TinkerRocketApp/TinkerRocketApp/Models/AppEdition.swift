@@ -136,6 +136,17 @@ nonisolated struct AppFeatures: Equatable {
         }
     }
 
+    /// The six-face screen's picture of the board's axes. It is a picture of
+    /// the Beetle, so it shows where the board is one: always in the store
+    /// edition, and in the dev edition while a Beetle is connected. Any other
+    /// board gets the axes in a line of text.
+    var beetleAxesDiagram: Bool {
+        switch edition {
+        case .store: return true
+        case .dev:   return board == .beetle
+        }
+    }
+
     /// Whether this edition supports the rocket at all. The store edition
     /// supports the Beetle only; an unknown board gets the benefit of the
     /// doubt, because a Beetle reads as unknown until its identity arrives.

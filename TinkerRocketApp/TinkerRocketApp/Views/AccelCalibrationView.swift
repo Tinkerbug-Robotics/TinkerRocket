@@ -210,11 +210,9 @@ struct AccelCalibrationView: View {
     private var whySection: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Six-Face Accelerometer Calibration")
+                Text("Six-Face Accelerometer Calibration and High/Low-G Alignment")
                     .font(.headline)
-                Text("On the pad, a small accelerometer offset looks like a tilt. In flight, that false tilt becomes a heading error in the boost.")
-                    .font(.subheadline).foregroundColor(.secondary)
-                Text("Measuring each axis straight up and straight down separates offset from tilt. Do it once per flight computer; the offset is stored on the board.")
+                Text("Removes accelerometer bias, which reduces bias and heading error. Calibrate once per flight computer. Repeat if dropped or after several weeks.")
                     .font(.subheadline).foregroundColor(.secondary)
             }
             .padding(.vertical, 4)
@@ -282,11 +280,19 @@ struct AccelCalibrationView: View {
         // turns. The measurement still names its face from its own reading.
         let live = self.live
         return Section("Six Faces") {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Board axes: +X forward (toward the nose when mounted nose-forward), +Y left, +Z out of the component side. Set the board or rocket on each face and hold it still for 3 s. Saves automatically after the sixth face; three optional 45° poses then open below.")
-                Text("Any order: the app detects which face it's on.")
+            // The Beetle's axes, drawn; any other board's, in a line
+            // (AppFeatures.beetleAxesDiagram).
+            if device.features.beetleAxesDiagram {
+                Image("BeetleBoardAxes")
+                    .resizable().scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .accessibilityLabel(AccelSixFace.beetleAxesDescription)
+            } else {
+                Text(AccelSixFace.boardAxesText)
+                    .font(.caption).foregroundColor(.secondary)
             }
-            .font(.caption).foregroundColor(.secondary)
+            Text("Set the board on each face in any order. The board must be still for 3 seconds while it measures each face.")
+                .font(.caption).foregroundColor(.secondary)
             ForEach(Face.allCases) { face in faceRow(face, isLive: live.face == face) }
             // The live line under the last face row, just above the Measure
             // button it leads to.
