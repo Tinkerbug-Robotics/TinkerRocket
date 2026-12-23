@@ -806,6 +806,39 @@ TEST(PadEphRelay, TheSetThatGoesIsTheOneTheStagePlacesTheSatelliteBy)
     EXPECT_EQ(decoded(f).health, 1);
 }
 
+TEST(PadEphRelay, ABeiDouSatellitesIsPickedInBeiDousTime)
+{
+    // Two issues an hour apart and the receiver's time within 14 s of their
+    // midpoint, the seconds between GPS time and BeiDou's: the pick is the
+    // builder's, made in BeiDou time, so it changes 14 s of GPS time after
+    // the toes' own midpoint.
+    const gps_eph_t base = assembled(fx::kGoldens[6]);
+    ASSERT_EQ(base.sys, GNSS_SYS_BDS);
+    gps_eph_t older = base, newer = base;
+    older.toe = older.toc = base.toe - 3600.0;
+    older.iode = older.iodc = 3;
+    newer.iode = newer.iodc = 4;
+    const double mid = older.toe + 1800.0;           // s of BeiDou's week
+    RawGnssMeasStage stage;
+    stage.see(epochAt(mid));
+    ASSERT_TRUE(stage.addEphemeris(older));
+    ASSERT_TRUE(stage.addEphemeris(newer));
+    EphemerisStore store;
+    ASSERT_TRUE(store.add(older));
+    ASSERT_TRUE(store.add(newer));
+    for (const double gps : {-7.0, 1.0, 7.0, 13.0, 15.0, 21.0})
+    {
+        SCOPED_TRACE(gps);
+        stage.see(epochAt(mid + gps));
+        const gps_eph_t* pad = stage.padEphemeris(GNSS_SYS_BDS, base.prn);
+        const gps_eph_t* flown = store.select(GNSS_SYS_BDS, base.prn, mid + gps + BDT_MINUS_GPST);
+        ASSERT_NE(pad, nullptr);
+        ASSERT_NE(flown, nullptr);
+        EXPECT_EQ(pad->iode, flown->iode);
+        EXPECT_EQ(pad->iode, gps < 14.0 ? 3 : 4);
+    }
+}
+
 TEST(PadEphRelay, OnlyWhatAReplayCanReadBackIsMarkedOrSent)
 {
     const std::vector<gps_eph_t> sets = fixtureSets();

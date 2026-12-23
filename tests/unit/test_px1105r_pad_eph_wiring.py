@@ -118,6 +118,11 @@ def test_the_filters_task_reads_the_ring_the_relay_fills():
     src = code(read(MAIN))
     shadow = block(src, src.index("static void rawShadowTask(void*)"))
     assert "while (raw_shadow_link.eph.pop(ef)) sh.onEphemeris(ef.data, ef.len);" in flat(shadow)
+    # in every image with the filter and on every pass, not under one receiver's switch or in a block of its own
+    at = shadow.index("raw_shadow_link.eph.pop(")
+    assert guard(shadow, at) == ""
+    assert shadow[:at].count("{") - shadow[:at].count("}") == 1      # the task's loop alone
+    assert flat(shadow[:at]).endswith("gnss_raw::ShadowEphFrame ef; while (")
     # one reader: the ring is single-producer, single-consumer (ShadowLink.h)
     assert src.count("raw_shadow_link.eph.pop(") == 1
 

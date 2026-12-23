@@ -1176,7 +1176,7 @@ and after, 2026-10-21: a V9 mosaic log and the Beetle's ec10).
 **Its ephemerides: a flight log replays by itself.** The PX1105R sends navigation subframes, not RTCM3, and a
 flight's worth of them completes no satellite's set (a Mantis V10's log of 2026-12-13: 19 navigation frames in 64 s),
 so its logs used to hold no orbits. A log from a build with `PadEphRelay.h` (TR_RawGnssShadow; a Mantis V9 or V10 on
-the PX1105R, and the Beetle V2's image, which shares the path) carries them in its pad context like any other
+the PX1105R, and the Tinker-Beetle V3's image, which shares the path) carries them in its pad context like any other
 receiver's: the GNSS task hands each satellite's set on to the filter's task as the RTCM3 message of its system (1019,
 1046, 1042: the subframes' own integers, so `decodeEphemeris` gives the set back bit for bit), the pad context writes
 each as a PCX_EPH record, `extract.py` passes them on as PEPH lines, and the replay has every satellite's orbit from
@@ -1184,8 +1184,14 @@ its first epoch. No `--rinex`:
 
 ```
 python3 tools/raw_replay/extract.py FLIGHT.bin run.events --blob none
-build/raw_replay_mosaic --receiver px1105r --px-tag line --px-seed-locks 1 --in run.events --out run.csv
+build/raw_replay_mosaic --receiver px1105r --l5 1 --l5-pr 1 --px-tag line --px-seed-locks 1 --in run.events --out run.csv
 ```
+
+`--l5 1 --l5-pr 1` because such a build flies with the L5 band and its codes on (`TR_RAW_L5`, `TR_RAW_L5_PR`) and
+the replay has both off unless asked. A Tinker-Beetle V3's log takes `--receiver beetle` in their place, which has
+both on and the Beetle's own rows. The receiver's delay between its bands is not in the pad context: a replay
+measures it afresh, and fuses no L5-band code for its first 50 epochs with a pair (5 s or more), where the flight
+had it from the pad.
 
 The summary says where the orbits came from: `ephemerides N pad + M in flight`, and
 `px1105r pad context: N ephemerides held (... from the events file's PEPH frames; ...)`. **A log from an older build

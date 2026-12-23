@@ -66,8 +66,8 @@ public:
     }
 
     // The next due satellite's frame, and the satellite no longer due. False
-    // with none due -- or before the stage has an epoch's time to pick by:
-    // they stay due. A satellite the store no longer holds is passed over; so
+    // with none due -- or before the stage has an epoch's time to pick by (the
+    // receiver's first with a satellite in it, fix or no fix): they stay due. A satellite the store no longer holds is passed over; so
     // is a set that does not encode (none of a subframe decode's: counted).
     bool take(const RawGnssMeasStage& st, ShadowEphFrame& out)
     {
