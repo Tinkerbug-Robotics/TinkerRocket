@@ -1,187 +1,600 @@
 # Rockets and devices
 
-**Status:** in work on `app/rockets-and-devices`, both apps (iOS and Android), same rules.
+**Status:** the 2026-12-22 rework (boards and rockets) is in work on `app/boards-and-rockets`, both apps (iOS and
+Android), same rules. It replaces the 2026-11-27 model, in which every board kept a settings set of its own inside
+each rocket it flew in.
 
-The front page gets two separate lists:
+Two things, kept apart everywhere in the apps:
 
-- **Rockets:** every rocket set up. A rocket holds its own settings and one settings set per board flown in it.
-- **My Devices:** the physical boards that have been set up (linked), including base stations.
+- A **board** is a physical flight computer (a **Beetle** or a **Mantis**) or a base station. Boards are what
+  Bluetooth discovers and what **My Devices** lists. A board has a name, a hardware ID, a **Board ID** (its 1 to
+  254 radio ID), a network ID, firmware and calibrations.
+- A **rocket** is an airframe. **Rockets** lists them. A rocket owns its settings: everything a board is sent
+  (pyro, IMU mounting and logging, GNSS logging, antenna offset, fin control, camera), plus its recovery numbers,
+  notes and pre-flight checklist.
 
-A rocket can fly one or more boards, and a board can fly in more than one rocket. A board itself holds one
-settings set (its NVS), so at any time it belongs to **one** rocket: the last one it was in.
+A board flies in one rocket at a time, its **current rocket**, or in none (**Unassigned**). A rocket can be flown
+by different boards. The board's rocket is picked on the board's page in My Devices (also at first setup, and from
+the connected dashboard). A rocket's settings are edited on the rocket's page, with or without a board.
 
-## Decisions (user, 2026-11-27)
+## Decisions
 
-1. **Which settings a board uses when it connects:** the first time a board is set up, the user picks its
-   rocket. After that, the board uses the **last rocket it was in**, until the user moves it to another rocket.
-2. **Offline editing:** a board's settings inside a rocket can be edited with nothing connected. The edits are
-   saved and sent the next time that board connects while it is in that rocket. The edited groups win over the
-   board's copy; every other group is still read from the board, as today (#915).
-3. **New boards:** the setup sheet asks which rocket the board is in: an existing rocket, or a new one (the
-   default when there are no rockets, named after the board). Only boards set up this way are in My Devices.
-4. **Old profiles:** each existing profile becomes a rocket. A profile bound to a board becomes that rocket
-   with that board in it. A profile bound to no board becomes a rocket with no boards whose settings are kept
-   as **starting settings** for the first board added to it.
+User, 2026-12-22:
+
+1. **One settings set per rocket.** Settings belong to the rocket. Any board assigned to it is sent the rocket's
+   settings at its next connect (pyro included, after the confirm shown when the board is assigned), and an edit
+   made anywhere (the rocket page, or a connected board flying in it) is the rocket's. Calibration, Board ID, name
+   and network stay with the board.
+2. **My Devices is about boards.** A flight computer's row is labelled Beetle or Mantis with a board icon, shows
+   its identifiers, and says "Current Rocket: <name>" or "Current Rocket: Unassigned". Its page picks the rocket it
+   flies in now. "Rocket ID" is called **Board ID**. Base stations stay as they were.
+3. **The rocket page edits the rocket.** Every rocket setting can be changed there with nothing connected. It does
+   not assign boards, and it has no calibration (calibration needs a board).
+4. **Discovery shows boards.** A discovered flight computer is listed as a board (Beetle or Mantis when known)
+   with its current rocket, and the connected screen names the board's current rocket at the top.
+
+Three rules added while working decision 1 out (2026-12-22):
+
+- **The app never sends a board a value nobody chose.** A rocket *owns* a config group once a person set it or a
+  board vouched for it. A board assigned to the rocket is sent the groups the rocket owns and is read for the rest,
+  and what is read becomes the rocket's. So a rocket flown only with a Beetle does not reset a Mantis's fins,
+  camera or antenna offset to factory defaults, and setting only the pyro channels on a new rocket's page does not
+  replace a board's IMU mounting.
+- **Nothing counts as sent until the board has it.** The flight computer is normally off when the phone connects,
+  and a setting written then waits in the out computer's memory, where a pulled battery loses it. So settings go
+  out only while the flight computer runs, and a board stays *owed* a setting until it has confirmed it.
+- **Updating the app sends nothing new by itself.** Where boards in one rocket held different settings under the
+  old model, one of them sets the rocket and the others are asked which rocket they fly in (*Stores from an older
+  build*).
+
+Kept from 2026-11-27:
+
+- **New boards:** the setup sheet asks which rocket the board is in: an existing rocket, or a new one (the default
+  when there are no rockets, named after the board). Only boards set up this way are in My Devices.
+- **Connecting is not a command** (#915): where the board is owed nothing, it is read, not written.
 
 ## Data model
 
-### Rocket (new)
+### Rocket
 
 | Field | Type | Notes |
 |---|---|---|
 | `id` | UUID | Migrated rockets reuse the old profile's id, so pre-flight checklists keyed by it carry over. |
 | `name`, `notes` | String | |
 | `createdAt`, `updatedAt` | Date | Apple reference-date seconds in JSON on both platforms, as for profiles. |
-| `drogueRateFps`, `mainRateFps`, `mainDeployAltAglFt` | Float | Recovery. App-only, never sent to a board. Moved here from the profile. (`ballisticDragK` was dropped 2026-11-27; see Drift Prediction.) |
+| `drogueRateFps`, `mainRateFps`, `mainDeployAltAglFt` | Float | Recovery. App-only, never sent to a board. (`ballisticDragK` was dropped 2026-11-27; see Drift Prediction.) |
 | `apogeeAglFt` | Double, default 3000 | Expected apogee, ft AGL. Drift Prediction input (see below). App-only. |
 
-Stored one file per rocket, like profiles: iOS `Application Support/Rockets/<UUID>.json`; Android
-`filesDir/rockets/<UUID>.json`. Uppercase UUIDs.
+Unchanged, one file per rocket: iOS `Application Support/Rockets/<UUID>.json`; Android `filesDir/rockets/<UUID>.json`.
+Uppercase UUIDs.
 
-### Board settings in a rocket (the existing `RocketProfile`)
+### A rocket's settings (`RocketProfile`)
 
-`RocketProfile` stays the record that holds everything sent to a board (servo, PID, roll, guidance, fin layout,
-camera, IMU mounting and rate, GNSS log, antenna offset, pyro) plus the board's calibrations. It gains:
+**One record per rocket**, with the rocket's id: every config-group value, plus `ownedGroups` ([String], raw names in
+the order of the table below; a missing key reads as empty). One file per rocket in a new folder, values and
+ownership in one write: iOS `Application Support/RocketSettings/<UUID>.json`, Android
+`filesDir/rocket_settings/<UUID>.json`. Every rocket has one, from the moment it is added (factory defaults, owning
+nothing).
 
-| Field | Type | Notes |
-|---|---|---|
-| `rocketId` | UUID? | The rocket it belongs to. nil only before migration. |
-| `lastUsedUnitID` | String? | Same JSON key; now means **the board this settings set is for**. nil = the rocket's starting settings. No longer exclusive: one board can have a settings set in each of several rockets, but at most one per rocket. |
-| `pendingGroups` | [String] | Config groups edited offline (or owed after a move), to send at the board's next connection in this rocket. Raw names below. Default empty. |
-| `boardReadAt` | Date? | When settings were last read from or sent to the board. nil = never; such a set has only defaults, so a move into this rocket reads the board rather than overwriting it. |
+The type keeps its name, and its copy of the rocket's name and recovery numbers, which `updateRocket` keeps in step
+(screens, flight records, the voice callouts, the landing predictor and Drift Cast read them off the active
+settings). These fields leave it: `rocketId`, `lastUsedUnitID`, `pendingGroups`, `boardReadAt` / `boardReadAtMs`,
+`magCal`, `sensorCal`. There are no starting settings any more: the rocket's settings are always there.
 
-The profile's `name` and recovery fields are a **copy** of its rocket's, kept in step by the store
-(`updateRocket` writes them to every settings set of the rocket). Readers of the active settings (voice
-callouts, landing predictor, Drift Cast, flight records) therefore see the rocket's values unchanged; writers
-(settings' recovery section, Drift Cast write-back, the rocket page) write the rocket. (iOS does it this way; a
-platform may instead read the active rocket directly. The behavior is the same.)
+### A board (`BoardRecord`)
+
+One small record per flight computer, keyed by hardware ID (`unitID`):
+
+| Field | Notes |
+|---|---|
+| `rocketId` | The rocket it flies in now. nil = Unassigned. |
+| `lastRocketId` | The rocket it was last in, for an Unassigned board. Shown, never used to send anything. |
+| `owed` | Raw names of the config groups the board has not confirmed yet. Only owned groups of its current rocket. |
+| `magCal`, `sensorCal` | The board's saved calibrations (tagged with its hardware ID, as before). |
+
+All records are in **one file**, a JSON object keyed by hardware ID, written atomically (one write per change): iOS
+`Application Support/Boards.json`, Android `filesDir/boards.json`. (Not UserDefaults or SharedPreferences: the order
+of this write and the settings file matters, below.) **It is the only thing that says which rocket a board is in.**
+A record is made the first time something has to be kept for the board, and Forget keeps it (Unassigned), for its
+calibrations.
+
+On load: a board naming a rocket that does not exist is Unassigned, and `owed` is cut to groups its rocket owns.
 
 ### Config groups
 
-One group per configuration command, the same names on both platforms (Android's existing `ConfigGroup`):
+One group per configuration command, the same names on both platforms:
 
-| Raw name | Command | Fields |
-|---|---|---|
-| `SERVO` | 12 | `servoBias1-4`, `servoHz`, `servoMinUs`, `servoMaxUs`, `finTravelDeg` |
-| `PID` | 13 | `pidKp`, `pidKi`, `pidKd`, `pidMinCmd`, `pidMaxCmd` |
-| `SERVO_ENABLE` | 14 | `servoControlEnabled` |
-| `GAIN_SCHEDULE` | 22 | `gainScheduleEnabled` |
-| `ROLL_CONTROL` | 31 | `useAngleControl`, `rollDelayMs`, `rateCapDps`, `kpAngle`, `integralSepThreshold`, `rollMinSpeedMps` |
-| `ROLL_PROFILE` | 26 | `rollWaypoints` |
-| `GUIDANCE` | 32 + 65 | `guidanceEnabled`, every `pn*` field |
-| `FIN_LAYOUT` | 66 | `finRingMode`, `finServoAtSlot`, `finReverse`, `finRollReverse` |
-| `CAMERA` | 33 | `cameraType` |
-| `IMU_ORIENT` | 64 | `imuOrientSetting` |
-| `IMU_RATE` | 67 | `imuRateHz` |
-| `GNSS_LOG` | 79 | `gnssLogSetting` |
-| `ANTENNA_OFFSET` | 81 | `antennaOffsetKnown`, `antennaXMm`, `antennaYMm`, `antennaZMm` |
-| `PYRO` | 34 | `pyro1-4Enabled`, `pyro1-4TriggerMode`, `pyro1-4TriggerValue` |
+| Raw name | Command | Fields | Beetle |
+|---|---|---|---|
+| `SERVO` | 12 | `servoBias1-4`, `servoHz`, `servoMinUs`, `servoMaxUs`, `finTravelDeg` | no |
+| `PID` | 13 | `pidKp`, `pidKi`, `pidKd`, `pidMinCmd`, `pidMaxCmd` | no |
+| `SERVO_ENABLE` | 14 | `servoControlEnabled` | no |
+| `GAIN_SCHEDULE` | 22 | `gainScheduleEnabled` | no |
+| `ROLL_CONTROL` | 31 | `useAngleControl`, `rollDelayMs`, `rateCapDps`, `kpAngle`, `integralSepThreshold`, `rollMinSpeedMps` | no |
+| `ROLL_PROFILE` | 26 | `rollWaypoints` | no |
+| `GUIDANCE` | 32 + 65 | `guidanceEnabled`, every `pn*` field | no |
+| `FIN_LAYOUT` | 66 | `finRingMode`, `finServoAtSlot`, `finReverse`, `finRollReverse` | no |
+| `CAMERA` | 33 | `cameraType` | no |
+| `IMU_ORIENT` | 64 | `imuOrientSetting` | yes |
+| `IMU_RATE` | 67 | `imuRateHz` | yes |
+| `GNSS_LOG` | 79 | `gnssLogSetting` | yes |
+| `ANTENNA_OFFSET` | 81 | `antennaOffsetKnown`, `antennaXMm`, `antennaYMm`, `antennaZMm` | no |
+| `PYRO` | 34 | every `pyro1-4*` field | yes |
 
-Each platform has, per group: compare two profiles, copy the group's fields from one profile to another, and
-send the group to a connected board. Calibrations are not a group: they keep today's rule (pushed when tagged
-with this board, advisory otherwise).
+Sent in this order. Android takes iOS's visible names (Servo, PID gains, Servo control, Gain schedule, Roll control,
+Roll profile, Guidance, Fin layout, Camera, IMU mounting, IMU rate, GNSS log, GNSS antenna offset, Pyro).
 
-### The board's rocket
+Two ways to compare a group in two records, both pure, both ignoring roll waypoint ids and the legacy waypoint mode:
+**the same** (exactly equal; what an edit changed) and **the same on the wire** (equal at the precision the board
+reports it back, the rule `adopt` always used; what a report changed).
 
-A map **unitID → rocket id** ("the last rocket it was in"): iOS UserDefaults `rocketOfBoard.v1`
-(`[String: String]`); Android SharedPreferences `rocket_profiles` / `rocket_of_board` (JSON object).
+**Which groups apply to a board** (iOS `ConfigGroup.applies(to: BoardFamily?)`, Android
+`ConfigGroup.appliesTo(family)`; pure, independent of the app edition): a **Beetle** has no servos, no camera port
+and a built-in antenna, so only the groups marked "yes" apply to it. Every group applies to a **Mantis** and to a
+board whose family is **unknown** (how every board was treated before this rule). A group that does not apply to a
+board is never read from it and never sent to it. (A Beetle's firmware stores and reports servo, fin, guidance and
+camera values like any other board's; they mean nothing there and must not become a rocket's.) Below, `A` is the
+set of groups that apply to the board at hand.
+
+### Owned groups
+
+`ownedGroups` is the set of groups the rocket has a chosen value for. A group the rocket does not own still has a
+value in its record (a factory default, or what a board reported without vouching for it); it is shown, as "not set
+yet", and never sent. The set only grows. A rocket comes to own a group in exactly these ways:
+
+- **a person sets it**: an edit on the rocket's page, on a connected board's settings screen or in the dashboard's
+  pyro sheet changed it, or the person confirmed the pyro channels as shown (*Rocket Settings*);
+- **a board vouched for it**: the board reported the whole group (table below);
+- **a person sent it**: Send All, for every group in `A` (but `PYRO` only when it is owned or a channel is on);
+- a duplicated rocket starts with its source's; *Stores from an older build* works it out for old rockets.
+
+**When a board vouches for a group** (iOS `RocketConfig.vouches(for:)`, Android an extension in core/session; pure,
+twins). Never before the flight computer has *answered* on this connection (*When a board connects*). Then:
+
+| Group | Vouched for when |
+|---|---|
+| `SERVO` | the main `config` frame has arrived on this connection, and the servo report (`servoExtras`) |
+| `PID` | the main `config` frame has arrived on this connection |
+| `SERVO_ENABLE`, `GAIN_SCHEDULE` | the value is the flight computer's own (`sensrc` / `gssrc` = `fc`) |
+| `ROLL_CONTROL` | the gains are real, not the "firmware default" sentinels (`rollGainsReported`) |
+| `ROLL_PROFILE` | the waypoint list is there (an empty list counts) |
+| `GUIDANCE` | the guidance report and the flight computer's on/off are there |
+| `FIN_LAYOUT` | the servo report is there, with azimuths that decode to ring slots |
+| `CAMERA` | the flight computer's own camera type |
+| `IMU_ORIENT`, `IMU_RATE`, `GNSS_LOG` | a value is there |
+| `ANTENNA_OFFSET` | the flight computer's own offset |
+| `PYRO` | `src` is `fc` and the flight computer has it stored (`fnv` true). On firmware that names no source: at least one channel on. Never the out computer's copy, and never "nothing stored" (four channels off is then only the default) |
+
+### Board family and its name
+
+`BoardFamily` (Beetle = the M boards, Mantis = the V boards) already exists in `AppEdition` on both platforms. It
+gains a display name: "Beetle", "Mantis". A My Devices record gets its family from what the board last reported
+(`fcBoard`, `ocBoard`, `fcFirmware`, `ocFirmware`), only when the record is a flight computer (a base station's
+firmware carries a board suffix too, and must not be read as a Mantis). A connected board's family comes from its own
+identity report, then from its record, else it is unknown. Where the family is not known the board is called
+**"Flight computer"**: a record never read since those fields existed (2026-10-22, before the Beetles in use), or a
+scan result that matches no record. The label is the same in both app editions.
 
 ## Store API (RocketProfileStore on both platforms)
 
-- `rockets` (sorted by name), `rocket(id)`, `addRocket(name)`, `renameRocket`, `updateRocket(id) { … }`,
-  `deleteRocket(id)` (also its board settings, map entries pointing at it, and its pre-flight config),
-  `duplicateRocket(id)` (new id, "<name> copy", recovery and notes copied; the source's starting settings, or
-  else its first board's settings, become the copy's starting settings with calibrations and board cleared; no
-  boards).
-- `boardSettings(rocketId)` (with a board), `startingSettings(rocketId)`, `settings(rocketId, unitID)`,
-  `rockets(containing: unitID)`.
-- `rocketOfBoard(unitID)`; `addBoard(unitID, to: rocketId)` returns the settings set, creating it if missing:
-  from the rocket's starting settings when there are some (they become this board's, with `pendingGroups` =
-  every group), otherwise factory defaults with `boardReadAt` nil.
-- `moveBoard(unitID, to: rocketId)`: adds the board if needed and sets the map. If the board's set in that
-  rocket has `boardReadAt` set, every group becomes pending (the board still holds the old rocket's settings).
-- `removeBoard(unitID, from: rocketId)`: deletes that settings set; clears the map entry if it named this rocket.
-- `updateOffline(id) { … }`: like `update`, and adds every group whose fields changed to `pendingGroups`.
-- `profile(boundToUnitID:)` now returns the settings set of the board's current rocket (falling back to the
-  newest set for that board). Relay lookups by (network ID, rocket ID) go through it unchanged.
-- `activeRocket`: the rocket of the active settings set.
+iOS names; Android's in the same style. Group sets are `Set<ConfigGroup>`.
 
-### Migration (once; iOS key `rocketsMigratedV2`, Android `rockets_migrated_v2`)
+- **Rockets:** `rockets` (by name), `rocket(id)`, `addRocket(name)`, `renameRocket`, `updateRocket(id) { … }`,
+  `duplicateRocket(id)` (new id, "<name> copy", notes, recovery, settings values and owned groups; no boards),
+  `deleteRocket(id)` (its boards become Unassigned first, in one write; then the settings and rocket files; Android
+  also deletes its pre-flight config, on iOS the caller does).
+- **Settings:** `settings(of: rocketId)` (never nil for a rocket that exists), `owned(by: rocketId)`,
+  `profiles` (all of them, for observers).
+- **Boards:** `boards` (the records), `rocketOfBoard(unitID)` (nil = Unassigned), `boards(in: rocketId)` (sorted
+  hardware IDs), `lastRocket(of: unitID)`, `owed(to: unitID)`, `calibrations(of: unitID)`.
+- **The one way a rocket's settings change** (private):
+  `write(rocketId, values, changed, own, except: unitID?)`. `newly` = `own` not owned yet; `owe` = the groups that are
+  owned now and are in `changed` or `newly`. Nothing changed and nothing newly owned: nothing is written. Otherwise,
+  in this order: **add `owe` to `owed` of every board in the rocket but `except`, one write; then the rocket's values
+  and owned groups, one write.** The order matters: killed in between, the app owes a board something it already
+  has, which is harmless; the other way round an edit would be undone by the board's next report. A newly owned
+  group is owed even where the values already match: the other boards were never known to hold it.
+- `edit(rocketId, own: extra = []) { … }`: **a person's edit, from any screen.** Changed = every group that is not the
+  same as before; owned = changed and `extra`; owed by every board in the rocket, the connected one included. An
+  edit that changes nothing (and owns nothing new) does nothing.
+- `take(values, changed, vouched, from: unitID)`: the syncer's read: the same write, `except` that board.
+- `moveBoard(unitID, to: rocketId)`: nothing if it is already there. Otherwise one write: `rocketId`, `lastRocketId`
+  nil, `owed` = every group the rocket owns (the board holds other settings, whether or not it was here before).
+- `unassignBoard(unitID, reason)`: `rocketId` nil, `lastRocketId` = the rocket it left, `owed` empty. The reason
+  (`erased`, `differed`, none) is kept in memory only, for the prompt.
+- `delivered(groups, to: unitID)`, `owe(groups, to: unitID)`: the syncer's. `sendAll(to: unitID)`: owns every group in
+  `A` as in *Owned groups* and owes the board every owned group in `A`.
+- `saveMagCal(cal, for: unitID)`, `saveSensorCal(cal, for: unitID)`: works for an Unassigned board too.
+- **The active rocket:** `activeId` is a rocket's id: the rocket of the board connected last (new key: iOS
+  `activeRocketId`, Android `active_rocket`; when it is missing, the old active profile's rocket). `activeRocket`,
+  `activeProfile` (its settings). `suspendActive()` / `restoreActive()`: no active rocket, in memory only, while an
+  Unassigned board is the attached one; the saved choice comes back when it disconnects. Changing the active
+  rocket never sends anything.
+- **What a move does** (pure, for the prompts): with `E` the rocket's owned groups, the move **sends** `E ∩ A` and
+  **reads** `A` without `E`.
+- `profile(boundToUnitID:)` / `profileBoundTo`, `profile(networkID:rocketID:name:knownDevices:)` / `profileFor`: the
+  settings of the board's **current** rocket, or nil. A caller that shows them as what the board holds must also
+  check that the group is owned and not owed (*Other readers*). Naming a downloaded flight: the current rocket's
+  name, else the last rocket's.
+- **Removed:** `add(name:)`, `duplicate`, `rename`, `delete` (of a profile), `bind`, `update`, `updateOffline`,
+  `addBoard`, `removeBoard`, `markSyncedWithBoard` / `markBoardRead`, `noteRocketOfBoard`, `startingSettings`,
+  `boardSettings(in:)`, `rockets(containing:)`, `rocketOfBoardMap`, `deleteFallbackActiveId` and its marker.
 
-For every profile with no `rocketId`:
-1. Create a rocket with the profile's id, name, notes, recovery fields and dates (unless a rocket file with that
-   id already exists).
-2. Set the profile's `rocketId` to it, and `boardReadAt` to its `updatedAt` when it has a board.
-3. A profile with a board sets the map for that board; when several profiles claim one board, the most
-   recently updated one wins (today's rule).
+### Stores from an older build
 
-Pre-flight configs keyed by the old profile id now name the rocket with the same id: no change on disk.
+**A rocket with no settings file is from an older build** (or was added by one since). At load, each such rocket is
+converted once from its old records (`RocketProfiles/*.json`, `rocket_profiles/*.json`: `RocketProfile` with the
+fields listed above as removed, read through a small legacy type). The profile-to-rocket migration of 2026-11-27
+(`rocketsMigratedV2`, `rockets_migrated_v2`) runs first, on the legacy records, unchanged. A board with no record yet
+is taken from the old board map (iOS `rocketOfBoard.v1`, Android `rocket_of_board`): "the boards in the rocket"
+below.
+
+A legacy record is *read* (a board, and `boardReadAt`), *never read* (a board, no `boardReadAt`), or *starting
+settings* (no board). Its **queue** is `pendingGroups`. For one rocket:
+
+1. **Order its records.** First: read records of boards in the rocket; then never-read records of boards in the
+   rocket; then starting settings; then other read records; then other never-read ones. Inside each kind: a record
+   with a pyro channel on first; then the one last seen (the later of `boardReadAt` and, for a record with a queue or
+   never read, `updatedAt`) first; then the smallest id. (`updatedAt` alone will not do: renaming a rocket touched
+   every record's.)
+2. **The rocket's value for each group** is the first record's that *has a value* for it: a read record, when the
+   group applies to its board; a never-read one, when the group is in its queue and is not the factory default;
+   starting settings, when it is not the factory default. None: the factory default. For `PYRO`, "not the factory
+   default" means a channel is on.
+3. **Owned:** the groups whose value is not the factory default, and those a read record had in its queue with that
+   same value.
+4. **Each board in the rocket stays, or becomes Unassigned.** It stays when: its record was read, and every group in
+   `A` is the same on the wire as the rocket's; or it was never read, its queue names every owned group in `A` and
+   those values are the same; or it has no record and the rocket owns nothing. A board that stays is owed its old
+   queue, without what the rocket does not own, plus `PYRO` when the rocket's channels are ones a board would
+   refuse (so the app says why). Any other board becomes Unassigned, with this rocket as its last and the reason
+   `differed`.
+
+So updating the app never adds a setting to what a board that stays will be sent. A board that becomes Unassigned
+still holds its own settings: put in a new rocket, it is read; put back in the old one, the confirm says what it
+will be sent.
+
+Then, for every board the old records or the old map name: a record with its **newest** calibrations
+(`calibratedAt`; only those tagged with its hardware ID, whichever board's record they were in). A board the old map
+puts in a rocket that already has a settings file is Unassigned, with that rocket as its last.
+
+The new files are written before anything old is touched (settings files, then `Boards.json`); then the legacy record
+files are moved to a subfolder, `Before 2026-12-22`. An older build run afterwards finds its rockets and no
+records, so it reads each board and sends nothing. Families come from the My Devices registry as stored; a board it
+does not know counts as unknown. Loading a store that is already converted changes nothing on disk.
 
 ## When a board connects (ActiveRocketSyncer)
 
-1. Wait for the config readback and the unit ID, as today.
-2. Find the board's rocket: the map; else the newest settings set naming this board (and set the map).
-3. **No rocket:** state `needsRocket`; nothing is read or sent. The dashboard shows the setup sheet (first
-   time) or a "Which rocket is <board> in?" sheet (a set-up board with no rocket, e.g. after its rocket was
-   deleted). Choosing calls `moveBoard`, and the syncer continues from step 2.
-4. Get or create the board's settings set in that rocket (`addBoard`) and make it active (no push, as today's
-   self-selected bind).
-5. Read the board: adopt as today (rocket wins), **except** the groups in `pendingGroups`, whose fields keep the
-   app's values. Then send the pending groups, clear them, and set `boardReadAt`. A set with `boardReadAt` nil
-   and no pending groups is simply read (it is new). Groups sent this connection are protected from the late
-   one-shot adopts (orientation, extras, camera, antenna) for the rest of the attach.
-6. State: `synced`, `adopted(groups read from the board)`, and a separate list of the groups just sent
-   ("Sent changes made offline: Pyro, PID"). A settings set never read before reports one line ("Read this
-   board's settings into <rocket>") instead of every group.
-7. The map changing for the attached board (the user moved it while connected) re-runs from step 2.
-8. The old "last flown as <profile> — Switch" suggestion is off: a board now has settings in every rocket it
-   flies in, so that is the normal case. The board's rocket changes from the rocket page.
+These steps are for the flight computer connected directly, **whatever device the dashboard's tools are on**: a base
+station that is active does not stop them. (Android used to attach the syncer to the active device only. It now
+attaches to the active device when that is a flight computer, else to the one already attached while it is connected,
+else to the flight computer connected first. The setup sheet and the "Which rocket" prompt follow the attached
+board, too.) With two flight computers connected directly, only the attached one is read and sent.
 
-Editing a board's settings while that board is connected and in that rocket sends at once, as today. Editing
-any other set (another rocket's, or with the board away) goes through `updateOffline`.
+The syncer is **one function, `run()`, called again after anything it depends on changes**, and calling it once too
+often changes nothing. It replaces the connect-time pass, the late one-shot reads, the push on a profile switch and the
+sends from the settings screens. It runs, on the next main-queue turn, after: a change of the store (`boards` or
+`profiles`; compare nothing, drop nothing), a new readback, a write acknowledged, a change of what the board
+can take, the end of a firmware hold, the wait below running out.
+
+**What it knows about the connection.** Kept with the Bluetooth link (the device object), not with the syncer's
+attach, so it survives opening another device's tools, the board being Unassigned and its rocket being deleted. It is
+dropped when the link drops.
+
+- **Answered:** the flight computer itself has reported on this connection: the first `config_pyro` with `src` `fc`
+  has arrived. What *that first one* said about `fnv` is kept. Firmware that names no source counts as answered once
+  the board can take settings and `config_pyro` (or the wait below) has come.
+- **Can take settings:** telemetry has arrived, `SettingsAccess` is full (the flight computer runs, no firmware
+  update is holding), and the state is not `INFLIGHT` (the flight computer refuses settings in flight, but the out
+  computer acknowledges them).
+- **The wait:** the board could take settings for 3 s without an answer: an old flight computer behind a newer out
+  computer never answers. Owed groups may then be sent, but nothing is vouched for.
+- **Sent:** for each group, the value last sent on this connection, the number of its last write, and whether it is
+  **confirmed**. A group's write is confirmed when the board acknowledged it (a write with response; iOS needs
+  `didWriteValueFor`, Android's `writeCommand` already returns it). `PYRO` is confirmed only by the flight
+  computer's own report: `src` `fc`, `fnv` true, the same on the wire, in a `config_pyro` that arrived **after** the
+  write was acknowledged. (Firmware that names no source: by the acknowledgement.) A test device with no peripheral
+  acknowledges at once.
+
+**`run()`**, for the attached board `b`:
+
+```
+no config readback, or no hardware ID yet:  state reading; stop
+R = the board's rocket
+none:                                       state needsRocket(reason); no active rocket (in memory); stop
+the active rocket is R;  A = the groups that apply to b
+
+1. ERASED OR REPLACED?  (only when the first answer said fnv = false)
+     for g in A, owned by R, not owed, not sent on this connection:
+        g is PYRO, or b vouches for g and reports the factory default where R's value is another
+     any such g:  unassignBoard(b, erased); stop          -- asked about, not read
+
+2. READ
+     for g in A, not owed:
+        sent on this connection?   got = the value sent; vouched.  Not confirmed yet: stays owed (owe it to b)
+        otherwise                  got = what b reports (SERVO_ENABLE, GAIN_SCHEDULE, CAMERA and ANTENNA_OFFSET only
+                                   from the flight computer itself); nothing reported: skip
+                                   R owns g and b does not vouch for it: skip
+        parts b does not report keep R's.  The same on the wire: keep R's own value, no change
+     take(values, changed, vouched, from b)               -- owe first, then this
+
+3. SEND
+     b can't take settings, or has neither answered nor used up the wait: stop here
+     for g in owed ∩ A, in table order:
+        PYRO:  b's report confirms R's value (above): sent = R's value, delivered; next
+               the rocket would refuse it (#1775): stays owed, the reason is the state; next
+        ANTENNA_OFFSET that can't be sent (over 2000 mm): the same
+        the same value was sent on this connection:  confirmed? delivered.  Otherwise wait; next
+        write g; note the value and the write's number; not confirmed
+```
+
+An acknowledgement confirms every group (but `PYRO`) whose last write it covers; a group whose confirmed value is
+the rocket's is `delivered`. A write that fails is not sent again on this connection until its value changes or Send
+All is pressed; it stays owed, and the state says so.
+
+**Send All** (`sendAll(to:)`) also forgets what was sent on this connection, so every group goes out again.
+
+**Calibrations** keep their rule: when the board is first matched to a rocket on a connection, and after Send All,
+the board's own saved calibration is pushed; when none is saved, the board is asked, and the advisories are as
+before. Saving, importing and the high-g correction write the board's record, whether or not it is in a rocket. (A
+calibration tagged with another board can no longer be stored, so that advisory goes.)
+
+Why the odd-looking conditions are there. Each was taken out of a simulation of these rules (boards with both their
+computers, dropped links, pulled batteries, app kills), and without it a board or a rocket ended up with wrong
+settings:
+
+- *Not before the answer:* the out computer's copy is not what the flight computer will fly.
+- *Owed until confirmed, and only sent to a running flight computer:* a pulled battery empties the out computer's
+  queue.
+- *An owned group only by a vouched report:* an erased out computer reports defaults.
+- *The value sent stands for the readback:* the out computer does not report again after a PID, servo, roll control or
+  IMU rate write, so the readback in hand is older.
+- *An unconfirmed send stays owed after a move:* the new rocket took a value the board may never get.
+- *A pyro report must come after the write:* the one in hand can match by chance.
+- *Erased is asked about:* otherwise four channels off would be read into the rocket and sent to its other boards.
+
+### States
+
+| State | When | Text (both platforms) |
+|---|---|---|
+| `idle` | not attached, a base station | none |
+| `needsRocket(reason)` | the board is in no rocket | "Not in a rocket. Choose the rocket this board flies in" |
+| `reading` | no readback yet, or not answered and it may still come | "Reading this board's settings..." |
+| `waiting(power, owed)` | not answered or something owed, and the flight computer is off or starting | "Power on the rocket to send: <groups>." or, nothing owed, "Power on the rocket to check its settings." |
+| `waiting(flight, owed)` | something owed, in flight | "Not sent in flight: <groups>." |
+| `sending(groups)` | written, not confirmed | "Sending the rocket's settings to this board: <groups>..." When only `PYRO` is left and its write is acknowledged: "Waiting for the flight computer to confirm: Pyro." |
+| `synced` | answered (or the wait is used up) and nothing owed in `A` | "This board has the rocket's settings" |
+| `failed(reason)` | a refused pyro config, a firmware hold, a failed write | the reason, never just "failed" |
+
+With them, for the length of the connection: the groups **read** ("Rocket updated from this board: <groups>"; when the
+rocket owned nothing in `A` before, one line instead, "Read this board's settings into <rocket>"), the groups **sent**
+and confirmed ("Sent the rocket's settings to this board: <groups>."), and the settings the board does not report
+("This board doesn't report them: <names>", with "Send All Settings to Board"). Pre-flight's settings step is done only in
+`synced`. The old names `noProfile`, `adopted`, `awaitingSync` and `syncing` go.
+
+A board is **matched** once it is in a rocket and has answered or used up the wait. Until then its live settings
+screen shows no flight computer settings, only "Reading this board's settings..." (with the flight computer off, the
+"Rocket is off" view, as before).
 
 ## Screens
 
-- **Front page:** **Rockets** at the top, then **My Devices**, then the existing buttons.
-- **Rockets:** list of rockets (name; boards in it). Add, rename, duplicate, delete. Reachable from the front
-  page and from the connected dashboard's rocket button. **With a board connected directly it is only a picker**
-  (user, 2026-12-05: "just let me pick the rocket I want to fly this board in this time. calibration and other
-  settings can be done once it is picked"): "Choose Rocket", the rockets with a check on the board's, New Rocket
-  and Edit Rockets (which opens the list). Tapping another rocket asks "Fly <board> in <rocket>?" in Move here's
-  words, moves the board and goes back. The sync section (status, created note, calibration advisories,
-  unverified groups) is at the top of the board's Settings (iOS: the General tab). **Send all** shows only beside
-  the unverified groups and only with the flight computer up (user, 2026-12-05: "can we only have it appear when
-  needed?"): connect reads the board, edits send as made, offline edits send on connect and a move sends the
-  rocket's set, so a setting the app can't check is all that is left for it.
-- **Rocket:** name and notes; Recovery (apogee, descent rates, main deploy altitude; see Drift Prediction); Pre-flight checklist (opens
-  the rocket's checklist editor); **Boards:** each board in the rocket with its type, "Flying in this rocket" or
-  "Now in <other rocket>", queued-change count; tap opens that board's settings; "Move here" for a board whose
-  current rocket is another one (confirm when connected: its settings are sent now); swipe to remove; **Add
-  board** picks from My Devices' flight computers not in this rocket. Starting settings, when present, show as a
-  row of their own.
-- **Board settings in a rocket:** the existing settings screen, opened for a given settings set. When that board
-  is connected and in this rocket it is live, as today. Otherwise offline: device-state sections (radio,
-  network, firmware, calibration actions, test fire) are hidden with a note, and edits are queued.
-- **My Devices:** only set-up (provisioned) devices. A flight computer's detail adds a **Rockets** section: the
-  rockets it is in, with the one it flies in now.
-- **Setup sheet:** adds **Rocket**: a picker of rockets plus "New rocket" with a name (default: the board's
-  name). New rocket is the default when no rockets exist. Skip keeps today's meaning and puts the board in a new
-  rocket named after it.
+Wording is the same on both platforms; where the apps already differ in button casing (iOS "Fly Here", Android
+"Fly here") each keeps its own. No screen says "profile" any more, and none calls a board "rocket".
+
+**Every settings screen writes through `edit`.** None sends a config group itself: the syncer does, when the board
+can take it. Commands that are not settings (test fire, fin jog, calibration, radio, network, name, firmware) go to
+the board directly, as before.
+
+- **Front page:** **Rockets** at the top, then **My Devices**, then the existing buttons. Unchanged, but for one line
+  per board that became Unassigned in *Stores from an older build*, until the app is closed: "<board> is no longer in
+  <rocket>: a rocket now has one set of settings, and this board's were different. Pick its rocket in My Devices."
+- **Board icon and label.** A flight computer is drawn with a board icon (iOS SF Symbol `cpu`, sized like the other
+  row icons; Android `Icons.Filled.Memory`, no content description, since the label is beside it), blue as before,
+  wherever a row stands for the physical board: My Devices, the scan list, the setup sheet, a rocket's Boards list.
+  It is a kind of its own in `DeviceTypeIcon`. The rocket glyph stays where the thing is a rocket (the Rockets button
+  and rows, the dashboard's rocket card, saved flights). The board's label is "Beetle", "Mantis" or "Flight computer".
+  Base stations are unchanged.
+- **My Devices list.** A flight computer's row: the board icon; its name; then "<label> · Board ID <n> · <hardware
+  ID>" (the Board ID part is left out when it is not set); then "Current Rocket: <name>" or "Current Rocket:
+  Unassigned"; then the calibration line and "Same Board ID as <names>" as before. The network ID at the right reads
+  "Network <n>" (it said "ID <n>") on every row. Base station and unknown-type rows are otherwise unchanged. Empty
+  text and footer: "To add a board, scan on the front page, connect to it and set it up."
+- **A flight computer's page in My Devices.**
+  - **Board ID** (was "Rocket ID"), same control and footers.
+  - **Current Rocket** (replaces "Rockets"): the current rocket's name or "Unassigned", with a way to change it: every
+    rocket (a check on the current one), "Unassigned", and a new rocket. iOS: a menu on the row and a "New Rocket" name
+    prompt. Android: "Change rocket…" opens the existing rocket dialog, which is itself the confirm: a list that
+    scrolls, below it, always in view, the text for the selected choice, and the button "Fly here" or "Unassign". A
+    row opens the current rocket's page ("Open <rocket>"). Caption, in a rocket: "The rocket this board flies in now.
+    Its settings come from the rocket and are edited on the rocket's page." Unassigned: "Pick the rocket this board
+    flies in. Until then it keeps the settings it has now." When it is owed something in `A`: "Waiting to send:
+    <groups>."
+  - Picking another rocket asks "Fly <board> in <rocket>?" with the **move message** and "Fly Here" / "Cancel".
+    Picking Unassigned asks "Take <board> out of <rocket>?" with "The board keeps the settings it has now, pyro
+    channels included. No settings are read or sent until it is in a rocket again. <rocket> keeps its settings." and
+    "Unassign" / "Cancel".
+  - An Unassigned board that was in a rocket that still exists says: "Last in <rocket>. Put it back to use <rocket>'s
+    settings, or in a new rocket to keep the ones on the board."
+  - **Info** gains "Type": the board's label. "Hardware ID" keeps its name.
+  - **Forget This Device**, and the list's swipe, both ask first and unassign the board: "It leaves <rocket>, which
+    keeps its settings. The board is set up as new at its next connect."
+- **Move message** (one pure function per platform, twin literals; every prompt that puts a board in a rocket uses it).
+  From *What a move does*. `<when>` is " now" when the board is connected and can take settings, " the next time it is
+  connected and powered on" otherwise.
+  - Sends nothing: "The board's settings, pyro channels included, are read into <rocket><when>."
+  - Sends something: "<rocket>'s settings are sent to the board<when>: <groups>." Then, when `PYRO` is one of them, a
+    line that says what the channels will be: "Pyro: CH1 <what it does>, CH2 <…>, CH3 and CH4 off." or "Pyro: all
+    channels off." (the words of the dashboard's pyro tiles). Then, when something is read: "Pyro channels, and
+    anything else not set on <rocket>, are read from the board." or, with `PYRO` sent, "Anything not set on <rocket>
+    is read from the board."
+  - When something is read, the board is not connected, and another board is already in the rocket: "<rocket> already
+    has a board. The first one to connect sets what is not set yet, and the others are sent it." ("…not set yet,
+    pyro channels included, and…" when `PYRO` is among it.)
+  - The rocket the board is already in: "<board> flies in this rocket now.", never a move message.
+- **Setup sheet.** "Rocket ID" is **Board ID**; "Another board on this network uses ID <n>"; "1–254, unique within
+  your network. With transmit slots on, each board gets its own slot." iOS heads a flight computer's sheet "New
+  Beetle", "New Mantis" or "New Flight Computer" with the board icon (was "New Rocket" with an airplane). The rocket
+  choice's caption is "The rocket this board flies in." followed by the move message for the choice (a new rocket only
+  reads). Skip is unchanged (a new rocket named after the board).
+- **"Which rocket is <board> in?"** for a known board in no rocket: the choice as in the setup sheet, "Fly Here" and
+  "Not Now". It says why, when it knows: "Last in <rocket>. …" as above, or for a flight computer that lost its
+  settings "This board's flight computer has no stored settings: it was erased or replaced. Put it back in <rocket>
+  to send it <rocket>'s settings." Neither it nor the setup sheet offers Unassigned. **Each is asked once per
+  connection:** Skip, Not Now or closing it holds until that board disconnects.
+- **Rockets:** list of rockets (name; the boards flying in it now, or "No boards"). Add, rename, duplicate, delete.
+  Footer: "Each rocket keeps its settings, recovery numbers and checklist." Delete asks with: "Deletes its settings and
+  its checklist. Its boards become unassigned; nothing on them changes. This can't be undone." With a board connected
+  directly it is the picker ("Choose Rocket": the rockets with a check on the board's, New Rocket, Edit Rockets),
+  unchanged except that its confirm uses the move message.
+- **Rocket page:** name and notes; **Rocket Settings**, one row that opens them (caption: "What a board in this rocket
+  is sent." plus "Not set yet: <groups>." when there are any; when it owns nothing: "Not set yet. They are read from
+  the next board that connects in this rocket."); Recovery; Pre-flight checklist; **Boards**: the boards flying in this
+  rocket now, each with the board icon, its name and label, "Connected" when it is, and "Waiting to send: <groups>"
+  when it is owed something in `A`. The rows open nothing. Footer: "A board's rocket is picked on its page in My
+  Devices, or from the dashboard while it is connected." Empty: "No boards fly in this rocket yet." No Add Board, Move
+  Here or Remove, and no starting settings row: the rocket page does not assign boards.
+- **Rocket Settings** (the existing settings screen, opened for a rocket). **It always edits the rocket, whatever is
+  connected**, and never looks at a connected board's power or state. A board's live settings stay behind the
+  dashboard's gear. It hides the sync section, Calibration, Radio, Network and Firmware, and turns off test fire and
+  fin jog. At the top:
+  - one of: no boards, "No board flies in this rocket yet. Changes are saved to the rocket and sent to the board you
+    put in it."; none connected, "Changes are saved to the rocket and sent to its boards the next time each one is
+    connected and powered on."; one connected that can take settings, "<board> is connected: changes are sent to it
+    now."; one connected that can't, "<board> is connected but can't take changes yet. They are sent as soon as it
+    can.";
+  - "Not set yet: <groups>. They are read from the next board that connects in this rocket." (only groups the screen
+    shows);
+  - "Calibration, radio, network ID and firmware belong to a board. Connect the board to change them.";
+  - per board owed something: "<board>: waiting to send <groups>."
+
+  While the rocket does not own `PYRO`, the pyro section says "Not set yet: the next board keeps its own channels.
+  Changing one channel sets all four as shown." with one button, "Use These Pyro Settings" (`edit` with `PYRO` as
+  extra), because nothing else can say "all off" for a rocket.
+
+  Which sections show follows the boards in the rocket: when there is at least one and all are Beetles, the Beetle
+  set; otherwise what the edition shows for an unknown board. Opening the screen creates and changes nothing.
+- **A connected board's settings** (the dashboard's gear) edit the board's rocket, as before, once the board is
+  matched (*States*). "Active rocket" there reads "Current Rocket". After an edit, when other boards fly in the
+  rocket: "Saved to <rocket>. Also sent to <boards> when they next connect." With an Unassigned board it shows the
+  prompt "No settings are read from or sent to this board until it is in a rocket. It keeps the ones it has now, pyro
+  channels included." and, below it, what belongs to the board: Calibration, Radio, Network, Firmware. A base
+  station's settings show whether or not a rocket is active.
+- **The dashboard's pyro sheet** (iOS) starts from the rocket's pyro settings and saves with `edit`, `PYRO` as extra
+  (saving states all four channels). It and the fin test do not open for an Unassigned board, and wait like the
+  settings screen until the board is matched.
+- **Scan list** (front page and Add Device). When exactly one record has the advertised name: that record's type, with
+  the board icon and its label for a flight computer, and, when it is one, a third line "Current Rocket: <name>" or
+  "Current Rocket: Unassigned". Several records, all flight computers: "Flight computer", no third line. Otherwise
+  the name's prefix, as before ("Flight computer" for a TR-R- name). Nothing but the advertised name ties a scan result
+  to a board before it connects.
+- **Connected dashboard, top.** The direct link's rocket card leads with the board's rocket, taken from the board's
+  record (not from the app-wide active rocket): "Current Rocket" and the rocket's name, or "Unassigned" with "Choose
+  the rocket this board flies in."; under it the board: "<board name> · <label>". Its summary and guidance lines show
+  only while the active rocket is this board's. Before the board's identity arrives it says "Identifying board…". It
+  still opens the picker. Android puts the same two lines at the top of the direct link's header ("Current Rocket:
+  <name> ›", then the board, then "Network <n> · Board ID <n> · fw …").
+- **Sync line:** the texts in *States*. Guidance, when the two differ: "Guidance is OFF on this board, ON in the
+  rocket's settings", and the reverse. Calibration: "Save <Kind> Calibration".
+- **Other wording that named the Board ID:** "Two boards may be using board ID <n>, so pyro testing is blocked.
+  Disconnect, then give one a different ID in My Devices." and the pyro test screen's twin of it; "Each board (Board
+  IDs 1-3) gets its own time slot…"; Android's sensor calibration: "the board's hardware ID hasn't arrived yet". The
+  stored and wire names (`rocketID`, `rid`) and the "Rocket <n>" fallback names of unnamed relayed rockets are
+  unchanged.
+
+## Known limits
+
+- **Two boards that must hold different settings in one airframe need a rocket each** (a backup computer with later
+  charges, two boards mounted differently). In one rocket they share every group that applies to both.
+- A value one board cannot hold (an IMU rate above its limit, say) comes back changed from that board and becomes
+  the rocket's.
+- What only the out computer reports (PID gains, servo pulse range, roll control, IMU rate, GNSS log) cannot be
+  checked against the flight computer. An erased out computer reports its defaults for them, and they are read. When
+  only one of a board's two computers was erased, the other's copy can hide it.
+- Each phone keeps its own list of which board is in which rocket. A flight computer that was erased and then set up
+  again from another phone is not noticed: it is read, as any board changed elsewhere is.
+- Firmware that names no source for its pyro settings cannot be checked; its settings count as sent when the board
+  acknowledges them. A flight computer too old to report them behind a newer out computer keeps "Waiting for the
+  flight computer to confirm: Pyro." until it is updated.
+- Two boards assigned to a rocket that owns nothing, before either connects: the first to connect is read, and the
+  second is sent what that made the rocket's. The prompt for the second says so.
+- Rockets heard through a base station do not show their rocket's name yet; only a direct link has the card.
+- From older builds: an edit waiting for a board that becomes Unassigned is lost with its record's place in the
+  rocket (the record itself is kept in `Before 2026-12-22`). Servo trims 2 to 4 and fin travel that the older
+  build stored without the flight computer running are factory defaults, and may be sent as the rocket's if that
+  record's servo settings were changed.
 
 ## Other readers
 
-- Recovery (voice callouts, landing predictor, Drift Cast seed and write-back, settings' recovery section):
-  the active rocket.
+- Recovery (voice callouts, landing predictor, Drift Cast seed and write-back, settings' recovery section): the
+  active rocket. With an Unassigned board connected there is none; the saved one is back when it disconnects.
 - Pre-flight: keyed by rocket id; the master editor lists rockets; the run screen uses the active rocket.
-- Saved flights: `rocket_profile` (JSON key unchanged) now holds the board's current rocket's name.
-- Docs: `docs/design-language.md`'s "one settings screen per connected device" rule is replaced by this page.
+- A rocket heard through a base station: its pyro tiles and the fin test's limits use its board's rocket's settings
+  only when the rocket owns `PYRO` (or `SERVO`) and the board is not owed it. Otherwise the existing "Trigger settings
+  unknown. Connect to this rocket over Bluetooth once to load them." (Android "Trigger unknown" and its note).
+- Saved flights: `rocket_profile` (JSON key unchanged) holds the name of the board's current rocket, else its last.
 
 ## Tests (both platforms)
 
-Store: migration (bound, unbound, two claimants, idempotent), add/move/remove board, starting settings consumed
-once, delete cascades, `updateOffline` marks only changed groups, group compare/copy covers every field. Syncer:
-board with no rocket waits; first connect reads; pending groups sent and kept against the readback; protected
-groups survive late adopts; moving while attached re-binds.
+Store: a new rocket has a settings file and owns nothing; `edit` (owns and owes exactly the changed groups, to every
+board in the rocket, the connected one included; an edit that changes nothing writes nothing; new waypoint ids are
+no change; `own:` alone owns and owes); `take` owes only the other boards, and a newly owned group is owed to them
+even when the values match; the board write comes before the settings write (a store reloaded after only the first
+one is whole, `owed` cut to owned groups); `moveBoard` (owes every owned group, whether or not the board was here
+before; the same rocket: nothing); `unassignBoard` and `deleteRocket` hold across a reload; `duplicateRocket`;
+calibrations follow the board through moves, and the newest wins; `suspendActive` / `restoreActive`, and the saved
+choice across a reload; `sendAll` leaves out an unowned `PYRO` with every channel off; `applies`; `vouches` case by
+case; both group comparisons cover every field; what a move does.
+
+Older stores: one read record (its non-default groups owned, nothing owed); its queue kept; a queued factory default is
+owned; two boards with the same settings (roll profiles with different waypoint ids included) both stay; different
+settings: the one with a pyro channel on, else the one last seen, sets the rocket, and the other is Unassigned with
+its last rocket; renaming the rocket does not change the order; a Beetle and a Mantis; a partly queued never-read record;
+never-read factory defaults never supply a value; starting settings (only what differs from the defaults is owned);
+a refused pyro config stays owed; newest calibration, and one tagged with another board goes to that board; a store
+from before rockets; the old active profile becomes its rocket; the legacy files are moved and a second load
+changes nothing on disk; a rocket added by an older build later is converted, and a board it put in a converted
+rocket is Unassigned.
+
+Syncer (each with the flight computer's answer, telemetry and acknowledgements played in order):
+
+1. An Unassigned board: nothing read or sent, no active rocket; put in a rocket, it goes on; disconnected, the saved
+   active rocket is back.
+2. A rocket that owns nothing reads the board and owns what is vouched for; with the flight computer off it owns
+   nothing yet, and owns it once it answers.
+3. Owned groups are sent to a new board and the rest is read; nothing goes out before telemetry, with the flight
+   computer off or starting, in flight, or during a firmware hold, and it goes out when that ends.
+4. Sent with the link dropped before the acknowledgement: still owed, sent again at the next connect.
+5. `PYRO`: a report already in hand does not confirm it, a later one does; one the flight computer reports with the
+   right values before anything is sent is delivered without a write; a refused config stays owed, the rest is sent,
+   and correcting it sends it.
+6. The first answer says nothing is stored: with `PYRO` owned, Unassigned (`erased`), nothing read; with `PYRO` owed
+   and other groups back at defaults, the same; with nothing owned, no change and `PYRO` is not owned.
+7. An out computer's copy never replaces an owned group, whatever it says (pyro, servo, camera, antenna, on/offs).
+8. A live edit is sent once, is not undone by an older or late report, and is owed until confirmed; an edit made as
+   the link drops is sent at the next connect.
+9. An edit on the rocket's page reaches the connected board at once.
+10. What one board's read changes or adds is owed to the rocket's other board; equal on the wire is no change and
+    keeps the rocket's own digits.
+11. A Beetle is neither read nor sent what does not apply, by a connect, an edit or Send All; a Mantis put in its rocket
+    afterwards is read for those.
+12. A move while connected: the new rocket's owned groups are sent, the rest is read, with what was sent on this
+    connection standing for the readback; not confirmed yet, it stays owed. The same with an Unassigned step or a
+    deleted rocket in between, and (Android) after another device's tools were open.
+13. Unassigning, and deleting the rocket of, the connected board, attached before its hardware ID had arrived.
+14. Firmware that names no source; an old flight computer behind a new out computer (3 s, sent, `PYRO` waits); the
+    `config` frame missing: `PID` and `SERVO` not vouched for.
+15. Send All; a failed write; calibration pushed once per connection, from the board's record.
+16. (Android) a base station active first: the flight computer that connects beside it is read and sent.
+17. States and their texts, one by one; pre-flight's settings step only in `synced`.
+
+Screens: board label and family of a registry record (base stations excluded); the My Devices row text; every form of the
+move message; the scan row's label and current-rocket line; the dashboard card for an assigned, an unassigned and an
+unidentified board; Rocket Settings' notes; the relay tiles for a board that is owed `PYRO`; prompts asked again
+after a reconnect.
+
+Tests that set `lastUsedUnitID`, `pendingGroups`, `boardReadAt` or starting settings are rewritten to the calls above.
+What they assert about frames and texts stays unless this page says otherwise: a test that changes meaning says so
+in its comment.
 
 ## Pre-flight checklists: the Step Menu (user, 2026-11-27; revised the same day)
 
