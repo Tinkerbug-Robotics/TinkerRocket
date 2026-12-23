@@ -732,6 +732,12 @@ static uint8_t serving_cfg_type = 0;
 static uint8_t serving_cfg_len  = 0;
 static uint8_t serving_cfg[sizeof(RollProfileData)] = {};
 static uint32_t serving_arrived_ms = 0;         // QueuedCommand::arrived_ms of the slot's command
+// What the answer staged for the FC's next read says: its command (0: none, or
+// it is a flight snapshot) and when that one reached this board. The answer
+// stays staged until the next query, however long the FC takes to ask, so a
+// pyro test that got too old in there is taken back (takeBackStalePyroTest).
+static uint8_t  staged_out_command = 0U;
+static uint32_t staged_arrived_ms = 0;
 static bool    cmd_idle_gap_pending = false;    // serve one cmd=0 poll between commands
 #if defined(TR_TEST_CFG_DROP)
 // Bench-only hook (the "-cfgdrop" image; -DTR_TEST_CFG_DROP=1).  BLE cmd 200
@@ -1626,7 +1632,7 @@ static __attribute__((noinline)) void stageNoFlightAnswer()
                                       frame_len) &&
         frame_len == kSnapFrameLen)
     {
-        i2c_interface.writeToSlave(frame, frame_len, 0);
+        if (i2c_interface.writeToSlave(frame, frame_len, 0) > 0) staged_out_command = 0U;
         ESP_LOGI("OC", "[RECOVERY] FC asked for a flight snapshot: no flight "
                        "in progress, answered so");
     }
@@ -5204,6 +5210,8 @@ static void queueOutStatusResponse(bool ready)
         }
         return;
     }
+    staged_out_command = cmd;
+    staged_arrived_ms  = serving_arrived_ms;
 
     // Repeat each command for CMD_REPEAT_LIMIT polls so the FlightComputer
     // has multiple chances to receive it; then clear the serving slot and
@@ -5230,6 +5238,26 @@ static void queueOutStatusResponse(bool ready)
             cmd_delivery_count = 0;
             cmd_idle_gap_pending = true;
         }
+    }
+}
+
+// An FC that hangs with a pyro test in the staged answer would read it when it
+// comes back. The answer sits in this board's memory until a read starts, so
+// one that got too old is replaced by an answer without a command. loop_oc,
+// every pass; an FC that polls has had it replaced long before. The FC refuses
+// such a test, too (PyroTestAgePolicy::AnswerWatch), for the time this loop is
+// the one that is busy.
+static void takeBackStalePyroTest()
+{
+    const uint8_t cmd = staged_out_command;
+    if (!PyroTestAgePolicy::refuseInFcQueue(cmd, millis() - staged_arrived_ms)) return;
+
+    if (pending_out_command == 0U) cmd_idle_gap_pending = true;   // no command, not the next one
+    queueOutStatusResponse(true);
+    if (staged_out_command != cmd)   // or the stage was dropped: again on the next pass
+    {
+        ESP_LOGW("OC", "Pyro test cmd 0x%02X taken back: no query from the FC since it was staged",
+                 (unsigned)cmd);
     }
 }
 
@@ -7817,7 +7845,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         case SnapshotAnswerPolicy::Reply::Serve:
             // Non-blocking write — if the TX ringbuffer is full, drop;
             // FC's masterRead retry path will handle it.
-            i2c_interface.writeToSlave(snap_frame, sizeof(snap_frame), 0);
+            if (i2c_interface.writeToSlave(snap_frame, sizeof(snap_frame), 0) > 0) staged_out_command = 0U;
             break;
         case SnapshotAnswerPolicy::Reply::NoFlight:
             // Say so, so the FC stops asking at the first exchange. This used
@@ -14724,8 +14752,9 @@ static void loop_oc()
     }
 
     // A pyro test the FC has not come for goes on time, every pass, even when
-    // no poll comes.
+    // no poll comes: from the queue, and from the answer staged for it.
     retireStalePyroTests();
+    takeBackStalePyroTest();
 
     // Arm consent (arm_consent_policy.h), every pass: the flight hold follows
     // the FC's reported state within one pass, and a fire-test window closes

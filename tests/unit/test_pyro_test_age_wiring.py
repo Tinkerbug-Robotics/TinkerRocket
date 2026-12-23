@@ -71,7 +71,33 @@ def test_an_old_test_is_retired_before_every_answer_and_on_every_pass():
     serve = between(OC, "static void queueOutStatusResponse(bool ready) {", "const uint8_t cmd = pending_out_command;")
     assert serve.index("retireStalePyroTests();") < serve.index("if (pending_out_command == 0U)")
     loop = OC[OC.index("static void loop_oc() {"):]
-    assert loop.index("retireStalePyroTests();") < loop.index("if (pwr_pin_on) {")
+    assert (loop.index("retireStalePyroTests();") < loop.index("takeBackStalePyroTest();")
+            < loop.index("if (pwr_pin_on) {"))
+
+
+def test_a_staged_test_the_flight_computer_did_not_fetch_is_taken_back():
+    back = between(OC, "static void takeBackStalePyroTest() {", "taken back:")
+    # Too old by the staged command's own arrival, whatever is in the serving slot now.
+    assert ("const uint8_t cmd = staged_out_command; if (!PyroTestAgePolicy::refuseInFcQueue(cmd, "
+            "millis() - staged_arrived_ms)) return;") in back
+    # The new answer carries no command: it must not hand out the next one, which no query asked for.
+    assert ("if (pending_out_command == 0U) cmd_idle_gap_pending = true; queueOutStatusResponse(true);") in back
+
+
+def test_the_out_computer_knows_what_is_staged():
+    serve = OC[OC.index("static void queueOutStatusResponse(bool ready) {"):]
+    dropped = serve.index("if (staged != (int)I2C_TX_SIZE) {")
+    noted = serve.index("staged_out_command = cmd; staged_arrived_ms = serving_arrived_ms;")
+    # A dropped stage leaves the old answer where it is.
+    assert dropped < serve.index("return; }", dropped) < noted < serve.index("cmd_delivery_count++;")
+    # A snapshot takes the place of the staged answer. Every other way to stage one would need the same.
+    stages = re.findall(r"[^;{}]*i2c_interface\.writeToSlave\([^;]*;", OC)
+    assert len(stages) == 3
+    snapshots = [s.strip() for s in stages if "tx_buf" not in s]
+    assert len(snapshots) == 2
+    for s in snapshots:
+        assert re.fullmatch(r"(?:case SnapshotAnswerPolicy::Reply::Serve: )?"
+                            r"if \(i2c_interface\.writeToSlave\(.*, 0\) > 0\) staged_out_command = 0U;", s), s
 
 
 def test_the_clock_is_read_inside_the_lock():
