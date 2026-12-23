@@ -692,6 +692,7 @@ details.explore > summary:hover { background: #f2f4f7; }
 <style>
 {{ cesium_css }}
 .globe { height: 560px; border: 1px solid #e3e6ea; border-radius: 4px; overflow: hidden; }
+.globe:fullscreen { border: 0; border-radius: 0; }
 .globe-status { font-size: 12px; color: #667; margin: 6px 0 4px; }
 .globe-status.bad { color: #c62828; }
 .globe-legend { display: flex; flex-wrap: wrap; gap: 18px; align-items: center;
@@ -790,7 +791,10 @@ details.explore > summary:hover { background: #f2f4f7; }
             baseLayerPicker: false, geocoder: false, homeButton: false,
             sceneModePicker: false, navigationHelpButton: false, animation: false,
             timeline: false, infoBox: false, selectionIndicator: false,
-            fullscreenButton: true
+            /* fullscreenElement is the globe itself. Left to its default,
+               document.body, the button puts the whole report full screen and
+               the globe stays its 560px in the middle of it. */
+            fullscreenButton: true, fullscreenElement: target
           });
         } catch (e) {
           say("The 3D view could not start: " + e.message + ". The flight path is also plotted in the detailed report.", true);

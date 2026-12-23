@@ -152,6 +152,9 @@ before accounts) goes to the account of that name, which keeps flight ids.
      and the table of contents need, and an opaque origin (`self.origin` is
      `"null"`; storage, IndexedDB and cookies throw). The header holds in a tab
      of its own as well as in the frame, so "Open report in tab" goes there.
+     The frame carries `allowfullscreen`: an opaque origin is cross-origin to
+     the tool, and without it the browser refuses the replay's and the globe's
+     full screen buttons.
      Without the worker the same URL is the site's 404, so a report can never
      arrive there unsandboxed. The page pings `public-report/ping` first (it
      answers `2`): an older worker, or none (private windows), means the next

@@ -294,6 +294,17 @@ def test_viewer_and_three_are_inlined_once_in_order(replay_html: str) -> None:
     assert replay_html.index("globalThis.TRThree={THREE:") < replay_html.index("globalThis.FlightReplay")
 
 
+def test_a_refused_full_screen_says_so(replay_html: str) -> None:
+    """The full screen button answers when the browser refuses the request.
+
+    A frame without allowfullscreen rejects it and an iPhone has no such call
+    at all. Either way the button used to do nothing, with the rejection left
+    unhandled in the console.
+    """
+    assert "root.requestFullscreen()?.catch(refused)" in replay_html
+    assert "Full screen is not available here" in replay_html
+
+
 def test_a_report_without_a_replay_carries_no_three() -> None:
     html = _render(["timing"])
     assert "TRThree" not in html and "FlightReplay" not in html
