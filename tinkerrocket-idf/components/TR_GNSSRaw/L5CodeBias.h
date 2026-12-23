@@ -26,7 +26,9 @@
 // that mean has min_n epochs behind it and none older than max_age_s. A row
 // whose satellite has an L1-band code in the epoch is checked against it
 // first: further than gate_m from the group's mean, it is not fused (a set
-// with a wrong group delay, a code period off). The median of an epoch
+// with a wrong group delay, a code period off). One whose satellite has none
+// there is fused unchecked, or not at all (alone; the Tinker-Beetle V3's row
+// budget turns it off, RawGnssMeasStage.h). The median of an epoch
 // standing gate_m off for restart_n epochs is a new delay (the board measures
 // its own again at each start), and the mean starts over.
 //
@@ -62,6 +64,8 @@ struct L5CodeBiasConfig
     double   max_age_s   = 30.0;   // a mean with no epoch added for this long fuses nothing, and starts over
     double   gate_m      = 10.0;   // a pair this far from its group's mean: that row is not fused
     uint32_t restart_n   = 20;     // epochs whose median stands gate_m off before the mean starts over
+    bool     alone       = true;   // a row with no L1-band code of its satellite in the epoch, so nothing to gate it
+                                   //   by, fused as well; false: only a row checked against its pair
     double   sigma_m     = 0.5;    // the mean's own error, into each fused row's time-correlated sigma
 };
 
@@ -72,6 +76,7 @@ struct L5CodeBiasStats
     uint32_t alone    = 0;   //   of those, with no L1-band code of their satellite in the epoch to check against
     uint32_t waiting  = 0;   // rows not fused: their group's mean too new, too old or starting over
     uint32_t gated    = 0;   // rows not fused: gate_m or more from their group's mean
+    uint32_t unpaired = 0;   // rows not fused: nothing to check them against (Config's alone off)
     uint32_t restarts = 0;   // means started over after a step
 };
 
@@ -178,6 +183,12 @@ public:
                 continue;
             }
             const double off = grp_[g].off_m;
+            if (partner[i] < 0 && !cfg_.alone)
+            {
+                m[i].has_pr = false;
+                st_.unpaired++;
+                continue;
+            }
             if (partner[i] >= 0 && std::fabs(m[i].pr - m[partner[i]].pr - off) > cfg_.gate_m)
             {
                 m[i].has_pr = false;

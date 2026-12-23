@@ -191,7 +191,9 @@ bool RawMeasBuilder::liteObs(const RawEpoch& ep, const EphemerisStore& eph, cons
 // from ep.obs[from] on must be solved to be built (not keptLite): which of
 // those the epoch's solves left go to, in the cap's order
 // (RawGnssMeasStage::capEpoch) -- GPS first, then by C/N0, a tie to the lower
-// system, then the lower PRN. Once an epoch, at its first such satellite.
+// system, then the lower PRN. With lite_l1_first a satellite with an L1-band
+// observation goes before every one seen on the L5 band alone. Once an epoch,
+// at its first such satellite.
 void RawMeasBuilder::rankLite(const RawEpoch& ep, const EphemerisStore& eph, const gps_eph_t* const* eph_of, int from)
 {
     static_assert(RawEpoch::kMaxObs <= 64, "an epoch's observations, a bit each");
@@ -214,6 +216,8 @@ void RawMeasBuilder::rankLite(const RawEpoch& ep, const EphemerisStore& eph, con
         }
     }
     auto better = [&](const RawObs& a, const RawObs& b) {
+        if (cfg_.lite_l1_first && a.band != b.band)
+            return a.band == kBandL1;
         const bool ga = a.sys == GNSS_SYS_GPS, gb = b.sys == GNSS_SYS_GPS;
         if (ga != gb)
             return ga;

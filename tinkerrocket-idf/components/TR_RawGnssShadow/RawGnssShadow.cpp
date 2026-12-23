@@ -77,6 +77,7 @@ RawGnssMeasStage::Config RawGnssShadow::stageConfig(const Config& c)
     s.default_week = c.default_week;
     s.iono_max_age_days = c.iono_max_age_days;
     s.sat_cap = c.sat_cap;  // the profile's cap (the mosaic's 16; the LC86G's 0, none)
+    s.row_cap = c.row_cap;  // and its row budget (the Beetle V3's; 0, none, elsewhere)
     return s;
 }
 
@@ -85,12 +86,13 @@ RawGnssShadow::RawGnssShadow() : RawGnssShadow(Config()) {}
 // The cap governor's settings from the shadow's: between the stage's cap and
 // sat_cap_max, its hard age the at-once point, a gap 1.5 of the builder's
 // epoch period (the fused grid's), its thresholds its own defaults. Off
-// without external_build: only the GNSS task's stage caps an epoch.
+// without external_build: only the GNSS task's stage caps an epoch. Off with
+// a row budget too (row_cap): that one is the rows the core has time for.
 CapGovernor::Config RawGnssShadow::capGovConfig(const Config& c)
 {
     CapGovernor::Config g;
     g.floor = c.sat_cap;
-    g.ceiling = c.external_build ? c.sat_cap_max : 0;
+    g.ceiling = c.external_build && c.row_cap <= 0 ? c.sat_cap_max : 0;
     g.hard_age_s = c.epoch_job_max_s;
     if (c.meas.epoch_period_s > 0.0)
         g.gap_s = 1.5 * c.meas.epoch_period_s;
@@ -529,7 +531,8 @@ void RawGnssShadow::onSeed(const ShadowSeed& s)
 
 void RawGnssShadow::onEphemeris(const uint8_t* payload, size_t len)
 {
-    eph_frames_.add(payload, len);           // as sent, for the pad context
+    // as sent (the PX1105R's: as the GNSS task encoded it), for the pad context
+    eph_frames_.add(payload, len);
     if (cfg_.external_build)
         return;                              // the GNSS task's stage decodes it
     (void)stage_.onEphemeris(payload, len);
@@ -3906,7 +3909,8 @@ bool RawGnssShadow::takePadContext(uint8_t* out, size_t cap, size_t& len, uint32
     else
     {
         // then each ephemeris held at the launch tick, framed as the receiver
-        // framed it (a satellite's newer one, since, in its place)
+        // framed it, or would have (a satellite's newer one, since, in its
+        // place)
         if (pcx_eph_next_ >= pcx_neph_ || cap < sizeof(h))
         {
             pcx_pending_ = false;

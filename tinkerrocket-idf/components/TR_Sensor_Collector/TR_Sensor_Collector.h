@@ -364,6 +364,7 @@ public:
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms);
     void setGNSSL5Carrier(bool on);   // the PX1105R's (the turn counter's L5-band carriers); a no-op with another
+    void setGNSSL5SlipHold(bool on);  // the PX1105R's (the receiver profile's l5_slip_hold); a no-op with another
     bool getGNSSRawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const;
     bool getGNSSRawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const;
     bool getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const;
@@ -413,6 +414,7 @@ public:
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms);
     void setGNSSL5Carrier(bool on);   // the turn counter's L5-band carriers (TR_GNSSReceiverPX1105RSerial::setL5Carrier)
+    void setGNSSL5SlipHold(bool on);  // the receiver profile's l5_slip_hold (TR_GNSSReceiverPX1105RSerial::setL5SlipHold)
     bool getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const;
     bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c);
     bool getGNSSRawPairStats(TR_GNSSReceiverPX1105RSerial::RawPairStats& out) const;

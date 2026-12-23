@@ -295,8 +295,9 @@ public:
     // its fixes, against 4.32.
     //
     // The caller says when the rocket stands on its rail (setOnPad); false
-    // by default, so a caller that never says runs the filter as before.
-    // setPadRateUpdate(false) is the filter before it.
+    // by default, so a caller that never says has no rate update (nor the
+    // GNSS half of setLevelBiasHold).  setPadRateUpdate(false) is the filter
+    // before it.
     void setOnPad(bool on_pad) {
         if (!on_pad) padRateReset();
         onPad_ = on_pad;
@@ -310,6 +311,46 @@ public:
     /// Blocks fused, and blocks refused as not at rest, since init().
     uint32_t padRateBlocks()  const { return padRateBlocks_; }
     uint32_t padRateRejects() const { return padRateRejects_; }
+
+    // ── The pad's levelling leaves the sideways accelerometer bias alone ────
+    //
+    // At rest, gravity gives the tilt and the accelerometer bias across the
+    // vertical only as a sum.  A rocket rocking on its rail offers the filter
+    // a false way to part them: it turns about the rail, not about the IMU, so
+    // the accelerometer's sideways reading moves with the twist, and the only
+    // thing in the filter that turns with the body is gravity.  It leaned its
+    // vertical to match and booked the mean as a bias.  The raw-GNSS filter
+    // had the same fault (its level_bias_hold, #2062); here it was 0.15 to
+    // 1.75 deg off the accelerometer's own mean at launch (median 0.66) on the
+    // eight flights this filter flew from 2026-10-24 to 2026-12-06, each time
+    // its sideways bias over g, at a stated 0.01 m/s^2.
+    //
+    // So the levelling keeps of its gain on the bias only the part along the
+    // vertical, which no tilt imitates (the reading's length against g: on the
+    // pad the nose's axis).  On the pad (setOnPad) the GNSS update keeps the
+    // same part: a still fix gives that same sum, and its attitude rows are
+    // all but gated away on a vertical rail (cos^4(pitch)), its bias rows not.
+    // Across the vertical the bias is the calibration's on the pad and GNSS's
+    // in flight.
+    //
+    // Pads replayed for 250 s, tilt off the accelerometer's mean, the worst of
+    // eight starts in the sway, at 1/2/4 times the recorded motion:
+    //   2026-12-13 V9 pad                  1.27/2.89/6.62   -> 0.01/0.14/0.35
+    //   2026-12-13 V10 pad                 2.01/4.12/8.47   -> 0.00/0.04/0.48
+    //   2026-12-06 pad (this filter flew)  0.84/1.61/3.35   -> 0.00/0.01/0.01
+    // Without the GNSS half it is up to 0.03 at 1 and 1.3 at 4; with the smaller
+    // starting sigma alone, 0.33 and 3.0.  With the bias held the seed, one
+    // accelerometer sample, washes out in about 3 s.  Off the pad (under the
+    // chute, after landing) the levelling's half still holds: the descents'
+    // velocities were the same to 0.01 m/s with it and without.
+    //
+    // An accelerometer that is off sideways still tilts the pad's attitude by
+    // its offset over g: nothing at rest tells the two apart.
+    //
+    // setLevelBiasHold(false), and setAccelBias(0, 0, 0, 0.981^2) after init()
+    // for the starting sigma, is the filter before it to the bit.
+    void setLevelBiasHold(bool on) { levelBiasHold_ = on; }
+    bool getLevelBiasHold() const { return levelBiasHold_; }
 
     // ── #1580: canopy mode ──────────────────────────────────────────────
     //
@@ -811,7 +852,18 @@ private:
     static constexpr float vErrSigma_Init_mps = 1.0f;
     static constexpr float attErrSigma_Init_rad = 0.34906f;
     static constexpr float hdgErrSigma_Init_rad = 3.14159f;
-    static constexpr float aBiasSigma_Init_mps2 = 0.9810f;
+    // What a calibrated accelerometer holds (one sphere-fitted unit: 0.03).  It
+    // was 0.981, 0.1 g, which let the pad's tilt go 5.7 deg after a false bias.
+    // With the bias held on the pad (setLevelBiasHold) it is also, less the
+    // Gauss-Markov model's shrinking (100 s), the sideways bias's sigma at
+    // launch, so what the climb's velocity errors may be booked to in place of
+    // the attitude.  0.05 leaves that near what it was: 0.038 at launch after
+    // 30 s on the pad, 0.011 after 250 (0.031 and 0.010 before).  The raw-GNSS
+    // filter's 0.1 is too wide here, where no pad fix shrinks it: 0.074 after
+    // 30 s, up to 2.1 m/s^2 of bias booked in the climb and the coast's
+    // vertical velocity up to 0.4 m/s worse on nine recorded flights.  Along
+    // the vertical the levelling learns the bias from any of these in seconds.
+    static constexpr float aBiasSigma_Init_mps2 = 0.05f;
     static constexpr float wBiasSigma_Init_rps = 0.01745f;
 
     // State variables
@@ -871,6 +923,7 @@ private:
     static constexpr float PAD_RATE_SIGMA0_RPS     = 0.05f * (float)(M_PI / 180.0);
     static constexpr float PAD_RATE_SWAY_K         = 0.25f;
     bool     onPad_              = false;
+    bool     levelBiasHold_      = true;    // see setLevelBiasHold
     bool     padRateUpdate_      = true;
     uint32_t padRateBlocks_      = 0;
     uint32_t padRateRejects_     = 0;

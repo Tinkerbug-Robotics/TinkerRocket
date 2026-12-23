@@ -2615,8 +2615,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                         DispatchQueue.main.async { self?.csvGenerationProgress = progress }
                     }
                 )
-                // #1658: the log's own record of its computer wins; the live
-                // identity adds the profile, the FC and when.
+                // #1658: the log's own records of its computer and its GNSS
+                // receiver win; the live identity adds the profile, the FC and when.
                 summary.source = FlightSource.merged(log: summary.source, live: source)
                 let summaryTempName: String
                 if filename.hasSuffix(".bin") {
@@ -2722,6 +2722,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             fc_fw: text(fcFirmwareVersion),
             oc_fw: text(firmwareVersion),
             fc_gnss: fcGnss,
+            // #2054: fc_gnss_fw has no live fc_identity field, so it stays nil
+            // here: it comes only from the log's PCX_GNSS record, which also wins
+            // for fc_gnss (FlightSource.merged).
             downloaded_at: ISO8601DateFormatter().string(from: Date())
         )
     }

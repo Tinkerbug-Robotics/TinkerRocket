@@ -183,9 +183,11 @@ struct ShadowIono
                             // 0: the app's set, from a pad calibration or NVS
 };
 
-// A broadcast ephemeris as the receiver sent it (an RTCM3 payload): the GNSS
-// task decodes it, and hands it on to the filter's for the pad context
-// (EphemerisFrames).
+// A broadcast ephemeris as an RTCM3 payload, on its way to the filter's task
+// for the pad context (EphemerisFrames): as the receiver sent it, which the
+// GNSS task decodes too -- or, from a receiver that sends navigation
+// subframes and no RTCM (the PX1105R), the GNSS task's own encoding of the
+// set its driver decoded (PadEphRelay.h).
 struct ShadowEphFrame
 {
     uint16_t len;
@@ -222,6 +224,8 @@ struct ShadowMeasStats
     uint32_t build_us_max;
     uint32_t capped_out;       // buildable satellites the stage's sat_cap left out, summed over the epochs built
     uint32_t eph_rates;        // BeiDou ephemerides given their B-CNAV1 rates (the gnss-sdr-dev board's 4001/9)
+    uint32_t l5_rows;          // with a row budget (the stage's row_cap): L5-band rows it filled with,
+    uint32_t l5_left_out;      //   and those it had no room for, summed over the epochs built
 };
 
 // Lock-free ring, one producer and one consumer on any cores.
@@ -257,6 +261,15 @@ public:
     }
 
     uint32_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
+
+    // The producer's: no room for a push now. For one that can hold what it
+    // has and try again (PadEphRelay.h), so that a full ring is a wait, not a
+    // drop counted. The consumer only ever makes room, so "not full" holds
+    // until the producer's own next push.
+    bool full() const
+    {
+        return head_.load(std::memory_order_relaxed) - tail_.load(std::memory_order_acquire) >= N;
+    }
 
 private:
     std::atomic<uint32_t> head_{0};

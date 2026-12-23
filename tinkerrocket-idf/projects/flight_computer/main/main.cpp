@@ -133,6 +133,9 @@
 #if TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R
 #include "raw_iono_rule.h"        // the mosaic's rule, for the receiver's ionosphere and the app's
 #endif
+#if TR_RAW_NAV_PX1105R
+#include <PadEphRelay.h>          // its ephemerides as RTCM3, for the pad context (TR_RawGnssShadow, host-tested)
+#endif
 #include "nav_start_policy.h"     // #1762: the start without GNSS on every receiver, and a late fix's take-over (host-tested)
 #include "gnss_fix_policy.h"      // #1763: only a record with a usable fix is new GPS for the apogee and landing votes (host-tested)
 #include "gnss_track_policy.h"    // what the receiver tracks, fix or no fix: FC_STATUS_MSG v5, the apps' "gt" (host-tested)
@@ -239,7 +242,14 @@ SensorConverter sensor_converter;
 
 // Hard-iron mag calibration (issue #96).  Runs only while rocket_state ==
 // MAG_CALIBRATION; pad cal flow only, gated against any in-air state.
+#if defined(TR_BOARD_M2) && TR_BOARD_M2
+// The Tinker-Beetle V3: its 19 KB of samples in PSRAM (setup_fc), not in the
+// ESP32-S3's internal RAM, which the raw-GNSS filter's start needs
+// (startRawShadow). Written only in MAG_CALIBRATION, by the flight task.
+static MagCalibratorCore mag_calibrator(nullptr);
+#else
 static MagCalibrator mag_calibrator;
+#endif
 static int64_t mag_cal_last_status_us = 0;
 static bool    mag_cal_status_dirty   = false;  // true → publish on next tick regardless of cadence
 
@@ -4361,6 +4371,12 @@ static RawNavDrain::State raw_nav_drain;
 // the receiver for its navigation blocks again (raw_nav_policy.h)
 static volatile bool raw_nav_on_pad = false;
 #endif
+#if TR_RAW_NAV_PX1105R
+// The PX1105R's ephemerides on their way to the pad context (PadEphRelay.h):
+// the GNSS task's. The filter's task reads its two counts for the console,
+// each at most a pass old.
+static gnss_raw::PadEphRelay raw_pad_eph;
+#endif
 // A degraded start (nav_start_policy.h, #1762 on every raw receiver), set by
 // the loop each pass: while it stands the GNSS task hands the filter none of
 // the receiver's epochs (the filter's 0 N 0 E is no place to build them at),
@@ -4635,17 +4651,23 @@ static void rawGnssMeasTask(void*)
         // The PX1105R's ephemerides, decoded by its driver from the GPS,
         // Galileo and BeiDou subframes with their own week (SkyTraqNav.h):
         // into the stage's store as they come. Nothing to hold for a week, and
-        // nothing to ask for again (the subframes repeat every 30 s). None
-        // goes on to the filter's task, as on the mosaic-only image: the
-        // flight log's 0x95 holds the subframes themselves.
+        // nothing to ask for again (the subframes repeat every 30 s). Each
+        // satellite's then goes on to the filter's task for the pad context
+        // as the RTCM3 message of its system, which this receiver does not
+        // send (PadEphRelay.h): the flight log's 0x95 holds the subframes
+        // themselves, but a flight's worth of them completes no satellite's
+        // set (a 64 s log of 2026-12-13: 19 navigation frames), and its
+        // replay had no orbits.
         RAW_NAV_WHEN(RAW_IS_PX)
         {
             gps_eph_t e;
             while (sensor_collector.getGNSSEphemerisDecoded(e))
             {
-                (void)st.addEphemeris(e);
+                if (st.addEphemeris(e)) raw_pad_eph.note(e.sys, e.prn);
                 seen = true;
             }
+            // as the ring has room: a full one is a wait, not a drop
+            (void)raw_pad_eph.pump(st, raw_shadow_link.eph);
         }
 #endif
 #if !(TR_RAW_NAV_MOSAIC || TR_RAW_NAV_PX1105R) || TR_RAW_NAV_AUTO
@@ -4803,6 +4825,7 @@ static __attribute__((noinline)) bool rawPairsStart(const gnss_raw::GnssReceiver
         pc.cn0_min_l5[k] = rx.sig_l5[k].cn0_min_rr;
     }
     pc.max_diff_mps = rx.rr_pair_max_diff_mps;
+    pc.l1_decides = rx.rr_pair_l1_decides;
     if (!sensor_collector.setGNSSRawDopplerPairing(pc))
     {
         ESP_LOGW(TAG, "[RAWGNSS] Dopplers in pairs: the driver could not (no raw outputs or memory): off");
@@ -5454,7 +5477,8 @@ static void rawShadowTask(void*)
                 sh.navState(nv);
                 ESP_LOGI(TAG, "[RAWGNSS] PX1105R: gnss_aided %u, baro_aided %u | fused %.1f Hz (%lu ms grid), cap %d "
                               "sats | epochs %lu seen: %lu untimed, %lu off the grid, %lu queue drops, %lu sats "
-                              "capped out | receiver: %lu 0xE5 decoded, %lu handed over (%lu untimed), %lu empty, "
+                              "capped out | L5 band: %lu cells, %lu held for a slip, row budget %d (%lu rows filled, "
+                              "%lu left out) | receiver: %lu 0xE5 decoded, %lu handed over (%lu untimed), %lu empty, "
                               "%lu cells slipped | tracked %d, "
                               "%d without an ephemeris | eph %d sats, %u of %u store entries | decoded GPS %lu, "
                               "GAL %lu, BDS %lu (queue drops %lu, %lu, %lu), %lu subframes refused, %lu ionospheres | "
@@ -5468,6 +5492,8 @@ static void rawShadowTask(void*)
                          rs.period_ms ? 1000.0 / (double)rs.period_ms : 0.0, (unsigned long)rs.period_ms,
                          sh.config().sat_cap, (unsigned long)mst.epochs, (unsigned long)mst.untimed,
                          (unsigned long)rs.decimated, (unsigned long)rs.dropped, (unsigned long)mst.capped_out,
+                         (unsigned long)rs.l5_cells, (unsigned long)rs.l5_held, sh.config().row_cap,
+                         (unsigned long)mst.l5_rows, (unsigned long)mst.l5_left_out,
                          (unsigned long)rs.epochs, (unsigned long)rs.published, (unsigned long)rs.untimed,
                          (unsigned long)rs.empty, (unsigned long)rs.slips,
                          mst.tracked, mst.tracked_no_eph, mst.eph_sats,
@@ -5493,6 +5519,16 @@ static void rawShadowTask(void*)
                          (unsigned long)st.dv_latch_releases, (unsigned long)st.dv_held_rr,
                          sh.running() ? (double)sh.filter().hdgObsScale() : 1.0, (double)st.rot_max_sigma_mps,
                          (unsigned)(raw_flight_task ? uxTaskGetStackHighWaterMark(raw_flight_task) : 0));
+                // What a replay of this flight's log will place its satellites
+                // by: the ephemerides held for the pad context, one a
+                // satellite, which the GNSS task encodes from the driver's
+                // (PadEphRelay.h). About as many as "eph ... sats" above once
+                // each satellite's set has come round; none means the log
+                // will need a broadcast file to replay.
+                ESP_LOGI(TAG, "[RAWGNSS] PX1105R pad context: %d ephemerides held for the flight log (%lu handed "
+                              "on, %lu not encodable)",
+                         sh.ephemerisFrames().count(), (unsigned long)raw_pad_eph.sent(),
+                         (unsigned long)raw_pad_eph.refused());
                 }
 #endif
                 if (raw_pairs_on) rawPairsConsole();
@@ -5784,7 +5820,13 @@ static void startRawShadow()
     // mosaic image's set on this receiver's profile, before the same bench
     // overrides below
     RAW_NAV_WHEN(RAW_IS_PX)
+#if defined(TR_BOARD_M2) && TR_BOARD_M2
+    // the Tinker-Beetle V3's: the same with an epoch's rows held to what its
+    // ESP32-S3 has time for, the L1 band's first
+    gnss_raw::applyBeetlePx100FlightProfile(rx);
+#else
     gnss_raw::applyPx1105rFlightProfile(rx);
+#endif
 #if TR_RAW_L5_PR
     // and its L5-band codes fused as their own band's beside the L1 band's
     // (config.h; on with TR_RAW_L5, unmeasured on this receiver)
@@ -5841,6 +5883,32 @@ static void startRawShadow()
     rx.sat_cap = TR_BENCH_RAW_SAT_CAP;
     ESP_LOGW(TAG, "[RAWGNSS] BENCH: at most %d satellites an epoch (TR_BENCH_RAW_SAT_CAP)", rx.sat_cap);
 #endif
+#ifdef TR_BENCH_RAW_ROW_CAP
+    // bench (the CPU ladder, P1): the row budget (RawGnssMeasStage.h: the
+    // cap's satellites by their L1-band rows, then L5-band rows up to this
+    // many in all; 0: none, a satellite brings both its bands)
+    static_assert(TR_BENCH_RAW_ROW_CAP >= 0 && TR_BENCH_RAW_ROW_CAP <= 48, "TR_BENCH_RAW_ROW_CAP is 0-48");
+    rx.row_cap = TR_BENCH_RAW_ROW_CAP;
+#endif
+#if defined(TR_BENCH_RAW_ROW_CAP) || defined(TR_BENCH_RAW_SAT_CAP)
+    // the two together, so the lines below say what is built: a budget needs
+    // a satellite cap, and the L1 band's picks alone come to that many rows
+    if (rx.row_cap > 0 && rx.sat_cap <= 0)
+    {
+        ESP_LOGE(TAG, "[RAWGNSS] BENCH: no satellite cap, so no row budget either (%d): every satellite's every row",
+                 rx.row_cap);
+        rx.row_cap = 0;
+    }
+    else if (rx.row_cap > 0 && rx.row_cap < rx.sat_cap)
+    {
+        ESP_LOGE(TAG, "[RAWGNSS] BENCH: a row budget of %d is under the satellite cap: %d rows, the cap's",
+                 rx.row_cap, rx.sat_cap);
+        rx.row_cap = rx.sat_cap;
+    }
+    ESP_LOGW(TAG, "[RAWGNSS] BENCH: row budget %d an epoch, the L1 band's first (TR_BENCH_RAW_ROW_CAP; 0: none, a "
+                  "satellite brings both its bands)",
+             rx.row_cap);
+#endif
 #ifdef TR_BENCH_RAW_BUILD_LITE
     // bench: the cheaper epoch build (RawMeasBuilder.h, lite) on (1, the
     // flight profile's) or off (0)
@@ -5886,7 +5954,11 @@ static void startRawShadow()
 #else
     [[maybe_unused]] const char* cap_pad = "at the floor from PRELAUNCH";
 #endif
-    if (rx.sat_cap > 0 && rx.sat_cap_max > rx.sat_cap)
+    if (rx.sat_cap > 0 && rx.row_cap > 0)
+        ESP_LOGE(TAG, "[RAWGNSS] BENCH: a row budget (%d) holds the cap at %d: TR_BENCH_RAW_CAP_MAX does nothing "
+                      "(TR_BENCH_RAW_ROW_CAP=0 takes the budget off)",
+                 rx.row_cap, rx.sat_cap);
+    else if (rx.sat_cap > 0 && rx.sat_cap_max > rx.sat_cap)
         ESP_LOGW(TAG, "[RAWGNSS] BENCH: the satellite cap follows the filter's slack, %d to %d an epoch "
                       "(TR_BENCH_RAW_CAP_MAX), %s",
                  rx.sat_cap, rx.sat_cap_max, cap_pad);
@@ -6063,7 +6135,7 @@ static void startRawShadow()
              cfg.roll.cen_on ? "on" : "off", cfg.roll.tc_on ? "on" : "off");
 #endif
 #if defined(TR_BENCH_RAW_BUILD_LITE) || defined(TR_BENCH_RAW_SHARE_LOS) || defined(TR_BENCH_RAW_DOP_AVG) || \
-    defined(TR_BENCH_RAW_SAT_CAP) || defined(TR_BENCH_RAW_CAP_MAX)
+    defined(TR_BENCH_RAW_SAT_CAP) || defined(TR_BENCH_RAW_ROW_CAP) || defined(TR_BENCH_RAW_CAP_MAX)
     const char* epochs_by = "BENCH defines, see the BENCH lines";
 #else
     const char* epochs_by = "the flight profile";
@@ -6074,10 +6146,14 @@ static void startRawShadow()
     // the stage builds every epoch here, external_build below)
     gnss_raw::CapGovernor::Config cap_gov;
     cap_gov.floor = cfg.sat_cap;
-    cap_gov.ceiling = cfg.sat_cap_max;
-    char cap_txt[96];
+    cap_gov.ceiling = cfg.row_cap > 0 ? 0 : cfg.sat_cap_max;   // as RawGnssShadow::capGovConfig
+    char cap_txt[112];
     if (cfg.sat_cap <= 0)
         snprintf(cap_txt, sizeof(cap_txt), "every satellite (no cap)");
+    else if (cfg.row_cap > 0)
+        snprintf(cap_txt, sizeof(cap_txt),
+                 "at most %d satellites by their L1-band rows, then L5-band rows up to %d in all", cfg.sat_cap,
+                 cfg.row_cap);
     else if (gnss_raw::CapGovernor(cap_gov).on())
         snprintf(cap_txt, sizeof(cap_txt),
                  "at most %d satellites, up to %d while the filter keeps up (the cap governed)", cfg.sat_cap,
@@ -6149,7 +6225,12 @@ static void startRawShadow()
 #endif
 #if (!TR_RAW_MULTIBAND && !TR_RAW_NAV_SDR) || TR_RAW_NAV_AUTO
     RAW_NAV_WHEN(RAW_IS_PX)
+#if TR_RAW_NAV_PX1105R && defined(TR_RAW_L5) && TR_RAW_L5
+    ESP_LOGI(TAG, "[RAWGNSS] bands: L1 and L5, each Doppler fused as its own (TR_RAW_L5); the L5 band's codes %s",
+             TR_RAW_L5_PR ? "fused as their own band's too (TR_RAW_L5_PR)" : "only where the L1 band's is lost");
+#else
     ESP_LOGI(TAG, "[RAWGNSS] bands combined: off, the L1 band's Dopplers alone (TR_RAW_MULTIBAND=0)");
+#endif
 #endif
 #ifdef TR_BENCH_BOOST_SCREEN_G
     // bench (the CPU ladder, P1): the boost screen's threshold, g -- 0 screens
@@ -6358,6 +6439,12 @@ static void startRawShadow()
     // 100 ms of GPS time, or the bench's), from the GNSS task's first
     RAW_NAV_WHEN(!RAW_IS_SDR)
     sensor_collector.setGNSSRawEpochPeriodMs((uint32_t)llround(rx.fuse_epoch_period_s * 1000.0));
+#endif
+#if TR_RAW_NAV_PX1105R
+    // an L5-band cell flagged as slipped gives nothing that epoch, where the
+    // profile says so (the Tinker-Beetle's alone)
+    RAW_NAV_WHEN(RAW_IS_PX)
+    sensor_collector.setGNSSL5SlipHold(rx.l5_slip_hold);
 #endif
 #if TR_RAW_NAV_PX1105R && TR_RAW_GNSS_PRIMARY
     // the roll through the rail's turn counter: the L5 band's carriers with
@@ -10137,6 +10224,18 @@ static void setup_fc()
     const float mag_rot_z_deg = config::magRotZDeg(mag_type == MAG_TYPE_QMC5883P);
     sensor_converter.configureIIS2MDCRotationZ(mag_rot_z_deg);
     sensor_converter.configureMagType(mag_type);
+#if defined(TR_BOARD_M2) && TR_BOARD_M2
+    if (!mag_calibrator.hasStorage())
+    {
+        const size_t bytes = sizeof(MagCalibratorCore::Samples);
+        void* m = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (m != nullptr)
+            mag_calibrator.setStorage(static_cast<MagCalibratorCore::Samples*>(m));
+        else   // not from internal RAM instead: the navigation filter's start needs that more
+            ESP_LOGE(TAG, "[MAGCAL] no PSRAM for the calibration's samples (%u B): no calibration this boot",
+                     (unsigned)bytes);
+    }
+#endif
     // An MMC5983MA board calibrates at the IIS2MDC's 0.15 µT counts
     // (mag_cal_mmc.h), the scale its MAG_TYPE_IIS2MDC stamp tells the apps.
     mag_calibrator.setCountScale(magCalOnMmc() ? (float)MAG_UT_PER_LSB_IIS2MDC
@@ -14717,6 +14816,10 @@ static void loop_fc()
                 {
                     ESP_LOGW(TAG, "[MAGCAL] start refused: state=%u (INFLIGHT and LANDED "
                                   "are not calibration states)", (unsigned)rocket_state);
+                }
+                else if (!mag_calibrator.hasStorage())
+                {
+                    ESP_LOGE(TAG, "[MAGCAL] start refused: no memory for its samples this boot");
                 }
                 else
                 {

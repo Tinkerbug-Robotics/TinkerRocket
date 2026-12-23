@@ -667,8 +667,8 @@ private suspend fun downloadAndConvert(
             } else {
                 val (csv, summary) = CsvGenerator().writeCsv(result.bytes)
                 csvFileFor(context, name).writeText(csv)
-                // #1658: the log's own record of its computer wins; the live
-                // identity adds the profile, the FC and when.
+                // #1658: the log's own records of its computer and its GNSS
+                // receiver win; the live identity adds the profile, the FC and when.
                 summaryFileFor(context, name)
                     .writeText(summary.copy(source = FlightSource.merged(summary.source, source)).toJson())
                 "Saved ${file.name} (${result.bytes.size / 1000} kB) + CSV$shortNote"

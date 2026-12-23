@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <random>
 #include <set>
 #include <utility>
 #include <vector>
@@ -38,6 +39,7 @@
 using gnss_raw::BuiltEpoch;
 using gnss_raw::EphemerisStore;
 using gnss_raw::RawGnssMeasStage;
+using gnss_raw::RawEpoch;
 using gnss_raw::RawObs;
 using gnss_raw::TimedRawEpoch;
 
@@ -958,6 +960,628 @@ TEST(RawGnssMeasStageV9, APickUnderTheMaskIsTakenLastWhereThereIsRoom)
         EXPECT_EQ(sats(b).count(lo), k >= 3 ? 1u : 0u) << "epoch " << k;
     }
     EXPECT_EQ(st.stats().capped_out, 0u);
+}
+
+// ------------------------------------------------------------ the row budget
+// Config::row_cap, the Beetle V3's: the L1 band's rows picked as with no L5
+// band at all, the L5 band's filling what is left of the budget.
+
+namespace
+{
+
+RawGnssMeasStage::Config budgetCfg(int cap, int rows, bool lite = false)
+{
+    RawGnssMeasStage::Config c = capCfg(cap);
+    for (int s = 0; s < 3; ++s)
+        c.meas.sig_l5[s].cn0_min_pr = c.meas.sig_l5[s].cn0_min_rr = 25.0f;
+    c.row_cap = rows;
+    c.meas.lite = lite;
+    return c;
+}
+
+// e with an L5-band observation behind it for each of its L1-band ones, as
+// the PX1105R's epochs carry them
+void addL5(TimedRawEpoch& e, float cn0)
+{
+    const int n = e.epoch.n;
+    for (int i = 0; i < n && e.epoch.n < RawEpoch::kMaxObs; ++i)
+    {
+        RawObs o = e.epoch.obs[i];
+        o.band = gnss_raw::kBandL5;
+        o.cn0_dbhz = cn0;
+        o.rate_mps += 0.25;                 // not its L1-band row's
+        e.epoch.obs[e.epoch.n++] = o;
+    }
+}
+
+RawObs* findBand(TimedRawEpoch& e, int sys, int prn, int band)
+{
+    for (int i = 0; i < e.epoch.n; ++i)
+        if (e.epoch.obs[i].sys == sys && e.epoch.obs[i].prn == prn && e.epoch.obs[i].band == band)
+            return &e.epoch.obs[i];
+    return nullptr;
+}
+
+void drop(TimedRawEpoch& e, int i)
+{
+    for (int k = i + 1; k < e.epoch.n; ++k)
+        e.epoch.obs[k - 1] = e.epoch.obs[k];
+    e.epoch.n--;
+}
+
+std::vector<gnss_raw::RawMeas> rowsOf(const BuiltEpoch& b, int band)
+{
+    std::vector<gnss_raw::RawMeas> out;
+    for (int i = 0; i < b.n; ++i)
+        if (b.meas[i].band == band)
+            out.push_back(b.meas[i]);
+    return out;
+}
+
+void expectSameRow(const gnss_raw::RawMeas& a, const gnss_raw::RawMeas& b)
+{
+    EXPECT_EQ(a.sys, b.sys);
+    EXPECT_EQ(a.prn, b.prn);
+    EXPECT_EQ(a.has_pr, b.has_pr);
+    EXPECT_EQ(a.has_rr, b.has_rr);
+    EXPECT_EQ(a.sigma_pr, b.sigma_pr);
+    EXPECT_EQ(a.sigma_rr, b.sigma_rr);
+    EXPECT_EQ(a.pr, b.pr);
+    EXPECT_EQ(a.rr, b.rr);
+    for (int k = 0; k < 3; ++k)
+    {
+        EXPECT_EQ(a.sat_pos[k], b.sat_pos[k]);
+        EXPECT_EQ(a.sat_vel[k], b.sat_vel[k]);
+    }
+}
+
+}  // namespace
+
+TEST(RawGnssRowBudget, TheL1BandsRowsAreThoseOfAReceiverWithNoL5Band)
+{
+    // 500 epochs, six ways, of a sky whose C/N0s wander and whose satellites come and
+    // go on either band, one of them under the mask and risen half way: the
+    // budget's stage builds, epoch by epoch, the L1-band rows a stage given
+    // the L1 band alone does, and fills to its budget wherever the L5 band
+    // has a row to fill with.
+    LowSat low;
+    ASSERT_TRUE(lowGps(44.0f, 150.0, low));
+    for (const bool lite : {false, true})
+        for (const int rows : {12, 16, 24})
+        {
+            SCOPED_TRACE(rows + (lite ? 1000 : 0));
+            std::mt19937 rng(7);
+            std::normal_distribution<float> walk(0.0f, 0.7f);
+            std::uniform_real_distribution<float> u(0.0f, 1.0f);
+            // each satellite's orbit solved every epoch: kept over a few
+            // seconds, as flown, an L5-band row could have it solved at
+            // another moment, a millimetre's difference. (The flown build's
+            // solves a few an epoch after a gap: AfterAGapTheL1Bands... below)
+            RawGnssMeasStage::Config cb = budgetCfg(12, rows, lite), c1 = budgetCfg(12, 0, lite);
+            cb.meas.sat_refresh_s = c1.meas.sat_refresh_s = 0.0;
+            RawGnssMeasStage both(cb), l1(c1);
+            float cn0[2][GNSS_SYS_COUNT][64];
+            for (auto& band : cn0)
+                for (auto& sys : band)
+                    for (float& c : sys)
+                        c = 32.0f + 14.0f * u(rng);
+            int filled = 0, short_l1 = 0, l5_only = 0, over = 0;
+            for (int k = 0; k < 500; ++k)
+            {
+                const double tow = kTow0 + 0.6 * k;
+                Sky s = sky(18, tow);
+                s.e.mcu_us = kT0 + 600000LL * k;
+                s.e.epoch.obs[s.e.epoch.n++] = low.obs;
+                addL5(s.e, 40.0f);
+                if (k == 0)
+                {
+                    addAll(both, s);
+                    addAll(l1, s);
+                    ASSERT_TRUE(both.addEphemeris(low.eph));
+                    ASSERT_TRUE(l1.addEphemeris(low.eph));
+                }
+                if (k == 250)
+                {
+                    ASSERT_TRUE(both.addEphemeris(low.risen));
+                    ASSERT_TRUE(l1.addEphemeris(low.risen));
+                }
+                // every third stretch the L1 band is nearly gone, as in a boost
+                const float lost_l1 = (k / 40) % 3 == 2 ? 0.7f : 0.1f;
+                for (int i = s.e.epoch.n - 1; i >= 0; --i)
+                {
+                    RawObs& o = s.e.epoch.obs[i];
+                    const bool on_l5 = o.band == gnss_raw::kBandL5;
+                    float& c = cn0[on_l5 ? 1 : 0][o.sys][o.prn];
+                    c = std::min(50.0f, std::max(20.0f, c + walk(rng)));
+                    o.cn0_dbhz = c;
+                    if (u(rng) < (on_l5 ? 0.2f : lost_l1))
+                        drop(s.e, i);
+                }
+                TimedRawEpoch alone = s.e;
+                for (int i = alone.epoch.n - 1; i >= 0; --i)
+                    if (alone.epoch.obs[i].band == gnss_raw::kBandL5)
+                        drop(alone, i);
+                BuiltEpoch b, a;
+                const uint32_t left0 = both.stats().l5_left_out;
+                const bool ok = both.offer(s.e, navAt(kRxLla), b), ok1 = l1.offer(alone, navAt(kRxLla), a);
+                if (!ok1)
+                    a.n = 0;
+                if (!ok)
+                    b.n = 0;
+                const auto got = rowsOf(b, gnss_raw::kBandL1), want = rowsOf(a, gnss_raw::kBandL1);
+                ASSERT_EQ(got.size(), want.size()) << "epoch " << k;
+                for (size_t i = 0; i < got.size(); ++i)
+                    expectSameRow(got[i], want[i]);
+                const auto fill = rowsOf(b, gnss_raw::kBandL5);
+                // one more in the epoch the low satellite is found risen: taken for one the build would drop
+                ASSERT_LE(b.n, rows + 1) << "epoch " << k;
+                over += b.n > rows ? 1 : 0;
+                if (both.stats().l5_left_out > left0 && k > 0 && !fill.empty())
+                    // left some out: the budget was reached (but for a pick tried again under the mask, and dropped)
+                    EXPECT_GE(b.n, rows - 2) << "epoch " << k;
+                filled += static_cast<int>(fill.size());
+                short_l1 += got.size() < 12 && !fill.empty() ? 1 : 0;
+                for (const gnss_raw::RawMeas& m : fill)
+                {
+                    // of a satellite built on the L1 band too, or with no L1-band row to build
+                    const RawObs* o1 = findBand(s.e, m.sys, m.prn, gnss_raw::kBandL1);
+                    l5_only += o1 == nullptr ? 1 : 0;
+                    bool built = false;
+                    for (const gnss_raw::RawMeas& g : got)
+                        built = built || (g.sys == m.sys && g.prn == m.prn);
+                    EXPECT_TRUE(built || o1 == nullptr || o1->cn0_dbhz < 25.0f) << "epoch " << k;
+                }
+                ASSERT_FALSE(HasFailure()) << "epoch " << k;
+            }
+            EXPECT_LE(over, 1);
+            EXPECT_GT(filled, 500);
+            EXPECT_GT(short_l1, 100);
+            EXPECT_GT(l5_only, 100);
+            EXPECT_GT(both.stats().l5_left_out, 100u);
+        }
+}
+
+TEST(RawGnssRowBudget, SatellitesLostOnTheL1BandComeFirstThenThePickedOnesSecondBand)
+{
+    // eight satellites on both bands, the L1 band of three of them gone: a
+    // budget of 9 takes the five L1-band rows, the three satellites' L5-band
+    // rows though they are the weakest, then the strongest second band
+    Sky s = sky(8);
+    ASSERT_EQ(s.e.epoch.n, 8);
+    addL5(s.e, 40.0f);
+    std::vector<std::pair<int, int>> id;
+    for (int i = 0; i < 8; ++i)
+        id.push_back({s.e.epoch.obs[i].sys, s.e.epoch.obs[i].prn});
+    for (int i = 0; i < 3; ++i)
+        findBand(s.e, id[i].first, id[i].second, gnss_raw::kBandL5)->cn0_dbhz = 28.0f;
+    findBand(s.e, id[6].first, id[6].second, gnss_raw::kBandL5)->cn0_dbhz = 45.0f;
+    for (int i = 2; i >= 0; --i)
+        drop(s.e, i);
+    RawGnssMeasStage st(budgetCfg(12, 9));
+    addAll(st, s);
+    BuiltEpoch b;
+    ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+    EXPECT_EQ(b.n, 9);
+    EXPECT_EQ(rowsOf(b, gnss_raw::kBandL1).size(), 5u);
+    std::set<std::pair<int, int>> l5;
+    for (const gnss_raw::RawMeas& m : rowsOf(b, gnss_raw::kBandL5))
+        l5.insert({m.sys, m.prn});
+    EXPECT_EQ(l5, (std::set<std::pair<int, int>>{id[0], id[1], id[2], id[6]}));
+    EXPECT_EQ(st.stats().l5_rows, 4u);
+    EXPECT_EQ(st.stats().l5_left_out, 4u);   // the other four picked satellites' second band
+    EXPECT_EQ(st.stats().capped_out, 0u);    // and no satellite left out
+}
+
+TEST(RawGnssRowBudget, AFullL1BandLeavesTheL5BandNoRow)
+{
+    // more satellites on the L1 band than the cap, the L5 band's rows the
+    // stronger, those of the satellites the cap leaves out (the last eight:
+    // a tie goes to the lower system, then the lower PRN) the strongest of
+    // all: none of them takes a place, and none is in the build of a
+    // satellite the cap left out
+    Sky s = sky(20);
+    ASSERT_EQ(s.e.epoch.n, 20);
+    addL5(s.e, 46.0f);
+    for (int i = 32; i < 40; ++i)
+        s.e.epoch.obs[i].cn0_dbhz = 52.0f;
+    for (const int rows : {12, 14})
+    {
+        RawGnssMeasStage st(budgetCfg(12, rows));
+        addAll(st, s);
+        BuiltEpoch b;
+        ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+        EXPECT_EQ(b.n, rows);
+        const auto l1 = rowsOf(b, gnss_raw::kBandL1), l5 = rowsOf(b, gnss_raw::kBandL5);
+        EXPECT_EQ(l1.size(), 12u);
+        EXPECT_EQ(l5.size(), static_cast<size_t>(rows - 12));
+        for (const gnss_raw::RawMeas& m : l5)
+        {
+            bool picked = false;
+            for (const gnss_raw::RawMeas& o : l1)
+                picked = picked || (o.sys == m.sys && o.prn == m.prn);
+            EXPECT_TRUE(picked);
+        }
+        EXPECT_EQ(st.stats().capped_out, 8u);
+        EXPECT_EQ(st.stats().tracked, 20);
+    }
+}
+
+TEST(RawGnssRowBudget, APlaceIsNotForARowWithNothingToFuse)
+{
+    // Ten L1-band rows and four places. The strongest L5-band row has lost
+    // its Doppler (its pair's other half slipped) and has at most its own
+    // code; the next one's code was moved onto the L1 band's (CodeBridge.h);
+    // the third has a Doppler; the rest have one under the Doppler's C/N0
+    // floor. The second and the third go in, and none is counted left out.
+    Sky s = sky(10);
+    ASSERT_EQ(s.e.epoch.n, 10);
+    addL5(s.e, 40.0f);
+    RawObs* o = s.e.epoch.obs + 10;
+    o[0].cn0_dbhz = 50.0f;
+    o[0].has_rate = false;
+    o[2].cn0_dbhz = 49.0f;
+    o[2].has_rate = false;
+    o[2].pr_l1 = true;
+    o[5].cn0_dbhz = 48.0f;
+    RawGnssMeasStage::Config c = budgetCfg(12, 14);
+    for (auto& sig : c.meas.sig_l5)
+        sig.cn0_min_rr = 45.0f;
+    RawGnssMeasStage st(c);
+    addAll(st, s);
+    BuiltEpoch b;
+    ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+    EXPECT_EQ(rowsOf(b, gnss_raw::kBandL1).size(), 10u);
+    std::set<std::pair<int, int>> l5;
+    for (const gnss_raw::RawMeas& m : rowsOf(b, gnss_raw::kBandL5))
+        l5.insert({m.sys, m.prn});
+    EXPECT_EQ(l5, (std::set<std::pair<int, int>>{{o[2].sys, o[2].prn}, {o[5].sys, o[5].prn}}));
+    EXPECT_EQ(st.stats().l5_rows, 2u);
+    EXPECT_EQ(st.stats().l5_left_out, 0u);
+}
+
+TEST(RawGnssRowBudget, AfterAGapTheL1BandsOrbitsAreSolvedFirst)
+{
+    // the flown build: orbits kept 5 s, four solved an epoch once the filter
+    // has its clock. Six seconds with no sky, then four GPS satellites back
+    // on the L5 band alone beside eight others on the L1 band: the solves go
+    // to the L1 band's, epoch by epoch as with no L5 band.
+    RawGnssMeasStage both(budgetCfg(12, 12, true)), l1(budgetCfg(12, 0, true));
+    gnss_raw::ShadowNav nav = navAt(kRxLla);
+    nav.clock = 1;
+    for (int k = 0; k < 40; ++k)
+    {
+        const bool back = k >= 20;
+        const double tow = kTow0 + 0.1 * k + (back ? 6.0 : 0.0);
+        Sky s = sky(40, tow);
+        int gps = 0, other = 0;
+        for (int i = 0; i < s.e.epoch.n;)
+        {
+            const bool g = s.e.epoch.obs[i].sys == GNSS_SYS_GPS;
+            if (++(g ? gps : other) > (g ? 4 : 8))
+                drop(s.e, i);
+            else
+                ++i;
+        }
+        ASSERT_EQ(s.e.epoch.n, 12);
+        s.e.mcu_us = kT0 + static_cast<int64_t>(std::llround((tow - kTow0) * 1.0e6));
+        if (k == 0)
+        {
+            addAll(both, s);
+            addAll(l1, s);
+        }
+        TimedRawEpoch alone = s.e;
+        if (back)
+            for (int i = 11; i >= 0; --i)
+                if (s.e.epoch.obs[i].sys == GNSS_SYS_GPS)
+                {
+                    s.e.epoch.obs[i].band = gnss_raw::kBandL5;
+                    s.e.epoch.obs[i].cn0_dbhz = 45.0f;
+                    drop(alone, i);
+                }
+        BuiltEpoch b, a;
+        ASSERT_TRUE(both.offer(s.e, nav, b));
+        ASSERT_TRUE(l1.offer(alone, nav, a));
+        const auto got = rowsOf(b, gnss_raw::kBandL1);
+        ASSERT_EQ(got.size(), static_cast<size_t>(a.n)) << "epoch " << k;
+        for (int i = 0; i < a.n; ++i)
+        {
+            EXPECT_EQ(got[i].sys, a.meas[i].sys);
+            EXPECT_EQ(got[i].prn, a.meas[i].prn);
+        }
+        if (k == 20)
+            EXPECT_EQ(got.size(), 4u);      // held to four solves, or the test shows nothing
+        if (k == 39)
+            EXPECT_EQ(b.n, 12);
+    }
+}
+
+TEST(RawGnssRowBudget, TheDelayBetweenTheBandsIsNotTakenFromTwoOrThreeSatellites)
+{
+    // Own-band L5 codes (enableL5Ranges) 30 m behind the L1 band's, one
+    // satellite's 14 m further off. Two or three pairs fit beside ten or nine
+    // L1-band rows: the middle of two would be 7 m wrong and let the bad one
+    // through, so no epoch adds to the delay and no such code is fused. With
+    // four pairs beside eight rows it is measured, and the bad one refused.
+    const double kDelay = 30.0;
+    for (const int n_l1 : {10, 9, 8})
+    {
+        SCOPED_TRACE(n_l1);
+        RawGnssMeasStage::Config c = budgetCfg(12, 12);
+        gnss_raw::enableL5Ranges(c.meas.sig_l5);
+        c.meas.own_code_without_iono = true;
+        RawGnssMeasStage st(c);
+        int fused = 0;
+        double worst = 0.0;
+        for (int k = 0; k < 120; ++k)
+        {
+            Sky s = sky(40, kTow0 + 0.1 * k);
+            int gps = 0;
+            for (int i = 0; i < s.e.epoch.n;)
+            {
+                gps += s.e.epoch.obs[i].sys == GNSS_SYS_GPS ? 1 : 0;
+                if (i >= n_l1)
+                    drop(s.e, i);
+                else
+                    ++i;
+            }
+            ASSERT_GE(gps, 4);
+            s.e.mcu_us = kT0 + 100000LL * k;
+            if (k == 0)
+                addAll(st, s);
+            for (int i = 0; i < 4; ++i)
+            {
+                RawObs o = s.e.epoch.obs[i];
+                ASSERT_EQ(o.sys, GNSS_SYS_GPS);
+                o.band = gnss_raw::kBandL5;
+                o.pr_m += kDelay + (i == 0 ? 14.0 : 0.0);
+                s.e.epoch.obs[s.e.epoch.n++] = o;
+            }
+            BuiltEpoch b;
+            ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+            ASSERT_EQ(rowsOf(b, gnss_raw::kBandL1).size(), static_cast<size_t>(n_l1));
+            for (const gnss_raw::RawMeas& m : rowsOf(b, gnss_raw::kBandL5))
+                for (const gnss_raw::RawMeas& g : rowsOf(b, gnss_raw::kBandL1))
+                    if (m.has_pr && m.sys == g.sys && m.prn == g.prn)
+                    {
+                        fused++;
+                        worst = std::max(worst, std::fabs(m.pr - g.pr));
+                    }
+        }
+        if (n_l1 > 8)
+            EXPECT_EQ(fused, 0);
+        else
+            EXPECT_GT(fused, 100);
+        EXPECT_LT(worst, 1.0);
+    }
+}
+
+TEST(RawGnssRowBudget, WhatItChangesBesideTheRowsIsItsOwn)
+{
+    // the order of the orbits' solves and the L5 codes' rules go with a
+    // budget, and with nothing else: every other image keeps its own
+    for (const auto& caps : {std::pair<int, int>{12, 12}, {12, 0}, {0, 12}, {0, 0}})
+    {
+        SCOPED_TRACE(caps.first * 100 + caps.second);
+        const bool on = caps.first > 0 && caps.second > 0;
+        const RawGnssMeasStage st(budgetCfg(caps.first, caps.second, true));
+        EXPECT_EQ(st.builder().config().lite_l1_first, on);
+        EXPECT_EQ(st.l5Bias().config().min_pairs, on ? 4 : 2);
+        EXPECT_EQ(st.l5Bias().config().alone, !on);
+    }
+}
+
+TEST(RawGnssRowBudget, WithoutOneTheOrbitsAreSolvedInTheCapsOrderWhateverTheBand)
+{
+    // The sky of AfterAGapTheL1BandsOrbitsAreSolvedFirst with no budget, every
+    // other image's: after the gap the four solves of the first epoch go to
+    // the GPS satellites, though those are back on the L5 band alone.
+    RawGnssMeasStage st(budgetCfg(12, 0, true));
+    gnss_raw::ShadowNav nav = navAt(kRxLla);
+    nav.clock = 1;
+    for (int k = 0; k <= 20; ++k)
+    {
+        const bool back = k == 20;
+        const double tow = kTow0 + 0.1 * k + (back ? 6.0 : 0.0);
+        Sky s = sky(40, tow);
+        int gps = 0, other = 0;
+        for (int i = 0; i < s.e.epoch.n;)
+        {
+            const bool g = s.e.epoch.obs[i].sys == GNSS_SYS_GPS;
+            if (++(g ? gps : other) > (g ? 4 : 8))
+            {
+                drop(s.e, i);
+                continue;
+            }
+            if (g && back)
+                s.e.epoch.obs[i].band = gnss_raw::kBandL5;
+            ++i;
+        }
+        ASSERT_EQ(s.e.epoch.n, 12);
+        s.e.mcu_us = kT0 + static_cast<int64_t>(std::llround((tow - kTow0) * 1.0e6));
+        if (k == 0)
+            addAll(st, s);
+        BuiltEpoch b;
+        ASSERT_TRUE(st.offer(s.e, nav, b));
+        if (back)
+        {
+            EXPECT_EQ(b.n, 4);
+            EXPECT_EQ(rowsOf(b, gnss_raw::kBandL5).size(), 4u);
+            EXPECT_EQ(count(b, GNSS_SYS_GPS), 4);
+        }
+    }
+}
+
+TEST(RawGnssRowBudget, AnL5BandRowKeepsItsPlaceWithinThreeDbAndTheOneLeftOutIsCounted)
+{
+    // eleven satellites on the L1 band and two on the L5 band alone, for one
+    // place: the stronger has it, holds it against one 2 dB better, and gives
+    // it to one 4 dB better. The satellite left out is one the cap left out.
+    RawGnssMeasStage st(budgetCfg(12, 12));
+    const float cn0[3][2] = {{40.0f, 38.0f}, {39.0f, 41.0f}, {39.0f, 43.0f}};
+    const int in[3] = {0, 0, 1};
+    for (int k = 0; k < 3; ++k)
+    {
+        Sky s = sky(13, kTow0 + 0.1 * k);
+        ASSERT_EQ(s.e.epoch.n, 13);
+        s.e.mcu_us = kT0 + 100000LL * k;
+        if (k == 0)
+            addAll(st, s);
+        RawObs* o = s.e.epoch.obs;
+        for (int i = 0; i < 2; ++i)
+        {
+            o[i].band = gnss_raw::kBandL5;
+            o[i].cn0_dbhz = cn0[k][i];
+        }
+        BuiltEpoch b;
+        ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+        EXPECT_EQ(rowsOf(b, gnss_raw::kBandL1).size(), 11u) << "epoch " << k;
+        const auto l5 = rowsOf(b, gnss_raw::kBandL5);
+        ASSERT_EQ(l5.size(), 1u) << "epoch " << k;
+        EXPECT_EQ(l5[0].sys, o[in[k]].sys) << "epoch " << k;
+        EXPECT_EQ(l5[0].prn, o[in[k]].prn) << "epoch " << k;
+        EXPECT_EQ(st.stats().capped_out, static_cast<uint32_t>(k + 1));
+        EXPECT_EQ(st.stats().l5_left_out, static_cast<uint32_t>(k + 1));
+    }
+}
+
+TEST(RawGnssRowBudget, ASatelliteKnownUnderTheMaskTakesNoRowOfTheBudget)
+{
+    // Eleven satellites on both bands and one under the elevation mask on
+    // both, its L5-band row the strongest. The first epoch finds it there: it
+    // is picked, the build drops it, its place stands empty. From the next on
+    // the L1 band still picks it, there being room, but it counts for no row,
+    // and the place goes to another satellite's L5-band row, not to its own.
+    LowSat low;
+    ASSERT_TRUE(lowGps(45.0f, 20.0, low));
+    RawGnssMeasStage st(budgetCfg(12, 12));
+    for (int k = 0; k < 20; ++k)
+    {
+        Sky s = sky(11, kTow0 + 0.1 * k);
+        ASSERT_EQ(s.e.epoch.n, 11);
+        s.e.mcu_us = kT0 + 100000LL * k;
+        s.e.epoch.obs[s.e.epoch.n++] = low.obs;
+        addL5(s.e, 40.0f);
+        findBand(s.e, GNSS_SYS_GPS, low.obs.prn, gnss_raw::kBandL5)->cn0_dbhz = 50.0f;
+        if (k == 0)
+        {
+            addAll(st, s);
+            ASSERT_TRUE(st.addEphemeris(low.eph));
+        }
+        BuiltEpoch b;
+        ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+        EXPECT_EQ(rowsOf(b, gnss_raw::kBandL1).size(), 11u) << "epoch " << k;
+        EXPECT_EQ(rowsOf(b, gnss_raw::kBandL5).size(), k == 0 ? 0u : 1u) << "epoch " << k;
+    }
+}
+
+TEST(RawGnssRowBudget, AnL5BandRowWaitingForItsOrbitHoldsNoPlaceOnTheL1Band)
+{
+    // The flown build after a gap: eleven satellites on the L1 band and W on
+    // the L5 band alone, every orbit stale, W's the last to be solved. In the
+    // next epoch W is back on the L1 band beside N, new and 2 dB stronger, for
+    // the twelfth place. W had none there, so it has no 3 dB for it: N's.
+    RawGnssMeasStage st(budgetCfg(12, 12, true));
+    gnss_raw::ShadowNav nav = navAt(kRxLla);
+    nav.clock = 1;
+    std::pair<int, int> w{0, 0}, n{0, 0};
+    for (int k = 0; k < 30; ++k)
+    {
+        const double tow = kTow0 + 0.1 * k + (k >= 20 ? 6.0 : 0.0);
+        Sky s = sky(40, tow);
+        s.e.mcu_us = kT0 + static_cast<int64_t>(std::llround((tow - kTow0) * 1.0e6));
+        int gps = 0, other = 0;
+        for (int i = 0; i < s.e.epoch.n;)
+        {
+            RawObs& o = s.e.epoch.obs[i];
+            const bool g = o.sys == GNSS_SYS_GPS;
+            const int m = ++(g ? gps : other);
+            if (m > (g ? 4 : 9) || (!g && m == 9 && k <= 20))
+            {
+                if (!g && m == 9)
+                    n = {o.sys, o.prn};          // not there yet
+                drop(s.e, i);
+                continue;
+            }
+            o.cn0_dbhz = 46.0f;
+            if (!g && m == 8)
+            {
+                w = {o.sys, o.prn};
+                o.band = k <= 20 ? gnss_raw::kBandL5 : gnss_raw::kBandL1;
+                o.cn0_dbhz = 40.0f;
+            }
+            if (!g && m == 9)
+                o.cn0_dbhz = 42.0f;
+            ++i;
+        }
+        ASSERT_EQ(s.e.epoch.n, k <= 20 ? 12 : 13);
+        if (k == 0)
+            addAll(st, s);
+        BuiltEpoch b;
+        ASSERT_TRUE(st.offer(s.e, nav, b));
+        const auto in = sats(b);
+        if (k == 19)
+            EXPECT_EQ(in.count(w), 1u);
+        if (k == 20)
+        {
+            EXPECT_EQ(b.n, 4);                   // held to four solves, and W's not among them,
+            EXPECT_EQ(in.count(w), 0u);          //   or the test shows nothing
+        }
+        if (k > 20)
+            EXPECT_EQ(in.count(w), 0u) << "epoch " << k;
+        if (k == 29)
+        {
+            EXPECT_EQ(b.n, 12);
+            EXPECT_EQ(in.count(n), 1u);
+        }
+    }
+}
+
+TEST(RawGnssRowBudget, WithoutOneAPickBringsBothItsBands)
+{
+    // row_cap 0, every other image's: the cap counts satellites, and each
+    // comes with every row it has, as before the budget
+    Sky s = sky(20);
+    addL5(s.e, 30.0f);
+    RawGnssMeasStage st(budgetCfg(12, 0));
+    addAll(st, s);
+    BuiltEpoch b;
+    ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+    EXPECT_EQ(b.n, 24);
+    EXPECT_EQ(sats(b).size(), 12u);
+    EXPECT_EQ(st.stats().l5_rows, 0u);
+    EXPECT_EQ(st.stats().l5_left_out, 0u);
+}
+
+TEST(RawGnssRowBudget, ASatelliteUnderTheMaskOnTheL5BandAloneIsTriedOnceIn10s)
+{
+    // Lost on the L1 band and under the elevation mask: its L5-band row is
+    // picked, the build drops it, and the place goes to another from the next
+    // epoch on until it is tried again.
+    LowSat low;
+    ASSERT_TRUE(lowGps(50.0f, 20.0, low));
+    RawGnssMeasStage st(budgetCfg(12, 12));
+    int short_epochs = 0;
+    for (int k = 0; k <= 210; ++k)
+    {
+        Sky s = sky(11, kTow0 + k / 10.0);
+        ASSERT_EQ(s.e.epoch.n, 11);
+        s.e.mcu_us = kT0 + 100000LL * k;
+        addL5(s.e, 40.0f);
+        RawObs o = low.obs;
+        o.band = gnss_raw::kBandL5;
+        s.e.epoch.obs[s.e.epoch.n++] = o;
+        if (k == 0)
+        {
+            addAll(st, s);
+            ASSERT_TRUE(st.addEphemeris(low.eph));
+        }
+        BuiltEpoch b;
+        ASSERT_TRUE(st.offer(s.e, navAt(kRxLla), b));
+        EXPECT_EQ(rowsOf(b, gnss_raw::kBandL1).size(), 11u) << "epoch " << k;
+        EXPECT_EQ(b.n, k % 100 == 0 ? 11 : 12) << "epoch " << k;
+        short_epochs += b.n == 11 ? 1 : 0;
+    }
+    EXPECT_EQ(short_epochs, 3);
 }
 
 // ------------------------------------------------------- addEphemeris refuses

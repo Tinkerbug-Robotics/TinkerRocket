@@ -250,7 +250,9 @@ endforeach()
 # Bench (the mosaic-only image's CPU ladder, P1): the raw-GNSS filter's fused
 # grid in ms of GPS time (TR_BENCH_RAW_FUSE_MS: 100 is the profile's 10 Hz,
 # 200 its 5 Hz), the satellites it builds an epoch at most
-# (TR_BENCH_RAW_SAT_CAP: 16 is the profile's), and the boost screen's
+# (TR_BENCH_RAW_SAT_CAP: 16 is the profile's, 12 the Tinker-Beetle V3's), the
+# rows it builds in all with the L1 band's first (TR_BENCH_RAW_ROW_CAP: 0, no
+# budget, is the profile's, 12 the Beetle V3's), and the boost screen's
 # threshold in g (TR_BENCH_BOOST_SCREEN_G: 0 screens every epoch, its worst
 # cost), and the Doppler change check (TR_BENCH_DV_CHECK: 1 observes, 2 acts,
 # at Grid B's recommended settings; exp/v9-dvcheck), and the cheaper epoch
@@ -273,8 +275,8 @@ endforeach()
 # sets the filter's start (main.cpp startRawShadow) and marks the image
 # -bench. Never set for flight.
 #
-# These and TR_RAW_GNSS_IRAM below act only where the raw-GNSS filter
-# navigates on a P4 (main.cpp's TR_RAW_NAV_P4): the mosaic-G5 image, the
+# These and TR_RAW_GNSS_IRAM below act only where the raw-GNSS filter is the
+# one navigation filter (main.cpp's TR_RAW_NAV_P4): the mosaic-G5 image, the
 # V10's gnss-sdr-dev image (-DTR_GNSS_SDR=1, below), where TR_BENCH_RAW_DOP_AVG
 # turns the board's Doppler means on or off and the fused grid is any whole
 # number of its 10 ms epochs, and the PX1105R image (-DTR_GNSS_PX1105R=1,
@@ -284,6 +286,18 @@ endforeach()
 # _tr_p4_rawnav adds the PX1105R image and the one image (-DTR_GNSS_AUTO_RAW=1,
 # which compiles every TR_RAW_NAV_P4 path: the rig's restored-flight, panic and
 # start-fail checks run on it).
+#
+# The Tinker-Beetle V3 is the PX1105R image by its board alone: U5 is a SkyTraq
+# PX100 on this processor's UART (board_m2.h), so its driver and filter, through
+# the PX1105R block below. Set here, before the first line that asks which
+# image this is, so its bench ladder (#1966) builds too. Not a choice an M2
+# build makes: config.h refuses one without the driver.
+if(TR_BOARD_M2)
+    if(TR_GNSS_MOSAIC OR TR_GNSS_SDR OR TR_GNSS_AUTO OR TR_GNSS_AUTO_RAW OR (DEFINED TR_GNSS_PX1105R AND NOT TR_GNSS_PX1105R))
+        message(FATAL_ERROR "-DTR_BOARD_M2=1 carries a PX100 soldered on: its build is the PX1105R image, with no other GNSS switch")
+    endif()
+    set(TR_GNSS_PX1105R ON)
+endif()
 if(TR_GNSS_MOSAIC AND (NOT DEFINED TR_RAW_GNSS_SHADOW OR TR_RAW_GNSS_SHADOW))
     set(_tr_mosaic_rawnav ON)
 elseif(TR_GNSS_SDR)
@@ -298,14 +312,14 @@ else()
 endif()
 set(_tr_mosaic_rawnav_hooks TR_BENCH_RAW_START_FAIL TR_BENCH_RESTORE_SIM TR_BENCH_PANIC_AT_S
     TR_BENCH_PANIC_FILTER_AT_S TR_BENCH_RAW_STOP_AT_S)
-foreach(_v TR_BENCH_RAW_FUSE_MS TR_BENCH_RAW_SAT_CAP TR_BENCH_BOOST_SCREEN_G TR_BENCH_DV_CHECK TR_BENCH_RAW_BUILD_LITE
+foreach(_v TR_BENCH_RAW_FUSE_MS TR_BENCH_RAW_SAT_CAP TR_BENCH_RAW_ROW_CAP TR_BENCH_BOOST_SCREEN_G TR_BENCH_DV_CHECK TR_BENCH_RAW_BUILD_LITE
         TR_BENCH_RAW_SHARE_LOS TR_BENCH_RAW_DOP_AVG TR_RAW_GNSS_IRAM TR_BENCH_RAW_CAP_MAX TR_BENCH_RAW_CAP_PAD
         TR_BENCH_RAW_SLICE_US TR_BENCH_RAW_TROPO_RATE ${_tr_mosaic_rawnav_hooks})
     if(DEFINED ${_v} AND NOT _tr_p4_rawnav)
-        message(FATAL_ERROR "${_v} is for the raw-GNSS navigation filter of the mosaic-only image (-DTR_GNSS_MOSAIC=1 on a V8 or V9), the V10's gnss-sdr-dev image (-DTR_GNSS_SDR=1), the PX1105R image (-DTR_GNSS_PX1105R=1 on a V9 or V10) or the one image (-DTR_GNSS_AUTO_RAW=1): this build would ignore it. A build dir keeps every -D value: use a fresh one.")
+        message(FATAL_ERROR "${_v} is for the raw-GNSS navigation filter of the mosaic-only image (-DTR_GNSS_MOSAIC=1 on a V8 or V9), the V10's gnss-sdr-dev image (-DTR_GNSS_SDR=1), the PX1105R image (-DTR_GNSS_PX1105R=1 on a V9 or V10, or the Tinker-Beetle V3's -DTR_BOARD_M2=1) or the one image (-DTR_GNSS_AUTO_RAW=1): this build would ignore it. A build dir keeps every -D value: use a fresh one.")
     endif()
 endforeach()
-foreach(_v TR_BENCH_RAW_FUSE_MS TR_BENCH_RAW_SAT_CAP TR_BENCH_BOOST_SCREEN_G TR_BENCH_DV_CHECK TR_BENCH_RAW_BUILD_LITE
+foreach(_v TR_BENCH_RAW_FUSE_MS TR_BENCH_RAW_SAT_CAP TR_BENCH_RAW_ROW_CAP TR_BENCH_BOOST_SCREEN_G TR_BENCH_DV_CHECK TR_BENCH_RAW_BUILD_LITE
         TR_BENCH_RAW_SHARE_LOS TR_BENCH_RAW_DOP_AVG TR_BENCH_RAW_CAP_MAX TR_BENCH_RAW_CAP_PAD TR_BENCH_RAW_SLICE_US
         TR_BENCH_RAW_TROPO_RATE)
     if(DEFINED ${_v})
@@ -337,6 +351,9 @@ endforeach()
 # -DTR_RAW_GNSS_IRAM=1 on the mosaic-only image, to measure what the P4's
 # PSRAM-and-flash fetches cost it. main/CMakeLists.txt places the fragment.
 if(DEFINED TR_RAW_GNSS_IRAM)
+    if(TR_BOARD_M2)
+        message(FATAL_ERROR "TR_RAW_GNSS_IRAM=${TR_RAW_GNSS_IRAM}: the Tinker-Beetle V3's image has the raw-GNSS filter in internal RAM whatever this says (main/CMakeLists.txt): this build would ignore it. A build dir keeps every -D value: use a fresh one.")
+    endif()
     add_compile_definitions(TR_RAW_GNSS_IRAM=${TR_RAW_GNSS_IRAM})
     message(STATUS "TR_RAW_GNSS_IRAM=${TR_RAW_GNSS_IRAM} -- the raw-GNSS filter in internal RAM (bench)")
 endif()
@@ -545,13 +562,7 @@ if(TR_BOARD_M2)
     # main/CMakeLists.txt asserts the result after resolution.
     set(IDF_TARGET "esp32s3" CACHE STRING "M2 flight computer is an ESP32-S3" FORCE)
     message(STATUS "flight_computer: sdkconfig overlay sdkconfig.defaults.m2 (ESP32-S3 target, PSRAM on)")
-    # U5 is a SkyTraq PX100 on this processor's UART (board_m2.h): the PX1105R
-    # image's driver and filter, through the block below. Not a choice an M2
-    # build makes: config.h refuses one without the driver.
-    if(TR_GNSS_MOSAIC OR TR_GNSS_SDR OR TR_GNSS_AUTO OR TR_GNSS_AUTO_RAW OR (DEFINED TR_GNSS_PX1105R AND NOT TR_GNSS_PX1105R))
-        message(FATAL_ERROR "-DTR_BOARD_M2=1 carries a PX100 soldered on: its build is the PX1105R image, with no other GNSS switch")
-    endif()
-    set(TR_GNSS_PX1105R ON)
+    # its receiver, a PX100: TR_GNSS_PX1105R, set with the bench switches above
     # U3 is an MMC5983MA on the sensor SPI bus, driven by the collector's own
     # MMC5983MA path: no I2C magnetometer driver (config.h refuses one).
 elseif(TR_BOARD_V10)

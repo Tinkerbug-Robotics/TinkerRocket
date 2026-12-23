@@ -1071,6 +1071,18 @@ void GpsInsEKF::refreshGravity() {
     Fs_[5][2] = +2.0f*g_mps2_/EARTH_RADIUS;
 }
 
+// Of a gain K (15 x M) the accelerometer bias's rows (9-11) keep only their
+// part along `axis`, a body-frame unit vector (setLevelBiasHold).  Before the
+// Joseph form, which is exact for any gain: the bias across the axis keeps its
+// estimate and its variance.
+template <int M>
+static void accelBiasGainAlong(float (&K)[15][M], const float axis[3]) {
+    for (int j = 0; j < M; j++) {
+        const float d = axis[0]*K[9][j] + axis[1]*K[10][j] + axis[2]*K[11][j];
+        for (int a = 0; a < 3; a++) K[9 + a][j] = axis[a] * d;
+    }
+}
+
 void GpsInsEKF::accelMeasUpdate(const float aMeas[3]) {
     // Compute gravity in body frame from current quaternion.  #1530: the SAME
     // gravity the propagation uses.  Levelling against a different constant
@@ -1146,6 +1158,14 @@ void GpsInsEKF::accelMeasUpdate(const float aMeas[3]) {
         for (int j = 0; j < 3; j++) {
             K[12][j] = 0.0f; K[13][j] = 0.0f; K[14][j] = 0.0f;
         }
+    }
+
+    // The levelling leaves the accelerometer bias across the vertical as it
+    // is: at rest that part comes with the tilt as one sum, and what seems to
+    // part them is the rocket's rocking, not gravity (see setLevelBiasHold).
+    if (levelBiasHold_) {
+        const float down[3] = {T_NED2B[0][2], T_NED2B[1][2], T_NED2B[2][2]};
+        accelBiasGainAlong(K, down);
     }
 
     // State correction: xk = K * y
@@ -1590,6 +1610,18 @@ void GpsInsEKF::measUpdate(double pMeas_D_rrm[3], float vMeas_NED_mps[3]) {
             K[7][j] *= cos4p;
             K[8][j] *= cos4p;
         }
+    }
+
+    // On the pad a still fix says of the tilt and the accelerometer bias
+    // across the vertical what the levelling does, their sum, and with the
+    // attitude rows gated above all of it would go to the bias: held there
+    // too, by the same rule (see setLevelBiasHold).  In flight the bias is
+    // GNSS's to learn, as before.
+    if (levelBiasHold_ && onPad_) {
+        float T_NED2B[3][3];
+        Quat2DCM(T_NED2B, quat_BL_);
+        const float down[3] = {T_NED2B[0][2], T_NED2B[1][2], T_NED2B[2][2]};
+        accelBiasGainAlong(K, down);
     }
 
     // #1579: while the GNSS vertical is held out (GnssAscentGate) the vertical
