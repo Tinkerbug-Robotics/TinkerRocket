@@ -325,9 +325,10 @@ public class DeviceSession(
     public val contTestPendingUntil: StateFlow<Map<Int, Long>> = _contTestPendingUntil.asStateFlow()
 
     /**
-     * The last pyro-test refusal (0xCE) the out computer sent, stamped on
-     * arrival so two refusals of one channel are still two events (iOS
-     * `pyroTestRefusal`). The test-fire screen aborts on a cmd-36 one.
+     * The last test fire (cmd 36) the board refused (0xCE), or this app's own
+     * queue dropped, stamped so that two refusals of one channel are still two
+     * events (iOS `pyroTestRefusal`). The test-fire screen aborts on it. Not a
+     * refused continuity test: one right behind a fire's would hide it here.
      */
     private val _pyroTestRefusal = MutableStateFlow<PyroTestRefusal?>(null)
     public val pyroTestRefusal: StateFlow<PyroTestRefusal?> = _pyroTestRefusal.asStateFlow()
@@ -1190,16 +1191,7 @@ public class DeviceSession(
                 }
             is FileOpsMessage.RocketStorage -> _rocketStorage.value = msg.stats
             is FileOpsMessage.BsStorage -> _bsStorage.value = msg.stats
-            is FileOpsMessage.PyroRefusal -> {
-                // Refused: no reading is coming back, so close the
-                // TESTING window instead of letting the spinner run out its
-                // 2.5 s implying a round trip happened.  A cmd-36 refusal is
-                // for the test-fire screen, which aborts on it.
-                if (msg.cmd == 35) {
-                    _contTestPendingUntil.value = _contTestPendingUntil.value - msg.channel
-                }
-                _pyroTestRefusal.value = PyroTestRefusal(msg.cmd, msg.channel, msg.reason, clock())
-            }
+            is FileOpsMessage.PyroRefusal -> foldPyroRefusal(msg.cmd, msg.channel, msg.reason)
             is FileOpsMessage.Ota -> _otaStatus.value = msg.status
             is FileOpsMessage.FileList -> {
                 _files.value = msg.page.files
@@ -2025,6 +2017,7 @@ public class DeviceSession(
      * way while [pyroPathBlock] says that it would wait there.
      */
     public fun sendPyroContTest(channel: Int) {
+        val askedMs = clock()
         sessionScope.launch {
             val frame = if (isBaseStation) {
                 val rid = _focusRocketId.value ?: return@launch
@@ -2038,7 +2031,34 @@ public class DeviceSession(
             else CONT_TEST_PENDING_WINDOW_MS
             _contTestPendingUntil.value = _contTestPendingUntil.value +
                 (channel to clock() + window)
-            writeCommand(frame)
+            writePyroCommand(frame, 35, channel, askedMs)
+        }
+    }
+
+    /**
+     * Send a pyro command, unless it had to wait for the link.  Every write
+     * takes its turn there, for up to 10 s behind one that hangs, and the board
+     * would take a late one for fresh.  So the clock and [pyroPathBlock] are
+     * asked when the turn comes.  A command dropped then counts as refused, with
+     * the board's own reason for one that waited too long.
+     */
+    private suspend fun writePyroCommand(frame: ByteArray, cmd: Int, channel: Int, askedMs: Long) {
+        val written = runCatching {
+            transport.writeIf(TrCharacteristic.COMMAND, frame, withResponse = true) {
+                clock() - askedMs in 0..PYRO_WRITE_MAX_WAIT_MS && pyroPathBlock() == null
+            }
+        }
+        if (written.getOrNull() == false) foldPyroRefusal(cmd, channel, PYRO_REFUSED_TOO_OLD)
+    }
+
+    private fun foldPyroRefusal(cmd: Int, channel: Int, reason: Int) {
+        if (cmd == 35) {
+            // No reading is coming back, so close the TESTING window instead of
+            // letting the spinner run out its 2.5 s implying a round trip
+            // happened.
+            _contTestPendingUntil.value = _contTestPendingUntil.value - channel
+        } else {
+            _pyroTestRefusal.value = PyroTestRefusal(cmd, channel, reason, clock())
         }
     }
 
@@ -2084,16 +2104,16 @@ public class DeviceSession(
      * and it checks [pyroCommandPathReady] first.
      */
     public fun sendPyroFire(channel: Int) {
+        val askedMs = clock()
         sessionScope.launch {
             val frame = if (isBaseStation) {
                 val rid = _focusRocketId.value ?: return@launch
                 if (isDuplicateIdSuspected(rid)) return@launch
                 Commands.relayToRocket(rid, Commands.pyroFire(channel))
             } else {
-                if (pyroPathBlock() != null) return@launch
                 Commands.pyroFire(channel)
             }
-            writeCommand(frame)
+            writePyroCommand(frame, 36, channel, askedMs)
         }
     }
 
@@ -2593,6 +2613,10 @@ public class DeviceSession(
          *  next downlink frames (#1650). */
         public const val CONT_TEST_PENDING_WINDOW_RELAY_MS: Long = 8_000
 
+        /** A pyro command whose turn at the link comes later than this is
+         *  dropped: the board's own limit (PyroTestAgePolicy.h kMaxAgeMs). */
+        public const val PYRO_WRITE_MAX_WAIT_MS: Long = 2_000
+
         /** iOS asyncAfter(0.5) between the cmd-2 write and the explicit read. */
         public const val FILE_LIST_READ_DELAY_MS: Long = 500
 
@@ -2662,9 +2686,8 @@ public data class DeviceIdentity(
 /**
  * A pyro test the out computer refused (0xCE, iOS `PyroTestRefusal`): [cmd] 35
  * continuity or 36 fire, [channel] 1..4, [reason] 1 = FC rail off, 2 =
- * INFLIGHT, 3 = pack overvoltage (fire only), 4 = it waited too long on the
- * board (a base station sends this one too); [atMs] is the session-clock
- * arrival time.
+ * INFLIGHT, 3 = pack overvoltage (fire only), 4 = it waited too long
+ * ([PYRO_REFUSED_TOO_OLD]); [atMs] is the session-clock arrival time.
  */
 public data class PyroTestRefusal(
     val cmd: Int,
@@ -2672,6 +2695,12 @@ public data class PyroTestRefusal(
     val reason: Int,
     val atMs: Long,
 )
+
+/**
+ * Refusal reason 4: the command waited too long, on the rocket's board, on the
+ * base station or in this app's own Bluetooth queue. No fire took place.
+ */
+public const val PYRO_REFUSED_TOO_OLD: Int = 4
 
 /**
  * What the test-fire screen says when the rocket refuses a fire. The codes are
@@ -2684,8 +2713,8 @@ public fun pyroFireRefusalText(reason: Int): String = when (reason) {
     1 -> "Rocket refused the fire — power is off"
     2 -> "Rocket refused the fire — it is in flight"
     3 -> "Rocket refused the fire — battery voltage too high"
-    // Not "Rocket": the base station refuses a relayed one the same way.
-    4 -> "Fire refused — the command waited too long"
+    // Not "Rocket": the base station, or this app, refuses one the same way.
+    PYRO_REFUSED_TOO_OLD -> "Fire refused — the command waited too long"
     else -> "Rocket refused the fire — reason $reason"
 }
 

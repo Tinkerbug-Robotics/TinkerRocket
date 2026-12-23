@@ -360,6 +360,67 @@ class PyroTestFireTest {
         assertTrue(fw.framesStartingWith(36).isEmpty() && fw.framesStartingWith(35).isEmpty())
     }
 
+    /**
+     * Every write waits its turn at the link, behind one that hangs for up to
+     * 10 s, and the board would take a late one for fresh.
+     */
+    @Test
+    fun aFireThatWaitedForTheLink_isDropped_andSaysSo() = runTest {
+        val (session, fw) = directRocket()
+        val test = PyroTestFire(session, 2, backgroundScope)
+        test.open()
+        test.fire()
+        reporting(fw, 9_100)
+        fw.writeIfWaitMs = 2_001
+        reporting(fw, 1_000)
+        assertEquals(Phase.AFTER_FIRE, test.state.value.phase)
+        assertNull(test.state.value.error)
+        reporting(fw, 2_100)
+        assertEquals("Fire refused — the command waited too long", test.state.value.error)
+        assertEquals(Phase.IDLE, test.state.value.phase)
+        assertEquals(listOf(23, 0), fw.framesStartingWith(23).last(), "the T-5 log is stopped")
+        reporting(fw, 20_000)
+        assertTrue(fw.framesStartingWith(36).isEmpty())
+    }
+
+    @Test
+    fun aFireWhoseTurnComesInTime_goesOut() = runTest {
+        val (session, fw) = directRocket()
+        val test = PyroTestFire(session, 2, backgroundScope)
+        test.open()
+        test.fire()
+        fw.writeIfWaitMs = 2_000
+        reporting(fw, 12_100)
+        assertEquals(listOf(listOf(36, 2)), fw.framesStartingWith(36))
+        assertNull(test.state.value.error)
+    }
+
+    /** The path is asked again too: here the rocket went quiet meanwhile. */
+    @Test
+    fun aFireWhoseRocketGoesQuietWhileItWaits_isDropped() = runTest {
+        val (session, fw) = directRocket()
+        fw.writeIfWaitMs = 1_500
+        advanceTimeBy(2_000); runCurrent()
+        assertTrue(session.pyroCommandPathReady())
+        session.sendPyroFire(2)
+        advanceTimeBy(1_600); runCurrent()
+        assertTrue(fw.framesStartingWith(36).isEmpty())
+        assertEquals(PyroTestRefusal(36, 2, PYRO_REFUSED_TOO_OLD, currentTime - 100), session.pyroTestRefusal.value)
+    }
+
+    @Test
+    fun aContinuityTestThatWaitedForTheLink_isDropped() = runTest {
+        val (session, fw) = directRocket()
+        fw.writeIfWaitMs = 2_200
+        session.sendPyroContTest(3)
+        runCurrent()
+        assertTrue(session.contTestPending(3))
+        reporting(fw, 2_300)
+        assertTrue(fw.framesStartingWith(35).isEmpty())
+        assertEquals(false, session.contTestPending(3), "no reading is coming")
+        assertNull(session.pyroTestRefusal.value, "the test-fire screen is for fires")
+    }
+
     /** No frame arrives, so nothing but the 2 s tick can tell the screen. */
     @Test
     fun aRocketGoneQuiet_tellsTheScreens() = runTest {
@@ -391,6 +452,25 @@ class PyroTestFireTest {
         bs.sendPyroFire(3)
         runCurrent()
         assertEquals(listOf(listOf(50, 1, 35, 3), listOf(50, 1, 36, 3)), fw.framesStartingWith(50))
+    }
+
+    /** The fire's drop is not hidden by the re-test's, dropped right after it. */
+    @Test
+    fun relay_aFireAndItsReTestStuckInTheQueue_areDropped_andSaySo() = runTest {
+        val (bs, fw) = baseStation()
+        fw.relay(1)
+        runCurrent()
+        val test = PyroTestFire(bs, 3, backgroundScope)
+        test.open()
+        test.fire()
+        relaying(fw, 9_100, 1)
+        fw.writeIfWaitMs = 8_000       // the fire's turn, at T+8 s
+        relaying(fw, 5_500, 1)
+        fw.writeIfWaitMs = 3_000       // the re-test's, right behind it
+        relaying(fw, 15_000, 1)
+        assertEquals("Fire refused — the command waited too long", test.state.value.error)
+        assertEquals(listOf(listOf(50, 1, 35, 3)), fw.framesStartingWith(50).filter { it[2] != 23 },
+            "only the test from opening the screen")
     }
 
     @Test

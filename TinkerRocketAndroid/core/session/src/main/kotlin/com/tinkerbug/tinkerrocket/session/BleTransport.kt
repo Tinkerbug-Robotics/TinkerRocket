@@ -19,6 +19,21 @@ public interface BleTransport {
     public suspend fun requestMtu(target: Int): Int
     public suspend fun enableNotifications(char: TrCharacteristic)
     public suspend fun write(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean)
+
+    /**
+     * [write] for a command that must not go out late: [stillWanted] is asked
+     * when its turn comes, not when it is queued.  False = nothing was written,
+     * and nothing will be.  A transport with a queue asks behind the ops ahead
+     * of it; this default has none.
+     */
+    public suspend fun writeIf(
+        char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean, stillWanted: () -> Boolean,
+    ): Boolean {
+        if (!stillWanted()) return false
+        write(char, bytes, withResponse)
+        return true
+    }
+
     public suspend fun read(char: TrCharacteristic): ByteArray
     public suspend fun readRssi(): Int
     public fun disconnect()

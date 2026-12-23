@@ -268,7 +268,20 @@ public class RealBleTransport(
 
     override suspend fun write(
         char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean,
-    ): Unit = op("write:$char:${bytes.size}b resp=$withResponse") {
+    ): Unit = op("write:$char:${bytes.size}b resp=$withResponse") { writeNow(char, bytes, withResponse) }
+
+    /** Asked with [opMutex] held: an op that hangs keeps this one waiting for up to [OP_TIMEOUT_MS]. */
+    override suspend fun writeIf(
+        char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean, stillWanted: () -> Boolean,
+    ): Boolean = opMutex.withLock {
+        val wanted = stillWanted()
+        tap?.invoke("op:write:$char:${bytes.size}b resp=$withResponse" + if (wanted) "" else " DROPPED")
+        if (wanted) writeNow(char, bytes, withResponse)
+        wanted
+    }
+
+    /** With [opMutex] held. */
+    private suspend fun writeNow(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean) {
         val g = requireGatt()
         val c = chars.getValue(char)
         val writeType = if (withResponse) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
