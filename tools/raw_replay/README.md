@@ -1240,10 +1240,12 @@ complete a set (a long static log), it encodes it as the firmware does and count
   go, a third more Dopplers.
 - `--l5 1`: the PX1105R's L5-band cells as well (GPS L5, Galileo E5a, BeiDou B2a; Px1105rRawEpoch.h's `l5`, the
   image's TR_RAW_L5), as band 1 beside each satellite's L1-band cell. Their Dopplers are fused at their own instant,
-  the profile's `rr_lag_l5_s` (40 ms) further back than the L1 band's; the vertical check, the boost screen and the
+  the profile's `rr_lag_l5_s` (40 ms) further back than the L1 band's until their channel has held its carrier the
+  profile's `rr_l5_hold_ms` (800), and at the L1 band's from there on; the vertical check, the boost screen and the
   change check judge the L1-band rows alone. Their code is fused only where the satellite's L1-band code is gone,
   moved onto it by the driver's bridge (TR_GNSSRaw/CodeBridge.h: each satellite's L5 - L1 difference kept while it
-  has both). `--rr-lag-l5-ms X` (offline only) puts X in place of the profile's L5 lag. The 11-21 flight with it:
+  has both). `--rr-lag-l5-ms X` (offline only) puts X in place of the profile's L5 lag, `--rr-l5-hold-ms X`
+  X in place of its hold (0: the lag on every L5-band Doppler, as before 2026-12-22). The 11-21 flight with it:
   116 more Dopplers on the pad, 8 in the burn, none in the coast (the change check held every Doppler, as flown, and
   the receiver had lost the L5 band before the L1 band) and 4 after; the velocity against the PX100's own fix
   unchanged (1.00 / 0.95 / 4.72 m/s rms N / E / D, T+8.95-14; run before #1771, at the last byte's stamp). With

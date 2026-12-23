@@ -358,6 +358,8 @@ struct Args
     bool sim_fuse_grid = false;      // a sim's epochs (X) cut to the fused grid as the driver cuts the receiver's
     double rr_lag_ms = -1.0;         // offline only: the filter's rr_lag_s in place of the profile's, ms (-1: the profile's)
     double rr_lag_l5_ms = -1.0;      // offline only: its rr_lag_l5_s (the L5 band's further lag, --l5), ms (-1: the profile's)
+    int rr_l5_hold_ms = -1;          // offline only: the builder's rr_l5_hold_ms (that lag only until an L5 channel has held
+                                     //   its carrier this long), ms (-1: the profile's; 0: on every L5-band Doppler)
     bool sim_pair_exact = false;     // offline only, a sim with --truth-nav: each averaged Doppler made the range rate
                                      //   at the pair's middle exactly (the truth's second-order term taken out)
     // offline only (a RAW_REPLAY_MULTIBAND build, --receiver mosaic on an SBF log; no firmware path): each
@@ -724,6 +726,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--sim-fuse-grid") a.sim_fuse_grid = true;
         else if (k == "--rr-lag-ms") a.rr_lag_ms = std::atof(val());
         else if (k == "--rr-lag-l5-ms") a.rr_lag_l5_ms = std::atof(val());
+        else if (k == "--rr-l5-hold-ms") a.rr_l5_hold_ms = std::atoi(val());
         else if (k == "--sim-pair-exact") a.sim_pair_exact = true;
         else if (k == "--rr-multiband") a.rr_multiband = std::atoi(val());
         else if (k == "--rr-mb-bands") a.rr_mb_bands = val();
@@ -2314,6 +2317,8 @@ int main(int argc, char** argv)
         cfg.ekf.rr_lag_s = a.rr_lag_ms * 1.0e-3;
     if (a.rr_lag_l5_ms >= 0.0)
         cfg.ekf.rr_lag_l5_s = a.rr_lag_l5_ms * 1.0e-3;
+    if (a.rr_l5_hold_ms >= 0)
+        cfg.meas.rr_l5_hold_ms = static_cast<uint32_t>(a.rr_l5_hold_ms);
     // #1626 E2's order, off for a before-and-after
     if (a.rr_median_order >= 0)
         cfg.ekf.rr_median_order = a.rr_median_order != 0;

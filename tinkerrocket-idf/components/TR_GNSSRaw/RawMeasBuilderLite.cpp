@@ -555,6 +555,7 @@ int RawMeasBuilder::nextLite(const RawEpoch& ep, const EphemerisStore& eph, cons
             m.sigma_pr_corr = static_cast<float>(std::hypot(static_cast<double>(m.sigma_pr_corr), cfg_.bridge_sigma_m));
         m.tau_pr = static_cast<float>(cfg_.pr_tau_s);
         m.tau_rr = static_cast<float>(cfg_.rr_tau_s);
+        m.rr_settled = o.band == kBandL5 && cfg_.rr_l5_hold_ms > 0 && o.lock_ms >= cfg_.rr_l5_hold_ms;
 
         // the carrier range rate (RawMeasCarrier.cpp)
         carrierRate(o, sig, ep.tow_s, dts, iono, trop, rs, m);

@@ -577,8 +577,8 @@ static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
 // The L5 band from the PX1105R (2026-11-24, branch fc/px1105r-dual-band): its
 // GPS L5, Galileo E5a and BeiDou B2a cells handed over beside the L1 band's
 // (Px1105rRawEpoch.h l5), each satellite's L5-band Doppler fused at its own
-// instant (rr_lag_l5_s), and its L5-band code fused only where its L1-band
-// code is gone, moved onto the L1 band's (CodeBridge.h). On since 2026-12-21,
+// instant (rr_lag_l5_s, until its channel has held its carrier rr_l5_hold_ms),
+// and its L5-band code fused only where its L1-band code is gone, moved onto the L1 band's (CodeBridge.h). On since 2026-12-21,
 // the owner's call, wherever the PX1105R's raw-GNSS filter is built;
 // -DTR_RAW_L5=0 turns it off. On the Tinker-Beetle V3 the L5 band's rows fill
 // only the places the L1 band leaves of its 12 an epoch, and a cell flagged as

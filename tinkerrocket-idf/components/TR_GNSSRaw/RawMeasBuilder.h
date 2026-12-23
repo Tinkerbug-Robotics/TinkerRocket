@@ -173,6 +173,8 @@ public:
                                           //   in every epoch but one whose Dopplers came unrounded (RawEpoch::rr_unrounded)
         double pr_corr_scale   = 0.5;     // LC86G
         double rr_scale        = 1.0;
+        uint32_t rr_l5_hold_ms = 0;       // an L5-band Doppler locked this long is marked settled (RawMeas::rr_settled);
+                                          //   0: none is
         double relock_sigma_m  = 40.0;    // 0 = off
         double relock_tau_s    = 10.0;
         double relock_gap_s    = 2.5;     // 2.5 epochs at the LC86G's 1 Hz
