@@ -6442,7 +6442,7 @@ static void startRawShadow()
 #endif
 #if TR_RAW_NAV_PX1105R
     // an L5-band cell flagged as slipped gives nothing that epoch, where the
-    // profile says so (the Tinker-Beetle's alone)
+    // profile says so (applyPx1105rFlightProfile)
     RAW_NAV_WHEN(RAW_IS_PX)
     sensor_collector.setGNSSL5SlipHold(rx.l5_slip_hold);
 #endif

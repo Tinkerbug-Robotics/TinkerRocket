@@ -170,10 +170,9 @@ TEST(Px1105rRawEpochL5, AnL5BandSlipIsItsOwn)
 
 TEST(Px1105rRawEpochL5, OnlyWithTheHoldDoesASlippedCellGiveNeitherDopplerNorCode)
 {
-    // hold_l5_slips, the Tinker-Beetle's (its profile's l5_slip_hold): an
-    // L5-band cell flagged as slipped is its C/N0 and lock alone, every other
-    // cell as without it. Without it, every other board's, that cell goes as
-    // any other.
+    // hold_l5_slips (the profile's l5_slip_hold, on in the PX1105R's flight
+    // profile): an L5-band cell flagged as slipped is its C/N0 and lock alone,
+    // every other cell as without it. Without it that cell goes as any other.
     skytraq::RawE5 e = fixtureE5();
     int k5 = -1, k1 = -1;
     for (int k = 0; k < e.n; ++k)

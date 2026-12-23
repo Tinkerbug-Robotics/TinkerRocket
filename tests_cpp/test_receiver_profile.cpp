@@ -1431,8 +1431,9 @@ TEST(ReceiverProfile, TheMosaicFlightProfileIsTheOwnersSetAndNothingElse)
 TEST(ReceiverProfile, TheBeetleV3sIsThePx1105rImagesWithItsRowsHeld)
 {
     // applyBeetlePx100FlightProfile: the PX1105R image's flight profile in
-    // every field but the two caps and the two rules for the L5 band's cells,
-    // and no other image has any of the four
+    // every field but the two caps and the pairs' rule, and no other image has
+    // any of the three. The slip hold is the PX1105R image's own, the V9's and
+    // V10's as the Beetle's, and no other receiver's
     GnssReceiverProfile px = gnss_raw::px1105rProfile(), b = gnss_raw::px1105rProfile();
     gnss_raw::applyPx1105rFlightProfile(px);
     gnss_raw::applyBeetlePx100FlightProfile(b);
@@ -1453,10 +1454,11 @@ TEST(ReceiverProfile, TheBeetleV3sIsThePx1105rImagesWithItsRowsHeld)
     c.row_cap = 0;
     EXPECT_TRUE(std::unique_ptr<RawGnssShadow>(new RawGnssShadow(c))->capGovernor().on());
     EXPECT_TRUE(b.l5_slip_hold);
+    EXPECT_TRUE(px.l5_slip_hold);
+    EXPECT_FALSE(gnss_raw::px1105rProfile().l5_slip_hold);   // the flight profile's, not the receiver's
     EXPECT_TRUE(b.rr_pair_l1_decides);
     b.sat_cap = px.sat_cap;
     b.row_cap = px.row_cap;
-    b.l5_slip_hold = false;
     b.rr_pair_l1_decides = false;
     expectSameNumbers(px, b);
     GnssReceiverProfile mo = gnss_raw::mosaicG5Profile(), sd = gnss_raw::sdrDevProfile();
@@ -1466,7 +1468,7 @@ TEST(ReceiverProfile, TheBeetleV3sIsThePx1105rImagesWithItsRowsHeld)
     {
         SCOPED_TRACE(p.name);
         EXPECT_EQ(p.row_cap, 0);
-        EXPECT_FALSE(p.l5_slip_hold);
+        EXPECT_EQ(p.l5_slip_hold, p.type == gnss_raw::kRxPx1105r);
         EXPECT_FALSE(p.rr_pair_l1_decides);
     }
 }

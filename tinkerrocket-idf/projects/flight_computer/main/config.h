@@ -580,10 +580,10 @@ static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
 // instant (rr_lag_l5_s), and its L5-band code fused only where its L1-band
 // code is gone, moved onto the L1 band's (CodeBridge.h). On since 2026-12-21,
 // the owner's call, wherever the PX1105R's raw-GNSS filter is built;
-// -DTR_RAW_L5=0 turns it off. On the Tinker-Beetle V3 the L5 band's rows fill
-// only the places the L1 band leaves of its 12 an epoch, and a cell flagged as
-// slipped gives nothing
-// (ReceiverProfileApply.h applyBeetlePx100FlightProfile). Like TR_RAW_GLONASS, no default #define here:
+// -DTR_RAW_L5=0 turns it off. A cell flagged as slipped gives nothing
+// (ReceiverProfileApply.h applyPx1105rFlightProfile). On the Tinker-Beetle V3
+// the L5 band's rows fill only the places the L1 band leaves of its 12 an epoch
+// (applyBeetlePx100FlightProfile). Like TR_RAW_GLONASS, no default #define here:
 // the build sets it (flight_computer/CMakeLists.txt) because the PX1105R
 // driver reads it too, and reads 0 where it is not set.
 #if defined(TR_RAW_L5) && TR_RAW_L5 && !TR_RAW_NAV_PX1105R
