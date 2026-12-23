@@ -28,6 +28,11 @@
 // So each stop refuses a pyro test it has had for too long. A refused command
 // is gone. Nothing keeps it for later: the operator starts the test again.
 //
+// The limits add up when two stops hold the same command. A test fire runs at
+// most 2 s after it reached the rocket, and 5 s after it reached a base station.
+// Only a flight computer that hangs while the out computer is busy as well adds
+// up to 2 s more: the out computer then cannot take back what it has staged.
+//
 // Pure, so tests_cpp/test_pyro_test_age_policy.cpp pins it.
 namespace PyroTestAgePolicy {
 
@@ -40,8 +45,8 @@ namespace PyroTestAgePolicy {
 // reaches it 1.25 s after it arrived (five polls of 250 ms), and its last repeat
 // 0.5 s later.
 //
-// Short enough for the operator: the apps ask them to stay back for 5 s after a
-// fire, and call a rocket silent after 3 s.
+// Short enough for the operator: the apps wait 5 s for the charge after a fire,
+// and call a rocket silent after 3 s.
 inline constexpr uint32_t kMaxAgeMs = 2000;
 
 // The same for a continuity test in the queue for the flight computer. Each
@@ -55,8 +60,11 @@ inline constexpr uint32_t kContTestQueueMaxAgeMs = 5000;
 // between the rockets' own frames. Simulated with the real gate rules
 // (bs_uplink_txwin.h) at SF8/BW250, the 8 take 1 to 1.8 s with one to three
 // rockets on one channel. A hopping rocket takes one a frame, so 6 of the 8
-// fit. With the rocket's own limit on top, a relayed fire still falls inside
-// the 5 s the apps ask for.
+// fit, and with three hopping rockets in slots on a Base V3 about 3. A test
+// must not wait behind other commands' repeats, then: bs_pyro_relay.h.
+//
+// With the rocket's own 2 s on top, a relayed fire still falls inside the 5 s
+// the apps wait for the charge.
 inline constexpr uint32_t kRelayMaxAgeMs = 3000;
 
 // The reason byte of the refusal the app gets (TR_BLE_To_APP
@@ -110,13 +118,9 @@ inline bool refuseInRelayQueue(uint8_t ble_cmd, uint32_t age_ms)
 }
 
 // For a stop that cannot tell when a command arrived, only when it last knew
-// that none was waiting: a command found now is at most that old.
-//
-//   the LoRa inbox        last found empty (the radio's own receive time runs
-//                         late when the interrupt was missed, and the UART
-//                         modem has none)
-//   the flight computer   last good answer from the out computer: a command it
-//                         sees for the first time now was staged after that
+// that none was waiting: a command found now is at most that old. The LoRa
+// inbox is one: last found empty. (The radio's own receive time runs late when
+// the interrupt was missed, and the UART modem has none.)
 //
 // Before the first mark() the age is unknown and counts as too old.
 struct LastClear
@@ -133,6 +137,42 @@ struct LastClear
     uint32_t ageMs(uint32_t now_ms) const
     {
         return seen ? now_ms - at_ms : UINT32_MAX;
+    }
+};
+
+// The flight computer's own check. It polls the out computer every 250 ms, and
+// each answer was staged after the poll before it. So a command that shows up
+// after a pause in the polls (this computer hung, or the bus failed) can be as
+// old as the pause.
+//
+// The three answers after that one can be from before the pause as well. When a
+// read times out before its first byte, the out computer's I2C driver keeps the
+// whole answer, and from then on every read gets the one before. Up to three fit
+// in its buffer (32 + 256 bytes, 96 each). The same holds for the first answers
+// after this computer booted.
+struct AnswerWatch
+{
+    static constexpr uint8_t kMaxLeftBehind = 3;
+
+    LastClear last;                      // the last good answer
+    uint32_t  pause_ms    = UINT32_MAX;  // the pause that still counts
+    uint8_t   answers_due = 0;           // for this many more answers
+
+    // A good answer was read now. How old a command can be that is in it for
+    // the first time; UINT32_MAX when nobody knows.
+    uint32_t onAnswer(uint32_t now_ms)
+    {
+        const uint32_t gap = last.ageMs(now_ms);
+        last.mark(now_ms);
+        if (gap > kMaxAgeMs)
+        {
+            pause_ms    = gap;
+            answers_due = kMaxLeftBehind;
+            return gap;
+        }
+        if (answers_due == 0) return gap;
+        answers_due--;
+        return pause_ms;
     }
 };
 

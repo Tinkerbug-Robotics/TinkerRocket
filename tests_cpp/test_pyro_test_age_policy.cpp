@@ -92,14 +92,18 @@ TEST(PyroTestAgePolicy, AFireNeverGetsTheContinuityTestsLongerWait)
 
 TEST(PyroTestAgePolicy, AWholeRetryTrainFitsTheRelayQueueAndAHeldOneDoesNot)
 {
-    EXPECT_FALSE(refuseInRelayQueue(36, 1'800)) << "8 transmissions, three rockets on the channel";
+    EXPECT_FALSE(refuseInRelayQueue(36, 1'800)) << "8 transmissions, three rockets on one channel";
+    EXPECT_FALSE(refuseInRelayQueue(36, 5 * 500 + 500)) << "6 to a hopping rocket, one a frame";
     EXPECT_TRUE(refuseInRelayQueue(36, 60'000)) << "held for the region's hourly airtime";
     EXPECT_TRUE(refuseInRelayQueue(35, 60'000));
 }
 
-TEST(PyroTestAgePolicy, ARelayedFireCannotOutlastTheAppsStayBackTime)
+TEST(PyroTestAgePolicy, ARelayedFireRunsWhileTheAppsStillWaitForTheCharge)
 {
-    // PyroTestView / PyroTestFire: "Stay back" for 5 s after a fire.
+    // PyroTestView / PyroTestFire wait 5 s after a fire ("Waiting for the
+    // charge"). The base station's limit and the out computer's add up: the
+    // rocket's clock starts when the command comes in. The flight computer's
+    // comes on top only when it hangs while the out computer is busy, too.
     EXPECT_LE(kRelayMaxAgeMs + kMaxAgeMs, 5'000u);
     // The rocket ignores a repeated fire for 13 s: a train must not outlive it.
     EXPECT_LT(kRelayMaxAgeMs, 13'000u);
@@ -119,6 +123,80 @@ TEST(PyroTestAgePolicy, TheRefusalNamesTheCommandByItsBluetoothNumber)
     EXPECT_EQ(bleCmdOf(PYRO_CONT_TEST), 35);
     EXPECT_EQ(kRefusalTooOld, 4) << "the apps know the reason by this number";
 }
+
+// ---- the flight computer ----
+
+TEST(AnswerWatch, ACommandInARegularAnswerIsAsOldAsThePollBefore)
+{
+    AnswerWatch w;
+    uint32_t now = 10'000;
+    for (int i = 0; i < 10; ++i) w.onAnswer(now += kPollMs);
+    EXPECT_EQ(w.onAnswer(now += kPollMs), kPollMs);
+    EXPECT_EQ(w.onAnswer(now += 1'000 + kPollMs), 1'000 + kPollMs) << "the launch detector's poll hold";
+    EXPECT_EQ(w.onAnswer(now += kPollMs), kPollMs) << "and it leaves nothing behind";
+}
+
+TEST(AnswerWatch, AfterAPauseFourAnswersCanBeFromBeforeIt)
+{
+    // The one that ends the pause, and the three that the out computer's I2C
+    // driver has room for.
+    AnswerWatch w;
+    uint32_t now = 10'000;
+    for (int i = 0; i < 10; ++i) w.onAnswer(now += kPollMs);
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t age = w.onAnswer(now += i == 0 ? 3'000 : kPollMs);
+        EXPECT_EQ(age, 3'000u) << "answer " << i;
+        EXPECT_TRUE(refuseOnFlightComputer(PYRO_FIRE_TEST, age)) << i;
+        EXPECT_TRUE(refuseOnFlightComputer(PYRO_CONT_TEST, age)) << i;
+        EXPECT_FALSE(refuseOnFlightComputer(SERVO_TEST_STOP, age)) << i;
+    }
+    const uint32_t age = w.onAnswer(now += kPollMs);
+    EXPECT_EQ(age, kPollMs);
+    EXPECT_FALSE(refuseOnFlightComputer(PYRO_FIRE_TEST, age)) << "the polls run again, and so does a fire";
+}
+
+TEST(AnswerWatch, ThePauseCountsFromMoreThanTheLimit)
+{
+    AnswerWatch w;
+    uint32_t now = 10'000;
+    for (int i = 0; i < 10; ++i) w.onAnswer(now += kPollMs);
+    EXPECT_EQ(w.onAnswer(now += kMaxAgeMs), kMaxAgeMs);
+    EXPECT_EQ(w.onAnswer(now += kPollMs), kPollMs);
+    EXPECT_EQ(w.onAnswer(now += kMaxAgeMs + 1), kMaxAgeMs + 1);
+    EXPECT_EQ(w.onAnswer(now += kPollMs), kMaxAgeMs + 1);
+}
+
+TEST(AnswerWatch, NobodyKnowsForTheFirstAnswersAfterBoot)
+{
+    AnswerWatch w;
+    uint32_t now = 700;
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(w.onAnswer(now += kPollMs), UINT32_MAX) << i;
+    }
+    EXPECT_EQ(w.onAnswer(now += kPollMs), kPollMs);
+}
+
+TEST(AnswerWatch, ASecondPauseStartsTheCountAgain)
+{
+    AnswerWatch w;
+    uint32_t now = 10'000;
+    for (int i = 0; i < 10; ++i) w.onAnswer(now += kPollMs);
+    EXPECT_EQ(w.onAnswer(now += 5'000), 5'000u);
+    EXPECT_EQ(w.onAnswer(now += kPollMs), 5'000u);
+    EXPECT_EQ(w.onAnswer(now += 2'500), 2'500u);
+    for (int i = 0; i < 3; ++i) EXPECT_EQ(w.onAnswer(now += kPollMs), 2'500u) << i;
+    EXPECT_EQ(w.onAnswer(now += kPollMs), kPollMs);
+}
+
+TEST(AnswerWatch, SurvivesMillisStartingOver)
+{
+    AnswerWatch w;
+    uint32_t now = UINT32_MAX - 5 * kPollMs;
+    for (int i = 0; i < 4; ++i) w.onAnswer(now += kPollMs);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(w.onAnswer(now += kPollMs), kPollMs) << i;
+}
+
+// ---- the LoRa inbox ----
 
 TEST(LastClear, UnknownUntilTheFirstMark)
 {

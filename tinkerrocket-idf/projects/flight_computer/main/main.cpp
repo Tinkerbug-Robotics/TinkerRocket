@@ -626,12 +626,11 @@ static OcCmdDedup oc_cmd_dedup;
 // observed THIS boot; one already being served when the FC came up belongs
 // to the previous session and is refused (see oc_cmd_session_gate.h).
 static OcCmdSessionGate oc_cmd_gate;
-// How long a command first seen in the OC's latest good answer can have been
-// staged there: no longer than since the good answer before it. The OC stages
-// the answer to one poll for the next, and that answer stays staged while this
-// computer hangs or the bus fails, with a test fire in it if there was one.
-static PyroTestAgePolicy::LastClear oc_last_answer;
-static uint32_t oc_answer_gap_ms = UINT32_MAX;
+// How old a command first seen in the OC's latest good answer can be. The OC
+// stages the answer to one poll for the next, and that answer can wait there
+// while this computer hangs or the bus fails, with a test fire in it.
+static PyroTestAgePolicy::AnswerWatch oc_answers;
+static uint32_t oc_answer_age_ms = UINT32_MAX;
 // #1779: the LANDED snapshot clear, retried until queued and then repeated, and
 // END_FLIGHT behind it (landed_sends_policy.h).
 static LandedSends::State landed_sends;
@@ -14200,9 +14199,7 @@ static void loop_fc()
                 if (query_ok)
                 {
                     // Not now_ms: the wait for the bus counts too.
-                    const uint32_t answer_ms = time_ms();
-                    oc_answer_gap_ms = oc_last_answer.ageMs(answer_ms);
-                    oc_last_answer.mark(answer_ms);
+                    oc_answer_age_ms = oc_answers.onAnswer(time_ms());
                 }
 
                 // #399: a run of consecutive unpack failures with the transfer
@@ -14379,16 +14376,18 @@ static void loop_fc()
                               "not replayed (#1105)",
                          (unsigned)out_pending_command);
             }
-            else if (PyroTestAgePolicy::refuseOnFlightComputer(out_pending_command, oc_answer_gap_ms))
+            else if (PyroTestAgePolicy::refuseOnFlightComputer(out_pending_command, oc_answer_age_ms))
             {
-                // It may have been staged since the last answer, and that is too
-                // long ago: the operator's countdown is over, and somebody may be
-                // at the rocket. Consumed into the dedup key above like the one
+                // It may be from before a pause in the OC's answers, and that is
+                // too long ago: the operator's countdown is over, and somebody may
+                // be at the rocket. Consumed into the dedup key above like the one
                 // before, so the OC's repeats don't run it either.
-                ESP_LOGW(TAG, "[I2C RX] pyro test 0x%02X REFUSED: no answer from the OC for %lu ms "
-                              "before this one (limit %lu), so it may be that old",
-                         (unsigned)out_pending_command, (unsigned long)oc_answer_gap_ms,
-                         (unsigned long)PyroTestAgePolicy::kMaxAgeMs);
+                ESP_LOGW(TAG, "[I2C RX] pyro test 0x%02X REFUSED: %s, and it may be from before that "
+                              "(%lu ms, limit %lu)",
+                         (unsigned)out_pending_command,
+                         oc_answer_age_ms == UINT32_MAX ? "this computer has just started"
+                                                        : "the OC's answers had paused",
+                         (unsigned long)oc_answer_age_ms, (unsigned long)PyroTestAgePolicy::kMaxAgeMs);
             }
             else if (out_pending_command == CAMERA_START)
             {
