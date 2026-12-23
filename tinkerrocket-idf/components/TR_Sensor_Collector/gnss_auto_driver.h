@@ -80,6 +80,11 @@ public:
     uint8_t updateRateHz() const;
     // The u-blox's high-performance-clock OTP state; NOT_M10 with the others.
     uint8_t otpState() const;
+    // The receiver's own firmware version string, copied into out (always
+    // NUL-terminated when cap > 0); empty where the receiver reports none.
+    // Only the PX1105R/PX100 reports one through this seam (SkyTraq
+    // 0x02->0x80, e.g. "3.6.0 1.7.33 230831"); the model is type().
+    void receiverVersion(char* out, size_t cap) const;
 
     void getGNSSData(GNSSData& data);
     bool pollNewPVT(GNSSData& data);
@@ -128,7 +133,9 @@ public:
     bool broadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setRawEpochPeriodMs(uint32_t period_ms);                // the mosaic's and the PX1105R's grid
     void setL5Carrier(bool on);                                  // the PX1105R's (the turn counter's L5 carriers)
-    void setRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean);   // the board's
+    void setL5SlipHold(bool on);                                 // the PX1105R's (its slipped L5-band cells)
+    void setRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                           bool l5_rates = false);                // the board's
     bool setRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c);
     void rawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const;
     void rawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const;

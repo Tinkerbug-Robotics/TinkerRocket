@@ -37,7 +37,7 @@ final class MultiRocketWireTests: XCTestCase {
                        "Firmware differs — ee4fe786: Base 1, Booster · ab12cd34: Pad Rocket")
     }
 
-    func testIdentityLine_boardFirmwareAndProvenance() {
+    func testIdentityLine_boardAndFirmware_neverWhenLastSeen() {
         var rec = KnownDevice(unitID: "aaa")
         XCTAssertNil(FirmwareStamp.identityLine(for: rec), "nothing known, nothing shown")
 
@@ -47,13 +47,14 @@ final class MultiRocketWireTests: XCTestCase {
         rec.ocBoard = "v9"
         rec.fcBoard = "v9"
         rec.firmwareSeen = now.addingTimeInterval(-2 * 86_400)
-        let line = FirmwareStamp.identityLine(for: rec, now: now)
-        XCTAssertEqual(line, "Board v9 · fw ee4fe786 · last seen over Bluetooth 2 days ago")
+        rec.lastSeen = rec.firmwareSeen
+        // When it was last seen is the source line's to say, and only once the
+        // rocket is lost (RocketSourceLineTests).
+        XCTAssertEqual(FirmwareStamp.identityLine(for: rec), "Board v9 · fw ee4fe786")
 
         rec.fcFirmware = "ab12cd34-v9+20261001-0900"
         rec.ocBoard = nil   // unprovisioned OC: fall back to the image's board
-        XCTAssertTrue(FirmwareStamp.identityLine(for: rec, now: now)?
-            .hasPrefix("Board v9 · OC fw ee4fe786 / FC fw ab12cd34") ?? false)
+        XCTAssertEqual(FirmwareStamp.identityLine(for: rec), "Board v9 · OC fw ee4fe786 / FC fw ab12cd34")
     }
 
     // MARK: - Transmit slots

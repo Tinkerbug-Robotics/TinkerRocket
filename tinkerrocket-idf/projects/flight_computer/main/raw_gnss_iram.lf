@@ -1,15 +1,19 @@
 # #1600: the raw-GNSS filter's EKF (TR_RawGnssEKF) and measurement builder
-# (TR_GNSSRaw) run from internal RAM on the Tinker-Beetle V2, where the filter
+# (TR_GNSSRaw) run from internal RAM on the Tinker-Beetle V3, where the filter
 # is the navigation filter (main/CMakeLists.txt). On the Beetle V1's S3, through
 # the flash cache, which core 1's flight loop keeps full, a step took 2.4 ms and
 # an epoch 4.4 ms a satellite; from internal RAM 1.4 ms and 3.0 ms, the filter's
 # share of core 0 22 -> 17 % on the pad (rig replay r7/r8, 2026-10-13). The
-# Beetle V2 flies its PX100 on the PX1105R image's profile: the cheaper epoch
+# Beetle V3 flies its PX100 on the PX1105R image's profile: the cheaper epoch
 # build (build_lite), ten epochs a second (#1796). That profile also shares an
-# epoch's geometry among its updates (share_los) and the V2 always flies its
+# epoch's geometry among its updates (share_los) and the V3 always flies its
 # antenna's offset (the lever): the EKF's forms for both are in
-# TR_RawGnssCarrier, in flash below, and the ones it does not use stay in
-# internal RAM. Their placement is left to the V2's bench measurement.
+# TR_RawGnssCarrier, in flash below. The two epoch units' other forms, which
+# only a bench image with share_los off runs, are in flash too (2026-12-21:
+# 7.0 KB of internal RAM, which the filter's start needs) -- on the S3 alone: a
+# P4 bench image that takes this fragment (TR_RAW_GNSS_IRAM) and turns share_los
+# off runs them, from internal RAM as before. Whether the forms the V3
+# runs move into internal RAM is left to its bench measurement.
 # libm is not mapped (with IDF v6's picolibc, ldgen does not see libm.a): the
 # builder's double-precision functions stay in flash.
 [mapping:raw_gnss_iram_ekf]
@@ -20,15 +24,22 @@ entries:
     # gate, once an epoch: in flash, 11 KB of internal RAM spared (the
     # carrier's per-step part is TR_RawGnssEKF's)
     TR_RawGnssCarrier (default)
+    # beginGnssRawAs<false> and updateGnssRawPartAs<false>: never run with
+    # share_los on (TR_RawGnssEKF.h beginGnssRaw, updateGnssRawPart). By their
+    # mangled names: a changed signature brings them back into internal RAM,
+    # which tests/unit/test_raw_gnss_iram_placement.py catches
+    if IDF_TARGET_ESP32S3 = y:
+        TR_RawGnssEKF:_ZN8gnss_raw10RawGnssEKFIfE14beginGnssRawAsILb0EEEbPKNS_7RawMeasEidRNS_12RawGnssStatsE (default)
+        TR_RawGnssEKF:_ZN8gnss_raw10RawGnssEKFIfE19updateGnssRawPartAsILb0EEEvPKNS_7RawMeasEiidRNS_12RawGnssStatsE (default)
 
 [mapping:raw_gnss_iram_meas]
 archive: libTR_GNSSRaw.a
 entries:
-    # every epoch's build with it: the cheaper build the Beetle V2 runs
+    # every epoch's build with it: the cheaper build the Beetle V3 runs
     # (RawMeasBuilderLite, 9.0 KB), and the builder's own (RawMeasBuilder,
     # 4.5 KB), whose epoch notes, lock ages and zenith delay rate the cheaper
     # build calls too; with the decoder below out, 3.3 KB more internal RAM
-    # than before (the M2 image: 130,663 B of DIRAM left at link, 2026-11-30) (#1796: the Beetle V1's placement, which the V2 took
+    # than before (the M2 image: 130,663 B of DIRAM left at link, 2026-11-30) (#1796: the Beetle V1's placement, which the V3 took
     # over, left the cheaper build in flash, as the V1 never ran it)
     * (noflash)
     # but the carrier range rate's ends, once a satellite an epoch: in flash

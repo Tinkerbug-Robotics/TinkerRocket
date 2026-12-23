@@ -125,6 +125,28 @@ nonisolated struct AppFeatures: Equatable {
         }
     }
 
+    /// The GNSS board (gnss-sdr-dev, on the flight computer's J1): its IMU's
+    /// mounting and accelerometer calibration on the six-face screen, and the
+    /// commands that run it. A development board only: the Beetle carries its
+    /// own receiver (the PX100) and has no place for one (user 2026-12-20).
+    var gnssBoard: Bool {
+        switch edition {
+        case .store: return false
+        case .dev:   return board != .beetle
+        }
+    }
+
+    /// The six-face screen's picture of the board's axes. It is a picture of
+    /// the Beetle, so it shows where the board is one: always in the store
+    /// edition, and in the dev edition while a Beetle is connected. Any other
+    /// board gets the axes in a line of text.
+    var beetleAxesDiagram: Bool {
+        switch edition {
+        case .store: return true
+        case .dev:   return board == .beetle
+        }
+    }
+
     /// Whether this edition supports the rocket at all. The store edition
     /// supports the Beetle only; an unknown board gets the benefit of the
     /// doubt, because a Beetle reads as unknown until its identity arrives.

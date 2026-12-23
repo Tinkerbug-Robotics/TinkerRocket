@@ -158,8 +158,11 @@ nonisolated class CSVGenerator {
             }
         }
 
-        // 5. Compute ground pressure from pre-launch baro readings
-        let groundPressure = computeGroundPressure(baroData: baroData, nonSensorData: nonSensorData)
+        // 5. The pad pressure, from the baro readings before the ignition
+        // (BaroApogee.groundPressure).
+        let groundPressure = BaroApogee.groundPressure(
+            baro: baroData.map { ($0.time_us, $0.data.pressure) },
+            launchUs: nonSensorData.first(where: { $0.data.launch_flag })?.time_us)
 
         // 6. Determine time range from IMU timestamps (one row per IMU update)
         guard !imuData.isEmpty else {
@@ -220,8 +223,8 @@ nonisolated class CSVGenerator {
         let totalRows = imuData.count
         var rowsWritten = 0
 
-        // Track flight summary stats
-        var maxPressureAlt: Double?
+        // Track flight summary stats (the max altitude comes after the rows,
+        // from BaroApogee.maxAltitude)
         var maxSpeed: Double?
         var launchTime_us: UInt32?
         var burnoutTime_us: UInt32?  // first NSF_BURNOUT flag latch (#196)
@@ -288,14 +291,6 @@ nonisolated class CSVGenerator {
                 nonSensor: nonSensor
             )
             batchBuffer.append(row)
-
-            // Track max pressure altitude
-            if let pressure = baro?.pressure, let p0 = groundPressure {
-                let alt = pressureToAltitude(pressure: pressure, groundPressure: p0)
-                if maxPressureAlt == nil || alt > maxPressureAlt! {
-                    maxPressureAlt = alt
-                }
-            }
 
             // Track max 3D speed from EKF velocity for the max_speed_mps
             // metric. Only update before apogee — IMU integration drifts
@@ -380,10 +375,23 @@ nonisolated class CSVGenerator {
         // every 5 s outside of flight so command-started bench recordings get
         // provenance too. Copies within one flight are identical; take the
         // first one that decodes.
-        let flightSettings: FlightSettings? = frames
+        let rawFlightSettings: FlightSettingsData? = frames
             .first(where: { $0.type == MessageType.flightSettings.rawValue })
             .flatMap { try? FlightSettingsData(from: $0.payload) }
-            .map { FlightSettings(from: $0) }
+        let flightSettings: FlightSettings? = rawFlightSettings.map { FlightSettings(from: $0) }
+
+        // The max altitude, by the flight report's rules: each recovery
+        // charge's pressure pulse cut out and a 0.1 s running median over the
+        // rest (BaroApogee). The plain maximum took the pulse: Monarch
+        // 2026-12-13 saved 1,233.6 m for a 1,126 m flight.
+        let maxPressureAlt: Double? = groundPressure.flatMap { p0 in
+            BaroApogee.maxAltitude(
+                baro: baroData.map { ($0.time_us, $0.data.pressure) },
+                groundPressure: p0,
+                charges: BaroApogee.charges(
+                    nonSensor: nonSensorData,
+                    ascentChannels: BaroApogee.ascentChannels(rawFlightSettings)))
+        }
 
         // #1099: a non-finite value cannot be JSON-encoded, and it used to
         // surface as a thrown encode that discarded the CSV. Sanitise where
@@ -392,10 +400,28 @@ nonisolated class CSVGenerator {
         // #1658: the out computer's own record of which computer wrote the
         // log, when its firmware wrote one. Repeated ~1 Hz; the last one is
         // kept. The app adds what only it knows at download (FlightSource.merged).
-        let logSource: FlightSource? = frames
-            .last(where: { $0.type == MessageType.ocIdentity.rawValue })
-            .flatMap { try? OcIdentityData(from: $0.payload) }
-            .map(FlightSource.init(log:))
+        // #2054: the flight computer's PCX_GNSS pad-context record, written
+        // 5 s after launch, names the GNSS receiver + firmware that flew. The
+        // live fc_identity names whichever receiver is fitted at download, and
+        // none on a dead link, so where the log has the record
+        // FlightSource.merged takes the receiver from it. A log without one
+        // (older firmware, or no flight of 5 s) leaves both fields to the link.
+        let logSource: FlightSource? = {
+            let oc = frames
+                .last(where: { $0.type == MessageType.ocIdentity.rawValue })
+                .flatMap { try? OcIdentityData(from: $0.payload) }
+            let gnss = PadContextGnss.flown(frames.compactMap {
+                $0.type == MessageType.padContext.rawValue
+                    ? PadContextGnss(padContextPayload: $0.payload) : nil
+            })
+            guard oc != nil || gnss != nil else { return nil }
+            var source = oc.map(FlightSource.init(log:)) ?? FlightSource()
+            if let gnss {
+                source.fc_gnss = gnss.summaryName
+                source.fc_gnss_fw = gnss.firmwareVersion
+            }
+            return source
+        }()
 
         return FlightSummary(
             max_altitude_m: finiteOrNil(maxPressureAlt),
@@ -452,35 +478,6 @@ nonisolated class CSVGenerator {
     }
 
     // MARK: - Helper Functions
-
-    /// Compute ground pressure by averaging the last up-to-100 baro readings before launch.
-    /// Uses readings closest to launch for the most stable reference (avoids sensor warmup transients).
-    /// Falls back to the last 100 readings if no launch detected.
-    private func computeGroundPressure(
-        baroData: [(time_us: UInt32, data: BMP585DataSI)],
-        nonSensorData: [(time_us: UInt32, data: NonSensorDataSI)]
-    ) -> Double? {
-        guard !baroData.isEmpty else { return nil }
-
-        let launchTime = nonSensorData.first(where: { $0.data.launch_flag })?.time_us
-
-        let preLaunchPressures: [Double]
-        if let lt = launchTime {
-            let allPreLaunch = baroData
-                .filter { $0.time_us < lt }
-                .map { $0.data.pressure }
-            preLaunchPressures = Array(allPreLaunch.suffix(100))
-        } else {
-            preLaunchPressures = Array(baroData.suffix(100).map { $0.data.pressure })
-        }
-
-        let pressures = preLaunchPressures.isEmpty
-            ? Array(baroData.suffix(10).map { $0.data.pressure })
-            : preLaunchPressures
-
-        guard !pressures.isEmpty else { return nil }
-        return pressures.reduce(0, +) / Double(pressures.count)
-    }
 
     /// Convert pressure to altitude AGL using the barometric formula.
     private func pressureToAltitude(pressure: Double, groundPressure: Double) -> Double {
@@ -732,9 +729,9 @@ nonisolated struct FlightSummary: Codable, Sendable {
     /// emitted the settings frame.
     let settings: FlightSettings?
     /// #1658: the rocket and computer this flight came from. The converter
-    /// fills the out computer's part from the log's own record (firmware
-    /// that writes one); the app adds the rest at download. nil when neither
-    /// knows, and for flights downloaded before this existed.
+    /// fills the out computer's part and the GNSS receiver from the log's own
+    /// records (firmware that writes them); the app adds the rest at download.
+    /// nil when neither knows, and for flights downloaded before this existed.
     var source: FlightSource? = nil
 }
 
@@ -757,8 +754,15 @@ nonisolated struct FlightSource: Codable, Sendable, Equatable {
     /// Firmware stamps, "<sha>[-dirty]+<build>".
     var fc_fw: String?
     var oc_fw: String?
-    /// The GNSS receiver the flight computer found ("u-blox", "mosaic-G5").
+    /// The GNSS receiver the flight flew with ("u-blox", "mosaic-G5"), from the
+    /// log's PCX_GNSS record; "none" when that says no receiver was running.
+    /// Without the record, the one the flight computer reports at download.
     var fc_gnss: String?
+    /// #2054: that receiver's own firmware version ("3.6.0 1.7.33 230831" for a
+    /// PX1105R/PX100; nil for receivers that report none). Log-only — it has no
+    /// live fc_identity field. It does NOT distinguish the e5weak image from its
+    /// base (a provenance stamp, not image verification).
+    var fc_gnss_fw: String?
     /// When this phone downloaded the flight, ISO 8601 UTC.
     var downloaded_at: String?
 }
@@ -775,7 +779,8 @@ extension FlightSource {
 
     /// The log's record wins for what it knows: the computer that wrote the
     /// log, its name and IDs as they were at the flight, its board and
-    /// firmware. The live identity at download fills the rest (the bound
+    /// firmware, and the GNSS receiver that flew (another may be fitted by the
+    /// download). The live identity at download fills the rest (the bound
     /// profile, the flight computer, when) and anything the log lacks.
     static func merged(log: FlightSource?, live: FlightSource?) -> FlightSource? {
         guard let log else { return live }
@@ -789,7 +794,8 @@ extension FlightSource {
             oc_board: log.oc_board ?? live.oc_board,
             fc_fw: live.fc_fw ?? log.fc_fw,
             oc_fw: log.oc_fw ?? live.oc_fw,
-            fc_gnss: live.fc_gnss ?? log.fc_gnss,
+            fc_gnss: log.fc_gnss ?? live.fc_gnss,
+            fc_gnss_fw: log.fc_gnss_fw ?? live.fc_gnss_fw,
             downloaded_at: live.downloaded_at ?? log.downloaded_at
         )
     }

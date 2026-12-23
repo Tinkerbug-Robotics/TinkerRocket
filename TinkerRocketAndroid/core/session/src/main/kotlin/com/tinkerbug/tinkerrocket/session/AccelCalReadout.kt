@@ -12,6 +12,7 @@ import com.tinkerbug.tinkerrocket.session.AccelSixFace.HighGWrite
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.HighGWriteReport
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.LiveFace
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.Measurement
+import com.tinkerbug.tinkerrocket.session.AccelSixFace.Pose
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.Solution
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.Verdict
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.WriteReport
@@ -40,13 +41,11 @@ public object AccelCalReadout {
 
     public const val TITLE: String = "Accelerometer Calibration"
 
-    public const val WHY_TITLE: String = "Six-Face Accelerometer Calibration"
+    public const val WHY_TITLE: String =
+        "Six-Face Accelerometer Calibration and High/Low-G Alignment"
     public const val WHY_TILT: String =
-        "On the pad, a small accelerometer offset looks like a tilt. In flight, that false " +
-            "tilt becomes a heading error in the boost."
-    public const val WHY_FACES: String =
-        "Measuring each axis straight up and straight down separates offset from tilt. Do it " +
-            "once per flight computer; the offset is stored on the board."
+        "Removes accelerometer bias, which reduces bias and heading error. Calibrate once per " +
+            "flight computer. Repeat if dropped or after several weeks."
 
     public const val STORED_TITLE: String = "Stored Offset"
     public const val READING: String = "Reading the flight computer…"
@@ -56,11 +55,17 @@ public object AccelCalReadout {
     public const val NOT_READ: String = "Not read yet"
 
     public const val FACES_TITLE: String = "Six Faces"
+    /** What the Beetle's axes picture shows, for TalkBack. */
+    public const val BEETLE_AXES_DESCRIPTION: String =
+        "The Beetle's board axes, seen from the front and from the side. +X points toward the " +
+            "SMA end, +Y points left when you look at the front, and +Z points out of the " +
+            "front, the side with the square GNSS antenna."
+    /** The axes of a board the picture is not of. */
+    public const val BOARD_AXES: String =
+        "Board axes: +X forward, +Y left, +Z out of the component side."
     public const val FACES_HOW: String =
-        "Board axes: +X forward (toward the nose when mounted nose-forward), +Y left, +Z out " +
-            "of the component side. Set the board or rocket on each face and hold it still for 3 s. " +
-            "Saves automatically after the sixth face."
-    public const val FACES_NO_PICK: String = "Any order: the app detects which face it's on."
+        "Set the board on each face in any order. The board must be still for 3 seconds " +
+            "while it measures each face."
     public const val NOW: String = "Now"
     /**
      * The rows' accessibility action — iOS's hint "Shows how to place the
@@ -70,14 +75,31 @@ public object AccelCalReadout {
     public const val ROW_ACTION: String = "show how to place the board for this face"
     public const val MEASURE: String = "Measure This Face"
     public const val MEASURE_AGAIN: String = "Measure a Face Again"
+    public const val MEASURE_POSE: String = "Measure a Pose"
     public const val STARTING: String = "Starting…"
     public const val HOLD_STILL: String = "Hold still…"
     public const val FINISHING: String = "Finishing…"
     public const val START_OVER: String = "Start Over"
 
+    // ── The three 45° poses ───────────────────────────────────────────────
+
+    public const val POSES_TITLE: String = "Three 45° Poses"
+    public const val POSES_HOW: String =
+        "Optional, now that the six faces are saved. Each pose tips the board halfway between two " +
+            "faces, either way up, which shows the cross-talk between those axes; the six faces alone " +
+            "leave it in the offset, about 1 mg. Follow the bars until they are all green, hold it " +
+            "still and measure. Saves automatically after the third."
+    /** Under the poses, while the live reading is in an auto-exact mounting. */
+    public const val POSES_AUTO: String =
+        "On auto, this out computer's firmware does not say how it turns the frame, so the live line " +
+            "cannot show a pose's angles. Update the out computer, or measure the pose: the result says where it was."
+    /** The pose rows' accessibility action, as [ROW_ACTION]. */
+    public const val POSE_ROW_ACTION: String = "show how to place the board for this pose"
+
     public const val RESULT_TITLE: String = "Offset"
     public const val SOLVED_TOGETHER: String =
-        "All six faces are solved together, so a face a few degrees off square does not bias the offset."
+        "All six faces are solved together. Cross-talk between the axes can still leave about 1 mg in " +
+            "the offset; the three 45° poses take it out."
     public const val SAVE: String = "Save to the Flight Computer"
     public const val SAVE_AGAIN: String = "Save Again"
     public const val SAVING: String = "Saving…"
@@ -117,9 +139,6 @@ public object AccelCalReadout {
     // ── The Settings entry (iOS SettingsView's Calibration section) ───────
 
     public const val ENTRY: String = "Accelerometer Calibration"
-    public const val ENTRY_CAPTION: String =
-        "Set the board on each of its six faces to measure the accelerometer's offset. Once " +
-            "per flight computer; stored on the board."
     public const val ENTRY_POWER: String = "Power on the rocket to run calibrations."
 
     // ── Lines from the numbers ────────────────────────────────────────────
@@ -160,20 +179,132 @@ public object AccelCalReadout {
         is LiveFace.OnNoTilt -> Line("On now: ${l.face.label} (${hint(l.face)})", Tone.OK)
         is LiveFace.Askew ->
             Line("Set it squarer: ${l.face.label} is ${formatFixed(l.tiltDeg, 0)}° off vertical", Tone.WARN)
+        is LiveFace.OnPose -> Line("On now: ${l.pose.label} — ${angles(l.reading)}", Tone.OK)
+        is LiveFace.NearPose -> Line(
+            "Not yet ${l.pose.label}: ${angles(l.reading)} — " +
+                poseHint(l.reading, AccelSixFace.POSE_LIVE_MARGIN_DEG),
+            Tone.WARN,
+        )
         LiveFace.Moving -> Line("Hold it still", Tone.WARN)
         LiveFace.Waiting -> Line("Waiting for the rocket's reading…")
     }
 
     /**
-     * The Measure button: the live face's name while the board sits square on
-     * one, or on one under an auto-exact mounting ([onFace]), otherwise as
-     * before.  Only a hint — the button works in every live state, and the
-     * window judges its own face.
+     * The pose gauge's line, once the poses are open: on a pose's target,
+     * near one with what to change, and on or near a face, which way to go.
      */
-    public fun measureLabel(onFace: Face?, allCaptured: Boolean): String = when {
-        onFace != null -> "Measure ${onFace.label}"
-        allCaptured -> MEASURE_AGAIN
-        else -> MEASURE
+    public fun gauge(l: LiveFace): Line = when (l) {
+        is LiveFace.OnPose -> Line("On ${l.pose.label} (${l.reading.signedName}): hold it still and measure", Tone.OK)
+        is LiveFace.NearPose -> Line(
+            "Near ${l.pose.label} (${l.reading.signedName}): " +
+                poseHint(l.reading, AccelSixFace.POSE_LIVE_MARGIN_DEG),
+            Tone.WARN,
+        )
+        is LiveFace.On -> Line("On ${l.face.label}: tip it about 45°, halfway toward another face", Tone.WARN)
+        is LiveFace.OnNoTilt -> Line("On ${l.face.label}: tip it about 45°, halfway toward another face", Tone.WARN)
+        is LiveFace.Askew -> Line("On ${l.face.label}: tip it about 45°, halfway toward another face", Tone.WARN)
+        LiveFace.Moving -> Line("Hold it still")
+        LiveFace.Waiting -> Line("Waiting for the rocket's reading…")
+    }
+
+    /** A gauge bar's value: "49° up", or the level axis's "3° off level". */
+    public fun gaugeValue(row: AccelSixFace.PoseGaugeRow): String =
+        formatFixed(abs(row.deg), 0) + if (row.isLevel) "° off level" else "° up"
+
+    /**
+     * The Measure button: the live face's name while the board sits square on
+     * one, or on one under an auto-exact mounting ([onFace]; [exact]); the
+     * pose's while it is on a pose's target ([onPose]). Once the six faces
+     * are in, an auto-exact mounting names no face: a pose reads the same
+     * there. Otherwise what comes next: a face, then a pose until the three
+     * are in ([posesComplete]), then a face again. Only a hint — the button
+     * works in every live state, and the window judges its own face or pose.
+     */
+    public fun measureLabel(
+        onFace: Face?,
+        allCaptured: Boolean,
+        onPose: Pose? = null,
+        posesComplete: Boolean = false,
+        exact: Boolean = false,
+        posesOpen: Boolean = false,
+    ): String = when {
+        onFace != null && !(exact && allCaptured) -> "Measure ${onFace.label}"
+        onPose != null && posesOpen -> "Measure ${onPose.label}"
+        !allCaptured -> MEASURE
+        posesOpen && !posesComplete -> MEASURE_POSE
+        else -> MEASURE_AGAIN
+    }
+
+    /** A pose row in plain words: "Flat, one end raised 45°". */
+    public fun howTo(pose: Pose): String = when (pose) {
+        Pose.XY -> "On a side, one end raised 45°"
+        Pose.XZ -> "Flat, one end raised 45°"
+        Pose.YZ -> "Flat, one side raised 45°"
+    }
+
+    /** A tapped pose row's line: how to place the board for [pose]. */
+    public fun placement(pose: Pose): String = "To measure ${pose.label}: " + when (pose) {
+        Pose.XY -> "stand it on its left or right side, then raise either end about 45°."
+        Pose.XZ -> "lay it flat, either side up, then raise either end about 45°."
+        Pose.YZ -> "lay it flat, either side up, then raise either side about 45°."
+    }
+
+    /**
+     * "+Y 49° up, -Z 41° up, X 3° off level": where a reading is against its
+     * pose, each of its two axes named by the end that is up.
+     */
+    public fun angles(r: AccelSixFace.PoseReading): String {
+        val p = r.pose
+        return "${r.signedAxis(p.a)} ${formatFixed(r.upA, 0)}° up, ${r.signedAxis(p.b)} ${formatFixed(r.upB, 0)}° up, " +
+            "${AXES[p.level]} ${formatFixed(r.levelDeg, 0)}° off level"
+    }
+
+    /**
+     * What to change to reach the pose's target, with [margin] as
+     * [AccelSixFace.PoseReading.isOnTarget]'s: the third axis first, then the
+     * lower of the two.
+     */
+    public fun poseHint(r: AccelSixFace.PoseReading, margin: Double = 0.0): String {
+        val p = r.pose
+        return when {
+            r.levelDeg > AccelSixFace.POSE_LEVEL_MAX_DEG - margin -> "bring ${AXES[p.level]} level"
+            r.upA < AccelSixFace.POSE_MIN_UP_DEG + margin -> "raise ${r.signedAxis(p.a)}"
+            else -> "raise ${r.signedAxis(p.b)}"
+        }
+    }
+
+    /** A captured pose beside its row: "+Y -Z, 49° and 41° up". */
+    public fun captured(r: AccelSixFace.PoseReading): String =
+        "${r.signedName}, ${formatFixed(r.upA, 0)}° and ${formatFixed(r.upB, 0)}° up"
+
+    /** "All nine windows are solved together, …: X–Y +0.42 %, …", or the six faces' line. */
+    public fun solvedTogether(s: Solution): String {
+        val gain = s.poseGain
+        if (gain != null && s.redoPose != null) {
+            return "All six faces are solved together. The three poses would leave the offset " +
+                "${formatFixed(gain, 0)}× noisier than the six faces alone, so they are not used."
+        }
+        val c = s.cross ?: return SOLVED_TOGETHER
+        val pairs = listOf("X–Y", "X–Z", "Y–Z")
+        return "All nine windows are solved together, the axes' cross-talk included: " +
+            pairs.indices.joinToString(", ") { "${pairs[it]} ${signed(c[it] * 100, 2)} %" } + "."
+    }
+
+    /** Three poses not used: which to measure again, under the poses; null otherwise. */
+    public fun redoPose(s: Solution): String? {
+        val gain = s.poseGain ?: return null
+        val pose = s.redoPose ?: return null
+        return "Together these poses would leave the offset ${formatFixed(gain, 0)}× noisier than the six faces " +
+            "alone (at most ${formatFixed(AccelSixFace.POSE_GAIN_MAX, 0)}×), so the six faces' fit stands. " +
+            "Measure ${pose.label} again, nearer 45° and level."
+    }
+
+    /** With the poses: how far they moved the offset from the six faces' own; null without. */
+    public fun posesMoved(s: Solution): String? {
+        val six = s.sixFaceOffset ?: return null
+        return "The poses moved the offset by " +
+            (0..2).joinToString(", ") { "${AXES[it]} ${mg(s.offset[it] - six[it])}" } +
+            " from the six faces alone."
     }
 
     /** A tapped row's line under the checklist: how to place the board for [face]. */
@@ -199,6 +330,14 @@ public object AccelCalReadout {
         Verdict.Moved -> Line("It moved, or it is not one g — hold it still and measure again", Tone.WARN)
         is Verdict.Tilted -> Line(
             "${v.face.label} is ${formatFixed(v.tiltDeg, 0)}° off vertical — set it squarer and measure again",
+            Tone.WARN,
+        )
+        is Verdict.PoseAccepted -> Line(
+            "${v.reading.pose.label}: ${angles(v.reading)}" + if (v.replaced) " — replaced the earlier one" else "",
+            Tone.OK,
+        )
+        is Verdict.PoseOff -> Line(
+            "${v.reading.pose.label} not kept: ${angles(v.reading)} — ${poseHint(v.reading)} and measure again",
             Tone.WARN,
         )
     }
@@ -299,7 +438,6 @@ public object AccelCalReadout {
         return Line(
             "Its own gravity fit differs on $axes by $numbers: the alignment to the low-g, the " +
                 "bench's reference, is what gets saved.",
-            Tone.WARN,
         )
     }
 
@@ -384,6 +522,7 @@ public object AccelCalReadout {
     }
 
     private const val AXES = "XYZ"
+    private val PARTS = listOf("Forward end", "Left side", "Component side")
 
     /** iOS's `%+` format: a sign on every value, zero included. */
     private fun signed(v: Double, decimals: Int): String =

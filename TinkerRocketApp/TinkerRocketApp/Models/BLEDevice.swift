@@ -114,6 +114,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// each change. nil until the first frame, so non-nil also says this
     /// rocket's firmware knows command 75. Reset on disconnect.
     @Published private(set) var padCalStatus: PadCalStatus?
+    /// How GNSS feeds the raw-GNSS filter's state, behind 0xD5 once a second
+    /// on the ground (RawNavStatus): the GNSS page's Navigation Filter
+    /// section. nil before the first, from firmware that predates 0xD5, or
+    /// from a rocket with no raw-GNSS filter. Reset on disconnect.
+    @Published private(set) var rawNavStatus: RawNavStatus?
 
     /// Latest accelerometer-calibration status from the FC (#1629): file_ops
     /// behind 0xD1, in answer to commands 76/77/78 and when a face window
@@ -127,6 +132,18 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// with the board on J1 and at each change. nil until the first frame
     /// (none comes from a rocket without the board). Reset on disconnect.
     @Published private(set) var sdrAlignStatus: SdrAlignStatus?
+
+    /// The last minute of the rocket's per-satellite records, for the GNSS
+    /// page's bars: file_ops behind 0xD3, about once a second on the ground
+    /// (GNSS_SAT_MSG as the out computer forwards it). Empty until the first
+    /// (none comes from firmware that predates 0xD3). Reset on disconnect.
+    @Published private(set) var gnssSignals = GnssSignalHistory()
+
+    /// A raw receiver's L5 band, behind 0xD4 (GNSS_SAT_L5_MSG), the same
+    /// way; with it, `gnssSignals` holds the L1 band's and the page shows the
+    /// two apart. Empty from a receiver that tracks one band (a u-blox, the
+    /// LC86G) or firmware that predates 0xD4. Reset on disconnect.
+    @Published private(set) var gnssSignalsL5 = GnssSignalHistory()
 
     /// #1629: what THIS board holds for calibration, read from the board on
     /// connect (`requestCalibrationStatus`) and kept current by the status
@@ -254,6 +271,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// turns lx/ly/lz back with this. nil until a message carries one; reset
     /// on disconnect, so a hint never runs on an earlier link's mounting.
     @Published var imuOrientationCode: Int?
+    /// The rotation in that message ("q": board to rocket, scalar first; an
+    /// out computer from 2026-12-18 on), nil when it carried none. On
+    /// auto-exact the code is only the nearest axis, and the live hint turns
+    /// lx/ly/lz back through this instead. Reset on disconnect, as the code is.
+    @Published var imuOrientationQuat: [Double]?
 
     /// Live guidance-target echo (#435): FC-authoritative state of the
     /// station-keep aim point ("guid_target" frames relayed by the OC).
@@ -307,14 +329,19 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Roster freshness for direct rocket links reads this.
     private(set) var lastTelemetryAt: Date?
 
-    /// #1085: when a frame last arrived with the MTU-trim flag set.
+    /// #1085: when a frame last arrived with a Tier 1 field trimmed ("tr":1).
     ///
     /// `TR_BLE_To_APP` holds seven bytes back so `"tr"` always fits when it has
     /// to drop fields — "so the partial frame isn't a silent blackout" — and
     /// this app decoded the flag into `fields_trimmed` and never read it.
     /// Without it the dropped keys fall back to their decode defaults and the
     /// dashboard renders a rocket whose sensors stopped.
-    @Published private(set) var lastFieldsTrimmedAt: Date?
+    ///
+    /// A "tr":2 frame (Tier 1 whole, only attitude, IMU detail or diagnostics
+    /// dropped) does not stamp it: a base station's relay of a rocket with a
+    /// fix trims like that on every frame, which kept the advisory up for good
+    /// over blanks that are routine on that link.
+    @Published private(set) var lastTier1TrimmedAt: Date?
 
     /// Whether the trim advisory should render right now.
     ///
@@ -329,7 +356,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         "Some values skipped to fit the link. Blanks are not sensor failures."
 
     var showTrimAdvisory: Bool {
-        guard let seen = lastFieldsTrimmedAt else { return false }
+        guard let seen = lastTier1TrimmedAt else { return false }
         return nowProvider().timeIntervalSince(seen) * 1000
             <= Double(Self.trimAdvisoryHoldMs)
     }
@@ -562,15 +589,19 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // what the command-21 fallback asks, so the answer is per connection;
         // the generation bump disarms a fallback armed before the drop.
         padCalStatus = nil
+        rawNavStatus = nil
         padCalGeneration += 1
         ionoOfferedDay = 0
         accelCalStatus = nil
         sdrAlignStatus = nil
+        gnssSignals = GnssSignalHistory()
+        gnssSignalsL5 = GnssSignalHistory()
         calibration = BoardCalibration()
         magCalReadUntil = nil
         calibrationRequested = false
         lastRailOn = false
         imuOrientationCode = nil
+        imuOrientationQuat = nil
         pyroTestRefusal = nil
         // #435: the guidance-target echo is per-connection live state; the
         // OC re-pushes it in the connect-time config readback, so a stale
@@ -2584,8 +2615,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                         DispatchQueue.main.async { self?.csvGenerationProgress = progress }
                     }
                 )
-                // #1658: the log's own record of its computer wins; the live
-                // identity adds the profile, the FC and when.
+                // #1658: the log's own records of its computer and its GNSS
+                // receiver win; the live identity adds the profile, the FC and when.
                 summary.source = FlightSource.merged(log: summary.source, live: source)
                 let summaryTempName: String
                 if filename.hasSuffix(".bin") {
@@ -2691,6 +2722,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             fc_fw: text(fcFirmwareVersion),
             oc_fw: text(firmwareVersion),
             fc_gnss: fcGnss,
+            // #2054: fc_gnss_fw has no live fc_identity field, so it stays nil
+            // here: it comes only from the log's PCX_GNSS record, which also wins
+            // for fc_gnss (FlightSource.merged).
             downloaded_at: ISO8601DateFormatter().string(from: Date())
         )
     }
@@ -2920,10 +2954,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         case 0xCB: parseSensorCalStatus(data)  // issue #132
         case 0xCC: parseRocketStorageStats(data)
         case 0xCD: parseBaseStationStorageStats(data)
-        case 0xCE: parsePyroTestRefusal(data)  // rail-off pyro refusal
+        case 0xCE: parsePyroTestRefusal(data)  // pyro-test refusal
         case 0xD0: parsePadCalStatus(data)     // pad calibration, #1600 phase 5
         case 0xD1: parseAccelCalStatus(data)   // accelerometer six-face calibration, #1629
         case 0xD2: parseSdrAlignStatus(data)   // the gnss-sdr-dev board's IMU mounting
+        case 0xD5: parseRawNavStatus(data)     // how GNSS feeds the raw-GNSS filter, for the GNSS page
+        case 0xD3: parseGnssSatReport(data)    // each satellite's C/N0, for the GNSS page
+        case 0xD4: parseGnssSatReport(data)    // a raw receiver's L5 band, the same
         case 0x7B:                              // '{' → JSON object
             if let s = OTAStatusUpdate.parse(data) {
                 otaStatus = s
@@ -3334,6 +3371,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 imuOrientationMode = IMUOrientationMode(rawValue: mode) ?? .unknown
             }
             if let code = dict["code"] as? Int { imuOrientationCode = code }
+            // Each message says whether it carries the rotation: an older out
+            // computer's never does, and a stale one must not outlive a re-rack.
+            if let q = dict["q"] as? [NSNumber], q.count == 4 {
+                imuOrientationQuat = q.map(\.doubleValue)
+            } else {
+                imuOrientationQuat = nil
+            }
             if let set = dict["set"] as? Int, var cfg = rocketConfig {
                 cfg.imuOrientSetting = UInt8(clamping: set)
                 rocketConfig = cfg
@@ -3373,9 +3417,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 self.hasReceivedTelemetry = true
             }
             self.lastTelemetryAt = Date()
-            // #1085: stamp the trim flag so the advisory can hold past it.
-            if newTelemetry.fields_trimmed {
-                self.lastFieldsTrimmedAt = self.lastTelemetryAt
+            // #1085: stamp a Tier 1 trim so the advisory can hold past it.
+            // A tail-only trim ("tr":2) leaves it alone.
+            if newTelemetry.tier1_trimmed {
+                self.lastTier1TrimmedAt = self.lastTelemetryAt
             }
 
             // If telemetry has a source_rocket_id, it's relayed via base station
@@ -3602,6 +3647,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// 0xD0 — pad calibration status (#1600 phase 5): [0xD0][40-byte
     /// PadCalStatusData]. A short frame is dropped whole: every field matters
     /// to someone deciding whether the rocket is ready.
+    /// 0xD5 — how GNSS feeds the raw-GNSS filter: [0xD5][20-byte RawNavStatusData].
+    private func parseRawNavStatus(_ data: Data) {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 1 + RawNavStatus.payloadLength, bytes[0] == RawNavStatus.marker,
+              let status = RawNavStatus.decode(Array(bytes[1...])) else {
+            print("[RAWNAV] malformed status (\(bytes.count) bytes)")
+            return
+        }
+        rawNavStatus = status
+    }
+
     private func parsePadCalStatus(_ data: Data) {
         let bytes = [UInt8](data)
         guard bytes.count >= 1 + PadCalStatus.payloadLength, bytes[0] == 0xD0,
@@ -3643,9 +3699,25 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         sdrAlignFrames.send(status)
     }
 
-    /// 0xCE — rail-off pyro-test refusal (OC sendPyroTestRefusal).
+    /// 0xD3 — the flight computer's per-satellite record (GnssSatReport).
+    func parseGnssSatReport(_ data: Data, at t: TimeInterval = Date().timeIntervalSince1970) {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 1 + GnssSatReport.headerLength,
+              bytes[0] == GnssSatReport.marker || bytes[0] == GnssSatReport.l5Marker,
+              let report = GnssSatReport.decode(Array(bytes[1...])) else {
+            print("[GNSSSAT] malformed record (\(bytes.count) bytes)")
+            return
+        }
+        if bytes[0] == GnssSatReport.l5Marker {
+            gnssSignalsL5.add(report, at: t)
+        } else {
+            gnssSignals.add(report, at: t)
+        }
+    }
+
+    /// 0xCE — pyro-test refusal (OC sendPyroTestRefusal).
     /// Frame: [0]=0xCE [1]=refused BLE cmd (35 cont / 36 fire) [2]=channel
-    /// [3]=reason (1 = FC power rail off).
+    /// [3]=reason (see PyroTestRefusal).
     private func parsePyroTestRefusal(_ data: Data) {
         let bytes = [UInt8](data)
         guard bytes.count >= 4, bytes[0] == 0xCE else {

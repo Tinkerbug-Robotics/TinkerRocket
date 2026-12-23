@@ -121,10 +121,19 @@
   }
   footer { color: var(--muted); font-size: .85rem; margin-top: 2rem; }
   @media (max-width: 700px) { ul#module-list { columns: 1; } }
-  #staged { margin: .7rem 0 0; padding: .55rem .75rem; border-radius: 6px;
-             background: var(--panel-2, #1b2230); font-size: .92rem;
-             display: flex; align-items: center; gap: .75rem; }
-  #staged strong { font-weight: 600; }
+  #staged { margin: .7rem 0 0; padding: .3rem .75rem .5rem; border-radius: 6px;
+             background: var(--panel-2, #1b2230); font-size: .92rem; }
+  #staged-list { list-style: none; margin: 0; padding: 0; }
+  #staged-list li { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .75rem;
+                    padding: .35rem 0; border-bottom: 1px solid var(--line); }
+  #staged-list .name { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+  #staged-list .role { color: var(--muted); font-size: .85rem; }
+  #staged-list .size { color: var(--muted); font-size: .85rem; margin-left: auto; white-space: nowrap; }
+  #staged-note { color: var(--warn); font-size: .88rem; margin: .45rem 0 0; }
+  .staged-foot { display: flex; align-items: baseline; gap: .75rem; padding-top: .4rem;
+                 color: var(--muted); font-size: .85rem; }
+  .staged-foot .linky { margin-left: auto; }
+  #staged .linky:disabled { color: var(--muted); cursor: default; text-decoration: none; }
   .linky { background: none; border: 0; color: var(--accent); cursor: pointer;
            font: inherit; padding: 0; text-decoration: underline; }
 
@@ -283,15 +292,20 @@
     <h2>Flight data</h2>
     <div id="dropzone" class="disabled">
       <p><strong>Drop your flight files here</strong> or <label for="file-input">browse…</label></p>
-      <p class="hint">flight_YYYYMMDD_HHMMSS.bin (required) — plus the matching .json / .csv and any lora_*.bin (or legacy lora_*.csv) for the full report</p>
+      <p class="hint">flight_YYYYMMDD_HHMMSS.bin (required) — plus the matching .json / .csv and any lora_*.bin (or legacy lora_*.csv) for the full report, and the rocket's OpenRocket .ork to draw it in the replay</p>
       <input type="file" id="file-input" multiple disabled>
     </div>
     <!-- What was dropped, before anything is done with it. Dropping used to
          start the run immediately, which left no moment to type the rocket
-         name that ends up in the report's title. -->
+         name that ends up in the report's title. Each drop adds to the list;
+         each file can be removed on its own. -->
     <div id="staged" hidden>
-      <strong id="staged-summary"></strong>
-      <button type="button" id="clear-btn" class="linky">Clear</button>
+      <ul id="staged-list" aria-label="Files for this report"></ul>
+      <p id="staged-note" role="status" hidden></p>
+      <div class="staged-foot">
+        <span id="staged-summary"></span>
+        <button type="button" id="clear-btn" class="linky">Remove all</button>
+      </div>
     </div>
     <div class="controls">
       <label for="rocket-name">Rocket name</label>
@@ -396,8 +410,8 @@
     <section class="panel" id="help-analyze">
       <h2>Analyze a flight</h2>
       <ol>
-        <li>Copy the flight from the app or the flight computer: <code>flight_YYYYMMDD_HHMMSS.bin</code>, plus its <code>.json</code> and the base station's <code>lora_*</code> log if you have them.</li>
-        <li>On <a href="#/">Analyze a flight</a>, drop the files in (one flight at a time), type the rocket's name, and press <b>Generate report</b>.</li>
+        <li>Copy the flight from the app or the flight computer: <code>flight_YYYYMMDD_HHMMSS.bin</code>, plus its <code>.json</code> and the base station's <code>lora_*</code> log if you have them. Add the rocket's OpenRocket design (<code>.ork</code>) to see the rocket itself in the Flight Replay.</li>
+        <li>On <a href="#/">Analyze a flight</a>, drop the files in (one flight at a time; they can come from different folders, in as many drops as you like), check the list under the box, type the rocket's name, and press <b>Generate report</b>.</li>
         <li>The report appears below in under a minute. <b>Download report</b> saves it as one file that opens anywhere, offline included.</li>
       </ol>
       <p>The analysis runs in your browser. Your files are not uploaded anywhere unless you save the flight to your account. The first visit downloads the analysis engine (about 25 MB), which the browser then keeps.</p>

@@ -41,14 +41,12 @@
 //     OC_ARM_EN from the ISR. Latency is one or two 140 us conversions plus
 //     the ISR, then U9's gate discharge through R22 (100 k, 0.2-0.5 ms in its
 //     linear region; a smaller R22 is part of #1554).
-//   - Beetle V2: U23's ALERT pin is not connected, so a task polls the shunt
-//     register every tick (1 ms) while consent is up. Slower; the next Beetle
-//     revision routes ALERT (#1554).
-//   - Beetle V3 and Mantis V11 (-DTR_BEETLE_V3, -DTR_MANTIS_V11; the V11's
+//   - Beetle V3 and Mantis V11 (-DTR_BOARD_M2, -DTR_MANTIS_V11; the V11's
 //     hardware is #1882): ALERT also trips the arm in hardware. Low on
 //     INA_ALERT turns on Q15, and Q16 pulls U9's gate low, whatever either
 //     processor is doing. The Beetle V3's ALERT reaches no S3 pin (R150 pulls
-//     it up), so its firmware half is still the poll; the Mantis V11's still
+//     it up), so its firmware half is a task that polls the shunt register
+//     every tick (1 ms) while consent is up; the Mantis V11's still
 //     reaches GPIO18, so its ISR stays as on the V10. On these boards anything
 //     the INA230 puts on ALERT holds U9 off: see "Mask/Enable" below, and
 //     INA_ALERT_DRIVES_ARM_TRIP in the board headers.
@@ -349,7 +347,8 @@ inline constexpr uint16_t kMeCnvr = 1u << 10;   // conversion ready on the ALERT
 // arm trip it must be off ALWAYS: in the guard it would hold U9 off while
 // consent is up, so the board could not fire, and outside it there is nothing
 // to gain from it. Every other board keeps CNVR where it has always run, at
-// boot and outside the guard on all of them, and in the guard on the Beetle V2.
+// boot and outside the guard. (In the guard with the pin unwired is allowed
+// too, but no board with a consent stage is wired that way.)
 //
 // The CVRF flag (bit 3) that readINA230Power polls does not depend on CNVR
 // (datasheet: CVRF is set after every conversion; CNVR only routes it to the

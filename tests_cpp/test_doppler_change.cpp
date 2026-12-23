@@ -1019,13 +1019,25 @@ TEST(DopplerChange, TheMosaicFlightSafeguardsTakeAnyHeadingWithNoMagnetometerHea
         EXPECT_EQ(fl.st.dv_held_rr, 0u);
         EXPECT_EQ(0, std::memcmp(off.nav.vel_ned, fl.nav.vel_ned, sizeof(off.nav.vel_ned)));
         EXPECT_EQ(0, std::memcmp(off.nav.quat, fl.nav.quat, sizeof(off.nav.quat)));
-        // without it (RC1, 357e7021) the boost's epochs fail and the latch holds the Dopplers out
+        // without it (RC1, 357e7021) the boost's epochs fail and the latch holds the Dopplers out. RC1's filter:
+        // its accelerometer bias free to 0.1 g (p0_abias to 2026-12-14), which on this pad of 3 s takes the wrong
+        // heading's push (from 120 deg, 0.98 m/s^2 of bias and 5.6 deg of tilt by burnout, the heading turned 21)
         o.cfg.dv_hdg_unset_deg = 0.0;
+        const DvRun now = flyDv(o);
+        o.cfg.ekf.p0_abias = 0.981;
         const DvRun rc1 = flyDv(o);
         EXPECT_EQ(rc1.st.dv_hdg_unset, 0);
         EXPECT_GT(rc1.st.dv_epoch_fails, 0u);
         EXPECT_GE(rc1.st.dv_latches, 1u);
         EXPECT_GT(rc1.st.dv_held_rr, 0u);
+        // with p0_abias's 0.1 m/s^2 the filter turns the heading itself (76 deg of the 120 by burnout, its tilt
+        // 2.8 deg off for 5.6): no epoch fails from 120 or -150, and from 180, where the filter's own update
+        // cannot start, 10 do for RC1's 34
+        EXPECT_EQ(now.st.dv_hdg_unset, 0);
+        EXPECT_LT(now.st.dv_epoch_fails, rc1.st.dv_epoch_fails);
+        EXPECT_LT(now.st.dv_held_rr, rc1.st.dv_held_rr);
+        if (std::fabs(hdg) < 170.0)
+            EXPECT_LE(now.st.dv_epoch_fails, rc1.st.dv_epoch_fails / 4);
     }
     // a stale receiver is still held out with the heading that far off: its
     // closing tail is a change along the climb, the vertical's

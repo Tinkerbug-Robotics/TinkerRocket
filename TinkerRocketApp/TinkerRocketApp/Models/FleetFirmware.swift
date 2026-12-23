@@ -53,11 +53,15 @@ enum FirmwareStamp {
     }
 
     /// Board + firmware for a relayed rocket's section header, from its
-    /// registry record, marked as Bluetooth-era knowledge:
-    /// "Board v9 · fw ee4fe786 · last seen over Bluetooth 2 days ago".
-    /// nil when the record holds neither. The board is the provisioned one,
-    /// falling back to the image's own board suffix.
-    static func identityLine(for rec: KnownDevice, now: Date = Date()) -> String? {
+    /// registry record (what the rocket said on its last Bluetooth link):
+    /// "Board v9 · fw ee4fe786". nil when the record holds neither. The board
+    /// is the provisioned one, falling back to the image's own board suffix.
+    ///
+    /// No "last seen" here: while the rocket is heard over LoRa that read as
+    /// though it were not.  The header's source line says when and over which
+    /// link it was last seen, once nothing hears it
+    /// (`RocketSectionHeader.sourceLine`).
+    static func identityLine(for rec: KnownDevice) -> String? {
         var parts: [String] = []
 
         let oc = rec.ocBoard ?? rec.ocFirmware.flatMap(EspImage.boardSuffix(of:))
@@ -87,15 +91,11 @@ enum FirmwareStamp {
         }
 
         guard !parts.isEmpty else { return nil }
-        if let seen = rec.firmwareSeen ?? rec.lastSeen {
-            parts.append("last seen over Bluetooth \(relative(seen, now: now))")
-        } else {
-            parts.append("last seen over Bluetooth")
-        }
         return parts.joined(separator: " · ")
     }
 
-    private static func relative(_ date: Date, now: Date) -> String {
+    /// "3 minutes ago", "2 days ago" (en_US, full style).
+    static func relative(_ date: Date, now: Date) -> String {
         let f = RelativeDateTimeFormatter()
         f.unitsStyle = .full
         f.locale = Locale(identifier: "en_US")

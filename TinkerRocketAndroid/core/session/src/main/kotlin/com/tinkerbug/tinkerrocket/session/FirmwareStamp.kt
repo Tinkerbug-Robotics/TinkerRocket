@@ -104,12 +104,15 @@ public object FirmwareStamp {
 
     /**
      * Board and firmware for a relayed rocket's section header, from its
-     * record, marked as Bluetooth-era knowledge:
-     * "Board v9 · fw ee4fe786 · last seen over Bluetooth 2 days ago".
-     * Null when the record holds neither. The board is the provisioned one,
-     * falling back to the image's own board suffix.
+     * record (what the rocket said on its last Bluetooth link):
+     * "Board v9 · fw ee4fe786". Null when the record holds neither. The board
+     * is the provisioned one, falling back to the image's own board suffix.
+     *
+     * No "last seen" here: while the rocket is heard over LoRa that read as
+     * though it were not. The header's source line says when and over which
+     * link it was last seen, once nothing hears it ([FleetDashboard.sourceLine]).
      */
-    public fun identityLine(rec: KnownDevice, nowMs: Long): String? {
+    public fun identityLine(rec: KnownDevice): String? {
         val parts = mutableListOf<String>()
 
         val oc = rec.ocBoard ?: EspImage.boardSuffix(rec.ocFirmware)
@@ -129,12 +132,6 @@ public object FirmwareStamp {
         }
 
         if (parts.isEmpty()) return null
-        val seen = rec.firmwareSeenEpochMillis ?: rec.lastSeenEpochMillis
-        parts += if (seen != null) {
-            "last seen over Bluetooth ${relative(seen, nowMs)}"
-        } else {
-            "last seen over Bluetooth"
-        }
         return parts.joinToString(" · ")
     }
 

@@ -11,6 +11,7 @@
 #include <RadioLib.h>
 #pragma GCC diagnostic pop
 #include "EspHal.h"
+#include "LoRaImageCalPolicy.h"   // which band the chip's image calibration covers
 
 class TR_LoRa_Comms
 {
@@ -235,6 +236,14 @@ private:
     float   cfg_bw_khz_ = 250.0f;
     uint8_t cfg_cr_ = 7;
     int8_t  cfg_tx_power_ = 20;
+
+    // The band the chip's image calibration is known to cover, so a hop
+    // inside it only sets the frequency (LoRaImageCalPolicy.h).
+    // setFrequencyRadioLib() is every other retune: RadioLib's setFrequency()
+    // with its own 20 MHz recalibration rule, and the known band kept or
+    // forgotten to match.
+    lora_image_cal::Band image_cal_band_ = lora_image_cal::Band::None;
+    int16_t setFrequencyRadioLib(float freq_mhz);
 
     EspHal* hal_ = nullptr;
     Module* module_ = nullptr;

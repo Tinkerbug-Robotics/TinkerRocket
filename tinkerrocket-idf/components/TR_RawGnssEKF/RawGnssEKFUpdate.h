@@ -1,13 +1,13 @@
 // RawGnssEKFUpdate.h -- TR_RawGnssEKF's epoch units, beginGnssRaw and
 // updateGnssRawPart (TR_RawGnssEKF.h), the one source of both their forms:
-// kShare false, instantiated by TR_RawGnssEKF.cpp (in internal RAM where
-// raw_gnss_iram.lf applies), and kShare true, with the epoch's geometry
+// kShare false, instantiated by TR_RawGnssEKF.cpp (in flash too, by name in
+// raw_gnss_iram.lf), and kShare true, with the epoch's geometry
 // shared by its units (RawGnssEKFParams::share_los), instantiated by
 // TR_RawGnssCarrier.cpp with the rest of that geometry, in flash. The Beetle
 // V1 never turned share_los on; the Tinker-Beetle V2 flies it on (the mosaic
-// profile's set), so on the V2 the form it runs is the one in flash and the
-// one in internal RAM goes unused (#1796: placement left to its bench
-// measurement). The filter's own beginGnssRaw and updateGnssRawPart
+// profile's set), so the form it does not run no longer takes internal RAM
+// there, and the one it runs is in flash (#1796: whether that one moves into
+// internal RAM is left to its bench measurement). The filter's own beginGnssRaw and updateGnssRawPart
 // take one or the other as share_los stands. Internal: not part of the
 // filter's interface; those two sources include it, each instantiating its
 // own form (TR_RawGnssEKF.cpp declares the other extern).
@@ -435,10 +435,17 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
                 rej = 0;
                 if (static_cast<float>(nis) > st.nis_max)
                     st.nis_max = static_cast<float>(nis);
+                const double y2 = static_cast<double>(y) * static_cast<double>(y);
                 if (kind == 0)
+                {
                     st.used_pr++;
+                    st.pr_y2 += y2;
+                }
                 else
+                {
                     st.used_rr++;
+                    st.rr_y2 += y2;
+                }
             }
             else
             {

@@ -1,5 +1,8 @@
 package com.tinkerbug.tinkerrocket.app
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -9,6 +12,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -18,8 +22,10 @@ import com.tinkerbug.tinkerrocket.protocol.AccelFaceState
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.HighGCalApply
 import com.tinkerbug.tinkerrocket.protocol.LeBuffer
+import com.tinkerbug.tinkerrocket.session.AccelCalReadout
 import com.tinkerbug.tinkerrocket.session.AccelSixFace
 import com.tinkerbug.tinkerrocket.session.AccelSixFace.Face
+import com.tinkerbug.tinkerrocket.session.AccelSixFace.Pose
 import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
@@ -30,6 +36,7 @@ import com.tinkerbug.tinkerrocket.session.SensorCalData
 import com.tinkerbug.tinkerrocket.session.TrCharacteristic
 import com.tinkerbug.tinkerrocket.session.TransportEvent
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -40,6 +47,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -241,7 +249,7 @@ class AccelCalScreenTest {
         compose.onNodeWithText("(+0.294, -0.451, +9.924) m/s², SD max 1.2 mg, 2880 samples").assertExists()
         compose.onNodeWithText("3.1° off").assertExists()
         repeat(5) { tap("Measure This Face") }
-        compose.onNodeWithText("Measure a Face Again").assertExists()
+        compose.onNodeWithText("Measure a Pose").assertExists()
         compose.onNodeWithText("Offset").assertExists()
         // The sixth face saved the offset by itself and read it back: each
         // axis shows twice, the solve's row and the stored one.
@@ -255,7 +263,7 @@ class AccelCalScreenTest {
             fc.stored!!.map { (AccelSixFace.mg(it.toDouble()) * 100).roundToInt() / 100 },
         )
         compose.onNodeWithText(
-            "All six faces are solved together, so a face a few degrees off square does not bias the offset.",
+            AccelCalReadout.SOLVED_TOGETHER,
         ).assertExists()
         // The faces came without the high-g: the section says why, and the
         // offset still saves on its own.
@@ -268,7 +276,9 @@ class AccelCalScreenTest {
         // Save Again sends it once more; so does a face measured again.
         tap("Save Again")
         compose.onNodeWithText("Saved and read back").assertExists()
-        tap("Measure a Face Again")
+        // With no live reading the button names what comes next, the poses;
+        // the window still judges its own face.
+        tap("Measure a Pose")
         compose.onNodeWithText("+Z UP, 3.1° off vertical — replaced the earlier one").assertExists()
         compose.onNodeWithText("Saved and read back").assertExists()
         assertEquals(listOf(77, 78, 78, 78, 78, 78, 78, 76, 77, 76, 77, 78, 76, 77), fc.accelCommands)
@@ -278,6 +288,210 @@ class AccelCalScreenTest {
         compose.onNodeWithText("Saved and read back").assertDoesNotExist()
         compose.onNodeWithText("Start Over").assertDoesNotExist()
         compose.onNodeWithText("Measure This Face").assertIsEnabled()
+    }
+
+    @Test
+    fun leaving_asksWhileMeasuredFacesAreNotSaved_andNotOnceTheyAre() {
+        val fc = Fc()
+        val off = listOf(30.0, -46.0, 12.0).map { it / 1e3 * AccelSixFace.G0 }
+        for (face in listOf(Face.Z_UP, Face.X_DOWN, Face.Y_UP, Face.Z_DOWN, Face.X_UP, Face.Y_DOWN)) {
+            fc.faces += (0..2).map { (off[it] + if (it == face.axis) face.sign * AccelSixFace.G0 else 0.0).toFloat() }
+        }
+        val session = connect(fc)
+        powered(fc)
+        var closed = 0
+        var closedByBar = 0
+        // The top bar's guard, as MainActivity provides it.
+        val bar = ToolLeaveGuard()
+        var dispatcher: OnBackPressedDispatcher? = null
+        compose.setContent {
+            dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            CompositionLocalProvider(LocalToolLeaveGuard provides bar) {
+                AccelCalScreen(session, deviceKey = "rocket", onBack = { closed++ })
+            }
+        }
+        compose.waitForIdle()
+        // The system back, as the back gesture sends it.
+        fun back() {
+            compose.runOnUiThread { dispatcher!!.onBackPressed() }
+            compose.waitForIdle()
+        }
+        fun barCloses() {
+            compose.runOnUiThread { bar.leave { closedByBar++ } }
+            compose.waitForIdle()
+        }
+
+        // Nothing measured: every way out closes at once.
+        back()
+        tap("← Dashboard")
+        barCloses()
+        assertEquals(2, closed)
+        assertEquals(1, closedByBar)
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.TITLE).assertDoesNotExist()
+
+        // One face measured: the back gesture asks, and Stay keeps it.
+        tap("Measure This Face")
+        back()
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.TITLE).assertExists()
+        compose.onNodeWithText("The 1 face measured here is not saved yet. Leaving drops it.").assertExists()
+        assertEquals(2, closed)
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.STAY).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.TITLE).assertDoesNotExist()
+        compose.onNodeWithText("+Z UP, 3.1° off vertical").assertExists()
+        assertEquals(2, closed)
+        // The screen's own button and the top bar ask too; Leave closes.
+        tap("← Dashboard")
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.LEAVE).performClick()
+        compose.waitForIdle()
+        assertEquals(3, closed)
+        barCloses()
+        assertEquals(1, closedByBar)
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.LEAVE).performClick()
+        compose.waitForIdle()
+        assertEquals(2, closedByBar)
+
+        // The other five: the sixth saves by itself and reads it back, and
+        // then nothing is lost by leaving.
+        repeat(5) { tap("Measure This Face") }
+        compose.onNodeWithText("Saved and read back").assertExists()
+        back()
+        assertEquals(4, closed)
+        compose.onNodeWithText(AccelSixFace.LeaveGuard.TITLE).assertDoesNotExist()
+        barCloses()
+        assertEquals(3, closedByBar)
+    }
+
+    @Test
+    fun threePosesAfterTheFaces_saveTheNineWindowsOffsetByThemselves() {
+        val fc = Fc()
+        val g = AccelSixFace.G0
+        // 30 / -46 / 12 mg of offset and 1 % cross-talk between X and Y:
+        // the faces lean 6° toward the next axis, so the six faces' fit is
+        // a mg off, and the three poses take it out.
+        val off = listOf(30.0, -46.0, 12.0).map { it / 1e3 * g }
+        val s = listOf(listOf(1.0, 0.01, 0.0), listOf(0.01, 1.0, 0.0), listOf(0.0, 0.0, 1.0))
+        fun reading(u: List<Double>) = (0..2).map { i -> (off[i] + g * (0..2).sumOf { s[i][it] * u[it] }).toFloat() }
+        val lean = Math.toRadians(6.0)
+        val h = Math.sqrt(0.5)
+        // Before the six faces: a pose window is a face askew, not kept.
+        fc.faces += reading(listOf(h, -h, 0.0))
+        for (face in Face.entries) {
+            val u = MutableList(3) { 0.0 }
+            u[face.axis] = face.sign * Math.cos(lean)
+            u[(face.axis + 1) % 3] = Math.sin(lean)
+            fc.faces += reading(u)
+        }
+        // Any of a pair's diagonals: -X +Y, +X -Z, -Y -Z.
+        for (u in listOf(listOf(-h, h, 0.0), listOf(h, 0.0, -h), listOf(0.0, -h, -h))) fc.faces += reading(u)
+        val session = connect(fc)
+        powered(fc)
+        open(session)
+        compose.onNodeWithText(AccelCalReadout.POSES_TITLE).assertDoesNotExist()
+        tap("Measure This Face")
+        compose.onNode(hasText("off vertical — set it squarer", substring = true)).assertExists()
+        repeat(6) { tap("Measure This Face") }
+        val sixFaces = fc.stored!!
+        // The six faces saved and read back: the poses open, with the gauge.
+        compose.onNodeWithText(AccelCalReadout.POSES_TITLE).performScrollTo().assertExists()
+        compose.onNodeWithText(AccelCalReadout.howTo(Pose.XY)).assertExists()
+        fc.telemetry("""{"type":"imu_orient","code":0,"mode":2,"name":"+X","set":255}""")
+        fc.telemetry("""{"st":"READY","fs":16,"lx":-0.472,"ly":7.406,"lz":-6.404}""")
+        compose.waitForIdle()
+        compose.onNodeWithText("On Y–Z 45° (+Y -Z): hold it still and measure").performScrollTo().assertExists()
+        compose.onNodeWithText("Measure Y–Z 45°").assertExists()
+        compose.onNodeWithContentDescription("-Z 41° up").assertExists()
+        // Moving: the gauge waits, and the button asks for a pose.
+        fc.telemetry("""{"st":"READY","fs":16,"lx":0.0,"ly":0.0,"lz":12.0}""")
+        compose.waitForIdle()
+        // The live line over the faces and the gauge's both say so.
+        compose.onAllNodesWithText("Hold it still").assertCountEquals(2)
+        tap("Measure a Pose")
+        compose.onNode(hasText("X–Y 45°: -X ", substring = true)).assertExists()
+        tap("Measure a Pose")
+        assertEquals("two poses: no save", listOf(77, 78, 78, 78, 78, 78, 78, 78, 76, 77, 78, 78), fc.accelCommands)
+        tap("Measure a Pose")
+        // The third pose saved the nine windows' offset by itself.
+        assertEquals(listOf(77, 78, 78, 78, 78, 78, 78, 78, 76, 77, 78, 78, 78, 76, 77), fc.accelCommands)
+        assertEquals(
+            listOf(30.0, -46.0, 12.0),
+            fc.stored!!.map { Math.round(AccelSixFace.mg(it.toDouble()) * 10) / 10.0 },
+        )
+        assertTrue(
+            "the six faces alone were off",
+            (0..2).any { abs(AccelSixFace.mg((sixFaces[it] - fc.stored!![it]).toDouble())) > 0.5 },
+        )
+        compose.onNode(hasText("All nine windows are solved together", substring = true)).assertExists()
+        compose.onNode(hasText("X–Y +1.00 %", substring = true)).assertExists()
+        compose.onNode(hasText("The poses moved the offset by", substring = true)).assertExists()
+        compose.onNodeWithText("Saved and read back").assertExists()
+        tap("Start Over")
+        compose.onNode(hasText("All nine windows", substring = true)).assertDoesNotExist()
+        compose.onNodeWithText(AccelCalReadout.POSES_TITLE).assertDoesNotExist()
+    }
+
+    @Test
+    fun threePosesTheFitCannotUse_saveTheSixFacesFitAndNameThePoseToMeasureAgain() {
+        val fc = Fc()
+        val g = AccelSixFace.G0
+        // AccelSixFaceTest's weak set: faces 9.3° off square each leaning its
+        // own way, poses near the corners of their targets; no offset.
+        val s = listOf(
+            listOf(1.0006, 0.0090, -0.0070),
+            listOf(0.0090, 0.9991, 0.0080),
+            listOf(-0.0070, 0.0080, 1.0004),
+        )
+        fun reading(u: List<Double>) = (0..2).map { i -> (g * (0..2).sumOf { s[i][it] * u[it] }).toFloat() }
+        val lean = mapOf(
+            Face.X_UP to (1 to -1.0), Face.X_DOWN to (2 to -1.0), Face.Y_UP to (2 to 1.0),
+            Face.Y_DOWN to (0 to -1.0), Face.Z_UP to (0 to -1.0), Face.Z_DOWN to (1 to -1.0),
+        )
+        val t = Math.toRadians(9.3)
+        for (face in Face.entries) {
+            val u = MutableList(3) { 0.0 }
+            u[face.axis] = face.sign * Math.cos(t)
+            u[lean.getValue(face).first] = lean.getValue(face).second * Math.sin(t)
+            fc.faces += reading(u)
+        }
+        fun posed(a: Int, b: Int, inPlane: Double, level: Double, sa: Double, sb: Double): List<Double> {
+            val u = MutableList(3) { 0.0 }
+            val ip = Math.toRadians(inPlane)
+            val l = Math.toRadians(level)
+            u[a] = sa * Math.cos(ip) * Math.cos(l)
+            u[b] = sb * Math.sin(ip) * Math.cos(l)
+            u[3 - a - b] = Math.sin(l)
+            return u
+        }
+        fc.faces += reading(posed(0, 1, 28.0, 8.5, 1.0, -1.0))
+        fc.faces += reading(posed(0, 2, 62.0, 8.5, 1.0, -1.0))
+        fc.faces += reading(posed(1, 2, 62.0, 8.5, 1.0, 1.0))
+        // X–Z again, square on its +X -Z diagonal.
+        fc.faces += reading(posed(0, 2, 45.0, 0.0, 1.0, -1.0))
+        val session = connect(fc)
+        powered(fc)
+        open(session)
+        repeat(6) { tap("Measure This Face") }
+        val sixFaces = fc.stored!!
+        fc.telemetry("""{"st":"READY","fs":16,"lx":0.0,"ly":0.0,"lz":12.0}""")
+        compose.waitForIdle()
+        repeat(3) { tap("Measure a Pose") }
+        // The third pose saved, but the six faces' fit: these poses are too weak.
+        assertEquals(listOf(77, 78, 78, 78, 78, 78, 78, 76, 77, 78, 78, 78, 76, 77), fc.accelCommands)
+        assertEquals(sixFaces, fc.stored)
+        compose.onNodeWithText(
+            "Together these poses would leave the offset 36× noisier than the six faces alone (at most 10×), so " +
+                "the six faces' fit stands. Measure X–Z 45° again, nearer 45° and level.",
+        ).performScrollTo().assertExists()
+        compose.onNode(hasText("so they are not used", substring = true)).assertExists()
+        tap("Measure a Face Again")
+        // X–Z replaced: the nine windows, saved by themselves.
+        assertEquals(
+            listOf(77, 78, 78, 78, 78, 78, 78, 76, 77, 78, 78, 78, 76, 77, 78, 76, 77),
+            fc.accelCommands,
+        )
+        assertEquals(listOf(0.0, 0.0, 0.0), fc.stored!!.map { Math.round(AccelSixFace.mg(it.toDouble()) * 10) / 10.0 })
+        compose.onNode(hasText("Measure X–Z 45° again", substring = true)).assertDoesNotExist()
+        compose.onNode(hasText("All nine windows are solved together", substring = true)).assertExists()
     }
 
     @Test
@@ -368,7 +582,7 @@ class AccelCalScreenTest {
         powered(fc)
         open(session)
         compose.onNodeWithText("Waiting for the rocket's reading…").assertExists()
-        compose.onNodeWithText("Any order: the app detects which face it's on.").assertExists()
+        compose.onNodeWithText(AccelCalReadout.FACES_HOW).assertExists()
 
         leaningOnPlusY(fc, tiltDeg = 5.0)
         compose.onNodeWithText("On now: +Y UP (left side up), 5° off vertical").assertExists()

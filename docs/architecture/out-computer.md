@@ -85,6 +85,14 @@ lock, an I2C bus that could not be re-acquired, a dedup filter that then rejecte
 frame). A restart reaches the same idle state as a cold boot, with every driver freshly
 initialized. See the *BLE command dispatch* section of the [map](generated/out-computer-map.md).
 
+**A power-off closes the flight log, and the board decides when.** On the Mantis the NAND
+is on the always-on 3.3 V, so the rail drops first: the FC stops sending, and the time the
+log takes to close is discharge time for its rail. On the Beetle the NAND and the radio are
+on the rail the power-off drops, so the log closes first, for up to 10 s with the FC still
+running and arm consent already taken back. The board header says which
+(`NAND_ON_SWITCHED_RAIL`), and `power_off_policy.h` turns that into the order and the pads
+driven low once the rail is down.
+
 ## Execution model
 
 Three FreeRTOS tasks, **all pinned to core 1**. Core 0 is left to the Bluetooth
@@ -171,6 +179,23 @@ Two behaviors in this path are easy to misread as bugs:
   caches for reboot recovery, together with the FC's running maxima, once; a nominal
   flight keeps the reference it tracked itself. Both rules live in
   `ground_baseline_policy.h` (host-tested).
+- **The field's maxima leave out the motor and the charges (Monarch 2026-12-13).** The
+  LoRa and BLE `max_alt` and `max_speed`, and the reference under `pressure_alt`, are what
+  the dashboard shows and the app speaks at apogee, so they have to be right before any
+  log is downloaded. On Monarch they read 1,059 m and 1,288 m/s for a 1,126 m, 215 m/s
+  flight. The tracked reference was the newest pad sample, and that was the motor
+  lighting: the bay's pressure started falling 90 ms before launch detection, so the
+  reference sat 287 m above the pad. The maximum was the plain maximum of every sample,
+  ejection pulse included. The speed maximum paused only while a per-detector apogee flag
+  was up, and those let go on the descent. `live_maxima_policy.h` (host-tested) applies
+  the flight report's rules as the frames arrive:
+  - the reference is the median of 0.25 s block means that ended 0.5-2.5 s ago;
+  - each 50 ms bin of altitude counts as its median, once it is 0.6 s old and outside
+    -0.3 s..+1.25 s of every charge (the FC's deployment edge, or a pyro fired edge less
+    its 200 ms pulse);
+  - the speed maximum stops at the FC's master apogee flag.
+
+  Everything runs on the FC's `time_us`, so a link backlog cannot move a window.
 
 ### Commands out
 
@@ -303,6 +328,15 @@ and a sim whose flag a missed link error cleared in the last nine frames before 
 The OC's other readers of the flag (the stray-Stop gate, the blind-window check,
 telemetry) still act on one frame, and none of them changes consent or a deployment.
 
+**A pack over 9 V blocks the Beetle's fire tests (`pack_overvoltage_policy.h`).** The board takes a
+2S pack only, and a 3S fits the same connector. Three readings in a row over 9.0 V mark the
+battery bad, so the apps say "Do not fly" and a direct link shows the measured voltage. Both
+fire-test commands are then refused, and a fire test already staged loses `OC_ARM_EN`, until
+three in a row under 8.8 V. A flight is never refused (owner, 2026-12-22): a launched rocket
+fires its channels whatever the pack reads, so a current monitor that goes wrong in the boost
+costs nothing. Above about 12 V that puts pyro parts past their ratings. Other boards still
+treat a reading over 9 V as a failed one.
+
 **After a reset of the OC in flight, the FC's snapshot comes back from RTC memory or the
 cut-off flight's NAND tail (#1717).** A booting FC asks the OC for its flight snapshot
 (`GET_FLIGHT_SNAPSHOT`), and the OC serves its RAM cache: the FC's newest frame, which
@@ -428,6 +462,11 @@ only in a window around each grid point, so a frame that late is cut off anyway.
 hop bench of 2026-12-11 the flight log's pre-create at `PRELAUNCH` held the LoRa service
 405 ms, and the first start-of-hopping frame, sent that late, gave the base station a
 phase off the rocket's grid. On one channel a late frame still goes out.
+
+The Beetle's on-board radio receives only while its receive enable (`L_RXEN`, GPIO42) is
+high. The board header names the pin and the radio driver switches it, high in receive and
+low otherwise. Every other board leaves it at −1: the pin is on the LoRa daughterboard, or
+on V5 and V7 has never been driven.
 
 **"LoRa off" mutes the transmitter, not the radio.** A per-rocket setting (BLE
 cmd 68, uplink cmd 68, NVS `lora/txdis`, readback key `ltxd`) stops every

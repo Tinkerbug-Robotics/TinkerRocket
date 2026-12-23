@@ -74,6 +74,15 @@ static float tqGeodesicDeg(const float a[4], const float b[4]) {
     return 2.0f * std::acos(d) * 180.0f / (float)M_PI;
 }
 
+// The filter before the pad's levelling was fixed (the EkfPadLevel tests), from
+// just after init(): its accelerometer updates and pad fixes move the sideways
+// accelerometer bias, which starts at 0.981 m/s^2.
+static void levelAsBefore(GpsInsEKF& ekf) {
+    const float sigma = 0.981f;
+    ekf.setLevelBiasHold(false);
+    ekf.setAccelBias(0.0f, 0.0f, 0.0f, sigma * sigma);
+}
+
 class EKFTest : public ::testing::Test {
 protected:
     GpsInsEKF ekf;
@@ -650,27 +659,31 @@ TEST_F(EKFTest, FrozenTimestamp_HoldsAttitudeAndVelocity) {
 
 TEST_F(EKFTest, FrozenTimestamp_ResumesCleanly) {
     uint32_t t = 1000;
-    ekf.init(makeStationaryIMU(t), makeStationaryGNSS(t), makeStationaryMag(t));
+    ekf.init(makeNoseUpIMU(t), makeStationaryGNSS(t), makeNoseUpMag(t));
     for (int i = 0; i < 100; i++) {
         t += 2000;
-        ekf.update(true, makeStationaryIMU(t), makeStationaryGNSS(t), makeStationaryMag(t));
+        ekf.update(true, makeNoseUpIMU(t), makeStationaryGNSS(t), makeNoseUpMag(t));
     }
 
     // Brief stall, then the stream resumes with advancing timestamps.
     for (int i = 0; i < 50; i++) {
-        ekf.update(true, makeStationaryIMU(t), makeStationaryGNSS(t), makeStationaryMag(t));
+        ekf.update(true, makeNoseUpIMU(t), makeStationaryGNSS(t), makeNoseUpMag(t));
     }
     float q_stall[4]; ekf.getQuaternion(q_stall);
 
     for (int i = 0; i < 200; i++) {
         t += 2000;
-        ekf.update(true, makeStationaryIMU(t), makeStationaryGNSS(t), makeStationaryMag(t));
+        ekf.update(true, makeNoseUpIMU(t), makeStationaryGNSS(t), makeNoseUpMag(t));
     }
     float q_resumed[4]; ekf.getQuaternion(q_resumed);
 
     // Stationary data before, during, and after: the resumed filter should
     // stay converged at the stationary attitude, not jump (a resume glitch
-    // would show as a large geodesic step).
+    // would show as a large geodesic step).  The rocket stands nose-up, as
+    // init() seats it.  On the level accelerometer this used to feed, 90 deg
+    // from that seat, it moved under 1 deg only because the filter was stuck
+    // 69 deg off with the rest booked as accelerometer bias; since the pad's
+    // levelling was fixed (EkfPadLevel) it is 9 deg off and still closing here.
     EXPECT_LT(tqGeodesicDeg(q_stall, q_resumed), 1.0f)
         << "filter must resume smoothly after a stall";
     EXPECT_EQ(ekf.frozenDtSkips(), 50u);
@@ -813,6 +826,10 @@ TEST_F(EKFTest, Rank1JosephMatchesDenseJoseph) {
 // correction, symmetrize/stabilize interplay), not just the formula.
 TEST_F(EKFTest, BaroJosephGoldenTrajectory) {
     ekf.init(makeStationaryIMU(0), makeStationaryGNSS(0), makeStationaryMag(0));
+    // The goldens are of the filter before the pad's levelling was fixed
+    // (EkfPadLevel), which from this 90 deg start ends elsewhere.  This test is
+    // about the Joseph integration, so it keeps that filter and its numbers.
+    levelAsBefore(ekf);
 
     uint32_t t = 0;
     for (int i = 1; i <= 10000; i++) {   // 20 s at 500 Hz
@@ -1096,6 +1113,400 @@ TEST(EkfGyroBias508, GateDoesNotFireOnNormalPadNoise) {
     EXPECT_EQ(ekf.gyroBiasGateTrips(), trips_before) << "gate is too tight";
 }
 
+// ── The pad's rate update: the gyro bias from the rail's zero mean rate ──
+//
+// A nose-up rocket on its rail at 400 Hz, a fix every 100 ms, no magnetometer.
+// The gyro reads `bias` plus a 2 Hz sway about the nose of `sway_dps` peak
+// (a turn about the nose moves no gravity), and optionally a turn about the
+// nose for the first turn_s, or a rail being raised: a turn about body z for
+// the first raise_s, gravity turning with it in the body.
+namespace padrate {
+struct Rail {
+    double bias_dps[3] = {0.4, -0.6, 0.3};
+    double sway_dps = 3.0;
+    double turn_dps = 0.0, turn_s = 0.0;
+    double raise_dps = 0.0, raise_s = 0.0;
+};
+static EkfIMUData sample(const Rail& r, uint32_t t_us, double ts) {
+    EkfIMUData d = makeNoseUpIMU(t_us);
+    d.gyro_x = r.bias_dps[0] + r.sway_dps * std::sin(2.0 * M_PI * 2.0 * ts);
+    d.gyro_y = r.bias_dps[1];
+    d.gyro_z = r.bias_dps[2];
+    if (ts < r.turn_s) d.gyro_x += r.turn_dps;
+    if (r.raise_s > 0.0) {
+        const double ph = r.raise_dps * std::min(ts, r.raise_s) * M_PI / 180.0;
+        d.acc_x = G_SITE * std::cos(ph);
+        d.acc_y = -G_SITE * std::sin(ph);
+        if (ts < r.raise_s) d.gyro_z += r.raise_dps;
+    }
+    return d;
+}
+// init() on the rail's first sample, before any turn or raise, plus
+// seed_extra_dps (the caller's 16-sample seed on a rocket being handled)
+static void start(GpsInsEKF& ekf, const Rail& r, const double seed_extra_dps[3]) {
+    Rail still = r;
+    still.turn_s = 0.0;
+    still.raise_s = 0.0;
+    EkfIMUData d = sample(still, 1000000u, 0.0);
+    d.gyro_x += seed_extra_dps[0]; d.gyro_y += seed_extra_dps[1]; d.gyro_z += seed_extra_dps[2];
+    ekf.init(d, makeStationaryGNSS(1000000u), EkfMagData{});
+}
+static void run(GpsInsEKF& ekf, const Rail& r, double t0_s, double secs) {
+    const long n0 = std::lround(t0_s * 400.0), n = std::lround(secs * 400.0);
+    for (long i = n0 + 1; i <= n0 + n; i++) {
+        const uint32_t t = 1000000u + (uint32_t)(i * 2500);
+        const uint32_t fix_t = 1000000u + (uint32_t)((i / 40) * 100000);
+        ekf.update(true, sample(r, t, i / 400.0), makeStationaryGNSS(fix_t), EkfMagData{});
+    }
+}
+static double biasErrDps(const GpsInsEKF& ekf, const Rail& r, int axis) {
+    float b[3];
+    ekf.getRotRateBias(b);
+    return std::fabs(b[axis] * 180.0 / M_PI - r.bias_dps[axis]);
+}
+}  // namespace padrate
+
+TEST(EkfPadRate, TheRailsMeanRateIsTheGyroBias) {
+    // A seed 4 dps off about the nose (the caller's 16 samples on a rocket
+    // being handled) and the sway's moment: the levelling cannot see the
+    // roll axis and no magnetometer is fused, so the filter before this keeps
+    // the error; on the pad the rate update takes the bias from the rail.
+    const padrate::Rail r;
+    const double seed_extra[3] = {4.0, 0.5, -0.5};
+    GpsInsEKF on, off;
+    off.setPadRateUpdate(false);
+    for (GpsInsEKF* e : {&on, &off}) {
+        padrate::start(*e, r, seed_extra);
+        e->setOnPad(true);
+        padrate::run(*e, r, 0.0, 60.0);
+    }
+    // (the sway's 2.1 dps rms keeps each block's weight low, and the bias's
+    // Gauss-Markov model ends the learning after a minute or two: 0.056 dps
+    // of the 4 is left)
+    for (int a = 0; a < 3; a++)
+        EXPECT_LT(padrate::biasErrDps(on, r, a), 0.1) << "axis " << a;
+    EXPECT_GT(on.padRateBlocks(), 50u);
+    EXPECT_EQ(on.padRateRejects(), 0u);
+    EXPECT_GT(padrate::biasErrDps(off, r, 0), 3.0) << "the roll axis was learned without the update";
+    EXPECT_EQ(off.padRateBlocks(), 0u);
+}
+
+TEST(EkfPadRate, OffThePadOrSwitchedOffItIsTheFilterBefore) {
+    // Not on the pad (the default, as for any caller that never says), or on
+    // it with the update switched off: the filter is the one before, to the bit.
+    // (setOnPad also tells GNSS to leave the accelerometer's sideways bias alone,
+    // EkfPadLevel's: held off here in all three.)
+    const padrate::Rail r;
+    const double seed_extra[3] = {4.0, 0.0, 0.0};
+    GpsInsEKF plain, off_pad, switched_off;
+    off_pad.setOnPad(false);
+    switched_off.setPadRateUpdate(false);
+    switched_off.setOnPad(true);
+    EkfStateSnapshot s[3];
+    int k = 0;
+    for (GpsInsEKF* e : {&plain, &off_pad, &switched_off}) {
+        e->setLevelBiasHold(false);
+        padrate::start(*e, r, seed_extra);
+        padrate::run(*e, r, 0.0, 20.0);
+        e->getState(s[k++]);
+        EXPECT_EQ(e->padRateBlocks(), 0u);
+        EXPECT_EQ(e->padRateRejects(), 0u);
+    }
+    EXPECT_EQ(0, std::memcmp(&s[0], &s[1], sizeof(EkfStateSnapshot)));
+    EXPECT_EQ(0, std::memcmp(&s[0], &s[2], sizeof(EkfStateSnapshot)));
+}
+
+TEST(EkfPadRate, ItMovesTheGyroBiasAndNothingElse) {
+    // The tick the first block is fused (the first full block is only the
+    // next one's direction reference): against a twin without the update,
+    // the position, velocity, attitude and accelerometer bias are the same to
+    // the bit, and of the covariance only the gyro bias's rows and columns
+    // differ.
+    const padrate::Rail r;
+    const double seed_extra[3] = {4.0, 0.5, -0.5};
+    GpsInsEKF on, off;
+    off.setPadRateUpdate(false);
+    for (GpsInsEKF* e : {&on, &off}) { padrate::start(*e, r, seed_extra); e->setOnPad(true); }
+    double ts = 0.0;
+    while (on.padRateBlocks() == 0 && ts < 5.0) {
+        padrate::run(on, r, ts, 0.0025);
+        padrate::run(off, r, ts, 0.0025);
+        ts += 0.0025;
+    }
+    ASSERT_EQ(on.padRateBlocks(), 1u);
+    EXPECT_GT(ts, 1.9);   // not the first block: the reference
+    EkfStateSnapshot a, b;
+    on.getState(a);
+    off.getState(b);
+    EXPECT_EQ(0, std::memcmp(a.pos_rrm, b.pos_rrm, sizeof(a.pos_rrm)));
+    EXPECT_EQ(0, std::memcmp(a.vel_ned_mps, b.vel_ned_mps, sizeof(a.vel_ned_mps)));
+    EXPECT_EQ(0, std::memcmp(a.quat, b.quat, sizeof(a.quat)));
+    EXPECT_EQ(0, std::memcmp(a.accel_bias, b.accel_bias, sizeof(a.accel_bias)));
+    EXPECT_NE(0, std::memcmp(a.gyro_bias, b.gyro_bias, sizeof(a.gyro_bias)));
+    for (int i = 0; i < 12; i++)
+        for (int j = 0; j < 12; j++)
+            EXPECT_EQ(a.P[i][j], b.P[i][j]) << i << "," << j;
+    EXPECT_LT(a.P[12][12], b.P[12][12]);
+}
+
+TEST(EkfPadRate, ATurnIsNotABias) {
+    // A turn about the nose at 8 dps for 10 s (a mean over the rest limit's
+    // 5 dps), and a rail raised at 3 dps for 20 s (under it, but the
+    // accelerometer sees the turn): neither is learned as a bias.
+    const double seed_extra[3] = {0.0, 0.0, 0.0};
+    {
+        padrate::Rail r;
+        r.turn_dps = 8.0; r.turn_s = 10.0;
+        GpsInsEKF ekf;
+        padrate::start(ekf, r, seed_extra);
+        ekf.setOnPad(true);
+        padrate::run(ekf, r, 0.0, 10.0);
+        EXPECT_GE(ekf.padRateRejects(), 8u);
+        EXPECT_EQ(ekf.padRateBlocks(), 0u);
+        EXPECT_LT(padrate::biasErrDps(ekf, r, 0), 0.1) << "the turn was taken as a bias";
+        padrate::run(ekf, r, 10.0, 30.0);
+        EXPECT_LT(padrate::biasErrDps(ekf, r, 0), 0.05) << "the rail's blocks after the turn";
+    }
+    {
+        padrate::Rail r;
+        r.sway_dps = 0.0;
+        r.raise_dps = 3.0; r.raise_s = 20.0;
+        GpsInsEKF ekf;
+        padrate::start(ekf, r, seed_extra);
+        ekf.setOnPad(true);
+        padrate::run(ekf, r, 0.0, 20.0);
+        EXPECT_GE(ekf.padRateRejects(), 18u);
+        EXPECT_EQ(ekf.padRateBlocks(), 0u);
+        EXPECT_LT(padrate::biasErrDps(ekf, r, 2), 0.05) << "the raise was taken as a bias";
+    }
+}
+
+TEST(EkfPadRate, LeavingThePadStartsTheBlocksOver) {
+    // A block that straddles setOnPad(false) is dropped, and so is the
+    // direction reference: back on the pad, the first full block is a
+    // reference again.
+    const padrate::Rail r;
+    const double seed_extra[3] = {0.0, 0.0, 0.0};
+    GpsInsEKF ekf;
+    padrate::start(ekf, r, seed_extra);
+    ekf.setOnPad(true);
+    padrate::run(ekf, r, 0.0, 2.5);           // reference, one fused, half a block
+    ASSERT_EQ(ekf.padRateBlocks(), 1u);
+    ekf.setOnPad(false);
+    padrate::run(ekf, r, 2.5, 5.0);
+    EXPECT_EQ(ekf.padRateBlocks(), 1u);
+    ekf.setOnPad(true);
+    padrate::run(ekf, r, 7.5, 1.9);           // a reference block, then most of one
+    EXPECT_EQ(ekf.padRateBlocks(), 1u);
+    padrate::run(ekf, r, 9.4, 0.2);
+    EXPECT_EQ(ekf.padRateBlocks(), 2u);
+}
+
+// ── The pad's levelling: tilt from the accelerometer's mean, not its bias ──
+//
+// A rocket rocking on its rail turns about the rail, not about the IMU, so the
+// IMU is thrown sideways in step with the twist.  Gravity gives the tilt and
+// the sideways accelerometer bias only as a sum, and the filter used to book
+// that motion as some of each: it left the pad leaning, with a false bias to
+// match, by 0.15 to 1.75 deg on its eight flights of 2026-10-24 to 12-06.  The
+// fix has three parts: the levelling leaves the sideways bias alone, so does a
+// fix on the pad, and the bias starts at 0.05 m/s^2 instead of 0.981.
+//
+// The rail here leans 2 deg and rings in two directions, at 1.7 and 2.3 Hz
+// under a gusting push, with the IMU a metre above where it turns; the
+// accelerometer's nose axis reads nose_bias long.  400 Hz, a still fix every
+// 100 ms, no magnetometer.  The noise is a xorshift's (std::normal_distribution
+// deals differently on CI's Linux).
+namespace padlevel {
+struct Rail {
+    double   twist_deg = 0.3;      // the push's size: about 0.5 deg rms of twist
+    double   nose_bias = 0.1;      // m/s^2
+    uint32_t seed = 1;
+};
+struct Noise {
+    uint32_t s;
+    double uniform() { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s / 4294967296.0; }
+    double normal() { double a = -6.0; for (int i = 0; i < 12; i++) a += uniform(); return a; }
+};
+class Rocking {
+public:
+    explicit Rocking(const Rail& r) : r_(r), n_{r.seed * 2654435761u | 1u} {
+        for (int i = 0; i < 50; i++) n_.uniform();
+    }
+    EkfIMUData next(uint32_t t_us) {
+        const double dt = 0.0025, zeta = 0.05, rad = M_PI / 180.0;
+        const double hz[2] = {1.7, 2.3};
+        double acc[2];
+        for (int a = 0; a < 2; a++) {
+            const double wn = 2.0 * M_PI * hz[a];
+            const double push = r_.twist_deg * rad * std::sqrt(4.0 * zeta * wn * wn * wn / dt)
+                              * (1.0 + std::sin(2.0 * M_PI * 0.05 * t_ + a));
+            acc[a] = -wn * wn * th_[a] - 2.0 * zeta * wn * w_[a] + push * n_.normal();
+            w_[a] += acc[a] * dt;
+            th_[a] += w_[a] * dt;
+        }
+        t_ += dt;
+        // up in the body: the lean's, turned by th[0] about y and th[1] about z
+        const double lean = 2.0 * rad;
+        const double u[3] = {std::cos(lean), 0.6 * std::sin(lean), 0.8 * std::sin(lean)};
+        const double cy = std::cos(th_[0]), sy = std::sin(th_[0]);
+        const double cz = std::cos(th_[1]), sz = std::sin(th_[1]);
+        const double v[3] = {cy * u[0] - sy * u[2], u[1], sy * u[0] + cy * u[2]};
+        const double up[3] = {cz * v[0] + sz * v[1], -sz * v[0] + cz * v[1], v[2]};
+        const double lever = 1.0, noise = 0.02;   // m, m/s^2
+        EkfIMUData d;
+        d.time_us = t_us;
+        d.acc_x = G_SITE * up[0] + r_.nose_bias + noise * n_.normal();
+        d.acc_y = G_SITE * up[1] + lever * acc[1] + noise * n_.normal();
+        d.acc_z = G_SITE * up[2] - lever * acc[0] + noise * n_.normal();
+        d.gyro_x = sz * w_[0] / rad;
+        d.gyro_y = cz * w_[0] / rad;
+        d.gyro_z = w_[1] / rad;
+        return d;
+    }
+private:
+    Rail r_;
+    Noise n_;
+    double t_ = 0.0, th_[2] = {0.0, 0.0}, w_[2] = {0.0, 0.0};
+};
+struct Held {
+    double tilt_deg;      // the filter's mean down against the accelerometer's, last 30 s
+    float  bias[3];
+    float  cov[15];
+};
+static double angleDeg(const double a[3], const double b[3]) {
+    const double c[3] = {a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]};
+    return std::atan2(std::sqrt(c[0]*c[0] + c[1]*c[1] + c[2]*c[2]),
+                      a[0]*b[0] + a[1]*b[1] + a[2]*b[2]) * 180.0 / M_PI;
+}
+static Held hold(GpsInsEKF& ekf, const Rail& r, double secs, bool before) {
+    Rocking pad(r);
+    const uint32_t t0 = 1000000u;
+    ekf.init(pad.next(t0), makeStationaryGNSS(t0), EkfMagData{});
+    if (before) levelAsBefore(ekf);
+    ekf.setOnPad(true);
+    double acc[3] = {0, 0, 0}, down[3] = {0, 0, 0};
+    const long n = std::lround(secs * 400.0);
+    for (long i = 1; i <= n; i++) {
+        const uint32_t t = t0 + (uint32_t)(i * 2500);
+        const EkfIMUData d = pad.next(t);
+        ekf.update(true, d, makeStationaryGNSS(t0 + (uint32_t)((i / 40) * 100000)), EkfMagData{});
+        if (i <= n - 30 * 400) continue;
+        float q[4]; ekf.getQuaternion(q);
+        acc[0] -= d.acc_x - r.nose_bias; acc[1] -= d.acc_y; acc[2] -= d.acc_z;
+        down[0] += 2.0 * (q[1]*q[3] - q[0]*q[2]);
+        down[1] += 2.0 * (q[2]*q[3] + q[0]*q[1]);
+        down[2] += (double)q[0]*q[0] - q[1]*q[1] - q[2]*q[2] + q[3]*q[3];
+    }
+    Held h;
+    h.tilt_deg = angleDeg(acc, down);
+    ekf.getAccelBias(h.bias);
+    ekf.getCovDiag(h.cov);
+    return h;
+}
+}  // namespace padlevel
+
+TEST(EkfPadLevel, ARockingPadLeavesTheTiltAtTheAccelerometersMean) {
+    // Three minutes, six pads.  Off the accelerometer's mean: 0.06 to 0.24 deg,
+    // 0.12 on average, with under 0.01 m/s^2 of sideways bias; the filter before
+    // 0.6 to 5.0, 2.3 on average, with 0.1 to 0.86.
+    double before_sum = 0.0, before_worst = 0.0;
+    for (uint32_t seed = 1; seed <= 6; seed++) {
+        SCOPED_TRACE(seed);
+        padlevel::Rail r;
+        r.seed = seed;
+        GpsInsEKF now, old;
+        const padlevel::Held n = padlevel::hold(now, r, 180.0, false);
+        const padlevel::Held o = padlevel::hold(old, r, 180.0, true);
+        EXPECT_LT(n.tilt_deg, 0.4);
+        EXPECT_LT(std::hypot(n.bias[1], n.bias[2]), 0.03) << "a sideways bias from the rocking";
+        EXPECT_NEAR(n.bias[0], r.nose_bias, 0.03) << "the bias along the vertical is still learned";
+        before_sum += o.tilt_deg;
+        before_worst = std::max(before_worst, o.tilt_deg);
+    }
+    // the test's pad is one the old filter failed
+    EXPECT_GT(before_sum / 6.0, 1.0);
+    EXPECT_GT(before_worst, 2.5);
+}
+
+TEST(EkfPadLevel, AStillPadLeavesTheTiltAtTheAccelerometersMean) {
+    // The same rail not moving: 0.020 deg, 0.029 before.  The 0.020 is the bias
+    // learned along the vertical, 2 deg from the nose axis that has it
+    // (0.1 m/s^2 of it, 0.0035 across).
+    padlevel::Rail r;
+    r.twist_deg = 0.0;
+    GpsInsEKF now, old;
+    const padlevel::Held n = padlevel::hold(now, r, 180.0, false);
+    const padlevel::Held o = padlevel::hold(old, r, 180.0, true);
+    EXPECT_LT(n.tilt_deg, 0.03);
+    EXPECT_LT(o.tilt_deg, 0.1);
+    EXPECT_LE(n.tilt_deg, o.tilt_deg);
+    EXPECT_NEAR(n.bias[0], r.nose_bias, 0.01);
+    // and the sideways bias leaves the pad about as sure as it did, so the climb
+    // can book as little to it: 0.013 m/s^2, 0.010 before
+    for (int a = 10; a < 12; a++)
+        EXPECT_LT(std::sqrt(n.cov[a]), 1.5 * std::sqrt(o.cov[a])) << a;
+}
+
+TEST(EkfPadLevel, ALargeSeedErrorIsLevelledOut) {
+    // init() seats the rocket nose-up.  Leaning 20 deg from that, still, the old
+    // filter split the difference between the tilt and the bias in the first
+    // second and stayed 3.1 deg off for good.
+    for (bool before : {false, true}) {
+        SCOPED_TRACE(before);
+        GpsInsEKF ekf;
+        const uint32_t t0 = 1000000u;
+        const double lean = 20.0 * M_PI / 180.0;
+        EkfIMUData d = makeNoseUpIMU(t0);
+        d.acc_x = G_SITE * std::cos(lean);
+        d.acc_y = 0.6 * G_SITE * std::sin(lean);
+        d.acc_z = 0.8 * G_SITE * std::sin(lean);
+        ekf.init(d, makeStationaryGNSS(t0), EkfMagData{});
+        if (before) levelAsBefore(ekf);
+        ekf.setOnPad(true);
+        for (long i = 1; i <= 60 * 400; i++) {
+            d.time_us = t0 + (uint32_t)(i * 2500);
+            ekf.update(true, d, makeStationaryGNSS(t0 + (uint32_t)((i / 40) * 100000)), EkfMagData{});
+        }
+        float q[4]; ekf.getQuaternion(q);
+        const double down[3] = {2.0 * (q[1]*q[3] - q[0]*q[2]), 2.0 * (q[2]*q[3] + q[0]*q[1]),
+                                (double)q[0]*q[0] - q[1]*q[1] - q[2]*q[2] + q[3]*q[3]};
+        const double acc[3] = {-d.acc_x, -d.acc_y, -d.acc_z};
+        if (before) EXPECT_GT(padlevel::angleDeg(acc, down), 2.0);
+        else        EXPECT_LT(padlevel::angleDeg(acc, down), 0.05);
+    }
+}
+
+TEST(EkfPadLevel, AFixLeavesTheSidewaysBiasAloneOnThePadOnly) {
+    // One fix 2 m/s off along north and up, nose-up, no levelling: on the pad
+    // only the bias along the nose, which is the vertical, moves.  Off it (a
+    // flight), or with the hold switched off, all of it does, as before.
+    const auto fuse = [](bool on_pad, bool level_hold, float (&bias)[3]) {
+        GpsInsEKF ekf;
+        ekf.init(makeNoseUpIMU(1000000u), makeStationaryGNSS(1000000u), EkfMagData{});
+        ekf.setLevelBiasHold(level_hold);
+        ekf.setOnPad(on_pad);
+        uint32_t t = 1000000u;
+        for (int i = 0; i < 400; i++) {      // a second: the bias's part in the velocity
+            t += 2500;
+            ekf.update(false, makeNoseUpIMU(t), makeStationaryGNSS(1000000u), EkfMagData{});
+        }
+        EkfGNSSDataLLA fix = makeStationaryGNSS(t);
+        fix.vel_n_mps = 2.0f; fix.vel_d_mps = -2.0f;
+        ekf.update(false, makeNoseUpIMU(t + 2500), fix, EkfMagData{});
+        ekf.getAccelBias(bias);
+    };
+    float pad[3], flight[3], pad_off[3];
+    fuse(true, true, pad);
+    fuse(false, true, flight);
+    fuse(true, false, pad_off);
+    EXPECT_NEAR(std::hypot(pad[1], pad[2]), 0.0, 1e-6);
+    EXPECT_GT(std::hypot(flight[1], flight[2]), 1e-3);
+    EXPECT_NEAR(pad[0], flight[0], 1e-6);
+    EXPECT_GT(std::fabs(pad[0]), 1e-3);
+    for (int a = 0; a < 3; a++) EXPECT_EQ(pad_off[a], flight[a]) << a;
+}
+
 // ── #834 item 5: init() must actually be a from-scratch init ───────────
 //
 // initCore() re-seeded position, velocity, gyro bias and the quaternion but
@@ -1174,7 +1585,7 @@ TEST(EkfInitReset, AccelBiasCovarianceIsReinflatedSpecifically) {
     ekf.init(makeStationaryIMU(0), makeStationaryGNSS(0), makeStationaryMag(0));
     float tight[15];
     ekf.getCovDiag(tight);
-    for (int i = 9; i < 12; ++i) tight[i] = 1e-3f;
+    for (int i = 9; i < 12; ++i) tight[i] = 1e-5f;
     ekf.setCovFromDiag(tight);
 
     ekf.init(makeStationaryIMU(1000), makeStationaryGNSS(1000), makeStationaryMag(1000));
@@ -1182,7 +1593,8 @@ TEST(EkfInitReset, AccelBiasCovarianceIsReinflatedSpecifically) {
     float after[15];
     ekf.getCovDiag(after);
     for (int i = 9; i < 12; ++i)
-        EXPECT_GT(after[i], 0.9f) << "P_[" << i << "] should be aBiasSigma_Init^2 (0.981^2)";
+        EXPECT_NEAR(after[i], 0.0025f, 1e-6f)   // 0.981^2 before EkfPadLevel's fix
+            << "P_[" << i << "] should be aBiasSigma_Init^2 (0.05^2)";
 }
 
 // A freshly constructed filter must not expose garbage: aBias_mps2_ is the
@@ -1639,7 +2051,10 @@ TEST(EkfMagGate1578, TheMagIsNotFusedDuringTheAscent) {
     // with a usable mag, Rolly Polly V 2026-08-29, lost its heading to it after
     // the nose burst — #1586 to revisit).  A consistent mag the filter disagrees
     // with, under 6 g of thrust (use_ahrs_acc false, as in flight), must move
-    // nothing, and is not counted as fused.
+    // nothing, and is not counted as fused.  No new fix comes: one that said the
+    // rocket stands still under 6 g would itself turn the attitude (5.5 deg; it
+    // was 0.07 while the accelerometer's bias, starting at 0.981 m/s^2, could
+    // take 55 m/s^2 of the thrust).
     GpsInsEKF ekf;
     uint32_t t = 0;
     initTilted30(ekf, t);
@@ -1655,7 +2070,7 @@ TEST(EkfMagGate1578, TheMagIsNotFusedDuringTheAscent) {
         t += 2000;
         turned.time_us = t;
         ekf.update(/*use_ahrs_acc=*/false, makeTiltedIMU(t, 6.0 * 9.807),
-                   makeStationaryGNSS(t), turned);
+                   makeStationaryGNSS(0), turned);
     }
     float q_after[4]; ekf.getQuaternion(q_after);
     EXPECT_LT(tqGeodesicDeg(q_after, q_before), 0.5f);
@@ -1668,6 +2083,7 @@ TEST(EkfMagGate1304, ABoostSampleThatFailsTheMagnitudeGateStillMovesNothing) {
     // Rolly Polly V case (214 uT of uncorrected hard iron) has to stay refused.
     // #1578: on the pad (use_ahrs_acc), where the mag is used at all, with the
     // accelerometer outside its gravity window so the state's tilt is in use.
+    // No new fix comes, for TheMagIsNotFusedDuringTheAscent's reason.
     GpsInsEKF ekf;
     uint32_t t = 0;
     initTilted30(ekf, t);
@@ -1675,7 +2091,7 @@ TEST(EkfMagGate1304, ABoostSampleThatFailsTheMagnitudeGateStillMovesNothing) {
     float q_before[4]; ekf.getQuaternion(q_before);
     for (int i = 1; i <= 400; ++i) {
         t += 2000;
-        ekf.update(true, makeTiltedIMU(t, 6.0 * 9.807), makeStationaryGNSS(t),
+        ekf.update(true, makeTiltedIMU(t, 6.0 * 9.807), makeStationaryGNSS(0),
                    magOfMagnitude(t, 214.2f));
     }
     float q_after[4]; ekf.getQuaternion(q_after);
@@ -2546,4 +2962,85 @@ TEST(EkfDegradedStart, ATimeZeroFixIsFusedByAFilterStartedOnAFix) {
     ekf.getPosEst(p);
     const double moved = std::hypot(p[0] - p0[0], p[1] - p0[1]);
     EXPECT_GT(moved, 1e-6) << "the fix at 0 N 0 E was fused (" << moved << " rad)";
+}
+
+// ── A pad calibration moves the gyro's offsets under the running filter ──
+//
+// Every sample reads lower by the step from then on.  Told (shiftGyroBias),
+// the filter's bias moves by the step and nothing else does: its attitude is
+// the one of the same pad with no step.  Untold, the step is a rate until the
+// filter has learned it, and about the nose (no magnetometer here) the
+// attitude turns with it.
+namespace gyroshift {
+static double angleDeg(const GpsInsEKF& a, const GpsInsEKF& b) {
+    float qa[4], qb[4];
+    a.getQuaternion(qa);
+    b.getQuaternion(qb);
+    const double d = std::fabs((double)qa[0] * qb[0] + (double)qa[1] * qb[1]
+                               + (double)qa[2] * qb[2] + (double)qa[3] * qb[3]);
+    return 2.0 * std::acos(std::min(1.0, d)) * 180.0 / M_PI;
+}
+}  // namespace gyroshift
+
+TEST(EkfGyroShift, ToldTheBiasMovesWithTheOffsetsAndTheAttitudeDoesNot) {
+    const padrate::Rail r;
+    const double none[3] = {0.0, 0.0, 0.0};
+    const double step_dps[3] = {0.14, -0.28, 0.42};   // one, two and three offset counts
+    padrate::Rail stepped = r;
+    for (int a = 0; a < 3; a++) stepped.bias_dps[a] -= step_dps[a];
+
+    GpsInsEKF flown, told, untold;
+    for (GpsInsEKF* e : {&flown, &told, &untold}) {
+        padrate::start(*e, r, none);
+        e->setOnPad(true);
+        padrate::run(*e, r, 0.0, 60.0);
+    }
+    const float d_rps[3] = {(float)(step_dps[0] * M_PI / 180.0), (float)(step_dps[1] * M_PI / 180.0),
+                            (float)(step_dps[2] * M_PI / 180.0)};
+    told.shiftGyroBias(d_rps);
+    {
+        // at once: the bias is the step lower, the attitude untouched
+        float bt[3], bf[3];
+        told.getRotRateBias(bt);
+        flown.getRotRateBias(bf);
+        for (int a = 0; a < 3; a++)
+            EXPECT_NEAR((bt[a] - bf[a]) * 180.0 / M_PI, -step_dps[a], 1e-5) << "axis " << a;
+        EXPECT_LT(gyroshift::angleDeg(told, flown), 1e-6);
+    }
+    padrate::run(flown, r, 60.0, 30.0);
+    padrate::run(told, stepped, 60.0, 30.0);
+    padrate::run(untold, stepped, 60.0, 30.0);
+
+    float bf[3], bt[3], bu[3];
+    flown.getRotRateBias(bf);
+    told.getRotRateBias(bt);
+    untold.getRotRateBias(bu);
+    for (int a = 0; a < 3; a++)
+        EXPECT_NEAR((bt[a] - bf[a]) * 180.0 / M_PI, -step_dps[a], 0.005) << "axis " << a;
+    EXPECT_LT(gyroshift::angleDeg(told, flown), 0.02);
+
+    // the test can see a step that is not handed over: 30 s later most of it
+    // is still a rate about the nose, and the attitude has turned
+    EXPECT_GT(std::fabs((bu[0] - bf[0]) * 180.0 / M_PI + step_dps[0]), 0.05);
+    EXPECT_GT(gyroshift::angleDeg(untold, flown), 0.5);
+}
+
+TEST(EkfGyroShift, TheCovarianceStandsAndTheBiasStaysInItsBound) {
+    const padrate::Rail r;
+    const double none[3] = {0.0, 0.0, 0.0};
+    GpsInsEKF ekf;
+    padrate::start(ekf, r, none);
+    ekf.setOnPad(true);
+    padrate::run(ekf, r, 0.0, 20.0);
+    float p0[15], p1[15];
+    ekf.getCovDiag(p0);
+    const float d[3] = {0.01f, -0.01f, 0.02f};
+    ekf.shiftGyroBias(d);
+    ekf.getCovDiag(p1);
+    for (int i = 0; i < 15; i++) EXPECT_EQ(p0[i], p1[i]) << "state " << i;
+
+    // a step no calibration gives: the bias stays inside its physical bound
+    const float huge[3] = {1.0f, 0.0f, 0.0f};   // 57 deg/s
+    ekf.shiftGyroBias(huge);
+    EXPECT_LE(ekf.gyroBiasMaxDps(), 10.0f + 1e-3f);
 }

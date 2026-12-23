@@ -234,24 +234,17 @@ double rawGnssShadowInflow()
 // PAD_CONTEXT_MSG: written once, from 6 s after launch -- inside a guided
 // coast -- one record each config::PAD_CONTEXT_PERIOD_MS, at worst all the
 // largest kind's. Not steady: about 1.5 s of it. Zero where there is no
-// raw-GNSS filter (the flight loop's one PCX_CAL record is noise). On the
-// mosaic-only image the filter's ephemerides are not in it (the receiver's
-// own navigation blocks are in the log's SBF), so its largest record is the
-// state's, the covariance's or the pad survey's. The gnss-sdr-dev image's
-// filter takes the board's RTCM3 ephemerides, so its pad context carries
-// them (as the retired Beetle V1's LC86G image's did).
+// raw-GNSS filter (the flight loop's one PCX_CAL record is noise). The
+// gnss-sdr-dev and PX1105R / PX100 images' carries their ephemerides too
+// (PadEphRelay.h encodes the PX1105R's); the mosaic-only image's does not
+// (the receiver's own navigation blocks are in the log's SBF). Counted for
+// every image all the same: the covariance's record is the larger.
 double padContextBurst()
 {
 #if TR_RAW_GNSS_SHADOW
-#if defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR
     const size_t largest = sizeof(PadContextHeader)
                          + std::max({sizeof(PadContextNav), padContextCovWireSize(PCX_COV_PER_PART),
                                      padContextSurveyWireSize(PCX_SURVEY_PER_PART), PCX_EPH_MAX_FRAME});
-#else
-    const size_t largest = sizeof(PadContextHeader)
-                         + std::max({sizeof(PadContextNav), padContextCovWireSize(PCX_COV_PER_PART),
-                                     padContextSurveyWireSize(PCX_SURVEY_PER_PART)});
-#endif
     return framed(largest, 1000.0 / (double)config::PAD_CONTEXT_PERIOD_MS);
 #else
     return 0.0;

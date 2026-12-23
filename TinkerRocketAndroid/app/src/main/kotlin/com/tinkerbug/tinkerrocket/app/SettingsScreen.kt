@@ -9,10 +9,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +24,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined._3dRotation
+import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -632,35 +638,16 @@ private fun SettingsBody(
 
         // ── Calibration (#1629) ──────────────────────────────────────────
         // What THIS flight computer holds, read from the board (never the
-        // profile), then the three calibrations in iOS SettingsView's order
-        // and words: magnetometer, accelerometer (six faces), gyro (the
-        // firmware's pad calibration). Each screen is a dashboard tool; these
-        // open them. The magnetometer and accelerometer are gated as on iOS
-        // (the rocket itself, connected and powered); the gyro screen opens
-        // regardless and says why it cannot run.
+        // profile), one row per sensor as iOS SettingsView has them; each row
+        // opens the dashboard tool that calibrates it. The magnetometer and
+        // accelerometer rows are gated as on iOS (the rocket itself, connected
+        // and powered); the gyro row opens regardless and its screen says why
+        // it cannot run.
         if (session != null && !session.isBaseStation) Section("Calibration") {
-            BoardCalibrationRows(session)
             val canCalibrate = com.tinkerbug.tinkerrocket.session.AccelSixFace.canCalibrate(
                 connected, session.isBaseStation, powerOn,
             )
-            if (onOpenMagCal != null) {
-                OutlinedButton(onClick = onOpenMagCal, enabled = canCalibrate) {
-                    Text(com.tinkerbug.tinkerrocket.session.PadCalReadout.MAG_ENTRY)
-                }
-                Caption(com.tinkerbug.tinkerrocket.session.PadCalReadout.MAG_ENTRY_CAPTION)
-            }
-            if (onOpenAccelCal != null) {
-                OutlinedButton(onClick = onOpenAccelCal, enabled = canCalibrate) {
-                    Text(com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY)
-                }
-                Caption(com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_CAPTION)
-            }
-            if (onOpenGyroCal != null) {
-                OutlinedButton(onClick = onOpenGyroCal) {
-                    Text(com.tinkerbug.tinkerrocket.session.PadCalReadout.GYRO_ENTRY)
-                }
-                Caption(com.tinkerbug.tinkerrocket.session.PadCalReadout.GYRO_ENTRY_CAPTION)
-            }
+            BoardCalibrationRows(session, canCalibrate, onOpenMagCal, onOpenAccelCal, onOpenGyroCal)
             if ((onOpenMagCal != null || onOpenAccelCal != null) && !canCalibrate) {
                 Text(
                     com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_POWER,
@@ -1816,38 +1803,73 @@ private fun GateNotice(title: String, body: String, detail: String? = null, warn
 /** #1038: read-only label/value row for the base-station Summary section. */
 /**
  * #1629: what this flight computer holds for calibration, one row per sensor,
- * as the board said it (never the profile).  A child composable so the
- * Settings screen itself still reads no live state (#361).
+ * as the board said it (never the profile). Each row is also the way into the
+ * screen that calibrates it (a null opener leaves the row plain), as on iOS.
+ * The high-g alignment ("hg_cal") has no row: the six faces store it with the
+ * accelerometer's offset, so the Accelerometer row is its way in. A child composable so the Settings screen itself
+ * still reads no live state (#361).
  */
 @Composable
-private fun BoardCalibrationRows(session: DeviceSession) {
+internal fun BoardCalibrationRows(
+    session: DeviceSession,
+    canCalibrate: Boolean,
+    onOpenMagCal: (() -> Unit)?,
+    onOpenAccelCal: (() -> Unit)?,
+    onOpenGyroCal: (() -> Unit)?,
+) {
     val cal by session.calibration.collectAsState()
+    val padCal by session.padCalStatus.collectAsState()
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     @Composable
-    fun row(label: String, value: Boolean?, text: String) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+    fun row(
+        label: String,
+        icon: androidx.compose.ui.graphics.vector.ImageVector,
+        value: Boolean?,
+        text: String,
+        onClick: (() -> Unit)?,
+        enabled: Boolean = true,
+    ) {
+        val clickable = onClick != null && enabled
+        val alpha = if (onClick != null && !enabled) 0.38f else 1f
+        Row(
+            Modifier.fillMaxWidth()
+                .then(if (clickable) Modifier.clickable(onClick = onClick!!) else Modifier)
+                .padding(vertical = 8.dp)
+                .alpha(alpha),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text(
                 text,
                 style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.End,
+                // The label takes the free width; a long status wraps.
+                modifier = Modifier.widthIn(max = 180.dp).padding(start = 8.dp),
                 color = when (value) {
                     true -> tr.statusOk
                     false -> tr.statusWarn
                     null -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
+            if (onClick != null) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
-    row("Magnetometer", cal.mag, BoardCalibration.rowText(cal.mag))
-    row("Accelerometer", cal.accel, BoardCalibration.rowText(cal.accel))
-    row("Gyro", cal.gyro, BoardCalibration.rowText(cal.gyro))
-    // A refinement, not a need: never orange.
-    row(
-        "High-g alignment",
-        cal.highGAligned?.takeIf { it },
-        BoardCalibration.highGRowText(cal.highGAligned),
-    )
-    Caption("Read from this flight computer. Each board keeps its own calibration.")
+    row("Magnetometer", Icons.Outlined.Explore, cal.mag, BoardCalibration.rowText(cal.mag),
+        onOpenMagCal, canCalibrate)
+    row("Accelerometer", Icons.Outlined.ViewInAr, cal.accel, BoardCalibration.rowText(cal.accel),
+        onOpenAccelCal, canCalibrate)
+    // The gyro's progress while a pad calibration runs, as iOS shows it.
+    val gyroText = padCal?.takeIf { it.calState == com.tinkerbug.tinkerrocket.protocol.PadCalState.RUNNING }
+        ?.let { "${it.calProgress}%" } ?: BoardCalibration.rowText(cal.gyro)
+    row("Gyro", Icons.Outlined._3dRotation, cal.gyro, gyroText, onOpenGyroCal)
 }
 
 @Composable

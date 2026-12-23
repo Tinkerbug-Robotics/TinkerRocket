@@ -11,6 +11,44 @@ void EphemerisStore::clear()
 {
     std::memset(pool_, 0, sizeof(pool_));
     used_ = 0;
+    for (Rates& r : pending_)
+        r = Rates{};
+    pending_next_ = 0;
+}
+
+bool EphemerisStore::addBdsRates(int prn, int week, double toe, int iode, double adot, double delta_n_dot,
+                                 bool has_tgd5, double tgd5)
+{
+    Rates r;
+    r.used = true;
+    r.prn = prn;
+    r.week = week;
+    r.iode = iode;
+    r.toe = toe;
+    r.adot = adot;
+    r.delta_n_dot = delta_n_dot;
+    r.has_tgd5 = has_tgd5;
+    r.tgd5 = tgd5;
+    for (size_t i = 0; i < used_; ++i)
+    {
+        if (!r.of(pool_[i]))
+            continue;
+        const bool fresh = pool_[i].rates == 0;
+        r.into(pool_[i]);
+        return fresh;
+    }
+    // none held yet: kept for add(), in place of the same satellite's and toe's or else of the oldest
+    for (Rates& p : pending_)
+    {
+        if (p.used && p.prn == prn && p.toe == toe)
+        {
+            p = r;
+            return false;
+        }
+    }
+    pending_[pending_next_] = r;
+    pending_next_ = (pending_next_ + 1) % kPendingRates;
+    return false;
 }
 
 bool EphemerisStore::add(const gps_eph_t& e)
@@ -71,6 +109,18 @@ bool EphemerisStore::add(const gps_eph_t& e)
         ++used_;
     }
     pool_[slot] = e;
+    if (e.sys == GNSS_SYS_BDS && e.rates == 0)
+    {
+        for (Rates& p : pending_)
+        {
+            if (p.of(e))
+            {
+                p.into(pool_[slot]);   // its rates came first
+                p.used = false;
+                break;
+            }
+        }
+    }
     return true;
 }
 
@@ -102,6 +152,36 @@ const gps_eph_t* EphemerisStore::select(int sys, int prn, double t) const
         const gps_eph_t& h = pool_[i];
         if (h.sys == sys && h.prn == prn && h.health != 0 && gps_time_diff(h.toe, best->toe) > 0.0)
             return nullptr;
+    }
+    return best;
+}
+
+const gps_eph_t* EphemerisStore::standIn(int sys, int prn, double t) const
+{
+    // select()'s pick without its limits: the nearest toe, at any age
+    const gps_eph_t* best = nullptr;
+    double best_dt = 0.0;
+    for (size_t i = 0; i < used_; ++i)
+    {
+        const gps_eph_t& h = pool_[i];
+        if (h.sys != sys || h.prn != prn)
+            continue;
+        const double dt = std::fabs(gps_time_diff(t, h.toe));
+        if (best == nullptr || dt < best_dt)
+        {
+            best_dt = dt;
+            best = &h;
+        }
+    }
+    if (best == nullptr || best->health != 0)
+        return best;                                       // none, or refused for its own health
+    // ... and its rule for a later issue that is flagged (#1791): that one is
+    // why the satellite is refused, and alone it refuses it too
+    for (size_t i = 0; i < used_; ++i)
+    {
+        const gps_eph_t& h = pool_[i];
+        if (h.sys == sys && h.prn == prn && h.health != 0 && gps_time_diff(h.toe, best->toe) > 0.0)
+            return &h;
     }
     return best;
 }

@@ -119,6 +119,24 @@ struct ShadowSeed
     double   pad_height_m;
     uint8_t  has_since_launch;
     float    since_launch_s;
+    // The gyro offsets gyro_bias is in terms of: ShadowGyroShift's n and
+    // total when the seed was made. A filter started from it has taken every
+    // change up to that one and takes the later ones.
+    uint32_t gyro_shift_n;
+    float    gyro_shift_total[3];
+};
+
+// The gyro's zero-rate offsets changed while the filters run (a pad
+// calibration that committed): every tick from time_us on reads lower than it
+// would have. total is the sum of the changes since boot (rad/s, body FRD:
+// the new offsets less the old), n their count; a filter whose bias is in
+// terms of an earlier n takes the difference off its bias
+// (RawGnssShadow::gyroOffsets), so the rate it works with does not step.
+struct ShadowGyroShift
+{
+    uint32_t n;
+    uint32_t time_us;   // the first tick of the new offsets (esp_timer us, truncated)
+    float    total[3];
 };
 
 // The raw filter's navigation state, every step (core 0 -> core 1): what the
@@ -161,11 +179,15 @@ struct ShadowIono
 {
     int8_t   raw[8];        // alpha0..3, beta0..3 as GPS broadcasts them (RawMeasBuilder::ionoFromBroadcast)
     uint16_t gps_day;       // the day of the navigation file they came from: days since 1980-01-06
+    uint8_t  from_rx;       // 1: the receiver's own broadcast, dated the day it decoded it (raw_iono_rule.h);
+                            // 0: the app's set, from a pad calibration or NVS
 };
 
-// A broadcast ephemeris as the receiver sent it (an RTCM3 payload): the GNSS
-// task decodes it, and hands it on to the filter's for the pad context
-// (EphemerisFrames).
+// A broadcast ephemeris as an RTCM3 payload, on its way to the filter's task
+// for the pad context (EphemerisFrames): as the receiver sent it, which the
+// GNSS task decodes too -- or, from a receiver that sends navigation
+// subframes and no RTCM (the PX1105R), the GNSS task's own encoding of the
+// set its driver decoded (PadEphRelay.h).
 struct ShadowEphFrame
 {
     uint16_t len;
@@ -201,6 +223,9 @@ struct ShadowMeasStats
     uint32_t build_us;         // the last epoch's build, wall time (preempted by everything above it)
     uint32_t build_us_max;
     uint32_t capped_out;       // buildable satellites the stage's sat_cap left out, summed over the epochs built
+    uint32_t eph_rates;        // BeiDou ephemerides given their B-CNAV1 rates (the gnss-sdr-dev board's 4001/9)
+    uint32_t l5_rows;          // with a row budget (the stage's row_cap): L5-band rows it filled with,
+    uint32_t l5_left_out;      //   and those it had no room for, summed over the epochs built
 };
 
 // Lock-free ring, one producer and one consumer on any cores.
@@ -236,6 +261,15 @@ public:
     }
 
     uint32_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
+
+    // The producer's: no room for a push now. For one that can hold what it
+    // has and try again (PadEphRelay.h), so that a full ring is a wait, not a
+    // drop counted. The consumer only ever makes room, so "not full" holds
+    // until the producer's own next push.
+    bool full() const
+    {
+        return head_.load(std::memory_order_relaxed) - tail_.load(std::memory_order_acquire) >= N;
+    }
 
 private:
     std::atomic<uint32_t> head_{0};
@@ -346,6 +380,7 @@ struct ShadowPadStatus
     uint16_t iono_changes;    // the ionosphere's choices so far (Stats::iono_changes): the FC's height datum watches it
     uint8_t iono_age_known;
     int16_t iono_age_days;    // the broadcast parameters' age by the receiver's date
+    uint8_t iono_from_rx;     // the set in use is the receiver's own broadcast (ShadowIono::from_rx)
     float   corr_rms_m;       // the corrections' spread
     float   pos_sigma_m;      // the filter's 3-D position sigma
     uint8_t pad_mismatch;     // the raw measurements put the pad far from the receiver's average
@@ -366,6 +401,7 @@ struct ShadowLink
     SpscRing<ShadowMag, 64> mag;   // where it is the navigation filter
     SeqLock<ShadowNav> nav;        // core 0 -> core 1 (and the GNSS task), every step
     SeqLock<ShadowSeed> seed;
+    SeqLock<ShadowGyroShift> gyro_shift;   // core 1 -> core 0, at each change
     SeqLock<ShadowIono> iono;      // written at boot (from NVS) and by each pad calibration
     SeqLock<ShadowPadStatus> pad;  // core 0 -> core 1, once a second
     // between the filter's task and the GNSS task (#1626)

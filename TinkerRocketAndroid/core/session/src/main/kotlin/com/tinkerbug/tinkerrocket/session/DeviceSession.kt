@@ -22,6 +22,7 @@ import com.tinkerbug.tinkerrocket.protocol.MagCalStatus
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.OtaStatusUpdate
 import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
+import com.tinkerbug.tinkerrocket.protocol.RawNavStatus
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.protocol.RocketConfig
 import com.tinkerbug.tinkerrocket.protocol.RocketStorageStats
@@ -246,11 +247,13 @@ public class DeviceSession(
     public val telemetryAgeMs: StateFlow<Long?> = _telemetryAgeMs.asStateFlow()
 
     /**
-     * #1085: when a frame last arrived with the MTU-trim flag set, and whether
-     * the advisory is currently showing. Held for [TrimAdvisory.HOLD_MS] past
-     * the last one because the flag toggles with payload size frame to frame.
+     * #1085: when a frame last arrived with a Tier 1 field trimmed ("tr":1),
+     * and whether the advisory is currently showing. Held for
+     * [TrimAdvisory.HOLD_MS] past the last one because the flag toggles with
+     * payload size frame to frame. A "tr":2 frame (Tier 1 whole, only the
+     * tail dropped) does not stamp it.
      */
-    private var lastFieldsTrimmedAtMs: Long? = null
+    private var lastTier1TrimmedAtMs: Long? = null
     private val _trimAdvisoryVisible = MutableStateFlow(false)
     public val trimAdvisoryVisible: StateFlow<Boolean> = _trimAdvisoryVisible.asStateFlow()
 
@@ -300,6 +303,17 @@ public class DeviceSession(
     public val imuOrientationCode: StateFlow<Int?> = _imuOrientationCode.asStateFlow()
 
     /**
+     * The rotation in the newest "imu_orient" message ("q", board to rocket,
+     * scalar first; an out computer from 2026-12-18 on), or null when it
+     * carried none.  On auto-exact the code is only the nearest axis, and the
+     * six-face screen's live line turns lx/ly/lz back through this instead
+     * ([accelLiveFace]).  Wiped on disconnect, as the code is (iOS
+     * imuOrientationQuat).
+     */
+    private val _imuOrientationQuat = MutableStateFlow<List<Double>?>(null)
+    public val imuOrientationQuat: StateFlow<List<Double>?> = _imuOrientationQuat.asStateFlow()
+
+    /**
      * iOS `contTestPendingUntil` twin: per-channel deadline (session-clock
      * millis) while a manual continuity test round-trips BLE→OC→I2C→FC and
      * back through telemetry "ps" bits (#411).  Displays show TESTING
@@ -311,7 +325,7 @@ public class DeviceSession(
     public val contTestPendingUntil: StateFlow<Map<Int, Long>> = _contTestPendingUntil.asStateFlow()
 
     /**
-     * The last rail-off pyro refusal (0xCE) the out computer sent, stamped on
+     * The last pyro-test refusal (0xCE) the out computer sent, stamped on
      * arrival so two refusals of one channel are still two events (iOS
      * `pyroTestRefusal`). The test-fire screen aborts on a cmd-36 one.
      */
@@ -371,6 +385,16 @@ public class DeviceSession(
     public val padCalStatus: StateFlow<PadCalStatus?> = _padCalStatus.asStateFlow()
 
     /**
+     * How GNSS feeds the raw-GNSS filter's state, behind 0xD5 once a second on
+     * the ground ([RawNavStatus]): the GNSS page's Navigation Filter card.
+     * null before the first, from firmware that predates 0xD5, or from a
+     * rocket with no raw-GNSS filter.  Reset on disconnect.  iOS
+     * BLEDevice.rawNavStatus.
+     */
+    private val _rawNavStatus = MutableStateFlow<RawNavStatus?>(null)
+    public val rawNavStatus: StateFlow<RawNavStatus?> = _rawNavStatus.asStateFlow()
+
+    /**
      * The latest six-face accelerometer calibration status (0xD1, #1629);
      * null until one arrives on this connection.  The flight computer sends
      * it only when asked (commands 76/77/78) and when a face window closes,
@@ -420,6 +444,29 @@ public class DeviceSession(
     private val _sdrAlignStatus = MutableStateFlow<SdrAlignStatus?>(null)
     public val sdrAlignStatus: StateFlow<SdrAlignStatus?> = _sdrAlignStatus.asStateFlow()
 
+    /**
+     * The last minute of the rocket's per-satellite records, for the GNSS
+     * page's bars: file_ops behind 0xD3, about once a second on the ground
+     * (GNSS_SAT_MSG as the out computer forwards it).  Empty until the first
+     * (none comes from firmware that predates 0xD3).  Reset on disconnect.
+     * iOS BLEDevice.gnssSignals.
+     */
+    private val _gnssSignals = MutableStateFlow(GnssSignalHistory())
+    public val gnssSignals: StateFlow<GnssSignalHistory> = _gnssSignals.asStateFlow()
+
+    /**
+     * A raw receiver's L5 band, behind 0xD4 (GNSS_SAT_L5_MSG), the same way;
+     * with it, [gnssSignals] holds the L1 band's and the page shows the two
+     * apart.  Empty from a receiver that tracks one band (a u-blox, the
+     * LC86G) or firmware that predates 0xD4.  Reset on disconnect.  iOS
+     * BLEDevice.gnssSignalsL5.
+     */
+    private val _gnssSignalsL5 = MutableStateFlow(GnssSignalHistory())
+    public val gnssSignalsL5: StateFlow<GnssSignalHistory> = _gnssSignalsL5.asStateFlow()
+
+    /** The session clock in seconds, the one [gnssSignals] is fed by. */
+    public fun clockSeconds(): Double = clock() / 1000.0
+
     /** Every 0xD2 frame, in order: the six-face screen matches its command's answer in them ([BoardAlign.Flow.take]). */
     private val _sdrAlignFrames = MutableSharedFlow<SdrAlignStatus>(extraBufferCapacity = 16)
     public val sdrAlignFrames: SharedFlow<SdrAlignStatus> = _sdrAlignFrames.asSharedFlow()
@@ -433,8 +480,20 @@ public class DeviceSession(
      * link, and a hint must not.
      */
     public val accelLiveFace: Flow<AccelSixFace.LiveFace> =
-        combine(telemetry, imuOrientationCode, imuOrientationMode, isConnected) { t, code, mode, connected ->
-            if (connected) AccelSixFace.liveFace(t, code, mode) else AccelSixFace.LiveFace.Waiting
+        combine(telemetry, imuOrientationCode, imuOrientationMode, imuOrientationQuat, isConnected) {
+                t, code, mode, quat, connected ->
+            if (connected) AccelSixFace.liveFace(t, code, mode, quat) else AccelSixFace.LiveFace.Waiting
+        }.distinctUntilChanged()
+
+    /**
+     * The newest telemetry frame against its nearest 45° pose, for the pose
+     * gauge — iOS BLEDevice.accelLivePose: as [accelLiveFace] reads it, null
+     * while not connected, waiting, moving, or in an exact mounting.
+     */
+    public val accelLivePose: Flow<AccelSixFace.PoseReading?> =
+        combine(telemetry, imuOrientationCode, imuOrientationMode, imuOrientationQuat, isConnected) {
+                t, code, mode, quat, connected ->
+            if (connected) AccelSixFace.livePose(t, code, mode, quat) else null
         }.distinctUntilChanged()
 
     private val _rocketStorage = MutableStateFlow<RocketStorageStats?>(null)
@@ -725,6 +784,7 @@ public class DeviceSession(
         // over 21, and the rocket on the next connection may have been
         // reflashed.  iOS gets the same from a BLEDevice per connection.
         _padCalStatus.value = null
+        _rawNavStatus.value = null
         // A new connection is asked again: the rocket may have been
         // reflashed, or be another one.
         ionoOfferedDay = 0
@@ -733,11 +793,14 @@ public class DeviceSession(
         // does the mounting code the live face hint turns lx/ly/lz with.
         _accelCalStatus.value = null
         _sdrAlignStatus.value = null
+        _gnssSignals.value = GnssSignalHistory()
+        _gnssSignalsL5.value = GnssSignalHistory()
         _calibration.value = BoardCalibration()
         magCalReadUntilMs = 0L
         calibrationRequested = false
         lastRailOn = false
         _imuOrientationCode.value = null
+        _imuOrientationQuat.value = null
         // #435: per-connection live state — a stale echo could "confirm" a
         // send made over a new connection to a rebooted FC.
         _guidanceEcho.value = null
@@ -859,7 +922,7 @@ public class DeviceSession(
         // #377: the flags are now confirmed — flips exactly once per session.
         if (!_hasReceivedTelemetry.value) _hasReceivedTelemetry.value = true
         lastTelemetryAtMs = clock()
-        if (data.fieldsTrimmed) lastFieldsTrimmedAtMs = lastTelemetryAtMs   // #1085
+        if (data.tier1Trimmed) lastTier1TrimmedAtMs = lastTelemetryAtMs   // #1085
         refreshTelemetryAge()   // #1060: zero now, and ageing from here
 
         // Relayed via base station → route to the roster; only the FOCUSED
@@ -1068,6 +1131,9 @@ public class DeviceSession(
         msg.name?.let { _imuOrientationName.value = it }
         msg.mode?.let { _imuOrientationMode.value = it }
         msg.code?.let { _imuOrientationCode.value = it }
+        // Each message says whether it carries the rotation: an older out
+        // computer's never does, and a stale one must not outlive a re-rack.
+        _imuOrientationQuat.value = msg.quat
         // iOS caches "set" into rocketConfig ONLY when a config already
         // exists (`if let set..., var cfg = rocketConfig`).
         val setting = msg.setting
@@ -1099,6 +1165,7 @@ public class DeviceSession(
                 _sensorCalFrames.tryEmit(msg.status)
                 foldCalibration(BoardCalibration(gyro = msg.status.valid))
             }
+            is FileOpsMessage.RawNav -> _rawNavStatus.value = msg.status
             is FileOpsMessage.PadCal -> {
                 val firstOfConnection = _padCalStatus.value == null
                 _padCalStatus.value = msg.status
@@ -1115,10 +1182,16 @@ public class DeviceSession(
                 _sdrAlignStatus.value = msg.status
                 _sdrAlignFrames.tryEmit(msg.status)
             }
+            is FileOpsMessage.GnssSats ->
+                if (msg.l5) {
+                    _gnssSignalsL5.value = _gnssSignalsL5.value.add(msg.report, clockSeconds())
+                } else {
+                    _gnssSignals.value = _gnssSignals.value.add(msg.report, clockSeconds())
+                }
             is FileOpsMessage.RocketStorage -> _rocketStorage.value = msg.stats
             is FileOpsMessage.BsStorage -> _bsStorage.value = msg.stats
             is FileOpsMessage.PyroRefusal -> {
-                // Rail-off refusal: no reading is coming back, so close the
+                // Refused: no reading is coming back, so close the
                 // TESTING window instead of letting the spinner run out its
                 // 2.5 s implying a round trip happened.  A cmd-36 refusal is
                 // for the test-fire screen, which aborts on it.
@@ -2081,7 +2154,7 @@ public class DeviceSession(
         _telemetryAgeMs.value = lastTelemetryAtMs?.let { now - it }
         // #1085: rides the same tick — the advisory has to expire on its own
         // when trimmed frames stop arriving, not merely when one arrives.
-        _trimAdvisoryVisible.value = TrimAdvisory.isShowing(lastFieldsTrimmedAtMs, now)
+        _trimAdvisoryVisible.value = TrimAdvisory.isShowing(lastTier1TrimmedAtMs, now)
     }
 
     /**
@@ -2572,9 +2645,10 @@ public data class DeviceIdentity(
 )
 
 /**
- * A rail-off pyro refusal (0xCE, iOS `PyroTestRefusal`): [cmd] 35 continuity
- * or 36 fire, [channel] 1..4, [reason] 1 = FC rail off; [atMs] is the
- * session-clock arrival time.
+ * A pyro test the out computer refused (0xCE, iOS `PyroTestRefusal`): [cmd] 35
+ * continuity or 36 fire, [channel] 1..4, [reason] 1 = FC rail off, 2 =
+ * INFLIGHT, 3 = pack overvoltage (fire only); [atMs] is the session-clock
+ * arrival time.
  */
 public data class PyroTestRefusal(
     val cmd: Int,
@@ -2582,6 +2656,20 @@ public data class PyroTestRefusal(
     val reason: Int,
     val atMs: Long,
 )
+
+/**
+ * What the test-fire screen says when the rocket refuses a fire. The codes are
+ * append-only (TR_BLE_To_APP.h, sendPyroTestRefusal); one this build does not
+ * know is given as its number rather than guessed at.
+ *
+ * iOS twin: `PyroTestRefusal.fireRefusalText(reason:)`; both apps say the same.
+ */
+public fun pyroFireRefusalText(reason: Int): String = when (reason) {
+    1 -> "Rocket refused the fire — power is off"
+    2 -> "Rocket refused the fire — it is in flight"
+    3 -> "Rocket refused the fire — battery voltage too high"
+    else -> "Rocket refused the fire — reason $reason"
+}
 
 /** One rocket seen via this base-station link's LoRa relay (iOS RemoteRocket). */
 public data class RelayedRocket(

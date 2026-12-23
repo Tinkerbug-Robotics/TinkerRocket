@@ -147,6 +147,7 @@ TEST(TrOta, ShaMismatchAbortsBeforeSetBoot)
 // at file scope: inside the unnamed namespace GCC 15 gives it internal linkage
 // (a different variable from the shim's), so the test stops linking there.
 extern "C" int psa_shim_fail_update_after;
+extern "C" int psa_shim_skew_updates;
 
 namespace {
 
@@ -164,6 +165,7 @@ namespace {
 TEST(TrOta, MidStreamHashUpdateFailureReportsUnavailableNotMismatch)
 {
     FakeOTABackend be;
+    be.can_read_back = false;            // no second opinion: the streamed verdict stands
     R rx(be);
     auto img = make_image(300);
     auto hash = sha256_of(img);          // the CORRECT hash for this image
@@ -394,6 +396,141 @@ TEST(TrOta, ShaShimMatchesKnownVector)
     };
     auto got = sha256_of({'a','b','c'});
     EXPECT_EQ(0, std::memcmp(got.data(), expected, 32));
+}
+
+// ----------- re-hash from flash (bench 2026-12-20) -----------
+// An OC self-OTA in PRELAUNCH reported sha_mismatch twice at a full byte
+// count; the staged slot read back over USB byte-for-byte identical to the
+// image. The running digest was wrong, not the image, so finish() now hashes
+// the staged image from flash before refusing it.
+
+TEST(TrOtaRehash, AWrongRunningHashOverACorrectImageIsAcceptedOnTheReadBack)
+{
+    FakeOTABackend be;
+    R rx(be);
+    auto img = make_image(2500);         // more than one read-back buffer
+    auto hash = sha256_of(img);
+    rx.begin((uint32_t)img.size(), hash.data());
+    psa_shim_skew_updates = 1;           // the running hash comes out wrong
+    rx.writeChunk(0, img.data(), 1000);
+    rx.writeChunk(1000, img.data() + 1000, 1500);
+    psa_shim_skew_updates = 0;
+    EXPECT_EQ(E::Ok, rx.finish());
+    EXPECT_EQ(S::ReadyToBoot, rx.state());
+    EXPECT_TRUE(be.boot_set);
+    EXPECT_TRUE(rx.streamHashDisagreed());
+    EXPECT_GE(be.read_back_calls, 3) << "the whole image, in pieces";
+}
+
+TEST(TrOtaRehash, AMatchingRunningHashNeverReadsBack)
+{
+    FakeOTABackend be;
+    R rx(be);
+    auto img = make_image(300);
+    auto hash = sha256_of(img);
+    rx.begin((uint32_t)img.size(), hash.data());
+    rx.writeChunk(0, img.data(), img.size());
+    EXPECT_EQ(E::Ok, rx.finish());
+    EXPECT_FALSE(rx.streamHashDisagreed());
+    EXPECT_EQ(0, be.read_back_calls);
+}
+
+TEST(TrOtaRehash, AWrongImageIsStillRefusedWhenTheReadBackAgrees)
+{
+    FakeOTABackend be;
+    R rx(be);
+    auto img = make_image(300);
+    auto hash = sha256_of(img);
+    hash[0] ^= 0xFF;                     // the app's hash is for different bytes
+    rx.begin((uint32_t)img.size(), hash.data());
+    rx.writeChunk(0, img.data(), img.size());
+    EXPECT_EQ(E::ShaMismatch, rx.finish());
+    EXPECT_FALSE(be.boot_set);
+    EXPECT_FALSE(rx.streamHashDisagreed());
+    EXPECT_GE(be.read_back_calls, 1);
+}
+
+TEST(TrOtaRehash, ABadFlashWriteIsRefusedEvenWhenTheRunningHashWasRight)
+{
+    // Not the bench case, but the read-back only runs on a disagreement: a
+    // matching running hash with a bad flash write is left to esp_ota_end's
+    // own image check. Here the running hash is ALSO wrong, and the flash
+    // holds a flipped byte: both disagree, so it is refused as a mismatch.
+    FakeOTABackend be;
+    be.corrupt_read_at = 123;
+    R rx(be);
+    auto img = make_image(300);
+    auto hash = sha256_of(img);
+    rx.begin((uint32_t)img.size(), hash.data());
+    psa_shim_skew_updates = 1;
+    rx.writeChunk(0, img.data(), img.size());
+    psa_shim_skew_updates = 0;
+    EXPECT_EQ(E::ShaMismatch, rx.finish());
+    EXPECT_FALSE(be.boot_set);
+    EXPECT_FALSE(rx.streamHashDisagreed());
+}
+
+TEST(TrOtaRehash, AnUnhashedImageIsAcceptedWhenTheReadBackMatches)
+{
+    // #1142 item 1's mid-stream crypto failure: with a read-back to go by, a
+    // correct image no longer needs the running hash at all.
+    FakeOTABackend be;
+    R rx(be);
+    auto img = make_image(300);
+    auto hash = sha256_of(img);
+    rx.begin((uint32_t)img.size(), hash.data());
+    psa_shim_fail_update_after = 1;
+    rx.writeChunk(0, img.data(), 100);
+    rx.writeChunk(100, img.data() + 100, 200);
+    psa_shim_fail_update_after = -1;
+    EXPECT_EQ(E::Ok, rx.finish());
+    EXPECT_TRUE(rx.streamHashDisagreed());
+}
+
+TEST(TrOtaRehash, AnUnhashedImageWhoseFlashIsWrongIsAMismatch)
+{
+    FakeOTABackend be;
+    be.corrupt_read_at = 5;
+    R rx(be);
+    auto img = make_image(300);
+    auto hash = sha256_of(img);
+    rx.begin((uint32_t)img.size(), hash.data());
+    psa_shim_fail_update_after = 0;
+    rx.writeChunk(0, img.data(), img.size());
+    psa_shim_fail_update_after = -1;
+    EXPECT_EQ(E::ShaMismatch, rx.finish()) << "the read-back makes it a statement about the image";
+}
+
+TEST(TrOtaRehash, AFailedReadBackLeavesTheRunningVerdict)
+{
+    FakeOTABackend be;
+    be.read_back_rc = -7;
+    R rx(be);
+    auto img = make_image(300);
+    auto hash = sha256_of(img);
+    rx.begin((uint32_t)img.size(), hash.data());
+    psa_shim_skew_updates = 1;
+    rx.writeChunk(0, img.data(), img.size());
+    psa_shim_skew_updates = 0;
+    EXPECT_EQ(E::ShaMismatch, rx.finish());
+    EXPECT_FALSE(be.boot_set);
+}
+
+TEST(TrOtaRehash, TheFlagIsPerSession)
+{
+    FakeOTABackend be;
+    R rx(be);
+    auto img = make_image(300);
+    auto hash = sha256_of(img);
+    rx.begin((uint32_t)img.size(), hash.data());
+    psa_shim_skew_updates = 1;
+    rx.writeChunk(0, img.data(), img.size());
+    psa_shim_skew_updates = 0;
+    ASSERT_EQ(E::Ok, rx.finish());
+    ASSERT_TRUE(rx.streamHashDisagreed());
+    rx.abort();
+    rx.begin((uint32_t)img.size(), hash.data());
+    EXPECT_FALSE(rx.streamHashDisagreed());
 }
 
 }  // namespace

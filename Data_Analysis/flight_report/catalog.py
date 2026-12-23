@@ -1440,6 +1440,39 @@ _P(
         "strong. Receivers do not report C/N0 on one scale, so compare like with like.",
 )
 _P(
+    "FcStatus.baro_restarts", "Barometer restarts",
+    kind=KIND_COUNTER,
+    note=
+        "FcStatusData v6: the soft resets the flight computer sent its BMP585 since boot, each "
+        "after the chip stopped converting: 50 ms with no frame, then one every 0.5 s while it "
+        "stays silent. Monarch (BARC 2026-12-13) lost its barometer 2.2 s after the apogee charge "
+        "and was never read again; a restart is the boot bring-up again.",
+    caution=
+        "None on images before v6. A restart says the chip went silent, not why: the BMP585 "
+        "frames after it say whether it converts again. Saturates at 65535.",
+)
+_P(
+    "FcStatus.baro_restarts_ok", "Barometer restarts it answered",
+    kind=KIND_COUNTER,
+    note=
+        "FcStatusData v6: of FcStatus.baro_restarts, those after which the chip answered its "
+        "init and took its configuration (continuous conversions, data-ready pulse).",
+    caution=
+        "None on images before v6. Answering is not converting: the BMP585 frames after the "
+        "restart are the proof. Saturates at 65535.",
+)
+_P(
+    "FcStatus.baro_chip_id", "Barometer chip ID at its last restart",
+    kind=KIND_RAW,
+    note=
+        "FcStatusData v6: the chip ID the barometer's last restart read back. 0x50 or 0x51 is a "
+        "BMP585 that answers; 0x00 or 0xFF is no chip talking on the bus; 0 before the first "
+        "restart.",
+    caution=
+        "None on images before v6. Read once per restart, so it is the latest answer, not a "
+        "live one.",
+)
+_P(
     "FcStatus.mount", "AUTO mounting confirmed on the pad",
     kind=KIND_ENUM,
     note=

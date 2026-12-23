@@ -96,17 +96,25 @@ sits below it, beside the builder, from the filter's start to the end of setup (
 flight's recovery included). The new layout's effect on `build_us`, the epoch age at close,
 I2S drops and a recovery boot's setup time has not been measured, on either the P4 or an S3.
 
-On the Beetle V2 the filter and the builder run from internal RAM (`raw_gnss_iram.lf`),
+On the Beetle V3 the filter and the builder run from internal RAM (`raw_gnss_iram.lf`),
 the placement measured on the Beetle V1's S3. That placement kept the cheaper epoch build
-(`RawMeasBuilderLite`) in flash, since the V1's profile never ran it; the V2 flies the
+(`RawMeasBuilderLite`) in flash, since the V1's profile never ran it; the V3 flies the
 PX1105R image's profile, which builds lite ten times a second. The cheaper build is now
 in internal RAM with the rest of the builder, and the RTCM ephemeris decoder, which the
 PX100 never feeds, is back in flash (#1796): 3.3 KB more internal RAM in all, which the
 first board's boot-time memory line has to show room for. The EKF has the same mismatch,
-left for now: the V2's profile shares an epoch's geometry among its updates and it always
-flies its antenna's offset, and the EKF's code for both stays in flash while the forms it
-does not use stay in internal RAM. How much core 0 any of this costs on the S3 is not
-measured: no Beetle V2 has been built.
+partly left for now: the V3's profile shares an epoch's geometry among its updates and it
+always flies its antenna's offset, and the EKF's code for both stays in flash. The two epoch
+units' forms it does not use (7 KB) are in flash too, and the magnetometer calibration's
+19 KB of samples are in PSRAM, because the filter's start needs the internal RAM; CI fails an
+M2 image that leaves less than `min_internal_free` (`tools/check_internal_ram.py`). How much
+core 0 any of this costs on the S3 is not measured: no Beetle V3 has been built. Its epochs
+are held to 12 rows, the L1 band's first and the L5 band's where those leave room, because the
+S3 is estimated to take about twice the P4's time over a row
+(`ReceiverProfileApply.h` `applyBeetlePx100FlightProfile`). That profile also has two
+rules the V9's and V10 board's PX1105R image does not: an L5-band cell its receiver flags as
+slipped gives no Doppler and no code that epoch, and the L1 band's Dopplers alone decide whether
+an epoch's are averaged in pairs.
 
 The IMU task reads the chip's FIFO where the board header turns that on
 (`ISM6_FIFO_CAPTURE`: the Tinker-Beetle and V9/V10; #1485), a burst at a time on the FIFO-threshold
@@ -419,6 +427,30 @@ These gates are worth knowing:
   recoverable from it. It comes back on under the chute: the vehicles spin and swing
   through thousands of degrees on the way down, and the gyro alone ends a real descent
   with a median 38° of tilt error against 5° with the correction on.
+- **The pad's levelling sets the tilt, never the sideways accelerometer bias.** At rest,
+  gravity gives the two only as a sum, and a rocket rocking on its rail throws the IMU
+  sideways in step with the twist, which the filter used to book as some of each. It left
+  the pad 0.15 to 1.75° off its accelerometer's own mean on its eight flights of 2026-10-24
+  to 12-06, with a false bias to match. Now the correction moves the bias along the
+  vertical only, GNSS on the pad does the same, and the bias starts at 0.05 m/s² instead
+  of 0.981. Those pads replayed for a minute end within 0.01°. In flight GNSS moves the
+  whole bias, as before. The cost is that an accelerometer that is off sideways tilts the
+  pad attitude by its offset over g (0.03 m/s² is 0.18°), which nothing at rest can show.
+  The raw-GNSS filter does the same (`level_bias_hold`, #2062).
+- **A saturated IMU is not measuring rotation** (#1190). When a raw sample since the last
+  update had a gyro or high-g accelerometer axis at its rail, the filter holds its attitude
+  (velocity and position carry on) until 50 ms after the last such sample: a vibration
+  burst rails only some of its samples, and the ones between are as wrong. The apogee
+  vote's own IMU estimate (`InertialVertical`, the accelerometer and gyro voters) holds the
+  same way. Held over the railed samples alone, Monarch's (2026-12-13) took a burst's
+  -200 to -800 dps mean: its pitch went from 74° to 21° in 0.3 s, its two voters tripped
+  2.7 and 1.65 s before the top, and with GNSS stale they outvoted the barometer. Since
+  they share that one attitude they now count as **one voter, the IMU**, passing when
+  either does: it needs the barometer or GNSS to agree, and calls alone only as the last
+  sensor left, on the accelerometer's 15 m/s descent. The price is the slower partner:
+  replayed on the 50 archived logs, calls came 0.24-0.53 s after the top where GNSS voted
+  (the pair alone called at -0.1 to +0.26 s), and about 1 s after it where the
+  barometer's 5 m drop decided.
 - **Under the chute the filter switches to canopy mode** (#1580). Past apogee, once the
   low-passed specific force says drag holds the vehicle up — no deployment signal
   needed, which a motor-ejection drogue never gives the computer — velocity and position
@@ -624,6 +656,31 @@ does not steer in it: launch latches the frame's trust beside the heading's, and
 reason is the same `GF_NO_HEADING` bit (the flight report says which it can be). Roll
 control still runs in it. No manual code describes an off-axis mount (the 24 are
 axis-aligned), so a board meant to fly guidance has to be mounted along an axis.
+
+**The pad calibration runs by itself in PRELAUNCH.** The gyro/accel window (the gyro's
+zero-rate offset, and the high-g accelerometer's bias against the low-g: the app's "Gyro
+Calibration") used to open only on the app's tap. In PRELAUNCH the FC now opens it once
+the pad orientation estimator's still windows have come three in a row (about 6 s) with pad
+"up" within 20° of rocket +X and within 2° of the run's first (`auto_pad_cal_policy.h`).
+No operator holds the rocket still for that window, so it is cancelled as soon as the run
+breaks: a late or tilted window, a frame change, a ground test, leaving PRELAUNCH. One
+calibration a boot, the app's counting too; a window that did not commit is tried again
+after 30 s, five times at most. It commits as the app's does (the same NVS keys, the same
+status to the app). `config::AUTO_PAD_CAL` turns it off. Not in a sim, a replay or a
+ground test.
+
+**A calibration that commits tells the filters.** Its new gyro offsets make every sample
+read lower by the change, under filters that are running. Left to learn that, GpsInsEKF
+still had two-thirds of a one-count step (0.14°/s) in its rate 30 s later, and the raw
+filter had turned 2.7° in 60 s on a still bench (replays, 2026-12). So `gyroOffsetHandOff`
+(main.cpp), for the app's tap and the automatic run alike, has each take the change off
+its gyro bias, and the rate it works with does not step: `GpsInsEKF::shiftGyroBias` at
+once; the raw-GNSS filter on core 0 through `ShadowLink::gyro_shift`, at the first tick of
+the new offsets (`RawGnssShadow::gyroOffsets`: its filter's bias, the pad's kept bias and
+the heading fit's), with `RawNavAdapter::shiftGyroBias` covering the states it published
+before that tick. Every seed carries the offsets its bias is in terms of, so a filter
+started from an older seed takes the change and one started from a newer seed does not
+take it twice. The covariances stand.
 
 ## Pyro
 
@@ -865,6 +922,21 @@ barometer's and GNSS's paths. Staging and air starts lock out (attitude lost), t
 off, and no navigation filter runs, since each steps on IMU samples. The IMU's driver
 clears its enable flags in `begin()`, which turns the outputs off, so a retried bring-up
 turns them on again.
+
+**A barometer that goes quiet in flight is restarted.** The sensor task reads the BMP585
+only on its data-ready pulse, so a chip that stops pulsing would never be read again.
+Monarch (BARC 2026-12-13) lost its barometer this way. The apogee charge's pressure, past
+the part's 125 kPa range, and its heat reached the sensor, and 2.2 s later the pulses
+stopped for the rest of the flight. The same chip read normally on the bench five days
+later. Now 50 ms with no frame sends it a soft reset (`baro_restart_policy.h`). Settling
+takes 5 ms; a later pass then runs the boot's own init and configuration
+(`configureBmp585_()`), so the IMU is never held up. The restart repeats every 0.5 s
+while the chip stays silent. A chip that comes back on the first try is converting again
+long before the flight loop's 0.5 s staleness gate would notice. The filters take it back
+as they would any late sample: the spike gate scales with the time since the last one.
+`FC_STATUS_MSG` v6 logs the restarts, those the chip answered, and the chip ID the last one
+read back (`FcStatus.baro_*`). The barometer frames after a restart show whether it
+converts again. A part that never came up at boot is left out, as above.
 
 **Do not clear `out_pending_command` when you dispatch it.** The Out Computer repeats
 each command across several polls for I2C reliability, and that field mirrors what the OC

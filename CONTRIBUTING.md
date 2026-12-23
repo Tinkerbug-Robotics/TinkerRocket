@@ -156,11 +156,11 @@ flight computer build is the one image by default (since 2026-12-11): it finds t
 SAM-M10Q, the Septentrio mosaic-G5, the SkyTraq PX1105R or PX100, or the gnss-sdr-dev board
 on J1 at boot, and flies the raw-GNSS filter on each but the u-blox
 (`projects/flight_computer/CMakeLists.txt`; `-DTR_GNSS_AUTO_RAW=0` builds the older auto
-image, which flies GpsInsEKF on every receiver and never looks for the PX1105R). `TR_BOARD_M2=1` is the Tinker-Beetle V2, `hardware/tinker-beetle/`, whose flight
+image, which flies GpsInsEKF on every receiver and never looks for the PX1105R). `TR_BOARD_M2=1` is the Tinker-Beetle V3, `hardware/tinker-beetle/`, whose flight
 computer is an ESP32-S3 rather than a P4 — its overlay changes the chip target, so it needs
 a build dir of its own (`-B build_m2`) and rewrites `dependencies.lock` to
 `target: esp32s3`; revert that file after a local M2 build. The Tinker-Beetle V1 (rev1) is
-retired and has no build. `TR_BOARD_V8=1` and
+retired and no V2 board exists, so neither has a build. `TR_BOARD_V8=1` and
 `TR_BOARD_V7=1` are legacy boards (the V8 bench boards, whose PCB was never committed, and
 the V7); their maps live in `main/board/legacy/`. So does `TR_BOARD_V5=1`, the archived
 board V7 was respun from: four arm lines the firmware drives as one, and continuity that
@@ -177,7 +177,7 @@ bleed that still lights a test LED. The boot log prints the map it was built wit
 The out computer takes the same flag as its flight computer. With `-DTR_BOARD_V9=1` it
 selects the same pins as V8; with `-DTR_BOARD_V10=1` it adds the arm consent output (S3
 GPIO14) that the V10's flight computer cannot fire without. `-DTR_BOARD_M2=1` builds both
-halves of the Tinker-Beetle V2.
+halves of the Tinker-Beetle V3; its out computer image is stamped `-m3`.
 
 ### Building the base station
 

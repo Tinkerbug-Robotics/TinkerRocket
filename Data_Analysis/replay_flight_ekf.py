@@ -132,6 +132,8 @@ def derive_ekf_rate_hz(records):
 
 # RocketState::INFLIGHT (TR_RocketComputerTypes/RocketComputerTypes.h).
 # INITIALIZATION=0, READY=1, PRELAUNCH=2, INFLIGHT=3, LANDED=4, MAG_CALIBRATION=5
+ROCKET_STATE_READY = 1
+ROCKET_STATE_PRELAUNCH = 2
 ROCKET_STATE_INFLIGHT = 3
 
 
@@ -555,7 +557,8 @@ def _spans(t_us, flag):
 
 
 def replay(binary_file, plot_dir=None, align_baro=True, imu_feed="mean",
-           shock_gate=True):
+           shock_gate=True, pad_rate_update=True,
+           level_bias_hold=True):
     mode = ("aligned baro+GNSS frame (the FIX)" if align_baro
             else "pad-relative baro (firmware behaviour, the BUG)")
     if imu_feed not in ("auto", "mean", "newest"):
@@ -563,6 +566,8 @@ def replay(binary_file, plot_dir=None, align_baro=True, imu_feed="mean",
     print(f"Parsing: {binary_file}")
     print(f"  Baro frame mode: {mode}")
     print(f"  Shock gate (#1190): {'ON' if shock_gate else 'OFF (pre-fix filter)'}")
+    print(f"  Pad rate update: {'ON' if pad_rate_update else 'OFF (pre-fix filter)'}")
+    print(f"  Level bias hold: {'ON' if level_bias_hold else 'OFF (pre-fix filter)'}")
     records, stats, config = parse_binary_file(str(binary_file))
     print(f"  Frames: {stats['good_crc']:,} good, {stats['bad_crc']} bad CRC")
     # Mag: old PCB logs MMC5983MA, new PCB logs IIS2MDC — only one is populated.
@@ -622,6 +627,8 @@ def replay(binary_file, plot_dir=None, align_baro=True, imu_feed="mean",
 
     # ---- Initialize EKF ----
     ekf = GpsInsEKF()
+    ekf.set_pad_rate_update(pad_rate_update)
+    ekf.set_level_bias_hold(level_bias_hold)
     ekf_initialized = False
     next_ekf_us = None          # firmware-rate EKF clock (see ekf_rate_hz above)
 
@@ -822,6 +829,9 @@ def replay(binary_file, plot_dir=None, align_baro=True, imu_feed="mean",
 
             if not ekf_initialized:
                 ekf.init_lla(imu_d, gnss_d, mag_d)
+                if not level_bias_hold:
+                    # that filter's starting bias sigma as well: 0.1 g
+                    ekf.set_accel_bias(0.0, 0.0, 0.0, 0.981 ** 2)
 
                 # GpsInsEKF::initCore does NOT derive the attitude from the
                 # sensors — it hard-codes the quaternion to nose-up vertical
@@ -964,6 +974,9 @@ def replay(binary_file, plot_dir=None, align_baro=True, imu_feed="mean",
             # floor of two concurring voters (#1583).
             post_apogee = log_apogee_master if log_has_master else log_apogee_latched
             use_ahrs_acc = (log_rocket_state != ROCKET_STATE_INFLIGHT) or post_apogee
+            # The pad's rate update: on the pad as the firmware says it,
+            # nav_start::onThePad (READY or PRELAUNCH).
+            ekf.set_on_pad(log_rocket_state in (ROCKET_STATE_READY, ROCKET_STATE_PRELAUNCH))
 
             ekf.update_lla(use_ahrs_acc, imu_d, gnss_d, mag_d)
             n_imu += 1
@@ -1426,13 +1439,22 @@ if __name__ == "__main__":
     parser.add_argument("--no-shock-gate", action="store_true",
                         help="Run the pre-#1190 filter: integrate a saturated gyro / "
                              "accelerometer axis as if it were a measurement.")
+    parser.add_argument("--no-pad-rate-update", action="store_true",
+                        help="Run the filter before the pad's rate update: no "
+                             "gyro bias from the rail's zero mean rate.")
+    parser.add_argument("--no-level-bias-hold", action="store_true",
+                        help="Run the filter before the pad levelling fix: the "
+                             "levelling and pad fixes move the sideways "
+                             "accelerometer bias, which starts at 0.981 m/s^2.")
     parser.add_argument("--no-open", action="store_true",
                         help="Do not open the plots when done.")
     args = parser.parse_args()
 
     result = replay(Path(args.binary_file), args.plot_dir,
                     align_baro=not args.emulate_firmware_baro,
-                    imu_feed=args.imu_feed, shock_gate=not args.no_shock_gate)
+                    imu_feed=args.imu_feed, shock_gate=not args.no_shock_gate,
+                    pad_rate_update=not args.no_pad_rate_update,
+                    level_bias_hold=not args.no_level_bias_hold)
 
     if not args.no_open:
         import subprocess

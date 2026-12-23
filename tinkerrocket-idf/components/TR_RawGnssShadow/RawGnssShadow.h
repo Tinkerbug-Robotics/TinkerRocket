@@ -862,6 +862,8 @@ public:
                                                  //   in the bool's padding, the Config keeps its size.)
         int      sat_cap = 0;                    // the GNSS task's stage: at most this many satellites built an
                                                  //   epoch (0: all)
+        int      row_cap = 0;                    //   and with it the L1 band's rows first, then L5-band rows up to
+                                                 //   this many in all (RawGnssMeasStage.h; 0: no budget)
         // A flight restored after a reboot (the navigation filter): its
         // start's 1-sigmas, every axis (0: the start's own -- the attitude the
         // seed's, known), and the snapshot's accelerometer bias
@@ -1271,6 +1273,12 @@ public:
     void onMag(const ShadowMag& m);
     // The navigation state the flight loop flies on (running = 0 before a start).
     void navState(ShadowNav& out) const;
+    // The GNSS page's Navigation Filter section (RawNavStatusData): the last
+    // epoch's fused and refused Dopplers, the last epoch whose pseudoranges
+    // went through the update (last_code_: once a second on a receiver fused
+    // faster, pr_period_s), their residuals' RMS, and the state's position,
+    // velocity and heading 1-sigmas now.
+    void navStatus(RawNavStatusData& out) const;
     // A raw epoch, built here (not with external_build).
     void onEpoch(const TimedRawEpoch& e);
     // external_build: an epoch the GNSS task built, held as an epoch is.
@@ -1284,6 +1292,13 @@ public:
     // One flight-filter IMU tick; time64_us is its time widened to 64 bits
     // (unwrap32 against the clock it was stamped with).
     void onImu(const ShadowImu& s, int64_t time64_us);
+    // The gyro's zero-rate offsets as the ticks from now on have them
+    // (ShadowGyroShift: the count of changes since boot and their sum). The
+    // caller gives it before the first tick of the new offsets. A running
+    // filter whose bias is in terms of an earlier count takes the difference
+    // off its bias at the next tick, with the pad's kept bias and the heading
+    // fit's; one started later from an older seed does the same then.
+    void gyroOffsets(uint32_t n, const float total[3]);
     // A RAW_GNSS_EKF_MSG record, every log_period_s of IMU time while it runs.
     bool takeLog(RawGnssEkfData& out);
     // Its RAW_GNSS_ATT_MSG companion (attitude 1-sigma, IMU biases), filled at
@@ -1475,6 +1490,11 @@ private:
     uint8_t       imu_flags_ = 0;       // the last IMU tick's
     ShadowSeed    seed_ = {};
     bool          have_seed_ = false;
+    // gyroOffsets: what the ticks have now, and what the filter's bias is in terms of
+    uint32_t      gyro_n_now_ = 0, gyro_n_ = 0;
+    float         gyro_total_now_[3] = {}, gyro_total_[3] = {};
+    void          gyroBiasFromSeed();
+    void          gyroBiasCatchUp();
     bool          running_ = false;
     bool          own_fix_ = false;     // a raw epoch has been applied since the start
     double        t_prev_ = 0.0;        // the last step
@@ -1598,6 +1618,7 @@ private:
     int           n_g_held_ = 0;
     double        holdGExcess(double te, double g);
     int64_t       pr_period_k_ = -1;    // pr_period_s: the period the code was last fused in (< 0: none since the start)
+    RawGnssStats  last_code_;           // the last applied epoch whose pseudoranges went through the update (navStatus)
     double        fit_last_te_ = -1.0;  // heading_fit_period_s: the last epoch the fit took (< 0: none this flight)
     bool          vert_latch_ = false;  // a vertical drop, and no epoch back within vert_release_mps since
     double        vert_latch_t_ = 0.0;  //   the filter's time it was set

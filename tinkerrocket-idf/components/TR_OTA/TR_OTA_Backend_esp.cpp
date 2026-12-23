@@ -110,6 +110,19 @@ int TR_OTA_Backend_esp::restoreBootPartition()
     return 0;
 }
 
+int TR_OTA_Backend_esp::readBack(size_t offset, uint8_t* buf, size_t len)
+{
+    if (!session_active_ || !partition_) return -1;
+    esp_err_t err = esp_partition_read(partition_, offset, buf, len);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "esp_partition_read('%s', %u, %u): %s", partition_->label,
+                 (unsigned)offset, (unsigned)len, esp_err_to_name(err));
+        return err;
+    }
+    return 0;
+}
+
 void TR_OTA_Backend_esp::abort()
 {
     if (session_active_)

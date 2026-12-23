@@ -911,6 +911,86 @@ void buildFileops(Builder& b) {
               .u("pose5_pairs", pairs[5]).f("moved_deg", sa.moved_deg)
               .done(),
           "SdrAlignStatusData behind 0xD2; frame = 112 B");
+
+    // 0xD3 the per-satellite record for the app's GNSS page (GNSS_SAT_MSG as
+    // the out computer forwards it, gnssSatForApp): the header, then four
+    // entries with a signal -- a GPS used in the fix, a Galileo, a BeiDou, and
+    // a GLONASS a raw receiver could not place (elevation and azimuth
+    // unknown). u32s above INT32_MAX, an elevation below the horizon.
+    GNSSSatData gs{};
+    gs.time_us = 0x89ABCDEFu;
+    gs.itow_ms = 345600250u;
+    gs.num_svs = 9;
+    const GNSSSatBlock gsb[4] = {
+        {0, 12, 44, 67, 157, gnssSatFlags(true, 7, 1, true, true)},
+        {2, 7, 38, -3, 45, gnssSatFlags(false, 4, 0, true, false)},
+        {3, 23, 31, 18, 179, 0},
+        {6, 5, 27, GNSS_SAT_ELEV_UNKNOWN, GNSS_SAT_AZIM_UNKNOWN, 0},
+    };
+    for (int i = 0; i < 4; i++) gs.sat[i] = gsb[i];
+    gs.num_blocks = 4;
+    std::vector<uint8_t> gsF{GNSS_SAT_APP_MARKER};
+    append(gsF, prefix(bytesOf(gs), gnssSatWireSize(gs.num_blocks)));
+    b.add("fileops", "gnsssat_0xD3_34.bin", gsF,
+          Json().u("time_us", gs.time_us).u("itow_ms", gs.itow_ms).u("num_svs", gs.num_svs)
+              .u("num_blocks", gs.num_blocks)
+              .u("sat0_gnss_id", gsb[0].gnss_id).u("sat0_sv_id", gsb[0].sv_id).u("sat0_cno", gsb[0].cno_dbhz)
+              .i("sat0_elev", gsb[0].elev_deg).u("sat0_azim_2deg", gsb[0].azim_2deg).u("sat0_flags", gsb[0].flags)
+              .i("sat1_elev", gsb[1].elev_deg).u("sat1_flags", gsb[1].flags)
+              .u("sat2_azim_2deg", gsb[2].azim_2deg)
+              .u("sat3_gnss_id", gsb[3].gnss_id).i("sat3_elev", gsb[3].elev_deg)
+              .u("sat3_azim_2deg", gsb[3].azim_2deg)
+              .done(),
+          "GNSSSatData behind 0xD3 (the GNSS page's satellites), 4 entries; frame = 1 + 10 + 6 * 4 = 35 B");
+
+    // 0xD4 a raw receiver's L5-band record (GNSS_SAT_L5_MSG), the same layout:
+    // a GPS L5 used in the fix and a Galileo E5a.
+    GNSSSatData g5{};
+    g5.time_us = 0x89ABCDEFu;
+    g5.itow_ms = 345600250u;
+    g5.num_svs = 2;
+    const GNSSSatBlock g5b[2] = {
+        {0, 12, 40, 67, 157, gnssSatFlags(true, 7, 1, true, true)},
+        {2, 7, 37, -3, 45, gnssSatFlags(false, 4, 0, true, false)},
+    };
+    for (int i = 0; i < 2; i++) g5.sat[i] = g5b[i];
+    g5.num_blocks = 2;
+    std::vector<uint8_t> g5F{GNSS_SAT_L5_APP_MARKER};
+    append(g5F, prefix(bytesOf(g5), gnssSatWireSize(g5.num_blocks)));
+    b.add("fileops", "gnsssatl5_0xD4_22.bin", g5F,
+          Json().u("time_us", g5.time_us).u("itow_ms", g5.itow_ms).u("num_svs", g5.num_svs)
+              .u("num_blocks", g5.num_blocks)
+              .u("sat0_gnss_id", g5b[0].gnss_id).u("sat0_sv_id", g5b[0].sv_id).u("sat0_cno", g5b[0].cno_dbhz)
+              .u("sat1_gnss_id", g5b[1].gnss_id).u("sat1_cno", g5b[1].cno_dbhz)
+              .done(),
+          "GNSSSatData behind 0xD4 (the GNSS page's L5 band), 2 entries; frame = 1 + 10 + 6 * 2 = 23 B");
+
+    // 0xD5 how GNSS feeds the raw-GNSS filter (RAW_NAV_STATUS_MSG): running
+    // and aided, 14 ranges fused and 2 refused, 15 Dopplers and none refused,
+    // the Doppler residual absent to test RNS_NO_RESID.
+    RawNavStatusData rn{};
+    rn.time_us = 0x01234567u;
+    rn.flags = RNS_RUNNING | RNS_AIDED;
+    rn.used_pr = 14;
+    rn.rejected_pr = 2;
+    rn.used_rr = 15;
+    rn.rejected_rr = 0;
+    rn.pos_sigma_cm = 84;
+    rn.vel_sigma_mmps = 52;
+    rn.hdg_sigma_cdeg = 123;
+    rn.pr_resid_cm = 131;
+    rn.rr_resid_mmps = RNS_NO_RESID;
+    std::vector<uint8_t> rnF{RAW_NAV_APP_MARKER};
+    append(rnF, bytesOf(rn));
+    b.add("fileops", "rawnav_0xD5_20.bin", rnF,
+          Json().u("time_us", rn.time_us).u("flags", rn.flags)
+              .u("used_pr", rn.used_pr).u("rejected_pr", rn.rejected_pr)
+              .u("used_rr", rn.used_rr).u("rejected_rr", rn.rejected_rr)
+              .u("pos_sigma_cm", rn.pos_sigma_cm).u("vel_sigma_mmps", rn.vel_sigma_mmps)
+              .u("hdg_sigma_cdeg", rn.hdg_sigma_cdeg).u("pr_resid_cm", rn.pr_resid_cm)
+              .u("rr_resid_mmps", rn.rr_resid_mmps)
+              .done(),
+          "RawNavStatusData behind 0xD5 (the GNSS page's Navigation Filter); frame = 1 + 20 = 21 B");
 }
 
 // App→device command payloads: [cmd u8][payload], byte-exact.  Struct-backed

@@ -22,7 +22,7 @@
 #ifndef TR_RAW_GLONASS
 #define TR_RAW_GLONASS 0
 #endif
-// The L5 band (TR_RAW_L5: flight_computer/CMakeLists.txt and main/config.h, off unless set): the 0xE5's GPS L5,
+// The L5 band (TR_RAW_L5: flight_computer/CMakeLists.txt and main/config.h; the build sets it, on since 2026-12-21): the 0xE5's GPS L5,
 // Galileo E5a and BeiDou B2a cells handed over beside the L1 band's (Px1105rRawEpoch.h l5), each L5-band code
 // moved onto its satellite's L1-band one where that is gone (CodeBridge.h, its own block). Off, the image is as
 // before.
@@ -678,13 +678,14 @@ void TR_GNSSReceiverPX1105RSerial::logStatus()
     {
         const RawStats& st = raw_->st;
         ESP_LOGI(TAG, "PX1105R raw: %lu epochs, %lu handed over (%lu untimed), %lu off the grid, %lu empty, %lu dropped, "
-                      "%lu slips; ephemerides GPS %lu GAL %lu BDS %lu GLO %lu (dropped %lu/%lu/%lu/%lu), refused %lu, "
+                      "%lu slips; L5 band %lu cells, %lu held for a slip; ephemerides GPS %lu GAL %lu BDS %lu GLO %lu (dropped %lu/%lu/%lu/%lu), refused %lu, "
                       "ionospheres %lu; "
                       "fixes %lu (dropped %lu)",
                  static_cast<unsigned long>(st.epochs), static_cast<unsigned long>(st.published),
                  static_cast<unsigned long>(st.untimed), static_cast<unsigned long>(st.decimated),
                  static_cast<unsigned long>(st.empty), static_cast<unsigned long>(st.dropped),
-                 static_cast<unsigned long>(st.slips), static_cast<unsigned long>(st.eph_queued[0]),
+                 static_cast<unsigned long>(st.slips), static_cast<unsigned long>(st.l5_cells),
+                 static_cast<unsigned long>(st.l5_held), static_cast<unsigned long>(st.eph_queued[0]),
                  static_cast<unsigned long>(st.eph_queued[1]), static_cast<unsigned long>(st.eph_queued[2]),
                  static_cast<unsigned long>(st.eph_queued[3]), static_cast<unsigned long>(st.eph_dropped[0]),
                  static_cast<unsigned long>(st.eph_dropped[1]), static_cast<unsigned long>(st.eph_dropped[2]),
@@ -767,13 +768,13 @@ bool TR_GNSSReceiverPX1105RSerial::enableRawOutputs()
     r->nav->reset();
 #if TR_RAW_L5
     // the L5-band codes' bridge, PSRAM where there is some (a few KB, once an epoch); without it the L5
-    // band's codes are left as they come (never fused) and its Dopplers still go
+    // band's codes are left as they come (fused only as their own band's, TR_RAW_L5_PR) and its Dopplers still go
     void* br_mem = heap_caps_malloc(sizeof(gnss_raw::CodeBridge), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (br_mem == nullptr) br_mem = heap_caps_malloc(sizeof(gnss_raw::CodeBridge), MALLOC_CAP_8BIT);
     if (br_mem != nullptr)
         r->bridge = new (br_mem) gnss_raw::CodeBridge();
     else
-        ESP_LOGW(TAG, "PX1105R raw: no memory for the L5 code bridge (%u B): L5-band codes never fused",
+        ESP_LOGW(TAG, "PX1105R raw: no memory for the L5 code bridge (%u B): an L5-band code never stands in for a lost L1 one",
                  static_cast<unsigned>(sizeof(gnss_raw::CodeBridge)));
 #endif
     r->st.enabled = true;
@@ -794,6 +795,12 @@ void TR_GNSSReceiverPX1105RSerial::setL5Carrier(bool on)
 {
     if (raw_ == nullptr) return;
     raw_->l5_carrier.store(on, std::memory_order_relaxed);
+}
+
+void TR_GNSSReceiverPX1105RSerial::setL5SlipHold(bool on)
+{
+    if (raw_ == nullptr) return;
+    raw_->l5_slip_hold.store(on, std::memory_order_relaxed);
 }
 
 void TR_GNSSReceiverPX1105RSerial::setRawEpochPeriodMs(uint32_t period_ms)
@@ -905,13 +912,22 @@ void TR_GNSSReceiverPX1105RSerial::rawE5(const uint8_t* body, size_t len, int64_
         if (r.e5.cell[i].gnss == skytraq::kGnssGlo)
             r.nav->noteGloFreq(r.e5.cell[i].svid, static_cast<int>(r.e5.cell[i].glo_freq) - 7);
 #endif
-    const int cells = px1105r::rawEpochFromE5(r.e5, r.lock, e.epoch, TR_RAW_GLONASS != 0, TR_RAW_L5 != 0);
+    const uint32_t l5_cells0 = r.lock.l5_cells, l5_held0 = r.lock.l5_held;
+    const int cells = px1105r::rawEpochFromE5(r.e5, r.lock, e.epoch, TR_RAW_GLONASS != 0, TR_RAW_L5 != 0,
+                                              r.l5_slip_hold.load(std::memory_order_relaxed));
     // the turn counter's L5-band carriers (setL5Carrier; none by default)
     e.n_l5 = r.l5_carrier.load(std::memory_order_relaxed)
                  ? px1105r::l5CarriersFromE5(r.e5, e.l5, gnss_raw::TimedRawEpoch::kMaxL5)
                  : 0;
     if (r.bridge != nullptr) r.bridge->apply(e.epoch);   // every epoch: its differences kept at 20 Hz
     r.st.slips = r.lock.slips;
+    if (on_grid)
+    {
+        // the fused grid's alone, beside the filter's own counts: this
+        // receiver flags nearly all its slips there
+        r.st.l5_cells += r.lock.l5_cells - l5_cells0;
+        r.st.l5_held += r.lock.l5_held - l5_held0;
+    }
     if (!on_grid)
     {
         // Off the grid: only its Dopplers, for the next grid epoch's pairs

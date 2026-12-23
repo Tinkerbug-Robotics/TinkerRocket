@@ -27,6 +27,15 @@ public:
     // Startup methods
     bool    begin();
     bool    forceSoftResetRaw();
+
+    // A restart in flight, in two halves with no wait inside either
+    // (baro_restart_policy.h): restartBegin() sends the soft reset, and
+    // restartFinish(), once the chip has settled, runs begin()'s own init.
+    // restartFinish() is true when the chip answered its init; its chip ID is
+    // then readChipIdCached(), and on a failure the ID it read back instead.
+    // The caller configures it after, as at boot.
+    bool    restartBegin();
+    bool    restartFinish();
     uint8_t readChipId();
     uint8_t readChipIdCached() const;
 
@@ -117,6 +126,13 @@ private:
   // Split out of forceSoftResetRaw() so begin() can re-arm the sensor's
   // post-POR state without also running the verification read.
   void issueSoftReset_();
+
+  // Only the soft-reset command, with no settle: restartBegin()'s half.
+  void sendSoftResetCmd_();
+
+  // After a soft reset has settled: the Bosch init and the safe defaults.
+  // begin()'s tail, shared with restartFinish().
+  bool initAfterReset_();
 
   // One throwaway register read. The BMP5 SPI interface swallows the first
   // transaction after a power-on or soft reset (Bosch's own bmp5_init() opens

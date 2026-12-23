@@ -28,6 +28,7 @@ using ArmConsentPolicy::pinHigh;
 using ArmConsentPolicy::Reason;
 using ArmConsentPolicy::SimFlightLatch;
 using ArmConsentPolicy::step;
+using ArmConsentPolicy::withPackVeto;
 
 namespace {
 constexpr uint32_t kSec = 1000U;
@@ -311,4 +312,21 @@ TEST(ArmConsentScenario, SimulatedFlightStaysLow) {
 
 TEST(ArmConsentScenario, FireTestOnThePad) {
     EXPECT_EQ(consent(true, false, true, 0, false), Reason::FireTest);
+}
+
+// ---------------------------------------------------------------------------
+// The pack veto (pack_overvoltage_policy.h)
+// ---------------------------------------------------------------------------
+
+TEST(ArmConsentPack, ARefusedPackTakesAFireTestAwayAndNeverAFlight) {
+    EXPECT_EQ(withPackVeto(Reason::FireTest, true), Reason::None);
+    EXPECT_FALSE(pinHigh(withPackVeto(Reason::FireTest, true)));
+    EXPECT_EQ(withPackVeto(Reason::Flight, true), Reason::Flight);
+    EXPECT_TRUE(pinHigh(withPackVeto(Reason::Flight, true)));
+}
+
+TEST(ArmConsentPack, AGoodPackChangesNothingAndNoVerdictGivesConsent) {
+    for (Reason r : {Reason::None, Reason::FireTest, Reason::Flight})
+        EXPECT_EQ(withPackVeto(r, false), r);
+    EXPECT_EQ(withPackVeto(Reason::None, true), Reason::None);
 }

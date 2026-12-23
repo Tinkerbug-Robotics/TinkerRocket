@@ -68,7 +68,9 @@ void SatJumpCheck::checkOne(const RawMeas* m, int i, double tow_s, const double 
 {
     flagged[i] = false;
     const RawMeas& mi = m[i];
-    if (!mi.has_pr || mi.sys >= kSys || mi.prn >= kPrn)
+    // (an own-band L5 code is a second range of its satellite, checked against the L1 band's where it is
+    // built: L5CodeBias.h)
+    if (!mi.has_pr || mi.pr_own || mi.sys >= kSys || mi.prn >= kPrn)
         return;
     Sat& s = sat_[mi.sys][mi.prn];
     s.pr_new = mi.pr;
@@ -110,7 +112,7 @@ void SatJumpCheck::commit(const RawMeas* m, int n, double tow_s, const double r_
     for (int i = 0; i < n; ++i)
     {
         const RawMeas& mi = m[i];
-        if (!mi.has_pr || mi.sys >= kSys || mi.prn >= kPrn)
+        if (!mi.has_pr || mi.pr_own || mi.sys >= kSys || mi.prn >= kPrn)
             continue;
         Sat& s = sat_[mi.sys][mi.prn];
         if (s.tow_new != tow_s)

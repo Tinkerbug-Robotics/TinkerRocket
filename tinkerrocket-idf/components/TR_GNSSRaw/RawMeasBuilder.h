@@ -156,6 +156,10 @@ public:
         double bridge_sigma_m  = 3.0;     // a moved L5-band code's correlated sigma more, in quadrature: what its
                                           //   satellite's L5-minus-L1 code moves between the move's fit and the
                                           //   epoch (RF rig, 2026-11-24: 2-5 m pad to flight)
+        // An L5-band code fused as its own band's (a sig_l5 entry's pr_fused, RawMeasBuilder.cpp ownCode) needs
+        // an ionosphere model: the band's 1.79 of the L1 band's delay left in differs by satellite, metres of
+        // it. true lifts that, for a sky that has no ionosphere (a signal simulator's): never a real one's
+        bool   own_code_without_iono = false;
         const GnssSignalProfile& signal(int sys, int band) const
         {
             return band == kBandL5 ? sig_l5[sys] : sig[sys];
@@ -166,6 +170,7 @@ public:
         double rr_white_a      = kRrWhiteA, rr_white_b = kRrWhiteB;
         double rr_tau_s        = kRrTauS;
         double doppler_step_hz = 0.0;     // a receiver's Doppler resolution (SkyTraq 1 Hz), whose rounding joins sigma_rr
+                                          //   in every epoch but one whose Dopplers came unrounded (RawEpoch::rr_unrounded)
         double pr_corr_scale   = 0.5;     // LC86G
         double rr_scale        = 1.0;
         double relock_sigma_m  = 40.0;    // 0 = off
@@ -197,6 +202,8 @@ public:
         // after a gap then cost ~2.0 M instructions for four epochs, where
         // the solves at once cost 7.1 M on the first.
         bool     lite               = false;
+        bool     lite_l1_first      = false;   // those solves to the satellites with an L1-band row first (the
+                                               //   stage sets it with a row budget, RawGnssMeasStage.h)
         double   atmo_period_s      = 0.0;
         int      lite_solves        = 4;
     };
@@ -296,8 +303,10 @@ public:
     // (above) with one exp for its three 10^(-(C/N0 - 35)/10), and no relock
     // term past kLiteFreshMax relock_tau_s. A sim's epochs, which no builder
     // places, take theirs from here too (tools/raw_replay/sim_epoch.h).
+    // rr_unrounded: the epoch's (RawEpoch), whose Dopplers take no
+    // doppler_step_hz; a sim's are its receiver model's, the step as it is.
     static void liteSigmas(const Config& c, double cn0, double age_s, double carrier_hz, double g_over,
-                           float& sigma_pr, float& sigma_pr_corr, float& sigma_rr);
+                           float& sigma_pr, float& sigma_pr_corr, float& sigma_rr, bool rr_unrounded = false);
     // The atmo_period_s period GPS time of week tow_s falls in, as the cheaper
     // build counts them: on the millisecond, as RawGnssShadow's pr_period_s
     // periods, so a period's first epoch is the one the shadow fuses the code on.
@@ -324,6 +333,7 @@ private:
         bool     valid = false;
         int      iode = 0;
         double   toe = 0.0;
+        bool     rates = false;      // solved with the ephemeris's B-CNAV1 rates (they come after it: solved again then)
         double   t_ref = 0.0;        // the system time it is at (a transmit time)
         double   pos[3] = {}, vel[3] = {}, acc[3] = {};
         double   clk = 0.0;          // s: with relativity, less the group delay
@@ -357,13 +367,16 @@ private:
     // satellite's atmosphere as last worked out -- the period, the
     // ionosphere's generation, the elevation, the ionosphere (m) and the
     // cosine of the zenith angle the troposphere is mapped by (0: none).
-    // And the noise's C/N0 part as it last worked it out (liteNoise), and at
-    // which C/N0.
+    // And the noise's C/N0 part as it last worked it out (liteNoise), at
+    // which C/N0, and for which rounding of the epoch's Dopplers.
     struct LiteSat
     {
         double  t_next = 0.0;        // the satellite's time its next solve is due at
         int64_t atmo_k = -1;         // the atmo_period_s period worked out in (< 0: none)
         uint8_t atmo_gen = 0;
+        // the noise's (below): the RawEpoch::rr_unrounded it was worked out for, by band. Here, in the
+        // padding after atmo_gen, so the slot's size is unchanged
+        bool    sig_unrounded[kBands] = {};
         float   cz_rate = 0.0f;      // cz's rate then from the satellite's own motion, 1/s
         double  t_atmo = 0.0;        // the epoch's time of week it was worked out at
         double  el = 0.0, iono = 0.0, cz = 0.0;
@@ -372,8 +385,8 @@ private:
         float   sig_pr[kBands] = {};
         double  sig_corr[kBands] = {}, sig_rr2[kBands] = {};
     };
-    static void liteNoise(const Config& c, double cn0, const GnssSignalProfile& sig, float& sigma_pr,
-                          double& s_corr, double& s_rr2);
+    static void liteNoise(const Config& c, double cn0, const GnssSignalProfile& sig, bool rr_unrounded,
+                          float& sigma_pr, double& s_corr, double& s_rr2);
     static void liteRelock(const Config& c, double age_s, double g_over, double s_corr, double s_rr2,
                            float& sigma_pr_corr, float& sigma_rr);
     double klobucharLite(double ca, double sa, double el, double t) const;
@@ -388,6 +401,9 @@ private:
     void atmoLite(const GnssSignalProfile& sig, const double rs[3], const double vs[3], double tow, LiteSat& a);
     void zenithLite();
     double tropoRateZenith() const;
+    // an L5-band code as its own band's: corr made that band's (RawMeasBuilder.cpp)
+    bool ownCode(const gps_eph_t& e, const GnssSignalProfile& sig, const GnssSignalProfile& sig_atm, double iono,
+                 double& corr) const;
     void beginLite(const RawEpoch& ep, bool spread);
 
     Config     cfg_;

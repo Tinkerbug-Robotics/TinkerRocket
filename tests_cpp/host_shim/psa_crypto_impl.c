@@ -13,6 +13,10 @@ psa_status_t psa_crypto_init(void)
 // calls, so a MID-STREAM crypto failure can be exercised on the host. -1 (the
 // default) never fails. Reset by psa_hash_setup, so each session starts clean.
 int psa_shim_fail_update_after = -1;
+// Test hook: while non-zero, psa_hash_update() hashes one extra byte after its
+// input, so the digest comes out WRONG with every call succeeding -- a device
+// whose running hash is wrong (bench 2026-12-20). Not reset by setup.
+int psa_shim_skew_updates = 0;
 static int psa_shim_update_calls = 0;
 
 psa_status_t psa_hash_setup(psa_hash_operation_t* op, psa_algorithm_t alg)
@@ -36,6 +40,11 @@ psa_status_t psa_hash_update(psa_hash_operation_t* op,
         return (psa_status_t)-1;
     }
     mbedtls_sha256_update(&op->ctx, input, input_length);
+    if (psa_shim_skew_updates)
+    {
+        static const unsigned char kSkew = 0x5A;
+        mbedtls_sha256_update(&op->ctx, &kSkew, 1);
+    }
     return PSA_SUCCESS;
 }
 

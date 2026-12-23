@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - 'tinkerrocket-idf/**'
+      - 'tools/check_internal_ram.py'
       - '.github/workflows/firmware-build.yml'
   pull_request:
     paths:
       - 'tinkerrocket-idf/**'
+      - 'tools/check_internal_ram.py'
       - '.github/workflows/firmware-build.yml'
 
 # The `secrets` context isn't available in step-level `if:`, so surface the
@@ -85,33 +87,32 @@ jobs:
             project: out_computer
             board: V11
             flags: -B build_v11 -DTR_BOARD_V10=1 -DTR_MANTIS_V11=1
-          # Tinker-Beetle V2 (hardware/tinker-beetle) is a two-ESP32-S3 board that
+          # Tinker-Beetle V3 (hardware/tinker-beetle) is a two-ESP32-S3 board that
           # runs out_computer and flight_computer with -DTR_BOARD_M2=1. The V1
-          # (rev1) is retired and has no build. M2 is the one
+          # (rev1) is retired and no V2 board exists; neither has a build. M2 is the one
           # flight computer that is NOT an ESP32-P4: sdkconfig.defaults.m2
           # changes CONFIG_IDF_TARGET as well as the pin map, and the project
           # CMakeLists forces the target into a build dir of its own; its PX100
           # makes it the PX1105R image. Both halves boot from the 4 MB in their
           # packages (sdkconfig.defaults.flash4mb). The out computer shares the
           # V9 PSRAM overlay but has its own pin map: the radio is on-board SPI
-          # and there is no GNSS/LoRa rail switch of its own. Built here but not
-          # yet released (firmware-release.yml): no V2 has passed bring-up.
+          # and there is no GNSS/LoRa rail switch of its own. Its image is
+          # stamped "-m3", the board; the flight computer's "-m2". Built here but
+          # not yet released (firmware-release.yml): no V3 has passed bring-up.
+          # min_internal_free: the bytes of internal RAM its flight computer's
+          # image has to leave, or its raw-GNSS filter, the one navigation
+          # filter it has, is not started (main.cpp startRawShadow). An
+          # estimate from the V1's boot logs (130.5 KB, and a little over)
+          # until a V3's first boot gives the real figure (#1966).
           - line: Tinker-Beetle
             project: flight_computer
             board: M2
             flags: -B build_m2 -DTR_BOARD_M2=1
+            min_internal_free: 136000
           - line: Tinker-Beetle
             project: out_computer
             board: M2
             flags: -B build_m2 -DTR_BOARD_M2=1
-          # Tinker-Beetle V3 (in work): the M2 map, but U23's INA230 ALERT drives
-          # the hardware arm trip (Q15/Q16 -> U9), so its out computer never puts
-          # CNVR on ALERT (board_m2.h, INA_ALERT_DRIVES_ARM_TRIP). Stamped "-m3".
-          # Only this processor differs so far; the flight computer stays M2.
-          - line: Tinker-Beetle
-            project: out_computer
-            board: M3
-            flags: -B build_m3 -DTR_BOARD_M2=1 -DTR_BEETLE_V3=1
           # Tinker-Base (hardware/tinker-base) runs base_station with its own map,
           # board_v4.h (-DTR_BS_BOARD=4): the on-board radio over SPI, no I2C, no
           # pack charger. Netlist-verified, not yet run on hardware — so until a
@@ -249,3 +250,13 @@ jobs:
         run: |
           . $IDF_PATH/export.sh
           idf.py ${{ matrix.flags }} build
+
+      - name: Check the internal RAM ${{ matrix.board }} leaves
+        if: ${{ matrix.min_internal_free }}
+        working-directory: tinkerrocket-idf/projects/${{ matrix.path || matrix.project }}
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          idf.py ${{ matrix.flags }} size --format json2 --output-file "$RUNNER_TEMP/size.json"
+          python3 "$GITHUB_WORKSPACE/tools/check_internal_ram.py" "$RUNNER_TEMP/size.json" \
+            --min-free ${{ matrix.min_internal_free }}

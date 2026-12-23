@@ -67,7 +67,13 @@ def test_decode_synthetic_payload():
     assert abs(rec["pad_alt_m"] - 1.234) < 1e-12
     assert abs(rec["pos_sigma_m"] - 2.15) < 1e-12
     assert rec["raw_gnss"] and rec["filter_running"] and rec["iono_age_known"] and rec["pad_valid"]
-    assert not (rec["pad_frozen"] or rec["pad_mismatch"])
+    assert not (rec["pad_frozen"] or rec["pad_mismatch"] or rec["iono_from_rx"])
+
+
+def test_the_receivers_own_set_in_use():
+    # iono_gps_day still names the stored set; the age is the receiver's set's
+    rec = pfd.decode_pad_cal_status(record(flags=0x01 | 0x04 | 0x80))
+    assert rec["iono_from_rx"] and rec["iono_gps_day"] == 17082
 
 
 def test_a_pad_the_raw_measurements_refuse():

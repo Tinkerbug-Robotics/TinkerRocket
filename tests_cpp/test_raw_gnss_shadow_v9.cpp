@@ -309,6 +309,7 @@ struct ClosedEpoch
     float dv_lever_mps = 0.0f;            //   the lever allowance its last epoch test took
     float dv_lever_win_mps = 0.0f;        //     and its window's
     uint32_t dv_epoch_win_fails = 0;      //   its failed epochs on the window's sum alone so far
+    RawNavStatusData ns{};                //   the GNSS page's status as it would be sent then
 };
 
 struct TenRun
@@ -548,6 +549,7 @@ TenRun flyTen(const RawGnssShadow::Config& cfg, const TenFlight& fl)
             c.dv_lever_mps = sh.stats().dv_last_lever_mps;
             c.dv_lever_win_mps = sh.stats().dv_last_lever_win_mps;
             c.dv_epoch_win_fails = sh.stats().dv_epoch_win_fails;
+            sh.navStatus(c.ns);
             run.eps.push_back(c);
         }
         gnss_raw::ShadowNav nav;
@@ -718,6 +720,44 @@ TEST(RawGnssShadowV9, AtTenHertzThePseudorangeIsFusedOnceASecond)
     for (const ClosedEpoch& c : all.eps)
         if (!c.st.screen_dropped)
             EXPECT_GT(c.st.used_pr, 0) << "t " << c.t;
+}
+
+TEST(RawGnssShadowV9, TheNavStatusRangesAreTheLastCodeEpochsNotADopplerOnlyOnes)
+{
+    // The GNSS page's Navigation Filter section, sent once a second, read
+    // "Ranges: 0 fused" nine times in ten on the sdr-dev board (user
+    // 2026-12-20): at 10 Hz with the code once a second, most epochs carry
+    // Dopplers only. Its range rows are the last epoch whose code went
+    // through the update; the Dopplers stay the last epoch's
+    const TenRun run = flyTen(mosaicCfg());
+    ASSERT_GT(run.eps.size(), 80u);
+    int doppler_only = 0, checked = 0;
+    const ClosedEpoch* code = nullptr;
+    for (const ClosedEpoch& c : run.eps)
+    {
+        if (c.st.used_pr + c.st.rejected_pr > 0)
+            code = &c;
+        if (!code)
+            continue;
+        ++checked;
+        EXPECT_EQ(c.ns.used_pr, code->st.used_pr) << "t " << c.t;
+        EXPECT_EQ(c.ns.rejected_pr, code->st.rejected_pr) << "t " << c.t;
+        EXPECT_EQ(c.ns.used_rr, c.st.used_rr) << "t " << c.t;
+        EXPECT_GT(c.ns.used_pr, 0) << "t " << c.t;
+        EXPECT_NE(c.ns.pr_resid_cm, RNS_NO_RESID) << "t " << c.t;
+        if (c.st.used_pr == 0)
+            ++doppler_only;
+    }
+    EXPECT_GT(checked, 80);
+    EXPECT_GT(doppler_only, 70) << "most epochs at 10 Hz fuse no code";
+
+    // at 0 (the Beetle's), every epoch's code: the rows are the last epoch's
+    RawGnssShadow::Config every = mosaicCfg();
+    every.pr_period_s = 0.0;
+    const TenRun all = flyTen(every);
+    for (const ClosedEpoch& c : all.eps)
+        if (!c.st.screen_dropped && !c.skipped)
+            EXPECT_EQ(c.ns.used_pr, c.st.used_pr) << "t " << c.t;
 }
 
 TEST(RawGnssShadowV9, AWholeSecondsEpochLostMovesTheCodeToTheNext)
@@ -1644,13 +1684,15 @@ TEST(RawGnssShadowV9, ASkippedTurnKeepsAnAntennaUpTheNoseOffTheAttitude)
 {
     // The antenna 0.3 m up the nose swings 1.5 m/s against the IMU through
     // the turn, and the filter takes it at the IMU. The bare filter turns its
-    // attitude by it: 0.5-0.8 deg off from 6.5 s on. Skipped from 1.5 rad/s
-    // (0.1 s after), the turn's epochs fuse nothing and the IMU's attitude
-    // stands: under 0.15 deg. Held instead, the velocity takes the swing
-    // while the attitude is held, and the epochs after it turn the attitude
-    // by what is left: about 2 deg and more (1.86 at the lowest on CI's Linux
-    // runner, whose math library rounds differently from macOS's), ten times
-    // the skip's.
+    // attitude by it: 0.44 to 0.50 deg off from 6.5 s on, and 0.35 to 0.40 on
+    // CI's Linux runner, whose standard library deals the same generator's
+    // noise out in another order (0.5 to 0.8 with the accelerometer's bias
+    // free to 0.1 g, p0_abias to 2026-12-14). Skipped from 1.5 rad/s (0.1 s
+    // after), the turn's epochs fuse nothing and the IMU's attitude stands:
+    // under 0.15 deg. Held instead, the velocity takes the swing while the
+    // attitude is held, and the epochs after it turn the attitude by what is
+    // left: about 2 deg and more (1.75 at the lowest on Linux), ten times the
+    // skip's.
     RawGnssShadow::Config skip = actCfg(), hold = actCfg();
     skip.rot_skip_rate_rps = 1.5;
     skip.rot_skip_s = 0.1;
@@ -1661,7 +1703,7 @@ TEST(RawGnssShadowV9, ASkippedTurnKeepsAnAntennaUpTheNoseOffTheAttitude)
     EXPECT_GT(sk.st.rot_skipped, 0u);
     for (double t = 6.5; t <= 8.5 + 1e-9; t += 0.25)
     {
-        EXPECT_GT(errAt(bare, t), 0.4) << t;
+        EXPECT_GT(errAt(bare, t), 0.3) << t;
         EXPECT_LT(errAt(sk, t), 0.15) << t;
         EXPECT_GT(errAt(hd, t), 1.5) << t;
     }
@@ -1669,14 +1711,20 @@ TEST(RawGnssShadowV9, ASkippedTurnKeepsAnAntennaUpTheNoseOffTheAttitude)
 
 TEST(RawGnssShadowV9, ASkippedTurnLeavesItsHeadingErrorForTheEpochsAfter)
 {
-    // The pad seed's heading 10 deg off, the antenna on the IMU. The turn is
-    // the flight's best look at the heading: the bare filter takes it there
-    // (under 1 deg by 5.75 s). Skipped, nothing of the turn is fused (still
-    // over 6.5 deg at 5.75 s), but the error the wrong heading built into the
-    // velocity through the turn is there for the first epoch after it, which
-    // reads it through the covariance the turn built: under 1 deg by 6.25 s,
-    // 0.5 from 7.25 s. Held, the velocity took those epochs, and with them
-    // the evidence: still over 5 deg to the end.
+    // The pad seed's heading 10 deg off, the antenna on the IMU. The boost's
+    // first 0.75 s turns it to 5.2 deg, and the turn is the flight's best
+    // look at it: the bare filter takes it there (0.1 deg by 5.75 s).
+    // Skipped, nothing of the turn is fused (still 2.7 deg at 5.75 s), but
+    // the error the wrong heading built into the velocity through the turn
+    // is there for the first epoch after it, which reads it through the
+    // covariance the turn built: 0.14 deg by 6.25 s. Held, the velocity took
+    // those epochs, and with them the evidence: about 1.6 deg to the end,
+    // over ten times the skip's; 0.92 to 1.12 on CI's Linux runner, whose
+    // standard library deals the same generator's noise out in another
+    // order, and four and a half times the skip's at the least there. (With
+    // the accelerometer's bias free to 0.1 g, p0_abias to 2026-12-14, these 4
+    // s of pad let the bias take the wrong heading's push: 7.7 deg before the
+    // turn, 7.1 at 5.75 s skipped, 6.4 to the end held.)
     RawGnssShadow::Config skip = actCfg(), hold = actCfg();
     skip.rot_skip_rate_rps = 1.5;
     skip.rot_skip_s = 0.1;
@@ -1684,14 +1732,15 @@ TEST(RawGnssShadowV9, ASkippedTurnLeavesItsHeadingErrorForTheEpochsAfter)
     hold.att_hold_s = 0.1;
     const TenFlight fl = boostTurn(0.0, 10.0);
     const TenRun bare = flyTen(actCfg(), fl), sk = flyTen(skip, fl), hd = flyTen(hold, fl);
-    EXPECT_GT(errAt(bare, 4.75), 6.5);
+    EXPECT_GT(errAt(bare, 4.75), 4.0);
     EXPECT_LT(errAt(bare, 5.75), 1.0);
-    EXPECT_GT(errAt(sk, 5.75), 6.5);
+    EXPECT_GT(errAt(sk, 5.75), 2.0);
     EXPECT_LT(errAt(sk, 6.25), 1.0);
     for (double t = 7.25; t <= 8.75 + 1e-9; t += 0.25)
     {
         EXPECT_LT(errAt(sk, t), 0.5) << t;
-        EXPECT_GT(errAt(hd, t), 5.0) << t;
+        EXPECT_GT(errAt(hd, t), 0.8) << t;
+        EXPECT_GT(errAt(hd, t), 3.0 * errAt(sk, t)) << t;
     }
 }
 
@@ -1726,14 +1775,18 @@ TEST(RawGnssShadowV9, AKnownAntennaTakesTheTurnsSwingOutOfTheAttitude)
     // The turning boost (boostTurn: 5 rad/s about body y for 0.25 s and back)
     // with the antenna 0.3 m up the nose. Unknown, the image's allowance
     // takes the swing's Dopplers at 1.65 m/s and what is left still turns the
-    // attitude: over 0.45 deg from 6 s on (about 0.50 to 0.66 with the
-    // spinning body's settings, over 0.5 before them). Known, the swing is
+    // attitude: 0.44 deg at 6 s and 0.33 from 7 s on, and 0.20 to 0.24 on
+    // CI's Linux runner, whose standard library deals the same generator's
+    // noise out in another order (0.85 and 0.73 with the accelerometer's bias
+    // free to 0.1 g, p0_abias to 2026-12-14, which took part of the swing and
+    // kept it). Known, the swing is
     // predicted and, with the launch's heading the magnetometer's, the
     // Dopplers allow only what the offset could be off by (0.05 m along the
     // nose and 0.02 across: 0.35 m/s); with no magnetometer, also what any
     // heading does to the predicted swing (leverUnsetM: twice the 0.3 m,
-    // 3.35 m/s). Either: under 0.25 deg. The offset wrong by 5 cm either way
-    // is still better than leaving it out.
+    // 3.35 m/s). Either: under 0.15 deg (0.06 at the most, 0.10 on Linux),
+    // and under half of unknown's. The offset wrong by 5 cm either way is
+    // still better than leaving it out.
     const TenFlight fl = boostTurn(0.3, 0.0);
     TenFlight fm = fl;
     fm.mag_on_pad = true;
@@ -1746,9 +1799,11 @@ TEST(RawGnssShadowV9, AKnownAntennaTakesTheTurnsSwingOutOfTheAttitude)
     EXPECT_NEAR(kn.st.rot_max_sigma_mps, 3.35f, 0.02f);
     for (double t = 6.0; t <= 8.5 + 1e-9; t += 0.25)
     {
-        EXPECT_GT(errAt(unk, t), 0.45) << t;
-        EXPECT_LT(errAt(kn, t), 0.25) << t;
-        EXPECT_LT(errAt(km, t), 0.25) << t;
+        EXPECT_GT(errAt(unk, t), 0.17) << t;
+        EXPECT_LT(errAt(kn, t), 0.15) << t;
+        EXPECT_LT(errAt(km, t), 0.15) << t;
+        EXPECT_GT(errAt(unk, t), 2.0 * errAt(kn, t)) << t;
+        EXPECT_GT(errAt(unk, t), 2.0 * errAt(km, t)) << t;
         EXPECT_LT(errAt(lo, t), errAt(unk, t)) << t;
         EXPECT_LT(errAt(hi, t), errAt(unk, t)) << t;
     }
@@ -2069,9 +2124,13 @@ TEST(RawGnssShadowV9, AKnownAntennaWithTheMagnetometersHeadingKeepsTheLatchsLeve
     // lets go. An epoch 40 m/s off vertically latches at 7.0 s; the coast
     // pitches at 5 rad/s from 7.15 s, 0.3 s out and back, the antenna 0.3 m
     // up the nose, a calibrated magnetometer on the pad. Unknown's level is
-    // 26.7 to 31.1 against dv_latch_k's 25 to 7.5 s, and it lets go at 7.6
-    // (19.5); known at 7.3 (0.1). With v_lev put back here too, known held to
-    // 7.6 at unknown's level.
+    // 30.9 to 52.1 against dv_latch_k's 25 from 7.2 to 7.7 s, the swing, and
+    // it lets go at 7.8, the swing over (0.05); known at 7.2 (0.02). With
+    // v_lev put back here too, known held on at unknown's level. (With the
+    // accelerometer's bias free to 0.1 g, p0_abias to 2026-12-14, unknown's
+    // level was 25.2 to 31.0 and fell under 25 at 7.6 with the swing still
+    // on: it let go there and the velocity took 0.49 m/s of the swing, where
+    // it takes 0.10.)
     TenFlight fl;
     fl.bad_vertical_t = 7.0;
     fl.turn_t = 7.15;
@@ -2089,7 +2148,17 @@ TEST(RawGnssShadowV9, AKnownAntennaWithTheMagnetometersHeadingKeepsTheLatchsLeve
     const ClosedEpoch* rk = firstRelease(kn);
     ASSERT_NE(ru, nullptr);
     ASSERT_NE(rk, nullptr);
-    EXPECT_GT(ru->dv_level_chi2, 4.0f);
+    // the swing holds unknown's latch on: its level over dv_latch_k's 25 at every epoch of it
+    int swing_epochs = 0;
+    for (const ClosedEpoch& e : unk.eps)
+        if (e.t > fl.turn_t + 1e-6 && e.t < fl.turn_t + 2.0 * fl.turn_s - 1e-6)
+        {
+            EXPECT_GT(e.dv_level_chi2, 25.0f) << e.t;
+            EXPECT_EQ(e.dv_latch_releases, 0u) << e.t;
+            swing_epochs++;
+        }
+    EXPECT_GE(swing_epochs, 5);
+    EXPECT_LE(unk.vel_err_max_mps, kn.vel_err_max_mps + 0.05);   // and so takes none of the swing either
     EXPECT_LT(rk->dv_level_chi2, 1.0f);
     EXPECT_LT(rk->t, ru->t - 0.15);
 }
@@ -3040,15 +3109,18 @@ TEST(RawGnssShadowV9, OutsideTheImuFreeDescentStandingDownChangesNothing)
 }
 
 
-// ---- the gnss-sdr-dev board's BeiDou: its Dopplers, not its pseudoranges
+// ---- the gnss-sdr-dev board's BeiDou: its Dopplers, and its pseudoranges once the ephemeris has its rates
 
-TEST(RawGnssShadowV9, TheSdrProfileBuildsEachBeidouSatelliteForItsDopplerAlone)
+TEST(RawGnssShadowV9, TheSdrProfileBuildsABeidouPseudorangeOnlyByAnEphemerisWithItsRates)
 {
     // RTCM 1042 carries no Adot for the board's B1C orbits (sdrDevProfile's
-    // pr_fused false for BeiDou): each BeiDou satellite is still built -- its
-    // pseudorange read for the transmit time its Doppler is built at -- with
-    // no pseudorange to fuse; GPS and Galileo keep theirs. The same in the
-    // cheaper build, and the mosaic's profile builds BeiDou's pseudorange.
+    // pr_needs_eph_rates for BeiDou): by a 1042 alone each BeiDou satellite is
+    // still built -- its pseudorange read for the transmit time its Doppler
+    // is built at -- with no pseudorange to fuse; GPS and Galileo keep theirs.
+    // The same in the cheaper build, and the mosaic's profile builds BeiDou's
+    // pseudorange. Once the board's rates reach the ephemeris
+    // (EphemerisStore::addBdsRates), the next epoch's BeiDou pseudoranges
+    // are built, each by an orbit solved again with them.
     for (int lite = 0; lite < 2; ++lite)
     {
         SCOPED_TRACE(lite ? "the cheaper build" : "the full build");
@@ -3095,5 +3167,56 @@ TEST(RawGnssShadowV9, TheSdrProfileBuildsEachBeidouSatelliteForItsDopplerAlone)
         EXPECT_EQ(n_bds_rr, n_bds);
         EXPECT_GT(n_other_pr, 0);
         EXPECT_GT(n_mosaic_bds_pr, 0);
+
+        // the rates arrive (an Adot of -2.5 mm/s each): the epoch 0.1 s on,
+        // well inside the time an orbit is kept, builds every BeiDou
+        // pseudorange, its satellite moved by the rates since toe
+        const gnss_raw::RawEpoch last = sky.epoch(kGoldenRmTowA + 1.9, kGoldenRmRx, v);
+        gnss_raw::RawMeas before[gnss_raw::RawEpoch::kMaxObs], after[gnss_raw::RawEpoch::kMaxObs];
+        const int nb = b.build(last, sky.store, kGoldenRmRx, 0.0, before, gnss_raw::RawEpoch::kMaxObs);
+        int given = 0;
+        for (int i = 0; i < kGoldenRmEphN; ++i)
+        {
+            gps_eph_t e;
+            if (gnss_raw::decodeEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len), kGoldenWeek,
+                                          e)
+                && e.sys == GNSS_SYS_BDS)
+                given += sky.store.addBdsRates(e.prn, e.week, e.toe, e.iode, -2.5e-3, 0.0) ? 1 : 0;
+        }
+        ASSERT_GT(given, 0);
+        const gnss_raw::RawEpoch next = sky.epoch(kGoldenRmTowA + 2.0, kGoldenRmRx, v);
+        const int na = b.build(next, sky.store, kGoldenRmRx, 0.0, after, gnss_raw::RawEpoch::kMaxObs);
+        ASSERT_EQ(na, nb);
+        int n_now = 0;
+        for (int i = 0; i < na; ++i)
+        {
+            if (after[i].sys != GNSS_SYS_BDS)
+            {
+                EXPECT_EQ(after[i].has_pr, before[i].has_pr);
+                continue;
+            }
+            n_now++;
+            EXPECT_FALSE(before[i].has_pr);
+            EXPECT_TRUE(after[i].has_pr) << "C" << int(after[i].prn);
+            EXPECT_TRUE(after[i].has_rr);
+            // 0.1 s of orbit is ~0.4 km; the rates' part is what is left of
+            // the radius' change once that is taken out
+            double r0 = 0.0, r1 = 0.0, vr = 0.0;
+            for (int k = 0; k < 3; ++k)
+            {
+                r0 += before[i].sat_pos[k] * before[i].sat_pos[k];
+                r1 += after[i].sat_pos[k] * after[i].sat_pos[k];
+                vr += before[i].sat_pos[k] * before[i].sat_vel[k];
+            }
+            r0 = std::sqrt(r0);
+            r1 = std::sqrt(r1);
+            const gps_eph_t* e = sky.store.select(GNSS_SYS_BDS, after[i].prn, next.tow_s - 14.0);
+            ASSERT_NE(e, nullptr);
+            EXPECT_EQ(e->rates, 1);
+            const double tk = gps_time_diff(next.tow_s - 14.0, e->toe);
+            EXPECT_NEAR(r1 - r0 - vr / r0 * 0.1, -2.5e-3 * tk, 0.02 + 1e-3 * std::fabs(2.5e-3 * tk))
+                << "C" << int(after[i].prn) << " tk " << tk;
+        }
+        EXPECT_GT(n_now, 0);
     }
 }

@@ -56,8 +56,9 @@ static bool solve4x4(double A[4][4], double b[4], double x[4])
     return true;
 }
 
-MagCalibrator::MagCalibrator()
-    : n_samples_(0),
+MagCalibratorCore::MagCalibratorCore(Samples* samples)
+    : samples_(samples),
+      n_samples_(0),
       coverage_mask_(0),
       partial_mask_(0),
       last_x_(0), last_y_(0), last_z_(0),
@@ -79,7 +80,7 @@ MagCalibrator::MagCalibrator()
     memset(wedge_write_, 0, sizeof(wedge_write_));
 }
 
-void MagCalibrator::setCountScale(float uT_per_lsb)
+void MagCalibratorCore::setCountScale(float uT_per_lsb)
 {
     // A zero or negative scale would turn every µT gate into a no-op or a
     // certain reject; keep the previous value rather than store nonsense.
@@ -87,7 +88,7 @@ void MagCalibrator::setCountScale(float uT_per_lsb)
     lsb_to_uT_ = uT_per_lsb;
 }
 
-void MagCalibrator::start()
+void MagCalibratorCore::start()
 {
     n_samples_ = 0;
     memset(wedge_count_, 0, sizeof(wedge_count_));
@@ -102,13 +103,18 @@ void MagCalibrator::start()
     fit_R_uT_ = 0.0f;
     fit_residual_uT_ = 0.0f;
     fit_reject_code_ = MAG_CAL_OK;
+    if (samples_ == nullptr)
+    {
+        state_ = State::ABORTED;   // nowhere to put a sample
+        return;
+    }
     state_ = State::SAMPLING;
 #ifdef ESP_PLATFORM
     ESP_LOGI(TAG, "start: SAMPLING, target=%u samples", (unsigned)MAX_SAMPLES);
 #endif
 }
 
-void MagCalibrator::abort()
+void MagCalibratorCore::abort()
 {
     state_ = State::ABORTED;
 #ifdef ESP_PLATFORM
@@ -116,12 +122,12 @@ void MagCalibrator::abort()
 #endif
 }
 
-void MagCalibrator::retry()
+void MagCalibratorCore::retry()
 {
     start();
 }
 
-bool MagCalibrator::accept()
+bool MagCalibratorCore::accept()
 {
     if (state_ != State::REVIEW || !fit_valid_) return false;
     // #206: REVIEW → VERIFYING.  Caller programs OFFSET regs immediately
@@ -156,7 +162,7 @@ bool MagCalibrator::accept()
     return true;
 }
 
-void MagCalibrator::markApplied()
+void MagCalibratorCore::markApplied()
 {
     if (!fit_valid_) return;
     if (state_ != State::REVIEW && state_ != State::VERIFYING) return;
@@ -166,7 +172,7 @@ void MagCalibrator::markApplied()
 #endif
 }
 
-void MagCalibrator::resetVerify()
+void MagCalibratorCore::resetVerify()
 {
     if (state_ != State::VERIFYING) return;
     verify_min_uT_ = 0.0f;
@@ -185,7 +191,7 @@ void MagCalibrator::resetVerify()
 #endif
 }
 
-bool MagCalibrator::evaluateVerify(float& worst_uT)
+bool MagCalibratorCore::evaluateVerify(float& worst_uT)
 {
     worst_uT = 0.0f;
     if (state_ != State::VERIFYING) return false;
@@ -270,12 +276,12 @@ bool MagCalibrator::evaluateVerify(float& worst_uT)
     return true;
 }
 
-void MagCalibrator::clear()
+void MagCalibratorCore::clear()
 {
     state_ = State::IDLE;
 }
 
-void MagCalibrator::setLiveAccel(int16_t ax, int16_t ay, int16_t az)
+void MagCalibratorCore::setLiveAccel(int16_t ax, int16_t ay, int16_t az)
 {
     accel_x_ = ax;
     accel_y_ = ay;
@@ -283,7 +289,7 @@ void MagCalibrator::setLiveAccel(int16_t ax, int16_t ay, int16_t az)
     accel_valid_ = true;
 }
 
-bool MagCalibrator::addSample(int16_t x, int16_t y, int16_t z)
+bool MagCalibratorCore::addSample(int16_t x, int16_t y, int16_t z)
 {
     // #206: during VERIFYING the chip's OFFSET regs are already
     // programmed, so x/y/z arriving here are post-offset.  Track
@@ -352,9 +358,9 @@ bool MagCalibrator::addSample(int16_t x, int16_t y, int16_t z)
     // wipe out the diversity gathered earlier.
     const uint16_t base = (uint16_t)accel_wedge * SAMPLES_PER_WEDGE;
     const uint16_t slot = base + wedge_write_[accel_wedge];
-    samples_x_[slot] = x;
-    samples_y_[slot] = y;
-    samples_z_[slot] = z;
+    samples_->x[slot] = x;
+    samples_->y[slot] = y;
+    samples_->z[slot] = z;
     wedge_write_[accel_wedge] = (uint8_t)((wedge_write_[accel_wedge] + 1) % SAMPLES_PER_WEDGE);
     if (wedge_count_[accel_wedge] < SAMPLES_PER_WEDGE) {
         wedge_count_[accel_wedge]++;
@@ -379,7 +385,7 @@ bool MagCalibrator::addSample(int16_t x, int16_t y, int16_t z)
     return false;
 }
 
-bool MagCalibrator::computeFit()
+bool MagCalibratorCore::computeFit()
 {
     if (state_ != State::SAMPLING) return false;
     if (n_samples_ < MAG_CAL_MIN_SAMPLES) return false;
@@ -396,9 +402,9 @@ bool MagCalibrator::computeFit()
     return true;
 }
 
-void MagCalibrator::getProgress(uint16_t& sample_count,
-                                uint8_t&  coverage_bins,
-                                float&    inst_field_uT) const
+void MagCalibratorCore::getProgress(uint16_t& sample_count,
+                                    uint8_t&  coverage_bins,
+                                    float&    inst_field_uT) const
 {
     sample_count = n_samples_;
     coverage_bins = (uint8_t)__builtin_popcount(coverage_mask_);
@@ -412,7 +418,7 @@ void MagCalibrator::getProgress(uint16_t& sample_count,
     inst_field_uT = sqrtf(fx*fx + fy*fy + fz*fz);
 }
 
-void MagCalibrator::getResult(int16_t& cx, int16_t& cy, int16_t& cz,
+void MagCalibratorCore::getResult(int16_t& cx, int16_t& cy, int16_t& cz,
                               float& R_uT, float& residual_uT,
                               uint8_t& reject_code) const
 {
@@ -424,7 +430,7 @@ void MagCalibrator::getResult(int16_t& cx, int16_t& cy, int16_t& cz,
     reject_code = fit_reject_code_;
 }
 
-void MagCalibrator::buildStatusFrame(uint32_t time_us, MagCalStatusData& out) const
+void MagCalibratorCore::buildStatusFrame(uint32_t time_us, MagCalStatusData& out) const
 {
     memset(&out, 0, sizeof(out));
     out.time_us = time_us;
@@ -522,7 +528,7 @@ static constexpr float CELL_Z[32] = {
      0.00000000f,  0.57735027f,
 };
 
-uint8_t MagCalibrator::directionWedge(int16_t x, int16_t y, int16_t z)
+uint8_t MagCalibratorCore::directionWedge(int16_t x, int16_t y, int16_t z)
 {
     // Reject the zero vector (sample exactly at origin — implausible from
     // a real sensor, but defends against a degenerate path).
@@ -540,7 +546,7 @@ uint8_t MagCalibrator::directionWedge(int16_t x, int16_t y, int16_t z)
     return wedgeFromUnit(ux, uy, uz);
 }
 
-uint8_t MagCalibrator::wedgeFromUnit(float ux, float uy, float uz)
+uint8_t MagCalibratorCore::wedgeFromUnit(float ux, float uy, float uz)
 {
     // Voronoi assignment: pick the cell center with maximum dot product
     // against the normalized sample direction.  32 dot products + max
@@ -558,7 +564,7 @@ uint8_t MagCalibrator::wedgeFromUnit(float ux, float uy, float uz)
     return bestI;
 }
 
-void MagCalibrator::runFit()
+void MagCalibratorCore::runFit()
 {
     fit_valid_ = false;
     fit_cx_ = fit_cy_ = fit_cz_ = 0;
@@ -578,7 +584,7 @@ void MagCalibrator::runFit()
             const uint8_t  count = wedge_count_[w];
             for (uint8_t i = 0; i < count; i++) {
                 const uint16_t slot = base + i;
-                fn(samples_x_[slot], samples_y_[slot], samples_z_[slot]);
+                fn(samples_->x[slot], samples_->y[slot], samples_->z[slot]);
             }
         }
     };

@@ -35,6 +35,7 @@
 #include <TR_IIS2MDC.h>
 #endif
 #include "iis2mdc_poll_gate.h"
+#include "baro_restart_policy.h"
 #include "ism6_fifo_decoder.h"
 #include "imu_sample_clock.h"
 // GNSS driver is a compile-time seam: the rocket-computer boards carry a
@@ -324,6 +325,11 @@ public:
     // the FC is GNSS-absent. What the FC names in its identity push and what
     // sets its IMU limit (imuRateMaxForGnss).
     uint8_t gnssType() const;
+    // The receiver's own firmware version string, copied into out (always
+    // NUL-terminated when cap > 0): the model's companion for the flight log's
+    // receiver-identity record (PCX_GNSS). Empty where none came up, the link
+    // is offline, or the receiver reports none (only the PX1105R/PX100 does).
+    void gnssVersion(char* out, size_t cap) const;
     // The receiver this board had last boot, readable before begin(): the
     // build's own, or the V9 image's NVS record (GNSS_TYPE_NONE when it has
     // none yet).
@@ -358,6 +364,7 @@ public:
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms);
     void setGNSSL5Carrier(bool on);   // the PX1105R's (the turn counter's L5-band carriers); a no-op with another
+    void setGNSSL5SlipHold(bool on);  // the PX1105R's (the receiver profile's l5_slip_hold); a no-op with another
     bool getGNSSRawStats(TR_GNSSReceiverMosaicSerial::RawStats& out) const;
     bool getGNSSRawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const;
     bool getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const;
@@ -369,7 +376,8 @@ public:
     void noteGNSSRollRate(float p_rps);
     bool getGNSSRawMbStats(TR_GNSSReceiverMosaicSerial::RawMbStats& out) const;
     bool getGNSSEphemerisDecoded(gps_eph_t& out);
-    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean);
+    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                               bool l5_rates = false);
     bool gnssBoardHeard() const;
     // Whether the receiver found gives raw measurements (the mosaic-G5, the
     // PX1105R or the gnss-sdr-dev board): the raw-GNSS filter's receiver.
@@ -406,6 +414,7 @@ public:
     bool getGNSSBroadcastIono(int8_t raw[8], uint16_t& gps_day) const;
     void setGNSSRawEpochPeriodMs(uint32_t period_ms);
     void setGNSSL5Carrier(bool on);   // the turn counter's L5-band carriers (TR_GNSSReceiverPX1105RSerial::setL5Carrier)
+    void setGNSSL5SlipHold(bool on);  // the receiver profile's l5_slip_hold (TR_GNSSReceiverPX1105RSerial::setL5SlipHold)
     bool getGNSSRawStats(TR_GNSSReceiverPX1105RSerial::RawStats& out) const;
     bool setGNSSRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c);
     bool getGNSSRawPairStats(TR_GNSSReceiverPX1105RSerial::RawPairStats& out) const;
@@ -416,8 +425,10 @@ public:
     // The SDR raw-nav image's raw outputs beside those (its driver's
     // setRawEpochConfig and rawStats): the fused grid its epochs are handed
     // over on (GPS-time ms, the receiver profile's) with the Dopplers' means
-    // between them, and its counts.
-    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean);
+    // between them and, where asked, its L5-band cells' Dopplers (l5_rates),
+    // and its counts.
+    void setGNSSRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean,
+                               bool l5_rates = false);
     bool getGNSSRawStats(TR_GNSSReceiverSdrSerial::RawStats& out) const;
     uint32_t gnssPollStackFree() const;
     // The last GPS ionosphere the board sent (its 4001 sub-type 4: the 8
@@ -705,7 +716,30 @@ private:
     // also the count of transactions no longer being spent.
     volatile uint32_t bmp585_stale_irq_drops = 0;
 
+    // The barometer's restart (baro_restart_policy.h): its clock, and what it
+    // has done since boot. Written by the sensor task only.
+    baro_restart::State bmp_restart_{};
+    volatile uint32_t bmp585_restarts_    = 0;  // soft resets sent
+    volatile uint32_t bmp585_restarts_ok_ = 0;  // restarts the chip answered and took its configuration
+    volatile uint8_t  bmp585_restart_id_  = 0;  // the chip ID the last restart read back (0: none yet)
+
+    // The barometer's configuration after its init: begin()'s, and a
+    // restart's, so the two cannot drift apart.
+    bool configureBmp585_();
+
 public:
+    // What the barometer's restarts have done since boot (FC_STATUS_MSG v6).
+    struct BaroRestartStats
+    {
+        uint32_t restarts;     // soft resets sent: each a 50 ms silence, then one every 0.5 s while it lasts
+        uint32_t restarts_ok;  // of them, the chip answered its init and took its configuration
+        uint8_t  chip_id;      // what the last one read back (0x50/0x51 a BMP585; 0 none yet)
+    };
+    BaroRestartStats getBaroRestartStats() const
+    {
+        return {bmp585_restarts_, bmp585_restarts_ok_, bmp585_restart_id_};
+    }
+
     // Zero the drop counter (and nothing else).  Called once by the consumer
     // when it begins draining, so the gauge counts only consumer-era drops.
     void resetIsm6QueueDrops() { ism6_queue_drops = 0; }

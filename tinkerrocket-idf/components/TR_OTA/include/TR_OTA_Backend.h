@@ -28,6 +28,18 @@ public:
     /// image the operator had just cancelled.  Returns 0 on success.
     virtual int restoreBootPartition() = 0;
     virtual void abort() = 0;
+    /// Read back `len` bytes of the image staged by this session, from
+    /// `offset` into it. The receiver re-hashes the staged image with it when
+    /// the digest it kept while the chunks arrived disagrees (bench
+    /// 2026-12-20: an OC self-OTA in PRELAUNCH reported sha_mismatch twice
+    /// for an image that read back byte-for-byte correct). Valid between
+    /// begin() and end()/abort(). The default cannot read back (-1), and the
+    /// receiver then keeps the streamed verdict.
+    virtual int readBack(size_t offset, uint8_t* buf, size_t len)
+    {
+        (void)offset; (void)buf; (void)len;
+        return -1;
+    }
 };
 
 #endif // TR_OTA_BACKEND_H

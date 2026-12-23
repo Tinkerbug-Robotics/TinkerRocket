@@ -391,9 +391,17 @@ public data class TelemetryData(
     val dataStatus: DataStatus = DataStatus.LIVE,
     val dataAgeMs: Long = 0,                  // "age" u32, only meaningful when STALE
 
-    // #282: BS set "tr":1 — frame trimmed to fit the BLE MTU window; frame is
-    // valid, low-priority tail fields absent by design.
+    // #282: the firmware set "tr" (1 or 2) — frame trimmed to fit the BLE MTU
+    // window; frame is valid, low-priority tail fields absent by design.
     val fieldsTrimmed: Boolean = false,
+
+    // Which trim. "tr":1 = a Tier 1 field (state, flags, position, altitude,
+    // battery) was left out, or firmware older than "tr":2, which sends 1 for
+    // every trim. "tr":2 = Tier 1 arrived whole and only attitude, IMU detail
+    // or diagnostics were left out: a base station's relay of a rocket with a
+    // fix trims like that on every frame. Only this one drives the trim
+    // advisory ([TrimAdvisory]). iOS twin: `tier1_trimmed`.
+    val tier1Trimmed: Boolean = false,
 ) {
     /**
      * iOS `socDisplay` twin.  Clamped to 0..100 for display only — the stored
@@ -663,6 +671,9 @@ public data class TelemetryData(
 
     /** #1166: the one quiet advisory line for a hold-up cap that never charged, or null. */
     public val holdupAdvisoryText: String? get() = holdupAdvisoryText(holdupState, scapVoltage)
+
+    /** The pack is too high for the board: see the function of the same name. */
+    public val batteryHighAdvisoryText: String? get() = batteryHighAdvisoryText(battHealth, voltage, state)
 
     /** #1553: see [pyroFaultAdvisoryText]. */
     public val pyroFaultAdvisoryText: String? get() = pyroFaultAdvisoryText(pyroFaultTrips, pyroFaultPeakA)
@@ -1103,6 +1114,9 @@ public data class TelemetryData(
             dataStatus = DataStatus.fromRaw(flexInt(json, "ds") ?: 0),  // #571
             dataAgeMs = clampU32(flexLong(json, "age") ?: 0),           // #293: tolerant
             fieldsTrimmed = (flexInt(json, "tr") ?: 0) != 0,            // #282
+            // 2 is the one value that says Tier 1 is whole; 1, or a value this
+            // app predates, reads as the case the operator needs told about.
+            tier1Trimmed = (flexInt(json, "tr") ?: 0).let { it != 0 && it != 2 },
         )
     }
 }
@@ -1224,6 +1238,23 @@ public fun holdupAdvisoryText(state: Int?, scapVolts: Float?): String? = when (H
     // or an open joint. It used to read "charged".
     HoldupState.NOT_FITTED -> "Hold-up backup capacitor not detected"
     else -> null
+}
+
+/**
+ * Why the battery is red when it is not low: the pack is too high for the
+ * board. The Beetle takes a 2S pack only, and a 3S fits its connector; over
+ * 9.0 V the out computer refuses fire tests until it is back under 8.8 V
+ * (pack_overvoltage_policy.h). No key of its own: a battery is BAD either under
+ * 7.0 V or for this, so the voltage says which. No figure either, because a
+ * relayed voltage stops near 10 V. Quiet in flight, where nobody can change
+ * the pack and the channels fire anyway.
+ *
+ * iOS twin: `TelemetryData.batteryHighAdvisoryText(battery:volts:state:)`.
+ */
+public fun batteryHighAdvisoryText(battery: TelemetryData.SensorHealth, volts: Float?, state: String): String? {
+    if (battery != TelemetryData.SensorHealth.BAD || volts == null || !(volts > 8.0f)) return null
+    if (state == "INFLIGHT") return null
+    return "Battery voltage too high. Use a 2S pack."
 }
 
 /**

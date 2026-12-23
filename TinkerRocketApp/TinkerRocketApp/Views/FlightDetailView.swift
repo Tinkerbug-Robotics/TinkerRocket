@@ -67,6 +67,9 @@ struct FlightDetailView: View {
                     if let gnss = flight.source?.fc_gnss {
                         SourceRow(label: "GNSS", value: gnss)
                     }
+                    if let gnssFw = flight.source?.fc_gnss_fw {
+                        SourceRow(label: "GNSS firmware", value: gnssFw, monospaced: true)
+                    }
                     if let date = flight.source?.downloaded_at
                         .flatMap({ ISO8601DateFormatter().date(from: $0) }) {
                         SourceRow(label: "Downloaded", value: formatDate(date))

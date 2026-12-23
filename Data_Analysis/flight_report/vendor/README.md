@@ -54,6 +54,41 @@ To update, replace both files, bump the version and hash above, and re-run the
 test suite — `test_cesium_inlined_once_and_patched` is what catches a bundle that
 no longer takes the patch.
 
+## three-replay.js
+
+three.js r170 (0.170.0) — MIT licensed, © 2010-2024 three.js authors — with
+four of its addons (OrbitControls, LineSegments2, LineSegmentsGeometry,
+LineMaterial), bundled into one classic script that sets `globalThis.TRThree`.
+
+`sha256(three-replay.js) = 69a8400b7b928c53fc0bd98d9ccb51ff6518389324be74e34bf54b01ee329349`
+
+Inlined into reports that contain a Flight Replay, ahead of our own viewer
+(`../static/flight-replay.js`, which is not vendored: we maintain it). three.js
+stopped shipping a non-module build in r160, and a report opened from `file://`
+cannot import modules, so this is built rather than downloaded. Built with
+esbuild 0.24.2 from the npm packages:
+
+```bash
+npm install three@0.170.0 esbuild@0.24.2
+cat > entry.js <<'JS'
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+globalThis.TRThree = { THREE, OrbitControls, LineSegments2, LineSegmentsGeometry, LineMaterial };
+JS
+npx esbuild entry.js --bundle --format=iife --minify --legal-comments=eof \
+    --target=es2020 --outfile=three-replay.js
+```
+
+This reproduces the hash above. 722 KB, 186 KB gzipped. To update, rebuild
+with the new version, bump the version and hash above, and check a replay in a
+report.
+
+Imagery is Esri's, fetched at view time like the globe's; nothing is cached
+into the report.
+
 ## leaflet.js / leaflet.css
 
 Leaflet 1.9.4 — BSD-2-Clause, © Vladimir Agafonkin and contributors.

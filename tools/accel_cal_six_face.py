@@ -6,14 +6,19 @@ from tilt: the pad calibration's one still window cannot separate them, and with
 false tilt becomes a heading error in the boost. Turn each board axis straight up and then straight down: gravity
 flips sign on that axis and the offset does not. The six faces are solved together as a sphere fit -- the offset and a
 per-axis scale such that every corrected reading is one g long -- so a face a few degrees off square does not bias
-the offset (the per-axis average (up + down) / 2 is the fit's starting point; with faces 4-9 deg off square and
-unequal it alone is up to ~6 mg off, the fit ~1 mg). The flight computer
+the offset as the per-axis average (up + down) / 2 does (the fit's starting point; with faces 4-9 deg off square and
+unequal it alone is up to ~6 mg off). The sphere fit has no cross-axis terms, and six faces cannot give it any: the
+axes' ~1 % cross-talk on faces a few degrees off square still leaves ~0.25-0.5 mg typically, 1.1-2.2 mg at the 95th
+percentile. Three 45-degree poses take it out (optional, after the faces): the board halfway between two axes, both up
+at least 25 deg and the third within 10 deg of level; with all three the nine windows are fitted together, the offset
+and a symmetric scale-and-cross-axis matrix (2026-12-18, docs/plans/high-g-accel-cal.md). The flight computer
 stores the offset in NVS ("acc_cal") and its converter takes it off the low-g and high-g readings, in the board
 frame (+X forward, +Y left, +Z up -- before the board->rocket mounting, so a remount keeps it).
 
 Each face: put the board (or the rocket) down on a new side, still, and press Enter. The flight computer averages
 the low-g accelerometer for 3 s (BLE 78) and the script works out which face it was from the reading itself -- just
-cover all six. Then it solves the offset, shows it, and on your yes writes it (BLE 76) and reads it back (BLE 77).
+cover all six. Then the three poses, or s to skip them. Then it solves the offset, shows it, and on your yes writes it
+(BLE 76) and reads it back (BLE 77).
 
 The same windows average the high-g accelerometer too (a flight and out computer that send it: the status frame's
 AccelCalHighGStatus). Its correction is fitted to the low-g, the accurate channel on the bench: the matrix M (scale and
@@ -59,6 +64,24 @@ FACE_STATES = {0: "idle", 1: "measuring", 2: "done", 3: "FAILED"}
 G0 = 9.80665
 OFFSET_MAX = 1.0                    # m/s^2: the flight computer refuses larger (ACC_CAL_OFFSET_MAX_MPS2)
 TILT_MAX_DEG = 10.0                 # a face whose axis is further off vertical is measured again
+# The three 45-degree poses: axes a and b both about 45 deg from vertical, either way up (any of the pair's four
+# diagonals: +Y -Z counts as the Y-Z pose), the third level. The signs do not matter to the fit.
+POSES = ((0, 1), (0, 2), (1, 2))
+POSE_MIN_UP_DEG = 25.0              # each of a pose's two axes at least this far from level, either way up
+POSE_LEVEL_MAX_DEG = 10.0           # its third axis within this of level
+POSE_NEAR_DEG = 40.0                # within this of a diagonal (and not near a face): that pose, short of its target
+FACE_NEAR_DEG = 25.0                # within this of a face's axis: that face, askew (no pose on target is this near)
+# The most the three poses may multiply the offset's noise by, over the six faces' own (pose_gain): 1.15 typical, past
+# 3 about once in 11,000 at random, but up to thousands in corners of the poses' targets. Past it the six faces' fit
+# stands: at 0.2 mg per window (HG_NOISE_FLOOR) the nine windows then carry 1.4 mg rms per axis, more than the six
+# faces' cross-talk bias in such sets (median ~1.7 mg at 1 % cross-axis); below ~7 the nine windows win nine times in
+# ten, past 15 the six faces every time.
+POSE_GAIN_MAX = 10.0
+POSE_PLACEMENT = {
+    (0, 1): "stand it on its left or right side, then raise either end about 45 deg",
+    (0, 2): "lay it flat, either side up, then raise either end about 45 deg",
+    (1, 2): "lay it flat, either side up, then raise either side about 45 deg",
+}
 # The high-g's alignment: what the flight computer refuses (HG_CAL_SCALE_MIN..MAX, HG_CAL_CROSS_MAX,
 # HG_CAL_BIAS_MAX_MPS2), and what this fit refuses on top: a face it fits worse than HG_RESIDUAL_MAX.
 HG_SCALE_MIN, HG_SCALE_MAX, HG_CROSS_MAX, HG_BIAS_MAX = 0.97, 1.03, 0.03, 11.0
@@ -191,8 +214,53 @@ def which_face(mean):
     return ax, sgn, tilt
 
 
+def pose_name(pose):
+    return f"{AXES[pose[0]]}-{AXES[pose[1]]} 45deg"
+
+
+def pose_angles(pose, up):
+    """"+Y 49 deg up, -Z 41 deg up, X 3 deg off level": each of the pose's axes named by the end that is up."""
+    def signed(ax):
+        return f"{'-' if up[ax] < 0 else '+'}{AXES[ax]}"
+    c = 3 - pose[0] - pose[1]
+    return (f"{signed(pose[0])} {abs(up[pose[0]]):.0f} deg up, {signed(pose[1])} {abs(up[pose[1]]):.0f} deg up, "
+            f"{AXES[c]} {abs(up[c]):.0f} deg off level")
+
+
+def which_pose(mean):
+    """The pose a still reading is nearest, either way up: (pose, each axis's angle above level in deg, deg from the
+    nearest of the pose's four diagonals, on target -- both its axes at least POSE_MIN_UP_DEG from level, the third
+    within POSE_LEVEL_MAX_DEG of level)."""
+    n = math.sqrt(sum(m * m for m in mean))
+    u = [m / n for m in mean] if n > 0 else [0.0, 0.0, 0.0]
+    up = [math.degrees(math.asin(max(-1.0, min(1.0, x)))) for x in u]
+    best = max(POSES, key=lambda p: abs(u[p[0]]) + abs(u[p[1]]))
+    off = math.degrees(math.acos(max(-1.0, min(1.0, (abs(u[best[0]]) + abs(u[best[1]])) * math.sqrt(0.5)))))
+    c = 3 - best[0] - best[1]
+    on = (abs(up[best[0]]) >= POSE_MIN_UP_DEG and abs(up[best[1]]) >= POSE_MIN_UP_DEG
+          and abs(up[c]) <= POSE_LEVEL_MAX_DEG)
+    return best, up, off, on
+
+
+def classify(mean):
+    """A still window as the apps tell it: ("face", (ax, sgn), tilt) within TILT_MAX_DEG; ("pose", pose, up) on a
+    pose's target; ("askew", (ax, sgn), tilt) within FACE_NEAR_DEG of a face; ("near", pose, up) within POSE_NEAR_DEG
+    of a pose's halfway; otherwise askew."""
+    ax, sgn, tilt = which_face(mean)
+    if tilt <= TILT_MAX_DEG:
+        return "face", (ax, sgn), tilt
+    pose, up, off, on = which_pose(mean)
+    if on:
+        return "pose", pose, up
+    if tilt <= FACE_NEAR_DEG:
+        return "askew", (ax, sgn), tilt
+    if off <= POSE_NEAR_DEG:
+        return "near", pose, up
+    return "askew", (ax, sgn), tilt
+
+
 def solve_6x6(A, y):
-    """A x = y by Gauss-Jordan with partial pivoting (6 x 6); None if singular."""
+    """A x = y by Gauss-Jordan with partial pivoting (n x n); None if singular."""
     n = len(y)
     M = [list(A[i]) + [y[i]] for i in range(n)]
     for c in range(n):
@@ -237,6 +305,90 @@ def solve(faces, g):
     return b, scl, converged
 
 
+def _gain_of(dirs):
+    """sqrt(2) times the largest row norm of J^-1's offset rows, J the nine windows' linearised fit at K = I
+    (rows [u_x^2, u_y^2, u_z^2, 2 u_x u_y, 2 u_x u_z, 2 u_y u_z, -u_x, -u_y, -u_z]): the offset's noise over the six
+    faces' own, sigma / sqrt(2) from two square opposite faces. Infinite when the nine cannot be solved."""
+    J = [[u[0] * u[0], u[1] * u[1], u[2] * u[2], 2 * u[0] * u[1], 2 * u[0] * u[2], 2 * u[1] * u[2], -u[0], -u[1], -u[2]]
+         for u in dirs]
+    Jt = [[J[r][c] for r in range(9)] for c in range(9)]
+    worst = 0.0
+    for i in range(3):
+        x = solve_6x6(Jt, [1.0 if k == 6 + i else 0.0 for k in range(9)])
+        if x is None:
+            return math.inf
+        worst = max(worst, math.sqrt(sum(v * v for v in x)))
+    return math.sqrt(2) * worst
+
+
+def pose_gain(faces, poses, offset):
+    """The three poses' gain and the pose to measure again: how many times the six faces' own offset noise the nine
+    windows leave (their directions about the six faces' offset), and the pose whose window, set square on its own
+    diagonal (45 deg, level), brings the gain down most. (None, None) short of three poses."""
+    if any(p not in poses for p in POSES):
+        return None, None
+
+    def unit(m):
+        d = [m[i] - offset[i] for i in range(3)]
+        n = math.sqrt(sum(x * x for x in d))
+        return [x / n for x in d]
+    dirs = [unit(f["mean"]) for f in faces.values()] + [unit(poses[p]["mean"]) for p in POSES]
+    gain = _gain_of(dirs)
+    best, redo = math.inf, None
+    for k, p in enumerate(POSES):
+        u = dirs[6 + k]
+        ideal = [0.0, 0.0, 0.0]
+        for ax in p:
+            ideal[ax] = math.copysign(math.sqrt(0.5), u[ax])
+        trial = _gain_of(dirs[:6 + k] + [ideal] + dirs[7 + k:])
+        if trial < best:
+            best, redo = trial, p
+    return gain, redo
+
+
+def solve_with_poses(faces, poses, g):
+    """The six faces' means and the three poses' -> offset (3), scale (3), converged, cross (X-Y, X-Z, Y-Z as
+    fractions; None without all three poses). Gauss-Newton on |K (m - b)| = g over the nine windows, K symmetric
+    (three scales, three cross-axis terms), seeded with the six faces' fit; short of three poses, or with three whose
+    gain is past POSE_GAIN_MAX (pose_gain), that fit as it is. The cross-axis term reported is the sensor's symmetric
+    cross-talk, -K_ij / sqrt(K_ii K_jj)."""
+    b6, s6, ok6 = solve(faces, g)
+    if not ok6 or any(p not in poses for p in POSES):
+        return b6, s6, ok6, None
+    if pose_gain(faces, poses, b6)[0] > POSE_GAIN_MAX:
+        return b6, s6, ok6, None
+    means = [list(f["mean"]) for f in faces.values()] + [list(poses[p]["mean"]) for p in POSES]
+    p = list(b6) + [1.0 / x for x in s6] + [0.0, 0.0, 0.0]
+    converged = False
+    for _ in range(20):
+        K = [[p[3], p[6], p[7]], [p[6], p[4], p[8]], [p[7], p[8], p[5]]]
+        J, r = [], []
+        for m in means:
+            d = [m[i] - p[i] for i in range(3)]
+            v = [sum(K[i][j] * d[j] for j in range(3)) for i in range(3)]
+            n = math.sqrt(sum(x * x for x in v))
+            r.append(n - g)
+            J.append([-sum(K[i][j] * v[j] for j in range(3)) / n for i in range(3)]
+                     + [d[i] * v[i] / n for i in range(3)]
+                     + [(v[0] * d[1] + v[1] * d[0]) / n, (v[0] * d[2] + v[2] * d[0]) / n,
+                        (v[1] * d[2] + v[2] * d[1]) / n])
+        JtJ = [[sum(J[a][i] * J[a][j] for a in range(len(J))) for j in range(9)] for i in range(9)]
+        Jtr = [-sum(J[a][i] * r[a] for a in range(len(J))) for i in range(9)]
+        dp = solve_6x6(JtJ, Jtr)
+        if dp is None:
+            break
+        p = [p[i] + dp[i] for i in range(9)]
+        if max(abs(x) for x in dp) < 1e-9:
+            K = [[p[3], p[6], p[7]], [p[6], p[4], p[8]], [p[7], p[8], p[5]]]
+            res = max(abs(math.sqrt(sum(sum(K[i][j] * (m[j] - p[j]) for j in range(3)) ** 2 for i in range(3))) - g)
+                      for m in means)
+            converged = res < 1e-6
+            break
+    k = p[3:6]
+    cross = [-p[6] / math.sqrt(k[0] * k[1]), -p[7] / math.sqrt(k[0] * k[2]), -p[8] / math.sqrt(k[1] * k[2])]
+    return p[0:3], [1.0 / x for x in k], converged, cross
+
+
 def mat_vec(m, v):
     return [m[3 * i] * v[0] + m[3 * i + 1] * v[1] + m[3 * i + 2] * v[2] for i in range(3)]
 
@@ -260,6 +412,11 @@ def solve_high_g(faces, lg_offset, lg_scale, g):
     [h_x h_y h_z -1] (M_i, b_i) = l_i over the six faces: four unknowns, six equations. Its 1-sigma comes from
     the faces' own noise (each mean's SD / sqrt(n), the high-g's through M, and HG_NOISE_FLOOR), not the
     residuals (two degrees of freedom a row are too few to judge it by).
+
+    The check: the high-g's own gravity fit (solve() on its readings) against the same fit on the readings the
+    alignment predicts from the low-g, M^-1 (l + b) -- the same faces through the same model, so what one
+    channel's non-orthogonality does to a fit with no cross-axis terms is common to both. lg_scale is not used
+    by it (kept for the callers); lg_offset gives implied_zero, the zero-g the alignment implies, M^-1 (b + o).
 
     Returns a dict (see the keys below); "problems" lists why it may not be saved, empty when it may. The two
     fits disagreeing is not one: the alignment to the low-g is what is saved either way.
@@ -299,22 +456,35 @@ def solve_high_g(faces, lg_offset, lg_scale, g):
     sig_M = [sig_row[i] * math.sqrt(XtXi[j][j]) for i in range(3) for j in range(3)]
     sig_b = [sig_row[i] * math.sqrt(XtXi[3][3]) for i in range(3)]
 
-    # the high-g's own gravity fit, and what the alignment says it should have found
+    # The high-g's own gravity fit, against the same fit run on the high-g the alignment predicts from the low-g,
+    # M^-1 (l + b), face by face. Like for like: the sphere fit has a scale per axis and no cross-axis terms, so
+    # on faces a few degrees off square each channel's non-orthogonality (~1 % on a MEMS part) moves its own fit
+    # by a few mg and a few tenths of a percent. Comparing the high-g's fit with the low-g's fit through M (as
+    # this did until 2026-12) flagged most good boards for that; run on the same faces, it cancels, and what is
+    # left is what the high-g reads that the alignment does not explain (an even-order nonlinearity, drift).
     own = {k: {"mean": faces[k]["hg"]["mean"]} for k in order}
     own_off, own_scl, own_conv = solve(own, g)
     Minv = inverse([M[0:3], M[3:6], M[6:9]])
     if Minv is None:
         return {"problems": ["fit"]}
-    zero = mat_vec([x for row in Minv for x in row], [b[i] + lg_offset[i] for i in range(3)])
-    d_off = [zero[i] - own_off[i] for i in range(3)]
-    d_scl = [M[4 * i] - lg_scale[i] / own_scl[i] for i in range(3)]
+    Mi = [x for row in Minv for x in row]
+    zero = mat_vec(Mi, [b[i] + lg_offset[i] for i in range(3)])
+    pred = {k: {"mean": mat_vec(Mi, [faces[k]["mean"][i] + b[i] for i in range(3)])} for k in order}
+    pred_off, pred_scl, _ = solve(pred, g)
+    d_off = [pred_off[i] - own_off[i] for i in range(3)]
+    d_scl = [own_scl[i] / pred_scl[i] - 1.0 for i in range(3)]
     sig_d_off, sig_d_scl, disagree = [], [], []
     for i in range(3):
-        n_up, n_dn = (max(int(faces[(i, s)].get("n", 0)), 1) for s in (1, -1))
-        s_up, s_dn = faces[(i, 1)]["hg"].get("sd", (0, 0, 0))[i], faces[(i, -1)]["hg"].get("sd", (0, 0, 0))[i]
-        own_mean_var = s_up ** 2 / n_up + s_dn ** 2 / n_dn + 2 * HG_NOISE_FLOOR ** 2
-        sig_d_off.append(math.sqrt(own_mean_var / 4 + sig_b[i] ** 2 + HG_AGREE_FLOOR_OFFSET ** 2))
-        sig_d_scl.append(math.sqrt(own_mean_var / (4 * g * g) + sig_M[4 * i] ** 2 + HG_AGREE_FLOOR_SCALE ** 2))
+        # the axis's up and down faces set its offset and scale in both fits: their row-i noise, as in sig_row
+        v = 0.0
+        for s in (1, -1):
+            f = faces[(i, s)]
+            n = max(int(f.get("n", 0)), 1)
+            sl = f.get("sd", (0.0, 0.0, 0.0))
+            sh = f["hg"].get("sd", (0.0, 0.0, 0.0))
+            v += (sl[i] ** 2 + sum((M[3 * i + j] * sh[j]) ** 2 for j in range(3))) / n + HG_NOISE_FLOOR ** 2
+        sig_d_off.append(math.sqrt(v / 4 + HG_AGREE_FLOOR_OFFSET ** 2))
+        sig_d_scl.append(math.sqrt(v / (4 * g * g) + HG_AGREE_FLOOR_SCALE ** 2))
         if not (abs(d_off[i]) <= HG_AGREE_SIGMAS * sig_d_off[i] and abs(d_scl[i]) <= HG_AGREE_SIGMAS * sig_d_scl[i]):
             disagree.append(i)
 
@@ -330,6 +500,7 @@ def solve_high_g(faces, lg_offset, lg_scale, g):
     return {"matrix": M, "bias": b, "residuals": res, "rms": rms, "max": worst,
             "sigma_matrix": sig_M, "sigma_bias": sig_b,
             "own": {"offset": own_off, "scale": own_scl, "converged": own_conv}, "implied_zero": zero,
+            "predicted": {"offset": pred_off, "scale": pred_scl},
             "d_offset": d_off, "d_scale": d_scl, "sigma_d_offset": sig_d_off, "sigma_d_scale": sig_d_scl,
             "disagree": disagree, "problems": problems}
 
@@ -359,13 +530,14 @@ def show_high_g(hg):
     print(f"  residual: {hg['rms'] / G0 * 1e3:.2f} mg rms, {hg['max'] / G0 * 1e3:.2f} mg max "
           f"(limit {HG_RESIDUAL_MAX / G0 * 1e3:.0f} mg)")
     own = hg["own"]
-    print("  its own gravity fit, against the alignment:")
+    pred = hg["predicted"]
+    print("  its own gravity fit, against the same fit on the high-g the alignment predicts from the low-g:")
     for i in range(3):
-        print(f"    {AXES[i]}: zero-g {own['offset'][i] / G0 * 1e3:+.1f} mg vs {hg['implied_zero'][i] / G0 * 1e3:+.1f} "
+        print(f"    {AXES[i]}: zero-g {own['offset'][i] / G0 * 1e3:+.1f} mg vs {pred['offset'][i] / G0 * 1e3:+.1f} "
               f"(diff {hg['d_offset'][i] / G0 * 1e3:+.2f} mg, 3 sigma {3 * hg['sigma_d_offset'][i] / G0 * 1e3:.2f}); "
               f"scale diff {hg['d_scale'][i] * 1e2:+.3f} % (3 sigma {3 * hg['sigma_d_scale'][i] * 1e2:.3f})")
     if hg["disagree"]:
-        print(f"  they DISAGREE on {', '.join(AXES[i] for i in hg['disagree'])}: the alignment to the low-g "
+        print(f"  they differ on {', '.join(AXES[i] for i in hg['disagree'])}: the alignment to the low-g "
               "(the bench reference) is what is saved")
     else:
         print("  they agree within their noise")
@@ -478,6 +650,10 @@ async def run(args):
             if f["face_state"] == 3:
                 print(line + "  -- FAILED: it moved, or it is not one g; again")
                 continue
+            kind = classify(mean)
+            if kind[0] == "pose":
+                print(line + f"  -- that is the pose {pose_name(kind[1])}; the poses come after the six faces")
+                continue
             if tilt > TILT_MAX_DEG:
                 print(line + f"  -- {face_name(ax, sgn)}, but {tilt:.0f} deg off vertical; set it squarer and again")
                 continue
@@ -487,11 +663,51 @@ async def run(args):
                 print(line + f"  -- {face_name(ax, sgn)} (tilt {tilt:.1f} deg)")
             faces[(ax, sgn)] = f
 
-        off, scl, converged = solve(faces, g)
-        print(f"\nSolved (all six faces together, g = {g:.5f} m/s^2):")
+        print(f"\nThen three 45-degree poses (optional; s to skip): the board halfway between two faces, either way "
+              f"up, both of its axes at least {POSE_MIN_UP_DEG:.0f} deg from level and the third within "
+              f"{POSE_LEVEL_MAX_DEG:.0f} deg of level.\n")
+        poses = {}
+        while len(poses) < len(POSES):
+            need = [p for p in POSES if p not in poses]
+            how = "; ".join(f"{pose_name(p)}: {POSE_PLACEMENT[p]}" for p in need)
+            if (await ask(f"Still needed -- {how}.  Hold it still, then Enter (s to skip) ... ")).strip().lower() == "s":
+                break
+            f = await measure_face(link)
+            if f is None:
+                print("  no answer -- try again")
+                continue
+            mean = f["mean"]
+            line = f"  ({mean[0]:+.4f}, {mean[1]:+.4f}, {mean[2]:+.4f}) m/s^2  SD max {max(f['sd']) * 1e3 / G0:.1f} mg"
+            if f["face_state"] == 3:
+                print(line + "  -- FAILED: it moved, or it is not one g; again")
+                continue
+            kind, which, up = classify(mean)
+            if kind == "pose":
+                print(line + f"  -- {pose_name(which)}: {pose_angles(which, up)}"
+                      + ("; kept the new one" if which in poses else ""))
+                poses[which] = f
+                b6, _, ok6 = solve(faces, g)
+                gain, redo = pose_gain(faces, poses, b6) if ok6 else (None, None)
+                if gain is not None and gain > POSE_GAIN_MAX:
+                    print(f"  These three poses would leave the offset {gain:.1f}x noisier than the six faces alone "
+                          f"(at most {POSE_GAIN_MAX:.0f}x). Measure {pose_name(redo)} again, nearer 45 deg and level.")
+                    del poses[redo]
+            elif kind == "near":
+                print(line + f"  -- short of {pose_name(which)}: {pose_angles(which, up)}; again")
+            else:
+                print(line + f"  -- that is a face ({face_name(*which)}), not a pose; again")
+
+        off, scl, converged, cross = solve_with_poses(faces, poses, g)
+        what = "the six faces and three poses" if cross else "all six faces"
+        print(f"\nSolved ({what} together, g = {g:.5f} m/s^2):")
         for ax in range(3):
             print(f"  {AXES[ax]}: offset {off[ax]:+.4f} m/s^2 ({off[ax] / G0 * 1e3:+.2f} mg)   "
                   f"scale {(scl[ax] - 1) * 1e2:+.3f} %")
+        if cross:
+            b6 = solve(faces, g)[0]
+            print("  cross-axis: " + ", ".join(f"{n} {c * 1e2:+.2f} %" for n, c in zip(("X-Y", "X-Z", "Y-Z"), cross)))
+            print("  the poses moved the offset by " + ", ".join(
+                f"{AXES[i]} {(off[i] - b6[i]) / G0 * 1e3:+.2f} mg" for i in range(3)) + " from the six faces alone")
         hg = solve_high_g(faces, off, scl, g)
         show_high_g(hg)
         bad = [AXES[i] for i in range(3) if abs(off[i]) > OFFSET_MAX]

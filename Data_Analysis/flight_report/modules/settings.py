@@ -19,8 +19,9 @@ mounting rotations. The sidecar .json used to be merged in as well; it is the
 app's rendering of that same frame, so it added nothing the log did not already
 say, and a log without the frame has no sidecar settings either. The one thing
 the sidecar does add is its `source` block (#1658): the rocket profile and
-flight computer the app saw at download. The out computer's identity comes
-from the log itself (OC_IDENTITY_MSG) when the firmware wrote it.
+flight computer the app saw at download. The out computer's identity and the
+GNSS receiver come from the log itself (OC_IDENTITY_MSG, the pad context's
+PCX_GNSS) when the firmware wrote them.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ _PARENT = Path(__file__).resolve().parent.parent
 if str(_PARENT) not in sys.path:
     sys.path.insert(0, str(_PARENT))
 
-from plot_flight_data_mini import MAG_TYPE_NAMES, mag_rot_z_deg  # noqa: E402
+from plot_flight_data_mini import MAG_TYPE_NAMES, PCX_GNSS_TYPES, mag_rot_z_deg  # noqa: E402
 
 from .. import flight_settings as fsd
 from ..flight import Flight
@@ -216,20 +217,40 @@ def _board_text(code: Optional[int]) -> Optional[str]:
     return name
 
 
+def _flown_gnss(flight: Flight) -> Optional[tuple[str, Optional[str]]]:
+    """The GNSS receiver that flew and its firmware version, from the log's
+    PCX_GNSS record (#2054), or None when the log has none.
+
+    The last record in the log that names a receiver, else the last: a flight
+    computer that restarts in flight writes another, which can say none (after
+    a crash some receivers are left out, and after any restart the receiver may
+    not be up yet). The apps pick the same way (PadContextGnss.flown) and call
+    the receiver the same (summaryName).
+    """
+    recs = flight.config.get("gnss_receivers")
+    if not recs:
+        return None
+    rec = next((r for r in reversed(recs) if r["gnss_type"] != 0), recs[-1])
+    kind = rec["gnss_type"]
+    return PCX_GNSS_TYPES.get(kind, f"unknown (type {kind})"), rec["version"] or None
+
+
 def _source_rows(flight: Flight) -> Rows:
     """#1658: which rocket and computer this flight came from.
 
     The out computer's own record in the log (OC_IDENTITY_MSG) wins for what
-    it knows: unit, name, IDs, its board and firmware. The sidecar's `source`
-    block, written by the app at download, adds what the log cannot know (the
-    phone's rocket profile, the FC as the app saw it, when it was downloaded)
-    and covers a log from firmware that did not write the record. Empty when
-    neither exists.
+    it knows: unit, name, IDs, its board and firmware. So does the flight
+    computer's record of its GNSS receiver (PCX_GNSS): another may be fitted by
+    the download. The sidecar's `source` block, written by the app at download,
+    adds what the log cannot know (the phone's rocket profile, the FC as the
+    app saw it, when it was downloaded) and covers a log from firmware that did
+    not write the records. Empty when none of them exists.
     """
     log = flight.config.get("oc_identity") or {}
+    flown = _flown_gnss(flight)
     src = flight.sidecar.get("source")
     src = src if isinstance(src, dict) else {}
-    if not log and not src:
+    if not log and not flown and not src:
         return []
 
     def pick(log_key: str, src_key: str) -> Any:
@@ -239,6 +260,7 @@ def _source_rows(flight: Flight) -> Rows:
     computer = f"{name or 'unnamed'} (unit {unit})" if unit else name
     rocket_id = log["rocket_id"] if log else src.get("rocket_id")
     oc_board = _board_text(log.get("board_rev_code")) if log else src.get("oc_board")
+    gnss, gnss_fw = flown or (src.get("fc_gnss"), src.get("fc_gnss_fw"))
     recorded = {(True, True): "the log, and the app at download",
                 (True, False): "the log", (False, True): "the app at download"}
     return [
@@ -250,9 +272,10 @@ def _source_rows(flight: Flight) -> Rows:
         ("Flight computer board (as provisioned)", src.get("fc_board")),
         ("Out computer firmware", pick("fw_version", "oc_fw")),
         ("Flight computer firmware", src.get("fc_fw")),
-        ("GNSS receiver", src.get("fc_gnss")),
+        ("GNSS receiver", gnss),
+        ("GNSS receiver firmware", gnss_fw),
         ("Downloaded", src.get("downloaded_at")),
-        ("Recorded by", recorded[(bool(log), bool(src))]),
+        ("Recorded by", recorded[(bool(log or flown), bool(src))]),
     ]
 
 

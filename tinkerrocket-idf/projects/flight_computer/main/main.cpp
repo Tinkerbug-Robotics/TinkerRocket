@@ -74,6 +74,7 @@
 #include "guidance_gate_policy.h"   // GTV 2026-11-01: guidance origin, heading trust, why it is not steering
 #include "orient_auto_policy.h"     // #1785: AUTO keeps a board's axis on a rail up to 20 deg; guidance refuses the exact frame (host-tested)
 #include "frame_restart_policy.h"   // #1784: after a frame change on the pad the filter starts again at once (host-tested)
+#include "auto_pad_cal_policy.h"    // the pad calibration opened by the FC itself, still and near vertical in PRELAUNCH (host-tested)
 #include "guided_clock_policy.h"    // #1786: the guided branch's step starts over when guidance comes back (host-tested)
 #include "mag_reference_policy.h"   // #1788: the magnetometer's reference at the pad datum, or none (host-tested)
 #include "test_mode_gate_policy.h"   // #1137 item 5: the #363 failsafe and the test-command gates
@@ -132,6 +133,9 @@
 #if TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R
 #include "raw_iono_rule.h"        // the mosaic's rule, for the receiver's ionosphere and the app's
 #endif
+#if TR_RAW_NAV_PX1105R
+#include <PadEphRelay.h>          // its ephemerides as RTCM3, for the pad context (TR_RawGnssShadow, host-tested)
+#endif
 #include "nav_start_policy.h"     // #1762: the start without GNSS on every receiver, and a late fix's take-over (host-tested)
 #include "gnss_fix_policy.h"      // #1763: only a record with a usable fix is new GPS for the apogee and landing votes (host-tested)
 #include "gnss_track_policy.h"    // what the receiver tracks, fix or no fix: FC_STATUS_MSG v5, the apps' "gt" (host-tested)
@@ -150,6 +154,7 @@
 #include "raw_vote_guard.h"       // the filter's apogee votes against the barometer's climb (host-tested)
 #endif
 #include <gnss/types.h>           // GNSS_SYS_* (the console's satellite names)
+#include "gnss_sat_from_raw.h"     // the app's per-satellite record from a raw epoch (GNSS_SAT_MSG)
 #include <esp_log.h>
 #include <esp_task_wdt.h>
 #include <esp_system.h>
@@ -237,7 +242,14 @@ SensorConverter sensor_converter;
 
 // Hard-iron mag calibration (issue #96).  Runs only while rocket_state ==
 // MAG_CALIBRATION; pad cal flow only, gated against any in-air state.
+#if defined(TR_BOARD_M2) && TR_BOARD_M2
+// The Tinker-Beetle V3: its 19 KB of samples in PSRAM (setup_fc), not in the
+// ESP32-S3's internal RAM, which the raw-GNSS filter's start needs
+// (startRawShadow). Written only in MAG_CALIBRATION, by the flight task.
+static MagCalibratorCore mag_calibrator(nullptr);
+#else
 static MagCalibrator mag_calibrator;
+#endif
 static int64_t mag_cal_last_status_us = 0;
 static bool    mag_cal_status_dirty   = false;  // true → publish on next tick regardless of cadence
 
@@ -743,6 +755,14 @@ static bool ekf_initialized = false;
 static FrameRestart::State frame_restart;
 static bool held_fix_gate3 = false;
 static uint32_t held_fix_ms = 0;
+// auto_pad_cal_policy.h: the run of still, near-vertical pad windows in
+// PRELAUNCH, and the pad calibration the FC opened on it
+static AutoPadCal::State auto_pad_cal;
+// The gyro's zero-rate offsets' changes since boot (pad calibrations that
+// committed), as the filters take them: their count and their sum, rad/s in
+// the body frame (FRD).  gyroOffsetHandOff.
+static uint32_t gyro_shift_n = 0;
+static float    gyro_shift_total[3] = {0.0f, 0.0f, 0.0f};
 // Launch-site reference position for converting EKF LLA to local ENU.
 // Running average of GNSS fixes on the pad, frozen at launch or after 2 min.
 static double ref_lat_rad = 0.0, ref_lon_rad = 0.0, ref_alt_m = 0.0;
@@ -3468,7 +3488,9 @@ static bool  pad_up_rocket_valid = false;
 // gravity; and for the apps' "Mounting" dot (mount_health_policy.h).
 static uint32_t orient_last_window_ms = 0;
 
-static void handleOrientationEstimate(const float up_rocket[3])
+// Returns whether the board-to-rocket frame changed (so `up_rocket` is the old
+// frame's).
+static bool handleOrientationEstimate(const float up_rocket[3])
 {
     orient_last_window_ms = time_ms();
     if (orient_last_window_ms == 0) orient_last_window_ms = 1;
@@ -3496,7 +3518,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
                           "orientation %s — check the setting",
                      (double)off_deg, orientCodeName(b2r_active_code));
         }
-        return;
+        return false;
     }
 
     // Un-rotate the measurement into BOARD frame (transpose = inverse) and
@@ -3517,7 +3539,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
     const bool active_exact = b2r_active_mode == ORIENT_MODE_AUTO_EXACT;
     const OrientAuto::Decision decision = OrientAuto::decide(
         off_deg, residual_deg, code == b2r_active_code && !active_exact, active_exact);
-    if (decision == OrientAuto::Decision::Keep) return;
+    if (decision == OrientAuto::Decision::Keep) return false;
 
     float R[9];
     uint8_t mode;
@@ -3531,7 +3553,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
         // Off-orthogonal mounting, or a rail steeper than 20 deg: the two are
         // indistinguishable from gravity alone. Use the exact rotation;
         // guidance does not steer in it (#1785).
-        if (!orientMatrixFromNoseVector(n_board, R)) return;
+        if (!orientMatrixFromNoseVector(n_board, R)) return false;
         mode = ORIENT_MODE_AUTO_EXACT;
         ESP_LOGW(TAG, "[ORIENT] nose %.1f° from nearest board axis — using "
                       "exact rotation (off-orthogonal mount or steep rail?)",
@@ -3550,6 +3572,7 @@ static void handleOrientationEstimate(const float up_rocket[3])
         FrameRestart::frameChanged(frame_restart, millis());
         ESP_LOGI(TAG, "[ORIENT] EKF re-init scheduled after orientation change");
     }
+    return true;
 }
 
 // ==========================================================================
@@ -3860,6 +3883,28 @@ static void sendPadContextCal()
         static_assert(sizeof(rk) <= MAX_PAYLOAD, "PCX_CLOCK record fits one I2S frame payload");
         (void)enqueueI2STx(PAD_CONTEXT_MSG, reinterpret_cast<const uint8_t*>(&rk), sizeof(rk));
     }
+    // PCX_GNSS: which receiver and firmware flew (model + version string), read
+    // at bring-up and console-only before this.  gnssType()/gnssVersion() give
+    // GNSS_TYPE_NONE and an empty version when no receiver came up, which is
+    // itself worth the record.  It rides every flight log, where the app's
+    // live-over-BLE model field cannot: a dead link at download leaves that
+    // empty (the destroyed 65mm unit, 2026-11-21).  It does NOT tell an e5weak
+    // image from its base (see PadContextGnss) -- a provenance stamp, not image
+    // verification.
+    struct __attribute__((packed))
+    {
+        PadContextHeader h;
+        PadContextGnss   g;
+    } rgn = {};
+    rgn.h.time_us = r.h.time_us;
+    rgn.h.kind    = PCX_GNSS;
+    rgn.h.part    = 0;
+    rgn.h.parts   = 1;
+    rgn.g.gnss_type = sensor_collector_hw.gnssType();
+    sensor_collector_hw.gnssVersion(rgn.g.version, sizeof(rgn.g.version));
+    static_assert(sizeof(rgn) == sizeof(PadContextHeader) + sizeof(PadContextGnss), "PCX_GNSS record is packed");
+    static_assert(sizeof(rgn) <= MAX_PAYLOAD, "PCX_GNSS record fits one I2S frame payload");
+    (void)enqueueI2STx(PAD_CONTEXT_MSG, reinterpret_cast<const uint8_t*>(&rgn), sizeof(rgn));
 }
 
 // ==========================================================================
@@ -4326,6 +4371,12 @@ static RawNavDrain::State raw_nav_drain;
 // the receiver for its navigation blocks again (raw_nav_policy.h)
 static volatile bool raw_nav_on_pad = false;
 #endif
+#if TR_RAW_NAV_PX1105R
+// The PX1105R's ephemerides on their way to the pad context (PadEphRelay.h):
+// the GNSS task's. The filter's task reads its two counts for the console,
+// each at most a pass old.
+static gnss_raw::PadEphRelay raw_pad_eph;
+#endif
 // A degraded start (nav_start_policy.h, #1762 on every raw receiver), set by
 // the loop each pass: while it stands the GNSS task hands the filter none of
 // the receiver's epochs (the filter's 0 N 0 E is no place to build them at),
@@ -4445,6 +4496,9 @@ static inline void rawShadowPublishSeed(uint32_t time_us, bool on_pad)
     if (sensor_collector.getGNSSGeoidSeparation(sep)) s.lla[2] += sep;
 #endif
     s.time_us = time_us;
+    // the gyro offsets its bias is in terms of (gyroOffsetHandOff)
+    s.gyro_shift_n = gyro_shift_n;
+    for (int i = 0; i < 3; i++) s.gyro_shift_total[i] = gyro_shift_total[i];
     s.on_pad = on_pad ? 1 : 0;
     // the pad survey's reference, once the pad average's window spans 10 s
     uint32_t span_ms = 0;
@@ -4458,6 +4512,7 @@ static void rawShadowSetIono(const PadCalConfigData& cfg)
     gnss_raw::ShadowIono io;
     memcpy(io.raw, cfg.iono, sizeof(io.raw));
     io.gps_day = cfg.iono_gps_day;
+    io.from_rx = 0;
     raw_shadow_link.iono.write(io);
 }
 
@@ -4490,8 +4545,13 @@ static void rawIonoOffer(const gnss_raw::ShadowIono& io, bool from_rx, gnss_raw:
 #else
     if (!RawIonoRule::offer(raw_iono, io.raw, io.gps_day, from_rx)) return;
 #endif
-    st.setIono(io);
-    raw_iono_chosen.write(io);
+    // which source it came from travels with it, so the pad status can say
+    // (PCS_IONO_RX): the 0xD0's iono_gps_day names the stored set, which is
+    // not the one in use once the receiver's own has won
+    gnss_raw::ShadowIono use = io;
+    use.from_rx = from_rx ? 1 : 0;
+    st.setIono(use);
+    raw_iono_chosen.write(use);
 }
 #endif
 
@@ -4504,6 +4564,34 @@ static void rawIonoOffer(const gnss_raw::ShadowIono& io, bool from_rx, gnss_raw:
 // built epoch a slice a step. The ephemerides it decodes go on to the
 // filter's task for the pad context; the satellites that task finds jumped
 // come back here, for the epochs after.
+// The app's per-satellite records from a raw epoch (gnss_sat_from_raw.h):
+// one epoch a second while the rocket is on the ground, the L1 band's to
+// GNSS_SAT_MSG and the L5 band's to GNSS_SAT_L5_MSG, which the out computer
+// forwards to the app behind 0xD3 and 0xD4. Set by the loop each pass, as the
+// pad calibration's status decides (not INFLIGHT).
+static volatile bool raw_sat_on_ground = false;
+static gnss_sat_raw::Pacer raw_sat_pacer;          // the GNSS task's only
+static gnss_sat_raw::Scratch raw_sat_scratch;      // ~290 B, off its 4 KB stack
+static GNSSSatData raw_sat_record;                 // enqueueI2STx copies it: one serves both
+// The receiver has shown an L5-band signal this boot: from then on its L5
+// record goes every second, empty too, so the page's L5 bars drop with the
+// signals rather than freeze. Never set on a receiver that tracks L1 alone.
+static bool raw_sat_l5_seen = false;
+
+static void sendRawSatRecord(const gnss_raw::RawEpoch& ep, const gnss_raw::RawMeas* meas, int n_meas,
+                             const double* r)
+{
+    const uint32_t t_us = (uint32_t)micros();
+    gnss_sat_raw::build(ep, meas, n_meas, r, t_us, gnss_raw::kBandL1, raw_sat_scratch, raw_sat_record);
+    (void)enqueueI2STx(GNSS_SAT_MSG, (const uint8_t*)&raw_sat_record,
+                       gnssSatWireSize(raw_sat_record.num_blocks));
+    gnss_sat_raw::build(ep, meas, n_meas, r, t_us, gnss_raw::kBandL5, raw_sat_scratch, raw_sat_record);
+    if (raw_sat_record.num_svs > 0) raw_sat_l5_seen = true;
+    if (raw_sat_l5_seen)
+        (void)enqueueI2STx(GNSS_SAT_L5_MSG, (const uint8_t*)&raw_sat_record,
+                           gnssSatWireSize(raw_sat_record.num_blocks));
+}
+
 static void rawGnssMeasTask(void*)
 {
     gnss_raw::RawGnssMeasStage& st = *raw_meas;
@@ -4563,17 +4651,23 @@ static void rawGnssMeasTask(void*)
         // The PX1105R's ephemerides, decoded by its driver from the GPS,
         // Galileo and BeiDou subframes with their own week (SkyTraqNav.h):
         // into the stage's store as they come. Nothing to hold for a week, and
-        // nothing to ask for again (the subframes repeat every 30 s). None
-        // goes on to the filter's task, as on the mosaic-only image: the
-        // flight log's 0x95 holds the subframes themselves.
+        // nothing to ask for again (the subframes repeat every 30 s). Each
+        // satellite's then goes on to the filter's task for the pad context
+        // as the RTCM3 message of its system, which this receiver does not
+        // send (PadEphRelay.h): the flight log's 0x95 holds the subframes
+        // themselves, but a flight's worth of them completes no satellite's
+        // set (a 64 s log of 2026-12-13: 19 navigation frames), and its
+        // replay had no orbits.
         RAW_NAV_WHEN(RAW_IS_PX)
         {
             gps_eph_t e;
             while (sensor_collector.getGNSSEphemerisDecoded(e))
             {
-                (void)st.addEphemeris(e);
+                if (st.addEphemeris(e)) raw_pad_eph.note(e.sys, e.prn);
                 seen = true;
             }
+            // as the ring has room: a full one is a wait, not a drop
+            (void)raw_pad_eph.pump(st, raw_shadow_link.eph);
         }
 #endif
 #if !(TR_RAW_NAV_MOSAIC || TR_RAW_NAV_PX1105R) || TR_RAW_NAV_AUTO
@@ -4594,9 +4688,13 @@ static void rawGnssMeasTask(void*)
         while (sensor_collector.getGNSSRawEpoch(epoch))
         {
             seen = true;
+            // The app's per-satellite record: this epoch's, with the places
+            // of the satellites the stage builds a measurement for
+            const bool sat_due = raw_sat_pacer.due(millis(), raw_sat_on_ground);
             if (raw_gnss_held)
             {
                 raw_gnss_held_n++;   // a degraded start stands (#1762): none to the filter
+                if (sat_due) sendRawSatRecord(epoch.epoch, nullptr, 0, nullptr);
                 continue;
             }
 #if TR_RAW_NAV_MOSAIC
@@ -4616,12 +4714,22 @@ static void rawGnssMeasTask(void*)
             if (slot == nullptr)
             {
                 st.skip(epoch);               // the filter's task has not taken the two before
+                if (sat_due) sendRawSatRecord(epoch.epoch, nullptr, 0, nullptr);
                 continue;
             }
             gnss_raw::ShadowNav nav = {};
             uint32_t nseq = 0;
             if (!raw_shadow_link.nav.read(nav, nseq)) nav.running = 0;
-            if (st.offer(epoch, nav, *slot)) raw_built.publish();
+            if (st.offer(epoch, nav, *slot))
+            {
+                // before publish: the filter's task owns the slot after it
+                if (sat_due) sendRawSatRecord(epoch.epoch, slot->meas, slot->n, slot->r_approx);
+                raw_built.publish();
+            }
+            else if (sat_due)
+            {
+                sendRawSatRecord(epoch.epoch, nullptr, 0, nullptr);
+            }
         }
         if (seen) raw_shadow_link.meas.write(st.stats());
 #if TR_RAW_NAV_MOSAIC
@@ -4717,6 +4825,7 @@ static __attribute__((noinline)) bool rawPairsStart(const gnss_raw::GnssReceiver
         pc.cn0_min_l5[k] = rx.sig_l5[k].cn0_min_rr;
     }
     pc.max_diff_mps = rx.rr_pair_max_diff_mps;
+    pc.l1_decides = rx.rr_pair_l1_decides;
     if (!sensor_collector.setGNSSRawDopplerPairing(pc))
     {
         ESP_LOGW(TAG, "[RAWGNSS] Dopplers in pairs: the driver could not (no raw outputs or memory): off");
@@ -4841,6 +4950,11 @@ static void rawShadowTask(void*)
     gnss_raw::RawGnssShadow& sh = *raw_shadow;
     sh.setClock(&rawShadowClock);
     uint32_t seed_seq = 0, iono_seq = 0, meas_seq = 0;
+    uint32_t gshift_seq = 0;                 // ShadowLink::gyro_shift: the last change read,
+    gnss_raw::ShadowGyroShift gshift = {};   //   given to the filter before the first tick it holds for
+    bool gshift_due = false;
+    uint8_t last_imu_flags = 0;              // the last tick's ShadowImu flags (in flight or not)
+    int64_t nav_status_us = 0;               // the last RAW_NAV_STATUS_MSG sent
     gnss_raw::ShadowSeed seed = {};
     bool have_seed = false;
     int64_t win_t0 = esp_timer_get_time();
@@ -4875,6 +4989,11 @@ static void rawShadowTask(void*)
             seed = s;
             have_seed = true;
             sh.onSeed(s);
+        }
+        if (raw_shadow_link.gyro_shift.read(gshift, seq) && seq != gshift_seq)
+        {
+            gshift_seq = seq;
+            gshift_due = true;
         }
         gnss_raw::ShadowIono io;
 #if TR_RAW_NAV_MOSAIC || TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R
@@ -4932,7 +5051,14 @@ static void rawShadowTask(void*)
         gnss_raw::ShadowImu imu;
         for (int k = 0; k < 32 && raw_shadow_link.imu.pop(imu); k++)
         {
+            // a pad calibration's gyro offsets, from the first tick that has them
+            if (gshift_due && (int32_t)(imu.time_us - gshift.time_us) >= 0)
+            {
+                gshift_due = false;
+                sh.gyroOffsets(gshift.n, gshift.total);
+            }
             sh.onImu(imu, gnss_raw::RawGnssShadow::unwrap32(imu.time_us, esp_timer_get_time()));
+            last_imu_flags = imu.flags;
 #if TR_RAW_GNSS_PRIMARY
             // the navigation state for the flight loop (RawNavAdapter::refresh)
             // after every step, not once a batch: a batch can hold several
@@ -4956,6 +5082,20 @@ static void rawShadowTask(void*)
             {
                 if (enqueueI2STx(RAW_GNSS_ATT_MSG, (const uint8_t*)&att, sizeof(att))) recs++;
                 else raw_rec_drops.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        {
+            // The GNSS page's Navigation Filter section: what GNSS does to the
+            // filter's state, once a second on the ground (RawNavStatusData),
+            // running or not (its flags say which)
+            const int64_t now_us = esp_timer_get_time();
+            if (!(last_imu_flags & gnss_raw::kShadowInFlight) && now_us - nav_status_us >= 1000000)
+            {
+                nav_status_us = now_us;
+                RawNavStatusData ns;
+                sh.navStatus(ns);
+                if (!enqueueI2STx(RAW_NAV_STATUS_MSG, (const uint8_t*)&ns, sizeof(ns)))
+                    raw_rec_drops.fetch_add(1, std::memory_order_relaxed);
             }
         }
 #if TR_RAW_NAV_P4
@@ -5337,7 +5477,8 @@ static void rawShadowTask(void*)
                 sh.navState(nv);
                 ESP_LOGI(TAG, "[RAWGNSS] PX1105R: gnss_aided %u, baro_aided %u | fused %.1f Hz (%lu ms grid), cap %d "
                               "sats | epochs %lu seen: %lu untimed, %lu off the grid, %lu queue drops, %lu sats "
-                              "capped out | receiver: %lu 0xE5 decoded, %lu handed over (%lu untimed), %lu empty, "
+                              "capped out | L5 band: %lu cells, %lu held for a slip, row budget %d (%lu rows filled, "
+                              "%lu left out) | receiver: %lu 0xE5 decoded, %lu handed over (%lu untimed), %lu empty, "
                               "%lu cells slipped | tracked %d, "
                               "%d without an ephemeris | eph %d sats, %u of %u store entries | decoded GPS %lu, "
                               "GAL %lu, BDS %lu (queue drops %lu, %lu, %lu), %lu subframes refused, %lu ionospheres | "
@@ -5351,6 +5492,8 @@ static void rawShadowTask(void*)
                          rs.period_ms ? 1000.0 / (double)rs.period_ms : 0.0, (unsigned long)rs.period_ms,
                          sh.config().sat_cap, (unsigned long)mst.epochs, (unsigned long)mst.untimed,
                          (unsigned long)rs.decimated, (unsigned long)rs.dropped, (unsigned long)mst.capped_out,
+                         (unsigned long)rs.l5_cells, (unsigned long)rs.l5_held, sh.config().row_cap,
+                         (unsigned long)mst.l5_rows, (unsigned long)mst.l5_left_out,
                          (unsigned long)rs.epochs, (unsigned long)rs.published, (unsigned long)rs.untimed,
                          (unsigned long)rs.empty, (unsigned long)rs.slips,
                          mst.tracked, mst.tracked_no_eph, mst.eph_sats,
@@ -5376,6 +5519,16 @@ static void rawShadowTask(void*)
                          (unsigned long)st.dv_latch_releases, (unsigned long)st.dv_held_rr,
                          sh.running() ? (double)sh.filter().hdgObsScale() : 1.0, (double)st.rot_max_sigma_mps,
                          (unsigned)(raw_flight_task ? uxTaskGetStackHighWaterMark(raw_flight_task) : 0));
+                // What a replay of this flight's log will place its satellites
+                // by: the ephemerides held for the pad context, one a
+                // satellite, which the GNSS task encodes from the driver's
+                // (PadEphRelay.h). About as many as "eph ... sats" above once
+                // each satellite's set has come round; none means the log
+                // will need a broadcast file to replay.
+                ESP_LOGI(TAG, "[RAWGNSS] PX1105R pad context: %d ephemerides held for the flight log (%lu handed "
+                              "on, %lu not encodable)",
+                         sh.ephemerisFrames().count(), (unsigned long)raw_pad_eph.sent(),
+                         (unsigned long)raw_pad_eph.refused());
                 }
 #endif
                 if (raw_pairs_on) rawPairsConsole();
@@ -5667,7 +5820,22 @@ static void startRawShadow()
     // mosaic image's set on this receiver's profile, before the same bench
     // overrides below
     RAW_NAV_WHEN(RAW_IS_PX)
+#if defined(TR_BOARD_M2) && TR_BOARD_M2
+    // the Tinker-Beetle V3's: the same with an epoch's rows held to what its
+    // ESP32-S3 has time for, the L1 band's first
+    gnss_raw::applyBeetlePx100FlightProfile(rx);
+#else
     gnss_raw::applyPx1105rFlightProfile(rx);
+#endif
+#if TR_RAW_L5_PR
+    // and its L5-band codes fused as their own band's beside the L1 band's
+    // (config.h; on with TR_RAW_L5, unmeasured on this receiver)
+    RAW_NAV_WHEN(RAW_IS_PX)
+    {
+        gnss_raw::enableL5Ranges(rx.sig_l5);
+        ESP_LOGI(TAG, "[RAWGNSS] PX1105R: the L5 band's codes fused as their own band's (TR_RAW_L5_PR)");
+    }
+#endif
 #endif
 #if !(TR_RAW_NAV_MOSAIC || TR_RAW_NAV_PX1105R) || TR_RAW_NAV_AUTO
     RAW_NAV_WHEN(RAW_IS_SDR)
@@ -5678,6 +5846,13 @@ static void startRawShadow()
     // the means off (each fused epoch's own Dopplers), the other bench
     // overrides below as on the mosaic's
     gnss_raw::applySdrFlightProfile(rx);
+#if TR_RAW_SDR_L5_PR
+    // and its L5-band codes fused as their own band's (config.h; on with
+    // TR_RAW_SDR_L5): the stage's L5CodeBias takes the board's delay between
+    // its bands off each
+    gnss_raw::enableL5Ranges(rx.sig_l5);
+    ESP_LOGI(TAG, "[RAWGNSS] gnss-sdr-dev: the L5 band's codes fused as their own band's (TR_RAW_SDR_L5_PR)");
+#endif
 #if TR_RAW_NAV_RIG_REPLAY
     // The rig replay: its clock is set from the board's epochs as the line
     // placed them (TR_Sensor_Collector_Sim replayNoteEpoch), so the replayed
@@ -5707,6 +5882,32 @@ static void startRawShadow()
     static_assert(TR_BENCH_RAW_SAT_CAP >= 0 && TR_BENCH_RAW_SAT_CAP <= 48, "TR_BENCH_RAW_SAT_CAP is 0-48");
     rx.sat_cap = TR_BENCH_RAW_SAT_CAP;
     ESP_LOGW(TAG, "[RAWGNSS] BENCH: at most %d satellites an epoch (TR_BENCH_RAW_SAT_CAP)", rx.sat_cap);
+#endif
+#ifdef TR_BENCH_RAW_ROW_CAP
+    // bench (the CPU ladder, P1): the row budget (RawGnssMeasStage.h: the
+    // cap's satellites by their L1-band rows, then L5-band rows up to this
+    // many in all; 0: none, a satellite brings both its bands)
+    static_assert(TR_BENCH_RAW_ROW_CAP >= 0 && TR_BENCH_RAW_ROW_CAP <= 48, "TR_BENCH_RAW_ROW_CAP is 0-48");
+    rx.row_cap = TR_BENCH_RAW_ROW_CAP;
+#endif
+#if defined(TR_BENCH_RAW_ROW_CAP) || defined(TR_BENCH_RAW_SAT_CAP)
+    // the two together, so the lines below say what is built: a budget needs
+    // a satellite cap, and the L1 band's picks alone come to that many rows
+    if (rx.row_cap > 0 && rx.sat_cap <= 0)
+    {
+        ESP_LOGE(TAG, "[RAWGNSS] BENCH: no satellite cap, so no row budget either (%d): every satellite's every row",
+                 rx.row_cap);
+        rx.row_cap = 0;
+    }
+    else if (rx.row_cap > 0 && rx.row_cap < rx.sat_cap)
+    {
+        ESP_LOGE(TAG, "[RAWGNSS] BENCH: a row budget of %d is under the satellite cap: %d rows, the cap's",
+                 rx.row_cap, rx.sat_cap);
+        rx.row_cap = rx.sat_cap;
+    }
+    ESP_LOGW(TAG, "[RAWGNSS] BENCH: row budget %d an epoch, the L1 band's first (TR_BENCH_RAW_ROW_CAP; 0: none, a "
+                  "satellite brings both its bands)",
+             rx.row_cap);
 #endif
 #ifdef TR_BENCH_RAW_BUILD_LITE
     // bench: the cheaper epoch build (RawMeasBuilder.h, lite) on (1, the
@@ -5753,7 +5954,11 @@ static void startRawShadow()
 #else
     [[maybe_unused]] const char* cap_pad = "at the floor from PRELAUNCH";
 #endif
-    if (rx.sat_cap > 0 && rx.sat_cap_max > rx.sat_cap)
+    if (rx.sat_cap > 0 && rx.row_cap > 0)
+        ESP_LOGE(TAG, "[RAWGNSS] BENCH: a row budget (%d) holds the cap at %d: TR_BENCH_RAW_CAP_MAX does nothing "
+                      "(TR_BENCH_RAW_ROW_CAP=0 takes the budget off)",
+                 rx.row_cap, rx.sat_cap);
+    else if (rx.sat_cap > 0 && rx.sat_cap_max > rx.sat_cap)
         ESP_LOGW(TAG, "[RAWGNSS] BENCH: the satellite cap follows the filter's slack, %d to %d an epoch "
                       "(TR_BENCH_RAW_CAP_MAX), %s",
                  rx.sat_cap, rx.sat_cap_max, cap_pad);
@@ -5805,12 +6010,20 @@ static void startRawShadow()
     raw_means.period_ms = (uint32_t)llround(rx.raw_epoch_period_s * 1000.0);
     raw_means.max_step_mps = rx.rr_pair_max_diff_mps;
     for (int k = 0; k < GNSS_SYS_COUNT; ++k)
+    {
         raw_means.cn0_min[k] = rx.sig[k].cn0_min_rr;
-    sensor_collector.setGNSSRawEpochConfig((uint32_t)llround(rx.fuse_epoch_period_s * 1000.0), raw_means);
-    ESP_LOGI(TAG, "[RAWGNSS] gnss-sdr-dev: epochs fused every %.0f ms of its %.0f ms ones; Dopplers %s",
+        raw_means.cn0_min_l5[k] = rx.sig_l5[k].cn0_min_rr;
+    }
+    // and its L5-band cells' Dopplers beside the L1 band's where the build
+    // asks (TR_RAW_SDR_L5, config.h; off: their C/N0 alone, for the GNSS page)
+    sensor_collector.setGNSSRawEpochConfig((uint32_t)llround(rx.fuse_epoch_period_s * 1000.0), raw_means,
+                                           TR_RAW_SDR_L5 != 0);
+    ESP_LOGI(TAG, "[RAWGNSS] gnss-sdr-dev: epochs fused every %.0f ms of its %.0f ms ones; Dopplers %s; the L5 "
+                  "band's Dopplers %s",
              rx.fuse_epoch_period_s * 1000.0, rx.raw_epoch_period_s * 1000.0,
              raw_means.n >= 2 ? "the means of the board's epochs since the last fused one (SdrRawEpoch.h)"
-                              : "each fused epoch's own (the means off)");
+                              : "each fused epoch's own (the means off)",
+             TR_RAW_SDR_L5 ? "fused too (TR_RAW_SDR_L5)" : "not taken");
     }
 #endif
 #endif
@@ -5922,7 +6135,7 @@ static void startRawShadow()
              cfg.roll.cen_on ? "on" : "off", cfg.roll.tc_on ? "on" : "off");
 #endif
 #if defined(TR_BENCH_RAW_BUILD_LITE) || defined(TR_BENCH_RAW_SHARE_LOS) || defined(TR_BENCH_RAW_DOP_AVG) || \
-    defined(TR_BENCH_RAW_SAT_CAP) || defined(TR_BENCH_RAW_CAP_MAX)
+    defined(TR_BENCH_RAW_SAT_CAP) || defined(TR_BENCH_RAW_ROW_CAP) || defined(TR_BENCH_RAW_CAP_MAX)
     const char* epochs_by = "BENCH defines, see the BENCH lines";
 #else
     const char* epochs_by = "the flight profile";
@@ -5933,10 +6146,14 @@ static void startRawShadow()
     // the stage builds every epoch here, external_build below)
     gnss_raw::CapGovernor::Config cap_gov;
     cap_gov.floor = cfg.sat_cap;
-    cap_gov.ceiling = cfg.sat_cap_max;
-    char cap_txt[96];
+    cap_gov.ceiling = cfg.row_cap > 0 ? 0 : cfg.sat_cap_max;   // as RawGnssShadow::capGovConfig
+    char cap_txt[112];
     if (cfg.sat_cap <= 0)
         snprintf(cap_txt, sizeof(cap_txt), "every satellite (no cap)");
+    else if (cfg.row_cap > 0)
+        snprintf(cap_txt, sizeof(cap_txt),
+                 "at most %d satellites by their L1-band rows, then L5-band rows up to %d in all", cfg.sat_cap,
+                 cfg.row_cap);
     else if (gnss_raw::CapGovernor(cap_gov).on())
         snprintf(cap_txt, sizeof(cap_txt),
                  "at most %d satellites, up to %d while the filter keeps up (the cap governed)", cfg.sat_cap,
@@ -6008,7 +6225,12 @@ static void startRawShadow()
 #endif
 #if (!TR_RAW_MULTIBAND && !TR_RAW_NAV_SDR) || TR_RAW_NAV_AUTO
     RAW_NAV_WHEN(RAW_IS_PX)
+#if TR_RAW_NAV_PX1105R && defined(TR_RAW_L5) && TR_RAW_L5
+    ESP_LOGI(TAG, "[RAWGNSS] bands: L1 and L5, each Doppler fused as its own (TR_RAW_L5); the L5 band's codes %s",
+             TR_RAW_L5_PR ? "fused as their own band's too (TR_RAW_L5_PR)" : "only where the L1 band's is lost");
+#else
     ESP_LOGI(TAG, "[RAWGNSS] bands combined: off, the L1 band's Dopplers alone (TR_RAW_MULTIBAND=0)");
+#endif
 #endif
 #ifdef TR_BENCH_BOOST_SCREEN_G
     // bench (the CPU ladder, P1): the boost screen's threshold, g -- 0 screens
@@ -6217,6 +6439,12 @@ static void startRawShadow()
     // 100 ms of GPS time, or the bench's), from the GNSS task's first
     RAW_NAV_WHEN(!RAW_IS_SDR)
     sensor_collector.setGNSSRawEpochPeriodMs((uint32_t)llround(rx.fuse_epoch_period_s * 1000.0));
+#endif
+#if TR_RAW_NAV_PX1105R
+    // an L5-band cell flagged as slipped gives nothing that epoch, where the
+    // profile says so (the Tinker-Beetle's alone)
+    RAW_NAV_WHEN(RAW_IS_PX)
+    sensor_collector.setGNSSL5SlipHold(rx.l5_slip_hold);
 #endif
 #if TR_RAW_NAV_PX1105R && TR_RAW_GNSS_PRIMARY
     // the roll through the rail's turn counter: the L5 band's carriers with
@@ -6660,6 +6888,66 @@ static inline bool padAverageLla(uint32_t now_ms, double lla[3], float* scatter_
     return PadAvg::lla(pad_avg, now_ms, lla, scatter_m, span_ms);
 }
 
+// A pad calibration committed and the gyro's zero-rate offsets moved by d_lsb
+// (the new less the old, sensor counts): every sample from now on reads that
+// much lower, under filters that are running.  Left alone they take the step
+// for a rate and learn it as bias only slowly: replayed, a step of one count
+// (0.14 deg/s) 30 s before launch was two-thirds still there at launch in
+// GpsInsEKF (Journey 75 and GTV Blue, 2026-12), and after 60 s the raw filter
+// had turned 2.7 deg on a still bench (a V10's PX100, 2026-12-14) with three
+// quarters of it left about the nose.  So the filters are told: each takes
+// the step off its gyro bias, and the rate it works with does not change.
+//   - GpsInsEKF: now (shiftGyroBias).
+//   - The raw-GNSS filter, on core 0: at the first tick of the new offsets
+//     (ShadowLink::gyro_shift, read by its task), and every seed carries the
+//     offsets its bias is in terms of, so a filter started from an older seed
+//     takes the step too and one started from a newer seed does not take it
+//     twice.  Where it is the navigation filter, RawNavAdapter covers the
+//     states it published before that tick.
+// The step in the filters' frame is the counts through the sample's own
+// conversion (the scale, the sensor's Z rotation, the board-to-rocket frame),
+// then FLU to FRD.  The pass's tick has gone out already (the EKF section
+// runs before the calibration's), so the new offsets hold from the next one.
+// The samples the poll task had read before the offsets changed reach the
+// filters in the next tick's mean: milliseconds of 0.14 deg/s.
+// The start's 16-sample gyro ring is not touched: it fills only while no
+// filter runs, a pass a sample, and a start within 16 passes of a commit
+// sets a bias the filter still holds at its starting 1 deg/s of doubt.
+// InertialVertical takes its bias anew from every 250 ms at rest.
+static void gyroOffsetHandOff(const int16_t d_lsb[3])
+{
+    if (d_lsb[0] == 0 && d_lsb[1] == 0 && d_lsb[2] == 0) return;
+    ISM6HG256Data raw = {};
+    raw.gyro_raw.x = d_lsb[0];
+    raw.gyro_raw.y = d_lsb[1];
+    raw.gyro_raw.z = d_lsb[2];
+    ISM6HG256DataSI si = {};
+    sensor_converter.convertISM6HG256Data(raw, si);   // only its gyro is read: deg/s, rocket frame FLU
+    static constexpr float kDeg2Rad = (float)(M_PI / 180.0);
+    const float d[3] = { (float)si.gyro_x * kDeg2Rad,
+                        -(float)si.gyro_y * kDeg2Rad,
+                        -(float)si.gyro_z * kDeg2Rad};
+    const uint32_t from_us = (uint32_t)ism6_latest_si.time_us + 1U;
+    gyro_shift_n++;
+    for (int i = 0; i < 3; i++) gyro_shift_total[i] += d[i];
+#if TR_RAW_NAV_AUTO || TR_RAW_GNSS_PRIMARY
+    ekf.shiftGyroBias(d, from_us);
+#else
+    ekf.shiftGyroBias(d);
+#endif
+#if TR_RAW_GNSS_SHADOW
+    gnss_raw::ShadowGyroShift gs = {};
+    gs.n = gyro_shift_n;
+    gs.time_us = from_us;
+    for (int i = 0; i < 3; i++) gs.total[i] = gyro_shift_total[i];
+    raw_shadow_link.gyro_shift.write(gs);
+#endif
+    ESP_LOGI(TAG, "[CAL] Gyro offsets moved by %d, %d, %d counts: the filters' gyro bias moved with them "
+                  "(%.3f, %.3f, %.3f deg/s, body FRD)",
+             (int)d_lsb[0], (int)d_lsb[1], (int)d_lsb[2],
+             (double)(d[0] / kDeg2Rad), (double)(d[1] / kDeg2Rad), (double)(d[2] / kDeg2Rad));
+}
+
 enum class SensorCalStart : uint8_t { Started, Busy, Refused };
 
 // The gyro/accel window, for GYRO_CAL_CMD and the pad calibration alike.
@@ -6853,6 +7141,7 @@ static void publishPadCalStatus(uint32_t now_ms)
             d.flags |= PCS_IONO_AGE;
             d.iono_age_days = ps.iono_age_days;
         }
+        if (ps.iono_from_rx) d.flags |= PCS_IONO_RX;   // the age above is the receiver's set's, not the stored one's
         if (ps.running) d.pos_sigma_cm = u16((double)ps.pos_sigma_m * 100.0);
         if (ps.pad_mismatch) d.flags |= PCS_PAD_MISMATCH;
         if (ps.fix_suspect) d.flags |= PCS_FIX_SUSPECT;
@@ -9921,6 +10210,9 @@ static void setup_fc()
     // #1190: the EKF's shock gate settle window.  The saturation verdicts
     // themselves come from the drain window (kGyroRailLsb / kAccelRailLsb).
     ekf.setShockGateSettle(config::EKF_SHOCK_SETTLE_MS * 1000u);
+    // ...and the apogee vote's own IMU estimate holds its attitude as long
+    // (InertialVertical: a burst rails only some of its samples).
+    inertial_vert.setShockSettle(config::EKF_SHOCK_SETTLE_MS * 1000u);
     sensor_converter.configureMMC5983MARotationZ(config::MMC5983MA_ROT_Z_DEG);
     // #1312: the count scale of the IIS2MDC-named stream is the chip's, and
     // the chip is the collector's seam — IIS2MDC on V8, QMC5883P on the V10,
@@ -9932,6 +10224,18 @@ static void setup_fc()
     const float mag_rot_z_deg = config::magRotZDeg(mag_type == MAG_TYPE_QMC5883P);
     sensor_converter.configureIIS2MDCRotationZ(mag_rot_z_deg);
     sensor_converter.configureMagType(mag_type);
+#if defined(TR_BOARD_M2) && TR_BOARD_M2
+    if (!mag_calibrator.hasStorage())
+    {
+        const size_t bytes = sizeof(MagCalibratorCore::Samples);
+        void* m = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (m != nullptr)
+            mag_calibrator.setStorage(static_cast<MagCalibratorCore::Samples*>(m));
+        else   // not from internal RAM instead: the navigation filter's start needs that more
+            ESP_LOGE(TAG, "[MAGCAL] no PSRAM for the calibration's samples (%u B): no calibration this boot",
+                     (unsigned)bytes);
+    }
+#endif
     // An MMC5983MA board calibrates at the IIS2MDC's 0.15 µT counts
     // (mag_cal_mmc.h), the scale its MAG_TYPE_IIS2MDC stamp tells the apps.
     mag_calibrator.setCountScale(magCalOnMmc() ? (float)MAG_UT_PER_LSB_IIS2MDC
@@ -11435,6 +11739,9 @@ static void fcOtaHandleFinish()
         sendOtaRelayStatus(OTA_RELAY_VERIFYING, 0,
                            (uint32_t)fc_ota_receiver.bytesWritten());
         TR_OTA_Receiver::Error e = fc_ota_receiver.finish();
+        if (fc_ota_receiver.streamHashDisagreed())
+            ESP_LOGW(TAG, "OTA: the hash kept while receiving disagreed; the image read back "
+                          "from flash matches, so it is accepted");
         // #1154 item 13: a ring overflow is the CAUSE, and it would
         // otherwise surface as SizeMismatch — the symptom, which
         // sends whoever is debugging a stalled relay looking for a
@@ -12639,7 +12946,10 @@ static void loop_fc()
 
             // The apogee vote by sensor: every new sample, body FLU as the
             // filter's input (the high-g channel near the low-g rail), the
-            // gyro held through a railed window.
+            // attitude held from a gyro or high-g rail until the settle
+            // window after the last, as the filter's shock gate (#1190).  The
+            // pending flags are the filter's, so a rail just before an EKF
+            // tick holds this window and the next: inside the settle anyway.
             if (ism6_latest_si.time_us != inertial_vert_last_us)
             {
                 inertial_vert_last_us = ism6_latest_si.time_us;
@@ -12648,7 +12958,8 @@ static void loop_fc()
                 const float w_b[3] = {(float)ism6_latest_si.gyro_x,
                                       (float)ism6_latest_si.gyro_y,
                                       (float)ism6_latest_si.gyro_z};
-                inertial_vert.update(ism6_latest_si.time_us, f_b, w_b, ism6_gyro_rail_pending);
+                inertial_vert.update(ism6_latest_si.time_us, f_b, w_b, ism6_gyro_rail_pending,
+                                     ism6_accel_rail_pending);
                 // Delay until: the drag along the nose (+X), for the tilt forecast.
                 pyro_ascent_drag.update(ism6_latest_si.time_us, f_b[0]);
                 if (was == InertialVertical::State::Flying &&
@@ -12684,7 +12995,13 @@ static void loop_fc()
                     float up_rocket[3];
                     if (orient_estimator.takeEstimate(up_rocket))
                     {
-                        handleOrientationEstimate(up_rocket);
+                        // auto_pad_cal_policy.h: a still window in PRELAUNCH
+                        // counts toward the FC's own pad calibration, unless
+                        // it moved the frame (its "up" is the old frame's)
+                        if (handleOrientationEstimate(up_rocket))
+                            AutoPadCal::breakRun(auto_pad_cal);
+                        else if (rocket_state == PRELAUNCH)
+                            AutoPadCal::onWindow(auto_pad_cal, millis(), up_rocket);
                     }
                 }
             }
@@ -13417,6 +13734,10 @@ static void loop_fc()
                 // ends at apogee (canopy from here on). The filter cannot see
                 // that; this can.
                 ekf.setNoseFirstFlight(!post_apogee);
+                // The pad's rate update: on the rail a second's mean rate is the
+                // gyro's bias (TR_GpsInsEKF setOnPad).  The filter cannot see
+                // the rail; this can.
+                ekf.setOnPad(nav_start::onThePad(rocket_state));
                 // GnssAscentGate: from launch until the receiver qualifies after
                 // burnout, its altitude and vertical velocity are not fused —
                 // its own filter lags or collapses in the vertical under boost
@@ -13949,9 +14270,22 @@ static void loop_fc()
             // synthetic sensor stream — which, unlike the real path, is re-stamped
             // with micros() at drain time, so a loop stall shows up as a timestamp
             // gap across ISM6/BMP/NonSensor together. The version can't change on a
-            // bench sim and the OC already cached it from the pre-sim READY/
-            // PRELAUNCH pushes, so there is nothing to relay mid-sim.
-            if (!fc_ota_data_mode && !sensor_collector.isSimActive() &&
+            // bench sim, so there is nothing to relay mid-sim once the OC has it.
+            //
+            // But a sim still gets the first push after boot, and one more when
+            // what it says changes (the image confirming itself, fourth field).
+            // A bench image with a built-in replay flight starts its sim in
+            // setup(), before the first poll, so skipping every push left the OC
+            // with no FC version at all: the app read "unknown" before and after
+            // an update and called a good update a rollback (2026-12-19). One
+            // transaction is one gap in the sim's stream, not one every 2 s. A
+            // push that fails tries again on the usual ~2 s throttle.
+            static bool fc_id_pushed = false;            // one has gone out since boot
+            static bool fc_id_pushed_confirmed = false;  // its fourth field
+            const bool fc_id_news = !fc_id_pushed ||
+                                    fc_id_pushed_confirmed != fc_ota_confirmed;
+            if (!fc_ota_data_mode &&
+                (!sensor_collector.isSimActive() || fc_id_news) &&
                 !resync_just_sent)   // #1120 item 1: silence means silence
             {
                 static uint32_t fc_id_throttle = 1000;  // fire on first poll, then ~2 s
@@ -13976,9 +14310,13 @@ static void loop_fc()
                         v, provisioned_board_rev, id_payload, sizeof(id_payload),
                         gnssTypeName(sensor_collector_hw.gnssType()),
                         fc_ota_confirmed ? '1' : '0');
-                    (void)i2c_interface.sendMessage(
-                        FC_IDENTITY, reinterpret_cast<const uint8_t*>(id_payload),
-                        id_len, 10);
+                    if (i2c_interface.sendMessage(
+                            FC_IDENTITY, reinterpret_cast<const uint8_t*>(id_payload),
+                            id_len, 10) == ESP_OK)
+                    {
+                        fc_id_pushed = true;
+                        fc_id_pushed_confirmed = fc_ota_confirmed;
+                    }
                 }
             }
 
@@ -14478,6 +14816,10 @@ static void loop_fc()
                 {
                     ESP_LOGW(TAG, "[MAGCAL] start refused: state=%u (INFLIGHT and LANDED "
                                   "are not calibration states)", (unsigned)rocket_state);
+                }
+                else if (!mag_calibrator.hasStorage())
+                {
+                    ESP_LOGE(TAG, "[MAGCAL] start refused: no memory for its samples this boot");
                 }
                 else
                 {
@@ -16367,6 +16709,44 @@ static void loop_fc()
         // flight task sat inside the calibrator for the whole window: a motor
         // lit during an on-pad cal was a boost nobody sampled — no launch
         // detect, no INFLIGHT, no deployment.
+        //
+        // The FC opens the same window by itself (auto_pad_cal_policy.h):
+        // in PRELAUNCH, once the pad orientation estimator's still windows
+        // have come in a row with pad "up" within 20 deg of the nose.  No
+        // operator is holding the rocket still for that one, so it is
+        // cancelled as soon as that run of windows breaks.  Not in a sim, a
+        // replay or a ground test, whose samples are not a rocket at rest.
+        {
+            const uint32_t apc_now_ms = millis();
+            const bool apc_eligible = config::AUTO_PAD_CAL
+                && rocket_state == PRELAUNCH && !ground_test_active
+                && !sensor_collector.isSimActive() && !sensor_collector.isReplay()
+                && !sim_flight_latched;
+            if (!apc_eligible) AutoPadCal::breakRun(auto_pad_cal);
+            if (!AutoPadCal::holds(auto_pad_cal, apc_now_ms, apc_eligible))
+            {
+                if (sensor_collector.calibrationInProgress())
+                {
+                    sensor_collector.cancelCalibration();
+                    ESP_LOGW(TAG, "[CAL] Automatic pad calibration CANCELLED: the rocket did not stay "
+                                  "still and near vertical in PRELAUNCH — previous calibration kept");
+                    publishSensorCalFromNVS();
+                    padCalNoteEnd(PAD_CAL_REFUSED);
+                }
+                AutoPadCal::closed(auto_pad_cal, apc_now_ms, false);
+            }
+            else if (AutoPadCal::due(auto_pad_cal, apc_now_ms, apc_eligible,
+                                     sensor_collector.calibrationInProgress()))
+            {
+                ESP_LOGI(TAG, "[CAL] Still and near vertical in PRELAUNCH (%u windows): opening the "
+                              "pad calibration (attempt %u of %u)",
+                         (unsigned)auto_pad_cal.windows, (unsigned)auto_pad_cal.attempts + 1U,
+                         (unsigned)AutoPadCal::kMaxAttempts);
+                const SensorCalStart apc_start = startSensorCal();
+                padCalNoteStart(apc_start);
+                AutoPadCal::opened(auto_pad_cal, apc_start == SensorCalStart::Started, apc_now_ms);
+            }
+        }
         if (sensor_collector.calibrationInProgress())
         {
             const char* cal_cancel =
@@ -16378,12 +16758,23 @@ static void loop_fc()
                          cal_cancel);
                 publishSensorCalFromNVS();
                 padCalNoteEnd(PAD_CAL_REFUSED);
+                AutoPadCal::closed(auto_pad_cal, millis(), false);
             }
             else
             {
+                // the gyro's offsets before this pass's answer (gyroOffsetHandOff)
+                const int16_t gyro_cal_was[3] = {sensor_collector_hw.gyro_cal_x,
+                                                 sensor_collector_hw.gyro_cal_y,
+                                                 sensor_collector_hw.gyro_cal_z};
                 switch (sensor_collector.pollCalibration())
                 {
                     case SensorCalPoll::Committed:
+                    {
+                        const int16_t gyro_cal_moved[3] = {
+                            (int16_t)(sensor_collector_hw.gyro_cal_x - gyro_cal_was[0]),
+                            (int16_t)(sensor_collector_hw.gyro_cal_y - gyro_cal_was[1]),
+                            (int16_t)(sensor_collector_hw.gyro_cal_z - gyro_cal_was[2])};
+                        gyroOffsetHandOff(gyro_cal_moved);
                         sensor_converter.setHighGBias(sensor_collector.hg_bias_x,
                                                       sensor_collector.hg_bias_y,
                                                       sensor_collector.hg_bias_z);
@@ -16404,7 +16795,9 @@ static void loop_fc()
                         ESP_LOGI(TAG, "[CAL] Sensor calibration complete (saved to NVS)");
                         publishSensorCalFromNVS();
                         padCalNoteEnd(PAD_CAL_DONE);
+                        AutoPadCal::closed(auto_pad_cal, millis(), true);   // the boot's calibration, whoever opened it
                         break;
+                    }
                     case SensorCalPoll::Rejected:
                         // The previous offsets are untouched, so the
                         // converter, the OC payload and NVS already hold what
@@ -16416,6 +16809,7 @@ static void loop_fc()
                                       "(the SENSORS log above says why)");
                         publishSensorCalFromNVS();
                         padCalNoteEnd(PAD_CAL_REJECTED);
+                        AutoPadCal::closed(auto_pad_cal, millis(), false);
                         break;
                     default:
                         break;   // Running: nothing to do this pass
@@ -18371,6 +18765,11 @@ static void loop_fc()
 
         TR_LP_LAP(STATE);
 
+#if TR_RAW_GNSS_SHADOW
+        // The app's per-satellite record from the raw epochs: on the ground
+        // only, as the pad calibration's status (publishPadCalStatus)
+        raw_sat_on_ground = (rocket_state != INFLIGHT);
+#endif
 #if TR_RAW_NAV_MOSAIC
         // The receiver's navigation blocks again (raw_nav_policy.h): the GNSS
         // task asks on the pad while a tracked satellite has no ephemeris;
@@ -18904,6 +19303,13 @@ static void loop_fc()
                                                             gnss_sat_track.now(esp_timer_get_time()));
                     fc_status.gnss_tracked = gnssTrackSats(track);
                     fc_status.gnss_cn0_max = gnssTrackCn0(track);
+                }
+                {
+                    // v6: the barometer's restarts since boot (baro_restart_policy.h), log-only
+                    const SensorCollector::BaroRestartStats br = sensor_collector_hw.getBaroRestartStats();
+                    fc_status.baro_restarts    = (uint16_t)(br.restarts    > 0xFFFFu ? 0xFFFFu : br.restarts);
+                    fc_status.baro_restarts_ok = (uint16_t)(br.restarts_ok > 0xFFFFu ? 0xFFFFu : br.restarts_ok);
+                    fc_status.baro_chip_id     = br.chip_id;
                 }
                 uint8_t fc_status_buf[sizeof(FcStatusData)];
                 memcpy(fc_status_buf, &fc_status, sizeof(fc_status_buf));

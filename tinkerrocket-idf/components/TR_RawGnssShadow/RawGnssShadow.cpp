@@ -77,6 +77,7 @@ RawGnssMeasStage::Config RawGnssShadow::stageConfig(const Config& c)
     s.default_week = c.default_week;
     s.iono_max_age_days = c.iono_max_age_days;
     s.sat_cap = c.sat_cap;  // the profile's cap (the mosaic's 16; the LC86G's 0, none)
+    s.row_cap = c.row_cap;  // and its row budget (the Beetle V3's; 0, none, elsewhere)
     return s;
 }
 
@@ -85,12 +86,13 @@ RawGnssShadow::RawGnssShadow() : RawGnssShadow(Config()) {}
 // The cap governor's settings from the shadow's: between the stage's cap and
 // sat_cap_max, its hard age the at-once point, a gap 1.5 of the builder's
 // epoch period (the fused grid's), its thresholds its own defaults. Off
-// without external_build: only the GNSS task's stage caps an epoch.
+// without external_build: only the GNSS task's stage caps an epoch. Off with
+// a row budget too (row_cap): that one is the rows the core has time for.
 CapGovernor::Config RawGnssShadow::capGovConfig(const Config& c)
 {
     CapGovernor::Config g;
     g.floor = c.sat_cap;
-    g.ceiling = c.external_build ? c.sat_cap_max : 0;
+    g.ceiling = c.external_build && c.row_cap <= 0 ? c.sat_cap_max : 0;
     g.hard_age_s = c.epoch_job_max_s;
     if (c.meas.epoch_period_s > 0.0)
         g.gap_s = 1.5 * c.meas.epoch_period_s;
@@ -259,6 +261,46 @@ void RawGnssShadow::applyMag(double t, const float acc[3])
         mag_fused_run_++;
         last_mag_fused_t_ = t;
     }
+}
+
+void RawGnssShadow::navStatus(RawNavStatusData& out) const
+{
+    std::memset(&out, 0, sizeof(out));
+    if (!running_)
+    {
+        out.pr_resid_cm = RNS_NO_RESID;
+        out.rr_resid_mmps = RNS_NO_RESID;
+        return;
+    }
+    const double t = ekf_.time();
+    out.time_us = static_cast<uint32_t>(static_cast<int64_t>(std::llround(t * 1.0e6)));
+    out.flags = static_cast<uint8_t>(RNS_RUNNING | (t - last_aided_t_ <= 2.0 ? RNS_AIDED : 0)
+                                     | (headingUnset() ? RNS_HDG_UNSET : 0));
+    const RawGnssStats& rs = st_.last;          // the Dopplers: the last epoch's
+    const RawGnssStats& cs = last_code_;        // the ranges: the last epoch that took any
+    auto u8 = [](int x) { return static_cast<uint8_t>(x < 0 ? 0 : (x > 255 ? 255 : x)); };
+    out.used_pr = u8(cs.used_pr);
+    out.rejected_pr = u8(cs.rejected_pr);
+    out.used_rr = u8(rs.used_rr);
+    out.rejected_rr = u8(rs.rejected_rr);
+    double p2 = 0.0, v2 = 0.0;
+    for (int i = 0; i < 3; ++i)
+    {
+        const double sp = ekf_.sigma(RawGnssEKF<float>::kPos + i), sv = ekf_.sigma(RawGnssEKF<float>::kVel + i);
+        p2 += sp * sp;
+        v2 += sv * sv;
+    }
+    // RNS_NO_RESID is the fields' "none": a value saturates one below it
+    auto u16 = [](double x) {
+        return static_cast<uint16_t>(!(x > 0.0) ? 0 : (x >= 65534.0 ? 65534 : std::lround(x)));
+    };
+    out.pos_sigma_cm = u16(std::sqrt(p2) * 100.0);
+    out.vel_sigma_mmps = u16(std::sqrt(v2) * 1000.0);
+    float att_sig[3];
+    ekf_.attSigmaNed(att_sig);
+    out.hdg_sigma_cdeg = u16(static_cast<double>(att_sig[2]) * kRad2Deg * 100.0);
+    out.pr_resid_cm = cs.used_pr > 0 ? u16(std::sqrt(cs.pr_y2 / cs.used_pr) * 100.0) : RNS_NO_RESID;
+    out.rr_resid_mmps = rs.used_rr > 0 ? u16(std::sqrt(rs.rr_y2 / rs.used_rr) * 1000.0) : RNS_NO_RESID;
 }
 
 void RawGnssShadow::navState(ShadowNav& out) const
@@ -489,7 +531,8 @@ void RawGnssShadow::onSeed(const ShadowSeed& s)
 
 void RawGnssShadow::onEphemeris(const uint8_t* payload, size_t len)
 {
-    eph_frames_.add(payload, len);           // as sent, for the pad context
+    // as sent (the PX1105R's: as the GNSS task encoded it), for the pad context
+    eph_frames_.add(payload, len);
     if (cfg_.external_build)
         return;                              // the GNSS task's stage decodes it
     (void)stage_.onEphemeris(payload, len);
@@ -528,6 +571,7 @@ void RawGnssShadow::padStatus(ShadowPadStatus& out) const
     int age = 0;
     out.iono_age_known = ionoAgeDays(age) ? 1 : 0;
     out.iono_age_days = static_cast<int16_t>(age < -32767 ? -32767 : (age > 32767 ? 32767 : age));
+    out.iono_from_rx = (have_iono_ && iono_in_.from_rx != 0) ? 1 : 0;
     out.corr_rms_m = sv.rms_m;
     // the raw measurements put the pad far from the receiver's average
     out.pad_mismatch = (sv.corrected > 0 && !sv.pad_ok && sv.pad_offset_m > 0.0f) ? 1 : 0;
@@ -684,10 +728,44 @@ void RawGnssShadow::dropFront()
     npending_--;
 }
 
+void RawGnssShadow::gyroOffsets(uint32_t n, const float total[3])
+{
+    gyro_n_now_ = n;
+    for (int i = 0; i < 3; ++i)
+        gyro_total_now_[i] = total[i];
+}
+
+// The filter's gyro bias was just taken from the seed: in the seed's terms.
+void RawGnssShadow::gyroBiasFromSeed()
+{
+    gyro_n_ = seed_.gyro_shift_n;
+    for (int i = 0; i < 3; ++i)
+        gyro_total_[i] = seed_.gyro_shift_total[i];
+}
+
+// The ticks' offsets are later than the filter's bias: the difference comes
+// off it, and off the copies of it (the pad's, the heading fit's).
+void RawGnssShadow::gyroBiasCatchUp()
+{
+    if (!running_ || gyro_n_now_ <= gyro_n_)
+        return;
+    float d[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        d[i] = gyro_total_now_[i] - gyro_total_[i];
+        gyro_total_[i] = gyro_total_now_[i];
+        pad_wb_[i] -= d[i];
+    }
+    gyro_n_ = gyro_n_now_;
+    ekf_.shiftGyroBias(d);
+    fit_.shiftGyroBias(d);
+}
+
 void RawGnssShadow::onImu(const ShadowImu& s, int64_t time64_us)
 {
     st_.imu++;
     imu_flags_ = s.flags;
+    gyroBiasCatchUp();
     // The launch edge: the pad context, once a flight (PAD_CONTEXT_MSG). Only
     // after a ground tick, so a flight restored in the air takes none.
     if (s.flags & kShadowInFlight)
@@ -1592,6 +1670,7 @@ void RawGnssShadow::start(double t)
     att_hold_until_ = -1.0e9;
     rot_skip_until_ = -1.0e9;
     pr_period_k_ = -1;
+    last_code_ = RawGnssStats();
     fit_last_te_ = -1.0;
     if (cfg_.heading_mode == kHeadingAct)
     {
@@ -1603,6 +1682,7 @@ void RawGnssShadow::start(double t)
     if (!cfg_.primary || restored_)
         ekf_.setQuaternion(seed_.quat);
     ekf_.seedGyroBias(seed_.gyro_bias, seed_.gyro_bias_still != 0);
+    gyroBiasFromSeed();
     if (restored_)
     {
         st_.restores++;
@@ -1712,6 +1792,7 @@ void RawGnssShadow::resync(double t)
     }
     ekf_.setQuaternion(seed_.quat);
     ekf_.seedGyroBias(seed_.gyro_bias, seed_.gyro_bias_still != 0);
+    gyroBiasFromSeed();
     last_resync_t_ = t;
     pend_flags_ |= RGE_RESYNC;
     st_.resyncs++;
@@ -3227,6 +3308,11 @@ void RawGnssShadow::closeJob(double age, double t)
     st_.last_meas = n;
     st_.last_tow_ms = static_cast<uint32_t>(std::llround(std::fmod(built_.tow_s, 604800.0) * 1000.0));
     st_.epochs_applied++;
+    // the GNSS page's range rows: on a receiver fused faster than its code
+    // (pr_period_s, the sdr-dev board's 10 Hz) most epochs carry Dopplers
+    // only, and the once-a-second status would read "0 fused" nine times in ten
+    if (rs.used_pr + rs.rejected_pr > 0)
+        last_code_ = rs;
     // level_on_fused_epochs: an epoch that fused nothing says nothing of the
     // velocity's steadiness, nor that there are satellites (the outage)
     if (!cfg_.level_on_fused_epochs || rs.used_pr + rs.used_rr > 0)
@@ -3823,7 +3909,8 @@ bool RawGnssShadow::takePadContext(uint8_t* out, size_t cap, size_t& len, uint32
     else
     {
         // then each ephemeris held at the launch tick, framed as the receiver
-        // framed it (a satellite's newer one, since, in its place)
+        // framed it, or would have (a satellite's newer one, since, in its
+        // place)
         if (pcx_eph_next_ >= pcx_neph_ || cap < sizeof(h))
         {
             pcx_pending_ = false;

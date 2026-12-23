@@ -25,7 +25,8 @@
 //    [14]     u8  iono_source     PAD_IONO_*: none, broadcast, pad survey
 //    [15]     u8  flags           PCS_*
 //    [16..17] u16 iono_gps_day    the stored broadcast set's file date (0: none)
-//    [18..19] i16 iono_age_days   its age by the receiver's date (PCS_IONO_AGE)
+//    [18..19] i16 iono_age_days   the age of the set IN USE by the receiver's date (PCS_IONO_AGE):
+//                                 the stored one's, or with PCS_IONO_RX the receiver's own
 //    [20..21] u16 pad_fixes       fixes in the pad average
 //    [22..23] u16 pad_secs        the span they cover
 //    [24..25] u16 pad_scatter_cm  their 3-D RMS about the average
@@ -56,13 +57,15 @@ nonisolated struct PadCalStatus: Equatable {
     }
 
     // PCS_* flag bits.
-    static let flagRawGnss: UInt8     = 0x01  // this board runs the raw-GNSS filter (LC86G)
+    static let flagRawGnss: UInt8     = 0x01  // this board runs the raw-GNSS filter (the pad survey)
     static let flagRunning: UInt8     = 0x02  //   and it is running
     static let flagIonoAge: UInt8     = 0x04  // iono_age_days is known
     static let flagPad: UInt8         = 0x08  // the pad average has fixes (pad_* are set)
     static let flagPadFrozen: UInt8   = 0x10  // launched: pad average and corrections frozen
     static let flagPadMismatch: UInt8 = 0x20  // raw measurements put the pad > 30 m from the
                                               // receiver's averaged fix: pad corrections off
+    static let flagIonoRx: UInt8      = 0x80  // the broadcast set in use is the receiver's own,
+                                              // not the stored one ionoGpsDay names
 
     static let payloadLength = 40
 
@@ -99,6 +102,11 @@ nonisolated struct PadCalStatus: Equatable {
     var hasPadAverage: Bool { flags & Self.flagPad != 0 }
     var padFrozen: Bool { flags & Self.flagPadFrozen != 0 }
     var padMismatch: Bool { flags & Self.flagPadMismatch != 0 }
+    /// The broadcast set in use is the one the receiver decoded from the
+    /// satellites, so `ionoAgeDays` is its age; `ionoGpsDay` still names the
+    /// stored set (the phone's), which the app compares to offer a newer one.
+    /// Firmware before this bit never sets it.
+    var ionoFromReceiver: Bool { flags & Self.flagIonoRx != 0 }
 
     /// Decode the payload *after* the 0xD0 discriminator byte.
     static func decode(_ bytes: [UInt8]) -> PadCalStatus? {
@@ -143,10 +151,6 @@ nonisolated extension PadCalStatus {
     static let windowFooter =
         "The same 10 s also measures the high-g accelerometer's offset against the main one."
 
-    /// Under the GNSS block: the survey restarts with each gyro calibration.
-    static let surveyFooter =
-        "Averages the rocket's position over the last 2 minutes, leaving out the last 10 s so the launch stays out, and holds it at launch."
-
     static let padMismatchText =
         "Receiver's fix disagrees with its raw measurements — pad corrections off"
 
@@ -187,16 +191,16 @@ nonisolated extension PadCalStatus {
     }
 
     /// The GNSS block, top to bottom (the mismatch warning goes above it).
-    /// Meaningful only when `runsRawGnss`.
+    /// Meaningful only when `runsRawGnss`. The ionosphere has a section of
+    /// its own on the GNSS page (GnssReadout.ionosphereRows). The pad
+    /// corrections (satsCorrected, corrRmsCm) are decoded but not shown: the
+    /// "Rocket uses: pad survey (backup)" line says when they are in use.
     var gnssRows: [Row] {
         var rows = [Row(label: "Satellites tracked", value: "\(satsTracked)")]
         if satsNoEph > 0 {
             rows.append(Row(label: "Waiting for ephemeris", value: "\(satsNoEph)"))
         }
         rows.append(Row(label: "Settling", value: "\(satsSettling)"))
-        rows.append(Row(label: "Pad corrections", value: satsCorrected > 0
-            ? "\(satsCorrected) (spread \(Self.metres(corrRmsCm)))" : "0"))
-        rows.append(Row(label: "Ionosphere", value: ionosphereText))
         rows.append(Row(label: "Pad position", value: padPositionText))
         rows.append(Row(label: "Raw-GNSS filter", value: filterRunning
             ? "running" + (posSigmaCm > 0 ? ", position sigma \(Self.metres(posSigmaCm))" : "")
@@ -204,13 +208,16 @@ nonisolated extension PadCalStatus {
         return rows
     }
 
-    /// What the raw-GNSS filter takes the ionosphere out with.
+    /// What the raw-GNSS filter takes the ionosphere out with: the GNSS
+    /// page's "Rocket uses". The stored set's date is the row under it; the
+    /// age is always the in-use set's.
     var ionosphereText: String {
+        let ageText = ionoAgeKnown ? ", " + Self.age(Int(ionoAgeDays)) : ""
         switch iono {
+        case .broadcast? where ionoFromReceiver:
+            return "receiver's own set" + ageText
         case .broadcast?:
-            return "broadcast set"
-                + (ionoGpsDay > 0 ? " of \(Self.day(Int(ionoGpsDay)))" : "")
-                + (ionoAgeKnown ? ", " + Self.age(Int(ionoAgeDays)) : "")
+            return "stored set" + ageText
         case .padSurvey?:
             return "pad survey (backup)"
         case .none?:
@@ -218,6 +225,28 @@ nonisolated extension PadCalStatus {
         case nil:
             return "source \(ionoSource) — update the app"
         }
+    }
+
+    /// Broadcast sets older than this by the receiver's date are not used
+    /// (RawGnssShadow's iono_max_age_days).
+    static let ionoMaxAgeDays = 30
+
+    /// Why the filter uses no set, under "Rocket uses: none yet"; nil when
+    /// it uses one, or the 0xD0 frame does not say. It picks one only on an
+    /// epoch it fuses, so a rocket holding a good set reads none until its
+    /// raw-GNSS filter runs (RawGnssShadow::onBuilt).
+    var ionosphereReason: String? {
+        guard iono == IonoSource.none else { return nil }
+        if ionoAgeKnown && Int(ionoAgeDays) > Self.ionoMaxAgeDays {
+            return "Its set is \(ionoAgeDays) days old: the rocket uses none older than \(Self.ionoMaxAgeDays) days."
+        }
+        if ionoAgeKnown && ionoAgeDays < 0 {
+            return "Its set is dated after the receiver's date, so the rocket does not use it."
+        }
+        if !filterRunning {
+            return "The rocket picks a set once its raw-GNSS filter runs."
+        }
+        return nil
     }
 
     var padPositionText: String {
@@ -251,7 +280,7 @@ nonisolated extension PadCalStatus {
         return f.string(from: Klobuchar.date(gpsDay))
     }
 
-    /// The stored set's age by the receiver's date, which can sit a day
+    /// The in-use set's age by the receiver's date, which can sit a day
     /// behind the phone's around midnight UTC: a set dated "ahead" of it is as
     /// fresh as one can be.
     static func age(_ days: Int) -> String {

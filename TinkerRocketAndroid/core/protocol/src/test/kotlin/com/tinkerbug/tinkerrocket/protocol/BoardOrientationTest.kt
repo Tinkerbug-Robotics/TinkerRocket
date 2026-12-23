@@ -78,4 +78,35 @@ class BoardOrientationTest {
             for (i in 0..2) assertEquals(board[i], back[i], 1e-12, "code $code axis $i")
         }
     }
+
+    /**
+     * The quaternion the out computer sends in "imu_orient" (scalar first,
+     * board to rocket) as the matrix the firmware's orientQuatToMatrix builds:
+     * every code's rotation, from its quaternion, is the code's matrix.
+     */
+    @Test
+    fun aQuaternionGivesTheFirmwaresMatrix() {
+        for (code in 0 until BoardOrientation.CODE_COUNT) {
+            val r = BoardOrientation.matrix(code).map { it.toDouble() }
+            // Shepperd's method, the largest of w, x, y, z first.
+            val t = r[0] + r[4] + r[8]
+            val q = when {
+                t > 0 -> { val s = kotlin.math.sqrt(1 + t) * 2; listOf(s / 4, (r[7] - r[5]) / s, (r[2] - r[6]) / s, (r[3] - r[1]) / s) }
+                r[0] > r[4] && r[0] > r[8] -> { val s = kotlin.math.sqrt(1 + r[0] - r[4] - r[8]) * 2; listOf((r[7] - r[5]) / s, s / 4, (r[1] + r[3]) / s, (r[2] + r[6]) / s) }
+                r[4] > r[8] -> { val s = kotlin.math.sqrt(1 + r[4] - r[0] - r[8]) * 2; listOf((r[2] - r[6]) / s, (r[1] + r[3]) / s, s / 4, (r[5] + r[7]) / s) }
+                else -> { val s = kotlin.math.sqrt(1 + r[8] - r[0] - r[4]) * 2; listOf((r[3] - r[1]) / s, (r[2] + r[6]) / s, (r[5] + r[7]) / s, s / 4) }
+            }
+            // As the wire carries it: four decimals.
+            val wire = q.map { Math.round(it * 1e4) / 1e4 }
+            val m = BoardOrientation.quatMatrix(wire)!!
+            for (k in 0..8) assertEquals(r[k], m[k], 2e-4, "code $code [$k]")
+            // And back: the board-frame vector the rocket-frame one came from.
+            val board = listOf(0.3, -0.5, 0.81)
+            val rocket = (0..2).map { i -> (0..2).sumOf { j -> m[3 * i + j] * board[j] } }
+            val back = BoardOrientation.toBoard(m, rocket)
+            for (k in 0..2) assertEquals(board[k], back[k], 1e-9, "code $code back [$k]")
+        }
+        assertEquals(null, BoardOrientation.quatMatrix(listOf(0.0, 0.0, 0.0, 0.0)), "no length")
+        assertEquals(null, BoardOrientation.quatMatrix(listOf(1.0, 0.0, 0.0)), "three numbers")
+    }
 }

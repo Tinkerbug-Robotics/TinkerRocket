@@ -13,6 +13,7 @@
 #include <freertos/task.h>
 #include <TR_NVS.h>
 #include <gnss_geoid_policy.h>   // TR_RocketComputerTypes: the separation each receiver's heights take
+#include <cstdio>                // snprintf (receiverVersion)
 #include <new>
 
 // The mosaic streams ~66 kB/s at 2 Mbaud (the gnss-sdr-dev board up to
@@ -422,6 +423,18 @@ uint8_t TR_GNSSAuto::otpState() const
     return ublox_.otpState();
 }
 
+void TR_GNSSAuto::receiverVersion(char* out, size_t cap) const
+{
+    if (out == nullptr || cap == 0) return;
+    out[0] = '\0';
+#if defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
+    // Only the PX1105R/PX100 exposes a version string (SkyTraq 0x02->0x80).
+    // The mosaic-G5, the gnss-sdr-dev board and the u-blox report none through
+    // this seam; the model is still carried by type() in the record.
+    if (type_ == GNSS_TYPE_PX1105R) std::snprintf(out, cap, "%s", px().link().version());
+#endif
+}
+
 void TR_GNSSAuto::getGNSSData(GNSSData& data)
 {
     if (type_ == GNSS_TYPE_MOSAIC)
@@ -662,9 +675,14 @@ void TR_GNSSAuto::setL5Carrier(bool on)
     if (px_ != nullptr) px().setL5Carrier(on);
 }
 
-void TR_GNSSAuto::setRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean)
+void TR_GNSSAuto::setL5SlipHold(bool on)
 {
-    if (sdr_ != nullptr) sdr().setRawEpochConfig(period_ms, mean);
+    if (px_ != nullptr) px().setL5SlipHold(on);
+}
+
+void TR_GNSSAuto::setRawEpochConfig(uint32_t period_ms, const sdr_rtcm::SdrDopplerMeanConfig& mean, bool l5_rates)
+{
+    if (sdr_ != nullptr) sdr().setRawEpochConfig(period_ms, mean, l5_rates);
 }
 
 bool TR_GNSSAuto::setRawDopplerPairing(const mosaic::MosaicDopplerPairConfig& c)

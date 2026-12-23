@@ -40,7 +40,14 @@
 #include <RocketComputerTypes.h>
 #include <stdint.h>
 
-class MagCalibrator
+//
+// Storage: the samples (19,200 B) are the caller's, handed to
+// MagCalibratorCore, so a board short of internal RAM can keep them in PSRAM
+// (the Tinker-Beetle V3's flight computer) while everything a pass of the
+// flight loop touches stays in the object. MagCalibrator, below, carries its
+// own, as every other board's does.
+
+class MagCalibratorCore
 {
 public:
     enum class State : uint8_t {
@@ -58,7 +65,24 @@ public:
         VERIFYING = 5
     };
 
-    MagCalibrator();
+    // Per-accel-wedge sample bucketing: see samples_, below.
+    static constexpr uint8_t  NUM_ACCEL_WEDGES   = 32;
+    static constexpr uint8_t  SAMPLES_PER_WEDGE  = 100;
+    static constexpr uint16_t MAX_TOTAL_SAMPLES  =
+        (uint16_t)NUM_ACCEL_WEDGES * SAMPLES_PER_WEDGE;
+    struct Samples
+    {
+        int16_t x[MAX_TOTAL_SAMPLES];
+        int16_t y[MAX_TOTAL_SAMPLES];
+        int16_t z[MAX_TOTAL_SAMPLES];
+    };
+
+    // samples: where they go, not cleared first and kept by the caller as
+    // long as this object; nullptr: none yet (setStorage), and until then a
+    // start() goes no further than ABORTED.
+    explicit MagCalibratorCore(Samples* samples);
+    void setStorage(Samples* samples) { samples_ = samples; }
+    bool hasStorage() const { return samples_ != nullptr; }
 
     // #1312: count→µT scale of the chip feeding addSample().  Defaults to
     // the IIS2MDC's 0.15 µT/LSB; the FC passes SensorCollector::magLsbToUt()
@@ -176,8 +200,8 @@ private:
     // each of the 32 (truncated-icosahedron / soccer-ball) accel
     // wedges has its own SAMPLES_PER_WEDGE ring buffer, so samples
     // from one orientation can only displace other samples from the
-    // SAME orientation.  Memory: 32 × 100 × 3 × int16 ≈ 19 KiB,
-    // comfortably small on the ESP32-P4.
+    // SAME orientation.  Memory: 32 × 100 × 3 × int16 ≈ 19 KiB (Samples,
+    // the caller's), comfortably small on the ESP32-P4.
     //
     // Tessellation (#148): 12 icosahedron vertices (pentagonal cell
     // centers) + 20 face centroids (hexagonal cell centers) on the
@@ -186,17 +210,11 @@ private:
     // face-cells ~6× smaller than corner-cells and looked uneven in
     // the iOS sphere visualization.  See directionWedge() impl for
     // the cell-center table.
-    static constexpr uint8_t  NUM_ACCEL_WEDGES   = 32;
-    static constexpr uint8_t  SAMPLES_PER_WEDGE  = 100;
-    static constexpr uint16_t MAX_TOTAL_SAMPLES  =
-        (uint16_t)NUM_ACCEL_WEDGES * SAMPLES_PER_WEDGE;
     // Exposed for callers (e.g. iOS display caps); matches the old
     // MAG_CAL_MAX_SAMPLES contract.
     static constexpr uint16_t MAX_SAMPLES = MAX_TOTAL_SAMPLES;
 
-    int16_t samples_x_[MAX_TOTAL_SAMPLES];
-    int16_t samples_y_[MAX_TOTAL_SAMPLES];
-    int16_t samples_z_[MAX_TOTAL_SAMPLES];
+    Samples* samples_;
     uint8_t wedge_count_[NUM_ACCEL_WEDGES];  // 0..SAMPLES_PER_WEDGE per wedge
     uint8_t wedge_write_[NUM_ACCEL_WEDGES];  // ring write index per wedge
     uint16_t n_samples_;                      // sum of wedge_count_, kept in sync
@@ -270,6 +288,18 @@ private:
     // Run the sphere fit on the current sample buffer.  Sets fit_*.  No-op
     // if n_samples_ < MAG_CAL_MIN_SAMPLES.
     void runFit();
+};
+
+// The calibrator with its samples in itself.
+class MagCalibrator : public MagCalibratorCore
+{
+public:
+    MagCalibrator() : MagCalibratorCore(&own_) {}
+    MagCalibrator(const MagCalibrator&) = delete;              // samples_ points into the object
+    MagCalibrator& operator=(const MagCalibrator&) = delete;
+
+private:
+    Samples own_;
 };
 
 #endif // TR_MAG_CALIBRATOR_H

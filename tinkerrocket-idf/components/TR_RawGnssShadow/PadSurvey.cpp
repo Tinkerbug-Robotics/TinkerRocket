@@ -173,7 +173,8 @@ void PadSurvey::residOne(int i)
 {
     Obs& o = obs_;
     const RawMeas& mi = o.m[i];
-    if (!mi.has_pr || mi.sys >= kSys || mi.prn >= kPrn)
+    // (an own-band L5 code is a second range of its satellite: the survey keeps the L1 band's)
+    if (!mi.has_pr || mi.pr_own || mi.sys >= kSys || mi.prn >= kPrn)
         return;
     o.tracked++;
     Sat& s = sat_[mi.sys][mi.prn];
@@ -327,14 +328,16 @@ bool PadSurvey::correctBegin(const RawMeas* m, int n) const
     // common, which the filter's clock takes up: the measurements are left as
     // they were (phase 4's shadow), not all widened alike
     for (int i = 0; i < n; ++i)
-        if (m[i].has_pr && m[i].sys < kSys && m[i].prn < kPrn && usable(sat_[m[i].sys][m[i].prn]))
+        if (m[i].has_pr && !m[i].pr_own && m[i].sys < kSys && m[i].prn < kPrn && usable(sat_[m[i].sys][m[i].prn]))
             return true;
     return false;
 }
 
 int PadSurvey::correctOne(RawMeas& mi, const double r[3], double rn) const
 {
-    if (!mi.has_pr || mi.sys >= kSys || mi.prn >= kPrn)
+    // (an own-band L5 code is built only with the broadcast ionosphere, where nothing is corrected here:
+    // RawMeasBuilder's ownCode)
+    if (!mi.has_pr || mi.pr_own || mi.sys >= kSys || mi.prn >= kPrn)
         return 0;
     const Sat& s = sat_[mi.sys][mi.prn];
     if (usable(s))

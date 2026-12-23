@@ -474,6 +474,19 @@ fun FirmwareUpdateScreen(
                     FlashAnotherButton { ota.reset() }
                 }
 
+                is OtaSession.State.VersionNotReported -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("? Version not reported", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
+                    Text(
+                        "The ${if (targetIsFc) "flight computer" else "device"} took the whole " +
+                            "image and restarted, but has not reported which firmware it runs, " +
+                            "so the update cannot be confirmed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (s.sentVersion.isNotEmpty()) OtaRow("Sent", s.sentVersion)
+                    FlashAnotherButton { ota.reset() }
+                }
+
                 is OtaSession.State.Failed -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("✕ Failed", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
                     Text(s.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -776,7 +789,8 @@ fun OtaProgressScreen(ota: OtaSession) {
     // line below is actively wrong once the run is over.
     val terminal = state is OtaSession.State.Failed ||
         state is OtaSession.State.Verified ||
-        state is OtaSession.State.RollbackDetected
+        state is OtaSession.State.RollbackDetected ||
+        state is OtaSession.State.VersionNotReported
     BackHandler(enabled = terminal) { ota.reset() }
     Column(
         Modifier.fillMaxSize().padding(24.dp),
@@ -788,6 +802,7 @@ fun OtaProgressScreen(ota: OtaSession) {
                 state is OtaSession.State.Failed -> "Firmware update failed"
                 state is OtaSession.State.Verified -> "Firmware updated"
                 state is OtaSession.State.RollbackDetected -> "Firmware did not take"
+                state is OtaSession.State.VersionNotReported -> "Firmware version not reported"
                 else -> "Firmware update in progress"
             },
             style = MaterialTheme.typography.titleLarge,
@@ -830,6 +845,14 @@ fun OtaProgressScreen(ota: OtaSession) {
             }
             is OtaSession.State.Verified -> {
                 Text("Now running ${s.newVersion}", fontFamily = FontFamily.Monospace)
+            }
+            is OtaSession.State.VersionNotReported -> {
+                Text(
+                    "The image went in whole and the device restarted, but it has not " +
+                        "reported which firmware it runs, so the update cannot be confirmed.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             is OtaSession.State.RollbackDetected -> {
                 Text(

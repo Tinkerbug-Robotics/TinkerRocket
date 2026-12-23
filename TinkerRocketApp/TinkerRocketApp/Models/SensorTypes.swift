@@ -27,6 +27,7 @@ enum MessageType: UInt8 {
     case iis2mdc = 0xD1    // IIS2MDC magnetometer (new Mini PCB rev, 10B)
     case lora = 0xF1
     case ocIdentity = 0x87 // OcIdentityData (68B) — the out computer that wrote the log (#1658)
+    case padContext = 0x9E // MSG_PAD_CONTEXT — PadContextHeader + a kind's body; PCX_GNSS (kind 10) carries the receiver + firmware (#2054)
 }
 
 // MARK: - Rocket State
@@ -502,6 +503,78 @@ nonisolated struct OcIdentityData {
     }
 
     var boardRevName: String { BoardRev.name(board_rev_code) }
+}
+
+// MARK: - Pad Context: GNSS receiver + firmware (#2054, PCX_GNSS)
+
+/// PadContextGnss (PCX_GNSS = kind 10 of MSG_PAD_CONTEXT 0x9E): which GNSS
+/// receiver and firmware this flight flew, written 5 s after launch by firmware
+/// from 2026-12-13 on. Layout pinned in RocketComputerTypes.h
+/// (`PadContextGnss`, a 41-byte body).
+///
+/// The live fc_identity carries the receiver MODEL ("fc_gnss") but no firmware
+/// version, a dead link at download leaves even the model empty, and it names
+/// the receiver fitted then, which may not be the one that flew.
+/// `version` is the PX1105R/PX100's SkyTraq string ("3.6.0 1.7.33 230831");
+/// empty where the receiver reports none or there is no receiver (type NONE).
+///
+/// NOTE: the version does NOT tell `fw_cocom_e5weak_v2.bin` from its base (both
+/// report "3.6.0 1.7.33") — a provenance stamp (model + base version + build
+/// date), not image verification.
+nonisolated struct PadContextGnss {
+    /// MSG_PAD_CONTEXT kind byte for this record (RocketComputerTypes.h PCX_GNSS).
+    static let kind: UInt8 = 10
+    /// 7-byte PadContextHeader (uint32 time_us, uint8 kind, part, parts) precedes the body.
+    private static let headerLen = 7
+    /// Body: uint8 gnss_type + char version[40].
+    private static let bodyLen = 41
+
+    let gnssType: UInt8
+    let version: String
+
+    /// Decodes a MSG_PAD_CONTEXT (0x9E) payload, or nil unless it is a
+    /// well-formed PCX_GNSS record (right kind byte, full body present).
+    init?(padContextPayload payload: Data) {
+        guard payload.count >= Self.headerLen + Self.bodyLen else { return nil }
+        let bytes = [UInt8](payload)
+        guard bytes[4] == Self.kind else { return nil }          // PadContextHeader.kind
+        gnssType = bytes[Self.headerLen]                         // body offset 0 (payload offset 7)
+        let verBytes = bytes[(Self.headerLen + 1)..<(Self.headerLen + Self.bodyLen)]  // version[40]
+        version = String(decoding: verBytes.prefix(while: { $0 != 0 }), as: UTF8.self)
+    }
+
+    /// The receiver model behind `gnssType`, mirroring firmware `gnssTypeName()`
+    /// (RocketComputerTypes.h). nil for NONE or a type this app predates, so an
+    /// unknown receiver never shows a made-up name.
+    var modelName: String? {
+        switch gnssType {
+        case 1: return "u-blox"
+        case 2: return "mosaic-G5"
+        case 3: return "LC86G"
+        case 4: return "gnss-sdr-dev"
+        case 5: return "PX1105R"
+        default: return nil
+        }
+    }
+
+    /// The receiver's firmware version string, or nil when it reported none.
+    var firmwareVersion: String? { version.isEmpty ? nil : version }
+
+    /// What the flight summary calls the receiver: its model, "none" when the
+    /// flight computer had no receiver running, or its type number for one this
+    /// app predates. Never nil, so the record always answers for the flight
+    /// and the receiver fitted at download never stands in for it.
+    var summaryName: String {
+        modelName ?? (gnssType == 0 ? "none" : "unknown (type \(gnssType))")
+    }
+
+    /// The record that speaks for the flight, of all in its log: the last that
+    /// names a receiver, else the last. A flight computer that restarts in
+    /// flight writes another, which can say none: after a crash some receivers
+    /// are left out, and after any restart the receiver may not be up yet.
+    static func flown(_ records: [PadContextGnss]) -> PadContextGnss? {
+        records.last { $0.gnssType != 0 } ?? records.last
+    }
 }
 
 // MARK: - Raw Packed Data Structures

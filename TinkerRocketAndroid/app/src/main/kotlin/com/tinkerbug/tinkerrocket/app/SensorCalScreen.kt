@@ -57,9 +57,11 @@ import java.util.Locale
  * before it) — the port of iOS PadCalibrationView, on the dashboard's Tools
  * row as "Gyro cal" after mag and accel cal, and in Settings → Calibration.  One
  * tap runs the flight computer's gyro + high-g calibration at once.  The GNSS
- * pad survey shown with it is a rolling window of the last 2 minutes that
- * nothing restarts (pad_average.h).  The broadcast ionosphere is no part of this
- * screen: each rocket link sends it on its own (command 84, [DeviceSession]).
+ * pad survey that rides the same 0xD0 frame is on the GNSS page ([GnssScreen])
+ * since 2026-12: a rolling window of the last 2 minutes that nothing restarts
+ * (pad_average.h), not part of this calibration.  The broadcast ionosphere is
+ * no part of this screen either: each rocket link sends it on its own
+ * (command 84, [DeviceSession]).
  * Command 75 carries the phone's set only while the rocket still shows an
  * older one ([IonosphereOffer]), which is firmware from before command 84.
  *
@@ -70,7 +72,7 @@ import java.util.Locale
  * button, the live status and the report.
  *
  * Two shapes, by firmware.  A rocket sending 0xD0 frames gets the live
- * status: the window's progress and verdict and the GNSS survey.  One that
+ * status: the window's progress and verdict.  One that
  * does not gets #1059's elapsed-time spinner and report, unchanged —
  * including the one thing its 0xCB frame cannot say, that the rocket refused
  * (it answers inside a second instead of after its 10 s window), and the iOS
@@ -209,7 +211,6 @@ fun SensorCalScreen(
                 starting = running && s.calState != PadCalState.RUNNING,
                 answer = result?.takeUnless { it.legacy }?.sensorCal,
             )
-            if (s.rawGnss) GnssCard(s)
         }
 
         result?.takeIf { it.legacy || padCal == null }?.let { r -> ResultCard(r.sensorCal) }
@@ -296,24 +297,9 @@ private fun GyroAccelCard(s: PadCalStatus, starting: Boolean, answer: SensorCalR
     }
 }
 
-/** The raw-GNSS filter's pad survey; only on a board that runs it (the LC86G). */
+/** A readout line in its tone; the GNSS page's pad survey uses it too. */
 @Composable
-private fun GnssCard(s: PadCalStatus) {
-    Card {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("GNSS pad survey", style = MaterialTheme.typography.titleMedium)
-            PadCalReadout.gnss(s).forEach { ReadoutText(it) }
-            Text(
-                PadCalReadout.SURVEY_FOOTER,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ReadoutText(line: PadCalReadout.Line) {
+internal fun ReadoutText(line: PadCalReadout.Line) {
     val tr = TrTheme.colors
     Text(
         line.text,

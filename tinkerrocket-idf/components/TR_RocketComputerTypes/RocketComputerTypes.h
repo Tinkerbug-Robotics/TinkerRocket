@@ -1613,6 +1613,61 @@ static inline void gnssSatSelect(const GNSSSatBlock* all, uint8_t n, GNSSSatData
     out.num_blocks = kept;
 }
 
+// Elevation and azimuth a record cannot give: a raw receiver's satellite
+// before its ephemeris, or before a receiver position to see it from
+// (gnss_sat_from_raw.h). Outside every real value (-90..90, 0..179).
+static constexpr int8_t  GNSS_SAT_ELEV_UNKNOWN = -128;
+static constexpr uint8_t GNSS_SAT_AZIM_UNKNOWN = 0xFF;
+
+// --- The per-satellite record, to the app ---
+// The out computer forwards GNSS_SAT_MSG to the app on file-ops behind 0xD3,
+// at most once a second: the record's header, then only its entries with a
+// signal, as many as the link's packet holds (gnssSatForApp). The app's GNSS
+// page draws each satellite's C/N0 from it. An app that predates 0xD3 drops
+// it, as it drops any file-ops marker it does not know.
+//
+// Who fills the record: the u-blox driver at every epoch (NAV-SAT) and the
+// LC86G from GSV, both logged in flight too; the PX1105R, the mosaic-G5 and
+// the gnss-sdr-dev board from their raw epochs, once a second and never in
+// flight (gnss_sat_from_raw.h), so the guided-coast I2S budget never sees it.
+//
+// The raw receivers track two bands, and the page shows them apart: their
+// GNSS_SAT_MSG holds the L1 band's signals (GPS L1, Galileo E1, BeiDou B1,
+// GLONASS L1, QZSS L1) and GNSS_SAT_L5_MSG, the same layout, the L5 band's
+// (GPS and QZSS L5, Galileo E5a, BeiDou B2a), which goes to the app behind
+// 0xD4 the same way. A u-blox or LC86G record, one entry a satellite, comes
+// behind 0xD3 alone.
+static constexpr uint8_t  GNSS_SAT_APP_MARKER    = 0xD3;
+static constexpr uint8_t  GNSS_SAT_L5_APP_MARKER = 0xD4;
+static constexpr uint32_t GNSS_SAT_APP_PERIOD_MS = 1000;
+
+/// A GNSS_SAT_MSG payload as the app gets it, into `out` (at most `cap`
+/// bytes): the header, then the entries with a signal (cno > 0) in the
+/// record's order, as many as fit. num_blocks becomes the entries kept;
+/// num_svs stays the receiver's. 0 when the payload is not a whole record or
+/// `cap` cannot hold the header. Pure, host-tested.
+static inline size_t gnssSatForApp(const uint8_t* payload, size_t len, uint8_t* out, size_t cap)
+{
+    if (payload == nullptr || out == nullptr) return 0;
+    if (len < GNSS_SAT_HEADER_BYTES || cap < GNSS_SAT_HEADER_BYTES) return 0;
+    const uint8_t blocks = payload[offsetof(GNSSSatData, num_blocks)];
+    if (blocks > GNSS_SAT_MAX_BLOCKS || len < gnssSatWireSize(blocks)) return 0;
+    for (size_t i = 0; i < GNSS_SAT_HEADER_BYTES; i++) out[i] = payload[i];
+    size_t at = GNSS_SAT_HEADER_BYTES;
+    uint8_t kept = 0;
+    for (uint8_t i = 0; i < blocks; i++)
+    {
+        const uint8_t* b = payload + GNSS_SAT_HEADER_BYTES + (size_t)i * sizeof(GNSSSatBlock);
+        if (b[offsetof(GNSSSatBlock, cno_dbhz)] == 0) continue;
+        if (at + sizeof(GNSSSatBlock) > cap) break;
+        for (size_t k = 0; k < sizeof(GNSSSatBlock); k++) out[at + k] = b[k];
+        at += sizeof(GNSSSatBlock);
+        kept++;
+    }
+    out[offsetof(GNSSSatData, num_blocks)] = kept;
+    return at;
+}
+
 // --- What the receiver tracks, in one word ---
 // The fix summary's num_sats is the satellites IN THE FIX: 0 until the first
 // fix, so a receiver tracking seven satellites, the strongest at 42 dB-Hz, and
@@ -2050,6 +2105,19 @@ static_assert(sizeof(FcBootStatusData) == 4,
 // without these a receiver that tracks and one that hears nothing read the
 // same in the apps; the out computer sends them as "gt" while there is no
 // fix. 2 bytes at 5 Hz. v1-v4 frames stay valid: no count.
+//
+// v6 appends the barometer's restarts, counts since boot: `baro_restarts`, the
+// soft resets the sensor task sent a BMP585 that had stopped converting (50 ms
+// with no frame, then one every 0.5 s while it lasts; baro_restart_policy.h),
+// `baro_restarts_ok`, those after which the chip answered its init and took
+// its configuration, and `baro_chip_id`, the ID the last restart read back
+// (0x50/0x51 a BMP585 that answers, 0x00 or 0xFF no chip talking; 0 before
+// the first). Monarch's barometer (BARC 2026-12-13) stopped 2.2 s after the
+// apogee charge and was never read again, and the log could not say whether
+// the chip was dead or only silent: with these, the frames after a restart
+// say whether it converts again and the ID whether it answered at all. Each
+// count saturates at 65535. Log-only. 5 bytes at 5 Hz (test_i2s_link_budget).
+// v1-v5 frames stay valid: no counts.
 typedef struct __attribute__((packed))
 {
     uint32_t time_us;   // FC clock at send — same micros() origin as every
@@ -2064,14 +2132,18 @@ typedef struct __attribute__((packed))
     uint8_t  gnss_imu_why;     // v4: why the GNSS IMU dot is not SH_OK (FCS_GNSS_IMU_WHY_*; 0 none)
     uint8_t  gnss_tracked;     // v5: satellites the receiver tracks, fix or no fix (255: no count)
     uint8_t  gnss_cn0_max;     // v5: the strongest of their signals, dB-Hz (255 with no count)
+    uint16_t baro_restarts;    // v6: soft resets sent a silent barometer, since boot (saturates)
+    uint16_t baro_restarts_ok; // v6: of them, the chip answered its init and took its configuration
+    uint8_t  baro_chip_id;     // v6: the chip ID the last restart read back (0: none yet)
 } FcStatusData;
-static_assert(sizeof(FcStatusData) == 26,
-              "FcStatusData must be 26 bytes");
+static_assert(sizeof(FcStatusData) == 31,
+              "FcStatusData must be 31 bytes");
 static constexpr size_t FC_STATUS_V1_SIZE = 5;    // time_us + flags, before #1409
 static constexpr size_t FC_STATUS_V2_SIZE = 7;    // + scap_mv, before #1800
 static constexpr size_t FC_STATUS_V3_SIZE = 23;   // + the four drop counts (#1800)
 static constexpr size_t FC_STATUS_V4_SIZE = 24;   // + gnss_imu_why
 static constexpr size_t FC_STATUS_V5_SIZE = 26;   // + gnss_tracked, gnss_cn0_max
+static constexpr size_t FC_STATUS_V6_SIZE = 31;   // + the barometer's restarts
 static_assert(FC_STATUS_V1_SIZE == offsetof(FcStatusData, scap_mv),
               "FcStatusData v2 only appends: v1 is its first FC_STATUS_V1_SIZE bytes");
 static_assert(FC_STATUS_V2_SIZE == offsetof(FcStatusData, i2s_drops),
@@ -2085,6 +2157,9 @@ static_assert(FC_STATUS_V4_SIZE == offsetof(FcStatusData, gnss_tracked)
               "FcStatusData v5 appends the tracking word's two bytes, low (the count) first");
 static_assert(FC_STATUS_V5_SIZE == offsetof(FcStatusData, gnss_cn0_max) + sizeof(uint8_t),
               "FcStatusData v5 ends at gnss_cn0_max: a v6 only appends");
+static_assert(FC_STATUS_V5_SIZE == offsetof(FcStatusData, baro_restarts) &&
+              FC_STATUS_V6_SIZE == offsetof(FcStatusData, baro_chip_id) + sizeof(uint8_t),
+              "FcStatusData v6 appends the barometer's restarts after v5 and ends at baro_chip_id: a v7 only appends");
 
 // A decoder's side (the host tests; the OC passes the frame through to its log
 // and reads none of these): v3's drop counts, false for a v1 or v2 frame (an
@@ -2431,6 +2506,7 @@ static constexpr uint8_t PCX_ACC    = 6;  // PadContextAcc, from the flight loop
 static constexpr uint8_t PCX_HG     = 7;  // PadContextHg, from the flight loop beside PCX_CAL
 static constexpr uint8_t PCX_ANT    = 8;  // PadContextAnt, from the flight loop beside PCX_CAL
 static constexpr uint8_t PCX_CLOCK  = 9;  // GnssClockData, from the flight loop beside PCX_CAL
+static constexpr uint8_t PCX_GNSS   = 10; // PadContextGnss, from the flight loop beside PCX_CAL
 
 // PCX_CLOCK: the GPS-to-MCU clock line (GNSS_CLOCK_MSG's GnssClockData, its
 // own time_us when the line took effect) in force when the flight loop went
@@ -2499,6 +2575,27 @@ typedef struct __attribute__((packed))
     float   applied_body_m[3];   // that offset, body FRD, m
 } PadContextAnt;
 static_assert(sizeof(PadContextAnt) == 33, "PadContextAnt must be 33 bytes");
+
+// PCX_GNSS: which GNSS receiver and firmware this flight flew, read once at
+// bring-up (gnssTypeName(type), and the receiver's own version string) and
+// console-only before this record existed. The flight log is now the lasting
+// home for it: the app's model field is fetched live over BLE at download, so
+// a dead link leaves it empty (what happened to the destroyed 65mm 2026-11-21
+// unit), while this rides every log. `version` is the PX1105R/PX100's SkyTraq
+// "kernel ODM date" (e.g. "3.6.0 1.7.33 230831"); empty where the receiver
+// reports none, or none was read, or there is no receiver (type NONE).
+// It does NOT tell the e5weak images from their base (fw_cocom_e5weak_v2.bin
+// reports the same 3.6.0 / 1.7.33): a provenance stamp (model + base version +
+// build date), not image verification. The image is known only from the flash
+// sha, or from the 0x100 cells in the receiver's 0xE5 stream (the log keeps
+// each 0xE5 whole). A flight without the record flew a firmware that did not
+// write one, as before it existed.
+typedef struct __attribute__((packed))
+{
+    uint8_t gnss_type;    // GNSS_TYPE_* (gnssTypeName() for the model); NONE if no receiver came up
+    char    version[40];  // NUL-terminated; all-zero where none. Sized to SkyTraqLink::version_[40].
+} PadContextGnss;
+static_assert(sizeof(PadContextGnss) == 41, "PadContextGnss must be 41 bytes");
 
 // PCX_NAV: the raw-GNSS filter at the IMU tick the flight computer called
 // INFLIGHT, and what it had taken from the pad. The state is the filter's as
@@ -2595,11 +2692,17 @@ typedef struct __attribute__((packed))
 static constexpr size_t padContextSurveyWireSize(uint8_t n) { return 13u + 6u * (size_t)n; }
 
 // PCX_EPH: each broadcast ephemeris the filter held (RTCM 1019 GPS, 1042
-// BeiDou, 1046 Galileo; the latest of each message and satellite) as a whole
-// RTCM3 frame, 0xD3 to its CRC-24Q: the bytes the receiver framed. part counts
-// them, parts is how many. Not in GNSS_RTCM_MSG, which keeps the receiver's
-// frames as and when they came: a replay feeds these to its RTCM3 parser
-// before the flight's own.
+// BeiDou, 1046 Galileo; one of each message and satellite) as a whole RTCM3
+// frame, 0xD3 to its CRC-24Q. From a receiver that sends RTCM3 (the LC86G,
+// the gnss-sdr-dev board): the bytes the receiver framed, the latest it sent.
+// From the PX1105R, which sends navigation subframes and no RTCM3: the flight
+// computer's encoding of the set its driver decoded from them, the one the
+// filter placed the satellite by (PadEphRelay.h) -- the same parameters,
+// exactly, in the message a receiver would have sent; its week field is the
+// toe's week, and the fields a subframe decode does not keep are zero
+// (RtcmEphemeris.h encodeEphemeris). part counts them, parts is how many. Not
+// in GNSS_RTCM_MSG, which keeps the receiver's frames as and when they came:
+// a replay feeds these to its RTCM3 parser before the flight's own.
 static constexpr size_t PCX_EPH_MAX_FRAME = 78;   // a 72-byte payload (the LC86G driver's kEphMaxPayload), framed
 
 // ── HEADING_FIT_MSG (0x9F): the heading from thrust, each fit ───────────────
@@ -2947,8 +3050,10 @@ typedef struct __attribute__((packed))
     uint16_t corr_rms_cm;     // those corrections' spread about each system's mean, cm
     uint8_t  iono_source;     // PAD_IONO_*: what the raw-GNSS filter takes the ionosphere out with
     uint8_t  flags;           // PCS_* below
-    uint16_t iono_gps_day;    // the stored broadcast parameters' file date (0: none stored)
-    int16_t  iono_age_days;   // their age by the receiver's date (PCS_IONO_AGE)
+    uint16_t iono_gps_day;    // the stored broadcast parameters' file date (0: none stored); the app offers a
+                              // newer set when this is older than its own
+    int16_t  iono_age_days;   // the age of the set IN USE by the receiver's date (PCS_IONO_AGE): the stored
+                              // one's, or with PCS_IONO_RX the receiver's own
     uint16_t pad_fixes;       // receiver fixes in the pad average (restarted by each pad calibration)
     uint16_t pad_secs;        // the span they cover, s
     uint16_t pad_scatter_cm;  // their 3-D RMS about the average, cm
@@ -2959,6 +3064,37 @@ typedef struct __attribute__((packed))
 } PadCalStatusData;
 static_assert(sizeof(PadCalStatusData) == 40,
               "PadCalStatusData must be 40 bytes");
+
+// FC→OC→app: how GNSS is feeding the raw-GNSS filter's state, once a second
+// on the ground (RAW_NAV_STATUS_MSG; the OC relays it on the file_ops
+// characteristic behind a 0xD5 discriminator, RAW_NAV_APP_MARKER). The GNSS
+// page's Navigation Filter section: what the last raw epoch fused and refused,
+// how well those measurements agreed with the state, and the position,
+// velocity and heading 1-sigmas GNSS holds the state to. The counts and the
+// residuals are the last epoch's (RNS_AIDED says it is recent); the 1-sigmas
+// are the state's at time_us.
+typedef struct __attribute__((packed))
+{
+    uint32_t time_us;          // the filter's time (the flight filter's IMU tick it is at)
+    uint8_t  flags;            // RNS_* below
+    uint8_t  used_pr;          // the last epoch's pseudoranges fused
+    uint8_t  rejected_pr;      //   and refused by the gate
+    uint8_t  used_rr;          // its range rates (Dopplers, both bands) fused
+    uint8_t  rejected_rr;      //   and refused
+    uint8_t  reserved;         // 0
+    uint16_t pos_sigma_cm;     // 3-D position 1-sigma, cm (saturates)
+    uint16_t vel_sigma_mmps;   // 3-D velocity 1-sigma, mm/s (saturates)
+    uint16_t hdg_sigma_cdeg;   // the attitude's 1-sigma about down (the heading), centi-deg (saturates)
+    uint16_t pr_resid_cm;      // RMS of the fused pseudoranges' innovations, cm (RNS_NO_RESID: none fused)
+    uint16_t rr_resid_mmps;    // and of the fused range rates', mm/s (RNS_NO_RESID: none)
+} RawNavStatusData;
+static_assert(sizeof(RawNavStatusData) == 20,
+              "RawNavStatusData must be 20 bytes");
+static constexpr uint8_t  RNS_RUNNING  = 0x01;  // the raw-GNSS filter is running (else every other field is 0)
+static constexpr uint8_t  RNS_AIDED    = 0x02;  // a raw epoch was applied within the last 2 s
+static constexpr uint8_t  RNS_HDG_UNSET = 0x04; // no magnetometer heading fused since it started: the heading is a guess
+static constexpr uint16_t RNS_NO_RESID = 0xFFFF;
+static constexpr uint8_t  RAW_NAV_APP_MARKER = 0xD5;   // file_ops discriminator to the app
 static constexpr uint8_t PAD_CAL_IDLE     = 0;  // no pad calibration since boot
 static constexpr uint8_t PAD_CAL_RUNNING  = 1;  // the gyro/accel window is open
 static constexpr uint8_t PAD_CAL_DONE     = 2;  // it closed and the new offsets are in use
@@ -2976,6 +3112,9 @@ static constexpr uint8_t PCS_PAD_MISMATCH = 0x20;  // the raw measurements put t
                                                    // receiver's average fix: its corrections are not used
 static constexpr uint8_t PCS_FIX_SUSPECT  = 0x40;  // the receiver's last fix moved in a way the IMU says the
                                                    // rocket did not (GnssCheckData, #1508)
+static constexpr uint8_t PCS_IONO_RX      = 0x80;  // the broadcast set in use is the receiver's own (decoded from
+                                                   // the satellites), not the stored one iono_gps_day names:
+                                                   // iono_age_days is its age (raw_iono_rule.h)
 
 // ── GnssCheckData (GNSS_CHECK_MSG 0x9A) ─────────────────────────────────────
 // #1508.  Each receiver fix the raw-GNSS shadow judged against the IMU: from the
@@ -3882,6 +4021,12 @@ static constexpr uint8_t REG_TEST           = 0x08;
 static constexpr uint8_t GNSS_SAT_MSG        = 0x90;  // FC→OC over I2S: GNSSSatData, per-satellite C/N0 at every GNSS
                                                       // epoch, straight to the log.  VARIABLE length: 10 + 6*num_blocks
                                                       // bytes (gnssSatWireSize), never sizeof.
+// FC→OC over I2S: GNSSSatData again, the L5 band's signals of a raw receiver
+// (its GNSS_SAT_MSG holds the L1 band's), once a second on the ground only;
+// logged, and to the app behind 0xD4. In the 0x70 block, after the ascent
+// records: 0x80-0xFD are full (see SUPPLY_STATUS_MSG).
+static constexpr uint8_t RAW_NAV_STATUS_MSG  = 0x75;  // FC→OC over I2S: RawNavStatusData, 1 Hz on the ground; logged, and to the app behind 0xD5
+static constexpr uint8_t GNSS_SAT_L5_MSG     = 0x74;  // FC→OC over I2S: GNSSSatData, a raw receiver's L5 band, 1 Hz on the ground
 // OC→FC: end a restored flight on the operator's explicit request (#1176
 // step 6).  Carries no payload — the FC decides whether to honour it, and it
 // is a code rather than a flag only because the pending-command channel is a
@@ -6272,6 +6417,8 @@ static_assert(sizeof(HeadingFitData) <= MAX_PAYLOAD,
               "HeadingFitData must fit one I2S frame payload");
 static_assert(sizeof(PadCalStatusData) <= MAX_PAYLOAD,
               "PadCalStatusData must fit one I2S frame payload");
+static_assert(sizeof(RawNavStatusData) <= MAX_PAYLOAD,
+              "RawNavStatusData must fit one I2S frame payload");
 static_assert(sizeof(AccelCalStatusFrame) <= MAX_PAYLOAD,
               "AccelCalStatusFrame must fit one I2S frame payload");
 static_assert(sizeof(GnssCheckData) <= MAX_PAYLOAD,

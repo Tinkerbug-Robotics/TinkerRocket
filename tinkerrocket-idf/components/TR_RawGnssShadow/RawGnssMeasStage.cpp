@@ -19,14 +19,59 @@ int16_t sat16s(int v)
     return static_cast<int16_t>(v < -32767 ? -32767 : (v > 32767 ? 32767 : v));
 }
 
+// an observation in capEpoch: not one the builder would build, a candidate,
+// picked, a candidate under the elevation mask (the L1 band's with a row
+// budget), an L5-band one for the budget to fill with
+constexpr int8_t kNot = -1, kCand = 0, kPicked = 1, kMasked = 2, kFill = 3;
+
+// the cap's order: by score, a tie to the lower system, then the lower PRN
+bool capBetter(const RawEpoch& in, const float* score, int a, int b)
+{
+    if (score[a] != score[b])
+        return score[a] > score[b];
+    if (in.obs[a].sys != in.obs[b].sys)
+        return in.obs[a].sys < in.obs[b].sys;
+    return in.obs[a].prn < in.obs[b].prn;
+}
+
 }  // namespace
 
 RawGnssMeasStage::RawGnssMeasStage() : RawGnssMeasStage(Config()) {}
 
-RawGnssMeasStage::RawGnssMeasStage(const Config& cfg) : cfg_(cfg), builder_(cfg.meas), cap_(cfg.sat_cap) {}
+RawGnssMeasStage::RawGnssMeasStage(const Config& cfg)
+    : cfg_(withBudget(cfg)), builder_(cfg_.meas), l5_bias_(cfg_.l5_bias), cap_(cfg.sat_cap)
+{
+}
+
+// What a row budget changes beside the rows (the header's): the orbits after a
+// gap solved for the L1 band's satellites first, the delay between the bands
+// taken from kBudgetBiasPairs satellites or more, and an own-band L5 code
+// fused only beside its satellite's L1-band one.
+RawGnssMeasStage::Config RawGnssMeasStage::withBudget(const Config& cfg)
+{
+    Config c = cfg;
+    if (c.sat_cap > 0 && c.row_cap > 0)
+    {
+        c.meas.lite_l1_first = true;
+        if (c.l5_bias.min_pairs < kBudgetBiasPairs)
+            c.l5_bias.min_pairs = kBudgetBiasPairs;
+        c.l5_bias.alone = false;
+    }
+    return c;
+}
 
 bool RawGnssMeasStage::onEphemeris(const uint8_t* payload, size_t len)
 {
+    // The gnss-sdr-dev board's BeiDou rates (its 4001 sub-type 9, behind each
+    // 1042): onto their ephemeris, whose pseudorange the board's profile
+    // fuses only with them (GnssSignalProfile::pr_needs_eph_rates).
+    BdsRates br;
+    if (decodeBdsRates(payload, len, br))
+    {
+        if (store_.addBdsRates(br.prn, br.week, br.toe, br.iode, br.adot, br.delta_n_dot, br.has_tgd5, br.tgd5))
+            st_.eph_rates++;
+        return true;
+    }
     gps_eph_t e;
     if (!decodeEphemeris(payload, len, week_ != 0 ? week_ : cfg_.default_week, e))
     {
@@ -87,6 +132,14 @@ bool RawGnssMeasStage::hasEphemeris(int sys, int prn, double tow_gps) const
 {
     const double to_sys = sys == GNSS_SYS_BDS ? BDT_MINUS_GPST : 0.0;   // as the builder picks
     return store_.select(sys, prn, tow_gps + to_sys) != nullptr;
+}
+
+const gps_eph_t* RawGnssMeasStage::padEphemeris(int sys, int prn) const
+{
+    if (!timeKnown())
+        return nullptr;
+    const double to_sys = sys == GNSS_SYS_BDS ? BDT_MINUS_GPST : 0.0;   // as the builder picks
+    return store_.standIn(sys, prn, last_tow_s_ + to_sys);
 }
 
 void RawGnssMeasStage::setIono(const ShadowIono& io)
@@ -223,6 +276,8 @@ bool RawGnssMeasStage::next(BuiltEpoch& out, int max_obs)
         out.lock_age_s[i] = builder_.relockAge(out.meas[i].sys, out.meas[i].prn, out.tow_s);
     if (!builder_.done(e_->epoch))
         return false;
+    // the epoch is whole: its own-band L5 codes onto the L1 band's clock (L5CodeBias.h)
+    l5_bias_.apply(out.meas, out.n, out.tow_s);
     e_ = nullptr;
     return true;
 }
@@ -317,6 +372,7 @@ void RawGnssMeasStage::offerLite(const TimedRawEpoch& e, const ShadowNav& nav, c
     out.n = builder_.nextWith(use->epoch, store_, eph, out.meas, 0, RawEpoch::kMaxObs, RawEpoch::kMaxObs);
     for (int i = 0; i < out.n; ++i)
         out.lock_age_s[i] = builder_.relockAge(out.meas[i].sys, out.meas[i].prn, out.tow_s);
+    l5_bias_.apply(out.meas, out.n, out.tow_s);   // as next() does it
     out.build_us = static_cast<uint32_t>(now() - c0);
     st_.build_us = out.build_us;
     if (out.build_us > st_.build_us_max)
@@ -347,17 +403,21 @@ void RawGnssMeasStage::useNavCap(const ShadowNav& nav)
 // tried again. sel_ keeps e's order. Above the stage's own sat_cap (the
 // governor's), its first sat_cap picks are the ones a build at sat_cap
 // makes, each pass taking the same satellites in the same order up to it:
-// floor_picked_.
+// floor_picked_. With a row budget (row_cap) all of that is the L1 band's
+// rows alone, and fillL5 then adds the L5 band's.
 void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
 {
-    static constexpr int8_t kNot = -1, kCand = 0, kPicked = 1, kMasked = 2;
+    const bool l1_first = l1First();
     const RawEpoch& in = e.epoch;
     const int n = in.n < RawEpoch::kMaxObs ? in.n : RawEpoch::kMaxObs;
     // a satellite rises through the mask in minutes: those under it are
     // tried again, as any other, kCapMaskRetryS after the first of them
-    if (anyMasked() != 0 && std::fabs(gps_time_diff(in.tow_s, masked_tow_)) >= kCapMaskRetryS)
+    if (any(masked_) && std::fabs(gps_time_diff(in.tow_s, masked_tow_)) >= kCapMaskRetryS)
         for (int s = 0; s < kStageSys; ++s)
             masked_[s] = 0;
+    if (any(masked_l5_) && std::fabs(gps_time_diff(in.tow_s, masked_l5_tow_)) >= kCapMaskRetryS)
+        for (int s = 0; s < kStageSys; ++s)
+            masked_l5_[s] = 0;
     float score[RawEpoch::kMaxObs];
     int8_t state[RawEpoch::kMaxObs];
     int cand_sats = 0;                    // the candidates not under the mask
@@ -369,22 +429,27 @@ void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
         if (!o.has_pr || !stageSys(o.sys) || o.prn >= kPrns || o.cn0_dbhz < cfg_.meas.signal(o.sys, o.band).cn0_min_pr
             || !(cfg_.meas.lite ? eph_of_[i] != nullptr : hasEphemeris(o.sys, o.prn, in.tow_s)))
             continue;
+        if (l1_first && o.band != kBandL1)
+        {
+            // the budget's to fill with, once the L1 band has its picks --
+            // where it has a Doppler to fuse, or a code moved onto the L1
+            // band's: a place is not for a row with at most its own code
+            if (!o.pr_l1 && !(o.has_rate && !(o.cn0_dbhz < cfg_.meas.signal(o.sys, o.band).cn0_min_rr)))
+                continue;
+            state[i] = kFill;
+            score[i] = o.cn0_dbhz + (((picked_l5_[o.sys] >> o.prn) & 1u) != 0 ? kCapHoldDb : 0.0f);
+            continue;
+        }
         bool first = true;                // a satellite's first observation counts it
         for (int j = 0; j < i; ++j)
-            if (state[j] != kNot && in.obs[j].sys == o.sys && in.obs[j].prn == o.prn)
+            if (state[j] != kNot && state[j] != kFill && in.obs[j].sys == o.sys && in.obs[j].prn == o.prn)
                 first = false;
         const bool masked = ((masked_[o.sys] >> o.prn) & 1u) != 0;
         cand_sats += first && !masked ? 1 : 0;
         state[i] = masked ? kMasked : kCand;
         score[i] = o.cn0_dbhz + (((picked_[o.sys] >> o.prn) & 1u) != 0 ? kCapHoldDb : 0.0f);
     }
-    auto better = [&](int a, int b) {
-        if (score[a] != score[b])
-            return score[a] > score[b];
-        if (in.obs[a].sys != in.obs[b].sys)
-            return in.obs[a].sys < in.obs[b].sys;
-        return in.obs[a].prn < in.obs[b].prn;
-    };
+    auto better = [&](int a, int b) { return capBetter(in, score, a, b); };
     uint64_t picked[kStageSys] = {};
     int sats = 0, kept = 0;               // picked; of them, not under the mask
     for (int pass = 0; pass < 3; ++pass)
@@ -415,7 +480,17 @@ void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
     if (sats < cfg_.sat_cap)
         for (int s = 0; s < kStageSys; ++s)
             floor_picked_[s] = picked[s];
+    if (l1_first)
+    {
+        // the rows the build is expected to make of the picks: those under
+        // the mask it drops
+        int rows = 0;
+        for (int i = 0; i < n; ++i)
+            rows += state[i] == kPicked && ((masked_[in.obs[i].sys] >> in.obs[i].prn) & 1u) == 0 ? 1 : 0;
+        cand_sats += fillL5(in, n, state, score, rows);
+    }
     sel_.epoch.tow_s = in.tow_s;
+    sel_.epoch.rr_unrounded = in.rr_unrounded;   // the epoch's own, not a pick's: the builder's Doppler step
     int k = 0;
     for (int i = 0; i < n; ++i)
         if (state[i] == kPicked)
@@ -434,6 +509,61 @@ void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
     st_.capped_out += static_cast<uint32_t>(cand_sats - kept);
 }
 
+// The row budget's fill, after the L1 band's picks (state; rows of them
+// expected built): L5-band rows into state up to row_cap rows in all -- the
+// satellites with no L1-band row to pick first, then the picked ones' second
+// band -- best C/N0 first, one built the epoch before counting kCapHoldDb
+// more (score). Not a satellite known to be under the elevation mask on
+// either band. Returns the satellites it left out that have no L1-band row
+// (capped_out's: the L1 band counted its own).
+int RawGnssMeasStage::fillL5(const RawEpoch& in, int n, int8_t* state, const float* score, int rows)
+{
+    // the satellites with an L1-band row to pick, and of them the picked
+    uint64_t l1[kStageSys] = {}, l1_picked[kStageSys] = {};
+    for (int i = 0; i < n; ++i)
+        if (state[i] != kNot && state[i] != kFill)
+        {
+            const uint64_t bit = uint64_t{1} << in.obs[i].prn;
+            l1[in.obs[i].sys] |= bit;
+            l1_picked[in.obs[i].sys] |= state[i] == kPicked ? bit : 0;
+        }
+    int left = 0;                         // satellites left out
+    for (int s = 0; s < kStageSys; ++s)
+        picked_l5_[s] = 0;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        // those a row of this pass may be of: none on the L1 band, then the picked
+        uint64_t may[kStageSys];
+        for (int s = 0; s < kStageSys; ++s)
+            may[s] = (pass == 0 ? ~l1[s] : l1_picked[s]) & ~(masked_[s] | masked_l5_[s]);
+        for (;;)
+        {
+            int best = -1, waiting = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                if (state[i] != kFill || ((may[in.obs[i].sys] >> in.obs[i].prn) & 1u) == 0)
+                    continue;
+                waiting++;
+                if (best < 0 || capBetter(in, score, i, best))
+                    best = i;
+            }
+            if (best < 0)
+                break;
+            if (rows >= cfg_.row_cap)
+            {
+                st_.l5_left_out += static_cast<uint32_t>(waiting);
+                left += pass == 0 ? waiting : 0;
+                break;
+            }
+            state[best] = kPicked;
+            picked_l5_[in.obs[best].sys] |= uint64_t{1} << in.obs[best].prn;
+            rows++;
+            st_.l5_rows++;
+        }
+    }
+    return left;
+}
+
 // After the build of the cap's picks: the hold is for the satellites built,
 // and a pick the build dropped -- under the elevation mask, the one test the
 // cap cannot make -- is picked last from now on (capEpoch), so it does not
@@ -444,21 +574,32 @@ void RawGnssMeasStage::capEpoch(const TimedRawEpoch& e)
 // would have made, where it has others (floor_keep).
 void RawGnssMeasStage::capBuilt(BuiltEpoch& out)
 {
-    uint64_t built[kStageSys] = {};
+    // with a row budget, each band's rows for its own holds and masks
+    const bool l1_first = l1First();
+    uint64_t built[kStageSys] = {}, built_l5[kStageSys] = {};
     for (int i = 0; i < out.n; ++i)
         if (stageSys(out.meas[i].sys) && out.meas[i].prn < kPrns)
-            built[out.meas[i].sys] |= uint64_t{1} << out.meas[i].prn;
+            (l1_first && out.meas[i].band != kBandL1 ? built_l5 : built)[out.meas[i].sys] |= uint64_t{1}
+                                                                                             << out.meas[i].prn;
     if (cfg_.meas.lite)
         for (int s = 0; s < kStageSys; ++s)
-            built[s] |= builder_.waiting(s);
-    const bool none = anyMasked() == 0;
+        {
+            const uint64_t waiting = builder_.waiting(s);
+            built[s] |= l1_first ? waiting & picked_[s] : waiting;
+            built_l5[s] |= waiting & picked_l5_[s];
+        }
+    const bool none = !any(masked_), none_l5 = !any(masked_l5_);
     for (int s = 0; s < kStageSys; ++s)
     {
         masked_[s] = (masked_[s] | picked_[s]) & ~built[s];
         picked_[s] = built[s];
+        masked_l5_[s] = (masked_l5_[s] | picked_l5_[s]) & ~built_l5[s];
+        picked_l5_[s] = built_l5[s];
     }
-    if (none && anyMasked() != 0)
+    if (none && any(masked_))
         masked_tow_ = out.tow_s;
+    if (none_l5 && any(masked_l5_))
+        masked_l5_tow_ = out.tow_s;
     out.floor_trim = 0;
     out.floor_keep = 0;
     if (cap_ > cfg_.sat_cap)

@@ -37,27 +37,16 @@
 #ifndef TR_BOARD_V10
 #define TR_BOARD_V10 0
 #endif
-// TR_BOARD_M2=1 selects board_m2.h: the Tinker-Beetle V2, in work and not
-// ordered. The far side of the link is a second ESP32-S3 rather than a P4,
+// TR_BOARD_M2=1 selects board_m2.h: the Tinker-Beetle V3, the only Beetle with
+// firmware. The far side of the link is a second ESP32-S3 rather than a P4,
 // the radio is an on-board E220 on the memory SPI bus rather than a UART
-// daughterboard, and there is no camera, servo or separate GNSS rail. The
-// V1's two-S3 board with seven of this processor's signals on other pads (the
-// 2026-11-21 layout move) and an ESP32-S3FH4R2 whose boot flash is the 4 MB
-// in its package; an M2 build declares 4 MB with a partition table of its own
-// (sdkconfig.defaults.flash4mb). The V1 (rev1) is retired and has no build
-// here.
+// daughterboard, and there is no camera, servo or separate GNSS rail. U15 is
+// an ESP32-S3FH4R2 whose boot flash is the 4 MB in its package, so an M2 build
+// declares 4 MB with a partition table of its own
+// (sdkconfig.defaults.flash4mb). No V2 board exists and the V1 (rev1) is
+// retired; neither has a build here.
 #ifndef TR_BOARD_M2
 #define TR_BOARD_M2 0
-#endif
-// TR_BEETLE_V3=1, with TR_BOARD_M2=1, builds the Tinker-Beetle V3 (in work):
-// the V2 map, but U23's ALERT drives a hardware arm trip, so the INA230 must
-// never put CNVR on it (board_m2.h, INA_ALERT_DRIVES_ARM_TRIP). It is a
-// variant of M2 and means nothing on any other board.
-#ifndef TR_BEETLE_V3
-#define TR_BEETLE_V3 0
-#endif
-#if TR_BEETLE_V3 && !TR_BOARD_M2
-#error "TR_BEETLE_V3 selects the Tinker-Beetle V3 variant of the M2 map: build it with -DTR_BOARD_M2=1 -DTR_BEETLE_V3=1."
 #endif
 // TR_MANTIS_V11=1, with TR_BOARD_V10=1, builds the Tinker-Mantis V11 (in work,
 // #1595): the V10's S3 pads, but U15 is an ESP32-S3FH4R2 that boots from the
@@ -75,7 +64,7 @@
 // friendlier message; this is the backstop for anything that includes config.h
 // without going through it.
 #if (TR_BOARD_V5 + TR_BOARD_V7 + TR_BOARD_V8 + TR_BOARD_V9 + TR_BOARD_V10 + TR_BOARD_M2) != 1
-#error "Set exactly one board revision: -DTR_BOARD_V5=1, -DTR_BOARD_V7=1, -DTR_BOARD_V8=1, -DTR_BOARD_V9=1, -DTR_BOARD_V10=1 or -DTR_BOARD_M2=1. There is no default — V7's PWR_PIN (GPIO6) is ESP_SCL on every later board, V9 and V10 need the sdkconfig overlay that enables the PSRAM log ring, V10's arm needs this processor's consent (GPIO14), and M2 (Tinker-Beetle V2) drives its radio over SPI where V8/V9/V10 drive a UART daughterboard."
+#error "Set exactly one board revision: -DTR_BOARD_V5=1, -DTR_BOARD_V7=1, -DTR_BOARD_V8=1, -DTR_BOARD_V9=1, -DTR_BOARD_V10=1 or -DTR_BOARD_M2=1. There is no default — V7's PWR_PIN (GPIO6) is ESP_SCL on every later board, V9 and V10 need the sdkconfig overlay that enables the PSRAM log ring, V10's arm needs this processor's consent (GPIO14), and M2 (Tinker-Beetle V3) drives its radio over SPI where V8/V9/V10 drive a UART daughterboard."
 #endif
 // TR_BOARD_REV_STR names the board in log lines. It sits next to the header it
 // describes, as in the flight computer's config.h, so the two cannot disagree.
@@ -96,11 +85,8 @@
 #endif
 #elif TR_BOARD_M2
 #include "board/board_m2.h"
-#if TR_BEETLE_V3
+// M3 is the board (provisioned with cmd 74 "M3"); M2 is the build flag.
 #define TR_BOARD_REV_STR "M3 (Tinker-Beetle V3)"
-#else
-#define TR_BOARD_REV_STR "M2 (Tinker-Beetle V2)"
-#endif
 #elif TR_BOARD_V7
 #include "board/legacy/board_v7.h"
 #define TR_BOARD_REV_STR "V7"
@@ -135,19 +121,19 @@ static_assert(board_pins::LORA_RXEN_PIN >= 0,
 #endif
 
 #if TR_BOARD_M2
-// The seven signals the V2 layout moved (2026-11-21), pinned. Each of these is
+// The seven signals that moved from rev1 (2026-11-21), pinned. Each of these is
 // silent at runtime when wrong: rev1's number drives a bare pad, so the rail
 // never comes up (PWR_PIN), the radio never answers (LORA_CS_PIN, LORA_BUSY_PIN)
-// or the link delivers nothing (the three I2S pins). Re-derive them from a
-// netlist export of the V2 schematic before changing one — V2 is not ordered,
-// and its map can still move.
+// or the link delivers nothing (the three I2S pins). They match a netlist
+// export of tag tinker-beetle-v3.0.0 (2026-12-22); re-derive them from one
+// before changing any.
 static_assert(board_pins::PWR_PIN == 48 && board_pins::LORA_CS_PIN == 47,
-              "board_m2.h: FC_EN_OC is S3 GPIO48 (pad 36) and L_CS is GPIO47 (pad 37) on the Tinker-Beetle V2");
+              "board_m2.h: FC_EN_OC is S3 GPIO48 (pad 36) and L_CS is GPIO47 (pad 37) on the Tinker-Beetle V3");
 static_assert(board_pins::I2S_BCLK_PIN == 40 && board_pins::I2S_WS_PIN == 39 &&
               board_pins::I2S_FSYNC_PIN == 34 && board_pins::I2S_DIN_PIN == 3,
-              "board_m2.h: ESP_I2S_BCLK/WS/FSYNC are S3 GPIO40/39/34 on the Tinker-Beetle V2, and ESP_I2S_SD stays on GPIO3");
+              "board_m2.h: ESP_I2S_BCLK/WS/FSYNC are S3 GPIO40/39/34 on the Tinker-Beetle V3, and ESP_I2S_SD stays on GPIO3");
 static_assert(board_pins::LORA_BUSY_PIN == 41 && board_pins::LORA_RXEN_PIN == 42,
-              "board_m2.h: L_BUSY is S3 GPIO41 (pad 47) and L_RXEN is GPIO42 (pad 48) on the Tinker-Beetle V2");
+              "board_m2.h: L_BUSY is S3 GPIO41 (pad 47) and L_RXEN is GPIO42 (pad 48) on the Tinker-Beetle V3");
 // The two outputs that must stay low through a reset sit behind 100 k
 // pull-downs (R84 on POWER_SWITCH, R142 on L_RXEN). A pad the chip pulls up at
 // reset beats those; of the pads a signal could move to, that is GPIO39 (MTCK)
@@ -162,8 +148,8 @@ static_assert(board_pins::PWR_PIN != 39 && board_pins::PWR_PIN != 43 && board_pi
 // Beetle's keeps none (RocketComputerTypes.h, F_ANTENNA_FROM_NVS), so on that
 // board this processor neither stages one nor reads one back, and the apps
 // hide the setting: the Beetle's flight computer flies the offset measured on
-// its layout (flight_computer board_m2.h, GNSS_ANTENNA_OFFSET_MM). M2 follows the V1, as the V2's flight computer does
-// (flight_computer config.h, TR_FC_ANTENNA_OFFSET): the two must agree, or one
+// its layout (flight_computer board_m2.h, GNSS_ANTENNA_OFFSET_MM). This must
+// agree with flight_computer config.h, TR_FC_ANTENNA_OFFSET, or one
 // processor stages a setting the other never reads back.
 #define TR_OC_ANTENNA_OFFSET (!TR_BOARD_M2)
 
@@ -227,11 +213,20 @@ static_assert(board_pins::INA_ALERT_PIN < 0 || board_pins::ARM_CONSENT_PIN >= 0,
 static_assert(!board_pins::INA_ALERT_DRIVES_ARM_TRIP || board_pins::ARM_CONSENT_PIN >= 0,
               "INA_ALERT_DRIVES_ARM_TRIP: the hardware trip needs the consent stage that arms SOL (ARM_CONSENT_PIN)");
 #if TR_BOARD_M2
-// The Beetle V3's ALERT drives the arm trip and the V2's is open: the variant
-// flag and the board fact must agree, or a V3 image runs V2's SOL | CNVR guard
-// and holds its own arm off.
-static_assert(board_pins::INA_ALERT_DRIVES_ARM_TRIP == (TR_BEETLE_V3 != 0),
-              "board_m2.h: INA_ALERT_DRIVES_ARM_TRIP is true on the Beetle V3 (TR_BEETLE_V3) and false on the V2");
+// The Beetle's ALERT drives the arm trip. false here would put CNVR on it, and
+// every conversion would then hold the board's own arm off.
+static_assert(board_pins::INA_ALERT_DRIVES_ARM_TRIP,
+              "board_m2.h: INA_ALERT_DRIVES_ARM_TRIP must stay true — ALERT (R150, Q15/Q16) pulls U9's gate low on the Beetle");
+#endif
+// A refused pack also takes OC_ARM_EN back from a fire test already staged, so
+// the refusal is only whole with that pin (pack_overvoltage_policy.h).
+static_assert(!board_pins::OVERVOLTAGE_REFUSES_FIRE_TEST || board_pins::ARM_CONSENT_PIN >= 0,
+              "OVERVOLTAGE_REFUSES_FIRE_TEST needs the consent stage it takes back (ARM_CONSENT_PIN)");
+#if TR_BOARD_M2
+// U11 and U16 are both on V_MCU_SWTCH, which PWR_PIN drops. false here would
+// cut the NAND's power with the flight log still open (power_off_policy.h).
+static_assert(board_pins::NAND_ON_SWITCHED_RAIL,
+              "board_m2.h: the Beetle's NAND (U11.8) is on V_MCU_SWTCH — NAND_ON_SWITCHED_RAIL must stay true");
 #endif
 #if TR_BOARD_V10
 // The same for the Mantis: the variant flag and the board fact agree. The
@@ -347,7 +342,7 @@ struct config : board_pins
     // A flight-computer link net on that pad feeds about 60 uA into the
     // unpowered flight computer for the whole pad standby, so setup_oc() turns
     // the pull off at boot on a board that has one there. That is the
-    // Tinker-Beetle V2 (ESP_I2S_WS, board_m2.h) and no other board.
+    // Tinker-Beetle (ESP_I2S_WS, board_m2.h) and no other board.
     static constexpr int S3_MTCK_GPIO = 39;
     static constexpr bool LINK_NET_ON_MTCK =
         I2S_BCLK_PIN == S3_MTCK_GPIO || I2S_WS_PIN == S3_MTCK_GPIO ||

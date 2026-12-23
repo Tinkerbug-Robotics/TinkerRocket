@@ -79,6 +79,28 @@ final class AppEditionTests: XCTestCase {
         XCTAssertTrue(AppFeatures(edition: .dev, board: nil).antennaOffsetSetting)
     }
 
+    func testTheGnssBoardIsTheDevEditionsAndNotOnABeetle() {
+        for board in [BoardFamily.beetle, .mantis, nil] {
+            XCTAssertFalse(AppFeatures(edition: .store, board: board).gnssBoard,
+                           "\(String(describing: board))")
+        }
+        XCTAssertFalse(AppFeatures(edition: .dev, board: .beetle).gnssBoard)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: .mantis).gnssBoard)
+        XCTAssertTrue(AppFeatures(edition: .dev, board: nil).gnssBoard)
+    }
+
+    /// The picture is of the Beetle: the store edition's only board, and the
+    /// dev edition's while one is connected.
+    func testTheBeetleAxesDiagramShowsWhereTheBoardIsABeetle() {
+        for board in [BoardFamily.beetle, .mantis, nil] {
+            XCTAssertTrue(AppFeatures(edition: .store, board: board).beetleAxesDiagram,
+                          "\(String(describing: board))")
+        }
+        XCTAssertTrue(AppFeatures(edition: .dev, board: .beetle).beetleAxesDiagram)
+        XCTAssertFalse(AppFeatures(edition: .dev, board: .mantis).beetleAxesDiagram)
+        XCTAssertFalse(AppFeatures(edition: .dev, board: nil).beetleAxesDiagram)
+    }
+
     func testStoreEditionSupportsTheBeetleOnly() {
         XCTAssertTrue(AppFeatures(edition: .store, board: .beetle).boardSupported)
         XCTAssertFalse(AppFeatures(edition: .store, board: .mantis).boardSupported)

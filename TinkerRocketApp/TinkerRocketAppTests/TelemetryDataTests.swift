@@ -750,6 +750,31 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertTrue(trimmed.launch_flag)   // tail trim must not corrupt earlier fields
     }
 
+    /// "tr":1 says a Tier 1 field was left out (and is all older firmware
+    /// sends); "tr":2 says Tier 1 arrived whole and only the tail went. Both
+    /// are trimmed frames; only 1 is a Tier 1 trim. A value this app predates
+    /// reads as the vital case, not the quiet one.
+    func testTrimFlag_TwoMeansTier1Whole() throws {
+        func decode(_ json: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: json.data(using: .utf8)!)
+        }
+        let plain = try decode(#"{"st":"READY"}"#)
+        XCTAssertFalse(plain.tier1_trimmed)
+
+        let vital = try decode(#"{"st":"READY","tr":1}"#)
+        XCTAssertTrue(vital.fields_trimmed)
+        XCTAssertTrue(vital.tier1_trimmed)
+
+        let tail = try decode(#"{"st":"READY","nsat":15,"tr":2}"#)
+        XCTAssertTrue(tail.fields_trimmed)
+        XCTAssertFalse(tail.tier1_trimmed)
+        XCTAssertEqual(tail.num_sats, 15)
+
+        let future = try decode(#"{"st":"READY","tr":3}"#)
+        XCTAssertTrue(future.fields_trimmed)
+        XCTAssertTrue(future.tier1_trimmed)
+    }
+
     // MARK: - Relayed IMU orientation (#390: "imo" = (mode << 5) | code)
 
     private func decodeIMO(_ imo: Int?) throws -> TelemetryData {
@@ -1063,6 +1088,37 @@ final class SizeDropDecodeTests: XCTestCase {
         let future = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"hu": 9}"#.utf8))
         XCTAssertNil(future.holdupState)
         XCTAssertNil(future.holdupAdvisoryText)
+    }
+
+    // MARK: - Pack too high for the board
+    // Android twin: TelemetryDataTest, batteryHigh_*.
+
+    private func batteryHigh(_ health: Int, _ volts: String?, _ state: String = "READY") throws -> String? {
+        let vol = volts.map { ",\"vol\":\($0)" } ?? ""
+        return try decode("{\"st\":\"\(state)\",\"h\":\(health << 10)\(vol)}").batteryHighAdvisoryText
+    }
+
+    func testBatteryHigh_SaysWhyTheBatteryIsRed() throws {
+        let text = "Battery voltage too high. Use a 2S pack."
+        // A 3S on the direct link, and one a base station relays (the voltage stops at 10 V).
+        XCTAssertEqual(try batteryHigh(3, "12.3"), text)
+        XCTAssertEqual(try batteryHigh(3, "10.0", "PRELAUNCH"), text)
+        // Sagged under 9 V with the refusal still on: it lifts at 8.8 V.
+        XCTAssertEqual(try batteryHigh(3, "8.8"), text)
+        // The rail-off frame, before any state.
+        XCTAssertEqual(try decode("{\"h\":\(3 << 10),\"vol\":12.3}").batteryHighAdvisoryText, text)
+    }
+
+    func testBatteryHigh_QuietForEverythingElse() throws {
+        XCTAssertNil(try batteryHigh(3, "6.4"), "a flat pack is red too, and not for this")
+        XCTAssertNil(try batteryHigh(1, "8.4"))
+        XCTAssertNil(try batteryHigh(1, "8.7"), "a full high-voltage 2S")
+        XCTAssertNil(try batteryHigh(2, "7.1"))
+        XCTAssertNil(try batteryHigh(1, "9.5"), "the rocket decides, not the app")
+        XCTAssertNil(try batteryHigh(0, "12.0"), "no health: a base station's own frame, older firmware")
+        XCTAssertNil(try batteryHigh(3, nil))
+        XCTAssertNil(try batteryHigh(3, "12.3", "INFLIGHT"), "shown bad in flight without a refusal")
+        XCTAssertNil(TelemetryData.batteryHighAdvisoryText(battery: .bad, volts: .nan, state: "READY"))
     }
 
     // MARK: - Pyro fault-current trip (#1553)

@@ -578,11 +578,105 @@ static_assert(board_pins::USE_IIS2MDC && board_pins::IIS2MDC_INT < 0,
 // GPS L5, Galileo E5a and BeiDou B2a cells handed over beside the L1 band's
 // (Px1105rRawEpoch.h l5), each satellite's L5-band Doppler fused at its own
 // instant (rr_lag_l5_s), and its L5-band code fused only where its L1-band
-// code is gone, moved onto the L1 band's (CodeBridge.h). -DTR_RAW_L5=1 turns
-// it on. Like TR_RAW_GLONASS, no default #define here: the PX1105R driver
-// reads 0 where it is not set.
+// code is gone, moved onto the L1 band's (CodeBridge.h). On since 2026-12-21,
+// the owner's call, wherever the PX1105R's raw-GNSS filter is built;
+// -DTR_RAW_L5=0 turns it off. On the Tinker-Beetle V3 the L5 band's rows fill
+// only the places the L1 band leaves of its 12 an epoch, and a cell flagged as
+// slipped gives nothing
+// (ReceiverProfileApply.h applyBeetlePx100FlightProfile). Like TR_RAW_GLONASS, no default #define here:
+// the build sets it (flight_computer/CMakeLists.txt) because the PX1105R
+// driver reads it too, and reads 0 where it is not set.
 #if defined(TR_RAW_L5) && TR_RAW_L5 && !TR_RAW_NAV_PX1105R
 #error "TR_RAW_L5 needs the PX1105R's raw-GNSS filter (TR_RAW_NAV_PX1105R=1): only its driver hands the L5 band over"
+#endif
+// The PX1105R's L5-band codes fused as their own band's pseudoranges
+// (2026-12-21; gnss repo docs/l5-range-fusion-plan.md): the rows the
+// gnss-sdr-dev board's TR_RAW_SDR_L5_PR builds, below. ON wherever TR_RAW_L5
+// is since 2026-12-21, the owner's call, for ground testing with an eye on
+// slips and other trouble; -DTR_RAW_L5_PR=0 turns it off. A GPS L5 or Galileo E5a
+// code whose satellite has its L1-band code too is corrected as its own
+// band's and fused beside it, the receiver's delay between its bands (it
+// moves from one power-up to the next: CodeBridge.h) measured from those
+// pairs and taken off (L5CodeBias.h). Where the L1-band code is gone the
+// bridge moves the L5-band one onto it, as before. BeiDou B2a is not fused:
+// its group delay comes in no message this receiver forwards. The noise
+// numbers are the gnss-sdr-dev board's (ReceiverProfile.h enableL5Ranges):
+// unmeasured on this receiver. What is known (tools/raw_replay/README.md,
+// "The L5 band's codes"): one still capture replayed, its horizontal
+// unchanged and its vertical scatter 1.5 m for 1.0. And, not in there: three
+// still PX100 logs of 2026-12-14 replayed without a barometer, the V9's
+// and V10's image's height moved by 0.6, 2 and 7 m on average (the 7: one
+// satellite's L5-band code, 14 m off on average, taken in); never flown,
+// never run on a flight computer. On the Tinker-Beetle V3, whose row budget
+// leaves room for few satellites on both bands, the delay is measured only in
+// epochs with four such pairs (RawGnssMeasStage.h kBudgetBiasPairs) and a
+// code fused only beside its satellite's L1-band one: these codes join its
+// filter only after a stretch with eight L1-band rows or fewer, and none did
+// on those three logs (its height within 0.03 m of the
+// L1 band's alone).
+#ifndef TR_RAW_L5_PR
+#if defined(TR_RAW_L5) && TR_RAW_L5
+#define TR_RAW_L5_PR 1
+#else
+#define TR_RAW_L5_PR 0
+#endif
+#endif
+#if TR_RAW_L5_PR && !(defined(TR_RAW_L5) && TR_RAW_L5)
+#error "TR_RAW_L5_PR needs the PX1105R's L5 band handed over (TR_RAW_L5=1)"
+#endif
+// The L5 band's Dopplers from the gnss-sdr-dev board (2026-12-18, #2092): its
+// GPS L5, Galileo E5a and BeiDou B2a cells handed over with their Dopplers
+// beside the L1 band's (SdrRawEpoch.h l5_rates), each satellite's L5-band
+// Doppler fused at its own instant (the profile's rr_lag_l5_s) and its
+// L5-band code never.
+// On wherever the board's raw-GNSS filter is built (TR_RAW_NAV_SDR) since
+// 2026-12-19, the owner's call: what it buys in a flight is for flight logs
+// made with it to show. -DTR_RAW_SDR_L5=0 turns it off: those cells then go
+// to the app's GNSS page with their C/N0 alone, and the filter's input is the
+// L1 band's as it was (the image before 2026-12-19).
+// What is known (tools/raw_replay/README.md, "The L5 band's Dopplers"): a
+// still antenna under the sky fuses 27.7 Dopplers an epoch for 16.0, none
+// refused, the velocity's rms 0.0105 m/s for 0.0115. The one logged flight
+// with these cells (2026-12-13) cannot tell: about 5 of them from the
+// ignition to the apogee, none from there until just before the landing, and
+// its replay applies no GNSS epoch through the ascent either way. An epoch
+// carries up to twice the rows with it on (a picked satellite on both bands
+// brings two), and the P4's time for one grows with them: every log's
+// raw-filter records (0x96: build_us, update_us, epoch_age_ms) show it.
+#ifndef TR_RAW_SDR_L5
+#if defined(TR_RAW_NAV_SDR) && TR_RAW_NAV_SDR
+#define TR_RAW_SDR_L5 1
+#else
+#define TR_RAW_SDR_L5 0
+#endif
+#endif
+#if TR_RAW_SDR_L5 && !TR_RAW_NAV_SDR
+#error "TR_RAW_SDR_L5 needs the gnss-sdr-dev board's raw-GNSS filter (TR_RAW_NAV_SDR=1): only its driver hands those Dopplers over"
+#endif
+// The L5 band's codes from the gnss-sdr-dev board, fused as their own band's
+// pseudoranges (2026-12-21; gnss repo docs/l5-range-fusion-plan.md, level B).
+// ON wherever TR_RAW_SDR_L5 is since 2026-12-21, the owner's call, for ground
+// testing with an eye on slips and other trouble; -DTR_RAW_SDR_L5_PR=0 turns
+// it off. With it the
+// board's profile takes ReceiverProfile.h's enableL5Ranges: a GPS L5,
+// Galileo E5a or BeiDou B2a code is corrected as that band's (the ionosphere
+// at its carrier, the satellite's own group delay between the bands), the
+// board's delay between its bands is measured from the satellites with both
+// codes and taken off (L5CodeBias.h, in the measurement stage), and the row
+// goes to the filter as a pseudorange: its 19 states are what they were.
+// Needs TR_RAW_SDR_L5 (the L5 band's cells handed over at all) and an
+// ionosphere model in the filter: without one no L5-band code is fused.
+// What is known (tools/raw_replay/README.md, "The L5 band's codes"): five
+// sky recordings and two RF-rig flights replayed, the position better on two
+// and flat or mixed on the rest; never flown. On the P4 (a V9 still under the
+// sky, 2026-12-21, 16 minutes): 29 ranges an epoch for 16, an epoch with
+// ranges 69.5 ms of build and update at the median and 91.6 ms at the 99th
+// percentile of the 100 ms between epochs, the epoch's age steady at 206 ms.
+#ifndef TR_RAW_SDR_L5_PR
+#define TR_RAW_SDR_L5_PR TR_RAW_SDR_L5
+#endif
+#if TR_RAW_SDR_L5_PR && !TR_RAW_SDR_L5
+#error "TR_RAW_SDR_L5_PR needs the L5 band's cells from the gnss-sdr-dev board (TR_RAW_SDR_L5=1)"
 #endif
 
 #ifndef TR_RAW_MULTIBAND
@@ -1143,6 +1237,13 @@ struct config : board_pins
     // 234 at 180°).
     static constexpr float PAD_TILT_SIGMA_DEG    = 1.0f;
     static constexpr float PAD_HEADING_SIGMA_DEG = 30.0f;
+
+    // The pad calibration (the gyro's zero-rate offset and the high-g
+    // accelerometer's bias against the low-g: the app's "Gyro Calibration")
+    // opened by the FC itself, once a boot, when the rocket has stood still
+    // and near vertical in PRELAUNCH (auto_pad_cal_policy.h has the limits).
+    // false: only the app opens it, as before.
+    static constexpr bool AUTO_PAD_CAL = true;
 
     // Magnetic declination fallback (deg, EAST-positive) used until a good GPS
     // fix lets TR_GeoMag (WMM2025) compute the true value from lat/lon/date.

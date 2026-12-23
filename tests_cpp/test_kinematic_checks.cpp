@@ -2018,10 +2018,12 @@ TEST_F(KinematicChecksTest, Landing_HealthyImuFlightIsUnchangedByTheBaroPath) {
 }
 
 // ===================== The apogee vote by sensor (owner's design 2026-11-19) =====================
-// The voters are the four sensors -- barometer, GNSS, accelerometer, gyro --
-// and the navigation filter, which fuses GNSS and the barometer, is none of
-// them.  Pitch votes only solidly in the atmosphere.  With one sensor left it
-// may call apogee alone past a clear descent (15 m/s); two that disagree wait.
+// The voters are the sensors -- barometer, GNSS and the IMU -- and the
+// navigation filter, which fuses GNSS and the barometer, is none of them.  The
+// IMU's accelerometer velocity and gyro pitch share one attitude, so they are
+// one voter, passing on either (2026-12-18).  Pitch votes only solidly in the
+// atmosphere.  With one sensor left it may call apogee alone past a clear
+// descent (15 m/s); two that disagree wait.
 
 TEST_F(KinematicChecksTest, BySensor_TheFilterCastsNoVote) {
     launch();
@@ -2037,18 +2039,47 @@ TEST_F(KinematicChecksTest, BySensor_TheFilterCastsNoVote) {
     EXPECT_FALSE(kc.apogee_flag) << "the filter's velocity and pitch must not vote";
 }
 
-TEST_F(KinematicChecksTest, BySensor_AccelerometerAndGyro_AreTwoSensors) {
-    // Solidly in the atmosphere the gyro's pitch and the accelerometer's
-    // velocity are different sensors (owner): two of the three available.
+TEST_F(KinematicChecksTest, BySensor_AccelerometerAndGyro_AreOneSensor_TheyCannotOutvoteTheBarometer) {
+    // Monarch (BARC 2026-12-13): one wrong attitude put the accelerometer's
+    // velocity below zero and the gyro's pitch below -5 deg together, with
+    // GNSS stale and the barometer still climbing.  Two of three, it called
+    // apogee 1.65 s early.  Counted once, the IMU is one of two and waits.
     launch();
     for (int i = 0; i < 60; i++) {
         setMockMillis(200 + i * 2);
-        callSensor(-2.0f, -0.3f, true, false, 0.0f, true);
+        callSensor(-2.0f, -0.3f, true, false, 0.0f, /*baro_healthy*/ true);
     }
     EXPECT_TRUE(kc.vel_u_apogee_flag);
     EXPECT_TRUE(kc.pitch_apogee_flag);
+    EXPECT_FALSE(kc.apogee_flag) << "the IMU's two estimates are one sensor, and the barometer disagrees";
+    EXPECT_FALSE(kc.apogee_single_sensor_flag);
+}
+
+TEST_F(KinematicChecksTest, BySensor_TheImuAndGnss_Agree_Call) {
+    // Two of three sensors: the IMU and GNSS, the barometer not yet passing.
+    launch();
+    for (int i = 0; i < 60; i++) {
+        setMockMillis(200 + i * 2);
+        callSensor(-2.0f, -0.3f, true, /*new_gps*/ true, /*gps_vel_u*/ -2.0f, /*baro_healthy*/ true);
+    }
     EXPECT_TRUE(kc.apogee_flag);
     EXPECT_FALSE(kc.apogee_single_sensor_flag);
+}
+
+TEST_F(KinematicChecksTest, BySensor_TheImuPassesOnEitherEstimate) {
+    // The velocity alone (nose still up) or the pitch alone (velocity still
+    // climbing) is the IMU passing; with GNSS agreeing, two of three.
+    for (int which = 0; which < 2; ++which) {
+        kc.reset();
+        launch();
+        const float vz = which == 0 ? -2.0f : +5.0f;
+        const float pitch = which == 0 ? 1.4f : -0.3f;
+        for (int i = 0; i < 60; i++) {
+            setMockMillis(200 + i * 2);
+            callSensor(vz, pitch, true, /*new_gps*/ true, /*gps_vel_u*/ -2.0f, /*baro_healthy*/ true);
+        }
+        EXPECT_TRUE(kc.apogee_flag) << (which == 0 ? "on its velocity" : "on its pitch");
+    }
 }
 
 TEST_F(KinematicChecksTest, BySensor_AboveTheBarometersRange_PitchDoesNotVote) {
@@ -2129,15 +2160,30 @@ TEST_F(KinematicChecksTest, BySensor_PitchNeverCallsAlone) {
     EXPECT_FALSE(kc.apogee_flag);
 }
 
-TEST_F(KinematicChecksTest, BySensor_InThePresenceOfASecondSensor_NoSingleCall) {
-    // Below the range, accelerometer and gyro available: a clear descent on
-    // the accelerometer with the gyro nose-up is one of two, not a lone call.
+TEST_F(KinematicChecksTest, BySensor_ImuAlone_ItsAccelerometersClearDescentCalls_WhateverItsPitch) {
+    // Below the range with the barometer and GNSS gone, the IMU is the one
+    // sensor left.  Its pitch shares the accelerometer's attitude, so a
+    // nose-up pitch is no second opinion: the clear descent calls alone.
+    // (Counted as two sensors, they disagreed and nothing ever called.)
     launch();
     for (int i = 0; i < 60; i++) {
         setMockMillis(200 + i * 2);
         callSensor(-30.0f, 1.4f, true, false, 0.0f, /*baro_healthy*/ false);
     }
+    EXPECT_TRUE(kc.apogee_flag);
+    EXPECT_TRUE(kc.apogee_single_sensor_flag);
+}
+
+TEST_F(KinematicChecksTest, BySensor_InThePresenceOfASecondSensor_NoSingleCall) {
+    // A clear descent on the accelerometer with the barometer available and
+    // disagreeing: one of two, not a lone call.
+    launch();
+    for (int i = 0; i < 60; i++) {
+        setMockMillis(200 + i * 2);
+        callSensor(-30.0f, 1.4f, true, false, 0.0f, /*baro_healthy*/ true);
+    }
     EXPECT_FALSE(kc.apogee_flag);
+    EXPECT_FALSE(kc.apogee_single_sensor_flag);
 }
 
 TEST_F(KinematicChecksTest, BySensor_ResetClearsTheSingleSensorCall) {

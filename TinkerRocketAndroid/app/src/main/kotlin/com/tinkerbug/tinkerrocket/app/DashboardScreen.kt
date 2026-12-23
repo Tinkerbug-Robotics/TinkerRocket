@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -113,6 +114,8 @@ fun DashboardScreen(
         "sim" -> { SimulationScreen(session, onBack = { onTool(null) }); return }
         "scan" -> { FreqScanScreen(session, onBack = { onTool(null) }); return }
         "magcal" -> { MagCalScreen(session, device.deviceId, syncer, onBack = { onTool(null) }); return }
+        // The GNSS page, from the Signal card's GNSS bar on a direct link.
+        "gnss" -> { GnssScreen(session, container?.ionosphere, onBack = { onTool(null) }); return }
         "sensorcal" -> {
             SensorCalScreen(session, syncer, container?.ionosphere, onBack = { onTool(null) })
             return
@@ -395,7 +398,9 @@ private fun DeviceDashboardContent(
         // until now neither app read it. Without this the dropped keys fall
         // back to their decode defaults and the dashboard reads as a rocket
         // whose sensors stopped, mid-flight, while the one field guaranteed to
-        // arrive is the one saying the frame was partial.
+        // arrive is the one saying the frame was partial. Shown for "tr":1
+        // alone (the session reads TelemetryData.tier1Trimmed): "tr":2, Tier 1
+        // whole and only the tail dropped, is every relayed frame with a fix.
         //
         // Same rule as the two lines around it: advisory only, never a
         // recolour of the state banner. Held for a few seconds by the session
@@ -463,6 +468,8 @@ private fun DeviceDashboardContent(
                 )
             }
         }
+
+        BatteryHighAdvisory(telemetry)
 
         // #1166: the hold-up supercap never charged — the out computer says so
         // once V_SCAP has sat under its charged bar for the grace window.  Same
@@ -647,6 +654,9 @@ private fun DeviceDashboardContent(
             // #1042: never point the arrow at a rocket other than the
             // focused one — the fix carries its rocketId for this.
             rocketFix = lastFix?.takeIf { it.rocketId == focusRocketId },
+            // A direct link: the GNSS bar opens the GNSS page.  A base
+            // station relays no 0xD0 frame, so its bar opens nothing.
+            onGnssOpen = if (session.isBaseStation) null else ({ onTool("gnss") }),
         )
 
         // #1061: SIM MODE banner with its own Stop. Android launched
@@ -1064,6 +1074,11 @@ internal fun RocketTelemetryCards(
      * line (0 = not read yet). iOS: RocketTelemetryCards.baseNetworkID.
      */
     baseNetworkId: Int = 0,
+    /**
+     * A direct link: the Signal card's GNSS bar opens the GNSS page.  Null on
+     * a base-station link.  iOS: RocketTelemetryCards.gnssDetail.
+     */
+    onGnssOpen: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // iOS section order (screenshots 2026-07-31): the summary sits right
@@ -1083,6 +1098,7 @@ internal fun RocketTelemetryCards(
             telemetry, bleRssi, isBaseStation,
             trackingHealthy = dataStatus == TelemetryData.DataStatus.LIVE,
             baseNetworkId = baseNetworkId,
+            onGnssOpen = onGnssOpen,
         )
         // #1047: the base station's OWN battery is a true live reading and must
         // keep rendering — it is what says the BS is up. Only the rocket row is
@@ -2028,6 +2044,37 @@ private data class StorageRow(
 )
 
 /**
+ * The pack is too high for this board (a 3S on the Beetle), so the out computer
+ * refuses fire tests. The battery dot is red but does not say which way. One
+ * quiet line, nothing when there is nothing to say, and never a recolour of the
+ * state banner; statusBad, to match the battery it explains. Relayed
+ * rockets too: health and voltage both ride LoRa, and a base station's own
+ * frame has no health to be bad. iOS twin: `BatteryHighAdvisoryRow`.
+ */
+@Composable
+internal fun BatteryHighAdvisory(telemetry: TelemetryData, modifier: Modifier = Modifier) {
+    val text = telemetry.batteryHighAdvisoryText ?: return
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    Row(
+        modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Filled.Warning,
+            contentDescription = null,
+            tint = tr.statusBad,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            "  $text",
+            style = MaterialTheme.typography.labelMedium,
+            color = tr.statusBad,
+        )
+    }
+}
+
+/**
  * #1082: iOS GnssAbsentBannerView twin — the flight computer's "GNSS absent,
  * flying degraded" verdict (sensor_health bit 22, #557).
  *
@@ -2275,6 +2322,8 @@ private fun SignalCard(
     trackingHealthy: Boolean,
     /** The base station's own network ID; 0 before its identity readback. */
     baseNetworkId: Int = 0,
+    /** When set (a direct link), a tap on the GNSS bar opens the GNSS page. */
+    onGnssOpen: (() -> Unit)? = null,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Card(Modifier.fillMaxWidth()) {
@@ -2290,16 +2339,9 @@ private fun SignalCard(
                     SignalBar(
                         fraction = SignalQuality.loraFill(lora),
                         quality = SignalQuality.forLoraRssi(lora),
-                        // #1093: append the hop channel to the RSSI value, as
-                        // iOS does ("%.0f ch%d", DashboardView loraText). Both
-                        // fields ride the relay; the channel says the pair is
-                        // walking the hop schedule.
-                        value = lora?.let { r ->
-                            telemetry.hopChannel?.let { ch ->
-                                String.format(Locale.ROOT, "%.0f ch%d", r, ch)
-                            } ?: String.format(Locale.ROOT, "%.0f", r)
-                        } ?: "——",
+                        value = loraValueText(lora, telemetry.hopChannel),
                         label = "LoRa",
+                        minWidthText = loraMinWidthText(hopping = telemetry.hopChannel != null),
                     )
                 }
                 SignalBar(
@@ -2307,6 +2349,7 @@ private fun SignalCard(
                     quality = SignalQuality.forSatCount(telemetry.numSats),
                     value = "${telemetry.numSats}",
                     label = "GNSS",
+                    onClick = onGnssOpen,
                 )
                 SignalBar(
                     fraction = SignalQuality.bleFill(bleRssi),
@@ -2375,12 +2418,46 @@ private fun SignalCard(
     }
 }
 
+/**
+ * #1093: the RSSI with the hop channel appended, as iOS does ("%.0f ch%d",
+ * SignalStrengthView.loraValueText). Both fields ride the relay; the channel
+ * says the pair is walking the hop schedule.
+ */
+internal fun loraValueText(rssi: Float?, hopChannel: Int?): String =
+    rssi?.let { r ->
+        hopChannel?.let { ch -> String.format(Locale.ROOT, "%.0f ch%d", r, ch) }
+            ?: String.format(Locale.ROOT, "%.0f", r)
+    } ?: "——"
+
+/**
+ * The narrowest the LoRa value may be drawn: a four-character RSSI ("-100")
+ * and, while hopping, a two-digit channel. The channel changes with every hop
+ * and crosses 9 to 10 all the time, and the card's row is centred, so each
+ * extra digit shifted every bar sideways. Held to this width, neither a channel
+ * going from 9 to 10 nor a reading going from -99 to -100 dBm moves anything.
+ * Only a three-digit channel (past 99, at 125 kHz) heard at -100 dBm or below
+ * is wider, and widens it. iOS twin: SignalStrengthView.loraMinWidthText.
+ */
+internal fun loraMinWidthText(hopping: Boolean): String = if (hopping) "-888 ch88" else "-888"
+
 @Composable
-private fun SignalBar(
+internal fun SignalBar(
     fraction: Float,
     quality: SignalQuality,
     value: String,
     label: String,
+    /**
+     * When set, the value is never drawn narrower than this text would be, so a
+     * value that gains a digit doesn't widen the column (and, the row being
+     * centred, move the bars beside it).
+     */
+    minWidthText: String? = null,
+    /**
+     * When set, a tap opens a page with more (the GNSS bar on a direct link),
+     * and a small chevron beside the label says so.  iOS:
+     * ThermometerIndicator.opensDetail.
+     */
+    onClick: (() -> Unit)? = null,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val fill = when (quality) {
@@ -2412,6 +2489,11 @@ private fun SignalBar(
     // imperceptible.  Being alpha over the card, it does track cardSecondary if
     // that ever moves — the opaque-token alternative would not.
     Column(
+        modifier = if (onClick != null) {
+            Modifier.clickable(onClickLabel = "Open the $label page", onClick = onClick)
+        } else {
+            Modifier
+        },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -2436,9 +2518,20 @@ private fun SignalBar(
                 )
             }
         }
-        Text(value, style = MaterialTheme.typography.bodyLarge)
+        // The value, over an invisible copy of minWidthText that holds the width.
+        Box(contentAlignment = Alignment.Center) {
+            if (minWidthText != null) {
+                Text(
+                    minWidthText,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.alpha(0f).clearAndSetSemantics {},
+                )
+            }
+            Text(value, style = MaterialTheme.typography.bodyLarge)
+        }
         Text(
-            label, style = MaterialTheme.typography.bodySmall,
+            if (onClick != null) "$label ›" else label,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

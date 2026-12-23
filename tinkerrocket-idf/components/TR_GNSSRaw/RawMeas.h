@@ -60,6 +60,15 @@ struct RawEpoch
     static constexpr int kMaxObs = 48;
     double tow_s = 0.0;   // GPS time of week of the epoch, s
     int    n = 0;
+    // Its range rates came unrounded from a receiver whose profile gives the
+    // Doppler a step (ReceiverProfile.h doppler_step_hz: the PX1105R, whose
+    // stock image sends whole hertz and whose e5weak images send the
+    // receiver's own floats; each 0xE5 frame says which, Px1105rRawEpoch.h).
+    // The builder leaves the step's rounding out of their sigma. false from
+    // every other reader, and for an epoch nobody marked: the profile's step
+    // as it is. In the padding after n, so the struct's size and every
+    // field's place are unchanged.
+    bool   rr_unrounded = false;
     RawObs obs[kMaxObs] = {};
 };
 
@@ -146,6 +155,11 @@ struct RawMeas
     bool    has_pr;
     bool    has_rr;
     uint8_t band = kBandL1;   // its signal's band (RawObs::band), in the padding before sat_pos
+    // pr is its own L5-band code (not one moved onto its satellite's L1-band code, RawObs::pr_l1): corrected as
+    // that band's (the ionosphere at its carrier, its group delay), and with the receiver's delay between the
+    // bands still in it until L5CodeBias takes that out. What keeps one L1-band code's history a satellite (the
+    // pad survey, the jump check) passes it by. In the same padding.
+    bool    pr_own = false;
     double  sat_pos[3];   // m
     double  sat_vel[3];   // m/s
     double  sat_acc[3];   // m/s^2, to predict a late Doppler

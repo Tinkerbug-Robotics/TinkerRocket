@@ -102,8 +102,44 @@ public object OtaTimeouts {
         return if (targetMs > elapsedMs) targetMs - elapsedMs else 0L
     }
 
+    /**
+     * The FC begin window grows with the image: the FC erases the image's
+     * whole range in 64 KB blocks before it can answer ready, so a 3 MB image
+     * takes over twice as long as the usual 1.3 MB one. `millis(BEGIN, …)` is
+     * the floor.
+     *
+     * Bench 2026-12-19, V9, a 3,082,656 B bench image with a built-in replay
+     * flight (47 blocks + 1 sector): the FC's ready reached the out computer
+     * 12.3 s after OTA_BEGIN and the app 14.2 s after it (1.4 s of READY
+     * repeats, 0.5 s of quiet, 0.15 s of warm-up). Two earlier tries of the
+     * same image hit the flat 20 s window. 12.3 s for 47 blocks is under
+     * 0.27 s a block with everything before the erase counted in, so 0.5 s a
+     * block is about 2x. The 8 s base covers the hand-off to the FC, the READY
+     * repeats and the I2S flip.
+     *
+     * The largest FC slot is 3 MB (48 blocks): 32 s. That is about the FC's
+     * own limit. Its begin handler runs inside a 30 s watchdog window
+     * (FcOtaWdtWindow, flight_computer main.cpp), so after that the FC has
+     * restarted and no answer can come.
+     *
+     * Not erase-as-written: the FC's forward-only I2S ingest cannot take erase
+     * stalls mid-image (#1154 item 13). A local OTA erases as written
+     * (TR_OTA_Backend_esp::Erase::SectorAsWritten), so its window stays flat.
+     */
+    public const val FC_ERASE_BLOCK_BYTES: Long = 65_536
+    public const val FC_BEGIN_BASE_MS: Long = 8_000
+    public const val FC_BEGIN_MS_PER_BLOCK: Long = 500
+
+    public fun beginMillis(targetIsFc: Boolean, imageBytes: Long): Long {
+        val floor = millis(OtaStage.BEGIN, targetIsFc)
+        if (!targetIsFc || imageBytes <= 0) return floor
+        val blocks = (imageBytes + FC_ERASE_BLOCK_BYTES - 1) / FC_ERASE_BLOCK_BYTES
+        return maxOf(floor, FC_BEGIN_BASE_MS + blocks * FC_BEGIN_MS_PER_BLOCK)
+    }
+
     public fun millis(stage: OtaStage, targetIsFc: Boolean): Long = when (stage) {
-        // FC erases its OTA slot before it can answer ready.
+        // FC erases its OTA slot before it can answer ready.  The FC figure is
+        // the floor: beginMillis() grows it with the image.
         OtaStage.BEGIN -> if (targetIsFc) 20_000 else 5_000
         // FC drains the I2S ring, writes the tail, SHA-256s the image and sets
         // the boot partition — every status hop crossing the relay.

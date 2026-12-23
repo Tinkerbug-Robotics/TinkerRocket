@@ -60,6 +60,7 @@ import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FirmwareStamp
+import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketRoster
@@ -520,6 +521,8 @@ private fun DeviceSection(
     // with its header (and so its chevron) gone.
     val isCollapsed = collapsed && collapsible
     val now = rememberNowMs()
+    // A direct link's board and firmware are on its own cards.
+    val record = if (section is DashboardSection.FocusedRelay) registryRecord(section.subject, knownDevices) else null
     if (collapsible || showHeaderWhenSolo(now)) {
         RocketSectionHeader(
             subject = section.subject,
@@ -527,12 +530,8 @@ private fun DeviceSection(
             collapsible = collapsible,
             collapsed = isCollapsed,
             onToggle = { collapsed = !collapsed },
-            // A direct link's board and firmware are on its own cards.
-            identityLine = if (section is DashboardSection.FocusedRelay) {
-                registryIdentityLine(section.subject, knownDevices, now)
-            } else {
-                null
-            },
+            identityLine = record?.let { FirmwareStamp.identityLine(it) },
+            bluetoothSeenMs = record?.lastSeenEpochMillis,
             speaks = speaks,
         )
     }
@@ -562,6 +561,8 @@ private fun RocketSectionHeader(
     onFollow: (() -> Unit)? = null,
     /** Board + firmware from the registry (relayed rockets, #1676 item 5). */
     identityLine: String? = null,
+    /** When the rocket last reported over Bluetooth (its registry record), for the lost line. */
+    bluetoothSeenMs: Long? = null,
     /** The voice callouts follow this rocket. */
     speaks: Boolean = false,
 ) {
@@ -592,7 +593,7 @@ private fun RocketSectionHeader(
                 }
             }
             Text(
-                FleetDashboard.sourceLine(subject, nowMs),
+                FleetDashboard.sourceLine(subject, nowMs, bluetoothSeenMs),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -669,17 +670,13 @@ private fun RegistryCalibrationLine(
 }
 
 /**
- * #1676 item 5: a relayed rocket's board and firmware, from what it said over
- * Bluetooth last time (the LoRa link carries neither), marked as such.
+ * #1676 item 5: a relayed rocket's My Devices record: its board and firmware as
+ * it said over Bluetooth last time (the LoRa link carries neither), and when.
  */
 @Composable
-private fun registryIdentityLine(
-    subject: RocketSubject,
-    knownDevices: KnownDeviceStore,
-    nowMs: Long,
-): String? {
+private fun registryRecord(subject: RocketSubject, knownDevices: KnownDeviceStore): KnownDevice? {
     val records by knownDevices.devices.collectAsState()
-    return FirmwareStamp.record(subject, records)?.let { FirmwareStamp.identityLine(it, nowMs) }
+    return FirmwareStamp.record(subject, records)
 }
 
 /**
@@ -748,6 +745,7 @@ private fun RelayRocketSection(
     val telemetry = section.remote.telemetry
     val freshness = subject.freshness(now)
     val opacity = freshness.cardOpacity
+    val record = registryRecord(subject, fleet.knownDevices)
 
     RocketSectionHeader(
         subject = subject,
@@ -756,7 +754,8 @@ private fun RelayRocketSection(
         collapsed = isCollapsed,
         onToggle = { collapsed = !collapsed },
         onFollow = followTarget?.let { bs -> { bs.session.setFocusRocket(section.remote.rocketId) } },
-        identityLine = registryIdentityLine(subject, fleet.knownDevices, now),
+        identityLine = record?.let { FirmwareStamp.identityLine(it) },
+        bluetoothSeenMs = record?.lastSeenEpochMillis,
         speaks = speaks,
     )
     if (isCollapsed) {
@@ -777,6 +776,8 @@ private fun RelayRocketSection(
             modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
+
+    BatteryHighAdvisory(telemetry, Modifier.alpha(opacity))
 
     // The relayed frame's own status, worsened by the app's clock: a rocket
     // gone quiet keeps its last frame, which still says LIVE.  A paced rocket

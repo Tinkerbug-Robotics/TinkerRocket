@@ -27,6 +27,10 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
         var fcRejectsImages = false
         /// The flight computer never comes up, whatever the rail does.
         var fcDead = false
+        /// The flight computer's running image never reports its version: a
+        /// bench image with a built-in replay flight built before #2095. The
+        /// image it gets next does.
+        var fcSilent = false
 
         /// Phase 3: the firmware says whether each image has confirmed
         /// itself. Off, neither says (older firmware) and the run waits fixed
@@ -99,7 +103,10 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: 2_000_000)
                 self.fcConfirmed = false
                 try? await Task.sleep(nanoseconds: 3_000_000)
-                if !self.fcRejectsImages { self.fcInstalled = version }
+                if !self.fcRejectsImages {
+                    self.fcInstalled = version
+                    self.fcSilent = false
+                }
                 self.fcRunning = true
                 guard !self.fcNeverConfirms else { return }
                 try? await Task.sleep(nanoseconds: self.fcConfirmDelay)
@@ -119,12 +126,15 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
             var unitID: String { "u1" }
             var hasReceivedTelemetry: Bool { true }
             var firmwareVersion: String { rocket.ocInstalled }
-            var fcFirmwareVersion: String { rocket.fcKnown ? rocket.fcInstalled : "unknown" }
+            var fcFirmwareVersion: String {
+                rocket.fcKnown && !rocket.fcSilent ? rocket.fcInstalled : "unknown"
+            }
             var pwrPinOn: Bool { rocket.rail }
             var flightComputerServesUpdates: Bool { rocket.rail && rocket.fcRunning }
             var ocImageConfirmed: Bool? { rocket.reportsConfirmation ? rocket.ocConfirmed : nil }
             var fcImageConfirmed: Bool? {
-                rocket.reportsConfirmation && rocket.fcKnown ? rocket.fcConfirmed : nil
+                rocket.reportsConfirmation && rocket.fcKnown && !rocket.fcSilent
+                    ? rocket.fcConfirmed : nil
             }
 
             private var toFC = false
@@ -409,6 +419,25 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
         XCTAssertNotNil(store.record(for: "u1"))
     }
 
+    /// Bench 2026-12-19: the flight computer ran an image that never reports
+    /// its version. The out computer's step went fine, then the run waited the
+    /// whole 90 s for a version and said "did not start … Check the battery".
+    /// Up and taking updates is enough to send it the image.
+    func testUpgrade_aFlightComputerThatNeverReports_stillGetsItsImage() async throws {
+        let rocket = FakeRocket(oc: oldOC, fc: oldFC)
+        rocket.fcSilent = true
+        let store = RocketUpdateStore(directory: nil)
+        let session = make(rocket, store: store)
+
+        session.start(oc: espImage(newOC), fc: espImage(newFC), target: newTarget, mode: .full)
+        try await waitUntil("the run ends") { isTerminal(session.phase) }
+
+        XCTAssertEqual(session.phase, .done(newTarget))
+        XCTAssertEqual(rocket.flashed, [.outComputer, .flightComputer])
+        XCTAssertEqual(rocket.fcInstalled, newFC)
+        XCTAssertNil(store.record(for: "u1"))
+    }
+
     func testCancel_stopsAndKeepsTheRunOnRecord() async throws {
         let rocket = FakeRocket(oc: oldOC, fc: oldFC)
         rocket.fcDead = true   // parks the run on "starting the flight computer"
@@ -448,6 +477,26 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
         XCTAssertEqual(session.phase, .done(newTarget))
         XCTAssertEqual(rocket.flashed, [.flightComputer])
         XCTAssertNil(store.record(for: "u1"))
+    }
+
+    /// The bench case itself: Finish update with the out computer done and the
+    /// flight computer up on an image that never reports. It used to stall the
+    /// same 90 s on every try.
+    func testFinish_aFlightComputerThatNeverReports_getsItsImage() async throws {
+        let rocket = FakeRocket(oc: newOC, fc: oldFC)
+        rocket.fcSilent = true
+        let store = RocketUpdateStore(directory: nil)
+        store.begin(unitID: "u1", target: newTarget, oc: espImage(newOC), fc: espImage(newFC))
+        let session = make(rocket, store: store)
+
+        session.finish()
+        try await waitUntil("the run ends") { isTerminal(session.phase) }
+
+        XCTAssertEqual(session.phase, .done(newTarget))
+        XCTAssertEqual(rocket.flashed, [.flightComputer])
+        XCTAssertNil(store.record(for: "u1"))
+        // No power-on: the rail was on and the flight computer up.
+        XCTAssertEqual(rocket.powerCommands, [])
     }
 
     func testFinish_withNoRecord_saysSo() {

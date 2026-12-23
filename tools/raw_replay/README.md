@@ -59,6 +59,12 @@ A calibrated IMU (`calibrated.py` builds these from the flight's truth): `--acc-
 magnetometer error included), `--pad-ab x,y,z` the accelerometer bias the filter starts with, `--pad-wb-sub x,y,z` what
 comes off the gyro bias it had.
 
+A pad calibration's gyro offsets changing under the filter: `--gyro-step x,y,z` (rad/s, body FRD) comes off every
+tick from `--gyro-step-at-s T` (log time, s) on, and with `--gyro-step-told 1` the filter is told at that tick
+(`RawGnssShadow::gyroOffsets`), as the flight computer's raw task tells it. On a V10's PX100 still on a bench
+(2026-12-14, 124 s from a cold start), a step of 0.14 deg/s on every axis 60 s before the end left the attitude
+2.7 deg off the unstepped run's untold, and under 0.01 deg told.
+
 Experiments that change no firmware (each one a switch the harness throws on the filter's own parameters):
 
 | option | what it does |
@@ -822,14 +828,19 @@ repeats each every 30 s; a log's first seconds would have none). Use `raw_replay
 mosaic-only image).
 
 What `--receiver sdr` sets: `sdrDevProfile()` (ReceiverProfile.h: the mosaic's shape, BeiDou's B1C pilot on L1's
-carrier, 100 Hz epochs fused at 10 Hz, the Doppler from the bench), then everything `--receiver mosaic` sets for the
+carrier and its pseudorange fused only by an ephemeris that has its B-CNAV1 rates
+([below](#beidous-pseudoranges-the-boards-4001-sub-type-9-bds_rates_injectpy)), 100 Hz epochs fused at 10 Hz, the
+Doppler from the bench), then everything `--receiver mosaic` sets for the
 image (its flight profile, its flight safeguards, the firmware's heading defaults, the 30 ms hand-over, the restore
 sigmas) except the carrier wind-up's k, which is the Goblin helix's: 0 here. Each frame goes through
 `SdrRawEpoch.h` (the firmware's own, as the driver would run it): an epoch is made whole by its 4001, the board's
 clock steps go back into every pseudorange, phase and the time of week (its 4001's step sum), its marks are obeyed
 (a range the board's fix left out loses its code and phase, a channel not settled loses its Doppler too;
 `--sdr-keep-marked` keeps them), and the first epoch of each 100 ms period is handed over (the board's epochs sit at
-a millisecond phase of their own). Since 2026-11-12 the replay runs the V10 image's own lines (`SdrRawFeed.h`, the
+a millisecond phase of their own). The board's L5-band cells (MSM signal 23 of each system) go into the epoch after
+every L1-band cell with their C/N0 and lock time alone, for the app's GNSS page: the filter takes none of them (the
+summary line counts them; the log of the 2026-12-13 flight replays to the same CSV, byte for byte, as before they
+were handed over). Since 2026-11-12 the replay runs the V10 image's own lines (`SdrRawFeed.h`, the
 driver's): each 4001's latch (its tag less its sub-ms shift; a record the board marks late left out) goes on the
 clock line (`GnssTimeSync`: the V1 board has no 1PPS), and each epoch handed over is placed on it at its tag,
 `--sdr-latency-ms` taken off as the board's output delay (uncalibrated: 0); until the line is valid (4 s of history;
@@ -858,6 +869,181 @@ none. A static minute cannot score the Doppler weights (the clock drift's walk, 
 every innovation's spread: NIS median 0.16) nor dynamics. Through the image's lines (2026-11-12) the same 418 epochs
 apply, none refused, NIS 5.4; with the Doppler means 11,486 of 11,542 Dopplers averaged and the filter's static
 velocity 0.012 m/s rms against 0.021 without them.
+
+### The L5 band's Dopplers (`--sdr-l5 1`, the image's `TR_RAW_SDR_L5`)
+
+On in the image since 2026-12-19, wherever the board's raw-GNSS filter is built (`TR_RAW_NAV_SDR`;
+`-DTR_RAW_SDR_L5=0` turns it off), so that flight logs show what it buys; off in the replay unless asked. A log from
+an image built since then replays as it flew with `--sdr-l5 1`; one from before, without it. With it `SdrRawEpoch.h`
+(`Config::l5_rates`)
+hands an L5-band cell over with its Doppler, and with its pseudorange for the transmit time alone (the profile's
+`sig_l5[].pr_fused` is false: the L5-band code is never fused):
+
+- **only once the cell's own lock time is 5 s** (`--sdr-l5-min-lock-ms X` tries another): under it the row keeps
+  its C/N0 alone, as without the switch;
+- **the board's marks take both bands' rows:** a mark names a satellite and no band;
+- **its Doppler's mean is its own window's** (`SdrDopplerMean`, keyed by band, with the L5 band's own C/N0 floor),
+  and **the L1 band alone decides how a fused epoch goes:** with means, where an L5-band Doppler without a whole
+  window is dropped, or as it came, where the L5 band's go as they came too. So every L1-band row is the same with
+  the switch on or off (`tests_cpp/test_sdr_raw_epoch.cpp`, `test_sdr_raw_feed.cpp`).
+
+`sdrDevProfile()` names the band for it: the L1 band's 25 dB-Hz floor, the Doppler's sigma times the wavelengths'
+ratio (1.339), and `rr_lag_l5_s` 8 ms, each L5-band Doppler that much behind its L1-band twin's instant. The
+satellite cap picks satellites, so a picked satellite on both bands brings two rows: up to 32 an epoch for 16.
+
+`extract.py --sdr --onboard-start` takes the start from the on-board filter's own records (S, A and the pad
+context), as `--rig` does for a mosaic log: a flight log begins about 2 s before the launch, so a cold start would
+begin in the boost.
+
+What is known, 2026-12-18:
+
+- **Off, nothing moves:** the 2026-12-13 flight's log replays to the same CSV, epochs file and events, byte for
+  byte, as before the switch existed.
+- **The lag** is that flight's coast, the only motion logged with these cells: T+3 s to the apogee, 5 satellites,
+  1,867 pairs of a satellite's two Dopplers, the L5 band's 8.4 +- 0.4 ms later (by satellite 0 to 14 ms; the same
+  fit on the L1 band's own Dopplers one epoch apart reads 10.0 ms; the cells with 5 s of lock alone, 508 pairs of 2
+  satellites, 6.2 +- 0.8 ms). Through a burn it is unmeasured.
+- **A still antenna under the sky** (a board's own 678 s recording, made an events file by `sdr_rig_events.py` with
+  a one-segment `Const` config, `--pad`, `--start-gpst` and `--field-ned-ut`: a still, nose-up flight computer).
+  From T+60 s, 6,201 fused epochs: 27.7 Dopplers an epoch for 16.0, none refused either way, the largest NIS's
+  99th percentile 1.57 for 1.47, and the filter's velocity 0.0105 m/s rms (3D) for 0.0115. Of 1,040,977 L5-band
+  cells 1,028,796 came with their Doppler and 10,362 were held back under 5 s of lock; on the fused grid 102,691
+  of 102,825 usable ones averaged.
+- **The 2026-12-13 flight cannot tell.** The board sent 12.6 L5-band cells an epoch on the pad (21.9 of the L1
+  band), 4.8 from the ignition to the apogee (20.8), and none from T+14 s until about T+115 s (2.4: that flight
+  lost both bands after the apogee). Replayed from the on-board start, the filter applies 99 GNSS epochs with the
+  switch on or off: none through the ascent, 2 at T+13 and T+15 s (the same 16 Dopplers), and 97 in the log's
+  last 10 s, by when it has gone 100 s without one and its vertical velocity has run to 1,300 m/s. Only there do
+  the L5 band's enter: 728 Dopplers fused for 630, the two solutions up to 2.9 m/s apart while the filter comes
+  back and 0.04 m/s apart at the end.
+- **Not measured:** the lag through a burn, a flight with the bands held through it, and the P4's time for an
+  epoch of up to twice the rows.
+
+### The L5 band's codes (`--sdr-l5-pr 1`, `--l5-pr 1`; the images' `TR_RAW_SDR_L5_PR`, `TR_RAW_L5_PR`)
+
+On in the images since 2026-12-21, the owner's call, for ground testing with an eye on slips and other trouble
+(`-DTR_RAW_SDR_L5_PR=0`, `-DTR_RAW_L5_PR=0` turn them off; the PX1105R's needs its L5 band handed over, `TR_RAW_L5`,
+on since the same day); off in the replay unless asked. The plan is the gnss repo's `docs/l5-range-fusion-plan.md`,
+level B. On a V9's P4, still under the sky for 16 minutes that day: 29 ranges an epoch for 16, an epoch with ranges
+69.5 ms of build and update at the median and 91.6 ms at the 99th percentile, the epoch's age steady at 206 ms. With it a profile's L5-band signals take `enableL5Ranges`
+(`ReceiverProfile.h`), and a GPS L5, Galileo E5a or BeiDou B2a code becomes a pseudorange row of its own beside its
+satellite's L1-band one:
+
+- **the builder corrects it as its own band's** (`RawMeasBuilder.cpp` `ownCode`, `RawMeas::pr_own`): the model's
+  ionosphere at its carrier (1.79 of the L1 band's), and the satellite's own group delay between the bands
+  (`gnss/eph.h` `gps_eph_gd5`: Galileo's BGD(E1,E5a), BeiDou's T_GDB2ap). Galileo's and BeiDou's are not fused without
+  that delay; GPS LNAV has none to take, and is fused with 2.5 m more of time-correlated sigma. BeiDou's needs its
+  ephemeris's rates as its L1-band code does. **None is fused without an ionosphere model**;
+- **the receiver's own delay between its bands is measured, not written down** (`L5CodeBias.h`, in the measurement
+  stage): each epoch's satellites with both codes give L5 minus L1, their median goes into a mean that forgets over
+  60 s, GPS apart from Galileo and BeiDou. A row is fused once its group's mean has 50 epochs behind it, with the
+  mean taken off; a row further than 10 m from it is not fused; 20 epochs standing 10 m off start the mean over;
+- **the filter is what it was:** 19 states, the row an ordinary pseudorange on the L1 band's clock. The pad survey
+  and the satellite jump check leave these rows alone.
+
+`--sdr-l5-pr 1` needs `--receiver sdr --sdr-l5 1`; `--sdr-l5-pr 2` (offline only) also lifts the ionosphere rule,
+for the RF rig's simulated sky, which has none. `--l5-pr 1` needs `--receiver px1105r --l5 1`: there the bridge
+still moves an L5-band code whose L1-band code is gone, and BeiDou B2a is never fused as its own (no message that
+receiver forwards carries its delay). A DIAG satellite line marks an L5-band row `/5` after its PRN, and the
+summary gives the delay at the end and the rows fused, waiting and refused.
+
+What is known, 2026-12-21 (replays only: never run on the P4, never flown):
+
+- **Off, nothing moves:** the 2026-12-21 sky recording replays to the same CSV, epochs file and DIAG output, byte
+  for byte, as on the tree before.
+- **The delay it finds is the one measured by hand.** gnss-sdr-dev board V2 under the sky, by GPS's pairs and by
+  Galileo's and BeiDou's: -52.4 / -54.2 m (12-21), -52.1 / -54.1 m and -52.8 / -54.5 m (12-19, two recordings); on
+  the RF rig -68.4 / -67.2 m and -63.3 / -62.4 m (two flights, another cable and levels). The PX1105R's 2026-09-26
+  outdoor capture: -42.1 / -40.6 m.
+- **The rows are clean.** Innovation rms after the first minute, L5-band rows against the same replay's L1-band
+  rows: board, sky 12-21, 1.80 / 1.61 / 0.98 m (GPS / Galileo / BeiDou) against 3.21 / 2.02 / 3.14 m; PX1105R 2.39 /
+  1.35 m (GPS / Galileo) against 4.06 / 2.59 m.
+- **A still antenna, the board, with the L5 band's Dopplers either way:** position scatter N / E 0.34 / 0.30 m to
+  0.17 / 0.22 m (12-21, 309 s), 0.69 / 0.89 to 0.62 / 0.89 m (12-19, 745 s), 0.32 / 0.21 to 0.39 / 0.16 m (12-19,
+  510 s). The barometer holds the vertical in these.
+- **Two RF-rig flights against truth** (`score_sdr_rig.py`, median / p95 / max): the vertical position in the
+  descent 4.0 / 4.4 / 4.5 m to 3.5 / 3.7 / 3.8 m, and 4.0 / 4.3 / 4.4 to 3.5 / 3.6 / 3.7 m; the boost, the coast,
+  velocity, attitude and horizontal position within 0.1 of what they were.
+- **Against it: the PX1105R capture's vertical got worse.** It has no barometer, so the vertical is GNSS's alone:
+  scatter D 0.99 m to 1.51 m and the mean 1.3 m lower over 1050 s, the horizontal unchanged (N / E 0.53 / 0.12 to
+  0.52 / 0.12 m). The cause is not separated. Two things are larger on these rows than on the L1 band's: what the
+  broadcast ionosphere model leaves in (1.79 of it at this carrier), and GPS's satellite delays between the bands,
+  which LNAV does not carry (one satellite's pair stood 3.3 m from its group's, the rest within 1 m). Level B alone
+  is not shown to be worth turning on.
+- **The pairs do not give the ionosphere on these recordings** (the plan's level C, looked at with the pairs'
+  innovations): a satellite's mean L5 - L1 goes against its L1-band row's mean innovation (correlation -0.69,
+  -0.36 and -0.18 on three recordings), which is the L1-band code's own error showing in the pair, not an
+  ionosphere error (that would go with it). Taking each satellite's ionosphere from its pair makes the L1-band rows
+  worse: their per-satellite means 0.9 m rms to 2.2 m. One zenith error for the whole sky fitted to the pairs by
+  elevation comes out at -0.4 +- 1.7 m, +1.2 +- 1.2 m and +0.4 +- 1.1 m: not told from zero in 5 to 17 minutes.
+- **No ionosphere model, no L5-band range:** the 12-21 recording of 213 s in which the board sent no set fused
+  none, as built.
+
+### BeiDou's pseudoranges (the board's 4001 sub-type 9, `bds_rates_inject.py`)
+
+The board's B1C ephemerides are B-CNAV1 sets, sent as RTCM 1042, which has no field for the semi-major axis's rate
+(Adot) or the mean motion difference's (delta-n dot): an orbit built from the 1042 alone is up to ~18 m off in range
+within the set's two hours, so until 2026-12-20 the profile fused no BeiDou pseudorange (9 ranges for 24 Dopplers on
+the app's GNSS page that day). Since then the board sends the two behind each BeiDou 1042 in its own message (4001
+sub-type 9, 20 bytes: `RtcmEphemeris.h` `decodeBdsRates`), the store pairs them with their ephemeris by PRN, toe and
+the IODE's low 5 bits in either order (`EphemerisStore::addBdsRates`), `gnss/eph.c` places the satellite with them
+(A = A0 + Adot tk, n = n0 + delta-n + delta-n dot tk / 2), and the profile fuses a BeiDou pseudorange only where the
+orbit it is built by was solved with them (`GnssSignalProfile::pr_needs_eph_rates`). A board from before sends
+none: its BeiDou ranges stay out as they were, its Dopplers fused as they were. The replay hands the frames on as it
+does the ephemerides, a log's preloaded ones too, and its summary counts them ("N BeiDou rates frames (M
+ephemerides given theirs)").
+
+A recording from an older board has no such frame. `bds_rates_inject.py IN.rtcm3 OUT.rtcm3 --zero` writes it again
+with the frame the newer board would have sent behind each 1042, the rates 0: right for the RF rig, whose SignalSim
+files are made from a RINEX 3 navigation file (B-CNAV1 sets from its D1 records, which have none). For a recording
+under the sky, `--rinex NAV` takes them from a RINEX 4 navigation file's CNV1 records (each 1042 matched to its
+record by toe, IODE and semi-major axis: all 16 sets of the two recordings below found theirs, the axis within 0.1 m).
+
+What is known, 2026-12-20, from the rig's recordings of 2026-11-09 (GPS, Galileo and BeiDou, 8 BeiDou sets each;
+`--zero`), the same recording replayed without and with the frames, the innovations of the ranges fused (the
+replay's `--diag-from-s`, from T+60 s of the static file, T-60 to T+110 s of the flight):
+
+| recording | | ranges fused | mean, m | spread (1-sigma), m | 95 % under, m |
+|---|---|---|---|---|---|
+| `static2` (200 s, still) | GPS | 1,543 | -2.55 | 1.09 | 4.37 |
+| | Galileo | 151 | -3.55 | 3.47 | 13.80 |
+| | BeiDou | 385 (0 without) | -3.37 | 2.06 | 6.32 |
+| `hot3` (the hotshot flight) | GPS | 1,990 | -2.57 | 2.71 | 6.68 |
+| | Galileo | 292 | -2.39 | 2.60 | 6.17 |
+| | BeiDou | 438 (0 without) | -3.07 | 2.50 | 6.71 |
+
+Against the rig's truth (`score_sdr_rig.py`, median/95 %/largest): the static file's horizontal position 0.3/1.2/1.8
+m for 0.3/1.4/2.5 without, its velocity 0.01/0.03/0.06 m/s for 0.02/0.05/0.12, vertical position 1.8/1.9/2.2 m for
+1.8/1.8/2.0; the flight within 0.1 m and 0.02 m/s of the run without in every phase (its coast heading 0.18/0.24/0.26
+deg for 0.12/0.19/0.20).
+
+Under the sky the rates are not 0 (up to 6 mm/s of Adot on 2026-12-19: 44 m of radius in a set's two hours). Two
+recordings of that day from a still antenna (`gnss-sdr-dev-v2-l5-stage4-20261219`: `sky/rec_s129`, 839 s, the L5
+stage's switch toggled through it; `sky-pi/rec_86c7381e_s133`, 604 s), their rates from the day's merged broadcast
+file (BRD400DLR, RINEX 4.02), each replayed three ways on `sdr_rig_events.py` with a config that holds the antenna
+still at the board's own median fix: no frames, `--zero` (what fusing the ranges by the 1042 alone would do) and
+`--rinex`. The innovations of the ranges fused, whole run; no truth, so the filter's own position is the reference:
+
+| recording | rates | GPS rms, m | Galileo rms, m | BeiDou ranges | BeiDou rms, m | 95 % under, m | satellites' means, rms, m |
+|---|---|---|---|---|---|---|---|
+| `s133` | none | 3.60 | 2.45 | 0 | | | |
+| | 0 | 4.21 | 2.28 | 2,926 | 8.38 | 13.88 | 8.1 |
+| | the day's | 3.45 | 2.53 | 2,932 | 2.33 | 4.56 | 1.4 |
+| `s129` | none | 4.19 | 2.98 | 0 | | | |
+| | 0 | 4.23 | 3.43 | 3,566 | 7.83 | 13.02 | 7.4 |
+| | the day's | 4.36 | 3.00 | 3,567 | 4.93 | 9.77 | 5.2 |
+
+`s133`'s BeiDou is as good as its Galileo. `s129`'s remainder is three satellites at 12-14 deg (C11 +5.7, C25 +8.8,
+C41 +6.6 m) beside GPS's and Galileo's own low ones in that recording (G24 +7.4 m at 18 deg, E23 +6.3 m at 17 deg):
+not the orbit's.
+
+A board that sends the frame itself (V2, firmware f2e65389, 2026-12-21): its recorder's session of 7 minutes under
+the sky from a still antenna (`gnss-sdr-dev-v2-recorder-20261221/bds-rates-sky/rec_s156`), replayed as it was
+recorded, nothing added. 64 frames behind 64 BeiDou 1042s, five satellites' sets (C23, C24, C25, C33, C41), each
+paired with its ephemeris, Adot from -8.9 to +10.3 mm/s. The innovations of the ranges fused, whole run: GPS 3,064
+ranges, 3.06 m rms; Galileo 1,695, 2.01 m; BeiDou 1,612, 2.04 m (95 % under 3.82 m), the five satellites' means
+within 2.6 m (the largest C23's, at 18 deg). The board's rates were not compared with that day's broadcast file.
+**Not measured:** the same on a V9 itself (this is its filter replayed on a desk); a flight under the sky.
 
 ### An RF-rig run (`sdr_rig_events.py`, `score_sdr_rig.py`)
 
@@ -987,6 +1173,39 @@ Built where the tree has the PX1105R's code and image profile (`RAW_REPLAY_PX110
 `--receiver lc86g` and `mosaic` are unchanged by it (their CSV, digest and events JSON compared byte for byte before
 and after, 2026-10-21: a V9 mosaic log and the Beetle's ec10).
 
+**Its ephemerides: a flight log replays by itself.** The PX1105R sends navigation subframes, not RTCM3, and a
+flight's worth of them completes no satellite's set (a Mantis V10's log of 2026-12-13: 19 navigation frames in 64 s),
+so its logs used to hold no orbits. A log from a build with `PadEphRelay.h` (TR_RawGnssShadow; a Mantis V9 or V10 on
+the PX1105R, and the Tinker-Beetle V3's image, which shares the path) carries them in its pad context like any other
+receiver's: the GNSS task hands each satellite's set on to the filter's task as the RTCM3 message of its system (1019,
+1046, 1042: the subframes' own integers, so `decodeEphemeris` gives the set back bit for bit), the pad context writes
+each as a PCX_EPH record, `extract.py` passes them on as PEPH lines, and the replay has every satellite's orbit from
+its first epoch. No `--rinex`:
+
+```
+python3 tools/raw_replay/extract.py FLIGHT.bin run.events --blob none
+build/raw_replay_mosaic --receiver px1105r --l5 1 --l5-pr 1 --px-tag line --px-seed-locks 1 --in run.events --out run.csv
+```
+
+`--l5 1 --l5-pr 1` because such a build flies with the L5 band and its codes on (`TR_RAW_L5`, `TR_RAW_L5_PR`) and
+the replay has both off unless asked. A Tinker-Beetle V3's log takes `--receiver beetle` in their place, which has
+both on and the Beetle's own rows. The receiver's delay between its bands is not in the pad context: a replay
+measures it afresh, and fuses no L5-band code for its first 50 epochs with a pair (5 s or more), where the flight
+had it from the pad.
+
+The summary says where the orbits came from: `ephemerides N pad + M in flight`, and
+`px1105r pad context: N ephemerides held (... from the events file's PEPH frames; ...)`. **A log from an older build
+has no PEPH line** (`ephemerides 0 pad`) and fuses no satellite by itself: give it the day's broadcast file
+(`--rinex`, above) as before. On the board, the console's `[RAWGNSS] PX1105R pad context: N ephemerides held for the
+flight log` says before a flight how many its log will carry.
+
+What the pad context holds: one set a satellite (64 satellites at most), the one the stage placed the satellite by
+when it was handed over (`RawGnssMeasStage::padEphemeris`; each is handed over again every 30 s), for GPS, Galileo
+and BeiDou. A set first issued during the flight reaches a replay only where the log's own subframes complete it, and
+GLONASS sets are not carried (`RtcmEphemeris` reads no 1020): `--glonass 1` still needs `--rinex`. The harness
+mirrors the hand-off (`RAW_REPLAY_PADEPH`, on where the tree has `PadEphRelay.h`): where a log's own subframes
+complete a set (a long static log), it encodes it as the firmware does and counts it in the same line.
+
 - `--px-tag sync|line`: the epochs placed by the driver's time sync on the frames' arrivals (the firmware's, default),
   or on the events file's K line (an ideal tag); `--px-latency-ms X` a latency for the time sync (default none, as the
   driver's on the V9's and V10's carrier: the filter takes the profile's `epoch_latency_s` off itself, 0, and no 1PPS
@@ -1028,9 +1247,32 @@ and after, 2026-10-21: a V9 mosaic log and the Beetle's ec10).
   116 more Dopplers on the pad, 8 in the burn, none in the coast (the change check held every Doppler, as flown, and
   the receiver had lost the L5 band before the L1 band) and 4 after; the velocity against the PX100's own fix
   unchanged (1.00 / 0.95 / 4.72 m/s rms N / E / D, T+8.95-14; run before #1771, at the last byte's stamp). With
-  `--l5 0` (the default) the L5 change left every PX1105R replay byte-identical to the tree before it.
+  `--l5 0` (the default) the L5 change left every PX1105R replay byte-identical to the tree before it. An L5-band
+  cell flagged as slipped is fused as any other here, as on the V9 and V10; the Beetle's differs (below).
+- `--receiver beetle`: the Tinker-Beetle V3's image (`-DTR_BOARD_M2=1`), the PX1105R's with
+  `applyBeetlePx100FlightProfile()`: at most 12 satellites and 12 rows an epoch, the L1 band's first and the L5 band's
+  filling what they leave (RawGnssMeasStage.h, the row budget). Its profile alone also has an L5-band cell flagged as
+  slipped give neither Doppler nor code that epoch, and the L1 band's Dopplers alone decide whether an epoch goes in
+  pairs. As that build, it has `--l5 1 --l5-pr 1` on; `--l5 0`
+  after it turns both off. (With a budget the L5 band's own codes are fused only after epochs with four satellites of
+  one group -- GPS, or Galileo and BeiDou -- on both bands: seldom.) `--row-cap N` (`TR_BENCH_RAW_ROW_CAP`) sets the
+  budget for any receiver with a satellite cap (the profile's or `--sat-cap`), 0 for none; without a cap there is no
+  budget, and one under the cap is raised to it, each said on stderr. The events JSON's `row_cap`, `l5_rows` and `l5_left_out` say what it did. The harness works every epoch at once: whether
+  the ESP32-S3 has the time for one is its bench's to say.
 
 Beside it:
+- `--records-out FILE` (any `--receiver`; a `RAW_REPLAY_VCHECK` + `RAW_REPLAY_LATCH` build; not with `--digest`):
+  the harness as the flight computer's stand-in. It writes the records the filter's task would have logged while it
+  replays (RawGnssEkf, RawGnssAtt, the pad context a launch's 6 s after it, HeadingFit; with the PX1105R, the
+  driver's clock line as well), `<type hex> <payload hex>` a line: the records `--digest` hashes, as they are.
+- `px_synth_log --out SESSION.bin [--truth TRUTH.txt]` (built with it): a synthetic PX1105R session as an OC log
+  holds one, for a made-up pad (30 N, 40 W): the IMU, the flight loop's state, the barometer, and the receiver's
+  0xE5 and 0xDF at 20 Hz with, in its first seconds, the navigation subframes of the satellites in view
+  (`tests_cpp/fixtures/skytraq_nav_frames.h`), from power-on through a 2 s burn to 8 s after ignition. Its
+  measurements are computed for that pad with the firmware's own satellite, troposphere and ionosphere code;
+  nothing in it is a recording. `tests/unit/test_px1105r_pad_eph_replay.py` chains the two: the session
+  cold-started with `--records-out`, those records put into the session's last seconds as a flight log, that log
+  through `extract.py` and replayed with no `--rinex` (and, as the control, without its PCX_EPH records).
 - `px_events.py`: a rig capture of the PX1105R (`<host_t> B <hex body>`) beside the same simulated flight's sensors
   (`scenarios/sim_<flight>_sensors.csv.gz`) as an events file on one MCU clock by GPS time (sim_events.py's I, B and
   M conventions; the frames' host stamps mapped to GPS time by the 0xE5s' lower envelope, plus `--latency-ms`, a
@@ -1286,6 +1528,11 @@ the log's apogee flag now carries (`kShadowApogee`; `--no-apogee-flag` leaves it
 and `--guard-majority-half` drop out of the configurations. Each magnetometer sample is flagged `--mag-flags 2`
 (kShadowMagSim) by default: the rig's field is the sim's, and the firmware refuses an unflagged one (a6164eb0);
 `--mag-flags 0` replays a pad whose magnetometer is refused (the fallback prior).
+
+Since 2026-12-14 the levelling leaves the accelerometer bias across the vertical as it is (`level_bias_hold`) and
+the bias starts at 0.1 m/s^2, not 0.981 (`p0_abias`): a rocket rocking on its rail had the filter lean its vertical
+5.3 deg and book 0.91 m/s^2 of bias (TR_RawGnssEKF.h). `--level-bias-hold 0|1` and `--p0-abias X` replay either;
+`--level-bias-hold 0 --p0-abias 0.981` is the design before.
 
 `--compare-sequential` works each due epoch first on a copy of the filter with the screen off and writes both
 verdicts for every boost epoch to the events JSON (`screen_compare`), the firmware's own counts beside them (`fw`).

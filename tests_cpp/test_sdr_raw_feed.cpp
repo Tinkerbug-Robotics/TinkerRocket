@@ -231,6 +231,116 @@ TEST(SdrDopplerMean, ARelockAStepOrAGapDropsThatSatellitesDoppler)
     }
 }
 
+TEST(SdrDopplerMean, AnL5BandDopplerHasItsOwnWindowAndNoSayInHowTheEpochGoes)
+{
+    // A satellite's two bands, each with a window of its own (band 1 rows
+    // after the L1 band's, as the assembler hands them over with l5_rates)
+    auto withL5 = [](const std::vector<double>& l1, const std::vector<double>& l5) {
+        gnss_raw::RawEpoch e = epochOf(l1);
+        for (size_t i = 0; i < l5.size(); i++)
+        {
+            gnss_raw::RawObs& o = e.obs[e.n++];
+            o = e.obs[i];
+            o.band = gnss_raw::kBandL5;
+            o.rate_mps = l5[i];
+            o.cn0_dbhz = 36.0f;
+        }
+        return e;
+    };
+    {
+        // both bands ramping, at different rates: each row its own band's mean
+        SdrDopplerMean m;
+        m.setConfig(tenAt10());
+        SdrDopplerMeanStats st;
+        gnss_raw::RawEpoch e;
+        for (int k = 0; k < 10; k++)
+        {
+            e = withL5({100.0 + k, -50.0}, {200.0 + 2 * k});
+            m.note(e, 1000 + 10 * k);
+        }
+        EXPECT_EQ(m.close(e, st), 2);                 // the L1 band's count
+        EXPECT_DOUBLE_EQ(e.obs[0].rate_mps, 104.5);
+        EXPECT_DOUBLE_EQ(e.obs[1].rate_mps, -50.0);
+        EXPECT_DOUBLE_EQ(e.obs[2].rate_mps, 209.0);   // PRN 1's L5-band window, not its L1 one
+        EXPECT_EQ(st.dopplers, 2u);
+        EXPECT_EQ(st.means, 2u);
+        EXPECT_EQ(st.l5_dopplers, 1u);
+        EXPECT_EQ(st.l5_means, 1u);
+        EXPECT_FLOAT_EQ(st.spread_max_mps, 9.0f);     // the L1 band's: the L5 band's 18 is not counted
+    }
+    {
+        // four L5-band Dopplers with a relock, beside two clean L1-band ones:
+        // counted with them, two of six would be under half and the epoch
+        // would go as it came. The L1 band decides alone: it goes with means,
+        // and the L5-band ones are dropped
+        SdrDopplerMean m;
+        m.setConfig(tenAt10());
+        SdrDopplerMeanStats st;
+        gnss_raw::RawEpoch e;
+        for (int k = 0; k < 10; k++)
+        {
+            e = withL5({100.0 + k, -50.0, 7.0, 8.0}, {1.0, 2.0, 3.0, 4.0});
+            e.obs[2].has_rate = e.obs[3].has_rate = false;          // two L1 rows with no Doppler at all
+            for (int i = 4; i < 8; i++) e.obs[i].lock_ms = k == 6 ? 0 : 10000 + 10 * k;
+            m.note(e, 1000 + 10 * k);
+        }
+        EXPECT_EQ(m.close(e, st), 2);
+        EXPECT_DOUBLE_EQ(e.obs[0].rate_mps, 104.5);
+        EXPECT_EQ(st.epochs_few, 0u);
+        for (int i = 4; i < 8; i++)
+        {
+            EXPECT_FALSE(e.obs[i].has_rate) << i;
+            EXPECT_TRUE(e.obs[i].has_pr) << i;
+        }
+        EXPECT_EQ(st.alone_lock, 0u);                 // the L1 band's counts take none of them
+        EXPECT_EQ(st.l5_dopplers, 4u);
+        EXPECT_EQ(st.l5_dropped, 4u);
+    }
+    {
+        // and the other way: the L1 band's too few (one clean of three), four
+        // clean L5-band ones beside them. The epoch goes as it came, every
+        // Doppler of both bands at its own instant
+        SdrDopplerMean m;
+        m.setConfig(tenAt10());
+        SdrDopplerMeanStats st;
+        gnss_raw::RawEpoch e;
+        for (int k = 0; k < 10; k++)
+        {
+            e = withL5({100.0 + k, -50.0, 7.0}, {1.0 + k, 2.0, 3.0});
+            e.obs[1].lock_ms = e.obs[2].lock_ms = k == 6 ? 0 : 10000 + 10 * k;
+            m.note(e, 1000 + 10 * k);
+        }
+        EXPECT_EQ(m.close(e, st), 0);
+        EXPECT_EQ(st.epochs_few, 1u);
+        EXPECT_DOUBLE_EQ(e.obs[0].rate_mps, 109.0);
+        EXPECT_TRUE(e.obs[3].has_rate);
+        EXPECT_DOUBLE_EQ(e.obs[3].rate_mps, 10.0);    // as it came
+        EXPECT_EQ(st.l5_dopplers, 3u);
+        EXPECT_EQ(st.l5_alone, 3u);
+        EXPECT_EQ(st.l5_means, 0u);
+    }
+    {
+        // the L5 band's own C/N0 floor: under it a Doppler is no window's
+        SdrDopplerMeanConfig c = tenAt10();
+        c.cn0_min[GNSS_SYS_GPS] = 25.0f;
+        c.cn0_min_l5[GNSS_SYS_GPS] = 38.0f;           // the L5 rows' 36 dB-Hz are under it, the L1 rows' 40 over the L1 floor
+        SdrDopplerMean m;
+        m.setConfig(c);
+        SdrDopplerMeanStats st;
+        gnss_raw::RawEpoch e;
+        for (int k = 0; k < 10; k++)
+        {
+            e = withL5({100.0 + k}, {200.0 + k});
+            m.note(e, 1000 + 10 * k);
+        }
+        EXPECT_EQ(m.close(e, st), 1);
+        EXPECT_DOUBLE_EQ(e.obs[0].rate_mps, 104.5);
+        EXPECT_TRUE(e.obs[1].has_rate);
+        EXPECT_DOUBLE_EQ(e.obs[1].rate_mps, 209.0);   // untouched: the builder's floor leaves it out
+        EXPECT_EQ(st.l5_dopplers, 0u);
+    }
+}
+
 TEST(SdrDopplerMean, OffItTouchesNothing)
 {
     SdrDopplerMean m;   // n 0

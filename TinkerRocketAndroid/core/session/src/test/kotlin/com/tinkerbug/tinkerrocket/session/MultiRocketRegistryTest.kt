@@ -226,9 +226,6 @@ class MultiRocketRegistryTest {
         val new = assertNotNull(s.device("new"))
         assertEquals("v9", new.fcBoard)
         assertEquals(t0, new.firmwareSeenEpochMillis)
-        assertEquals(
-            "Board v9 · fw ee4fe786 · last seen over Bluetooth 1 hour ago",
-            FirmwareStamp.identityLine(new, t0 + 3_600_000),
-        )
+        assertEquals("Board v9 · fw ee4fe786", FirmwareStamp.identityLine(new))
     }
 }

@@ -396,6 +396,12 @@ public:
     // The next discriminator after 0xCF; an app that does not know it drops it.
     void sendPadCalStatus(const uint8_t* status_bytes, size_t len);
 
+    // Send how GNSS feeds the raw-GNSS filter (RawNavStatusData) on the
+    // file-ops characteristic.  Format:
+    //   [0][0xD5 marker, RAW_NAV_APP_MARKER] [1..20][RawNavStatusData LE bytes]
+    // An app that does not know the marker drops it.
+    void sendRawNavStatus(const uint8_t* status_bytes, size_t len);
+
     // Send the low-g accelerometer hand calibration's status (#1629) on the
     // file-ops characteristic.  Format:
     //   [0][0xD1 marker] [1..40][AccelCalStatusData LE bytes]
@@ -409,6 +415,16 @@ public:
     // The next discriminator after 0xD1.
     void sendSdrAlignStatus(const uint8_t* status_bytes, size_t len);
 
+    // Send the flight computer's per-satellite record (GNSS_SAT_MSG) for the
+    // app's GNSS page, on the file-ops characteristic.  Format:
+    //   [0][marker] [1..][GNSSSatData header, then its entries with a
+    //   signal, as many as one notification holds]
+    // The marker is 0xD3, the next discriminator after 0xD2, or 0xD4 for a
+    // raw receiver's L5-band record (GNSS_SAT_L5_MSG).  The out computer
+    // trims the record to getMaxChunkDataSize() - 1 first (RocketComputerTypes.h
+    // gnssSatForApp).  False when no app is connected or the notify failed.
+    bool sendGnssSatReport(const uint8_t* record_bytes, size_t len, uint8_t marker = 0xD3);
+
     // Send a flash-space stats frame for the storage bar on the file-ops
     // characteristic.  Format: [0]=marker (0xCC rocket / 0xCD base station)
     // [1..]=packed struct LE bytes (RocketStorageStatsData / BaseStationStorageStatsData).
@@ -417,7 +433,9 @@ public:
     // Tell the app a pyro test command was refused (not queued) on the
     // file-ops characteristic.  Format:
     //   [0][0xCE marker] [1][refused BLE cmd: 35 cont / 36 fire]
-    //   [2][channel 1..4] [3][reason: 1 = FC power rail off]
+    //   [2][channel 1..4]
+    //   [3][reason: 1 = FC power rail off, 2 = rocket INFLIGHT,
+    //       3 = pack overvoltage (fire only)]
     // Binary (not a telemetry-char JSON) on purpose: an unknown "type" on
     // the telemetry characteristic falls through to the app's telemetry
     // decoder and lands as a phantom all-defaults frame on pre-refusal

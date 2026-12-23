@@ -268,6 +268,39 @@ TEST(Px1105rRawEpoch, AnE5weakFramesDopplersGoAsSent)
     EXPECT_NEAR(c, -lam_b1i * 1424.625, 1e-9);
 }
 
+// The frame's vote goes with its epoch (RawEpoch::rr_unrounded), so the filter's Doppler sigma takes the profile's
+// 1 Hz step for a truncated frame's Dopplers alone (RawMeasBuilder). One epoch filled frame after frame, as the
+// driver's scratch epoch is.
+TEST(Px1105rRawEpoch, TheEpochSaysWhetherItsFramesDopplersCameUnrounded)
+{
+    RawE5 e;
+    ASSERT_TRUE(decodeRawE5(kE5, sizeof kE5, e));
+    RawE5 v2 = e;
+    for (int i = 0; i < v2.n; ++i)
+        v2.cell[i].doppler_hz += 0.375f;
+    px1105r::Px1105rLockState lk;
+    gnss_raw::RawEpoch out;
+    EXPECT_FALSE(out.rr_unrounded);   // an epoch no reader marked: the profile's step as it is
+    ASSERT_EQ(px1105r::rawEpochFromE5(e, lk, out), 18);
+    EXPECT_FALSE(out.rr_unrounded);   // the stock image's whole hertz
+    ASSERT_EQ(px1105r::rawEpochFromE5(v2, lk, out), 18);
+    EXPECT_TRUE(out.rr_unrounded);    // the e5weak images' floats
+    ASSERT_EQ(px1105r::rawEpochFromE5(e, lk, out), 18);
+    EXPECT_FALSE(out.rr_unrounded);   // each frame its own vote, whatever the epoch held before
+    // the vote is the whole frame's, whichever of its cells the epoch takes: with GLONASS and the L5 band as well
+    ASSERT_GT(px1105r::rawEpochFromE5(v2, lk, out, true, true), 18);
+    EXPECT_TRUE(out.rr_unrounded);
+    ASSERT_GT(px1105r::rawEpochFromE5(e, lk, out, true, true), 18);
+    EXPECT_FALSE(out.rr_unrounded);
+    // a stock frame with one track's first epoch (its NCO Doppler, unrounded) is still a truncated frame
+    RawE5 first = e;
+    first.cell[0].doppler_hz = 2308.625f;
+    ASSERT_EQ(px1105r::rawEpochFromE5(first, lk, out), 18);
+    EXPECT_FALSE(out.rr_unrounded);
+    // and the mark sits in the padding after n: the epoch is its header's 16 bytes and its cells, as before
+    EXPECT_EQ(sizeof(gnss_raw::RawEpoch), 16u + gnss_raw::RawEpoch::kMaxObs * sizeof(gnss_raw::RawObs));
+}
+
 // The standard receiver image (e5weak_v2) keeps the 0xE5's layout, lists the signals its own fix leaves out as
 // well (kIndReleased) and flags a track's first epoch (kIndFirstEpoch). Its own tests pin what it sends, on an
 // emulated receiver (TinkerRocket-GNSS cocom-rig/px1105r_flash/tests); the three below pin what the flight

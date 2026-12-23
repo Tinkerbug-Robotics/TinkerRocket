@@ -170,6 +170,60 @@ TEST(PadSurvey, RecoversEachSatellitesBiasThroughAWanderingClock)
     EXPECT_EQ(ps.summary().last_tow_s, kTow0 + 299);
 }
 
+// An L5-band code fused as its own band's (RawMeas::pr_own) is a second range of its satellite: the survey
+// neither counts nor learns from it, and corrects nothing on it (it is built only with the broadcast ionosphere).
+// With such rows beside the L1 band's, off by the receiver's 50 m between the bands, the survey is the one
+// without them, bit for bit.
+TEST(PadSurvey, AnOwnBandL5CodeIsLeftOutAndLeftAlone)
+{
+    const std::vector<Sv> svs = sky();
+    PadSurvey ps, ref;
+    std::mt19937 rng(11), rng_ref(11);
+    for (int k = 0; k < 300; ++k)
+    {
+        auto r = epoch(svs, kPad, 1.0e5 + 30.0 * k, 1.0, rng_ref);
+        auto m = epoch(svs, kPad, 1.0e5 + 30.0 * k, 1.0, rng);
+        const size_t n = m.size();
+        for (size_t i = 0; i < n; ++i)
+        {
+            RawMeas t = m[i];
+            t.band = gnss_raw::kBandL5;
+            t.pr_own = true;
+            t.pr -= 50.0 + 3.0 * static_cast<double>(i);
+            m.push_back(t);
+        }
+        ps.observe(m.data(), static_cast<int>(m.size()), ages(m.size(), 600.0).data(), kTow0 + k, kPad);
+        ref.observe(r.data(), static_cast<int>(r.size()), ages(r.size(), 600.0).data(), kTow0 + k, kPad);
+        if (k == 299)
+        {
+            const auto before = m;
+            const int nc = ps.correct(m.data(), static_cast<int>(m.size()), kPad);
+            EXPECT_EQ(nc, ref.correct(r.data(), static_cast<int>(r.size()), kPad));
+            EXPECT_EQ(nc, static_cast<int>(svs.size()));
+            for (size_t i = 0; i < m.size(); ++i)
+            {
+                if (i < n)
+                    EXPECT_EQ(m[i].pr, r[i].pr);
+                else
+                {
+                    EXPECT_EQ(m[i].pr, before[i].pr);
+                    EXPECT_EQ(m[i].sigma_pr_corr, before[i].sigma_pr_corr);
+                }
+            }
+        }
+    }
+    EXPECT_EQ(ps.summary().tracked, svs.size());
+    EXPECT_EQ(ps.summary().corrected, ref.summary().corrected);
+    EXPECT_EQ(ps.summary().rms_m, ref.summary().rms_m);
+    for (const Sv& s : svs)
+    {
+        double c = 0.0, cr = 1.0;
+        ASSERT_TRUE(ps.correction(s.sys, s.prn, c));
+        ASSERT_TRUE(ref.correction(s.sys, s.prn, cr));
+        EXPECT_EQ(c, cr);
+    }
+}
+
 // #1626 K3: the survey a piece at a time (the navigation filter's epoch
 // job, a piece a unit) -- each piece one measurement's residual, one
 // system's clock, or one residual's update or sums, then the fit -- is

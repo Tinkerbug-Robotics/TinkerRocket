@@ -1,0 +1,10 @@
+{
+ "time_us": 2309737967,
+ "itow_ms": 345600250,
+ "num_svs": 2,
+ "num_blocks": 2,
+ "sat0_gnss_id": 0,
+ "sat0_sv_id": 12,
+ "sat0_cno": 40,
+ "sat1_gnss_id": 2,
+ "sat1_cno": 37}

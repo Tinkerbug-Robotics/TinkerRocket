@@ -148,6 +148,12 @@ public:
     Error  lastError()     const { return last_error_; }
     size_t bytesWritten()  const { return bytes_written_; }
     size_t expectedSize()  const { return total_size_; }
+    /// The digest kept while the chunks arrived disagreed with the expected
+    /// one (or could not be computed), and re-hashing the staged image from
+    /// flash then matched: the image was accepted on the read-back. Set by
+    /// finish(), cleared by begin(). For a warning in the caller's log: a
+    /// device whose own running hash is wrong is worth knowing about.
+    bool   streamHashDisagreed() const { return stream_hash_disagreed_; }
 
 private:
     TR_OTA_Backend& backend_;
@@ -161,6 +167,7 @@ private:
     // mbedtls SHA-256 context is opaque so we keep it via a void* + heap
     // allocation to avoid pulling mbedtls into this header.
     bool  sha_unavailable_ = true;   // #1142 item 1
+    bool  stream_hash_disagreed_ = false;
     void* sha_ctx_ = nullptr;
 
     // #1125 identity check
@@ -184,6 +191,10 @@ private:
     // is not "the hash did not match".
     enum class ShaResult : uint8_t { Match, Mismatch, Unavailable };
     ShaResult shaFinalAndCompare(const uint8_t expected[32]);
+    // SHA-256 of the staged image read back from flash (backend readBack),
+    // against `expected`. Unavailable when the backend cannot read back, a
+    // read fails, or the hash does.
+    ShaResult rehashStaged(const uint8_t expected[32]);
 };
 
 #endif // TR_OTA_RECEIVER_H
