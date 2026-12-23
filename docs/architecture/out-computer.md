@@ -252,8 +252,11 @@ session has one.
 A pyro test also goes without a boot, once it is old (`retireStalePyroTests`, on every loop
 pass and before every serve). The queue moves only on FC polls, so a test fire used to wait
 there while the FC hung and go out at the first poll afterwards. Past 2 s, or 5 s for a
-continuity test, it is dropped and the app is told. The limits at every stop on the way are
-in [Protocols](protocols.md#device--app--ble-gatt).
+continuity test, it is dropped and the app is told. One that is already staged for the next
+poll is taken back at the same age (`takeBackStalePyroTest`): the answer sits in this board's
+memory until a read starts, so another without a command takes its place. The app is not told
+then, because the FC may have read it. The limits at every stop on the way are in
+[Protocols](protocols.md#device--app--ble-gatt).
 
 The config readback's roll control and gain schedule ("sen", "gs") are the FC's own once
 nothing the OC sent for them is still on its way (#1708), and "sensrc" / "gssrc" say

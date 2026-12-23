@@ -693,11 +693,13 @@ part of the FC that can do something irreversible to a person standing nearby.
 
 **A ground test that may be old is refused.** The continuity test and the test fire come with
 the Out Computer's answers to the 250 ms poll. An answer stays staged while this computer
-hangs or the bus fails, so the first one after a gap can hold a test fire from before it. The
-FC cannot see when a command was staged, only that it was after its last good answer. When
-that is more than 2 s ago, it refuses both tests (`PyroTestAgePolicy::LastClear`,
-`[I2C RX] pyro test … REFUSED` on its console) and marks the command as seen, so that the
-Out Computer's repeats do not run it either.
+hangs or the bus fails, so the first one after a pause can hold a test fire from before it. The
+Out Computer takes an old test back, unless its own loop is busy, with a download for one. So
+this computer checks as well: when its good answers paused for more than 2 s, it refuses both
+tests in the answer that ends the pause and in the next three (`PyroTestAgePolicy::AnswerWatch`,
+`[I2C RX] pyro test … REFUSED` on its console). Three is what the Out Computer's I2C driver
+has room for when reads time out. A refused command counts as seen, so that the Out Computer's
+repeats do not run it either. After a boot the first four answers are treated the same way.
 
 ### Pad continuity, once a second (#1716)
 

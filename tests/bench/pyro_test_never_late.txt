@@ -77,7 +77,13 @@ note === done ===
 #    within about 3 s of the end of the file.
 # B. Direct link, nothing else going on: a test fire on each channel with its
 #    countdown. One pulse at T-0, and a log that starts at T-5, as before.
-# C. The same test fire through the base station.
+# C. The same test fire through the base station, once in READY and once in
+#    PRELAUNCH. The rocket hops only in PRELAUNCH, and that takes a GNSS fix
+#    (4 satellites), so do it at a window or outside. Pull the simulator's plug
+#    within 5 s of the pulse, as a charge that fired would leave it: the app
+#    then says "Continuity gone — charge fired". "COULD NOT CONFIRM — no fresh
+#    continuity reading" means that the test after the fire never went out. The
+#    log still stops, a few seconds later than before.
 # D. Base station, the rocket busy: run step 1 again, and within 3 s of its
 #    `send 4` send the fire from a second terminal through the base station
 #    (<rid> = the rocket's id, two hex digits):
@@ -88,3 +94,4 @@ note === done ===
 # Not covered: a flight computer that hangs with a test fire queued for it. This
 # bench has no way to hold it in reset (1159_silent_fc_hold.txt). The rule has
 # host tests: test_cmd_queue_session_policy.cpp, test_pyro_test_age_policy.cpp.
+# The base station's order of commands has them, too: test_bs_pyro_relay.cpp.

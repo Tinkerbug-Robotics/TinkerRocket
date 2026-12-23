@@ -138,9 +138,21 @@ too long (`PyroTestAgePolicy.h`), and nothing keeps it for later:
 |---|---|---|---|
 | the Bluetooth ring of either board | the loop: a download, a log recovery, a delete | 2 s | reason 4 |
 | the Out Computer's queue for the Flight Computer | no poll comes | 2 s for a fire, 5 s for a continuity test, which may wait behind three others | reason 4, unless it was already staged for the Flight Computer, which may have run it |
-| the answer staged for the next poll | the Flight Computer itself hung | 2 s since its last good answer | nothing: the refusal is on the Flight Computer's console |
+| the answer staged for the next poll | the Flight Computer itself hung | the same as in the queue: the Out Computer takes the answer back | nothing: the Flight Computer may have read it |
+| the same, with the Out Computer's loop busy as well | nobody takes it back | the Flight Computer refuses it when the answers paused for more than 2 s | nothing: the refusal is on the Flight Computer's console |
 | the rocket's LoRa inbox | the Out Computer's loop | 2 s since it was last seen empty | nothing: the uplink has no way back |
 | the Base Station's uplink queue | a scan, a hopping rocket that is not listening, the region's hourly airtime | 3 s, up to the last transmission | reason 4, unless a transmission went out |
+
+The limits add up when two stops hold the same command. A test fire runs at most about 2 s
+after it reached the rocket, and 5 s after it reached a Base Station, while the apps still wait
+for the charge. Only a Flight Computer that hangs while the Out Computer is busy adds up to 2 s
+more.
+
+In the Base Station's queue a pyro test goes ahead of a log command and of a heartbeat. Every
+relayed command goes out 8 times, a hopping rocket takes about two a second, and the apps send
+the log command 5 s before a fire and again right before the continuity test that follows it.
+In plain order that test was always too old by its turn. Continuity tests of several channels
+take turns (`bs_pyro_relay.h`).
 
 The clock starts when a board *receives* the command. What a phone's own Bluetooth stack
 holds back is not in it. The Android app therefore drops a pyro command whose turn at the
