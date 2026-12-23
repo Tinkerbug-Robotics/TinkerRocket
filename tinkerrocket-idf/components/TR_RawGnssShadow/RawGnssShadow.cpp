@@ -2196,13 +2196,14 @@ double RawGnssShadow::holdGExcess(double te, double g)
 }
 
 // The carrier wind-up (windup_k; RawGnssShadow.h, RawGnssWindup.h): the
-// gyro's rate at the Doppler's own instant, and with windup_k each Doppler
-// less what the roll about the nose (or, with windup_geom, the whole rate
-// toward that satellite) put on it at its system's wavelength, each carrier
-// rate less what the roll angle over its interval put on its phase. Before
-// anything judges the epoch. An instant the history no longer holds leaves the
-// epoch as it came (counted); a carrier interval it does not hold drops that
-// rate.
+// gyro's rate at the Doppler's own instant, an L5-band one's rr_lag_l5_s
+// further back until it is settled (RawMeas::rr_settled), and with windup_k
+// each Doppler less what the roll about the nose (or, with windup_geom, the
+// whole rate toward that satellite) put on it at its system's wavelength, each
+// carrier rate less what the roll angle over its interval put on its phase.
+// Before anything judges the epoch. An instant the history no longer holds
+// leaves the epoch as it came (counted), an L5-band Doppler's alone takes the
+// L1 band's; a carrier interval it does not hold drops that rate.
 void RawGnssShadow::applyWindup(double age)
 {
     job_.wu_ok = false;
@@ -2224,6 +2225,13 @@ void RawGnssShadow::applyWindup(double age)
     if (!(k > 0.0))
         return;
     const double wd[3] = {static_cast<double>(w[0]), static_cast<double>(w[1]), static_cast<double>(w[2])};
+    // and at the instant of the L5-band Dopplers not yet settled, where the update predicts them (RawGnssEKFUpdate.h)
+    double wd5[3] = {wd[0], wd[1], wd[2]};
+    const double lag5 = ekf_.params().rr_lag_l5_s;
+    float w5[3];
+    if (lag5 > 0.0 && wu_ring_.rateAt(td - lag5, w5))
+        for (int a = 0; a < 3; ++a)
+            wd5[a] = static_cast<double>(w5[a]);
     // windup_geom: each line of sight in the body, at the receiver the epoch is taken back to
     double r_e[3] = {}, ne[3][3] = {};
     if (cfg_.windup_geom)
@@ -2247,7 +2255,8 @@ void RawGnssShadow::applyWindup(double age)
         const double lam = GNSS_C / (m.band == kBandL5 ? cfg_.ekf.l5_carrier_hz[sys] : cfg_.ekf.cr_carrier_hz[sys]);
         if (m.has_rr)
         {
-            double c = -windup::rollRate(lam, k, wd[0]);
+            const double* wi = m.band == kBandL5 && !m.rr_settled ? wd5 : wd;
+            double c = -windup::rollRate(lam, k, wi[0]);
             if (cfg_.windup_geom)
             {
                 double d[3], dn[3], eb[3];
@@ -2261,7 +2270,7 @@ void RawGnssShadow::applyWindup(double age)
                 for (int a = 0; a < 3; ++a)
                     dn[a] = (ne[a][0] * d[0] + ne[a][1] * d[1] + ne[a][2] * d[2]) * inv;
                 bodyToNed(qc, dn, eb);
-                c = -windup::wuRate(lam, k, wd, eb);
+                c = -windup::wuRate(lam, k, wi, eb);
             }
             m.rr += c;
         }
