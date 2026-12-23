@@ -219,11 +219,11 @@ struct PyroTestView: View {
                     // would advance to recording and report success for a command
                     // that was never sent. On a base-station link the same check
                     // covers the LoRa leg: a stale relay (or no focused rocket)
-                    // means the uplink would be queued blind into silence.
+                    // means the uplink would be queued blind into silence. On a
+                    // direct link it covers a rocket that takes no command now:
+                    // the fire would wait there and go off later.
                     guard device.pyroCommandPathReady else {
-                        errorMessage = device.isBaseStation
-                            ? "Rocket LoRa link not ready — no fire command sent"
-                            : "Link lost before fire — no fire command sent"
+                        errorMessage = Self.pathNotReadyText(device)
                         // Recording and rocket logging started at T-5; this
                         // path used to `return` without stopping either, so an
                         // aborted test left the camera rolling until the
@@ -305,9 +305,17 @@ struct PyroTestView: View {
             // is one the phone can see first (a pack too high for the board),
             // so abort through the SAFE path and say why.
             guard let refusal, refusal.cmd == 36,
-                  refusal.channel == UInt8(channel),
-                  state == .countdown || state == .recording else { return }
-            safeRocket()
+                  refusal.channel == UInt8(channel) else { return }
+            switch state {
+            case .countdown, .recording:
+                safeRocket()
+            case .done where firedThisTest:
+                // A board that was busy says so late, after the post-fire
+                // window: this run is over, but its fire never happened.
+                break
+            default:
+                return
+            }
             errorMessage = PyroTestRefusal.fireRefusalText(reason: refusal.reason)
         }
         .onAppear {
@@ -536,10 +544,13 @@ struct PyroTestView: View {
                 // permanently; the rocket's own LoRa cmd-36 refusal and the
                 // pyroCommandPathReady freshness check guard that path.
                 let railOff = !device.isBaseStation && !device.telemetry.pwr_pin_on
+                // A rocket that sends a file, or nothing at all, takes no
+                // command now: a fire would wait there and go off later.
+                let pathBlock = device.pyroPathBlock
                 // Two rockets answering to the focused rocket ID would both
                 // take a relayed fire (sendPyroFire refuses it as well).
                 let idShared = device.focusedRocketIDShared
-                let canFire = device.isConnected && !railOff && !idShared
+                let canFire = device.isConnected && pathBlock == nil && !railOff && !idShared
                 Button(action: startCountdown) {
                     Text("FIRE")
                         .font(.title2.weight(.heavy))
@@ -548,7 +559,11 @@ struct PyroTestView: View {
                         .background(Circle().fill(canFire ? Color.red : Color.gray))
                 }
                 .disabled(!canFire)
-                if railOff {
+                if let pathBlock {
+                    Label(pathBlock.text, systemImage: pathBlock.symbolName)
+                        .font(.headline)
+                        .foregroundColor(.orange)
+                } else if railOff {
                     Label("Rocket power is off", systemImage: "bolt.slash")
                         .font(.headline)
                         .foregroundColor(.orange)
@@ -581,7 +596,21 @@ struct PyroTestView: View {
 
     // MARK: - Actions
 
+    /// Why no fire went out at T-0 when `pyroCommandPathReady` said no.
+    /// Android twin: `PyroTestFire.pathNotReadyText`; the same texts.
+    static func pathNotReadyText(_ device: BLEDevice) -> String {
+        if let block = device.pyroPathBlock { return block.noFireText }
+        return device.isBaseStation
+            ? "Rocket LoRa link not ready — no fire command sent"
+            : "Link lost before fire — no fire command sent"
+    }
+
     private func startCountdown() {
+        // FIRE can be up to 2 s behind a link that just went quiet.
+        guard device.pyroPathBlock == nil else {
+            device.refreshPyroPathBlock()   // draws it disabled, with the reason
+            return
+        }
         errorMessage = nil
         firedThisTest = false
         // Per-run, like errorMessage and firedThisTest.  Leaving this set was

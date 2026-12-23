@@ -185,8 +185,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     @Published var rocketStorage: RocketStorageStats?
     @Published var bsStorage: BaseStationStorageStats?
 
-    /// Latest rail-off pyro-test refusal from the OC (0xCE on file_ops): the
-    /// firmware refused to queue a cmd-35/36 pyro test because the FC power
+    /// Latest pyro-test refusal from the board (0xCE on file_ops): the firmware
+    /// did not take a cmd-35/36 pyro test, for example because the FC power
     /// rail is off — a held pyro command would deliver its fire/ARM pulse at
     /// the next power-on. PyroTestView observes this to abort the fire flow;
     /// the cmd-35 TESTING window is closed at parse time. Reset on disconnect.
@@ -642,6 +642,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // #390: piggyback the focused-rocket staleness overlay on the
             // same tick so it advances even when no frames arrive.
             self?.refreshFocusedRelayFreshness()
+            self?.refreshPyroPathBlock()
         }
     }
 
@@ -1695,8 +1696,31 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         return Date() < until
     }
 
+    /// Why no pyro command may go out on a direct link now, or nil. Never for a
+    /// base station, whose own check is below. Computed when asked, like it.
+    var pyroPathBlock: PyroPathBlock? {
+        guard isConnected, !isBaseStation else { return nil }
+        if isDownloading { return .sendingFile }
+        guard let seen = lastTelemetryAt,
+              nowProvider().timeIntervalSince(seen) * 1000
+                  <= Double(Self.telemetryStaleThresholdMs)
+        else { return .noTelemetry }
+        return nil
+    }
+
+    /// `pyroPathBlock` at the last 2 s tick. A silent link publishes nothing,
+    /// so this is what redraws the pyro buttons once it has gone quiet. Only
+    /// for that: every check asks `pyroPathBlock` itself.
+    @Published private(set) var pyroPathBlockAtTick: PyroPathBlock?
+
+    func refreshPyroPathBlock() {
+        let block = pyroPathBlock
+        if pyroPathBlockAtTick != block { pyroPathBlockAtTick = block }
+    }
+
     /// True when a pyro test command sent right now will actually go out.
-    /// Direct link: connected. BS link: connected AND a focused rocket whose
+    /// Direct link: connected, and nothing in `pyroPathBlock`, or the command
+    /// would wait there. BS link: connected AND a focused rocket whose
     /// relayed stream is fresh — a BS that hasn't heard the rocket recently
     /// would queue a blind uplink into silence (no ACK, #285) while the UI
     /// advances as if the command were delivered. The fire-instant guard in
@@ -1712,7 +1736,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// both rockets would act on it.
     var pyroCommandPathReady: Bool {
         guard isConnected else { return false }
-        guard isBaseStation else { return true }
+        guard isBaseStation else { return pyroPathBlock == nil }
         guard let focus = focusRocketID,
               let remote = remoteRockets.first(where: { $0.rocketID == focus })
         else { return false }
@@ -1838,6 +1862,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             sendRelayCommand(targetRocketID: rid, innerCommand: 35,
                              innerPayload: Data([channel]))
         } else {
+            guard pyroPathBlock == nil else { return }   // no TESTING window either
             sendRawCommand(35, payload: Data([channel]))
         }
         // Open the "TESTING" window; clear it (a published mutation, so the
@@ -1866,6 +1891,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             sendRelayCommand(targetRocketID: rid, innerCommand: 36,
                              innerPayload: Data([channel]))
         } else {
+            guard pyroPathBlock == nil else { return }
             sendRawCommand(36, payload: Data([channel]))
         }
     }

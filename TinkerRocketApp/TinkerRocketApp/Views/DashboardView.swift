@@ -3201,16 +3201,17 @@ struct PyroChannelsView: View {
 
             // Test continuity button (only when not in flight, and only with
             // the FC rail up — the OC refuses cmd 35 rail-off, since a queued
-            // test would deliver its ARM pulse at the next power-on. The
+            // test would deliver its ARM pulse at the next power-on — and not
+            // while the rocket sends a file or nothing (`pyroPathBlock`). The
             // Settings twin shows the disabled state with a caption; this
-            // compact tile just hides the button until power-on.)
+            // compact tile just hides the button until then.)
             // Relay mode has no rail signal (pwr_pin_on never crosses LoRa) and
             // no armed/fired bits, so it gates on the relay path being live
             // instead; the rocket's own rail-off refusal is the backstop.
             let canTest = relayMode
                 ? device.pyroCommandPathReady
                 : (!armed && !fired && device.telemetry.state != "INFLIGHT"
-                   && device.telemetry.pwr_pin_on)
+                   && device.telemetry.pwr_pin_on && device.pyroPathBlock == nil)
             if canTest {
                 Button {
                     device.sendPyroContTest(channel: UInt8(channel))
