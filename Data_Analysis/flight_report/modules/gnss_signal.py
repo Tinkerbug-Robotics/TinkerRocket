@@ -176,7 +176,8 @@ def _elevations(log: gnss_cn0.Cn0Log) -> tuple[str, Optional[str]]:
     glonass = [n for n in without if n.startswith("R")]      # gnss_ephemeris leaves GLONASS out
     others = [n for n in without if n not in glonass]
     if others:
-        row += f". No usable ephemeris in the log for {', '.join(others)}"
+        row += (f". No usable ephemeris in the log for {', '.join(others)}" if log.has_fix
+                else f". Not worked out for {', '.join(others)}: the log has no dated 3D fix")
     if glonass:
         row += f". Not worked out for GLONASS ({', '.join(glonass)})"
     return where, row

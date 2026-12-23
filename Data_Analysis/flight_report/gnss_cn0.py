@@ -25,7 +25,7 @@ elevation is worked out from its broadcast ephemeris (gnss_ephemeris) where the
 RTCM3 or the pad context (PadContext, 0x9E: the ones the flight computer held at
 launch) holds one of the day, as seen from the log's first fix at its first
 epoch. Beside a receiver that gives raw epochs (the GNSS board, the mosaic, the
-PX1105R) the satellite list is the flight computer's own (gnss_sat_from_raw.h,
+PX1105R and PX100) the satellite list is the flight computer's own (gnss_sat_from_raw.h,
 once a second on the ground), its elevations worked out there: those come last,
 for a satellite the log has no ephemeris for. Lane.elev_from says which a lane
 has; a satellite with none of them has none.
@@ -117,6 +117,7 @@ class Cn0Log:
     frames: int = 0               # source frames read (records for GNSS_SAT)
     dropped: int = 0              # frames lost on the link (a part missing)
     not_drawn: list[str] = field(default_factory=list)  # signals in the log left out
+    has_fix: bool = True          # a dated 3D fix, without which no elevation is worked out here
 
 
 # --------------------------------------------------------------------- epochs
@@ -648,7 +649,7 @@ def _build(flight, source: tuple, elev: dict, elev_from: dict, dropped: int) -> 
     step_s = float(np.median(d[d > 0])) / 1000.0 if (d > 0).any() else 1.0
     return Cn0Log(source=name, receiver=receiver, t=t, step_s=step_s, lanes=lanes, cn0=cn0,
                   resolution_dbhz=res, timed_by_clock=by_clock, frames=n_frames, dropped=dropped,
-                  not_drawn=not_drawn)
+                  not_drawn=not_drawn, has_fix=_first_fix(flight.records) is not None)
 
 
 def read(flight) -> Optional[Cn0Log]:
@@ -664,7 +665,9 @@ def read(flight) -> Optional[Cn0Log]:
     candidates: list[tuple[int, int, tuple, int]] = []       # (epochs, rank, source, dropped)
 
     rtcm3: list = []
-    raw_epochs = False            # a receiver that gives raw epochs and no satellite list
+    # A receiver that gives raw epochs and no satellite list. Its frames say so
+    # below, and so does an L5 list, which only the flight computer makes.
+    raw_epochs = bool(recs.get("GNSS_SAT_L5"))
     raw_recs = recs.get("GNSS_RTCM") or []
     if raw_recs:
         frames, dropped = join_gnss_rtcm(raw_recs)
@@ -672,7 +675,7 @@ def read(flight) -> Optional[Cn0Log]:
         rtcm3 = raw["rtcm3"]
         got = _read_rtcm(rtcm3) if rtcm3 else None
         if got:
-            raw_epochs = got[1] == GNSS_BOARD
+            raw_epochs |= got[1] == GNSS_BOARD
             candidates.append((len(got[2]), 0, got, dropped))
         got = _read_sbf(raw["sbf"]) if raw["sbf"] else None
         if got:

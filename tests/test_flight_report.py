@@ -2801,8 +2801,20 @@ def test_the_flight_computers_own_satellite_list_is_not_the_receivers_word(monke
     # The flight computer's alone: a log with no fix to work from.
     alone = with_list(G04=41)
     del alone.records["GNSS"]
-    assert gnss_signal.analyze(alone).metrics["Elevations"].startswith(
-        "worked out for 1 of 3 satellites by the flight computer on the ground; the receiver reports none")
+    assert gnss_signal.analyze(alone).metrics["Elevations"] == (
+        "worked out for 1 of 3 satellites by the flight computer on the ground; the receiver reports none. "
+        "Not worked out for G09, C22: the log has no dated 3D fix")
+    # The receiver's frames never logged: an L5 list beside it still says whose it is.
+    bare = with_list(G04=41, G09=80)
+    del bare.records["GNSS_RTCM"]
+    assert {ln.elev_from for ln in gnss_cn0.read(bare).lanes} == {gnss_cn0.RECEIVER}, "a u-blox's own"
+    bare.records["GNSS_SAT_L5"] = [{"time_us": 1_000_000, "itow_ms": 400_000_000, "sats": []}]
+    assert {ln.elev_from for ln in gnss_cn0.read(bare).lanes} == {gnss_cn0.FLIGHT_COMPUTER}
+    # And so it does beside frames that do not name the board.
+    unnamed = with_list(G04=41)
+    del unnamed.records["GNSS_RTCM"][0]
+    unnamed.records["GNSS_SAT_L5"] = bare.records["GNSS_SAT_L5"]
+    assert {ln.name: ln.elev_from for ln in gnss_cn0.read(unnamed).lanes}["G04"] == gnss_cn0.FLIGHT_COMPUTER
 
     # The other two that give raw epochs, the mosaic and the PX1105R, do report
     # elevations of their own; the list is still not theirs.
@@ -2907,11 +2919,12 @@ def test_the_elevation_row_says_what_is_missing_and_why() -> None:
     def lane(sys_, prn, elev=None):
         return Lane(sys=sys_, prn=prn, band="L1", signal="", elev=elev, elev_from=None if elev is None else LOG)
 
-    where, row = gnss_signal._elevations(SimpleNamespace(lanes=[lane("G", 9, 50.0), lane("R", 7), lane("R", 1)]))
+    where, row = gnss_signal._elevations(SimpleNamespace(
+        has_fix=True, lanes=[lane("G", 9, 50.0), lane("R", 7), lane("R", 1)]))
     assert row.endswith("the receiver reports none. Not worked out for GLONASS (R01, R07)")
     assert "comes last" in where
     _where, row = gnss_signal._elevations(SimpleNamespace(
-        lanes=[lane("G", 9, 50.0), lane("C", 36), lane("R", 1), lane("G", 26)]))
+        has_fix=True, lanes=[lane("G", 9, 50.0), lane("C", 36), lane("R", 1), lane("G", 26)]))
     assert row.endswith("No usable ephemeris in the log for G26, C36. Not worked out for GLONASS (R01)")
 
     assert [gnss_signal._label(lane("G", 9, el)) for el in (-0.3, 0.3, 7.6, -1.2, 90.0)] == [
