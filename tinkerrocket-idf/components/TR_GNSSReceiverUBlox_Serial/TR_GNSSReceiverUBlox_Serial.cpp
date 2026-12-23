@@ -1634,9 +1634,11 @@ void TR_GNSSReceiverUBloxSerial::getGNSSData(GNSSData &gnss_data)
 
 #if defined(TR_GNSS_COCOM_DIAG) && TR_GNSS_COCOM_DIAG
 
-void TR_GNSSReceiverUBloxSerial::logSatDiag()
+void TR_GNSSReceiverUBloxSerial::logPvtDiag()
 {
-    // Fix state first, straight from the library's NAV-PVT cache. Velocity is
+    // Every new NAV-PVT, so a bench capture has the fix at the navigation
+    // rate (18 Hz) through a boost, not one epoch a second. Straight from the
+    // library's NAV-PVT cache. Velocity is
     // logged as NED components rather than ground speed on purpose: COCOM acts
     // on 3-D speed, and a rocket's velocity is almost entirely vertical, so
     // ground speed reads near zero through exactly the part of a flight the
@@ -1654,7 +1656,10 @@ void TR_GNSSReceiverUBloxSerial::logSatDiag()
              (long)gnss.getNedNorthVel(0),
              (long)gnss.getNedEastVel(0),
              (long)gnss.getNedDownVel(0));
+}
 
+void TR_GNSSReceiverUBloxSerial::logSatDiag()
+{
     // The cache, not the freshness flag: pollNewSat() consumes the flag on
     // every epoch for the flight record, and NAV-SAT has been on since
     // begin() (GNSS_SAT_MSG), so there is nothing to enable here any more.

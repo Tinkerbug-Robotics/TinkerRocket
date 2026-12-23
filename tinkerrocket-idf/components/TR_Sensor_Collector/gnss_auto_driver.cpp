@@ -771,6 +771,11 @@ bool TR_GNSSAuto::heardBoard() const
 #endif
 
 #if defined(TR_GNSS_COCOM_DIAG) && TR_GNSS_COCOM_DIAG
+void TR_GNSSAuto::logPvtDiag()
+{
+    if (type_ == GNSS_TYPE_UBLOX) ublox_.logPvtDiag();
+}
+
 void TR_GNSSAuto::logSatDiag()
 {
     if (type_ == GNSS_TYPE_UBLOX) ublox_.logSatDiag();

@@ -148,6 +148,7 @@ public:
     bool heardBoard() const;
 #endif
 #if defined(TR_GNSS_COCOM_DIAG) && TR_GNSS_COCOM_DIAG
+    void logPvtDiag();   // the u-blox's; nothing with the mosaic
     void logSatDiag();   // the u-blox's; nothing with the mosaic
 #endif
 

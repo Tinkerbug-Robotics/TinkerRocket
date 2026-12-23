@@ -1477,9 +1477,12 @@ void SensorCollector::pollGNSSdata(void* parameter)
 
 #if defined(TR_GNSS_COCOM_DIAG) && TR_GNSS_COCOM_DIAG \
     && !(defined(TR_GNSS_DRIVER_MOSAIC) && TR_GNSS_DRIVER_MOSAIC) && !(defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)
-        // ~1 Hz, and after the poll so the NAV-PVT cache is fresh. Deliberately
-        // outside the timing accounting above: this is diagnostic load and
-        // should not be charged to the GNSS parse budget it would distort.
+        // The fix on every new NAV-PVT, the satellites ~1 Hz, after the poll so
+        // the caches are fresh. Deliberately outside the timing accounting
+        // above: this is diagnostic load and should not be charged to the GNSS
+        // parse budget it would distort.
+        if (have_new)
+            self->gnss_receiver.logPvtDiag();
         {
             static uint32_t cocom_diag_us = 0;
             const uint32_t now_us = time_us();
