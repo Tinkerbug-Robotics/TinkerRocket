@@ -209,12 +209,13 @@ struct GnssReceiverProfile
     // (applyMosaicFlightProfile), a bench image off again
     // (TR_BENCH_RAW_DOP_AVG=0).
     bool   rr_pair_avg = false;
-    // Two rules for a receiver that gives both bands, set by the
-    // Tinker-Beetle's flight profile alone (applyBeetlePx100FlightProfile):
-    bool   rr_pair_l1_decides = false;    // an epoch goes in pairs as its L1 band alone would (MosaicRawEpoch.h);
-                                          //   false: as all its Dopplers, both bands' together
+    // Two rules for a receiver that gives both bands:
+    bool   rr_pair_l1_decides = false;    // an epoch goes in pairs as its L1 band alone would (MosaicRawEpoch.h; the
+                                          //   Tinker-Beetle's alone, applyBeetlePx100FlightProfile); false: as all
+                                          //   its Dopplers, both bands' together
     bool   l5_slip_hold = false;          // an L5-band cell flagged as slipped gives no Doppler and no code that epoch
-                                          //   (the PX1105R's, Px1105rRawEpoch.h); false: it goes as it came
+                                          //   (every PX1105R image's, applyPx1105rFlightProfile; Px1105rRawEpoch.h);
+                                          //   false: it goes as it came
     double rr_pair_max_diff_mps = 15.0;   // the pair at most this far apart (300 m/s^2 over 50 ms)
     // The troposphere's rate off each Doppler as the receiver climbs
     // (RawMeasBuilder::Config::tropo_rate): the delay thins upward, and a

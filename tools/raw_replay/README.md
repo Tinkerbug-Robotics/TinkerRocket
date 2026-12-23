@@ -1250,12 +1250,12 @@ complete a set (a long static log), it encodes it as the firmware does and count
   the receiver had lost the L5 band before the L1 band) and 4 after; the velocity against the PX100's own fix
   unchanged (1.00 / 0.95 / 4.72 m/s rms N / E / D, T+8.95-14; run before #1771, at the last byte's stamp). With
   `--l5 0` (the default) the L5 change left every PX1105R replay byte-identical to the tree before it. An L5-band
-  cell flagged as slipped is fused as any other here, as on the V9 and V10; the Beetle's differs (below).
+  cell flagged as slipped gives neither Doppler nor code that epoch, as on the V9, the V10 and the Beetle (the
+  profile's `l5_slip_hold`; the V9's and V10's since 2026-12-22, after the counts and velocities above).
 - `--receiver beetle`: the Tinker-Beetle V3's image (`-DTR_BOARD_M2=1`), the PX1105R's with
   `applyBeetlePx100FlightProfile()`: at most 12 satellites and 12 rows an epoch, the L1 band's first and the L5 band's
-  filling what they leave (RawGnssMeasStage.h, the row budget). Its profile alone also has an L5-band cell flagged as
-  slipped give neither Doppler nor code that epoch, and the L1 band's Dopplers alone decide whether an epoch goes in
-  pairs. As that build, it has `--l5 1 --l5-pr 1` on; `--l5 0`
+  filling what they leave (RawGnssMeasStage.h, the row budget). Its profile alone also has the L1 band's Dopplers
+  alone decide whether an epoch goes in pairs. As that build, it has `--l5 1 --l5-pr 1` on; `--l5 0`
   after it turns both off. (With a budget the L5 band's own codes are fused only after epochs with four satellites of
   one group -- GPS, or Galileo and BeiDou -- on both bands: seldom.) `--row-cap N` (`TR_BENCH_RAW_ROW_CAP`) sets the
   budget for any receiver with a satellite cap (the profile's or `--sat-cap`), 0 for none; without a cap there is no

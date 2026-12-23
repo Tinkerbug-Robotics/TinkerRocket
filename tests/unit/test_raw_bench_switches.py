@@ -192,10 +192,11 @@ def test_the_beetle_v3_takes_the_switches_and_its_own_profile():
     assert "applyBeetlePx100FlightProfile(rx)" in read(RR_CPP)
 
 
-def test_the_l5_bands_two_rules_are_the_beetles_alone_and_reach_the_driver():
-    """l5_slip_hold and rr_pair_l1_decides: applyBeetlePx100FlightProfile alone turns either on, every other image is as
-    without them, and each goes the whole way to where it acts, or the Beetle would fly without it unsaid. None of
-    main.cpp, the collector or the driver is in a host build, so this reads them."""
+def test_the_l5_bands_two_rules_are_set_where_they_should_be_and_reach_the_driver():
+    """l5_slip_hold and rr_pair_l1_decides: applyPx1105rFlightProfile alone turns the first on (the V9's, the V10's and,
+    through it, the Beetle's), applyBeetlePx100FlightProfile alone the second, every other image is as without them, and
+    each goes the whole way to where it acts, or a board would fly without it unsaid. None of main.cpp, the collector or
+    the driver is in a host build, so this reads them."""
     comp = os.path.join(ROOT, "tinkerrocket-idf", "components")
     fc_main = os.path.dirname(MAIN_CPP)
     src = {}
@@ -220,10 +221,14 @@ def test_the_l5_bands_two_rules_are_the_beetles_alone_and_reach_the_driver():
                                     "skytraq_feed.h": ["false"], "raw_replay.cpp": ["rx.l5_slip_hold"]}
     assert sets("l1_decides") == {"MosaicRawEpoch.h": ["false"], "main.cpp": ["rx.rr_pair_l1_decides"],
                                   "raw_replay.cpp": ["rx.rr_pair_l1_decides"]}
-    beetle = src["ReceiverProfileApply.h"]
-    beetle = beetle[beetle.index("inline void applyBeetlePx100FlightProfile("):]
-    beetle = beetle[:beetle.index("\n}\n")]
-    assert "p.l5_slip_hold = true;" in beetle and "p.rr_pair_l1_decides = true;" in beetle
+    def body_of(fn):
+        s = src["ReceiverProfileApply.h"]
+        s = s[s.index("inline void " + fn + "("):]
+        return s[:s.index("\n}\n")]
+
+    assert "p.l5_slip_hold = true;" in body_of("applyPx1105rFlightProfile")
+    beetle = body_of("applyBeetlePx100FlightProfile")
+    assert "applyPx1105rFlightProfile(p);" in beetle and "p.rr_pair_l1_decides = true;" in beetle
 
     # the pairs: set before the driver takes them
     main = src["main.cpp"]
