@@ -1073,7 +1073,7 @@ async function renderLocalFlight(id, notice) {
   const signedIn = cloud.signedIn();
   const inAccount = signedIn && !!e.cloud;
   const status = h("span", { class: notice ? (/^Could not/.test(notice) ? "status err" : "status ok") : "status" }, notice || "");
-  const frame = h("iframe", { class: "report-frame", sandbox: "allow-scripts allow-same-origin" });
+  const frame = h("iframe", { class: "report-frame", sandbox: "allow-scripts allow-same-origin", allowfullscreen: true });
   const openLink = h("a", { class: "button secondary", target: "_blank", rel: "noopener" }, "Open in tab");
   const download = h("a", { class: "button secondary" }, "Download report");
   const editPanel = h("section", { class: "panel", hidden: true },
@@ -1495,6 +1495,10 @@ async function showWalledReport(reportBox, openSlot, { served, fetchHtml, hint }
       // The response's own sandbox takes away same-origin; this one adds that
       // the frame may not navigate the tool or submit forms.
       sandbox: "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-downloads",
+      // An opaque origin is cross-origin to this page, and a cross-origin frame
+      // may go full screen only when its iframe says so. Without this the
+      // replay's and the globe's full screen buttons are refused.
+      allowfullscreen: true,
     }));
     return;
   }

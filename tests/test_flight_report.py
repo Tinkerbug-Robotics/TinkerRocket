@@ -271,6 +271,36 @@ def test_osm_layer_survives_a_referrerless_page(report_html: Path) -> None:
     assert "L.tileLayer(OSM_URL, osmOptions)" in html, "served pages must keep the <img> path"
 
 
+def test_globe_goes_full_screen_itself(report_html: Path) -> None:
+    """The globe's full screen button must enlarge the globe, not the page.
+
+    A Cesium viewer puts document.body full screen unless it is told which
+    element to use. The whole report filled the screen and the globe stayed its
+    560px in the middle of it, which reads as a button that does not work.
+    """
+    html = report_html.read_text(encoding="utf-8")
+    assert 'class="globe-spec"' in html, "fixture report carries no 3D globe"
+    assert "fullscreenButton: true, fullscreenElement: target" in html
+
+
+def test_web_tool_report_frames_may_go_full_screen() -> None:
+    """Every frame the web tool shows a report in carries allowfullscreen.
+
+    A public report runs at an opaque origin (the service worker's sandbox
+    header), which is cross-origin to the tool, and a cross-origin frame may go
+    full screen only when its iframe allows it. A frame without the attribute
+    is a replay and a globe whose full screen buttons do nothing there.
+    """
+    import re
+
+    webtool = REPO_ROOT / "Data_Analysis" / "webtool"
+    frames = re.findall(r"<iframe\b[^>]*>", (webtool / "index.html").read_text(encoding="utf-8"))
+    frames += re.findall(r'h\("iframe",\s*\{.*?\}\)', (webtool / "logui.js").read_text(encoding="utf-8"), re.S)
+    assert len(frames) == 4, f"expected the tool's four report frames, found {len(frames)}"
+    for frame in frames:
+        assert "allowfullscreen" in frame, f"a report frame cannot go full screen: {frame}"
+
+
 def _globe_specs(html: str) -> list[tuple[str, dict]]:
     """Every embedded 3D-globe spec, decoded the same way chart specs are."""
     import base64

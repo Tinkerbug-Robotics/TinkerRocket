@@ -1899,8 +1899,13 @@ function mount(container, spec, opts = {}) {
   hud.units.onclick = () => setUnits(units === 'metric' ? 'imperial' : 'metric');
   if (opts.unitsToggle === false) hud.units.style.display = 'none';
   hud.fs.onclick = () => {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else root.requestFullscreen?.();
+    if (document.fullscreenElement) { document.exitFullscreen(); return; }
+    // The browser can say no: a frame that was not given allowfullscreen
+    // refuses the request, and an iPhone has no full screen for anything but
+    // video. Say so, because a button that does nothing reads as a broken replay.
+    const refused = () => flashStatus('Full screen is not available here');
+    if (root.requestFullscreen) root.requestFullscreen()?.catch(refused);
+    else refused();
   };
   for (const [k, b] of Object.entries(hud.camBtns)) b.onclick = () => setCamera(k);
 
