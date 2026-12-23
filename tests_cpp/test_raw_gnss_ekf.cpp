@@ -1357,74 +1357,79 @@ TEST(RawGnssEKF, ASettledL5BandDopplerIsTakenAtTheL1BandsInstant)
     // (RawMeas::rr_settled: their channels have held their carrier) and come at
     // the L1 band's instant, the other half 40 ms further back. A filter told
     // which is which takes every row and holds the velocity, the whole epoch at
-    // once or in parts, and with the shared geometry too; the same rows with
-    // the mark off, or on every one, pull it off.
+    // once or in parts, with the shared geometry too, and in an epoch of pairs,
+    // where both instants are rr_pair_lag_s further back; the same rows with the
+    // mark off, or on every one, pull it off.
     const double a_ned[3] = {0.0, 0.0, -20.0};
     const double still[3] = {0.0, 0.0, 0.0};
     const double v0[3] = {0.0, 0.0, 0.0};
-    const double lag = 0.025, lag5 = 0.040;
+    const double lag0 = 0.025, lag5 = 0.040, pair_lag = 0.025;
     enum Mark { kTold, kNone, kAll };
-    for (bool share : {false, true})
-        for (bool parts : {false, true})
+    for (int c = 0; c < 8; ++c)
+    {
+        const bool share = c & 1, parts = c & 2, paired = c & 4;
+        const double lag = lag0 + (paired ? pair_lag : 0.0);
+        SCOPED_TRACE(testing::Message() << "shared geometry " << share << ", in parts " << parts << ", in pairs "
+                                        << paired);
+        double worst[3] = {};
+        for (Mark mark : {kTold, kNone, kAll})
         {
-            SCOPED_TRACE(testing::Message() << "shared geometry " << share << ", in parts " << parts);
-            double worst[3] = {};
-            for (Mark mark : {kTold, kNone, kAll})
+            RawGnssEKFParams p = quietParams();
+            p.rr_lag_s = lag0;
+            p.rr_pair_lag_s = pair_lag;
+            p.rr_lag_l5_s = lag5;
+            p.share_los = share;
+            RawGnssEKF<double> truth(p), f(p);
+            initLevel(truth, kLla0, v0);
+            initLevel(f, kLla0, v0);
+            f.setRrPaired(paired);
+            const auto sky = makeSky(kLla0);
+            Clock clk;
+            for (int e = 0; e < 8; ++e)
             {
-                RawGnssEKFParams p = quietParams();
-                p.rr_lag_s = lag;
-                p.rr_lag_l5_s = lag5;
-                p.share_los = share;
-                RawGnssEKF<double> truth(p), f(p);
-                initLevel(truth, kLla0, v0);
-                initLevel(f, kLla0, v0);
-                const auto sky = makeSky(kLla0);
-                Clock clk;
-                for (int e = 0; e < 8; ++e)
+                const double* acc = e == 0 ? still : a_ned;
+                imuSecond(truth, acc);
+                imuSecond(f, acc);
+                clk.tick(1.0);
+                double r[3], v[3], a[3];
+                truth.receiverEcef(r, v);
+                nedToEcef(truth.lla()[0], truth.lla()[1], acc, a);
+                auto m = measure(sky, r, v, clk, a, lag);
+                const auto young = measure(sky, r, v, clk, a, lag + lag5);
+                const size_t n1 = m.size();
+                for (size_t i = 0; i < n1; ++i)
                 {
-                    const double* acc = e == 0 ? still : a_ned;
-                    imuSecond(truth, acc);
-                    imuSecond(f, acc);
-                    clk.tick(1.0);
-                    double r[3], v[3], a[3];
-                    truth.receiverEcef(r, v);
-                    nedToEcef(truth.lla()[0], truth.lla()[1], acc, a);
-                    auto m = measure(sky, r, v, clk, a, lag);
-                    const auto young = measure(sky, r, v, clk, a, lag + lag5);
-                    const size_t n1 = m.size();
-                    for (size_t i = 0; i < n1; ++i)
-                    {
-                        const bool settled = i % 2 == 0;
-                        RawMeas x = settled ? m[i] : young[i];
-                        x.band = gnss_raw::kBandL5;
-                        x.has_pr = false;
-                        x.rr_settled = mark == kAll || (mark == kTold && settled);
-                        m.push_back(x);
-                    }
-                    const int n = static_cast<int>(m.size());
-                    RawGnssStats st;
-                    if (parts)
-                    {
-                        ASSERT_TRUE(f.beginGnssRaw(m.data(), n, 0.0, st));
-                        for (int i = 0; i < n; i += 3)
-                            f.updateGnssRawPart(m.data(), i, std::min(i + 3, n), 0.0, st);
-                    }
-                    else
-                        st = f.updateGnssRaw(m.data(), n);
-                    if (e < 2)
-                        continue;
-                    worst[mark] = std::fmax(worst[mark], std::fabs(f.velNed()[2] - truth.velNed()[2]));
-                    if (mark == kTold)
-                    {
-                        EXPECT_EQ(st.used_rr, n) << e;
-                        EXPECT_EQ(st.rejected_rr, 0) << e;
-                    }
+                    const bool settled = i % 2 == 0;
+                    RawMeas x = settled ? m[i] : young[i];
+                    x.band = gnss_raw::kBandL5;
+                    x.has_pr = false;
+                    x.rr_settled = mark == kAll || (mark == kTold && settled);
+                    m.push_back(x);
+                }
+                const int n = static_cast<int>(m.size());
+                RawGnssStats st;
+                if (parts)
+                {
+                    ASSERT_TRUE(f.beginGnssRaw(m.data(), n, 0.0, st));
+                    for (int i = 0; i < n; i += 3)
+                        f.updateGnssRawPart(m.data(), i, std::min(i + 3, n), 0.0, st);
+                }
+                else
+                    st = f.updateGnssRaw(m.data(), n);
+                if (e < 2)
+                    continue;
+                worst[mark] = std::fmax(worst[mark], std::fabs(f.velNed()[2] - truth.velNed()[2]));
+                if (mark == kTold)
+                {
+                    EXPECT_EQ(st.used_rr, n) << e;
+                    EXPECT_EQ(st.rejected_rr, 0) << e;
                 }
             }
-            EXPECT_LT(worst[kTold], 0.01);
-            EXPECT_GT(worst[kNone], 0.03);
-            EXPECT_GT(worst[kAll], 0.03);
         }
+        EXPECT_LT(worst[kTold], 0.01);
+        EXPECT_GT(worst[kNone], 0.03);
+        EXPECT_GT(worst[kAll], 0.03);
+    }
 }
 
 TEST(RawGnssEKF, AnL5BandRowsRefusalsAreItsOwn)

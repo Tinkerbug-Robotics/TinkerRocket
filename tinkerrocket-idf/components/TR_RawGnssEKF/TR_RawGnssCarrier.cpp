@@ -688,7 +688,8 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
     {
         const RawMeas& mi = m[i];
         // the L1 band's GPS, Galileo and BeiDou: one instant an epoch here (an
-        // L5-band Doppler is rr_lag_l5_s further back: the update's alone)
+        // L5-band Doppler is rr_lag_l5_s further back until it is settled: the
+        // update's alone)
         if (mi.sys > GNSS_SYS_BDS || mi.prn >= 64 || !mi.has_rr || mi.band != kBandL1)
             continue;
         Los L;
@@ -1057,7 +1058,8 @@ void RawGnssEKF<T>::dopplerChangeOne(const RawMeas* m, int n, int i, const Doppl
     const bool rrf = c.rrf;
     const RawMeas& mi = m[i];
     // the L1 band's GPS, Galileo and BeiDou: one instant an epoch here (an
-    // L5-band Doppler is rr_lag_l5_s further back: the update's alone)
+    // L5-band Doppler is rr_lag_l5_s further back until it is settled: the
+    // update's alone)
     if (mi.sys > GNSS_SYS_BDS || mi.prn >= 64 || !mi.has_rr || mi.band != kBandL1)
         return;
     Los L;

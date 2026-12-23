@@ -1435,7 +1435,8 @@ TEST(ReceiverProfile, TheMosaicFlightProfileIsTheOwnersSetAndNothingElse)
 
 TEST(ReceiverProfile, OnlyThePx1105rsL5BandDopplersSettle)
 {
-    // rr_l5_hold_ms, on to the builder that marks the rows (RawMeas::rr_settled):
+    // rr_l5_hold_ms, on to the builder that marks the rows (RawMeas::rr_settled),
+    // the one the GNSS task flies too (RawGnssShadow::stageConfig):
     // the PX1105R's, as the V9 and V10 board fly it and as the Tinker-Beetle
     // V3 does. Every other receiver's L5-band Dopplers keep the lag their
     // profile gives them, the gnss-sdr-dev board's its own 8 ms.
@@ -1453,6 +1454,7 @@ TEST(ReceiverProfile, OnlyThePx1105rsL5BandDopplersSettle)
         c.meas.rr_l5_hold_ms = 1;             // whatever it held before
         gnss_raw::applyReceiverProfile(p, c);
         EXPECT_EQ(c.meas.rr_l5_hold_ms, ours ? 800u : 0u);
+        EXPECT_EQ(RawGnssShadow::stageConfig(c).meas.rr_l5_hold_ms, ours ? 800u : 0u);
         EXPECT_EQ(c.ekf.rr_lag_l5_s, ours ? 0.040 : p.type == sd.type ? 0.008 : 0.0);
     }
     EXPECT_EQ(RawMeasBuilder::Config().rr_l5_hold_ms, 0u);
