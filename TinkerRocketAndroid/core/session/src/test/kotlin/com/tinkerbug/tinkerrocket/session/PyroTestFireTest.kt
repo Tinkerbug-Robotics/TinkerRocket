@@ -418,7 +418,9 @@ class PyroTestFireTest {
         reporting(fw, 2_300)
         assertTrue(fw.framesStartingWith(35).isEmpty())
         assertEquals(false, session.contTestPending(3), "no reading is coming")
-        assertNull(session.pyroTestRefusal.value, "the test-fire screen is for fires")
+        assertEquals(35, session.contTestRefusal.value?.cmd)
+        assertEquals(3, session.contTestRefusal.value?.channel)
+        assertNull(session.pyroTestRefusal.value, "the test-fire screen would show it as a refused fire")
     }
 
     /** No frame arrives, so nothing but the 2 s tick can tell the screen. */
@@ -500,6 +502,42 @@ class PyroTestFireTest {
         )
         assertEquals(Phase.DONE, test.state.value.phase)
         assertEquals(Verdict.RETESTING, test.verdict(PyroContinuity.OPEN))
+    }
+
+    /**
+     * The re-test after a fire was refused: the rocket goes on reporting the
+     * reading from before the fire. It said "continuity still present" after a
+     * good fire, and would say "charge fired" for a channel that read open.
+     */
+    @Test
+    fun relay_aRefusedReTest_leavesNoReadingToGoBy() = runTest {
+        val (bs, fw) = baseStation()
+        fw.relay(1)
+        runCurrent()
+        val test = PyroTestFire(bs, 3, backgroundScope)
+        fun refuse(channel: Int) {
+            fw.emitFileOpsFrame(byteArrayOf(0xCE.toByte(), 35, channel.toByte(), 4))
+            runCurrent()
+        }
+        test.open()
+        runCurrent()
+        refuse(3)                             // the one from opening the screen: no fire yet
+        test.fire()
+        relaying(fw, 15_100, 1)
+        assertEquals(Verdict.RETESTING, test.verdict(PyroContinuity.PRESENT))
+        refuse(2)                             // another channel's
+        assertEquals(Verdict.RETESTING, test.verdict(PyroContinuity.PRESENT))
+        refuse(3)
+        assertEquals(Verdict.NO_READING, test.verdict(PyroContinuity.PRESENT))
+        assertEquals(Verdict.NO_READING, test.verdict(PyroContinuity.OPEN))
+        assertNull(test.state.value.error, "the fire itself went out")
+
+        // The next run on this screen starts clean.
+        test.fire()
+        relaying(fw, 15_100, 1)
+        relaying(fw, 8_100, 1)
+        assertEquals(Verdict.FIRED, test.verdict(PyroContinuity.OPEN))
+        assertEquals(Verdict.STILL_PRESENT, test.verdict(PyroContinuity.PRESENT))
     }
 
     @Test

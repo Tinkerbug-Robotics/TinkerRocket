@@ -333,6 +333,10 @@ public class DeviceSession(
     private val _pyroTestRefusal = MutableStateFlow<PyroTestRefusal?>(null)
     public val pyroTestRefusal: StateFlow<PyroTestRefusal?> = _pyroTestRefusal.asStateFlow()
 
+    /** The same for a continuity test (cmd 35): no reading is coming (iOS `contTestRefusal`). */
+    private val _contTestRefusal = MutableStateFlow<PyroTestRefusal?>(null)
+    public val contTestRefusal: StateFlow<PyroTestRefusal?> = _contTestRefusal.asStateFlow()
+
     // ── Files / downloads ────────────────────────────────────────────────
 
     private val _files = MutableStateFlow<List<FileInfo>>(emptyList())
@@ -2052,13 +2056,15 @@ public class DeviceSession(
     }
 
     private fun foldPyroRefusal(cmd: Int, channel: Int, reason: Int) {
+        val refusal = PyroTestRefusal(cmd, channel, reason, clock())
         if (cmd == 35) {
             // No reading is coming back, so close the TESTING window instead of
             // letting the spinner run out its 2.5 s implying a round trip
             // happened.
             _contTestPendingUntil.value = _contTestPendingUntil.value - channel
+            _contTestRefusal.value = refusal
         } else {
-            _pyroTestRefusal.value = PyroTestRefusal(cmd, channel, reason, clock())
+            _pyroTestRefusal.value = refusal
         }
     }
 

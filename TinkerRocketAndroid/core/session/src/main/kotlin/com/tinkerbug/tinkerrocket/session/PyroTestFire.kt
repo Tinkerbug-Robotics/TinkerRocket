@@ -75,6 +75,11 @@ public class PyroTestFire(
         val error: String? = null,
         /** The fire command went out this run. */
         val fired: Boolean = false,
+        /**
+         * The re-test after this run's fire was refused. No reading came after
+         * the fire, and what the rocket still reports is from before it.
+         */
+        val retestRefused: Boolean = false,
         /** Rocket logging is on because this test turned it on. */
         val startedLogging: Boolean = false,
         /** This run's clip. */
@@ -148,6 +153,7 @@ public class PyroTestFire(
         refusalWatch?.cancel()
         refusalWatch = scope.launch {
             // drop(1): a refusal from before this screen opened is not ours.
+            launch { session.contTestRefusal.drop(1).filterNotNull().collect { onRetestRefusal(it) } }
             session.pyroTestRefusal.drop(1).filterNotNull().collect { onRefusal(it) }
         }
         session.sendPyroContTest(channel)
@@ -226,7 +232,9 @@ public class PyroTestFire(
         if (retesting) return Verdict.RETESTING
         val liveAndSameRocket = connected && dataStatus == TelemetryData.DataStatus.LIVE &&
             focusRocketId == latchedTargetRid
-        return verdictOf(liveAndSameRocket, continuity)
+        // After a refused re-test the rocket still reports the reading from
+        // before the fire, which says nothing about the charge now.
+        return verdictOf(liveAndSameRocket, if (s.retestRefused) PyroContinuity.NO_DATA else continuity)
     }
 
     /** One second of the run; false ends the clock. */
@@ -316,6 +324,11 @@ public class PyroTestFire(
             Phase.IDLE -> return
         }
         _state.update { it.copy(error = pyroFireRefusalText(refusal.reason)) }
+    }
+
+    private fun onRetestRefusal(refusal: PyroTestRefusal) {
+        if (refusal.channel != channel) return
+        _state.update { if (it.fired) it.copy(retestRefused = true) else it }
     }
 
     /**
