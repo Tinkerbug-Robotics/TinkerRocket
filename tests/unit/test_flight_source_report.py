@@ -60,9 +60,9 @@ def flight_with(tmp_path: Path, sidecar: dict | None, log_identity: bytes | None
     return Flight.from_bin(bin_path)
 
 
-def gnss_frame(gnss_type: int, version: bytes = b"") -> bytes:
+def gnss_frame(gnss_type: int, version: bytes = b"", time_us: int = 300_000_000) -> bytes:
     """A PCX_GNSS record as the flight computer writes it, 5 s after launch."""
-    payload = struct.pack(pfd.FMT_PAD_CONTEXT_HDR, 6_000_000, 10, 0, 1) + struct.pack(
+    payload = struct.pack(pfd.FMT_PAD_CONTEXT_HDR, time_us, 10, 0, 1) + struct.pack(
         pfd.FMT_PCX_GNSS, gnss_type, version)
     body = bytes([pfd.MSG_PAD_CONTEXT, len(payload)]) + payload
     crc = pfd.crc16(body)
@@ -146,13 +146,14 @@ def test_a_flight_without_a_receiver_says_none(tmp_path):
     assert rows["GNSS receiver"] == "unknown (type 99)"
 
 
-def test_a_crash_restart_does_not_lose_the_receiver(tmp_path):
-    # The restarted flight computer leaves the receiver out and writes a second record.
-    rows = source_rows(flight_with(tmp_path, None, gnss_frame(5, PX_FW) + gnss_frame(0)))
+def test_a_restart_in_flight_does_not_lose_the_receiver(tmp_path):
+    # The restarted flight computer writes a second record, here with no receiver up,
+    # and its clock starts again from 0.
+    rows = source_rows(flight_with(tmp_path, None, gnss_frame(5, PX_FW) + gnss_frame(0, time_us=2_000_000)))
     assert rows == {"GNSS receiver": "PX1105R", "GNSS receiver firmware": "3.6.0 1.7.33 230831",
                     "Recorded by": "the log"}
-    # two that name one: the later
-    rows = source_rows(flight_with(tmp_path, None, gnss_frame(2) + gnss_frame(5, PX_FW)))
+    # two that name one: the later in the log, whatever its clock says
+    rows = source_rows(flight_with(tmp_path, None, gnss_frame(2) + gnss_frame(5, PX_FW, time_us=2_000_000)))
     assert rows["GNSS receiver"] == "PX1105R"
 
 

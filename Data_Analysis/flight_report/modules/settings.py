@@ -221,12 +221,13 @@ def _flown_gnss(flight: Flight) -> Optional[tuple[str, Optional[str]]]:
     """The GNSS receiver that flew and its firmware version, from the log's
     PCX_GNSS record (#2054), or None when the log has none.
 
-    The last record that names a receiver, else the last: a flight computer
-    that restarts in flight writes a second one, and after a crash it leaves
-    the receiver out, so that one says none. The apps pick the same way
-    (PadContextGnss.flown) and call the receiver the same (summaryName).
+    The last record in the log that names a receiver, else the last: a flight
+    computer that restarts in flight writes another, which can say none (after
+    a crash some receivers are left out, and after any restart the receiver may
+    not be up yet). The apps pick the same way (PadContextGnss.flown) and call
+    the receiver the same (summaryName).
     """
-    recs = [r for r in flight.records.get("PadContext", []) if r["kind"] == "gnss"]
+    recs = flight.config.get("gnss_receivers")
     if not recs:
         return None
     rec = next((r for r in reversed(recs) if r["gnss_type"] != 0), recs[-1])

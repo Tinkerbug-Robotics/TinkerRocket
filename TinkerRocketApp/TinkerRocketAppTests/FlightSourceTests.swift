@@ -169,7 +169,7 @@ final class FlightSourceTests: XCTestCase {
         XCTAssertEqual(flown.fc_gnss_fw, "3.6.0 1.7.33 230831")
         XCTAssertEqual(flown.unit_id, "9e8a1b2c", "beside the out computer's part")
 
-        // A crash restart in flight leaves the receiver out and writes again.
+        // A restart in flight writes again, here with no receiver up.
         let restarted = try source([(5, "3.6.0 1.7.33 230831"), (0, "")])
         XCTAssertEqual(restarted.fc_gnss, "PX1105R")
         XCTAssertEqual(restarted.fc_gnss_fw, "3.6.0 1.7.33 230831")

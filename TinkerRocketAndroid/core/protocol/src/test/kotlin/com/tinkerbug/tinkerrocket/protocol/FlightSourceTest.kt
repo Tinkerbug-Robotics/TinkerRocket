@@ -156,7 +156,7 @@ class FlightSourceTest {
         assertEquals("3.6.0 1.7.33 230831", flown.fcGnssFw)
         assertEquals("9e8a1b2c", flown.unitId, "beside the out computer's part")
 
-        // A crash restart in flight leaves the receiver out and writes again.
+        // A restart in flight writes again, here with no receiver up.
         val restarted = source(5 to "3.6.0 1.7.33 230831", 0 to "")
         assertEquals("PX1105R", restarted.fcGnss)
         assertEquals("3.6.0 1.7.33 230831", restarted.fcGnssFw)

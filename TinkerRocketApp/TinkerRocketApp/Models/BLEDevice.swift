@@ -2615,8 +2615,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                         DispatchQueue.main.async { self?.csvGenerationProgress = progress }
                     }
                 )
-                // #1658: the log's own record of its computer wins; the live
-                // identity adds the profile, the FC and when.
+                // #1658: the log's own records of its computer and its GNSS
+                // receiver win; the live identity adds the profile, the FC and when.
                 summary.source = FlightSource.merged(log: summary.source, live: source)
                 let summaryTempName: String
                 if filename.hasSuffix(".bin") {

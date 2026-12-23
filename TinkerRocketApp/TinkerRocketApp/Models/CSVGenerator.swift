@@ -729,9 +729,9 @@ nonisolated struct FlightSummary: Codable, Sendable {
     /// emitted the settings frame.
     let settings: FlightSettings?
     /// #1658: the rocket and computer this flight came from. The converter
-    /// fills the out computer's part from the log's own record (firmware
-    /// that writes one); the app adds the rest at download. nil when neither
-    /// knows, and for flights downloaded before this existed.
+    /// fills the out computer's part and the GNSS receiver from the log's own
+    /// records (firmware that writes them); the app adds the rest at download.
+    /// nil when neither knows, and for flights downloaded before this existed.
     var source: FlightSource? = nil
 }
 

@@ -561,8 +561,8 @@ nonisolated struct PadContextGnss {
     var firmwareVersion: String? { version.isEmpty ? nil : version }
 
     /// What the flight summary calls the receiver: its model, "none" when the
-    /// flight computer had no receiver running, or the bare type number for one
-    /// this app predates. Never nil, so the record always answers for the flight
+    /// flight computer had no receiver running, or its type number for one this
+    /// app predates. Never nil, so the record always answers for the flight
     /// and the receiver fitted at download never stands in for it.
     var summaryName: String {
         modelName ?? (gnssType == 0 ? "none" : "unknown (type \(gnssType))")
@@ -570,8 +570,8 @@ nonisolated struct PadContextGnss {
 
     /// The record that speaks for the flight, of all in its log: the last that
     /// names a receiver, else the last. A flight computer that restarts in
-    /// flight writes a second one, and after a crash it leaves the receiver out,
-    /// so that one says none.
+    /// flight writes another, which can say none: after a crash some receivers
+    /// are left out, and after any restart the receiver may not be up yet.
     static func flown(_ records: [PadContextGnss]) -> PadContextGnss? {
         records.last { $0.gnssType != 0 } ?? records.last
     }

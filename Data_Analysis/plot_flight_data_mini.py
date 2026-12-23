@@ -1979,6 +1979,10 @@ def parse_binary_file(filepath):
         # #1658: the out computer that wrote the log (the last OC_IDENTITY_MSG),
         # or None for a log written before the firmware recorded it.
         "oc_identity": None,
+        # #2054: decoded PCX_GNSS records (the receiver that flew), in log order:
+        # a restart in flight writes another, and starts the FC clock again, so
+        # the time-sorted PadContext records can put the later one first.
+        "gnss_receivers": [],
         # #1409: decoded SUPPLY_STATUS_MSG records, in log order (OC clock).
         "supply_status": [],
     }
@@ -2174,6 +2178,8 @@ def parse_binary_file(filepath):
                 rec = decode_pad_context(payload)
                 if rec is not None:
                     records["PadContext"].append(rec)
+                    if rec["kind"] == "gnss":
+                        config["gnss_receivers"].append(rec)
 
             elif msg_type == MSG_HEADING_FIT:
                 rec = decode_heading_fit(payload)
