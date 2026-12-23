@@ -265,10 +265,16 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
     }
     if (have_l5 && p_.rr_lag_l5_s > 0.0)
         historyChange(age_s + tau5, dv_l5, dp_l5);
-    // lever_on: the antenna, not the IMU, at the epoch and the Doppler's instant
+    // lever_on: the antenna, not the IMU, at the epoch and the Doppler's
+    // instant, an L5-band one's its own until it is settled
     LeverEpoch lv;
+    LeverDoppler lv5;
     if (p_.lever_on)
+    {
         leverBack(age_s, tau, dp_e, dv_e, dv_l, lv);
+        if (have_l5 && p_.rr_lag_l5_s > 0.0)
+            leverDoppler(age_s + tau5, dv_l5, lv5);
+    }
     // #1626 E5: the displacement back to the epoch is the velocity as it
     // stands times the age, less the IMU's part (historyChange), so each
     // satellite takes it at the velocity the satellites before it left: a
@@ -309,6 +315,9 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
         if (!rowKept(mi))
             continue;
         const bool l5 = mi.band == kBandL5;
+        // an L5-band row's Doppler at its own instant, rr_lag_l5_s further
+        // back, until it is settled
+        const bool own = l5 && p_.rr_lag_l5_s > 0.0 && !mi.rr_settled;
         if ((!mi.has_pr || !fuse_pr_) && !mi.has_rr)
             continue;
         // The geometry once per satellite, at the state every satellite
@@ -372,9 +381,6 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
                 for (int a = 0; a < 3; ++a)
                     vr[a] = Tm[0][a] * static_cast<double>(v_[0]) + Tm[1][a] * static_cast<double>(v_[1])
                           + Tm[2][a] * static_cast<double>(v_[2]);
-                // an L5-band row at its own instant, rr_lag_l5_s further back,
-                // until it is settled
-                const bool own = l5 && p_.rr_lag_l5_s > 0.0 && !mi.rr_settled;
                 const double tau_i = own ? tau5 : tau;
                 const T* dv = own ? dv_l5 : (tau > 0.0 ? dv_l : dv_e);
                 for (int a = 0; a < 3; ++a)
@@ -414,7 +420,7 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
                 const double s_r = static_cast<double>(mi.sigma_rr);
                 R = T(s_r * s_r * ekf_geom::corrInflation(dt_i, static_cast<double>(mi.tau_rr)));
                 if (p_.lever_on)
-                    hn = leverRows(u_ned, lv, hidx, hval, hn, R);
+                    hn = leverRows(u_ned, own ? lv5 : lv.l, hidx, hval, hn, R);
             }
 
             uint8_t& rej = rejectOf(mi, kind);
