@@ -9887,7 +9887,9 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         // gate's 1.5 s max_defer, which re-arms per attempt — bs_uplink_
         // txwin.h / serviceUplink). 13 s covers that with margin while
         // staying under the fastest deliberate re-test of the same channel
-        // (5 s recording + 10 s countdown ≈ 15 s away at minimum).
+        // (5 s recording + 10 s countdown ≈ 15 s away at minimum). A base
+        // station that knows PyroTestAgePolicy.h stops the train after 3 s
+        // (kRelayMaxAgeMs); one that does not could hold it past this window.
         static uint32_t last_fire_uplink_ms = 0;
         static uint8_t  last_fire_uplink_ch = 0;
         constexpr uint32_t kFireDedupWindowMs = 13000;

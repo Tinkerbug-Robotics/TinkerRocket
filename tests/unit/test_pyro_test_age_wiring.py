@@ -22,6 +22,7 @@ def code(*path):
 
 OC = code("projects", "out_computer", "main", "main.cpp")
 FC = code("projects", "flight_computer", "main", "main.cpp")
+BS = code("projects", "base_station", "main", "main.cpp")
 BLE = code("components", "TR_BLE_To_APP", "TR_BLE_To_APP.cpp")
 
 
@@ -139,3 +140,30 @@ def test_the_flight_computer_refuses_a_test_that_may_have_waited():
     for cmd in ("PYRO_CONT_TEST", "PYRO_FIRE_TEST"):
         assert gate < chain.index(f"else if (out_pending_command == {cmd})")
         assert FC.count(f"out_pending_command == {cmd}") == 1   # no second way in
+
+
+# ---- the base station: its Bluetooth ring and its uplink queue ----
+
+
+def test_the_base_station_refuses_an_old_relay():
+    relay = between(BS, "else if (ble_cmd == BLE_BS_CMD_RELAY_TO_ROCKET) {",
+                    "else if (ble_cmd == BLE_BS_CMD_FREQ_SCAN)")
+    age = relay.index("const uint32_t age_ms = ble_app.getCommandAgeMs();")
+    refuse = relay.index("else if (PyroTestAgePolicy::refuseOnArrival(inner_cmd, age_ms)) {")
+    answer = relay.index("ble_app.sendPyroTestRefusal(inner_cmd, ch, PyroTestAgePolicy::kRefusalTooOld);")
+    assert age < refuse < answer < relay.index("buildUplinkPacket(")
+
+
+def test_the_uplink_queue_keeps_the_arrival_time():
+    build = between(BS, "static bool buildUplinkPacket(", "switch (res)")
+    assert "cmd, payload, payload_len, retries, millis() - age_ms);" in build
+
+
+def test_the_base_station_sends_no_test_that_waited_too_long():
+    service = BS[BS.index("static void serviceUplink() {"):]
+    assert service.index("dropOldPyroTests();") < service.index("uplink_q.head();") < service.index("lora_comms.send(")
+    drop = between(BS, "static void dropOldPyroTests() {", "static uint32_t chanKey(")
+    assert "if (!PyroTestAgePolicy::refuseInRelayQueue(e.cmd(), now - e.arrived_ms)) continue;" in drop
+    # The app hears of one that never went on air, not of one the rocket may have run.
+    assert "if (sent == 0) ble_app.sendPyroTestRefusal(cmd, ch, PyroTestAgePolicy::kRefusalTooOld);" in drop
+    assert "tx->sent++;" in service[service.index("if (lora_comms.send(tx->buf, tx->len)) {"):].split("else {", 1)[0]

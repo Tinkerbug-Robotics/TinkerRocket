@@ -40,5 +40,6 @@ def test_the_base_station_never_relays_a_pyro_test_to_every_rocket():
     start = BS.index("else if (ble_cmd == BLE_BS_CMD_RELAY_TO_ROCKET) {")
     body = BS[start:BS.index("else if (ble_cmd == BLE_BS_CMD_FREQ_SCAN)", start)]
     refuse = body.index("if (UplinkAddressPolicy::refuseRelay(inner_cmd, target_rid)) {")
-    assert refuse < body.index("buildUplinkPacket(inner_cmd, inner_payload, inner_len, target_rid);")
+    assert refuse < body.index("buildUplinkPacket(inner_cmd, inner_payload, inner_len, target_rid, "
+                               "config::UPLINK_RETRIES, age_ms);")
     assert body.count("buildUplinkPacket(") == 1
