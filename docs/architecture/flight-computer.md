@@ -691,6 +691,14 @@ sensing, and an arm/fire pair. They are serviced only from the `INFLIGHT` state,
 The initialization sequence is deliberately hand-rolled — see Gotchas. This is the one
 part of the FC that can do something irreversible to a person standing nearby.
 
+**A ground test that may be old is refused.** The continuity test and the test fire come with
+the Out Computer's answers to the 250 ms poll. An answer stays staged while this computer
+hangs or the bus fails, so the first one after a gap can hold a test fire from before it. The
+FC cannot see when a command was staged, only that it was after its last good answer. When
+that is more than 2 s ago, it refuses both tests (`PyroTestAgePolicy::LastClear`,
+`[I2C RX] pyro test … REFUSED` on its console) and marks the command as seen, so that the
+Out Computer's repeats do not run it either.
+
 ### Pad continuity, once a second (#1716)
 
 `servicePadContinuity()` reads the four continuity pins once a second in `READY` and

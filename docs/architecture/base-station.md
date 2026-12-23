@@ -52,7 +52,7 @@ can drive it without a radio, an SD card, or a BLE stack:
 | [`bs_cell_current.h`](../../tinkerrocket-idf/projects/base_station/main/bs_cell_current.h) | the Tinker-Base V2's INA230 into cell volts and charge-positive mA | 5 |
 | [`bs_pack_sense_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pack_sense_policy.h) | the flight-pack dividers into pack and per-cell voltages | 8 |
 | [`bs_uplink_txwin.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_txwin.h) | when a transmit window is open | 19 |
-| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO | 14 |
+| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO | 18 |
 | [`bs_log_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_log_policy.h) | when to open, roll, and close a log | 12 |
 | [`bs_download_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_download_policy.h) | BLE download chunking | 11 |
 | [`bs_uplink_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_policy.h) | whether an uplink may transmit now | 6 |
@@ -89,6 +89,12 @@ The service chain at the end is sequenced deliberately: the transaction service 
 after the uplink service so it can observe the uplink queue draining, and silence
 recovery runs after the transaction service so a freshly committed reconfiguration is
 not immediately treated as a fault.
+
+`serviceUplink` first drops a pyro test it has held for more than 3 s (`dropOldPyroTests`,
+`PyroTestAgePolicy.h`). The queue stands still during a scan, while a hopping rocket is not
+listening and once the region's hourly airtime is used up, and a relayed test fire must not
+go out after that. The limit runs up to the last of its transmissions, and the app is told
+when none went out.
 
 ## Receiving
 

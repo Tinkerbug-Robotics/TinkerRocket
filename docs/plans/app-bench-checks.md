@@ -12,3 +12,7 @@ App fixes that merged without a check on a phone and a board. They came from #12
 - [ ] **iOS background survival**. #1211 item 70.
 - [ ] **Checkpoint B on the Galaxy A15 5G** (#624). #1211 item 71.
 - [ ] **Shadow-phone field outing** (#624). #1211 item 72.
+
+One that came later, with its own steps:
+
+- [ ] **A pyro test never runs late**: refused by the rocket after a file download, and FIRE grey in the app during one. No live charge. [`pyro_test_never_late.txt`](../../tests/bench/pyro_test_never_late.txt).

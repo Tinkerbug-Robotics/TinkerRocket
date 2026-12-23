@@ -115,6 +115,37 @@ things: 50 is mag-cal start to the Out Computer and relay-to-rocket to the Base 
 That overlap is correct and deliberate. Uniqueness is enforced *within* each device's
 dispatch, not across them.
 
+**A refused pyro test comes back with its reason.** When a board refuses a continuity test
+(35) or a test fire (36), it sends four bytes on file ops:
+`[0xCE][command][channel][reason]`. The reasons are append-only
+(`TR_BLE_To_APP::sendPyroTestRefusal`), and an app that does not know one shows its number.
+
+| Reason | Why nothing was armed or fired | Sent by |
+|---|---|---|
+| 1 | the Flight Computer's rail is off | Out Computer |
+| 2 | the rocket is `INFLIGHT` | Out Computer |
+| 3 | the pack is above a 2S pack's voltage (test fire only) | Out Computer |
+| 4 | the command waited too long to still be run | Out Computer, Base Station |
+
+**A pyro test is never run late.** Commands 35 and 36 mean "now", but every stop on their way
+can hold one back. The worst was a file download: the Out Computer's loop takes no command
+until the last byte is out, so on the bench a command sent into one ran 188 s later, 33 ms
+after the file ended (#1145, a config command). For a test fire that is long after the
+countdown, perhaps with somebody at the rocket. So each stop refuses one that it has had for
+too long (`PyroTestAgePolicy.h`), and nothing keeps it for later:
+
+| Where it waits | What holds it there | Limit | What the app gets |
+|---|---|---|---|
+| the Bluetooth ring of either board | the loop: a download, a log recovery, a delete | 2 s | reason 4 |
+| the Out Computer's queue for the Flight Computer | no poll comes | 2 s for a fire, 5 s for a continuity test, which may wait behind three others | reason 4, unless it was already staged for the Flight Computer, which may have run it |
+| the answer staged for the next poll | the Flight Computer itself hung | 2 s since its last good answer | nothing: the refusal is on the Flight Computer's console |
+| the rocket's LoRa inbox | the Out Computer's loop | 2 s since it was last seen empty | nothing: the uplink has no way back |
+| the Base Station's uplink queue | a scan, a hopping rocket that is not listening, the region's hourly airtime | 3 s, up to the last transmission | reason 4, unless a transmission went out |
+
+The clock starts when a board *receives* the command. What a phone's own Bluetooth stack
+holds back is not in it. The Android app therefore drops a pyro command whose turn at the
+link comes more than 2 s late. iOS has no way to withdraw a write.
+
 ## Adding to the wire
 
 The rule that matters: **the firmware dispatch is the authority, and it is a
