@@ -40,9 +40,10 @@ Three rules added while working decision 1 out (2026-12-22):
   and what is read becomes the rocket's. So a rocket flown only with a Beetle does not reset a Mantis's fins,
   camera or antenna offset to factory defaults, and setting only the pyro channels on a new rocket's page does not
   replace a board's IMU mounting.
-- **Nothing counts as sent until the board has it.** The flight computer is normally off when the phone connects,
-  and a setting written then waits in the out computer's memory, where a pulled battery loses it. So settings go
-  out only while the flight computer runs, and a board stays *owed* a setting until it has confirmed it.
+- **Nothing counts as sent until the flight computer has it.** The flight computer is normally off when the phone
+  connects, and a setting written then waits in the out computer's memory, where a pulled battery loses it. So
+  settings go out only while the flight computer runs, and a board stays *owed* a setting until the flight computer has
+  had time to take it (about a second each) or, for the pyro channels, reports it itself.
 - **Updating the app sends nothing new by itself.** Where boards in one rocket held different settings under the
   old model, one of them sets the rocket and the others are asked which rocket they fly in (*Stores from an older
   build*).
@@ -89,7 +90,7 @@ One small record per flight computer, keyed by hardware ID (`unitID`):
 |---|---|
 | `rocketId` | The rocket it flies in now. nil = Unassigned. |
 | `lastRocketId` | The rocket it was last in, for an Unassigned board. Shown, never used to send anything. |
-| `owed` | Raw names of the config groups the board has not confirmed yet. Only owned groups of its current rocket. |
+| `owed` | Raw names of the config groups the board is not known to hold yet. Only owned groups of its current rocket. |
 | `magCal`, `sensorCal` | The board's saved calibrations (tagged with its hardware ID, as before). |
 
 All records are in **one file**, a JSON object keyed by hardware ID, written atomically (one write per change): iOS
@@ -171,7 +172,23 @@ twins). Never before the flight computer has *answered* on this connection (*Whe
 | `CAMERA` | the flight computer's own camera type |
 | `IMU_ORIENT`, `IMU_RATE`, `GNSS_LOG` | a value is there |
 | `ANTENNA_OFFSET` | the flight computer's own offset |
-| `PYRO` | `src` is `fc` and the flight computer has it stored (`fnv` true). On firmware that names no source: at least one channel on. Never the out computer's copy, and never "nothing stored" (four channels off is then only the default) |
+| `PYRO` | `src` is `fc` and the flight computer has it stored (`fnv` true); with a channel that fires on the way up, its limits have come too (`config_pyro_lim`, `src` `fc`) or the wait for them is over (*The waits*). On firmware that names no source: at least one channel on. Never the out computer's copy, and never "nothing stored" (four channels off is then only the default) |
+
+### What a rocket would refuse
+
+The flight computer keeps the setting it has when it is sent one outside its limits, and says so nowhere the app can
+rely on. A person can type such a value, and a file can hold one. So the app asks first, with the firmware's limits:
+`SettingsLimits.refusal(group, settings)`, pure, twins, gives nil or the reason in the words of the settings screen
+("Frequency must be 40 to 400 Hz"). It covers `SERVO`, `PID`, `ROLL_CONTROL`, `ROLL_PROFILE`, `GUIDANCE` and
+`ANTENNA_OFFSET`; the other groups are switches and choices from a list. A number that is not finite is refused.
+`PYRO` keeps its own rule (`PyroTriggerRule`, #1775).
+
+What is refused is stored as typed, so the field and the rocket agree. It is not sent, stays owed, and the sync line
+says why; every other group is sent.
+
+The limits are written down once, in `tests_cpp/fixtures/app_behavior/settings_limits.json` (142 values with the reason
+for each). Both apps are tested against it, and a firmware host test (`tests_cpp/test_settings_limits.cpp`) puts the same
+values to the firmware's own checks.
 
 ### Board family and its name
 
@@ -189,8 +206,9 @@ iOS names; Android's in the same style. Group sets are `Set<ConfigGroup>`.
 
 - **Rockets:** `rockets` (by name), `rocket(id)`, `addRocket(name)`, `renameRocket`, `updateRocket(id) { … }`,
   `duplicateRocket(id)` (new id, "<name> copy", notes, recovery, settings values and owned groups; no boards),
-  `deleteRocket(id)` (its boards become Unassigned first, in one write; then the settings and rocket files; Android
-  also deletes its pre-flight config, on iOS the caller does).
+  `deleteRocket(id)` (its boards become Unassigned first, in one write; then the rocket's file, then its settings: the
+  other way round, an app killed in between would find a rocket without settings and take it for an older build's.
+  Android also deletes its pre-flight config, on iOS the caller does).
 - **Settings:** `settings(of: rocketId)` (never nil for a rocket that exists), `owned(by: rocketId)`,
   `profiles` (all of them, for observers).
 - **Boards:** `boards` (the records), `rocketOfBoard(unitID)` (nil = Unassigned), `boards(in: rocketId)` (sorted
@@ -202,7 +220,9 @@ iOS names; Android's in the same style. Group sets are `Set<ConfigGroup>`.
   in this order: **add `owe` to `owed` of every board in the rocket but `except`, one write; then the rocket's values
   and owned groups, one write.** The order matters: killed in between, the app owes a board something it already
   has, which is harmless; the other way round an edit would be undone by the board's next report. A newly owned
-  group is owed even where the values already match: the other boards were never known to hold it.
+  group is owed even where the values already match: the other boards were never known to hold it. When the first
+  write fails (a full disk), the second is not made: the change stays in memory, and both are tried again at the next
+  one. No failed write stops the app.
 - `edit(rocketId, own: extra = []) { … }`: **a person's edit, from any screen.** Changed = every group that is not the
   same as before; owned = changed and `extra`; owed by every board in the rocket, the connected one included. An
   edit that changes nothing (and owns nothing new) does nothing.
@@ -213,7 +233,8 @@ iOS names; Android's in the same style. Group sets are `Set<ConfigGroup>`.
   (`erased`, `differed`, none) is kept in memory only, for the prompt.
 - `delivered(groups, to: unitID)`, `owe(groups, to: unitID)`: the syncer's. `sendAll(to: unitID)`: owns every group in
   `A` as in *Owned groups* and owes the board every owned group in `A`.
-- `saveMagCal(cal, for: unitID)`, `saveSensorCal(cal, for: unitID)`: works for an Unassigned board too.
+- `saveMagCal(cal, for: unitID)`, `saveSensorCal(cal, for: unitID)`: works for an Unassigned board too. A calibration
+  with a number that is not finite is not stored (it could not be written, and nothing in the boards file with it).
 - **The active rocket:** `activeId` is a rocket's id: the rocket of the board connected last (new key: iOS
   `activeRocketId`, Android `active_rocket`; when it is missing, the old active profile's rocket). `activeRocket`,
   `activeProfile` (its settings). `suspendActive()` / `restoreActive()`: no active rocket, in memory only, while an
@@ -255,9 +276,9 @@ settings* (no board). Its **queue** is `pendingGroups`. For one rocket:
 4. **Each board in the rocket stays, or becomes Unassigned.** It stays when: its record was read, and every group in
    `A` is the same on the wire as the rocket's; or it was never read, its queue names every owned group in `A` and
    those values are the same; or it has no record and the rocket owns nothing. A board that stays is owed its old
-   queue, without what the rocket does not own, plus `PYRO` when the rocket's channels are ones a board would
-   refuse (so the app says why). Any other board becomes Unassigned, with this rocket as its last and the reason
-   `differed`.
+   queue, without what the rocket does not own, plus every owned group in `A` whose value a rocket would refuse (it was
+   never on the board, and the app says why). Any other board becomes Unassigned, with this rocket as its last and the
+   reason `differed`.
 
 So updating the app never adds a setting to what a board that stays will be sent. A board that becomes Unassigned
 still holds its own settings: put in a new rocket, it is read; put back in the old one, the confirm says what it
@@ -268,9 +289,10 @@ Then, for every board the old records or the old map name: a record with its **n
 puts in a rocket that already has a settings file is Unassigned, with that rocket as its last.
 
 The new files are written before anything old is touched (settings files, then `Boards.json`); then the legacy record
-files are moved to a subfolder, `Before 2026-12-22`. An older build run afterwards finds its rockets and no
-records, so it reads each board and sends nothing. Families come from the My Devices registry as stored; a board it
-does not know counts as unknown. Loading a store that is already converted changes nothing on disk.
+files are moved to a subfolder, `Before 2026-12-22`. Only the records of rockets that were converted are moved: one
+whose rocket is not there (its file could not be read) stays, for the day it can. An older build run afterwards finds
+its rockets and no records, so it reads each board and sends nothing. Families come from the My Devices registry as
+stored; a board it does not know counts as unknown. Loading a store that is already converted changes nothing on disk.
 
 ## When a board connects (ActiveRocketSyncer)
 
@@ -283,67 +305,108 @@ board, too.) With two flight computers connected directly, only the attached one
 The syncer is **one function, `run()`, called again after anything it depends on changes**, and calling it once too
 often changes nothing. It replaces the connect-time pass, the late one-shot reads, the push on a profile switch and the
 sends from the settings screens. It runs, on the next main-queue turn, after: a change of the store (`boards` or
-`profiles`; compare nothing, drop nothing), a new readback, a write acknowledged, a change of what the board
-can take, the end of a firmware hold, the wait below running out.
+`profiles`; compare nothing, drop nothing), a new readback, a write acknowledged or failed, **every telemetry frame
+of the board** (also one equal to the last), the start and the end of a firmware hold and of a file download. It has no
+timers of its own (*Board time*). What it publishes, it publishes only when that changed.
 
-**What it knows about the connection.** Kept with the Bluetooth link (the device object), not with the syncer's
-attach, so it survives opening another device's tools, the board being Unassigned and its rocket being deleted. It is
-dropped when the link drops.
+### What it knows about the connection
+
+Kept with the Bluetooth link (the device object), not with the syncer's attach, so it survives opening another
+device's tools, the board being Unassigned and its rocket being deleted. It is dropped when the link drops, but for
+what the last point says.
 
 - **Answered:** the flight computer itself has reported on this connection: the first `config_pyro` with `src` `fc`
   has arrived. What *that first one* said about `fnv` is kept. Firmware that names no source counts as answered once
-  the board can take settings and `config_pyro` (or the wait below) has come.
+  the board can take settings and `config_pyro` (or the wait for the answer) has come.
 - **Can take settings:** telemetry has arrived, `SettingsAccess` is full (the flight computer runs, no firmware
-  update is holding), and the state is not `INFLIGHT` (the flight computer refuses settings in flight, but the out
-  computer acknowledges them).
-- **The wait:** the board could take settings for 3 s without an answer: an old flight computer behind a newer out
-  computer never answers. Owed groups may then be sent, but nothing is vouched for.
-- **Sent:** for each group, the value last sent on this connection, the number of its last write, and whether it is
-  **confirmed**. A group's write is confirmed when the board acknowledged it (a write with response; iOS needs
-  `didWriteValueFor`, Android's `writeCommand` already returns it). `PYRO` is confirmed only by the flight
-  computer's own report: `src` `fc`, `fnv` true, the same on the wire, in a `config_pyro` that arrived **after** the
-  write was acknowledged. (Firmware that names no source: by the acknowledgement.) A test device with no peripheral
-  acknowledges at once.
+  update is holding), the state is not `INFLIGHT` (the flight computer refuses settings in flight, but the out
+  computer acknowledges them), and no file is being downloaded from the board (the out computer hands nothing on
+  meanwhile, but acknowledges).
+- **Board time:** how long the board has been *heard* able to take settings. Each telemetry frame that says so, with
+  live data (`ds` absent or 0), adds the time since the frame before it, 1.25 s at most. Any other frame adds nothing
+  and breaks the count: the next good frame starts it again. A phone's timer would go on counting for the 2 to 4 s in
+  which Bluetooth still shows a board whose battery was just pulled, or while the flight computer hangs. Both clocks
+  can be replaced in tests.
+- **Taken:** the out computer acknowledges a write at once, keeps it in memory, and hands the flight computer about one
+  command a second. So the writes it hands on are numbered (`writes`), and counted once they are acknowledged
+  (`acknowledged`) and once the flight computer has had time to take them (`taken`): one more for every 1.25 s of board
+  time while an acknowledged one is left. *All* of them count, not only the settings, since they share that memory. The
+  commands that stay in the out computer do not: 2, 3, 8 to 11, 17, 18, 20, 23, 40 to 42, 45, 46, 60, 68, 82 and 85 to
+  87 (one list, a twin constant; a command nobody listed counts). A write that failed uses up its number.
+- **Sent:** for each group, the value last sent on this connection, the number of its last write, whether that write
+  failed, and whether the value is **confirmed**:
+  - every group but `PYRO`: its write has been taken (and did not fail);
+  - `PYRO`: the flight computer's own report shows it: `src` `fc`, `fnv` true, the channels the same on the wire, in a
+    `config_pyro` that arrived **after the write was taken**. When a channel fires on the way up, its limits must be
+    reported too (`config_pyro_lim`, the frame that follows): `src` `fc`, equal to the rocket's, arrived after the
+    write was taken. A flight computer too old to report them is noticed by the wait for the limits, and the channels
+    are then enough. Firmware that names no source: as every other group.
+  - A device without a peripheral (tests, the Virtual Rocket) acknowledges at once; time still passes by its telemetry.
+- **What the last connection left open.** When the link drops, the number of writes not taken yet and the values sent but
+  not confirmed (without the failed ones) are kept by hardware ID, in memory, until the app closes. The next connection
+  with that board starts from them, as soon as its hardware ID is known: that many writes are acknowledged and not
+  taken, and those values were sent, with no write of this connection. The board may still take them, minutes later
+  and after a move to another rocket.
 
-**`run()`**, for the attached board `b`:
+### The waits
+
+All on board time. A wait begins at the end of a run in which its condition holds, and a run in which it does not
+drops it. Nothing is ever given up: a wait only changes what is known.
+
+| Wait | While | How long | Then |
+|---|---|---|---|
+| for the answer | the board can take settings and has not answered | 3 s | An old flight computer behind a newer out computer never answers. Owed groups may be sent, but nothing is vouched for. |
+| for the limits | the board can take settings, the flight computer reports a channel that fires on the way up, no `config_pyro_lim` with `src` `fc` has come on this connection, and `PYRO` is not owed or its channels are confirmed | 3 s | The channels are enough. The rocket keeps the limits it has. |
+| for a write to be taken | the board can take settings, and a write is acknowledged and not taken | 1.25 s each | `taken` goes up by one. |
+| to ask again | `PYRO` is owed, written on this connection, taken and not failed, still the rocket's value, the flight computer has answered, and the board can take settings | 5 s, over and over | The app asks for the readback (command 20). The first time is at once when the write is taken. |
+
+### `run()`
+
+For the attached board `b`; steps 1 to 3 again until nothing changes:
 
 ```
 no config readback, or no hardware ID yet:  state reading; stop
+0. The waits that are over (above) take effect.
 R = the board's rocket
 none:                                       state needsRocket(reason); no active rocket (in memory); stop
 the active rocket is R;  A = the groups that apply to b
 
 1. ERASED OR REPLACED?  (only when the first answer said fnv = false)
-     for g in A, owned by R, not owed, not sent on this connection:
+     for g in A, owned by R, not owed, not sent (above):
         g is PYRO, or b vouches for g and one of its parts comes back at the factory default where R's is not
      any such g:  unassignBoard(b, erased); stop          -- asked about, not read
 
 2. READ
+     PYRO confirmed, and a later report of the flight computer's differs from it: no longer confirmed or written
      for g in A, not owed:
-        sent on this connection?   got = the value sent; vouched.  Not confirmed yet: stays owed (owe it to b)
+        sent, and not failed?      got = the value sent; vouched.  Not confirmed yet: stays owed (owe it to b)
         otherwise                  got = what b reports (SERVO_ENABLE, GAIN_SCHEDULE, CAMERA and ANTENNA_OFFSET only
-                                   from the flight computer itself); nothing reported: skip
+                                   from the flight computer itself; a pyro channel's limits only from where the
+                                   channels came from); nothing reported: skip
                                    R owns g and b does not vouch for it: skip
         parts b does not report keep R's.  The same on the wire: keep R's own value, no change
      take(values, changed, vouched, from b)               -- owe first, then this
+     for g in PID, SERVO, ROLL_CONTROL, IMU_RATE and GNSS_LOG (only the out computer's copy is ever reported),
+     owned: a value the flight computer would refuse was never taken: owe it to b
 
 3. SEND
      b can't take settings, or has neither answered nor used up the wait: stop here
      for g in owed ∩ A, in table order:
-        PYRO:  b's report confirms R's value (above): sent = R's value, delivered; next
-               the rocket would refuse it (#1775): stays owed, the reason is the state; next
-        ANTENNA_OFFSET that can't be sent (over 2000 mm): the same
-        the same value was sent on this connection:  confirmed? delivered.  Otherwise wait; next
-        write g; note the value and the write's number; not confirmed
+        PYRO confirmed by the flight computer's report (above): delivered; next
+        the rocket would refuse it: stays owed, the reason is the state; next
+        written on this connection, with the same value: confirmed? delivered.  Otherwise wait; next
+        write g; note the value and the write's number; not confirmed, not failed
+
+4. The waits begin or are dropped.  PYRO is due for asking, and this write was not asked about: ask (command 20)
 ```
 
-An acknowledgement confirms every group (but `PYRO`) whose last write it covers; a group whose confirmed value is
-the rocket's is `delivered`. A write that fails is not sent again on this connection until its value changes or Send
-All is pressed; it stays owed, and the state says so.
+A group whose confirmed value is the rocket's is `delivered`. **An owed `PYRO` is always written**, also when the board
+already reports the rocket's channels: a report in hand can be older than a write still on its way. A write that fails is
+not sent again on this connection until its value changes or Send All is pressed; it stays owed, and the state says so.
 
-**Send All** (`sendAll(to:)`) also forgets what was sent on this connection, so every group is written again, `PYRO`
-too when the board already reports the rocket's channels (it is what the app offers for settings a board cannot
-report). It is delivered by a report that comes after that write.
+**Send All** (`sendAll(to:)`) can be pressed whenever there is a readback and a rocket; what the board can't take yet is
+owed and goes out when it can. Every group is written again, whatever is known of its last write, `PYRO` too when the
+board already reports the rocket's channels (it is what the app offers for settings a board cannot report).
 
 **Calibrations** keep their rule: when the board is first matched to a rocket on a connection, and after Send All,
 the board's own saved calibration is pushed; when none is saved, the board is asked, and the advisories are as
@@ -351,18 +414,23 @@ before. Saving, importing and the high-g correction write the board's record, wh
 calibration tagged with another board can no longer be stored, so that advisory goes.)
 
 Why the odd-looking conditions are there. Each was taken out of a simulation of these rules (boards with both their
-computers, dropped links, pulled batteries, app kills), and without it a board or a rocket ended up with wrong
-settings:
+computers, dropped links, pulled batteries, slow and hanging flight computers, failed writes, app kills), and without
+it a board or a rocket ended up with wrong settings:
 
 - *Not before the answer:* the out computer's copy is not what the flight computer will fly.
-- *Owed until confirmed, and only sent to a running flight computer:* a pulled battery empties the out computer's
-  queue.
+- *Owed until taken, and only sent to a running flight computer:* a pulled battery empties the out computer's memory,
+  acknowledged or not.
+- *Time counted by the board's own frames:* a phone's clock counts a setting as taken by a board that is already dead.
 - *An owned group only by a vouched report:* an erased out computer reports defaults.
 - *The value sent stands for the readback:* the out computer does not report again after a PID, servo, roll control or
   IMU rate write, so the readback in hand is older.
-- *An unconfirmed send stays owed after a move:* the new rocket took a value the board may never get.
-- *A pyro report must come after the write:* the one in hand can match by chance.
+- *An unconfirmed send stays owed after a move,* and *what the last connection left open:* the new rocket took a value
+  the board may never get, or the old rocket's arrives after the new one's.
+- *A pyro report must come after the write was taken:* the one in hand can match by chance.
+- *The limits of a channel that fires on the way up:* they come in a frame of their own; channels that match say nothing
+  about the tilt a stage may light at.
 - *Erased is asked about:* otherwise four channels off would be read into the rocket and sent to its other boards.
+- *A value the flight computer would refuse is owed, not read as held:* the out computer reports its copy unchecked.
 
 ### States
 
@@ -373,14 +441,15 @@ One state at a time: **the first row that applies, from the top.** `O` is what t
 | `idle` | not attached, a base station | none |
 | `reading` | no readback, or no hardware ID yet | "Reading this board's settings..." |
 | `needsRocket(reason)` | the board is in no rocket | "Not in a rocket. Choose the rocket this board flies in" |
-| `failed(reason)` | `O` has a value the board would refuse: pyro channels (#1775), an antenna offset over 2000 mm | the reason, below |
+| `failed(reason)` | `O` has a value the rocket would refuse (`PYRO` first, then in table order) | the reason, below |
 | `failed(reason)` | a firmware update is holding, and `O` is not empty | `heldText`, unchanged |
 | `reading` | no telemetry yet | as above |
-| `waiting(power, O)` | the flight computer is off or starting, and `O` is not empty or it has not answered | "Power on the rocket to send: <groups>." or, nothing owed, "Power on the rocket to check its settings." |
+| `waiting(power, O)` | the flight computer is off or starting, and `O` is not empty or the board is not matched | "Power on the rocket to send: <groups>." or, nothing owed, "Power on the rocket to check its settings." |
 | `waiting(flight, O)` | in flight, and `O` is not empty | "Not sent in flight: <groups>." |
-| `reading` | not answered, and the wait is not used up | as above |
+| `waiting(download, O)` | a file is being downloaded, and `O` is not empty | "Not sent during a file download: <groups>." |
+| `reading` | not answered, and the wait for the answer is not used up | as above |
 | `failed(reason)` | a write of a group in `O` failed on this connection | the reason, below |
-| `confirming` | `O` is only `PYRO`, and its write is acknowledged | "Waiting for the flight computer to confirm: Pyro." |
+| `confirming` | `O` is only `PYRO`, its write is acknowledged, and the firmware names its sources | "Waiting for the flight computer to confirm: Pyro." |
 | `sending(O)` | `O` is not empty | "Sending the rocket's settings to this board: <groups>..." |
 | `synced` | otherwise | "This board has the rocket's settings" |
 
@@ -388,8 +457,8 @@ The reasons, never just "failed":
 
 - Pyro: "Pyro settings not sent: channel <n>'s trigger is outside what the rocket accepts. Change it in the rocket's
   settings." (It ended "so it kept its own. Everything else was sent.", which is not so while the rocket is off.)
-- Antenna offset: "GNSS antenna offset not sent: it is outside what the rocket accepts. Change it in the rocket's
-  settings."
+- Every other group: "<Group> not sent: <reason>. Change it in the rocket's settings.", with the reason from *What a
+  rocket would refuse*, e.g. "Servo not sent: Frequency must be 40 to 400 Hz. Change it in the rocket's settings."
 - A failed write: "The board did not take: <groups>. They are sent again at the next connect, or with Send All
   Settings to Board."
 
@@ -397,11 +466,13 @@ With them, for the length of the connection: the groups **read** ("Rocket update
 rocket owned nothing in `A` before, one line instead, "Read this board's settings into <rocket>"), the groups **sent**
 and confirmed ("Sent the rocket's settings to this board: <groups>."), and the settings the board does not report
 ("This board doesn't report them: <names>", with "Send All Settings to Board"). Pre-flight's settings step is done only
-in `synced`. The old names `noProfile`, `adopted`, `awaitingSync` and `syncing` go.
+in `synced`, and only by the state of the board that is on that screen. The old names `noProfile`, `adopted`,
+`awaitingSync` and `syncing` go.
 
-A board is **matched** once it is in a rocket and has answered or used up the wait. Until then its live settings
-screen shows no flight computer settings, only "Reading this board's settings..." (with the flight computer off, the
-"Rocket is off" view, as before).
+A board is **matched** once it is in a rocket and has answered or used up the wait for the answer. Until then its live
+settings screen shows no flight computer settings, only "Reading this board's settings..." (with the flight computer
+off, the "Rocket is off" view, as before). The pyro sheet also waits for the limits of a channel that fires on the way
+up, or for their wait to be over.
 
 ## Screens
 
@@ -450,10 +521,10 @@ the board directly, as before.
   connected and powered on" otherwise.
   - Sends nothing: "The board's settings, pyro channels included, are read into <rocket><when>."
   - Sends something: "<rocket>'s settings are sent to the board<when>: <groups>." Then, when `PYRO` is one of them, a
-    line that says what the channels will be: "Pyro: CH1 <what it does>, CH2 <…>, CH3 and CH4 off." or "Pyro: all
-    channels off." (the words of the dashboard's pyro tiles). Then, when something is read: "Pyro channels, and
-    anything else not set on <rocket>, are read from the board." or, with `PYRO` sent, "Anything not set on <rocket>
-    is read from the board."
+    line that says what each channel will be, in order: "Pyro: CH1 1.0s after apogee, CH2 150m on descent, CH3 off, CH4
+    off." or "Pyro: all channels off." (the words of the dashboard's pyro tiles). Then, when something is read: "Pyro
+    channels, and anything else not set on <rocket>, are read from the board." or, with `PYRO` sent, "Anything not set
+    on <rocket> is read from the board."
   - When something is read, the board is not connected, and another board is already in the rocket: "<rocket> already
     has a board. The first one to connect sets what is not set yet, and the others are sent it." ("…not set yet,
     pyro channels included, and…" when `PYRO` is among it.)
@@ -493,6 +564,8 @@ the board directly, as before.
     shows);
   - "Calibration, radio, network ID and firmware belong to a board. Connect the board to change them.";
   - per board owed something: "<board>: waiting to send <groups>."
+
+  A section whose values the rocket would refuse says so in red under them: "<reason>. Not sent until it is changed."
 
   While the rocket does not own `PYRO`, the pyro section says "Not set yet: the next board keeps its own channels.
   Changing one channel sets all four as shown." with one button, "Use These Pyro Settings" (`edit` with `PYRO` as
@@ -536,7 +609,12 @@ the board directly, as before.
   the rocket's.
 - What only the out computer reports (PID gains, servo pulse range, roll control, IMU rate, GNSS log) cannot be
   checked against the flight computer. An erased out computer reports its defaults for them, and they are read. When
-  only one of a board's two computers was erased, the other's copy can hide it.
+  only one of a board's two computers was erased, the other's copy can hide it. So can it hide a write that was lost
+  in the out computer's memory, when the app was closed and the board put in another rocket before it was read again.
+- *Taken* is worked out from time: a flight computer that takes longer than 1.25 s for a command, for many in a row, can
+  lose the last of them to a pulled battery after the app counted them. The pyro channels are not affected: they wait for
+  the flight computer's report. (Firmware that reported how many commands it has taken would settle this.)
+- A flight computer erased while it is connected is noticed at the next connect.
 - Each phone keeps its own list of which board is in which rocket. A flight computer that was erased and then set up
   again from another phone is not noticed: it is read, as any board changed elsewhere is.
 - Firmware that names no source for its pyro settings cannot be checked; its settings count as sent when the board
@@ -572,28 +650,33 @@ calibrations follow the board through moves, and the newest wins; `suspendActive
 choice across a reload; `sendAll` leaves out an unowned `PYRO` with every channel off; `applies`; `vouches` case by
 case; both group comparisons cover every field; what a move does.
 
-Older stores: one read record (its non-default groups owned, nothing owed); its queue kept; a queued factory default is
-owned; two boards with the same settings (roll profiles with different waypoint ids included) both stay; different
+Older stores: one read record (its non-default groups owned, nothing owed); its queue kept; a queued factory default
+is owned; two boards with the same settings (roll profiles with different waypoint ids included) both stay; different
 settings: the one with a pyro channel on, else the one last seen, sets the rocket, and the other is Unassigned with
 its last rocket; renaming the rocket does not change the order; a Beetle and a Mantis; a partly queued never-read
 record; never-read factory defaults never supply a value; starting settings (only what differs from the defaults is
-owned); a refused pyro config stays owed; newest calibration, and one tagged with another board goes to that board; a store
-from before rockets; the old active profile becomes its rocket; the legacy files are moved and a second load
-changes nothing on disk; a rocket added by an older build later is converted, and a board it put in a converted
-rocket is Unassigned.
+owned); a refused pyro config stays owed, and so does every other refused owned group; newest calibration, and one
+tagged with another board goes to that board; a store from before rockets; a record whose rocket is not there stays in
+place; the old active profile becomes its rocket; the legacy files are moved and a second load changes nothing on
+disk; a rocket added by an older build later is converted, and a board it put in a converted rocket is Unassigned.
 
-Syncer (each with the flight computer's answer, telemetry and acknowledgements played in order):
+Limits: every case of `settings_limits.json`; numbers that are not finite.
+
+Syncer (each with the flight computer's answer, telemetry, acknowledgements and time played in order):
 
 1. An Unassigned board: nothing read or sent, no active rocket; put in a rocket, it goes on; disconnected, the saved
    active rocket is back.
 2. A rocket that owns nothing reads the board and owns what is vouched for; with the flight computer off it owns
    nothing yet, and owns it once it answers.
 3. Owned groups are sent to a new board and the rest is read; nothing goes out before telemetry, with the flight
-   computer off or starting, in flight, or during a firmware hold, and it goes out when that ends.
-4. Sent with the link dropped before the acknowledgement: still owed, sent again at the next connect.
-5. `PYRO`: a report already in hand does not confirm it, a later one does; one the flight computer reports with the
-   right values before anything is sent is delivered without a write; a refused config stays owed, the rest is sent,
-   and correcting it sends it.
+   computer off or starting, in flight, during a firmware hold or a file download, and it goes out when that ends.
+4. Acknowledged is not delivered: it is once 1.25 s of the board's telemetry have passed for each write before it and
+   itself. A link that drops, or a board that falls silent, before that: still owed, sent again at the next connect.
+5. `PYRO`: a report already in hand does not confirm it, one after the write was taken does; it is written also when the
+   board already reports the rocket's channels; the app asks for the report, at once and every 5 s; a channel that
+   fires on the way up waits for its limits, or for the 3 s without them; a later report that differs owes it again; a
+   refused config stays owed, the rest is sent, and correcting it sends it. The same for a refused servo, PID, roll
+   control, roll profile and guidance setting.
 6. The first answer says nothing is stored: with `PYRO` owned, Unassigned (`erased`), nothing read; with `PYRO` owed
    and other groups back at defaults, the same; with nothing owned, no change and `PYRO` is not owned.
 7. An out computer's copy never replaces an owned group, whatever it says (pyro, servo, camera, antenna, on/offs).
@@ -610,7 +693,9 @@ Syncer (each with the flight computer's answer, telemetry and acknowledgements p
 13. Unassigning, and deleting the rocket of, the connected board, attached before its hardware ID had arrived.
 14. Firmware that names no source; an old flight computer behind a new out computer (3 s, sent, `PYRO` waits); the
     `config` frame missing: `PID` and `SERVO` not vouched for.
-15. Send All; a failed write; calibration pushed once per connection, from the board's record.
+15. Send All, also with the power off; a failed write; calibration pushed once per connection, from the board's record.
+    What the last connection left open: a write acknowledged but not taken, a move, and a new connection. A rocket
+    update that starts with the power off and a board that is owed something.
 16. (Android) a base station active first: the flight computer that connects beside it is read and sent.
 17. States and their texts, one by one; pre-flight's settings step only in `synced`.
 
@@ -623,12 +708,12 @@ Tests that set `lastUsedUnitID`, `pendingGroups`, `boardReadAt` or starting sett
 What they assert about frames and texts stays unless this page says otherwise: a test that changes meaning says so
 in its comment.
 
-**Shared cases.** `tests_cpp/fixtures/app_behavior/rocket_settings_sync.json` holds 50 named situations as steps
-(connect, a report arrives, an edit, an acknowledgement, a move, a restart, an older build's files) with what each
-step must send, own, owe and show. Both apps play it against their real store, syncer and Bluetooth device, so the
-twins cannot drift apart. The expected results were worked out by the simulation the rules were tested in, not by
-either app. The same harness runs any other file in that format (environment variable `ROCKET_SETTINGS_CASES`), which
-is how the long random runs are done.
+**Shared cases.** `tests_cpp/fixtures/app_behavior/rocket_settings_sync.json` holds 75 named situations as steps
+(connect, a report or a telemetry frame arrives, an edit, a write acknowledged or failed, time passes, a move, a restart,
+an older build's files) with what each step must send, ask for, own, owe and show; its `_comment` describes the format.
+Both apps play it against their real store, syncer and Bluetooth device, so the twins cannot drift apart. The expected
+results were worked out by the simulation the rules were tested in, not by either app. The same harness runs any other
+file in that format (environment variable `ROCKET_SETTINGS_CASES`), which is how the long random runs are done.
 
 ## Pre-flight checklists: the Step Menu (user, 2026-11-27; revised the same day)
 

@@ -191,6 +191,23 @@ target_include_directories(test_roll_tuning_bounds PRIVATE
 target_link_libraries(test_roll_tuning_bounds GTest::gtest_main)
 gtest_discover_tests(test_roll_tuning_bounds)
 
+# ---------- test_settings_limits ----------
+# The apps' copy of what the flight computer refuses
+# (fixtures/app_behavior/settings_limits.json), asked of the firmware's own
+# checks. config.h needs a board; the limits are the same for every one.
+add_executable(test_settings_limits test_settings_limits.cpp)
+target_include_directories(test_settings_limits PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/flight_computer/main
+)
+target_compile_definitions(test_settings_limits PRIVATE
+    TR_BOARD_V5=1
+    TR_SETTINGS_LIMITS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/app_behavior/settings_limits.json"
+)
+target_link_libraries(test_settings_limits GTest::gtest_main)
+gtest_discover_tests(test_settings_limits)
+
 # ---------- test_rocket_computer_types ----------
 add_executable(test_rocket_computer_types test_rocket_computer_types.cpp)
 target_include_directories(test_rocket_computer_types PRIVATE
