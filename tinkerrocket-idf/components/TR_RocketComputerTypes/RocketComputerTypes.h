@@ -2692,11 +2692,17 @@ typedef struct __attribute__((packed))
 static constexpr size_t padContextSurveyWireSize(uint8_t n) { return 13u + 6u * (size_t)n; }
 
 // PCX_EPH: each broadcast ephemeris the filter held (RTCM 1019 GPS, 1042
-// BeiDou, 1046 Galileo; the latest of each message and satellite) as a whole
-// RTCM3 frame, 0xD3 to its CRC-24Q: the bytes the receiver framed. part counts
-// them, parts is how many. Not in GNSS_RTCM_MSG, which keeps the receiver's
-// frames as and when they came: a replay feeds these to its RTCM3 parser
-// before the flight's own.
+// BeiDou, 1046 Galileo; one of each message and satellite) as a whole RTCM3
+// frame, 0xD3 to its CRC-24Q. From a receiver that sends RTCM3 (the LC86G,
+// the gnss-sdr-dev board): the bytes the receiver framed, the latest it sent.
+// From the PX1105R, which sends navigation subframes and no RTCM3: the flight
+// computer's encoding of the set its driver decoded from them, the one the
+// filter placed the satellite by (PadEphRelay.h) -- the same parameters,
+// exactly, in the message a receiver would have sent; its week field is the
+// toe's week, and the fields a subframe decode does not keep are zero
+// (RtcmEphemeris.h encodeEphemeris). part counts them, parts is how many. Not
+// in GNSS_RTCM_MSG, which keeps the receiver's frames as and when they came:
+// a replay feeds these to its RTCM3 parser before the flight's own.
 static constexpr size_t PCX_EPH_MAX_FRAME = 78;   // a 72-byte payload (the LC86G driver's kEphMaxPayload), framed
 
 // ── HEADING_FIT_MSG (0x9F): the heading from thrust, each fit ───────────────

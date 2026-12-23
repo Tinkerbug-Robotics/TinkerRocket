@@ -1,4 +1,4 @@
-// RtcmEphemeris.h — RTCM 10403.3 broadcast-ephemeris messages to the receiver's gps_eph_t
+// RtcmEphemeris.h — RTCM 10403.3 broadcast-ephemeris messages to the receiver's gps_eph_t, and back
 //
 // With $PAIR436,1 the Beetle's LC86G sends the broadcast ephemeris it decodes,
 // one RTCM3 message a second round-robin: 1019 GPS LNAV, 1046 Galileo I/NAV,
@@ -84,6 +84,38 @@ struct BdsRates
 // True for a whole 4001 sub-type 9 payload of a BeiDou MEO or IGSO satellite
 // (the PRNs decodeEphemeris takes).
 bool decodeBdsRates(const uint8_t* payload, size_t len, BdsRates& out);
+
+// The other way, for a receiver that sends no RTCM: the PX1105R's ephemerides
+// are its driver's decode of the navigation subframes (SkyTraqNav.h), and the
+// flight log's pad context keeps each as the RTCM3 message of its system
+// (EphemerisFrames.h, PadEphRelay.h), so one reader serves every receiver's
+// log. Writes the payload (no frame header, no CRC) of 1019 for a GPS set,
+// 1046 for a Galileo one and 1042 for a BeiDou one, and returns its length:
+// 61, 63 or 64 bytes.
+//
+// Exact or nothing. The three messages carry the subframes' own integers --
+// the same widths and units -- so decodeEphemeris gives back, bit for bit,
+// every field it fills (near_gps_week within 512 weeks of the set's): the
+// orbit, the clock, the group delays of both bands (a Galileo L5-band range
+// is fused only by a set that has BGD(E1,E5a), so a replay without it would
+// leave out ranges the flight had), the issue, the health and accuracy.
+// Returns 0, and writes nothing, for a set that is not valid, has no week, is
+// of another system (GLONASS: no 1020 here), is a BeiDou GEO or a B-CNAV1 set
+// with its rates (above: 1042 has no field for them), has a field that is not
+// a whole number of its message's units or does not fit its bits (a Galileo
+// health beyond E1-B's three bits), or does not fit cap.
+//
+// What a decode does not read back, the message's other fields, are zero:
+// 1019's code on L2, L2 P data flag and fit interval; 1046's E5b health and
+// validity. A GPS TGD the satellite sent as "not available" is a 0, which
+// decodes to the same 0 s.
+//
+// The week written is the set's own, the toe's (`week`), where a receiver's
+// message carries the week it was sent in. The two differ only for a set
+// that straddles the week's turn, and RawGnssMeasStage's check takes either
+// (eph_week_check.h: the lenient rule only adds readings to the toe's own).
+static constexpr size_t kEphemerisPayloadMax = 64;        // 1042, the longest
+size_t encodeEphemeris(const gps_eph_t& e, uint8_t* out, size_t cap);
 
 }  // namespace gnss_raw
 

@@ -161,6 +161,188 @@ bool decode1042(const uint8_t* p, gps_eph_t& e)
     return true;
 }
 
+// ── The other way: a decoded ephemeris back into its message ──
+
+// Writes fields in order, as Reader reads them. A value that is not a whole
+// number of its field's units, or does not fit the field, marks the message
+// bad: nothing is rounded or clipped into place.
+struct Writer
+{
+    uint8_t* b;
+    size_t   pos;
+    bool     ok;
+
+    void bits(int len, uint32_t v)
+    {
+        for (int i = len - 1; i >= 0; --i, ++pos)
+            if ((v >> i) & 1u)
+                b[pos >> 3] = static_cast<uint8_t>(b[pos >> 3] | (0x80u >> (pos & 7)));
+    }
+    void u(int len, long long v)
+    {
+        if (v < 0 || v > static_cast<long long>((1ULL << len) - 1))
+            ok = false;
+        bits(len, static_cast<uint32_t>(v));
+    }
+    void s(int len, long long v)
+    {
+        const long long lim = 1LL << (len - 1);
+        if (v < -lim || v > lim - 1)
+            ok = false;
+        bits(len, static_cast<uint32_t>(v));
+    }
+    void zero(int len) { pos += len; }                    // a field gps_eph_t does not hold
+    // value / unit as the field's integer: the one a decode multiplied by unit
+    long long count(double value, double unit)
+    {
+        const double x = value / unit;
+        if (!std::isfinite(x) || std::fabs(x) > 9.0e15)   // past any field, and a double's whole numbers
+        {
+            ok = false;
+            return 0;
+        }
+        const double n = std::round(x);
+        // A decode's product comes back within 1e-6 of its integer (the pi
+        // of the angles' unit is the one rounding); anything further off was
+        // never this field's.
+        if (std::fabs(x - n) > 1.0e-3)
+            ok = false;
+        return static_cast<long long>(n);
+    }
+    void uq(int len, double value, double unit) { u(len, count(value, unit)); }
+    void sq(int len, double value, double unit) { s(len, count(value, unit)); }
+};
+
+// The L5 band pilot's group delay, 10 bits in either message that has it. A
+// decode reads 0 as none, so a set whose flag says otherwise of its value
+// would not come back as it is.
+void delay5(const gps_eph_t& e, Writer& w, double unit)
+{
+    const long long n = w.count(e.tgd5, unit);
+    w.s(10, n);
+    if ((n != 0) != (e.has_tgd5 != 0))
+        w.ok = false;
+}
+
+// 1019: GPS LNAV ephemeris, 488 bits (decode1019's layout).
+bool encode1019(const gps_eph_t& e, Writer& w)
+{
+    w.u(12, 1019);                                         // DF002
+    w.u(6, e.prn);                                         // DF009
+    w.u(10, e.week % 1024);                                // DF076: the toe's own week
+    w.u(4, e.ura);                                         // DF077
+    w.zero(2);                                             // DF078 L2 codes
+    w.sq(14, e.idot, P2(-43) * SC);                        // DF079
+    w.u(8, e.iode);                                        // DF071
+    w.uq(16, e.toc, 16.0);                                 // DF081
+    w.sq(8, e.af2, P2(-55));                               // DF082
+    w.sq(16, e.af1, P2(-43));                              // DF083
+    w.sq(22, e.af0, P2(-31));                              // DF084
+    w.u(10, e.iodc);                                       // DF085
+    w.sq(16, e.crs, P2(-5));                               // DF086
+    w.sq(16, e.delta_n, P2(-43) * SC);                     // DF087
+    w.sq(32, e.m0, P2(-31) * SC);                          // DF088
+    w.sq(16, e.cuc, P2(-29));                              // DF089
+    w.uq(32, e.e, P2(-33));                                // DF090
+    w.sq(16, e.cus, P2(-29));                              // DF091
+    w.uq(32, e.sqrt_a, P2(-19));                           // DF092
+    w.uq(16, e.toe, 16.0);                                 // DF093
+    w.sq(16, e.cic, P2(-29));                              // DF094
+    w.sq(32, e.omega0, P2(-31) * SC);                      // DF095
+    w.sq(16, e.cis, P2(-29));                              // DF096
+    w.sq(32, e.i0, P2(-31) * SC);                          // DF097
+    w.sq(16, e.crc, P2(-5));                               // DF098
+    w.sq(32, e.omega, P2(-31) * SC);                       // DF099
+    w.sq(24, e.omega_dot, P2(-43) * SC);                   // DF100
+    // DF101: -128 is "not available", which a decode gives as 0; a 0 here
+    // decodes to the same
+    const long long tgd = w.count(e.tgd, P2(-31));
+    w.s(8, tgd);
+    if (tgd == -128)
+        w.ok = false;
+    w.u(6, e.health);                                      // DF102
+    w.zero(1 + 1);                                         // DF103 L2 P data flag, DF137 fit interval
+    return w.ok && w.pos == 488;
+}
+
+// 1046: Galileo I/NAV ephemeris, 504 bits (decode1046's layout).
+bool encode1046(const gps_eph_t& e, Writer& w)
+{
+    if (e.iodc != e.iode || e.health < 0 || e.health > 7)
+        return false;                                      // one IODnav; E1-B HS (2 bits) and DVS
+    w.u(12, 1046);                                         // DF002
+    w.u(6, e.prn);                                         // DF252
+    w.u(12, static_cast<long long>(e.week) - 1024);        // DF289: the toe's own week, GST
+    w.u(10, e.iode);                                       // DF290 IODnav
+    w.u(8, e.ura);                                         // DF286 SISA
+    w.sq(14, e.idot, P2(-43) * SC);                        // DF292
+    w.uq(14, e.toc, 60.0);                                 // DF293
+    w.sq(6, e.af2, P2(-59));                               // DF294
+    w.sq(21, e.af1, P2(-46));                              // DF295
+    w.sq(31, e.af0, P2(-34));                              // DF296
+    w.sq(16, e.crs, P2(-5));                               // DF297
+    w.sq(16, e.delta_n, P2(-43) * SC);                     // DF298
+    w.sq(32, e.m0, P2(-31) * SC);                          // DF299
+    w.sq(16, e.cuc, P2(-29));                              // DF300
+    w.uq(32, e.e, P2(-33));                                // DF301
+    w.sq(16, e.cus, P2(-29));                              // DF302
+    w.uq(32, e.sqrt_a, P2(-19));                           // DF303
+    w.uq(14, e.toe, 60.0);                                 // DF304
+    w.sq(16, e.cic, P2(-29));                              // DF305
+    w.sq(32, e.omega0, P2(-31) * SC);                      // DF306
+    w.sq(16, e.cis, P2(-29));                              // DF307
+    w.sq(32, e.i0, P2(-31) * SC);                          // DF308
+    w.sq(16, e.crc, P2(-5));                               // DF309
+    w.sq(32, e.omega, P2(-31) * SC);                       // DF310
+    w.sq(24, e.omega_dot, P2(-43) * SC);                   // DF311
+    delay5(e, w, P2(-32));                                 // DF312 BGD(E1,E5a)
+    w.sq(10, e.tgd, P2(-32));                              // DF313 BGD(E1,E5b)
+    w.zero(2 + 1);                                         // DF316 E5b health, DF317 E5b validity
+    w.u(2, e.health >> 1);                                 // DF287 E1-B signal health
+    w.u(1, e.health & 1);                                  // DF288 E1-B data validity
+    w.zero(2);                                             // DF001 reserved
+    return w.ok && w.pos == 504;
+}
+
+// 1042: BeiDou D1 ephemeris, 511 bits (decode1042's layout).
+bool encode1042(const gps_eph_t& e, Writer& w)
+{
+    if (e.prn <= 5 || e.prn >= 59)
+        return false;                                      // GEO: decode1042 refuses it
+    if (e.rates != 0)
+        return false;                                      // B-CNAV1's rates: no field here (decodeBdsRates)
+    w.u(12, 1042);                                         // DF002
+    w.u(6, e.prn);                                         // DF488
+    w.u(13, static_cast<long long>(e.week) - 1356);        // DF489: the toe's own week, BDT
+    w.u(4, e.ura);                                         // DF490 URAI
+    w.sq(14, e.idot, P2(-43) * SC);                        // DF491
+    w.u(5, e.iode);                                        // DF492 AODE
+    w.uq(17, e.toc, 8.0);                                  // DF493
+    w.sq(11, e.af2, P2(-66));                              // DF494
+    w.sq(22, e.af1, P2(-50));                              // DF495
+    w.sq(24, e.af0, P2(-33));                              // DF496
+    w.u(5, e.iodc);                                        // DF497 AODC
+    w.sq(18, e.crs, P2(-6));                               // DF498
+    w.sq(16, e.delta_n, P2(-43) * SC);                     // DF499
+    w.sq(32, e.m0, P2(-31) * SC);                          // DF500
+    w.sq(18, e.cuc, P2(-31));                              // DF501
+    w.uq(32, e.e, P2(-33));                                // DF502
+    w.sq(18, e.cus, P2(-31));                              // DF503
+    w.uq(32, e.sqrt_a, P2(-19));                           // DF504
+    w.uq(17, e.toe, 8.0);                                  // DF505
+    w.sq(18, e.cic, P2(-31));                              // DF506
+    w.sq(32, e.omega0, P2(-31) * SC);                      // DF507
+    w.sq(18, e.cis, P2(-31));                              // DF508
+    w.sq(32, e.i0, P2(-31) * SC);                          // DF509
+    w.sq(18, e.crc, P2(-6));                               // DF510
+    w.sq(32, e.omega, P2(-31) * SC);                       // DF511
+    w.sq(24, e.omega_dot, P2(-43) * SC);                   // DF512
+    w.sq(10, e.tgd, 1e-10);                                // DF513 TGD1, B1I
+    delay5(e, w, 1e-10);                                   // DF514 TGD2
+    w.u(1, e.health);                                      // DF515 SatH1
+    return w.ok && w.pos == 511;
+}
+
 }  // namespace
 
 uint16_t rtcmMessageType(const uint8_t* payload, size_t len)
@@ -218,6 +400,27 @@ bool decodeBdsRates(const uint8_t* payload, size_t len, BdsRates& out)
     }
     out = b;
     return true;
+}
+
+size_t encodeEphemeris(const gps_eph_t& e, uint8_t* out, size_t cap)
+{
+    if (out == nullptr || !e.valid || e.prn < 1 || e.week <= 0)
+        return 0;
+    uint8_t buf[kEphemerisPayloadMax] = {};
+    Writer w{buf, 0, true};
+    bool ok = false;
+    switch (e.sys)
+    {
+        case GNSS_SYS_GPS: ok = encode1019(e, w); break;
+        case GNSS_SYS_GAL: ok = encode1046(e, w); break;
+        case GNSS_SYS_BDS: ok = encode1042(e, w); break;
+        default: break;                                    // GLONASS's 1020 has no decode here either
+    }
+    const size_t len = (w.pos + 7) / 8;
+    if (!ok || len > cap)
+        return 0;
+    std::memcpy(out, buf, len);
+    return len;
 }
 
 }  // namespace gnss_raw

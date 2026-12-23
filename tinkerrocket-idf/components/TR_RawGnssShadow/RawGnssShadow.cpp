@@ -531,7 +531,8 @@ void RawGnssShadow::onSeed(const ShadowSeed& s)
 
 void RawGnssShadow::onEphemeris(const uint8_t* payload, size_t len)
 {
-    eph_frames_.add(payload, len);           // as sent, for the pad context
+    // as sent (the PX1105R's: as the GNSS task encoded it), for the pad context
+    eph_frames_.add(payload, len);
     if (cfg_.external_build)
         return;                              // the GNSS task's stage decodes it
     (void)stage_.onEphemeris(payload, len);
@@ -3908,7 +3909,8 @@ bool RawGnssShadow::takePadContext(uint8_t* out, size_t cap, size_t& len, uint32
     else
     {
         // then each ephemeris held at the launch tick, framed as the receiver
-        // framed it (a satellite's newer one, since, in its place)
+        // framed it, or would have (a satellite's newer one, since, in its
+        // place)
         if (pcx_eph_next_ >= pcx_neph_ || cap < sizeof(h))
         {
             pcx_pending_ = false;

@@ -59,15 +59,27 @@ on:
       # PX1105R's driver, none of it in a host build.
       - 'tools/check_internal_ram.py'
       - '.github/workflows/firmware-build.yml'
-      - 'tinkerrocket-idf/components/TR_RawGnssEKF/TR_RawGnssEKF.h'
-      - 'tinkerrocket-idf/components/TR_RawGnssShadow/ReceiverProfileApply.h'
-      - 'tinkerrocket-idf/components/TR_GNSSRaw/ReceiverProfile.h'
-      - 'tinkerrocket-idf/components/TR_GNSSReceiverMosaic_Serial/MosaicRawEpoch.h'
-      - 'tinkerrocket-idf/components/TR_GNSSReceiverPX1105R_Serial/**'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
-      - 'tools/raw_replay/raw_replay.cpp'
-      - 'tools/raw_replay/CMakeLists.txt'
+      # test_px1105r_pad_eph_replay builds tools/raw_replay's harness and its
+      # synthetic-log generator from the firmware's own components, and runs a
+      # PX1105R flight log through extract.py into a replay with no --rinex.
+      # No other workflow builds the harness, so a change to anything it
+      # compiles or reads has to run this one.
+      - 'tools/raw_replay/**'
+      - 'tools/rig_replay/truth.py'
+      - 'tinkerrocket-idf/components/TR_RawGnssShadow/**'
+      - 'tinkerrocket-idf/components/TR_RawGnssEKF/**'
+      - 'tinkerrocket-idf/components/TR_GNSSRaw/**'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverLC86_Serial/**'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverMosaic_Serial/**'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverPX1105R_Serial/**'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverSdr_Serial/**'
+      - 'tinkerrocket-idf/components/TR_GeoMag/**'
+      - 'tinkerrocket-idf/components/TR_GpsInsEKF/**'
+      - 'tinkerrocket-idf/components/TR_Orientation/**'
+      - 'tests_cpp/host_shim/**'
+      - 'tests_cpp/fixtures/skytraq_nav_frames.h'
       - '.github/workflows/unit-tests.yml'
   pull_request:
     paths:
@@ -97,15 +109,27 @@ on:
       - 'tinkerrocket-idf/projects/out_computer/**'
       - 'tools/check_internal_ram.py'
       - '.github/workflows/firmware-build.yml'
-      - 'tinkerrocket-idf/components/TR_RawGnssEKF/TR_RawGnssEKF.h'
-      - 'tinkerrocket-idf/components/TR_RawGnssShadow/ReceiverProfileApply.h'
-      - 'tinkerrocket-idf/components/TR_GNSSRaw/ReceiverProfile.h'
-      - 'tinkerrocket-idf/components/TR_GNSSReceiverMosaic_Serial/MosaicRawEpoch.h'
-      - 'tinkerrocket-idf/components/TR_GNSSReceiverPX1105R_Serial/**'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
-      - 'tools/raw_replay/raw_replay.cpp'
-      - 'tools/raw_replay/CMakeLists.txt'
+      # test_px1105r_pad_eph_replay builds tools/raw_replay's harness and its
+      # synthetic-log generator from the firmware's own components, and runs a
+      # PX1105R flight log through extract.py into a replay with no --rinex.
+      # No other workflow builds the harness, so a change to anything it
+      # compiles or reads has to run this one.
+      - 'tools/raw_replay/**'
+      - 'tools/rig_replay/truth.py'
+      - 'tinkerrocket-idf/components/TR_RawGnssShadow/**'
+      - 'tinkerrocket-idf/components/TR_RawGnssEKF/**'
+      - 'tinkerrocket-idf/components/TR_GNSSRaw/**'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverLC86_Serial/**'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverMosaic_Serial/**'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverPX1105R_Serial/**'
+      - 'tinkerrocket-idf/components/TR_GNSSReceiverSdr_Serial/**'
+      - 'tinkerrocket-idf/components/TR_GeoMag/**'
+      - 'tinkerrocket-idf/components/TR_GpsInsEKF/**'
+      - 'tinkerrocket-idf/components/TR_Orientation/**'
+      - 'tests_cpp/host_shim/**'
+      - 'tests_cpp/fixtures/skytraq_nav_frames.h'
       - '.github/workflows/unit-tests.yml'
 
 jobs:
