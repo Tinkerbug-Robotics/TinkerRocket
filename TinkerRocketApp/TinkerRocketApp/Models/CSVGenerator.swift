@@ -400,10 +400,29 @@ nonisolated class CSVGenerator {
         // #1658: the out computer's own record of which computer wrote the
         // log, when its firmware wrote one. Repeated ~1 Hz; the last one is
         // kept. The app adds what only it knows at download (FlightSource.merged).
-        let logSource: FlightSource? = frames
-            .last(where: { $0.type == MessageType.ocIdentity.rawValue })
-            .flatMap { try? OcIdentityData(from: $0.payload) }
-            .map(FlightSource.init(log:))
+        // #2054: the flight computer's one-shot PCX_GNSS pad-context record
+        // names the GNSS receiver + firmware that flew. Unlike the live
+        // fc_identity (model only, and empty on a dead link at download) it
+        // rides every log, so both the model and the firmware version survive a
+        // dead link — the dead link is what emptied the destroyed 65mm unit's
+        // field (2026-11-21). live.fc_gnss still wins in FlightSource.merged;
+        // the log fills only what the link could not.
+        let logSource: FlightSource? = {
+            let oc = frames
+                .last(where: { $0.type == MessageType.ocIdentity.rawValue })
+                .flatMap { try? OcIdentityData(from: $0.payload) }
+            let gnss = frames
+                .compactMap { $0.type == MessageType.padContext.rawValue
+                    ? PadContextGnss(padContextPayload: $0.payload) : nil }
+                .last
+            guard oc != nil || gnss != nil else { return nil }
+            var source = oc.map(FlightSource.init(log:)) ?? FlightSource()
+            if let gnss {
+                source.fc_gnss = gnss.modelName
+                source.fc_gnss_fw = gnss.firmwareVersion
+            }
+            return source
+        }()
 
         return FlightSummary(
             max_altitude_m: finiteOrNil(maxPressureAlt),
@@ -738,6 +757,12 @@ nonisolated struct FlightSource: Codable, Sendable, Equatable {
     var oc_fw: String?
     /// The GNSS receiver the flight computer found ("u-blox", "mosaic-G5").
     var fc_gnss: String?
+    /// #2054: the GNSS receiver's own firmware version ("3.6.0 1.7.33 230831"
+    /// for a PX1105R/PX100; empty for receivers that report none). Log-only — it
+    /// has no live fc_identity field — so unlike fc_gnss it is present only when
+    /// the log carries a PCX_GNSS record. It does NOT distinguish the e5weak
+    /// image from its base (a provenance stamp, not image verification).
+    var fc_gnss_fw: String?
     /// When this phone downloaded the flight, ISO 8601 UTC.
     var downloaded_at: String?
 }
@@ -769,6 +794,7 @@ extension FlightSource {
             fc_fw: live.fc_fw ?? log.fc_fw,
             oc_fw: log.oc_fw ?? live.oc_fw,
             fc_gnss: live.fc_gnss ?? log.fc_gnss,
+            fc_gnss_fw: live.fc_gnss_fw ?? log.fc_gnss_fw,
             downloaded_at: live.downloaded_at ?? log.downloaded_at
         )
     }
