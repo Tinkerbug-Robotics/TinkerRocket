@@ -374,8 +374,11 @@ build and, on the one image, on the receiver this boot finds:
   neither holds the core (see the task note above). GpsInsEKF does not run there.
   With the PX1105R or the PX100 it also keeps one satellite whose Doppler stays wrong from
   holding every other satellite's out after a boost, and from moving the filter to its
-  velocity (`stuck_sat_guard`, set in `applyPx1105rFlightSafeguards`). With any other
-  receiver the filter flies without it.
+  velocity (`stuck_sat_guard`, set in `applyPx1105rFlightSafeguards`). And from the apogee
+  call on, a satellite it has refused for 3 s is let back in only where the other satellites
+  do not say that this one is wrong (`rr_let_in_vote_s`, set there too); before the call, and
+  always with any other receiver, it is let back in regardless. With any other receiver the
+  filter flies without either.
 - **GpsInsEKF**, described below, fuses the receiver's own fix. It flies wherever the
   receiver gives no measurements: the u-blox, and the one image when it finds a u-blox,
   or finds nothing and remembers nothing it could fly the raw filter on.

@@ -528,7 +528,9 @@
 //     the next one rather than skipping the second. gnss_aided still means a
 //     pseudorange fused within 2 s;
 //   - a Doppler refused the EKF's reject_persist_rr epochs running is let in
-//     (30 at 10 Hz: the Beetle V1's 3 s);
+//     (30 at 10 Hz: the Beetle V1's 3 s); with the PX1105R or the PX100, in the
+//     IMU-free descent, only where the other satellites do not say it is the
+//     wrong one (the EKF's rr_let_in_vote_s);
 //   - the Doppler's stress takes the IMU's peak over rr_dyn_window_s (1 s,
 //     the LC86G's epoch), not the 0.1 s since the epoch before: the largest
 //     any epoch within the window carried, so a loop still settling after

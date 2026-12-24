@@ -52,6 +52,7 @@ template <bool kShare>
 bool RawGnssEKF<T>::beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGnssStats& st)
 {
     ord_n_ = 0;                           // the receiver's order until orderRangeRates
+    countLetIn(m, n);
     if (age_s < 0.0)
         age_s = 0.0;
     if (!clk_ready_ && !initClockFrom(m, n, age_s))
@@ -423,11 +424,16 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
             {
                 // persistent disagreement: the filter is the suspect, so let
                 // it in, its variance scaled by its NIS over the gate (the
-                // prototype's rule: on R alone, it would just have passed)
-                gate = T(0);
+                // prototype's rule: on R alone, it would just have passed) --
+                // unless the other satellites say it is this one (letInRefused)
                 const T nis0 = y * y / (hph(hidx, hval, hn) + R);
-                if (nis0 > T(p_.gate_chi2))
-                    R *= nis0 / T(p_.gate_chi2);
+                const bool past = nis0 > T(p_.gate_chi2);
+                if (!(past && kind == 1 && letInRefused(m, i, u_ned, static_cast<double>(y))))
+                {
+                    gate = T(0);
+                    if (past)
+                        R *= nis0 / T(p_.gate_chi2);
+                }
             }
             T dx[N];
             T nis = T(0);

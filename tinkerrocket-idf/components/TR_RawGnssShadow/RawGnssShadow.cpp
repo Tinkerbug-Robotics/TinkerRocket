@@ -3403,7 +3403,8 @@ bool RawGnssShadow::releaseOutvoted(const gnss_raw::RawGnssStats& rs, const doub
 // the velocity to vert_release_mps and clears the refusal counts, and one 10-30
 // m/s off then passed its own test in the same epoch and took the filter with
 // it. From the next epoch the filter's velocity is the others', and refuses it
-// (until reject_persist_rr refusals running let it in, as without the guard).
+// (until reject_persist_rr refusals running let it in, as without the guard: in
+// the IMU-free descent only if the others agree, the EKF's rr_let_in_vote_s).
 void RawGnssShadow::dropFitLeftOut()
 {
     for (int i = 0; i < built_.n; ++i)

@@ -33,7 +33,8 @@
 // Each pseudorange and range rate is a scalar update, gated on its own
 // innovation (chi-square, 1 dof), so one bad satellite is dropped without
 // losing the rest; a satellite refused reject_persist epochs running is let
-// back in with its variance inflated to the gate. A time-correlated
+// back in with its variance inflated to the gate (rr_let_in_vote_s: in the
+// IMU-free mode, a Doppler only if the others agree). A time-correlated
 // pseudorange error is fused with its variance scaled by (1+rho)/(1-rho),
 // rho = exp(-dt/tau) since that satellite's last update. Before the
 // updates, a step every satellite agrees on is taken by the clock: whole
@@ -209,6 +210,16 @@ struct RawGnssEKFParams
     // once a second there (RawGnssShadow's pr_period_s), keeps reject_persist.
     // The boost screen's let-in (screenRangeRates) takes the same count.
     int    reject_persist_rr = -1;
+    // Above 0: in the IMU-free mode (setImuFree), a Doppler refused that long
+    // is let in only if the other satellites do not say it is the wrong one
+    // (letInRefused): the epoch's fit where six or more agree in it (asked for
+    // with own_resid, as RawGnssShadow's stuck_sat_guard does), else the count
+    // of those fused within this many seconds, which is meant to be the time
+    // reject_persist_rr epochs take. There nothing but the Dopplers holds the
+    // velocity, and a satellite steadily wrong, let in every reject_persist_rr
+    // epochs at the gate's edge, takes the filter with it when few are in view.
+    // 0: let in, whatever the others say. Out of that mode, always so.
+    double rr_let_in_vote_s  = 0.0;
     // A step in every pseudorange (or range rate) at once is the receiver's clock
     double clock_step_m          = 1000.0;
     double clock_step_spread_m   = 200.0;
@@ -981,6 +992,8 @@ public:
     int fuseIndex(int k) const { return k < ord_n_ ? static_cast<int>(ord_[k]) : k; }
     // the vertical check's fit leaves out a Doppler this many of its own 1-sigmas off the rest's fit
     static constexpr double kVertOutlier = 4.0;
+    // rr_let_in_vote_s: satellites in that fit, all agreeing, for it to speak for the epoch
+    static constexpr int kLetInFitN = 6;
     // s null: every row's weight 1. C, where given: x's covariance,
     // (H'WH)^-1, from the same elimination
     static bool fitVelocityClock(const double H[][4], const double* y, const double* s, const bool* in, int n,
@@ -1200,6 +1213,12 @@ private:
     {
         return kind == 1 && p_.reject_persist_rr >= 0 ? p_.reject_persist_rr : p_.reject_persist;
     }
+    // rr_let_in_vote_s, for the epoch's Dopplers: who was fused and who has been
+    // refused (beginGnssRaw), and whether one refused reject_persist_rr epochs
+    // running stays refused -- satellite i's row, its innovation y at the state
+    // as it stands (updateGnssRawPart)
+    void countLetIn(const RawMeas* m, int n);
+    bool letInRefused(const RawMeas* m, int i, const T u_ned[3], double y);
     // One carrier rate with the epoch's common rate c: x and c jointly (its
     // H 1; P_xc, P_cc beside P), Joseph form, the gain gated as above. dc:
     // c's correction.
@@ -1306,6 +1325,16 @@ private:
     mutable bool   vfit_valid_ = false;
     mutable uint8_t vfit_idx_[RawEpoch::kMaxObs] = {};   // each row's satellite, its index in the epoch
     mutable int    vfit_n_ = 0;           //   and the rows (orderRangeRates)
+    // rr_let_in_vote_s: the epoch's fit has enough satellites that agree to be
+    // asked, and the velocity and clock rate it is a correction to; its
+    // covariance, once one has asked; and, where there is no such fit, whether
+    // the refused are too few (countLetIn)
+    mutable bool li_fit_ = false;
+    mutable T    li_v_[3] = {};
+    mutable T    li_d_ = T(0);
+    bool   li_have_c_ = false;
+    double li_c_[4][4] = {};
+    bool   li_few_ = false;
     // orderRangeRates: the satellite fused k-th, over the first ord_n_ (0: the receiver's order)
     uint8_t ord_[RawEpoch::kMaxObs] = {};
     int     ord_n_ = 0;
