@@ -691,7 +691,8 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   with (it was still on an earlier offset, or on none) is `META antenna_m_set` (and `antenna_used 0`): the harness
   only names it on stderr, flying the earlier offset (`antenna_m`) or unknown, as the flight did, and says that
   `--antenna-m x,y,z` applies it. With a known offset the boost guards' Doppler fit (`--guard-doppler-rms`,
-  `--guard-dv-*`) and `--diag-from-s`'s innovations predict at the antenna too, as the filter does.
+  `--guard-dv-*`) and `--diag-from-s`'s innovations predict at the antenna too, but take every Doppler at the L1
+  band's instant, where the filter takes an L5-band one `rr_lag_l5_s` further back until it is settled.
   `sim_events.py --lever-arm-b x,y,z` (and `sim_grid.py`'s) puts the truth's antenna anywhere in the body, not only
   up the nose. The evaluation (Grid B with the antenna 0.10 m and 0.3 m up the nose, the offset given right, 3 or
   5 cm wrong, and not given) is in gnss-attitude-study/v9-mosaic-filter-plan/evidence/antenna-offset/ (outside the

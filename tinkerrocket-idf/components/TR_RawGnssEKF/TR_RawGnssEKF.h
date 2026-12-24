@@ -1128,20 +1128,29 @@ private:
     // it) its offset, its velocity and the attitude (body -> NED), NED --
     // what leverBack takes off the history's change so the receiver the
     // predictions back-date is the antenna, not the IMU, and what leverRows
-    // takes for the gyro bias's term at the Doppler's instant.
+    // takes for the gyro bias's term at the Doppler's instant. leverDoppler
+    // does the Doppler's part for one instant, age_s ago: leverBack calls it
+    // for the L1 band's, the update for the L5 band's not yet settled,
+    // rr_lag_l5_s further back.
+    struct LeverDoppler
+    {
+        T p[3], v[3];
+        T C[3][3];
+    };
     struct LeverEpoch
     {
-        T p_e[3], v_e[3], p_l[3], v_l[3];
-        T C_l[3][3];
+        T p_e[3], v_e[3];
+        LeverDoppler l;
     };
     void   leverBack(double age_s, double tau, T dp_e[3], T dv_e[3], T dv_l[3], LeverEpoch& lv) const;
+    void   leverDoppler(double age_s, T dv_l[3], LeverDoppler& l) const;
     // propagate's: the antenna's offset and velocity and the attitude at the
     // step's end, into the history entry the step went into (lev_)
     void   pushLever(const T w_b[3]);
     // A Doppler row's lever terms (lever_on): the attitude's, 2 (u x v)' C,
     // and the gyro bias's, -(u x p)' C_l (u the line of sight, v and p the
-    // antenna's velocity and offset at the Doppler's instant, NED; C body ->
-    // NED now, the attitude state's frame, and C_l then: a bias turns the
+    // antenna's velocity and offset at that Doppler's own instant, NED; C body
+    // -> NED now, the attitude state's frame, and C_l then: a bias turns the
     // rate the body had then, in the body as it stood then). Fuse
     // (lever_att_mode): appended to the row's H at hidx/hval (hn so far);
     // returns the new count. Otherwise they are considered, not fused: R
@@ -1149,7 +1158,7 @@ private:
     // antenna's velocity, h P h' -- the predicted velocity is turned by any
     // attitude error, and a heading 10 deg off turns a 1.5 m/s swing by
     // 0.26 m/s -- and hn is returned as it was.
-    int    leverRows(const T u_ned[3], const LeverEpoch& lv, int* hidx, T* hval, int hn, T& R) const;
+    int    leverRows(const T u_ned[3], const LeverDoppler& l, int* hidx, T* hval, int hn, T& R) const;
     // An entry: the IMU's own velocity increment over its span (no filter
     // correction in it), the span's acceleration taken as constant.
     // historyChange builds the displacement back from it and the velocity as

@@ -5,7 +5,8 @@
 // pseudorange predicted at the antenna, the Doppler change check's changes
 // the antenna's (and what an attitude error does to the lever's predicted
 // change: knownLeverArm), the offset's roll terms observed or fused
-// (lever_att_mode, the gyro bias's at the Doppler's instant),
+// (lever_att_mode, the gyro bias's at the Doppler's instant), an L5-band
+// Doppler's antenna at that Doppler's own instant (the L1 band's once settled),
 // and the owner's setting -- the board's frame, mm -- in the filter's
 // (antennaOffsetInBody, applyAntennaOffset). Off, the filter is the one the
 // Beetle flies, bit for bit. The sky is test_raw_gnss_rot.cpp's: ten
@@ -280,11 +281,12 @@ struct Rig
         for (int i = 0; i < n; ++i)
             step(f);
     }
-    // the antenna now: offset and velocity, NED
-    void antenna(double p_ned[3], double v_ned[3]) const
+    // the antenna now, or at another time: offset and velocity, NED
+    void antenna(double p_ned[3], double v_ned[3]) const { antennaAt(t, p_ned, v_ned); }
+    void antennaAt(double at, double p_ned[3], double v_ned[3]) const
     {
-        const M3 Cm = C(t);
-        const double wb = t > t_turn + 1e-12 ? w : 0.0;
+        const M3 Cm = C(at);
+        const double wb = at > t_turn + 1e-12 ? w : 0.0;
         const double wv[3] = {ax[0] * wb, ax[1] * wb, ax[2] * wb};
         const double wxr[3] = {wv[1] * r_b[2] - wv[2] * r_b[1], wv[2] * r_b[0] - wv[0] * r_b[2],
                                wv[0] * r_b[1] - wv[1] * r_b[0]};
@@ -302,6 +304,37 @@ struct Rig
         for (int k = 0; k < 3; ++k)
             r[k] += dr[k];
         return measure(sky, r, ve, clk);
+    }
+    // the epoch tagged now, its Dopplers alone, each the antenna's range rate lag_s before the tag (the
+    // satellites' states the tag's, as the builder gives them), in the band given
+    std::vector<RawMeas> dopplersAgo(double lag_s, uint8_t band) const
+    {
+        double p_ned[3], v_ned[3], r[3], dr[3], ve[3];
+        antennaAt(t - lag_s, p_ned, v_ned);
+        geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+        nedToEcef(kLla0[0], kLla0[1], p_ned, dr);
+        nedToEcef(kLla0[0], kLla0[1], v_ned, ve);
+        for (int k = 0; k < 3; ++k)
+            r[k] += dr[k];
+        std::vector<Sat> then = sky;
+        for (Sat& s : then)
+            for (int k = 0; k < 3; ++k)
+            {
+                s.pos[k] += -s.vel[k] * lag_s + 0.5 * s.acc[k] * lag_s * lag_s;
+                s.vel[k] -= s.acc[k] * lag_s;
+            }
+        std::vector<RawMeas> out = measure(then, r, ve, clk);
+        for (std::size_t i = 0; i < out.size(); ++i)
+        {
+            out[i].band = band;
+            out[i].has_pr = false;
+            for (int k = 0; k < 3; ++k)
+            {
+                out[i].sat_pos[k] = sky[i].pos[k];
+                out[i].sat_vel[k] = sky[i].vel[k];
+            }
+        }
+        return out;
     }
     // a filter at the pad, its attitude the truth's, given n epochs a second apart
     RawGnssEKF<float> filter(const RawGnssEKFParams& p, int epochs = 5)
@@ -956,6 +989,249 @@ TEST(RawGnssAntenna, FusedTheGyroBiasTermIsTheBodysAtTheDopplersInstant)
     EXPECT_LT(hn, 0.3);
     EXPECT_LT(angleDeg(db, h_l), 1.0);
     EXPECT_GT(angleDeg(db, h_now), 75.0);
+}
+
+// ---- an L5-band Doppler, at its own instant (rr_lag_l5_s)
+
+TEST(RawGnssAntenna, KnownAnL5BandDopplerIsTheAntennasAtItsOwnInstant)
+{
+    // The IMU still at the pad, the body pitching at 5 rad/s with the antenna
+    // 0.3 m up the nose: every Doppler carries the antenna's 1.5 m/s, an
+    // L5-band one as it was rr_lag_l5_s before the L1 band's instant, or at it
+    // once settled (RawMeas::rr_settled): none, every other one or all of them.
+    // The lags are the PX1105R's (25 + 40 ms), those with its Dopplers in pairs
+    // (25 ms more) and the GNSS board's (0 + 8 ms). With the offset known the
+    // filter stays still: L5 rows alone or beside the L1 band's, the epoch
+    // fused at once or five rows at a time, the geometry its own or shared.
+    // Were the L5 rows predicted at the IMU, they would drag it by most of the
+    // swing alone, and by about a tenth beside the L1 band's.
+    struct Case
+    {
+        double lag, lag5, pair;
+        int  settled;                            // of the L5-band rows: 0 none, 1 every other one, 2 all
+        bool l1_too;                             // the L1 band's Dopplers beside them
+        bool share, parts;
+    };
+    std::vector<Case> cases;
+    for (int s = 0; s < 3; ++s)
+        for (int k = 0; k < 8; ++k)
+        {
+            cases.push_back(Case{0.025, 0.040, 0.0, s, (k & 1) != 0, (k & 2) != 0, (k & 4) != 0});
+            cases.push_back(Case{0.025, 0.040, 0.025, s, (k & 1) != 0, (k & 2) != 0, (k & 4) != 0});
+            cases.push_back(Case{0.0, 0.008, 0.0, s, (k & 1) != 0, (k & 2) != 0, (k & 4) != 0});
+        }
+    for (const Case& c : cases)
+    {
+        SCOPED_TRACE(::testing::Message() << "lag " << c.lag << " + " << c.lag5 << " pairs " << c.pair << " settled "
+                                          << c.settled << " l1 " << c.l1_too << " share " << c.share << " parts "
+                                          << c.parts);
+        Rig rig;
+        rig.w = 5.0;
+        rig.t_turn = 5.0;
+        rig.r_b[0] = 0.3;
+        RawGnssEKFParams p = leverParams(rig.r_b);
+        p.rr_lag_s = c.lag;
+        p.rr_lag_l5_s = c.lag5;
+        p.rr_pair_lag_s = c.pair;
+        p.share_los = c.share;
+        RawGnssEKF<float> f = rig.filter(p);
+        f.setRrPaired(c.pair > 0.0);
+        const double lag1 = c.lag + c.pair;
+        double worst_v = 0.0, worst_y = 0.0;
+        for (int e = 0; e < 20; ++e)
+        {
+            rig.run(f, 0.07);
+            std::vector<RawMeas> m = rig.epoch();
+            const auto m1 = rig.dopplersAgo(lag1, gnss_raw::kBandL1);
+            for (std::size_t i = 0; i < m.size(); ++i)
+            {
+                m[i].has_rr = c.l1_too;
+                m[i].rr = m1[i].rr;
+            }
+            const auto late = rig.dopplersAgo(lag1 + c.lag5, gnss_raw::kBandL5);
+            const auto held = rig.dopplersAgo(lag1, gnss_raw::kBandL5);
+            for (std::size_t i = 0; i < late.size(); ++i)
+            {
+                const bool settled = c.settled == 2 || (c.settled == 1 && i % 2 == 1);
+                m.push_back(settled ? held[i] : late[i]);
+                m.back().rr_settled = settled;
+            }
+            const int n = static_cast<int>(m.size()), nrr = c.l1_too ? 20 : 10;
+            RawGnssStats st;
+            if (c.parts)
+            {
+                rig.run(f, 0.01);
+                double age = 0.01;
+                ASSERT_TRUE(f.beginGnssRaw(m.data(), n, age, st));
+                for (int i = 0; i < n; i += 5)
+                {
+                    f.updateGnssRawPart(m.data(), i, std::min(i + 5, n), age, st);
+                    rig.run(f, kDt);
+                    age += kDt;
+                }
+            }
+            else
+            {
+                rig.run(f, 0.03);
+                st = f.updateGnssRaw(m.data(), n, 0.03);
+            }
+            EXPECT_EQ(st.used_rr, nrr) << e;
+            EXPECT_EQ(st.rejected_rr, 0) << e;
+            worst_y = std::max(worst_y, std::sqrt(double(st.rr_y2) / nrr));
+            for (int i = 0; i < 3; ++i)
+                worst_v = std::max(worst_v, std::fabs(double(f.velNed()[i])));
+        }
+        EXPECT_LT(worst_v, 0.02);
+        EXPECT_LT(worst_y, 0.02);
+    }
+}
+
+TEST(RawGnssAntenna, KnownAnL5BandRowsLeverTermsAreItsOwnInstants)
+{
+    // The same row's terms on the attitude and the gyro bias (leverRows) use
+    // the antenna's velocity, offset and attitude at that instant too, a
+    // settled one's at the L1 band's. A nose-up body rolling at 10 rad/s turns
+    // 23 deg in the L5 band's 40 ms.
+    // The test reads S from the NIS of one Doppler put y above and y below
+    // (whatever it was off by before drops out) and compares it with
+    // H P H' + R by hand from the truth's antenna, fused and considered. Each
+    // case leaves one thing uncertain, so that S depends on the velocity (the
+    // heading), the offset (the gyro's bias about the nose) or the attitude
+    // (its bias about the arm, which does not move the antenna unless the
+    // attitude and the offset are of two instants) at the Doppler's instant.
+    enum What { kHeading, kBiasNose, kBiasArm };
+    struct Case
+    {
+        What   what;
+        int    sat, prn;                         // its place in the sky, GPS
+        double az, el;                           // deg
+    };
+    const Case cases[] = {{kHeading, 2, 14, 130.0, 20.0}, {kBiasNose, 2, 14, 130.0, 20.0}, {kBiasArm, 0, 3, 0.0, 70.0}};
+    const double y_ax[3] = {0.0, 1.0, 0.0};
+    const double lag = 0.025, lag5 = 0.040, age = 0.05;
+    for (int k = 0; k < 4 * 3; ++k)
+    {
+        const Case& c = cases[k % 3];
+        const uint8_t mode = (k / 3) % 2 == 0 ? gnss_raw::kLeverAttObserve : gnss_raw::kLeverAttFuse;
+        const bool settled = k >= 2 * 3;
+        SCOPED_TRACE(::testing::Message() << "mode " << int(mode) << " case " << int(c.what) << " settled "
+                                          << settled);
+        Rig rig;
+        rig.C0 = rot(y_ax, kPi / 2.0);
+        rig.ax[0] = 1.0;
+        rig.ax[1] = 0.0;
+        rig.w = 10.0;
+        rig.t_turn = 5.0;
+        rig.r_b[1] = 0.3;
+        RawGnssEKFParams lp = leverParams(rig.r_b, mode);
+        lp.rr_lag_s = lag;
+        lp.rr_lag_l5_s = lag5;
+        lp.att_gate_cos4 = false;
+        RawGnssEKF<float> f = rig.filter(lp);
+        rig.run(f, 0.22);                    // into the roll, to where S changes with it
+        const double t_tag = rig.t;
+        RawMeas one = rig.dopplersAgo(settled ? lag : lag + lag5, gnss_raw::kBandL5)[c.sat];
+        one.rr_settled = settled;
+        ASSERT_EQ(one.prn, c.prn);
+        rig.run(f, age);
+        const float ab[3] = {f.accelBias()[0], f.accelBias()[1], f.accelBias()[2]};
+        const float wb[3] = {f.gyroBias()[0], f.gyroBias()[1], f.gyroBias()[2]};
+        float Pb[6][6] = {};
+        if (c.what == kBiasNose)
+            Pb[3][3] = 1.0f;
+        else if (c.what == kBiasArm)
+            Pb[4][4] = 1.0f;
+        f.setBiases(ab, wb, Pb);
+        f.setHeadingSigma(float((c.what == kHeading ? 20.0 : 0.1) * kPi / 180.0));
+        using F = RawGnssEKF<float>;
+        const double az = c.az * kPi / 180.0, el = c.el * kPi / 180.0;
+        const double u[3] = {std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), -std::sin(el)};
+        // S from the antenna's velocity, offset and attitude, each at its own time given
+        auto variance = [&](double tv, double tp, double tc) {
+            double p[3], v[3], none[3], h[F::N] = {};
+            rig.antennaAt(tv, none, v);
+            rig.antennaAt(tp, p, none);
+            const M3 Cn = rig.C(rig.t), Cl = rig.C(tc);
+            const double uv[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+            const double up[3] = {u[1] * p[2] - u[2] * p[1], u[2] * p[0] - u[0] * p[2], u[0] * p[1] - u[1] * p[0]};
+            for (int j = 0; j < 3; ++j)
+            {
+                h[F::kVel + j] = -u[j];
+                for (int i = 0; i < 3; ++i)
+                {
+                    h[F::kAtt + j] += 2.0 * uv[i] * Cn.m[i][j];
+                    h[F::kGyroBias + j] -= up[i] * Cl.m[i][j];
+                }
+            }
+            h[F::kClkDrift] = 1.0;
+            auto lev = [](int i) {
+                return (i >= F::kAtt && i < F::kAtt + 3) || (i >= F::kGyroBias && i < F::kGyroBias + 3);
+            };
+            double s = double(one.sigma_rr) * one.sigma_rr;
+            for (int i = 0; i < F::N; ++i)
+                for (int j = 0; j < F::N; ++j)
+                    if (mode == gnss_raw::kLeverAttFuse || lev(i) == lev(j))
+                        s += h[i] * double(f.P(i, j)) * h[j];
+            return s;
+        };
+        // its own instant's, and with the one that matters here at the other's
+        const double t1 = t_tag - lag, t5 = t1 - lag5;
+        const double at = settled ? t1 : t5, no = settled ? t5 : t1;
+        const double own = variance(at, at, at);
+        const double wrong = variance(c.what == kHeading ? no : at, c.what == kBiasNose ? no : at,
+                                      c.what == kBiasArm ? no : at);
+        ASSERT_GT(std::max(wrong / own, own / wrong), 1.35);
+        const double y = std::sqrt(own);     // a NIS of 1
+        double root = 0.0;
+        for (const double side : {-1.0, 1.0})
+        {
+            RawGnssEKF<float> g = f;
+            RawMeas off = one;
+            off.rr += side * y;
+            RawGnssStats st;
+            g.updateGnssRawPart(&off, 0, 1, age, st);
+            ASSERT_EQ(st.used_rr, 1);
+            root += 0.5 * std::sqrt(double(st.nis_max));
+        }
+        EXPECT_NEAR(1.0 / (root * root), 1.0, 0.01);
+    }
+}
+
+TEST(RawGnssAntenna, KnownWithNoL5BandRowItsLagChangesNothing)
+{
+    // An L1-band epoch with the offset known: the L5 band's lag set or not,
+    // the same filter bit for bit, at once and in parts.
+    Rig rig;
+    rig.w = 4.0;
+    rig.t_turn = 5.2;
+    rig.r_b[0] = 0.3;
+    RawGnssEKFParams p = leverParams(rig.r_b, gnss_raw::kLeverAttFuse), q = p;
+    p.rr_lag_s = q.rr_lag_s = 0.025;
+    q.rr_lag_l5_s = 0.040;
+    Rig ra = rig, rb = rig;
+    RawGnssEKF<float> a = ra.filter(p), b = rb.filter(q);
+    for (int e = 0; e < 6; ++e)
+    {
+        ra.run(a, 0.1);
+        rb.run(b, 0.1);
+        const auto m = ra.epoch();
+        const int n = static_cast<int>(m.size());
+        if (e % 2 == 0)
+        {
+            a.updateGnssRaw(m.data(), n, 0.03);
+            b.updateGnssRaw(m.data(), n, 0.03);
+            continue;
+        }
+        RawGnssStats sa, sb;
+        ASSERT_TRUE(a.beginGnssRaw(m.data(), n, 0.03, sa));
+        ASSERT_TRUE(b.beginGnssRaw(m.data(), n, 0.03, sb));
+        for (int i = 0; i < n; i += 4)
+        {
+            a.updateGnssRawPart(m.data(), i, std::min(i + 4, n), 0.03, sa);
+            b.updateGnssRawPart(m.data(), i, std::min(i + 4, n), 0.03, sb);
+        }
+    }
+    EXPECT_TRUE(sameState(a, b));
 }
 
 // ---- the owner's setting into the filter's frame

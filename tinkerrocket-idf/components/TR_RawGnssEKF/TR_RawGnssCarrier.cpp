@@ -734,7 +734,7 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
         // lever_on: the update's lever terms, fused or considered (R below takes them)
         T r_lev = T(0);
         if (p_.lever_on)
-            hn = leverRows(u_ned, lv, hidx, hval, hn, r_lev);
+            hn = leverRows(u_ned, lv.l, hidx, hval, hn, r_lev);
         if (nfit < RawEpoch::kMaxObs)
         {
             for (int a = 0; a < 3; ++a)
@@ -1717,37 +1717,50 @@ void RawGnssEKF<T>::leverAt(double age_s, T p_ned[3], T v_ned[3], T nose_ned[3],
 template <typename T>
 void RawGnssEKF<T>::leverBack(double age_s, double tau, T dp_e[3], T dv_e[3], T dv_l[3], LeverEpoch& lv) const
 {
-    T q_l[4];
-    leverAt(age_s, lv.p_e, lv.v_e, nullptr, q_l);
+    T q_e[4];
+    leverAt(age_s, lv.p_e, lv.v_e, nullptr, q_e);
     if (tau > 0.0)
     {
-        leverAt(age_s + tau, lv.p_l, lv.v_l, nullptr, q_l);
+        leverDoppler(age_s + tau, dv_l, lv.l);
     }
     else
     {
+        bodyToNed(q_e, lv.l.C);
         for (int i = 0; i < 3; ++i)
         {
-            lv.p_l[i] = lv.p_e[i];
-            lv.v_l[i] = lv.v_e[i];
+            lv.l.p[i] = lv.p_e[i];
+            lv.l.v[i] = lv.v_e[i];
+            dv_l[i] -= lv.l.v[i];
         }
     }
-    bodyToNed(q_l, lv.C_l);
     for (int i = 0; i < 3; ++i)
     {
         dp_e[i] -= lv.p_e[i];
         dv_e[i] -= lv.v_e[i];
-        dv_l[i] -= lv.v_l[i];
     }
 }
 
+// The Doppler's part of it, for Dopplers measured age_s ago: dv_l, the
+// history's change since then, becomes the antenna's instead of the IMU's,
+// and l gets the antenna then, for leverRows.
 template <typename T>
-int RawGnssEKF<T>::leverRows(const T u_ned[3], const LeverEpoch& lv, int* hidx, T* hval, int hn, T& R) const
+void RawGnssEKF<T>::leverDoppler(double age_s, T dv_l[3], LeverDoppler& l) const
+{
+    T q_l[4];
+    leverAt(age_s, l.p, l.v, nullptr, q_l);
+    bodyToNed(q_l, l.C);
+    for (int i = 0; i < 3; ++i)
+        dv_l[i] -= l.v[i];
+}
+
+template <typename T>
+int RawGnssEKF<T>::leverRows(const T u_ned[3], const LeverDoppler& l, int* hidx, T* hval, int hn, T& R) const
 {
     T C[3][3];
     bodyToNed(q_, C);
-    const T* v = lv.v_l;
-    const T* p = lv.p_l;
-    const T (&Cl)[3][3] = lv.C_l;
+    const T* v = l.v;
+    const T* p = l.p;
+    const T (&Cl)[3][3] = l.C;
     // u x v and u x p, NED
     const T uv[3] = {u_ned[1] * v[2] - u_ned[2] * v[1], u_ned[2] * v[0] - u_ned[0] * v[2],
                      u_ned[0] * v[1] - u_ned[1] * v[0]};
@@ -2060,7 +2073,8 @@ void RawGnssEKF<T>::earthRatesLat(double lat) const
     template void RawGnssEKF<T>::pushLever(const T[3]);                                                          \
     template void RawGnssEKF<T>::leverAt(double, T[3], T[3], T[3], T[4]) const;                                  \
     template void RawGnssEKF<T>::leverBack(double, double, T[3], T[3], T[3], LeverEpoch&) const;                 \
-    template int RawGnssEKF<T>::leverRows(const T[3], const LeverEpoch&, int*, T*, int, T&) const;              \
+    template void RawGnssEKF<T>::leverDoppler(double, T[3], LeverDoppler&) const;                                \
+    template int RawGnssEKF<T>::leverRows(const T[3], const LeverDoppler&, int*, T*, int, T&) const;            \
     template void RawGnssEKF<T>::attExactBlocks(const T[3], T, T[3][3], T[3][3]) const;                       \
     template void RawGnssEKF<T>::enterRollThrough(T, T, T, T, T);                                                 \
     template void RawGnssEKF<T>::exitRollThrough();                                                              \
