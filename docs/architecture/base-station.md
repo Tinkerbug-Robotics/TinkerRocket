@@ -43,7 +43,7 @@ entirely** so it can be tested without hardware.
 
 ## The policy headers
 
-Nine pure-logic headers sit next to `main.cpp`, each extracted so a host-side GoogleTest
+Ten pure-logic headers sit next to `main.cpp`, each extracted so a host-side GoogleTest
 can drive it without a radio, an SD card, or a BLE stack:
 
 | Header | What it decides | Tests |
@@ -52,13 +52,14 @@ can drive it without a radio, an SD card, or a BLE stack:
 | [`bs_cell_current.h`](../../tinkerrocket-idf/projects/base_station/main/bs_cell_current.h) | the Tinker-Base V2's INA230 into cell volts and charge-positive mA | 5 |
 | [`bs_pack_sense_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pack_sense_policy.h) | the flight-pack dividers into pack and per-cell voltages | 8 |
 | [`bs_uplink_txwin.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_txwin.h) | when a transmit window is open | 19 |
-| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO | 20 |
+| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO | 21 |
 | [`bs_pyro_relay.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pyro_relay.h) | a relayed pyro test's place in that queue, and when it is too old | 21 |
+| [`bs_start_relay.h`](../../tinkerrocket-idf/projects/base_station/main/bs_start_relay.h) | what a relayed servo test or simulation, or its stop, takes out of that queue, and when it is too late | 23 |
 | [`bs_log_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_log_policy.h) | when to open, roll, and close a log | 12 |
 | [`bs_download_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_download_policy.h) | BLE download chunking | 11 |
 | [`bs_uplink_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_policy.h) | whether an uplink may transmit now | 6 |
 
-That is 123 tests over logic that would otherwise only be exercisable by standing in a
+That is 147 tests over logic that would otherwise only be exercisable by standing in a
 field. Anything in these headers must stay free of ESP-IDF and FreeRTOS dependencies —
 `RocketComputerTypes.h` is allowed because it is pure types and host-compiles, which is
 also how the rocket-side and ground-side rules are kept from drifting apart (both ends
@@ -105,6 +106,24 @@ first, or the test goes out where the rocket no longer listens. Simulated with t
 rules, no layout refuses a fire at the end of its countdown, the continuity test after it, or a
 continuity test on its own. With a Base V3 and three hopping rockets in slots there is air for
 about three transmissions in 3 s, so of four channels tapped at once some are refused there.
+
+A relayed servo test (24, its stop 25) or simulation (config 5, start 6, stop 7) must not go out
+late either, nor lose its stop (`bs_start_relay.h`). Newer servo angles take out the ones that
+still wait for the same rocket. Both apps send them at every half degree, and each command goes
+out 8 times, so without that the fins followed a quick drag for up to 14 s and stopped short of
+the slider. A newer simulation takes out the older one, and a stop takes out what it stops. Stops
+have eight places of their own in the queue, so a full one turns none away, and no stop is ever
+too old.
+
+A servo test or a simulation is dropped (`dropLateStarts`) after 2 s in the Bluetooth ring, or
+after 3 s in a queue that cannot move: a scan, the region's airtime, or a radio that fails to
+send. Its age alone says nothing. With nothing wrong, the last repeat of a start goes out up to
+5 s after it came on one channel, 8 s with a hopping rocket, and 24 s with three of them in slots
+on a Base V3, while a scan holds the queue for only 9 s. So waiting for a gap between the rockets'
+frames does not count (`uplink_moved_ms`). After 2 minutes a start is dropped in any case. A
+simulation whose config did not go out in full does not start: it would fly the config of the one
+before. The app hears of none of this, there is only a line on the console. The times are
+simulated with the real gate rules at SF8/BW250.
 
 ## Receiving
 
