@@ -745,6 +745,54 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertFalse(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
     }
 
+    /// Which rocket a board heard through a base station is in, by this phone's
+    /// list. The strip says it of the one its radio follows, which alone has no
+    /// header.
+    func testABoardHeardOverTheRadioIsShownWithItsRocket() async throws {
+        let fleet = fleet(knowing: [])
+        let station = try baseStationHearingBoardA(fleet)
+        // Not in a ScrollView: what is in one is listed twice.
+        let root = await host(VStack {
+            ConnectedFleetView(fleet: fleet, locationManager: LocationManager(), activeSheet: .constant(nil))
+        })
+        XCTAssertEqual(rockets(root), ["Unassigned"])
+        rocket("Atlas", board: "BOARD1")
+        await settle()
+        XCTAssertEqual(rockets(root), ["Atlas"])
+
+        // Of two each has a header. This phone has never had the second one.
+        station.remoteRockets.append(RemoteRocket(baseStationDeviceID: UUID(), rocketID: 2, unitName: "Board B"))
+        await settle()
+        XCTAssertEqual(rockets(root), ["Atlas", "Atlas"])
+        know("BOARD2", "Board B", id: 2, in: fleet)
+        await settle()
+        XCTAssertEqual(rockets(root), ["Atlas", "Atlas", "Unassigned"])
+        rocket("Borealis", board: "BOARD2")
+        await settle()
+        XCTAssertEqual(rockets(root), ["Atlas", "Atlas", "Borealis"])
+    }
+
+    /// Of two boards with one Board ID it is the one with the name; with
+    /// neither's, nobody knows which.
+    func testOfTwoBoardsWithOneIDItIsTheOneWithTheName() async throws {
+        let fleet = fleet(knowing: [])
+        let station = try baseStationHearingBoardA(fleet)
+        know("BOARD2", "Board B", id: 1, in: fleet)
+        rocket("Atlas", board: "BOARD1")
+        rocket("Borealis", board: "BOARD2")
+        for (name, expected) in [("Board B", ["Borealis"]), ("Board A", ["Atlas"]), ("Board C", [])] {
+            station.remoteRockets = [RemoteRocket(baseStationDeviceID: UUID(), rocketID: 1, unitName: name)]
+            let root = await host(BaseStationStripView(bs: station, knownDevices: fleet.knownDevices))
+            XCTAssertEqual(rockets(root), expected, name)
+        }
+    }
+
+    /// What is said of the rockets the boards are in, from the top.
+    private func rockets(_ root: UIViewController) -> [String] {
+        let line = "Current Rocket: "
+        return labels(root).filter { $0.hasPrefix(line) }.map { String($0.dropFirst(line.count)) }
+    }
+
     func testTheNoteOfAFlightComputerWithNoPyroConfig() async throws {
         let board = board()
         report(board, pyro: ["fnv": false])
@@ -782,13 +830,18 @@ final class BoardScreensTests: XCTestCase {
     /// On the dashboard, with the rocket of BOARD1 in focus, a board the phone
     /// knows.
     private func baseStationHearingBoardA(_ fleet: BLEFleet) throws -> BLEDevice {
-        fleet.knownDevices.deviceDidReportIdentity(unitID: "BOARD1", name: "Board A", deviceType: .rocket, networkID: 5,
-                                                   rocketID: 1, pusher: nil)
+        know("BOARD1", "Board A", id: 1, in: fleet)
         connectBaseStation(to: fleet)
         let station = try XCTUnwrap(fleet.activeDevice)
         station.remoteRockets = [RemoteRocket(baseStationDeviceID: UUID(), rocketID: 1, unitName: "Board A")]
         station.focusRocketID = 1
         return station
+    }
+
+    /// The board was here before, on the base station's network.
+    private func know(_ unitID: String, _ name: String, id: UInt8, in fleet: BLEFleet) {
+        fleet.knownDevices.deviceDidReportIdentity(unitID: unitID, name: name, deviceType: .rocket, networkID: 5,
+                                                   rocketID: id, pusher: nil)
     }
 
     /// What the sheet over `root` says. Empty: there is none.

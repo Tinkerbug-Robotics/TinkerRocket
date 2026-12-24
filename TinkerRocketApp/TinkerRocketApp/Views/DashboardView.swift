@@ -536,7 +536,7 @@ struct ConnectedFleetView: View {
             // operator's model is "select the device you want to act on" —
             // the strip only says which rocket this BS follows.  BS tools
             // live in the toolbar (settings/logs) and the Controls card.
-            BaseStationStripView(bs: bs)
+            BaseStationStripView(bs: bs, knownDevices: fleet.knownDevices)
                 // Phone GPS drives the direction-to-rocket arrow — only
                 // useful while a base station is relaying positions.
                 .onAppear {
@@ -701,8 +701,7 @@ private struct FocusedRelaySection: View {
             RocketSectionHeader(subject: subject,
                                 collapsible: collapsible,
                                 collapsed: $collapsed,
-                                identityLine: record.flatMap { FirmwareStamp.identityLine(for: $0) },
-                                bluetoothSeen: record?.lastSeen,
+                                record: record,
                                 speaks: fleet.speaksFor(subject, voiceOn: voiceOn))
         }
         if collapsed {

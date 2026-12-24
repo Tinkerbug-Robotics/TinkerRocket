@@ -177,8 +177,8 @@ abstract class BoardTestBench {
     protected val known = fleet.knownDevices
 
     /** The board [unitId] was here before, and said what it is called and which board it is. */
-    protected fun knows(unitId: String, name: String, fcBoard: String) {
-        known.deviceDidReportIdentity(unitId, name, BleDeviceType.ROCKET, NETWORK, rocketID = 1, pusher = null)
+    protected fun knows(unitId: String, name: String, fcBoard: String, boardId: Int = 1) {
+        known.deviceDidReportIdentity(unitId, name, BleDeviceType.ROCKET, NETWORK, rocketID = boardId, pusher = null)
         known.deviceDidReportFlightComputer(unitId, fcFirmware = "", fcBoard = fcBoard, ocBoard = null)
     }
 

@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
@@ -166,7 +167,7 @@ internal fun FleetDashboardContent(
             canAdd = bluetooth.canScan,
             onAdd = { fleet.scan(userInitiated = true); adding = true },
         )
-        foreground?.let { BaseStationStrip(it, focus) }
+        foreground?.let { BaseStationStrip(it, focus, fleet.knownDevices, rockets) }
         // #1676 item 5: the units on the dashboard run different commits.
         // Relayed rockets' versions are from their last Bluetooth link.
         val records by fleet.knownDevices.devices.collectAsState()
@@ -185,6 +186,7 @@ internal fun FleetDashboardContent(
                         showHeaderWhenSolo = { false },
                         deviceContent = deviceContent,
                         knownDevices = fleet.knownDevices,
+                        rockets = rockets,
                         speaks = section.subject.key == voiceKey,
                     )
                     is DashboardSection.FocusedRelay -> DeviceSection(
@@ -203,6 +205,7 @@ internal fun FleetDashboardContent(
                         },
                         deviceContent = deviceContent,
                         knownDevices = fleet.knownDevices,
+                        rockets = rockets,
                         speaks = section.subject.key == voiceKey,
                     )
                     is DashboardSection.Relay -> RelayRocketSection(
@@ -210,6 +213,7 @@ internal fun FleetDashboardContent(
                         collapsible = layout.collapsible,
                         followTarget = FleetDashboard.followTarget(section.subject, foreground, focus),
                         fleet = fleet,
+                        rockets = rockets,
                         phoneLocation = phoneLocation,
                         speaks = section.subject.key == voiceKey,
                     )
@@ -441,7 +445,12 @@ private fun RocketChip(
  * menu move the focus.
  */
 @Composable
-private fun BaseStationStrip(bs: FleetDevice<DeviceSession>, focus: Int?) {
+private fun BaseStationStrip(
+    bs: FleetDevice<DeviceSession>,
+    focus: Int?,
+    knownDevices: KnownDeviceStore,
+    rockets: RocketProfileStore?,
+) {
     val tr = TrTheme.colors
     val identity by bs.session.identity.collectAsState()
     val remotes by bs.session.remoteRockets.collectAsState()
@@ -466,8 +475,8 @@ private fun BaseStationStrip(bs: FleetDevice<DeviceSession>, focus: Int?) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (focus != null) {
-                val name = remotes.firstOrNull { it.rocketId == focus }?.unitName
-                    ?.takeIf { it.isNotEmpty() } ?: "Rocket $focus"
+                val unitName = remotes.firstOrNull { it.rocketId == focus }?.unitName
+                val name = unitName?.takeIf { it.isNotEmpty() } ?: "Rocket $focus"
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -483,9 +492,30 @@ private fun BaseStationStrip(bs: FleetDevice<DeviceSession>, focus: Int?) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                // Its section has no header to say it while it is alone.
+                val records by knownDevices.devices.collectAsState()
+                HeardBoardRocketLine(
+                    KnownDeviceStore.rocketIn(records, identity.networkId, focus, unitName), rockets,
+                )
             }
         }
     }
+}
+
+/**
+ * The rocket that a board heard through a base station flies in, as this phone
+ * has it: the board's name is all that the radio carries.  [board]: its record
+ * in My Devices, null when it is not one board's for sure.  iOS twin:
+ * `HeardBoardRocketLine`.
+ */
+@Composable
+private fun HeardBoardRocketLine(board: KnownDevice?, rockets: RocketProfileStore?) {
+    if (board == null || rockets == null) return
+    Text(
+        BoardText.currentRocket(rememberRocketOfBoard(rockets, board.unitID)?.name),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 // ── Sections ──────────────────────────────────────────────────────────────
@@ -503,7 +533,8 @@ private fun DeviceSection(
     collapsible: Boolean,
     showHeaderWhenSolo: (nowMs: Long) -> Boolean,
     deviceContent: @Composable (FleetDevice<DeviceSession>, DashboardSection?) -> Unit,
-    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore,
+    knownDevices: KnownDeviceStore,
+    rockets: RocketProfileStore?,
     speaks: Boolean,
 ) {
     var collapsed by remember { mutableStateOf(false) }
@@ -520,8 +551,8 @@ private fun DeviceSection(
             collapsible = collapsible,
             collapsed = isCollapsed,
             onToggle = { collapsed = !collapsed },
-            identityLine = record?.let { FirmwareStamp.identityLine(it) },
-            bluetoothSeenMs = record?.lastSeenEpochMillis,
+            record = record,
+            rockets = rockets,
             speaks = speaks,
         )
     }
@@ -537,9 +568,10 @@ private fun DeviceSection(
 }
 
 /**
- * Header above a rocket's cards (iOS `RocketSectionHeader`): name, transport
- * and age, the red shared-ID line, Follow on a relayed rocket the base
- * station is not following, and the collapse chevron.
+ * Header above a rocket's cards (iOS `RocketSectionHeader`): name, the rocket
+ * a relayed one's board flies in, transport and age, the red shared-ID line,
+ * Follow on a relayed rocket the base station is not following, and the
+ * collapse chevron.
  */
 @Composable
 private fun RocketSectionHeader(
@@ -549,10 +581,12 @@ private fun RocketSectionHeader(
     collapsed: Boolean,
     onToggle: () -> Unit,
     onFollow: (() -> Unit)? = null,
-    /** Board + firmware from the registry (relayed rockets, #1676 item 5). */
-    identityLine: String? = null,
-    /** When the rocket last reported over Bluetooth (its registry record), for the lost line. */
-    bluetoothSeenMs: Long? = null,
+    /**
+     * A relayed rocket's record in My Devices: what its board is, and when it
+     * last reported over Bluetooth.  Null for a direct link.
+     */
+    record: KnownDevice?,
+    rockets: RocketProfileStore?,
     /** The voice callouts follow this rocket. */
     speaks: Boolean = false,
 ) {
@@ -582,12 +616,13 @@ private fun RocketSectionHeader(
                     )
                 }
             }
+            HeardBoardRocketLine(record, rockets)
             Text(
-                FleetDashboard.sourceLine(subject, nowMs, bluetoothSeenMs),
+                FleetDashboard.sourceLine(subject, nowMs, record?.lastSeenEpochMillis),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            identityLine?.let {
+            record?.let { FirmwareStamp.identityLine(it) }?.let {
                 Text(
                     it,
                     style = MaterialTheme.typography.labelSmall,
@@ -725,6 +760,7 @@ private fun RelayRocketSection(
     collapsible: Boolean,
     followTarget: FleetDevice<DeviceSession>?,
     fleet: FleetManager<DeviceSession>,
+    rockets: RocketProfileStore?,
     phoneLocation: PhoneLocationManager?,
     speaks: Boolean,
 ) {
@@ -744,8 +780,8 @@ private fun RelayRocketSection(
         collapsed = isCollapsed,
         onToggle = { collapsed = !collapsed },
         onFollow = followTarget?.let { bs -> { bs.session.setFocusRocket(section.remote.rocketId) } },
-        identityLine = record?.let { FirmwareStamp.identityLine(it) },
-        bluetoothSeenMs = record?.lastSeenEpochMillis,
+        record = record,
+        rockets = rockets,
         speaks = speaks,
     )
     if (isCollapsed) {
