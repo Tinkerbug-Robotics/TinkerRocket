@@ -7,29 +7,27 @@
 This supersedes the conclusions in `README.md` and `STATUS.md` in this
 directory.  Those are kept as the record of the earlier audit.
 
-> **Being updated (2026-12-24).**  The numbers below are from before the
-> whole-vehicle CFD control force, the as-flown airframe and the corrected
-> accelerometer offset went in (the flight's apogee is 125.9 m, not 127.2 m).
-> `calibration.json` and `cfd_full_stack.json` are interim until the CFD runs
-> finish.
-
 ## Result
 
 With the controller on, the simulated flight follows the real one from rail
-exit to the end of steering.
+exit to the end of steering.  The simulated vehicle is the one that flew (the
+CAD full stack), its control force is the full-body CFD's with nothing scaled,
+and the wind the match needs is the wind the flight measured under its
+parachute.
 
-| | Flight | Closed-loop simulation | Before |
-|---|---|---|---|
-| Largest distance from the pad axis, 0.3-4 s | 2.31 m | 2.30 m | 30.8 m |
-| Largest tilt, 0.3-4 s | 27.3° | 26.3° | 70° (latched off at 3.46 s) |
-| Tilt RMS difference, east / north | | 1.5° / 3.3° | 16.8° total |
-| Position RMS difference, east / north | | 0.31 m / 0.28 m | |
-| Apogee | 127.2 m | 126.7 m | |
-| Steering active | 0.41-4.01 s | 0.43-3.93 s | 0.35-3.46 s |
+| | Flight | Closed-loop simulation (median and spread, 8 sensor seeds) |
+|---|---|---|
+| Apogee | 125.9 m at 5.42 s | 125.3 m (124.9-125.9) at 5.44 s |
+| Top speed | 47.5 m/s | 47.5 m/s (47.4-47.6) |
+| Largest distance from the pad axis, 0.3-4 s | 2.31 m | 2.10 m (1.98-2.21) |
+| Largest tilt, 0.3-4 s | 27.3° | 28.0° (26.3-29.9) |
+| Steering active | 0.41-4.01 s | 0.43-3.89 s |
 
-Over eight sensor seeds the largest offset is 2.25-2.43 m and the largest tilt
-25.9-29.0°.  The open-loop replay of the logged fin commands matches to 1.4° /
-2.8° in tilt and 0.21 m / 0.37 m in position.
+| RMS difference from the flight, 0.3-4 s | Closed loop (median) | Open-loop replay |
+|---|---|---|
+| Tilt toward east / north | 1.3° / 3.3° | 1.1° / 2.8° |
+| Position east / north / up | 0.26 / 0.43 / 0.31 m | 0.24 / 0.37 / 0.14 m |
+| Velocity east / north / up | 0.32 / 0.49 / 0.16 m/s | 0.31 / 0.33 / 0.09 m/s |
 
 ![Flight against the closed-loop simulation and the open-loop replay](dec6_flight_match.png)
 
@@ -41,6 +39,80 @@ python3 scripts/run_gtv_blue_20261206.py --plot dec6.png
 
 Details of the scenario are in
 `tinkerrocket-sim/scenarios/gtv_blue_f67_20261206/README.md`.
+
+## How much of the match is prediction
+
+The match is not a blind prediction.  Some inputs were measured or computed
+independently of the trajectory, and some were fitted to it:
+
+| Input | Where it comes from |
+|---|---|
+| Airframe shape, lengths, fin planform | CAD full stack |
+| Control force of a tab, and where it acts | full-body CFD, held at 1.0 × |
+| Normal force and centre of pressure | Barrowman on the CAD shape; the fit moves them by 4 % and 0 mm |
+| Thrust | boost accelerometer × estimated mass; 61.8 N·s against 62.0 for a catalog F67W |
+| Mass, CG, inertia | **estimated**: CAD volumes with OpenRocket part masses.  Nothing was weighed and the vehicle did not survive |
+| Wind | fitted; checked against the parachute drift |
+| Pitch/yaw damping | **fitted**, 2.3 × Barrowman |
+| Drag | **fitted** to the coast accelerometer, 0.45 × the component build-up |
+| Thrust line offset | **fitted**, 1.7 / 2.9 mm |
+
+Taking the fitted parts away one at a time (closed loop, default seed):
+
+| | Apogee | Largest offset | Tilt RMS east / north |
+|---|---|---|---|
+| Flight | 125.9 m | 2.31 m | |
+| As calibrated | 125.5 m | 2.03 m | 1.3° / 3.3° |
+| Damping at 1.0 × | 122.6 m | 2.56 m | 1.4° / 4.8° |
+| No thrust offset | 124.5 m | 2.95 m | 1.1° / 2.9° |
+| Parachute wind instead of the fitted wind | 125.2 m | 2.26 m | 2.2° / 4.4° |
+| All three, and Barrowman uncorrected | 120.8 m | 3.99 m | 3.5° / 5.2° |
+
+The last row is what the simulator would have said with only drag and thrust
+taken from the flight: the right behaviour, 4 % low in apogee and 1.7 m more
+offset.  That is the better guide to what it can predict for a new vehicle.
+
+## The control force
+
+A deflected tab is a flap.  Most of the force it makes is on the fin ahead of
+it, not on the tab itself: 0.31 N per degree on the tab surface, **0.98 N per
+degree on the whole vehicle** (95 m/s, one tab).  The vehicle profile carried a
+tab-surface value (0.46 N per degree), under half of the real one.
+
+The flight can tell the two apart.  Attitude alone trades control force against
+wind, but the wind was measured: the GNSS velocity under the parachute, 7 to
+12 s after the ascent passed the same heights.  Refitting everything else with
+the control force held at different values:
+
+| Control force | East wind needed at 20 / 40 / 62 m | Fit cost |
+|---|---|---|
+| **Measured under the parachute** | **7.1 / 7.7 / 7.4 m/s** | |
+| CFD, whole vehicle (used) | 7.2 / 7.5 / 7.3 m/s | 3207 |
+| Old tab-surface value, 0.46 × | 4.7 / 5.0 / 5.5 m/s | 3607 |
+| Left free: goes to 1.66 × | 10.2 / 10.3 / 9.1 m/s | 3083 |
+
+The parachute wind was not given to these fits.
+
+### The CFD runs
+
+Full stack at 95 m/s and zero angle of attack, one tab at 0° and at +10°
+(OpenFOAM simpleFoam, k-omega SST).  As first left, both had stopped early (134
+and 174 of 300 iterations) with the forces still moving, and the 0° run's
+turbulence field had diverged (omega above 1e32), so its forces were not
+usable.  The +10° run was resumed to 800 iterations; the 0° run was repeated
+from the start with limited diffusion schemes and its turbulence field stayed
+bounded.  The original case folders were not changed.
+
+The numbers here average the last 200 iterations of each (0° at 400, +10° at
+800).  Over any window tried the control force is 0.98-1.00 N per degree.  The
+0° run is still going to 800, and the +10° run is being continued with the 0°
+run's schemes to check that the scheme change does not matter.
+
+What the CFD does not cover: there are no angle-of-attack cases, so normal
+force, centre of pressure and damping are still Barrowman's.  Its drag is not
+used either.  It gives a zero-deflection axial coefficient of 0.60 where the
+coast accelerometer gives about 0.35, and 4.8e-4 per deg² for a deflected tab
+where the flight gives 2.9e-4.
 
 ## What was wrong
 
@@ -74,23 +146,18 @@ force and the moment have to come from one tail force: pushing the tail left
 turns the nose right.  Pitch was already consistent.  Fixed, with a test
 (`tests/test_fin_forces.py`).
 
-The term matters: on this vehicle the fin arm is about 1.8 static margins, so
-the net sideways force per degree of tab is roughly 0.8 of the tab force with
-the right sign and 2.8 with the wrong one.  The flight agrees with the fix.
-Refitting the same flight with the old sign fits worse (cost 4490 against 3650)
-and only by asking for 0.34 × the CFD control authority and a 4-5 m/s wind at
-10-30 m, where the parachute drift shows 7.5 m/s.  With the fix the fit lands on
-1.17 × CFD and 7.6-7.7 m/s.
+The flight agrees with the fix.  Refitting it with the old sign (done with the
+earlier airframe and control force) fitted worse and needed a 4-5 m/s wind at
+10-30 m, where the parachute drift shows over 7 m/s.
 
 This fix is in the shared physics, so it reaches every vehicle.  One existing
-regression is tuned to the old force and now fails:
+regression was tuned to the old force,
 `tests/test_scenarios.py::test_scenario_a3_station_keep_offset_target`
 (RollyPolly III steering to an aim point 15 m off the pad).  With a consistent
-tail force that vehicle has about half the yaw authority the test assumed, and
-it ends 17.6 m from the aim point instead of under 7.5 m.  The test is left as
-written; it needs re-baselining for the corrected plant.
+tail force that vehicle has about half the yaw authority the test assumed; the
+test has been re-baselined for the corrected plant.
 
-### 3. The wind was from the east, 7.5-9 m/s
+### 3. The wind was from the east, 7-8.5 m/s
 
 The earlier work used no wind or 4 m/s from the west.  The rocket leaned east
 because it weathercocked into an east wind, not because it was blown east:
@@ -98,10 +165,10 @@ because it weathercocked into an east wind, not because it was blown east:
 - under parachute it drifted west at 6-10 m/s;
 - in the coast the tilt follows atan(wind / climb rate) for an east wind of
   that size;
-- fitted to the ascent alone, the wind comes out at 7.6-9.1 m/s from 80-93°
+- fitted to the ascent alone, the wind comes out at 6.9-8.5 m/s from 80-99°
   between 10 and 125 m.
 
-In calm air the same simulated flight tilts 5°, not 27°.
+In calm air the same simulated flight tilts 6°, not 27°.
 
 ### 4. No rail, and a nominal launch attitude
 
@@ -124,62 +191,81 @@ The origin is now taken at launch and the scenario gives the EKF 5 s on the pad.
 Also, the simulated accelerometer did not feel the control-fin force while
 flight stabilization was steering; it does now.
 
-### 6. Thrust and drag
+### 6. The wrong airframe
 
-The catalog F67W curve takes the simulated rocket to 147 m; the flight reached
-127 m.  The component drag build-up gives Cd 0.82, the coast accelerometer
-0.26-0.46.  The scenario now rebuilds the thrust from the boost's axial
-accelerometer and scales drag to the coast (0.31).
+The vehicle profile is an OpenRocket model 0.835 m long.  The vehicle that flew
+is 1.1465 m: a 0.60 m body tube and a 0.25 m nose on the same fin can.  The CFD
+was meshed from that CAD, and the launch video scaled by the flight log gives
+1.07-1.20 m.  The longer vehicle has twice the pitch inertia, nearly twice the
+static margin and 1.6 times the control arm:
 
-For height the reference is the accelerometer integrated through the EKF
-attitude.  It reaches 127.2 m, the barometer 128.5 m, and it tracks the raw
-GNSS Doppler; the flight EKF's own climb rate sits up to 2 m/s high in mid
-coast and its apogee about 3.5 m high.
-
-## Plant corrections fitted to the flight
-
-Open-loop output-error fit (`tinkerrocket-sim/scripts/fit_gtv_blue_20261206.py`)
-of the logged-command replay to attitude, body rates, horizontal velocity and
-position, and coast axial acceleration, with the wind profile estimated in the
-same fit.
-
-| Parameter | Fitted | Against |
+| | Profile (OpenRocket) | As flown (CAD, estimated masses) |
 |---|---|---|
-| Pitch/yaw tab moment and force | 1.17 × | the profile's CFD-derived `Kt`, `Kf` |
-| Normal-force slope | 0.65 × | `CNa` 16.96 |
-| Centre of pressure | +2 mm | not significant |
-| Pitch/yaw damping | 5.0 × | |
-| Axial drag | 0.31 × | component build-up |
-| Thrust line offset | 2.0 mm | body-fixed moment during the burn |
+| Length | 0.835 m | 1.1465 m |
+| Lift-off mass | 1.03 kg | 1.095 kg (1.05-1.20) |
+| CG from the nose tip, lift-off | 0.555 m | 0.717 m |
+| Pitch inertia, lift-off | 0.054 kg m² | 0.115 kg m² (0.109-0.137) |
+| Barrowman CNα / CP | 16.96 / 0.680 m | 17.34 / 0.949 m |
+| Static margin, burnout | 2.0 calibres | 3.6 calibres |
+| Control arm | 0.22 m | 0.36 m |
 
-The uncalibrated profile with the fixes above and a rough 4-9 m/s east wind
-(`--no-calibration`) already keeps the rocket within 3.0 m and 35° of tilt, so
-the structural fixes do most of the work; the calibration closes the rest.  These are one flight's
-numbers and the wind shares the fit with normal force and damping, so they are
-kept in the scenario's `calibration.json` and the vehicle profile is unchanged.
-The earlier search over control authority down to 0.2 × was compensating for
-the yaw-force sign: with that sign the flight does ask for about a third of the
-CFD authority.  With it corrected, the flight supports authority slightly above
-the CFD value.
+With the profile's airframe the same fit needs the normal force cut to 0.81 ×,
+the centre of pressure moved 22 mm and 0.8-1.7 m/s more wind than was measured.
+
+The scenario builds this vehicle from `airframe_asflown.json`.  The profile
+keeps its OpenRocket model, with a warning.
+
+### 7. Thrust, drag and the height reference
+
+The catalog F67W curve and the component drag build-up do not reproduce this
+flight's climb.  The scenario rebuilds the thrust from the boost's axial
+accelerometer, takes drag from the coast (0.45 × the build-up, plus a drag term
+for deflected tabs), and has no drag from angle of attack.
+
+The height reference is the accelerometer integrated through the EKF attitude.
+Its axial offset is -0.03 ± 0.03 m/s² from the raw GNSS Doppler, and the
+accelerometer reads gravity on the pad to 0.01.  An earlier version of this
+note used -0.12, which put the apogee 1.4 m too high (127.2 m) and hid a sixth
+of the drag; the pad and the GNSS both rule it out.  The barometer cannot settle
+the last metre or two, because the air temperature was not recorded: it gives
+126 m for 5 °C air and 130 m for 15 °C.
+
+## Still open
+
+- **The first north swing after rail exit** (+9° at 0.5 s, -11° at 0.75 s) is
+  only partly reproduced, and it is most of the north tilt error.  It starts at
+  0.29 s, before steering does, so the controller did not cause it.  The likely
+  cause is a gust near the ground: freeing the wind at 2 m gives about 6 m/s
+  from the north-east there and cuts the fit cost from 3207 to about 2500, while
+  a kick at rail exit does much less.  It is not in the calibration, because
+  nothing measured the wind at that height and it does not improve the
+  closed-loop match (apogee falls 5 m low).  Reproduce with
+  `fit_gtv_blue_20261206.py --free-ground-wind --dry-run`.
+- With that gust allowed, the flight no longer asks for more control force than
+  the CFD: 0.80 ± 0.04 × instead of 1.66 ×.
+- **Damping at 2.3 ×** has no independent support.  Inertia errors, unmodelled
+  servo behaviour and the missing gust could all hide in it.
+- **The north wind** disagrees with the parachute drift: about 1 m/s toward the
+  south against 1-2 m/s toward the north.
+- Masses are estimates.  Over the plausible range the normal-force factor moves
+  between about 0.87 and 1.22 and the wind by about 1 m/s (trial fits made before
+  the final CFD numbers).
+- The flight's tilt-latch limits were not logged; 45° is assumed.
+- One flight.  Another guided flight, of a vehicle that has been weighed and
+  balanced, is the real test.
+
+## For the next vehicle
+
+What would have removed most of the uncertainty here: lift-off mass and CG
+measured on the day, pitch inertia from a swing test, air temperature and
+surface wind at the pad, and CFD cases at a few degrees angle of attack.
 
 ## What the flight says about the controller
 
-- With the fins neutral the simulated rocket ends 10.2 m from the pad axis by
+- With the fins neutral the simulated rocket ends 11.3 m from the pad axis by
   4 s; steering held it to 2.3 m.  The station-keep law was working against an
   8 m/s crosswind.
 - The 27° of tilt was not a control problem.  It is the angle a stable rocket
   takes in that wind as it slows, and the controller cannot remove it with the
   authority it has.
 - Steering ended at 4.0 s on the 15 m/s speed gate, not on a tilt latch.
-
-## Still open
-
-- The first north swing after rail exit (+9° at 0.5 s, -11° at 0.8 s) is about
-  half reproduced.  Candidates: rail tip-off, a gust at rail exit, thrust
-  misalignment larger than the fitted offset.
-- The flight's tilt-latch limits were not logged; 45° is assumed.
-- Lift-off mass is the profile's 1.03 kg.  The as-flown impulse comes out at
-  57.9 N·s against the catalog's 62.0; a heavier rocket with a nominal motor
-  fits the accelerometer equally well.
-- One flight.  The corrections should be checked against another guided flight
-  before they go into the vehicle profile.

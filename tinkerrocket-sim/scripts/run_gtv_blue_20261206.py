@@ -138,7 +138,7 @@ def main() -> int:
                     help="extra factor on pitch/yaw control moment and force, on top of the calibration")
     ap.add_argument("--thrust", choices=("asflown", "catalog"), default="asflown")
     ap.add_argument("--no-calibration", action="store_true",
-                    help="use the uncalibrated vehicle profile (and a rough east wind)")
+                    help="fly the as-flown vehicle with no fitted corrections (and a rough east wind)")
     ap.add_argument("--no-control", action="store_true", help="closed loop with the fins held neutral")
     ap.add_argument("--duration", type=float, default=sc.DEFAULT_DURATION_S)
     ap.add_argument("--seed", type=int, default=sc.SENSOR_SEED)

@@ -9,7 +9,7 @@
 > see [FLIGHT_MATCH.md](FLIGHT_MATCH.md).  Three conclusions on this page were
 > wrong and should not be reused: the yaw channel did not need negating (the
 > simulator's body axes are forward-left-up, so only its yaw *reads* inverted),
-> the wind was 7.5-9 m/s from the **east**, not from the west, and the
+> the wind was 7-8.5 m/s from the **east**, not from the west, and the
 > closed-loop "failure" at 3.46 s came from that yaw flip.  The rest of this
 > page is the record of the earlier audit.
 

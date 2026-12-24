@@ -4,12 +4,6 @@ The 2026-12-06 CENJARS flight of the 67 mm GTV Blue on an F67W, set up so the
 simulator flies it as it was flown and can be compared with the log sample by
 sample.  It needs no files outside this repository.
 
-> **Being updated (2026-12-24).**  The numbers below are from before the
-> whole-vehicle CFD control force, the as-flown airframe and the corrected
-> accelerometer offset went in (the flight's apogee is 125.9 m, not 127.2 m).
-> `calibration.json` and `cfd_full_stack.json` are interim until the CFD runs
-> finish.
-
 The simulator C++ extensions must be built first, from the repository root:
 
 ```bash
@@ -50,7 +44,7 @@ python3 scripts/run_gtv_blue_20261206.py --no-control         # fins neutral
 python3 scripts/run_gtv_blue_20261206.py --wind-speed 4 --wind-from-deg 270
 python3 scripts/run_gtv_blue_20261206.py --plant-control-scale 0.5
 python3 scripts/run_gtv_blue_20261206.py --thrust catalog     # catalog F67W curve
-python3 scripts/run_gtv_blue_20261206.py --no-calibration     # raw profile, rough east wind
+python3 scripts/run_gtv_blue_20261206.py --no-calibration     # as-flown vehicle uncorrected, rough east wind
 python3 scripts/run_gtv_blue_20261206.py --seed 7             # other sensor noise
 
 # full simulator log, comparison frames and summary.json
@@ -63,54 +57,53 @@ force on top of the calibration; roll authority is unchanged.
 
 ## Result
 
-Default run (seed 20261206); the spread is over eight sensor seeds.
+Median and spread over eight sensor seeds.
 
-| | Flight | Closed loop | Seed spread |
-|---|---|---|---|
-| Largest distance from the pad axis, 0.3-4 s | 2.31 m | 2.30 m | 2.25-2.43 m |
-| Largest tilt, 0.3-4 s | 27.3° | 26.3° | 25.9-29.0° |
-| Apogee | 127.2 m at 5.47 s | 126.7 m at 5.48 s | 126.1-126.8 m |
-| Top speed | 47.6 m/s | 47.5 m/s | |
-| Steering active | 0.41-4.01 s | 0.43-3.93 s | |
-
-| RMS difference from the flight, 0.3-4 s | Closed loop | Open-loop replay |
+| | Flight | Closed loop |
 |---|---|---|
-| Tilt toward east | 1.5° | 1.4° |
-| Tilt toward north | 3.3° | 2.8° |
-| East position | 0.31 m | 0.21 m |
-| North position | 0.28 m | 0.37 m |
-| East velocity | 0.32 m/s | 0.26 m/s |
-| North velocity | 0.39 m/s | 0.32 m/s |
-| Height | 0.36 m | 0.33 m |
+| Apogee | 125.9 m at 5.42 s | 125.3 m (124.9-125.9) at 5.44 s |
+| Top speed | 47.5 m/s | 47.5 m/s (47.4-47.6) |
+| Largest distance from the pad axis, 0.3-4 s | 2.31 m | 2.10 m (1.98-2.21) |
+| Largest tilt, 0.3-4 s | 27.3° | 28.0° (26.3-29.9) |
+| Steering active | 0.41-4.01 s | 0.43-3.89 s |
 
-For scale, the same closed loop with the fins held neutral drifts 10.2 m from
-the pad axis, and in calm air it tilts 5° instead of 27°: the tilt history of
-this flight is the east wind, and the controller held the rocket within about
-2 m against it.
+| RMS difference from the flight, 0.3-4 s | Closed loop (median) | Open-loop replay |
+|---|---|---|
+| Tilt toward east / north | 1.3° / 3.3° | 1.1° / 2.8° |
+| Position east / north / up | 0.26 / 0.43 / 0.31 m | 0.24 / 0.37 / 0.14 m |
+| Velocity east / north / up | 0.32 / 0.49 / 0.16 m/s | 0.31 / 0.33 / 0.09 m/s |
+
+For scale, the same closed loop with the fins held neutral drifts 11.3 m from
+the pad axis, and in calm air it tilts 6° instead of 27°.
 
 Known differences:
 
-- The first north swing after rail exit (+9° at 0.5 s, -11° at 0.8 s in the
-  flight) is only about half reproduced.
+- The first north swing after rail exit (+9° at 0.5 s, -11° at 0.75 s in the
+  flight) is only partly reproduced; a gust near the ground is the likely cause.
 - The north channel is sub-metre and the north wind component is weakly
   determined, so north position differs in shape late in the climb.
-- The simulated steering stops 0.08 s early (speed gate).
+- The simulated steering stops 0.1 s early (speed gate).
 
 ## What the scenario sets
 
-- **Vehicle:** `vehicles/67mm-guidance-testbed.json`, motor F67W, with the
-  corrections in `calibration.json` (below).  Control signs are the profile's:
-  no yaw flip.
+- **Vehicle:** the airframe that flew, from `airframe_asflown.json`: the CAD full
+  stack, 1.1465 m long, with **estimated** masses (1.095 kg at lift-off; nothing
+  was weighed).  It replaces the geometry, mass, inertia and Barrowman
+  aerodynamics of `vehicles/67mm-guidance-testbed.json`, whose OpenRocket model
+  is 0.835 m long.  Motor F67W.
+- **Control:** the full-body CFD's force on the whole vehicle per tab, 0.98 N per
+  degree at 95 m/s, from the profile (`cfd_full_stack.json` is the source).  It
+  acts 1.07 m from the nose tip, 0.36 m behind the CG.  Control signs are the
+  profile's: no yaw flip.
 - **Pad and rail:** the logged pad attitude (86.5° elevation, leaning north) and
   a 2.0 m rail.  On the rail the rocket only moves along it; in the flight the
   first lateral rate appears 2.0 m and 0.29 s after first motion, at 15.5 m/s.
 - **Thrust:** rebuilt from the boost's axial accelerometer
   (`thrust_asflown.csv`), so the simulated boost has the flown axial
-  acceleration.  Burn 0.88 s, 57.9 N·s at the profile's 1.03 kg lift-off mass
-  (catalog 62.0 N·s; the catalog curve reaches 147 m).
-- **Wind:** a height profile from the east, 5.5 m/s at 2 m rising to 7.6-9.1 m/s
-  between 10 and 125 m, from 80-93°.  It is fitted to the ascent and agrees
-  with the drift under parachute (6-10 m/s toward the west).
+  acceleration.  Burn 0.88 s, 61.8 N·s (catalog 62.0).
+- **Wind:** a height profile from the east, 5 m/s at 2 m and 6.9-8.5 m/s between
+  10 and 125 m, from 80-99°.  It is fitted to the ascent; its east component
+  agrees with the drift under parachute to 0.3 m/s.
 - **Controller, as flown:** station-keep about the launch point, `kp_pos` 0.8,
   `kd_vel` 1.5, 4 deg per m/s², per-fin limit 15°, steering from 25 m/s after a
   250 ms delay until speed falls below 15 m/s; roll rate PID kp 0.02 / ki 0.002.
@@ -127,16 +120,31 @@ horizontal velocity and position, and coast axial acceleration.
 
 | Parameter | Value | Meaning |
 |---|---|---|
-| `control_scale` | 1.17 | pitch/yaw tab moment and force, against the profile's CFD-derived values |
-| `cna_scale` | 0.65 | normal-force slope |
-| `cp_shift_m` | +0.002 | centre of pressure (no significant change) |
-| `damp_scale` | 5.0 | pitch/yaw aerodynamic damping |
-| `cd_scale` | 0.31 | axial drag against the component build-up (flight Cd about 0.26-0.46, model 0.82) |
-| `thrust_offset_y/z_mm` | -0.44 / +1.96 | thrust line off the CG, body FRD |
+| `airframe` | `asflown` | `profile` flies the OpenRocket model instead |
+| `control_scale`, `control_arm_scale` | 1.0, held | pitch/yaw control force and its arm, against the CFD |
+| `induced_drag_scale` | 0, held | drag from angle of attack |
+| `cna_scale` | 1.04 ± 0.02 | normal-force slope, against Barrowman |
+| `cp_shift_m` | 0.000 ± 0.002 | centre of pressure |
+| `damp_scale` | 2.3 ± 0.1 | pitch/yaw aerodynamic damping, against Barrowman |
+| `cd_scale` | 0.445 ± 0.008 | axial drag, against the component build-up |
+| `tab_drag_per_deg2` | 2.9e-4 | axial coefficient added per tab per degree² |
+| `thrust_offset_y/z_mm` | +1.7 / +2.9 | thrust line off the CG, body FRD |
 
-These are one flight's numbers with the wind estimated in the same fit, so
-wind, normal force and damping lean on each other.  They belong to this
-scenario; the vehicle profile is unchanged.
+Control force and wind trade against each other in the attitude data, so the
+control force is held at the CFD's value and the fitted wind is compared with
+the wind measured under the parachute (`parachute_drift` in the file).  To test
+other assumptions:
+
+```bash
+python3 scripts/fit_gtv_blue_20261206.py --free control_scale --dry-run
+python3 scripts/fit_gtv_blue_20261206.py --fix control_scale=0.464 --dry-run   # old tab-surface value
+python3 scripts/fit_gtv_blue_20261206.py --airframe profile --dry-run
+python3 scripts/fit_gtv_blue_20261206.py --use-parachute-drift --dry-run       # wind as a fit channel
+python3 scripts/fit_gtv_blue_20261206.py --free-ground-wind --dry-run          # gust at rail exit
+```
+
+These are one flight's numbers.  They belong to this scenario; only the CFD
+control force is in the vehicle profile.
 
 ## Files
 
@@ -147,14 +155,21 @@ scenario; the vehicle profile is unchanged.
   (`u_m_ins`, `u_vel_ins`): the flight EKF's climb rate sits up to 2 m/s high in
   mid coast.
 - `thrust_asflown.csv` — boost axial specific force with speed and height.
+- `airframe_asflown.json` — the vehicle flown: geometry, component masses and
+  positions, mass properties and their plausible range.
+- `cfd_full_stack.json`, `cfd_full_stack_history.csv` — control force and moment
+  from the full-body CFD, and the force histories they are averaged from.
 - `calibration.json` — fitted corrections and wind profile.
 - `commands.csv`, `flight_reference.csv` — inputs of the earlier audit, kept
   for reference; the scenario no longer reads them for its runs.
 
-To rebuild the first two from the flight log, and to refit:
+To rebuild them, and to refit:
 
 ```bash
 python3 scripts/build_gtv_blue_20261206_inputs.py /path/to/flight_20261206_180657__9e28ab5c.bin
+python3 scripts/build_gtv_blue_asflown_airframe.py
+python3 scripts/build_gtv_blue_cfd_summary.py --cases-dir /path/to/cases_resume \
+    --case-0deg V95_full_0deg_fresh --update-profile
 python3 scripts/fit_gtv_blue_20261206.py          # --dry-run prints without writing
 ```
 

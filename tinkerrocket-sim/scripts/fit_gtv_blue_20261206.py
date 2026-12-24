@@ -80,6 +80,9 @@ from tinkerrocket_sim.simulation import gtv_blue_f67_20261206 as sc  # noqa: E40
 WIND_ALT_M = [10.0, 30.0, 60.0, 90.0, 125.0]
 NW = len(WIND_ALT_M)
 GROUND_ALT_M, GROUND_RATIO = 2.0, 0.72     # ln(2/0.03)/ln(10/0.03)
+# --free-ground-wind lets that node go, as a stand-in for a gust at rail exit.
+# It then trades against a thrust-line offset, which is kept to this 1-sigma.
+GROUND_TRIAL_OFFSET_SIGMA_MM = 1.0
 FIT_T0, FIT_T1, FIT_DT = 0.3, 4.0, 0.01
 # 1-sigma used to weight each channel.
 SIGMA = {
@@ -105,14 +108,15 @@ NAMES = (["control_scale", "cna_scale", "cp_shift_m", "damp_scale", "cd_scale",
           "thrust_offset_y_mm", "thrust_offset_z_mm",
           "induced_drag_scale", "tab_drag_per_deg2", "control_arm_scale"]
          + [f"wind_e_{int(h)}m" for h in WIND_ALT_M]
-         + [f"wind_n_{int(h)}m" for h in WIND_ALT_M])
+         + [f"wind_n_{int(h)}m" for h in WIND_ALT_M]
+         + ["wind_e_ground", "wind_n_ground"])      # used with --free-ground-wind only
 X0 = np.array([1.0, 1.0, 0.0, 1.0, 0.45, 0.0, 0.0, 1.0, 0.0, 1.0]
-              + [-5.0, -6.0, -7.0, -8.0, -8.5] + [0.0] * NW)
+              + [-5.0, -6.0, -7.0, -8.0, -8.5] + [0.0] * NW + [-4.0, 0.0])
 LO = np.array([0.2, 0.4, -0.10, 0.1, 0.15, -15.0, -15.0, 0.0, 0.0, 0.2]
-              + [-16.0] * NW + [-10.0] * NW)
+              + [-16.0] * NW + [-10.0] * NW + [-20.0] * 2)
 HI = np.array([4.0, 2.5, 0.15, 12.0, 1.5, 15.0, 15.0, 2.0, 2e-3, 4.0]
-              + [6.0] * NW + [10.0] * NW)
-STEP = np.array([0.02, 0.02, 0.003, 0.05, 0.01, 0.1, 0.1, 0.05, 2e-5, 0.02] + [0.1] * (2 * NW))
+              + [6.0] * NW + [10.0] * NW + [20.0] * 2)
+STEP = np.array([0.02, 0.02, 0.003, 0.05, 0.01, 0.1, 0.1, 0.05, 2e-5, 0.02] + [0.1] * (2 * NW + 2))
 
 # Held unless released with --free.
 HELD = {"control_scale": 1.0, "control_arm_scale": 1.0, "induced_drag_scale": 0.0}
@@ -120,9 +124,12 @@ HELD = {"control_scale": 1.0, "control_arm_scale": 1.0, "induced_drag_scale": 0.
 _STATES = None
 USE_DRIFT = False
 AIRFRAME = "asflown"
+FREE_GROUND = False
 
 
 def calibration_from(x: np.ndarray) -> sc.Calibration:
+    ground = (x[-2:] if FREE_GROUND
+              else GROUND_RATIO * np.array([x[NP], x[NP + NW]]))
     return sc.Calibration(
         airframe=AIRFRAME,
         control_scale=float(x[0]), cna_scale=float(x[1]), cp_shift_m=float(x[2]),
@@ -131,9 +138,8 @@ def calibration_from(x: np.ndarray) -> sc.Calibration:
         induced_drag_scale=float(x[7]), tab_drag_per_deg2=float(x[8]),
         control_arm_scale=float(x[9]),
         wind_alt_m=[GROUND_ALT_M] + list(WIND_ALT_M),
-        wind_east_mps=[GROUND_RATIO * float(x[NP])] + [float(v) for v in x[NP:NP + NW]],
-        wind_north_mps=([GROUND_RATIO * float(x[NP + NW])]
-                        + [float(v) for v in x[NP + NW:NP + 2 * NW]]),
+        wind_east_mps=[float(ground[0])] + [float(v) for v in x[NP:NP + NW]],
+        wind_north_mps=[float(ground[1])] + [float(v) for v in x[NP + NW:NP + 2 * NW]],
         source="scripts/fit_gtv_blue_20261206.py (open-loop output-error fit to the flight log)",
     )
 
@@ -145,7 +151,7 @@ def x_from(cal: sc.Calibration) -> np.ndarray:
     return np.array([cal.control_scale, cal.cna_scale, cal.cp_shift_m, cal.damp_scale,
                      cal.cd_scale, cal.thrust_offset_y_mm, cal.thrust_offset_z_mm,
                      cal.induced_drag_scale, cal.tab_drag_per_deg2, cal.control_arm_scale,
-                     *wind_e, *wind_n], dtype=float)
+                     *wind_e, *wind_n, *cal.wind_enu(GROUND_ALT_M)[:2]], dtype=float)
 
 
 def residuals(x: np.ndarray) -> np.ndarray:
@@ -171,13 +177,15 @@ def residuals(x: np.ndarray) -> np.ndarray:
             parts.append(np.array([np.interp(h, WIND_ALT_M, x[NP:NP + NW]) - east,
                                    np.interp(h, WIND_ALT_M, x[NP + NW:NP + 2 * NW]) - north])
                          / sig * weight)
+    if FREE_GROUND:
+        parts.append(x[5:7] / GROUND_TRIAL_OFFSET_SIGMA_MM * weight)
     r = np.concatenate(parts)
     return np.where(np.isfinite(r), r, 1e3)
 
 
 def _column(args):
-    global USE_DRIFT, AIRFRAME
-    x, i, r0, USE_DRIFT, AIRFRAME = args
+    global USE_DRIFT, AIRFRAME, FREE_GROUND
+    x, i, r0, USE_DRIFT, AIRFRAME, FREE_GROUND = args
     xp = x.copy()
     h = STEP[i] if xp[i] + STEP[i] <= HI[i] else -STEP[i]
     xp[i] += h
@@ -197,6 +205,9 @@ def main() -> int:
     ap.add_argument("--use-parachute-drift", action="store_true",
                     help="add the wind measured under the parachute (PARACHUTE_DRIFT) as a fit "
                          "channel; by default it is only the check printed at the end")
+    ap.add_argument("--free-ground-wind", action="store_true",
+                    help="trial: free the wind at 2 m (a gust at rail exit) and hold the thrust "
+                         "offset near zero; needs --out or --dry-run")
     ap.add_argument("--airframe", choices=("asflown", "profile"), default="asflown",
                     help="fit the estimate of the vehicle flown (default) or the vehicle "
                          "profile's shorter OpenRocket model")
@@ -205,7 +216,10 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=None,
                     help="write the calibration here instead of the scenario's calibration.json")
     args = ap.parse_args()
-    global USE_DRIFT, AIRFRAME
+    if args.free_ground_wind and not (args.dry_run or args.out):
+        ap.error("--free-ground-wind is a trial: give --out or --dry-run")
+    global USE_DRIFT, AIRFRAME, FREE_GROUND
+    FREE_GROUND = args.free_ground_wind
     USE_DRIFT = args.use_parachute_drift
     AIRFRAME = args.airframe
 
@@ -225,7 +239,8 @@ def main() -> int:
     fixed = {NAMES.index(name): value for name, value in held.items()}
     for i, v in fixed.items():
         x_full[i] = v
-    free = np.array([i for i in range(len(X0)) if i not in fixed])
+    unused = () if FREE_GROUND else (len(X0) - 2, len(X0) - 1)
+    free = np.array([i for i in range(len(X0)) if i not in fixed and i not in unused])
 
     def full(xf):
         x = x_full.copy()
@@ -240,7 +255,7 @@ def main() -> int:
     def jac(xf):
         x = full(xf)
         r0 = residuals(x)
-        jobs = [(x, int(i), r0, USE_DRIFT, AIRFRAME) for i in free]
+        jobs = [(x, int(i), r0, USE_DRIFT, AIRFRAME, FREE_GROUND) for i in free]
         cols = pool.map(_column, jobs) if pool else [_column(j) for j in jobs]
         return np.column_stack(cols)
 
@@ -261,6 +276,8 @@ def main() -> int:
     sd[free] = np.sqrt(np.clip(np.diag(cov), 0.0, None))
     print(f"\nfinal cost {sol.cost:.1f}  ({sol.message})")
     for i, (name, v, s, lo, hi) in enumerate(zip(NAMES, x, sd, LO, HI)):
+        if i in unused:
+            continue
         flag = "  (held)" if i in fixed else (
             "  <-- at bound" if (v - lo < 1e-6 or hi - v < 1e-6) else "")
         print(f"  {name:16s} {v:9.4f} +/- {s:.4f}{flag}")
@@ -286,7 +303,8 @@ def main() -> int:
             fit_window_s=[FIT_T0, FIT_T1],
             fit_cost=round(float(sol.cost), 1),
             open_loop_rms={k: round(v, 4) for k, v in cmp_.items() if k.endswith("_rms") and "cmd" not in k},
-            one_sigma={n: round(float(s), 4) for i, (n, s) in enumerate(zip(NAMES, sd)) if i not in fixed},
+            one_sigma={n: round(float(s), 4) for i, (n, s) in enumerate(zip(NAMES, sd))
+                       if i not in fixed and i not in unused},
         )
         if fixed:
             extra["held"] = {NAMES[i]: v for i, v in fixed.items()}
