@@ -190,8 +190,8 @@ public object FleetDashboard {
     public fun duplicateIdWarning(subject: RocketSubject, nowMs: Long): String? {
         val key = subject.key ?: return null
         if (subject.relays.none { it.remote.duplicateIdSuspected(nowMs) }) return null
-        return "Two rockets may be using rocket ID ${key.rocketId}, so pyro testing is blocked " +
-            "and the checklist's auto steps are paused. Give one a different ID in My Devices."
+        return "Two rockets may be using rocket ID ${key.rocketId}, so pyro testing is blocked. " +
+            "Give one a different ID in My Devices."
     }
 
     /**

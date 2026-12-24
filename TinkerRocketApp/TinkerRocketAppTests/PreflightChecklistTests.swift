@@ -322,10 +322,10 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertEqual(PreflightChecklist.autoStatus(
             .gnssFix, in: try ctx(#""nsat":9,"lat":0,"lon":0"#)), .pending("No fix (9 sats)"))
 
-        // The count did not fit, or with enough satellites the position did
-        // not, or half of it: nothing yet.
+        // The count did not fit, or with enough satellites (4 is enough)
+        // the position did not, or half of it: nothing yet.
         let wait = PreflightAutoStatus.waiting("Waiting for telemetry")
-        for keys in [#""lat":38,"lon":-77"#, #""nsat":9"#, #""nsat":9,"lat":38"#,
+        for keys in [#""lat":38,"lon":-77"#, #""nsat":9"#, #""nsat":4"#, #""nsat":9,"lat":38"#,
                      #""nsat":9,"lon":-77"#, #""fs":64"#] {
             let cut = try ctx(keys)
             XCTAssertEqual(PreflightChecklist.autoStatus(.gnssFix, in: cut), wait, keys)
@@ -940,7 +940,7 @@ final class PreflightChecklistTests: XCTestCase {
     /// and "LoRa region set" read good with no frame in hand.  Written down
     /// then, the LANDED frame that follows would freeze the new run.  A tick
     /// is written only with a live frame that is no flight.
-    func testAResetRunIsNotFrozenByStepsReadFromTheSettings() {
+    func testAResetRunIsNotFrozenByStepsReadFromTheSettings() throws {
         let sync = PreflightItem.auto(.settingsSynced)
         let region = PreflightItem.auto(.loraRegion)
         let items = [sync, region]
@@ -980,20 +980,35 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertEqual(PreflightChecklist.observe(items: items, config: nil, ctx: off),
                        PreflightObservation(verified: [sync.id, region.id]))
 
-        // A tick comes off under the same rule: a send that fails while no
-        // frame is in hand shows at once, and is written with the next frame.
+        // A live frame that is no pad writes nothing either: a flight state
+        // that cannot say whether it is simulated, a frame cut short without
+        // its state, and a power-off frame gone stale.
+        func direct(_ keys: String) throws -> PreflightAutoContext { look(try wire(keys)) }
+        let unsure = try direct(#""st":"LANDED","tr":1"#)
+        XCTAssertFalse(PreflightChecklist.showsFlight(unsure))
+        var staleOff = look(flightCtx(state: "OFF"))
+        staleOff.telemetry.data_status = .stale
+        for ctx in [unsure, try direct(#""fs":64,"tr":1"#), staleOff] {
+            XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: ctx), .satisfied)
+            XCTAssertTrue(PreflightChecklist.observe(items: items, config: nil, ctx: ctx).isEmpty)
+        }
+
+        // A tick comes off at once, frame or no frame: it can only happen to
+        // a tick the run holds, and a failed send that waited for a frame was
+        // lost when the link dropped first.
         let held = runConfig(verified: [sync])
         var failedGap = gap
         failedGap.syncState = .failed("no answer")
         guard case .pending(let why)? = PreflightChecklist.autoStatus(.settingsSynced, in: failedGap)
         else { return XCTFail("a failed send is not met") }
-        XCTAssertTrue(PreflightChecklist.observe(items: [sync], config: held, ctx: failedGap).isEmpty)
+        XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: held, ctx: failedGap),
+                       PreflightObservation(lapsed: [sync.id]))
         XCTAssertEqual(PreflightChecklist.autoState(sync, in: failedGap, config: held),
                        .lapsed(wasGood: t0, reason: why))
-        var failedPad = pad
-        failedPad.syncState = .failed("no answer")
-        XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: held, ctx: failedPad),
-                       PreflightObservation(lapsed: [sync.id]))
+        // Written, it stands with the link gone.
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: PreflightAutoContext(),
+                                                    config: runConfig(lapsed: [sync])),
+                       .lapsed(wasGood: t0, reason: PreflightChecklist.notGoodWhenLastSeen))
 
         // A list whose only tick is a settings step is still flown at liftoff.
         XCTAssertEqual(PreflightChecklist.observe(items: items, config: held, ctx: landed),

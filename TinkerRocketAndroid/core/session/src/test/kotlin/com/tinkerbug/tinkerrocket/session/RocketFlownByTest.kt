@@ -129,45 +129,57 @@ class RocketFlownByTest {
     }
 
     /**
-     * Two boards in My Devices on one rocket number, flown one at a time.
-     * The name a base station relays is the last it heard for the number: for
-     * the first seconds after the swap it is still the other board's.  So the
-     * name does not pick, and the number speaks for neither rocket.
+     * Two boards in My Devices on one rocket number: the name the base
+     * station relays picks between them.  When it picks neither (neither has
+     * the name, or both do, as two boards set up with Skip) the base station
+     * names no rocket, and both checklists and the dashboard's line say why:
+     * nothing else on screen would.
      */
     @Test
-    fun aBaseStation_aRocketNumberTwoBoardsAreOn_speaksForNeither() {
+    fun aBaseStation_twoBoardsOnOneRocketNumber_areToldApartByTheRelayedName() {
         val store = store()
         val booster = store.addRocket("Booster")
         val sustainer = store.addRocket("Sustainer")
+        val other = store.addRocket("Other")
         assertNotNull(store.moveBoard("boardB", booster.id))
         assertNotNull(store.moveBoard("boardS", sustainer.id))
-        val bs = baseStation()
-        // One board on the number: it is that one.
-        assertEquals(
-            sustainer.id,
-            flownRocket(
-                bs, 1, listOf(heard(1, "Sustainer")), store,
-                registry(Triple("boardB", "Booster", 2), Triple("boardS", "Sustainer", 1)),
-            )?.rocketId,
-        )
-        val both = registry(Triple("boardB", "Booster", 1), Triple("boardS", "Sustainer", 1))
-        assertNull(flownRocket(bs, 1, listOf(heard(1, "Sustainer")), store, both))
-        assertNull(flownRocket(bs, 1, listOf(heard(1, "Booster")), store, both))
-        assertNull(flownRocket(bs, 1, listOf(heard(1, "")), store, both))
-
-        // And both checklists are told why their auto steps are not running.
-        val why = PreflightChecklist.pausedTwoBoards(1)
-        val remotes = listOf(heard(1, "Sustainer"))
-        assertEquals(why, checklistPause(booster.id, bs, 1, remotes, store, both))
-        assertEquals(why, checklistPause(sustainer.id, bs, 1, remotes, store, both))
-        // Not a rocket whose board is on another number, nor before the
-        // number is heard, nor on a board's own link.
-        val other = store.addRocket("Other")
         assertNotNull(store.moveBoard("boardO", other.id))
-        assertNull(checklistPause(other.id, bs, 1, remotes, store, both))
-        assertNull(checklistPause(booster.id, bs, 1, emptyList(), store, both))
-        assertNull(checklistPause(booster.id, bs, null, remotes, store, both))
-        assertNull(checklistPause(booster.id, board("boardB"), 1, remotes, store, both))
+        val known = registry(Triple("boardB", "Booster", 1), Triple("boardS", "Sustainer", 1))
+        val bs = baseStation()
+        val named = listOf(heard(1, "Sustainer"))
+        assertEquals(sustainer.id, flownRocket(bs, 1, named, store, known)?.rocketId)
+        assertNull(checklistPause(sustainer.id, bs, 1, named, store, known))
+        // Booster is simply not on the air: "Not connected" is the whole truth.
+        assertNull(checklistPause(booster.id, bs, 1, named, store, known))
+        assertNull(checklistCannotTell(bs, 1, named, store, known))
+
+        // A name neither board has, or none at all.
+        val why = PreflightChecklist.pausedTwoBoards(1)
+        for (name in listOf("TinkerRocket", "")) {
+            val unnamed = listOf(heard(1, name))
+            assertNull(flownRocket(bs, 1, unnamed, store, known), name)
+            assertEquals(why, checklistPause(booster.id, bs, 1, unnamed, store, known), name)
+            assertEquals(why, checklistPause(sustainer.id, bs, 1, unnamed, store, known), name)
+            assertNull(checklistPause(other.id, bs, 1, unnamed, store, known), name)
+            assertEquals(why, checklistCannotTell(bs, 1, unnamed, store, known), name)
+        }
+        // Both boards under one name.
+        val same = registry(Triple("boardB", "TinkerRocket", 1), Triple("boardS", "TinkerRocket", 1))
+        val relayed = listOf(heard(1, "TinkerRocket"))
+        assertNull(flownRocket(bs, 1, relayed, store, same))
+        assertEquals(why, checklistPause(booster.id, bs, 1, relayed, store, same))
+        assertEquals(why, checklistCannotTell(bs, 1, relayed, store, same))
+
+        // Not before the number is heard, when following nothing, on a
+        // board's own link, for the Virtual Rocket, or when neither board is
+        // in a rocket (nobody's checklist is missing a line).
+        val unnamed = listOf(heard(1, ""))
+        assertNull(checklistPause(booster.id, bs, 1, emptyList(), store, known))
+        assertNull(checklistPause(booster.id, bs, null, unnamed, store, known))
+        assertNull(checklistPause(booster.id, board("boardB"), 1, unnamed, store, known))
+        assertNull(checklistCannotTell(bs, 1, emptyList(), store, known))
+        assertNull(checklistCannotTell(bs, 1, unnamed, store, known, isVirtual = true))
+        assertNull(checklistCannotTell(bs, 1, unnamed, store(), known))
     }
 
     /** A rocket number two rockets in range seem to share: the checklist says so. */
@@ -187,6 +199,20 @@ class RocketFlownByTest {
         assertNull(
             checklistPause(alpha.id, bs, 1, remotes, store, known, focusShared = true, isVirtual = true),
         )
+        // One board on the number is no "can't tell which".
+        assertNull(checklistCannotTell(bs, 1, remotes, store, known))
+    }
+
+    /**
+     * A session sets "telemetry received" a moment before it publishes its
+     * first frame.  The frame it starts with is no rocket's, whatever the
+     * flag says: read as heard it is a live pad frame with every flag clear.
+     */
+    @Test
+    fun theFrameASessionStartsWith_isNeverHeard() {
+        val live = TelemetryData.DataStatus.LIVE
+        assertFalse(preflightFrame(TelemetryData(), true, false, null, live, 0).second)
+        assertTrue(preflightFrame(TelemetryData(state = "READY"), true, false, null, live, 0).second)
     }
 
     /**

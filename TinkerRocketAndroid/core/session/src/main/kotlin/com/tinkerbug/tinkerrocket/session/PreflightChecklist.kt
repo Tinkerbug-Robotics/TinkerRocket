@@ -650,12 +650,17 @@ public object PreflightChecklist {
      * auto steps ([checklistPause]).
      */
     public fun pausedSharedNumber(rocketId: Int): String =
-        "Auto steps are paused: two rockets may be using rocket ID $rocketId. " +
-            "Give one a different ID in My Devices."
+        "Auto steps are paused over the base station: two rockets may be using rocket ID " +
+            "$rocketId. Connect to this rocket directly, or give one a different ID in My Devices."
 
+    /**
+     * Two boards in My Devices are on the number and the name the base
+     * station relays picks neither (both have one name, or neither has it).
+     */
     public fun pausedTwoBoards(rocketId: Int): String =
-        "Auto steps are paused over the base station: two of your boards are on rocket ID " +
-            "$rocketId. Give one a different ID in My Devices, or connect to this rocket directly."
+        "The base station can\u2019t tell which of your boards on rocket ID $rocketId this is, " +
+            "so no checklist is read. Connect to the rocket directly, or give one a different " +
+            "ID or name in My Devices."
     public const val NOT_SEEN_BEFORE_LIFTOFF: String = "Not seen good before liftoff"
     public const val STILL_REPORTS_LAST_FLIGHT: String = "The rocket still reports its last flight"
 
@@ -744,17 +749,22 @@ public object PreflightChecklist {
     }
 
     /**
-     * Whether this look may write a tick to the run, or take one off: only
-     * with a live frame in hand that is the rocket's word about a pad, or
-     * that says its power is off.  The steps read from the frame wait without
-     * one anyway.  "Rocket settings confirmed" and, on a direct link, "LoRa
-     * region set" are read from the settings exchange, which answers before
-     * the first frame and whatever state the rocket is in.  Written down
-     * then, a run reset beside a landed rocket would hold a tick by the time
-     * its LANDED frame came, and that frame would freeze the new run.  They
-     * show their live answer meanwhile and are written down with the next
-     * such frame, so every tick the run holds was put there with the rocket
-     * known not to be flying.
+     * Whether this look may put a tick into the run: only with a live frame
+     * in hand that is the rocket's word about a pad, or that says its power
+     * is off.  The steps read from the frame wait without one anyway.
+     * "Rocket settings confirmed" and, on a direct link, "LoRa region set"
+     * are read from the settings exchange, which answers before the first
+     * frame and whatever state the rocket is in.  Written down then, a run
+     * reset beside a landed rocket would hold a tick by the time its LANDED
+     * frame came, and that frame would freeze the new run.  They show their
+     * live answer meanwhile and are written down with the next such frame,
+     * so every tick the run holds was put there with the rocket known not to
+     * be flying.
+     *
+     * Taking a tick off needs no such frame.  It can only happen to a tick
+     * the run already holds, so it adds no sighting of the pad, and a failed
+     * settings send that waited for a frame was lost if the link dropped
+     * first: the row went back to "Verified".
      */
     private fun mayRecord(ctx: PreflightAutoContext): Boolean {
         val t = ctx.telemetry
@@ -812,11 +822,8 @@ public object PreflightChecklist {
             when (live) {
                 is PreflightAutoStatus.Satisfied -> if (!held && recording) verified += item.id
                 is PreflightAutoStatus.Pending ->
-                    if (held) {
-                        if (recording) lapsed += item.id
-                    } else if (doesNotApply != null) {
-                        applicable += item.id
-                    }
+                    if (held) lapsed += item.id
+                    else if (doesNotApply != null) applicable += item.id
                 is PreflightAutoStatus.NotApplicable ->
                     if (!held && doesNotApply != live.reason) notApplicable[item.id] = live.reason
                 is PreflightAutoStatus.CannotCheck ->

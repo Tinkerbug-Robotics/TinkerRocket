@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.app
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -437,6 +438,68 @@ class PreflightLinkScreenTest {
         assertEquals(setOf(loggingKey), verified(alpha.id))
         shows("All 1 steps complete")
         compose.onNodeWithText(PreflightChecklist.pausedSharedNumber(1)).assertDoesNotExist()
+    }
+
+    /**
+     * While the number looks shared the dashboard's line stays, on what the
+     * run holds, and still opens the rocket's checklist: the hand ticks are
+     * there, and the reason the auto steps are paused.
+     */
+    @Test
+    fun aBaseStationToldItsRocketNumberIsShared_keepsTheDashboardLine() {
+        val baseStation = baseStationOnAlpha(
+            Radio(), """{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1,"dup":1}""",
+        )
+        val links = PreflightLinks(listOf(baseStation), known)
+        compose.setContent {
+            Column {
+                PreflightAdvisoryLine(
+                    session = baseStation, links = links, preflight = preflight, profiles = profiles,
+                    syncer = null, fleetScope = scope, onOpen = {},
+                )
+                PreflightActiveChecklistScreen(
+                    session = baseStation, links = links, preflight = preflight, profiles = profiles,
+                    syncer = null, fleetScope = scope, onBack = {},
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Preflight 0/1", substring = true).assertIsDisplayed()
+        shows(PreflightChecklist.pausedSharedNumber(1))
+        assertEquals(emptySet<String>(), verified(alpha.id))
+    }
+
+    /**
+     * Two of the person's boards on one rocket number and a relayed name that
+     * picks neither: there is no rocket to show a line for, so the slot says
+     * why.  With a name that picks, the line is that rocket's.
+     */
+    @Test
+    fun twoBoardsABaseStationCannotTellApart_sayWhyInTheDashboardSlot() {
+        known.deviceDidReportIdentity("boardB", "Bravo FC", BleDeviceType.ROCKET, 7, 1, pusher = null)
+        val radio = Radio()
+        val baseStation = baseStationOnAlpha(
+            radio, """{"rid":1,"run":"TinkerRocket","st":"READY","fs":64,"h":1}""",
+        )
+        compose.setContent {
+            PreflightAdvisoryLine(
+                session = baseStation, links = PreflightLinks(listOf(baseStation), known),
+                preflight = preflight, profiles = profiles,
+                syncer = null, fleetScope = scope, onOpen = {},
+            )
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(PreflightChecklist.pausedTwoBoards(1)).assertIsDisplayed()
+        assertEquals(0, count("Preflight"))
+        assertEquals(emptySet<String>(), verified(alpha.id))
+        assertEquals(emptySet<String>(), verified(bravo.id))
+
+        radio.send("""{"rid":1,"run":"Bravo FC","st":"READY","fs":64,"h":1}""")
+        compose.waitForIdle()
+        compose.onNodeWithText("Preflight complete", substring = true).assertIsDisplayed()
+        compose.onNodeWithText(PreflightChecklist.pausedTwoBoards(1)).assertDoesNotExist()
+        assertEquals(setOf(loggingKey), verified(bravo.id))
+        assertEquals(emptySet<String>(), verified(alpha.id))
     }
 
     // ── A frame cut short, through an older base station ─────────────────

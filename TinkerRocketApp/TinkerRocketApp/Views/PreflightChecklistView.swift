@@ -563,12 +563,18 @@ private struct PreflightChecklistBody: View {
 /// recolors the state banner (design decision 2026-08-22: sensor-health
 /// owns that).
 ///
-/// The rocket is the link's own (`RocketProfileStore.flownRocket(by:in:)`),
+/// The rocket is the link's own (`RocketProfileStore.rocketNamed(by:in:)`),
 /// never "the active rocket": that is the last board settings were bound to,
 /// and under another rocket's board, a board in no rocket, a base station
 /// following someone else or the Virtual Rocket this row used to tick and
 /// un-tick the active rocket's list with their telemetry.  Renders nothing
-/// when the link speaks for no rocket, or its rocket has no checklist.
+/// when the link names no rocket, or its rocket has no checklist.
+///
+/// A base station following a rocket number that looks shared still names
+/// its rocket here, so the line stays and the checklist opens (hand ticks,
+/// and the reason its auto steps are paused); the reading below goes through
+/// `BLEFleet.link(flying:in:)`, which reads nothing then.  When it names none
+/// because two of the person's boards cannot be told apart, the row says so.
 ///
 /// It is on screen whenever a rocket's dashboard is, so it is also what
 /// keeps the run's record of the auto steps up to date at the pad.
@@ -582,7 +588,7 @@ struct PreflightAdvisoryRow: View {
     let onTap: (UUID) -> Void
 
     var body: some View {
-        if let rocketId = profileStore.flownRocket(by: device, in: fleet)?.rocketId {
+        if let rocketId = profileStore.rocketNamed(by: device, in: fleet)?.rocketId {
             let items = preflight.effectiveItems(for: rocketId)
             if items.contains(where: { !$0.kind.isHeading }) {
                 // The same reading the checklist screen shows, through the
@@ -612,6 +618,11 @@ struct PreflightAdvisoryRow: View {
                 .buttonStyle(.plain)
                 .recordingPreflight(reading.seen, for: rocketId)
             }
+        } else if let why = fleet.checklistCannotTell(for: device, in: profileStore) {
+            Text(why)
+                .font(.caption)
+                .foregroundColor(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

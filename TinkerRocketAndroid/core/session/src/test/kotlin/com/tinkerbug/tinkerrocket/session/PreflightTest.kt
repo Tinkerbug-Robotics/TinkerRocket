@@ -567,7 +567,9 @@ class PreflightTest {
         val noCount = cutShort(connectedCtx(sats = 9, lat = 38.0, lon = -77.0))
         assertEquals(wait, status(noCount))
         assertTrue(PreflightChecklist.observe(listOf(fix), held, noCount).isEmpty)
-        // Enough satellites and half the position did not fit.
+        // Enough satellites (4 is enough) and no position.
+        assertEquals(wait, status(cutShort(connectedCtx(sats = 4), nsat = true)))
+        // Half the position did not fit.
         assertEquals(wait, status(cutShort(connectedCtx(sats = 9, lat = 38.0), nsat = true)))
         assertEquals(wait, status(cutShort(connectedCtx(sats = 9, lon = -77.0), nsat = true)))
         // Nor any of it.
@@ -1413,22 +1415,44 @@ class PreflightTest {
             PreflightChecklist.observe(items, null, look(flightCtx("OFF"))),
         )
 
-        // A tick comes off under the same rule: a send that fails while no
-        // frame is in hand shows at once, and is written with the next frame.
+        // A live frame that is no pad writes nothing either: a flight state
+        // that cannot say whether it is simulated, a frame cut short without
+        // its state, and a power-off frame gone stale.
+        val unsure = cutShort(look(flightCtx("LANDED")), state = "LANDED")
+        assertFalse(PreflightChecklist.showsFlight(unsure))
+        val off = look(flightCtx("OFF"))
+        val staleOff = off.copy(
+            telemetry = off.telemetry.copy(dataStatus = TelemetryData.DataStatus.STALE),
+        )
+        for (ctx in listOf(unsure, cutShort(look(connectedCtx(fs = 0x40)), state = null, flags = true), staleOff)) {
+            assertEquals(
+                PreflightAutoStatus.Satisfied,
+                PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, ctx),
+            )
+            assertTrue(PreflightChecklist.observe(items, null, ctx).isEmpty)
+        }
+
+        // A tick comes off at once, frame or no frame: it can only happen to
+        // a tick the run holds, and a failed send that waited for a frame was
+        // lost when the link dropped first.
         val held = runConfig(verified = listOf(sync))
         val failed = ActiveRocketSyncer.SyncState.Failed("no answer")
         val failedGap = gap.copy(syncState = failed)
         val why = assertIs<PreflightAutoStatus.Pending>(
             PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, failedGap),
         ).reason
-        assertTrue(PreflightChecklist.observe(listOf(sync), held, failedGap).isEmpty)
+        assertEquals(
+            PreflightObservation(lapsed = listOf(sync.id)),
+            PreflightChecklist.observe(listOf(sync), held, failedGap),
+        )
         assertEquals(
             PreflightAutoState.Lapsed(t0, why),
             PreflightChecklist.autoState(sync, failedGap, held),
         )
+        // Written, it stands with the link gone.
         assertEquals(
-            PreflightObservation(lapsed = listOf(sync.id)),
-            PreflightChecklist.observe(listOf(sync), held, pad.copy(syncState = failed)),
+            PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_WHEN_LAST_SEEN),
+            PreflightChecklist.autoState(sync, PreflightAutoContext(), runConfig(lapsed = listOf(sync))),
         )
 
         // A list whose only tick is a settings step is still flown at liftoff.
