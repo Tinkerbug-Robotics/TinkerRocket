@@ -85,7 +85,7 @@ class OlderStoreTest {
                 rocket?.let { "rocketId" to jsonOf(it) },
                 board?.let { "lastUsedUnitID" to JsonPrimitive(it) },
                 readAt?.let { "boardReadAt" to appleDate(it * 1000L) },
-                "pendingGroups" to JsonArray(queue.map { JsonPrimitive(it.name) }),
+                "pendingGroups" to JsonArray(queue.map { JsonPrimitive(it.storedName) }),
             )
         write("rocket_profiles", id, JsonObject(fields + cals).toString())
         return id

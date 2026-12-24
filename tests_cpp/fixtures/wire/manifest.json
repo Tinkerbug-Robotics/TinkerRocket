@@ -61,11 +61,11 @@
  {
  "file": "logframes/statusquery_v5_41.bin",
  "size": 41,
- "notes": "OutStatusQueryData truncated to v5 (guidance echo tail, no mag_type)"},
+ "notes": "OutStatusQueryData truncated to v5 (flight stabilization echo tail, no mag_type)"},
  {
  "file": "logframes/statusquery_v4_28.bin",
  "size": 28,
- "notes": "OutStatusQueryData truncated to v4 (+IIS2MDC rotation, no guidance echo)"},
+ "notes": "OutStatusQueryData truncated to v4 (+IIS2MDC rotation, no flight stabilization echo)"},
  {
  "file": "logframes/statusquery_v3_26.bin",
  "size": 26,
@@ -217,7 +217,7 @@
  {
  "file": "commands/cmd28_guidpoint_20.bin",
  "size": 21,
- "notes": "GuidancePointData {lat f64, lon f64, alt f32} — only f64 fields on the wire"},
+ "notes": "FlightStabilizationPointData {lat f64, lon f64, alt f32} — only f64 fields on the wire"},
  {
  "file": "commands/cmd31_rollctl_20.bin",
  "size": 21,
@@ -283,9 +283,9 @@
  "size": 2,
  "notes": "ImuOrientConfigData; 0xFF = auto, else orientation code 0..23"},
  {
- "file": "commands/cmd65_guidance_53.bin",
+ "file": "commands/cmd65_flight_stabilization_53.bin",
  "size": 54,
- "notes": "GuidanceConfigFrame: GuidanceConfigData (first 36 bytes FROZEN, #534) + tilt limits appended at 45; the 45-B v2 frame is a prefix — ship in lockstep"},
+ "notes": "FlightStabilizationConfigFrame: FlightStabilizationConfigData (first 36 bytes FROZEN, #534) + tilt limits appended at 45; the 45-B v2 frame is a prefix — ship in lockstep"},
  {
  "file": "commands/cmd66_fin_18.bin",
  "size": 19,

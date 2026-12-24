@@ -1,13 +1,13 @@
-"""Build script for C++ pybind11 extensions (PID controller, EKF, GuidancePN, ControlMixer).
+"""Build script for C++ pybind11 extensions (PID controller, EKF, FlightStabilization, ControlMixer).
 
 All shared component sources live under ``tinkerrocket-idf/components/`` —
 the canonical ESP-IDF component tree that is also flashed to the rocket.
-TR_GuidancePN is a git submodule pointing at Tinkerbug-Robotics/TR_GuidancePN,
+TR_FlightStabilization is a git submodule pointing at Tinkerbug-Robotics/TR_FlightStabilization,
 registered as a first-class IDF component under components/.
 
 Migrated component headers unconditionally include <compat.h>, so the
 pybind11 extensions add ``tests_cpp/host_shim`` (a small Arduino/compat
-shim shared with the cpp unit tests) to their include path. TR_GuidancePN
+shim shared with the cpp unit tests) to their include path. TR_FlightStabilization
 is framework-neutral (no <compat.h> include) and needs no shim.
 """
 import os
@@ -55,37 +55,37 @@ if os.path.exists("cpp/ekf/ekf_bindings.cpp") and os.path.exists(ekf_lib_dir):
         ),
     )
 
-# GuidancePN: private submodule under components/. Optional — if the
-# submodule is not initialized, skip the _guidance pybind11 extension and
+# FlightStabilization: private submodule under components/. Optional — if the
+# submodule is not initialized, skip the _flight_stabilization pybind11 extension and
 # the sim still builds + tests run for everything else (PID, EKF, mixer).
 # No compat shim needed — the library is framework-neutral.
 #
-# TR_SKIP_GUIDANCE=1 also skips it when the submodule IS present but its bindings
+# TR_SKIP_FLIGHT_STABILIZATION=1 also skips it when the submodule IS present but its bindings
 # are out of sync with it (e.g. a work-in-progress checkout where the binding calls
-# an API the library no longer exposes). Without this escape hatch a stale guidance
+# an API the library no longer exposes). Without this escape hatch a stale flight stabilization
 # binding takes the whole package down with it — including the EKF extension the
-# flight-replay tooling depends on, which has nothing to do with guidance.
-guidance_src = os.path.join(SHARED_LIB_DIR, "TR_GuidancePN", "TR_GuidancePN.cpp")
-if (os.environ.get("TR_SKIP_GUIDANCE") not in ("1", "true", "TRUE")
-        and os.path.exists("cpp/guidance/guidance_bindings.cpp")
-        and os.path.exists(guidance_src)):
-    guidance_lib_dir = os.path.join(SHARED_LIB_DIR, "TR_GuidancePN")
+# flight-replay tooling depends on, which has nothing to do with flight stabilization.
+flight_stabilization_src = os.path.join(SHARED_LIB_DIR, "TR_FlightStabilization", "TR_FlightStabilization.cpp")
+if (os.environ.get("TR_SKIP_FLIGHT_STABILIZATION") not in ("1", "true", "TRUE")
+        and os.path.exists("cpp/flight_stabilization/flight_stabilization_bindings.cpp")
+        and os.path.exists(flight_stabilization_src)):
+    flight_stabilization_lib_dir = os.path.join(SHARED_LIB_DIR, "TR_FlightStabilization")
     ext_modules.append(
         Pybind11Extension(
-            "tinkerrocket_sim._guidance",
+            "tinkerrocket_sim._flight_stabilization",
             [
-                os.path.join(guidance_lib_dir, "TR_GuidancePN.cpp"),
-                "cpp/guidance/guidance_bindings.cpp",
+                os.path.join(flight_stabilization_lib_dir, "TR_FlightStabilization.cpp"),
+                "cpp/flight_stabilization/flight_stabilization_bindings.cpp",
             ],
-            include_dirs=[guidance_lib_dir, "cpp/common"],
+            include_dirs=[flight_stabilization_lib_dir, "cpp/common"],
             cxx_std=17,
         ),
     )
 else:
     print(
-        "NOTE: TR_GuidancePN submodule not initialized — skipping the _guidance "
+        "NOTE: TR_FlightStabilization submodule not initialized — skipping the _flight_stabilization "
         "pybind11 extension. (To enable: "
-        "git submodule update --init tinkerrocket-idf/components/TR_GuidancePN)"
+        "git submodule update --init tinkerrocket-idf/components/TR_FlightStabilization)"
     )
 
 # ControlMixer: build from shared TR_ControlMixer + TR_PID libraries

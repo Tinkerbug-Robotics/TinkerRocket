@@ -20,7 +20,7 @@ extension ConfigGroup {
 
     /// The same for each part a board reports on its own: two for the groups
     /// that come back in two reports or half unreported (SERVO, ROLL_CONTROL,
-    /// GUIDANCE), one for the others. In the order `RocketConfig.reported`
+    /// FLIGHT STABILIZATION), one for the others. In the order `RocketConfig.reported`
     /// takes them.
     func partsSameOnWire(_ a: RocketProfile, _ b: RocketProfile) -> [Bool] {
         func same(_ field: KeyPath<RocketProfile, Float>, _ decimals: Int) -> Bool {
@@ -44,14 +44,14 @@ extension ConfigGroup {
                 ActiveRocketSyncer.same($0.timeSeconds, $1.timeSeconds, decimals: 2)
                     && ActiveRocketSyncer.same($0.angleDeg, $1.angleDeg, decimals: 1)
             }]
-        case .guidance:
+        case .flightStabilization:
             let law = same(\.pnNavGain, 2) && same(\.pnMaxAccel, 1) && same(\.pnAccelToFin, 2)
                 && same(\.pnMaxFinDeg, 1) && same(\.pnMinSpeed, 1) && a.pnCoastDelayMs == b.pnCoastDelayMs
-                && same(\.pnKpPos, 2) && same(\.pnKdVel, 2) && a.pnGuidanceLaw == b.pnGuidanceLaw
+                && same(\.pnKpPos, 2) && same(\.pnKdVel, 2) && a.pnFlightStabilizationLaw == b.pnFlightStabilizationLaw
             let target = a.pnTargetMode == b.pnTargetMode && same(\.pnTargetE, 1)
                 && same(\.pnTargetN, 1) && same(\.pnTargetAltM, 1)
             let tilt = same(\.pnTiltLimitBoostDeg, 1) && same(\.pnTiltLimitCoastDeg, 1)
-            return [a.guidanceEnabled == b.guidanceEnabled, law && target && tilt]
+            return [a.flightStabilizationEnabled == b.flightStabilizationEnabled, law && target && tilt]
         case .pyro:
             return [zip(ActiveRocketSyncer.pyroChannels(a), ActiveRocketSyncer.pyroChannels(b))
                 .allSatisfy { Self.sameOnWire($0, $1) }]
@@ -165,11 +165,11 @@ extension RocketConfig {
             p.rollWaypoints = rollWaypoints.map {
                 RollWaypoint(timeSeconds: $0.timeSeconds, angleDeg: $0.angleDeg)
             }
-        case .guidance:
-            guard let g = guidanceExtras else { return nil }
+        case .flightStabilization:
+            guard let g = flightStabilizationExtras else { return nil }
             // Only the flight computer's own on/off: the `config` frame's "ge"
             // is the out computer's copy.
-            if let on = g.enabled { p.guidanceEnabled = on }
+            if let on = g.enabled { p.flightStabilizationEnabled = on }
             p.pnNavGain = g.navGain
             p.pnMaxAccel = g.maxAccel
             p.pnAccelToFin = g.accelToFin
@@ -182,9 +182,9 @@ extension RocketConfig {
             p.pnTargetAltM = g.targetAltM
             p.pnKpPos = g.kpPos
             p.pnKdVel = g.kdVel
-            p.pnGuidanceLaw = g.guidanceLaw
+            p.pnFlightStabilizationLaw = g.flightStabilizationLaw
             // Their own frame, sent only by firmware that has them.
-            if let t = guidanceTilt {
+            if let t = flightStabilizationTilt {
                 p.pnTiltLimitBoostDeg = t.boostDeg
                 p.pnTiltLimitCoastDeg = t.coastDeg
             }
@@ -255,8 +255,8 @@ extension RocketConfig {
             return link.mainReported && rollGainsReported
         case .rollProfile:
             return rollWaypoints != nil
-        case .guidance:
-            return guidanceEnabledOnFlightComputer != nil
+        case .flightStabilization:
+            return flightStabilizationEnabledOnFlightComputer != nil
         case .finLayout:
             return servoExtras.flatMap { ActiveRocketSyncer.slotsFromAzimuths($0.finAzimuths) } != nil
         case .camera:

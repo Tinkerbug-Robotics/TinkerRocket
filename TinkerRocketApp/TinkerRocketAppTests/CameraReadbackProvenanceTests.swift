@@ -112,11 +112,11 @@ final class CameraReadbackProvenanceTests: XCTestCase {
             bias2: 0, bias3: 0, bias4: 0, finMinDeg: -60, finMaxDeg: 60,
             finAzimuths: [0, 90, 180, 270], finReverseMask: 0,
             finRollReverseMask: 0)
-        cfg.guidanceExtras = RocketGuidanceExtras(
+        cfg.flightStabilizationExtras = RocketFlightStabilizationExtras(
             navGain: 3, maxAccel: 30, accelToFin: 0.5, maxFinDeg: 15,
             minSpeed: 30, coastDelayMs: 0, targetMode: 0,
             targetE: 0, targetN: 0, targetAltM: 0,
-            kpPos: 0, kdVel: 0, guidanceLaw: 0)
+            kpPos: 0, kdVel: 0, flightStabilizationLaw: 0)
         cfg.rollWaypoints = []
         XCTAssertEqual(cfg.unreportedGroups(on: nil), ["Camera"])
         XCTAssertEqual(cfg.unreportedGroups(on: .beetle), [], "it has no camera port")

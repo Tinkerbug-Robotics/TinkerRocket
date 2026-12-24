@@ -207,10 +207,13 @@ MSG_SUPPLY_STATUS     = 0x70  # OC-self-emitted supply lines + hold-up cap, 1 Hz
 MSG_PYRO_ASCENT_TRACE    = 0x71  # PyroAscentTraceData: the ascent channels' record, 10 Hz launch to apogee + each phase change
 MSG_PYRO_ASCENT_SETTINGS = 0x72  # PyroAscentSettingsData: what the ascent channels fly with, at launch
 MSG_RAW_NAV_STATUS    = 0x75  # RawNavStatusData: how GNSS feeds the raw-GNSS filter, 1 Hz on the ground
+MSG_FIN_STATUS        = 0x76  # FinStatusData: final per-fin command/pulse + saturation, 5 Hz in flight
+MSG_FLIGHT_STABILIZATION_ID       = 0x77  # FlightStabilizationIdData: high-rate system-ID state/commands, 500 Hz for IMU <= 3840
 MSG_GNSS_SAT_L5       = 0x74  # GNSSSatData again: a raw receiver's L5 band (its 0x90 holds the L1 band's),
                               # 1 Hz on the ground only; variable length 10 + 6*n
-MSG_GUIDANCE_TELEM    = 0xCA  # GuidanceTelemData, ~10 Hz during guided coast
+MSG_FLIGHT_STABILIZATION_TELEM    = 0xCA  # FlightStabilizationTelemData, ~10 Hz during guided coast
 MSG_FLIGHT_SETTINGS   = 0xE1  # FlightSettingsData, once at PRELAUNCH->INFLIGHT
+MSG_CONFIG_REPORT     = 0xFB  # ConfigReportData, logged once at launch (flight snapshot)
 
 # FlightSettingsData v7 gnss_otp_state (#837 item 6) — whether the GNSS
 # receiver was running the high-performance clock on this flight.  Before
@@ -235,6 +238,8 @@ MSG_NAMES = {
     MSG_GNSS_SAT:         "GNSS_SAT",
     MSG_GNSS_SAT_L5:      "GNSS_SAT_L5",
     MSG_RAW_NAV_STATUS:   "RawNavStatus",
+    MSG_FIN_STATUS:       "FinStatus",
+    MSG_FLIGHT_STABILIZATION_ID:      "FlightStabilizationID",
     MSG_GNSS_RTCM:        "GNSS_RTCM",
     MSG_RAW_GNSS_EKF:     "RawGnssEkf",
     MSG_PAD_CAL_STATUS:   "PadCalStatus",
@@ -252,6 +257,7 @@ MSG_NAMES = {
     MSG_IIS2MDC:          "IIS2MDC",
     MSG_SNAPSHOT:         "Snapshot",
     MSG_FLIGHT_SETTINGS:  "FlightSettings",
+    MSG_CONFIG_REPORT:    "ConfigReport",
     MSG_FC_STATUS:        "FcStatus",
     MSG_NON_SENSOR:       "NonSensor",
     MSG_POWER:            "POWER",
@@ -263,7 +269,7 @@ MSG_NAMES = {
     MSG_PYRO_FAULT_TRIP:  "PyroFaultTrip",
     MSG_OC_IDENTITY:      "OcIdentity",
     MSG_SUPPLY_STATUS:    "SupplyStatus",
-    MSG_GUIDANCE_TELEM:   "Guidance",
+    MSG_FLIGHT_STABILIZATION_TELEM:   "FlightStabilization",
 }
 
 # Expected payload sizes for validation.  A tuple lists every valid size
@@ -301,7 +307,13 @@ MSG_EXPECTED_LEN = {
     MSG_OC_IDENTITY:       68,   # sizeof(OcIdentityData)
     MSG_SUPPLY_STATUS:     42,   # sizeof(SupplyStatusData)
     MSG_LORA:              (22, 55),  # #850: SLOW / FAST frames; sweep on struct-size changes (#227)
-    MSG_GUIDANCE_TELEM:    (15, 19),  # legacy (mislabeled) / current (+fin cmds)
+    MSG_FLIGHT_STABILIZATION_TELEM:    (15, 19),  # legacy (mislabeled) / current (+fin cmds)
+    MSG_FIN_STATUS:        22,        # FinStatusData version 1
+    MSG_FLIGHT_STABILIZATION_ID: 44,  # FlightStabilizationIdData version 1
+    # ConfigReportData v1..v6: 169 / 193 / 194 / 201 / 209 / 213 / 214.  The
+    # launch snapshot is the current 214-byte v6; older lengths are accepted
+    # because the struct is prefix-versioned.
+    MSG_CONFIG_REPORT:      (169, 193, 194, 201, 209, 213, 214),
 }
 
 # Struct formats (little-endian, packed)
@@ -1606,22 +1618,31 @@ SNAPSHOT_P_NAMES = (
     "p_abias_x", "p_abias_y", "p_abias_z",
     "p_gbias_x", "p_gbias_y", "p_gbias_z",
 )
-# GuidanceTelemData (GUIDANCE_TELEM_MSG 0xCA). Current 19-byte layout:
+# FlightStabilizationTelemData (FLIGHT_STABILIZATION_TELEM_MSG 0xCA). Current 19-byte layout:
 #   time_us, accel_cmd_n/e (m/s² ×100), lateral_offset (cm), los_angle (deg ×100),
 #   closing_vel (m/s ×100), pitch_fin_cmd/yaw_fin_cmd (deg ×100), guid_flags.
 # Legacy 15-byte logs have the same first five i16 (under misleading old names)
 # but NO fin-command fields — they are decoded as None.
-FMT_GUIDANCE_19 = '<I hhhhhhh B'
-FMT_GUIDANCE_15 = '<I hhhhh B'  # legacy: time, accel_n, accel_e, lateral, los, closing, flags
+FMT_FLIGHT_STABILIZATION_19 = '<I hhhhhhh B'
+FMT_FLIGHT_STABILIZATION_15 = '<I hhhhh B'  # legacy: time, accel_n, accel_e, lateral, los, closing, flags
+FMT_FIN_STATUS = '<I hhhh HHHH B B'  # time, 4 fin cmds, 4 pulses, flags, version
+FMT_FLIGHT_STABILIZATION_ID = '<I H hhhhhh 4h 4H H hh B H B'  # time, qbar, v/alpha/beta/p/q/r, fins, pulses, gain, target, law, flags, version
 GUID_FLAG_ACTIVE  = (1 << 0)
 GUID_FLAG_BURNOUT = (1 << 1)
-# Why guidance is not steering (GF_* in flight_computer/main/guidance_gate_policy.h).
-# Frames with ACTIVE clear are the ~10 Hz status stream sent while guidance is
+# On ACTIVE frames bits 2-7 are saturation state, not the reason bits:
+#   bits 2-5 fin 1..4 mixer clamp mask, bit 6 accel command at max, bit 7 any
+#   physical servo/fin stop.  On non-active status frames bits 2-7 are the
+#   GF_* reasons below; the two streams are disjoint.
+GUID_FLAG_ACTIVE_FIN_SAT_SHIFT = 2
+GUID_FLAG_ACTIVE_ACCEL_SAT = (1 << 6)
+GUID_FLAG_ACTIVE_PHYS_SAT = (1 << 7)
+# Why flight stabilization is not steering (GF_* in flight_computer/main/flight_stabilization_gate_policy.h).
+# Frames with ACTIVE clear are the ~10 Hz status stream sent while flight stabilization is
 # enabled in flight but not steering; their command fields are 0.  Older logs
 # never set these bits and never sent status frames.
 GUID_FLAG_REASONS = {
     "tilt_latched": (1 << 2),   # tilt-limit latch tripped (for the flight)
-    "too_slow":     (1 << 3),   # speed at or below the guidance floor
+    "too_slow":     (1 << 3),   # speed at or below the flight stabilization floor
     "ekf_not_ok":   (1 << 4),   # filter never initialised, or not healthy
     "no_origin":    (1 << 5),   # no datum, or no launch origin (e.g. after a reboot)
     "no_heading":   (1 << 6),   # heading or frame not trusted at launch (for the flight): the magnetometer
@@ -1650,7 +1671,7 @@ NSF_ALT_APOGEE  = (1 << 1)
 NSF_VEL_APOGEE  = (1 << 2)
 NSF_LAUNCH      = (1 << 3)
 NSF_BURNOUT     = (1 << 4)
-NSF_GUIDANCE    = (1 << 5)
+NSF_FLIGHT_STABILIZATION    = (1 << 5)
 NSF_PYRO_ARMED  = (1 << 6)
 
 # apogee_flags byte (NonSensorData, #142/#143)
@@ -1658,7 +1679,7 @@ NSF2_GPS_APOGEE       = (1 << 0)
 NSF2_PITCH_APOGEE     = (1 << 1)
 NSF2_MASTER_APOGEE    = (1 << 2)
 NSF2_REBOOT_RECOVERY  = (1 << 3)
-NSF2_GUIDANCE_ENABLED = (1 << 4)
+NSF2_FLIGHT_STABILIZATION_ENABLED = (1 << 4)
 NSF2_ORIENT_THRUST_MISMATCH = (1 << 5)
 NSF2_FC_IMU_DROP      = (1 << 6)  # #474: FC loop stalled -> ISM6 queue overflow (sticky)
 NSF2_DEPLOYED         = (1 << 7)  # recovery deployment detected (sticky)
@@ -1935,7 +1956,9 @@ def parse_binary_file(filepath):
         "NonSensor":      [],
         "POWER":          [],
         "LogBufferStats": [],
-        "Guidance":       [],
+        "FlightStabilization":       [],
+        "FinStatus":      [],
+        "FlightStabilizationID": [],
         "Snapshot":       [],
     }
 
@@ -1971,6 +1994,11 @@ def parse_binary_file(filepath):
         # own record of what the vehicle was told to do, and the sidecar .json
         # is only the app's rendering of this same frame.
         "flight_settings_frames": [],
+        # The launch ConfigReportData snapshot(s), verbatim.  Logged by the out
+        # computer at the launch-logging edge; it carries the fin layout and the
+        # full FlightStabilizationConfigData that FlightSettingsData does not.  Decoded by
+        # flight_report/config_report.py.  Empty on logs before this record.
+        "config_report_frames": [],
         # #1553: decoded PYRO_FAULT_TRIP_MSG records, in log order (OC clock).
         "pyro_fault_trips": [],
         # Staging / air start: what the ascent channels flew with (the first
@@ -2056,6 +2084,8 @@ def parse_binary_file(filepath):
         # that until v7 existed nowhere in the record.  version @4, state @219.
         if msg_type == MSG_FLIGHT_SETTINGS:
             config["flight_settings_frames"].append(bytes(payload))
+        if msg_type == MSG_CONFIG_REPORT:
+            config["config_report_frames"].append(bytes(payload))
         if msg_type == MSG_FLIGHT_SETTINGS and msg_len >= 220:
             fs_version = payload[4]
             if fs_version >= 7:
@@ -2099,7 +2129,7 @@ def parse_binary_file(filepath):
                     if fmt_ver >= 6 and msg_len >= 42:
                         # v6: which chip is behind the IIS2MDC-named stream —
                         # keys the count→µT scale (bytes 28..40 are the v5
-                        # guidance-target echo, not parsed here)
+                        # flight-stabilization-target echo, not parsed here)
                         config["mag_type"] = payload[41]
                         config["mag_ut_per_lsb"] = MAG_UT_PER_LSB_BY_TYPE.get(
                             payload[41], IIS2MDC_UT_PER_LSB)
@@ -2324,7 +2354,7 @@ def parse_binary_file(filepath):
                     "vel_apogee":    bool(flags & NSF_VEL_APOGEE),
                     "launch":        bool(flags & NSF_LAUNCH),
                     "burnout":       bool(flags & NSF_BURNOUT),
-                    "guidance":      bool(flags & NSF_GUIDANCE),
+                    "flight_stabilization":      bool(flags & NSF_FLIGHT_STABILIZATION),
                     "pyro_armed":    bool(flags & NSF_PYRO_ARMED),
                     # Per-channel CONT/FIRED bits in the pyro_status byte
                     # (4 channels on the new PCB, 2 channels on legacy).
@@ -2350,7 +2380,7 @@ def parse_binary_file(filepath):
                     "pitch_apogee":       bool(apogee_flags_b & NSF2_PITCH_APOGEE),
                     "apogee_flag":        bool(apogee_flags_b & NSF2_MASTER_APOGEE),
                     "reboot_recovery":    bool(apogee_flags_b & NSF2_REBOOT_RECOVERY),
-                    "guidance_enabled":   bool(apogee_flags_b & NSF2_GUIDANCE_ENABLED),
+                    "flight_stabilization_enabled":   bool(apogee_flags_b & NSF2_FLIGHT_STABILIZATION_ENABLED),
                     "fc_imu_drop":        bool(apogee_flags_b & NSF2_FC_IMU_DROP),
                     # Recovery deployment detected.  False on logs predating
                     # the detector — check has_apogee_flags to tell "flight
@@ -2600,7 +2630,7 @@ def parse_binary_file(filepath):
                         # #1762: bit 1, the filter's start was degraded (the
                         # IMU and the barometer, GNSS held out)
                         "snap_nav_without_gnss": bool(f[20] & 0x01) and bool(f[20] & 0x02),
-                        "snap_guidance_enabled": bool(f[21]),
+                        "snap_flight_stabilization_enabled": bool(f[21]),
                         "snap_burnout_detected": bool(f[22]),
                         "servo_enabled":        bool(f[23] & 0x01),
                         # #1768: bit 1, the eject had cut the fins' pulses and rail
@@ -2696,20 +2726,32 @@ def parse_binary_file(filepath):
                 if rec is not None:
                     config["supply_status"].append(rec)
 
-            elif msg_type == MSG_GUIDANCE_TELEM and msg_len in (15, 19):
-                # PN guidance telemetry, ~10 Hz during guided coast.
-                # See GuidanceTelemData in RocketComputerTypes.h.
+            elif msg_type == MSG_FLIGHT_STABILIZATION_TELEM and msg_len in (15, 19):
+                # Flight stabilization telemetry: 250 Hz while steering, 10 Hz status
+                # frames while enabled but not steering.
+                # See FlightStabilizationTelemData in RocketComputerTypes.h.
                 if msg_len == 19:
-                    fields = struct.unpack(FMT_GUIDANCE_19, payload)
+                    fields = struct.unpack(FMT_FLIGHT_STABILIZATION_19, payload)
                     pitch_fin_cmd = fields[6] / 100.0  # deg
                     yaw_fin_cmd   = fields[7] / 100.0  # deg
                     gflags        = fields[8]
                 else:  # 15-byte legacy log (no fin-command fields)
-                    fields = struct.unpack(FMT_GUIDANCE_15, payload)
+                    fields = struct.unpack(FMT_FLIGHT_STABILIZATION_15, payload)
                     pitch_fin_cmd = None
                     yaw_fin_cmd   = None
                     gflags        = fields[6]
-                records["Guidance"].append({
+                active = bool(gflags & GUID_FLAG_ACTIVE)
+                if active:
+                    fin_sat_mask = ((gflags >> GUID_FLAG_ACTIVE_FIN_SAT_SHIFT) & 0x0F)
+                    accel_sat = bool(gflags & GUID_FLAG_ACTIVE_ACCEL_SAT)
+                    phys_sat = bool(gflags & GUID_FLAG_ACTIVE_PHYS_SAT)
+                    reasons = {k: False for k in GUID_FLAG_REASONS}
+                else:
+                    fin_sat_mask = 0
+                    accel_sat = False
+                    phys_sat = False
+                    reasons = {k: bool(gflags & b) for k, b in GUID_FLAG_REASONS.items()}
+                records["FlightStabilization"].append({
                     "time_us":        fields[0],
                     "accel_cmd_n":    fields[1] / 100.0,  # m/s²
                     "accel_cmd_e":    fields[2] / 100.0,  # m/s²
@@ -2718,9 +2760,57 @@ def parse_binary_file(filepath):
                     "closing_vel":    fields[5] / 100.0,  # m/s
                     "pitch_fin_cmd":  pitch_fin_cmd,      # deg (None on legacy)
                     "yaw_fin_cmd":    yaw_fin_cmd,        # deg (None on legacy)
-                    "active":         bool(gflags & GUID_FLAG_ACTIVE),
+                    "active":         active,
                     "burnout":        bool(gflags & GUID_FLAG_BURNOUT),
-                    **{k: bool(gflags & b) for k, b in GUID_FLAG_REASONS.items()},
+                    "fin_sat_mask":   fin_sat_mask,
+                    "accel_sat":      accel_sat,
+                    "phys_sat":       phys_sat,
+                    **reasons,
+                })
+
+            elif msg_type == MSG_FIN_STATUS and msg_len == 22:
+                fields = struct.unpack(FMT_FIN_STATUS, payload)
+                fflags = fields[9]
+                records["FinStatus"].append({
+                    "time_us":          fields[0],
+                    "fin_cmd":          [fields[i] / 100.0 for i in range(1, 5)],
+                    "fin_pulse_us":     list(fields[5:9]),
+                    "flight_stabilization_active":  bool(fflags & 0x01),
+                    "servo_enabled":    bool(fflags & 0x02),
+                    "outputs_locked":   bool(fflags & 0x04),
+                    "phys_sat":         bool(fflags & 0x08),
+                    "mixer_sat_mask":   (fflags >> 4) & 0x0F,
+                    "version":          fields[10],
+                })
+
+            elif msg_type == MSG_FLIGHT_STABILIZATION_ID and msg_len == 44:
+                fields = struct.unpack(FMT_FLIGHT_STABILIZATION_ID, payload)
+                idf = fields[20]
+                records["FlightStabilizationID"].append({
+                    "time_us":          fields[0],
+                    "qbar_pa":          fields[1],
+                    "v_total":          fields[2] / 100.0,
+                    "alpha":            fields[3] / 100.0,
+                    "beta":             fields[4] / 100.0,
+                    "p":                fields[5] / 10.0,
+                    "q":                fields[6] / 10.0,
+                    "r":                fields[7] / 10.0,
+                    "fin_cmd":          [fields[i] / 100.0 for i in range(8, 12)],
+                    "fin_pulse_us":     list(fields[12:16]),
+                    "accel_to_fin":     fields[16] / 1000.0,
+                    "target_e":         fields[17] / 100.0,
+                    "target_n":         fields[18] / 100.0,
+                    "law":              fields[19],
+                    "active":           bool(idf & 0x001),
+                    "burnout":          bool(idf & 0x002),
+                    "roll_only":        bool(idf & 0x004),
+                    "outputs_locked":   bool(idf & 0x008),
+                    "mixer_sat_mask":   (idf >> 4) & 0x0F,
+                    "accel_sat":        bool(idf & 0x100),
+                    "phys_sat":         bool(idf & 0x200),
+                    "servo_enabled":    bool(idf & 0x400),
+                    "ekf_invalid":      bool(idf & 0x800),
+                    "version":          fields[21],
                 })
 
         except struct.error:
@@ -3509,16 +3599,16 @@ def plot_roll_cmd_gyro(records, t0_global):
     return fig
 
 
-def plot_guidance(records, t0_global):
-    """PN guidance telemetry (GUIDANCE_TELEM_MSG, ~10 Hz during guided coast).
+def plot_flight_stabilization(records, t0_global):
+    """Flight stabilization telemetry (FLIGHT_STABILIZATION_TELEM_MSG, ~10 Hz during guided coast).
 
-    Top: commanded pre-mix fin deflections (pitch/yaw) — the guidance analogue
+    Top: commanded pre-mix fin deflections (pitch/yaw) — the flight stabilization analogue
     of roll_cmd — plus the roll command from NonSensor for context.
-    Bottom: guidance internals (LOS angle, lateral offset, closing velocity).
+    Bottom: flight stabilization internals (LOS angle, lateral offset, closing velocity).
     """
-    # Steering frames only: the status frames sent while guidance is enabled
+    # Steering frames only: the status frames sent while flight stabilization is enabled
     # but not steering carry no commands.
-    g = [r for r in records["Guidance"] if r["active"]]
+    g = [r for r in records["FlightStabilization"] if r["active"]]
     if not g:
         return None
 
@@ -3543,11 +3633,11 @@ def plot_guidance(records, t0_global):
         ax1.scatter(t_ns, get_array(ns, "roll_cmd"), s=8, alpha=0.3,
                     color='tab:orange', label="Roll cmd (deg)")
     ax1.set_ylabel("Commanded deflection (deg)")
-    ax1.set_title("Guidance commanded fin deflections")
+    ax1.set_title("Flight stabilization commanded fin deflections")
     ax1.legend(loc='upper right')
     ax1.grid(True, alpha=0.3)
 
-    # --- Bottom: guidance internals ---
+    # --- Bottom: flight stabilization internals ---
     ax2.scatter(t, get_array(g, "los_angle"), s=DOT_SIZE, alpha=0.6,
                 color='tab:blue', label="LOS angle (deg)")
     ax2.scatter(t, get_array(g, "lateral_offset"), s=DOT_SIZE, alpha=0.6,
@@ -3564,7 +3654,7 @@ def plot_guidance(records, t0_global):
     l1, lab1 = ax2.get_legend_handles_labels()
     l2, lab2 = ax2b.get_legend_handles_labels()
     ax2.legend(l1 + l2, lab1 + lab2, loc='upper right')
-    ax2.set_title("Guidance internals (LOS / offset / closing velocity)")
+    ax2.set_title("Flight stabilization internals (LOS / offset / closing velocity)")
 
     fig.tight_layout()
     return fig
@@ -3940,7 +4030,7 @@ def main(filepath=BINARY_FILE, output_dir=OUTPUT_DIR, show_plots=SHOW_PLOTS,
         # --- Nav filter ---
         ("attitude",         lambda: plot_attitude(records, t0_global)),
         ("roll_cmd_gyro",    lambda: plot_roll_cmd_gyro(records, t0_global)),
-        ("guidance",         lambda: plot_guidance(records, t0_global)),
+        ("flight_stabilization",         lambda: plot_flight_stabilization(records, t0_global)),
         ("nav_altitude",     lambda: plot_nav_altitude(records, t0_global)),
         ("nav_velocity",     lambda: plot_nav_velocity(records, t0_global)),
         ("rocket_state",     lambda: plot_rocket_state(records, t0_global)),

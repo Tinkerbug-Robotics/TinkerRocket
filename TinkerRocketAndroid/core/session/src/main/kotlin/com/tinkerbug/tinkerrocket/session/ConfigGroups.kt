@@ -36,7 +36,7 @@ public object ConfigGroups {
         ConfigGroup.GAIN_SCHEDULE -> "Gain schedule"
         ConfigGroup.ROLL_CONTROL -> "Roll control"
         ConfigGroup.ROLL_PROFILE -> "Roll profile"
-        ConfigGroup.GUIDANCE -> "Guidance"
+        ConfigGroup.FLIGHT_STABILIZATION -> "Flight stabilization"
         ConfigGroup.FIN_LAYOUT -> "Fin layout"
         ConfigGroup.CAMERA -> "Camera"
         ConfigGroup.IMU_ORIENT -> "IMU mounting"
@@ -74,15 +74,15 @@ public object ConfigGroups {
         ConfigGroup.ROLL_PROFILE ->
             a.rollWaypoints.map { it.timeSeconds to it.angleDeg } ==
                 b.rollWaypoints.map { it.timeSeconds to it.angleDeg }
-        ConfigGroup.GUIDANCE ->
-            a.guidanceEnabled == b.guidanceEnabled &&
+        ConfigGroup.FLIGHT_STABILIZATION ->
+            a.flightStabilizationEnabled == b.flightStabilizationEnabled &&
                 a.pnNavGain == b.pnNavGain && a.pnMaxAccel == b.pnMaxAccel &&
                 a.pnAccelToFin == b.pnAccelToFin && a.pnMaxFinDeg == b.pnMaxFinDeg &&
                 a.pnMinSpeed == b.pnMinSpeed && a.pnCoastDelayMs == b.pnCoastDelayMs &&
                 a.pnTargetAltM == b.pnTargetAltM && a.pnTargetMode == b.pnTargetMode &&
                 a.pnTargetE == b.pnTargetE && a.pnTargetN == b.pnTargetN &&
                 a.pnKpPos == b.pnKpPos && a.pnKdVel == b.pnKdVel &&
-                a.pnGuidanceLaw == b.pnGuidanceLaw &&
+                a.pnFlightStabilizationLaw == b.pnFlightStabilizationLaw &&
                 a.pnTiltLimitBoostDeg == b.pnTiltLimitBoostDeg &&
                 a.pnTiltLimitCoastDeg == b.pnTiltLimitCoastDeg
         ConfigGroup.FIN_LAYOUT ->
@@ -124,15 +124,15 @@ public object ConfigGroups {
                 a.rollWaypoints.zip(b.rollWaypoints).all { (x, y) ->
                     sameOnWire(x.timeSeconds, y.timeSeconds, 2) && sameOnWire(x.angleDeg, y.angleDeg, 1)
                 }
-        ConfigGroup.GUIDANCE ->
-            a.guidanceEnabled == b.guidanceEnabled &&
+        ConfigGroup.FLIGHT_STABILIZATION ->
+            a.flightStabilizationEnabled == b.flightStabilizationEnabled &&
                 sameOnWire(a.pnNavGain, b.pnNavGain, 2) && sameOnWire(a.pnMaxAccel, b.pnMaxAccel, 1) &&
                 sameOnWire(a.pnAccelToFin, b.pnAccelToFin, 2) && sameOnWire(a.pnMaxFinDeg, b.pnMaxFinDeg, 1) &&
                 sameOnWire(a.pnMinSpeed, b.pnMinSpeed, 1) && a.pnCoastDelayMs == b.pnCoastDelayMs &&
                 sameOnWire(a.pnTargetAltM, b.pnTargetAltM, 1) && a.pnTargetMode == b.pnTargetMode &&
                 sameOnWire(a.pnTargetE, b.pnTargetE, 1) && sameOnWire(a.pnTargetN, b.pnTargetN, 1) &&
                 sameOnWire(a.pnKpPos, b.pnKpPos, 2) && sameOnWire(a.pnKdVel, b.pnKdVel, 2) &&
-                a.pnGuidanceLaw == b.pnGuidanceLaw &&
+                a.pnFlightStabilizationLaw == b.pnFlightStabilizationLaw &&
                 sameOnWire(a.pnTiltLimitBoostDeg, b.pnTiltLimitBoostDeg, 1) &&
                 sameOnWire(a.pnTiltLimitCoastDeg, b.pnTiltLimitCoastDeg, 1)
         ConfigGroup.PYRO -> a.pyroChannels.zip(b.pyroChannels).all { (x, y) -> sameOnWire(x, y) }
@@ -219,15 +219,15 @@ public object ConfigGroups {
             rollMinSpeedMps = from.rollMinSpeedMps,
         )
         ConfigGroup.ROLL_PROFILE -> to.copy(rollWaypoints = from.rollWaypoints)
-        ConfigGroup.GUIDANCE -> to.copy(
-            guidanceEnabled = from.guidanceEnabled,
+        ConfigGroup.FLIGHT_STABILIZATION -> to.copy(
+            flightStabilizationEnabled = from.flightStabilizationEnabled,
             pnNavGain = from.pnNavGain, pnMaxAccel = from.pnMaxAccel,
             pnAccelToFin = from.pnAccelToFin, pnMaxFinDeg = from.pnMaxFinDeg,
             pnMinSpeed = from.pnMinSpeed, pnCoastDelayMs = from.pnCoastDelayMs,
             pnTargetAltM = from.pnTargetAltM, pnTargetMode = from.pnTargetMode,
             pnTargetE = from.pnTargetE, pnTargetN = from.pnTargetN,
             pnKpPos = from.pnKpPos, pnKdVel = from.pnKdVel,
-            pnGuidanceLaw = from.pnGuidanceLaw,
+            pnFlightStabilizationLaw = from.pnFlightStabilizationLaw,
             pnTiltLimitBoostDeg = from.pnTiltLimitBoostDeg,
             pnTiltLimitCoastDeg = from.pnTiltLimitCoastDeg,
         )
@@ -281,8 +281,8 @@ public object ConfigGroups {
         ConfigGroup.ROLL_PROFILE -> Commands.rollProfile(
             p.rollWaypoints.map { RollWaypoint(timeS = it.timeSeconds, angleDeg = it.angleDeg, mode = 0) },
         )
-        ConfigGroup.GUIDANCE -> Commands.guidanceConfig(
-            enabled = p.guidanceEnabled,
+        ConfigGroup.FLIGHT_STABILIZATION -> Commands.flightStabilizationConfig(
+            enabled = p.flightStabilizationEnabled,
             navGain = p.pnNavGain, maxAccel = p.pnMaxAccel,
             accelToFin = p.pnAccelToFin, maxFinDeg = p.pnMaxFinDeg,
             minSpeed = p.pnMinSpeed,
@@ -290,7 +290,7 @@ public object ConfigGroups {
             targetE = p.pnTargetE, targetN = p.pnTargetN,
             targetAlt = p.pnTargetAltM,
             kpPos = p.pnKpPos, kdVel = p.pnKdVel,
-            guidanceLaw = p.pnGuidanceLaw,
+            flightStabilizationLaw = p.pnFlightStabilizationLaw,
             tiltLimitBoostDeg = p.pnTiltLimitBoostDeg,
             tiltLimitCoastDeg = p.pnTiltLimitCoastDeg,
         )
@@ -313,14 +313,14 @@ public object ConfigGroups {
         ConfigGroup.PYRO -> Commands.pyroConfig(p.pyroChannels)
     }
 
-    /** [groups] as the settings and board files hold them: raw names in table order. */
+    /** [groups] as the settings and board files hold them: stored names in table order. */
     internal fun toJson(groups: Set<ConfigGroup>): JsonArray =
-        JsonArray(ConfigGroup.entries.filter { it in groups }.map { JsonPrimitive(it.name) })
+        JsonArray(ConfigGroup.entries.filter { it in groups }.map { JsonPrimitive(it.storedName) })
 
     /** A name this build does not know is dropped: it holds no value for that group either. */
     internal fun fromJson(names: JsonElement?): Set<ConfigGroup> {
         val known = (names as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
-        return ConfigGroup.entries.filter { it.name in known.orEmpty() }.toSet()
+        return ConfigGroup.entries.filter { it.storedName in known.orEmpty() }.toSet()
     }
 }
 
@@ -334,7 +334,7 @@ public object ConfigGroups {
 public fun ConfigGroup.appliesTo(family: BoardFamily?): Boolean = when (this) {
     ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.PYRO -> true
     ConfigGroup.SERVO, ConfigGroup.PID, ConfigGroup.SERVO_ENABLE, ConfigGroup.GAIN_SCHEDULE,
-    ConfigGroup.ROLL_CONTROL, ConfigGroup.ROLL_PROFILE, ConfigGroup.GUIDANCE, ConfigGroup.FIN_LAYOUT,
+    ConfigGroup.ROLL_CONTROL, ConfigGroup.ROLL_PROFILE, ConfigGroup.FLIGHT_STABILIZATION, ConfigGroup.FIN_LAYOUT,
     ConfigGroup.CAMERA, ConfigGroup.ANTENNA_OFFSET,
     -> family != BoardFamily.BEETLE
 }

@@ -516,11 +516,11 @@ final class BoardScreensTests: XCTestCase {
     // MARK: - The dashboard's rocket card
 
     /// It says the rocket of its own board, whichever one is being synced, and
-    /// checks that rocket's guidance.
+    /// checks that rocket's flight stabilization.
     func testARocketCardIsOfTheBoardOnScreen() async throws {
         let synced = board(), other = board()
         rocket("Atlas", board: "BOARD1")
-        store.edit(rocket("Borealis", board: "BOARD2")) { $0.guidanceEnabled = true }
+        store.edit(rocket("Borealis", board: "BOARD2")) { $0.flightStabilizationEnabled = true }
         syncer.attach(device: synced, store: store)
         for (device, uid) in [(synced, "BOARD1"), (other, "BOARD2")] {
             report(device, uid: uid)
@@ -529,14 +529,14 @@ final class BoardScreensTests: XCTestCase {
         await settle()
         XCTAssertEqual(store.activeRocket?.name, "Atlas")
 
-        let guidanceOff = try XCTUnwrap(GuidanceStateCheck.rocketOff.message)
+        let flightStabilizationOff = try XCTUnwrap(FlightStabilizationStateCheck.rocketOff.message)
         var shown = labels(await host(NavigationStack { ActiveRocketHeader(device: synced) })).joined(separator: "\n")
         XCTAssertTrue(shown.contains("Atlas"), shown)
-        XCTAssertFalse(shown.contains(guidanceOff), shown)
+        XCTAssertFalse(shown.contains(flightStabilizationOff), shown)
         shown = labels(await host(NavigationStack { ActiveRocketHeader(device: other) })).joined(separator: "\n")
         XCTAssertTrue(shown.contains("Borealis"), shown)
         XCTAssertFalse(shown.contains("Atlas"), shown)
-        XCTAssertTrue(shown.contains(guidanceOff), shown)
+        XCTAssertTrue(shown.contains(flightStabilizationOff), shown)
     }
 
     /// One that is in no rocket, and one that has yet to say which it is. The
@@ -583,8 +583,8 @@ final class BoardScreensTests: XCTestCase {
         syncer.attach(device: board, store: store)
         await settle()
         let shown = root.labels.joined(separator: "\n")
-        XCTAssertTrue(shown.contains("Guidance • RunCam • Pyro off • Uncalibrated"), shown)
-        XCTAssertFalse(shown.contains("Guidance is"), shown)
+        XCTAssertTrue(shown.contains("Flight Stabilization • RunCam • Pyro off • Uncalibrated"), shown)
+        XCTAssertFalse(shown.contains("Flight stabilization is"), shown)
     }
 
     // MARK: - A connected board's settings
@@ -805,7 +805,7 @@ final class BoardScreensTests: XCTestCase {
 
         // The control mode is two groups.
         var rows = ["Atlas"]
-        for (group, row) in [(.guidance, nil), (.rollControl, "Control mode"), (.camera, "Camera"),
+        for (group, row) in [(.flightStabilization, nil), (.rollControl, "Control mode"), (.camera, "Camera"),
                              (.imuOrient, "IMU mounting"), (.gainSchedule, "Gain scheduling")] as [(ConfigGroup, String?)] {
             store.edit(atlas, own: [group]) { _ in }
             if let row { rows += rows.count == 1 ? ["Summary", row] : [row] }

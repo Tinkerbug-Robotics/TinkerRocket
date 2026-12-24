@@ -333,7 +333,7 @@ final class SettingsTakenTests: XCTestCase {
     /// factory settings it carried changes nothing, and is no sign that the
     /// flight computer was erased.
     func testWhatIsReadAfterAWriteThatFailedIsSentToTheBoard() {
-        rig.rocket("Atlas", own: [.guidance], delivered: true) { $0.pnNavGain = 3 }
+        rig.rocket("Atlas", own: [.flightStabilization], delivered: true) { $0.pnNavGain = 3 }
         connect()
         rig.device.receive(report: "config")
         rig.report("config_pyro", ["fnv": false])
@@ -343,9 +343,9 @@ final class SettingsTakenTests: XCTestCase {
 
         rig.rocket("Borealis")
         XCTAssertEqual(rig.settings.pnNavGain, 3)
-        XCTAssertEqual(rig.owed, [.guidance])
+        XCTAssertEqual(rig.owed, [.flightStabilization])
         rig.report("config_guid", ["gng": 5.0])
-        XCTAssertEqual(state, .sending([.guidance]))
+        XCTAssertEqual(state, .sending([.flightStabilization]))
         XCTAssertEqual(rig.settings.pnNavGain, 3)
         rig.device.commandWriteAnswered()
         // The one that failed used up its time, too.

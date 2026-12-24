@@ -352,7 +352,7 @@ struct Args
     double imu_free_gnss_s = -1.0;   // RawGnssShadow::Config::imu_free_gnss_s: the IMU-free descent only while GNSS or
                                      //   the barometer is live (0: from the apogee call on whatever; -1: the config's 2 s)
     int tropo_rate = -1;             // TR_BENCH_RAW_TROPO_RATE: the troposphere's rate off each Doppler (the profile's
-                                     //   rr_tropo_rate; -1: the profile's, on for --receiver sdr)
+                                     //   rr_tropo_rate; -1: the profile's, on for --receiver sdr and beetle)
     double rr_pair_max_diff = -1.0;  //   the pair at most this far apart, m/s (-1: the profile's 15)
     double rr_pair_sigma = -1.0;     //   offline only: each averaged Doppler's sigma scaled by this (no firmware path)
     bool sim_fuse_grid = false;      // a sim's epochs (X) cut to the fused grid as the driver cuts the receiver's

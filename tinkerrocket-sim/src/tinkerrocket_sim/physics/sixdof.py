@@ -436,6 +436,16 @@ class SixDOF:
                 # Yaw: differential top vs bottom (fins 0, 2 — rudders)
                 yaw_diff = d0 - d2
                 moments_body[2] += cf.Kt_yaw * V_ratio_sq * yaw_diff
+
+                # Direct control-fin normal force (the talk's C3c).  The
+                # previous model produced only the moments above.  The force
+                # acts on the body translation, changes alpha/beta at the next
+                # step and is the cross-coupling that raises pitch/yaw damping.
+                # Signs are the same as the moment command: +pitch -> +Fz
+                # (down, FRD), +yaw -> +Fy (right); the fin force sign is fitted
+                # by the system-ID scripts if a vehicle differs.
+                forces_body[2] += cf.Kf_pitch * V_ratio_sq * pitch_diff
+                forces_body[1] += cf.Kf_yaw * V_ratio_sq * yaw_diff
             elif abs(fin_tab_deflection_deg) > 0.001:
                 # --- Single fin tab mode (roll-only) ---
                 ft = self.rocket.fin_tabs
@@ -453,11 +463,15 @@ class SixDOF:
                 moments_body[0] += (ft.n_tabs * _fin_tab_moment(ft, mis)
                                     * (v_air_mag / ft.V_ref) ** 2)
 
-            # Aerodynamic roll damping (Cl_p): opposes roll rate, tau = -K*V*wx,
-            # K (N*m/(m/s*rad)) ~ 0.25*rho*S_ref*d^2*|Cl_p|. Was absent before —
-            # without it a constant roll disturbance gives unbounded roll rate.
-            if getattr(self.rocket, 'roll_damping_K', 0.0) > 0.0:
-                moments_body[0] -= self.rocket.roll_damping_K * v_air_mag * omega[0]
+            # Roll damping: fitted Cl_p (default) or the geometry/radius-of-
+            # gyration value C_MRf^2 from the profile.  Both enter as
+            # tau = -K*V*wx; the geometry term is 0.5*rho*S*C_MRf^2*C_NaRf.
+            if getattr(self.rocket, 'roll_damping_source', 'fitted') == 'geometry'                     and getattr(self.rocket, 'roll_damping_K_geom', 0.0) > 0.0:
+                k_damp = self.rocket.roll_damping_K_geom
+            else:
+                k_damp = getattr(self.rocket, 'roll_damping_K', 0.0)
+            if k_damp > 0.0:
+                moments_body[0] -= k_damp * v_air_mag * omega[0]
 
         # 5. Roll disturbance torque (constant, e.g. motor spin or asymmetry)
         if hasattr(self.rocket, 'roll_disturbance_torque'):

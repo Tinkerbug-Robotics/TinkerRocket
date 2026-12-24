@@ -77,7 +77,7 @@ Pure sink; no BLE call sites in `TtsSpeaker.kt`, `ConnectedTopBar.kt`, `FlightAn
 
 - **The hazard is silent and undisclosed:** every parseable keystroke in **Drogue ft/s**, **Main ft/s**, **Main alt ft** rewrites `drogueRateFps` / `mainRateFps` / `mainDeployAltAglFt` in the **active rocket profile's JSON on disk** (`:130-156` → `RocketProfileStore.kt:81-87`). Mid-edit values commit — typing `1` on the way to `18` is written. iOS prints a caption saying so (`DriftCastView.swift:817-822`); Android prints nothing.
 - **Write down the three current values before touching them.** There is no confirmation and no undo. These are the same values the live landing predictor and Settings → Recovery use. They are **not** pushed to the FC (`ActiveRocketSyncer.kt:242-316` has no recovery group).
-- Safe taps: Set Launch / Set Landing, map taps, Use GPS, Launch/Landing lat-lon, Apogee ft, Max steer °, **Calculate guidance point** (one HTTPS GET to open-meteo; no BLE).
+- Safe taps: Set Launch / Set Landing, map taps, Use GPS, Launch/Landing lat-lon, Apogee ft, Max steer °, **Calculate flight stabilization point** (one HTTPS GET to open-meteo; no BLE).
 - Look for: on a fresh install the map may sit at the MapLibre default (whole world) and never re-centre — the only `moveCamera` is at `:177` inside the map factory; a failed recompute leaves the **previous** FEASIBLE card and 3D scene on screen next to the error, with the landing pin already moved; launch pad is **blue** on the map and **red** in the 3D card 200 lines below; there is no launch-time picker (winds are always current-hour); no wind-layer table; no "Send to Unit".
 
 ### 3.2 Device Manager → network name — **WRITES CONFIG (phone only)**
@@ -281,7 +281,7 @@ Repro: enable voice, press volume between callouts — you are adjusting the rin
 Repro: force-stop the TTS engine mid-callout — 5 s altitude and 10 s descent callouts stop; burnout/apogee/landed still speak (they bypass `isBusy`). Cleared by the next successful critical callout, or by toggling voice off/on.
 
 **27. The top-bar chevron disconnects with no confirmation and is one tap from the voice toggle.**
-`ConnectedTopBar.kt:58-64`, `MainActivity.kt:154-157`, teardown at `DeviceSession.kt:370-385` (fails in-flight downloads, clears cal status and the guidance echo).
+`ConnectedTopBar.kt:58-64`, `MainActivity.kt:154-157`, teardown at `DeviceSession.kt:370-385` (fails in-flight downloads, clears cal status and the flight stabilization echo).
 
 **28. A log with no EKF fix draws a fake zero-extent track instead of an empty state.**
 `Trajectory3DCanvas.kt:302-307` only rejects non-finite values, but positions are decoded from i32 centimetres (`NonSensorData.kt:28-31`) and can never be NaN. iOS rejects `lat == 0 || lon == 0` (`FlightTrajectoryView.swift:50`).
@@ -291,13 +291,13 @@ Repro: a USB-powered indoor run with no GNSS lock — the 2D view shows a launch
 `FlightChartScreen.kt:79, :109-113` (`PREVIEW_SAMPLE_HZ = 100.0`) vs iOS full-rate `CSVParser.parse(url:)` (`FlightChartView.swift:352`). `ChartWindow.kt:99` still promises "true 1 kHz resolution at deep zoom".
 Repro: zoom High-G Z on the boost phase on both phones — Android's markers stop getting denser at a 10 ms grid. Nothing read off the screen is *wrong*, just 10 ms coarse. Fix is a ledger entry + the stale doc comment, not restoring full-rate parsing.
 
-**30. A failed Drift Cast recompute leaves the previous guidance result on screen next to the error.**
+**30. A failed Drift Cast recompute leaves the previous flight stabilization result on screen next to the error.**
 `DriftCastScreen.kt:318-346` never assigns `result = null`; iOS clears it before the Task (`DriftCastView.swift:1085-1087`).
 Repro: compute a cast, move the landing pin, go airplane mode, recompute — the error sits above a still-green FEASIBLE card for the *old* landing site.
 
 **31. Drift Cast map camera is set once at map construction and never again — no fit-to-result, and possibly a whole-world view on a fresh install.**
 Only `moveCamera` in the file is `DriftCastScreen.kt:177`; iOS has `fitMapToResults` (`DriftCastView.swift:1107, 1118-1152`).
-Repro (fit-to-result, unconditional): set a landing point 2 km downwind, compute — the guidance pin and descent track can sit entirely off the 300 dp map.
+Repro (fit-to-result, unconditional): set a landing point 2 km downwind, compute — the flight stabilization pin and descent track can sit entirely off the 300 dp map.
 **NEEDS A CHECK ON THE DEVICE** for the fresh-install half: it is a race between the first fused GPS fix and map readiness, and MapLibre's default camera is not stated in source. **The settling observation:** clear app storage, open Drift Cast, and see whether the map comes up framed or at a world view — and confirm it never re-centres once the fields populate.
 
 **32. Servo Test is unreachable on a base-station link on Android; iOS offers it and the BS firmware relays it.**

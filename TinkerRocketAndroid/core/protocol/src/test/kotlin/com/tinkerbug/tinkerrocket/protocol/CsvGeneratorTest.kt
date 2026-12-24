@@ -181,7 +181,7 @@ class CsvGeneratorTest {
             "Apogee Detector: Pitch,Apogee Flag (Master),Launch Flag,Deployed Flag," +
             "Pyro 1 Continuity,Pyro 2 Continuity,Pyro 3 Continuity,Pyro 4 Continuity," +
             "Pyro 1 Fired,Pyro 2 Fired,Pyro 3 Fired,Pyro 4 Fired," +
-            "Reboot Recovery,FC Guidance Enabled,EKF Ticks,EKF Shock Gate Trips\n"
+            "Reboot Recovery,FC Flight Stabilization Enabled,EKF Ticks,EKF Shock Gate Trips\n"
         assertEquals(expected, CsvGenerator().buildCsvHeader())
         // #514 regression: no column name may ever contain a comma — the
         // writer does not quote fields and readers split rows blind.

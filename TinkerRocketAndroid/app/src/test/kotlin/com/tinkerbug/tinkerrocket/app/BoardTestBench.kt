@@ -160,13 +160,13 @@ abstract class BoardTestBench {
             link.report("""{"type":"fc_identity","fc_fw":"$fc"}""")
         }
 
-        /** What an out computer that relays the flight computer's report adds; with [guidance] on or not. */
-        fun reportsTheRest(guidance: Boolean = false) {
+        /** What an out computer that relays the flight computer's report adds; with [flightStabilization] on or not. */
+        fun reportsTheRest(flightStabilization: Boolean = false) {
             link.report("""{"type":"config_pyro","camt":2,"camsrc":"fc"}""")
             link.report("""{"type":"config_servo","sb2":0,"sb3":0,"sb4":0,"fmn":-20,"fmx":20,"faz":[0,90,180,270],"frv":0,"frrv":0}""")
             link.report(
                 """{"type":"config_guid","gng":3,"gma":20,"gaf":0.5,"gmf":15,"gms":30,"gcd":0,"gtm":0,"gte":0,"gtn":0,""" +
-                    """"gta":600,"gkp":0.1,"gkd":0.5,"glw":0,"gen":$guidance}""",
+                    """"gta":600,"gkp":0.1,"gkd":0.5,"glw":0,"gen":$flightStabilization}""",
             )
             link.report("""{"type":"config_roll","n":0,"wp":[]}""")
         }

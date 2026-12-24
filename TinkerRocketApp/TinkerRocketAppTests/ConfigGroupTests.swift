@@ -82,10 +82,10 @@ final class ConfigGroupTests: XCTestCase {
     }
 
     /// What the walk above goes by. A field left out of it would be lost at the
-    /// next start of the app, too.
+    /// next start of the app, too. It is there under the name it is stored by:
+    /// that every field has one is testEveryStoredProfilePropertyHasAStoredKey.
     func testEveryFieldIsInTheSettingsFile() throws {
-        let fields = Mirror(reflecting: RocketProfile.makeDefault(name: "")).children.compactMap(\.label)
-        XCTAssertEqual(try settings().keys.sorted(), fields.sorted())
+        XCTAssertEqual(try settings().keys.sorted(), RocketProfile.CodingKeys.allCases.map(\.stringValue).sorted())
     }
 
     /// A number changed by less than the board reports is the user's edit all
@@ -170,7 +170,7 @@ final class ConfigGroupTests: XCTestCase {
         own.rollDelayMs = 500
         own.rateCapDps = 120
         own.kpAngle = 5
-        own.guidanceEnabled = true
+        own.flightStabilizationEnabled = true
         own.pnNavGain = 9
         own.pnTiltLimitBoostDeg = 10
         func read(_ group: ConfigGroup, _ reports: [Report]) -> RocketProfile? {
@@ -191,13 +191,13 @@ final class ConfigGroupTests: XCTestCase {
         XCTAssertEqual(roll.rollDelayMs, 0)
         XCTAssertEqual([roll.rateCapDps, roll.kpAngle], [120, 5], "the board flies its own defaults")
 
-        let guidance = try XCTUnwrap(read(.guidance, [main, ("config_guid", ["gen": nil])]))
-        XCTAssertEqual(guidance.pnNavGain, 5)
-        XCTAssertTrue(guidance.guidanceEnabled)
-        XCTAssertEqual(guidance.pnTiltLimitBoostDeg, 10)
+        let flightStabilization = try XCTUnwrap(read(.flightStabilization, [main, ("config_guid", ["gen": nil])]))
+        XCTAssertEqual(flightStabilization.pnNavGain, 5)
+        XCTAssertTrue(flightStabilization.flightStabilizationEnabled)
+        XCTAssertEqual(flightStabilization.pnTiltLimitBoostDeg, 10)
 
         for (group, reports) in [(ConfigGroup.servo, [pyro]), (.pid, [pyro, servo]), (.rollControl, [pyro, servo]),
-                                 (.pyro, [main, servo]), (.finLayout, [main]), (.guidance, [main]),
+                                 (.pyro, [main, servo]), (.finLayout, [main]), (.flightStabilization, [main]),
                                  (.rollProfile, [main]), (.imuOrient, [main])] {
             XCTAssertNil(read(group, reports), "\(group)")
         }
@@ -211,8 +211,8 @@ final class ConfigGroupTests: XCTestCase {
             "servoBias1", "servoHz", "servoMinUs", "servoMaxUs", "pidKp", "pidKi", "pidKd", "pidMinCmd", "pidMaxCmd",
             "servoEnabled", "gainScheduleEnabled", "servoEnabledFromFlightComputer", "gainScheduleFromFlightComputer",
             "useAngleControl", "rollDelayMs", "rollMinSpeedMps", "rateCapDps", "kpAngle", "integralSepThreshold",
-            "rollGainsReported", "guidanceEnabled", "imuRateHz", "imuRateMaxHz", "gnssLogSetting", "antennaOffset",
-            "antennaOffsetFromFlightComputer", "loraFreqMHz", "loraSF", "loraBwKHz", "loraCR", "loraTxPower",
+            "rollGainsReported", "flightStabilizationEnabled", "imuRateHz", "imuRateMaxHz", "gnssLogSetting",
+            "antennaOffset", "antennaOffsetFromFlightComputer", "loraFreqMHz", "loraSF", "loraBwKHz", "loraCR", "loraTxPower",
             "loraHopDisabled", "loraHopDwell", "loraTxDisabled", "loraTxSlots",
         ]
         func fields(_ device: BLEDevice) throws -> [String: String] {
@@ -248,7 +248,7 @@ final class ConfigGroupTests: XCTestCase {
         let main: Report = ("config", [:]), pyro: Report = ("config_pyro", [:]), servo: Report = ("config_servo", [:])
         let enough: [(ConfigGroup, [Report])] = [
             (.servo, [main, servo]), (.pid, [main]), (.servoEnable, [main]), (.gainSchedule, [main]),
-            (.rollControl, [main]), (.rollProfile, [("config_roll", [:])]), (.guidance, [("config_guid", [:])]),
+            (.rollControl, [main]), (.rollProfile, [("config_roll", [:])]), (.flightStabilization, [("config_guid", [:])]),
             (.finLayout, [servo]), (.camera, [pyro]), (.imuOrient, [main, ("imu_orient", [:])]), (.imuRate, [main]),
             (.gnssLog, [main]), (.antennaOffset, [main]), (.pyro, [pyro]),
             (.pyro, [("config_pyro", ["p1m": 2]), ("config_pyro_lim", [:])]),
@@ -264,7 +264,7 @@ final class ConfigGroupTests: XCTestCase {
             (.gainSchedule, [("config", ["gssrc": "oc"])]), (.gainSchedule, [("config", ["gssrc": nil])]),
             (.rollControl, [("config", ["rcap": 0, "kpang": 0, "iwind": -1])]),   // "firmware default"
             (.rollProfile, [main]),
-            (.guidance, [main]), (.guidance, [main, ("config_guid", ["gen": nil])]),
+            (.flightStabilization, [main]), (.flightStabilization, [main, ("config_guid", ["gen": nil])]),
             (.finLayout, [main]), (.finLayout, [("config_servo", ["faz": [0, 0, 180, 270]])]),
             (.camera, [main]), (.camera, [("config_pyro", ["camsrc": "oc"])]), (.camera, [("config_pyro", ["camsrc": nil])]),
             (.imuOrient, [main]), (.imuOrient, [main, ("imu_orient", ["set": nil])]),

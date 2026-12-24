@@ -1335,7 +1335,7 @@ typedef struct __attribute__((packed))
                                   //   2 = has HG bias
                                   //   3 = has board→rocket orientation
                                   //   4 = has IIS2MDC rotation
-                                  //   5 = has guidance-target echo (#435)
+                                  //   5 = has flight-stabilization-target echo (#435)
                                   //   6 = has mag_type
     int16_t  hg_bias_x_cmss;     // high-g bias X, centi-m/s² (0.01 m/s² units)
     int16_t  hg_bias_y_cmss;     // high-g bias Y, centi-m/s²
@@ -1356,7 +1356,7 @@ typedef struct __attribute__((packed))
     // IIS2MDC data — using mmc_rot_z_cdeg gives a 180° (or worse) heading error.
     int16_t  iis2mdc_rot_z_cdeg; // centi-deg
 
-    // Guidance-target echo (format_version >= 5, #435).  f32 degrees: ulp is
+    // Flight-stabilization-target echo (format_version >= 5, #435).  f32 degrees: ulp is
     // ~0.4 m at mid-latitudes — fine for the app's send-verify, NOT for
     // navigation (the FC keeps the f64 originals).  tgt_status describes the
     // CURRENT target; tgt_last_rc the result of the LAST processed cmd 28.
@@ -3372,7 +3372,7 @@ typedef struct __attribute__((packed))
     // The bit map is the NSF2_* constants below; it is deliberately NOT restated
     // here.  The copy that used to sit at this spot listed only the three
     // apogee bits and called 3–7 reserved, long after reboot-recovery,
-    // guidance-enabled, orientation-mismatch, FC-IMU-drop and the deployment
+    // flight-stabilization-enabled, orientation-mismatch, FC-IMU-drop and the deployment
     // latch had claimed them.  The byte is FULL — a new signal needs a new
     // field, not a bit.
     uint8_t apogee_flags;
@@ -3428,7 +3428,7 @@ static constexpr uint8_t SH_STORAGE_SHIFT = 20;
 // #557: GNSS-absent degraded flight mode.  DISTINCT from SH_GNSS (shift 8,
 // which reports fix health): this reports that the FC committed to the
 // baro+IMU-only EKF path because the module failed bring-up (dead/deaf UART),
-// so there is no absolute position, guidance is forced off, and roll control is
+// so there is no absolute position, flight stabilization is forced off, and roll control is
 // rate-null only.  Encoded SH_BAD = degraded mode active, SH_NA = normal.  Rides
 // the existing sensor_health carrier to the app on BOTH the direct-BLE and
 // LoRa/BS-relay paths (BLE JSON key "h") — no new wire field needed.
@@ -3501,7 +3501,7 @@ static constexpr uint8_t NSF_ALT_APOGEE   = (1u << 1);
 static constexpr uint8_t NSF_VEL_APOGEE   = (1u << 2);
 static constexpr uint8_t NSF_LAUNCH       = (1u << 3);
 static constexpr uint8_t NSF_BURNOUT      = (1u << 4);
-static constexpr uint8_t NSF_GUIDANCE     = (1u << 5);
+static constexpr uint8_t NSF_FLIGHT_STABILIZATION     = (1u << 5);
 // New-PCB pyro: single shared arming FET drives all four channels, so
 // only one global "armed" bit is reported. Live-mirrors the ARM pin.
 static constexpr uint8_t NSF_PYRO_ARMED   = (1u << 6);
@@ -3520,7 +3520,7 @@ static constexpr uint8_t NSF2_MASTER_APOGEE    = (1u << 2);
 // Relocated from pyro_status when that byte was reclaimed for the
 // 4-channel pyro layout.
 static constexpr uint8_t NSF2_REBOOT_RECOVERY  = (1u << 3);  // mid-flight reboot recovery occurred
-static constexpr uint8_t NSF2_GUIDANCE_ENABLED = (1u << 4);  // FC's live guidance_enabled config
+static constexpr uint8_t NSF2_FLIGHT_STABILIZATION_ENABLED = (1u << 4);  // FC's live flight_stabilization_enabled config
 // Thrust-axis cross-check failed: the boost-phase accel direction
 // disagreed with the latched board→rocket orientation by >25°.  The
 // orientation is NOT corrected mid-flight — this flags the mismatch for
@@ -4027,6 +4027,8 @@ static constexpr uint8_t GNSS_SAT_MSG        = 0x90;  // FC→OC over I2S: GNSSS
 // records: 0x80-0xFD are full (see SUPPLY_STATUS_MSG).
 static constexpr uint8_t RAW_NAV_STATUS_MSG  = 0x75;  // FC→OC over I2S: RawNavStatusData, 1 Hz on the ground; logged, and to the app behind 0xD5
 static constexpr uint8_t GNSS_SAT_L5_MSG     = 0x74;  // FC→OC over I2S: GNSSSatData, a raw receiver's L5 band, 1 Hz on the ground
+static constexpr uint8_t FIN_STATUS_MSG      = 0x76;  // FC→OC over I2S: 22-byte FinStatusData, 5 Hz in flight, log-only
+static constexpr uint8_t FLIGHT_STABILIZATION_ID_MSG     = 0x77;  // FC→OC over I2S: 44-byte FlightStabilizationIdData, 500 Hz while IMU log <= 3840 Hz, log-only
 // OC→FC: end a restored flight on the operator's explicit request (#1176
 // step 6).  Carries no payload — the FC decides whether to honour it, and it
 // is a code rather than a flag only because the pending-command channel is a
@@ -4179,9 +4181,9 @@ static constexpr uint8_t SERVO_REPLAY_MSG     = 0xC4;
 static constexpr uint8_t SERVO_REPLAY_STOP    = 0xC5;
 static constexpr uint8_t ROLL_CTRL_CONFIG_PENDING = 0xC6;
 static constexpr uint8_t ROLL_CTRL_CONFIG_MSG     = 0xC7;
-static constexpr uint8_t GUIDANCE_ENABLE          = 0xC8;
-static constexpr uint8_t GUIDANCE_DISABLE         = 0xC9;
-static constexpr uint8_t GUIDANCE_TELEM_MSG       = 0xCA;
+static constexpr uint8_t FLIGHT_STABILIZATION_ENABLE          = 0xC8;
+static constexpr uint8_t FLIGHT_STABILIZATION_DISABLE         = 0xC9;
+static constexpr uint8_t FLIGHT_STABILIZATION_TELEM_MSG       = 0xCA;
 static constexpr uint8_t CAMERA_CONFIG_PENDING    = 0xCB;
 static constexpr uint8_t CAMERA_CONFIG_MSG        = 0xCC;
 static constexpr uint8_t PYRO_CONFIG_PENDING      = 0xCD;
@@ -4352,6 +4354,8 @@ static constexpr uint8_t LOG_BUFFER_STATS_MSG = 0xE2;  // OC→self: 52-byte Log
 static constexpr uint8_t FC_BOOT_STATUS_MSG   = 0xFA;  // FC→OC: 4-byte FcBootStatusData, boot progress during setup_fc only
 static constexpr uint8_t CONFIG_REPORT_MSG   = 0xFB;  // FC→OC: 214-byte ConfigReportData, everything the app's config
                                                       // readback cannot otherwise see (#915).  PUSHED, not requested —
+                                                      // the OC also logs one launch snapshot of this payload (the
+                                                      // flight's only record of fin layout + FlightStabilizationConfigData) —
                                                       // see the struct comment.  0xFC/0xFD have since gone to the base
                                                       // station's own log records: 0xA0-0xFD is FULL.  New codes open
                                                       // the 0x90 block — see GNSS_SAT_MSG.
@@ -4390,8 +4394,8 @@ static constexpr uint8_t FC_IDENTITY         = 0xEC;
 // roll clocking survives power cycles without the app connected.
 static constexpr uint8_t ORIENT_CONFIG_PENDING = 0xED;  // OC→FC: payload follows as ORIENT_CONFIG_MSG
 static constexpr uint8_t ORIENT_CONFIG_MSG     = 0xEE;  // 1-byte ImuOrientConfigData
-static constexpr uint8_t GUIDANCE_CONFIG_PENDING = 0xEF;  // OC→FC: payload follows as GUIDANCE_CONFIG_MSG
-static constexpr uint8_t GUIDANCE_CONFIG_MSG     = 0xF0;  // 53-byte GuidanceConfigFrame
+static constexpr uint8_t FLIGHT_STABILIZATION_CONFIG_PENDING = 0xEF;  // OC→FC: payload follows as FLIGHT_STABILIZATION_CONFIG_MSG
+static constexpr uint8_t FLIGHT_STABILIZATION_CONFIG_MSG     = 0xF0;  // 53-byte FlightStabilizationConfigFrame
 static constexpr uint8_t FIN_CONFIG_PENDING      = 0xF2;  // OC→FC: payload follows as FIN_CONFIG_MSG
 static constexpr uint8_t FIN_CONFIG_MSG          = 0xF3;  // 18-byte FinConfigData
 // IMU logging rate (user setting, BLE cmd 67): the ISM6HG256 ODR the FC
@@ -4412,13 +4416,13 @@ static constexpr uint8_t GNSS_LOG_CONFIG_MSG     = 0x8F;  // OC→FC: 1-byte Gns
 // next pair down from the GNSS log's.
 static constexpr uint8_t ANTENNA_CONFIG_PENDING  = 0x8C;  // OC→FC: payload follows as ANTENNA_CONFIG_MSG
 static constexpr uint8_t ANTENNA_CONFIG_MSG      = 0x8D;  // OC→FC: 7-byte AntennaOffsetConfigData
-// Drift-Cast guidance aim point (#435, BLE cmd 28): OC→FC two-phase like the
+// Drift-Cast flight stabilization aim point (#435, BLE cmd 28): OC→FC two-phase like the
 // other config pairs.  Payload is byte-for-byte the app's 20-byte
-// {lat f64, lon f64, alt f32} LE frame (GuidancePointData).  0xF7-0xFD were
+// {lat f64, lon f64, alt f32} LE frame (FlightStabilizationPointData).  0xF7-0xFD were
 // free — the contiguous config block ended at 0xF6; stay clear of 0xFE/0xFF
 // (LoRa-namespace sentinels, a separate code space, but don't tempt fate).
-static constexpr uint8_t GUIDANCE_POINT_PENDING  = 0xF7;  // OC→FC: payload follows as GUIDANCE_POINT_MSG
-static constexpr uint8_t GUIDANCE_POINT_MSG      = 0xF8;  // 20-byte GuidancePointData
+static constexpr uint8_t FLIGHT_STABILIZATION_POINT_PENDING  = 0xF7;  // OC→FC: payload follows as FLIGHT_STABILIZATION_POINT_MSG
+static constexpr uint8_t FLIGHT_STABILIZATION_POINT_MSG      = 0xF8;  // 20-byte FlightStabilizationPointData
 
 // #402: FC→OC over I2C, sent as a master WRITE (writes still work while the
 // slave TX ring is desynced by an aborted read).  On receipt the OC resets its
@@ -4717,7 +4721,7 @@ static_assert(sizeof(CameraConfigData) == 1, "CameraConfigData must be 1 byte");
 // IMU_ORIENT_AUTO lets the pad-gravity detect drive the mapping (fine for
 // non-controlled flights); a manual TR_Orientation code (0..23) is
 // authoritative and also fixes the roll clocking, which gravity cannot
-// observe — required when roll control / guidance must know which way the
+// observe — required when roll control / flight stabilization must know which way the
 // control surfaces point.
 static constexpr uint8_t IMU_ORIENT_AUTO = 0xFF;
 typedef struct __attribute__((packed))
@@ -5068,7 +5072,7 @@ static_assert(offsetof(PyroAscentLimitsData, until_tilt_deg) == 36 &&
 // The BLE cmd 34 payload and the OC->FC PYRO_CONFIG_MSG: PyroConfigData, then
 // the ascent settings APPENDED at offset 24 (the tilt when it fires) and 28
 // (the rest of the ascent limits), so each shorter frame stays a byte-exact
-// prefix (the GuidanceConfigFrame pattern).  An app that predates the ascent
+// prefix (the FlightStabilizationConfigFrame pattern).  An app that predates the ascent
 // modes sends 24 bytes, and one that predates the ascent limits 28; the OC
 // zero-fills the missing tail before checking and relaying it.  An FC older
 // than this frame behind a newer OC finds no frame of its length (its length
@@ -5190,19 +5194,19 @@ static_assert(offsetof(PIDConfigData, kp) == 0 && offsetof(PIDConfigData, ki) ==
               offsetof(PIDConfigData, max_cmd) == 16,
               "PIDConfigData field order is wire ABI (app hand-packs it)");
 
-// PN guidance target mode (which point the rocket steers toward).
+// Flight stabilization target mode (which point the rocket steers toward).
 static constexpr uint8_t GUIDE_TARGET_OVERHEAD = 0;  // directly over the pad: (0,0,target_alt)
 static constexpr uint8_t GUIDE_TARGET_POINT    = 1;  // configured point: (target_e,target_n,target_alt)
 
-// Guidance law selector.  Values MIRROR TR_GuidancePN::Mode by value; the two
+// Flight stabilization law selector.  Values MIRROR TR_FlightStabilization::Mode by value; the two
 // are pinned together by the FC's static_asserts at the configure sites.  The
-// wire type is declared here so the OC/app/tests never include the guidance
+// wire type is declared here so the OC/app/tests never include the flight stabilization
 // library (the OC EXCLUDE_COMPONENTS it entirely).
 static constexpr uint8_t GUIDE_LAW_PN           = 0;  // proportional navigation (legacy)
 static constexpr uint8_t GUIDE_LAW_STATION_KEEP = 1;  // overhead PD regulator (#335)
 static constexpr uint8_t GUIDE_LAW_MAX          = 1;  // highest defined law (validation bound)
 
-// Guidance-target echo codes (OutStatusQueryData v5 tgt_status / tgt_last_rc,
+// Flight-stabilization-target echo codes (OutStatusQueryData v5 tgt_status / tgt_last_rc,
 // #435).  Shared FC/OC via this header; the app mirrors them as a Swift enum.
 static constexpr uint8_t GUID_TGT_NONE       = 0;  // no aim point (overhead / cleared)
 static constexpr uint8_t GUID_TGT_GEO_ACTIVE = 1;  // cmd-28 geodetic point active
@@ -5210,13 +5214,13 @@ static constexpr uint8_t GUID_TGT_EN_ACTIVE  = 2;  // cmd-65 profile E/N point a
 // tgt_last_rc: result of the last processed cmd 28.
 static constexpr uint8_t GUID_RC_NONE       = 0;  // no cmd 28 processed since boot
 static constexpr uint8_t GUID_RC_ACCEPTED   = 1;
-static constexpr uint8_t GUID_RC_REJ_RADIUS = 2;  // converted point > GUIDANCE_MAX_AIM_RADIUS_M
+static constexpr uint8_t GUID_RC_REJ_RADIUS = 2;  // converted point > FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M
 static constexpr uint8_t GUID_RC_REJ_STATE  = 3;  // not READY/PRELAUNCH, or post-flight lockout
 static constexpr uint8_t GUID_RC_REJ_LAW    = 4;  // law is PN — a point would be silently inert (#376)
 static constexpr uint8_t GUID_RC_REJ_NOREF  = 5;  // no GNSS launch-site reference yet
 static constexpr uint8_t GUID_RC_REJ_BADVAL = 6;  // non-finite / out-of-range lat/lon/alt
 
-// App-configurable guidance (PN and station-keep share this frame).
+// App-configurable flight stabilization (PN and station-keep share this frame).
 // ENU metres are relative to the launch pad, matching the FC's imu_pos frame
 // (no conversion).
 //
@@ -5224,7 +5228,7 @@ static constexpr uint8_t GUID_RC_REJ_BADVAL = 6;  // non-finite / out-of-range l
 // naturally aligned" ordering is DELIBERATELY BROKEN past offset 35 — the
 // station-keep fields are APPENDED after the two u8s rather than inserted with
 // the other floats.  Rationale: the FC accepts any frame with
-// cfg_len >= sizeof(GuidanceConfigData) (flight_computer/main.cpp), so an
+// cfg_len >= sizeof(FlightStabilizationConfigData) (flight_computer/main.cpp), so an
 // append leaves a 36-byte-era FC reading a 45-byte app frame correctly (it
 // parses the prefix and ignores the tail), whereas inserting floats mid-struct
 // would make it silently MISPARSE every field after the insertion point.
@@ -5242,29 +5246,29 @@ typedef struct __attribute__((packed))
     float    max_accel_mps2;    // lateral accel command clamp (m/s^2), BOTH laws
     float    accel_to_fin_deg;  // accel (m/s^2) -> fin (deg) scale (FC-side, both laws)
     float    max_fin_deg;       // per-fin deflection clamp in guided mode (deg)
-    float    min_speed_mps;     // airspeed gate below which guidance is inactive
+    float    min_speed_mps;     // airspeed gate below which flight stabilization is inactive
     float    target_e_m;        // POINT: East rel. pad (m); OVERHEAD: ignored (0)
     float    target_n_m;        // POINT: North rel. pad (m); OVERHEAD: ignored (0)
     float    target_alt_m;      // MODE_PN: target altitude above pad (m)
-    uint16_t coast_delay_ms;    // delay after burnout before guidance engages (ms; inert)
-    uint8_t  enable;            // 0/1 runtime guidance master enable
+    uint16_t coast_delay_ms;    // delay after burnout before flight stabilization engages (ms; inert)
+    uint8_t  enable;            // 0/1 runtime flight stabilization master enable
     uint8_t  target_mode;       // GUIDE_TARGET_OVERHEAD / _POINT
     // --- appended #534 (v2 of this frame) ---
     float    kp_pos_per_s2;     // MODE_STATION_KEEP: position gain (1/s^2)
     float    kd_vel_per_s;      // MODE_STATION_KEEP: velocity gain (1/s)
-    uint8_t  guidance_law;      // GUIDE_LAW_PN / GUIDE_LAW_STATION_KEEP
-                                //   (mirrors TR_GuidancePN::Mode by value)
-} GuidanceConfigData;
-static_assert(sizeof(GuidanceConfigData) == 45, "GuidanceConfigData must be 45 bytes");
+    uint8_t  flight_stabilization_law;      // GUIDE_LAW_PN / GUIDE_LAW_STATION_KEEP
+                                //   (mirrors TR_FlightStabilization::Mode by value)
+} FlightStabilizationConfigData;
+static_assert(sizeof(FlightStabilizationConfigData) == 45, "FlightStabilizationConfigData must be 45 bytes");
 
-// The guidance tilt-limit safety gate (config::GUIDANCE_TILT_LIMIT_*_DEG),
-// settable from the app.  Off-vertical angle of the nose above which guidance
+// The flight stabilization tilt-limit safety gate (config::FLIGHT_STABILIZATION_TILT_LIMIT_*_DEG),
+// settable from the app.  Off-vertical angle of the nose above which flight stabilization
 // is latched off for the rest of the flight: `boost` before burnout, `coast`
 // after.  The FC accepts (0, 60] deg and keeps its previous value for
 // anything else — 0 included, which is what an older app's frame carries
-// (see GuidanceConfigFrame).
+// (see FlightStabilizationConfigFrame).
 //
-// Its own struct rather than two more fields on GuidanceConfigData: that
+// Its own struct rather than two more fields on FlightStabilizationConfigData: that
 // struct is embedded mid-ConfigReportData, where growing it would move every
 // block after it and break the report's prefix versioning.  The report
 // carries this one at its end instead (v5).
@@ -5272,11 +5276,11 @@ typedef struct __attribute__((packed))
 {
     float tilt_limit_boost_deg;  // latch angle before burnout (deg)
     float tilt_limit_coast_deg;  // latch angle after burnout (deg)
-} GuidanceTiltLimitData;
-static_assert(sizeof(GuidanceTiltLimitData) == 8, "GuidanceTiltLimitData must be 8 bytes");
+} FlightStabilizationTiltLimitData;
+static_assert(sizeof(FlightStabilizationTiltLimitData) == 8, "FlightStabilizationTiltLimitData must be 8 bytes");
 
-// The BLE cmd 65 payload and the OC->FC GUIDANCE_CONFIG_MSG (v3 of the
-// frame): GuidanceConfigData, then the tilt limits APPENDED at offset 45, so
+// The BLE cmd 65 payload and the OC->FC FLIGHT_STABILIZATION_CONFIG_MSG (v3 of the
+// frame): FlightStabilizationConfigData, then the tilt limits APPENDED at offset 45, so
 // the 45-byte v2 frame stays a byte-exact prefix.  A v2-era FC reading this
 // frame through a v2-era OC gets its 45 bytes (the OC relays only what it
 // knows) and flies its compiled tilt limits.  A v3 OC given a 45-byte frame
@@ -5286,13 +5290,13 @@ static_assert(sizeof(GuidanceTiltLimitData) == 8, "GuidanceTiltLimitData must be
 // updates both.
 typedef struct __attribute__((packed))
 {
-    GuidanceConfigData    config;
-    GuidanceTiltLimitData tilt;
-} GuidanceConfigFrame;
-static_assert(sizeof(GuidanceConfigFrame) == 53, "GuidanceConfigFrame must be 53 bytes");
+    FlightStabilizationConfigData    config;
+    FlightStabilizationTiltLimitData tilt;
+} FlightStabilizationConfigFrame;
+static_assert(sizeof(FlightStabilizationConfigFrame) == 53, "FlightStabilizationConfigFrame must be 53 bytes");
 
-// Drift-Cast guidance aim point (#435, BLE cmd 28).  Byte-for-byte the app
-// payload built by BLEDevice.sendGuidancePoint: {lat f64, lon f64, alt f32} LE.
+// Drift-Cast flight stabilization aim point (#435, BLE cmd 28).  Byte-for-byte the app
+// payload built by BLEDevice.sendFlightStabilizationPoint: {lat f64, lon f64, alt f32} LE.
 // The FC converts to pad-relative ENU at receipt (and re-converts when the
 // reference freezes at launch); it is held in RAM only — never NVS — so a
 // stale wind-compensated target can't self-apply on a later boot.
@@ -5301,8 +5305,8 @@ typedef struct __attribute__((packed)) {
     double lon_deg;
     float  alt_m;     // profile apogee (m). Stored + echoed only — station-keep
                       // does not consume a target altitude (see FC handler).
-} GuidancePointData;
-static_assert(sizeof(GuidancePointData) == 20, "GuidancePointData must be 20 bytes");
+} FlightStabilizationPointData;
+static_assert(sizeof(FlightStabilizationPointData) == 20, "FlightStabilizationPointData must be 20 bytes");
 
 // App-configurable fin→servo mix.  azimuth_deg[i] is the RING-POSITION azimuth of
 // the fin driven by servo i (0 = top slot, 90, 180, 270 — exactly what the app's
@@ -5417,7 +5421,7 @@ typedef struct __attribute__((packed))
     float    kp_angle;               // outer-loop angle P-gain; <=0 keeps firmware default
     float    integral_sep_threshold_dps;  // roll-rate PID integral-separation anti-windup threshold (deg/s); >=0 applies (0 disables), <0 keeps firmware default
     // Control-authority speed gate (v2 tail).  Airspeed (m/s, EKF speed) the
-    // vehicle must reach before roll control and guidance engage; 0 disables
+    // vehicle must reach before roll control and flight stabilization engage; 0 disables
     // the gate and restores the pure time-delay behaviour.  ANDed with
     // roll_delay_ms — both gates must open.  <0 or non-finite keeps the
     // firmware's current value, matching the sentinel style of the gains above.
@@ -5485,11 +5489,11 @@ struct __attribute__((packed)) FlightSettingsData
     //     (Pre-v4 firmware stepped to the NEXT waypoint's angle and honored
     //     per-waypoint null_rate modes — analysis must branch on this.)
     // v5: appended ism6_update_rate_hz (user-configurable IMU logging rate).
-    // (no version bump for #534: F_GUIDANCE_STATION_KEEP claims a previously
+    // (no version bump for #534: F_FLIGHT_STABILIZATION_STATION_KEEP claims a previously
     //  free flags bit, bit 6.  Layout is byte-identical, so VERSION stays 5 —
     //  bumping it would force a sweep of the Data_Analysis parsers, which
     //  hardcode message lengths, for a bit that older readers already ignore.)
-    // v6: appended the flown guidance target (guid_tgt_* tail, #435).
+    // v6: appended the flown flight stabilization target (guid_tgt_* tail, #435).
     // v7: appended gnss_otp_state (#837 item 6) — whether the GNSS receiver
     //     was running the high-performance clock on this flight.  The FC has
     //     always determined this at boot and logged it only to serial, so no
@@ -5497,7 +5501,7 @@ struct __attribute__((packed)) FlightSettingsData
     //     precisely what made "what does the OTP clock buy" unanswerable.
     // (no version bump for the dynamic logging rate: F_IMU_RATE_DYNAMIC claims
     //  the last free flags bit, bit 7. Layout is byte-identical — same reasoning
-    //  as F_GUIDANCE_STATION_KEEP above; older readers ignore the bit and read
+    //  as F_FLIGHT_STABILIZATION_STATION_KEEP above; older readers ignore the bit and read
     //  ism6_update_rate_hz as the flown rate, which is exactly what it is up to
     //  the deployment step-down.)
     // v8 appends the roll-control speed gate (roll_min_speed_dmps).
@@ -5510,13 +5514,13 @@ struct __attribute__((packed)) FlightSettingsData
     // flags bit positions
     static constexpr uint8_t F_USE_ANGLE_CONTROL = 0;  // cascaded angle vs rate-only
     static constexpr uint8_t F_GAIN_SCHEDULE     = 1;  // gain scheduling enabled
-    static constexpr uint8_t F_GUIDANCE          = 2;  // PN guidance enabled
+    static constexpr uint8_t F_FLIGHT_STABILIZATION          = 2;  // flight stabilization enabled
     static constexpr uint8_t F_SERVO_ENABLED     = 3;  // servo/roll control enabled at all
     static constexpr uint8_t F_FW_DIRTY          = 4;  // build had uncommitted changes
     // bit 5: retired (was F_SOUNDS, piezo sounds enabled).  Never set by
     // current firmware; older logs may carry it.  Do not reuse.
-    static constexpr uint8_t F_GUIDANCE_STATION_KEEP = 6;  // guidance law: 1 = station-keep, 0 = PN
-                                                           // (meaningful only when F_GUIDANCE set)
+    static constexpr uint8_t F_FLIGHT_STABILIZATION_STATION_KEEP = 6;  // flight stabilization law: 1 = station-keep, 0 = PN
+                                                           // (meaningful only when F_FLIGHT_STABILIZATION set)
     static constexpr uint8_t F_IMU_RATE_DYNAMIC      = 7;  // logging rate was DYNAMIC (4k or 8k),
                                                            // not fixed: ism6_update_rate_hz below
                                                            // is the rate at the snapshot (the
@@ -5592,8 +5596,8 @@ struct __attribute__((packed)) FlightSettingsData
     // IMU logging rate that actually flew (v5+): the ISM6HG256 ODR in Hz.
     uint16_t ism6_update_rate_hz;
 
-    // Flown guidance target (v6+, #435).  ENU metres relative to the pad —
-    // the frame guidance actually flies.  A cmd-28 geodetic point is snapped
+    // Flown flight stabilization target (v6+, #435).  ENU metres relative to the pad —
+    // the frame flight stabilization actually flies.  A cmd-28 geodetic point is snapped
     // here AFTER the launch-time re-conversion against the frozen reference,
     // so these are the FLOWN values (the receipt-time geodetic original lives
     // in the OutStatusQueryData echo + the app's record; serial log lines
@@ -5642,7 +5646,7 @@ static_assert(sizeof(FlightSettingsData) == 223,
 // FC→OC over I2S.  Carries exactly what the app's config readback CANNOT
 // otherwise see, so the phone can show and verify the whole editable surface
 // instead of displaying profile values it has no way to check against the
-// vehicle: servo trim 2-4, fin travel, fin layout, the PN guidance
+// vehicle: servo trim 2-4, fin travel, fin layout, the flight stabilization
 // parameters, the roll waypoints, and the orientation SETTING.
 // Since v2 (#1231) also the live deployment configuration: the app's
 // config_pyro readback used to be the OC echoing its own cache, so a
@@ -5662,7 +5666,7 @@ static_assert(sizeof(FlightSettingsData) == 223,
 // one, was invisible to the app.
 //
 // Why not extend FlightSettingsData: that struct is 219 bytes against a
-// MAX_PAYLOAD of 224, and the fin layout plus the guidance parameters need
+// MAX_PAYLOAD of 224, and the fin layout plus the flight stabilization parameters need
 // ~63 more.  It is also emitted at the PRELAUNCH→INFLIGHT transition and
 // logged into the flight .bin — a different job from a pre-flight readback.
 //
@@ -5674,13 +5678,13 @@ static_assert(sizeof(FlightSettingsData) == 223,
 //
 // Composed from the very structs the app writes rather than re-listing their
 // fields: a field that moves in ServoConfigData / FinConfigData /
-// GuidanceConfigData / RollProfileData moves here with it, and their existing
+// FlightStabilizationConfigData / RollProfileData moves here with it, and their existing
 // offsetof pins already guard the internal order.
 struct __attribute__((packed)) ConfigReportData
 {
     // v1 (#915): 169 bytes, through `roll`.  v2 (#1231): + `pyro`, 193
     // bytes.  v3 (#1472): + `camera_type`, 194 bytes.  v4 (BLE cmd 81): +
-    // `antenna`, 201 bytes.  v5: + `guidance_tilt`, 209 bytes.  v6: +
+    // `antenna`, 201 bytes.  v5: + `flight_stabilization_tilt`, 209 bytes.  v6: +
     // `pyro_ascent`, 213 bytes; since #1708 + `roll_ctrl`, 214 bytes, STILL
     // VERSION 6.  Each version is a byte-exact PREFIX of the next — the OC
     // accepts all six and simply has nothing FC-sourced to serve for the
@@ -5752,7 +5756,7 @@ struct __attribute__((packed)) ConfigReportData
 
     ServoConfigData    servo;      // biases 1-4, hz, pulse endpoints, fin travel
     FinConfigData      fin;        // ring azimuths + both reverse masks
-    GuidanceConfigData guidance;   // enable + every PN / station-keep parameter
+    FlightStabilizationConfigData flight_stabilization;   // enable + every PN / station-keep parameter
     RollProfileData    roll;       // waypoints (num_waypoints == 0 → rate-only)
     // v2 (#1231).  The FC's LIVE pyro_config — the struct servicePyroChannels()
     // reads — not a copy of what was last written to it.  Appended after
@@ -5771,14 +5775,14 @@ struct __attribute__((packed)) ConfigReportData
     // clear on the Beetle V2's FC.  Appended after `camera_type` so a v3 report stays
     // a prefix; see VERSION.
     AntennaOffsetConfigData antenna;
-    // v5.  The guidance tilt limits the FC will latch at (cmd 65's tail) —
+    // v5.  The flight stabilization tilt limits the FC will latch at (cmd 65's tail) —
     // its live values, NVS or compiled defaults alike, since every FC has a
-    // pair it will fly.  Not inside `guidance`: see GuidanceTiltLimitData.
+    // pair it will fly.  Not inside `flight_stabilization`: see FlightStabilizationTiltLimitData.
     // Appended after `antenna` so a v4 report stays a prefix; see VERSION.
-    GuidanceTiltLimitData   guidance_tilt;
+    FlightStabilizationTiltLimitData   flight_stabilization_tilt;
     // v6.  The ascent channels' tilt when it fires (cmd 34's tail at 24) the
     // FC holds beside `pyro`, live.  Not inside `pyro`: see PyroAscentConfigData.
-    // Appended after `guidance_tilt` so a v5 report stays a prefix; see
+    // Appended after `flight_stabilization_tilt` so a v5 report stays a prefix; see
     // VERSION.
     PyroAscentConfigData    pyro_ascent;
     // #1708.  Whether roll control and the gain schedule are on, as the FC
@@ -5794,19 +5798,19 @@ static_assert(sizeof(ConfigReportData) == 214,
 // after it.
 static_assert(offsetof(ConfigReportData, servo) == 8 &&
               offsetof(ConfigReportData, fin) == 30 &&
-              offsetof(ConfigReportData, guidance) == 48 &&
+              offsetof(ConfigReportData, flight_stabilization) == 48 &&
               offsetof(ConfigReportData, roll) == 93 &&
               offsetof(ConfigReportData, pyro) == 169 &&
               offsetof(ConfigReportData, camera_type) == 193 &&
               offsetof(ConfigReportData, antenna) == 194 &&
-              offsetof(ConfigReportData, guidance_tilt) == 201 &&
+              offsetof(ConfigReportData, flight_stabilization_tilt) == 201 &&
               offsetof(ConfigReportData, pyro_ascent) == 209 &&
               offsetof(ConfigReportData, roll_ctrl) == 213,
               "ConfigReportData member order is wire ABI");
 // The OC copies an older report by these lengths, so each must equal the
 // whole of that version's layout — v1 is everything before `pyro`, v2
 // everything before `camera_type`, v3 everything before `antenna`, v4
-// everything before `guidance_tilt`, v5 everything before `pyro_ascent`, a
+// everything before `flight_stabilization_tilt`, v5 everything before `pyro_ascent`, a
 // v6 from before #1708 everything before `roll_ctrl`.
 static_assert(offsetof(ConfigReportData, pyro) == 169,
               "v1 ConfigReportData must remain a byte-exact prefix of v2");
@@ -5814,7 +5818,7 @@ static_assert(offsetof(ConfigReportData, camera_type) == 193,
               "v2 ConfigReportData must remain a byte-exact prefix of v3");
 static_assert(offsetof(ConfigReportData, antenna) == 194,
               "v3 ConfigReportData must remain a byte-exact prefix of v4");
-static_assert(offsetof(ConfigReportData, guidance_tilt) == 201,
+static_assert(offsetof(ConfigReportData, flight_stabilization_tilt) == 201,
               "v4 ConfigReportData must remain a byte-exact prefix of v5");
 static_assert(offsetof(ConfigReportData, pyro_ascent) == 209,
               "v5 ConfigReportData must remain a byte-exact prefix of v6");
@@ -5905,13 +5909,13 @@ static_assert(offsetof(OcIdentityData, board_rev_code) == 7 &&
               "OcIdentityData member order is wire ABI (the apps and Python decode it)");
 static constexpr uint8_t OC_IDENTITY_VERSION = 1;
 
-// --- Guidance Telemetry Data (sent at ~10 Hz during guided coast) ---
-// Logged to the flight log as GUIDANCE_TELEM_MSG (0xCA). NOTE: the field
+// --- Flight Stabilization Telemetry Data (sent at ~10 Hz during guided coast) ---
+// Logged to the flight log as FLIGHT_STABILIZATION_TELEM_MSG (0xCA). NOTE: the field
 // names prior to this struct's extension were misleading — pitch_cmd/yaw_cmd
 // actually held PN acceleration commands and pitch_fin/yaw_fin held the LOS
 // angle and closing velocity, NOT fin deflections. Fields are now named for
 // their true contents, and the genuinely-commanded pitch/yaw fin deflections
-// (the guidance analogue of NonSensorData.roll_cmd) are logged explicitly.
+// (the flight stabilization analogue of NonSensorData.roll_cmd) are logged explicitly.
 typedef struct __attribute__((packed))
 {
     uint32_t time_us;            // FC monotonic time (us)
@@ -5922,15 +5926,89 @@ typedef struct __attribute__((packed))
     int16_t  closing_vel_cmps;   // closing velocity to target (m/s x100)
     int16_t  pitch_fin_cmd_cdeg; // commanded pitch fin deflection, pre-mix (deg x100)
     int16_t  yaw_fin_cmd_cdeg;   // commanded yaw fin deflection, pre-mix (deg x100)
-    uint8_t  guid_flags;         // bit 0: guidance_active, bit 1: burnout_detected,
+    uint8_t  guid_flags;         // bit 0: flight_stabilization_active, bit 1: burnout_detected,
                                  // bits 2-7: why it is not steering (tilt latch, speed
                                  // floor, EKF, no origin, no heading, fins held) --
-                                 // GF_* in flight_computer/main/guidance_gate_policy.h.
+                                 // GF_* in flight_computer/main/flight_stabilization_gate_policy.h.
                                  // Frames with bit 0 clear are the ~10 Hz status stream
-                                 // sent while guidance is enabled in flight but not
+                                 // sent while flight stabilization is enabled in flight but not
                                  // steering; their command fields are 0.
-} GuidanceTelemData;
-static_assert(sizeof(GuidanceTelemData) == 19, "GuidanceTelemData must be 19 bytes");
+} FlightStabilizationTelemData;
+static_assert(sizeof(FlightStabilizationTelemData) == 19, "FlightStabilizationTelemData must be 19 bytes");
+
+// --- Final fin-actuator status (FIN_STATUS_MSG 0x76) ------------------------
+// Log-only, FC→OC over I2S, at FIN_STATUS_RATE_HZ while INFLIGHT.  Per-fin
+// logical command and final servo pulse, after TR_ServoControl's physical
+// fin-calibration clamp and per-servo bias.  The high nibble of flags is the
+// guided mixer's max_fin clamp mask; the low nibble says which path was
+// driving and whether the physical stops were reached.  The full-flight
+// full-rate per-fin commands remain reconstructable from FlightStabilizationTelemData
+// (pre-mix pitch/yaw), NonSensorData.roll_cmd and the launch ConfigReportData
+// snapshot; this 5 Hz frame is the explicit final-actuator record and costs
+// 150 B/s on the I2S link (22-byte payload + framing, budgeted in
+// tests_cpp/test_i2s_link_budget.cpp).
+typedef struct __attribute__((packed))
+{
+    uint32_t time_us;
+    int16_t  fin_cmd_cdeg[4];   // final logical fin command, deg x100
+    uint16_t fin_pulse_us[4];   // final pulse written, us
+    uint8_t  flags;             // FIN_STATUS_* bits
+    uint8_t  version;           // FIN_STATUS_VERSION
+} FinStatusData;
+static_assert(sizeof(FinStatusData) == 22, "FinStatusData must be 22 bytes");
+static constexpr uint8_t FIN_STATUS_VERSION = 1;
+static constexpr uint8_t FIN_STATUS_FLAG_FLIGHT_STABILIZATION_ACTIVE = 1u << 0;
+static constexpr uint8_t FIN_STATUS_FLAG_SERVO_ENABLED   = 1u << 1;
+static constexpr uint8_t FIN_STATUS_FLAG_OUTPUTS_LOCKED  = 1u << 2;
+static constexpr uint8_t FIN_STATUS_FLAG_PHYSICAL_SAT    = 1u << 3;
+static constexpr uint8_t FIN_STATUS_MIXER_SAT_SHIFT      = 4;
+
+// --- High-rate system-ID record (FLIGHT_STABILIZATION_ID_MSG 0x77) ----------------------
+// Log-only, FC→OC, 500 Hz while the configured IMU log rate is <=3840 Hz (the
+// normal 4k-dynamic flight and the Dec 6 configuration).  At 8k-dynamic the
+// flash guard is tighter than the extra 26 kB/s this adds, so the record is
+// skipped there; p/q/r are still in the IMU stream and qbar/VT/alpha/beta can
+// be derived from NonSensor.  It exists to bring the fast roll/pitch loop's
+// states and final actuator commands into one time-aligned ID table:
+//   - qbar/V_T/alpha/beta and body rates from the EKF/IMU attitude and velocity
+//   - final per-servo logical command and commanded pulse (there is no measured
+//     fin-position feedback, so "actual" is the commanded pulse after servo
+//     calibration/bias)
+//   - the same saturation/limit flags as FlightStabilizationTelemData, plus the effective
+//     accel->fin mapping and the aim point/law
+// Rates are p (roll) / q (pitch) / r (yaw) in body FRD, deg/s * 10.
+// alpha/beta are computed from the EKF ground-relative velocity and attitude
+// (no air-data sensor/wind estimate on the vehicle).
+typedef struct __attribute__((packed))
+{
+    uint32_t time_us;
+    uint16_t qbar_pa;            // dynamic pressure, Pa
+    int16_t  v_total_cmps;       // EKF total speed, cm/s
+    int16_t  alpha_cdeg;         // angle of attack, deg x100
+    int16_t  beta_cdeg;          // sideslip, deg x100
+    int16_t  p_ddps;             // body-X roll rate, deg/s x10 (FRD)
+    int16_t  q_ddps;             // body-Y pitch rate, deg/s x10
+    int16_t  r_ddps;             // body-Z yaw rate, deg/s x10
+    int16_t  fin_cmd_cdeg[4];    // final physical fin command, deg x100
+    uint16_t fin_pulse_us[4];    // final commanded servo pulse, us
+    uint16_t accel_to_fin_x1000; // effective accel->fin gain, deg/(m/s2) x1000
+    int16_t  target_e_cm;        // aim point East of pad, cm
+    int16_t  target_n_cm;        // aim point North of pad, cm
+    uint8_t  law;                // GUIDE_LAW_*
+    uint16_t flags;              // FLIGHT_STABILIZATION_ID_FLAG_* bits
+    uint8_t  version;            // FLIGHT_STABILIZATION_ID_VERSION
+} FlightStabilizationIdData;
+static_assert(sizeof(FlightStabilizationIdData) == 44, "FlightStabilizationIdData must be 44 bytes");
+static constexpr uint8_t FLIGHT_STABILIZATION_ID_VERSION = 1;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_ACTIVE        = 1u << 0;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_BURNOUT       = 1u << 1;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_ROLL_ONLY     = 1u << 2;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_OUTPUTS_LOCKED = 1u << 3;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_MIXER_SAT_SHIFT = 4;  // bits 4-7
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_ACCEL_SAT     = 1u << 8;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_PHYS_SAT      = 1u << 9;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_SERVO_ENABLED = 1u << 10;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_EKF_INVALID   = 1u << 11;
 
 // --- Flight snapshot (#104 follow-up) ---
 // Periodic snapshot of FC flight state for crash recovery.  Sent FC→OC
@@ -6059,7 +6137,7 @@ struct __attribute__((packed)) FlightSnapshotData
     // fixes); any non-zero value is a started filter. Size- and
     // offset-neutral, no VERSION bump. flight_computer/main/nav_start_policy.h.
     uint8_t  ekf_initialized;
-    uint8_t  guidance_enabled;
+    uint8_t  flight_stabilization_enabled;
     uint8_t  burnout_detected;
     // servo_enabled: bit 0 (SNAP_SERVO_ENABLED) servo control on; #1768, bit 1
     // (SNAP_SERVO_FINS_CUT) the eject has cut the fins' pulses and rail, which
@@ -6262,7 +6340,7 @@ static_assert(offsetof(OutStatusQueryData, b2r_code) == 16, "OutStatusQueryData.
 static_assert(offsetof(OutStatusQueryData, b2r_mode) == 17, "OutStatusQueryData.b2r_mode moved");
 static_assert(offsetof(OutStatusQueryData, b2r_q) == 18, "OutStatusQueryData.b2r_q moved");
 static_assert(offsetof(OutStatusQueryData, iis2mdc_rot_z_cdeg) == 26, "OutStatusQueryData.iis2mdc_rot_z_cdeg moved");
-// v5 guidance-target echo tail (#435).
+// v5 flight-stabilization-target echo tail (#435).
 static_assert(offsetof(OutStatusQueryData, tgt_lat_deg) == 28, "OutStatusQueryData.tgt_lat_deg moved");
 static_assert(offsetof(OutStatusQueryData, tgt_lon_deg) == 32, "OutStatusQueryData.tgt_lon_deg moved");
 static_assert(offsetof(OutStatusQueryData, tgt_alt_m)   == 36, "OutStatusQueryData.tgt_alt_m moved");

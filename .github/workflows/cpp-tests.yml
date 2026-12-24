@@ -26,13 +26,13 @@ on:
       - 'tests/test_data/**'   # integration tests are parametrized over these fixtures
       - '.github/workflows/cpp-tests.yml'
 
-# TR_GuidancePN is a private submodule. When the repo secret
+# TR_FlightStabilization is a private submodule. When the repo secret
 # TR_GUIDANCEPN_TOKEN is set (this org, trusted branches), we recurse
-# submodules and include guidance coverage. For forks / PRs without the
-# secret, we skip the submodule and rely on the stub — guidance tests are
+# submodules and include flight stabilization coverage. For forks / PRs without the
+# secret, we skip the submodule and rely on the stub — flight stabilization tests are
 # simply not discovered (tests_cpp/CMakeLists.txt handles that gracefully).
 env:
-  HAS_GUIDANCE_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN != '' }}
+  HAS_FLIGHT_STABILIZATION_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN != '' }}
 
 jobs:
   cpp-tests:
@@ -41,15 +41,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # TR_GuidancePN is marked `update = none` in .gitmodules so recursive
+      # TR_FlightStabilization is marked `update = none` in .gitmodules so recursive
       # clones (Xcode Cloud, casual `--recurse-submodules`) skip the private
       # repo instead of failing on it (#255). On trusted branches the token is
-      # present and we want guidance coverage, so force the checkout here,
+      # present and we want flight stabilization coverage, so force the checkout here,
       # overriding the `none` update mode. Forks / PRs without the token skip
-      # this step and guidance tests are simply not discovered
+      # this step and flight stabilization tests are simply not discovered
       # (tests_cpp/CMakeLists.txt handles that gracefully).
-      - name: Check out private TR_GuidancePN (trusted branches only)
-        if: ${{ env.HAS_GUIDANCE_TOKEN == 'true' }}
+      - name: Check out private TR_FlightStabilization (trusted branches only)
+        if: ${{ env.HAS_FLIGHT_STABILIZATION_TOKEN == 'true' }}
         env:
           TR_GUIDANCEPN_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN }}
         run: |
@@ -57,8 +57,8 @@ jobs:
           # submodule call (harmless on the non-container runner).
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global url."https://x-access-token:${TR_GUIDANCEPN_TOKEN}@github.com/".insteadOf "https://github.com/"
-          git -c submodule."tinkerrocket-idf/components/TR_GuidancePN".update=checkout \
-            submodule update --init --recursive tinkerrocket-idf/components/TR_GuidancePN
+          git -c submodule."tinkerrocket-idf/components/TR_FlightStabilization".update=checkout \
+            submodule update --init --recursive tinkerrocket-idf/components/TR_FlightStabilization
 
       - name: Configure
         run: cmake -S tests_cpp -B tests_cpp/build -DCMAKE_BUILD_TYPE=Debug
@@ -76,8 +76,8 @@ jobs:
       - uses: actions/checkout@v5
 
       # See the cpp-tests job above — same private-submodule handling (#255).
-      - name: Check out private TR_GuidancePN (trusted branches only)
-        if: ${{ env.HAS_GUIDANCE_TOKEN == 'true' }}
+      - name: Check out private TR_FlightStabilization (trusted branches only)
+        if: ${{ env.HAS_FLIGHT_STABILIZATION_TOKEN == 'true' }}
         env:
           TR_GUIDANCEPN_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN }}
         run: |
@@ -85,8 +85,8 @@ jobs:
           # submodule call (harmless on the non-container runner).
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global url."https://x-access-token:${TR_GUIDANCEPN_TOKEN}@github.com/".insteadOf "https://github.com/"
-          git -c submodule."tinkerrocket-idf/components/TR_GuidancePN".update=checkout \
-            submodule update --init --recursive tinkerrocket-idf/components/TR_GuidancePN
+          git -c submodule."tinkerrocket-idf/components/TR_FlightStabilization".update=checkout \
+            submodule update --init --recursive tinkerrocket-idf/components/TR_FlightStabilization
 
       - uses: actions/setup-python@v6
         with:

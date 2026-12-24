@@ -510,8 +510,8 @@ struct PreflightAutoContext {
     /// The board's flight computer has said that it has no pyro settings
     /// stored: none will be read from it.
     var pyroNotStored: Bool = false
-    /// The flight computer's guidance on/off against those settings'.
-    var guidance: GuidanceStateCheck = .notApplicable
+    /// The flight computer's flight stabilization on/off against those settings'.
+    var flightStabilization: FlightStabilizationStateCheck = .notApplicable
     /// Whether the rocket's board has a camera port (AppFeatures.camera). A
     /// rocket's settings default to RunCam, so without this a Beetle, which has
     /// no camera, would wait on "Not recording" forever.
@@ -620,11 +620,11 @@ enum PreflightChecklist {
         case .settingsSynced:
             if !ctx.isRelay {
                 // Synced is not enough when the rocket will fly something
-                // else: a guidance send can be acknowledged and still not
+                // else: a flight stabilization send can be acknowledged and still not
                 // reach the flight computer (GTV Blue, 2026-11-01).
                 // Unverified does not block — older out computers never say —
                 // the header carries that line.
-                if ctx.guidance.isMismatch, let line = ctx.guidance.message {
+                if ctx.flightStabilization.isMismatch, let line = ctx.flightStabilization.message {
                     return .pending(line)
                 }
                 if lacksSettings(ctx.syncState), let text = ctx.syncState.text {

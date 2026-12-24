@@ -23,7 +23,7 @@ def _error_about_vertical_deg(q_true, q_est):
 
 def test_the_flight_filter_holds_true_north_on_the_pad():
     cfg = SimConfig(pad_time=10.0, duration=0.2, physics_dt=1e-3, imu_rate=1000.0, log_interval=0.01,
-                    launch_angle_deg=87.0, control_enabled=False, guidance_enabled=False, sensor_seed=42)
+                    launch_angle_deg=87.0, control_enabled=False, flight_stabilization_enabled=False, sensor_seed=42)
     df = run_closed_loop(build_rollypolly_iii(motor="G80T"), cfg).df
     row = df[df["time"] <= -0.01].iloc[-1]
     q_true = row[["true_q0_ned", "true_q1_ned", "true_q2_ned", "true_q3_ned"]].to_numpy(float)

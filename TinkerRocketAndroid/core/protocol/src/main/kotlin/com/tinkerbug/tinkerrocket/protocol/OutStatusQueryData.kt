@@ -7,14 +7,14 @@ import kotlin.math.abs
  *
  * Deliberately a SUBSET of the wire struct: the iOS app decodes only the
  * scale/rotation/version fields, and this port pins iOS behavior.  The
- * hg-bias, b2r block, and v5 guidance-target tail present on the wire are
+ * hg-bias, b2r block, and v5 flight-stabilization-target tail present on the wire are
  * NOT decoded here (iOS never reads them from this frame).
  *
  * v4 (#204): per-chip IIS2MDC rotation appended after the b2r block, at
  * fixed byte offset 26 = ism6(1+2+2) + mmc(2) + ver(1) + hg_bias(6) +
  * b2r(2+8).  Dual-gated: format_version >= 4 AND payload >= 28 bytes.
  *
- * v6: mag_type byte at fixed offset 41 (after the v5 guidance-target echo,
+ * v6: mag_type byte at fixed offset 41 (after the v5 flight-stabilization-target echo,
  * which stays undecoded here) — which chip is behind the IIS2MDC-named
  * (0xD1) count stream, keying the count→µT scale.  Same dual gate shape:
  * format_version >= 6 AND payload >= 42.

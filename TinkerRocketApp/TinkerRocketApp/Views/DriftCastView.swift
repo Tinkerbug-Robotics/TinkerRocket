@@ -2,7 +2,7 @@
 //  DriftCastView.swift
 //  TinkerRocketApp
 //
-//  Reverse drift cast guidance point calculator.
+//  Reverse drift cast flight stabilization point calculator.
 //  Computes where to steer the rocket at apogee so wind drift
 //  during parachute descent lands it at the target location.
 //
@@ -20,7 +20,7 @@ struct DriftCastMapView: UIViewRepresentable {
     @Binding var tileSource: TileSource
     var launchCoord: CLLocationCoordinate2D?
     var landingCoord: CLLocationCoordinate2D?
-    var guidanceCoord: CLLocationCoordinate2D?
+    var flightStabilizationCoord: CLLocationCoordinate2D?
     var descentTrack: [CLLocationCoordinate2D]
     var boostLine: [CLLocationCoordinate2D]
     @Binding var region: MKCoordinateRegion
@@ -65,11 +65,11 @@ struct DriftCastMapView: UIViewRepresentable {
             ann.subtitle = "landing"
             mapView.addAnnotation(ann)
         }
-        if let coord = guidanceCoord {
+        if let coord = flightStabilizationCoord {
             let ann = MKPointAnnotation()
             ann.coordinate = coord
-            ann.title = "Guidance Point"
-            ann.subtitle = "guidance"
+            ann.title = "Flight Stabilization Point"
+            ann.subtitle = "flight stabilization"
             mapView.addAnnotation(ann)
         }
 
@@ -151,7 +151,7 @@ struct DriftCastMapView: UIViewRepresentable {
             case "landing":
                 view?.markerTintColor = .systemGreen
                 view?.glyphImage = UIImage(systemName: "flag.fill")
-            case "guidance":
+            case "flight stabilization":
                 view?.markerTintColor = .systemBlue
                 view?.glyphImage = UIImage(systemName: "scope")
             default:
@@ -190,7 +190,7 @@ struct DriftCastMapView: UIViewRepresentable {
 /// ArcGIS satellite tiles (via URLSession) textured onto the ground plane.
 /// Supports interactive rotation/zoom via allowsCameraControl.
 struct Trajectory3DView: UIViewRepresentable {
-    var result: GuidanceResult?
+    var result: FlightStabilizationResult?
     var unitSystem: UnitSystem
 
     func makeUIView(context: Context) -> SCNView {
@@ -208,7 +208,7 @@ struct Trajectory3DView: UIViewRepresentable {
             return
         }
         // Only rebuild if result changed
-        let hash = "\(r.guidanceLat),\(r.guidanceLon),\(r.apogeeFt),\(unitSystem.rawValue)"
+        let hash = "\(r.flightStabilizationLat),\(r.flightStabilizationLon),\(r.apogeeFt),\(unitSystem.rawValue)"
         if context.coordinator.lastHash != hash {
             context.coordinator.lastHash = hash
             let (scene, groundNode, extent) = Self.buildScene(for: r, unitSystem: unitSystem)
@@ -247,7 +247,7 @@ struct Trajectory3DView: UIViewRepresentable {
 
     /// Build the 3D scene. Returns the scene, the ground node (for texture update),
     /// and the extent (for satellite fetch region).
-    static func buildScene(for r: GuidanceResult, unitSystem: UnitSystem) -> (SCNScene, SCNNode, Float) {
+    static func buildScene(for r: FlightStabilizationResult, unitSystem: UnitSystem) -> (SCNScene, SCNNode, Float) {
         let scene = SCNScene()
         let root = scene.rootNode
         let refLat = r.launchLat
@@ -256,7 +256,7 @@ struct Trajectory3DView: UIViewRepresentable {
 
         // Collect all positions for extent calculation
         let launchPos = SCNVector3(0, 0, 0)
-        let guidancePos = localPos(lat: r.guidanceLat, lon: r.guidanceLon,
+        let flightStabilizationPos = localPos(lat: r.flightStabilizationLat, lon: r.flightStabilizationLon,
                                     altM: apogeeM, refLat: refLat, refLon: refLon)
         let landingPos = localPos(lat: r.forwardLandingLat, lon: r.forwardLandingLon,
                                    altM: 0, refLat: refLat, refLon: refLon)
@@ -268,7 +268,7 @@ struct Trajectory3DView: UIViewRepresentable {
                                            refLat: refLat, refLon: refLon))
         }
 
-        let allPos = [launchPos, guidancePos, landingPos] + trackPositions
+        let allPos = [launchPos, flightStabilizationPos, landingPos] + trackPositions
         let xs = allPos.map(\.x), ys = allPos.map(\.y), zs = allPos.map(\.z)
         let extent = max(
             (xs.max()! - xs.min()!),
@@ -300,7 +300,7 @@ struct Trajectory3DView: UIViewRepresentable {
         Self.addMarker(to: root, position: landingPos,
                        color: UIColor(red: 0.32, green: 0.81, blue: 0.40, alpha: 1),
                        radius: markerSize)
-        Self.addMarker(to: root, position: guidancePos,
+        Self.addMarker(to: root, position: flightStabilizationPos,
                        color: UIColor(red: 0.30, green: 0.67, blue: 0.97, alpha: 1),
                        radius: markerSize * 1.3)
 
@@ -311,14 +311,14 @@ struct Trajectory3DView: UIViewRepresentable {
                             radius: CGFloat(extent * 0.004))
         }
 
-        // --- Boost trajectory (blue tubes from pad to guidance) ---
-        Self.addTubeLine(to: root, points: [launchPos, guidancePos],
+        // --- Boost trajectory (blue tubes from pad to flight stabilization) ---
+        Self.addTubeLine(to: root, points: [launchPos, flightStabilizationPos],
                         color: UIColor(red: 0.30, green: 0.67, blue: 0.97, alpha: 0.5),
                         radius: CGFloat(extent * 0.002))
 
-        // --- Vertical drop line (thin, from guidance down to ground) ---
-        let guidanceGround = SCNVector3(guidancePos.x, 0, guidancePos.z)
-        Self.addTubeLine(to: root, points: [guidancePos, guidanceGround],
+        // --- Vertical drop line (thin, from flight stabilization down to ground) ---
+        let flightStabilizationGround = SCNVector3(flightStabilizationPos.x, 0, flightStabilizationPos.z)
+        Self.addTubeLine(to: root, points: [flightStabilizationPos, flightStabilizationGround],
                         color: UIColor(red: 0.30, green: 0.67, blue: 0.97, alpha: 0.25),
                         radius: CGFloat(extent * 0.001))
 
@@ -330,15 +330,15 @@ struct Trajectory3DView: UIViewRepresentable {
         Self.addLabel(to: root, text: "Landing",
                      position: SCNVector3(landingPos.x, Float(markerSize) * 2.5, landingPos.z),
                      color: .white, scale: labelScale)
-        Self.addLabel(to: root, text: "Guidance",
-                     position: SCNVector3(guidancePos.x, guidancePos.y + Float(markerSize) * 2.5, guidancePos.z),
+        Self.addLabel(to: root, text: "Flight Stabilization",
+                     position: SCNVector3(flightStabilizationPos.x, flightStabilizationPos.y + Float(markerSize) * 2.5, flightStabilizationPos.z),
                      color: UIColor(red: 0.30, green: 0.67, blue: 0.97, alpha: 1), scale: labelScale)
         let altLabel = UnitFormatter.altitude(ftToM(r.apogeeFt), system: unitSystem) + " AGL"
         Self.addLabel(to: root, text: altLabel,
-                     position: SCNVector3(guidancePos.x, guidancePos.y + Float(markerSize) * 1.0, guidancePos.z),
+                     position: SCNVector3(flightStabilizationPos.x, flightStabilizationPos.y + Float(markerSize) * 1.0, flightStabilizationPos.z),
                      color: UIColor(white: 0.7, alpha: 1), scale: labelScale * 0.7)
 
-        // --- Camera (side view, perpendicular to guidance bearing) ---
+        // --- Camera (side view, perpendicular to flight stabilization bearing) ---
         let camNode = SCNNode()
         camNode.name = "mainCamera"
         camNode.camera = SCNCamera()
@@ -350,7 +350,7 @@ struct Trajectory3DView: UIViewRepresentable {
         let cy = (ys.min()! + ys.max()!) / 2
         let cz = (zs.min()! + zs.max()!) / 2
 
-        let trackAngle = atan2(guidancePos.x, -guidancePos.z)
+        let trackAngle = atan2(flightStabilizationPos.x, -flightStabilizationPos.z)
         let viewAngle = trackAngle + .pi / 2
         let dist = extent * 1.8
         camNode.position = SCNVector3(
@@ -501,7 +501,7 @@ struct DriftCastView: View {
     /// with no live device (#42).  Only "Send to Unit" needs a connection, and
     /// that control (DriftCastSendButton) is shown only when a device exists.
     var device: BLEDevice?
-    /// The rocket the cast is for (from a rocket's Guidance settings); nil =
+    /// The rocket the cast is for (from a rocket's Flight stabilization settings); nil =
     /// the active board's rocket.
     var rocketId: UUID? = nil
     @Environment(\.dismiss) var dismiss
@@ -559,7 +559,7 @@ struct DriftCastView: View {
     @State private var show3D = false
 
     // Compute state
-    @State private var result: GuidanceResult?
+    @State private var result: FlightStabilizationResult?
     @State private var isComputing = false
     @State private var errorMessage: String?
 
@@ -586,9 +586,9 @@ struct DriftCastView: View {
         return CLLocationCoordinate2D(latitude: lat, longitude: lon)
     }
 
-    private var guidanceCoord: CLLocationCoordinate2D? {
+    private var flightStabilizationCoord: CLLocationCoordinate2D? {
         guard let r = result else { return nil }
-        return CLLocationCoordinate2D(latitude: r.guidanceLat, longitude: r.guidanceLon)
+        return CLLocationCoordinate2D(latitude: r.flightStabilizationLat, longitude: r.flightStabilizationLon)
     }
 
     private var descentTrackCoords: [CLLocationCoordinate2D] {
@@ -597,8 +597,8 @@ struct DriftCastView: View {
     }
 
     private var boostLineCoords: [CLLocationCoordinate2D] {
-        guard let launch = launchCoord, let guidance = guidanceCoord else { return [] }
-        return [launch, guidance]
+        guard let launch = launchCoord, let flightStabilization = flightStabilizationCoord else { return [] }
+        return [launch, flightStabilization]
     }
 
     private var inputsValid: Bool {
@@ -732,7 +732,7 @@ struct DriftCastView: View {
                         tileSource: $tileSource,
                         launchCoord: launchCoord,
                         landingCoord: landingCoord,
-                        guidanceCoord: guidanceCoord,
+                        flightStabilizationCoord: flightStabilizationCoord,
                         descentTrack: descentTrackCoords,
                         boostLine: boostLineCoords,
                         region: $mapRegion,
@@ -818,8 +818,8 @@ struct DriftCastView: View {
                 windProfileSection(r.windProfile)
 
                 // Send to unit — only when a device is connected (#42).  The
-                // tool itself runs standalone; uploading guidance needs a link.
-                // The aim point is flown by guidance, through the fins: boards
+                // tool itself runs standalone; uploading flight stabilization needs a link.
+                // The aim point is flown by flight stabilization, through the fins: boards
                 // with fin servos only (AppFeatures.finControl).
                 if let device = device, device.features.finControl {
                     DriftCastSendButton(device: device, result: r, unitSystem: unitSystem)
@@ -831,10 +831,10 @@ struct DriftCastView: View {
 
     // MARK: - Results Section
 
-    private func resultsSection(_ r: GuidanceResult) -> some View {
+    private func resultsSection(_ r: FlightStabilizationResult) -> some View {
         sectionCard(title: "Results") {
-            resultRow("Guidance point",
-                      String(format: "%.6f, %.6f", r.guidanceLat, r.guidanceLon))
+            resultRow("Flight stabilization point",
+                      String(format: "%.6f, %.6f", r.flightStabilizationLat, r.flightStabilizationLon))
             resultRow("Steering angle",
                       String(format: "%.1f° off vertical", r.steeringAngleDeg))
             resultRow("Steering bearing",
@@ -1057,7 +1057,7 @@ struct DriftCastView: View {
 
         Task {
             do {
-                let r = try await computeGuidancePoint(
+                let r = try await computeFlightStabilizationPoint(
                     launchLat: laLat,
                     launchLon: laLon,
                     landingLat: ldLat,
@@ -1084,11 +1084,11 @@ struct DriftCastView: View {
         }
     }
 
-    private func fitMapToResults(_ r: GuidanceResult) {
+    private func fitMapToResults(_ r: FlightStabilizationResult) {
         var coords: [CLLocationCoordinate2D] = []
         if let c = launchCoord { coords.append(c) }
         if let c = landingCoord { coords.append(c) }
-        coords.append(CLLocationCoordinate2D(latitude: r.guidanceLat, longitude: r.guidanceLon))
+        coords.append(CLLocationCoordinate2D(latitude: r.flightStabilizationLat, longitude: r.flightStabilizationLon))
         for tp in r.descentTrack {
             coords.append(CLLocationCoordinate2D(latitude: tp.lat, longitude: tp.lon))
         }
@@ -1133,7 +1133,7 @@ struct DriftCastView: View {
 /// (#376 taught us an unacknowledged "sent!" is a lie the operator flies on).
 /// Direct rocket link: send (enabled only while connected AND after the FC's
 /// target echo arrived — the baseline that makes frames attributable), then
-/// wait up to 6 s. Verdicts come from the pure GuidanceSendFlow: ACCEPTED +
+/// wait up to 6 s. Verdicts come from the pure FlightStabilizationSendFlow: ACCEPTED +
 /// GEO_ACTIVE + matching coordinates → green immediately; rejections and
 /// mismatches are PROVISIONAL (an interleaved cmd-65 apply also bumps seq
 /// with a stale rc) and settle at the timeout unless a genuine accept
@@ -1144,15 +1144,15 @@ struct DriftCastView: View {
 /// must never show green.
 private struct DriftCastSendButton: View {
     @ObservedObject var device: BLEDevice
-    let result: GuidanceResult
+    let result: FlightStabilizationResult
     let unitSystem: UnitSystem
 
     private enum SendState: Equatable {
         case idle
-        /// Waiting on the echo. The pure GuidanceSendFlow (BLETypes.swift,
+        /// Waiting on the echo. The pure FlightStabilizationSendFlow (BLETypes.swift,
         /// unit-tested) owns ALL verdict attribution: baseline adoption,
         /// interleaved-cmd-65 provisional failures, confirm upgrades.
-        case sending(GuidanceSendFlow)
+        case sending(FlightStabilizationSendFlow)
         case confirmed
         case failed(String)
         /// BS relay fired; delivery/acceptance unknowable (#285). Terminal.
@@ -1167,7 +1167,7 @@ private struct DriftCastSendButton: View {
     /// Identity of the computed point — a recompute resets the state machine
     /// so a stale "accepted" can't hang next to a fresh, unsent point.
     private var resultKey: String {
-        "\(result.guidanceLat),\(result.guidanceLon),\(result.apogeeFt)"
+        "\(result.flightStabilizationLat),\(result.flightStabilizationLon),\(result.apogeeFt)"
     }
 
     private var isSending: Bool {
@@ -1184,7 +1184,7 @@ private struct DriftCastSendButton: View {
         // Direct link: require the FC's target echo before allowing a send —
         // it IS the confirmation channel (pre-#435 firmware never sends it,
         // and sending without a baseline invites stale-frame misattribution).
-        return device.guidanceTargetEcho != nil
+        return device.flightStabilizationTargetEcho != nil
     }
 
     var body: some View {
@@ -1223,7 +1223,7 @@ private struct DriftCastSendButton: View {
                     .font(.caption)
                     .foregroundColor(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            } else if !device.isBaseStation && device.guidanceTargetEcho == nil {
+            } else if !device.isBaseStation && device.flightStabilizationTargetEcho == nil {
                 Label("Waiting for the rocket's target state; sending unlocks when it arrives. Older firmware can't confirm an aim point.",
                       systemImage: "hourglass")
                     .font(.caption)
@@ -1232,9 +1232,9 @@ private struct DriftCastSendButton: View {
             }
 
             // Live FC-side target state (#435 decision 5): the rocket's
-            // guidance settings carry a target of their own, and sending them
+            // flight stabilization settings carry a target of their own, and sending them
             // visibly wipes a previously sent Drift-Cast point right here.
-            if let echo = device.guidanceTargetEcho {
+            if let echo = device.flightStabilizationTargetEcho {
                 HStack {
                     Text("Unit target")
                         .foregroundColor(.secondary)
@@ -1246,9 +1246,9 @@ private struct DriftCastSendButton: View {
             }
 
             // The flight computer's own word ("gen"), not the out computer's
-            // copy: a lost guidance send must not read as "on" here.
-            if device.rocketConfig?.guidanceEnabledOnFlightComputer == false {
-                Label("Guidance is OFF on this board. Turn it on or the aim point won't fly.",
+            // copy: a lost flight stabilization send must not read as "on" here.
+            if device.rocketConfig?.flightStabilizationEnabledOnFlightComputer == false {
+                Label("Flight stabilization is OFF on this board. Turn it on or the aim point won't fly.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
@@ -1257,7 +1257,7 @@ private struct DriftCastSendButton: View {
         }
         .padding(.horizontal)
         .padding(.bottom, 20)
-        .onReceive(device.$guidanceTargetEcho) { echo in
+        .onReceive(device.$flightStabilizationTargetEcho) { echo in
             handleEcho(echo)
         }
         .onChange(of: resultKey) { _ in
@@ -1303,7 +1303,7 @@ private struct DriftCastSendButton: View {
             EmptyView()
         case .confirmed:
             // "Accepted", never "locked": the FC re-converts against the
-            // frozen GNSS reference at launch, and the rocket's guidance
+            // frozen GNSS reference at launch, and the rocket's flight stabilization
             // settings, sent later, still overwrite the point (watch the Unit
             // target row).
             Label("Rocket accepted the aim point for Station-Keep. A settings push or reboot clears it, so recheck Unit target before launch.",
@@ -1325,12 +1325,12 @@ private struct DriftCastSendButton: View {
         }
     }
 
-    private func unitTargetLabel(_ echo: GuidanceTargetEcho) -> String {
+    private func unitTargetLabel(_ echo: FlightStabilizationTargetEcho) -> String {
         switch echo.status {
-        case GuidanceTargetEcho.statusGeoActive:
+        case FlightStabilizationTargetEcho.statusGeoActive:
             return String(format: "%.6f, %.6f (%@)", echo.lat, echo.lon,
                           UnitFormatter.altitude(Double(echo.altM), system: unitSystem))
-        case GuidanceTargetEcho.statusEnActive:
+        case FlightStabilizationTargetEcho.statusEnActive:
             return "E/N point from the settings"
         default:
             return "none (overhead)"
@@ -1343,13 +1343,13 @@ private struct DriftCastSendButton: View {
         guard canSend else { return }
         sendGeneration += 1
         let generation = sendGeneration
-        let sentLat = result.guidanceLat
-        let sentLon = result.guidanceLon
+        let sentLat = result.flightStabilizationLat
+        let sentLon = result.flightStabilizationLon
         let altM = Float(ftToM(result.apogeeFt))
 
         if device.isBaseStation {
             guard let rid = device.focusRocketID else { return }
-            device.sendGuidancePointViaRelay(rid: rid, lat: sentLat, lon: sentLon,
+            device.sendFlightStabilizationPointViaRelay(rid: rid, lat: sentLat, lon: sentLon,
                                              altitudeM: altM)
             sendState = .sentUnconfirmedBS   // terminal — never green (#285)
             return
@@ -1359,10 +1359,10 @@ private struct DriftCastSendButton: View {
         // guarantees an echo exists, so the baseline is real; the -1 branch
         // stays as a defensive fallback the flow turns into baseline
         // adoption, never a verdict.
-        let baseline = device.guidanceTargetEcho?.seq ?? -1
-        sendState = .sending(GuidanceSendFlow(baselineSeq: baseline,
+        let baseline = device.flightStabilizationTargetEcho?.seq ?? -1
+        sendState = .sending(FlightStabilizationSendFlow(baselineSeq: baseline,
                                               sentLat: sentLat, sentLon: sentLon))
-        device.sendGuidancePoint(lat: sentLat, lon: sentLon, altitudeM: altM)
+        device.sendFlightStabilizationPoint(lat: sentLat, lon: sentLon, altitudeM: altM)
 
         // 6 s budget: FC poll ~251 ms + status-query round trip + 20 ms JSON
         // pace, surviving one dropped poll cycle. Also when a provisional
@@ -1377,13 +1377,13 @@ private struct DriftCastSendButton: View {
         }
     }
 
-    private func handleEcho(_ echo: GuidanceTargetEcho?) {
+    private func handleEcho(_ echo: FlightStabilizationTargetEcho?) {
         guard let echo, case .sending(var flow) = sendState else { return }
         flow.onEcho(echo)
         applyVerdict(of: flow)
     }
 
-    private func applyVerdict(of flow: GuidanceSendFlow) {
+    private func applyVerdict(of flow: FlightStabilizationSendFlow) {
         switch flow.verdict {
         case .waiting:
             sendState = .sending(flow)   // keep the (possibly updated) flow

@@ -168,7 +168,7 @@ fun SettingsScreen(
     onBack: (() -> Unit)? = null,
     /**
      * Opens the Reverse Drift Cast for a rocket (docs/plans/rockets-and-devices.md,
-     * "Drift Prediction"): the Guidance section's row.  Null leaves it out.
+     * "Drift Prediction"): the Flight stabilization section's row.  Null leaves it out.
      */
     onOpenReverseDriftCast: ((java.util.UUID) -> Unit)? = null,
     /**
@@ -223,7 +223,7 @@ fun SettingsScreen(
         AppFeatures.ofRocket(currentEdition, boardsIn(rocketId, boards).keys.map { boardFamily(it, knownList) })
     }
     // #1072: the roll sub-mode to restore when the control mode comes back
-    // from Guidance (iOS's savedRollUsesAngle). Null until the operator has
+    // from Flight stabilization (iOS's savedRollUsesAngle). Null until the operator has
     // switched at least once this visit — the rocket's own value stands then.
     var savedRollUsesAngle by remember(editId) { mutableStateOf<Boolean?>(null) }
 
@@ -643,7 +643,7 @@ fun SettingsScreen(
         }
 
         // Boards with fin servos only (AppFeatures.finControl): servo control
-        // through guidance all reach the fins through the servo driver.
+        // through flight stabilization all reach the fins through the servo driver.
         if (features.finControl) {
             // ── Servo control ────────────────────────────────────────────────
             // The master switch for every control setting below it, so it leads
@@ -658,7 +658,7 @@ fun SettingsScreen(
                     if (servoOn) {
                         "The flight computer drives the fin servos and uses the settings below."
                     } else {
-                        "The fins never move: no roll control, guidance or bench jog. The " +
+                        "The fins never move: no roll control, flight stabilization or bench jog. The " +
                             "settings below are kept but do nothing."
                     },
                 )
@@ -698,47 +698,47 @@ fun SettingsScreen(
             // ── Roll control (iOS Control-tab "Roll Control" section) ────────
             FinSection("Roll control", active, ConfigGroup.ROLL_CONTROL) {
                 // #1072: iOS makes this a top-level CONTROL MODE — Roll Control
-                // or Guidance — because the two are exclusive in the firmware:
-                // guidance rate-nulls roll in every phase, so settings with
+                // or Flight stabilization — because the two are exclusive in the firmware:
+                // flight stabilization rate-nulls roll in every phase, so settings with
                 // both on describe a flight the rocket will not fly. Android
                 // had two independent toggles, so the operator could ask for
-                // both and get neither explanation. Switching to Guidance
+                // both and get neither explanation. Switching to Flight stabilization
                 // stashes the roll sub-mode and restores it on the way back,
                 // exactly as controlModeBinding does.
                 SegmentedPicker(
-                    listOf("Roll control", "Guidance"),
-                    if (active.guidanceEnabled) 1 else 0,
+                    listOf("Roll control", "Flight stabilization"),
+                    if (active.flightStabilizationEnabled) 1 else 0,
                 ) { i ->
                     if (i == 1) {
                         savedRollUsesAngle = active.useAngleControl
-                        edit { it.copy(guidanceEnabled = true, useAngleControl = false) }
+                        edit { it.copy(flightStabilizationEnabled = true, useAngleControl = false) }
                     } else {
                         val restore = savedRollUsesAngle
                         edit {
                             it.copy(
-                                guidanceEnabled = false,
+                                flightStabilizationEnabled = false,
                                 useAngleControl = restore ?: it.useAngleControl,
                             )
                         }
                     }
                 }
                 Caption(
-                    if (active.guidanceEnabled) {
-                        "Guidance steers pitch and yaw. Roll is held at zero spin; the roll " +
+                    if (active.flightStabilizationEnabled) {
+                        "Flight stabilization steers pitch and yaw. Roll is held at zero spin; the roll " +
                             "profile is ignored."
                     } else {
-                        "The fins hold zero roll or track a roll profile. No guidance."
+                        "The fins hold zero roll or track a roll profile. No flight stabilization."
                     },
                 )
                 // The picker is the rocket's setting; this is what the flight
                 // computer holds.
                 if (session != null) {
-                    GuidanceStateLine(rememberGuidanceStateCheck(session, active))
+                    FlightStabilizationStateLine(rememberFlightStabilizationStateCheck(session, active))
                 }
                 ToggleRow(
                     "Angle control",
                     active.useAngleControl,
-                    enabled = !active.guidanceEnabled,
+                    enabled = !active.flightStabilizationEnabled,
                 ) { v ->
                     edit { it.copy(useAngleControl = v) }
                 }
@@ -945,22 +945,22 @@ fun SettingsScreen(
                 }
             }
 
-            // ── Guidance ─────────────────────────────────────────────────────
+            // ── Flight stabilization ─────────────────────────────────────────────────────
             // #1072: the law selector and its per-law tuning were missing
             // entirely, so station-keeping was reachable on Android only by
             // adopting a rocket already configured that way — and once
             // adopted, its two gains could not be edited. The syncer has
             // always SENT every field; only the controls were absent.
-            FinSection("Guidance", active, ConfigGroup.GUIDANCE) {
-                val refused = SettingsLimits.refusedText(ConfigGroup.GUIDANCE, active)
-                // Refused, they show with guidance off, too: that is not
+            FinSection("Flight stabilization", active, ConfigGroup.FLIGHT_STABILIZATION) {
+                val refused = SettingsLimits.refusedText(ConfigGroup.FLIGHT_STABILIZATION, active)
+                // Refused, they show with flight stabilization off, too: that is not
                 // sent either until they are changed.
-                if (active.guidanceEnabled || refused != null) {
+                if (active.flightStabilizationEnabled || refused != null) {
                     SegmentedPicker(
                         listOf("Proportional Nav", "Station-Keep"),
-                        active.pnGuidanceLaw.coerceIn(0, 1),
+                        active.pnFlightStabilizationLaw.coerceIn(0, 1),
                     ) { i ->
-                        edit { it.copy(pnGuidanceLaw = i) }
+                        edit { it.copy(pnFlightStabilizationLaw = i) }
                     }
                     Caption(
                         "Station-Keep holds the rocket over the aim point. Proportional Nav " +
@@ -978,10 +978,10 @@ fun SettingsScreen(
                     }
                     // Per-law tuning. The other law's values stay in the
                     // settings and keep going out on the wire, so switching
-                    // laws never zeroes its tune (iOS guidanceLawFields).
+                    // laws never zeroes its tune (iOS flightStabilizationLawFields).
                     // They show, too, while the rocket would refuse them.
-                    if (active.pnGuidanceLaw == 0 ||
-                        refusedFor(ConfigGroup.GUIDANCE) {
+                    if (active.pnFlightStabilizationLaw == 0 ||
+                        refusedFor(ConfigGroup.FLIGHT_STABILIZATION) {
                             copy(pnTargetAltM = active.pnTargetAltM, pnNavGain = active.pnNavGain)
                         }
                     ) {
@@ -995,11 +995,13 @@ fun SettingsScreen(
                         }
                         Caption(
                             "Aim-point height above the pad. Set it near or just above " +
-                                "expected apogee; much higher weakens guidance.",
+                                "expected apogee; much higher weakens flight stabilization.",
                         )
                     }
-                    if (active.pnGuidanceLaw != 0 ||
-                        refusedFor(ConfigGroup.GUIDANCE) { copy(pnKpPos = active.pnKpPos, pnKdVel = active.pnKdVel) }
+                    if (active.pnFlightStabilizationLaw != 0 ||
+                        refusedFor(ConfigGroup.FLIGHT_STABILIZATION) {
+                            copy(pnKpPos = active.pnKpPos, pnKdVel = active.pnKdVel)
+                        }
                     ) {
                         FieldRow {
                             NumField("Pos Gain (kp) 1/s²", fmt(active.pnKpPos)) { s ->
@@ -1045,11 +1047,11 @@ fun SettingsScreen(
                         }
                     }
                     Caption(
-                        "Guidance shuts off for the rest of the flight if the rocket tilts " +
+                        "Flight stabilization shuts off for the rest of the flight if the rocket tilts " +
                             "past this from vertical. Boost is before burnout, coast after. 1–60°.",
                     )
                 } else {
-                    Caption("Set the control mode above to Guidance to use this.")
+                    Caption("Set the control mode above to Flight stabilization to use this.")
                 }
                 RefusedLine(refused)
             }
@@ -1499,7 +1501,7 @@ private fun FollowedRocketSections(
     val shown = settings.ownedGroups intersect BoardText.shownGroups(currentEdition, listOf(board.boardFamily))
     val rows = buildList {
         // The control mode is made of two groups.
-        if (ConfigGroup.GUIDANCE in shown && ConfigGroup.ROLL_CONTROL in shown) {
+        if (ConfigGroup.FLIGHT_STABILIZATION in shown && ConfigGroup.ROLL_CONTROL in shown) {
             add("Control mode" to settings.controlModeLabel)
         }
         if (ConfigGroup.CAMERA in shown) {
@@ -2966,10 +2968,10 @@ private fun gnssLogCaption(
  */
 internal fun mountingCaption(manual: Boolean, finControl: Boolean): String = when {
     manual && finControl ->
-        "Set the board axis that points to the nose and the fin clocking. Required for roll control or guidance."
+        "Set the board axis that points to the nose and the fin clocking. Required for roll control or flight stabilization."
     manual -> "Set the board axis that points to the nose."
     finControl ->
-        "Finds the nose axis from gravity on the pad. It can’t find fin clocking, so don’t use it for roll control or guidance."
+        "Finds the nose axis from gravity on the pad. It can’t find fin clocking, so don’t use it for roll control or flight stabilization."
     else -> "Finds the nose axis from gravity on the pad."
 }
 

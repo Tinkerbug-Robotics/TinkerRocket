@@ -9,6 +9,7 @@
     "tested in, not from either app, so a change here must follow a change of the rules.",
     "",
     "boards: three boards, with the identity report each sends and the family its firmware name gives.",
+    "A group goes by the name it is stored under: flight stabilization is GUIDANCE.",
     "values: per config group, the contents used below, as fields of the rocket's settings file. D is the factory",
     "  default, + has pyro channels on, ^ one of them in an ascent mode, ! a value the flight computer refuses, ~ a",
     "  height that comes back rounded; x/y are the two parts of a group that comes back in two reports (for PYRO, y are",
@@ -2398,7 +2399,7 @@
       ]
     },
     {
-      "name": "An erased flight computer's guidance gives it away before its tilt limits have come: none of it is read",
+      "name": "An erased flight computer's flight stabilization gives it away before its tilt limits have come: none of it is read",
       "steps": [
         {"do": "addRocket", "rocket": "R1", "expect": {"rockets": {"R1": {}}}},
         {"do": "move", "board": "A", "rocket": "R1", "expect": {"boards": {"A": {"rocket": "R1"}}}},

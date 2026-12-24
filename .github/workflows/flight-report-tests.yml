@@ -6,6 +6,17 @@ on:
       - 'Data_Analysis/**'
       - 'tests/test_flight_report.py'
       - 'tests/test_replay.py'
+      - 'tests/test_config_report.py'
+      - 'tests/test_fin_mixer.py'
+      - 'tests/test_fin_status.py'
+      - 'tests/test_landing_truth.py'
+      - 'tests/test_power_section.py'
+      - 'tests/test_vibration_section.py'
+      # test_score_static scores synthetic runs with these two scripts, which
+      # sit outside Data_Analysis/.
+      - 'tests/test_score_static.py'
+      - 'tools/raw_replay/score_static.py'
+      - 'tools/raw_replay/scorelib.py'
       - 'tests/js/**'
       - 'tests/test_data/flight_*.bin'
       - '.github/workflows/flight-report-tests.yml'
@@ -14,6 +25,17 @@ on:
       - 'Data_Analysis/**'
       - 'tests/test_flight_report.py'
       - 'tests/test_replay.py'
+      - 'tests/test_config_report.py'
+      - 'tests/test_fin_mixer.py'
+      - 'tests/test_fin_status.py'
+      - 'tests/test_landing_truth.py'
+      - 'tests/test_power_section.py'
+      - 'tests/test_vibration_section.py'
+      # test_score_static scores synthetic runs with these two scripts, which
+      # sit outside Data_Analysis/.
+      - 'tests/test_score_static.py'
+      - 'tools/raw_replay/score_static.py'
+      - 'tools/raw_replay/scorelib.py'
       - 'tests/js/**'
       - 'tests/test_data/flight_*.bin'
       - '.github/workflows/flight-report-tests.yml'
@@ -32,8 +54,26 @@ jobs:
       - name: Install dependencies
         run: pip install numpy matplotlib jinja2 pandas pytest
 
-      - name: Run flight_report smoke test
-        run: python -m pytest tests/test_flight_report.py tests/test_replay.py -v --tb=short
+      # Every tests/test_*.py has to be named here or in unit-tests.yml: no
+      # workflow collects tests/ as a whole, so a new file there runs nowhere
+      # until it is added (seven had gone unrun).
+      #
+      # The deselected test imports landing_predictor, which needs the compiled
+      # tinkerrocket_sim._ekf; this job does not build it.
+      - name: Run flight report and log analysis tests
+        run: >-
+          python -m pytest
+          tests/test_flight_report.py
+          tests/test_replay.py
+          tests/test_config_report.py
+          tests/test_fin_mixer.py
+          tests/test_fin_status.py
+          tests/test_landing_truth.py
+          tests/test_power_section.py
+          tests/test_score_static.py
+          tests/test_vibration_section.py
+          --deselect tests/test_landing_truth.py::test_the_selector_is_type_tolerant
+          -v --tb=short
 
   # The Explore panel decides what to draw in JavaScript, so that logic is tested
   # in JavaScript; so does the web tool's flight log (Data_Analysis/webtool/flightlog.js). Node's own runner, no package.json and no dependencies — the

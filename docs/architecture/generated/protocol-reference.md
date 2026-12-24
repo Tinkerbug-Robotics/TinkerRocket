@@ -22,7 +22,7 @@ Start-of-frame bytes from [`TR_I2C_Interface.h`](https://github.com/Tinkerbug-Ro
 
 ## FC ↔ OC message types
 
-129 codes. The dispatch on both ends is a flat first-match chain, so
+131 codes. The dispatch on both ends is a flat first-match chain, so
 two handlers sharing a value means the second is silently dead — which is why
 this list is CI-enforced for uniqueness.
 
@@ -66,9 +66,11 @@ this list is CI-enforced for uniqueness.
 | `0xC5` | `SERVO_REPLAY_STOP` | — |  |
 | `0xC6` | `ROLL_CTRL_CONFIG_PENDING` | OC → FC |  |
 | `0xC7` | `ROLL_CTRL_CONFIG_MSG` | FC → OC |  |
-| `0xC8` | `GUIDANCE_ENABLE` | — |  |
-| `0xC9` | `GUIDANCE_DISABLE` | — |  |
-| `0xCA` | `GUIDANCE_TELEM_MSG` | FC → OC |  |
+| `0xC8` | `FLIGHT_STABILIZATION_ENABLE` | — |  |
+| `0xC9` | `FLIGHT_STABILIZATION_DISABLE` | — |  |
+| `0xCA` | `FLIGHT_STABILIZATION_TELEM_MSG` | FC → OC |  |
+| `0x76` | `FIN_STATUS_MSG` | FC → OC | FC→OC over I2S: 22-byte FinStatusData, 5 Hz in flight, log-only |
+| `0x77` | `FLIGHT_STABILIZATION_ID_MSG` | FC → OC | FC→OC over I2S: 44-byte FlightStabilizationIdData, 500 Hz while IMU log <= 3840 Hz, log-only |
 | `0xCB` | `CAMERA_CONFIG_PENDING` | OC → FC |  |
 | `0xCC` | `CAMERA_CONFIG_MSG` | FC → OC |  |
 | `0xCD` | `PYRO_CONFIG_PENDING` | OC → FC |  |
@@ -107,14 +109,14 @@ this list is CI-enforced for uniqueness.
 | `0xED` | `ORIENT_CONFIG_PENDING` | OC → FC | OC→FC: payload follows as ORIENT_CONFIG_MSG |
 | `0xEE` | `ORIENT_CONFIG_MSG` | FC → OC | 1-byte ImuOrientConfigData |
 | `0xF1` | `LORA_MSG` | FC → OC |  |
-| `0xEF` | `GUIDANCE_CONFIG_PENDING` | OC → FC | OC→FC: payload follows as GUIDANCE_CONFIG_MSG |
-| `0xF0` | `GUIDANCE_CONFIG_MSG` | FC → OC | 53-byte GuidanceConfigFrame |
+| `0xEF` | `FLIGHT_STABILIZATION_CONFIG_PENDING` | OC → FC | OC→FC: payload follows as FLIGHT_STABILIZATION_CONFIG_MSG |
+| `0xF0` | `FLIGHT_STABILIZATION_CONFIG_MSG` | FC → OC | 53-byte FlightStabilizationConfigFrame |
 | `0xF2` | `FIN_CONFIG_PENDING` | OC → FC | OC→FC: payload follows as FIN_CONFIG_MSG |
 | `0xF3` | `FIN_CONFIG_MSG` | FC → OC | 18-byte FinConfigData |
 | `0xF5` | `IMU_RATE_CONFIG_PENDING` | OC → FC | OC→FC: payload follows as IMU_RATE_CONFIG_MSG |
 | `0xF6` | `IMU_RATE_CONFIG_MSG` | FC → OC | 2-byte ImuRateConfigData |
-| `0xF7` | `GUIDANCE_POINT_PENDING` | OC → FC | OC→FC: payload follows as GUIDANCE_POINT_MSG |
-| `0xF8` | `GUIDANCE_POINT_MSG` | FC → OC | 20-byte GuidancePointData |
+| `0xF7` | `FLIGHT_STABILIZATION_POINT_PENDING` | OC → FC | OC→FC: payload follows as FLIGHT_STABILIZATION_POINT_MSG |
+| `0xF8` | `FLIGHT_STABILIZATION_POINT_MSG` | FC → OC | 20-byte FlightStabilizationPointData |
 | `0xF4` | `I2C_TX_RESYNC` | — |  |
 | `0xF9` | `LORA_UPLINK_MSG` | OC → log | OC→self: 13-byte LoRaUplinkData, one per uplink decode, straight to the log |
 | `0xFA` | `FC_BOOT_STATUS_MSG` | FC → OC | FC→OC: 4-byte FcBootStatusData, boot progress during setup_fc only |
@@ -158,7 +160,7 @@ this list is CI-enforced for uniqueness.
 | `0x73` | `PYRO_ASCENT_REPORT_MSG` | FC → OC | FC→OC over I2S: 49-byte PyroAscentReportData, with each config report |
 | `0x74` | `GNSS_SAT_L5_MSG` | FC → OC | FC→OC over I2S: GNSSSatData, a raw receiver's L5 band, 1 Hz on the ground |
 
-> 53 of these 129 codes carry no comment in the header,
+> 53 of these 131 codes carry no comment in the header,
 > so the Notes column is blank for them. Direction is inferred from the
 > `_PENDING` / `_CMD` / `_MSG` suffix in that case, which is a convention,
 > not a guarantee. A trailing `// OC→FC: what it does` on the constant
@@ -188,7 +190,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `OcIdentityData` | 68 |
 | `LoRaFastData` | 55 |
 | `LoRaFastData` | 55 |
-| `GuidanceConfigFrame` | 53 |
+| `FlightStabilizationConfigFrame` | 53 |
 | `LogBufferStatsData` | 52 |
 | `NonSensorData` | 52 |
 | `NonSensorData` | 52 |
@@ -197,7 +199,8 @@ that changes size fails the build rather than corrupting a log silently.
 | `PyroAscentLimitsData` | 48 |
 | `PyroAscentTraceData` | 46 |
 | `RawGnssAttData` | 46 |
-| `GuidanceConfigData` | 45 |
+| `FlightStabilizationConfigData` | 45 |
+| `FlightStabilizationIdData` | 44 |
 | `GNSSData` | 42 |
 | `GNSSData` | 42 |
 | `OutStatusQueryData` | 42 |
@@ -217,14 +220,15 @@ that changes size fails the build rather than corrupting a log silently.
 | `LoRaSlowData` | 24 |
 | `LoRaSlowData` | 24 |
 | `PyroConfigData` | 24 |
+| `FinStatusData` | 22 |
 | `ISM6HG256Data` | 22 |
 | `ServoConfigData` | 22 |
 | `ServoConfigData` | 22 |
-| `GuidancePointData` | 20 |
+| `FlightStabilizationPointData` | 20 |
 | `PIDConfigData` | 20 |
 | `RawNavStatusData` | 20 |
 | `RollControlConfigData` | 20 |
-| `GuidanceTelemData` | 19 |
+| `FlightStabilizationTelemData` | 19 |
 | `SensorCalStatusData` | 19 |
 | `FinConfigData` | 18 |
 | `SensorCalApplyData` | 18 |
@@ -244,7 +248,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `PadCalConfigData` | 10 |
 | `BsEventHeader` | 9 |
 | `RollWaypoint` | 9 |
-| `GuidanceTiltLimitData` | 8 |
+| `FlightStabilizationTiltLimitData` | 8 |
 | `ServoTestAnglesData` | 8 |
 | `AntennaOffsetConfigData` | 7 |
 | `LoRaFrameHeader` | 7 |
@@ -302,11 +306,11 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 25 |  | Servo test: stop |
 | 26 |  | Roll profile set: [num_wp:1][pad:3][wp0_time:4f][wp0_angle:4f]...[wp7_time:4f][wp7_angle:4f] |
 | 27 |  | Roll profile clear (no payload) |
-| 28 |  | Drift-Cast guidance point (#435): relay the 20-byte GuidancePointData {lat f64, lon f64, alt f32} LE to the… |
+| 28 |  | Drift-Cast flight stabilization point (#435): relay the 20-byte FlightStabilizationPointData {lat f64, lon… |
 | 29 |  | Servo replay: send flight data sample through control loop |
 | 30 |  | Servo replay: stop |
 | 31 |  | Roll control config (RollControlConfigData, 20 B): [use_angle_control:1][pad:1][roll_delay_ms:2]… |
-| 32 |  | Guidance enable/disable: [enabled:1] |
+| 32 |  | Flight stabilization enable/disable: [enabled:1] |
 | 33 |  | Camera type config: [camera_type:1] |
 | 34 |  | Pyro config: PyroConfigFrame = 4 × {enabled:1, mode:1, value:4f} (24 bytes), then the ascent channels' tilt… |
 | 35 |  | Pyro continuity test — 1 byte payload: channel (1..4) |
@@ -327,7 +331,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 62 |  | Issue #132 — app pushes the sensor cal (gyro + high-g) it has saved for this board back into FC NVS when it… |
 | 63 |  | (Renumbered 58 -> 63, see note on the MAG_CAL_READ case above.) |
 | 64 |  | IMU mounting orientation: [setting:1] — IMU_ORIENT_AUTO or a TR_Orientation code (0..23, manual incl. roll… |
-| 65 |  | Full guidance config (GuidanceConfigFrame): relay the whole frame to the FC. A 45-byte frame from an app that… |
+| 65 |  | Full flight stabilization config (FlightStabilizationConfigFrame): relay the whole frame to the FC. A 45-byte… |
 | 66 |  | Full fin layout (FinConfigData): relay the whole struct to the FC |
 | 67 |  | IMU logging rate: [rate_hz:2 LE] — IMU_RATE_DYNAMIC (0, "4k Dynamic"), IMU_RATE_DYNAMIC_8K (1) or a… |
 | 68 | `LORA_CMD_SET_TX_DISABLED` | "LoRa off": [disabled:1] — 1 mutes every LoRa transmit, 0 resumes. Same constant (and therefore the same… |
@@ -395,7 +399,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 2 | `NSF_VEL_APOGEE` |  |
 | 3 | `NSF_LAUNCH` |  |
 | 4 | `NSF_BURNOUT` |  |
-| 5 | `NSF_GUIDANCE` |  |
+| 5 | `NSF_FLIGHT_STABILIZATION` |  |
 | 6 | `NSF_PYRO_ARMED` |  |
 | 7 | `NSF_SIM_ACTIVE` |  |
 
@@ -407,7 +411,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 1 | `NSF2_PITCH_APOGEE` |  |
 | 2 | `NSF2_MASTER_APOGEE` |  |
 | 3 | `NSF2_REBOOT_RECOVERY` | mid-flight reboot recovery occurred |
-| 4 | `NSF2_GUIDANCE_ENABLED` | FC's live guidance_enabled config |
+| 4 | `NSF2_FLIGHT_STABILIZATION_ENABLED` | FC's live flight_stabilization_enabled config |
 | 5 | `NSF2_ORIENT_THRUST_MISMATCH` |  |
 | 6 | `NSF2_FC_IMU_DROP` |  |
 | 7 | `NSF2_DEPLOYED` | recovery deployment detected (sticky) |

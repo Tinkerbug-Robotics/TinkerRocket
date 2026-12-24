@@ -496,7 +496,16 @@ inline void applyPx1105rFlightProfile(GnssReceiverProfile& p)
 //     its rows are averaged, or not, as with no L5 band (rr_pair_l1_decides,
 //     MosaicRawEpoch.h). The V9's and V10's image does not have it: replayed,
 //     it added nothing to the slip hold there.
-// ESTIMATES, not measured on a Beetle V3: its bench measures them
+// And the troposphere's rate off each Doppler as the rocket climbs
+// (rr_tropo_rate, RawMeasBuilder.h), as the gnss-sdr-dev image has it
+// (applySdrFlightProfile, above). Replayed 2026-12-24, never flown; the
+// vertical velocity's RMS error over T+1.1-4.0 s, the mean of twelve wrong
+// starts: the 2026-12-13 flight 0.38 to 0.35 m/s against its reference (0.36
+// to 0.34 against a second one), better from every start. That flight stayed
+// under 100 m/s, and the rate grows with the climb: in simulated climbs to
+// 290-656 m/s, 0.12-0.58 m/s without it and 0.001-0.04 with it. The V9's and
+// V10's PX1105R image is left as it is.
+// The caps are ESTIMATES, not measured on a Beetle V3: its bench measures them
 // (TR_BENCH_RAW_SAT_CAP, TR_BENCH_RAW_ROW_CAP; #1966).
 constexpr int kBeetleSatCap = 12;
 constexpr int kBeetleRowCap = 12;
@@ -506,6 +515,7 @@ inline void applyBeetlePx100FlightProfile(GnssReceiverProfile& p)
     p.sat_cap = kBeetleSatCap;
     p.row_cap = kBeetleRowCap;
     p.rr_pair_l1_decides = true;
+    p.rr_tropo_rate = true;
 }
 
 // The PX1105R image's flight safeguards: the mosaic-only image's (none needs

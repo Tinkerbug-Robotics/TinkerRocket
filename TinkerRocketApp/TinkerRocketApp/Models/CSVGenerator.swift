@@ -589,7 +589,7 @@ nonisolated class CSVGenerator {
         columns.append("Pyro 3 Fired")
         columns.append("Pyro 4 Fired")
         columns.append("Reboot Recovery")
-        columns.append("FC Guidance Enabled")
+        columns.append("FC Flight Stabilization Enabled")
         // #529: free-running EKF update-tick counter (uint16 wrap). Deltas of
         // this against Time give the achieved EKF rate — the number the EKF
         // replay tool needs. Blank on logs predating the 50-byte NonSensorData.
@@ -704,7 +704,7 @@ nonisolated class CSVGenerator {
         values.append(nonSensor.map { $0.pyro3_fired ? "1" : "0" } ?? "")
         values.append(nonSensor.map { $0.pyro4_fired ? "1" : "0" } ?? "")
         values.append(nonSensor.map { $0.reboot_recovery ? "1" : "0" } ?? "")
-        values.append(nonSensor.map { $0.guidance_enabled ? "1" : "0" } ?? "")
+        values.append(nonSensor.map { $0.flight_stabilization_enabled ? "1" : "0" } ?? "")
         values.append(nonSensor.flatMap { $0.ekf_ticks.map(String.init) } ?? "")
         values.append(nonSensor.flatMap { $0.shock_gate_trips.map(String.init) } ?? "")
 
@@ -872,7 +872,7 @@ nonisolated struct RollControlSettings: Codable, Sendable {
     let min_speed_mps: Double?
     let rate_cap_dps: Double
     let roll_rate_set_point: Double
-    let guidance_enabled: Bool
+    let flight_stabilization_enabled: Bool
     let gain_schedule: GainScheduleSettings
     let profile_semantics: String  // "ramp" (fw v4+: lerp between waypoints) or "step" (pre-v4)
     let profile: [RollWaypointJSON]
@@ -882,6 +882,11 @@ nonisolated struct RollControlSettings: Codable, Sendable {
     // keyNotFound — taking the whole summary, headline numbers included,
     // down with it. Absent means the documented pre-v4 value. Every field
     // added to this block from now on needs the same treatment.
+    /// Keys an older sidecar holds a field under.
+    private enum LegacyKeys: String, CodingKey {
+        case guidance_enabled
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         mode                = try c.decode(String.self, forKey: .mode)
@@ -896,7 +901,14 @@ nonisolated struct RollControlSettings: Codable, Sendable {
         min_speed_mps       = try c.decodeIfPresent(Double.self, forKey: .min_speed_mps)
         rate_cap_dps        = try c.decode(Double.self, forKey: .rate_cap_dps)
         roll_rate_set_point = try c.decode(Double.self, forKey: .roll_rate_set_point)
-        guidance_enabled    = try c.decode(Bool.self, forKey: .guidance_enabled)
+        // A sidecar written before the rename to flight stabilization holds
+        // this under "guidance_enabled".
+        if let on = try c.decodeIfPresent(Bool.self, forKey: .flight_stabilization_enabled) {
+            flight_stabilization_enabled = on
+        } else {
+            flight_stabilization_enabled = try decoder.container(keyedBy: LegacyKeys.self)
+                .decode(Bool.self, forKey: .guidance_enabled)
+        }
         gain_schedule       = try c.decode(GainScheduleSettings.self, forKey: .gain_schedule)
         profile_semantics   = try c.decodeIfPresent(String.self, forKey: .profile_semantics) ?? "step"
         profile             = try c.decodeIfPresent([RollWaypointJSON].self, forKey: .profile) ?? []
@@ -924,7 +936,7 @@ nonisolated struct RollControlSettings: Codable, Sendable {
         min_speed_mps = raw.roll_min_speed_mps.map { sigFig($0) }
         rate_cap_dps = sigFig(raw.kp_angle_rate_cap_dps)
         roll_rate_set_point = sigFig(raw.roll_rate_set_point)
-        guidance_enabled = raw.guidanceEnabled
+        flight_stabilization_enabled = raw.flightStabilizationEnabled
         gain_schedule = GainScheduleSettings(
             enabled: raw.gainScheduleEnabled,
             v_ref: sigFig(raw.gs_v_ref),

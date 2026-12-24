@@ -70,7 +70,7 @@ final class SettingsLimitsTests: XCTestCase {
         "pnTargetN": { $0.pnTargetN = Float($1) },
         "pnKpPos": { $0.pnKpPos = Float($1) },
         "pnKdVel": { $0.pnKdVel = Float($1) },
-        "pnGuidanceLaw": { $0.pnGuidanceLaw = UInt8($1) },
+        "pnGuidanceLaw": { $0.pnFlightStabilizationLaw = UInt8($1) },
         "pnTiltLimitBoostDeg": { $0.pnTiltLimitBoostDeg = Float($1) },
         "pnTiltLimitCoastDeg": { $0.pnTiltLimitCoastDeg = Float($1) },
         "antennaXMm": { $0.antennaXMm = Int16($1) },
@@ -80,7 +80,7 @@ final class SettingsLimitsTests: XCTestCase {
 
     private static let flags: [String: WritableKeyPath<RocketProfile, Bool>] = [
         "useAngleControl": \.useAngleControl,
-        "guidanceEnabled": \.guidanceEnabled,
+        "guidanceEnabled": \.flightStabilizationEnabled,
         "antennaOffsetKnown": \.antennaOffsetKnown,
     ]
 
@@ -129,23 +129,23 @@ final class SettingsLimitsTests: XCTestCase {
             (.rollControl, "Angle Gain must be above 0, up to 100", \.kpAngle),
             (.rollControl, "Anti-Windup must be 0 to 2000°/s", \.integralSepThreshold),
             (.rollControl, "Activation Speed must be 0 to 300 m/s", \.rollMinSpeedMps),
-            (.guidance, "Nav Gain must be above 0, up to 20", \.pnNavGain),
-            (.guidance, "Max Accel must be above 0, up to 200 m/s²", \.pnMaxAccel),
-            (.guidance, "Accel→Fin must be above 0, up to 100", \.pnAccelToFin),
-            (.guidance, "Max Fin must be above 0, up to 60°", \.pnMaxFinDeg),
-            (.guidance, "Min Speed must be 0 to 200 m/s", \.pnMinSpeed),
-            (.guidance, "Pos Gain must be above 0, up to 10", \.pnKpPos),
-            (.guidance, "Vel Gain must be above 0, up to 10", \.pnKdVel),
-            (.guidance, "Target Altitude must be above 0", \.pnTargetAltM),
-            (.guidance, "the tilt limits must be above 0, up to 60°", \.pnTiltLimitBoostDeg),
-            (.guidance, "the tilt limits must be above 0, up to 60°", \.pnTiltLimitCoastDeg),
+            (.flightStabilization, "Nav Gain must be above 0, up to 20", \.pnNavGain),
+            (.flightStabilization, "Max Accel must be above 0, up to 200 m/s²", \.pnMaxAccel),
+            (.flightStabilization, "Accel→Fin must be above 0, up to 100", \.pnAccelToFin),
+            (.flightStabilization, "Max Fin must be above 0, up to 60°", \.pnMaxFinDeg),
+            (.flightStabilization, "Min Speed must be 0 to 200 m/s", \.pnMinSpeed),
+            (.flightStabilization, "Pos Gain must be above 0, up to 10", \.pnKpPos),
+            (.flightStabilization, "Vel Gain must be above 0, up to 10", \.pnKdVel),
+            (.flightStabilization, "Target Altitude must be above 0", \.pnTargetAltM),
+            (.flightStabilization, "the tilt limits must be above 0, up to 60°", \.pnTiltLimitBoostDeg),
+            (.flightStabilization, "the tilt limits must be above 0, up to 60°", \.pnTiltLimitCoastDeg),
         ]
         for value in [Float.nan, .infinity, -.infinity] {
             for (group, text, field) in fields {
                 XCTAssertEqual(reason(group) { $0[keyPath: field] = value }, text, "\(value)")
             }
             for aim in [\RocketProfile.pnTargetE, \.pnTargetN] {
-                XCTAssertEqual(reason(.guidance) { $0.pnTargetMode = 1; $0[keyPath: aim] = value },
+                XCTAssertEqual(reason(.flightStabilization) { $0.pnTargetMode = 1; $0[keyPath: aim] = value },
                                "the aim point must be within 100 m of the pad", "\(value)")
             }
             XCTAssertEqual(reason(.rollProfile) { $0.rollWaypoints = [RollWaypoint(timeSeconds: value, angleDeg: 0)] },

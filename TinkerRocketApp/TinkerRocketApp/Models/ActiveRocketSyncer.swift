@@ -702,8 +702,8 @@ final class ActiveRocketSyncer: ObservableObject {
             device.sendRollProfile(waypoints: profile.rollWaypoints.map {
                 (time: $0.timeSeconds, angle: $0.angleDeg, mode: RollSegmentMode.angle.rawValue)
             })
-        case .guidance:
-            device.sendGuidanceConfig(enabled: profile.guidanceEnabled,
+        case .flightStabilization:
+            device.sendFlightStabilizationConfig(enabled: profile.flightStabilizationEnabled,
                                       navGain: profile.pnNavGain, maxAccel: profile.pnMaxAccel,
                                       accelToFin: profile.pnAccelToFin, maxFinDeg: profile.pnMaxFinDeg,
                                       minSpeed: profile.pnMinSpeed, coastDelayMs: profile.pnCoastDelayMs,
@@ -711,7 +711,7 @@ final class ActiveRocketSyncer: ObservableObject {
                                       targetE: profile.pnTargetE, targetN: profile.pnTargetN,
                                       targetAlt: profile.pnTargetAltM,
                                       kpPos: profile.pnKpPos, kdVel: profile.pnKdVel,
-                                      guidanceLaw: profile.pnGuidanceLaw,
+                                      flightStabilizationLaw: profile.pnFlightStabilizationLaw,
                                       tiltLimitBoostDeg: profile.pnTiltLimitBoostDeg,
                                       tiltLimitCoastDeg: profile.pnTiltLimitCoastDeg)
         case .finLayout:

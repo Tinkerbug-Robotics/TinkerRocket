@@ -1196,24 +1196,25 @@ final class PreflightLinkTests: XCTestCase {
         XCTAssertFalse(live(d, now).cameraAvailable)
     }
 
-    /// What the flight computer says of its guidance is held against the
+    /// What the flight computer says of its flight stabilization is held against the
     /// rocket's once the rocket has that setting: before, what stands there is a
     /// default that nobody chose.  And not on a Beetle, which has no fins.
-    func testTheBoardsGuidanceIsHeldAgainstTheRocketsOnceItIsSet() {
-        XCTAssertEqual(AppEdition.current, .dev, "the guidance rule below is the dev edition's")
+    func testTheBoardsFlightStabilizationIsHeldAgainstTheRocketsOnceItIsSet() {
+        XCTAssertEqual(AppEdition.current, .dev, "the flight stabilization rule below is the dev edition's")
         let a = rocket("Alpha", board: "aaaa1111")
         let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: a.id)
         let d = direct("aaaa1111")
         d.receive(report: "config")
         d.receive(report: "config_guid", ["gen": true])
-        XCTAssertEqual(reading(a.id).ctx.guidance, .notApplicable)
+        XCTAssertEqual(reading(a.id).ctx.flightStabilization, .notApplicable)
         XCTAssertEqual(row(sync, of: a.id), .pending(ActiveRocketSyncer.readingText))
 
-        store.edit(a.id, own: [.guidance]) { _ in }     // set, and it is off
-        XCTAssertEqual(reading(a.id).ctx.guidance, .rocketOn)
-        XCTAssertEqual(row(sync, of: a.id), .pending("Guidance is ON on this board, OFF in the rocket's settings"))
+        store.edit(a.id, own: [.flightStabilization]) { _ in }     // set, and it is off
+        XCTAssertEqual(reading(a.id).ctx.flightStabilization, .rocketOn)
+        XCTAssertEqual(row(sync, of: a.id),
+                       .pending("Flight stabilization is ON on this board, OFF in the rocket's settings"))
 
         d.fcBoardRev = "M3"
-        XCTAssertEqual(reading(a.id).ctx.guidance, .notApplicable)
+        XCTAssertEqual(reading(a.id).ctx.flightStabilization, .notApplicable)
     }
 }

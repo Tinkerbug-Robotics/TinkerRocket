@@ -42,7 +42,7 @@ public enum class SettingsAccess {
 
     /**
      * Settings the flight computer stores and answers: calibrations, IMU
-     * mounting and rate, camera, servo control, PID, roll and guidance, fin
+     * mounting and rate, camera, servo control, PID, roll and flight stabilization, fin
      * layout, pyro channels and pyro tests.
      */
     public val allowsFlightComputerSettings: Boolean get() = this == FULL

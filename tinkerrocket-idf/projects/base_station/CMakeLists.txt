@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../components")
-# base_station doesn't use guidance — exclude both the real submodule and
+# base_station doesn't use flight stabilization — exclude both the real submodule and
 # the stub so neither ends up in the component list.
-set(EXCLUDE_COMPONENTS "TR_GuidancePN TR_GuidancePN_Stub")
+set(EXCLUDE_COMPONENTS "TR_FlightStabilization TR_FlightStabilization_Stub")
 
 # Embed git short-sha + build timestamp into the firmware image header
 # (esp_app_desc.version), max 32 chars. Read at runtime via

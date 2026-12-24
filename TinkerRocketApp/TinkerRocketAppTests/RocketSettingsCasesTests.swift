@@ -488,7 +488,8 @@ private final class CasePlayer {
             + "Change it in the rocket's settings.": .pid,
         "Roll control not sent: Angle Gain must be above 0, up to 100. Change it in the rocket's settings.": .rollControl,
         "Roll profile not sent: each Angle must be within 720° either way. Change it in the rocket's settings.": .rollProfile,
-        "Guidance not sent: Max Fin must be above 0, up to 60°. Change it in the rocket's settings.": .guidance,
+        "Flight stabilization not sent: Max Fin must be above 0, up to 60°. "
+            + "Change it in the rocket's settings.": .flightStabilization,
         "Pyro settings not sent: channel 2's trigger is outside what the rocket accepts. "
             + "Change it in the rocket's settings.": .pyro,
         "Pyro settings not sent: channel 3's trigger is outside what the rocket accepts. "

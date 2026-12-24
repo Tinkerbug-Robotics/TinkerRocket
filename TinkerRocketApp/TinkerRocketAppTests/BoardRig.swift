@@ -30,7 +30,7 @@ extension ConfigGroup {
     /// The group each config command writes.
     static let ofCommand: [UInt8: ConfigGroup] = [
         12: .servo, 13: .pid, 14: .servoEnable, 22: .gainSchedule, 31: .rollControl, 26: .rollProfile,
-        65: .guidance, 66: .finLayout, 33: .camera, 64: .imuOrient, 67: .imuRate, 79: .gnssLog,
+        65: .flightStabilization, 66: .finLayout, 33: .camera, 64: .imuOrient, 67: .imuRate, 79: .gnssLog,
         81: .antennaOffset, 34: .pyro,
     ]
 }

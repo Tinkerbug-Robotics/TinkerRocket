@@ -129,7 +129,7 @@ bool taken(const std::string& group, Fields& f)
     }
     if (group == "GUIDANCE")
     {
-        const auto tilt_ok = [](float deg) { return deg > 0.0f && deg <= config::GUIDANCE_TILT_LIMIT_MAX_DEG; };
+        const auto tilt_ok = [](float deg) { return deg > 0.0f && deg <= config::FLIGHT_STABILIZATION_TILT_LIMIT_MAX_DEG; };
         const float mode = f.get("pnTargetMode", 0.0f);
         const float east = f.get("pnTargetE", 0.0f), north = f.get("pnTargetN", 0.0f);
         f.get("guidanceEnabled", 0.0f);
@@ -146,7 +146,7 @@ bool taken(const std::string& group, Fields& f)
             tilt_ok(f.get("pnTiltLimitBoostDeg", 15.0f)),
             tilt_ok(f.get("pnTiltLimitCoastDeg", 20.0f)),
             mode == GUIDE_TARGET_OVERHEAD ||
-                (mode == GUIDE_TARGET_POINT && std::hypot(east, north) <= config::GUIDANCE_MAX_AIM_RADIUS_M),
+                (mode == GUIDE_TARGET_POINT && std::hypot(east, north) <= config::FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M),
         };
         for (bool each : ok) if (!each) return false;
         return true;

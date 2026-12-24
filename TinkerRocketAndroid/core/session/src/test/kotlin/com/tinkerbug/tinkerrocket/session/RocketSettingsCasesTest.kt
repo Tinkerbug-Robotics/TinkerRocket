@@ -77,7 +77,7 @@ private class RocketSettingsCases(o: JsonObject) {
     val telemetry: Map<String, String> = o.obj("telemetry").mapValues { it.value.toString() }
     val frames: Map<String, String> = o.obj("frames").mapValues { it.value.toString() }
     val values: Map<ConfigGroup, JsonObject> =
-        o.obj("values").entries.associate { (g, contents) -> ConfigGroup.valueOf(g) to contents.jsonObject }
+        o.obj("values").entries.associate { (g, contents) -> groupStoredAs(g) to contents.jsonObject }
     val all: List<Pair<String, List<JsonObject>>> = o.getValue("cases").jsonArray.map { c ->
         c.jsonObject.text("name") to c.jsonObject.getValue("steps").jsonArray.map { it.jsonObject }
     }
@@ -192,8 +192,8 @@ private class RocketSettingsReplay(
             "move" -> store.moveBoard(unitId(step), rocketId(step))
             "unassign" -> store.unassignBoard(unitId(step))
             "edit" -> {
-                val fields = cases.fields(ConfigGroup.valueOf(step.text("group")), step.text("value"))
-                store.edit(rocketId(step), own = step.names("own").map { ConfigGroup.valueOf(it) }.toSet()) {
+                val fields = cases.fields(groupStoredAs(step.text("group")), step.text("value"))
+                store.edit(rocketId(step), own = step.names("own").map { groupStoredAs(it) }.toSet()) {
                     settingsOf(fieldsOf(it) + fields, over = it)
                 }
             }
@@ -301,7 +301,7 @@ private class RocketSettingsReplay(
         for (r in step.getValue("records").jsonArray.map { it.jsonObject }) {
             val id = UUID.fromString(r.text("id"))
             val record = fieldsOf(RocketProfile.makeDefault(r.text("name"), 0L)).toMutableMap()
-            for ((group, key) in r.obj("values")) record += cases.fields(ConfigGroup.valueOf(group), key.jsonPrimitive.content)
+            for ((group, key) in r.obj("values")) record += cases.fields(groupStoredAs(group), key.jsonPrimitive.content)
             record -= "ownedGroups"
             record["id"] = jsonOf(id)
             record["createdAt"] = appleDate(0L)
@@ -343,9 +343,9 @@ private class RocketSettingsReplay(
                 continue
             }
             val rocket = rockets.getOrPut(name) { ExpectedRocket(emptySet(), configFields(DEFAULTS)) }
-            rocket.owned += change.jsonObject.names("own").map { ConfigGroup.valueOf(it) }
+            rocket.owned += change.jsonObject.names("own").map { groupStoredAs(it) }
             for ((group, key) in change.jsonObject["set"]?.jsonObject.orEmpty()) {
-                rocket.values += cases.fields(ConfigGroup.valueOf(group), key.jsonPrimitive.content)
+                rocket.values += cases.fields(groupStoredAs(group), key.jsonPrimitive.content)
             }
         }
 
@@ -368,7 +368,7 @@ private class RocketSettingsReplay(
             val got = ExpectedBoard(
                 rocket = record.rocketId?.let { names[it] } ?: NONE,
                 last = record.lastRocketId?.takeIf { store.rocket(it) != null }?.let { names[it] } ?: NONE,
-                owed = ConfigGroup.entries.filter { it in record.owed }.map { it.name },
+                owed = ConfigGroup.entries.filter { it in record.owed }.map { it.storedName },
             )
             differs("board $name", expected, got)
         }
@@ -391,7 +391,7 @@ private class RocketSettingsReplay(
         expected: List<String>, sent: List<ByteArray>, rocket: ExpectedRocket?, differences: MutableList<String>,
     ) {
         val groups = sent.map { GROUP_OF_COMMAND.getValue(it[0]) }
-        if (groups.map { it.name } != expected) {
+        if (groups.map { it.storedName } != expected) {
             differences += "sent: expected $expected, got $groups"
             return
         }
@@ -405,7 +405,7 @@ private class RocketSettingsReplay(
 
     /** The state as the cases write it, with the groups its text names. */
     private fun nameOf(state: SyncState, rocket: ExpectedRocket?): String {
-        fun Collection<ConfigGroup>.csv() = sorted().joinToString(",") { it.name }
+        fun Collection<ConfigGroup>.csv() = sorted().joinToString(",") { it.storedName }
         return when (state) {
             SyncState.Idle -> "idle"
             SyncState.Reading -> "reading"
@@ -482,6 +482,9 @@ private class RocketSettingsReplay(
         }
     }
 }
+
+/** The group a shared case names: by the name it is stored under. */
+internal fun groupStoredAs(name: String): ConfigGroup = ConfigGroup.entries.first { it.storedName == name }
 
 private fun JsonObject.obj(key: String): JsonObject = getValue(key).jsonObject
 private fun JsonObject.text(key: String): String = getValue(key).jsonPrimitive.also { require(it.isString) }.content

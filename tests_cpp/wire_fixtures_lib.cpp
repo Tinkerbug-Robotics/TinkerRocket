@@ -196,7 +196,7 @@ NonSensorData canonicalNonSensor() {
     d.roll_cmd = -4500;
     d.e_pos = 12345; d.n_pos = -6789; d.u_pos = 101112;
     d.e_vel = -100; d.n_vel = 250; d.u_vel = -9999;
-    d.flags = 0x2D;         // landed | vel_u_apogee | launch | guidance_active
+    d.flags = 0x2D;         // landed | vel_u_apogee | launch | flight_stabilization_active
     d.rocket_state = 6;
     d.baro_alt_rate_dmps = -123;
     d.pyro_status = 0x0A;   // PSF: ch1 fired + ch2 fired (bits 1, 3)
@@ -250,7 +250,7 @@ FlightSettingsData canonicalFlightSettings() {
     FlightSettingsData s{};
     s.time_us = 250000123u;
     s.version = FlightSettingsData::VERSION;
-    s.flags = 0x4F;  // angle_ctl | gain_sched | guidance | servo_en | station_keep
+    s.flags = 0x4F;  // angle_ctl | gain_sched | flight stabilization | servo_en | station_keep
     s.roll_delay_ms = 1500;
     s.roll_min_speed_dmps = 280;   // v8: 28.0 m/s control-authority speed gate
     s.kp = 0.8f; s.ki = 0.15f; s.kd = 0.05f; s.d_lpf_hz = 25.0f;
@@ -559,7 +559,7 @@ void buildLogframes(Builder& b) {
     }
 
     // OutStatusQuery version ladder (format_version byte at offset 9):
-    // v3 = 26 B, v4 = 28 B (+iis2mdc rot), v5 = 41 B (+guidance echo tail),
+    // v3 = 26 B, v4 = 28 B (+iis2mdc rot), v5 = 41 B (+flight stabilization echo tail),
     // v6 = 42 B (+mag_type).
     const auto sq = canonicalStatusQuery();
     auto sqFull = bytesOf(sq);
@@ -569,17 +569,17 @@ void buildLogframes(Builder& b) {
     auto sqV5 = prefix(sqFull, 41); sqV5[9] = 5;
     b.add("logframes", "statusquery_v5_41.bin", sqV5,
           statusQuerySidecar(sq, 41, 5),
-          "OutStatusQueryData truncated to v5 (guidance echo tail, no mag_type)");
+          "OutStatusQueryData truncated to v5 (flight stabilization echo tail, no mag_type)");
     auto sqV4 = prefix(sqFull, 28); sqV4[9] = 4;
     b.add("logframes", "statusquery_v4_28.bin", sqV4, statusQuerySidecar(sq, 28, 4),
-          "OutStatusQueryData truncated to v4 (+IIS2MDC rotation, no guidance echo)");
+          "OutStatusQueryData truncated to v4 (+IIS2MDC rotation, no flight stabilization echo)");
     auto sqV3 = prefix(sqFull, 26); sqV3[9] = 3;
     b.add("logframes", "statusquery_v3_26.bin", sqV3, statusQuerySidecar(sq, 26, 3),
           "OutStatusQueryData truncated to v3 (b2r orientation, no IIS rotation)");
 
     // FlightSettings version ladder (version byte at offset 4):
     // v1 = 188, v2 = 200 (+b2r), v3/v4 = 208 (+fin cal; v4 = semantics only),
-    // v5 = 210 (+imu rate), v6 = 219 (+flown guidance target),
+    // v5 = 210 (+imu rate), v6 = 219 (+flown flight stabilization target),
     // v7 = 220 (+GNSS OTP clock state, #837 item 6),
     // v8 = 222 (+roll-control speed gate),
     // v9 = 223 (+board revision code, #413).
@@ -1087,7 +1087,7 @@ void buildCommands(Builder& b) {
         b.add("commands", "cmd28_guidpoint_20.bin", cmd(28, p),
               Json().u("cmd", 28).d("lat_deg", 37.7749).d("lon_deg", -122.4194)
                   .f("alt_m", 250.0f).done(),
-              "GuidancePointData {lat f64, lon f64, alt f32} — only f64 fields on the wire");
+              "FlightStabilizationPointData {lat f64, lon f64, alt f32} — only f64 fields on the wire");
     }
 
     {
@@ -1247,7 +1247,7 @@ void buildCommands(Builder& b) {
           "ImuOrientConfigData; 0xFF = auto, else orientation code 0..23");
 
     {
-        GuidanceConfigData g{};
+        FlightStabilizationConfigData g{};
         g.nav_gain = 3.5f; g.max_accel_mps2 = 30.0f; g.accel_to_fin_deg = 0.5f;
         g.max_fin_deg = 10.0f; g.min_speed_mps = 8.0f;
         g.target_e_m = 25.5f; g.target_n_m = -30.25f; g.target_alt_m = 250.0f;
@@ -1256,22 +1256,22 @@ void buildCommands(Builder& b) {
         // staged values stay for float coverage.
         g.coast_delay_ms = 500; g.enable = 1; g.target_mode = GUIDE_TARGET_OVERHEAD;
         g.kp_pos_per_s2 = 0.05f; g.kd_vel_per_s = 0.4f;
-        g.guidance_law = GUIDE_LAW_STATION_KEEP;
+        g.flight_stabilization_law = GUIDE_LAW_STATION_KEEP;
         // The tilt tail at offset 45 is unaligned — distinct values so a
         // shifted or swapped decode is visible.
-        GuidanceConfigFrame f{};
+        FlightStabilizationConfigFrame f{};
         f.config = g;
         f.tilt.tilt_limit_boost_deg = 25.0f; f.tilt.tilt_limit_coast_deg = 32.5f;
-        b.add("commands", "cmd65_guidance_53.bin", cmd(65, bytesOf(f)),
+        b.add("commands", "cmd65_flight_stabilization_53.bin", cmd(65, bytesOf(f)),
               Json().u("cmd", 65).f("nav_gain", 3.5f).f("max_accel_mps2", 30.0f)
                   .f("accel_to_fin_deg", 0.5f).f("max_fin_deg", 10.0f)
                   .f("min_speed_mps", 8.0f).f("target_e_m", 25.5f)
                   .f("target_n_m", -30.25f).f("target_alt_m", 250.0f)
                   .u("coast_delay_ms", 500).u("enable", 1).u("target_mode", 0)
                   .f("kp_pos_per_s2", 0.05f).f("kd_vel_per_s", 0.4f)
-                  .u("guidance_law", 1)
+                  .u("flight_stabilization_law", 1)
                   .f("tilt_limit_boost_deg", 25.0f).f("tilt_limit_coast_deg", 32.5f).done(),
-              "GuidanceConfigFrame: GuidanceConfigData (first 36 bytes FROZEN, #534) + "
+              "FlightStabilizationConfigFrame: FlightStabilizationConfigData (first 36 bytes FROZEN, #534) + "
               "tilt limits appended at 45; the 45-B v2 frame is a prefix — ship in lockstep");
     }
 

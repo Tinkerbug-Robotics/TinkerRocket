@@ -1443,13 +1443,13 @@ class PreflightLinkScreenTest {
     }
 
     /**
-     * What the flight computer says of its guidance is held against the
+     * What the flight computer says of its flight stabilization is held against the
      * rocket's once the rocket has that setting: before, what stands there is
      * a default that nobody chose.  And not on a Beetle, which has no fins.
      */
     @Test
-    fun theBoardsGuidance_isHeldAgainstTheRockets_onceItIsSet() {
-        // The store edition has no guidance on any board (AppEdition.kt).
+    fun theBoardsFlightStabilization_isHeldAgainstTheRockets_onceItIsSet() {
+        // The store edition has no flight stabilization on any board (AppEdition.kt).
         assumeTrue(currentEdition == AppEdition.DEV)
         preflight.addStep(PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED), alpha.id)
         val radio = Radio()
@@ -1462,9 +1462,9 @@ class PreflightLinkScreenTest {
         showChecklist(alpha.id, ActiveRocketSyncer(scope), board)
         shows(READING)
 
-        profiles.edit(alpha.id, own = setOf(ConfigGroup.GUIDANCE)) { it }   // set, and it is off
+        profiles.edit(alpha.id, own = setOf(ConfigGroup.FLIGHT_STABILIZATION)) { it }   // set, and it is off
         compose.waitForIdle()
-        val differs = "Guidance is ON on this board, OFF in the rocket's settings"
+        val differs = "Flight stabilization is ON on this board, OFF in the rocket's settings"
         shows(differs)
         radio.send("""{"type":"fc_identity","fc_board":"M3"}""")
         compose.waitForIdle()

@@ -42,7 +42,7 @@ What follows from it:
 - **An edit made with nothing connected waits.** It is owed to every board in the rocket, and goes out the next time
   each one is connected with its flight computer running.
 - **What the app can verify is firmware-dependent.** *(Corrected 2026-09-12, #1101.)* Since `dd659b6` the readback
-  carries the servo, guidance and roll groups, so nothing is unreported by current firmware.
+  carries the servo, flight stabilization and roll groups, so nothing is unreported by current firmware.
   `RocketConfig.unreportedGroups` computes the list from whichever optional groups came back nil, so an older board
   still names what its firmware omits, and those fields are labelled unverifiable rather than quietly presented as
   confirmed.
@@ -172,7 +172,7 @@ heavily tested pieces in the app.
   The algorithm mirrors the Python validation tool in `Data_Analysis/`.
 - **`DriftCastEngine`** is the reverse problem, run before the flight: given where you
   want to land, fetch a wind profile, walk upwind from the target to find the apogee
-  guidance point, check the steering angle is feasible, then forward-verify.
+  flight stabilization point, check the steering angle is feasible, then forward-verify.
 - **Offline maps** (`Maps/Offline/`) cache map tiles for regions you select ahead of time,
   because launch sites tend not to have cell service.
 

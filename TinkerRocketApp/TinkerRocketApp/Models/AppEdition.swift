@@ -105,8 +105,8 @@ nonisolated struct AppFeatures: Equatable {
 
     /// The fin servos and everything that only reaches the fins through them:
     /// Settings' Control tab (servo control, PID gains, servo calibration,
-    /// control mode, roll control, guidance, fin layout), Servo Test, Ground
-    /// Test and Drift Cast's "Send to Unit" (an aim point guidance flies).
+    /// control mode, roll control, flight stabilization, fin layout), Servo Test, Ground
+    /// Test and Drift Cast's "Send to Unit" (an aim point flight stabilization flies).
     /// The Beetle has no servo outputs.
     var finControl: Bool {
         switch edition {
@@ -156,7 +156,7 @@ nonisolated struct AppFeatures: Equatable {
     var shownGroups: Set<ConfigGroup> {
         Set(ConfigGroup.allCases.filter { group in
             switch group {
-            case .servo, .pid, .servoEnable, .gainSchedule, .rollControl, .rollProfile, .guidance, .finLayout:
+            case .servo, .pid, .servoEnable, .gainSchedule, .rollControl, .rollProfile, .flightStabilization, .finLayout:
                 return finControl
             case .camera: return camera
             case .antennaOffset: return antennaOffsetSetting

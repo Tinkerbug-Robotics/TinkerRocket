@@ -561,7 +561,7 @@ public:
     /// estimates are finite AND stabilizeP() has not had to repair a
     /// non-finite covariance within the last divergence-cooldown window.
     /// #572: position was missing — a NaN reaching only pEst_D_rrm_ fed NaN
-    /// into guidance range/bearing and the landing estimate while isHealthy()
+    /// into flight stabilization range/bearing and the landing estimate while isHealthy()
     /// still said true, so the voter and servo gate kept trusting it.
     /// Conservative — covariance-magnitude thresholds are deferred until
     /// tuned against flight logs.  (Bias states are deliberately not checked:
@@ -607,7 +607,7 @@ public:
     // These exist because accel/mag updates are gated OFF for the whole flight:
     // whatever the gyro bias holds at launch is FROZEN IN and integrates into
     // attitude at that rate for the entire ascent (a 5 dps error → 5°/s → ~50°
-    // by apogee on a 10 s climb), and guidance keys off attitude. So a bias that
+    // by apogee on a 10 s climb), and flight stabilization keys off attitude. So a bias that
     // is large, still un-learned, or has been clipped is a genuine no-go — and
     // before this there was nothing that could tell you.
 

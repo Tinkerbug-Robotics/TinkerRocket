@@ -22,7 +22,7 @@
 // axis on a tilted rail. With the snap at 15 deg, a correctly mounted board on
 // a rail of 15-20 deg was taken for an off-axis mount, and the FC built a
 // rocket +X that pointed straight up on the pad, the rail angle off the
-// airframe. Launch latched it. The guidance tilt latch then read low by up to
+// airframe. Launch latched it. The flight stabilization tilt latch then read low by up to
 // the rail angle, the apogee pitch voter's pitch was offset, and the roll rate
 // took in sin(rail angle) of a transverse rate.
 //
@@ -31,13 +31,13 @@
 // along an axis keeps that axis on any rail up to it, whatever the rail did
 // before. The cost is a board mounted 15-20 deg off an axis (5-15 already
 // snapped): it now snaps to the axis, and the frame is that far off the
-// airframe, with guidance trusting it. No manual code describes such a mount
-// either (the 24 are axis-aligned): a board meant to fly guidance has to be
+// airframe, with flight stabilization trusting it. No manual code describes such a mount
+// either (the 24 are axis-aligned): a board meant to fly flight stabilization has to be
 // mounted along an axis.
 //
 // A rail steeper than 20 deg (the model-rocket code allows 30) still gives the
 // exact rotation on AUTO, and so does a mount further than 20 deg off an axis.
-// Guidance does not steer in that frame (guidanceTrustsFrame), since its tilt
+// Flight stabilization does not steer in that frame (flightStabilizationTrustsFrame), since its tilt
 // latch reads the airframe's tilt wrong there; roll control still runs in it.
 //
 // Pure so tests_cpp/test_orient_auto_policy.cpp can run it with the real
@@ -65,10 +65,10 @@ inline constexpr Decision decide(float off_deg, float residual_deg, bool same_ax
                                                : Decision::Exact;
 }
 
-// Whether guidance may steer in the frame launch latched: not AUTO's exact
+// Whether flight stabilization may steer in the frame launch latched: not AUTO's exact
 // rotation, which a rail steeper than kSnapDeg gives as well as an off-axis
 // mount.
-inline constexpr bool guidanceTrustsFrame(uint8_t b2r_mode)
+inline constexpr bool flightStabilizationTrustsFrame(uint8_t b2r_mode)
 {
     return b2r_mode != ORIENT_MODE_AUTO_EXACT;
 }

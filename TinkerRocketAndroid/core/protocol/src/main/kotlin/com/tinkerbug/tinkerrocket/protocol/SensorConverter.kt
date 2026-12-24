@@ -459,7 +459,7 @@ public class SensorConverter {
             pyro3Fired = false,
             pyro4Fired = false,
             rebootRecovery = false,
-            guidanceEnabled = false,
+            flightStabilizationEnabled = false,
             deployedFlag = false,
             ekfTicks = null,
             shockGateTrips = null,
@@ -512,18 +512,18 @@ public class SensorConverter {
         val launchFlag = (raw.flags and nsfLaunch) != 0
         val burnoutFlag = (raw.flags and nsfBurnout) != 0
 
-        // Apogee detector outputs + master vote + relocated reboot/guidance bits.
+        // Apogee detector outputs + master vote + relocated reboot/flight stabilization bits.
         val nsf2GpsApogee = 1 shl 0
         val nsf2PitchApogee = 1 shl 1
         val nsf2MasterApogee = 1 shl 2
         val nsf2RebootRecovery = 1 shl 3
-        val nsf2GuidanceEnabled = 1 shl 4
+        val nsf2FlightStabilizationEnabled = 1 shl 4
         val nsf2Deployed = 1 shl 7
         val gpsApogeeFlag = (raw.apogeeFlags and nsf2GpsApogee) != 0
         val pitchApogeeFlag = (raw.apogeeFlags and nsf2PitchApogee) != 0
         val apogeeFlag = (raw.apogeeFlags and nsf2MasterApogee) != 0
         val rebootRecovery = (raw.apogeeFlags and nsf2RebootRecovery) != 0
-        val guidanceEnabled = (raw.apogeeFlags and nsf2GuidanceEnabled) != 0
+        val flightStabilizationEnabled = (raw.apogeeFlags and nsf2FlightStabilizationEnabled) != 0
         val deployedFlag = (raw.apogeeFlags and nsf2Deployed) != 0
 
         val rocketState = RocketState.fromRaw(raw.rocketState) ?: RocketState.INITIALIZATION
@@ -573,7 +573,7 @@ public class SensorConverter {
             pyro3Fired = (raw.pyroStatus and psfCh3Fired) != 0,
             pyro4Fired = (raw.pyroStatus and psfCh4Fired) != 0,
             rebootRecovery = rebootRecovery,
-            guidanceEnabled = guidanceEnabled,
+            flightStabilizationEnabled = flightStabilizationEnabled,
             deployedFlag = deployedFlag,
             ekfTicks = raw.ekfTicks,   // #529
             shockGateTrips = raw.shockGateTrips,   // #1190

@@ -691,7 +691,8 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   with (it was still on an earlier offset, or on none) is `META antenna_m_set` (and `antenna_used 0`): the harness
   only names it on stderr, flying the earlier offset (`antenna_m`) or unknown, as the flight did, and says that
   `--antenna-m x,y,z` applies it. With a known offset the boost guards' Doppler fit (`--guard-doppler-rms`,
-  `--guard-dv-*`) and `--diag-from-s`'s innovations predict at the antenna too, as the filter does.
+  `--guard-dv-*`) and `--diag-from-s`'s innovations predict at the antenna too, but take every Doppler at the L1
+  band's instant, where the filter takes an L5-band one `rr_lag_l5_s` further back until it is settled.
   `sim_events.py --lever-arm-b x,y,z` (and `sim_grid.py`'s) puts the truth's antenna anywhere in the body, not only
   up the nose. The evaluation (Grid B with the antenna 0.10 m and 0.3 m up the nose, the offset given right, 3 or
   5 cm wrong, and not given) is in gnss-attitude-study/v9-mosaic-filter-plan/evidence/antenna-offset/ (outside the
@@ -862,7 +863,8 @@ each epoch's own. The board's first valid fix seeds the cold start (ellipsoidal 
 same way at the first record, for a log from before the board sent one (`-`: none, even the board's).
 Since fc/sdr-tropo-rate the image's profile takes the troposphere's rate off each Doppler (`rr_tropo_rate`,
 RawMeasBuilder.h: the filter's climb through the zenith delay's height gradient, over the elevation's sine);
-`--tropo-rate 0` replays the image before it, `--tropo-rate 1` turns it on for `--receiver mosaic` too. On the RF
+`--tropo-rate 0` replays the image before it, `--tropo-rate 1` turns it on for `--receiver mosaic` too. The
+Tinker-Beetle V3's profile has it as well (`--receiver beetle`). On the RF
 rig's scenes it shows an artifact above 10 km: SignalSim's troposphere ends there (its TropoDelay returns 0 above
 10 km) and the firmware's does not, so from the 10 km crossing on (the hotshot's T+14) the filter carries about
 -0.1 m/s of vertical velocity (NED down, against the truth) and ~3 m of height by apogee that a real sky would not
@@ -1264,7 +1266,8 @@ complete a set (a long static log), it encodes it as the firmware does and count
 - `--receiver beetle`: the Tinker-Beetle V3's image (`-DTR_BOARD_M2=1`), the PX1105R's with
   `applyBeetlePx100FlightProfile()`: at most 12 satellites and 12 rows an epoch, the L1 band's first and the L5 band's
   filling what they leave (RawGnssMeasStage.h, the row budget). Its profile alone also has the L1 band's Dopplers
-  alone decide whether an epoch goes in pairs. As that build, it has `--l5 1 --l5-pr 1` on; `--l5 0`
+  alone decide whether an epoch goes in pairs. It takes the troposphere's rate off each Doppler as the gnss-sdr-dev
+  image does (`--tropo-rate 0`: without it). As the Beetle's build, it has `--l5 1 --l5-pr 1` on; `--l5 0`
   after it turns both off. (With a budget the L5 band's own codes are fused only after epochs with four satellites of
   one group -- GPS, or Galileo and BeiDou -- on both bands: seldom.) `--row-cap N` (`TR_BENCH_RAW_ROW_CAP`) sets the
   budget for any receiver with a satellite cap (the profile's or `--sat-cap`), 0 for none; without a cap there is no
@@ -1377,7 +1380,7 @@ What `bitident.sh` cannot see:
 
 - Both trees are copied into the scratch directory and configured for the M1 (`idf.py -B ... -DTR_BOARD_M1=1
   reconfigure`; `idf.py` from the PATH, or `IDF_EXPORT`, default `~/esp/esp-idf-v6.0/export.sh`). No tree's
-  `dependencies.lock` or `managed_components` is touched. The private `TR_GuidancePN` submodule is never copied, so
+  `dependencies.lock` or `managed_components` is touched. The private `TR_FlightStabilization` submodule is never copied, so
   both sides build with its stub.
 - The compile commands of `main.cpp`, `TR_Sensor_Collector.cpp` and `TR_Sensor_Collector_Sim.cpp` are re-run with
   `-E` (line markers kept). Kept, file by file: the lines of the file itself and of every file under

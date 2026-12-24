@@ -158,13 +158,13 @@ class BoardTextCasesTest {
         getValue("families").jsonArray.map { family(it.jsonPrimitive.contentOrNull) }
     private fun JsonObject.edition(): AppEdition = AppEdition.valueOf(text("edition")!!.uppercase())
     private fun JsonObject.groups(key: String): Set<ConfigGroup> =
-        getValue(key).jsonArray.map { ConfigGroup.valueOf(it.jsonPrimitive.content) }.toSet()
+        getValue(key).jsonArray.map { groupStoredAs(it.jsonPrimitive.content) }.toSet()
 
     // An older case leaves these out: none.
     private fun JsonObject.names(key: String): List<String> =
         this[key]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
     private fun JsonObject.notSent(): List<NotSent> = this["notSent"]?.jsonArray.orEmpty().map { it.jsonObject }
-        .map { NotSent(ConfigGroup.valueOf(it.text("group")!!), it.text("why")!!) }
+        .map { NotSent(groupStoredAs(it.text("group")!!), it.text("why")!!) }
 
     // ── What the cases do not have ───────────────────────────────────────
 

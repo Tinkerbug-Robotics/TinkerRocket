@@ -67,7 +67,7 @@ public fun RocketConfig.unreportedGroups(family: BoardFamily?): List<String> = b
         add(ConfigGroup.SERVO to "Fin travel")
         add(ConfigGroup.FIN_LAYOUT to "Fin layout")
     }
-    if (guidanceExtras == null) add(ConfigGroup.GUIDANCE to "Guidance parameters")
+    if (flightStabilizationExtras == null) add(ConfigGroup.FLIGHT_STABILIZATION to "Flight stabilization parameters")
     if (rollWaypoints == null) add(ConfigGroup.ROLL_PROFILE to "Roll profile")
     if (cameraSource != null && !cameraIsFlightComputerSourced) add(ConfigGroup.CAMERA to "Camera")
 }.filter { (group, _) -> group.appliesTo(family) }.map { (_, name) -> name }
@@ -82,7 +82,7 @@ private fun <T : Any> T?.part(lay: RocketProfile.(T) -> RocketProfile): Reported
 /**
  * [group]'s parts as the board reported them, null for one it did not: two for
  * the groups that come back in two reports or half unreported (SERVO,
- * ROLL_CONTROL, GUIDANCE), one for the others.
+ * ROLL_CONTROL, FLIGHT_STABILIZATION), one for the others.
  *
  * What only the main `config` frame carries counts from when it has arrived on
  * this connection.  On/off switches, the camera type and the antenna offset
@@ -148,20 +148,20 @@ private fun SettingsLink.partsOf(group: ConfigGroup): List<ReportedPart?> {
                 )
             },
         )
-        ConfigGroup.GUIDANCE -> listOf(
+        ConfigGroup.FLIGHT_STABILIZATION -> listOf(
             // Only the flight computer's own on/off: the `config` frame's "ge"
             // is the out computer's copy.
-            cfg.guidanceEnabledOnFlightComputer.part { copy(guidanceEnabled = it) },
-            cfg.guidanceExtras.part {
+            cfg.flightStabilizationEnabledOnFlightComputer.part { copy(flightStabilizationEnabled = it) },
+            cfg.flightStabilizationExtras.part {
                 copy(
                     pnNavGain = it.navGain, pnMaxAccel = it.maxAccel, pnAccelToFin = it.accelToFin,
                     pnMaxFinDeg = it.maxFinDeg, pnMinSpeed = it.minSpeed, pnCoastDelayMs = it.coastDelayMs,
                     pnTargetMode = it.targetMode, pnTargetE = it.targetE, pnTargetN = it.targetN,
                     pnTargetAltM = it.targetAltM, pnKpPos = it.kpPos, pnKdVel = it.kdVel,
-                    pnGuidanceLaw = it.guidanceLaw,
+                    pnFlightStabilizationLaw = it.flightStabilizationLaw,
                     // Their own frame, sent only by firmware that has them.
-                    pnTiltLimitBoostDeg = cfg.guidanceTilt?.boostDeg ?: pnTiltLimitBoostDeg,
-                    pnTiltLimitCoastDeg = cfg.guidanceTilt?.coastDeg ?: pnTiltLimitCoastDeg,
+                    pnTiltLimitBoostDeg = cfg.flightStabilizationTilt?.boostDeg ?: pnTiltLimitBoostDeg,
+                    pnTiltLimitCoastDeg = cfg.flightStabilizationTilt?.coastDeg ?: pnTiltLimitCoastDeg,
                 )
             },
         )

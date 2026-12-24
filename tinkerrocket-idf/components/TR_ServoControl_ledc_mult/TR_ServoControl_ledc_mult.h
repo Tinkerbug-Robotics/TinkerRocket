@@ -200,7 +200,7 @@ public:
     // Per-servo roll direction — the app's "Reverse roll" toggle, wire field
     // FinConfigData::roll_reverse_mask.  Bit i negates servo i's roll-only
     // deflection, exactly as TR_ControlMixer::roll_mix_ does for the mixed
-    // (guidance / ground-test) path.  Roll-only control drives all four fins
+    // (flight stabilization / ground-test) path.  Roll-only control drives all four fins
     // from this class's single PID output, so the mask has to be applied HERE
     // too: before this existed the toggle reached only the mixer, and a rocket
     // whose roll came out backwards in roll-only flight could not be corrected
@@ -245,6 +245,13 @@ public:
     // 0).  0 until first driven.
     int getServoPulseUs(int servoIndex) const {
         return (servoIndex >= 0 && servoIndex < 4) ? last_pulse_us_[servoIndex] : 0;
+    }
+    // Last logical fin command (deg) after the physical fin-calibration clamp,
+    // before the per-servo bias.  This is the angle that produced the pulse
+    // above; it is set by setServoAngles() on every drive, so it covers the
+    // guided mixer, the roll-only path and neutral/stow.
+    float getFinCmdDeg(int servoIndex) const {
+        return (servoIndex >= 0 && servoIndex < 4) ? last_cmd_deg_[servoIndex] : 0.0f;
     }
     // update PWM outputs with velocity-based gain scaling
     void controlWithGainSchedule(float roll_rate, float velocity_ms);
@@ -296,6 +303,8 @@ private:
     int     servo_mid_us_[4];
     // last pulse written per channel (diagnostics; see getServoPulseUs)
     int     last_pulse_us_[4] = {0, 0, 0, 0};
+    // last logical fin command after physical clamp (diagnostics; see getFinCmdDeg)
+    float   last_cmd_deg_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
     // shared config
     int   servo_hz;

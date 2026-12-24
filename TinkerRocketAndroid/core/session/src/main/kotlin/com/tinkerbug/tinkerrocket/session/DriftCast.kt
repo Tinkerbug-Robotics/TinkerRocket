@@ -133,7 +133,7 @@ public object DriftCast {
     /**
      * Simulate parachute descent through wind layers.
      * [forward] true = apogee → ground drifting downwind; false = reverse
-     * (ground → apogee, walking upwind — the guidance-point cast).
+     * (ground → apogee, walking upwind — the flight-stabilization-point cast).
      */
     public fun simulateDescent(
         startLat: Double,
@@ -215,17 +215,17 @@ public object DriftCast {
     }
 }
 
-// ── Reverse drift-cast guidance point (iOS computeGuidancePoint) ─────────
+// ── Reverse drift-cast flight stabilization point (iOS computeFlightStabilizationPoint) ─────────
 
-/** The DriftCast planner's output — port of iOS GuidanceResult. */
-public data class GuidanceResult(
-    val guidanceLat: Double,
-    val guidanceLon: Double,
+/** The DriftCast planner's output — port of iOS FlightStabilizationResult. */
+public data class FlightStabilizationResult(
+    val flightStabilizationLat: Double,
+    val flightStabilizationLon: Double,
     val steeringAngleDeg: Double,
     val steeringBearingDeg: Double,
     val feasible: Boolean,
     val infeasibleReason: String?,
-    /** Forward verification descent: guidance point → ground. */
+    /** Forward verification descent: flight stabilization point → ground. */
     val descentTrack: List<TrackPoint>,
     val forwardLandingLat: Double,
     val forwardLandingLon: Double,
@@ -241,13 +241,13 @@ public data class GuidanceResult(
 )
 
 /**
- * Compute the apogee guidance point for a desired landing location:
+ * Compute the apogee flight stabilization point for a desired landing location:
  * reverse descent (landing → walk upwind → apogee point), feasibility
  * check against the steering cone, then a forward verification cast.
  * Pure — the caller fetches the wind (iOS fetched inside; separated here
  * so the whole planner is JVM-testable).
  */
-public fun computeGuidancePoint(
+public fun computeFlightStabilizationPoint(
     launchLat: Double,
     launchLon: Double,
     landingLat: Double,
@@ -258,8 +258,8 @@ public fun computeGuidancePoint(
     mainDeployAglFt: Double,
     windProfile: WindProfile,
     maxSteeringDeg: Double = 25.0,
-): GuidanceResult {
-    // Step 1: Reverse descent — landing → apogee guidance point.
+): FlightStabilizationResult {
+    // Step 1: Reverse descent — landing → apogee flight stabilization point.
     val reverseTrack = DriftCast.simulateDescent(
         startLat = landingLat, startLon = landingLon,
         apogeeAglFt = apogeeAglFt,
@@ -267,24 +267,24 @@ public fun computeGuidancePoint(
         mainDeployAglFt = mainDeployAglFt,
         windProfile = windProfile, forward = false,
     )
-    val guidancePt = reverseTrack.last()
+    val flightStabilizationPt = reverseTrack.last()
 
     // Step 2: Feasibility against the steering cone.
-    val horizDistM = DriftCast.haversineM(launchLat, launchLon, guidancePt.lat, guidancePt.lon)
+    val horizDistM = DriftCast.haversineM(launchLat, launchLon, flightStabilizationPt.lat, flightStabilizationPt.lon)
     val steeringAngle = Math.toDegrees(atan2(horizDistM, DriftCast.ftToM(apogeeAglFt)))
-    val steeringBrg = DriftCast.bearingDeg(launchLat, launchLon, guidancePt.lat, guidancePt.lon).mod(360.0)
+    val steeringBrg = DriftCast.bearingDeg(launchLat, launchLon, flightStabilizationPt.lat, flightStabilizationPt.lon).mod(360.0)
     val feasible = steeringAngle <= maxSteeringDeg
     val infeasibleReason = if (feasible) {
         null
     } else {
         String.format(Locale.ROOT, "Steering angle %.1f° exceeds maximum %.1f°. ", steeringAngle, maxSteeringDeg) +
-            String.format(Locale.ROOT, "The guidance point is %.0f m from the pad at bearing %.0f°. ", horizDistM, steeringBrg) +
+            String.format(Locale.ROOT, "The flight stabilization point is %.0f m from the pad at bearing %.0f°. ", horizDistM, steeringBrg) +
             "Try a closer landing point, higher apogee, or increase max steering."
     }
 
-    // Step 3: Forward verification — guidance point → ground.
+    // Step 3: Forward verification — flight stabilization point → ground.
     val forwardTrack = DriftCast.simulateDescent(
-        startLat = guidancePt.lat, startLon = guidancePt.lon,
+        startLat = flightStabilizationPt.lat, startLon = flightStabilizationPt.lon,
         apogeeAglFt = apogeeAglFt,
         drogueRateFps = drogueRateFps, mainRateFps = mainRateFps,
         mainDeployAglFt = mainDeployAglFt,
@@ -292,8 +292,8 @@ public fun computeGuidancePoint(
     )
     val fwdLanding = forwardTrack.last()
 
-    return GuidanceResult(
-        guidanceLat = guidancePt.lat, guidanceLon = guidancePt.lon,
+    return FlightStabilizationResult(
+        flightStabilizationLat = flightStabilizationPt.lat, flightStabilizationLon = flightStabilizationPt.lon,
         steeringAngleDeg = steeringAngle, steeringBearingDeg = steeringBrg,
         feasible = feasible, infeasibleReason = infeasibleReason,
         descentTrack = forwardTrack,
@@ -304,7 +304,7 @@ public fun computeGuidancePoint(
         landingLat = landingLat, landingLon = landingLon,
         apogeeFt = apogeeAglFt,
         totalDescentTimeS = forwardTrack.last().timeS,
-        totalDriftM = DriftCast.haversineM(guidancePt.lat, guidancePt.lon, fwdLanding.lat, fwdLanding.lon),
+        totalDriftM = DriftCast.haversineM(flightStabilizationPt.lat, flightStabilizationPt.lon, fwdLanding.lat, fwdLanding.lon),
     )
 }
 

@@ -477,10 +477,10 @@ final class PreflightStoreTests: XCTestCase {
                                                      profile: settings)
                     looks.append(relay)
                     for state in [ActiveRocketSyncer.SyncState.synced, .reading, .sending([.pyro])] {
-                        for guidance in [GuidanceStateCheck.agrees, .rocketOff] {
+                        for flightStabilization in [FlightStabilizationStateCheck.agrees, .rocketOff] {
                             var direct = relay
                             direct.isRelay = false
-                            (direct.syncState, direct.guidance) = (state, guidance)
+                            (direct.syncState, direct.flightStabilization) = (state, flightStabilization)
                             (direct.rocketConfigRead, direct.loraRegion) = (true, 1)
                             looks.append(direct)
                         }

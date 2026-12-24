@@ -114,7 +114,7 @@ One group per configuration command, the same names on both platforms:
 | `GAIN_SCHEDULE` | 22 | `gainScheduleEnabled` | no |
 | `ROLL_CONTROL` | 31 | `useAngleControl`, `rollDelayMs`, `rateCapDps`, `kpAngle`, `integralSepThreshold`, `rollMinSpeedMps` | no |
 | `ROLL_PROFILE` | 26 | `rollWaypoints` | no |
-| `GUIDANCE` | 65 | `guidanceEnabled`, every `pn*` field | no |
+| `FLIGHT_STABILIZATION` (stored as `GUIDANCE`) | 65 | `flightStabilizationEnabled`, every `pn*` field | no |
 | `FIN_LAYOUT` | 66 | `finRingMode`, `finServoAtSlot`, `finReverse`, `finRollReverse` | no |
 | `CAMERA` | 33 | `cameraType` | no |
 | `IMU_ORIENT` | 64 | `imuOrientSetting` | yes |
@@ -124,7 +124,7 @@ One group per configuration command, the same names on both platforms:
 | `PYRO` | 34 | every `pyro1-4*` field | yes |
 
 Sent in this order. Android takes iOS's visible names (Servo, PID gains, Servo control, Gain schedule, Roll control,
-Roll profile, Guidance, Fin layout, Camera, IMU mounting, IMU rate, GNSS log, GNSS antenna offset, Pyro).
+Roll profile, Flight stabilization, Fin layout, Camera, IMU mounting, IMU rate, GNSS log, GNSS antenna offset, Pyro).
 
 Two ways to compare a group in two records, both pure, both ignoring roll waypoint ids and the legacy waypoint mode:
 **the same** (exactly equal; what an edit changed) and **the same on the wire** (equal at the precision the board
@@ -134,20 +134,20 @@ launch the tilt when it fires, for the least height and climb 15, and a delay un
 wire a 0 is the same as that. (Only a channel that is off can be sent one: with the channel on it is refused.)
 
 Three groups come back from the board in **two parts**, in different reports, and either may be missing: `SERVO`
-(`servoBias1`, `servoHz`, `servoMinUs`, `servoMaxUs` in the main `config` report; `servoBias2-4`, `finTravelDeg` in the
-servo report), `ROLL_CONTROL` (the switch, delay and minimum speed; the three gains, which can be "firmware default")
-and `GUIDANCE` (`guidanceEnabled`; everything else). Every other group comes back whole or not at all. What only the
-main `config` report carries (`SERVO`'s first part, `PID`, `ROLL_CONTROL`, and the groups that are nil without it) is
-*reported* only once that report has arrived on this connection: a readback made by another report holds the app's
-defaults there.
+(`servoBias1`, `servoHz`, `servoMinUs`, `servoMaxUs` in the main `config` report; `servoBias2-4`, `finTravelDeg` in
+the servo report), `ROLL_CONTROL` (the switch, delay and minimum speed; the three gains, which can be "firmware
+default") and `FLIGHT_STABILIZATION` (`flightStabilizationEnabled`; everything else). Every other group comes back
+whole or not at all. What only the main `config` report carries (`SERVO`'s first part, `PID`, `ROLL_CONTROL`, and the
+groups that are nil without it) is *reported* only once that report has arrived on this connection: a readback made by
+another report holds the app's defaults there.
 
 **Which groups apply to a board** (iOS `ConfigGroup.applies(to: BoardFamily?)`, Android
-`ConfigGroup.appliesTo(family)`; pure, independent of the app edition): a **Beetle** has no servos, no camera port
-and a built-in antenna, so only the groups marked "yes" apply to it. Every group applies to a **Mantis** and to a
-board whose family is **unknown** (how every board was treated before this rule). A group that does not apply to a
-board is never read from it and never sent to it. (A Beetle's firmware stores and reports servo, fin, guidance and
-camera values like any other board's; they mean nothing there and must not become a rocket's.) Below, `A` is the
-set of groups that apply to the board at hand.
+`ConfigGroup.appliesTo(family)`; pure, independent of the app edition): a **Beetle** has no servos, no camera port and
+a built-in antenna, so only the groups marked "yes" apply to it. Every group applies to a **Mantis** and to a board
+whose family is **unknown** (how every board was treated before this rule). A group that does not apply to a board is
+never read from it and never sent to it. (A Beetle's firmware stores and reports servo, fin, flight stabilization and
+camera values like any other board's; they mean nothing there and must not become a rocket's.) Below, `A` is the set
+of groups that apply to the board at hand.
 
 ### Owned groups
 
@@ -171,7 +171,7 @@ twins). Never before the flight computer has *answered* on this connection (*Whe
 | `SERVO_ENABLE`, `GAIN_SCHEDULE` | the value is the flight computer's own (`sensrc` / `gssrc` = `fc`) |
 | `ROLL_CONTROL` | the gains are real, not the "firmware default" sentinels (`rollGainsReported`) |
 | `ROLL_PROFILE` | the waypoint list is there (an empty list counts) |
-| `GUIDANCE` | the guidance report and the flight computer's on/off are there |
+| `FLIGHT_STABILIZATION` | the flight stabilization report and the flight computer's on/off are there |
 | `FIN_LAYOUT` | the servo report is there, with azimuths that decode to ring slots |
 | `CAMERA` | the flight computer's own camera type |
 | `IMU_ORIENT`, `IMU_RATE`, `GNSS_LOG` | a value is there |
@@ -183,13 +183,13 @@ twins). Never before the flight computer has *answered* on this connection (*Whe
 The flight computer keeps the setting it has when it is sent one outside its limits, and says so nowhere the app can
 rely on. A person can type such a value, and a file can hold one. So the app asks first, with the firmware's limits:
 `SettingsLimits.refusal(group, settings)`, pure, twins, gives nil or the reason in the words of the settings screen
-("Frequency must be 40 to 400 Hz"). It covers `SERVO`, `PID`, `ROLL_CONTROL`, `ROLL_PROFILE`, `GUIDANCE` and
+("Frequency must be 40 to 400 Hz"). It covers `SERVO`, `PID`, `ROLL_CONTROL`, `ROLL_PROFILE`, `FLIGHT_STABILIZATION` and
 `ANTENNA_OFFSET`; the other groups are switches and choices from a list. A number that is not finite is refused.
 `PYRO` keeps its own rule (`PyroTriggerRule`, #1775).
 
 What is refused is stored as typed, so the field and the rocket agree. It is not sent, stays owed, and the sync line
 says why; every other group is sent. (The three antenna fields store nothing until all three are within the limits, as
-before. Activation Speed and the two guidance tilt limits are cut to their range as they are typed.)
+before. Activation Speed and the two flight stabilization tilt limits are cut to their range as they are typed.)
 
 `SettingsLimits.notSent(groups, settings)` gives the refused ones of some groups, each with the sync line's text,
 `PYRO` first and then in table order. Every text that names what is sent, or waits to be, takes them from there, leaves
@@ -654,7 +654,7 @@ its free storage."
 
   A section whose values the rocket would refuse says so in red under them: "<reason>. Not sent until it is changed."
   The field to change is always there and can be changed: the section stays open while Servo Control is off, and a
-  field that only another control mode or guidance law uses is shown.
+  field that only another control mode or flight stabilization law uses is shown.
 
   While the rocket does not own `PYRO`, the pyro section says "Not set yet: the next board keeps its own channels.
   Changing one channel sets all four as shown." with one button, "Use These Pyro Settings" (`edit` with `PYRO` as
@@ -687,15 +687,15 @@ its free storage."
   to a board before it connects.
 - **Connected dashboard, top.** The direct link's rocket card leads with the board's rocket, taken from the board's
   record (not from the app-wide active rocket): "Current Rocket" and the rocket's name, or "Unassigned" with "Choose
-  the rocket this board flies in."; under it the board: "<board name> · <label>". Its summary and guidance lines are
-  about the board's own rocket, too. Before the board's identity arrives it says "Identifying board…". It
+  the rocket this board flies in."; under it the board: "<board name> · <label>". Its summary and flight stabilization
+  lines are about the board's own rocket, too. Before the board's identity arrives it says "Identifying board…". It
   still opens the picker. Android puts the same two lines at the top of the direct link's header ("Current Rocket:
-  <name> ›", then the board, then "Network <n> · Board ID <n> · fw …"). The header of a collapsed section says "Current
-  Rocket: <name>" too, as for a board heard through a base station. A section that was collapsed beside another opens
-  once it is the only one: its header, which opens it, goes. With a base station in front, iOS's gear is the base
-  station's: the direct board's section then has a row "Board Settings" under its card. (Android's gear is that of the
-  active device, which a tap in the section changes; its lines "LoRa off" and "not calibrated" open that board's
-  settings.)
+  <name> ›", then the board, then "Network <n> · Board ID <n> · fw …"). The header of a collapsed section says
+  "Current Rocket: <name>" too, as for a board heard through a base station. A section that was collapsed beside
+  another opens once it is the only one: its header, which opens it, goes. With a base station in front, iOS's gear is
+  the base station's: the direct board's section then has a row "Board Settings" under its card. (Android's gear is
+  that of the active device, which a tap in the section changes; its lines "LoRa off" and "not calibrated" open that
+  board's settings.)
 - **A board heard through a base station** is called by the name it sends; until that has come, by its record's name
   in My Devices, and where there is no record, or two that fit, "Board ID <n>". Its section's header says, under the
   name, "Current Rocket: <name>" or "Current Rocket: Unassigned": the rocket of the one board in the registry with its
@@ -704,8 +704,8 @@ its free storage."
   alternates between them, and the line would flip between two rockets. The base station's strip says the same under
   the board its radio follows, because the followed one has no header when it is the only one on the screen. It is
   text only: the rocket is picked on the board's page, or on the card once the board is connected directly.
-- **Sync line:** the texts in *States*. Guidance, when the two differ: "Guidance is OFF on this board, ON in the
-  rocket's settings", and the reverse. Calibration: "Save <Kind> Calibration".
+- **Sync line:** the texts in *States*. Flight stabilization, when the two differ: "Flight stabilization is OFF on
+  this board, ON in the rocket's settings", and the reverse. Calibration: "Save <Kind> Calibration".
 - **Other wording that named the Board ID:** "Two boards may be using board ID <n>, so pyro testing is blocked.
   Disconnect, then give one a different ID in My Devices." and the pyro test screen's twin of it; "Each board (Board
   IDs 1-3) gets its own time slot…"; Android's sensor calibration: "the board's hardware ID hasn't arrived yet". The
@@ -759,7 +759,7 @@ its free storage."
 
 - Recovery (voice callouts, landing predictor, Drift Cast seed and write-back): the active rocket. With an Unassigned
   board connected there is none; the saved one is back when it disconnects. The recovery section of a settings screen,
-  and a Reverse Drift Cast opened from its Guidance section, are about the rocket whose settings are open.
+  and a Reverse Drift Cast opened from its Flight stabilization section, are about the rocket whose settings are open.
 - Pre-flight: keyed by rocket id; the master editor lists rockets; a rocket's checklist reads the link that speaks for
   that rocket, never the active rocket (*Whose telemetry*, below).
 - A board heard through a base station: its pyro tiles use its rocket's settings only when the rocket owns `PYRO` and
@@ -810,7 +810,7 @@ Syncer (each with the flight computer's answer, telemetry, acknowledgements and 
    that goes on reporting another config for 30 s is sent it again; a channel that
    fires on the way up waits for its limits, or for the 3 s without them; a later report that differs owes it again; a
    refused config stays owed, the rest is sent, and correcting it sends it. The same for a refused servo, PID, roll
-   control, roll profile and guidance setting.
+   control, roll profile and flight stabilization setting.
 6. The first answer says nothing is stored: with `PYRO` owned, Unassigned (`erased`), nothing read; with `PYRO` owed
    and other groups back at defaults, the same; with nothing owned, no change and `PYRO` is not owned.
 7. An out computer's copy never replaces an owned group, whatever it says (pyro, servo, camera, antenna, on/offs).
@@ -1048,7 +1048,8 @@ The rocket has one set of settings, and it can be changed with nothing connected
 app still has to send. Decided in this order; the state is the sync state (*States*) of the board whose link the
 checklist reads:
 
-1. Over a direct link, the flight computer has another guidance setting than the rocket: not met, with that line.
+1. Over a direct link, the flight computer has another flight stabilization setting than the rocket: not met, with
+   that line.
 2. Over a direct link, the state says the board lacks something (`waiting` with groups, `sending`, `confirming`,
    `failed`): not met, with the state's text.
 3. **A board in this rocket is still owed something that applies to it: not met,** "Waiting to send: Pyro.", or with
@@ -1265,12 +1266,11 @@ a board heard through a base station goes while its Board ID looks shared and tw
 ## Drift Prediction (user, 2026-11-27)
 
 The front page's **Reverse Drift Cast** button becomes **Drift Prediction**: where a rocket lands if it flies at a
-given day and time, from the forecast winds (what the original DriftCast did). Reverse Drift Cast (where to aim
-so the rocket lands on a target) is a guidance tool, so it moves into the **Guidance** section of a rocket's
-Control settings (shown only where the board has fin control): a "Reverse Drift Cast" row with the caption "Aim
-point for a landing target, from forecast winds." It replaces the line "Aim point is currently the pad
-(overhead)…". It opens today's screen, seeded from that rocket; Send to Unit works there when the board is
-connected.
+given day and time, from the forecast winds (what the original DriftCast did). Reverse Drift Cast (where to aim so the
+rocket lands on a target) is a flight stabilization tool, so it moves into the **Flight stabilization** section of a
+rocket's Control settings (shown only where the board has fin control): a "Reverse Drift Cast" row with the caption
+"Aim point for a landing target, from forecast winds." It replaces the line "Aim point is currently the pad
+(overhead)…". It opens today's screen, seeded from that rocket; Send to Unit works there when the board is connected.
 
 ### Drogue at apogee (user, 2026-11-27)
 

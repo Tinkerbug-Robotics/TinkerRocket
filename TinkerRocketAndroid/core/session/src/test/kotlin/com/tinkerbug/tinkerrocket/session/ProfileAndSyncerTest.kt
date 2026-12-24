@@ -69,7 +69,7 @@ class FirmwareDefaultsTest {
     }
 
     @Test
-    fun guidanceDefaults_matchConfigH() {
+    fun flightStabilizationDefaults_matchConfigH() {
         assertEquals(5.0f, p.pnNavGain)              // config.h:306 PN_NAV_GAIN
         assertEquals(20.0f, p.pnMaxAccel)            // config.h:308 PN_MAX_ACCEL_MPS2
         assertEquals(600.0f, p.pnTargetAltM)         // config.h:310 PN_TARGET_ALT_M
@@ -77,11 +77,11 @@ class FirmwareDefaultsTest {
         assertEquals(15.0f, p.pnMinSpeed)            // config.h:345 PN_MIN_SPEED_MPS
         assertEquals(0, p.pnCoastDelayMs)            // config.h:347 PN_COAST_DELAY_MS
         assertEquals(4.0f, p.pnAccelToFin)           // config.h:349 PN_ACCEL_TO_FIN_DEG
-        assertEquals(0, p.pnGuidanceLaw)             // config.h:363 GUIDANCE_LAW_DEFAULT
+        assertEquals(0, p.pnFlightStabilizationLaw)             // config.h:363 FLIGHT_STABILIZATION_LAW_DEFAULT
         assertEquals(0.8f, p.pnKpPos)                // config.h:378 PN_KP_POS_PER_S2
         assertEquals(1.5f, p.pnKdVel)                // config.h:379 PN_KD_VEL_PER_S
-        assertEquals(15.0f, p.pnTiltLimitBoostDeg)   // config.h GUIDANCE_TILT_LIMIT_BOOST_DEG
-        assertEquals(20.0f, p.pnTiltLimitCoastDeg)   // config.h GUIDANCE_TILT_LIMIT_COAST_DEG
+        assertEquals(15.0f, p.pnTiltLimitBoostDeg)   // config.h FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG
+        assertEquals(20.0f, p.pnTiltLimitCoastDeg)   // config.h FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG
     }
 
     @Test
@@ -845,7 +845,7 @@ class BoardSettingsSyncTest {
 
     /**
      * "Camera" can sit in unreportedGroups for good (an OC that predates
-     * "camsrc"): the fin layout / guidance / roll groups of the #915 report
+     * "camsrc"): the fin layout / flight stabilization / roll groups of the #915 report
      * are read from such a rocket all the same.
      */
     @Test
@@ -894,7 +894,7 @@ class BoardSettingsSyncTest {
 
     /** cmd 65 carries the rocket's tilt limits in its 53-byte form. */
     @Test
-    fun aGuidanceEdit_sendsTheTiltLimits() = runTest {
+    fun aFlightStabilizationEdit_sendsTheTiltLimits() = runTest {
         val r = rig { it.copy(pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f) }
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
@@ -904,7 +904,7 @@ class BoardSettingsSyncTest {
         r.store.edit(assertNotNull(r.store.activeId.value)) { it.copy(pnNavGain = 4f) }
         runCurrent()
         val frame = r.fw.commandFrames.drop(before).single()
-        assertEquals(BleCommandId.GUIDANCE_CONFIG, frame[0].toInt())
+        assertEquals(BleCommandId.FLIGHT_STABILIZATION_CONFIG, frame[0].toInt())
         assertEquals(54, frame.size)
         val tail = java.nio.ByteBuffer.wrap(frame, 46, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         assertEquals(25f, tail.float)
@@ -913,7 +913,7 @@ class BoardSettingsSyncTest {
 
     /**
      * config_tilt lands between config_guid and config_roll: the tilt limits
-     * are read with the guidance parameters.
+     * are read with the flight stabilization parameters.
      */
     @Test
     fun theLateReport_carriesTheTiltLimits() = runTest {
@@ -928,7 +928,7 @@ class BoardSettingsSyncTest {
 
         assertEquals(25f, r.store.activeProfile?.pnTiltLimitBoostDeg)
         assertEquals(32.5f, r.store.activeProfile?.pnTiltLimitCoastDeg)
-        assertTrue(ConfigGroup.GUIDANCE in r.readGroups())
+        assertTrue(ConfigGroup.FLIGHT_STABILIZATION in r.readGroups())
     }
 
     /** No config_tilt (older firmware): the report still lands, the limits stay. */
@@ -944,9 +944,9 @@ class BoardSettingsSyncTest {
 
         val cfg = assertNotNull(r.session.rocketConfig.value)
         assertEquals(listOf("Camera"), r.syncer.unreportedGroups.value, "the report is in")
-        assertNull(cfg.guidanceTilt)
+        assertNull(cfg.flightStabilizationTilt)
         assertEquals(40, r.store.activeProfile?.servoBias2)
-        assertEquals(3f, r.store.activeProfile?.pnNavGain, "the guidance parameters were read")
+        assertEquals(3f, r.store.activeProfile?.pnNavGain, "the flight stabilization parameters were read")
         assertEquals(25f, r.store.activeProfile?.pnTiltLimitBoostDeg)
         assertEquals(32.5f, r.store.activeProfile?.pnTiltLimitCoastDeg)
     }
@@ -1696,7 +1696,9 @@ class BoardSettingsSyncTest {
         val groups = r.readGroups()
         assertFalse(ConfigGroup.SERVO in said, "$said")
         assertEquals(
-            said + setOf(ConfigGroup.SERVO, ConfigGroup.FIN_LAYOUT, ConfigGroup.GUIDANCE, ConfigGroup.ROLL_PROFILE),
+            said + setOf(
+                ConfigGroup.SERVO, ConfigGroup.FIN_LAYOUT, ConfigGroup.FLIGHT_STABILIZATION, ConfigGroup.ROLL_PROFILE,
+            ),
             groups,
         )
     }
@@ -2309,7 +2311,7 @@ class BoardSettingsSyncTest {
             rateCapDps = p.rateCapDps, kpAngle = p.kpAngle,
             integralSepThreshold = p.integralSepThreshold,
             rollGainsReported = true,
-            guidanceEnabled = p.guidanceEnabled, cameraType = p.cameraType,
+            flightStabilizationEnabled = p.flightStabilizationEnabled, cameraType = p.cameraType,
             // #1472: current firmware with the rail up — the FC's own type.
             cameraSource = CameraTypeSource.FLIGHT_COMPUTER,
             imuOrientSetting = p.imuOrientSetting, imuRateHz = p.imuRateHz,
@@ -2694,22 +2696,22 @@ class BoardSettingsSyncTest {
         finReverseMask = 0, finRollReverseMask = 0,
     )
 
-    private fun guidanceExtras(): com.tinkerbug.tinkerrocket.protocol.RocketGuidanceExtras {
+    private fun flightStabilizationExtras(): com.tinkerbug.tinkerrocket.protocol.RocketFlightStabilizationExtras {
         val p = RocketProfile.makeDefault("x", 0)
-        return com.tinkerbug.tinkerrocket.protocol.RocketGuidanceExtras(
+        return com.tinkerbug.tinkerrocket.protocol.RocketFlightStabilizationExtras(
             navGain = p.pnNavGain, maxAccel = p.pnMaxAccel,
             accelToFin = p.pnAccelToFin, maxFinDeg = p.pnMaxFinDeg,
             minSpeed = p.pnMinSpeed, coastDelayMs = p.pnCoastDelayMs,
             targetMode = p.pnTargetMode, targetE = p.pnTargetE, targetN = p.pnTargetN,
             targetAltM = p.pnTargetAltM, kpPos = p.pnKpPos, kdVel = p.pnKdVel,
-            guidanceLaw = p.pnGuidanceLaw,
+            flightStabilizationLaw = p.pnFlightStabilizationLaw,
         )
     }
 
     /** A rocket that reports everything and agrees about all of it. */
     private fun fullyReportingConfig() = matchingConfig().copy(
         servoExtras = servoExtras(),
-        guidanceExtras = guidanceExtras(),
+        flightStabilizationExtras = flightStabilizationExtras(),
         rollWaypoints = emptyList(),
     )
 
@@ -2769,44 +2771,44 @@ class BoardSettingsSyncTest {
     }
 
     @Test
-    fun guidanceParameters_areRead() {
-        val p = RocketProfile.makeDefault("x", 0).copy(pnNavGain = 9f, pnGuidanceLaw = 1)
+    fun flightStabilizationParameters_areRead() {
+        val p = RocketProfile.makeDefault("x", 0).copy(pnNavGain = 9f, pnFlightStabilizationLaw = 1)
         val r = read(p, fullyReportingConfig())
-        assertEquals(listOf(ConfigGroup.GUIDANCE), r.changed)
+        assertEquals(listOf(ConfigGroup.FLIGHT_STABILIZATION), r.changed)
         assertEquals(5.0f, r.profile.pnNavGain)
-        assertEquals(0, r.profile.pnGuidanceLaw)
+        assertEquals(0, r.profile.pnFlightStabilizationLaw)
     }
 
     @Test
-    fun guidanceTiltLimits_areReadWhenReported() {
+    fun flightStabilizationTiltLimits_areReadWhenReported() {
         val p = RocketProfile.makeDefault("x", 0)
-        val tilt = com.tinkerbug.tinkerrocket.protocol.GuidanceTilt(boostDeg = 25f, coastDeg = 32.5f)
-        val r = read(p, fullyReportingConfig().copy(guidanceTilt = tilt))
-        assertEquals(listOf(ConfigGroup.GUIDANCE), r.changed)
+        val tilt = com.tinkerbug.tinkerrocket.protocol.FlightStabilizationTilt(boostDeg = 25f, coastDeg = 32.5f)
+        val r = read(p, fullyReportingConfig().copy(flightStabilizationTilt = tilt))
+        assertEquals(listOf(ConfigGroup.FLIGHT_STABILIZATION), r.changed)
         assertEquals(25f, r.profile.pnTiltLimitBoostDeg)
         assertEquals(32.5f, r.profile.pnTiltLimitCoastDeg)
 
-        // With the other guidance parameters also differing, one group.
+        // With the other flight stabilization parameters also differing, one group.
         val both = read(
-            p.copy(pnNavGain = 9f), fullyReportingConfig().copy(guidanceTilt = tilt),
+            p.copy(pnNavGain = 9f), fullyReportingConfig().copy(flightStabilizationTilt = tilt),
         )
-        assertEquals(listOf(ConfigGroup.GUIDANCE), both.changed)
+        assertEquals(listOf(ConfigGroup.FLIGHT_STABILIZATION), both.changed)
         assertEquals(5.0f, both.profile.pnNavGain)
         assertEquals(25f, both.profile.pnTiltLimitBoostDeg)
 
         // Agreeing to the readback's one decimal is no change.
-        val same = com.tinkerbug.tinkerrocket.protocol.GuidanceTilt(15.0f, 20.0f)
+        val same = com.tinkerbug.tinkerrocket.protocol.FlightStabilizationTilt(15.0f, 20.0f)
         assertEquals(
             emptyList(),
             read(
-                p.copy(pnTiltLimitBoostDeg = 15.04f), fullyReportingConfig().copy(guidanceTilt = same),
+                p.copy(pnTiltLimitBoostDeg = 15.04f), fullyReportingConfig().copy(flightStabilizationTilt = same),
             ).changed,
         )
     }
 
     /** Older firmware sends no config_tilt: the rocket keeps its own limits. */
     @Test
-    fun guidanceTiltLimits_areLeftAloneWhenNotReported() {
+    fun flightStabilizationTiltLimits_areLeftAloneWhenNotReported() {
         val p = RocketProfile.makeDefault("x", 0)
             .copy(pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f)
         val r = read(p, fullyReportingConfig())
@@ -2854,7 +2856,7 @@ class BoardSettingsSyncTest {
         assertEquals(
             listOf(
                 "Servo trim 2-4", "Fin travel", "Fin layout",
-                "Guidance parameters", "Roll profile",
+                "Flight stabilization parameters", "Roll profile",
             ),
             cfg.unreportedGroups(family = null),
         )

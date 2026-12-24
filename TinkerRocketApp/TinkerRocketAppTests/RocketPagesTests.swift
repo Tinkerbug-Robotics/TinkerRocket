@@ -375,7 +375,7 @@ final class RocketPagesTests: XCTestCase {
     /// Reverse Drift Cast there is for the opened rocket, not the active one.
     func testReverseDriftCastIsForTheOpenedRocket() async throws {
         rockets.setActive(atlas)
-        rockets.edit(borealis) { $0.guidanceEnabled = true }
+        rockets.edit(borealis) { $0.flightStabilizationEnabled = true }
         let root = await host(RocketSettingsHost(rocketId: borealis))
         try await root.openTab("Control")
         try await root.tap("Reverse Drift Cast")
@@ -440,9 +440,9 @@ final class RocketPagesTests: XCTestCase {
     /// What acts on a board is on the connected board's screen alone.
     func testRocketSettingsHaveNothingOfTheConnectedBoard() async throws {
         let connected = connect(backup, "Backup", "V10")
-        rockets.edit(borealis) { $0.guidanceEnabled = true }
+        rockets.edit(borealis) { $0.flightStabilizationEnabled = true }
         await settle()
-        let guidance = try XCTUnwrap(GuidanceStateCheck.rocketOff.message)
+        let flightStabilization = try XCTUnwrap(FlightStabilizationStateCheck.rocketOff.message)
         for (view, isTheBoards) in [(AnyView(SettingsView(device: connected)), true),
                                     (AnyView(RocketSettingsHost(rocketId: borealis)), false)] {
             let root = await host(view)
@@ -451,7 +451,7 @@ final class RocketPagesTests: XCTestCase {
             }
             try await root.openTab("Control")
             XCTAssertEqual(root.labels.contains("Jog servo 1 to confirm direction"), isTheBoards)
-            XCTAssertEqual(root.labels.contains(guidance), isTheBoards)
+            XCTAssertEqual(root.labels.contains(flightStabilization), isTheBoards)
             XCTAssertFalse(root.labels.contains { $0.contains("unverified") }, "\(root.labels)")
             try await root.openTab("Pyro")
             XCTAssertEqual(root.labels.contains("Test Pyro Channel"), isTheBoards)
@@ -594,19 +594,19 @@ final class RocketPagesTests: XCTestCase {
     /// The mode's section shows. The other's does while the rocket would refuse
     /// what is in it: that is not sent either, and has to be changed somewhere.
     func testTheOtherModesValuesShowWhileTheRocketWouldRefuseThem() async throws {
-        rockets.edit(borealis) { $0.guidanceEnabled = false; $0.pnMaxAccel = 0 }
+        rockets.edit(borealis) { $0.flightStabilizationEnabled = false; $0.pnMaxAccel = 0 }
         let root = await host(RocketSettingsHost(rocketId: borealis))
         try await root.openTab("Control")
-        let guidance = "Max Accel must be above 0, up to 200 m/s\u{00B2}. Not sent until it is changed."
-        XCTAssertTrue(root.labels.isSuperset(of: ["Max Accel", guidance, "Rate Cap"]), "\(root.labels)")
+        let flightStabilization = "Max Accel must be above 0, up to 200 m/s\u{00B2}. Not sent until it is changed."
+        XCTAssertTrue(root.labels.isSuperset(of: ["Max Accel", flightStabilization, "Rate Cap"]), "\(root.labels)")
         rockets.edit(borealis) { $0.pnMaxAccel = 20 }
         await settle()
-        XCTAssertTrue(root.labels.isDisjoint(with: ["Max Accel", guidance]), "\(root.labels)")
+        XCTAssertTrue(root.labels.isDisjoint(with: ["Max Accel", flightStabilization]), "\(root.labels)")
 
         let roll = "Rate Cap must be above 0, up to 2000\u{00B0}/s. Not sent until it is changed."
         let profile = "Each Time must be 0 to 600 s, and not before the one above it. Not sent until it is changed."
         rockets.edit(borealis) {
-            $0.guidanceEnabled = true
+            $0.flightStabilizationEnabled = true
             $0.rateCapDps = 0
             $0.rollWaypoints = [RollWaypoint(timeSeconds: 3, angleDeg: 0), RollWaypoint(timeSeconds: 1, angleDeg: 90)]
         }
@@ -650,8 +650,8 @@ final class RocketPagesTests: XCTestCase {
             ("2222", { $0.rateCapDps = 2222 }),
             ("333.5", { $0.rollMinSpeedMps = 333.5 }),
             ("777", { $0.rollWaypoints = [RollWaypoint(timeSeconds: 0, angleDeg: 777)] }),
-            ("222.0", { $0.guidanceEnabled = true; $0.pnMaxAccel = 222 }),
-            ("333.5", { $0.guidanceEnabled = true; $0.rollMinSpeedMps = 333.5 }),
+            ("222.0", { $0.flightStabilizationEnabled = true; $0.pnMaxAccel = 222 }),
+            ("333.5", { $0.flightStabilizationEnabled = true; $0.rollMinSpeedMps = 333.5 }),
         ]
         let plain = try XCTUnwrap(rockets.settings(of: borealis))
         let root = await host(RocketSettingsHost(rocketId: borealis))

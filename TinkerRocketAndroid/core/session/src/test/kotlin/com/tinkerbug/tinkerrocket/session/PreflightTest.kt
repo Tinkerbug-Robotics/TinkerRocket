@@ -416,7 +416,7 @@ class PreflightTest {
 
     /**
      * What is said first when several things are true: the flight computer's
-     * guidance is not the rocket's; the board on the link lacks something; a
+     * flight stabilization is not the rocket's; the board on the link lacks something; a
      * board of this rocket still has to be sent something; then what this link
      * can say of the step.
      */
@@ -424,17 +424,21 @@ class PreflightTest {
     fun settingsSynced_saysTheFirstThingThatIsWrong() {
         fun step(ctx: PreflightAutoContext) =
             PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, ctx)
-        val guidance = PreflightAutoStatus.Pending("Guidance is OFF on this board, ON in the rocket's settings")
+        val flightStabilization =
+            PreflightAutoStatus.Pending("Flight stabilization is OFF on this board, ON in the rocket's settings")
         val owed = PreflightAutoStatus.Pending(OWED)
 
         for (state in (lacking + unknown).map { it.first } + SyncState.Synced) {
             val direct = connectedCtx(syncState = state)
-            val everything = direct.copy(guidance = GuidanceStateCheck.RocketOff, owedSettings = OWED)
-            assertEquals(guidance, step(everything), "$state")
-            assertEquals(guidance, step(everything.copy(owedSettings = null)), "$state")
-            // A guidance that nothing confirms does not count against the step.
-            for (check in listOf(GuidanceStateCheck.Agrees, GuidanceStateCheck.Unverified("not reporting"))) {
-                assertEquals(step(direct), step(direct.copy(guidance = check)), "$state $check")
+            val everything = direct.copy(flightStabilization = FlightStabilizationStateCheck.RocketOff, owedSettings = OWED)
+            assertEquals(flightStabilization, step(everything), "$state")
+            assertEquals(flightStabilization, step(everything.copy(owedSettings = null)), "$state")
+            // A flight stabilization that nothing confirms does not count against the step.
+            val fine = listOf(
+                FlightStabilizationStateCheck.Agrees, FlightStabilizationStateCheck.Unverified("not reporting"),
+            )
+            for (check in fine) {
+                assertEquals(step(direct), step(direct.copy(flightStabilization = check)), "$state $check")
             }
 
             val lacks = lacking.firstOrNull { it.first == state }?.second
@@ -446,13 +450,13 @@ class PreflightTest {
 
             // Through a base station and with no link neither is asked: they
             // are about a board that is not on this link.
-            for (check in listOf(GuidanceStateCheck.RocketOff, GuidanceStateCheck.Agrees)) {
-                val relay = connectedCtx(syncState = state, isRelay = true).copy(guidance = check)
+            for (check in listOf(FlightStabilizationStateCheck.RocketOff, FlightStabilizationStateCheck.Agrees)) {
+                val relay = connectedCtx(syncState = state, isRelay = true).copy(flightStabilization = check)
                 assertEquals(owed, step(relay.copy(owedSettings = OWED)), "$state $check")
                 assertEquals(
                     PreflightAutoStatus.CannotCheck(PreflightChecklist.NEEDS_DIRECT_LINK), step(relay), "$state $check",
                 )
-                val gone = PreflightAutoContext(syncState = state, guidance = check)
+                val gone = PreflightAutoContext(syncState = state, flightStabilization = check)
                 assertEquals(owed, step(gone.copy(owedSettings = OWED)), "$state $check")
                 assertEquals(PreflightAutoStatus.Waiting("Not connected"), step(gone), "$state $check")
             }
@@ -3082,10 +3086,11 @@ class PreflightStoreTest {
                     )
                     add(relay)
                     for (state in listOf(SyncState.Synced, SyncState.Reading, SyncState.Sending(setOf(ConfigGroup.PYRO)))) {
-                        for (guidance in listOf(GuidanceStateCheck.Agrees, GuidanceStateCheck.RocketOff)) {
+                        val checks = listOf(FlightStabilizationStateCheck.Agrees, FlightStabilizationStateCheck.RocketOff)
+                        for (flightStabilization in checks) {
                             add(
                                 relay.copy(
-                                    isRelay = false, syncState = state, guidance = guidance,
+                                    isRelay = false, syncState = state, flightStabilization = flightStabilization,
                                     rocketConfigRead = true, loraRegion = 1,
                                 ),
                             )

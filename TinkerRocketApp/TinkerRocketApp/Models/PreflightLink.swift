@@ -263,8 +263,8 @@ extension PreflightAutoContext {
             pyroNotStored: !device.isBaseStation && device.rocketConfig?.pyroStoredOnFlightComputer == false,
             // Not before the rocket has the setting: what stands there is a
             // default that nobody set.
-            guidance: features.finControl && settings.owned.contains(.guidance)
-                ? GuidanceStateCheck.evaluate(
+            flightStabilization: features.finControl && settings.owned.contains(.flightStabilization)
+                ? FlightStabilizationStateCheck.evaluate(
                     profile: settings, config: device.rocketConfig,
                     isConnected: device.isConnected,
                     isBaseStation: device.isBaseStation)

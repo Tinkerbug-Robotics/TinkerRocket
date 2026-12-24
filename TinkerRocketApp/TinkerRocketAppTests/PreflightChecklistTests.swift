@@ -212,29 +212,29 @@ final class PreflightChecklistTests: XCTestCase {
     ]
 
     /// What the settings step goes by, the first that says something: the
-    /// flight computer's guidance and the sync state of the link it is read
+    /// flight computer's flight stabilization and the sync state of the link it is read
     /// over, both on a direct link only, then what a board of the rocket is yet
     /// to be sent, on any link and on none.
     func testWhatTheSettingsStepGoesByInOrder() {
         let owed = "Waiting to send: Pyro."
-        let guidance = "Guidance is OFF on this board, ON in the rocket's settings"
+        let flightStabilization = "Flight stabilization is OFF on this board, ON in the rocket's settings"
         func ctx(connected: Bool = true, isRelay: Bool = false, _ state: ActiveRocketSyncer.SyncState,
                  differs: Bool = false, owed: String? = nil) -> PreflightAutoContext {
             PreflightAutoContext(isConnected: connected, hasTelemetry: connected, isRelay: isRelay,
                                  syncState: state, owedSettings: owed,
-                                 guidance: differs ? .rocketOff : .agrees)
+                                 flightStabilization: differs ? .rocketOff : .agrees)
         }
         func status(_ ctx: PreflightAutoContext) -> PreflightAutoStatus? {
             PreflightChecklist.autoStatus(.settingsSynced, in: ctx)
         }
         let states = [.synced] + (lacking + unknown).map(\.0)
         for state in states {
-            // 1. The guidance, whatever else there is.
-            XCTAssertEqual(status(ctx(state, differs: true)), .pending(guidance), "\(state)")
-            XCTAssertEqual(status(ctx(state, differs: true, owed: owed)), .pending(guidance), "\(state)")
+            // 1. The flight stabilization, whatever else there is.
+            XCTAssertEqual(status(ctx(state, differs: true)), .pending(flightStabilization), "\(state)")
+            XCTAssertEqual(status(ctx(state, differs: true, owed: owed)), .pending(flightStabilization), "\(state)")
             // One that nothing confirms does not count against the step.
             var unverified = ctx(state)
-            unverified.guidance = .unverified("not reporting")
+            unverified.flightStabilization = .unverified("not reporting")
             XCTAssertEqual(status(unverified), status(ctx(state)), "\(state)")
         }
         // 2. What the state says the board lacks, before what it is owed.

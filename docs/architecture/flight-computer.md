@@ -113,8 +113,10 @@ are held to 12 rows, the L1 band's first and the L5 band's where those leave roo
 S3 is estimated to take about twice the P4's time over a row
 (`ReceiverProfileApply.h` `applyBeetlePx100FlightProfile`). That profile also has a
 rule the V9's and V10 board's PX1105R image does not: the L1 band's Dopplers alone decide
-whether an epoch's are averaged in pairs. On all three, an L5-band cell the receiver flags as
-slipped gives no Doppler and no code that epoch (`applyPx1105rFlightProfile`).
+whether an epoch's are averaged in pairs. It also corrects each Doppler for the troposphere's
+delay shrinking as the rocket climbs. The gnss-sdr-dev image does this too; the V9's and V10
+board's PX1105R image does not. On the Beetle V3, the V9 and the V10 with this receiver, an
+L5-band cell the receiver flags as slipped gives no Doppler and no code that epoch (`applyPx1105rFlightProfile`).
 
 The IMU task reads the chip's FIFO where the board header turns that on
 (`ISM6_FIFO_CAPTURE`: the Tinker-Beetle and V9/V10; #1485), a burst at a time on the FIFO-threshold
@@ -201,7 +203,7 @@ top of the pad reader's once-a-second reads (see Pyro).
 
 The `READY → INFLIGHT` edge is the honest one. If launch is detected without those gates
 met — no GNSS lock, Out Computer not answering — the FC does not refuse to fly. It
-promotes straight to `INFLIGHT` through the same entry path in a degraded mode: guidance
+promotes straight to `INFLIGHT` through the same entry path in a degraded mode: flight stabilization
 off, reference-position freeze skipped, ground pressure taken from whatever the pad gave
 it. A rocket that has left the pad is in flight whether or not the software approves.
 
@@ -301,7 +303,7 @@ issue.
 **The raw filter's height above the pad follows its ionosphere.** Where the raw-GNSS
 filter navigates, the pad datum is the filter's own position, averaged for 2 minutes from
 when it is GNSS-aided and then frozen until launch, and the filter's height above the pad
-(`imu_pos`'s up: telemetry's `u_pos`, the log, guidance, and the apogee velocity vote's
+(`imu_pos`'s up: telemetry's `u_pos`, the log, flight stabilization, and the apogee velocity vote's
 15 m floor) is the filter's height less it. The filter's height moves when its ionosphere
 changes: its source (none, the broadcast set, the pad survey's corrections), or its model
 chosen anew under the same source. The datum did not follow, so that height carried the
@@ -550,7 +552,7 @@ of the board-to-rocket frame on AUTO, or an orientation set from the app, clears
 navigation filter so it starts again in the new frame. It started only on the next fix
 that passed gate 3 (under 2 m/s), and the estimator runs in PRELAUNCH too. So a re-snap
 from the last still window just before ignition could fly the rocket with no navigation
-filter: no raw filter feed, no barometer fusion, no transonic lockout, guidance off. On
+filter: no raw filter feed, no barometer fusion, no transonic lockout, flight stabilization off. On
 the raw-filter images a start on the pad reached the raw filter only through its next
 seed, at most once a second, so a launch before it flew the raw filter in the old frame.
 Now the filter starts from the held fix (`frame_restart_policy.h`) as soon as that fix
@@ -616,39 +618,39 @@ every clamp to the servo, where the float-to-int cast, as the 11-24 review's com
 the P4 reads, puts every servo on its minimum pulse (not run on a board). Both showed only in INFLIGHT, or in the ground roll test. Now a config with a
 non-finite value, a negative gain, or limits that are not min < 0 < max within 90° is
 refused whole, with the previous gains kept (`PidConfigGate.h`, which the OC's cache
-asks too). The boot also loads each roll and guidance tuning value through the bounds
+asks too). The boot also loads each roll and flight stabilization tuning value through the bounds
 its config frame uses (`roll_tuning_bounds.h`), and `setServoAngles` drives a
 non-finite angle as 0°, the calibrated fin-zero, whatever its source.
 
-**Guidance** adds a proportional-navigation law on top. It is gated on the *same* two
-activation gates, which is the subtle part: guidance begins after **launch**, not after
-burnout. To keep guidance out of the boost phase, set `roll_delay` to approximately the
+**Flight stabilization** adds a proportional-navigation law on top. It is gated on the *same* two
+activation gates, which is the subtle part: flight stabilization begins after **launch**, not after
+burnout. To keep flight stabilization out of the boost phase, set `roll_delay` to approximately the
 motor burn time.
 
-Guidance additionally requires a healthy EKF, sufficient airspeed, and a tilt within
-limits. The tilt check is a **latch** — once tripped, guidance is off for the remainder
+Flight stabilization additionally requires a healthy EKF, sufficient airspeed, and a tilt within
+limits. The tilt check is a **latch** — once tripped, flight stabilization is off for the remainder
 of the flight and the vehicle reverts to roll-only. Before the activation gates open, and
 whenever the EKF is unhealthy, the control path falls back to a pure gyro rate-null that
 needs no state estimate at all.
 
-**When guidance comes back, its step starts over (#1786).** Guidance drops out for any
+**When flight stabilization comes back, its step starts over (#1786).** Flight stabilization drops out for any
 pass that does not take the guided branch, such as an unhealthy EKF (on the raw images, a
 filter that stopped, or one restarting in flight) or a stale IMU. In a sim, or a restored
 flight's command window, servo control can also be turned off from the app; a real flight
-does not poll for commands. The guidance law's step was the time since the last guided pass,
+does not poll for commands. The flight stabilization law's step was the time since the last guided pass,
 and the guided branch's roll PID took its own from the time since its last call, so the
 first guided pass after a drop-out stepped by the whole outage. The roll PID's I term took
 Ki × error × outage at once and kept it: about 3° of roll fin after a 3 s stale IMU with
-the airframe rolling at 100 °/s. After a sim earlier in the power cycle, the guidance law's
+the airframe rolling at 100 °/s. After a sim earlier in the power cycle, the flight stabilization law's
 first step of a flight was the whole pad wait. Now both take one step
-(`guided_clock_policy.h`), and on the first guided pass after any pass without guidance it
-is the loop's period, 1 ms. `guidance_active`, which every such pass clears, is what says
+(`guided_clock_policy.h`), and on the first guided pass after any pass without flight stabilization it
+is the loop's period, 1 ms. `flight_stabilization_active`, which every such pass clears, is what says
 so. On that pass the roll PID's derivative starts over from the rate at the return, and its
 I term, the fin trim, is kept. A pass with servo control off resets the roll-only
-controller, as a stale IMU does, and turning guidance off from the app resets it as the
-handback from guidance does (#568), so neither steps it by a gap either.
+controller, as a stale IMU does, and turning flight stabilization off from the app resets it as the
+handback from flight stabilization does (#568), so neither steps it by a gap either.
 
-**AUTO keeps a board's axis on a rail up to 20°, and guidance refuses the exact frame
+**AUTO keeps a board's axis on a rail up to 20°, and flight stabilization refuses the exact frame
 (#1785).** On AUTO (the default) the FC re-derives the board-to-rocket rotation from pad
 gravity and latches it at launch. Pad "up" within 5° of rocket +X keeps the frame; within
 the snap tolerance of a board axis it snaps to that axis; further, it takes the exact
@@ -659,11 +661,11 @@ off-axis mount: rocket +X pointed straight up on the pad, the rail angle off the
 airframe, and the tilt latch read low by that angle. The snap is now 20°, the steepest
 rail these rockets fly and the high-power codes' limit (`orient_auto_policy.h`); a board
 mounted 15-20° off an axis now snaps to the axis instead, that far off the airframe. A
-steeper rail, or a mount further off an axis, still gives the exact rotation, and guidance
+steeper rail, or a mount further off an axis, still gives the exact rotation, and flight stabilization
 does not steer in it: launch latches the frame's trust beside the heading's, and its
 reason is the same `GF_NO_HEADING` bit (the flight report says which it can be). Roll
 control still runs in it. No manual code describes an off-axis mount (the 24 are
-axis-aligned), so a board meant to fly guidance has to be mounted along an axis.
+axis-aligned), so a board meant to fly flight stabilization has to be mounted along an axis.
 
 **The pad calibration runs by itself in PRELAUNCH.** The gyro/accel window (the gyro's
 zero-rate offset, and the high-g accelerometer's bias against the low-g: the app's "Gyro
@@ -980,14 +982,14 @@ duplicates, and the setting is lost for good. Where the app reads the value back
 OC's cache (IMU rate, roll control), nothing even shows the loss. #1117 added the call to
 the pyro handler and described pyro as the last one missing it. It was not: orientation,
 IMU rate and camera type had no `else` at all, and both calibration applies, roll control,
-guidance config, guidance point and fin layout had an `else` that only logged.
+flight stabilization config, flight stabilization point and fin layout had an `else` that only logged.
 `tinkerrocket-idf/tools/check_config_retry.py` now fails the Docs workflow on the shape.
 It lists the few commands that deliberately do not retry (the OTA begin and the two pyro
 ground tests, which are not settings and whose failure the operator sees) and any gap
 still being fixed.
 
 **A setting changed on the pad can stop both cores for an NVS erase (#1799).** Most of the
-FC's config commands (servo, PID, pyro, guidance, orientation, IMU rate and others), the
+FC's config commands (servo, PID, pyro, flight stabilization, orientation, IMU rate and others), the
 calibration applies and the pad calibration write NVS as they land, and they all run in
 `PRELAUNCH`, the automatic outdoor ground state where settings get changed. NVS skips a
 value that has not changed, so an app's resync of the same settings writes nothing. A
@@ -1096,7 +1098,7 @@ trap as the other firmwares: editing the defaults file does nothing while a stal
 - [Base Station](base-station.md) — where it goes after that
 - [iOS App](ios-app.md) — where the settings this board flies come from
 - Components: `TR_Sensor_Collector`, `TR_GpsInsEKF`, `TR_KinematicChecks`, `TR_PID`,
-  `TR_ControlMixer`, `TR_GuidancePN`, `TR_ServoControl_ledc_mult`, `TR_Orientation`
+  `TR_ControlMixer`, `TR_FlightStabilization`, `TR_ServoControl_ledc_mult`, `TR_Orientation`
 - [Protocols](protocols.md) — the I2S and I2C links this board drives
 - Shared wire contract: [`RocketComputerTypes.h`](../../tinkerrocket-idf/components/TR_RocketComputerTypes/RocketComputerTypes.h)
 - Host tests for the flight-critical math live in [`tests_cpp/`](../../tests_cpp/)

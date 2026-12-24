@@ -724,7 +724,7 @@ class BoardScreensTest : BoardTestBench() {
     @Config(qualifiers = "w320dp-h640dp-hdpi", fontScale = 2f)
     fun theLargestText_cutsNothingOffTheSettingsOfABoard() {
         val atlas = rocket("Atlas Second Stage", board = "BOARD1")
-        store.edit(atlas, own = ConfigGroup.entries.toSet()) { it.copy(guidanceEnabled = true) }
+        store.edit(atlas, own = ConfigGroup.entries.toSet()) { it.copy(flightStabilizationEnabled = true) }
         knows("BOARD1", "Main Mantis", fcBoard = "V10")
         val board = connect("BOARD1").also { it.saysItIs("Main Mantis", fcBoard = "V10") }
         val station = Board("STATION", BleDeviceType.BASE_STATION).also { it.saysItIsABaseStation(NETWORK) }
@@ -751,9 +751,9 @@ class BoardScreensTest : BoardTestBench() {
         fun rows() = all.filter { count(it) > 0 }.also { assertEquals("$it", if (it.isEmpty()) 0 else 1, count("Summary")) }
         for ((set, rows) in listOf(
             emptySet<ConfigGroup>() to emptyList(),
-            setOf(ConfigGroup.GUIDANCE) to emptyList(),
+            setOf(ConfigGroup.FLIGHT_STABILIZATION) to emptyList(),
             setOf(ConfigGroup.ROLL_CONTROL) to emptyList(),
-            setOf(ConfigGroup.GUIDANCE, ConfigGroup.ROLL_CONTROL) to listOf("Control mode"),
+            setOf(ConfigGroup.FLIGHT_STABILIZATION, ConfigGroup.ROLL_CONTROL) to listOf("Control mode"),
             setOf(ConfigGroup.CAMERA) to listOf("Camera"),
             setOf(ConfigGroup.IMU_ORIENT) to listOf("IMU mounting"),
             setOf(ConfigGroup.GAIN_SCHEDULE) to listOf("Gain scheduling"),
@@ -795,34 +795,36 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(listOf(0, 1), listOf(count("Trigger unknown"), count("1.0s after apogee")))
     }
 
-    // ── Guidance ─────────────────────────────────────────────────────────
+    // ── Flight stabilization ─────────────────────────────────────────────────────────
 
     /** A rocket's settings don't come over the radio, and it need not be the active rocket that is followed. */
     @Test
-    fun theDashboardOfABaseStation_saysNothingOfTheActiveRocketsGuidance() {
+    fun theDashboardOfABaseStation_saysNothingOfTheActiveRocketsFlightStabilization() {
         val atlas = rocket("Atlas", board = "BOARD1")
-        store.edit(atlas) { it.copy(guidanceEnabled = true) }
+        store.edit(atlas) { it.copy(flightStabilizationEnabled = true) }
         showDashboard(connect("BOARD1"))
         // The store edition shows no fin control.
-        assertEquals(if (currentEdition == AppEdition.STORE) 0 else 1, count("Guidance unverified", substring = true))
+        assertEquals(
+            if (currentEdition == AppEdition.STORE) 0 else 1, count("Flight stabilization unverified", substring = true),
+        )
 
         store.setActive(atlas)
         showDashboard(Board("STATION", BleDeviceType.BASE_STATION).also { it.telemetry() })
-        assertEquals(0, count("Guidance unverified", substring = true))
+        assertEquals(0, count("Flight stabilization unverified", substring = true))
     }
 
     /** Of two boards only one is synced, so the other's rocket can stay without the setting: off is only the default. */
     @Test
-    fun guidance_isComparedOnceTheRocketHasTheSetting() {
+    fun flightStabilization_isComparedOnceTheRocketHasTheSetting() {
         val atlas = rocket("Atlas", board = "BOARD1")
         val board = Board("BOARD1")
         connect("BOARD2")
         board.reports()
-        board.reportsTheRest(guidance = true)
-        val differs = "Guidance is ON on this board, OFF in the rocket's settings"
+        board.reportsTheRest(flightStabilization = true)
+        val differs = "Flight stabilization is ON on this board, OFF in the rocket's settings"
         showDashboard(board)
         assertEquals(0, count(differs, substring = true))
-        store.edit(atlas, own = setOf(ConfigGroup.GUIDANCE)) { it }
+        store.edit(atlas, own = setOf(ConfigGroup.FLIGHT_STABILIZATION)) { it }
         assertEquals(if (currentEdition == AppEdition.STORE) 0 else 1, count(differs, substring = true))
     }
 
@@ -1058,7 +1060,7 @@ class BoardScreensTest : BoardTestBench() {
     /**
      * The reason why a setting is not sent names the field to change, and that
      * is there wherever the reason is: with or without angle control, and with
-     * guidance under either law.
+     * flight stabilization under either law.
      */
     @Test
     fun theFieldsThatAReasonNames_areOnTheScreen() {
@@ -1079,7 +1081,8 @@ class BoardScreensTest : BoardTestBench() {
         )
         val modes = listOf<(RocketProfile) -> RocketProfile>(
             { it.copy(useAngleControl = false) }, { it.copy(useAngleControl = true) },
-            { it.copy(guidanceEnabled = true, pnGuidanceLaw = 0) }, { it.copy(guidanceEnabled = true, pnGuidanceLaw = 1) },
+            { it.copy(flightStabilizationEnabled = true, pnFlightStabilizationLaw = 0) },
+            { it.copy(flightStabilizationEnabled = true, pnFlightStabilizationLaw = 1) },
         )
         val before = store.settingsOf(atlas)!!
         val named = modes.flatMap { mode ->
@@ -1091,8 +1094,10 @@ class BoardScreensTest : BoardTestBench() {
                 val labels = compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes()
                     .flatMap { it.config[SemanticsProperties.Text] }.map { it.text }
                 fieldsIn(SettingsLimits.refusal(group, settings)!!).onEach { name ->
-                    val state =
-                        settings.run { "guidance $guidanceEnabled, angle control $useAngleControl, law $pnGuidanceLaw" }
+                    val state = settings.run {
+                        "flight stabilization $flightStabilizationEnabled, angle control $useAngleControl, " +
+                            "law $pnFlightStabilizationLaw"
+                    }
                     assertTrue("$name with $state", labels.any { it.startsWith(name) })
                 }
             }
@@ -1127,7 +1132,7 @@ class BoardScreensTest : BoardTestBench() {
             "Angle °" to { it.copy(rollWaypoints = waypoint(angle = 800f)) },
             "Max Fin °" to { it.copy(pnMaxFinDeg = 0f) },
         )
-        store.edit(atlas) { it.copy(guidanceEnabled = true, rollWaypoints = waypoint(angle = 90f)) }
+        store.edit(atlas) { it.copy(flightStabilizationEnabled = true, rollWaypoints = waypoint(angle = 90f)) }
         assertEquals(refused.keys.toList(), refused.keys.filter(::takesATap))
         store.edit(atlas) { it.copy(servoControlEnabled = false) }
         val off = store.settingsOf(atlas)!!

@@ -394,7 +394,7 @@ TEST_F(PIDTest, NonFiniteGainOrErrorDoesNotPoisonTheIntegralTerm) {
 // ---------- #1786: restartDerivative ----------
 //
 // The FC's guided branch steps its roll PID by the loop's period on the first
-// pass after guidance comes back, not by the whole outage. The derivative's
+// pass after flight stabilization comes back, not by the whole outage. The derivative's
 // memory is from before the outage, so it starts over from the rate at the
 // return; the I term, a held fin trim, stays.
 

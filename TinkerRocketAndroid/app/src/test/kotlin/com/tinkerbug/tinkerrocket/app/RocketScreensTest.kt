@@ -422,12 +422,12 @@ class RocketScreensTest : BoardTestBench() {
             )
         }
         val servo = "Frequency must be 40 to 400 Hz. Not sent until it is changed."
-        val guidance = "Nav Gain must be above 0, up to 20. Not sent until it is changed."
+        val flightStabilization = "Nav Gain must be above 0, up to 20. Not sent until it is changed."
         val board = connect("BOARD1")
         for (showThem in listOf({ showSettingsOf(atlas) }, { showSettings(board) })) {
             showThem()
             for (line in listOf(
-                servo, guidance, "Kp, Ki and Kd can't be below 0. Not sent until it is changed.",
+                servo, flightStabilization, "Kp, Ki and Kd can't be below 0. Not sent until it is changed.",
                 "Rate Cap must be above 0, up to 2000°/s. Not sent until it is changed.",
                 "Each Angle must be within 720° either way. Not sent until it is changed.",
                 "Board X, Y and Z must be within 2000 mm either way. Not sent until it is changed.",
@@ -436,9 +436,9 @@ class RocketScreensTest : BoardTestBench() {
             }
         }
 
-        // Guidance is off, and its fields are there to be changed all the same.
+        // Flight stabilization is off, and its fields are there to be changed all the same.
         type("Nav Gain (N)", "4")
-        assertEquals(listOf(1, 0), listOf(count(servo), count(guidance)))
+        assertEquals(listOf(1, 0), listOf(count(servo), count(flightStabilization)))
         assertNull(field("Nav Gain (N)"))
         type("Frequency Hz", "50")
         assertEquals(0, count(servo))
@@ -499,7 +499,7 @@ class RocketScreensTest : BoardTestBench() {
             it.copy(
                 pyro1Enabled = true, pyro1TriggerMode = PyroTriggerRule.MODE_TIME_AFTER_LAUNCH, pyro1TriggerValue = 45f,
                 pyro1UntilTiltOn = true, pyro1UntilMaxDelayS = 50f, imuOrientSetting = 4, cameraType = 2,
-                guidanceEnabled = true, pidKi = 0.00125f, servoBias1 = -150,
+                flightStabilizationEnabled = true, pidKi = 0.00125f, servoBias1 = -150,
                 rollWaypoints = listOf(ProfileRollWaypoint(timeSeconds = 12.5f, angleDeg = -180f)),
             )
         }
@@ -609,7 +609,7 @@ class RocketScreensTest : BoardTestBench() {
         val OF_A_BOARD = listOf(
             "Calibration", "Radio", "Network", "Firmware", "Rocket is off", "Test Continuity", "Test Pyro Channel", "+10°",
         )
-        val NOT_A_BEETLES = listOf("GNSS Antenna Offset", "Camera", "Servo control", "Guidance")
+        val NOT_A_BEETLES = listOf("GNSS Antenna Offset", "Camera", "Servo control", "Flight stabilization")
         const val UNSAVED = "The last change is not saved on this phone. Check its free storage."
     }
 }

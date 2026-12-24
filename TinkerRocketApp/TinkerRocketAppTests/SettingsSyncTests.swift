@@ -918,11 +918,11 @@ final class SettingsSyncTests: XCTestCase {
         XCTAssertEqual(rig.store.settings(of: id)?.rollWaypoints.count, 1)
     }
 
-    /// Its guidance settings and its tilt limits are two reports. The first
+    /// Its flight stabilization settings and its tilt limits are two reports. The first
     /// says that it was erased, before any of it is read, and firmware of
     /// November 2026 sends no second.
-    func testAnErasedFlightComputerIsKnownByItsGuidanceBeforeItsTiltLimitsCome() {
-        let id = rig.rocket(own: [.guidance], delivered: true) {
+    func testAnErasedFlightComputerIsKnownByItsFlightStabilizationBeforeItsTiltLimitsCome() {
+        let id = rig.rocket(own: [.flightStabilization], delivered: true) {
             $0.pnNavGain = 5.51
             $0.pnMinSpeed = 21
             $0.pnTiltLimitBoostDeg = 25
@@ -939,7 +939,7 @@ final class SettingsSyncTests: XCTestCase {
         XCTAssertEqual(state, .needsRocket(.erased))
         XCTAssertEqual(rig.store.settings(of: id)?.pnNavGain, 5.51)
         XCTAssertEqual(rig.store.settings(of: id)?.pnMinSpeed, 21)
-        XCTAssertFalse(rig.store.owed(to: "OTHER").contains(.guidance))
+        XCTAssertFalse(rig.store.owed(to: "OTHER").contains(.flightStabilization))
     }
 
     /// The first answer on a connection counts: a flight computer erased since
@@ -1411,8 +1411,8 @@ final class SettingsSyncTests: XCTestCase {
                        "Rocket updated from this board: IMU rate, GNSS log")
         XCTAssertEqual(ActiveRocketSyncer.readText([.imuRate, .gnssLog], first: true, rocket: "Atlas"),
                        "Read this board's settings into Atlas")
-        XCTAssertEqual(ActiveRocketSyncer.sentText([.guidance, .finLayout]),
-                       "Sent the rocket's settings to this board: Guidance, Fin layout.")
+        XCTAssertEqual(ActiveRocketSyncer.sentText([.flightStabilization, .finLayout]),
+                       "Sent the rocket's settings to this board: Flight stabilization, Fin layout.")
         XCTAssertEqual(ActiveRocketSyncer.unreportedText(["Servo trim 2-4", "Camera"]),
                        "This board doesn't report them: Servo trim 2-4, Camera")
     }

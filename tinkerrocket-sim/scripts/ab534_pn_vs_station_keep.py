@@ -20,15 +20,15 @@ Matrix legs (case_id prefixes):
   lotto lotto_*     gust latch lottery: 20 seeds, both laws, count tilt latches
 
 Metric notes (learned the hard way; see the report):
-  - final_horiz_offset_m from metrics.summarize_guidance is the offset at the
+  - final_horiz_offset_m from metrics.summarize_flight_stabilization is the offset at the
     LAST GUIDED row.  For tilt-latched runs that is the offset at latch time,
     not apogee.  Use eff_drift (below) for apogee drift.
   - max_tilt_coast_deg covers the whole post-burnout window INCLUDING after the
     benign speed-gate quit near apogee, so values above the 20 deg coast latch
     can coexist with deactivation_cause == speed_gate (the latch only samples
-    while guidance is active, on the EKF quaternion).
+    while flight stabilization is active, on the EKF quaternion).
   - wind8 is a null condition: 8 m/s weathercocks past the coast tilt latch at
-    guidance activation for BOTH laws; all wind8 rows fly the same ballistic
+    flight stabilization activation for BOTH laws; all wind8 rows fly the same ballistic
     arc and carry no law or gain information.
 """
 import argparse
@@ -106,7 +106,7 @@ def build_matrix(legs):
 
 
 def eff_drift(row):
-    """Apogee drift: final guided offset when guidance ran to (near) apogee,
+    """Apogee drift: final guided offset when flight stabilization ran to (near) apogee,
     max offset when latched early or unguided (ballistic growth is monotone)."""
     f = row["final_horiz_offset_m"]
     if row["guided_frac"] > 0.1 and f == f:
@@ -115,13 +115,13 @@ def eff_drift(row):
 
 
 def run_case(case):
-    cfg = S.guidance_coast_config()
+    cfg = S.flight_stabilization_coast_config()
     law = case.get("law", "pn")
     over = {k: v for k, v in case.items() if k not in ("law", "case_id")}
     if law == "unguided":
-        over["guidance_enabled"] = False
+        over["flight_stabilization_enabled"] = False
     else:
-        over["guidance_mode"] = law
+        over["flight_stabilization_mode"] = law
     cfg = dataclasses.replace(cfg, **over)
 
     t0 = time.time()
@@ -135,10 +135,10 @@ def run_case(case):
     out["wall_s"] = round(wall, 1)
     out["apogee_m"] = float(df["altitude"].max())
     out["apogee_time_s"] = float(df["time"].iloc[-1])
-    out.update(M.summarize_guidance(df))
+    out.update(M.summarize_flight_stabilization(df))
 
-    guided = (df[df.get("guidance_active", False) == True]
-              if "guidance_active" in df else df.iloc[0:0])
+    guided = (df[df.get("flight_stabilization_active", False) == True]
+              if "flight_stabilization_active" in df else df.iloc[0:0])
     out["guided_frac"] = float(len(guided) / len(df)) if len(df) else 0.0
     out["max_los_angle_deg"] = (
         float(guided["pn_los_angle"].abs().max())

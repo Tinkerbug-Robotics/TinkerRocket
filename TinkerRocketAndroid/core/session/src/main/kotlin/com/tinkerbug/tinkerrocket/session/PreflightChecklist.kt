@@ -360,8 +360,8 @@ public data class PreflightAutoContext(
      * stored: none will be read from it.
      */
     val pyroNotStored: Boolean = false,
-    /** The flight computer's guidance on/off against those settings'. */
-    val guidance: GuidanceStateCheck = GuidanceStateCheck.NotApplicable,
+    /** The flight computer's flight stabilization on/off against those settings'. */
+    val flightStabilization: FlightStabilizationStateCheck = FlightStabilizationStateCheck.NotApplicable,
     /**
      * Whether the rocket's board has a camera port (AppFeatures.camera). A
      * rocket's settings default to RunCam, so without this a Beetle, which has
@@ -608,10 +608,11 @@ public object PreflightChecklist {
         val direct = ctx.isConnected && !ctx.isRelay
         return when {
             // In step is not enough when the rocket will fly something else: a
-            // guidance send can be acknowledged and still not reach the flight
+            // flight stabilization send can be acknowledged and still not reach the flight
             // computer (GTV Blue, 2026-11-01).  Unverified does not block —
             // older out computers never say — the header carries it.
-            direct && ctx.guidance.isMismatch -> PreflightAutoStatus.Pending(ctx.guidance.message.orEmpty())
+            direct && ctx.flightStabilization.isMismatch ->
+                PreflightAutoStatus.Pending(ctx.flightStabilization.message.orEmpty())
             direct && lacksSettings(ctx.syncState) -> PreflightAutoStatus.Pending(ctx.syncState.text.orEmpty())
             // On every link, and with none.
             ctx.owedSettings != null -> PreflightAutoStatus.Pending(ctx.owedSettings)

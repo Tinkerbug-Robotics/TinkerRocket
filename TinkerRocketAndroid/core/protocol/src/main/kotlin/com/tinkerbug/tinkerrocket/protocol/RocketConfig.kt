@@ -37,8 +37,8 @@ public data class RocketServoExtras(
     val finRollReverseMask: Int,    // bit i ⇒ servo i roll reversed (independent)
 )
 
-/** The PN / station-keep parameters behind the guidance on/off flag (#915). */
-public data class RocketGuidanceExtras(
+/** The PN / station-keep parameters behind the flight stabilization on/off flag (#915). */
+public data class RocketFlightStabilizationExtras(
     val navGain: Float,
     val maxAccel: Float,
     val accelToFin: Float,
@@ -51,25 +51,25 @@ public data class RocketGuidanceExtras(
     val targetAltM: Float,
     val kpPos: Float,
     val kdVel: Float,
-    val guidanceLaw: Int,
+    val flightStabilizationLaw: Int,
     /**
-     * The flight computer's own guidance on/off (`"gen"`), sent only while its
+     * The flight computer's own flight stabilization on/off (`"gen"`), sent only while its
      * rail is up.  null = not vouched for by the flight computer: rail off, or
-     * an out computer that predates the key.  Unlike [RocketConfig.guidanceEnabled]
+     * an out computer that predates the key.  Unlike [RocketConfig.flightStabilizationEnabled]
      * (the `config` frame's `"ge"`, the out computer's own copy) this is what
-     * the rocket will fly — GTV Blue, 2026-11-01, flew with guidance off while
+     * the rocket will fly — GTV Blue, 2026-11-01, flew with flight stabilization off while
      * the app showed it on.
      */
     val enabled: Boolean? = null,
 )
 
 /**
- * The guidance tilt limits the flight computer holds (the tail of cmd 65):
- * guidance latches off for the rest of the flight above [boostDeg] off
+ * The flight stabilization tilt limits the flight computer holds (the tail of cmd 65):
+ * flight stabilization latches off for the rest of the flight above [boostDeg] off
  * vertical before burnout, [coastDeg] after.  Its own `config_tilt` frame —
  * config_guid has no room left under the notify limit.
  */
-public data class GuidanceTilt(val boostDeg: Float, val coastDeg: Float)
+public data class FlightStabilizationTilt(val boostDeg: Float, val coastDeg: Float)
 
 /** One reported roll-profile waypoint (#915). */
 public data class ReportedRollWaypoint(val timeS: Float, val angleDeg: Float)
@@ -158,7 +158,7 @@ public data class RocketConfig(
     val useAngleControl: Boolean = false,       // "ac"
     val rollDelayMs: Int = 0,                   // u16, "rdly"
     /**
-     * Control-authority speed gate (m/s): roll control and guidance wait for
+     * Control-authority speed gate (m/s): roll control and flight stabilization wait for
      * this airspeed as well as [rollDelayMs].  0 = no speed gate.
      */
     val rollMinSpeedMps: Float = 0f,            // "rmspd"
@@ -177,9 +177,9 @@ public data class RocketConfig(
     /**
      * The `config` frame's `"ge"`: the out computer's copy — its NVS from the
      * last cmd 32 until the flight computer's frames flow.  Not the flight
-     * computer's word; see [guidanceEnabledOnFlightComputer].
+     * computer's word; see [flightStabilizationEnabledOnFlightComputer].
      */
-    val guidanceEnabled: Boolean = false,       // "ge"
+    val flightStabilizationEnabled: Boolean = false,       // "ge"
     val cameraType: Int = 2,                    // u8, "camt"
     /**
      * Where [cameraType] came from (#1472); see [CameraTypeSource].  null =
@@ -332,13 +332,13 @@ public data class RocketConfig(
     // a real answer the UI shows as unverifiable — never a reason to invent a
     // value and present it as the vehicle's.
     val servoExtras: RocketServoExtras? = null,
-    val guidanceExtras: RocketGuidanceExtras? = null,
+    val flightStabilizationExtras: RocketFlightStabilizationExtras? = null,
     /**
      * `config_tilt`.  null = not reported: the frame comes only from a flight
      * computer whose report carries the limits, so an older one never sends
      * it and flies its compiled limits.
      */
-    val guidanceTilt: GuidanceTilt? = null,
+    val flightStabilizationTilt: FlightStabilizationTilt? = null,
     /**
      * null = not reported.  EMPTY = reported, and the rocket is flying
      * rate-only.  The two must not be conflated: one means "we don't know",
@@ -368,12 +368,12 @@ public data class RocketConfig(
         get() = cameraSource == CameraTypeSource.FLIGHT_COMPUTER
 
     /**
-     * Guidance on/off as the flight computer holds it — the only value read
+     * Flight stabilization on/off as the flight computer holds it — the only value read
      * into the rocket's settings, or that a screen may present as the board's.
-     * null = not vouched for (see [RocketGuidanceExtras.enabled]).
+     * null = not vouched for (see [RocketFlightStabilizationExtras.enabled]).
      */
-    public val guidanceEnabledOnFlightComputer: Boolean?
-        get() = guidanceExtras?.enabled
+    public val flightStabilizationEnabledOnFlightComputer: Boolean?
+        get() = flightStabilizationExtras?.enabled
 }
 
 /**
@@ -534,7 +534,7 @@ public data class ConfigMessage(
             kpAngle = kpang?.takeIf { it > 0 } ?: d.kpAngle,
             integralSepThreshold = iwind?.takeIf { it >= 0 } ?: d.integralSepThreshold,
             rollGainsReported = rcap?.let { it > 0 } ?: false,
-            guidanceEnabled = ge ?: d.guidanceEnabled,
+            flightStabilizationEnabled = ge ?: d.flightStabilizationEnabled,
             // #1472: once config_pyro has said where the camera type came from,
             // it owns the field — this frame's "camt" says nothing about its
             // source, and the config_pyro that follows it in the same burst
@@ -605,8 +605,8 @@ public data class ConfigMessage(
             // rebuild must carry it over rather than resetting the app to
             // "this rocket reports nothing" every readback.
             servoExtras = previous?.servoExtras,
-            guidanceExtras = previous?.guidanceExtras,
-            guidanceTilt = previous?.guidanceTilt,
+            flightStabilizationExtras = previous?.flightStabilizationExtras,
+            flightStabilizationTilt = previous?.flightStabilizationTilt,
             rollWaypoints = previous?.rollWaypoints,
         ).let { cfg ->
             // LoRa region. A base station sends its keys in this frame; a
@@ -1005,7 +1005,7 @@ public object ConfigServoMessage {
 
 /** Parsed `"type":"config_guid"` readback (#915) — the PN / station-keep set. */
 public object ConfigGuidMessage {
-    public fun parse(json: JsonObject): RocketGuidanceExtras? {
+    public fun parse(json: JsonObject): RocketFlightStabilizationExtras? {
         val ng = JsonBridging.parseFloatIos(json, "gng") ?: return null
         val ma = JsonBridging.parseFloatIos(json, "gma") ?: return null
         val af = JsonBridging.parseFloatIos(json, "gaf") ?: return null
@@ -1019,26 +1019,26 @@ public object ConfigGuidMessage {
         val kp = JsonBridging.parseFloatIos(json, "gkp") ?: return null
         val kd = JsonBridging.parseFloatIos(json, "gkd") ?: return null
         val law = JsonBridging.nsInt(json, "glw") ?: return null
-        return RocketGuidanceExtras(
+        return RocketFlightStabilizationExtras(
             navGain = ng, maxAccel = ma, accelToFin = af, maxFinDeg = mf,
             minSpeed = ms, coastDelayMs = cd.coerceIn(0, 0xFFFF).toInt(),
             targetMode = tm.coerceIn(0, 0xFF).toInt(),
             targetE = te, targetN = tn, targetAltM = ta,
-            kpPos = kp, kdVel = kd, guidanceLaw = law.coerceIn(0, 0xFF).toInt(),
+            kpPos = kp, kdVel = kd, flightStabilizationLaw = law.coerceIn(0, 0xFF).toInt(),
             enabled = JsonBridging.nsBool(json, "gen"),
         )
     }
 }
 
 /**
- * Parsed `"type":"config_tilt"` readback — the guidance tilt limits
+ * Parsed `"type":"config_tilt"` readback — the flight stabilization tilt limits
  * (`"gtlb"` boost, `"gtlc"` coast).  Both keys are required.
  */
 public object ConfigTiltMessage {
-    public fun parse(json: JsonObject): GuidanceTilt? {
+    public fun parse(json: JsonObject): FlightStabilizationTilt? {
         val boost = JsonBridging.parseFloatIos(json, "gtlb") ?: return null
         val coast = JsonBridging.parseFloatIos(json, "gtlc") ?: return null
-        return GuidanceTilt(boostDeg = boost, coastDeg = coast)
+        return FlightStabilizationTilt(boostDeg = boost, coastDeg = coast)
     }
 }
 

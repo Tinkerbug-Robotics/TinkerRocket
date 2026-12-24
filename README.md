@@ -42,7 +42,7 @@ The system comprises three physical cooperating components:
 | **[Base Station](docs/architecture/base-station.md)** — Tinker-Base | ESP32-S3 | LoRa receiver, BLE ground link, LoRa data logging |
 | **[iOS App](docs/architecture/ios-app.md)** and Android app | iPhone · [App Store](https://apps.apple.com/app/id6782041169); Android in [`TinkerRocketAndroid/`](TinkerRocketAndroid/) | Real-time flight data dashboard, flight and LoRa data storage, rocket and downlink configuration. Store and dev editions: [docs/app-editions.md](docs/app-editions.md) |
 
-On the Tinker-Mantis, the onboard computer has both the ESP32-P4 main processor with two cores running at 400 MHz for sensor intake, flight processing, and controls. An ESP32-S3 serves as the BlueTooth Low Energy (BLE) radio as well as high speed data logger and LoRa radio control. To support guidance and control functions, the onboard flight computer runs a 15-state Extended Kalman Filter fusing IMU, barometer, magnetometer, and GNSS data at 500 Hz. Optional roll control or a proportional navigation guidance law commands 1-4 fin-tab servos through cascaded PID controllers with velocity-based gain scheduling. There are four fully programmable pyro channels. There is also an interface to power and control an on board camera, with RunCam Split4 and GoPro support currently implemented.
+On the Tinker-Mantis, the onboard computer has both the ESP32-P4 main processor with two cores running at 400 MHz for sensor intake, flight processing, and controls. An ESP32-S3 serves as the BlueTooth Low Energy (BLE) radio as well as high speed data logger and LoRa radio control. To support flight stabilization and control functions, the onboard flight computer runs a 15-state Extended Kalman Filter fusing IMU, barometer, magnetometer, and GNSS data at 500 Hz. Optional roll control or flight stabilization commands 1-4 fin-tab servos through cascaded PID controllers with velocity-based gain scheduling. There are four fully programmable pyro channels. There is also an interface to power and control an on board camera, with RunCam Split4 and GoPro support currently implemented.
 
 The Beetle splits the same work across two ESP32-S3s. Its out computer runs Bluetooth, the LoRa radio and the flight log; its flight computer runs the IMU, barometer and magnetometer, the four pyro channels, and a navigation filter on the raw measurements of its on-board SkyTraq PX100 L1 + L5 receiver. It has no servo outputs, camera port or expansion connector.
 
@@ -134,7 +134,7 @@ from reading the code — see **[docs/architecture/](docs/architecture/README.md
 
 | Page | Covers |
 |------|--------|
-| [Flight Computer](docs/architecture/flight-computer.md) | ESP32-P4 — two-core task model, the 1 kHz loop, flight states, estimation gates, roll vs guidance, pyro |
+| [Flight Computer](docs/architecture/flight-computer.md) | ESP32-P4 — two-core task model, the 1 kHz loop, flight states, estimation gates, roll vs flight stabilization, pyro |
 | [Out Computer](docs/architecture/out-computer.md) | ESP32-S3 — the two power states, telemetry ingest, flight log, radios, BLE dispatch |
 | [Base Station](docs/architecture/base-station.md) | ESP32-S3 — link recovery, the multi-rocket tracker, host-tested policy headers |
 | [iOS App](docs/architecture/ios-app.md) | SwiftUI — fleet/roster model, transport, settings sync, offline maps |
@@ -206,8 +206,8 @@ outputs and a common return).
 
 > **Export control.** The proportional-navigation library is subject to US ITAR
 > regulations and is available to US persons. Everything else — including roll control —
-> is unrestricted, and you can supply your own guidance library based on public-domain
-> guidance concepts in its place. [Guidance (optional)](#guidance-optional) covers what that means for building.
+> is unrestricted, and you can supply your own flight stabilization library based on public-domain
+> flight stabilization concepts in its place. [Flight Stabilization (optional)](#flight-stabilization-optional) covers what that means for building.
 
 One of the twelve GPIO channels is ADC-capable. None of them are servo-dedicated — they
 can drive servos, carry communication, or read external sensors — so the four used for fin
@@ -282,7 +282,7 @@ rocket is recovered. Binary is not necessary here since data is at 2 Hz.
 [`Data_Analysis/flight_report/`](Data_Analysis/flight_report/) turns a `.bin` into a
 self-contained **HTML report**. It reads the binary directly and runs 21 analysis
 modules over it — launch detection, kinematics, apogee and pyro timing, sensor noise,
-timestamp gaps, GNSS staleness, LoRa link quality, roll PID, guidance — then renders the
+timestamp gaps, GNSS staleness, LoRa link quality, roll PID, flight stabilization — then renders the
 plots and findings into one page.
 
 Four real flights are committed in [`examples/flights/`](examples/flights/) so this runs
@@ -332,7 +332,7 @@ TinkerRocket/
 │       ├── TR_RawGnssShadow/   # Runs that filter beside the flight filter on core 0, logged only
 │       ├── TR_PID/             # PID controller (derivative-on-measurement)
 │       ├── TR_ControlMixer/    # 4-fin cruciform mixing + gain scheduling
-│       ├── TR_GuidancePN/      # Proportional navigation (git submodule)
+│       ├── TR_FlightStabilization/      # Proportional navigation (git submodule)
 │       ├── TR_Coordinates/     # ECEF/LLA/ENU coordinate transforms
 │       ├── TR_KinematicChecks/ # Launch/apogee/landing event detection
 │       ├── TR_Sensor_Data_Converter/ # Raw sensor -> SI unit conversion
@@ -348,7 +348,7 @@ TinkerRocket/
 │
 ├── tinkerrocket-sim/           # 6-DOF flight simulation (Python + C++)
 │   ├── src/tinkerrocket_sim/   # Physics, sensors, control, visualization
-│   ├── cpp/                    # pybind11 bindings for EKF, PID, mixer, guidance
+│   ├── cpp/                    # pybind11 bindings for EKF, PID, mixer, flight stabilization
 │   └── tests/                  # Pytest regression suite
 │
 ├── examples/flights/           # Four real flight logs, for the report tooling
@@ -374,20 +374,20 @@ TinkerRocket/
 - Python 3.10+ for simulation
 - CMake 3.16+ for host-side tests
 
-### Guidance (optional)
+### Flight Stabilization (optional)
 
-The proportional-navigation guidance law lives in a separate private submodule at [`tinkerrocket-idf/components/TR_GuidancePN`](https://github.com/Tinkerbug-Robotics/TR_GuidancePN). **It is separate because it is subject to US ITAR regulations and is available to US persons** — that restriction is the reason for the split, not a preference about openness.
+The flight stabilization library lives in a separate private submodule at [`tinkerrocket-idf/components/TR_FlightStabilization`](https://github.com/Tinkerbug-Robotics/TR_FlightStabilization). **It is separate because it is subject to US ITAR regulations and is available to US persons** — that restriction is the reason for the split, not a preference about openness.
 
-Everything else — roll control, EKF, sensor collection, telemetry, logging, LoRa, BLE, iOS integration, ground-test modes — builds and runs **without** it, and none of it is export-restricted. Public contributors can clone, build, flash, and contribute to any non-guidance feature with a standard, non-recursive clone. If you need guidance and cannot access this module, supply your own based on public-domain guidance concepts: [`TR_GuidancePN_Stub`](tinkerrocket-idf/components/TR_GuidancePN_Stub/TR_GuidancePN.h) is the interface to implement — the firmware already builds and flies against it.
+Everything else — roll control, EKF, sensor collection, telemetry, logging, LoRa, BLE, iOS integration, ground-test modes — builds and runs **without** it, and none of it is export-restricted. Public contributors can clone, build, flash, and contribute to any non-flight-stabilization feature with a standard, non-recursive clone. If you need flight stabilization and cannot access this module, supply your own based on public-domain flight stabilization concepts: [`TR_FlightStabilization_Stub`](tinkerrocket-idf/components/TR_FlightStabilization_Stub/TR_FlightStabilization.h) is the interface to implement — the firmware already builds and flies against it.
 
 When the submodule is not initialized:
-- Firmware compiles against a header-only no-op stub (`TR_GuidancePN_Stub`). At boot the flight computer logs `PN Guidance: NOT COMPILED IN (stub active)`. All `guidance.*` call sites still exist, but each method returns zero / false.
-- `tests_cpp`: the `test_guidance_pn` target is skipped at CMake configure time.
-- `tinkerrocket-sim`: the `_guidance` pybind11 extension is skipped at `pip install -e` time; `tests/test_guidance_pn.py` is skipped via `pytest.importorskip`.
+- Firmware compiles against a header-only no-op stub (`TR_FlightStabilization_Stub`). At boot the flight computer logs `Flight stabilization: NOT COMPILED IN`. All `flight_stabilization.*` call sites still exist, but each method returns zero / false.
+- `tests_cpp`: the `test_flight_stabilization` target is skipped at CMake configure time.
+- `tinkerrocket-sim`: the `_flight_stabilization` pybind11 extension is skipped at `pip install -e` time; `tests/test_flight_stabilization.py` is skipped via `pytest.importorskip`.
 
 Contributors with access can opt in:
 ```bash
-git submodule update --init tinkerrocket-idf/components/TR_GuidancePN
+git submodule update --init tinkerrocket-idf/components/TR_FlightStabilization
 ```
 
 ### GNSS receiver development (optional)
@@ -433,7 +433,7 @@ python -m tinkerrocket_sim.simulation.closed_loop_sim
 
 ### Cloning with Submodules
 
-The guidance library is a private submodule. Clone with:
+The flight stabilization library is a private submodule. Clone with:
 
 ```bash
 git clone --recurse-submodules https://github.com/Tinkerbug-Robotics/TinkerRocket.git
@@ -454,7 +454,7 @@ ctest --test-dir tests_cpp/build --output-on-failure
 
 | Area | Suites |
 |------|--------|
-| Estimation and control | `test_ekf`, `test_pid`, `test_control_mixer`, `test_guidance_pn`, `test_coordinates`, `test_orientation`, `test_geomag` |
+| Estimation and control | `test_ekf`, `test_pid`, `test_control_mixer`, `test_flight_stabilization`, `test_coordinates`, `test_orientation`, `test_geomag` |
 | Flight events | `test_kinematic_checks`, `test_burnout_detector`, `test_baro_gate_policy` |
 | Wire contract | `test_rocket_computer_types`, `test_lora_roundtrip`, `test_crc16_compat`, `test_uart_link_codec`, `test_ble_chunk_size` |
 | Storage and logging | `test_tr_flightlog_core`, `test_tr_flightlog_wire_format`, `test_nand_bitmap_store`, `test_mram_dirty_policy`, `test_bad_block_scan_policy` |
@@ -503,7 +503,7 @@ Fifteen GitHub Actions workflows run automatically, each path-filtered to what i
 | **unit-tests.yml** | pytest for `tests/unit/` and `tests/test_roll_profile_semantics.py` — the Python ports of firmware logic (apogee detector, landing detector, mag-scale auto-select) and the base-station binary log reader, whose field offsets are asserted against the C structs in `RocketComputerTypes.h` |
 | **ios-tests.yml** | XCTest for `TinkerRocketApp/` — on pull requests, and on pushes to `main` only. Mac runners are capped at five jobs at a time, so a PR commit runs the suite once, not once for the push and again for the PR, and a newer commit on a PR cancels its predecessor's run |
 | **android-tests.yml** | Pure-JVM JUnit for `TinkerRocketAndroid/` (protocol/session/maps modules) against the same golden-vector corpus the C++ and iOS suites consume, then `tools/check_android_tests_ran.py`: every `@Test` the sources declare must appear in the JUnit XML, per module — JUnit 5 silently skips a Kotlin test whose expression body returns non-Unit, and the suite stays green. Last, `tools/check_android_api_level.py`: no module's compiled classes may call a Java or Android API above minSdk, checked against the SDK's `api-versions.xml`. The `kotlin("jvm")` modules compile against JDK 21 and lint's NewApi check skips them, which is how a call that needs API 33 crashed Android 12 (#1612) |
-| **firmware-release.yml** | Product firmware and a manifest on `fw-v*` tag push — the four product-line images (the Tinker-Mantis V9 pair, the Tinker-Base and the LoRa daughterboard; the Tinker-Mantis V10 and the Beetle V3 are built but not released until each passes bring-up), named for their product. Reads each image's own `esp_app_desc_t` to build the manifest rather than trusting the build matrix, refuses a `flight_computer` image built on the guidance stub, and fails unless all four are present. Manual dry run available, which stops before publishing (#773) |
+| **firmware-release.yml** | Product firmware and a manifest on `fw-v*` tag push — the four product-line images (the Tinker-Mantis V9 pair, the Tinker-Base and the LoRa daughterboard; the Tinker-Mantis V10 and the Beetle V3 are built but not released until each passes bring-up), named for their product. Reads each image's own `esp_app_desc_t` to build the manifest rather than trusting the build matrix, refuses a `flight_computer` image built on the flight stabilization stub, and fails unless all four are present. Manual dry run available, which stops before publishing (#773) |
 | **firmware-release-legacy.yml** | The same, for boards no longer offered, on `fw-legacy-v*` tag push — V7/V8 rocket computers, base station V2. Neither app offers these (both look for `fw-v` tags only); they are for flashing by hand. Published with `--latest=false` |
 | **android-release.yml** | Signed release APK on `android-v*` tag push — JVM suite, then `assembleDevRelease` (the dev edition, see `docs/app-editions.md`) signed from repo secrets, with an `apksigner` gate that fails if the APK came out debug-signed (see `docs/android-release-signing.md`) |
 | **flight-report-tests.yml** | Flight-report tooling — the Python suite, plus a Node job for the Explore panel, whose choice of what to draw is made in JavaScript and so is tested there |
@@ -572,7 +572,7 @@ The app is a SwiftUI companion providing:
 - 3D flight trajectory visualization
 - Binary flight log download and CSV export
 - Servo and pyro channel testing
-- Flight configuration upload (PID gains, roll profiles, guidance params)
+- Flight configuration upload (PID gains, roll profiles, flight stabilization params)
 - Ballistic drift prediction (DriftCast)
 - Audio/haptic flight event announcements
 
@@ -678,7 +678,7 @@ The `tinkerrocket-sim` package provides a full 6-DOF closed-loop flight simulati
 - RK4 physics integration at 10 kHz
 - Sensor noise models (IMU bias/noise, baro spikes, GPS dropout)
 - Multi-rate scheduling matching flight hardware rates
-- pybind11 bindings to the same C++ EKF, PID, mixer, and guidance code used in flight
+- pybind11 bindings to the same C++ EKF, PID, mixer, and flight stabilization code used in flight
 - Interactive 3D trajectory visualization (Plotly)
 - OpenRocket `.ork` file import
 
@@ -712,7 +712,7 @@ Three exceptions to the above:
 | | |
 |---|---|
 | **Vendored components** | Third-party code under `tinkerrocket-idf/components/` keeps its own license — RadioLib is MIT, `spi_nand_flash` is Apache-2.0. Both permit inclusion in a GPL-3.0 work; their own terms continue to govern those files. See the `LICENSE` / `license.txt` in each. |
-| **`TR_GuidancePN`** | The proportional-navigation guidance law is a separate private submodule and is **not** covered by this license. Everything else builds and runs without it (see [Guidance](#guidance-optional)), so the public tree is complete and buildable on its own. |
+| **`TR_FlightStabilization`** | The flight stabilization library is a separate private submodule and is **not** covered by this license. Everything else builds and runs without it (see [Flight stabilization](#flight-stabilization-optional)), so the public tree is complete and buildable on its own. |
 | **`gnss/`** | The GNSS receiver development work is a separate private submodule and is **not** covered by this license. Nothing in the public tree depends on it (see [GNSS receiver development](#gnss-receiver-development-optional)). |
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for how to get set

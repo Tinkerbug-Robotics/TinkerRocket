@@ -50,7 +50,7 @@ public object TelemetryDispatch {
             // half of it.
             "config_servo" -> TelemetryCharMessage.ConfigServo(ConfigServoMessage.parse(json))
             "config_guid" -> TelemetryCharMessage.ConfigGuid(ConfigGuidMessage.parse(json))
-            // The guidance tilt limits, after config_guid in their own frame;
+            // The flight stabilization tilt limits, after config_guid in their own frame;
             // only from a flight computer that reports them.
             "config_tilt" -> TelemetryCharMessage.ConfigTilt(ConfigTiltMessage.parse(json))
             "config_roll" -> TelemetryCharMessage.ConfigRoll(ConfigRollMessage.parse(json))
@@ -59,7 +59,7 @@ public object TelemetryDispatch {
             "imu_orient" -> TelemetryCharMessage.ImuOrient(ImuOrientMsg.parse(json))
             "guid_target" ->
                 // The type gate inside fromJson() is already satisfied here.
-                TelemetryCharMessage.GuidTarget(GuidanceTargetEcho.fromJson(json)!!)
+                TelemetryCharMessage.GuidTarget(FlightStabilizationTargetEcho.fromJson(json)!!)
             else -> {
                 // Absent, non-string, or unrecognized type → telemetry decode,
                 // exactly like the iOS fall-through.
@@ -117,10 +117,10 @@ public sealed interface TelemetryCharMessage {
     public data class ConfigServo(val extras: RocketServoExtras?) : TelemetryCharMessage
 
     /** `"type":"config_guid"` (#915); null payload = the frame was malformed. */
-    public data class ConfigGuid(val extras: RocketGuidanceExtras?) : TelemetryCharMessage
+    public data class ConfigGuid(val extras: RocketFlightStabilizationExtras?) : TelemetryCharMessage
 
-    /** `"type":"config_tilt"` — guidance tilt limits; null payload = the frame was malformed. */
-    public data class ConfigTilt(val tilt: GuidanceTilt?) : TelemetryCharMessage
+    /** `"type":"config_tilt"` — flight stabilization tilt limits; null payload = the frame was malformed. */
+    public data class ConfigTilt(val tilt: FlightStabilizationTilt?) : TelemetryCharMessage
 
     /** `"type":"config_roll"` (#915). EMPTY list = rate-only, null = malformed. */
     public data class ConfigRoll(val waypoints: List<ReportedRollWaypoint>?) : TelemetryCharMessage
@@ -134,8 +134,8 @@ public sealed interface TelemetryCharMessage {
     /** `"type":"imu_orient"` — active board→rocket mounting orientation. */
     public data class ImuOrient(val msg: ImuOrientMsg) : TelemetryCharMessage
 
-    /** `"type":"guid_target"` — #435 guidance aim-point echo. */
-    public data class GuidTarget(val echo: GuidanceTargetEcho) : TelemetryCharMessage
+    /** `"type":"guid_target"` — #435 flight stabilization aim-point echo. */
+    public data class GuidTarget(val echo: FlightStabilizationTargetEcho) : TelemetryCharMessage
 
     /**
      * Undecodable frame: malformed JSON, non-object top level, or a

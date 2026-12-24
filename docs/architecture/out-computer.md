@@ -209,9 +209,9 @@ an in-flight one), a repeated command id replaces the queued payload in place ra
 than flooding the queue (self-applying settings sliders stay bounded), and pyro test
 commands jump to the front so a manual test keeps its immediacy instead of waiting
 behind a settings sync. The two halves of an on/off setting (roll control, the gain
-schedule, guidance and the camera) count as one command there (#1708): a tap takes the
+schedule, flight stabilization and the camera) count as one command there (#1708): a tap takes the
 queued tap of that setting out, whichever half it was, and goes to the tail, so the FC
-gets the last choice after everything queued before it (a guidance config carries an
+gets the last choice after everything queued before it (a flight stabilization config carries an
 enable byte too). Keyed on the id alone, the 11-18 review's host model of this queue
 showed taps off, on, off with the rail off leaving the FC on, saved to its NVS, while
 the readback said off (not run on a board). The start and stop of a sequence (the sim,

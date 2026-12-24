@@ -29,7 +29,7 @@ public object SettingsLimits {
         ConfigGroup.PID -> pid(settings)
         ConfigGroup.ROLL_CONTROL -> rollControl(settings)
         ConfigGroup.ROLL_PROFILE -> rollProfile(settings.rollWaypoints)
-        ConfigGroup.GUIDANCE -> guidance(settings)
+        ConfigGroup.FLIGHT_STABILIZATION -> flightStabilization(settings)
         ConfigGroup.ANTENNA_OFFSET ->
             if (settings.antennaOffset.isSendable) null else "Board X, Y and Z must be within 2000 mm either way"
         ConfigGroup.SERVO_ENABLE, ConfigGroup.GAIN_SCHEDULE, ConfigGroup.FIN_LAYOUT, ConfigGroup.CAMERA,
@@ -106,7 +106,7 @@ public object SettingsLimits {
         return null
     }
 
-    private fun guidance(s: RocketProfile): String? = when {
+    private fun flightStabilization(s: RocketProfile): String? = when {
         !aboveZero(s.pnNavGain, upTo = 20f) -> "Nav Gain must be above 0, up to 20"
         !aboveZero(s.pnMaxAccel, upTo = 200f) -> "Max Accel must be above 0, up to 200 m/s²"
         !aboveZero(s.pnAccelToFin, upTo = 100f) -> "Accel→Fin must be above 0, up to 100"
@@ -115,8 +115,8 @@ public object SettingsLimits {
         !aboveZero(s.pnKpPos, upTo = 10f) -> "Pos Gain must be above 0, up to 10"
         !aboveZero(s.pnKdVel, upTo = 10f) -> "Vel Gain must be above 0, up to 10"
         !aboveZero(s.pnTargetAltM, upTo = Float.MAX_VALUE) -> "Target Altitude must be above 0"
-        s.pnGuidanceLaw !in 0..1 || s.pnTargetMode !in 0..1 ->
-            "its guidance law or target is not one the rocket knows"
+        s.pnFlightStabilizationLaw !in 0..1 || s.pnTargetMode !in 0..1 ->
+            "its flight stabilization law or target is not one the rocket knows"
         !aboveZero(s.pnTiltLimitBoostDeg, upTo = 60f) || !aboveZero(s.pnTiltLimitCoastDeg, upTo = 60f) ->
             "the tilt limits must be above 0, up to 60°"
         // The aim point is read only by the point target.

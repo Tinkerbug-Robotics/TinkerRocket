@@ -415,13 +415,13 @@ private fun DeviceDashboardContent(
 
         // GTV Blue, 2026-11-01: the app showed station-keeping on and the
         // flight computer flew with it off.  This is the flight computer's own
-        // word against the settings of its rocket (GuidanceStateCheck).  Not on
+        // word against the settings of its rocket (FlightStabilizationStateCheck).  Not on
         // a base station: the settings don't come over the radio, and the
         // active rocket need not be the one it follows.
-        // Guidance flies the fins: no line for a board without them.
+        // Flight stabilization flies the fins: no line for a board without them.
         if (profileStore != null && features.finControl && !session.isBaseStation) {
             val settings = rememberSettingsOfBoard(profileStore, identity.unitId)
-            GuidanceStateLine(rememberGuidanceStateCheck(session, settings))
+            FlightStabilizationStateLine(rememberFlightStabilizationStateCheck(session, settings))
         }
 
         // "LoRa off": one quiet line, same shape and placement as the
@@ -2125,7 +2125,7 @@ private fun GnssAbsentBanner() {
             )
         }
         Text(
-            "No position, landing prediction or guidance. " +
+            "No position, landing prediction or flight stabilization. " +
                 "Apogee, deployment and landing detection still work.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

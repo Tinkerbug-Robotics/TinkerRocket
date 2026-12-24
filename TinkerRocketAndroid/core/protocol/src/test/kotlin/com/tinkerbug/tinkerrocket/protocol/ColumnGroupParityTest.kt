@@ -64,7 +64,7 @@ class ColumnGroupParityTest {
             "Apogee Flag (Master)",
             "Pyro 1 Continuity", "Pyro 4 Continuity",
             "Pyro 1 Fired", "Pyro 4 Fired",
-            "Reboot Recovery", "FC Guidance Enabled", "EKF Ticks",
+            "Reboot Recovery", "FC Flight Stabilization Enabled", "EKF Ticks",
         )) {
             assertTrue(name in grouped, "$name is written but not plottable")
             assertTrue(name in header, "$name is grouped but not written")

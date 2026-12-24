@@ -215,9 +215,9 @@ nonisolated struct ReportedRollWaypoint: Equatable {
     var angleDeg: Float
 }
 
-/// The PN / station-keep parameters behind the guidance on/off flag, from the
+/// The PN / station-keep parameters behind the flight stabilization on/off flag, from the
 /// rocket's `config_guid` readback (#915).
-nonisolated struct RocketGuidanceExtras: Equatable {
+nonisolated struct RocketFlightStabilizationExtras: Equatable {
     var navGain: Float
     var maxAccel: Float
     var accelToFin: Float
@@ -230,21 +230,21 @@ nonisolated struct RocketGuidanceExtras: Equatable {
     var targetAltM: Float
     var kpPos: Float
     var kdVel: Float
-    var guidanceLaw: UInt8
-    /// The flight computer's own guidance on/off (`"gen"`), sent only while
+    var flightStabilizationLaw: UInt8
+    /// The flight computer's own flight stabilization on/off (`"gen"`), sent only while
     /// its rail is up.  nil = not vouched for by the flight computer: rail
     /// off, or an out computer that predates the key.  Unlike `RocketConfig.
-    /// guidanceEnabled` (the `config` frame's `"ge"`, the out computer's own
+    /// flightStabilizationEnabled` (the `config` frame's `"ge"`, the out computer's own
     /// copy) this is what the rocket will fly — GTV Blue, 2026-11-01, flew
-    /// with guidance off while the app showed it on.
+    /// with flight stabilization off while the app showed it on.
     var enabled: Bool? = nil
 }
 
-/// The guidance tilt limits (cmd 65's tail) from the rocket's `config_tilt`
+/// The flight stabilization tilt limits (cmd 65's tail) from the rocket's `config_tilt`
 /// readback: the off-vertical angle above which the flight computer latches
-/// guidance off, before (`boostDeg`) and after (`coastDeg`) burnout.  A frame
+/// flight stabilization off, before (`boostDeg`) and after (`coastDeg`) burnout.  A frame
 /// of its own because config_guid is already near the BLE notify limit.
-nonisolated struct RocketGuidanceTilt: Equatable {
+nonisolated struct RocketFlightStabilizationTilt: Equatable {
     var boostDeg: Float
     var coastDeg: Float
 }
@@ -319,7 +319,7 @@ struct RocketConfig {
     var gainScheduleFromFlightComputer: Bool = false
     var useAngleControl: Bool = false
     var rollDelayMs: UInt16 = 0
-    /// Control-authority speed gate (m/s): roll control and guidance wait for
+    /// Control-authority speed gate (m/s): roll control and flight stabilization wait for
     /// this airspeed as well as `rollDelayMs`. 0 = no speed gate.
     var rollMinSpeedMps: Float = 0
     var rateCapDps: Float = 60
@@ -332,8 +332,8 @@ struct RocketConfig {
     var rollGainsReported: Bool = false
     /// The `config` frame's `"ge"`: the out computer's copy — its NVS from the
     /// last cmd 32 until the flight computer's frames flow.  Not the flight
-    /// computer's word; see `guidanceEnabledOnFlightComputer`.
-    var guidanceEnabled: Bool = false
+    /// computer's word; see `flightStabilizationEnabledOnFlightComputer`.
+    var flightStabilizationEnabled: Bool = false
     var cameraType: UInt8 = 2
     /// Where `cameraType` came from (#1472).  nil = this rocket reports no
     /// camera type at all (the mini, which has no camera) — `cameraType` is
@@ -487,10 +487,10 @@ struct RocketConfig {
     // value and present it as the vehicle's.
 
     var servoExtras: RocketServoExtras?
-    var guidanceExtras: RocketGuidanceExtras?
+    var flightStabilizationExtras: RocketFlightStabilizationExtras?
     /// nil = not reported: firmware from before the tilt limits were
     /// settable, which flies its compiled ones.
-    var guidanceTilt: RocketGuidanceTilt?
+    var flightStabilizationTilt: RocketFlightStabilizationTilt?
     /// nil = not reported.  EMPTY = reported, and the rocket is flying
     /// rate-only.  The two must not be conflated: one means "we don't know",
     /// the other means "we know, and there are none".
@@ -548,10 +548,10 @@ struct RocketConfig {
     /// (#1472) — the only camera type read into the rocket's settings.
     var cameraIsFlightComputerSourced: Bool { cameraSource == .flightComputer }
 
-    /// Guidance on/off as the flight computer holds it — the only value read
+    /// Flight stabilization on/off as the flight computer holds it — the only value read
     /// into the rocket's settings, or that a screen may present as the
-    /// board's.  nil = not vouched for (see `RocketGuidanceExtras.enabled`).
-    var guidanceEnabledOnFlightComputer: Bool? { guidanceExtras?.enabled }
+    /// board's.  nil = not vouched for (see `RocketFlightStabilizationExtras.enabled`).
+    var flightStabilizationEnabledOnFlightComputer: Bool? { flightStabilizationExtras?.enabled }
 
     /// The settings of a board of `family` that this one does not report back,
     /// by name.  Empty once the config report has landed; the pre-#915 list on
@@ -563,7 +563,7 @@ struct RocketConfig {
         if servoExtras == nil {
             out += [(.servo, "Servo trim 2-4"), (.servo, "Fin travel"), (.finLayout, "Fin layout")]
         }
-        if guidanceExtras == nil { out.append((.guidance, "Guidance parameters")) }
+        if flightStabilizationExtras == nil { out.append((.flightStabilization, "Flight stabilization parameters")) }
         if rollWaypoints == nil { out.append((.rollProfile, "Roll profile")) }
         if cameraSource != nil && !cameraIsFlightComputerSourced { out.append((.camera, "Camera")) }
         return out.filter { $0.group.applies(to: family) }.map(\.name)
@@ -571,9 +571,9 @@ struct RocketConfig {
 }
 
 
-// MARK: - Guidance-target echo (#435)
+// MARK: - Flight-stabilization-target echo (#435)
 
-/// FC-authoritative guidance aim-point state, relayed by the OC as a small
+/// FC-authoritative flight stabilization aim-point state, relayed by the OC as a small
 /// `{"type":"guid_target",...}` JSON frame (OutStatusQueryData v5 tail).
 /// Live state, NOT folded into `RocketConfig` — it changes with every
 /// processed cmd 28 / cmd-65 apply, and the Drift-Cast send button gates its
@@ -581,7 +581,7 @@ struct RocketConfig {
 /// of the LAST processed cmd-28 upload. They are separate fields so a
 /// rejected upload does not erase the display of a still-active target.
 /// Absent entirely (nil on BLEDevice) on pre-#435 firmware.
-nonisolated struct GuidanceTargetEcho: Equatable {
+nonisolated struct FlightStabilizationTargetEcho: Equatable {
     // tgt_status values — mirror GUID_TGT_* in RocketComputerTypes.h.
     static let statusNone = 0        // no aim point (overhead / cleared)
     static let statusGeoActive = 1   // cmd-28 geodetic point active
@@ -592,7 +592,7 @@ nonisolated struct GuidanceTargetEcho: Equatable {
     /// before sending and treats any advance as "the FC processed something".
     let seq: Int
     let status: Int   // GUID_TGT_*
-    let lastRc: Int   // GUID_RC_* (see GuidancePointRc)
+    let lastRc: Int   // GUID_RC_* (see FlightStabilizationPointRc)
     /// Receipt-time geodetic point as the FC stored it, f32-rounded on the
     /// wire (ulp ~0.4 m at mid-latitudes — verification precision, the FC
     /// keeps the f64 originals for navigation).
@@ -630,7 +630,7 @@ nonisolated struct GuidanceTargetEcho: Equatable {
     /// Pure confirmation predicate for a cmd-28 upload (unit-tested).
     /// `baselineSeq` is the echo seq captured immediately before sending.
     ///
-    /// Attribution caveats (the reason `GuidanceSendFlow` exists):
+    /// Attribution caveats (the reason `FlightStabilizationSendFlow` exists):
     /// - `baselineSeq < 0` means NO baseline — nothing can be attributed to
     ///   the upload, so every frame is `.pending` (the flow adopts the first
     ///   frame as its baseline instead of misreading it as a verdict).
@@ -641,11 +641,11 @@ nonisolated struct GuidanceTargetEcho: Equatable {
     ///   be an interleaved cmd-65 frame rather than OUR verdict.  Only
     ///   `.confirmed` is self-authenticating (fresh ACCEPTED + GEO_ACTIVE +
     ///   coordinate match); the flow treats the failures as provisional.
-    func outcome(baselineSeq: Int, sentLat: Double, sentLon: Double) -> GuidanceSendOutcome {
+    func outcome(baselineSeq: Int, sentLat: Double, sentLon: Double) -> FlightStabilizationSendOutcome {
         if baselineSeq < 0 { return .pending }
         if seq == baselineSeq { return .pending }
-        if lastRc == GuidancePointRc.none.rawValue { return .pending }
-        if lastRc != GuidancePointRc.accepted.rawValue { return .rejected(rc: lastRc) }
+        if lastRc == FlightStabilizationPointRc.none.rawValue { return .pending }
+        if lastRc != FlightStabilizationPointRc.accepted.rawValue { return .rejected(rc: lastRc) }
         guard status == Self.statusGeoActive,
               abs(lat - sentLat) < Self.latMatchTolDeg,
               abs(lon - sentLon) < Self.lonMatchTolDeg else { return .mismatch }
@@ -653,8 +653,8 @@ nonisolated struct GuidanceTargetEcho: Equatable {
     }
 }
 
-/// Result of matching a guidance-target echo against a just-sent point.
-nonisolated enum GuidanceSendOutcome: Equatable {
+/// Result of matching a flight-stabilization-target echo against a just-sent point.
+nonisolated enum FlightStabilizationSendOutcome: Equatable {
     case pending             // seq hasn't advanced — FC hasn't processed it yet
     case confirmed           // accepted, geodetic-active, coordinates match
     case rejected(rc: Int)   // FC processed and refused (GUID_RC_* reason)
@@ -673,14 +673,14 @@ nonisolated enum GuidanceSendOutcome: Equatable {
 /// - `.confirmed` is self-authenticating (fresh ACCEPTED + GEO_ACTIVE +
 ///   coordinate match after a real seq advance) and settles immediately.
 /// - `.rejected` / `.mismatch` frames are only PROVISIONAL: an interleaved
-///   cmd-65 apply (the rocket's guidance settings being sent) also bumps
+///   cmd-65 apply (the rocket's flight stabilization settings being sent) also bumps
 ///   seq while carrying a STALE rc, so the true accept may still be one poll
 ///   behind. The provisional reason settles as `.failed` only at timeout, and
 ///   a later genuine `.confirmed` upgrades over it.
 /// Net effect: false green and false red are both closed; the worst case for
 /// a genuine rejection is that its reason displays at the timeout instead of
 /// instantly.
-nonisolated struct GuidanceSendFlow: Equatable {
+nonisolated struct FlightStabilizationSendFlow: Equatable {
     enum Verdict: Equatable {
         case waiting
         case confirmed
@@ -702,7 +702,7 @@ nonisolated struct GuidanceSendFlow: Equatable {
         self.sentLon = sentLon
     }
 
-    mutating func onEcho(_ echo: GuidanceTargetEcho) {
+    mutating func onEcho(_ echo: FlightStabilizationTargetEcho) {
         guard verdict == .waiting else { return }
         if baselineSeq < 0 {
             // Unattributable — adopt as baseline (see rules above).
@@ -715,7 +715,7 @@ nonisolated struct GuidanceSendFlow: Equatable {
         case .confirmed:
             verdict = .confirmed
         case .rejected(let rc):
-            provisionalFailure = GuidancePointRc.message(forRawValue: rc)
+            provisionalFailure = FlightStabilizationPointRc.message(forRawValue: rc)
         case .mismatch:
             provisionalFailure =
                 "The rocket confirmed a different aim point than the one sent — resend, and check nothing else is pushing settings."
@@ -729,7 +729,7 @@ nonisolated struct GuidanceSendFlow: Equatable {
 }
 
 /// FC cmd-28 result codes — mirror GUID_RC_* in RocketComputerTypes.h (#435).
-nonisolated enum GuidancePointRc: Int {
+nonisolated enum FlightStabilizationPointRc: Int {
     case none = 0
     case accepted = 1
     case rejectedRadius = 2
@@ -749,7 +749,7 @@ nonisolated enum GuidancePointRc: Int {
         case .rejectedState:
             return "Rocket must be in READY or PRELAUNCH (and not post-flight)."
         case .rejectedLaw:
-            return "Guidance law is PN on this board — set it to Station-Keep in the rocket's settings first."
+            return "Flight stabilization law is PN on this board — set it to Station-Keep in the rocket's settings first."
         case .rejectedNoRef:
             return "Rocket has no GNSS reference yet — wait for pad fix averaging."
         case .rejectedBadValue:
@@ -758,6 +758,6 @@ nonisolated enum GuidancePointRc: Int {
     }
 
     static func message(forRawValue rc: Int) -> String {
-        GuidancePointRc(rawValue: rc)?.message ?? "Rejected (unknown code \(rc))."
+        FlightStabilizationPointRc(rawValue: rc)?.message ?? "Rejected (unknown code \(rc))."
     }
 }

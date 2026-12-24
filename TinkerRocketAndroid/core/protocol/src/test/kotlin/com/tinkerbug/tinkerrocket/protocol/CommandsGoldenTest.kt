@@ -74,7 +74,7 @@ class CommandsGoldenTest {
         "cmd60_scan_12.bin",
         "cmd62_sensorcal_18.bin",
         "cmd64_imuorient_auto.bin",
-        "cmd65_guidance_53.bin",
+        "cmd65_flight_stabilization_53.bin",
         "cmd66_fin_18.bin",
         "cmd67_imurate_2.bin",
         "cmd70_otabegin_37.bin",
@@ -186,11 +186,11 @@ class CommandsGoldenTest {
     }
 
     @Test
-    fun `cmd28 guidance point`() {
+    fun `cmd28 flightStabilization point`() {
         val s = side("cmd28_guidpoint_20.bin")
         assertMatchesFixture(
             "cmd28_guidpoint_20.bin",
-            Commands.guidancePoint(
+            Commands.flightStabilizationPoint(
                 latDeg = s.d("lat_deg"), lonDeg = s.d("lon_deg"), altitudeM = s.f("alt_m"),
             ),
         )
@@ -447,9 +447,9 @@ class CommandsGoldenTest {
     }
 
     @Test
-    fun `cmd65 guidance config 53 bytes`() {
-        val s = side("cmd65_guidance_53.bin")
-        val built = Commands.guidanceConfig(
+    fun `cmd65 flightStabilization config 53 bytes`() {
+        val s = side("cmd65_flight_stabilization_53.bin")
+        val built = Commands.flightStabilizationConfig(
             enabled = s.i("enable") != 0,
             navGain = s.f("nav_gain"),
             maxAccel = s.f("max_accel_mps2"),
@@ -463,13 +463,13 @@ class CommandsGoldenTest {
             targetAlt = s.f("target_alt_m"),
             kpPos = s.f("kp_pos_per_s2"),
             kdVel = s.f("kd_vel_per_s"),
-            guidanceLaw = s.i("guidance_law"),
+            flightStabilizationLaw = s.i("flight_stabilization_law"),
             tiltLimitBoostDeg = s.f("tilt_limit_boost_deg"),
             tiltLimitCoastDeg = s.f("tilt_limit_coast_deg"),
         )
-        assertEquals(54, built.size, "GuidanceConfigFrame must be 1+53 bytes")
-        assertMatchesFixture("cmd65_guidance_53.bin", built)
-        // The tilt limits sit after the 45-byte GuidanceConfigData (frame
+        assertEquals(54, built.size, "FlightStabilizationConfigFrame must be 1+53 bytes")
+        assertMatchesFixture("cmd65_flight_stabilization_53.bin", built)
+        // The tilt limits sit after the 45-byte FlightStabilizationConfigData (frame
         // offsets 46/50 behind the cmd byte), little-endian.
         val tail = java.nio.ByteBuffer.wrap(built, 46, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         assertEquals(s.f("tilt_limit_boost_deg"), tail.float)

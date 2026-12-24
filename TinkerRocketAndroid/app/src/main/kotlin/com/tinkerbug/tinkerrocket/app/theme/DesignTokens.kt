@@ -55,7 +55,7 @@ class TrColors(
     val rocketMarker: Color,
     val rocketMarkerOther: Color,
     val userLocation: Color,
-    val guidancePoint: Color,
+    val flightStabilizationPoint: Color,
     val driftCastBoost: Color,
     val driftCastDescent: Color,
     val nextStep: Color,
@@ -105,7 +105,7 @@ val TrColorsLight = TrColors(
     rocketMarker = Color(0xFFFF383C),  // red
     rocketMarkerOther = Color(0xFFFF8D28),  // orange
     userLocation = Color(0xFF0088FF),  // blue
-    guidancePoint = Color(0xFF0088FF),  // blue
+    flightStabilizationPoint = Color(0xFF0088FF),  // blue
     driftCastBoost = Color(0xFF0088FF),  // blue
     driftCastDescent = Color(0xFFCB30E0),  // purple
     nextStep = Color(0xFF0D47A1),  // navy
@@ -155,7 +155,7 @@ val TrColorsDark = TrColors(
     rocketMarker = Color(0xFFFF4245),  // red
     rocketMarkerOther = Color(0xFFFF9230),  // orange
     userLocation = Color(0xFF0091FF),  // blue
-    guidancePoint = Color(0xFF0091FF),  // blue
+    flightStabilizationPoint = Color(0xFF0091FF),  // blue
     driftCastBoost = Color(0xFF0091FF),  // blue
     driftCastDescent = Color(0xFFDB34F2),  // purple
     nextStep = Color(0xFF1565C0),  // navy

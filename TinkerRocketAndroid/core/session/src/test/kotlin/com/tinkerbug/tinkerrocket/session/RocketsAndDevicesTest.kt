@@ -4,13 +4,13 @@ import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.CameraTypeSource
 import com.tinkerbug.tinkerrocket.protocol.Commands
-import com.tinkerbug.tinkerrocket.protocol.GuidanceTilt
+import com.tinkerbug.tinkerrocket.protocol.FlightStabilizationTilt
 import com.tinkerbug.tinkerrocket.protocol.LeBuffer
 import com.tinkerbug.tinkerrocket.protocol.PyroConfigSource
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.ReportedRollWaypoint
 import com.tinkerbug.tinkerrocket.protocol.RocketConfig
-import com.tinkerbug.tinkerrocket.protocol.RocketGuidanceExtras
+import com.tinkerbug.tinkerrocket.protocol.RocketFlightStabilizationExtras
 import com.tinkerbug.tinkerrocket.protocol.RocketServoExtras
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlinx.coroutines.CoroutineScope
@@ -1251,6 +1251,37 @@ class RocketStoreTest {
 
     // ── Codecs ───────────────────────────────────────────────────────────
 
+    /**
+     * The system was renamed from guidance to flight stabilization.  What a
+     * rocket's settings and a board's record store keeps the names it was
+     * first stored under, so a build from either side of the rename reads the
+     * other's files.
+     */
+    @Test
+    fun flightStabilizationKeepsItsStoredNames() {
+        val group = setOf(ConfigGroup.FLIGHT_STABILIZATION)
+        assertEquals("GUIDANCE", ConfigGroup.FLIGHT_STABILIZATION.storedName)
+        val p = RocketProfile.makeDefault("A", 1_700_000_000_000).copy(
+            flightStabilizationEnabled = true,
+            pnFlightStabilizationLaw = 1,
+            ownedGroups = group,
+        )
+        val json = RocketProfileCodec.encode(p)
+        assertTrue(json.contains("\"guidanceEnabled\":true"), json)
+        assertTrue(json.contains("\"pnGuidanceLaw\":1"), json)
+        assertTrue(json.contains("\"ownedGroups\":[\"GUIDANCE\"]"), json)
+        assertFalse(json.contains("lightStabilization"), json)
+
+        val back = assertNotNull(RocketProfileCodec.decode(json, 0))
+        assertTrue(back.flightStabilizationEnabled)
+        assertEquals(1, back.pnFlightStabilizationLaw)
+        assertEquals(group, back.ownedGroups)
+
+        val boards = BoardRecordCodec.encode(mapOf("b" to BoardRecord(rocketId = p.id, owed = group)))
+        assertTrue(boards.contains("\"owed\":[\"GUIDANCE\"]"), boards)
+        assertEquals(group, BoardRecordCodec.decode(boards, 0L)?.get("b")?.owed)
+    }
+
     @Test
     fun profileCodec_roundTripsTheOwnedGroups_andToleratesTheirAbsence() {
         val p = RocketProfile.makeDefault("A", 1_700_000_000_000).copy(
@@ -1362,22 +1393,22 @@ class ConfigGroupsTest {
         "rollWaypoints" to (ConfigGroup.ROLL_PROFILE to { p ->
             p.copy(rollWaypoints = listOf(ProfileRollWaypoint(timeSeconds = 1f, angleDeg = 90f)))
         }),
-        "guidanceEnabled" to (ConfigGroup.GUIDANCE to { p -> p.copy(guidanceEnabled = true) }),
-        "pnNavGain" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnNavGain = 3f) }),
-        "pnMaxAccel" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnMaxAccel = 30f) }),
-        "pnAccelToFin" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnAccelToFin = 2f) }),
-        "pnMaxFinDeg" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnMaxFinDeg = 10f) }),
-        "pnMinSpeed" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnMinSpeed = 25f) }),
-        "pnCoastDelayMs" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnCoastDelayMs = 100) }),
-        "pnTargetAltM" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnTargetAltM = 300f) }),
-        "pnTargetMode" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnTargetMode = 1) }),
-        "pnTargetE" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnTargetE = 5f) }),
-        "pnTargetN" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnTargetN = 5f) }),
-        "pnKpPos" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnKpPos = 1f) }),
-        "pnKdVel" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnKdVel = 1f) }),
-        "pnGuidanceLaw" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnGuidanceLaw = 1) }),
-        "pnTiltLimitBoostDeg" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnTiltLimitBoostDeg = 25f) }),
-        "pnTiltLimitCoastDeg" to (ConfigGroup.GUIDANCE to { p -> p.copy(pnTiltLimitCoastDeg = 25f) }),
+        "flightStabilizationEnabled" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(flightStabilizationEnabled = true) }),
+        "pnNavGain" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnNavGain = 3f) }),
+        "pnMaxAccel" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnMaxAccel = 30f) }),
+        "pnAccelToFin" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnAccelToFin = 2f) }),
+        "pnMaxFinDeg" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnMaxFinDeg = 10f) }),
+        "pnMinSpeed" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnMinSpeed = 25f) }),
+        "pnCoastDelayMs" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnCoastDelayMs = 100) }),
+        "pnTargetAltM" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnTargetAltM = 300f) }),
+        "pnTargetMode" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnTargetMode = 1) }),
+        "pnTargetE" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnTargetE = 5f) }),
+        "pnTargetN" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnTargetN = 5f) }),
+        "pnKpPos" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnKpPos = 1f) }),
+        "pnKdVel" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnKdVel = 1f) }),
+        "pnFlightStabilizationLaw" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnFlightStabilizationLaw = 1) }),
+        "pnTiltLimitBoostDeg" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnTiltLimitBoostDeg = 25f) }),
+        "pnTiltLimitCoastDeg" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnTiltLimitCoastDeg = 25f) }),
         "finRingMode" to (ConfigGroup.FIN_LAYOUT to { p -> p.copy(finRingMode = 1) }),
         "finServoAtSlot" to (ConfigGroup.FIN_LAYOUT to { p -> p.copy(finServoAtSlot = listOf(2, 1, 3, 4)) }),
         "finReverse" to (ConfigGroup.FIN_LAYOUT to { p -> p.copy(finReverse = listOf(true, false, false, false)) }),
@@ -1664,15 +1695,15 @@ class ConfigGroupsTest {
                 val waypoints = List(8) { (b.f32() to b.f32()).also { b.bytes(1) } }
                 put("rollWaypoints", waypoints.take(used))
             }
-            // GuidanceConfigData
-            ConfigGroup.GUIDANCE -> 65 to buildMap {
+            // FlightStabilizationConfigData
+            ConfigGroup.FLIGHT_STABILIZATION -> 65 to buildMap {
                 putAll(floats("pnNavGain", "pnMaxAccel", "pnAccelToFin", "pnMaxFinDeg", "pnMinSpeed"))
                 putAll(floats("pnTargetE", "pnTargetN", "pnTargetAltM"))
                 put("pnCoastDelayMs", b.u16())
-                put("guidanceEnabled", flag())
+                put("flightStabilizationEnabled", flag())
                 put("pnTargetMode", b.u8())
                 putAll(floats("pnKpPos", "pnKdVel"))
-                put("pnGuidanceLaw", b.u8())
+                put("pnFlightStabilizationLaw", b.u8())
                 putAll(floats("pnTiltLimitBoostDeg", "pnTiltLimitCoastDeg"))
             }
             // FinConfigData: where on the ring the fin of each servo is.
@@ -1763,7 +1794,7 @@ class ConfigGroupsTest {
     @Test
     fun everyGroupHasItsLabel() {
         val labels = listOf(
-            "Servo", "PID gains", "Servo control", "Gain schedule", "Roll control", "Roll profile", "Guidance",
+            "Servo", "PID gains", "Servo control", "Gain schedule", "Roll control", "Roll profile", "Flight stabilization",
             "Fin layout", "Camera", "IMU mounting", "IMU rate", "GNSS log", "GNSS antenna offset", "Pyro",
         )
         assertEquals(labels, ConfigGroup.entries.map { ConfigGroups.label(it) })
@@ -1804,7 +1835,7 @@ internal fun fullReport(p: RocketProfile): RocketConfig {
         useAngleControl = p.useAngleControl, rollDelayMs = p.rollDelayMs, rollMinSpeedMps = p.rollMinSpeedMps,
         rateCapDps = p.rateCapDps, kpAngle = p.kpAngle, integralSepThreshold = p.integralSepThreshold,
         rollGainsReported = true,
-        guidanceEnabled = p.guidanceEnabled,
+        flightStabilizationEnabled = p.flightStabilizationEnabled,
         cameraType = p.cameraType, cameraSource = CameraTypeSource.FLIGHT_COMPUTER,
         imuOrientSetting = p.imuOrientSetting, imuRateHz = p.imuRateHz, gnssLogSetting = p.gnssLogSetting,
         antennaOffset = p.antennaOffset, antennaOffsetFromFlightComputer = true,
@@ -1813,13 +1844,16 @@ internal fun fullReport(p: RocketProfile): RocketConfig {
             finMinDeg = p.finMinDeg, finMaxDeg = p.finMaxDeg, finAzimuths = servoAzimuths,
             finReverseMask = mask(p.finReverse), finRollReverseMask = mask(p.finRollReverse),
         ),
-        guidanceExtras = RocketGuidanceExtras(
+        flightStabilizationExtras = RocketFlightStabilizationExtras(
             navGain = p.pnNavGain, maxAccel = p.pnMaxAccel, accelToFin = p.pnAccelToFin, maxFinDeg = p.pnMaxFinDeg,
             minSpeed = p.pnMinSpeed, coastDelayMs = p.pnCoastDelayMs, targetMode = p.pnTargetMode,
             targetE = p.pnTargetE, targetN = p.pnTargetN, targetAltM = p.pnTargetAltM,
-            kpPos = p.pnKpPos, kdVel = p.pnKdVel, guidanceLaw = p.pnGuidanceLaw, enabled = p.guidanceEnabled,
+            kpPos = p.pnKpPos, kdVel = p.pnKdVel,
+            flightStabilizationLaw = p.pnFlightStabilizationLaw, enabled = p.flightStabilizationEnabled,
         ),
-        guidanceTilt = GuidanceTilt(boostDeg = p.pnTiltLimitBoostDeg, coastDeg = p.pnTiltLimitCoastDeg),
+        flightStabilizationTilt = FlightStabilizationTilt(
+            boostDeg = p.pnTiltLimitBoostDeg, coastDeg = p.pnTiltLimitCoastDeg,
+        ),
         rollWaypoints = p.rollWaypoints.map { ReportedRollWaypoint(timeS = it.timeSeconds, angleDeg = it.angleDeg) },
         pyroSource = PyroConfigSource.FLIGHT_COMPUTER, pyroStoredOnFlightComputer = true,
         pyroLimitsSource = PyroConfigSource.FLIGHT_COMPUTER,
@@ -2105,7 +2139,7 @@ class RocketSyncTest {
         for (g in listOf(ConfigGroup.IMU_ORIENT, ConfigGroup.CAMERA, ConfigGroup.SERVO)) {
             assertFalse(g in read, "$read")
         }
-        assertTrue(ConfigGroup.GUIDANCE in read, "$read")
+        assertTrue(ConfigGroup.FLIGHT_STABILIZATION in read, "$read")
     }
 
     /** A live edit is a group sent on this connection too: the late orientation report does not undo it. */

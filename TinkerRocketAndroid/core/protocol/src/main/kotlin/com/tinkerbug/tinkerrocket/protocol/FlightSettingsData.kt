@@ -19,7 +19,7 @@ public data class RollWaypointRaw(
  *  - v2 @ 188: board→rocket orientation      (version >= 2 && size >= 200)
  *  - v3 @ 200: fin-angle calibration (#267)  (version >= 3 && size >= 208)
  *  - v5 @ 208: IMU logging rate              (version >= 5 && size >= 210)
- *  - v6 @ 210: flown guidance target (#435)  (version >= 6 && size >= 219)
+ *  - v6 @ 210: flown flight stabilization target (#435)  (version >= 6 && size >= 219)
  *  - v7 @ 219: GNSS OTP clock state (#837 item 6)  (version >= 7 && size >= 220)
  *  - v8 @ 220: roll-control speed gate              (version >= 8 && size >= 222)
  *  - v9 @ 222: board revision code (#413)           (version >= 9 && size >= 223)
@@ -81,7 +81,7 @@ public data class FlightSettingsData(
     /** v5+ @ 208: IMU logging rate (ISM6HG256 ODR, Hz) that actually flew. */
     val ism6UpdateRateHz: Int?,  // u16
 
-    // v6+ (#435) @ 210: the horizontal guidance aim point that actually
+    // v6+ (#435) @ 210: the horizontal flight stabilization aim point that actually
     // FLEW — pad-relative ENU meters, re-converted from the frozen GNSS
     // reference at launch.  guidTgtSrc is the GUID_TGT_* code: 0
     // none/overhead, 1 cmd-28 geodetic (Drift-Cast), 2 cmd-65 profile E/N.
@@ -93,7 +93,7 @@ public data class FlightSettingsData(
     val gnssOtpState: Int? = null,
     /**
      * v8+: the roll-control speed gate that flew, in m/s.  The vehicle had to
-     * reach this airspeed before roll control and guidance engaged, on top of
+     * reach this airspeed before roll control and flight stabilization engaged, on top of
      * [rollDelayMs].  Null on pre-v8 logs — those flights had no speed gate,
      * so null and 0 mean the same thing here.  Stored on the wire as deci-m/s.
      */
@@ -125,7 +125,7 @@ public data class FlightSettingsData(
 
     public val useAngleControl: Boolean get() = flags and (1 shl F_USE_ANGLE_CONTROL) != 0
     public val gainScheduleEnabled: Boolean get() = flags and (1 shl F_GAIN_SCHEDULE) != 0
-    public val guidanceEnabled: Boolean get() = flags and (1 shl F_GUIDANCE) != 0
+    public val flightStabilizationEnabled: Boolean get() = flags and (1 shl F_FLIGHT_STABILIZATION) != 0
 
     /**
      * The flight ran the dynamic logging rate: `ism6UpdateRateHz` is the
@@ -143,7 +143,7 @@ public data class FlightSettingsData(
         // flags bit positions (match FlightSettingsData::F_* in firmware)
         public const val F_USE_ANGLE_CONTROL: Int = 0
         public const val F_GAIN_SCHEDULE: Int = 1
-        public const val F_GUIDANCE: Int = 2
+        public const val F_FLIGHT_STABILIZATION: Int = 2
         public const val F_SERVO_ENABLED: Int = 3
         public const val F_FW_DIRTY: Int = 4
         // bit 5 was piezo sounds — retired, never set by current firmware; do not reuse.
@@ -252,7 +252,7 @@ public data class FlightSettingsData(
                 ism6UpdateRateHz = LeBuffer(payload, 208).u16()
             }
 
-            // v6 flown-guidance-target tail at fixed offset 210 (#435).
+            // v6 flown-flight-stabilization-target tail at fixed offset 210 (#435).
             var guidTgtEM: Float? = null
             var guidTgtNM: Float? = null
             var guidTgtSrc: Int? = null

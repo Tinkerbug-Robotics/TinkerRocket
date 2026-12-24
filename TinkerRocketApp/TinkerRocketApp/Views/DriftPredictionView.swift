@@ -5,8 +5,8 @@
 //  Drift Prediction: where a rocket lands when it flies at a given day and
 //  time, from the forecast winds at the pad (the original DriftCast's job).
 //  Its inputs are the rocket's recovery fields, and edits save to the rocket.
-//  Reverse Drift Cast (an aim point for a landing target) is the guidance
-//  tool and lives in a rocket's Guidance settings.
+//  Reverse Drift Cast (an aim point for a landing target) is the flight stabilization
+//  tool and lives in a rocket's Flight stabilization settings.
 //  Design: docs/plans/rockets-and-devices.md ("Drift Prediction").
 //
 
@@ -138,7 +138,7 @@ struct DriftPredictionView: View {
                     landingCoord: result.map {
                         CLLocationCoordinate2D(latitude: $0.landingLat, longitude: $0.landingLon)
                     },
-                    guidanceCoord: nil,
+                    flightStabilizationCoord: nil,
                     descentTrack: result?.track.map {
                         CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
                     } ?? [],

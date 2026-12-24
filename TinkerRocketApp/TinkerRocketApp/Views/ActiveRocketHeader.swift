@@ -53,12 +53,12 @@ struct ActiveRocketHeader: View {
                 Text(keyline(settings))
                     .font(.caption).foregroundColor(.secondary)
                 // The keyline is the rocket's settings; this is the flight
-                // computer's own word on guidance, when the two disagree or it
-                // has not given one (GuidanceStateCheck).
-                // Guidance flies the fins: no line for a board without them,
+                // computer's own word on flight stabilization, when the two disagree or it
+                // has not given one (FlightStabilizationStateCheck).
+                // Flight stabilization flies the fins: no line for a board without them,
                 // nor before the rocket has the setting.
-                if device.features.finControl, settings.owned.contains(.guidance) {
-                    GuidanceStateLine(check: GuidanceStateCheck.evaluate(
+                if device.features.finControl, settings.owned.contains(.flightStabilization) {
+                    FlightStabilizationStateLine(check: FlightStabilizationStateCheck.evaluate(
                         profile: settings, config: device.rocketConfig,
                         isConnected: device.isConnected,
                         isBaseStation: false))
@@ -82,7 +82,7 @@ struct ActiveRocketHeader: View {
         // a default that nobody set.
         let features = device.features
         var parts: [String] = []
-        if features.finControl, p.owned.isSuperset(of: [.guidance, .rollControl]) {
+        if features.finControl, p.owned.isSuperset(of: [.flightStabilization, .rollControl]) {
             parts.append(p.controlModeLabel)
         }
         if features.camera, p.owned.contains(.camera) {
@@ -111,12 +111,12 @@ extension RocketProfileStore {
     }
 }
 
-/// One line saying whether the flight computer holds the guidance setting the
+/// One line saying whether the flight computer holds the flight stabilization setting the
 /// rocket's settings show: red when it will fly something else, orange when
-/// nothing from it confirms that guidance is on, nothing otherwise.  Shared by
+/// nothing from it confirms that flight stabilization is on, nothing otherwise.  Shared by
 /// this header and Settings' Control Mode section.
-struct GuidanceStateLine: View {
-    let check: GuidanceStateCheck
+struct FlightStabilizationStateLine: View {
+    let check: FlightStabilizationStateCheck
 
     var body: some View {
         if let line = check.message {

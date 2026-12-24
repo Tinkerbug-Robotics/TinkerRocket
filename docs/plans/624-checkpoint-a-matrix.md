@@ -96,7 +96,7 @@ re-run needlessly.
       517 — the OC's NimBLE preferred-MTU cap wins over Android's 517 request
       (`dumpsys bluetooth_manager`: `mtu: 512` on the OC's GATT client row); write payload
       ceiling 509 B. Exercised via the Settings self-apply path on the live link: add/remove a
-      roll waypoint (cmd 26, 76 B, twice) and guidance-enable on/off (cmd 65, 45 B, twice).
+      roll waypoint (cmd 26, 76 B, twice) and flight-stabilization-enable on/off (cmd 65, 45 B, twice).
       All four frames are `withResponse = true` writes and all ATT-acked — a failed
       `writeCommand` forces the sync badge to `Failed`, and it stayed `synced` throughout,
       with zero GATT errors in logcat. NimBLE runs the characteristic access callback *before*

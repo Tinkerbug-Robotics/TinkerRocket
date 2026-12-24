@@ -326,7 +326,7 @@ int RawMeasBuilder::satSlotLite(const gps_eph_t& e, int sys, int prn, double t_s
 void RawMeasBuilder::zenithLite()
 {
     const double h = hgt_;
-    lite_trop_ok_ = cfg_.troposphere && !(h < -100.0 || h > 4e4);
+    lite_trop_ok_ = cfg_.troposphere && !(h < TROPO_MIN_HEIGHT_M || h > 4e4);
     if (lite_trop_ok_)
     {
         const double hh = h < 0.0 ? 0.0 : h;

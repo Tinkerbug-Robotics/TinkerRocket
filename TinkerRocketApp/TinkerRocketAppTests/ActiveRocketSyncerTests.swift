@@ -43,7 +43,7 @@ final class ActiveRocketSyncerTests: XCTestCase {
         c.kpAngle = p.kpAngle
         c.integralSepThreshold = p.integralSepThreshold
         c.rollGainsReported = true
-        c.guidanceEnabled = p.guidanceEnabled
+        c.flightStabilizationEnabled = p.flightStabilizationEnabled
         c.cameraType = p.cameraType
         c.cameraSource = .flightComputer   // #1472: current firmware, rail up
         c.imuOrientSetting = p.imuOrientSetting
@@ -184,22 +184,22 @@ final class ActiveRocketSyncerTests: XCTestCase {
                           finReverseMask: 0, finRollReverseMask: 0)
     }
 
-    private func guidanceExtras() -> RocketGuidanceExtras {
+    private func flightStabilizationExtras() -> RocketFlightStabilizationExtras {
         let p = RocketProfile.makeDefault(name: "x")
-        return RocketGuidanceExtras(
+        return RocketFlightStabilizationExtras(
             navGain: p.pnNavGain, maxAccel: p.pnMaxAccel,
             accelToFin: p.pnAccelToFin, maxFinDeg: p.pnMaxFinDeg,
             minSpeed: p.pnMinSpeed, coastDelayMs: p.pnCoastDelayMs,
             targetMode: p.pnTargetMode, targetE: p.pnTargetE, targetN: p.pnTargetN,
             targetAltM: p.pnTargetAltM, kpPos: p.pnKpPos, kdVel: p.pnKdVel,
-            guidanceLaw: p.pnGuidanceLaw, enabled: p.guidanceEnabled)
+            flightStabilizationLaw: p.pnFlightStabilizationLaw, enabled: p.flightStabilizationEnabled)
     }
 
     /// A rocket that reports everything and agrees about all of it.
     private func fullyReportingConfig() -> RocketConfig {
         var c = matchingConfig()
         c.servoExtras = servoExtras()
-        c.guidanceExtras = guidanceExtras()
+        c.flightStabilizationExtras = flightStabilizationExtras()
         c.rollWaypoints = []
         return c
     }
@@ -236,24 +236,24 @@ final class ActiveRocketSyncerTests: XCTestCase {
         XCTAssertEqual(p.finTravelDeg, 120, "travel is the reported span")
     }
 
-    func testGuidanceParametersAreAdopted() {
+    func testFlightStabilizationParametersAreAdopted() {
         var p = RocketProfile.makeDefault(name: "x")
         p.pnNavGain = 9
-        p.pnGuidanceLaw = 1
+        p.pnFlightStabilizationLaw = 1
         let changed = BoardRig.read(&p, from: fullyReportingConfig())
-        XCTAssertEqual(changed, [.guidance])
+        XCTAssertEqual(changed, [.flightStabilization])
         XCTAssertEqual(p.pnNavGain, 5.0)
-        XCTAssertEqual(p.pnGuidanceLaw, 0)
+        XCTAssertEqual(p.pnFlightStabilizationLaw, 0)
     }
 
-    /// config_tilt: adopted under the guidance group, named once even when the
+    /// config_tilt: adopted under the flight stabilization group, named once even when the
     /// rest of the group differs too.
     func testTiltLimitsAreAdoptedWhenReported() {
         var p = RocketProfile.makeDefault(name: "x")
         var cfg = fullyReportingConfig()
-        cfg.guidanceTilt = RocketGuidanceTilt(boostDeg: 25, coastDeg: 32.5)
+        cfg.flightStabilizationTilt = RocketFlightStabilizationTilt(boostDeg: 25, coastDeg: 32.5)
         XCTAssertEqual(BoardRig.read(&p, from: cfg),
-                       [.guidance])
+                       [.flightStabilization])
         XCTAssertEqual(p.pnTiltLimitBoostDeg, 25)
         XCTAssertEqual(p.pnTiltLimitCoastDeg, 32.5)
         XCTAssertEqual(BoardRig.read(&p, from: cfg), [], "idempotent")
@@ -261,7 +261,7 @@ final class ActiveRocketSyncerTests: XCTestCase {
         p.pnNavGain = 9
         p.pnTiltLimitCoastDeg = 20
         XCTAssertEqual(BoardRig.read(&p, from: cfg),
-                       [.guidance])
+                       [.flightStabilization])
         XCTAssertEqual(p.pnNavGain, 5.0)
         XCTAssertEqual(p.pnTiltLimitCoastDeg, 32.5)
     }
@@ -272,10 +272,10 @@ final class ActiveRocketSyncerTests: XCTestCase {
         p.pnTiltLimitBoostDeg = 10
         p.pnTiltLimitCoastDeg = 45
         let cfg = fullyReportingConfig()
-        XCTAssertNil(cfg.guidanceTilt)
+        XCTAssertNil(cfg.flightStabilizationTilt)
         XCTAssertEqual(BoardRig.read(&p, from: cfg), [])
         p.pnNavGain = 9
-        XCTAssertEqual(BoardRig.read(&p, from: cfg), [.guidance], "for another of its values")
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [.flightStabilization], "for another of its values")
         XCTAssertEqual(p.pnNavGain, 5.0)
         XCTAssertEqual(p.pnTiltLimitBoostDeg, 10)
         XCTAssertEqual(p.pnTiltLimitCoastDeg, 45)
@@ -286,7 +286,7 @@ final class ActiveRocketSyncerTests: XCTestCase {
         var p = RocketProfile.makeDefault(name: "x")
         p.pnTiltLimitBoostDeg = 15.01
         var cfg = fullyReportingConfig()
-        cfg.guidanceTilt = RocketGuidanceTilt(boostDeg: 15.0, coastDeg: 20.0)
+        cfg.flightStabilizationTilt = RocketFlightStabilizationTilt(boostDeg: 15.0, coastDeg: 20.0)
         XCTAssertEqual(BoardRig.read(&p, from: cfg), [],
                        "the readback carries one decimal")
     }
@@ -333,7 +333,7 @@ final class ActiveRocketSyncerTests: XCTestCase {
         XCTAssertEqual(p.pnNavGain, 9)
         XCTAssertEqual(cfg.unreportedGroups(on: nil),
                        ["Servo trim 2-4", "Fin travel", "Fin layout",
-                        "Guidance parameters", "Roll profile"])
+                        "Flight stabilization parameters", "Roll profile"])
         XCTAssertEqual(cfg.unreportedGroups(on: .beetle), [])
         XCTAssertEqual(fullyReportingConfig().unreportedGroups(on: nil), [],
                        "a reporting rocket leaves nothing unverifiable")

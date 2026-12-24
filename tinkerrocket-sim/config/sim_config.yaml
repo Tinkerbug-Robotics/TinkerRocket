@@ -55,7 +55,7 @@ aerodynamics:
 # The values are kept here as commented reference because the hardware specs
 # exist nowhere else in the repo. Where each concern is actually configured:
 #
-#   roll/guidance gains, actuator limits, sim timing, sensor rates
+#   roll/flight stabilization gains, actuator limits, sim timing, sensor rates
 #       -> SimConfig, simulation/closed_loop_sim.py
 #   the flight-proven roll tune shipped to firmware config.h
 #       -> scenarios.FLOWN_ROLL_GAINS, simulation/scenarios.py

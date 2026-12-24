@@ -412,7 +412,7 @@ struct DashboardView: View {
                 switch sheet.live(in: fleet) {
                 // Drift Prediction: where a rocket lands, from forecast winds;
                 // no device needed. Reverse Drift Cast (the aim point) is in a
-                // rocket's Guidance settings (docs/plans/rockets-and-devices.md).
+                // rocket's Flight stabilization settings (docs/plans/rockets-and-devices.md).
                 case .driftCast:
                     DriftPredictionView()
                 case .simulator(let device):
@@ -1039,7 +1039,7 @@ struct ConnectedDashboardView: View {
             }
 
             // #557: the FC lost its GNSS module and is flying a baro+IMU-only
-            // degraded path — no absolute position/track, guidance off (recovery
+            // degraded path — no absolute position/track, flight stabilization off (recovery
             // is unaffected).  Shown on the pad too, so the operator sees it
             // before launching.  Rides sensor_health, so it appears on both the
             // direct-BLE and base-station-relay links.
@@ -1991,7 +1991,7 @@ struct GnssAbsentBannerView: View {
                     .font(.system(size: 20, weight: .bold, design: .monospaced))
             }
             .foregroundColor(.orange)
-            Text("No position, landing prediction or guidance. "
+            Text("No position, landing prediction or flight stabilization. "
                  + "Apogee, deployment and landing detection still work.")
                 .font(.caption)
                 .foregroundColor(.secondary)

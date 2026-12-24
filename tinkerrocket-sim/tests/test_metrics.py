@@ -78,13 +78,13 @@ def test_summarize_roll_columns():
     assert s['rms_angle_error_deg'] >= 0.0
 
 
-def test_summarize_guidance_offsets():
+def test_summarize_flight_stabilization_offsets():
     df = pd.DataFrame({
         'x': [0.0, 3.0, 1.0],
         'y': [0.0, 4.0, 0.0],
-        'guidance_active': [False, True, True],
+        'flight_stabilization_active': [False, True, True],
     })
-    s = m.summarize_guidance(df)
+    s = m.summarize_flight_stabilization(df)
     # guided rows: offsets 5.0 (t1) and 1.0 (t2) -> min 1.0, final 1.0
     assert s['min_horiz_offset_m'] == pytest.approx(1.0)
     assert s['final_horiz_offset_m'] == pytest.approx(1.0)

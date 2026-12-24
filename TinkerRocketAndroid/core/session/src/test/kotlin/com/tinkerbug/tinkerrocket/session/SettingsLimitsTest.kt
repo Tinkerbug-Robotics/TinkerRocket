@@ -61,7 +61,7 @@ class SettingsLimitsTest {
                     ProfileRollWaypoint(timeSeconds = time.jsonPrimitive.float, angleDeg = angle.jsonPrimitive.float)
                 },
             )
-            "guidanceEnabled" -> copy(guidanceEnabled = v!!.boolean)
+            "guidanceEnabled" -> copy(flightStabilizationEnabled = v!!.boolean)
             "pnNavGain" -> copy(pnNavGain = f())
             "pnMaxAccel" -> copy(pnMaxAccel = f())
             "pnAccelToFin" -> copy(pnAccelToFin = f())
@@ -73,7 +73,7 @@ class SettingsLimitsTest {
             "pnTargetN" -> copy(pnTargetN = f())
             "pnKpPos" -> copy(pnKpPos = f())
             "pnKdVel" -> copy(pnKdVel = f())
-            "pnGuidanceLaw" -> copy(pnGuidanceLaw = i())
+            "pnGuidanceLaw" -> copy(pnFlightStabilizationLaw = i())
             "pnTiltLimitBoostDeg" -> copy(pnTiltLimitBoostDeg = f())
             "pnTiltLimitCoastDeg" -> copy(pnTiltLimitCoastDeg = f())
             "antennaOffsetKnown" -> copy(antennaOffsetKnown = v!!.boolean)
@@ -91,7 +91,7 @@ class SettingsLimitsTest {
         val cases = Json.parseToJsonElement(f.readText()).jsonObject["cases"]!!.jsonArray.map { it.jsonObject }
         assertTrue(cases.size >= 142, "the table lost its cases")
         for (c in cases) {
-            val group = ConfigGroup.valueOf(c["group"]!!.jsonPrimitive.content)
+            val group = groupStoredAs(c["group"]!!.jsonPrimitive.content)
             val reason = c["reason"]!!.jsonPrimitive.contentOrNull
             val settings = c["set"]!!.jsonObject.entries.fold(factory) { p, (field, value) -> p.with(field, value) }
             assertEquals(reason, SettingsLimits.refusal(group, settings), "$c")
@@ -136,19 +136,19 @@ class SettingsLimitsTest {
                 "each Angle must be within 720° either way", ConfigGroup.ROLL_PROFILE,
                 factory.copy(rollWaypoints = listOf(ProfileRollWaypoint(timeSeconds = 0f, angleDeg = v))),
             )
-            refused("Nav Gain must be above 0, up to 20", ConfigGroup.GUIDANCE, factory.copy(pnNavGain = v))
-            refused("Max Accel must be above 0, up to 200 m/s²", ConfigGroup.GUIDANCE, factory.copy(pnMaxAccel = v))
-            refused("Accel→Fin must be above 0, up to 100", ConfigGroup.GUIDANCE, factory.copy(pnAccelToFin = v))
-            refused("Max Fin must be above 0, up to 60°", ConfigGroup.GUIDANCE, factory.copy(pnMaxFinDeg = v))
-            refused("Min Speed must be 0 to 200 m/s", ConfigGroup.GUIDANCE, factory.copy(pnMinSpeed = v))
-            refused("Pos Gain must be above 0, up to 10", ConfigGroup.GUIDANCE, factory.copy(pnKpPos = v))
-            refused("Vel Gain must be above 0, up to 10", ConfigGroup.GUIDANCE, factory.copy(pnKdVel = v))
-            refused("Target Altitude must be above 0", ConfigGroup.GUIDANCE, factory.copy(pnTargetAltM = v))
+            refused("Nav Gain must be above 0, up to 20", ConfigGroup.FLIGHT_STABILIZATION, factory.copy(pnNavGain = v))
+            refused("Max Accel must be above 0, up to 200 m/s²", ConfigGroup.FLIGHT_STABILIZATION, factory.copy(pnMaxAccel = v))
+            refused("Accel→Fin must be above 0, up to 100", ConfigGroup.FLIGHT_STABILIZATION, factory.copy(pnAccelToFin = v))
+            refused("Max Fin must be above 0, up to 60°", ConfigGroup.FLIGHT_STABILIZATION, factory.copy(pnMaxFinDeg = v))
+            refused("Min Speed must be 0 to 200 m/s", ConfigGroup.FLIGHT_STABILIZATION, factory.copy(pnMinSpeed = v))
+            refused("Pos Gain must be above 0, up to 10", ConfigGroup.FLIGHT_STABILIZATION, factory.copy(pnKpPos = v))
+            refused("Vel Gain must be above 0, up to 10", ConfigGroup.FLIGHT_STABILIZATION, factory.copy(pnKdVel = v))
+            refused("Target Altitude must be above 0", ConfigGroup.FLIGHT_STABILIZATION, factory.copy(pnTargetAltM = v))
             refused(
-                tilt, ConfigGroup.GUIDANCE,
+                tilt, ConfigGroup.FLIGHT_STABILIZATION,
                 factory.copy(pnTiltLimitBoostDeg = v), factory.copy(pnTiltLimitCoastDeg = v),
             )
-            refused(aim, ConfigGroup.GUIDANCE, point.copy(pnTargetE = v), point.copy(pnTargetN = v))
+            refused(aim, ConfigGroup.FLIGHT_STABILIZATION, point.copy(pnTargetE = v), point.copy(pnTargetN = v))
         }
     }
 
@@ -184,7 +184,8 @@ class SettingsLimitsTest {
         fun groups(asked: Set<ConfigGroup>) = SettingsLimits.notSent(asked, refused).map { it.group }
         val all = ConfigGroup.entries.toSet()
         assertEquals(
-            listOf(ConfigGroup.PYRO, ConfigGroup.SERVO, ConfigGroup.GUIDANCE, ConfigGroup.ANTENNA_OFFSET), groups(all),
+            listOf(ConfigGroup.PYRO, ConfigGroup.SERVO, ConfigGroup.FLIGHT_STABILIZATION, ConfigGroup.ANTENNA_OFFSET),
+            groups(all),
         )
         // However the groups asked about are put together.
         assertEquals(

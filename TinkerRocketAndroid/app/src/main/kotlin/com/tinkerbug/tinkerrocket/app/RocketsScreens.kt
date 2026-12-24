@@ -109,7 +109,7 @@ fun RocketsNavigator(
     val known by container.knownDevices.devices.collectAsState()
     val links = rememberBoardLinks(container.fleet)
 
-    // The Reverse Drift Cast, from a rocket's Guidance settings: seeded from
+    // The Reverse Drift Cast, from a rocket's Flight stabilization settings: seeded from
     // that rocket, and reachable offline.
     reverseCastFor?.let { id ->
         DriftCastScreen(container = container, onBack = { reverseCastFor = null }, rocketId = id)

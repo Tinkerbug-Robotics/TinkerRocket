@@ -30,7 +30,7 @@ image, and fine for the update to take a few minutes longer.
   `08-ota-firmware-update.md` §7). The OC refuses to start it while the FC rail
   is off (#1161, `out_computer/main/main.cpp`, "OTA_BEGIN REFUSED").
 - **The order matters, and only people who read a README know it.**
-  - The OC goes first on an upgrade. A new FC refuses the pyro and guidance
+  - The OC goes first on an upgrade. A new FC refuses the pyro and flight stabilization
     settings an old OC sends. The OC is built to tolerate an older FC behind it
     (its `CONFIG_REPORT_MSG` parser accepts every older report version, because
     "an OC updated ahead of its FC is the normal OTA order").

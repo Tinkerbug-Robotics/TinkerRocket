@@ -113,20 +113,30 @@ public class ActiveRocketSyncer(
 
     /**
      * One editable settings group = the command that carries it, and what a
-     * rocket owns and a board is owed ([ConfigGroups]).  The names are stored.
+     * rocket owns and a board is owed ([ConfigGroups]).
      * Enum order IS the send order — keep it stable.
      */
-    public enum class ConfigGroup {
+    public enum class ConfigGroup(storedAs: String? = null) {
         SERVO, PID, SERVO_ENABLE, GAIN_SCHEDULE, ROLL_CONTROL, ROLL_PROFILE,
         // #1095: orientation and logging rate are separate frames and separate
         // controls: as one group, changing the mounting orientation also
         // re-sent the IMU rate (and vice versa).
-        GUIDANCE, FIN_LAYOUT, CAMERA, IMU_ORIENT, IMU_RATE,
+        FLIGHT_STABILIZATION("GUIDANCE"), FIN_LAYOUT, CAMERA, IMU_ORIENT, IMU_RATE,
         // cmd 79, after the rate as on iOS: it moves the rate's limit.
         GNSS_LOG,
         // cmd 81, after the GNSS log as on iOS.
         ANTENNA_OFFSET,
         PYRO,
+        ;
+
+        /**
+         * The name a rocket's settings and a board's record store this group
+         * under, the same on iOS.  The constant's own name, except flight
+         * stabilization: it keeps "GUIDANCE", the name it was first stored
+         * under, so a build from either side of the rename reads the other's
+         * files.
+         */
+        public val storedName: String = storedAs ?: name
     }
 
     /** What the app knows of a calibration the board's record lacks. */

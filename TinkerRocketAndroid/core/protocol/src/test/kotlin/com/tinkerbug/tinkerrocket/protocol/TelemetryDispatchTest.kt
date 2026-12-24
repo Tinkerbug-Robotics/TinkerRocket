@@ -135,7 +135,7 @@ class TelemetryDispatchTest {
         assertEquals(45.0f, cfg.rateCapDps)
         assertEquals(1.5f, cfg.kpAngle)
         assertEquals(30.0f, cfg.integralSepThreshold)
-        assertTrue(cfg.guidanceEnabled)
+        assertTrue(cfg.flightStabilizationEnabled)
         assertEquals(1, cfg.cameraType)
         assertEquals(1920, cfg.imuRateHz)
         assertEquals(915.5f, cfg.loraFreqMHz)
@@ -526,14 +526,14 @@ class TelemetryDispatchTest {
         assertNull(cfg.cameraSource)
     }
 
-    // ── guidance tilt limits (config_tilt) ────────────────────────────────
+    // ── flight stabilization tilt limits (config_tilt) ────────────────────────────────
 
     @Test
     fun `config_tilt carries both tilt limits`() {
         val msg = assertIs<TelemetryCharMessage.ConfigTilt>(
             TelemetryDispatch.parse("""{"type":"config_tilt","gtlb":15.0,"gtlc":20.0}"""),
         )
-        assertEquals(GuidanceTilt(boostDeg = 15f, coastDeg = 20f), msg.tilt)
+        assertEquals(FlightStabilizationTilt(boostDeg = 15f, coastDeg = 20f), msg.tilt)
     }
 
     @Test
@@ -556,14 +556,14 @@ class TelemetryDispatchTest {
         )
         assertEquals(3f, msg.extras?.navGain)
         // A rocket that sent only config_guid has no tilt to report.
-        assertNull(RocketConfig(guidanceExtras = msg.extras).guidanceTilt)
+        assertNull(RocketConfig(flightStabilizationExtras = msg.extras).flightStabilizationTilt)
     }
 
     @Test
     fun `a config rebuild keeps the reported tilt`() {
-        val before = RocketConfig(guidanceTilt = GuidanceTilt(25f, 32.5f))
+        val before = RocketConfig(flightStabilizationTilt = FlightStabilizationTilt(25f, 32.5f))
         val after = config("""{"type":"config","shz":333}""", previous = before)
-        assertEquals(GuidanceTilt(25f, 32.5f), after.guidanceTilt)
+        assertEquals(FlightStabilizationTilt(25f, 32.5f), after.flightStabilizationTilt)
     }
 
     // ── ascent channels' tilt lockouts (config_pyro "p<n>t") ─────────────

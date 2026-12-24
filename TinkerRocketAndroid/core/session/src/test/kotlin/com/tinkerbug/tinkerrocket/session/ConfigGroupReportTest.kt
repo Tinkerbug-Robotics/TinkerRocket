@@ -48,7 +48,7 @@ class ConfigGroupReportTest {
     @Test
     fun whatIsMissing_orNotTheFlightComputersOwn_isNotVouchedFor() {
         val servo = assertNotNull(full.servoExtras)
-        val guidance = assertNotNull(full.guidanceExtras)
+        val flightStabilization = assertNotNull(full.flightStabilizationExtras)
         for ((what, missing) in mapOf(
             "the main config" to (link(main = false) to setOf(ConfigGroup.SERVO, ConfigGroup.PID, ConfigGroup.ROLL_CONTROL)),
             "the servo report" to
@@ -63,9 +63,11 @@ class ConfigGroupReportTest {
             "roll gains, not \"firmware default\"" to
                 (link(full.copy(rollGainsReported = false)) to setOf(ConfigGroup.ROLL_CONTROL)),
             "the waypoint list" to (link(full.copy(rollWaypoints = null)) to setOf(ConfigGroup.ROLL_PROFILE)),
-            "the guidance report" to (link(full.copy(guidanceExtras = null)) to setOf(ConfigGroup.GUIDANCE)),
-            "its own guidance on/off" to
-                (link(full.copy(guidanceExtras = guidance.copy(enabled = null))) to setOf(ConfigGroup.GUIDANCE)),
+            "the flight stabilization report" to
+                (link(full.copy(flightStabilizationExtras = null)) to setOf(ConfigGroup.FLIGHT_STABILIZATION)),
+            "its own flight stabilization on/off" to
+                (link(full.copy(flightStabilizationExtras = flightStabilization.copy(enabled = null))) to
+                    setOf(ConfigGroup.FLIGHT_STABILIZATION)),
             "its own camera type, not the out computer's" to
                 (link(full.copy(cameraSource = CameraTypeSource.OUT_COMPUTER_CACHE)) to setOf(ConfigGroup.CAMERA)),
             "a camera type with a source" to
@@ -139,7 +141,7 @@ class ConfigGroupReportTest {
         servoBias2 = 12, servoBias3 = 13, servoBias4 = 14, finTravelDeg = 90f,
         useAngleControl = true, rollDelayMs = 700, rollMinSpeedMps = 21f,
         rateCapDps = 99f, kpAngle = 3f, integralSepThreshold = 150f,
-        guidanceEnabled = true, pnNavGain = 9f, pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f,
+        flightStabilizationEnabled = true, pnNavGain = 9f, pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f,
     )
 
     /** [group] of [own] with what [link] reports over it. */
@@ -169,18 +171,24 @@ class ConfigGroupReportTest {
     }
 
     @Test
-    fun ofAGuidanceReportWithoutTheOnOff_orTheTiltLimits_theRocketKeepsItsOwn() {
-        val guidance = assertNotNull(full.guidanceExtras)
-        val board = factory.copy(guidanceEnabled = true)
+    fun ofAFlightStabilizationReportWithoutTheOnOff_orTheTiltLimits_theRocketKeepsItsOwn() {
+        val flightStabilization = assertNotNull(full.flightStabilizationExtras)
+        val board = factory.copy(flightStabilizationEnabled = true)
         assertEquals(
             own.copy(pnNavGain = board.pnNavGain, pnTiltLimitBoostDeg = 15f, pnTiltLimitCoastDeg = 20f),
-            reported(ConfigGroup.GUIDANCE, link(full.copy(guidanceExtras = guidance.copy(enabled = null)))),
+            reported(
+                ConfigGroup.FLIGHT_STABILIZATION,
+                link(full.copy(flightStabilizationExtras = flightStabilization.copy(enabled = null))),
+            ),
         )
         assertEquals(
-            own.copy(guidanceEnabled = false, pnNavGain = board.pnNavGain),
-            reported(ConfigGroup.GUIDANCE, link(full.copy(guidanceTilt = null))),
+            own.copy(flightStabilizationEnabled = false, pnNavGain = board.pnNavGain),
+            reported(ConfigGroup.FLIGHT_STABILIZATION, link(full.copy(flightStabilizationTilt = null))),
         )
-        assertTrue(link(full.copy(guidanceTilt = null)).vouches(ConfigGroup.GUIDANCE), "firmware without the limits")
+        assertTrue(
+            link(full.copy(flightStabilizationTilt = null)).vouches(ConfigGroup.FLIGHT_STABILIZATION),
+            "firmware without the limits",
+        )
     }
 
     // ── What the app cannot check ────────────────────────────────────────
@@ -190,11 +198,16 @@ class ConfigGroupReportTest {
         val servo = listOf("Servo trim 2-4", "Fin travel", "Fin layout")
         assertEquals(emptyList(), full.unreportedGroups(family = null))
         assertEquals(servo, full.copy(servoExtras = null).unreportedGroups(null))
-        assertEquals(listOf("Guidance parameters"), full.copy(guidanceExtras = null).unreportedGroups(null))
-        assertEquals(listOf("Roll profile"), full.copy(rollWaypoints = null).unreportedGroups(null))
-        assertEquals(emptyList(), full.copy(guidanceTilt = null).unreportedGroups(null), "older firmware has none")
         assertEquals(
-            servo + listOf("Guidance parameters", "Roll profile"),
+            listOf("Flight stabilization parameters"),
+            full.copy(flightStabilizationExtras = null).unreportedGroups(null),
+        )
+        assertEquals(listOf("Roll profile"), full.copy(rollWaypoints = null).unreportedGroups(null))
+        assertEquals(
+            emptyList(), full.copy(flightStabilizationTilt = null).unreportedGroups(null), "older firmware has none",
+        )
+        assertEquals(
+            servo + listOf("Flight stabilization parameters", "Roll profile"),
             RocketConfig(cameraSource = null).unreportedGroups(BoardFamily.MANTIS),
         )
     }

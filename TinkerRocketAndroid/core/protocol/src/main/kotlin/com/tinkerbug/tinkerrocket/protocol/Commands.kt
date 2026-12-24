@@ -234,7 +234,7 @@ public object Commands {
      * [kp_angle f32][integral_sep_threshold f32][roll_min_speed_mps f32]`.
      *
      * [rollMinSpeedMps] is the control-authority speed gate: roll control and
-     * guidance wait for that airspeed as well as [rollDelayMs].  0 turns the
+     * flight stabilization wait for that airspeed as well as [rollDelayMs].  0 turns the
      * gate off.  A rocket running firmware older than the gate reads only the
      * first 16 bytes and ignores the tail.
      */
@@ -252,24 +252,24 @@ public object Commands {
         f32(rollMinSpeedMps)
     }
 
-    // -------------------------------------------------------------- guidance
+    // -------------------------------------------------------------- flight stabilization
 
     /**
-     * cmd 28 — GuidancePointData, 20 B: `[lat f64][lon f64][alt_m f32]`
+     * cmd 28 — FlightStabilizationPointData, 20 B: `[lat f64][lon f64][alt_m f32]`
      * geodetic Drift-Cast aim point (#435).  Same payload rides inside the BS
      * relay (see [relayToRocket]); a relayed point can never be confirmed —
      * the guid_target echo only rides the direct OC link.
      */
-    public fun guidancePoint(latDeg: Double, lonDeg: Double, altitudeM: Float): ByteArray =
-        frame(BleCommandId.GUIDANCE_POINT) { f64(latDeg); f64(lonDeg); f32(altitudeM) }
+    public fun flightStabilizationPoint(latDeg: Double, lonDeg: Double, altitudeM: Float): ByteArray =
+        frame(BleCommandId.FLIGHT_STABILIZATION_POINT) { f64(latDeg); f64(lonDeg); f32(altitudeM) }
 
     /**
-     * cmd 65 — GuidanceConfigFrame, 53 B.  v1 floats LE in struct order, then
+     * cmd 65 — FlightStabilizationConfigFrame, 53 B.  v1 floats LE in struct order, then
      * `coast_delay u16`, `enable u8`, `target_mode u8`; #534 appended
-     * `kp_pos f32`, `kd_vel f32`, `guidance_law u8` at offsets 36/40/44
-     * (GuidanceConfigData, 45 B); v3 appends the tilt limits
+     * `kp_pos f32`, `kd_vel f32`, `flight_stabilization_law u8` at offsets 36/40/44
+     * (FlightStabilizationConfigData, 45 B); v3 appends the tilt limits
      * `tilt_limit_boost_deg f32`, `tilt_limit_coast_deg f32` at 45/49
-     * (GuidanceTiltLimitData).  THE FIRST 36 BYTES ARE FROZEN — the FC parses
+     * (FlightStabilizationTiltLimitData).  THE FIRST 36 BYTES ARE FROZEN — the FC parses
      * by offset; append only, never insert.  Both laws' parameters are always
      * sent, regardless of which law is selected.  The FC takes each tilt limit
      * in (0, 60] deg and keeps its previous one otherwise.  Firmware that
@@ -277,7 +277,7 @@ public object Commands {
      * limits (its OC relays only those); a newer OC in front of an older FC
      * gets the frame refused and logged, so update both boards.
      */
-    public fun guidanceConfig(
+    public fun flightStabilizationConfig(
         enabled: Boolean,
         navGain: Float,
         maxAccel: Float,
@@ -291,10 +291,10 @@ public object Commands {
         targetAlt: Float,
         kpPos: Float,
         kdVel: Float,
-        guidanceLaw: Int,
+        flightStabilizationLaw: Int,
         tiltLimitBoostDeg: Float,
         tiltLimitCoastDeg: Float,
-    ): ByteArray = frame(BleCommandId.GUIDANCE_CONFIG) {
+    ): ByteArray = frame(BleCommandId.FLIGHT_STABILIZATION_CONFIG) {
         f32(navGain); f32(maxAccel); f32(accelToFin); f32(maxFinDeg); f32(minSpeed)
         f32(targetE); f32(targetN); f32(targetAlt)
         u16(coastDelayMs)
@@ -302,7 +302,7 @@ public object Commands {
         u8(targetMode)
         // --- appended #534 (offsets 36/40/44) ---
         f32(kpPos); f32(kdVel)
-        u8(guidanceLaw)
+        u8(flightStabilizationLaw)
         // --- appended v3: tilt limits (offsets 45/49) ---
         f32(tiltLimitBoostDeg); f32(tiltLimitCoastDeg)
     }
@@ -540,7 +540,7 @@ public object Commands {
      * bs_uplink_queue::kMaxPayload, mirroring iOS `innerPayload.prefix(33)` —
      * but the OC's uplink RX buffer further caps DELIVERED payloads at 26 B,
      * so keep inner payloads ≤ 26 (documented in BleCommandId; the 20-B
-     * cmd-28 guidance point is the largest relayed payload in practice).
+     * cmd-28 flight stabilization point is the largest relayed payload in practice).
      */
     public fun relayToRocket(targetRid: Int, innerFrame: ByteArray): ByteArray {
         require(innerFrame.isNotEmpty()) { "inner frame must have at least the cmd byte" }

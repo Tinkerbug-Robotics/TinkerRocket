@@ -8,7 +8,7 @@
 //     roll_rate_pid_standalone -> TR_ControlMixer::mixToFins(roll,0,0,..)
 //                              -> TR_ServoControl::setServoAngles()
 //
-//   FLIGHT (main.cpp, roll-only branch: powered flight / guidance off)
+//   FLIGHT (main.cpp, roll-only branch: powered flight / flight stabilization off)
 //     TR_ServoControl's internal PID -> its own roll-only drive
 //
 // They diverged: "Reverse roll" (FinConfigData::roll_reverse_mask) reached the

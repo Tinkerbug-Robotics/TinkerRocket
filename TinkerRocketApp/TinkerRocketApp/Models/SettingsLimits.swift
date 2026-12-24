@@ -28,7 +28,7 @@ enum SettingsLimits {
         case .pid: return pid(settings)
         case .rollControl: return rollControl(settings)
         case .rollProfile: return rollProfile(settings.rollWaypoints)
-        case .guidance: return guidance(settings)
+        case .flightStabilization: return flightStabilization(settings)
         case .antennaOffset:
             return settings.antennaOffset.isSendable ? nil : "Board X, Y and Z must be within 2000 mm either way"
         case .servoEnable, .gainSchedule, .finLayout, .camera, .imuOrient, .imuRate, .gnssLog, .pyro:
@@ -120,7 +120,7 @@ enum SettingsLimits {
         return nil
     }
 
-    private static func guidance(_ s: RocketProfile) -> String? {
+    private static func flightStabilization(_ s: RocketProfile) -> String? {
         if !isAboveZero(s.pnNavGain, upTo: 20) { return "Nav Gain must be above 0, up to 20" }
         if !isAboveZero(s.pnMaxAccel, upTo: 200) { return "Max Accel must be above 0, up to 200 m/s²" }
         if !isAboveZero(s.pnAccelToFin, upTo: 100) { return "Accel→Fin must be above 0, up to 100" }
@@ -131,8 +131,8 @@ enum SettingsLimits {
         if !isAboveZero(s.pnTargetAltM, upTo: .greatestFiniteMagnitude) {
             return "Target Altitude must be above 0"
         }
-        if s.pnGuidanceLaw > 1 || s.pnTargetMode > 1 {
-            return "its guidance law or target is not one the rocket knows"
+        if s.pnFlightStabilizationLaw > 1 || s.pnTargetMode > 1 {
+            return "its flight stabilization law or target is not one the rocket knows"
         }
         if ![s.pnTiltLimitBoostDeg, s.pnTiltLimitCoastDeg].allSatisfy({ isAboveZero($0, upTo: 60) }) {
             return "the tilt limits must be above 0, up to 60°"

@@ -5,7 +5,7 @@ Supports both forward (apogee → ground, drift downwind) and
 reverse (ground → apogee, walk upwind) directions.
 
 The reverse simulation starts at the desired landing point and traces
-upwind through each altitude layer to find the apogee guidance point.
+upwind through each altitude layer to find the apogee flight stabilization point.
 """
 
 from dataclasses import dataclass
@@ -54,7 +54,7 @@ def simulate_descent(
     Returns:
         List of TrackPoints from start to end.
         - forward: first point is apogee, last is ground.
-        - reverse: first point is ground (landing), last is apogee (guidance point).
+        - reverse: first point is ground (landing), last is apogee (flight stabilization point).
     """
     if direction not in ("forward", "reverse"):
         raise ValueError(f"direction must be 'forward' or 'reverse', got '{direction}'")

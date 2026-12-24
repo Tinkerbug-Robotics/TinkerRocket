@@ -83,7 +83,7 @@ public data class AppFeatures(val edition: AppEdition, val board: BoardFamily?) 
     /**
      * The fin servos and everything that only reaches the fins through them:
      * servo control, PID gains, servo calibration, control mode, roll
-     * control, roll profile, guidance, fin layout, Servo Test and Ground
+     * control, roll profile, flight stabilization, fin layout, Servo Test and Ground
      * Test (and Drift Cast's send, which iOS has and Android has not ported).
      * The Beetle has no servo outputs.
      */

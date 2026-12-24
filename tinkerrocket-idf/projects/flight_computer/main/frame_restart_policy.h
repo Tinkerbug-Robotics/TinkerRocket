@@ -13,7 +13,7 @@
 // the rocket armed, the last still window just before ignition:
 //   - if launch detection came before that fix, or the fix already reported
 //     the boost's speed, the rocket flew with no navigation filter: no raw
-//     filter feed, no barometer fusion, no transonic lockout, guidance off;
+//     filter feed, no barometer fusion, no transonic lockout, flight stabilization off;
 //   - on the raw-filter images, a start on the pad reached the raw filter only
 //     through its next seed, sent at most once a second (main.cpp
 //     raw_shadow_seed_ms), and only a seed flagged on the pad restarts it. A

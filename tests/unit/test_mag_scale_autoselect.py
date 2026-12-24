@@ -41,7 +41,7 @@ def status_query(fmt_ver, mag_type=None):
         0, 0, 10000, 0, 0, 0,    # b2r identity
         0,                       # iis2mdc rotation
     )
-    p += struct.pack("<ffhBBB", 0, 0, 0, 0, 0, 0)  # v5 guidance-target echo
+    p += struct.pack("<ffhBBB", 0, 0, 0, 0, 0, 0)  # v5 flight-stabilization-target echo
     if mag_type is not None:
         p += bytes([mag_type])
     return frame(0xA0, p)

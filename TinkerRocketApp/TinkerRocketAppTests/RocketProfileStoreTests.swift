@@ -1072,6 +1072,46 @@ final class RocketProfileStoreTests: XCTestCase {
         XCTAssertEqual(second.profiles.count, 1)
     }
 
+    // MARK: - Stored key names
+
+    /// RocketProfile.CodingKeys is written out by hand, and a stored property
+    /// without a case there is never saved.
+    func testEveryStoredProfilePropertyHasAStoredKey() {
+        let storedAs = ["flightStabilizationEnabled": "guidanceEnabled",
+                        "pnFlightStabilizationLaw": "pnGuidanceLaw"]
+        let properties = Mirror(reflecting: RocketProfile.makeDefault(name: "x"))
+            .children.compactMap(\.label)
+        XCTAssertEqual(Set(properties.map { storedAs[$0] ?? $0 }),
+                       Set(RocketProfile.CodingKeys.allCases.map(\.stringValue)))
+        XCTAssertEqual(properties.count, RocketProfile.CodingKeys.allCases.count)
+    }
+
+    /// The two fields renamed from guidance to flight stabilization keep the
+    /// keys they were first saved under: a profile from a build before the
+    /// rename reads as it was saved, and one from this build reads there.
+    func testTheFlightStabilizationFieldsKeepTheirStoredKeys() throws {
+        var p = RocketProfile.makeDefault(name: "x")
+        p.flightStabilizationEnabled = true
+        p.pnFlightStabilizationLaw = 1
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as? [String: Any])
+        XCTAssertEqual(json["guidanceEnabled"] as? Bool, true)
+        XCTAssertEqual(json["pnGuidanceLaw"] as? Int, 1)
+        XCTAssertNil(json["flightStabilizationEnabled"])
+        XCTAssertNil(json["pnFlightStabilizationLaw"])
+
+        let saved = #"{"name":"Old","guidanceEnabled":true,"pnGuidanceLaw":1}"#.data(using: .utf8)!
+        let back = try JSONDecoder().decode(RocketProfile.self, from: saved)
+        XCTAssertTrue(back.flightStabilizationEnabled)
+        XCTAssertEqual(back.pnFlightStabilizationLaw, 1)
+    }
+
+    /// What a rocket owns and a board is owed holds the group under "GUIDANCE".
+    func testTheFlightStabilizationGroupKeepsItsStoredName() {
+        XCTAssertEqual(ConfigGroup.flightStabilization.rawValue, "GUIDANCE")
+        XCTAssertEqual(ConfigGroup.parse(["GUIDANCE"]), [.flightStabilization])
+    }
+
     func testNoMigrationOnFreshInstall() {
         // No legacy keys seeded.
         let store = makeStore()

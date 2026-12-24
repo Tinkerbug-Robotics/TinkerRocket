@@ -232,7 +232,7 @@ final class OlderStoreTests: XCTestCase {
         let refused: [(ConfigGroup, (inout RocketProfile) -> Void)] = [
             (.servo, { $0.servoHz = 30 }), (.pid, { $0.pidMaxCmd = 91 }), (.rollControl, { $0.kpAngle = 101 }),
             (.rollProfile, { $0.rollWaypoints = [RollWaypoint(timeSeconds: 1, angleDeg: 721)] }),
-            (.guidance, { $0.pnMaxFinDeg = 61 }),
+            (.flightStabilization, { $0.pnMaxFinDeg = 61 }),
         ]
         var rockets: [UUID] = []
         for (n, (_, change)) in refused.enumerated() {
