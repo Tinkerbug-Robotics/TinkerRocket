@@ -411,6 +411,7 @@ struct Args
            dv_coast_release_s = -1.0;
     double dv_hdg_unset_deg = -1.0;  // a launch with no magnetometer heading: the heading allowance (a RAW_REPLAY_DVHDG build)
     int dv_deweight = -1, dv_ground = -1;
+    int stuck_sat_guard = -1;        // stuck_sat_guard (px1105r, beetle: the image's 1; a RAW_REPLAY_STUCKSAT build)
     std::string dv_trace;            // offline only: each change check's satellites, their residuals off its fit
                                      //   (no positions)
     // the turning body (RawGnssShadow::Config, a RAW_REPLAY_ROT build; -1: the firmware's, off): the antenna's
@@ -506,6 +507,7 @@ void usage()
                  "  [--dv-lever-m X] [--dv-hold-s X] [--dv-epoch-hold-s X] [--dv-window-s X] [--dv-deweight 0|1]\n"
                  "  [--dv-ground 0|1] [--dv-noise-tau-s X] [--dv-hold-all-frac X] [--dv-latch-k X]\n"
                  "  [--dv-coast-release-s X] [--dv-hdg-unset-deg X] [--dv-window-restart 0|1] [--dv-trace FILE]\n"
+                 "  [--stuck-sat-guard 0|1] (a RAW_REPLAY_STUCKSAT build)\n"
                  "  the heading's gain by its observability (a RAW_REPLAY_HDGOBS build): [--hdg-obs-mode 0|1|2|3]\n"
                  "  [--hdg-obs-fh X] [--hdg-obs-tau X] [--hdg-obs-sigma-v X] [--hdg-obs-window X] [--hdg-obs-open-g X]\n"
                  "  [--hdg-obs-open-hold X] [--hdg-obs-floor X] [--hdg-obs-scope 0|1|2]\n"
@@ -683,6 +685,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--dv-window-restart") a.dv_window_restart = std::atof(val());
         else if (k == "--dv-coast-release-s") a.dv_coast_release_s = std::atof(val());
         else if (k == "--dv-deweight") a.dv_deweight = std::atoi(val());
+        else if (k == "--stuck-sat-guard") a.stuck_sat_guard = std::atoi(val());
         else if (k == "--dv-ground") a.dv_ground = std::atoi(val());
         else if (k == "--dv-noise-tau-s") a.dv_noise_tau_s = std::atof(val());
         else if (k == "--dv-hold-all-frac") a.dv_hold_all_frac = std::atof(val());
@@ -2485,6 +2488,14 @@ int main(int argc, char** argv)
         cfg.dv_window_restart = a.dv_window_restart > 0.0;
     if (a.dv_deweight >= 0)
         cfg.dv_deweight = a.dv_deweight != 0;
+#if RAW_REPLAY_STUCKSAT
+    if (a.stuck_sat_guard >= 0)
+        cfg.stuck_sat_guard = a.stuck_sat_guard != 0;
+#else
+    if (a.stuck_sat_guard >= 0)
+        std::fprintf(stderr, "WARNING: this tree has no guard against one satellite's steady Doppler error "
+                             "(RAW_REPLAY_STUCKSAT=OFF): --stuck-sat-guard is ignored\n");
+#endif
     if (a.dv_ground >= 0)
         cfg.dv_ground = a.dv_ground != 0;
     if (a.dv_noise_tau_s >= 0.0)
@@ -5627,6 +5638,14 @@ int main(int argc, char** argv)
 #if RAW_REPLAY_LATCH
                 std::fprintf(ej, "\"vert_latched\": %u, \"vert_imu_free_releases\": %u, \"vert_coast_releases\": %u, ",
                              fs.vert_latched, fs.vert_imu_free_releases, fs.vert_coast_releases);
+#endif
+#if RAW_REPLAY_STUCKSAT
+                // the guard, and what it did: satellites held out and let back in as a latch let go, and the
+                // epochs it refused a release of the vertical latch
+                std::fprintf(ej, "\"stuck_sat\": {\"guard\": %d, \"release_holds\": %u, \"release_frees\": %u, "
+                                 "\"vert_release_refused\": %u}, ",
+                             sh.cfg_.stuck_sat_guard ? 1 : 0, fs.dv_release_holds, fs.dv_release_frees,
+                             fs.vert_release_refused);
 #endif
 #if RAW_REPLAY_DVCHECK
                 {

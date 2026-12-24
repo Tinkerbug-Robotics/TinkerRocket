@@ -161,6 +161,24 @@ inline void residuals(Row* r, int n, const double x[4])
     }
 }
 
+// A row's residual against what that residual itself can be, not the row's
+// 1-sigma: s^2 less h' C h, the part of its own error the fit takes up. e is
+// the residual in the row's 1-sigmas, C the fit's covariance with the row in
+// it. A row the fit leans on hides most of its error and shows it in the
+// others' residuals, so by e alone a good one is left out for it. One that
+// nothing else checks -- under kMinSpare of its variance left -- reads 0: its
+// residual is about zero whatever its error, and says nothing.
+constexpr double kMinSpare = 1.0e-3;
+inline double ownResidual(double e, const double h[4], double s, const double C[4][4])
+{
+    double q = 0.0;
+    for (int j = 0; j < 4; ++j)
+        for (int k = 0; k < 4; ++k)
+            q += h[j] * C[j][k] * h[k];
+    const double spare = 1.0 - q / (s * s);
+    return spare > kMinSpare ? std::fabs(e) / std::sqrt(spare) : 0.0;
+}
+
 // The fit, robust to a few satellites gone on their own: while more than
 // min_in rows are in, the one most of its own 1-sigmas off the fit, past k,
 // is left out and the rest fitted again (the vertical check's way,
@@ -169,8 +187,16 @@ inline void residuals(Row* r, int n, const double x[4])
 // satellites already found stale, whose slow bias would otherwise pass into
 // the receiver's change -- unless that leaves under five in. Not ok under
 // four rows or with no velocity in the geometry.
-inline Fit fit(Row* r, int n, double k, int min_in = 6, bool keep_out = false)
+//
+// agree_k over 0 (RawGnssShadow's stuck_sat_guard) changes which row is left
+// out, and how few may stay: the row is the one furthest off by ownResidual,
+// and with min_in left one more goes where the rest then agree with one
+// another -- their chi-square within agree_k^2 for each row past the four the
+// fit takes. Where they do not, all min_in stay: with one row to spare,
+// nothing says which of them is wrong.
+inline Fit fit(Row* r, int n, double k, int min_in = 6, bool keep_out = false, double agree_k = 0.0)
 {
+    const bool own = agree_k > 0.0;
     Fit f;
     f.n = n;
     int nin = 0;
@@ -190,19 +216,48 @@ inline Fit fit(Row* r, int n, double k, int min_in = 6, bool keep_out = false)
         if (!solve(r, n, f.x, f.C))
             return f;
         residuals(r, n, f.x);
-        if (f.nin <= min_in)
+        if (f.nin < min_in || (f.nin == min_in && !own))
             break;
         int worst = -1;
         double worst_e = k;
         for (int i = 0; i < n; ++i)
-            if (r[i].in && std::fabs(r[i].e) > worst_e)
+        {
+            if (!r[i].in)
+                continue;
+            double e = std::fabs(r[i].e);
+            if (own)
             {
-                worst_e = std::fabs(r[i].e);
+                const double h[4] = {-r[i].u[0], -r[i].u[1], -r[i].u[2], 1.0};
+                e = ownResidual(e, h, r[i].s, f.C);
+            }
+            if (e > worst_e)
+            {
+                worst_e = e;
                 worst = i;
             }
+        }
         if (worst < 0)
             break;
         r[worst].in = false;
+        if (own && f.nin == min_in)
+        {
+            // one under min_in: only where the rest agree with one another
+            double x[4], C[4][4], c2 = 0.0;
+            const bool fits = min_in > 5 && solve(r, n, x, C);
+            if (fits)
+            {
+                residuals(r, n, x);
+                for (int i = 0; i < n; ++i)
+                    if (r[i].in)
+                        c2 += r[i].e * r[i].e;
+            }
+            if (!fits || !(c2 <= agree_k * agree_k * (min_in - 5)))
+            {
+                r[worst].in = true;
+                residuals(r, n, f.x);
+                break;
+            }
+        }
         f.nin--;
         f.nout++;
     }

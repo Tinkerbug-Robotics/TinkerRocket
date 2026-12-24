@@ -1662,6 +1662,7 @@ void RawGnssShadow::start(double t)
     boost_seen_t_ = -1.0e9;
     vert_latch_ = false;
     vert_steady_n_ = 0;
+    vert_doubt_until_ = -1.0e9;
     dvReset();
     dv_coast_fused_ = false;
     dv_taken_[0] = dv_taken_[1] = dv_taken_[2] = 0.0;
@@ -2571,10 +2572,15 @@ void RawGnssShadow::leverRoll(double age, const double w[3], const double C[3][3
 // that attitude's heading can be any, so v_lev goes back on the fitted
 // offset, as on the epoch test's change (knownLeverArm's wu): the antenna's
 // velocity less the filter's, unknown's level. The Dopplers it lets go to
-// the update allow for that heading too (leverUnsetM). The fit and that offset
-// go back in f and off, for the coast release (dvCoastRelease).
-double RawGnssShadow::dvLevelChi2(double row_var, const float v_lev[3], dvc::Fit& f, double off[3])
+// the update allow for that heading too (leverUnsetM). guard: the fit chooses
+// as stuck_sat_guard has it; agree, then: the satellites it kept, five or
+// more, agree with one another.
+// The fit and that offset go back in f and off, for the coast release
+// (dvCoastRelease).
+double RawGnssShadow::dvLevelChi2(double row_var, const float v_lev[3], bool guard, bool& agree, dvc::Fit& f,
+                                  double off[3])
 {
+    agree = false;
     const double te = job_.te;
     int n = 0;
     for (int i = 0; i < dv_next_.n && n < RawEpoch::kMaxObs; ++i)
@@ -2594,9 +2600,10 @@ double RawGnssShadow::dvLevelChi2(double row_var, const float v_lev[3], dvc::Fit
     }
     if (n < 5)
         return -1.0;
-    f = dvc::fit(dv_rows_, n, cfg_.dv_sat_k, 6, true);
+    f = dvc::fit(dv_rows_, n, cfg_.dv_sat_k, 6, true, guard ? kDvAgreeK : 0.0);
     if (!f.ok)
         return -1.0;
+    agree = guard && f.nin > 4 && f.chi2 <= kDvAgreeK * kDvAgreeK * (f.nin - 4);
     const bool unlever = cfg_.ekf.lever_on && !dv_hdg_known_;
     double Cw[3][3], Pv[3][3];
     for (int i = 0; i < 3; ++i)
@@ -2609,6 +2616,70 @@ double RawGnssShadow::dvLevelChi2(double row_var, const float v_lev[3], dvc::Fit
         }
     }
     return dvc::levelChi2(off, Cw, Pv, cfg_.dv_floor_mps * cfg_.dv_floor_mps);
+}
+
+int RawGnssShadow::dvHeld(uint8_t sys, uint8_t prn) const
+{
+    int h = 0;
+    while (h < n_dv_hold_ && !(dv_hold_[h].sys == sys && dv_hold_[h].prn == prn))
+        h++;
+    return h;
+}
+
+// A satellite's Dopplers held out to until; with every place taken, the one
+// whose hold ends first gives way
+void RawGnssShadow::dvHoldOut(uint8_t sys, uint8_t prn, double until, double excess)
+{
+    int h = dvHeld(sys, prn);
+    if (h == n_dv_hold_)
+    {
+        if (n_dv_hold_ == kDvHold)
+        {
+            h = 0;
+            for (int j = 1; j < n_dv_hold_; ++j)
+                if (dv_hold_[j].until < dv_hold_[h].until)
+                    h = j;
+        }
+        else
+        {
+            n_dv_hold_++;
+        }
+        dv_hold_[h].sys = sys;
+        dv_hold_[h].prn = prn;
+    }
+    dv_hold_[h].until = until;
+    dv_hold_[h].excess = static_cast<float>(excess);
+}
+
+// stuck_sat_guard, as the latch lets go: what its fit (dvLevelChi2: dv_rows_,
+// in dv_next_'s order) found goes with it. A satellite left out and past
+// dv_sat_k is held out like one that failed its own test -- else its Doppler,
+// steady and so passing that test, goes to the update with the rest. One held
+// from before that is within dv_sat_k of a fit that agrees with itself is let
+// back in, its window's sum begun again: the sum still has what another's
+// fault charged it with, and would hold it out again at the next epoch.
+void RawGnssShadow::dvReleaseHolds(double te, bool agree)
+{
+    for (int i = 0; i < dv_next_.n && i < RawEpoch::kMaxObs; ++i)
+    {
+        const dvc::Row& r = dv_rows_[i];
+        const double e = std::fabs(r.e);
+        if (e <= cfg_.dv_sat_k)
+        {
+            const int h = dvHeld(dv_next_.sys[i], dv_next_.prn[i]);
+            if (agree && h < n_dv_hold_)
+            {
+                dv_hold_[h] = dv_hold_[--n_dv_hold_];
+                dv_S_[i] = dv_V_[i] = 0.0;
+                st_.dv_release_frees++;
+            }
+        }
+        else if (!r.in)
+        {
+            dvHoldOut(dv_next_.sys[i], dv_next_.prn[i], te + cfg_.dv_hold_s, e * r.s);
+            st_.dv_release_holds++;
+        }
+    }
 }
 
 // The latch's coast release (dv_coast_release_s, RawGnssShadow.h), a latched
@@ -2845,29 +2916,7 @@ void RawGnssShadow::jobDvFinish(double age)
             sat_fails++;
             st_.dv_sat_fails++;
             // held out from this epoch to dv_hold_s after it
-            const uint8_t sys = built_.meas[r.im].sys, prn = built_.meas[r.im].prn;
-            int h = 0;
-            while (h < n_dv_hold_ && !(dv_hold_[h].sys == sys && dv_hold_[h].prn == prn))
-                h++;
-            if (h == n_dv_hold_)
-            {
-                if (n_dv_hold_ == kDvHold)
-                {
-                    // full: the one whose hold ends first gives way
-                    h = 0;
-                    for (int j = 1; j < n_dv_hold_; ++j)
-                        if (dv_hold_[j].until < dv_hold_[h].until)
-                            h = j;
-                }
-                else
-                {
-                    n_dv_hold_++;
-                }
-                dv_hold_[h].sys = sys;
-                dv_hold_[h].prn = prn;
-            }
-            dv_hold_[h].until = te + cfg_.dv_hold_s;
-            dv_hold_[h].excess = static_cast<float>(excess);
+            dvHoldOut(built_.meas[r.im].sys, built_.meas[r.im].prn, te + cfg_.dv_hold_s, excess);
         }
         // the epoch: its change against the IMU's, the allowances in
         const double w[3] = {f.x[0], f.x[1], f.x[2]};
@@ -3039,6 +3088,8 @@ void RawGnssShadow::jobDvFinish(double age)
         dvc::Fit lf;
         double loff[3] = {};
         double c2 = -1.0;                 // this epoch's level: -1, not taken or no fit
+        const bool guard = cfg_.stuck_sat_guard && te - boost_seen_t_ > kDvThrustClearS;
+        bool agree = false;
         if (!(job_.in_flight || cfg_.dv_ground))
         {
             dv_latch_ = false;
@@ -3056,12 +3107,14 @@ void RawGnssShadow::jobDvFinish(double age)
             // each Doppler's noise as the change's model gives it (one Doppler's, not two). With
             // dv_window_restart, a latch the epoch's own test began lets go on that test and the level alone, and
             // the window starts over then: it carried the step the latch was judging (RawGnssShadow.h)
-            c2 = dvLevelChi2(cfg_.dv_floor_mps * cfg_.dv_floor_mps + dyn * dyn + nvar, imu.v_lev, lf, loff);
+            c2 = dvLevelChi2(cfg_.dv_floor_mps * cfg_.dv_floor_mps + dyn * dyn + nvar, imu.v_lev, guard, agree, lf, loff);
             st_.dv_last_level_chi2 = static_cast<float>(c2);
             if (c2 >= 0.0 && c2 <= cfg_.dv_latch_k * cfg_.dv_latch_k)
             {
                 dv_latch_ = false;
                 st_.dv_latch_releases++;
+                if (guard)
+                    dvReleaseHolds(te, agree);
                 if (dv_latch_step_ && cfg_.dv_window_restart && win)
                 {
                     dvWindowReset();
@@ -3071,7 +3124,11 @@ void RawGnssShadow::jobDvFinish(double age)
         }
         // still on: the filter's velocity may be the one that is wrong (observing, nothing is touched)
         if (dv_latch_ && cfg_.dv_check == kDvAct)
+        {
             dvCoastRelease(c2 >= 0.0, !epoch_fail, lf, loff);
+            if (!dv_latch_ && guard)
+                dvReleaseHolds(te, agree);
+        }
         if (dv_latch_)
             st_.dv_latch_epochs++;
     }
@@ -3165,7 +3222,7 @@ void RawGnssShadow::jobDvFinish(double age)
 void RawGnssShadow::jobScreen(double age)
 {
     RawGnssStats& rs = job_.rs;
-    ekf_.screenRangeRates(built_.meas, built_.n, age, rs);
+    ekf_.screenRangeRates(built_.meas, built_.n, age, rs, cfg_.stuck_sat_guard);
     ekf_.orderRangeRates(built_.n);
     // after a vertical drop, an epoch is dropped too unless its fit is back
     // within vert_release_mps: too thin to fit, it is not
@@ -3181,8 +3238,17 @@ void RawGnssShadow::jobScreen(double age)
             job_.phase = kJobClose;
             return;
         }
+        if (reanchored && cfg_.stuck_sat_guard)
+            dropFitLeftOut();
         vert_latch_ = false;
     }
+    // stuck_sat_guard: the velocity an unchecked fit gave the filter is checked
+    // once an epoch's fit keeps more satellites than such a one, its vertical is
+    // near the filter's and more agree with the filter
+    if (cfg_.stuck_sat_guard && vert_doubt_until_ >= kVertDoubtOpen && rs.screen_fit_n > kVertUncheckedN
+        && std::fabs(static_cast<double>(rs.screen_dv_down_mps)) <= cfg_.vert_release_mps
+        && ekf_.dopplersWithFilter(kVertVoteMps) > kVertUncheckedN)
+        vert_doubt_until_ = -1.0e9;
     if (job_.vcheck && rs.screen_fit_n >= 4 && !reanchored)
     {
         const float dv = rs.screen_dv_down_mps;
@@ -3250,6 +3316,9 @@ void RawGnssShadow::jobScreen(double age)
 // after a longer hold and with steadier fits (kVertCoastReleaseHoldS,
 // kVertCoastSteadyMps), so a receiver still recovering from the boost is not
 // taken for a steady one.
+// stuck_sat_guard: and not where the filter's own velocity has nearly as many
+// satellites behind it (releaseOutvoted); the fits go on being counted, and
+// the next epoch is asked again.
 bool RawGnssShadow::imuFreeLatchRelease(const gnss_raw::RawGnssStats& rs)
 {
     // which release applies, by its own switch (#1767): the IMU-free
@@ -3280,6 +3349,11 @@ bool RawGnssShadow::imuFreeLatchRelease(const gnss_raw::RawGnssStats& rs)
     if (vert_steady_n_ < kVertSteadyFits || ekf_.time() - vert_latch_t_ < hold_s
         || !ekf_.lastVelocityFit(x))
         return false;
+    if (cfg_.stuck_sat_guard && releaseOutvoted(rs, x))
+    {
+        st_.vert_release_refused++;
+        return false;
+    }
     // the drift the latch let build: the fit's speed off the filter's over the latch, and 20 m besides
     const double off = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
     ekf_.reanchorVelocity(x, x[3], static_cast<float>(cfg_.vert_release_mps),
@@ -3288,8 +3362,58 @@ bool RawGnssShadow::imuFreeLatchRelease(const gnss_raw::RawGnssStats& rs)
         st_.vert_imu_free_releases++;
     else
         st_.vert_coast_releases++;
+    vert_doubt_until_ = rs.screen_fit_n + rs.screen_fit_out > kVertUncheckedN ? ekf_.time() + kVertDoubtS
+                                                                              : kVertDoubtOpen;
     vert_steady_n_ = 0;
     return true;
+}
+
+// stuck_sat_guard (RawGnssShadow.h): a due release refused. The epoch's fit
+// (x: lastVelocityFit's) must hold kVertVoteMargin more satellites than agree
+// with the filter's own velocity -- one more, where it left any out and that
+// velocity is in doubt: a release took it from a fit just before the latch came
+// on (kVertDoubtS), or at any time from an unchecked one (four or five
+// satellites, none left out), until six have agreed with it (jobScreen). Such a
+// fit can have had a wrong satellite in it and given the filter a wrong
+// velocity, and the four or five that agree with that one then outvote every
+// right fit to the landing; so in doubt one more is enough. Once six agree the
+// doubt is over: left on, two satellites that go wrong later could move a right
+// filter. And until the apogee call, where the fit left any out, the ones it
+// kept must fix a velocity: four or five close together turn a small error of
+// theirs into a large one of its. In the descent the filter has nothing better:
+// in the IMU-free mode, out of it for want of GNSS, or not yet in it, the latch
+// on since GNSS came back.
+// A fit within kVertNoVoteMps of the filter's velocity is asked neither: every
+// satellite can agree with both (a vertical error moves their innovations apart
+// by itself times the spread of their elevations' sines, under the vote's 6 m/s
+// for one up to 6-7 m/s), so no number of good ones could win, and taking a
+// wrong one costs no more than that.
+bool RawGnssShadow::releaseOutvoted(const gnss_raw::RawGnssStats& rs, const double x[4]) const
+{
+    if (x[0] * x[0] + x[1] * x[1] + x[2] * x[2] <= kVertNoVoteMps * kVertNoVoteMps)
+        return false;
+    const bool doubt = rs.screen_fit_out > 0 && vert_latch_t_ < vert_doubt_until_;
+    if (rs.screen_fit_n < ekf_.dopplersWithFilter(kVertVoteMps) + (doubt ? 1 : kVertVoteMargin))
+        return true;
+    return !(imu_flags_ & kShadowApogee) && rs.screen_fit_out > 0 && !(ekf_.velocityFitSpread() <= kVertSpreadMax);
+}
+
+// stuck_sat_guard, as a release takes the fit's velocity: the satellites that
+// fit left out give the epoch no Doppler, on either band. The re-anchor opens
+// the velocity to vert_release_mps and clears the refusal counts, and one 10-30
+// m/s off then passed its own test in the same epoch and took the filter with
+// it. From the next epoch the filter's velocity is the others', and refuses it
+// (until reject_persist_rr refusals running let it in, as without the guard).
+void RawGnssShadow::dropFitLeftOut()
+{
+    for (int i = 0; i < built_.n; ++i)
+    {
+        if (!ekf_.velocityFitLeftOut(i))
+            continue;
+        for (int k = 0; k < built_.n; ++k)
+            if (built_.meas[k].sys == built_.meas[i].sys && built_.meas[k].prn == built_.meas[i].prn)
+                built_.meas[k].has_rr = false;
+    }
 }
 
 // The epoch's next measurement on the scratch copy, as the update fuses it --

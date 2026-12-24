@@ -372,6 +372,10 @@ build and, on the one image, on the receiver this boot finds:
   It runs in its own task ("Raw GNSS") on core 0 and steps at 100 Hz. Its epoch builder
   ("GNSS meas") runs one level below it, and each epoch's work is cut into slices so that
   neither holds the core (see the task note above). GpsInsEKF does not run there.
+  With the PX1105R or the PX100 it also keeps one satellite whose Doppler stays wrong from
+  holding every other satellite's out after a boost, and from moving the filter to its
+  velocity (`stuck_sat_guard`, set in `applyPx1105rFlightSafeguards`). With any other
+  receiver the filter flies without it.
 - **GpsInsEKF**, described below, fuses the receiver's own fix. It flies wherever the
   receiver gives no measurements: the u-blox, and the one image when it finds a u-blox,
   or finds nothing and remembers nothing it could fly the raw filter on.

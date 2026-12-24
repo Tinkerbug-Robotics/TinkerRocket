@@ -729,6 +729,24 @@ public:
             x[i] = vfit_x_[i];
         return vfit_valid_;
     }
+    // What RawGnssShadow's stuck_sat_guard asks of that fit before the filter
+    // takes its velocity (reanchorVelocity). How the satellites it kept lie:
+    // the velocity's error for each m/s of theirs (1e9 with no fit).
+    double velocityFitSpread() const;
+    // And how many of the epoch's fitted satellites, kept or not, agree with
+    // the filter's own velocity: the most whose innovations lie within
+    // tol_mps either side of one common offset, the clock's.
+    int dopplersWithFilter(double tol_mps) const;
+    // Whether that fit left out measurement i of the epoch it was given. False
+    // for one it never took in: no Doppler (or one held out before the fit), an
+    // L5-band or GLONASS one, or an innovation that is no number.
+    bool velocityFitLeftOut(int i) const
+    {
+        for (int j = 0; j < vfit_n_; ++j)
+            if (vfit_idx_[j] == i)
+                return !vfit_in_[j];
+        return false;
+    }
     // The epoch about to be worked has its Dopplers in pairs (rr_pair_lag_s;
     // RawGnssShadow sets it at each epoch's start where the params have a
     // pair lag, from the epoch's BuiltEpoch::rr_paired): its Dopplers are
@@ -935,7 +953,9 @@ public:
     // running -- reject_persist_rr where set -- passes: the update lets it
     // in). How many were gated and
     // refused, in st.screen_rr and st.screen_refused; nothing else changes.
-    void screenRangeRates(const RawMeas* m, int n, double age_s, RawGnssStats& st) const;
+    // own_resid: the vertical check's fit chooses the satellite it leaves out
+    // by dvc::ownResidual (verticalFit).
+    void screenRangeRates(const RawMeas* m, int n, double age_s, RawGnssStats& st, bool own_resid = false) const;
     // #1626 E2: the order updateGnssRawPart fuses the epoch's n satellites
     // in, from screenRangeRates' rows (call it after the screen, before any
     // update): the screened Dopplers first, nearest the median of their
@@ -961,10 +981,12 @@ public:
     int fuseIndex(int k) const { return k < ord_n_ ? static_cast<int>(ord_[k]) : k; }
     // the vertical check's fit leaves out a Doppler this many of its own 1-sigmas off the rest's fit
     static constexpr double kVertOutlier = 4.0;
+    // s null: every row's weight 1. C, where given: x's covariance,
+    // (H'WH)^-1, from the same elimination
     static bool fitVelocityClock(const double H[][4], const double* y, const double* s, const bool* in, int n,
-                                 double x[4]);
+                                 double x[4], double (*C)[4] = nullptr);
     static bool verticalFit(const double H[][4], const double* y, const double* s, bool* in, int n, double x[4],
-                            int& nin, int& nout);
+                            int& nin, int& nout, bool own_resid = false);
     // The Doppler change check's rows (DopplerChange.h; RawGnssShadow's
     // dv_check), an epoch age_s ago, before any of it is fused: each Doppler
     // (has_rr) whose satellite ref also has, its change since ref less the

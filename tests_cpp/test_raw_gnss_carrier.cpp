@@ -836,6 +836,84 @@ TEST(RawGnssEKF, TheVerticalFitWeighsEachDopplerByItsOwnSigma)
     EXPECT_NEAR(x[3], 12.0, 0.5);
 }
 
+TEST(RawGnssEKF, TheVerticalFitByEachResidualsOwnSigmaLeavesOutTheSatelliteItLeansOn)
+{
+    // Seven Dopplers, right but for one of the lowest, 20 m/s off, at which the fit
+    // leans: by the residual alone two good ones look worse and one of them
+    // goes; by its own 1-sigma the wrong one is the worst.
+    using Ekf = gnss_raw::RawGnssEKF<float>;
+    const double dv[3] = {1.0, -2.0, 4.0};
+    FitRows r;
+    const double az[7] = {-43, 97, -155, -64, -55, -133, 147}, el[7] = {54, 17, 73, 25, 13, 72, 63};
+    for (int i = 0; i < 7; ++i)
+        r.add(az[i], el[i], dv, 12.0, i == 1 ? 20.0 : 0.0, 0.1);
+    double x[4];
+    int nin = 0, nout = 0;
+    ASSERT_TRUE(Ekf::verticalFit(r.H, r.y, r.s, r.in, r.n, x, nin, nout));
+    EXPECT_TRUE(r.in[1]);
+    EXPECT_GT(nout, 0);
+    EXPECT_GT(std::fabs(x[2] - dv[2]), 5.0);
+    ASSERT_TRUE(Ekf::verticalFit(r.H, r.y, r.s, r.in, r.n, x, nin, nout, true));
+    EXPECT_EQ(nin, 6);
+    EXPECT_EQ(nout, 1);
+    for (int i = 0; i < 7; ++i)
+        EXPECT_EQ(r.in[i], i != 1) << i;
+    for (int i = 0; i < 3; ++i)
+        EXPECT_NEAR(x[i], dv[i], 1e-6);
+    // five stay, however far off: with one row to spare nothing says which
+    ASSERT_TRUE(Ekf::verticalFit(r.H, r.y, r.s, r.in, 5, x, nin, nout, true));
+    EXPECT_EQ(nin, 5);
+    EXPECT_EQ(nout, 0);
+    // none off: the same fit to the bit
+    FitRows g;
+    for (int i = 0; i < 7; ++i)
+        g.add(az[i], el[i], dv, 12.0, 0.05 * std::sin(2.0 * i), 0.1);
+    double y[4];
+    ASSERT_TRUE(Ekf::verticalFit(g.H, g.y, g.s, g.in, g.n, x, nin, nout));
+    ASSERT_TRUE(Ekf::verticalFit(g.H, g.y, g.s, g.in, g.n, y, nin, nout, true));
+    EXPECT_EQ(nout, 0);
+    for (int i = 0; i < 4; ++i)
+        EXPECT_EQ(x[i], y[i]);
+}
+
+TEST(RawGnssEKF, TheVelocityFitsCovarianceIsTheChangeChecks)
+{
+    // fitVelocityClock's C against dvc::solve's on the same rows (another
+    // elimination), its x to the bit what it is without C; with no sigmas
+    // every row counts 1
+    using Ekf = gnss_raw::RawGnssEKF<float>;
+    const double dv[3] = {1.0, -2.0, 4.0};
+    FitRows r;
+    const double az[7] = {-43, 97, -155, -64, -55, -133, 147}, el[7] = {54, 17, 73, 25, 13, 72, 63};
+    gnss_raw::dvc::Row rows[7];
+    for (const bool ones : {false, true})
+    {
+        r = FitRows();
+        for (int i = 0; i < 7; ++i)
+        {
+            r.add(az[i], el[i], dv, 12.0, 0.3 * std::sin(2.0 * i), 0.1 + 0.05 * i);
+            r.in[i] = i != 3;
+            for (int a = 0; a < 3; ++a)
+                rows[i].u[a] = -r.H[i][a];
+            rows[i].z = r.y[i];
+            rows[i].s = ones ? 1.0 : r.s[i];
+            rows[i].in = r.in[i];
+        }
+        double x[4], xc[4], C[4][4], xd[4], Cd[4][4];
+        const double* s = ones ? nullptr : r.s;
+        ASSERT_TRUE(Ekf::fitVelocityClock(r.H, r.y, s, r.in, r.n, x));
+        ASSERT_TRUE(Ekf::fitVelocityClock(r.H, r.y, s, r.in, r.n, xc, C));
+        ASSERT_TRUE(gnss_raw::dvc::solve(rows, 7, xd, Cd));
+        for (int i = 0; i < 4; ++i)
+        {
+            EXPECT_EQ(x[i], xc[i]);
+            EXPECT_NEAR(x[i], xd[i], 1e-9 * (1.0 + std::fabs(xd[i])));
+            for (int j = 0; j < 4; ++j)
+                EXPECT_NEAR(C[i][j], Cd[i][j], 1e-9 * std::sqrt(Cd[i][i] * Cd[j][j]));
+        }
+    }
+}
+
 TEST(RawGnssEKF, TheVerticalFitSeesAWholeReceiverGoneStale)
 {
     // c30's T+1: every Doppler that of a receiver still on the pad, 82 m/s

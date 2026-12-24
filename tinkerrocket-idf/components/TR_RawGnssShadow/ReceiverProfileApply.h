@@ -545,6 +545,14 @@ inline void applyBeetlePx100FlightProfile(GnssReceiverProfile& p)
 // (vert_imu_free_release_s), and gravity is WGS84's with height
 // (gravity_wgs84). Owner's call 2026-11-13; not replayed on a PX1105R flight
 // (its rig captures are on the RF rig's Pi).
+// And, this receiver's and the PX100's alone, one satellite steadily wrong kept
+// from holding every Doppler out and from moving the filter (stuck_sat_guard,
+// RawGnssShadow.h; 2026-12-23): it can lock a channel on a false frequency in
+// a boost and report it, a steady few m/s off, as good. Replayed with one
+// satellite made wrong, the velocity's RMS error from then on went from 0.80
+// to 0.61 m/s (1,338 replays: 405 better by over 0.1 m/s, 18 worse, the most by
+// 1.9); with none, 27 of 518 were better by over 0.1 m/s and none worse. Not
+// flown.
 // And one of its own, the PX100's with it: the Doppler change check's latch has
 // a coast release (dv_coast_release_s, 1 s with no barometer, 5 s held;
 // RawGnssShadow.h). An IMU a few m/s off after a hard boost otherwise kept
@@ -566,6 +574,7 @@ inline void applyPx1105rFlightSafeguards(RawGnssShadow::Config& c)
     c.dv_imu_free_off = true;
     c.vert_imu_free_release_s = 1.0;
     c.ekf.gravity_wgs84 = true;
+    c.stuck_sat_guard = true;
 }
 
 // The antenna's offset from the IMU, where the rocket's owner measured it: an
