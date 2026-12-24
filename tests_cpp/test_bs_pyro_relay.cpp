@@ -144,7 +144,7 @@ TEST(BsPyroRelayPlace, AnEmptyQueueAndALoneTestNeedNoPlacing)
 
 TEST(BsPyroRelayPlace, WorksWhereTheRingWrapsAndWhenItIsFull)
 {
-    for (size_t first = 0; first < bs_uplink_queue::kDepth; first++) {
+    for (size_t first = 0; first < bs_uplink_queue::kSlots; first++) {
         Queue q;
         for (size_t i = 0; i < first; i++) { push(q, 1); q.pop(); }
         for (uint8_t i = 0; i < bs_uplink_queue::kDepth - 1; i++) push(q, kLog, i);

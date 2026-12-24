@@ -45,6 +45,7 @@
 #include "bs_uplink_policy.h"     // mayTransmitUplink() scan gate (#379)
 #include "bs_uplink_queue.h"      // uplink command FIFO (#502)
 #include "bs_pyro_relay.h"        // a relayed pyro test's place in it, and when it is too old
+#include "bs_start_relay.h"       // a relayed servo test or simulation: never late, never without its stop
 #include "bs_uplink_txwin.h"      // TX-in-the-RX-gap window policy (#506)
 #include "bs_dup_detect.h"        // duplicate rocket-ID flag (three-rocket support)
 #include "bs_name_cache.h"        // each rocket's last name, kept across restarts
@@ -274,6 +275,11 @@ static uint8_t network_id     = config::DEFAULT_NETWORK_ID;
 // overwriting a pending command threw those away.
 static bs_uplink_queue::Queue uplink_q;
 static uint32_t uplink_last_tx_ms = 0;
+// When the queue last moved, or waited for nothing but a gap between the
+// rockets' frames (bs_start_relay.h).
+static uint32_t uplink_moved_ms  = 0;
+static bool     uplink_tx_failed = false;   // the last try, and none is out since
+static bs_start_relay::SimGate sim_gate;   // the rockets whose simulation config was lost
 // #2009: the Base V3's radio is a UART modem (921,600 baud): a power change
 // before an uplink sends a config frame and waits for the modem's STATUS ack.
 // Both frames take well under 1 ms on the wire; the allowance covers the modem
@@ -3813,21 +3819,48 @@ static void startUplinkHead()
 /// retries: number of TX attempts.  Defaults to config::UPLINK_RETRIES (8) for
 ///   reliability on important commands; heartbeat-style traffic can pass a
 ///   smaller value to keep airtime low.
-/// age_ms: how long the command had already waited on this board. Only the
-///   pyro tests need it: their age limit counts from arrival.
+/// age_ms: how long the command had already waited on this board. The pyro
+///   tests, the servo test and a simulation need it: their limits count from
+///   arrival.
 static bool buildUplinkPacket(uint8_t cmd, const uint8_t* payload, size_t payload_len,
                               uint8_t target_rid = 0xFF,
                               uint8_t retries = config::UPLINK_RETRIES,
                               uint32_t age_ms = 0)
 {
+    // Not a servo test or a simulation that sat in the Bluetooth ring while this
+    // loop was busy.
+    if (bs_start_relay::refuseOnArrival(sim_gate, cmd, target_rid, age_ms))
+    {
+        ESP_LOGW(TAG, "[UPLINK] cmd=%u -> rid=%u REFUSED: it waited %lu ms for this loop, limit %lu",
+                 (unsigned)cmd, (unsigned)target_rid, (unsigned long)age_ms,
+                 (unsigned long)bs_start_relay::kMaxRingMs);
+        return false;
+    }
+
     // An idle queue transmits immediately; a busy one keeps pacing off the last
     // TX so a queued command can't fire back-to-back with the one ahead of it.
     const bool was_idle = uplink_q.empty();
+
+    // Newer servo angles, or a newer simulation, take out the older ones that
+    // still wait, and a stop what it stops. Not for a command the queue rejects
+    // as oversized.
+    if (payload_len <= bs_uplink_queue::kMaxPayload &&
+        bs_start_relay::takeOut(uplink_q, sim_gate, cmd, target_rid))
+    {
+        startUplinkHead();
+    }
+    if (bs_start_relay::renewStop(uplink_q, cmd, target_rid, retries))
+    {
+        ESP_LOGI(TAG, "[UPLINK] cmd=%u -> rid=%u still waits: it starts over",
+                 (unsigned)cmd, (unsigned)target_rid);
+        return true;
+    }
 
     const auto res = uplink_q.push(config::UPLINK_SYNC_BYTE,   // 0xCA
                                    network_id, target_rid,
                                    LORA_NEXT_CH_NO_HOP,        // phase 1: hop logic deferred
                                    cmd, payload, payload_len, retries, millis() - age_ms);
+    sim_gate.offered(cmd, target_rid, res == bs_uplink_queue::PushResult::Queued);
 
     switch (res)
     {
@@ -3877,6 +3910,7 @@ static void popUplinkHead()
     const bs_uplink_queue::Entry* tx = uplink_q.head();
     if (tx == nullptr) return;
     if (tx->cmd() == LORA_CMD_TX_SLOT_ADJUST) txSlotAdjustDone(tx->buf[2]);
+    sim_gate.leaves(*tx);
     uplink_q.pop();
     startUplinkHead();
 }
@@ -3902,6 +3936,27 @@ static void dropOldPyroTests()
         if (i == 0) popUplinkHead();
         else        uplink_q.removeAt(i);
         if (sent == 0) ble_app.sendPyroTestRefusal(cmd, ch, PyroTestAgePolicy::kRefusalTooOld);
+    }
+}
+
+// The same for a servo test or a simulation that waited too long, and for a
+// simulation whose config was not sent (bs_start_relay.h). The app does not hear
+// of it.
+static void dropLateStarts()
+{
+    const uint32_t now = millis();
+    for (size_t i; (i = bs_start_relay::firstToDrop(uplink_q, sim_gate, now, uplink_moved_ms)) < uplink_q.size();)
+    {
+        const bs_uplink_queue::Entry& e = uplink_q.at(i);
+        ESP_LOGW(TAG, "[UPLINK] cmd=%u -> rid=%u dropped: %s (it is %lu ms old, the queue last moved "
+                      "%lu ms ago, %u of its transmissions went out)",
+                 (unsigned)e.cmd(), (unsigned)e.buf[2],
+                 bs_start_relay::tooLate(e, now, uplink_moved_ms) ? "it waited too long"
+                                                                  : "its simulation config was not sent",
+                 (unsigned long)(now - e.arrived_ms), (unsigned long)(now - uplink_moved_ms),
+                 (unsigned)e.sent);
+        if (i == 0) popUplinkHead();
+        else        { sim_gate.leaves(e); uplink_q.removeAt(i); }
     }
 }
 
@@ -4050,6 +4105,7 @@ static bool hopTxRetune(const HopTxPlan& plan)
 static void serviceUplink()
 {
     dropOldPyroTests();
+    dropLateStarts();
 
     bs_uplink_queue::Entry* tx = uplink_q.head();
     if (tx == nullptr) return;  // nothing queued
@@ -4121,6 +4177,10 @@ static void serviceUplink()
             return;
         }
     }
+
+    // From here on the command waits for nothing but the rockets' own frames,
+    // unless the radio failed the last time (bs_start_relay.h).
+    if (!uplink_tx_failed) uplink_moved_ms = now;
 
     // #506: the radio is half-duplex, so this TX is a deaf window. At SF8/BW250 a
     // downlink packet is ~82 ms on air and the gaps between our retries are only
@@ -4254,6 +4314,8 @@ static void serviceUplink()
         return;
     }
 
+    uplink_tx_failed = true;   // until this one is out
+
     // Put the radio where the command's rocket listens; the receive scheduler
     // (serviceHopRx) brings it back once the TX is over.
     if (!hopTxRetune(plan))
@@ -4307,6 +4369,8 @@ static void serviceUplink()
         tx->sent++;
         tx->send_failures = 0;  // #565: the radio works again — count CONSECUTIVE failures
         uplink_last_tx_ms = now;
+        uplink_moved_ms   = now;
+        uplink_tx_failed  = false;
         // #285: "blind" + "unconfirmed" so the log is not mistaken for an ACK.
         ESP_LOGI(TAG, "[UPLINK] blind TX cmd=%u, %u attempt(s) left (unconfirmed, no ACK)",
                  (unsigned)tx->cmd(), tx->retries_left);
@@ -8419,7 +8483,8 @@ static void loop_bs()
         const size_t plen = ble_app.getCommandPayloadLength();
         if (plen >= 8)
         {
-            buildUplinkPacket(24, payload, 8, focusTargetRid());   // #390: focused rocket
+            buildUplinkPacket(24, payload, 8, focusTargetRid(),   // #390: focused rocket
+                              config::UPLINK_RETRIES, ble_app.getCommandAgeMs());
             ESP_LOGI(TAG, "[BLE->UPLINK] Servo test angles -> rid=%u", (unsigned)focusTargetRid());
         }
     }
@@ -8436,7 +8501,8 @@ static void loop_bs()
         const uint8_t* payload = ble_app.getCommandPayload();
         size_t payload_len = ble_app.getCommandPayloadLength();
         if (payload_len > 16) payload_len = 16;
-        buildUplinkPacket(5, payload, payload_len, focusTargetRid());   // #390: focused rocket
+        buildUplinkPacket(5, payload, payload_len, focusTargetRid(),   // #390: focused rocket
+                          config::UPLINK_RETRIES, ble_app.getCommandAgeMs());
 
         if (payload_len >= 12)
         {
@@ -8455,7 +8521,8 @@ static void loop_bs()
     }
     else if (ble_cmd == BLE_BS_CMD_SIM_START)
     {
-        buildUplinkPacket(6, nullptr, 0, focusTargetRid());   // #390: focused rocket
+        buildUplinkPacket(6, nullptr, 0, focusTargetRid(),   // #390: focused rocket
+                          config::UPLINK_RETRIES, ble_app.getCommandAgeMs());
         ESP_LOGI(TAG, "[BLE->UPLINK] Sim start -> rid=%u", (unsigned)focusTargetRid());
     }
     else if (ble_cmd == BLE_BS_CMD_SIM_STOP)

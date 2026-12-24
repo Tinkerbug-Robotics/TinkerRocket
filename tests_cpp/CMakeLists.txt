@@ -1116,6 +1116,21 @@ target_include_directories(test_bs_pyro_relay PRIVATE
 target_link_libraries(test_bs_pyro_relay GTest::gtest_main)
 gtest_discover_tests(test_bs_pyro_relay)
 
+# ---------- test_bs_start_relay ----------
+# Host-side test for a relayed servo test or simulation in that FIFO
+# (bs_start_relay.h): the newest angles only, a stop that always gets in and
+# takes out what it stops, and no start after a standstill or without its config.
+add_executable(test_bs_start_relay test_bs_start_relay.cpp)
+target_include_directories(test_bs_start_relay PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    # the rocket's own rule, which has to name the same starts
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_bs_start_relay GTest::gtest_main)
+gtest_discover_tests(test_bs_start_relay)
+
 # ---------- test_bs_uplink_txwin ----------
 # Host-side test for the base-station uplink TX-window policy (#506): the radio is
 # half-duplex, and a downlink packet (~82 ms on air) cannot fit in the ~49 ms gap

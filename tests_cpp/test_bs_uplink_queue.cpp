@@ -92,15 +92,15 @@ TEST(BsUplinkQueue, CommandsDrainInFifoOrder) {
 // The ring must wrap without corrupting order once entries have been popped.
 TEST(BsUplinkQueue, RingWrapsWithoutLosingOrder) {
     Queue q;
-    // Fill, drain, and refill several times over so head_ wraps past kDepth.
+    // Fill, drain, and refill several times over so head_ wraps.
     for (int round = 0; round < 3; round++) {
         for (size_t i = 0; i < bs_uplink_queue::kDepth; i++) {
-            ASSERT_EQ(push(q, (uint8_t)(i + 1)), PushResult::Queued);
+            ASSERT_EQ(push(q, (uint8_t)(i + 11)), PushResult::Queued);
         }
         EXPECT_TRUE(q.full());
         for (size_t i = 0; i < bs_uplink_queue::kDepth; i++) {
             ASSERT_NE(q.head(), nullptr);
-            EXPECT_EQ(q.head()->cmd(), (uint8_t)(i + 1)) << "round " << round;
+            EXPECT_EQ(q.head()->cmd(), (uint8_t)(i + 11)) << "round " << round;
             drainHead(q);
         }
         EXPECT_TRUE(q.empty());
@@ -129,7 +129,7 @@ TEST(BsUplinkQueue, BusyIsTrueUntilTheQueueFullyDrains) {
 TEST(BsUplinkQueue, FullQueueRejectsNewCommandAndKeepsExistingOnes) {
     Queue q;
     for (size_t i = 0; i < bs_uplink_queue::kDepth; i++) {
-        ASSERT_EQ(push(q, (uint8_t)(i + 1)), PushResult::Queued);
+        ASSERT_EQ(push(q, (uint8_t)(i + 11)), PushResult::Queued);
     }
     ASSERT_TRUE(q.full());
 
@@ -137,8 +137,32 @@ TEST(BsUplinkQueue, FullQueueRejectsNewCommandAndKeepsExistingOnes) {
 
     // The rejection must not have displaced anything: same depth, same head.
     EXPECT_EQ(q.size(), bs_uplink_queue::kDepth);
-    EXPECT_EQ(q.head()->cmd(), 1);
+    EXPECT_EQ(q.head()->cmd(), 11);
     EXPECT_EQ(q.head()->retries_left, RETRIES);
+}
+
+// The stop of a servo test (25) or a simulation (7) must not be turned away
+// because other commands wait, nor take a place from them.
+TEST(BsUplinkQueue, StopsHavePlacesOfTheirOwn) {
+    using bs_uplink_queue::kDepth;
+    using bs_uplink_queue::kStopDepth;
+    Queue q;
+    for (size_t i = 0; i < kDepth; i++) ASSERT_EQ(push(q, 11), PushResult::Queued);
+    for (size_t i = 0; i < kStopDepth; i++) EXPECT_EQ(push(q, i % 2 ? 7 : 25), PushResult::Queued);
+    EXPECT_EQ(push(q, 7), PushResult::RejectedFull);
+    EXPECT_EQ(push(q, 11), PushResult::RejectedFull);
+    EXPECT_EQ(q.size(), kDepth + kStopDepth);
+    EXPECT_EQ(q.at(kDepth).cmd(), 25) << "in the order they came";
+
+    // The other way round: full of stops, there is room for eight commands.
+    while (!q.empty()) q.pop();
+    for (size_t i = 0; i < kStopDepth; i++) ASSERT_EQ(push(q, 25), PushResult::Queued);
+    EXPECT_FALSE(q.full());
+    for (size_t i = 0; i < kDepth; i++) EXPECT_EQ(push(q, 11), PushResult::Queued);
+    EXPECT_TRUE(q.full());
+
+    for (int cmd = 0; cmd < 256; cmd++)
+        EXPECT_EQ(bs_uplink_queue::isStop((uint8_t)cmd), cmd == 7 || cmd == 25) << cmd;
 }
 
 // ---- #286: oversized payloads are rejected, not truncated ----
@@ -171,7 +195,7 @@ TEST(BsUplinkQueue, MaxSizePayloadIsAccepted) {
 // could never have been sent at any depth.
 TEST(BsUplinkQueue, OversizedIsReportedEvenWhenQueueIsFull) {
     Queue q;
-    for (size_t i = 0; i < bs_uplink_queue::kDepth; i++) push(q, (uint8_t)(i + 1));
+    for (size_t i = 0; i < bs_uplink_queue::kDepth; i++) push(q, (uint8_t)(i + 11));
     ASSERT_TRUE(q.full());
 
     uint8_t payload[bs_uplink_queue::kMaxPayload + 1] = {};
@@ -272,7 +296,7 @@ TEST(BsUplinkQueue, SendFailureCountStartsAtZeroInAReusedSlot) {
     EXPECT_TRUE(q.empty());
 
     // Cycle the ring so the SAME slot (index 0) is reused by a new command.
-    for (size_t i = 0; i < bs_uplink_queue::kDepth - 1; i++) {
+    for (size_t i = 0; i < bs_uplink_queue::kSlots - 1; i++) {
         ASSERT_EQ(push(q, (uint8_t)(10 + i)), PushResult::Queued);
         q.pop();
     }
@@ -306,7 +330,7 @@ TEST(BsUplinkQueue, AnEntryKnowsWhenItArrivedAndWhatWentOut) {
 // on the next one.
 TEST(BsUplinkQueue, AReusedSlotStartsFresh) {
     Queue q;
-    for (size_t i = 0; i < bs_uplink_queue::kDepth; i++) {
+    for (size_t i = 0; i < bs_uplink_queue::kSlots; i++) {
         ASSERT_EQ(q.push(SYNC, NID, BCAST, NO_HOP, 1, nullptr, 0, RETRIES, 1000), PushResult::Queued);
         q.head()->sent = 5;
         q.pop();
@@ -320,7 +344,7 @@ TEST(BsUplinkQueue, AReusedSlotStartsFresh) {
 // reaches the head. The others keep their order, retries and buffers, across
 // the ring's wrap too.
 TEST(BsUplinkQueue, RemoveAtTakesOneOutAndKeepsTheOrder) {
-    for (size_t start = 0; start < bs_uplink_queue::kDepth; start++) {
+    for (size_t start = 0; start < bs_uplink_queue::kSlots; start++) {
         for (size_t victim = 0; victim < 4; victim++) {
             Queue q;
             for (size_t i = 0; i < start; i++) { push(q, 99); q.pop(); }   // move the head
@@ -347,7 +371,7 @@ TEST(BsUplinkQueue, RemoveAtTakesOneOutAndKeepsTheOrder) {
 
 TEST(BsUplinkQueue, BringForwardPutsOneNearerToTheHeadAndKeepsTheOthersInOrder) {
     // From and to every place, with the ring starting at every slot.
-    for (size_t first = 0; first < bs_uplink_queue::kDepth; first++) {
+    for (size_t first = 0; first < bs_uplink_queue::kSlots; first++) {
         for (size_t from = 0; from < 5; from++) {
             for (size_t to = 0; to < 5; to++) {
                 Queue q;
