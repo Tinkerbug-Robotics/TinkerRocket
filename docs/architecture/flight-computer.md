@@ -444,7 +444,8 @@ These gates are worth knowing:
   vote's own IMU estimate (`InertialVertical`, the accelerometer and gyro voters) holds the
   same way. Held over the railed samples alone, Monarch's (2026-12-13) took a burst's
   -200 to -800 dps mean: its pitch went from 74° to 21° in 0.3 s, its two voters tripped
-  2.7 and 1.65 s before the top, and with GNSS stale they outvoted the barometer. Since
+  2.7 and 1.65 s before the top, and as two voters of four they carried the call over the
+  barometer and GNSS, which both still read a climb. Since
   they share that one attitude they now count as **one voter, the IMU**, passing when
   either does: it needs the barometer or GNSS to agree, and calls alone only as the last
   sensor left, on the accelerometer's 15 m/s descent. The price is the slower partner:

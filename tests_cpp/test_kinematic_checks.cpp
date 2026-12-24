@@ -2042,8 +2042,9 @@ TEST_F(KinematicChecksTest, BySensor_TheFilterCastsNoVote) {
 TEST_F(KinematicChecksTest, BySensor_AccelerometerAndGyro_AreOneSensor_TheyCannotOutvoteTheBarometer) {
     // Monarch (BARC 2026-12-13): one wrong attitude put the accelerometer's
     // velocity below zero and the gyro's pitch below -5 deg together, with
-    // GNSS stale and the barometer still climbing.  Two of three, it called
-    // apogee 1.65 s early.  Counted once, the IMU is one of two and waits.
+    // the barometer and GNSS still climbing.  Two of four, it called apogee
+    // 1.65 s early.  Here GNSS is absent: counted once, the IMU is one of two
+    // and waits.
     launch();
     for (int i = 0; i < 60; i++) {
         setMockMillis(200 + i * 2);

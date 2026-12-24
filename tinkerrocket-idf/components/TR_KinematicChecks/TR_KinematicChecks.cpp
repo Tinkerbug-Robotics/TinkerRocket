@@ -1049,8 +1049,9 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
         // attitude (InertialVertical), so one attitude error trips both.
         // Monarch (BARC 2026-12-13): boost vibration put that attitude ~50 deg
         // nose-down; the velocity crossed zero 2.7 s before the top and the
-        // pitch went below -5 deg 1.65 s before it; with GNSS stale, the two
-        // outvoted a barometer still reading a 25 m/s climb.  Counted once,
+        // pitch went below -5 deg 1.65 s before it; as two voters of four, the
+        // two carried the call over a barometer and a GNSS fix both still
+        // reading a climb of about 25 m/s.  Counted once,
         // the IMU passes when either estimate does, and needs the barometer or
         // GNSS to agree.  Replayed on the 50 archived logs it added no early
         // or missed call; the price is the slower partner: +0.24-0.53 s after
