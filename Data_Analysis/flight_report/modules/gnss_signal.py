@@ -5,9 +5,11 @@ Only for a log with detailed GNSS data: a receiver's own measurement epochs
 with only fixes has no per-satellite signal, and the section stays out.
 
 Each lane names its satellite's elevation at the start of the log. Where the
-receiver reports none (RTCM3 has no such field, and it is all the GNSS board
-sends) the elevation is worked out from the ephemerides in the log, or is the
-one the flight computer worked out, and the section says which it did.
+receiver reports none (RTCM3 has no message for one: an LC86G sends none, and
+the GNSS board only from the firmware that added its own, and then not for a
+satellite no fix has solved with) the elevation is worked out from the
+ephemerides in the log, or is the one the flight computer worked out, and the
+section says which it did.
 
 The format is the RF rig's C/N0 waterfall laid out for a flight: one lane a
 satellite, one mark a measurement epoch, colored on a fixed scale (red weak,
