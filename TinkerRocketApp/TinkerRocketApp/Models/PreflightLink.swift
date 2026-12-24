@@ -8,10 +8,10 @@
 //  A checklist's run is kept per rocket, and the auto steps tick and un-tick
 //  it from live telemetry.  So the first question on every screen is whose
 //  telemetry this is.  It is NOT "the active rocket's": the active rocket is
-//  that of the board connected last, and the link in hand may be another
-//  rocket's board, a board in no rocket, a base station following some other
-//  board, or the Virtual Rocket.  Read as the active rocket's, each of those
-//  would tick, un-tick or freeze a list that is not theirs.
+//  that of the board whose settings are synced, and the link in hand may be
+//  another rocket's board, a board in no rocket, a base station following some
+//  other board, or the Virtual Rocket.  Read as the active rocket's, each of
+//  those would tick, un-tick or freeze a list that is not theirs.
 //
 
 import Foundation
@@ -114,16 +114,24 @@ extension KnownDeviceStore {
             && boards(networkID: baseStation.networkID, rocketID: boardID).count > 1
     }
 
-    /// What the boards in a rocket are yet to be sent, in words, or nil: what
-    /// the rocket's page lists under them.
+    /// The board that `baseStation` follows, by the name it relays: its rocket
+    /// is said on the dashboard's strip and in the base station's settings. nil
+    /// when it is not one board's for sure, and while that name alternates
+    /// between two of this phone's boards, or what is said would flip between
+    /// their rockets. Android twin: `rememberFollowedBoard`.
+    func followedBoard(of baseStation: BLEDevice, now: Date = Date()) -> KnownDevice? {
+        guard let focus = baseStation.focusRocketID,
+              !nameAlternates(boardID: focus, heardBy: baseStation, now: now) else { return nil }
+        return rocket(networkID: baseStation.networkID, rocketID: focus,
+                      name: baseStation.remoteRockets.first { $0.rocketID == focus }?.unitName)
+    }
+
+    /// What the boards in a rocket are yet to be sent, in words, or nil. Of
+    /// several boards, by name.
     func owedSettings(in rocketId: UUID, rockets: RocketProfileStore) -> String? {
         let boards = rockets.boards(in: rocketId)
-        let lines = boards.compactMap { unitID -> String? in
-            let groups = waiting(unitID, rockets: rockets)
-            guard !groups.isEmpty else { return nil }
-            return boards.count == 1 ? BoardText.waitingToSend(groups)
-                : BoardText.boardWaiting(board: boardName(unitID), groups)
-        }
+        if boards.count == 1 { return waitingToSend(boards[0], rockets: rockets) }
+        let lines = boardsWaiting(in: rocketId, rockets: rockets)
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
 }
@@ -252,6 +260,7 @@ extension PreflightAutoContext {
             syncState: syncer.state(of: device, in: flown.rocketId),
             owedSettings: owedSettings,
             profile: settings,
+            pyroNotStored: !device.isBaseStation && device.rocketConfig?.pyroStoredOnFlightComputer == false,
             // Not before the rocket has the setting: what stands there is a
             // default that nobody set.
             guidance: features.finControl && settings.owned.contains(.guidance)

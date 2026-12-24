@@ -175,6 +175,7 @@ class RocketUpdatePlanTest {
     @Test
     fun withoutALink_theBoardIsToBeConnected() {
         assertEquals("Connect to the board first.", RocketUpdateRefusal.NOT_CONNECTED.message(null))
+        assertEquals("Waiting for the board's first telemetry.", RocketUpdateRefusal.NO_TELEMETRY.message(null))
     }
 
     // ── Whether the flight computer can take an image ────────────────────

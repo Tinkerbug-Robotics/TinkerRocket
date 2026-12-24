@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -60,12 +61,14 @@ import com.tinkerbug.tinkerrocket.session.ConfigGroups
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDevice
+import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.PreflightChecklist
 import com.tinkerbug.tinkerrocket.session.PreflightStore
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketPick
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
+import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.UnassignReason
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -145,8 +148,9 @@ fun RocketsNavigator(
         RocketDetailScreen(
             rocketId = id,
             store = store,
+            syncer = container.syncer,
             preflight = container.preflightStore,
-            known = known,
+            knownDevices = container.knownDevices,
             links = links,
             fleetScope = container.fleetScope,
             onOpenSettings = { settingsFor = id },
@@ -504,8 +508,9 @@ private fun DeleteRocketDialog(rocket: Rocket, onDismiss: () -> Unit, onConfirm:
 internal fun RocketDetailScreen(
     rocketId: UUID,
     store: RocketProfileStore,
+    syncer: ActiveRocketSyncer,
     preflight: PreflightStore,
-    known: List<KnownDevice>,
+    knownDevices: KnownDeviceStore,
     /** The flight computers connected directly, by hardware ID ([rememberBoardLinks]). */
     links: Map<String, DeviceSession>,
     fleetScope: CoroutineScope,
@@ -517,6 +522,7 @@ internal fun RocketDetailScreen(
     val rockets by store.rockets.collectAsState()
     val profiles by store.profiles.collectAsState()
     val boards by store.boards.collectAsState()
+    val known by knownDevices.devices.collectAsState()
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
 
@@ -524,10 +530,10 @@ internal fun RocketDetailScreen(
     var renaming by remember { mutableStateOf(false) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        SideBySide {
             TextButton(onClick = onBack) { Text("← Back") }
             Text(rocket?.name ?: "Rocket", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             if (rocket != null) TextButton(onClick = { renaming = true }) { Text("Rename") }
@@ -536,6 +542,7 @@ internal fun RocketDetailScreen(
             Text("This rocket was deleted.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             return@Column
         }
+        ChangesUnsavedLine(store)
 
         SettingsSectionCard("Notes") {
             SettingsTextField("Notes", rocket.notes, Modifier.fillMaxWidth()) { s ->
@@ -544,10 +551,11 @@ internal fun RocketDetailScreen(
         }
 
         val here = boardsIn(rocket.id, boards)
+        val settings = profiles.firstOrNull { it.id == rocket.id }
         SettingsNavCard(
             "Rocket Settings",
             BoardText.settingsCaption(
-                owned = profiles.firstOrNull { it.id == rocket.id }?.ownedGroups.orEmpty(),
+                owned = settings?.ownedGroups.orEmpty(),
                 edition = currentEdition,
                 families = here.keys.map { boardFamily(it, known) },
             ),
@@ -569,13 +577,17 @@ internal fun RocketDetailScreen(
         SettingsSectionCard("Boards") {
             if (here.isEmpty()) SettingsCaption("No boards fly in this rocket yet.")
             here.forEach { (unit, board) ->
-                val family = boardFamily(unit, known)
-                BoardRow(
-                    name = boardName(unit, known),
-                    label = BoardText.boardLabel(family),
-                    connected = unit in links,
-                    owed = waitingGroups(unit, board, known),
-                )
+                key(unit) {
+                    val waiting = waitingToSend(waitingGroups(unit, board, known), settings)
+                    // Connected, it is sent that by itself, unless another board is the synced one.
+                    val state = links[unit]?.takeIf { waiting != null }?.let { rememberSyncState(syncer, it, knownDevices) }
+                    BoardRow(
+                        name = boardName(unit, known),
+                        label = BoardText.boardLabel(boardFamily(unit, known)),
+                        connected = unit in links,
+                        waiting = listOfNotNull(waiting, (state as? ActiveRocketSyncer.SyncState.OtherBoard)?.text),
+                    )
+                }
             }
             SettingsCaption(
                 "A board's rocket is picked on its page in My Devices, or from the dashboard while it is connected.",
@@ -596,9 +608,12 @@ internal fun RocketDetailScreen(
     }
 }
 
-/** A board on its rocket's page, read as one: there is nothing to tap. */
+/**
+ * A board on its rocket's page, read as one: there is nothing to tap.
+ * [waiting]: what it is yet to be sent, and what keeps it from that, a line each.
+ */
 @Composable
-private fun BoardRow(name: String, label: String, connected: Boolean, owed: Set<ConfigGroup>) {
+private fun BoardRow(name: String, label: String, connected: Boolean, waiting: List<String>) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 6.dp).semantics(mergeDescendants = true) { },
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -621,12 +636,8 @@ private fun BoardRow(name: String, label: String, connected: Boolean, owed: Set<
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (owed.isNotEmpty()) {
-                Text(
-                    BoardText.waitingToSend(owed),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TrTheme.colors.statusWarn,
-                )
+            for (line in waiting) {
+                Text(line, style = MaterialTheme.typography.bodySmall, color = TrTheme.colors.statusWarn)
             }
         }
     }
@@ -674,25 +685,33 @@ internal fun moveMessage(board: BoardToMove, pick: RocketPick, store: RocketProf
     val profiles by store.profiles.collectAsState()
     val boards by store.boards.collectAsState()
     val units = LocalUnitSystem.current
-    fun message(rocket: String, settings: RocketProfile?, otherBoards: Boolean) = BoardText.moveMessage(
-        rocket = rocket,
-        owned = settings?.ownedGroups.orEmpty(),
-        family = board.family,
-        pyro = settings?.pyroChannels.orEmpty(),
-        connected = board.connected,
-        canTake = board.canTake,
-        otherBoards = otherBoards,
-        units = units,
-    )
+    fun message(rocketId: UUID?, rocket: String, settings: RocketProfile?, otherBoards: Boolean): String {
+        val calibrated = store.magCalElsewhere(board.unitId, rocketId)
+        return BoardText.moveMessage(
+            rocket = rocket,
+            owned = settings?.ownedGroups.orEmpty(),
+            family = board.family,
+            pyro = settings?.pyroChannels.orEmpty(),
+            notSent = notSent(settings?.ownedGroups.orEmpty(), settings),
+            connected = board.connected,
+            canTake = board.canTake,
+            otherBoards = otherBoards,
+            calibratedElsewhere = calibrated.isElsewhere,
+            calibratedIn = calibrated.rocket,
+            units = units,
+        )
+    }
     return when (pick) {
         RocketPick.Unassigned -> null
-        RocketPick.New -> message(BoardText.NEW_ROCKET, settings = null, otherBoards = false)
+        RocketPick.New -> message(null, BoardText.NEW_ROCKET, settings = null, otherBoards = false)
         is RocketPick.Existing -> rockets.firstOrNull { it.id == pick.rocketId }?.let { rocket ->
             val here = boardsIn(rocket.id, boards).keys
             if (board.unitId in here) {
                 BoardText.alreadyIn(board.name)
             } else {
-                message(rocket.name, profiles.firstOrNull { it.id == rocket.id }, otherBoards = here.isNotEmpty())
+                message(
+                    rocket.id, rocket.name, profiles.firstOrNull { it.id == rocket.id }, otherBoards = here.isNotEmpty(),
+                )
             }
         }
     }
@@ -892,6 +911,7 @@ internal fun ChangeRocketDialog(
                         SettingsCaption(
                             leaves?.let { BoardText.unassignMessage(it.name) }
                                 ?: pick?.let { moveMessage(board, it, store) }
+                                ?: erasedText(board.unitId, store)
                                 ?: BoardText.rocketCaption(null),
                         )
                     }
@@ -924,15 +944,27 @@ internal fun ChangeRocketDialog(
 
 /** Why the board [unitId] is in no rocket, when the app knows, else what that means for it. */
 @Composable
-private fun whyUnassigned(unitId: String, store: RocketProfileStore): String {
+private fun whyUnassigned(unitId: String, store: RocketProfileStore): String =
+    erasedText(unitId, store) ?: rememberLastRocket(unitId, store)?.let { BoardText.lastIn(it.name) } ?: BoardText.NO_ROCKET
+
+/**
+ * That the board [unitId] is in no rocket because its flight computer came
+ * without settings ([UnassignReason.ERASED]); null when it is not.  It takes the
+ * place of what is said of any other board in no rocket, which keeps its own.
+ */
+@Composable
+internal fun erasedText(unitId: String, store: RocketProfileStore): String? {
+    val last = rememberLastRocket(unitId, store)
+    return if (store.unassignReason(unitId) == UnassignReason.ERASED) BoardText.erased(last?.name) else null
+}
+
+/** The rocket the board [unitId] was last in, when it is in none and that one is still there. */
+@Composable
+internal fun rememberLastRocket(unitId: String, store: RocketProfileStore): Rocket? {
     val rockets by store.rockets.collectAsState()
     val boards by store.boards.collectAsState()
-    val last = boards[unitId]?.lastRocketId?.let { id -> rockets.firstOrNull { it.id == id } }?.name
-    return if (store.unassignReason(unitId) == UnassignReason.ERASED) {
-        BoardText.erased(last)
-    } else {
-        last?.let { BoardText.lastIn(it) } ?: BoardText.NO_ROCKET
-    }
+    val last = boards[unitId]?.lastRocketId ?: return null
+    return rockets.firstOrNull { it.id == last }
 }
 
 // ── Pieces ──────────────────────────────────────────────────────────────
@@ -952,20 +984,39 @@ internal fun waitingGroups(unitId: String, board: BoardRecord, known: List<Known
     board.owed intersect ConfigGroups.applyingTo(boardFamily(unitId, known))
 
 /**
- * What the boards in [rocketId] are yet to be sent, in words, or null: what
- * its page lists under them.  For its checklist
+ * A board that is yet to be sent [owed], in words, or null when that is
+ * nothing: on its page and on its rocket's, which has [settings].
+ */
+internal fun waitingToSend(owed: Set<ConfigGroup>, settings: RocketProfile?): String? =
+    if (owed.isEmpty()) null else BoardText.waitingToSend(owed, notSent(owed, settings))
+
+/** The same of all the [boards] in the rocket of these [settings], by name, a line each. */
+internal fun boardsWaiting(
+    boards: Map<String, BoardRecord>,
+    known: List<KnownDevice>,
+    settings: RocketProfile?,
+): List<String> {
+    val owed = boards.map { (unit, board) -> BoardText.Owed(boardName(unit, known), waitingGroups(unit, board, known)) }
+    return BoardText.boardsWaiting(owed, notSent(owed.flatMap { it.groups }.toSet(), settings))
+}
+
+private fun notSent(groups: Set<ConfigGroup>, settings: RocketProfile?): List<SettingsLimits.NotSent> =
+    settings?.let { SettingsLimits.notSent(groups, it) }.orEmpty()
+
+/**
+ * What the boards in [rocketId], a rocket with [settings], are yet to be sent,
+ * in words, or null: what its page lists under them.  For its checklist
  * ([com.tinkerbug.tinkerrocket.session.PreflightAutoContext.owedSettings]).
  */
-internal fun owedSettings(rocketId: UUID, boards: Map<String, BoardRecord>, known: List<KnownDevice>): String? {
+internal fun owedSettings(
+    rocketId: UUID,
+    boards: Map<String, BoardRecord>,
+    known: List<KnownDevice>,
+    settings: RocketProfile?,
+): String? {
     val here = boardsIn(rocketId, boards)
-    return here.mapNotNull { (unit, board) ->
-        val groups = waitingGroups(unit, board, known)
-        when {
-            groups.isEmpty() -> null
-            here.size == 1 -> BoardText.waitingToSend(groups)
-            else -> BoardText.boardWaiting(boardName(unit, known), groups)
-        }
-    }.joinToString(" ").ifEmpty { null }
+    here.entries.singleOrNull()?.let { (unit, board) -> return waitingToSend(waitingGroups(unit, board, known), settings) }
+    return boardsWaiting(here, known, settings).joinToString(" ").ifEmpty { null }
 }
 
 private fun boardsLine(rocketId: UUID, boards: Map<String, BoardRecord>, known: List<KnownDevice>): String =
@@ -973,7 +1024,7 @@ private fun boardsLine(rocketId: UUID, boards: Map<String, BoardRecord>, known: 
 
 /** The flight computers connected directly that have said which one they are, by hardware ID. */
 @Composable
-private fun rememberBoardLinks(fleet: FleetManager<DeviceSession>): Map<String, DeviceSession> {
+internal fun rememberBoardLinks(fleet: FleetManager<DeviceSession>): Map<String, DeviceSession> {
     val devices by fleet.devices.collectAsState()
     return devices.values.map { it.session }.mapNotNull { session ->
         key(session) {

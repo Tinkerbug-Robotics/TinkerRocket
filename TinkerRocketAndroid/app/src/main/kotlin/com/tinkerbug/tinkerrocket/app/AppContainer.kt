@@ -19,6 +19,8 @@ import com.tinkerbug.tinkerrocket.session.KnownDeviceStorage
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LeftOpenSettings
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
+import com.tinkerbug.tinkerrocket.session.TransportFactory
+import com.tinkerbug.tinkerrocket.session.givenNameOf
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +86,7 @@ class AppContainer(app: Application) {
         activeStorage = PrefsActiveProfileStorage(app),
         preflight = preflightStore,
         family = { knownDevices.device(it)?.boardFamily },
+        isForgotten = knownDevices::isForgotten,
         logError = { text, e -> Log.e("RocketProfileStore", text, e) },
     )
 
@@ -345,6 +348,12 @@ class AppContainer(app: Application) {
             .joinToString("") { String.format(Locale.ROOT, "%02X", it) }
     }.getOrNull()
 
+    /**
+     * What a test of the app itself connects over in place of Bluetooth.  Asked
+     * at each connect, as the container is there before a test's first line.
+     */
+    internal var testTransports: TransportFactory? = null
+
     val fleet: FleetManager<DeviceSession> = run {
         lateinit var fleetRef: FleetManager<DeviceSession>
         val sessionFactory = object : FleetSessionFactory<DeviceSession> {
@@ -388,7 +397,11 @@ class AppContainer(app: Application) {
         fleetRef = FleetManager(
             scope = fleetScope,
             scanner = AndroidBleScanner(app),
-            transportFactory = AndroidTransportFactory(app),
+            transportFactory = object : TransportFactory {
+                private val bluetooth = AndroidTransportFactory(app)
+                override fun create(deviceId: String, autoConnect: Boolean) =
+                    (testTransports ?: bluetooth).create(deviceId, autoConnect)
+            },
             sessionFactory = sessionFactory,
             knownDevices = knownDevices,
             // The one drop the fleet reconnects after on its own: the reboot a
@@ -435,18 +448,14 @@ class AppContainer(app: Application) {
 
     init {
         // Saved landings: the predictor's casts, keyed by the rocket the frame
-        // names, and display names from the roster (both on the fleet thread).
+        // names, and the name a link gives it (both on the fleet thread).
         landingPredictor.onPrediction = { p, frame, session ->
             if (session != null) {
                 com.tinkerbug.tinkerrocket.session.LandingLog.keyFor(session, frame)
                     ?.let { landingLog.notePrediction(p, frame, it) }
             }
         }
-        landingLog.nameFor = { key ->
-            com.tinkerbug.tinkerrocket.session.RocketRoster.build(fleet.devices.value.values)
-                .firstOrNull { s -> s.key?.let { com.tinkerbug.tinkerrocket.session.LandingLog.sameRocket(it, key) } == true }
-                ?.name
-        }
+        landingLog.nameFor = { key -> fleet.givenNameOf(key) }
     }
 
     init {

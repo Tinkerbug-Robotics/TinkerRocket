@@ -207,7 +207,7 @@ fun ScannerScreen(
         )
         // Drift Prediction: where a rocket lands from the forecast winds.  The
         // Reverse Drift Cast (aim point for a target) is a guidance tool, in
-        // a board's Guidance settings (docs/plans/rockets-and-devices.md).
+        // a rocket's Guidance settings (docs/plans/rockets-and-devices.md).
         TrActionButton(
             "Drift Prediction", tr.driftCast, onDriftPrediction,
             icon = Icons.Filled.Air,

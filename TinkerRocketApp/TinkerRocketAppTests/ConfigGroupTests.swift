@@ -105,6 +105,41 @@ final class ConfigGroupTests: XCTestCase {
         XCTAssertGreaterThan(walked, 30)
     }
 
+    /// A rocket takes a 0 in these limits for "not given", and reports what it
+    /// goes by: the tilt when it fires, 15 m, 15 m/s, and delay until off. That
+    /// value only: any other is another setting. And only in a channel that is
+    /// off: one that is on is not sent with a 0.
+    func testALimitOfZeroIsTheOneTheRocketGoesByInstead() {
+        typealias Change = (inout PyroChannelConfig) -> Void
+        let limits: [(name: String, zero: Change, reported: Change, other: Change)] = [
+            ("tilt since launch", { $0.maxTiltEverDeg = 0 }, { $0.maxTiltEverDeg = 20 }, { $0.maxTiltEverDeg = 21 }),
+            ("min height", { $0.minHeightM = 0 }, { $0.minHeightM = 15 }, { $0.minHeightM = 16 }),
+            ("min climb", { $0.minClimbMps = 0 }, { $0.minClimbMps = 15 }, { $0.minClimbMps = 16 }),
+            ("delay until", { $0.untilTiltDeg = 0 }, { $0.untilOn = false; $0.untilMaxDelayS = 0 }, { _ in }),
+        ]
+        func settings(_ change: Change) -> RocketProfile {
+            var channel: PyroChannelConfig = (
+                enabled: false, mode: PyroTriggerRule.modeTimeAfterBurnout, value: 5, maxTiltDeg: 20,
+                maxTiltEverDeg: 60, minHeightM: 40, minClimbMps: 30, untilOn: true, untilTiltDeg: 10,
+                untilMaxDelayS: 12)
+            change(&channel)
+            var p = RocketProfile.makeDefault(name: "R")
+            p.setPyroChannels([channel] + ActiveRocketSyncer.pyroChannels(p).dropFirst())
+            return p
+        }
+        for limit in limits {
+            let zero = settings(limit.zero)
+            for (other, same) in [(limit.reported, true), (limit.other, false)] {
+                XCTAssertEqual(ConfigGroup.pyro.sameOnWire(zero, settings(other)), same, limit.name)
+                XCTAssertEqual(ConfigGroup.pyro.sameOnWire(settings(other), zero), same, limit.name)
+            }
+            XCTAssertFalse(ConfigGroup.pyro.same(zero, settings(limit.reported)), "\(limit.name): an edit all the same")
+            var on = [zero, settings(limit.reported)]
+            for i in on.indices { on[i].pyro1Enabled = true }
+            XCTAssertFalse(ConfigGroup.pyro.sameOnWire(on[0], on[1]), "\(limit.name), the channel on")
+        }
+    }
+
     func testABeetleHasFourOfTheGroups() {
         XCTAssertEqual(ConfigGroup.ordered(ConfigGroup.applying(to: .beetle)), [.imuOrient, .imuRate, .gnssLog, .pyro])
         XCTAssertEqual(ConfigGroup.applying(to: .mantis), Set(ConfigGroup.allCases))

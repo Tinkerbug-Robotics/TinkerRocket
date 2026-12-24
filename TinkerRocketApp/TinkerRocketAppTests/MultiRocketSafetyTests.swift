@@ -132,7 +132,7 @@ final class MultiRocketSafetyTests: XCTestCase {
         let bs = makeBaseStation()
         bs.isConnected = true
         bs.parseTelemetryData(frame(rid: 2, name: "Dart", extra: #""dup":1"#))
-        let subject = RocketRoster.build(devices: [bs]).first!
+        let subject = RocketRoster.build(devices: [bs], knownDevices: KnownDeviceStore(defaults: defaults)).first!
         // The whole sentence: it names pyro testing and nothing else (the
         // checklist says its own piece, where it applies).
         XCTAssertEqual(RocketSectionHeader.duplicateIDWarning(for: subject),
@@ -276,7 +276,7 @@ final class MultiRocketSafetyTests: XCTestCase {
         bs.isConnected = true
         let remote = bs.remoteRockets.first { $0.rocketID == 1 }!
         remote.lastSeen = Date().addingTimeInterval(-(RocketFreshness.lostAfter + 5))
-        let subject = RocketRoster.build(devices: [bs]).first { $0.key?.rocketID == 1 }!
+        let subject = RocketRoster.build(devices: [bs], knownDevices: KnownDeviceStore(defaults: defaults)).first { $0.key?.rocketID == 1 }!
         guard case .lost = subject.freshness() else { return XCTFail("expected lost") }
         XCTAssertTrue(RocketSectionHeader.needsHeaderWhenSolo(subject, flown: true))
 

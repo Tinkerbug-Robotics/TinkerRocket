@@ -616,6 +616,30 @@ final class SettingsTakenTests: XCTestCase {
         XCTAssertEqual(rig.owed, [])
     }
 
+    /// A link that drops again and again sends the same settings each time. The
+    /// out computer's queue has 20 places and keeps one of each command, and one
+    /// more may be on its way: no more than those 21 are waited for.
+    func testManyDroppedLinksLeaveNoMoreOpenThanTheBoardCanHave() {
+        rig.rocket { $0.pidKp = 0.2; $0.cameraType = 1; $0.imuRateHz = 960 }
+        for (drops, open) in [(1, 3), (7, 21), (20, 21)] {
+            rig.openApp()
+            for _ in 0..<drops {
+                connect()
+                report()
+                XCTAssertEqual(rig.sent.count, 3)
+                rig.disconnect()
+            }
+            connect()
+            XCTAssertEqual(rig.device.settingsLink.writes, open, "after \(drops)")
+        }
+        report()
+        rig.pass(23 * 1.25)
+        XCTAssertEqual(rig.owed.count, 1)
+        rig.pass(1.25)
+        XCTAssertEqual(rig.owed, [])
+        XCTAssertEqual(state, .synced)
+    }
+
     /// Moved to another rocket in between: the value sent and not taken is what
     /// the board may still get, so that is read, not the older one it reports.
     func testAValueLeftOpenStandsForTheReadbackOfTheNextConnection() {

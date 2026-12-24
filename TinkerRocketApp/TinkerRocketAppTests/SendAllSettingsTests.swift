@@ -177,7 +177,7 @@ final class SendAllSettingsTests: XCTestCase {
         return (o.isAccessibilityElement ? [o] : []) + children.flatMap(elements)
     }
 
-    private func settle(_ seconds: TimeInterval = 0.5) async {
+    private func settle(_ seconds: TimeInterval = 0.25) async {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 }

@@ -163,7 +163,49 @@ final class RocketPagesTests: XCTestCase {
         XCTAssertEqual(rockets.rocketOfBoard(backup), borealis)
     }
 
+    func testDeletingARocketByASwipeAsksFirst() async throws {
+        let root = await host(RocketProfileView(device: nil))
+        try await root.pick("Delete", bySwiping: "Atlas")
+        let question = try await root.alert()
+        XCTAssertEqual(question.title, "Delete \u{201C}Atlas\u{201D}?")
+        XCTAssertNotNil(rockets.rocket(atlas))
+    }
+
     // MARK: - A rocket's page
+
+    /// What is typed there is the opened rocket's, and not the active one's. Its
+    /// name is saved with Return, or when the page is left.
+    func testWhatIsTypedOnARocketsPageIsThatRockets() async throws {
+        connect(backup, "Backup", "V10")
+        await settle()
+        XCTAssertEqual(rockets.activeRocket?.id, borealis)
+        rockets.updateRocket(atlas) { $0.notes = "38 mm"; $0.apogeeAglFt = 1234 }
+        let other = rockets.rocket(borealis)
+        let root = await host(NavigationLink("Open") { RocketDetailView(rocketId: self.atlas) })
+        try await root.tap("Open")
+        await settle()
+
+        try await root.type("54 mm", over: "38 mm", leave: false)
+        XCTAssertEqual(rockets.rocket(atlas)?.notes, "54 mm")
+        try await root.type("1500", over: RecoveryNumberField.format(1234))
+        XCTAssertEqual(rockets.rocket(atlas)?.apogeeAglFt, 1500)
+        try await root.type("Atlas II", over: "Atlas", leave: false)
+        try await root.submit()
+        XCTAssertEqual(rockets.rocket(atlas)?.name, "Atlas II")
+        for typed in ["Borealis", "  "] {
+            try await root.type(typed, over: try XCTUnwrap(rockets.rocket(atlas)?.name), leave: false)
+            try await root.submit()
+            XCTAssertTrue(root.fields.contains("Borealis 2"), "the field says what it got: \(root.fields)")
+            XCTAssertEqual(rockets.rocket(atlas)?.name, "Borealis 2")
+        }
+        try await root.type("Atlas II", over: "Borealis 2", leave: false)
+        try await root.submit()
+        try await root.type("Atlas III", over: "Atlas II", leave: false)
+        XCTAssertEqual(rockets.rocket(atlas)?.name, "Atlas II")
+        try await root.goBack()
+        XCTAssertEqual(rockets.rocket(atlas)?.name, "Atlas III")
+        XCTAssertEqual(rockets.rocket(borealis), other)
+    }
 
     /// Which boards fly in it and what they wait for: a Beetle, for nothing that
     /// only a Mantis has. The rows open nothing, and no board is put in it,
@@ -185,6 +227,38 @@ final class RocketPagesTests: XCTestCase {
         rockets.delivered(Set(ConfigGroup.allCases), to: backup)
         await settle()
         XCTAssertTrue(root.labels.contains("Backup, Mantis"), "\(root.labels)")
+    }
+
+    /// One board is synced at a time: another that is connected says why it does
+    /// not get what it waits for, and how it would.
+    func testAConnectedBoardThatIsNotSyncedSaysWhyItWaits() async throws {
+        rockets.moveBoard(backup, to: atlas)
+        let first = connect(bench, "Bench 2"), second = connect(backup, "Backup", "V10")
+        for board in [first, second] { board.receive(BoardPower.off.rawValue) }
+        await settle()
+        for unit in [bench, backup] { rockets.delivered(Set(ConfigGroup.allCases), to: unit) }
+        let root = await host(RocketDetailView(rocketId: atlas))
+        XCTAssertTrue(syncer.isAttached(first))
+        XCTAssertTrue(root.labels.isSuperset(of: ["Bench 2, Connected, Beetle", "Backup, Connected, Mantis"]),
+                      "\(root.labels)")
+
+        rockets.edit(atlas) { $0.imuRateHz = 960 }
+        await settle()
+        let waits = "Waiting to send: IMU rate."
+        func why(_ synced: String) -> String {
+            "Not synced while \(synced) is. Tap this board's rocket on the dashboard to sync it."
+        }
+        XCTAssertTrue(root.labels.isSuperset(of: [
+            "Bench 2, Connected, Beetle, \(waits)", "Backup, Connected, Mantis, \(waits), \(why("Bench 2"))",
+        ]), "\(root.labels)")
+        fleet.makeActive(second)
+        await settle()
+        XCTAssertTrue(root.labels.isSuperset(of: [
+            "Bench 2, Connected, Beetle, \(waits), \(why("Backup"))", "Backup, Connected, Mantis, \(waits)",
+        ]), "\(root.labels)")
+        known.setName("Second", for: backup, pusher: nil)
+        await settle()
+        XCTAssertTrue(root.labels.contains("Bench 2, Connected, Beetle, \(waits), \(why("Second"))"), "\(root.labels)")
     }
 
     func testTheRocketSettingsCaptionGoesByTheRocketsBoards() async throws {
@@ -221,7 +295,7 @@ final class RocketPagesTests: XCTestCase {
         let others = rockets.settings(of: borealis)
         let page = await host(RocketDetailView(rocketId: atlas))
         try await page.tap("Rocket Settings")
-        await settle(1)
+        await settle(0.5)
         let root = try XCTUnwrap(page.presentedViewController)
         XCTAssertTrue(root.labels.isSuperset(of: [
             "Changes are saved to the rocket and sent to its boards the next time each one is connected and powered on.",
@@ -256,6 +330,14 @@ final class RocketPagesTests: XCTestCase {
         await settle()
         XCTAssertTrue(root.labels.contains("Bench 2 is connected but can't take changes yet. They are sent as soon as"
                                            + " it can."), "\(root.labels)")
+        // Another board of the rocket connects, and stays unsynced.
+        rockets.moveBoard(backup, to: atlas)
+        let other = connect(backup, "Backup", "V10")
+        await settle()
+        XCTAssertTrue(root.labels.contains("Bench 2 is connected but can't take changes yet. They are sent as soon as"
+                                           + " it can. Backup is connected but not synced: changes are sent to it once"
+                                           + " you tap its rocket on the dashboard."), "\(root.labels)")
+        fleet.linkDidDrop(other.peripheralID!, name: "Test") {}
         fleet.linkDidDrop(connected.peripheralID!, name: "Test") {}
         await settle()
         XCTAssertTrue(root.labels.contains("Changes are saved to the rocket and sent to its boards the next time each"
@@ -266,15 +348,28 @@ final class RocketPagesTests: XCTestCase {
     func testANumberThatIsTypedWhenTheSettingsCloseIsSaved() async throws {
         let page = await host(RocketDetailView(rocketId: borealis))
         try await page.tap("Rocket Settings")
-        await settle(1)
+        await settle(0.5)
         let root = try XCTUnwrap(page.presentedViewController)
         try await root.openTab("Control")
         try await root.type("100", over: "333", leave: false)
         XCTAssertEqual(rockets.settings(of: borealis)?.servoHz, 333)
         root.dismiss(animated: false)
-        await settle(1)
+        await settle(0.5)
         XCTAssertNil(page.presentedViewController)
         XCTAssertEqual(rockets.settings(of: borealis)?.servoHz, 100)
+    }
+
+    /// So is a recovery number, with another rocket active.
+    func testARecoveryNumberIsTheOpenedRockets() async throws {
+        connect(backup, "Backup", "V10")
+        await settle()
+        XCTAssertEqual(rockets.activeRocket?.id, borealis)
+        rockets.updateRocket(atlas) { $0.apogeeAglFt = 1234 }
+        let other = rockets.rocket(borealis)
+        let root = await host(RocketSettingsHost(rocketId: atlas))
+        try await root.type("1500", over: "1234")
+        XCTAssertEqual(rockets.rocket(atlas)?.apogeeAglFt, 1500)
+        XCTAssertEqual(rockets.rocket(borealis), other)
     }
 
     /// Reverse Drift Cast there is for the opened rocket, not the active one.
@@ -284,7 +379,7 @@ final class RocketPagesTests: XCTestCase {
         let root = await host(RocketSettingsHost(rocketId: borealis))
         try await root.openTab("Control")
         try await root.tap("Reverse Drift Cast")
-        await settle(1)
+        await settle(0.5)
         let cast = try XCTUnwrap(root.presentedViewController)
         XCTAssertEqual(cast.labels.filter { $0.contains("edits save to the rocket") },
                        ["From “Borealis”; edits save to the rocket."])
@@ -372,6 +467,57 @@ final class RocketPagesTests: XCTestCase {
         XCTAssertEqual(root.buttons, ["Done"])
     }
 
+    // MARK: - What can't be saved
+
+    /// Said in red at the top of the rocket's page and of its settings, until it
+    /// is saved. The field that is typed in keeps the focus when the text comes
+    /// and when it goes.
+    func testAChangeThatIsNotSavedIsSaidAtTheTop() async throws {
+        rockets.updateRocket(borealis) { $0.notes = "38 mm" }
+        let unsaved = "The last change is not saved on this phone. Check its free storage."
+        func phoneIsFull(_ full: Bool) {
+            for folder in ["Rockets", "RocketSettings"] {
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: full ? 0o500 : 0o700],
+                    ofItemAtPath: directory.appendingPathComponent("rockets/\(folder)").path)
+            }
+        }
+        defer { phoneIsFull(false) }
+        func top(of label: String, on root: UIViewController) throws -> CGFloat {
+            try root.element(label).accessibilityFrame.minY
+        }
+
+        var root = await host(RocketDetailView(rocketId: borealis))
+        XCTAssertFalse(root.labels.contains(unsaved), "\(root.labels)")
+        phoneIsFull(true)
+        try await root.type("54 mm", over: "38 mm", leave: false)
+        XCTAssertLessThan(try top(of: unsaved, on: root), try top(of: "Rocket", on: root))
+        XCTAssertEqual(root.focusedField, "54 mm")
+        phoneIsFull(false)
+        try await root.type("75 mm", over: "54 mm", leave: false)
+        XCTAssertFalse(root.labels.contains(unsaved), "\(root.labels)")
+        XCTAssertEqual(root.focusedField, "75 mm")
+
+        // A number there is saved when its field is left, for the next one here.
+        root = await host(RocketSettingsHost(rocketId: borealis))
+        try await root.openTab("Control")
+        XCTAssertFalse(root.labels.contains(unsaved), "\(root.labels)")
+        for (full, rate, gain) in [(true, ("333", "100"), ("0.12", "0.3")), (false, ("100", "200"), ("0.3", "0.2"))] {
+            phoneIsFull(full)
+            try await root.type(rate.1, over: rate.0, leave: false)
+            try await root.type(gain.1, over: gain.0, leave: false)
+            XCTAssertEqual(rockets.settings(of: borealis)?.servoHz, Int16(rate.1))
+            XCTAssertEqual(root.focusedField, gain.1)
+            if full {
+                XCTAssertLessThan(try top(of: unsaved, on: root),
+                                  try top(of: "Changes are saved to the rocket and sent to its boards the next time each "
+                                          + "one is connected and powered on.", on: root))
+            } else {
+                XCTAssertFalse(root.labels.contains(unsaved), "\(root.labels)")
+            }
+        }
+    }
+
     // MARK: - What the rocket would refuse
 
     /// In red under the section's values, with a board connected or not, until
@@ -390,6 +536,59 @@ final class RocketPagesTests: XCTestCase {
             try await root.type("333", over: "30")
             XCTAssertFalse(root.labels.contains(refused), "\(root.labels)")
         }
+    }
+
+    /// Nor are they said to wait for a board: the rocket's page, its settings and
+    /// the board's page say why they are not sent.
+    func testValuesTheRocketWouldRefuseAreNotSaidToWait() async throws {
+        rockets.edit(borealis) { $0.pyro1Enabled = true; $0.pyro1TriggerValue = 200; $0.imuRateHz = 960 }
+        let why = "Pyro settings not sent: channel 1's trigger is outside what the rocket accepts. Change it in the "
+            + "rocket's settings."
+        let page = await host(RocketDetailView(rocketId: borealis)).labels
+        XCTAssertTrue(page.contains("Backup, Mantis, Waiting to send: IMU rate. \(why)"), "\(page)")
+        let settings = await host(RocketSettingsHost(rocketId: borealis)).labels
+        XCTAssertTrue(settings.isSuperset(of: ["Backup: waiting to send IMU rate.", why]), "\(settings)")
+        let board = await host(KnownDeviceDetailView(unitID: backup, fleet: fleet)).labels
+        XCTAssertTrue(board.contains("Waiting to send: IMU rate. \(why)"), "\(board)")
+    }
+
+    /// Each pyro value has the range that the rocket accepts under it, and with a
+    /// value outside it that this is not sent. Not on the dashboard's sheet,
+    /// which does not save such a value.
+    func testAPyroValueTheRocketWouldRefuseSaysSo() async throws {
+        rockets.edit(borealis) {
+            $0.pyro1Enabled = true
+            $0.pyro1TriggerMode = PyroTriggerRule.modeTimeAfterLaunch
+            $0.pyro1TriggerValue = 5
+            $0.pyro1UntilOn = true
+        }
+        let accepted = try XCTUnwrap(rockets.settings(of: borealis))
+        let ranges: [(String, (inout RocketProfile) -> Void)] = [
+            ("The rocket accepts 0 to 60 s.", { $0.pyro1TriggerValue = 61; $0.pyro1UntilOn = false }),
+            ("The rocket accepts 20 to 90\u{00B0}.", { $0.pyro1MaxTiltEverDeg = 19 }),
+            ("The rocket accepts 1 to 45\u{00B0}.", { $0.pyro1MaxTiltDeg = 46 }),
+            (PyroTriggerRule.minHeightRangeText(unitSystem: .imperial), { $0.pyro1AscentMinHeightM = 2 }),
+            (PyroTriggerRule.minClimbRangeText(unitSystem: .imperial), { $0.pyro1AscentMinClimbMps = 2 }),
+            ("The rocket accepts 1 to 20\u{00B0}.", { $0.pyro1UntilTiltDeg = 21 }),
+            ("The rocket accepts 5.00 to 60.00 s.", { $0.pyro1UntilMaxDelayS = 4 }),
+        ]
+        let root = await host(RocketSettingsHost(rocketId: borealis))
+        try await root.openTab("Pyro")
+        XCTAssertTrue(root.labels.isSuperset(of: ranges.map(\.0)), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains { $0.contains("Not sent") }, "\(root.labels)")
+        for (range, change) in ranges {
+            rockets.edit(borealis) { $0 = accepted; change(&$0) }
+            await settle()
+            XCTAssertEqual(root.labels.filter { $0.contains("Not sent") }, ["\(range) Not sent until it is changed."])
+        }
+
+        rockets.edit(borealis) { $0 = accepted }
+        let connected = connect(backup, "Backup", "V10")
+        await settle()
+        let sheet = await host(PyroConfigSheet(device: connected, channel: 1))
+        try await sheet.type("61", over: "5.00")
+        XCTAssertTrue(sheet.labels.contains("The rocket accepts 0 to 60 s."), "\(sheet.labels)")
+        XCTAssertFalse(sheet.labels.contains { $0.contains("Not sent") }, "\(sheet.labels)")
     }
 
     /// The mode's section shows. The other's does while the rocket would refuse
@@ -519,7 +718,7 @@ final class RocketPagesTests: XCTestCase {
         return controller
     }
 
-    private func settle(_ seconds: TimeInterval = 0.5) async {
+    private func settle(_ seconds: TimeInterval = 0.25) async {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 }

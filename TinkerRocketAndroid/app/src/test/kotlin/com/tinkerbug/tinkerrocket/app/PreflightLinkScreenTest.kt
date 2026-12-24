@@ -423,7 +423,7 @@ class PreflightLinkScreenTest {
     /**
      * The syncer follows one board.  With Alpha's board read and in step, that
      * says nothing of Bravo's: its "Board settings confirmed" is not ticked by
-     * it.
+     * it, and names the board that is synced.
      */
     @Test
     fun settingsConfirmed_isNotTickedByTheSyncOfAnotherRocketsBoard() {
@@ -438,7 +438,7 @@ class PreflightLinkScreenTest {
         showChecklist(bravo.id, syncer, alphaBoard, bravoBoard)
         // Bravo's own board is read: its logging ticks, and nothing else.
         assertEquals(setOf(loggingKey), verified(bravo.id))
-        shows(READING)
+        shows(ALPHA_IS_SYNCED)
         shows("1 of 2 steps done")
         assertEquals(emptyMap<String, String>(), notApplicable(bravo.id))
     }
@@ -453,13 +453,14 @@ class PreflightLinkScreenTest {
         val strayRadio = Radio()
         val stray = connect(strayRadio, BleDeviceType.ROCKET)
         strayRadio.send("""{"type":"config_identity","uid":"stray","un":"Stray","nid":7,"rid":9,"dt":"R"}""")
+        known.deviceDidReportIdentity("stray", "Stray", BleDeviceType.ROCKET, 7, 9, pusher = null)
         val syncer = syncerOn(stray, strayRadio)
         assertEquals(ActiveRocketSyncer.SyncState.NeedsRocket(), syncer.syncState.value)
         assertNull(syncer.matchedRocketId.value)
         val bravoBoard = bravoDirect()
 
         showChecklist(bravo.id, syncer, stray, bravoBoard)
-        shows(READING)
+        shows("Not synced while Stray is. Tap this board's rocket on the dashboard to sync it.")
         assertEquals(0, count("Not in a rocket"))
         assertEquals(setOf(loggingKey), verified(bravo.id))
     }
@@ -622,7 +623,7 @@ class PreflightLinkScreenTest {
         // Nothing of the board's link is left: the spare speaks for Alpha.
         radio.drop()
         compose.waitForIdle()
-        shows("· $READING", substring = true)
+        shows("· $ALPHA_IS_SYNCED", substring = true)
         assertEquals(setOf(loggingKey, key(settings)), verified(alpha.id))
     }
 
@@ -671,7 +672,8 @@ class PreflightLinkScreenTest {
      */
     @Test
     fun whatARocketsBoardsAreYetToBeSent_inWords() {
-        fun words() = owedSettings(alpha.id, profiles.boards.value, known.devices.value)
+        fun words() =
+            owedSettings(alpha.id, profiles.boards.value, known.devices.value, profiles.settingsOf(alpha.id))
         assertNull(words())
         profiles.edit(alpha.id) { it.copy(pyro1Enabled = true, pidKp = 0.4f) }
         assertEquals("Waiting to send: PID gains, Pyro.", words())
@@ -697,6 +699,29 @@ class PreflightLinkScreenTest {
     }
 
     /**
+     * What the rocket would refuse waits for the user, not for a board.  So it
+     * says why, once for all of them, and a board that is owed nothing else has
+     * no words of its own.
+     */
+    @Test
+    fun whatTheRocketWouldRefuse_saysWhyOnce() {
+        fun words() =
+            owedSettings(alpha.id, profiles.boards.value, known.devices.value, profiles.settingsOf(alpha.id))
+        profiles.edit(alpha.id) { it.copy(pyro1Enabled = true, pyro1TriggerValue = 200f, pidKp = 0.4f) }
+        assertEquals("Waiting to send: PID gains. $PYRO_1_NOT_SENT", words())
+        profiles.delivered("boardA", setOf(ConfigGroup.PID))
+        assertEquals(PYRO_1_NOT_SENT, words())
+
+        putTheSpareInAlpha()
+        assertEquals("Spare FC: waiting to send PID gains. $PYRO_1_NOT_SENT", words())
+        // Whichever of them is owed it.
+        profiles.delivered("boardA", setOf(ConfigGroup.PYRO))
+        assertEquals("Spare FC: waiting to send PID gains. $PYRO_1_NOT_SENT", words())
+        profiles.edit(alpha.id) { it.copy(pyro1TriggerValue = 2f) }
+        assertEquals("Alpha FC: waiting to send Pyro. Spare FC: waiting to send PID gains, Pyro.", words())
+    }
+
+    /**
      * A board is called by the end of its hardware ID while it has no name:
      * while it has no record in My Devices, and with one that says neither a
      * name nor what it is.
@@ -712,7 +737,7 @@ class PreflightLinkScreenTest {
         assertNull(known.devices.value.firstOrNull { it.unitID == "aaaa1111" })
         assertEquals(
             "Board 1111: waiting to send Pyro. Board 2222: waiting to send Pyro.",
-            owedSettings(rocket, profiles.boards.value, known.devices.value),
+            owedSettings(rocket, profiles.boards.value, known.devices.value, profiles.settingsOf(rocket)),
         )
     }
 
@@ -743,6 +768,20 @@ class PreflightLinkScreenTest {
         compose.waitForIdle()
         shows("${PreflightChecklist.NOT_GOOD_WHEN_LAST_SEEN}. Was good", substring = true)
         assertEquals(setOf(key(settings)), lapsed(alpha.id))
+    }
+
+    /** The step says it, too, and goes by the settings: the board is owed the same before and after. */
+    @Test
+    fun settingsTheRocketWouldRefuse_sayWhy_untilTheyAreChanged() {
+        ticked(alpha.id)
+        showChecklist(alpha.id, null)
+        profiles.edit(alpha.id) { it.copy(pyro1Enabled = true, pyro1TriggerValue = 200f) }
+        compose.waitForIdle()
+        shows("$PYRO_1_NOT_SENT Was good", substring = true)
+
+        profiles.edit(alpha.id) { it.copy(pyro1TriggerValue = 2f) }
+        compose.waitForIdle()
+        shows("Waiting to send: Pyro. Was good", substring = true)
     }
 
     /** What My Devices calls a board, and which board it is, is learned at any time: the row goes by it at once. */
@@ -814,7 +853,7 @@ class PreflightLinkScreenTest {
         val bravoBoard = bravoDirect()
 
         showChecklist(bravo.id, syncer, alphaBoard, bravoBoard)
-        shows("· $READING", substring = true)
+        shows("· $ALPHA_IS_SYNCED", substring = true)
         setPyro1(bravo.id)
         compose.waitForIdle()
         shows("Waiting to send: Pyro. Was good", substring = true)
@@ -1290,14 +1329,21 @@ class PreflightLinkScreenTest {
         val baseStation = baseStationOnAlpha(Radio(), """{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1}""")
         val radio = Radio()
         val board = alphaDirect(radio)
-        fun waits(link: String) {
+        fun waits(link: String, why: String = PreflightChecklist.PYRO_NOT_KNOWN) {
             compose.waitForIdle()
-            assertEquals(link, steps.size, count(PreflightChecklist.PYRO_NOT_KNOWN))
+            assertEquals(link, steps.size, count(why))
             shows("1 of 3 steps done")
             assertEquals(link, emptyMap<String, String>(), notApplicable(alpha.id))
         }
         showChecklist(alpha.id, null, baseStation, board)
         waits("its own board")
+        // The out computer's copy says nothing of what the flight computer has.
+        // Once that has said that it has none, only the person can set them.
+        val off = """{"type":"config_pyro","p1e":false,"p2e":false,"p3e":false,"p4e":false,"""
+        radio.send(off + """"src":"oc"}""")
+        waits("the out computer's copy")
+        radio.send(off + """"src":"fc","fnv":false}""")
+        waits("a board with none stored", PreflightChecklist.PYRO_NOT_SET)
         radio.drop()
         waits("the base station")
 
@@ -1426,7 +1472,10 @@ class PreflightLinkScreenTest {
     }
 
     private companion object {
-        /** What the syncer says of a board connected directly that it does not follow, too. */
         const val READING = "Reading this board's settings..."
+
+        /** What the syncer says of another board connected directly while it follows Alpha's. */
+        const val ALPHA_IS_SYNCED =
+            "Not synced while Alpha FC is. Tap this board's rocket on the dashboard to sync it."
     }
 }

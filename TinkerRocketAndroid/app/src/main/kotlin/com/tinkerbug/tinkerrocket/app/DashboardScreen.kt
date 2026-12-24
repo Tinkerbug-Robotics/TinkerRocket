@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -99,7 +101,8 @@ fun DashboardScreen(
     onTool: (String?) -> Unit = {},
     /** Open [tool] on another device's section: MainActivity makes it active first. */
     onToolFor: (tool: String, deviceId: String) -> Unit = { t, _ -> onTool(t) },
-    onOpenSettings: () -> Unit = {},
+    /** Open the settings of the device a line is about: MainActivity makes it active first. */
+    onOpenSettings: (deviceId: String) -> Unit = {},
 ) {
     val session = device.session
     // Every link on this dashboard, for the checklist: it reads a rocket
@@ -119,7 +122,9 @@ fun DashboardScreen(
     when (tool) {
         "servo" -> {
             if (syncer != null && profileStore != null) {
-                ServoTestScreen(session, syncer, profileStore, onBack = { onTool(null) })
+                ServoTestScreen(
+                    session, syncer, profileStore, onBack = { onTool(null) }, knownDevices = fleet.knownDevices,
+                )
             }
             return
         }
@@ -150,7 +155,7 @@ fun DashboardScreen(
             return
         }
         // docs/plans/rockets-and-devices.md: the Rockets screens, from the
-        // header's rocket button; the connected rocket's sync section on top.
+        // header's rocket line; for a connected board its picker comes first.
         "rockets" -> {
             if (container != null) {
                 RocketsNavigator(container = container, session = session, onBack = { onTool(null) })
@@ -213,7 +218,7 @@ fun DashboardScreen(
                 preflightLinks = preflightLinks,
                 container = container,
                 onTool = { t -> if (t == null) onTool(null) else onToolFor(t, d.deviceId) },
-                onOpenSettings = onOpenSettings,
+                onOpenSettings = { onOpenSettings(d.deviceId) },
             )
         },
     )
@@ -235,7 +240,10 @@ private fun DeviceDashboardContent(
     syncer: com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer?,
     phoneLocation: PhoneLocationManager?,
     profileStore: com.tinkerbug.tinkerrocket.session.RocketProfileStore?,
-    /** My Devices: on a relay, names the followed board whose settings the pyro tiles show (#1676). */
+    /**
+     * My Devices: on a relay, names the followed board whose settings the pyro
+     * tiles show (#1676); on a direct link, the board synced instead of this one.
+     */
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
     /** Every link on this dashboard: the checklist line reads its rocket's own. */
     preflightLinks: PreflightLinks,
@@ -293,7 +301,7 @@ private fun DeviceDashboardContent(
         // are in ConnectedTopBar.
         val rocket = profileStore?.let { rememberRocketOfBoard(it, identity.unitId) }
         if (!session.isBaseStation) {
-            BoardHeader(session, rocket, syncer, demo, onOpenRocket = { onTool("rockets") })
+            BoardHeader(session, rocket, syncer, knownDevices, demo, onOpenRocket = { onTool("rockets") })
         }
 
         // Staleness banner (#390 worsen-only overlay), or the calm pad-pacing
@@ -907,7 +915,7 @@ private fun DeviceDashboardContent(
                     // #1231: one quiet line, only when the tiles are NOT
                     // showing what the flight computer will fire on — or it
                     // holds nothing at all.  iOS PyroChannelsView twin.
-                    (PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn)
+                    (PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn, inRocket = rocket != null)
                         ?: PyroCardPolicy.unboundNote(relay, settingsKnown))?.let { note ->
                         Text(
                             note,
@@ -1034,6 +1042,7 @@ private fun BoardHeader(
     session: DeviceSession,
     rocket: Rocket?,
     syncer: com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer?,
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
     demo: Boolean,
     onOpenRocket: () -> Unit,
 ) {
@@ -1068,7 +1077,7 @@ private fun BoardHeader(
         // #375: "connected but not yet read or sent" must never render as
         // silent nothing — this line is always on the header, but for a board
         // in no rocket, of which the lines above say it.
-        if (syncer != null && card.hint == null) SyncStateLine(rememberSyncState(syncer, session))
+        if (syncer != null && card.hint == null) SyncStateLine(rememberSyncState(syncer, session, knownDevices))
     }
 }
 
@@ -1172,6 +1181,7 @@ internal fun RocketTelemetryCards(
  * HealthCardView), split off so the sim and ground-test banners keep their
  * place between the two halves on a device's own dashboard.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun RocketStatusCards(
     telemetry: TelemetryData,
@@ -1189,7 +1199,10 @@ internal fun RocketStatusCards(
 
         // Flight event flags.  No LOG chip — the Status card above owns
         // logging (re-converged with iOS 2026-07-30).
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             FlagChip("LAUNCH", telemetry.launchFlag)
             FlagChip("BURNOUT", telemetry.burnoutFlag)
             FlagChip("APOGEE", telemetry.pastApogee)
@@ -1236,7 +1249,10 @@ internal fun RocketStatusCards(
                     val perLine = ((healthRows.size + lineCount - 1) / lineCount).coerceAtLeast(1)
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         healthRows.chunked(perLine).forEach { line ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
                                 line.forEach { row -> HealthDot(row.name, row.state, row.detail) }
                             }
                         }
@@ -1603,12 +1619,8 @@ private fun PyroTile(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "CH $ch",
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = bold),
-                modifier = Modifier.weight(1f),
-            )
+        SideBySide {
+            Text("CH $ch", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = bold))
             when {
                 fired -> Text(
                     "FIRED",
@@ -1680,13 +1692,14 @@ private fun StatusBadge(label: String, active: Boolean) {
  * (LANDED-zeroed, #137) — the flag-chip row above used raw loggingActive,
  * which is why the LOG chip left when this card arrived.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StatusCard(telemetry: TelemetryData, isBaseStation: Boolean, showsCamera: Boolean = true) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Status", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 if (showsCamera) StatusBadge("Camera", telemetry.cameraRecording)
                 StatusBadge(
                     if (isBaseStation) "Rocket log" else "Logging",
@@ -2758,8 +2771,8 @@ private fun ImuCard(
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("IMU", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            SideBySide {
+                Text("IMU", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.titleMedium)
                 if (orientationName.isNotEmpty()) {
                     Text(
                         "nose: $orientationName (${orientationMode.label})",
@@ -2802,10 +2815,7 @@ internal fun GpsRow(telemetry: TelemetryData, receiver: String? = null) {
     val mono = androidx.compose.ui.text.font.FontFamily.Monospace
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            SideBySide {
                 Column {
                     Text("GPS", style = MaterialTheme.typography.titleMedium)
                     if (receiver != null) {

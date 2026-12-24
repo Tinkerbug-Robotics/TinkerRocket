@@ -36,9 +36,17 @@ public data class MagCalData(
     val residualUT: Float,
     val calibratedOnUnitID: String,
     val calibratedAtMs: Long,
+    /**
+     * The rocket the board was in when it was calibrated: the offset is also
+     * that of what is mounted around the board.  Null: not known.
+     */
+    val rocketId: UUID? = null,
 ) {
     /** The boards file is JSON, which has no NaN and no infinity: one with either is not saved. */
     internal val isFinite: Boolean get() = fieldRuT.isFinite() && residualUT.isFinite()
+
+    internal fun hasOffsetOf(other: MagCalData): Boolean =
+        offsetX == other.offsetX && offsetY == other.offsetY && offsetZ == other.offsetZ
 }
 
 public data class SensorCalData(
@@ -57,6 +65,14 @@ public data class SensorCalData(
 
 /** A board's saved calibrations; null = none saved. */
 public data class BoardCalibrations(val mag: MagCalData? = null, val sensor: SensorCalData? = null)
+
+/** What [RocketProfileStore.magCalElsewhere] says of a board's magnetometer calibration. */
+public data class MagCalOrigin(
+    /** The board has one that is not known to be from the rocket asked about. */
+    val isElsewhere: Boolean,
+    /** The name of the rocket that one is from, while that exists. */
+    val rocket: String?,
+)
 
 /** Why the app took a board out of its rocket by itself; told when it asks for the board's rocket. */
 public enum class UnassignReason {
@@ -104,6 +120,7 @@ public object BoardRecordCodec {
                     put("residualUT", JsonPrimitive(cal.residualUT))
                     put("calibratedOnUnitID", JsonPrimitive(cal.calibratedOnUnitID))
                     put("calibratedAt", appleDate(cal.calibratedAtMs))
+                    cal.rocketId?.let { put("rocketId", jsonOf(it)) }
                 },
             )
         }
@@ -142,6 +159,7 @@ public object BoardRecordCodec {
             residualUT = c.float("residualUT") ?: 0f,
             calibratedOnUnitID = c.str("calibratedOnUnitID") ?: "",
             calibratedAtMs = c.dateMs("calibratedAt") ?: nowMs,
+            rocketId = c.uuid("rocketId"),
         )
     }
 

@@ -351,10 +351,16 @@ class MainActivity : ComponentActivity() {
                                         onTool = { openTool(it) },
                                         onToolFor = { t, id -> openTool(t, id) },
                                         // Dashboard advisories that point at a
-                                        // setting (iOS opens the settings
-                                        // sheet); same tab-change discipline as
-                                        // onTab above — close any open tool.
-                                        onOpenSettings = { tool = null; tab = 3 },
+                                        // setting of their board (iOS opens the
+                                        // settings sheet): the Settings tab is the
+                                        // active device's.  Same tab-change
+                                        // discipline as onTab above — close any
+                                        // open tool.
+                                        onOpenSettings = { id ->
+                                            if (id != activeDevice.deviceId) fleet.setActiveDevice(id)
+                                            tool = null
+                                            tab = 3
+                                        },
                                         onDisconnect = {
                                             fleet.disconnect(activeDevice.deviceId)
                                             demoFleet = null
@@ -391,6 +397,7 @@ class MainActivity : ComponentActivity() {
                                             // disconnecting to reach My Devices.
                                             network = container.networkStore,
                                             knownDevices = container.knownDevices,
+                                            links = rememberBoardLinks(fleet),
                                             // While the flight computer is off or not
                                             // running, Settings points at the
                                             // dashboard's Firmware tool: an update may

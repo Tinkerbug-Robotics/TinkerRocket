@@ -171,6 +171,33 @@ class SettingsLimitsTest {
         )
     }
 
+    /**
+     * The list every text about what a board is or will be sent goes by: the
+     * pyro channels first, then in table order, and only of the groups asked
+     * about.
+     */
+    @Test
+    fun whatIsNotSentAndWhy() {
+        val refused = factory.copy(
+            pyro1Enabled = true, pyro1TriggerValue = -1f, servoHz = 30, pnNavGain = 0f, antennaOffsetKnown = true, antennaXMm = 2001,
+        )
+        fun groups(asked: Set<ConfigGroup>) = SettingsLimits.notSent(asked, refused).map { it.group }
+        val all = ConfigGroup.entries.toSet()
+        assertEquals(
+            listOf(ConfigGroup.PYRO, ConfigGroup.SERVO, ConfigGroup.GUIDANCE, ConfigGroup.ANTENNA_OFFSET), groups(all),
+        )
+        // However the groups asked about are put together.
+        assertEquals(
+            listOf(ConfigGroup.PYRO, ConfigGroup.SERVO),
+            groups(setOf(ConfigGroup.IMU_RATE, ConfigGroup.SERVO, ConfigGroup.PYRO)),
+        )
+        assertEquals(emptyList(), groups(setOf(ConfigGroup.IMU_RATE)))
+        for (n in SettingsLimits.notSent(all, refused)) {
+            assertEquals(SettingsLimits.notSentText(n.group, refused), n.why, "${n.group}")
+        }
+        assertEquals(emptyList(), SettingsLimits.notSent(all, factory))
+    }
+
     // ── What the settings say under the values ───────────────────────────
 
     /** The reason starts a sentence there. */

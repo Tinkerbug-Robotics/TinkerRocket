@@ -60,6 +60,25 @@ struct MagCalData: Codable, Equatable {
     var residualUT: Float     // fit RMS residual when accepted
     var calibratedOnUnitID: String   // hardware ID of the board cal ran on
     var calibratedAt: Date
+    /// The rocket the board was in when it was calibrated: the offset is also
+    /// that of what is mounted around the board. nil: not known.
+    var rocketId: UUID? = nil
+}
+
+extension MagCalData {
+    /// Without a rocket, or with one that is no ID, it is a calibration all the
+    /// same.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        offsetX = try c.decode(Int16.self, forKey: .offsetX)
+        offsetY = try c.decode(Int16.self, forKey: .offsetY)
+        offsetZ = try c.decode(Int16.self, forKey: .offsetZ)
+        fieldR_uT = try c.decode(Float.self, forKey: .fieldR_uT)
+        residualUT = try c.decode(Float.self, forKey: .residualUT)
+        calibratedOnUnitID = try c.decode(String.self, forKey: .calibratedOnUnitID)
+        calibratedAt = try c.decode(Date.self, forKey: .calibratedAt)
+        rocketId = try? c.decode(UUID.self, forKey: .rocketId)
+    }
 }
 
 /// Saved on-pad sensor calibration (issue #132): gyro zero-rate bias (raw

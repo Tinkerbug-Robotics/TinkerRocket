@@ -35,15 +35,19 @@ public object FleetDashboard {
 
     /**
      * The roster, rebuilt whenever a link connects or drops, an identity
-     * readback lands, or a base station's relayed roster changes.  Direct
-     * links' telemetry is not an input: sections collect it themselves.
+     * readback lands, a base station's relayed roster changes, or [known] (My
+     * Devices) does.  Direct links' telemetry is not an input: sections collect
+     * it themselves.
      */
-    public fun rosterFlow(devices: Collection<FleetDevice<DeviceSession>>): Flow<List<RocketSubject>> {
+    public fun rosterFlow(
+        devices: Collection<FleetDevice<DeviceSession>>,
+        known: KnownDeviceStore,
+    ): Flow<List<RocketSubject>> {
         if (devices.isEmpty()) return flowOf(emptyList())
         val inputs: List<Flow<Any?>> = devices.flatMap { d ->
             listOf(d.session.isConnected, d.session.identity, d.session.remoteRockets)
-        }
-        return combine(inputs) { RocketRoster.build(devices) }
+        } + known.devices
+        return combine(inputs) { RocketRoster.build(devices, known.devices.value) }
     }
 
     /** Connected base-station links, in connection order. */

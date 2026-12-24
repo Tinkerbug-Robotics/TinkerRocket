@@ -3,6 +3,7 @@ package com.tinkerbug.tinkerrocket.app
 import android.Manifest
 import android.app.Application
 import android.bluetooth.BluetoothManager
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -27,6 +28,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
 import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
@@ -41,11 +43,13 @@ import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FleetSessionFactory
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStorage
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+import com.tinkerbug.tinkerrocket.session.MagCalData
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.TransportEvent
 import com.tinkerbug.tinkerrocket.session.TransportFactory
 import com.tinkerbug.tinkerrocket.session.TrCharacteristic
 import com.tinkerbug.tinkerrocket.session.UnassignReason
+import com.tinkerbug.tinkerrocket.session.UnitSystem
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -181,13 +185,15 @@ class DeviceManagerScreenTest {
     private val opened = mutableListOf<UUID>()
 
     /** The list, or the page of [unitId]. */
-    private fun show(unitId: String? = null, store: KnownDeviceStore = known) {
+    private fun show(unitId: String? = null, store: KnownDeviceStore = known, units: UnitSystem = UnitSystem.IMPERIAL) {
         page = unitId
         compose.setContent {
-            DeviceManagerScreen(
-                store = store, rockets = rockets, syncer = syncer, fleet = fleet, network = network, fleetScope = scope,
-                onBack = { backs++ }, detailUnit = page, onDetail = { page = it }, onOpenRocket = { opened += it },
-            )
+            CompositionLocalProvider(LocalUnitSystem provides units) {
+                DeviceManagerScreen(
+                    store = store, rockets = rockets, syncer = syncer, fleet = fleet, network = network, fleetScope = scope,
+                    onBack = { backs++ }, detailUnit = page, onDetail = { page = it }, onOpenRocket = { opened += it },
+                )
+            }
         }
     }
 
@@ -255,6 +261,18 @@ class DeviceManagerScreenTest {
                 NOT_READ, "⚠ Same Board ID as Bench 2",
             ),
             row("Main"),
+        )
+    }
+
+    /** A board can be in a rocket without its setup having been finished: here it can be moved, or taken out again. */
+    @Test
+    fun aBoardInARocket_isListed_thoughItWasNotSetUp() {
+        show()
+        assertEquals(0, count("Drawer"))
+        rockets.moveBoard(NOT_SET_UP, atlas)
+        assertEquals(
+            listOf("Drawer", "Network 228", "Flight computer · $NOT_SET_UP", "Current Rocket: Atlas", NOT_READ),
+            row("Drawer"),
         )
     }
 
@@ -364,6 +382,16 @@ class DeviceManagerScreenTest {
         assertEquals("Current Rocket: Unassigned", row("Bench 2")[2])
     }
 
+    /** The new name waits in My Devices until the board is connected: it goes on advertising the one it has. */
+    @Test
+    fun theScanResult_ofARenamedBoard_isStillThatBoards() {
+        rockets.moveBoard(BEETLE, atlas)
+        known.setName("Bench 3", BEETLE, pusher = null)
+        fleet.scan(userInitiated = true)
+        compose.setContent { ScannerScreen(fleet, rockets, onDemo = {}) }
+        assertEquals(listOf("Bench 2", "Beetle", "Current Rocket: Atlas"), row("Bench 2").take(3))
+    }
+
     /** Two boards of one rocket with different settings can't both keep theirs.  It is said until a rocket is picked. */
     @Test
     fun theFrontPage_saysWhichBoardLostItsRocketAtTheUpdate() {
@@ -414,6 +442,28 @@ class DeviceManagerScreenTest {
         assertEquals(listOf(atlas), opened)
     }
 
+    /** It is on its way to no board: neither to the one in the rocket, nor to the next one that is put in it. */
+    @Test
+    fun whatARocketWouldRefuse_saysWhy() {
+        rockets.edit(atlas) { it.copy(imuOrientSetting = 0, pyro1Enabled = true, pyro1TriggerValue = 200f) }
+        rockets.moveBoard(BEETLE, atlas)
+        show(BEETLE)
+        assertEquals(1, count("Waiting to send: IMU mounting. $PYRO_1_NOT_SENT"))
+
+        page = MANTIS
+        tap("Change rocket…")
+        tap("Atlas")
+        assertEquals(
+            1,
+            count(
+                "Atlas's settings are sent to the board the next time it is connected and powered on: IMU mounting. " +
+                    "$PYRO_1_NOT_SENT Until then the board keeps its own, pyro channels included. Anything not set on " +
+                    "Atlas is read from the board. Atlas already has a board. The first one to connect sets what is " +
+                    "not set yet, and the others are sent it.",
+            ),
+        )
+    }
+
     @Test
     fun aBaseStationsPage_hasNoRocketAndNoBoardId() {
         show(STATION)
@@ -456,6 +506,40 @@ class DeviceManagerScreenTest {
     }
 
     @Test
+    fun theQuestion_isInTheUsersUnits() {
+        rockets.edit(borealis) { it.copy(pyro2Enabled = true, pyro2TriggerMode = 1, pyro2TriggerValue = 150f) }
+        show(BEETLE, units = UnitSystem.METRIC)
+        tap("Change rocket…")
+        tap("Borealis")
+        assertEquals(1, compose.onAllNodesWithText("CH2 150m on descent", substring = true).fetchSemanticsNodes().size)
+    }
+
+    /** The offset is also that of what is mounted around the board. */
+    @Test
+    fun aBoardThatWasCalibratedInAnotherRocket_isToBeCalibratedAgain() {
+        fun asks(rocket: String): String {
+            tap("Change rocket…")
+            tap(rocket)
+            val said = compose.onAllNodesWithText("magnetometer", substring = true).fetchSemanticsNodes()
+                .joinToString { it.config[SemanticsProperties.Text].single().text }
+            tap("Cancel")
+            return said.substringAfter("powered on. ")
+        }
+        rockets.saveMagCal(BEETLE, MagCalData(1, 2, 3, 48f, 1f, BEETLE, calibratedAtMs = 0, rocketId = atlas))
+        show(BEETLE)
+        assertEquals("", asks("Atlas"))
+        assertEquals(
+            "The board's magnetometer was calibrated in Atlas: calibrate it again in Borealis.", asks("Borealis"),
+        )
+        assertEquals(
+            "The board's magnetometer was calibrated in Atlas: calibrate it again in the new rocket.",
+            asks("New rocket"),
+        )
+        rockets.deleteRocket(atlas)
+        assertEquals("Calibrate the board's magnetometer again in Borealis.", asks("Borealis"))
+    }
+
+    @Test
     fun aBoardTakenOutOfItsRocket_saysWhichItWas() {
         rockets.moveBoard(BEETLE, atlas)
         show(BEETLE)
@@ -483,6 +567,29 @@ class DeviceManagerScreenTest {
         tap("Change rocket…")
         assertEquals(listOf("Unassigned", "In no rocket now"), choice("Unassigned"))
         compose.onNodeWithText("Fly here").assertIsNotEnabled()
+    }
+
+    /** The app took it out: its flight computer has none of the settings that the page says of any other board it keeps. */
+    @Test
+    fun aBoardThatWasErased_saysThatInstead() {
+        val erased = "This board's flight computer has no stored settings: it was erased or replaced."
+        val inAtlas = "$erased Put it back in Atlas to send it Atlas's settings."
+        val keepsThem = "Pick the rocket this board flies in. Until then it keeps the settings it has now."
+        rockets.moveBoard(BEETLE, atlas)
+        rockets.unassignBoard(BEETLE, UnassignReason.ERASED)
+        show(BEETLE)
+        assertInOrder("Unassigned", inAtlas)
+        val lastIn = compose.onAllNodesWithText("Last in Atlas.", substring = true)
+        assertEquals(listOf(0, 0), listOf(count(keepsThem), lastIn.fetchSemanticsNodes().size))
+        tap("Change rocket…")
+        assertEquals("on the page and in the dialog", listOf(2, 0), listOf(count(inAtlas), count(keepsThem)))
+        tap("Cancel")
+        rockets.deleteRocket(atlas)
+        assertEquals(listOf(1, 0), listOf(count(erased), count(keepsThem)))
+
+        rockets.moveBoard(BEETLE, borealis)
+        rockets.unassignBoard(BEETLE)
+        assertEquals(listOf(0, 1), listOf(count(erased), count(keepsThem)))
     }
 
     /** A Beetle has no camera, so it is sent none; and of two boards that are to be read, the first one sets the rest. */

@@ -418,6 +418,73 @@ class OlderStoreTest {
         }
     }
 
+    // ── A board that was forgotten ───────────────────────────────────────
+
+    /** This build starts.  My Devices has a record of [boards] only. */
+    private fun loadWith(vararg boards: String) =
+        RocketProfileStore(directory, prefs, isForgotten = { it !in boards })
+
+    /**
+     * Forget in an older build left the board in its rocket, where no screen
+     * lists it now.  It leaves, with that rocket as its last; the rocket keeps
+     * the settings it has from it, and nothing waits for it.
+     */
+    @Test
+    fun aForgottenBoard_leavesItsRocket_whichKeepsItsSettings() {
+        val atlas = rocket("Atlas")
+        val bravo = rocket("Bravo")
+        record(atlas, BOARD, readAt = 100) { it.copy(pidKp = 0.2f) }
+        record(atlas, OTHER, readAt = 200) { it.copy(pidKp = 0.2f) }
+        record(bravo, THIRD, readAt = 100) { it.copy(pyro1Enabled = true) }
+        prefs.rocketOfBoard = mapOf(BOARD to atlas, OTHER to atlas, THIRD to bravo)
+        for (start in 1..2) {
+            val store = loadWith(OTHER)
+            assertEquals(listOf(OTHER), store.boardsIn(atlas), "start $start")
+            assertEquals(emptyList(), store.boardsIn(bravo), "start $start")
+            assertEquals(setOf(ConfigGroup.PID), store.ownedBy(atlas))
+            assertEquals(setOf(ConfigGroup.PYRO), store.ownedBy(bravo))
+            assertEquals(atlas, store.lastRocketOf(BOARD)?.id)
+            assertEquals(bravo, store.lastRocketOf(THIRD)?.id)
+            assertNull(store.unassignReason(BOARD), "its settings did not differ")
+            store.edit(atlas) { it.copy(pidKp = 0.2f + start / 10f) }
+            assertEquals(setOf(ConfigGroup.PID), store.owedTo(OTHER))
+            assertEquals(emptySet(), store.owedTo(BOARD))
+        }
+    }
+
+    /**
+     * The rocket goes by the board in use: a forgotten one's settings, a pyro
+     * channel that is on included, do not become the rocket's and put the board
+     * in use out of it.
+     */
+    @Test
+    fun aForgottenBoardsPyroChannels_doNotPutOutTheBoardInUse() {
+        val atlas = rocket("Atlas")
+        record(atlas, BOARD, readAt = 900) { it.copy(pyro1Enabled = true, pidKp = 0.9f) }
+        record(atlas, OTHER, readAt = 200) { it.copy(pidKp = 0.2f) }
+        prefs.rocketOfBoard = mapOf(BOARD to atlas, OTHER to atlas)
+        val store = loadWith(OTHER)
+        assertEquals(listOf(OTHER), store.boardsIn(atlas))
+        assertEquals(0.2f, store.settingsOf(atlas)?.pidKp)
+        assertEquals(false, store.settingsOf(atlas)?.pyro1Enabled)
+        assertEquals(setOf(ConfigGroup.PID), store.ownedBy(atlas))
+        assertNull(store.unassignReason(OTHER))
+    }
+
+    /** An older build that is run in between forgets a board of this build's store the same way. */
+    @Test
+    fun aBoardForgottenByAnOlderBuildSince_leavesItsRocket() {
+        val atlas = rocket("Atlas")
+        record(atlas, BOARD, readAt = 100) { it.copy(pidKp = 0.2f) }
+        prefs.rocketOfBoard = mapOf(BOARD to atlas)
+        assertEquals(listOf(BOARD), loadWith(BOARD).boardsIn(atlas))
+        val store = loadWith(OTHER)
+        assertEquals(emptyList(), store.boardsIn(atlas))
+        assertEquals(atlas, store.lastRocketOf(BOARD)?.id)
+        assertEquals(0.2f, store.settingsOf(atlas)?.pidKp)
+        assertEquals(emptyList(), loadWith(BOARD, OTHER).boardsIn(atlas), "and stays out")
+    }
+
     // ── The rest of the store ────────────────────────────────────────────
 
     @Test
@@ -430,7 +497,10 @@ class OlderStoreTest {
         }
     }
 
-    /** Whichever record they were in: copying settings copied them into other boards'. */
+    /**
+     * Whichever record they were in: copying settings copied them into other
+     * boards'.  The magnetometer's was made in the rocket of that record.
+     */
     @Test
     fun aBoardGetsItsNewestCalibrations_whicheverRecordTheyWereIn() {
         val atlas = rocket("Atlas")
@@ -444,10 +514,12 @@ class OlderStoreTest {
 
         for (store in listOf(load(), load())) {
             assertEquals(30, store.calibrationsOf(BOARD).mag?.offsetX)
+            assertEquals(bravo, store.calibrationsOf(BOARD).mag?.rocketId, "not the one it is in now")
             assertEquals(40, store.calibrationsOf(BOARD).sensor?.gyroX)
             assertNull(store.calibrationsOf(OTHER).mag, "not its own")
             assertEquals(5, store.calibrationsOf(OTHER).sensor?.gyroX)
             assertEquals(1, store.calibrationsOf(THIRD).mag?.offsetX, "in no rocket, and kept")
+            assertEquals(bravo, store.calibrationsOf(THIRD).mag?.rocketId)
             assertNull(store.rocketOfBoard(THIRD))
             assertEquals(setOf(BOARD, OTHER, THIRD, FOURTH), store.boards.value.keys, "every board it knew")
         }
@@ -539,7 +611,11 @@ class OlderStoreTest {
         assertEquals(first, load().rocketOfBoard(BOARD)?.id)
     }
 
-    /** A phone goes back to an older build for a while: that finds its rockets and no records, and makes new ones. */
+    /**
+     * A phone goes back to an older build for a while: that finds its rockets
+     * and no records, and makes new ones.  A board it put in another rocket has
+     * one there, and is in none here.
+     */
     @Test
     fun whatAnOlderBuildAddsLater_isConvertedToo_andItsBoardLeavesARocketConvertedBefore() {
         val atlas = rocket("Atlas")
@@ -549,6 +625,7 @@ class OlderStoreTest {
 
         val bravo = rocket("Bravo")
         record(atlas, OTHER, readAt = 200) { it.copy(cameraType = 2, pidKp = 0.9f) }
+        record(bravo, BOARD, readAt = 200) { it.copy(cameraType = 1) }
         prefs.olderActive = record(bravo, THIRD, readAt = 200) { it.copy(cameraType = 1) }.toString().uppercase()
         prefs.rocketOfBoard = mapOf(BOARD to bravo, OTHER to atlas, THIRD to bravo)
 
@@ -557,14 +634,68 @@ class OlderStoreTest {
         assertEquals(setOf(ConfigGroup.CAMERA), store.ownedBy(atlas))
         assertEquals(1, store.settingsOf(bravo)!!.cameraType)
         assertEquals(bravo, store.rocketOfBoard(THIRD)?.id)
-        // Known here already: the older build's map says nothing about it.
-        assertEquals(atlas, store.rocketOfBoard(BOARD)?.id)
+        assertNull(store.rocketOfBoard(BOARD))
+        assertEquals(bravo, store.lastRocketOf(BOARD)?.id)
         assertEquals(emptySet(), store.owedTo(BOARD))
         assertNull(store.rocketOfBoard(OTHER))
         assertEquals(atlas, store.lastRocketOf(OTHER)?.id)
         assertEquals("Atlas", store.flightRocketOf(OTHER)?.name)
         assertNull(store.unassignReason(OTHER), "nobody compared them")
         assertEquals(atlas, store.activeId.value)
+    }
+
+    /**
+     * Two rockets that were converted before, and one that the older build
+     * added.  The board can hold the settings of the one it was put in there,
+     * which are not to be read into the one it is in here.  What is known of
+     * the board itself stays, and so does what the user then says.
+     */
+    @Test
+    fun aBoardThatAnOlderBuildMoved_isInNoRocket_untilTheUserSaysWhich() {
+        val atlas = rocket("Atlas")
+        val bravo = rocket("Bravo")
+        for (board in listOf(BOARD, OTHER)) record(atlas, board, readAt = 100) { it.copy(cameraType = 1) }
+        prefs.rocketOfBoard = mapOf(BOARD to atlas, OTHER to atlas)
+        load().apply {
+            saveMagCal(BOARD, MagCalData(50, 0, 0, 0f, 0f, BOARD, calibratedAtMs = 50_000))
+            owe(BOARD, setOf(ConfigGroup.CAMERA))
+        }
+
+        // First to Bravo, then on to Comet: the map says where it is.
+        val comet = rocket("Comet")
+        for (there in listOf(bravo, comet)) record(there, BOARD, readAt = 200) { it.copy(cameraType = 2) }
+        prefs.rocketOfBoard += BOARD to comet
+        load().apply {
+            assertNull(rocketOfBoard(BOARD))
+            assertEquals(comet, lastRocketOf(BOARD)?.id)
+            assertEquals(emptySet(), owedTo(BOARD))
+            assertEquals(50, calibrationsOf(BOARD).mag?.offsetX)
+            assertEquals(1, settingsOf(atlas)?.cameraType)
+            assertEquals(listOf(OTHER), boardsIn(atlas))
+            assertEquals(emptySet(), owedTo(OTHER))
+            moveBoard(BOARD, atlas)
+        }
+        assertEquals(atlas, load().rocketOfBoard(BOARD)?.id, "asked about once")
+    }
+
+    /**
+     * It says where the board was when the older build ran last.  Moved here
+     * since, or read by that build in the rocket it is in, the board stays.
+     */
+    @Test
+    fun anOldMapThatWasLeftBehind_changesNothing() {
+        val atlas = rocket("Atlas")
+        val bravo = rocket("Bravo")
+        record(atlas, BOARD, readAt = 100) { it.copy(cameraType = 1) }
+        prefs.rocketOfBoard = mapOf(BOARD to atlas)
+        load().moveBoard(BOARD, bravo)
+        assertEquals(bravo, load().rocketOfBoard(BOARD)?.id)
+
+        // Not where the older build says the board is.
+        record(atlas, BOARD, readAt = 200) { it.copy(cameraType = 1) }
+        record(bravo, BOARD, readAt = 300) { it.copy(cameraType = 1) }
+        prefs.rocketOfBoard = mapOf(BOARD to bravo)
+        assertEquals(bravo, load().rocketOfBoard(BOARD)?.id)
     }
 
     /** It stays where it is. */
@@ -672,15 +803,38 @@ class OlderStoreTest {
         val store = load()
         assertEquals(0.2f, store.settingsOf(atlas)?.pidKp)
         assertEquals(atlas, store.rocketOfBoard(BOARD)?.id)
+        assertTrue(store.changesUnsaved.value)
+        assertTrue(store.boardsUnsaved.value, "no board is sent anything until they are written")
         inTheWay.delete()
 
         store.saveMagCal(OTHER, MagCalData(1, 0, 0, 0f, 0f, OTHER, calibratedAtMs = 0))
+        assertFalse(store.changesUnsaved.value)
         assertEquals(emptySet(), records())
         for (s in listOf(store, load())) {
             assertEquals(0.2f, s.settingsOf(atlas)?.pidKp)
             assertEquals(atlas, s.rocketOfBoard(BOARD)?.id)
             assertEquals(setOf(ConfigGroup.PID), s.owedTo(BOARD))
         }
+    }
+
+    /**
+     * The file of a rocket that an old profile became could not be written.  It
+     * is said and tried again, and the profile stays until then.
+     */
+    @Test
+    fun aRocketFromAnOldProfile_thatCouldNotBeWritten_isWrittenLater() {
+        prefs.migrated = false
+        record(null, BOARD) { it.copy(name = "Atlas", pidKp = 0.2f) }
+        val inTheWay = directory.resolve("rockets").apply { writeText("") }
+        val store = load()
+        assertTrue(store.changesUnsaved.value)
+        assertEquals(1, records().size)
+        inTheWay.delete()
+
+        store.saveAgain()
+        assertFalse(store.changesUnsaved.value)
+        assertEquals(emptySet(), records())
+        assertEquals(listOf("Atlas"), load().rockets.value.map { it.name })
     }
 
     private companion object {

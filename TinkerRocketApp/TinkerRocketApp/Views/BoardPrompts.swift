@@ -17,6 +17,8 @@ struct BoardPrompts: ViewModifier {
     @EnvironmentObject private var store: RocketProfileStore
     /// The board the setup sheet is about.
     @State private var settingUp: BLEDevice?
+    /// The board the other one is about, while it is up.
+    @State private var asking: BLEDevice?
 
     func body(content: Content) -> some View {
         content
@@ -39,14 +41,18 @@ struct BoardPrompts: ViewModifier {
             // is still on the Rockets page.
             .sheet(isPresented: Binding(
                 get: { inNoRocket != nil },
-                set: { if !$0 { inNoRocket?.noteAsked(.whichRocket) } }
+                set: { if !$0 { asking?.noteAsked(.whichRocket) } }
             )) {
                 if let device = fleet.directRocket {
                     // By board: what was picked for one is not for the next.
                     Form { WhichRocketSection(device: device, notNow: { device.noteAsked(.whichRocket) }) }
+                        .onAppear { asking = device }
                         .id(device.id)
                 }
             }
+            // When the app closes it, no board was put off: neither its own nor
+            // the one that is due by the time the sheet is gone.
+            .onChange(of: inNoRocket) { if $0 !== asking { asking = nil } }
             // Put off, and then put in a rocket on another screen: when it
             // loses that, it is asked about again.
             .onChange(of: inRockets) { boards in

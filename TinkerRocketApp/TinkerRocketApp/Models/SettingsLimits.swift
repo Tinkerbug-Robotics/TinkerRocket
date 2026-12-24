@@ -54,6 +54,20 @@ enum SettingsLimits {
         }
     }
 
+    /// A group the rocket would refuse, and what the app says of it.
+    nonisolated struct NotSent: Equatable {
+        let group: ConfigGroup
+        let why: String
+    }
+
+    /// What of `groups` the rocket would refuse with these settings, and why:
+    /// the pyro channels first, then in table order. Every text that names what
+    /// a board is or would be sent goes by it.
+    static func notSent(_ groups: Set<ConfigGroup>, _ settings: RocketProfile) -> [NotSent] {
+        (ConfigGroup.ordered(groups.intersection([.pyro])) + ConfigGroup.ordered(groups.subtracting([.pyro])))
+            .compactMap { group in notSentText(group, settings).map { NotSent(group: group, why: $0) } }
+    }
+
     /// The same in the settings themselves, under the group's values. The pyro
     /// channels have lines of their own.
     static func refusedText(_ group: ConfigGroup, _ settings: RocketProfile) -> String? {

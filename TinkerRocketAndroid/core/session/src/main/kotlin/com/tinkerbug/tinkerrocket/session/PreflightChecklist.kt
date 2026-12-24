@@ -90,6 +90,31 @@ public enum class PreflightItemKind(public val wire: String) {
                 "battery: on USB power alone, every channel falsely shows continuity."
         }
 
+    /** What older apps called the step.  It keeps the words it was added with ([PreflightCodec]). */
+    internal val olderTitles: List<String>
+        get() = when (this) {
+            CONNECTED -> listOf("Rocket powered on & connected")
+            SETTINGS_SYNCED -> listOf("Rocket settings confirmed", "Settings applied to rocket")
+            else -> emptyList()
+        }
+
+    /** What they said of it. */
+    internal val olderDetails: List<String>
+        get() = when (this) {
+            CONNECTED -> listOf("Verified from the live telemetry link.")
+            SETTINGS_SYNCED -> listOf(
+                "The rocket reported its settings and they match the app.",
+                "The rocket has reported its settings and the active profile matches them.",
+                "The active rocket profile has been pushed and confirmed.",
+            )
+            PYRO_ARMED -> listOf("The shared ARM FET is on.")
+            PYRO_CONTINUITY -> listOf(
+                "Every channel enabled in this rocket's profile shows continuity. Requires the flight battery " +
+                    "— USB power alone fakes continuity on all channels.",
+            )
+            else -> emptyList()
+        }
+
     public companion object {
         /**
          * An auto kind added by a NEWER app decodes as MANUAL here rather
@@ -217,8 +242,8 @@ public sealed interface PreflightAutoStatus {
     public data object Satisfied : PreflightAutoStatus
 
     /**
-     * The rocket (or the settings sync with it) says the condition is not
-     * met; [reason] says what's missing.
+     * The rocket, or the settings sync with its boards, says the condition is
+     * not met; [reason] says what's missing.
      */
     public data class Pending(val reason: String) : PreflightAutoStatus
 
@@ -328,8 +353,13 @@ public data class PreflightAutoContext(
      * no link too, and all that a context without one holds.
      */
     val owedSettings: String? = null,
-    /** The rocket's settings. */
+    /** The settings of the rocket whose checklist this is. */
     val profile: RocketProfile? = null,
+    /**
+     * The board's flight computer has said that it has no pyro settings
+     * stored: none will be read from it.
+     */
+    val pyroNotStored: Boolean = false,
     /** The flight computer's guidance on/off against those settings'. */
     val guidance: GuidanceStateCheck = GuidanceStateCheck.NotApplicable,
     /**
@@ -415,9 +445,10 @@ public object PreflightChecklist {
     /**
      * Live status of one auto step; null for manual steps and headings.
      *
-     * Pending is the rocket saying the condition is not met; Waiting is the
-     * app having nothing to judge by.  The difference decides whether a tick
-     * the run already holds comes off ([autoState]).
+     * Pending says that the condition is not met: the rocket says so, or a
+     * board is yet to be sent a setting; Waiting is the app having nothing to
+     * judge by.  The difference decides whether a tick the run already holds
+     * comes off ([autoState]).
      */
     public fun autoStatus(
         kind: PreflightItemKind,
@@ -512,7 +543,7 @@ public object PreflightChecklist {
             }
 
             PreflightItemKind.PYRO_ARMED -> {
-                if (pyroNotSet(ctx)) return PreflightAutoStatus.Waiting(PYRO_NOT_KNOWN)
+                if (pyroNotSet(ctx)) return PreflightAutoStatus.Waiting(pyroWait(ctx))
                 val channels = ctx.profile?.let(::enabledPyroChannels).orEmpty()
                 if (channels.isEmpty()) {
                     return PreflightAutoStatus.NotApplicable("No pyro channels enabled")
@@ -531,7 +562,7 @@ public object PreflightChecklist {
             }
 
             PreflightItemKind.PYRO_CONTINUITY -> {
-                if (pyroNotSet(ctx)) return PreflightAutoStatus.Waiting(PYRO_NOT_KNOWN)
+                if (pyroNotSet(ctx)) return PreflightAutoStatus.Waiting(pyroWait(ctx))
                 val channels = ctx.profile?.let(::enabledPyroChannels).orEmpty()
                 if (channels.isEmpty()) {
                     return PreflightAutoStatus.NotApplicable("No pyro channels enabled")
@@ -607,6 +638,7 @@ public object PreflightChecklist {
         -> true
         ActiveRocketSyncer.SyncState.Idle,
         ActiveRocketSyncer.SyncState.Reading,
+        is ActiveRocketSyncer.SyncState.OtherBoard,
         is ActiveRocketSyncer.SyncState.NeedsRocket,
         ActiveRocketSyncer.SyncState.Synced,
         -> false
@@ -614,10 +646,18 @@ public object PreflightChecklist {
 
     /**
      * The rocket's pyro settings are not set yet (they are read from its next
-     * board).  Which channels it uses is then not known, and that is not "none".
+     * board that has some).  Which channels it uses is then not known, and that
+     * is not "none".
      */
     private fun pyroNotSet(ctx: PreflightAutoContext): Boolean =
         ctx.profile?.let { ActiveRocketSyncer.ConfigGroup.PYRO !in it.ownedGroups } ?: true
+
+    /**
+     * Why the pyro steps wait until then.  The channels may still come from the
+     * board, until that has said that it has none: from then on only the person
+     * can set them.
+     */
+    private fun pyroWait(ctx: PreflightAutoContext): String = if (ctx.pyroNotStored) PYRO_NOT_SET else PYRO_NOT_KNOWN
 
     // ── A run: what the app has seen, held until the operator resets ─────
 
@@ -682,6 +722,7 @@ public object PreflightChecklist {
 
     public const val SETTINGS_NOT_READ: String = "Board settings not read yet"
     public const val PYRO_NOT_KNOWN: String = "Pyro settings not known yet"
+    public const val PYRO_NOT_SET: String = "Pyro channels not set. Set them in the rocket's settings."
     /** A step this link never carries (CannotCheck). */
     public const val NEEDS_DIRECT_LINK: String = "Can't be checked over a base station"
     public const val NOT_GOOD_AT_LIFTOFF: String = "Not good at liftoff"
@@ -862,8 +903,8 @@ public object PreflightChecklist {
 
     /**
      * What this look at the live rocket adds to the run's record: auto steps
-     * newly good, ones held good that the rocket now reports bad, ones that
-     * do not apply, and liftoff.  Empty once the run is frozen, and most of
+     * newly good, ones held good that are now found not met, ones that do
+     * not apply, and liftoff.  Empty once the run is frozen, and most of
      * the time before.
      *
      * With no link there is one thing it can add: that a held tick is off,
@@ -1068,11 +1109,16 @@ public object PreflightCodec {
      */
     private fun decodeItem(el: JsonObject): PreflightItem? {
         val id = el.uuid("id") ?: return null
+        val kind = PreflightItemKind.fromWire(el.str("kind"))
+        val title = el.str("title") ?: ""
+        val detail = el.str("detail") ?: ""
+        // An auto step with an older app's own words gets today's.  What a
+        // person typed stays.
         return PreflightItem(
             id = id,
-            title = el.str("title") ?: "",
-            detail = el.str("detail") ?: "",
-            kind = PreflightItemKind.fromWire(el.str("kind")),
+            title = if (title in kind.olderTitles) kind.defaultTitle else title,
+            detail = if (detail in kind.olderDetails) kind.defaultDetail else detail,
+            kind = kind,
         )
     }
 

@@ -6,17 +6,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performImeAction
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
@@ -32,6 +36,7 @@ import com.tinkerbug.tinkerrocket.session.TrCharacteristic
 import com.tinkerbug.tinkerrocket.session.TransportEvent
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -39,11 +44,37 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.After
 import org.junit.Rule
 
-/** The color a text is drawn in. */
-internal fun SemanticsNodeInteraction.color(): Color {
+/** What the app says of the pyro channels it does not send, when the first one's trigger is out of range. */
+internal const val PYRO_1_NOT_SENT = "Pyro settings not sent: channel 1's trigger is outside what the rocket accepts. " +
+    "Change it in the rocket's settings."
+
+/** How a text is laid out.  It is as wide as on a phone only in [org.robolectric.annotation.GraphicsMode.Mode.NATIVE]. */
+private fun SemanticsNode.layout(): TextLayoutResult {
     val layouts = mutableListOf<TextLayoutResult>()
-    performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-    return layouts.single().layoutInput.style.color
+    config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+    return layouts.single()
+}
+
+/** The color a text is drawn in. */
+internal fun SemanticsNodeInteraction.color(): Color = fetchSemanticsNode().layout().layoutInput.style.color
+
+/** The texts of the page, scrolled to or not, that [has] is true of. */
+private fun SemanticsNodeInteractionsProvider.texts(has: (SemanticsNode, TextLayoutResult) -> Boolean): List<String> =
+    onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true)
+        .fetchSemanticsNodes().filter { has(it, it.layout()) }.map { it.layout().layoutInput.text.text }.filter { it.isNotEmpty() }
+
+/** What has no room on the page: a value that is wider than its field, a text that is cut or squeezed out. */
+internal fun SemanticsNodeInteractionsProvider.cut(): List<String> = texts { node, layout ->
+    val isField = SemanticsProperties.EditableText in node.config
+    val edges = if (isField) with(node.layoutInfo.density) { 32.dp.toPx() } else 0f
+    val isWider = layout.multiParagraph.maxIntrinsicWidth > node.size.width - edges + 1
+    isWider && (isField || layout.lineCount == 1) || node.size.width == 0 || layout.didOverflowHeight
+}
+
+/** The texts that go on in the next line inside a word or a number. */
+internal fun SemanticsNodeInteractionsProvider.broken(): List<String> = texts { _, layout ->
+    val text = layout.layoutInput.text
+    (1 until layout.lineCount).map(layout::getLineStart).any { text[it - 1].isLetterOrDigit() && text[it].isLetterOrDigit() }
 }
 
 /**
@@ -62,11 +93,14 @@ abstract class BoardTestBench {
 
         /** The command whose write fails. */
         var refuses: Int? = null
+        val written = CopyOnWriteArrayList<ByteArray>()
         override suspend fun connect() = Unit
         override suspend fun requestMtu(target: Int): Int = 185
         override suspend fun enableNotifications(char: TrCharacteristic) = Unit
-        override suspend fun write(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean) =
+        override suspend fun write(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean) {
+            written += bytes
             check(bytes[0].toInt() != refuses) { "not acknowledged" }
+        }
         override suspend fun read(char: TrCharacteristic): ByteArray = ByteArray(0)
         override suspend fun readRssi(): Int = -60
         override fun disconnect() = Unit
@@ -96,13 +130,20 @@ abstract class BoardTestBench {
 
         fun telemetry(railOn: Boolean = true) = link.report("""{"st":"READY","fs":${if (railOn) 16 else 0}}""")
 
-        /** It runs, and reports its settings; [pyro] is its channel 1.  The hardware ID comes with them. */
-        fun reports(pyro: String = """"p1e":true,"p1m":0,"p1v":1.0""") {
+        /**
+         * It runs, and reports its settings; [pyro] is its channel 1, and
+         * [source] says whose word the channels are.  The hardware ID comes
+         * with them.
+         */
+        fun reports(
+            pyro: String = """"p1e":true,"p1m":0,"p1v":1.0""",
+            source: String = """"src":"fc","fnv":true""",
+        ) {
             telemetry()
             link.report(FakeFirmware.DEFAULT_CONFIG_JSON)
             link.report(
                 """{"type":"config_pyro",$pyro,"p2e":false,"p2m":0,"p2v":0,"p3e":false,"p3m":0,"p3v":0,""" +
-                    """"p4e":false,"p4m":0,"p4v":0,"src":"fc","fnv":true}""",
+                    """"p4e":false,"p4m":0,"p4v":0,$source}""",
             )
             link.report("""{"type":"config_identity","uid":"$unitId","dt":"R"}""")
         }
@@ -141,6 +182,10 @@ abstract class BoardTestBench {
             link.refuses = command
         }
 
+        /** Each [command] that was written to it. */
+        fun sent(command: Int): List<List<Byte>> =
+            link.written.filter { it[0].toInt() == command }.map { it.toList() }
+
         fun lists(json: String) = link.send(TrCharacteristic.FILE_OPS, json.encodeToByteArray())
 
         /** The test that [command] starts was not started: it came too late. */
@@ -152,6 +197,21 @@ abstract class BoardTestBench {
             TrCharacteristic.FILE_TRANSFER,
             byteArrayOf(offset.toByte(), 0, 0, 0, 4, 0, if (last) 1 else 0, 1, 2, 3, 4),
         )
+
+        /** Where it is with its magnetometer's calibration, and the offset of the one it has. */
+        fun magCalIs(subType: MagCalSubType, offsetX: Int = 0) = link.send(
+            TrCharacteristic.FILE_OPS,
+            FakeFirmware(scope).magCalStatusFrame(subType.raw, offsetX = offsetX),
+        )
+
+        /** Its flight computer has no pyro settings stored. */
+        fun hasNoPyroSettings() = link.report("""{"type":"config_pyro","src":"fc","fnv":false}""")
+
+        /** Its radio is switched off, and its gyro is not calibrated. */
+        fun isNotReady() {
+            link.report(FakeFirmware.DEFAULT_CONFIG_JSON.replace(""""ltxd":false""", """"ltxd":true"""))
+            link.send(TrCharacteristic.FILE_OPS, FakeFirmware(scope).sensorCalStatusFrame(valid = false))
+        }
 
         /** The max tilt since launch of its channel 1, in the report that follows the channels. */
         fun reportsLimits(tilt: Int) = link.report("""{"type":"config_pyro_lim","p1te":$tilt,"src":"fc"}""")
@@ -202,6 +262,13 @@ abstract class BoardTestBench {
         if (board != null) store.moveBoard(board, id)
         preflight.assign(settingsStep.id, id)
         return id
+    }
+
+    /** While the phone is [full], a change of [rocket]'s settings is not saved. */
+    protected fun fillThePhone(rocket: UUID, full: Boolean = true) {
+        // In the place of the file that they are written to first.
+        val inTheWay = File(folder, "rockets/rocket_settings/${rocket.toString().uppercase()}.json.tmp")
+        check(if (full) inTheWay.mkdir() else inTheWay.delete())
     }
 
     private var screen by mutableStateOf<(@Composable () -> Unit)?>(null)

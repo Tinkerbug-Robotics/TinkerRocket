@@ -75,17 +75,18 @@ struct StartRefusal: Equatable {
 ///
 /// Android twin: `PyroPathBlock`; the same rules and the same texts.
 enum PyroPathBlock: Equatable {
-    /// This app is downloading a file from the rocket.
+    /// This app is downloading a file from the board, or gave a download up
+    /// that the board has not ended (`BLEDevice.isBusyWithFile`).
     case sendingFile
     /// No frame for `BLEDevice.telemetryStaleThresholdMs`: the out computer is
-    /// busy, for one with a download the app gave up on.
+    /// busy.
     case noTelemetry
 
     /// The reason, as shown at a disabled pyro button.
     var text: String {
         switch self {
-        case .sendingFile: return "Rocket is sending a file"
-        case .noTelemetry: return "No telemetry from the rocket"
+        case .sendingFile: return "The board is sending a file"
+        case .noTelemetry: return "No telemetry from the board"
         }
     }
 

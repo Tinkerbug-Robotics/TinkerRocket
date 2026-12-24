@@ -206,6 +206,9 @@ public class KnownDeviceStore(
     private val _devices = MutableStateFlow<List<KnownDevice>>(emptyList())
     public val devices: StateFlow<List<KnownDevice>> = _devices.asStateFlow()
 
+    /** The stored registry could be read.  Without one, a missing record says nothing of the device. */
+    private var wasRead = false
+
     init {
         load()
         migrateLegacyIfNeeded()
@@ -215,6 +218,9 @@ public class KnownDeviceStore(
 
     public fun device(unitID: String): KnownDevice? =
         _devices.value.firstOrNull { it.unitID == unitID }
+
+    /** The registry could be read, and has no record of the device: it was forgotten, or never met. */
+    public fun isForgotten(unitID: String): Boolean = wasRead && device(unitID) == null
 
     /**
      * The registry record for a rocket heard as [rocketID] on [networkID], by
@@ -525,6 +531,7 @@ public class KnownDeviceStore(
             return
         }
         _devices.value = sorted(decoded)
+        wasRead = true
     }
 
     private class MalformedRecord : RuntimeException(null, null, false, false)
@@ -734,6 +741,15 @@ public class KnownDeviceStore(
             if (name.isNullOrEmpty()) return null
             return matches.filter { it.name == name }.singleOrNull()
         }
+
+        /**
+         * What every screen calls the board that is heard as [boardID] on
+         * [networkID]: the relayed [name] as it comes, and until there is one
+         * the name its record has in My Devices, the record its rocket is
+         * looked up by ([rocketIn]).
+         */
+        public fun heardName(devices: List<KnownDevice>, networkID: Int, boardID: Int, name: String?): String =
+            BoardText.heardName(name.orEmpty(), rocketIn(devices, networkID, boardID, name)?.listName, boardID)
     }
 
     private fun tolerantDeviceType(obj: JsonObject): BleDeviceType {

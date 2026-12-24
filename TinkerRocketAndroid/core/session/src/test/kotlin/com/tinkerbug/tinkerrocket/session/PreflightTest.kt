@@ -396,6 +396,8 @@ class PreflightTest {
     private val unknown = listOf(
         SyncState.Idle to "Board settings not read yet",
         SyncState.Reading to "Reading this board's settings...",
+        SyncState.OtherBoard("Bench 2") to
+            "Not synced while Bench 2 is. Tap this board's rocket on the dashboard to sync it.",
         SyncState.NeedsRocket() to "Not in a rocket. Choose the rocket this board flies in",
         SyncState.NeedsRocket(UnassignReason.ERASED) to "Not in a rocket. Choose the rocket this board flies in",
         SyncState.WaitingForPower(emptySet()) to "Power on the rocket to check its settings.",
@@ -1212,6 +1214,30 @@ class PreflightTest {
                 PreflightItemKind.PYRO_CONTINUITY, health(bare, (1 shl 12) or (3 shl 14)),
             ),
         )
+    }
+
+    /**
+     * Once the board has said that it has none stored, nothing comes by itself,
+     * and the rows say what to do.  It is still a wait: four channels off that
+     * nobody chose are not "no pyro channels".
+     */
+    @Test
+    fun pyroSteps_sayWhatToDo_onceTheBoardHasNone() {
+        val notSet = PreflightAutoStatus.Waiting("Pyro channels not set. Set them in the rocket's settings.")
+        for (kind in listOf(PreflightItemKind.PYRO_ARMED, PreflightItemKind.PYRO_CONTINUITY)) {
+            val ctx = connectedCtx(profile = RocketProfile.makeDefault("new", nowMs = 0), syncState = SyncState.Synced)
+            assertEquals(
+                PreflightAutoStatus.Waiting("Pyro settings not known yet"), PreflightChecklist.autoStatus(kind, ctx),
+                "$kind: in step, and it has not answered",
+            )
+            val none = ctx.copy(pyroNotStored = true)
+            assertEquals(notSet, PreflightChecklist.autoStatus(kind, none), "$kind")
+            // The rocket's own settings have the say once they are set.
+            assertEquals(
+                PreflightAutoStatus.NotApplicable(NO_CHANNELS),
+                PreflightChecklist.autoStatus(kind, none.copy(profile = pyroSet())), "$kind",
+            )
+        }
     }
 
     /**
@@ -3224,6 +3250,63 @@ class PreflightStoreTest {
         store.deleteConfig(rocket)
         assertNull(store.config(rocket))
         assertTrue(makeStore().configs.value.isEmpty())
+    }
+
+    /**
+     * A step keeps the words it was added with.  Where those are an older app's
+     * own, it gets today's: the steps about the board said "rocket".  What a
+     * person typed stays, and so do the ids the ticks go by.
+     */
+    @Test
+    fun theStepsOfAnOlderApp_getTodaysWords() {
+        val older = listOf(
+            Triple(PreflightItemKind.CONNECTED, "Rocket powered on & connected", "Verified from the live telemetry link."),
+            Triple(
+                PreflightItemKind.SETTINGS_SYNCED, "Rocket settings confirmed",
+                "The rocket reported its settings and they match the app.",
+            ),
+            Triple(
+                PreflightItemKind.SETTINGS_SYNCED, "Settings applied to rocket",
+                "The active rocket profile has been pushed and confirmed.",
+            ),
+            Triple(
+                PreflightItemKind.SETTINGS_SYNCED, "Rocket settings confirmed",
+                "The rocket has reported its settings and the active profile matches them.",
+            ),
+            Triple(PreflightItemKind.PYRO_ARMED, "Pyro channels armed", "The shared ARM FET is on."),
+            Triple(
+                PreflightItemKind.PYRO_CONTINUITY, "Pyro continuity good",
+                "Every channel enabled in this rocket's profile shows continuity. Requires the flight battery — " +
+                    "USB power alone fakes continuity on all channels.",
+            ),
+        )
+        val typed = PreflightItem(
+            title = "Rocket on", detail = "Verified from the live telemetry link.", kind = PreflightItemKind.CONNECTED,
+        )
+        val byHand = PreflightItem(title = "Rocket settings confirmed", detail = "Ask twice.")
+        val items = older.map { (kind, title, detail) -> PreflightItem(title = title, detail = detail, kind = kind) } +
+            typed + byHand
+        val rocket = UUID.randomUUID()
+        val config = PreflightRocketConfig(
+            profileId = rocket, assignedIds = items.map { it.id },
+            verified = mapOf(items[0].id.toString().uppercase() to 5_000L), updatedAtMs = 0,
+        )
+        dir.mkdirs()
+        File(dir, "master.json").writeText(
+            PreflightCodec.encodeMaster(PreflightMaster(items = items, updatedAtMs = 0, stepMenuMigrated = true)),
+        )
+        configFile(rocket).writeText(PreflightCodec.encodeConfig(config))
+
+        val store = makeStore()
+        val now = store.master.value.items
+        assertEquals(items.map { it.id }, now.map { it.id })
+        assertEquals(
+            older.map { (kind, _, _) -> kind.defaultTitle to kind.defaultDetail },
+            now.take(older.size).map { it.title to it.detail },
+        )
+        assertEquals("Rocket on" to PreflightItemKind.CONNECTED.defaultDetail, now[6].let { it.title to it.detail }, "typed")
+        assertEquals(byHand, now[7])
+        assertEquals(config.verified, store.config(rocket)!!.verified)
     }
 
     @Test

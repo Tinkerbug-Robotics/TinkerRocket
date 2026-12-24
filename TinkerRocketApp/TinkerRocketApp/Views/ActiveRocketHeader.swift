@@ -96,9 +96,18 @@ struct ActiveRocketHeader: View {
             let anyPyro = p.pyro1Enabled || p.pyro2Enabled || p.pyro3Enabled || p.pyro4Enabled
             parts.append(anyPyro ? "Pyro on" : "Pyro off")
         }
-        // The calibration is the board's.
-        parts.append(store.calibrations(of: device.unitID).mag == nil ? "Uncalibrated" : "Cal saved")
+        parts.append(store.magCalNote(of: device.unitID))
         return parts.joined(separator: " \u{2022} ")
+    }
+}
+
+extension RocketProfileStore {
+    /// What the card says of the board's saved magnetometer calibration. It
+    /// stays with the board, but one that was made in another rocket is to be
+    /// made again.
+    func magCalNote(of unitID: String) -> String {
+        guard let cal = calibrations(of: unitID).mag else { return "Uncalibrated" }
+        return cal.rocketId == nil || cal.rocketId == rocketOfBoard(unitID) ? "Cal saved" : "Cal from another rocket"
     }
 }
 

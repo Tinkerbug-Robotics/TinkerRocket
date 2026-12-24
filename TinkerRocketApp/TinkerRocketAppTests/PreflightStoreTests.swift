@@ -663,6 +663,47 @@ final class PreflightStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.config(for: rocket)?.assignedIds, [a.id])
     }
 
+    // MARK: - Steps from an older app
+
+    /// A step keeps the words it was added with. Where those are an older app's
+    /// own, it gets today's: the steps about the board said "rocket". What a
+    /// person typed stays, and so do the ids the ticks go by.
+    func testTheStepsOfAnOlderAppGetTodaysWords() throws {
+        let older: [(PreflightItemKind, String, String)] = [
+            (.connected, "Rocket powered on & connected", "Verified from the live telemetry link."),
+            (.settingsSynced, "Rocket settings confirmed", "The rocket reported its settings and they match the app."),
+            (.settingsSynced, "Settings applied to rocket", "The active rocket profile has been pushed and confirmed."),
+            (.settingsSynced, "Rocket settings confirmed",
+             "The rocket has reported its settings and the active profile matches them."),
+            (.pyroArmed, "Pyro channels armed", "The shared ARM FET is on."),
+            (.pyroContinuity, "Pyro continuity good",
+             "Every channel enabled in this rocket's profile shows continuity. Requires the flight battery — "
+                 + "USB power alone fakes continuity on all channels."),
+        ]
+        let typed = PreflightItem(title: "Rocket on", detail: "Verified from the live telemetry link.", kind: .connected)
+        let byHand = PreflightItem(title: "Rocket settings confirmed", detail: "Ask twice.")
+        let items = older.map { PreflightItem(title: $0.1, detail: $0.2, kind: $0.0) } + [typed, byHand]
+        let rid = UUID()
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try JSONEncoder().encode(PreflightMaster(items: items, stepMenuMigrated: true))
+            .write(to: tempDir.appendingPathComponent("master.json"))
+        var config = PreflightRocketConfig(profileId: rid)
+        config.assignedIds = items.map(\.id)
+        config.verified = [items[0].id.uuidString: Date(timeIntervalSinceReferenceDate: 800_000_000)]
+        try JSONEncoder().encode(config).write(to: tempDir.appendingPathComponent("\(rid.uuidString).json"))
+
+        let store = makeStore()
+        XCTAssertEqual(store.master.items.map(\.id), items.map(\.id))
+        for (item, (kind, _, _)) in zip(store.master.items, older) {
+            XCTAssertEqual(item.title, kind.defaultTitle)
+            XCTAssertEqual(item.detail, kind.defaultDetail)
+        }
+        XCTAssertEqual(store.master.items[6].title, "Rocket on", "typed")
+        XCTAssertEqual(store.master.items[6].detail, PreflightItemKind.connected.defaultDetail)
+        XCTAssertEqual(store.master.items[7], byHand)
+        XCTAssertEqual(store.config(for: rid)?.verified, config.verified)
+    }
+
     // MARK: - Lenient dates (Android PreflightCodec.dateMs parity)
 
     /// A hand-checked step is the fact the pad cares about.  One unreadable

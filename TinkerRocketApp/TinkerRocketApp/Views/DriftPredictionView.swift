@@ -6,7 +6,7 @@
 //  time, from the forecast winds at the pad (the original DriftCast's job).
 //  Its inputs are the rocket's recovery fields, and edits save to the rocket.
 //  Reverse Drift Cast (an aim point for a landing target) is the guidance
-//  tool and lives in a board's Guidance settings.
+//  tool and lives in a rocket's Guidance settings.
 //  Design: docs/plans/rockets-and-devices.md ("Drift Prediction").
 //
 

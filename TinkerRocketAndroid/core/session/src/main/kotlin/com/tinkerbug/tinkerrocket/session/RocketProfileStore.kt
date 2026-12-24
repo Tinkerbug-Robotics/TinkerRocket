@@ -42,8 +42,8 @@ public interface ActiveProfileStorage {
  * ([BoardRecord], `boards.json`), which alone says which rocket a board is in.
  * A rocket always has settings.  A corrupt file loses one rocket or its
  * settings, never the lot.  Atomic writes (temp + rename), and none that fails
- * is an error to the caller ([save], [boardsUnsaved]).  Single-writer: call mutators from the
- * fleet dispatcher.
+ * is an error to the caller ([save], [boardsUnsaved], [changesUnsaved]).
+ * Single-writer: call mutators from the fleet dispatcher.
  */
 public class RocketProfileStore(
     private val directory: File,
@@ -52,6 +52,8 @@ public class RocketProfileStore(
     private val preflight: PreflightStore? = null,
     /** A board's family as My Devices has it; null = not known. */
     private val family: (unitId: String) -> BoardFamily? = { null },
+    /** Whether My Devices has no record of a board ([KnownDeviceStore.isForgotten]). */
+    private val isForgotten: (unitId: String) -> Boolean = { false },
     /** Where a failed write goes, with what could not be written. */
     private val logError: (String, Throwable) -> Unit = { _, _ -> },
     private val nowMs: () -> Long = System::currentTimeMillis,
@@ -84,12 +86,21 @@ public class RocketProfileStore(
      */
     public val boardsUnsaved: StateFlow<Boolean> = _boardsUnsaved.asStateFlow()
 
+    private val _changesUnsaved = MutableStateFlow(false)
+
+    /**
+     * A rocket's settings, or its own file, could not be written: opened again,
+     * the app would have it as it was before the last change, or not at all.
+     * It is said ([BoardText.CHANGES_UNSAVED]), and holds nothing back.
+     */
+    public val changesUnsaved: StateFlow<Boolean> = _changesUnsaved.asStateFlow()
+
     /** Why the app took a board out of its rocket; not kept across a restart. */
     private val reasons = mutableMapOf<String, UnassignReason>()
 
     private val _activeId = MutableStateFlow<UUID?>(null)
 
-    /** The rocket of the board connected last; null while [suspendActive] holds. */
+    /** The rocket of the board whose settings are synced, or were last; null while [suspendActive] holds. */
     public val activeId: StateFlow<UUID?> = _activeId.asStateFlow()
     private var savedActiveId: UUID? = null
 
@@ -127,8 +138,9 @@ public class RocketProfileStore(
     public fun renameRocket(id: UUID, newName: String) {
         val current = rocket(id) ?: return
         val name = newName.trim()
-        if (name.isEmpty() || name == current.name) return
-        updateRocket(id) { it.copy(name = dedupedRocketName(name)) }
+        if (name.isEmpty()) return
+        val deduped = dedupedRocketName(name, besides = id)
+        if (deduped != current.name) updateRocket(id) { it.copy(name = deduped) }
     }
 
     /** Its settings hold a copy of its name, notes and recovery numbers, kept in step here. */
@@ -333,6 +345,13 @@ public class RocketProfileStore(
         saveBoard(unitId, (_boards.value[unitId] ?: BoardRecord()).copy(magCal = cal.copy(calibratedOnUnitID = unitId)))
     }
 
+    /** For the question before the board is put in [rocketId]; null: in a new rocket ([BoardText.moveMessage]). */
+    public fun magCalElsewhere(unitId: String, rocketId: UUID?): MagCalOrigin {
+        val cal = _boards.value[unitId]?.magCal
+        if (cal == null || (cal.rocketId != null && cal.rocketId == rocketId)) return MagCalOrigin(false, null)
+        return MagCalOrigin(true, cal.rocketId?.let(::rocket)?.name)
+    }
+
     /** As [saveMagCal]. */
     public fun saveSensorCal(unitId: String, cal: SensorCalData) {
         if (unitId.isEmpty() || !cal.isFinite) return
@@ -367,7 +386,7 @@ public class RocketProfileStore(
      * and that record's unit ID the settings ([settingsHeldBy]).  Null when the
      * board has never been on a direct Bluetooth link (no record, so no unit
      * ID), is in no rocket, or is not known to hold them: never the
-     * [activeProfile], which belongs to the board connected last.
+     * [activeProfile], which belongs to the board that is synced, or was last.
      */
     public fun profileFor(
         networkId: Int,
@@ -421,11 +440,16 @@ public class RocketProfileStore(
         convertOlderStore(now)
         // What an app killed between two writes can leave: a board in a rocket
         // that is gone, or owed a group whose edit never reached the settings.
+        // And one that was forgotten: until 2026-12-22 Forget in My Devices left
+        // a board in its rocket, and an older build that is run in between still
+        // does.  No screen could take it out, and what the rocket's boards are
+        // yet to be sent would wait for it.
         keep(
-            _boards.value.mapValues { (_, b) ->
+            _boards.value.mapValues { (unitId, b) ->
                 when {
                     b.rocketId == null -> if (b.owed.isEmpty()) b else b.copy(owed = emptySet())
                     rocket(b.rocketId) == null -> b.unassigned(last = null)
+                    isForgotten(unitId) -> b.unassigned(last = b.rocketId)
                     else -> b.copy(owed = b.owed intersect ownedBy(b.rocketId))
                 }
             },
@@ -441,8 +465,9 @@ public class RocketProfileStore(
      * Rockets from a build before 2026-12-22, or added by one since, have no
      * settings file: each gets its settings from that build's records
      * ([ConvertedRocket]), and every board that build knew gets a record with
-     * its newest calibrations.  Nothing old is touched before all of that is
-     * on disk ([finishConversion]), so until then the next load does it again.
+     * its newest calibrations, the magnetometer's with the rocket whose record
+     * it was in.  Nothing old is touched before all of that is on disk
+     * ([finishConversion]), so until then the next load does it again.
      */
     private fun convertOlderStore(now: Long) {
         val files = olderDirectory.jsonFiles()
@@ -455,9 +480,23 @@ public class RocketProfileStore(
         }
 
         val boards = _boards.value.toMutableMap()
+        // Put in another rocket by an older build that was run since: that
+        // build wrote a record for the board there, and the ones converted
+        // before are gone from here.  The board may hold that rocket's settings
+        // by now.  A map that was only left behind comes with no such record.
+        for (record in records) {
+            val unitId = record.unitId ?: continue
+            val there = record.rocketId?.let(::rocket)?.id ?: continue
+            val board = boards[unitId] ?: continue
+            if (rocketOfBoard[unitId] == there && board.rocketId != null && board.rocketId != there) {
+                boards[unitId] = board.unassigned(last = there)
+            }
+        }
         val unknown = rocketOfBoard.filterKeys { it !in boards }
         for (rocket in _rockets.value.filter { settingsOf(it.id) == null }) {
-            val here = unknown.filterValues { it == rocket.id }.keys
+            // A forgotten board is not in it any more: its settings count last,
+            // so the rocket has them only where no board in use says otherwise.
+            val here = unknown.filterValues { it == rocket.id }.keys.filterNot(isForgotten)
             val converted = ConvertedRocket(rocket, records.filter { it.rocketId == rocket.id }, here, family)
             keep(converted.settings)
             for ((unitId, owed) in converted.owed) {
@@ -469,7 +508,7 @@ public class RocketProfileStore(
         // board's settings there are not the rocket's.
         for ((unitId, rocketId) in unknown) if (unitId !in boards) boards[unitId] = BoardRecord(lastRocketId = rocketId)
 
-        val mags = records.mapNotNull { it.magCal }
+        val mags = records.mapNotNull { it.magCal?.copy(rocketId = it.rocketId) }
         val sensors = records.mapNotNull { it.sensorCal }
         val named = records.mapNotNull { it.unitId } + mags.map { it.calibratedOnUnitID } +
             sensors.map { it.calibratedOnUnitID }
@@ -595,6 +634,7 @@ public class RocketProfileStore(
             if (settingsToWrite.isEmpty() && rocketsToWrite.isEmpty()) finishConversion()
         }
         _boardsUnsaved.value = boardsToWrite
+        _changesUnsaved.value = settingsToWrite.isNotEmpty() || rocketsToWrite.isNotEmpty()
     }
 
     /** Try once more what could not be written: there may be room again. */
@@ -641,8 +681,13 @@ public class RocketProfileStore(
     private fun sortedRockets(list: List<Rocket>) =
         list.sortedWith(compareBy<Rocket> { it.name.lowercase() }.thenBy { it.createdAtMs })
 
-    private fun dedupedRocketName(name: String): String {
-        val names = _rockets.value.map { it.name }.toSet()
+    /**
+     * [name], unique among the rockets by a " 2", " 3", …: it is all that tells
+     * them apart where one is picked.  [besides]: the one that is renamed, whose
+     * own name does not count.
+     */
+    private fun dedupedRocketName(name: String, besides: UUID? = null): String {
+        val names = _rockets.value.filter { it.id != besides }.map { it.name }.toSet()
         if (name !in names) return name
         var i = 2
         while ("$name $i" in names) i++

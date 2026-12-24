@@ -38,6 +38,9 @@ final class ActiveRocketSyncer: ObservableObject {
         /// No readback or hardware ID yet, or the flight computer has not
         /// answered.
         case reading
+        /// Connected directly, and the syncer is attached to another flight
+        /// computer: that one's name.
+        case otherBoard(String)
         /// The board is in no rocket: nothing is read or sent until the user
         /// picks one. With the reason, when the app took it out of its rocket.
         case needsRocket(UnassignReason?)
@@ -62,6 +65,8 @@ final class ActiveRocketSyncer: ObservableObject {
                 return nil
             case .reading:
                 return ActiveRocketSyncer.readingText
+            case .otherBoard(let name):
+                return BoardText.notSynced(board: name)
             case .needsRocket:
                 return "Not in a rocket. Choose the rocket this board flies in"
             case .waitingForPower(let groups):
@@ -177,9 +182,12 @@ final class ActiveRocketSyncer: ObservableObject {
     /// read and sent.
     func isAttached(_ device: BLEDevice) -> Bool { device === self.device }
 
+    /// Another one that is connected directly says which one is synced.
     func state(of device: BLEDevice) -> SyncState {
         if isAttached(device) { return syncState }
-        return device.isConnected && !device.isBaseStation ? .reading : .idle
+        guard device.isConnected, !device.isBaseStation else { return .idle }
+        guard let synced = self.device, !attachedAsBaseStation else { return .reading }
+        return .otherBoard(synced.boardName)
     }
 
     /// The state as `rocketId`'s checklist reads it. A board that is moved is in
@@ -229,7 +237,7 @@ final class ActiveRocketSyncer: ObservableObject {
         self.store = store
         attachedAsBaseStation = device.isBaseStation
 
-        // A base station shows the active rocket and takes no settings.
+        // A base station takes no settings.
         guard !device.isBaseStation else { return }
 
         // Visible from the first moment: "connected but not read" must not
@@ -261,6 +269,12 @@ final class ActiveRocketSyncer: ObservableObject {
         ]
         Publishers.MergeMany(changes)
             .sink { [weak self] in self?.refresh() }
+            .store(in: &cancellables)
+
+        // The state of the other flight computers has this one's name in My
+        // Devices, which can change while a screen shows it.
+        device.fleet?.knownDevices.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
         // Connect-time cal READ replies (only honoured right after we ask).
@@ -575,9 +589,7 @@ final class ActiveRocketSyncer: ObservableObject {
                        matched: Bool, unsaved: Bool) -> SyncState {
         let link = device.settingsLink
         let groups = ConfigGroup.ordered(owed)
-        for g in [.pyro] + groups where owed.contains(g) {
-            if let reason = SettingsLimits.notSentText(g, rocket) { return .failed(reason) }
-        }
+        if let refused = SettingsLimits.notSent(owed, rocket).first { return .failed(refused.why) }
         if !owed.isEmpty && settingsHold(device) { return .failed(Self.heldText) }
         if unsaved { return .failed(Self.unsavedText) }
         switch link.power {
@@ -819,6 +831,7 @@ final class ActiveRocketSyncer: ObservableObject {
 
     /// Save the calibration the board carries into its record: the action of
     /// the `rocketHasUnsavedCal` advisory, which goes once the record has it.
+    /// Which rocket it was made in nobody knows.
     func saveMagCalFromBoard() {
         // #1074: `BLEDevice.unitID` starts "" and is only filled by the
         // config_identity readback ~1 s after connect; a cal tagged with an
@@ -851,7 +864,7 @@ final class ActiveRocketSyncer: ObservableObject {
 
 extension MagCalData {
     /// Snapshot a cal status frame into a savable cal, tagged with the board it
-    /// was captured on.
+    /// was captured on. The rocket it was made in is not known from that.
     init(status: MagCalStatus, unitID: String) {
         self.init(offsetX: status.offsetX,
                   offsetY: status.offsetY,

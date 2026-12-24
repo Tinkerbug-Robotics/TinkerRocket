@@ -205,6 +205,7 @@ final class PreflightChecklistTests: XCTestCase {
     private let unknown: [(ActiveRocketSyncer.SyncState, String)] = [
         (.idle, "Board settings not read yet"),
         (.reading, "Reading this board's settings..."),
+        (.otherBoard("Bench 2"), "Not synced while Bench 2 is. Tap this board's rocket on the dashboard to sync it."),
         (.needsRocket(nil), "Not in a rocket. Choose the rocket this board flies in"),
         (.needsRocket(.erased), "Not in a rocket. Choose the rocket this board flies in"),
         (.waitingForPower([]), "Power on the rocket to check its settings."),
@@ -887,6 +888,24 @@ final class PreflightChecklistTests: XCTestCase {
         }
     }
 
+    /// Once the board has said that it has none stored, nothing comes by itself,
+    /// and the rows say what to do. It is still a wait: four channels off that
+    /// nobody chose are not "no pyro channels".
+    func testThePyroStepsSayWhatToDoOnceTheBoardHasNone() {
+        let notSet = PreflightAutoStatus.waiting("Pyro channels not set. Set them in the rocket's settings.")
+        for kind in [PreflightItemKind.pyroArmed, .pyroContinuity] {
+            var ctx = connectedCtx(syncState: .synced, profile: RocketProfile.makeDefault(name: "new"))
+            XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: ctx), .waiting("Pyro settings not known yet"),
+                           "\(kind): in step, and it has not answered")
+            ctx.pyroNotStored = true
+            XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: ctx), notSet, "\(kind)")
+            // The rocket's own settings have the say once they are set.
+            ctx.profile = pyroSettings()
+            XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: ctx),
+                           .notApplicable("No pyro channels enabled"), "\(kind)")
+        }
+    }
+
     // MARK: - Progress rollup
 
     func testProgressCountsManualChecksAndAutoStates() {
@@ -1562,7 +1581,7 @@ final class PreflightChecklistTests: XCTestCase {
     func testASettingYetToBeSentTakesTheTickOffOnADirectLink() {
         let sync = PreflightItem.auto(.settingsSynced)
         let held = runConfig(verified: [sync]), lapsed = runConfig(lapsed: [sync])
-        for state in [ActiveRocketSyncer.SyncState.reading, .synced] {
+        for state in [ActiveRocketSyncer.SyncState.reading, .otherBoard("Bench 2"), .synced] {
             var direct = connectedCtx(syncState: state)
             direct.owedSettings = owed
             XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: held, ctx: direct),

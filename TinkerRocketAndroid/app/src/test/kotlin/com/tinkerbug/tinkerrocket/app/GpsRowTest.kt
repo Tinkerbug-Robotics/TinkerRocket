@@ -11,10 +11,13 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * The GPS row before the first fix. "N sats" is the satellites IN THE FIX, 0
@@ -44,6 +47,17 @@ class GpsRowTest {
         val count = compose.onNodeWithText("0 sats").getUnclippedBoundsInRoot()
         val line = compose.onNodeWithText(trackingLine).getUnclippedBoundsInRoot()
         assertTrue("the line sits below the count", line.top >= count.bottom)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)   // text as wide as it is
+    @Config(qualifiers = "w320dp-h640dp", fontScale = 2f)
+    fun the_largest_text_breaks_no_coordinate() {
+        // Beside the receiver's name and the count, on a narrow phone.
+        compose.setContent {
+            GpsRow(telemetry("""{"lat":33.712345,"lon":-118.412345,"nsat":18}"""), receiver = "mosaic-G5")
+        }
+        assertEquals(emptyList<String>(), compose.cut() + compose.broken())
     }
 
     @Test

@@ -373,6 +373,7 @@ public class FakeFirmware(
         coverageBins: Int = 0,
         rejectCode: Int = 0,
         instFieldUtX10: Int = 0,
+        offsetX: Int = 0,
     ): ByteArray {
         val p = ByteArray(23)
         p[0] = 0xCA.toByte()
@@ -383,7 +384,9 @@ public class FakeFirmware(
         p[1 + 7] = (sampleCount ushr 8).toByte()
         p[1 + 8] = instFieldUtX10.toByte()
         p[1 + 9] = (instFieldUtX10 ushr 8).toByte()
-        // offsets / R / residual left 0
+        p[1 + 10] = offsetX.toByte()
+        p[1 + 11] = (offsetX ushr 8).toByte()
+        // the other offsets / R / residual left 0
         p[1 + 20] = rejectCode.toByte()
         return p
     }

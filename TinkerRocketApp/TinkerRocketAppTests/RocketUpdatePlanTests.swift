@@ -122,6 +122,10 @@ final class RocketUpdatePlanTests: XCTestCase {
         XCTAssertEqual(RocketUpdateRefusal.notConnected.message(soc: nil), "Connect to the board first.")
     }
 
+    func testNoTelemetryMessage() {
+        XCTAssertEqual(RocketUpdateRefusal.noTelemetry.message(soc: nil), "Waiting for the board's first telemetry.")
+    }
+
     func testLowBatteryMessage_namesTheChargeAndTheThreshold() {
         XCTAssertEqual(RocketUpdateRefusal.lowBattery.message(soc: 21.6),
                        "The battery is at 22 %. Charge it above 30 % first.")

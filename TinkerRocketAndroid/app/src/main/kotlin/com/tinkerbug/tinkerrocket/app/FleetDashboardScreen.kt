@@ -8,11 +8,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -97,8 +100,9 @@ internal fun FleetDashboardContent(
     val devices by fleet.devices.collectAsState()
     // Rebuilt on every connect, drop, identity readback and relayed-roster
     // change, which are also everything the base-station picks below read.
-    val roster by remember(devices) { FleetDashboard.rosterFlow(devices.values) }
-        .collectAsState(initial = RocketRoster.build(devices.values))
+    val roster by remember(devices) { FleetDashboard.rosterFlow(devices.values, fleet.knownDevices) }.collectAsState(
+        initial = remember(devices) { RocketRoster.build(devices.values, fleet.knownDevices.devices.value) },
+    )
     val foregroundId by fleet.foregroundBSID.collectAsState()
     val hidden by fleet.hiddenRocketKeys.collectAsState()
     val flown by fleet.flownRockets.collectAsState()
@@ -154,7 +158,7 @@ internal fun FleetDashboardContent(
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (stations.size > 1) {
@@ -475,8 +479,8 @@ private fun BaseStationStrip(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (focus != null) {
+                val records by knownDevices.devices.collectAsState()
                 val unitName = remotes.firstOrNull { it.rocketId == focus }?.unitName
-                val name = unitName?.takeIf { it.isNotEmpty() } ?: "Rocket $focus"
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -487,37 +491,50 @@ private fun BaseStationStrip(
                         modifier = Modifier.size(12.dp),
                     )
                     Text(
-                        name,
+                        KnownDeviceStore.heardName(records, identity.networkId, focus, unitName),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 // Its section has no header to say it while it is alone.
-                val records by knownDevices.devices.collectAsState()
-                val shared = bs.session.isDuplicateIdSuspected(focus, rememberNowMs())
-                if (!KnownDeviceStore.nameAlternates(records, identity.networkId, focus, shared)) {
-                    HeardBoardRocketLine(
-                        KnownDeviceStore.rocketIn(records, identity.networkId, focus, unitName), rockets,
-                    )
-                }
+                HeardBoardRocketLine(rememberFollowedBoard(bs.session, knownDevices)?.unitID, rockets)
             }
         }
     }
 }
 
 /**
- * The rocket that a board heard through a base station flies in, as this phone
- * has it: the board's name is all that the radio carries.  [board]: its record
- * in My Devices, null when it is not one board's for sure.  Not shown while that
- * name alternates between two of this phone's boards, or the line would flip
+ * The record in My Devices of the board the base station on [session] follows,
+ * by the name it relays: its rocket is said on the strip and in the base
+ * station's settings.  Null when it is not one board's for sure, and while that
+ * name alternates between two of this phone's boards, or what is said would flip
  * between their rockets ([KnownDeviceStore.nameAlternates], the rule of the
- * checklist's line).  iOS twin: `HeardBoardRocketLine`.
+ * checklist's line).
  */
 @Composable
-private fun HeardBoardRocketLine(board: KnownDevice?, rockets: RocketProfileStore?) {
-    if (board == null || rockets == null) return
+internal fun rememberFollowedBoard(session: DeviceSession, knownDevices: KnownDeviceStore): KnownDevice? {
+    val focus = session.focusRocketId.collectAsState().value ?: return null
+    val identity by session.identity.collectAsState()
+    val remotes by session.remoteRockets.collectAsState()
+    val records by knownDevices.devices.collectAsState()
+    val shared = session.isDuplicateIdSuspected(focus, rememberNowMs())
+    if (KnownDeviceStore.nameAlternates(records, identity.networkId, focus, shared)) return null
+    return KnownDeviceStore.rocketIn(
+        records, identity.networkId, focus, remotes.firstOrNull { it.rocketId == focus }?.unitName,
+    )
+}
+
+/**
+ * The rocket the board [unitId] flies in, as this phone has it: of a board heard
+ * through a base station the radio carries only the name, so [unitId] is that of
+ * its record in My Devices, and null, with no line, while there is none for sure.
+ * iOS twin: `HeardBoardRocketLine`.
+ */
+@Composable
+private fun HeardBoardRocketLine(unitId: String?, rockets: RocketProfileStore?) {
+    if (unitId.isNullOrEmpty() || rockets == null) return
     Text(
-        BoardText.currentRocket(rememberRocketOfBoard(rockets, board.unitID)?.name),
+        BoardText.currentRocket(rememberRocketOfBoard(rockets, unitId)?.name),
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -547,8 +564,15 @@ private fun DeviceSection(
     // with its header (and so its chevron) gone.
     val isCollapsed = collapsed && collapsible
     val now = rememberNowMs()
-    // A direct link's board and firmware are on its own cards.
+    // A direct link's board, firmware and rocket are on its own cards: only the
+    // rocket is said here, while they are away.
     val record = if (section is DashboardSection.FocusedRelay) registryRecord(section.subject, knownDevices) else null
+    val identity by device.session.identity.collectAsState()
+    val board = when {
+        section is DashboardSection.Direct -> identity.unitId.takeIf { isCollapsed }
+        rememberNameAlternates(section.subject, knownDevices, now) -> null
+        else -> record?.unitID
+    }
     if (collapsible || showHeaderWhenSolo(now)) {
         RocketSectionHeader(
             subject = section.subject,
@@ -557,7 +581,7 @@ private fun DeviceSection(
             collapsed = isCollapsed,
             onToggle = { collapsed = !collapsed },
             record = record,
-            nameAlternates = rememberNameAlternates(section.subject, knownDevices, now),
+            board = board,
             rockets = rockets,
             speaks = speaks,
         )
@@ -575,9 +599,9 @@ private fun DeviceSection(
 
 /**
  * Header above a rocket's cards (iOS `RocketSectionHeader`): name, the rocket
- * a relayed one's board flies in, transport and age, the red shared-ID line,
- * Follow on a relayed rocket the base station is not following, and the
- * collapse chevron.
+ * the board flies in where the cards don't say it, transport and age, the red
+ * shared-ID line, Follow on a relayed rocket the base station is not following,
+ * and the collapse chevron.
  */
 @Composable
 private fun RocketSectionHeader(
@@ -592,8 +616,8 @@ private fun RocketSectionHeader(
      * last reported over Bluetooth.  Null for a direct link.
      */
     record: KnownDevice?,
-    /** The relayed name that [record] goes by is now one board's, now another's. */
-    nameAlternates: Boolean,
+    /** The board whose rocket stands under the name ([HeardBoardRocketLine]), by its hardware ID. */
+    board: String?,
     rockets: RocketProfileStore?,
     /** The voice callouts follow this rocket. */
     speaks: Boolean = false,
@@ -615,7 +639,7 @@ private fun RocketSectionHeader(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(subject.name, style = MaterialTheme.typography.titleMedium)
+                Text(subject.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
                 if (speaks) {
                     Icon(
                         Icons.AutoMirrored.Filled.VolumeUp, "Voice callouts follow this rocket",
@@ -624,7 +648,7 @@ private fun RocketSectionHeader(
                     )
                 }
             }
-            if (!nameAlternates) HeardBoardRocketLine(record, rockets)
+            HeardBoardRocketLine(board, rockets)
             Text(
                 FleetDashboard.sourceLine(subject, nowMs, record?.lastSeenEpochMillis),
                 style = MaterialTheme.typography.labelSmall,
@@ -736,19 +760,20 @@ private fun FirmwareMismatchRow(text: String) {
     }
 }
 
-/** One line while a section is collapsed: state · altitude · rate · battery. */
+/** One line while a section is collapsed, more where it is not wide enough: state · altitude · rate · battery. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CollapsedRocketSummary(telemetry: TelemetryData, modifier: Modifier = Modifier) {
     val tr = TrTheme.colors
     val units = com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem.current
     val mono = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
-    Row(
+    FlowRow(
         modifier
             .fillMaxWidth()
             .background(tr.cardSecondary, RoundedCornerShape(8.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             stateDisplayLabel(telemetry.state),
@@ -796,7 +821,8 @@ private fun RelayRocketSection(
         onToggle = { collapsed = !collapsed },
         onFollow = followTarget?.let { bs -> { bs.session.setFocusRocket(section.remote.rocketId) } },
         record = record,
-        nameAlternates = rememberNameAlternates(subject, fleet.knownDevices, now),
+        // Not while the relayed name that the record goes by is now one board's, now another's.
+        board = record?.unitID?.takeUnless { rememberNameAlternates(subject, fleet.knownDevices, now) },
         rockets = rockets,
         speaks = speaks,
     )

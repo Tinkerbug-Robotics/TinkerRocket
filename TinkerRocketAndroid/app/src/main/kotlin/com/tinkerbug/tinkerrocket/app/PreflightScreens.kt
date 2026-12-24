@@ -6,9 +6,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -327,24 +327,27 @@ fun PreflightChecklistScreen(
     BackHandler(onBack = back)
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = back) { Text("← Back") }
-            Text(
-                if (editing) "Edit checklist" else "Preflight",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Spacer(Modifier.weight(1f))
-            if (!editing) {
-                TextButton(
-                    onClick = { confirmReset = true },
-                    enabled = config?.hasRunState == true,
-                ) { Text("Reset") }
+        SideBySide {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = back) { Text("← Back") }
+                Text(
+                    if (editing) "Edit checklist" else "Preflight",
+                    style = MaterialTheme.typography.titleMedium,
+                )
             }
-            TextButton(onClick = { editing = !editing }) {
-                Text(if (editing) "Done" else "Edit")
+            Row {
+                if (!editing) {
+                    TextButton(
+                        onClick = { confirmReset = true },
+                        enabled = config?.hasRunState == true,
+                    ) { Text("Reset") }
+                }
+                TextButton(onClick = { editing = !editing }) {
+                    Text(if (editing) "Done" else "Edit")
+                }
             }
         }
 
@@ -666,7 +669,8 @@ private fun PreflightRunBody(
         Text(
             "Steps marked ⚡ are verified by the app, not by hand. Once seen good they " +
                 "stay ticked until you reset. If the rocket reports one bad while it is on " +
-                "the pad, its tick comes off.",
+                "the pad, its tick comes off. “Board settings confirmed” also comes off when " +
+                "a board still has to be sent a setting.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -824,7 +828,7 @@ private fun PreflightEditBody(
  * that).
  *
  * The rocket is the one the link names ([rocketNamed]), never "the active
- * rocket": that is the rocket of the board connected last, and under another
+ * rocket": that is the rocket of the board whose settings are synced, and under another
  * rocket's board, a board in no rocket, a base station following someone else
  * or the Virtual Rocket this line used to tick and un-tick the active
  * rocket's list with their telemetry.  Renders nothing when the link names
@@ -1009,8 +1013,11 @@ private fun rememberOwedSettings(
     links: PreflightLinks,
 ): String? {
     val boards by profiles.boards.collectAsState()
+    val settings = profiles.profiles.collectAsState().value.firstOrNull { it.id == rocketId }
     val registry = links.knownDevices?.devices?.collectAsState()?.value
-    return remember(rocketId, boards, registry) { owedSettings(rocketId, boards, registry.orEmpty()) }
+    return remember(rocketId, boards, registry, settings) {
+        owedSettings(rocketId, boards, registry.orEmpty(), settings)
+    }
 }
 
 /** [checklistCannotTell] for [session] as it stands now, while it is connected. */
@@ -1118,7 +1125,7 @@ private fun preflightContext(
     // Of this link's board: the syncer follows one, and what it has done there
     // says nothing about another one of the rocket.  And of this rocket: a board
     // just moved is in it a moment before the syncer gets to it.
-    val syncState = syncer?.let { rememberSyncState(it, session, flown.rocketId) } ?: SyncState.Idle
+    val syncState = syncer?.let { rememberSyncState(it, session, flown.rocketId, knownDevices) } ?: SyncState.Idle
     val rocketConfig by session.rocketConfig.collectAsState()
     val direct = !session.isBaseStation
     // What the rocket's board has (a camera port, fins).  On its own link
@@ -1141,6 +1148,7 @@ private fun preflightContext(
         telemetry = frame,
         syncState = syncState,
         profile = flown.settings,
+        pyroNotStored = direct && rocketConfig?.pyroStoredOnFlightComputer == false,
         // Guidance and the camera only where the board has them (AppEdition.kt).
         guidance = if (features.finControl) {
             rememberGuidanceStateCheck(session, flown.settings)

@@ -329,6 +329,7 @@ final class OlderStoreTests: XCTestCase {
     }
 
     /// Whichever record it was in: copying settings copied it to other boards'.
+    /// The magnetometer's goes with the rocket of that record.
     func testTheNewestCalibrationGoesToTheBoardItWasMadeOn() throws {
         let r = try rocket("R"), s = try rocket("S")
         try record(r, "A", readAt: 900, mag: magCal(on: "A", at: 10, x: 1), sensor: sensorCal(on: "A", at: 40, x: 4))
@@ -339,10 +340,12 @@ final class OlderStoreTests: XCTestCase {
         let store = open()
         for one in [store, open()] {
             XCTAssertEqual(one.calibrations(of: "A").mag?.offsetX, 3)
+            XCTAssertEqual(one.calibrations(of: "A").mag?.rocketId, s, "not the one it is in now")
             XCTAssertEqual(one.calibrations(of: "A").sensor?.gyroX, 4)
             XCTAssertNil(one.calibrations(of: "B").mag, "not its own")
             XCTAssertEqual(one.calibrations(of: "B").sensor?.gyroX, 5)
             XCTAssertEqual(one.calibrations(of: "C").mag?.offsetX, 6, "in no rocket, and still kept")
+            XCTAssertEqual(one.calibrations(of: "C").mag?.rocketId, s)
             XCTAssertNil(one.rocketOfBoard("C"))
             XCTAssertEqual(Set(one.boards.keys), ["A", "B", "C"])
         }
@@ -424,9 +427,140 @@ final class OlderStoreTests: XCTestCase {
         XCTAssertEqual(store.lastRocket(of: "ADDED"), r)
         XCTAssertNil(store.unassignReason(of: "ADDED"))
         XCTAssertEqual(store.settings(of: r)?.pidKp, 0.2)
-        XCTAssertEqual(store.rocketOfBoard("A"), r, "its record says so, not the old map")
+        XCTAssertNil(store.rocketOfBoard("A"), "read as another rocket's there")
+        XCTAssertEqual(store.lastRocket(of: "A"), s)
+        XCTAssertNil(store.unassignReason(of: "A"))
         XCTAssertEqual(store.owed(to: "A"), [])
     }
+
+    /// The board may hold the other rocket's settings by now. So it is in no
+    /// rocket until somebody says which, and those of the rocket it was in stay
+    /// as they are. That is once: the older build's record is put away.
+    func testABoardMovedByAnOlderBuildIsAskedAbout() throws {
+        let r = try rocket("R"), s = try rocket("S")
+        try record(r, "A", readAt: 100) { $0.pidKp = 0.2 }
+        try record(s, "B", readAt: 100) { $0.pidKp = 0.3 }
+        map(["A": r, "B": s])
+        let before = open()
+        before.saveMagCal(magCal(on: "A", at: 10, x: 1), for: "A")
+        before.edit(r) { $0.cameraType = 1 }
+        XCTAssertEqual(before.owed(to: "A"), [.camera])
+
+        try record(s, "A", readAt: 300) { $0.pidKp = 0.9 }
+        map(["A": s, "B": s])
+        let store = open()
+        XCTAssertNil(store.rocketOfBoard("A"))
+        XCTAssertEqual(store.lastRocket(of: "A"), s)
+        XCTAssertEqual(store.owed(to: "A"), [])
+        XCTAssertEqual(store.calibrations(of: "A").mag?.offsetX, 1)
+        XCTAssertEqual(store.settings(of: r), before.settings(of: r))
+        XCTAssertEqual(store.settings(of: s)?.pidKp, 0.3)
+        XCTAssertEqual(store.rocketOfBoard("B"), s)
+
+        store.moveBoard("A", to: r)
+        for _ in 0..<2 { XCTAssertEqual(open().rocketOfBoard("A"), r) }
+    }
+
+    /// The older build's map stays as that left it. It says nothing of a board
+    /// moved since, and nor does a record of a rocket it does not name for the
+    /// board.
+    func testAnOldMapThatWasLeftBehindMovesNoBoard() throws {
+        let r = try rocket("R"), s = try rocket("S")
+        try record(r, "A", readAt: 100) { $0.pidKp = 0.2 }
+        map(["A": r])
+        open().moveBoard("A", to: s)
+        for _ in 0..<2 { XCTAssertEqual(open().rocketOfBoard("A"), s) }
+
+        try record(r, "A", readAt: 300)
+        map(["A": s])
+        XCTAssertEqual(open().rocketOfBoard("A"), s)
+    }
+
+    // MARK: - A board that was forgotten
+
+    /// My Devices has a record of these boards.
+    private func myDevices(_ boards: String...) {
+        let known = KnownDeviceStore(defaults: defaults)
+        boards.forEach(known.markProvisioned)
+    }
+
+    /// Forget in an older build left the board in its rocket, where no screen
+    /// lists it now. It leaves, with that rocket as its last; the rocket keeps
+    /// the settings it has from it, and nothing waits for it.
+    func testAForgottenBoardLeavesItsRocketWhichKeepsItsSettings() throws {
+        let atlas = try rocket("Atlas"), borealis = try rocket("Borealis")
+        try record(atlas, "GONE", readAt: 100) { $0.pidKp = 0.2 }
+        try record(atlas, "IN USE", readAt: 200) { $0.pidKp = 0.2 }
+        try record(borealis, "LOST", readAt: 100) { $0.pyro1Enabled = true }
+        map(["GONE": atlas, "IN USE": atlas, "LOST": borealis])
+        myDevices("IN USE")
+        for start in 1...2 {
+            let store = open()
+            XCTAssertEqual(store.boards(in: atlas), ["IN USE"], "start \(start)")
+            XCTAssertEqual(store.boards(in: borealis), [], "start \(start)")
+            XCTAssertEqual(store.owned(by: atlas), [.pid])
+            XCTAssertEqual(store.owned(by: borealis), [.pyro])
+            XCTAssertEqual(store.lastRocket(of: "GONE"), atlas)
+            XCTAssertEqual(store.lastRocket(of: "LOST"), borealis)
+            XCTAssertNil(store.unassignReason(of: "GONE"), "its settings did not differ")
+            store.edit(atlas) { $0.pidKp = 0.2 + Float(start) / 10 }
+            XCTAssertEqual(store.owed(to: "IN USE"), [.pid])
+            XCTAssertEqual(store.owed(to: "GONE"), [])
+        }
+    }
+
+    /// The rocket goes by the board in use: a forgotten one's settings, a pyro
+    /// channel that is on included, do not become the rocket's and put the board
+    /// in use out of it.
+    func testAForgottenBoardsPyroChannelsDoNotPutOutTheBoardInUse() throws {
+        let atlas = try rocket("Atlas")
+        try record(atlas, "GONE", readAt: 900) { $0.pyro1Enabled = true; $0.pidKp = 0.9 }
+        try record(atlas, "IN USE", readAt: 200) { $0.pidKp = 0.2 }
+        map(["GONE": atlas, "IN USE": atlas])
+        myDevices("IN USE")
+        let store = open()
+        XCTAssertEqual(store.boards(in: atlas), ["IN USE"])
+        XCTAssertEqual(store.settings(of: atlas)?.pidKp, 0.2)
+        XCTAssertEqual(store.settings(of: atlas)?.pyro1Enabled, false)
+        XCTAssertEqual(store.owned(by: atlas), [.pid])
+        XCTAssertNil(store.unassignReason(of: "IN USE"))
+    }
+
+    /// An older build that is run in between forgets a board of this build's
+    /// store the same way.
+    func testABoardForgottenByAnOlderBuildSinceLeavesItsRocket() throws {
+        let atlas = try rocket("Atlas")
+        try record(atlas, "A", readAt: 100) { $0.pidKp = 0.2 }
+        map(["A": atlas])
+        myDevices("A")
+        XCTAssertEqual(open().boards(in: atlas), ["A"])
+        let known = KnownDeviceStore(defaults: defaults)
+        known.markProvisioned("B")
+        known.forget("A")
+        let store = open()
+        XCTAssertEqual(store.boards(in: atlas), [])
+        XCTAssertEqual(store.lastRocket(of: "A"), atlas)
+        XCTAssertEqual(store.settings(of: atlas)?.pidKp, 0.2)
+    }
+
+    /// A list that is not there or cannot be read says nothing of any board. One
+    /// with the hardware IDs from before it does not either of those: they may
+    /// not be taken over yet.
+    func testOnlyAListThatIsReadTakesABoardOut() throws {
+        let atlas = try rocket("Atlas")
+        try record(atlas, "A", readAt: 100) { $0.pidKp = 0.2 }
+        map(["A": atlas])
+        XCTAssertEqual(open().boards(in: atlas), ["A"], "no list")
+        defaults.set(Data("not a list".utf8), forKey: "knownDevices.v1")
+        XCTAssertEqual(open().boards(in: atlas), ["A"], "one that cannot be read")
+        myDevices("B")
+        defaults.set(["A"], forKey: "knownDeviceIDs")
+        XCTAssertEqual(open().boards(in: atlas), ["A"], "it is in the older one")
+        defaults.removeObject(forKey: "knownDeviceIDs")
+        XCTAssertEqual(open().boards(in: atlas), [])
+    }
+
+    // MARK: - The rest
 
     /// The record is left where it is: another build may read it.
     func testACorruptRecordIsSkippedAndLeft() throws {
@@ -482,11 +616,30 @@ final class OlderStoreTests: XCTestCase {
         let store = open()
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: settings.path)
         XCTAssertNil(try filesOnDisk(in: directory)["RocketSettings/\(r.uuidString).json"])
+        XCTAssertTrue(store.changesUnsaved)
 
         store.saveMagCal(magCal(on: "A", at: 10, x: 1), for: "A")
         XCTAssertNotNil(try filesOnDisk(in: directory)["RocketSettings/\(r.uuidString).json"])
         XCTAssertEqual(open().settings(of: r)?.pidKp, 0.2)
         XCTAssertEqual(open().rocketOfBoard("A"), r)
+    }
+
+    /// The store says so from its start, with no board in the rocket either.
+    func testAConversionThatCouldNotBeWrittenIsSaid() throws {
+        let r = try rocket("R")
+        try record(r) { $0.pidKp = 0.2 }
+        let settings = directory.appendingPathComponent("RocketSettings")
+        try FileManager.default.createDirectory(at: settings, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: settings.path)
+        let store = open()
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: settings.path)
+        XCTAssertTrue(store.changesUnsaved)
+        XCTAssertEqual(store.settings(of: r)?.pidKp, 0.2)
+
+        store.saveAgain()
+        XCTAssertFalse(store.changesUnsaved)
+        XCTAssertFalse(open().changesUnsaved)
+        XCTAssertEqual(open().settings(of: r)?.pidKp, 0.2)
     }
 
     /// An older build's records are put away only once what they became is
@@ -519,5 +672,70 @@ final class OlderStoreTests: XCTestCase {
             XCTAssertEqual(store.calibrations(of: "A").mag?.offsetX, 1)
             XCTAssertNil(try filesOnDisk(in: directory)[old])
         }
+    }
+
+    /// No room for the files of one folder, or room again.
+    private func folder(_ name: String, isFull: Bool) throws {
+        let folder = directory.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: isFull ? 0o500 : 0o700], ofItemAtPath: folder.path)
+    }
+
+    /// Nothing is written of a board whose rocket's settings could not be, and
+    /// it is sent nothing. A boards file would have the next start convert the
+    /// rocket as one without boards, and its starting settings go before the
+    /// board's then.
+    func testNoBoardIsSavedBeforeItsRocketsSettings() throws {
+        let r = try rocket("R")
+        try record(r, "A", readAt: 100, queue: [.pid]) { $0.pidKp = 0.2 }
+        try record(r) { $0.pidKp = 0.3 }
+        map(["A": r])
+        try folder("RocketSettings", isFull: true)
+        XCTAssertTrue(open().boardsUnsaved)
+        XCTAssertNil(try filesOnDisk(in: directory)["Boards.json"])
+
+        try folder("RocketSettings", isFull: false)
+        let store = open()
+        XCTAssertFalse(store.boardsUnsaved)
+        XCTAssertEqual(store.settings(of: r)?.pidKp, 0.2)
+        XCTAssertEqual(store.rocketOfBoard("A"), r)
+        XCTAssertEqual(store.owed(to: "A"), [.pid])
+    }
+
+    /// There is room again while the app runs. The old records go then: at the
+    /// next start they would say that an older build had put the board there.
+    func testTheOldRecordsArePutAwayAsSoonAsAllIsWritten() throws {
+        let r = try rocket("R"), s = try rocket("S")
+        let old = try record(r, "A", readAt: 100) { $0.pidKp = 0.2 }
+        map(["A": r])
+        try folder("RocketSettings", isFull: true)
+        let store = open()
+        XCTAssertNotNil(try filesOnDisk(in: directory)[old])
+
+        try folder("RocketSettings", isFull: false)
+        store.saveAgain()
+        XCTAssertNil(try filesOnDisk(in: directory)[old])
+        store.moveBoard("A", to: s)
+        XCTAssertEqual(open().rocketOfBoard("A"), s)
+    }
+
+    /// The file of a rocket that an old profile became could not be written. It
+    /// is said and tried again, and the profile stays until then.
+    func testARocketFromAnOldProfileThatCouldNotBeWrittenIsWrittenLater() throws {
+        defaults.set(false, forKey: "rocketsMigratedV2")
+        let old = try record(nil, "A") {
+            $0.name = "Atlas"
+            $0.pidKp = 0.2
+        }
+        try folder("Rockets", isFull: true)
+        let store = open()
+        XCTAssertTrue(store.changesUnsaved)
+        XCTAssertNotNil(try filesOnDisk(in: directory)[old])
+
+        try folder("Rockets", isFull: false)
+        store.saveAgain()
+        XCTAssertFalse(store.changesUnsaved)
+        XCTAssertNil(try filesOnDisk(in: directory)[old])
+        XCTAssertEqual(open().rockets.map(\.name), ["Atlas"])
     }
 }

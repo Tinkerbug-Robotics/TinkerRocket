@@ -135,6 +135,22 @@ class KnownDeviceStoreTest {
 
     // MARK: - Connected edits (push immediately)
 
+    /** A list that is not there or cannot be read says nothing of any device. */
+    @Test
+    fun aDeviceIsForgotten_onlyWhereTheListWasRead() {
+        assertFalse(makeStore().isForgotten("a1b2c3d4"), "no list")
+        storage.devicesJson = "not a list"
+        assertFalse(makeStore().isForgotten("a1b2c3d4"), "one that cannot be read")
+        storage.devicesJson = null
+        report(makeStore())
+        assertFalse(makeStore().isForgotten("a1b2c3d4"), "connected once, never set up")
+        assertTrue(makeStore().isForgotten("5e6f7a8b"))
+        storage.legacyIds = listOf("5e6f7a8b")
+        assertFalse(makeStore().isForgotten("5e6f7a8b"), "it is in the older list")
+        makeStore().forget("a1b2c3d4")
+        assertTrue(makeStore().isForgotten("a1b2c3d4"))
+    }
+
     @Test
     fun `connected rename pushes and updates`() {
         val store = makeStore()
@@ -396,6 +412,29 @@ class KnownDeviceStoreTest {
     }
 
     // MARK: - Ordering
+
+    /** What the screens call a board that is heard through a base station. */
+    @Test
+    fun aHeardBoard_goesByItsRecordsName_untilItHasSentOne() {
+        val store = makeStore()
+        fun name(boardID: Int, sent: String?, network: Int = 42) =
+            KnownDeviceStore.heardName(deviceList(store), network, boardID, sent)
+        assertEquals("Board ID 3", name(3, null), "not in My Devices")
+        report(store, name = "Dart")
+        assertEquals("Dart", name(3, null))
+        assertEquals("Dart", name(3, ""), "a frame without a name")
+        assertEquals("Booster", name(3, "Booster"), "renamed on another phone")
+        assertEquals("Board ID 3", name(3, null, network = 9), "that is another board")
+        store.setName("Dart II", "a1b2c3d4", pusher = null)
+        assertEquals("Dart II", name(3, null), "as My Devices shows it")
+        report(store, unitID = "b5c60002", name = "", rid = 4)
+        assertEquals("Board 0002", name(4, null), "it has none")
+
+        // Two on one board ID: without a name nobody knows which one it is.
+        report(store, unitID = "c7d80003", name = "Twin")
+        assertEquals("Board ID 3", name(3, null))
+        for (sent in listOf("Twin", "Dart", "Third")) assertEquals(sent, name(3, sent))
+    }
 
     @Test
     fun `rockets sort before base stations`() {

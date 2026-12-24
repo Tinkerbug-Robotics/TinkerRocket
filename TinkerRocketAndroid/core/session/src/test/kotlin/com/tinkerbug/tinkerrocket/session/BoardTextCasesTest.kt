@@ -4,6 +4,7 @@ import com.tinkerbug.tinkerrocket.protocol.AppEdition
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.SettingsLimits.NotSent
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -34,7 +35,7 @@ class BoardTextCasesTest {
         val f = File(System.getProperty("tr.appBehaviorFixtures") ?: "").resolve("board_and_rocket_texts.json")
         if (!f.isFile) fail("missing shared fixture at ${f.absolutePath}")
         val cases = Json.parseToJsonElement(f.readText()).jsonObject["cases"]!!.jsonArray.map { it.jsonObject }
-        if (cases.size < 70) fail("the file lost its cases")
+        if (cases.size < 94) fail("the file lost its cases")
         val failures = cases.mapNotNull { c ->
             val got = answer(c.text("fn")!!, c["in"]!!.jsonObject)
             if (got == c["out"]) null else "${c.text("name")}:\n  expected ${c["out"]}\n  got      $got"
@@ -62,9 +63,12 @@ class BoardTextCasesTest {
                         value = ch.getValue("value").jsonPrimitive.float,
                     )
                 },
+                notSent = i.notSent(),
                 connected = i.bool("connected"),
                 canTake = i.bool("canTake"),
                 otherBoards = i.bool("otherBoards"),
+                calibratedElsewhere = i["calibratedElsewhere"]?.jsonPrimitive?.boolean ?: false,
+                calibratedIn = i["calibratedIn"]?.jsonPrimitive?.contentOrNull,
                 units = UnitSystem.valueOf(i.text("units")!!.uppercase()),
             ),
         )
@@ -77,19 +81,33 @@ class BoardTextCasesTest {
         "erased" -> json(BoardText.erased(i.text("rocket")))
         "leftRocket" -> json(BoardText.leftRocket(i.text("board")!!, i.text("rocket")!!))
         "rocketCaption" -> json(BoardText.rocketCaption(i.text("rocket")))
-        "waitingToSend" -> json(BoardText.waitingToSend(i.groups("gs")))
+        "waitingToSend" -> json(BoardText.waitingToSend(i.groups("gs"), i.notSent()))
         "settingsCaption" -> json(BoardText.settingsCaption(i.groups("owned"), i.edition(), i.families()))
         "notSetNote" -> json(BoardText.notSetNote(i.groups("owned"), i.edition(), i.families()))
         "settingsNote" -> json(
             BoardText.settingsNote(
                 i.getValue("boards").jsonArray.map { it.jsonObject }.map { b ->
-                    BoardText.RocketBoard(b.text("name")!!, b.bool("connected"), b.bool("canTake"))
+                    BoardText.RocketBoard(
+                        name = b.text("name")!!,
+                        connected = b.bool("connected"),
+                        synced = b.bool(if ("synced" in b) "synced" else "connected"),
+                        canTake = b.bool("canTake"),
+                    )
                 },
             ),
         )
         "boardWaiting" -> json(BoardText.boardWaiting(i.text("board")!!, i.groups("gs")))
-        "savedNote" -> json(
-            BoardText.savedNote(i.text("rocket")!!, i.getValue("others").jsonArray.map { it.jsonPrimitive.content }),
+        "boardsWaiting" -> json(
+            BoardText.boardsWaiting(
+                i.getValue("owed").jsonArray.map { it.jsonObject }
+                    .map { BoardText.Owed(it.text("board")!!, it.groups("gs")) },
+                i.notSent(),
+            ).takeIf { it.isNotEmpty() }?.joinToString("\n"),
+        )
+        "savedNote" -> json(BoardText.savedNote(i.text("rocket")!!, i.names("others"), i.names("othersConnected")))
+        "notSynced" -> json(BoardText.notSynced(i.text("board")!!))
+        "heardName" -> json(
+            BoardText.heardName(i.text("name")!!, i.text("record"), i.getValue("boardID").jsonPrimitive.int),
         )
         "card" -> {
             val card = BoardText.card(
@@ -142,6 +160,12 @@ class BoardTextCasesTest {
     private fun JsonObject.groups(key: String): Set<ConfigGroup> =
         getValue(key).jsonArray.map { ConfigGroup.valueOf(it.jsonPrimitive.content) }.toSet()
 
+    // An older case leaves these out: none.
+    private fun JsonObject.names(key: String): List<String> =
+        this[key]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
+    private fun JsonObject.notSent(): List<NotSent> = this["notSent"]?.jsonArray.orEmpty().map { it.jsonObject }
+        .map { NotSent(ConfigGroup.valueOf(it.text("group")!!), it.text("why")!!) }
+
     // ── What the cases do not have ───────────────────────────────────────
 
     /** The label is the family the registry's record says, and a base station's firmware names none. */
@@ -167,17 +191,38 @@ class BoardTextCasesTest {
         )
     }
 
-    /** Of two boards connected directly the syncer has one: the note is about the one that takes a change now. */
+    /** A new name waits for the board: until it has taken it, it advertises the one it has. */
     @Test
-    fun ofTwoConnectedBoardsTheNoteNamesTheOneThatTakesChanges() {
-        assertEquals(
-            "Bench 3 is connected: changes are sent to it now.",
-            BoardText.settingsNote(
-                listOf(
-                    BoardText.RocketBoard("Bench 2", connected = true, canTake = false),
-                    BoardText.RocketBoard("Bench 3", connected = true, canTake = true),
-                ),
+    fun aRenamedBoard_isFoundByTheNameItStillAdvertises() {
+        val board = KnownDevice(
+            unitID = "A1B2C3D4", name = "Bench 2", pendingName = "Bench 3",
+            deviceType = BleDeviceType.ROCKET, fcBoard = "M2",
+        )
+        fun row(name: String) = BoardText.scanRow(name, listOf(board), mapOf("A1B2C3D4" to "Atlas")::get)
+        assertEquals(BoardText.ScanRow(BleDeviceType.ROCKET, "Beetle", "Current Rocket: Atlas"), row("Bench 2"))
+        assertEquals(BoardText.ScanRow(BleDeviceType.UNKNOWN, "TinkerRocket device"), row("Bench 3"))
+    }
+
+    /** Of two boards connected directly the syncer has one: it comes first, whatever their order in the rocket. */
+    @Test
+    fun ofTwoConnectedBoardsTheNoteNamesTheSyncedOneFirst() {
+        fun note(canTake: Boolean) = BoardText.settingsNote(
+            listOf(
+                BoardText.RocketBoard("Bench 2", connected = true, synced = false, canTake = false),
+                BoardText.RocketBoard("Bench 3", connected = true, synced = true, canTake = canTake),
             ),
         )
+        val other = "Bench 2 is connected but not synced: changes are sent to it once you tap its rocket on the dashboard."
+        assertEquals("Bench 3 is connected: changes are sent to it now. $other", note(canTake = true))
+        assertEquals(
+            "Bench 3 is connected but can't take changes yet. They are sent as soon as it can. $other",
+            note(canTake = false),
+        )
+    }
+
+    /** A board can be in My Devices under no name yet: the radio's number says more than an empty line. */
+    @Test
+    fun aBoardHeardWhoseRecordHasNoNameGoesByItsNumber() {
+        assertEquals("Board ID 3", BoardText.heardName("", "", 3))
     }
 }

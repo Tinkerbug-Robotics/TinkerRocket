@@ -73,9 +73,9 @@ import java.util.Locale
  * point with feasibility + forward verification.  The send flow (cmd 28)
  * also trails — guided flight is gated behind FIRST-GUIDED-FLIGHT anyway.
  *
- * A guidance tool: opened from the Guidance section of a board's settings
+ * A guidance tool: opened from a rocket's Guidance settings
  * (docs/plans/rockets-and-devices.md, "Drift Prediction"), seeded from that
- * board's rocket ([rocketId]; the active rocket when null).  Inputs persist across sessions
+ * rocket ([rocketId]; the active rocket when null).  Inputs persist across sessions
  * (iOS @AppStorage); valid apogee and descent-field edits write back into
  * that rocket (#191), with a same-value guard against the seed echo.
  */

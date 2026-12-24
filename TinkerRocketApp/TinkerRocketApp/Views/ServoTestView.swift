@@ -144,8 +144,10 @@ struct ServoTestView: View {
                 sendAngles()
             }
             .onChange(of: hold) { hold in
-                // After a wait, what the sliders show.
-                if hold == nil { sendAngles() }
+                // After a wait, what the sliders show. Not through sendAngles():
+                // this closure is of the body before the change, where the
+                // reason still stands.
+                if hold == nil { device.sendServoTestAngles(angles) }
             }
             .onDisappear {
                 // Stop servo test — servos return to midpoints. Nothing was

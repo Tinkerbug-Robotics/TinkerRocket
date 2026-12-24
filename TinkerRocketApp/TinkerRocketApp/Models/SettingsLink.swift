@@ -31,6 +31,11 @@ struct SettingsLink {
     /// The angles of the servo test. The newest replace those that wait, so no
     /// more than two are ever on the board: one on its way and one waiting.
     private static let servoTest: UInt8 = 24
+    /// The most writes that can be ahead of the next connection's: the out
+    /// computer's queue has 20 places (CMD_QUEUE_DEPTH), and a command written
+    /// again takes the place of the one that waits. One more may be on its way
+    /// to the flight computer.
+    private static let mostLeftOpen = 21
 
     /// A config group as sent to the board, by a write that has not failed.
     struct Sent {
@@ -49,7 +54,8 @@ struct SettingsLink {
     /// What a connection left behind, for the next one with the same board: the
     /// out computer may still hand it on, minutes later.
     struct LeftOpen {
-        /// The writes the flight computer has not had time to take.
+        /// The writes the flight computer has not had time to take, as far as
+        /// the out computer can still have them.
         var writes: Int
         /// The values sent and not confirmed.
         var sent: [ConfigGroup: RocketProfile]
@@ -307,7 +313,8 @@ struct SettingsLink {
 
     /// What this connection leaves open when it ends now. nil: nothing.
     var leftOpen: LeftOpen? {
-        let left = LeftOpen(writes: writes - taken, sent: sent.filter { !$0.value.confirmed }.mapValues(\.settings))
+        let left = LeftOpen(writes: min(writes - taken, Self.mostLeftOpen),
+                            sent: sent.filter { !$0.value.confirmed }.mapValues(\.settings))
         return left.writes > 0 || !left.sent.isEmpty ? left : nil
     }
 

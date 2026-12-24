@@ -123,13 +123,20 @@ enum DashboardVisibility {
 }
 
 struct DashboardView: View {
-    @StateObject private var fleet = BLEFleet()
+    @StateObject private var fleet: BLEFleet
     @StateObject private var flightAnnouncer = FlightAnnouncer()
     @StateObject private var locationManager = LocationManager()
     @EnvironmentObject private var profileStore: RocketProfileStore
     @EnvironmentObject private var syncer: ActiveRocketSyncer
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     @State private var activeSheet: DashboardSheet?
+
+    /// `fleet` is a seam for tests, which connect boards that are not there and
+    /// must not write the real registry. The app's own is made here, once for
+    /// as long as the view is on screen.
+    init(fleet: @autoclosure @escaping () -> BLEFleet = BLEFleet()) {
+        _fleet = StateObject(wrappedValue: fleet())
+    }
 
     /// Toolbar speaker icon — color reflects audio session readiness so the
     /// operator can verify voice is alive at a glance before launch:
@@ -405,7 +412,7 @@ struct DashboardView: View {
                 switch sheet.live(in: fleet) {
                 // Drift Prediction: where a rocket lands, from forecast winds;
                 // no device needed. Reverse Drift Cast (the aim point) is in a
-                // board's Guidance settings (docs/plans/rockets-and-devices.md).
+                // rocket's Guidance settings (docs/plans/rockets-and-devices.md).
                 case .driftCast:
                     DriftPredictionView()
                 case .simulator(let device):
@@ -642,14 +649,15 @@ struct LeftRocketLines: View {
 }
 
 /// Full interactive section for a directly connected rocket.
-private struct DirectRocketSection: View {
+struct DirectRocketSection: View {
     let subject: RocketSubject
     @ObservedObject var device: BLEDevice
     @ObservedObject var fleet: BLEFleet
     @ObservedObject var locationManager: LocationManager
     @Binding var activeSheet: DashboardSheet?
     let collapsible: Bool
-    @State private var collapsed = false
+    /// Not private: a test shows the section collapsed.
+    @State var collapsed = false
     @Environment(\.voiceCalloutsOn) private var voiceOn
 
     var body: some View {
@@ -661,13 +669,27 @@ private struct DirectRocketSection: View {
             RocketSectionHeader(subject: subject,
                                 collapsible: collapsible,
                                 collapsed: $collapsed,
+                                collapsedBoard: collapsed ? device.unitID : nil,
                                 speaks: fleet.speaksFor(subject, voiceOn: voiceOn))
         }
-        if collapsed {
+        // Not one that was collapsed beside another that has gone: with the
+        // header, what opens it again is gone, too.
+        if collapsed && collapsible {
             CollapsedRocketSummary(telemetry: device.telemetry)
         } else {
             // The board's rocket and whether the board has its settings (#132).
             ActiveRocketHeader(device: device)
+            // The toolbar's gear is another device's: a base station's, or that
+            // of the other flight computer.
+            if fleet.toolbarDevice !== device {
+                Button { activeSheet = .settings(device) } label: {
+                    Label("Board Settings", systemImage: "gearshape")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding()
+                .background(Color(.secondarySystemBackground))
+                .cornerRadius(10)
+            }
             ConnectedDashboardView(device: device,
                                    fleet: fleet,
                                    locationManager: locationManager,
@@ -710,7 +732,7 @@ private struct FocusedRelaySection: View {
                                 knownDevices: fleet.knownDevices,
                                 speaks: fleet.speaksFor(subject, voiceOn: voiceOn))
         }
-        if collapsed {
+        if collapsed && collapsible {   // as in DirectRocketSection
             CollapsedRocketSummary(telemetry: bs.telemetry)
         } else {
             // #1629: the followed rocket's board is known only from its last
@@ -865,6 +887,8 @@ struct ConnectedDashboardView: View {
                 // one sentence when a base station cannot choose between two
                 // of the person's boards.
                 PreflightAdvisoryRow(device: device) { rocketId in
+                    // Of a rocket's boards the list reads the active one.
+                    fleet.makeActive(device)
                     activeSheet = .preflight(rocketId)
                 }
                 .opacity(staleOpacity)
@@ -3165,9 +3189,10 @@ struct PyroChannelsView: View {
         guard let cfg = device.rocketConfig else { return nil }
         switch cfg.pyroSource {
         case .flightComputer:
-            return cfg.pyroStoredOnFlightComputer == false
-                ? "Flight computer has no deployment settings. Set a channel to store them."
-                : nil
+            // It is the rocket's channels that are set: a board in none has no
+            // sheet for them.
+            guard cfg.pyroStoredOnFlightComputer == false, store.rocketOfBoard(device.unitID) != nil else { return nil }
+            return "Flight computer has no deployment settings. Set a channel to store them."
         case .outComputerCache:
             return device.telemetry.pwr_pin_on
                 ? "Not confirmed by the flight computer."

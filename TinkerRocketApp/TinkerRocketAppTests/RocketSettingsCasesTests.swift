@@ -24,7 +24,7 @@ final class RocketSettingsCasesTests: XCTestCase {
 
     func testTheSharedCases() throws {
         let played = try play(Self.sharedCases)
-        XCTAssertGreaterThanOrEqual(played, 84, "the fixture lost its cases")
+        XCTAssertGreaterThanOrEqual(played, 86, "the fixture lost its cases")
     }
 
     /// Any other file in the format, such as a long random run of the
@@ -462,6 +462,7 @@ private final class CasePlayer {
         switch state {
         case .idle: return "idle"
         case .reading: return "reading"
+        case .otherBoard(let name): return "otherBoard:" + name
         case .needsRocket(let reason):
             switch reason {
             case nil: return "needsRocket"
@@ -479,8 +480,8 @@ private final class CasePlayer {
         }
     }
 
-    /// The one value of a group that a rocket would refuse in the cases, by what
-    /// the app says of it.
+    /// The values that a rocket would refuse in the cases, by what the app says
+    /// of them.
     private static let refused: [String: ConfigGroup] = [
         "Servo not sent: Fin Travel must be at least 2°. Change it in the rocket's settings.": .servo,
         "PID gains not sent: Min Deflection must be below 0 and Max Deflection above 0, up to 90° each way. "
@@ -489,6 +490,8 @@ private final class CasePlayer {
         "Roll profile not sent: each Angle must be within 720° either way. Change it in the rocket's settings.": .rollProfile,
         "Guidance not sent: Max Fin must be above 0, up to 60°. Change it in the rocket's settings.": .guidance,
         "Pyro settings not sent: channel 2's trigger is outside what the rocket accepts. "
+            + "Change it in the rocket's settings.": .pyro,
+        "Pyro settings not sent: channel 3's trigger is outside what the rocket accepts. "
             + "Change it in the rocket's settings.": .pyro,
     ]
 

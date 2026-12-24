@@ -156,10 +156,10 @@ final class BoardRig {
     }
 
     /// Whether the phone's storage is full: what is kept for the boards can't
-    /// be written then.
-    func phoneIsFull(_ full: Bool) {
+    /// be written then, or only the files of `folder`.
+    func phoneIsFull(_ full: Bool, folder: String = "") {
         try! FileManager.default.setAttributes([.posixPermissions: full ? 0o500 : 0o700],
-                                               ofItemAtPath: directory.path)
+                                               ofItemAtPath: directory.appendingPathComponent(folder).path)
     }
 
     // MARK: The link

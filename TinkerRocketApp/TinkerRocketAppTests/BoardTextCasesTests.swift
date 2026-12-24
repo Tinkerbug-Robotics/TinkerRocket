@@ -26,16 +26,20 @@ final class BoardTextCasesTests: XCTestCase {
     private struct Input: Decodable {
         struct Record: Decodable { let name: String, type: String, family: String?, rocket: String? }
         struct Channel: Decodable { let on: Bool, mode: UInt8, value: Float }
-        struct Board: Decodable { let name: String, connected: Bool, canTake: Bool }
+        struct Board: Decodable { let name: String, connected: Bool, synced: Bool?, canTake: Bool }
+        struct NotSent: Decodable { let group: String, why: String }
+        struct Owed: Decodable { let board: String, gs: [String] }
 
-        let family, name, hardwareID, rocket, units, board, edition: String?
+        let family, name, hardwareID, rocket, units, board, edition, record, calibratedIn: String?
         let boardID: UInt8?
         let records: [Record]?
-        let owned, gs, others: [String]?
+        let owned, gs, others, othersConnected: [String]?
         let families: [String?]?
         let pyro: [Channel]?
-        let connected, canTake, otherBoards, identified: Bool?
+        let connected, canTake, otherBoards, identified, calibratedElsewhere: Bool?
         let boards: [Board]?
+        let notSent: [NotSent]?
+        let owed: [Owed]?
     }
 
     /// A text, null, or an object of parts that are each a text or null.
@@ -63,7 +67,7 @@ final class BoardTextCasesTests: XCTestCase {
 
     func testTheSharedCases() throws {
         let cases = try JSONDecoder().decode(File.self, from: Data(contentsOf: Self.file)).cases
-        XCTAssertGreaterThanOrEqual(cases.count, 70, "the file lost its cases")
+        XCTAssertGreaterThanOrEqual(cases.count, 94, "the file lost its cases")
         for one in cases {
             XCTAssertEqual(try words(one.fn, one.input), one.out, one.name)
         }
@@ -80,6 +84,9 @@ final class BoardTextCasesTests: XCTestCase {
                                              hardwareID: try XCTUnwrap(i.hardwareID)))
         case "currentRocket":
             return .text(BoardText.currentRocket(rocket: i.rocket))
+        case "heardName":
+            return .text(BoardText.heardName(name: try XCTUnwrap(i.name), record: i.record,
+                                             boardID: try XCTUnwrap(i.boardID)))
         case "setupTitle":
             return .text(BoardText.setupTitle(family: try family(i.family)))
         case "scanRow":
@@ -93,8 +100,10 @@ final class BoardTextCasesTests: XCTestCase {
             return .text(BoardText.moveMessage(
                 rocket: try XCTUnwrap(i.rocket), owned: try groups(i.owned), family: try family(i.family),
                 pyro: try XCTUnwrap(i.pyro).map { ($0.on, $0.mode, $0.value, 0, 0, 0, 0, false, 0, 0) },
+                notSent: try notSent(i.notSent),
                 connected: try XCTUnwrap(i.connected), canTake: try XCTUnwrap(i.canTake),
                 otherBoards: try XCTUnwrap(i.otherBoards),
+                calibratedElsewhere: i.calibratedElsewhere ?? false, calibratedIn: i.calibratedIn,
                 units: try XCTUnwrap(UnitSystem(rawValue: try XCTUnwrap(i.units)))))
         case "moveTitle":
             return .text(BoardText.moveTitle(board: try XCTUnwrap(i.board), rocket: try XCTUnwrap(i.rocket)))
@@ -115,21 +124,30 @@ final class BoardTextCasesTests: XCTestCase {
         case "rocketCaption":
             return .text(BoardText.rocketCaption(rocket: i.rocket))
         case "waitingToSend":
-            return .text(BoardText.waitingToSend(try groups(i.gs)))
+            return .text(BoardText.waitingToSend(try groups(i.gs), notSent: try notSent(i.notSent)))
         case "settingsCaption":
             return .text(BoardText.settingsCaption(owned: try groups(i.owned), edition: try edition(i.edition),
                                                    families: try XCTUnwrap(i.families).map(family)))
         case "settingsNote":
             return .text(BoardText.settingsNote(boards: try XCTUnwrap(i.boards).map {
-                BoardText.RocketBoard(name: $0.name, connected: $0.connected, canTake: $0.canTake)
+                BoardText.RocketBoard(name: $0.name, connected: $0.connected, synced: $0.synced ?? $0.connected,
+                                      canTake: $0.canTake)
             }))
         case "notSetNote":
             return .text(BoardText.notSetNote(owned: try groups(i.owned), edition: try edition(i.edition),
                                               families: try XCTUnwrap(i.families).map(family)))
         case "boardWaiting":
             return .text(BoardText.boardWaiting(board: try XCTUnwrap(i.board), try groups(i.gs)))
+        case "boardsWaiting":
+            let lines = BoardText.boardsWaiting(
+                try XCTUnwrap(i.owed).map { BoardText.Owed(board: $0.board, groups: try groups($0.gs)) },
+                notSent: try notSent(i.notSent))
+            return .text(lines.isEmpty ? nil : lines.joined(separator: "\n"))
         case "savedNote":
-            return .text(BoardText.savedNote(rocket: try XCTUnwrap(i.rocket), others: try XCTUnwrap(i.others)))
+            return .text(BoardText.savedNote(rocket: try XCTUnwrap(i.rocket), others: try XCTUnwrap(i.others),
+                                             othersConnected: i.othersConnected ?? []))
+        case "notSynced":
+            return .text(BoardText.notSynced(board: try XCTUnwrap(i.board)))
         case "card":
             let card = BoardText.card(identified: try XCTUnwrap(i.identified), board: try XCTUnwrap(i.board),
                                       hardwareID: try XCTUnwrap(i.hardwareID), family: try family(i.family),
@@ -170,5 +188,12 @@ final class BoardTextCasesTests: XCTestCase {
 
     private func groups(_ raw: [String]?) throws -> Set<ConfigGroup> {
         Set(try XCTUnwrap(raw).map { name in try XCTUnwrap(ConfigGroup(rawValue: name), name) })
+    }
+
+    /// None where a case leaves them out.
+    private func notSent(_ given: [Input.NotSent]?) throws -> [SettingsLimits.NotSent] {
+        try (given ?? []).map {
+            SettingsLimits.NotSent(group: try XCTUnwrap(ConfigGroup(rawValue: $0.group), $0.group), why: $0.why)
+        }
     }
 }

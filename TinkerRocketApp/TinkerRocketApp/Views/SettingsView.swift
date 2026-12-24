@@ -437,6 +437,7 @@ private struct SettingsContent: View {
         // ends in a reboot.
         NavigationStack {
             Form {
+                if !device.isBaseStation { ChangesUnsavedSection() }
                 // Firmware update is the device's. A base station and a board
                 // in no rocket have no tab bar, so they each carry a
                 // single firmwareSection here. With a rocket's settings it
@@ -444,8 +445,8 @@ private struct SettingsContent: View {
                 // only, not duplicated across every tab (#314).
                 if offline && rocket == nil {
                     Text("This rocket was deleted.").foregroundColor(.secondary)
-                } else if offline {
-                    Section { OpenedRocketNotes(boards: boards, owned: profile.owned) }
+                } else if let openedRocketId {
+                    Section { OpenedRocketNotes(rocketId: openedRocketId, boards: boards, owned: profile.owned) }
                     rocketSettingsSections
                 } else if device.isBaseStation {
                     baseStationSections
@@ -578,30 +579,7 @@ private struct SettingsContent: View {
 
     @ViewBuilder
     private var baseStationSections: some View {
-        Section(header: Text("Active Rocket")) {
-            HStack {
-                Image("RocketIcon")
-                    .resizable().renderingMode(.template)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 20, height: 20)
-                    .foregroundColor(.accentColor)
-                Text(store.activeProfile?.name ?? "None selected")
-                    .fontWeight(.semibold)
-            }
-            Text("Settings are saved per rocket. Change them on the rocket's page.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
-
-        if let p = store.activeProfile {
-            Section(header: Text("Summary")) {
-                summaryRow("Control mode", p.controlModeLabel)
-                summaryRow("Camera", cameraLabel(p.cameraType))
-                summaryRow("IMU mounting", p.imuOrientSetting == 0xFF
-                    ? "Auto" : "Nose \(FlightSettingsData.b2rName(code: p.imuOrientSetting))")
-                summaryRow("Gain scheduling", p.gainScheduleEnabled ? "On" : "Off")
-            }
-        }
+        FollowedRocketSections(station: device, known: fleet.knownDevices)
 
         // The network ID rides inside, right after the region.
         loRaSections
@@ -907,15 +885,27 @@ private struct SettingsContent: View {
         }
     }
 
+    /// Over the pyro channels while the rocket has none set. Of a connected
+    /// board not before its flight computer has said that it has none stored:
+    /// they are read from it otherwise.
+    private var pyroNotSetNote: String? {
+        guard !profile.owned.contains(.pyro) else { return nil }
+        if offline {
+            return "Not set yet: the next board keeps its own channels. Changing one channel sets all four as shown."
+        }
+        guard device.rocketConfig?.pyroStoredOnFlightComputer == false else { return nil }
+        return "Not set yet: the flight computer has none stored. Changing one channel sets all four as shown."
+    }
+
     @ViewBuilder
     private var pyroSections: some View {
         if pyroReady {
             // Four channels off that nobody set are only the default, and
             // nothing else here can say that they are what the rocket's boards
             // are to have.
-            if offline && !profile.owned.contains(.pyro) {
+            if let note = pyroNotSetNote {
                 Section {
-                    Text("Not set yet: the next board keeps its own channels. Changing one channel sets all four as shown.")
+                    Text(note)
                         .font(.caption).foregroundColor(.secondary)
                     Button("Use These Pyro Settings") {
                         if let rocketId { store.edit(rocketId, own: [.pyro]) { _ in } }
@@ -986,21 +976,15 @@ private struct SettingsContent: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(PyroTriggerRule.triggerHelp(mode: wireMode, untilOn: pyroChannelUntilOn(ch)))
                         .foregroundColor(.secondary)
-                    // #1775: red, and the pyro config held back (the syncer),
-                    // while this channel's saved trigger is one the rocket refuses.
-                    Text(PyroTriggerRule.rangeText(mode: wireMode, unitSystem: unitSystem))
-                        .foregroundColor(PyroTriggerRule.acceptsValue(mode: wireMode,
-                                                                      value: pyroChannelTriggerValue(ch))
-                                         ? .secondary : .red)
+                    pyroRange(PyroTriggerRule.rangeText(mode: wireMode, unitSystem: unitSystem),
+                              accepted: PyroTriggerRule.acceptsValue(mode: wireMode, value: pyroChannelTriggerValue(ch)))
                 }
                 .font(.caption)
                 // Staging / air start: the channel's ascent limits (owner's
                 // decision 2026-12-06): the max tilt since launch, latched,
                 // the max tilt when it fires, the min height above the pad
                 // and min climb rate when the delay runs out, and delay
-                // until (its predicted tilt and max delay). Each
-                // caption is red, and the pyro config held back (the syncer),
-                // while the stored value is one the rocket refuses.
+                // until (its predicted tilt and max delay).
                 if ascent {
                     // Its own type, behind an AnyView: see rocketSettingsSections.
                     AnyView(pyroAscentRows(ch, wireMode: wireMode))
@@ -1021,8 +1005,7 @@ private struct SettingsContent: View {
     /// A staging / air-start channel's ascent limits: the max tilt since
     /// launch, latched, the max tilt when it fires, the min height above the
     /// pad and min climb rate when the delay runs out, and delay until (its
-    /// predicted tilt and max delay). Each caption is red, and the pyro config
-    /// held back (the syncer), while the stored value is one the rocket refuses.
+    /// predicted tilt and max delay).
     @ViewBuilder
     private func pyroAscentRows(_ ch: Int, wireMode: UInt8) -> some View {
         let idx = ch - 1
@@ -1038,12 +1021,10 @@ private struct SettingsContent: View {
         }
         // From the tilt when it fires as typed, so the floor
         // follows that field before it is applied.
-        Text(PyroTriggerRule.tiltEverRangeText(
-            whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])))
+        pyroRange(PyroTriggerRule.tiltEverRangeText(whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])),
+                  accepted: PyroTriggerRule.acceptsTiltEver(pyroChannelMaxTiltEver(ch),
+                                                            whenItFires: pyroChannelMaxTilt(ch)))
             .font(.caption)
-            .foregroundColor(PyroTriggerRule.acceptsTiltEver(pyroChannelMaxTiltEver(ch),
-                                                             whenItFires: pyroChannelMaxTilt(ch))
-                             ? .secondary : .red)
         HStack {
             Text("Max tilt when it fires")
             Spacer()
@@ -1054,10 +1035,8 @@ private struct SettingsContent: View {
                 .focused($focusedField, equals: .pyroTilt(idx))
             Text("\u{00B0}").foregroundColor(.secondary)
         }
-        Text(PyroTriggerRule.tiltRangeText)
+        pyroRange(PyroTriggerRule.tiltRangeText, accepted: PyroTriggerRule.acceptsTilt(pyroChannelMaxTilt(ch)))
             .font(.caption)
-            .foregroundColor(PyroTriggerRule.acceptsTilt(pyroChannelMaxTilt(ch))
-                             ? .secondary : .red)
         HStack {
             Text("Min height above pad")
             Spacer()
@@ -1070,10 +1049,9 @@ private struct SettingsContent: View {
                 .focused($focusedField, equals: .pyroMinHeight(idx))
             Text(UnitFormatter.altitudeUnit(unitSystem)).foregroundColor(.secondary)
         }
-        Text(PyroTriggerRule.minHeightRangeText(unitSystem: unitSystem))
+        pyroRange(PyroTriggerRule.minHeightRangeText(unitSystem: unitSystem),
+                  accepted: PyroTriggerRule.acceptsMinHeight(pyroChannelMinHeight(ch)))
             .font(.caption)
-            .foregroundColor(PyroTriggerRule.acceptsMinHeight(pyroChannelMinHeight(ch))
-                             ? .secondary : .red)
         HStack {
             Text("Min climb rate")
             Spacer()
@@ -1086,10 +1064,9 @@ private struct SettingsContent: View {
                 .focused($focusedField, equals: .pyroMinClimb(idx))
             Text(UnitFormatter.speedUnit(unitSystem)).foregroundColor(.secondary)
         }
-        Text(PyroTriggerRule.minClimbRangeText(unitSystem: unitSystem))
+        pyroRange(PyroTriggerRule.minClimbRangeText(unitSystem: unitSystem),
+                  accepted: PyroTriggerRule.acceptsMinClimb(pyroChannelMinClimb(ch)))
             .font(.caption)
-            .foregroundColor(PyroTriggerRule.acceptsMinClimb(pyroChannelMinClimb(ch))
-                             ? .secondary : .red)
         // Delay until (owner, 2026-12-06): applies on the switch,
         // like Enabled; its two fields commit on focus loss.
         Toggle("Delay until predicted tilt", isOn: pyroUntilOnBinding(ch))
@@ -1111,11 +1088,10 @@ private struct SettingsContent: View {
                     .foregroundColor(.secondary)
                 // Up to the tilt when it fires as typed, as the
                 // since-launch floor follows it.
-                Text(PyroTriggerRule.untilTiltRangeText(
-                    whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])))
-                    .foregroundColor(PyroTriggerRule.acceptsUntilTilt(pyroChannelUntilTilt(ch),
-                                                                      whenItFires: pyroChannelMaxTilt(ch))
-                                     ? .secondary : .red)
+                pyroRange(PyroTriggerRule.untilTiltRangeText(
+                    whenItFires: PyroTriggerRule.tiltToSend(text: sPyroTilt[idx])),
+                          accepted: PyroTriggerRule.acceptsUntilTilt(pyroChannelUntilTilt(ch),
+                                                                     whenItFires: pyroChannelMaxTilt(ch)))
             }
             .font(.caption)
             HStack {
@@ -1134,19 +1110,25 @@ private struct SettingsContent: View {
                 Text(PyroTriggerRule.untilMaxDelayHelpText)
                     .foregroundColor(.secondary)
                 // From the delay as typed.
-                Text(PyroTriggerRule.untilMaxDelayRangeText(
+                pyroRange(PyroTriggerRule.untilMaxDelayRangeText(
                     delay: PyroTriggerRule.valueToSend(
                         text: sPyroValue[idx], mode: wireMode, unitSystem: unitSystem,
                         loadedText: formatPyro(pyroChannelTriggerValue(ch), mode: wireMode),
-                        loadedMode: wireMode, loadedValue: pyroChannelTriggerValue(ch))))
-                    .foregroundColor(PyroTriggerRule.acceptsUntilMaxDelay(pyroChannelUntilMax(ch),
-                                                                          delay: pyroChannelTriggerValue(ch))
-                                     ? .secondary : .red)
+                        loadedMode: wireMode, loadedValue: pyroChannelTriggerValue(ch))),
+                          accepted: PyroTriggerRule.acceptsUntilMaxDelay(pyroChannelUntilMax(ch),
+                                                                         delay: pyroChannelTriggerValue(ch)))
             }
             .font(.caption)
         }
         Text(PyroTriggerRule.ascentHelpText)
             .font(.caption).foregroundColor(.secondary)
+    }
+
+    /// #1775: the range under a channel's field, red while the rocket refuses
+    /// the stored value, which holds the pyro config back (the syncer).
+    private func pyroRange(_ range: String, accepted: Bool) -> Text {
+        accepted ? Text(range).foregroundColor(.secondary)
+            : Text("\(range) Not sent until it is changed.").foregroundColor(.red)
     }
 
     /// The unit beside a channel's value field.
@@ -2182,7 +2164,11 @@ private struct SettingsContent: View {
             unit != device.unitID
                 && !sent.isDisjoint(with: ConfigGroup.applying(to: fleet.knownDevices.device(for: unit)?.boardFamily))
         }
-        return BoardText.savedNote(rocket: rocket.name, others: others.map(fleet.knownDevices.boardName))
+        func names(connected: Bool) -> [String] {
+            others.filter { (fleet.connectedDevice(unitID: $0) != nil) == connected }.map(fleet.knownDevices.boardName)
+        }
+        return BoardText.savedNote(rocket: rocket.name, others: names(connected: false),
+                                   othersConnected: names(connected: true))
     }
 
     /// Binding into a setting.
@@ -2493,10 +2479,6 @@ private struct SettingsContent: View {
         SideBySide { Text(label) } trailing: { Text(value).foregroundColor(.secondary) }
     }
 
-    private func cameraLabel(_ t: UInt8) -> String {
-        switch t { case 1: return "GoPro"; case 2: return "RunCam"; default: return "None" }
-    }
-
     private func cameraHint(_ t: Int) -> String {
         switch t {
         case 1: return "Triggers the GoPro through its shutter pin."
@@ -2797,6 +2779,7 @@ private struct SettingsContent: View {
 /// out now follows a connected board's telemetry, which is why this is a view of
 /// its own (#361).
 private struct OpenedRocketNotes: View {
+    let rocketId: UUID
     let boards: [String]
     let owned: Set<ConfigGroup>
     @EnvironmentObject var store: RocketProfileStore
@@ -2809,19 +2792,80 @@ private struct OpenedRocketNotes: View {
             Text(BoardText.settingsNote(boards: boards.map { board in
                 let link = fleet.connectedDevice(unitID: board)
                 return BoardText.RocketBoard(name: known.boardName(board), connected: link != nil,
+                                             synced: link.map(syncer.isAttached) ?? false,
                                              canTake: link.map(syncer.canTakeSettings) ?? false)
             }))
             if let text = BoardText.notSetNote(owned: owned, families: known.families(boards)) { Text(text) }
             Text("Calibration, radio, network ID and firmware belong to a board. Connect the board to change them.")
-            ForEach(boards, id: \.self) { board in
-                let waiting = known.waiting(board, rockets: store)
-                if !waiting.isEmpty {
-                    Text(BoardText.boardWaiting(board: known.boardName(board), waiting)).foregroundColor(.orange)
-                }
+            ForEach(Array(known.boardsWaiting(in: rocketId, rockets: store).enumerated()), id: \.offset) {
+                Text($0.element).foregroundColor(.orange)
             }
         }
         .font(.caption).foregroundColor(.secondary)
         .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Over a base station
+
+/// The rocket of the board that the base station's radio follows, looked up as
+/// for the dashboard's strip (`KnownDeviceStore.followedBoard`), with no name
+/// where that has no line, and what the rocket has set of what that board has.
+/// Nothing here can be changed: no setting rides LoRa. What the base station
+/// hears redraws this view, not the fields below it. Android twin:
+/// SettingsScreen's FollowedRocketSections.
+private struct FollowedRocketSections: View {
+    @ObservedObject var station: BLEDevice
+    @ObservedObject var known: KnownDeviceStore
+    @EnvironmentObject var store: RocketProfileStore
+
+    var body: some View {
+        let board = known.followedBoard(of: station)
+        let rocket = board.flatMap { store.rocket(store.rocketOfBoard($0.unitID)) }
+        Section(header: Text("Current Rocket")) {
+            if board != nil {
+                HStack {
+                    Image("RocketIcon")
+                        .resizable().renderingMode(.template)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 20, height: 20)
+                        .foregroundColor(.accentColor)
+                    Text(rocket?.name ?? BoardText.unassigned)
+                        .fontWeight(.semibold)
+                }
+            }
+            Text("Settings are saved per rocket. To change them, disconnect and open the rocket under Rockets.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+
+        let rows = summary(of: store.settings(of: rocket?.id), on: board)
+        if !rows.isEmpty {
+            Section(header: Text("Summary")) {
+                ForEach(rows, id: \.label) { row in
+                    SideBySide { Text(row.label) } trailing: { Text(row.value).foregroundColor(.secondary) }
+                }
+            }
+        }
+    }
+
+    /// Only what the rocket has: the rest is a default that nobody set.
+    private func summary(of p: RocketProfile?, on board: KnownDevice?) -> [(label: String, value: String)] {
+        guard let p, let board else { return [] }
+        let shown = p.owned.intersection(AppFeatures(families: [board.boardFamily]).shownGroups)
+        var rows: [(label: String, value: String)] = []
+        if shown.isSuperset(of: [.guidance, .rollControl]) { rows.append(("Control mode", p.controlModeLabel)) }
+        if shown.contains(.camera) { rows.append(("Camera", cameraLabel(p.cameraType))) }
+        if shown.contains(.imuOrient) {
+            rows.append(("IMU mounting", p.imuOrientSetting == 0xFF
+                ? "Auto" : "Nose \(FlightSettingsData.b2rName(code: p.imuOrientSetting))"))
+        }
+        if shown.contains(.gainSchedule) { rows.append(("Gain scheduling", p.gainScheduleEnabled ? "On" : "Off")) }
+        return rows
+    }
+
+    private func cameraLabel(_ t: UInt8) -> String {
+        switch t { case 1: return "GoPro"; case 2: return "RunCam"; default: return "None" }
     }
 }
 

@@ -141,7 +141,12 @@ public class LandingLog(
     /** Newest first, at most [KEEP]; updated when the file is written. */
     public val landings: StateFlow<List<SavedLanding>> = _landings.asStateFlow()
 
-    /** The rocket's display name, asked when a record opens and at each write. */
+    /**
+     * The name a link gives the rocket ([RocketSubject.givenName]), asked when
+     * a record opens and again at each write (an identity readback can name it
+     * after the first frame).  Without one the record is "Rocket <n>": it
+     * outlives what My Devices has on that Board ID.
+     */
     public var nameFor: (RocketKey) -> String? = { null }
 
     private var records: List<SavedLanding> = emptyList()

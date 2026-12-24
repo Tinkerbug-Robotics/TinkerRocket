@@ -58,6 +58,7 @@ enum RocketChoice: Hashable {
     func text(for board: BoardToMove, store: RocketProfileStore, syncer: ActiveRocketSyncer,
               units: UnitSystem) -> String? {
         var rocket = BoardText.newRocket
+        var target: UUID?
         var settings: RocketProfile?
         var others: [String] = []
         switch self {
@@ -69,15 +70,19 @@ enum RocketChoice: Hashable {
             guard let existing = store.rocket(id) else { return nil }
             guard store.rocketOfBoard(board.unitID) != id else { return BoardText.alreadyIn(board: board.name) }
             rocket = existing.name
+            target = id
             settings = store.settings(of: id)
             others = store.boards(in: id)
         }
+        let calibrated = store.magCalElsewhere(board.unitID, than: target)
         return BoardText.moveMessage(
             rocket: rocket, owned: settings?.owned ?? [], family: board.family,
             pyro: settings.map { ActiveRocketSyncer.pyroChannels($0) } ?? [],
+            notSent: settings.map { SettingsLimits.notSent($0.owned, $0) } ?? [],
             connected: board.link?.isConnected ?? false,
             canTake: board.link.map { syncer.canTakeSettings($0) } ?? false,
-            otherBoards: !others.isEmpty, units: units)
+            otherBoards: !others.isEmpty,
+            calibratedElsewhere: calibrated.isElsewhere, calibratedIn: calibrated.rocket, units: units)
     }
 
     /// Put the board in the chosen rocket, creating it first for `.new`.
@@ -174,13 +179,11 @@ struct WhichRocketSection: View {
     }
 
     /// Why the board is in none, when the app knows, else what that means for
-    /// it.
+    /// it. One that was erased has no settings to keep: its settings say so, too.
     private var note: String {
         let last = store.rocket(store.lastRocket(of: device.unitID))?.name
-        if notNow != nil {
-            if store.unassignReason(of: device.unitID) == .erased { return BoardText.erased(rocket: last) }
-            if let last { return BoardText.lastIn(rocket: last) }
-        }
+        if store.unassignReason(of: device.unitID) == .erased { return BoardText.erased(rocket: last) }
+        if notNow != nil, let last { return BoardText.lastIn(rocket: last) }
         return BoardText.noRocket
     }
 }
@@ -201,10 +204,15 @@ struct RocketDetailView: View {
     var body: some View {
         Form {
             if let rocket {
+                ChangesUnsavedSection()
                 Section("Rocket") {
                     TextField("Name", text: $nameText)
                         .autocapitalization(.words)
-                        .onSubmit { store.renameRocket(rocketId, to: nameText) }
+                        .onSubmit {
+                            store.renameRocket(rocketId, to: nameText)
+                            // It may have got another: a second "Atlas" is "Atlas 2".
+                            nameText = store.rocket(rocketId)?.name ?? nameText
+                        }
                     TextField("Notes", text: Binding(
                         get: { rocket.notes },
                         set: { v in store.updateRocket(rocketId) { $0.notes = v } }),
@@ -277,7 +285,6 @@ struct RocketDetailView: View {
 
     private func boardRow(_ unit: String) -> some View {
         let known = fleet.knownDevices
-        let waiting = known.waiting(unit, rockets: store)
         return HStack(spacing: 12) {
             DeviceTypeIcon(kind: .board)
                 .frame(minWidth: 32)
@@ -298,14 +305,42 @@ struct RocketDetailView: View {
                 Text(BoardText.boardLabel(family: known.device(for: unit)?.boardFamily))
                     .font(.caption)
                     .foregroundColor(.secondary)
-                if !waiting.isEmpty {
-                    Text(BoardText.waitingToSend(waiting))
+                if let waiting = known.waitingToSend(unit, rockets: store) {
+                    Text(waiting)
                         .font(.caption)
                         .foregroundColor(.orange)
+                    if let device = fleet.connectedDevice(unitID: unit) { NotSyncedLine(device: device) }
                 }
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Why a connected board does not get what it waits for: another one is synced.
+/// A view of its own, so that the sync's changes stay out of the page, where a
+/// field can have the focus.
+private struct NotSyncedLine: View {
+    let device: BLEDevice
+    @EnvironmentObject private var syncer: ActiveRocketSyncer
+
+    var body: some View {
+        if case .otherBoard(let synced) = syncer.state(of: device) {
+            Text(BoardText.notSynced(board: synced))
+                .font(.caption)
+                .foregroundColor(.orange)
+        }
+    }
+}
+
+/// `BoardText.changesUnsaved`, at the top of the page.
+struct ChangesUnsavedSection: View {
+    @EnvironmentObject var store: RocketProfileStore
+
+    var body: some View {
+        if store.changesUnsaved {
+            Section { Text(BoardText.changesUnsaved).font(.caption).foregroundColor(.red) }
+        }
     }
 }
 

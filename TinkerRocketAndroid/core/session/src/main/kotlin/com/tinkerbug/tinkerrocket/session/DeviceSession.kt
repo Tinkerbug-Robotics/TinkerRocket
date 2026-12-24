@@ -432,6 +432,9 @@ public class DeviceSession(
      */
     public val sendsFile: StateFlow<Boolean> = _sendsFile.asStateFlow()
 
+    /** A file is on its way: to the app, or one whose download failed. */
+    public val isBusyWithFile: Boolean get() = _downloadState.value.active || _sendsFile.value
+
     /** Telemetry frames since the last piece of a file. */
     private var framesSincePiece = 0
 
@@ -2227,7 +2230,7 @@ public class DeviceSession(
     public fun pyroPathBlock(nowMs: Long = clock()): PyroPathBlock? = pyroPathBlockOf(
         connected = _isConnected.value,
         relay = isBaseStation,
-        downloading = _downloadState.value.active,
+        busyWithFile = isBusyWithFile,
         telemetryAgeMs = lastTelemetryAtMs?.let { nowMs - it },
     )
 

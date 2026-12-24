@@ -115,6 +115,44 @@ final class RocketProfileStoreTests: XCTestCase {
         XCTAssertEqual(store.rocket(r.id)?.name, "New")
     }
 
+    /// Wherever a rocket is picked, only its name tells it from the others.
+    func testNoRocketIsGivenTheNameOfAnother() {
+        let store = makeStore()
+        let atlas = store.addRocket(name: "Atlas").id, comet = store.addRocket(name: "Comet").id
+        for name in ["Atlas", " Atlas ", "Atlas 2"] {
+            store.renameRocket(comet, to: name)
+            XCTAssertEqual(store.rocket(comet)?.name, "Atlas 2", "as \(name)")
+            XCTAssertEqual(store.settings(of: comet)?.name, "Atlas 2")
+        }
+        store.renameRocket(atlas, to: "Atlas")
+        XCTAssertEqual(store.rocket(atlas)?.name, "Atlas")
+    }
+
+    /// A rocket's page is opened for any rocket: what is typed there is that
+    /// one's, whichever is active. The landing prediction reads the active one's
+    /// recovery numbers.
+    func testAnEditOfOneRocketLeavesTheActiveOneAlone() {
+        let store = makeStore()
+        let atlas = store.addRocket(name: "Atlas"), comet = store.addRocket(name: "Comet")
+        store.setActive(atlas.id)
+        let before = (store.rocket(atlas.id), store.activeProfile)
+        store.updateRocket(comet.id) {
+            $0.name = "Comet II"; $0.notes = "54 mm"
+            $0.apogeeAglFt = 1500; $0.drogueRateFps = 70; $0.mainRateFps = 20; $0.mainDeployAltAglFt = 400
+        }
+        for s in [store, makeStore()] {
+            XCTAssertEqual(s.rocket(atlas.id), before.0)
+            XCTAssertEqual(s.settings(of: atlas.id), before.1)
+            XCTAssertEqual(s.rocket(comet.id)?.name, "Comet II")
+            XCTAssertEqual(s.rocket(comet.id)?.notes, "54 mm")
+            XCTAssertEqual(s.rocket(comet.id)?.apogeeAglFt, 1500)
+            XCTAssertEqual(s.settings(of: comet.id)?.drogueRateFps, 70)
+            XCTAssertEqual(s.settings(of: comet.id)?.mainRateFps, 20)
+            XCTAssertEqual(s.settings(of: comet.id)?.mainDeployAltAglFt, 400)
+        }
+        XCTAssertEqual(store.activeId, atlas.id)
+    }
+
     func testDeleteRemovesFileAndClearsActive() {
         let store = makeStore()
         let a = store.addRocket(name: "A")
@@ -422,6 +460,86 @@ final class RocketProfileStoreTests: XCTestCase {
         XCTAssertEqual(makeStore().rocketOfBoard("A"), comet)
     }
 
+    /// Nor is anything else saved without a new rocket's first settings: opened
+    /// again, the app would have a board in a rocket that is not there. They go
+    /// before the boards, and the rocket after both.
+    func testNothingIsSavedWithoutANewRocketsFirstSettings() throws {
+        let (store, id) = storeWithBoards()
+        let boards = tempDir.appendingPathComponent("Boards.json")
+        let saved = try Data(contentsOf: boards)
+        let folder = tempDir.appendingPathComponent("RocketSettings").path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+
+        let comet = store.addRocket(name: "Comet").id
+        XCTAssertFalse(store.boardsUnsaved, "no board has changed")
+        XCTAssertTrue(store.changesUnsaved)
+        store.moveBoard("A", to: comet)
+        XCTAssertTrue(store.boardsUnsaved)
+        XCTAssertEqual(try Data(contentsOf: boards), saved)
+        XCTAssertNil(try files()["Rockets/\(comet.uuidString).json"])
+        XCTAssertEqual(makeStore().rocketOfBoard("A"), id)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+        store.saveAgain()
+        XCTAssertFalse(store.boardsUnsaved)
+        XCTAssertFalse(store.changesUnsaved)
+        XCTAssertEqual(makeStore().rocketOfBoard("A"), comet)
+        let written = try ["RocketSettings/\(comet.uuidString).json", "Boards.json",
+                           "Rockets/\(comet.uuidString).json"].map { path in
+            let file = tempDir.appendingPathComponent(path).path
+            return try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date)
+        }
+        XCTAssertEqual(written, written.sorted())
+        XCTAssertEqual(Set(written).count, 3)
+
+        // Deleted while its settings can't be written: the boards no longer
+        // wait for them.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        let dione = store.addRocket(name: "Dione").id
+        store.moveBoard("A", to: dione)
+        XCTAssertTrue(store.boardsUnsaved)
+        store.deleteRocket(dione)
+        XCTAssertFalse(store.boardsUnsaved)
+        XCTAssertFalse(store.changesUnsaved)
+        XCTAssertNil(makeStore().rocketOfBoard("A"))
+    }
+
+    /// A rocket's settings or its own file: said until it is written, or the
+    /// rocket is deleted. The boards are said by themselves.
+    func testTheStoreSaysThatAChangeIsNotSaved() throws {
+        let (store, id) = storeWithBoards()
+        XCTAssertFalse(store.changesUnsaved)
+        let own = tempDir.appendingPathComponent("Rockets/\(id.uuidString).json")
+        let changes: [(URL, () -> Void)] = [
+            (settingsFile(id), { store.edit(id) { $0.pidKp = 0.3 } }),
+            (own, { store.updateRocket(id) { $0.notes = "54 mm" } }),
+        ]
+        for (file, change) in changes {
+            try block(file)
+            change()
+            XCTAssertTrue(store.changesUnsaved, file.path)
+            XCTAssertFalse(store.boardsUnsaved)
+            store.saveAgain()
+            XCTAssertTrue(store.changesUnsaved)
+            try FileManager.default.removeItem(at: file)
+            store.saveAgain()
+            XCTAssertFalse(store.changesUnsaved)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        }
+
+        try block(own)
+        store.updateRocket(id) { $0.notes = "38 mm" }
+        XCTAssertTrue(store.changesUnsaved)
+        store.deleteRocket(id)
+        XCTAssertFalse(store.changesUnsaved)
+
+        try block(tempDir.appendingPathComponent("Boards.json"))
+        store.unassignBoard("C")
+        XCTAssertTrue(store.boardsUnsaved)
+        XCTAssertFalse(store.changesUnsaved)
+    }
+
     func testAnEditWhoseSettingsCouldNotBeSavedIsSavedWithTheNextChange() throws {
         let (store, id) = storeWithBoards()
         let written = try Data(contentsOf: settingsFile(id))
@@ -625,6 +743,76 @@ final class RocketProfileStoreTests: XCTestCase {
         XCTAssertNil(store.calibrations(of: "OTHER").mag)
     }
 
+    /// The rocket a magnetometer calibration was made in goes with it through
+    /// every move. It decides what the question before a move and the card say.
+    func testTheRocketACalibrationWasMadeInIsKept() throws {
+        let store = makeStore()
+        let atlas = store.addRocket(name: "Atlas").id, comet = store.addRocket(name: "Comet").id
+        store.moveBoard("A", to: atlas)
+        func question(_ rocket: UUID?) -> [String?] {
+            let cal = store.magCalElsewhere("A", than: rocket)
+            return [cal.isElsewhere ? "again" : nil, cal.rocket]
+        }
+        XCTAssertEqual(question(comet), [nil, nil], "there is none")
+        XCTAssertEqual(store.magCalNote(of: "A"), "Uncalibrated")
+
+        // One that nobody knows the rocket of, as from an older version.
+        store.saveMagCal(magCal(on: "A"), for: "A")
+        for rocket in [atlas, comet, nil] { XCTAssertEqual(question(rocket), ["again", nil]) }
+        XCTAssertEqual(store.magCalNote(of: "A"), "Cal saved")
+
+        var cal = magCal(on: "A")
+        cal.rocketId = atlas
+        store.saveMagCal(cal, for: "A")
+        XCTAssertEqual(question(atlas), [nil, nil])
+        for rocket in [comet, nil] { XCTAssertEqual(question(rocket), ["again", "Atlas"]) }
+        XCTAssertEqual(store.magCalNote(of: "A"), "Cal saved")
+        store.moveBoard("A", to: comet)
+        XCTAssertEqual(store.magCalNote(of: "A"), "Cal from another rocket")
+        XCTAssertEqual(makeStore().calibrations(of: "A").mag, cal, "as it was, on disk too")
+        store.renameRocket(atlas, to: "Atlas II")
+        XCTAssertEqual(question(nil), ["again", "Atlas II"])
+
+        store.deleteRocket(atlas)
+        for rocket in [comet, nil] { XCTAssertEqual(question(rocket), ["again", nil]) }
+        XCTAssertEqual(store.magCalNote(of: "A"), "Cal from another rocket")
+    }
+
+    /// What the calibration screen saves. A board says that its calibration is
+    /// applied whenever it is asked, too: that is not one made in this rocket.
+    func testOnlyARunOnTheCalibrationScreenIsOfTheRocketTheBoardIsIn() {
+        let store = makeStore()
+        let atlas = store.addRocket(name: "Atlas").id, comet = store.addRocket(name: "Comet").id
+        func applied(x: Int16, after before: MagCalSubType?) -> MagCalData? {
+            store.saveMagCal(applied: MagCalStatus(
+                subType: .applied, coverageBins: 26, sampleCount: 1000, instantaneousFieldUT: 48, offsetX: x,
+                offsetY: 5, offsetZ: -6, fieldR_uT: 49.5, residualUT: 1.2, rejectCode: .ok, coverageMask: 0,
+                liveX_uT: 0, liveY_uT: 0, liveZ_uT: 0, partialMask: 0), after: before, for: "A")
+            return store.calibrations(of: "A").mag
+        }
+        store.moveBoard("A", to: atlas)
+        XCTAssertEqual(applied(x: 1, after: nil)?.offsetX, 1)
+        XCTAssertNil(store.calibrations(of: "A").mag?.rocketId, "the board had it")
+        for (x, before) in [(2, .review), (3, .verifying)] as [(Int16, MagCalSubType)] {
+            XCTAssertEqual(applied(x: x, after: before)?.offsetX, x)
+            XCTAssertEqual(store.calibrations(of: "A").mag?.rocketId, atlas, "\(before)")
+        }
+
+        // The offset that is saved already is that one, whatever came before.
+        store.moveBoard("A", to: comet)
+        for before in [nil, .idle, .applied, .aborted, .sampling, .review, .verifying] as [MagCalSubType?] {
+            XCTAssertEqual(applied(x: 3, after: before)?.rocketId, atlas, "still the one made there")
+        }
+        for (x, before) in [(4, nil), (5, .applied), (6, .sampling)] as [(Int16, MagCalSubType?)] {
+            XCTAssertNil(applied(x: x, after: before)?.rocketId, "made with another phone")
+        }
+        XCTAssertEqual(applied(x: 8, after: .verifying)?.rocketId, comet)
+        XCTAssertEqual(applied(x: 8, after: .applied)?.rocketId, comet)
+        store.unassignBoard("A")
+        XCTAssertNil(applied(x: 7, after: .verifying)?.rocketId)
+        XCTAssertEqual(store.calibrations(of: "A").mag?.offsetX, 7)
+    }
+
     /// A number no file can hold: with it in one board's record, no board could
     /// be saved any more.
     func testACalibrationThatIsNotFiniteIsNotSaved() throws {
@@ -784,6 +972,22 @@ final class RocketProfileStoreTests: XCTestCase {
                                     calibratedAt: Date(timeIntervalSince1970: 1_700_000_500))
         XCTAssertEqual(try JSONDecoder().decode(BoardRecord.self, from: JSONEncoder().encode(r)), r)
         XCTAssertEqual(try JSONDecoder().decode(BoardRecord.self, from: Data("{}".utf8)), BoardRecord())
+
+        // The rocket the magnetometer was calibrated in: a record from before
+        // it was kept has none, and one that is no ID costs only itself.
+        r.magCal?.rocketId = UUID()
+        let data = try JSONEncoder().encode(r)
+        XCTAssertEqual(try JSONDecoder().decode(BoardRecord.self, from: data), r)
+        r.magCal?.rocketId = nil
+        for unreadable in [nil, "Atlas", 7, NSNull()] as [Any?] {
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            var cal = try XCTUnwrap(json["magCal"] as? [String: Any])
+            XCTAssertNotNil(cal["rocketId"])
+            cal["rocketId"] = unreadable
+            json["magCal"] = cal
+            XCTAssertEqual(try JSONDecoder().decode(BoardRecord.self, from: JSONSerialization.data(withJSONObject: json)),
+                           r, "\(String(describing: unreadable))")
+        }
     }
 
     /// Pre-#156 profile JSON (no recovery fields) must still load — the

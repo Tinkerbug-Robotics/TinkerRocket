@@ -69,13 +69,31 @@ extension ConfigGroup {
         let ascent = PyroTriggerRule.isAscent(a.mode)
         guard a.enabled == b.enabled, a.mode == b.mode,
               ActiveRocketSyncer.same(a.value, b.value, decimals: ascent ? 2 : 1) else { return false }
-        guard ascent else { return true }
-        let until = a.untilOn == b.untilOn
-            && (!a.untilOn || (a.untilTiltDeg == b.untilTiltDeg
-                && ActiveRocketSyncer.same(boardMaxDelay(a), boardMaxDelay(b), decimals: 2)))
-        return a.maxTiltDeg == b.maxTiltDeg && a.maxTiltEverDeg == b.maxTiltEverDeg
+        return !ascent || sameLimits(asReported(a), asReported(b))
+    }
+
+    private static func sameLimits(_ a: PyroChannelConfig, _ b: PyroChannelConfig) -> Bool {
+        a.maxTiltDeg == b.maxTiltDeg && a.maxTiltEverDeg == b.maxTiltEverDeg
             && ActiveRocketSyncer.same(a.minHeightM, b.minHeightM, decimals: 1)
-            && ActiveRocketSyncer.same(a.minClimbMps, b.minClimbMps, decimals: 1) && until
+            && ActiveRocketSyncer.same(a.minClimbMps, b.minClimbMps, decimals: 1)
+            && a.untilOn == b.untilOn
+            && (!a.untilOn || a.untilTiltDeg == b.untilTiltDeg
+                && ActiveRocketSyncer.same(boardMaxDelay(a), boardMaxDelay(b), decimals: 2))
+    }
+
+    /// An ascent channel with its limits as a rocket reports them. A 0 in one
+    /// is "not given" to it, and it reports what it goes by instead
+    /// (PyroConfigGate.h); a predicted tilt of 0 is delay until switched off.
+    /// Only a channel that is off is sent a 0: with it on, the app refuses the
+    /// channel (PyroTriggerRule), and no report is the same.
+    private static func asReported(_ ch: PyroChannelConfig) -> PyroChannelConfig {
+        guard !ch.enabled else { return ch }
+        var reported = ch
+        if ch.maxTiltEverDeg == 0 { reported.maxTiltEverDeg = ch.maxTiltDeg }
+        if ch.minHeightM == 0 { reported.minHeightM = PyroTriggerRule.defaultAscentMinHeightM }
+        if ch.minClimbMps == 0 { reported.minClimbMps = PyroTriggerRule.defaultAscentMinClimbMps }
+        if ch.untilTiltDeg == 0 { reported.untilOn = false }
+        return reported
     }
 
     /// The max delay as a board has it to report: it is sent whole

@@ -49,6 +49,19 @@ public object SettingsLimits {
             refusal(g, settings)?.let { "${ConfigGroups.label(g)} not sent: $it. Change it in the rocket's settings." }
         }
 
+    /** A group of a rocket's settings that the app does not send, and [why] ([notSentText]). */
+    public data class NotSent(val group: ConfigGroup, val why: String)
+
+    /**
+     * Of [groups], those whose values in [settings] a rocket would refuse, in
+     * the order the app says them: the pyro channels first, then as in the
+     * table.  The texts about what a board is or will be sent take this list,
+     * and no screen works a refusal out by itself.
+     */
+    public fun notSent(groups: Set<ConfigGroup>, settings: RocketProfile): List<NotSent> =
+        (setOf(ConfigGroup.PYRO) + ConfigGroup.entries).filter { it in groups }
+            .mapNotNull { g -> notSentText(g, settings)?.let { NotSent(g, it) } }
+
     /** The same in the settings themselves, under the values of [g]; the pyro channels have lines of their own. */
     public fun refusedText(g: ConfigGroup, settings: RocketProfile): String? =
         refusal(g, settings)?.let { "${it.replaceFirstChar(Char::uppercaseChar)}. Not sent until it is changed." }

@@ -643,6 +643,87 @@ class RocketStoreTest {
         }
     }
 
+    /**
+     * Nor is anything else saved without a new rocket's first settings: opened
+     * again, the app would have a board in a rocket that is not there.
+     */
+    @Test
+    fun nothingIsSaved_withoutANewRocketsFirstSettings() {
+        val phone = Phone()
+        val store = phone.store
+        val id = phone.rocketWithBoards()
+        lateinit var comet: UUID
+        phone.writesNothing {
+            phone.cannotWriteTo("rocket_settings") {
+                comet = store.addRocket("Comet").id
+                assertFalse(store.boardsUnsaved.value, "no board has changed")
+                assertTrue(store.changesUnsaved.value)
+                store.moveBoard("A", comet)
+                assertTrue(store.boardsUnsaved.value)
+            }
+        }
+        phone.reloaded().let {
+            assertNull(it.rocket(comet))
+            assertEquals(id, it.rocketOfBoard("A")?.id)
+        }
+
+        store.saveAgain()
+        assertFalse(store.boardsUnsaved.value || store.changesUnsaved.value)
+        assertEquals(comet, phone.reloaded().rocketOfBoard("A")?.id)
+
+        // Deleted before its settings could be saved, it holds up nothing any more.
+        phone.cannotWriteTo("rocket_settings") {
+            val dione = store.addRocket("Dione").id
+            store.moveBoard("A", dione)
+            store.deleteRocket(dione)
+            assertFalse(store.boardsUnsaved.value || store.changesUnsaved.value)
+        }
+        assertNull(phone.reloaded().rocketOfBoard("A"))
+    }
+
+    /**
+     * A rocket's settings, or its own file: said until it is written, or the
+     * rocket is deleted.  The boards are said by themselves.
+     */
+    @Test
+    fun aRocketThatIsNotSaved_isSaid_untilItIs() {
+        val phone = Phone()
+        val store = phone.store
+        val id = phone.rocketWithBoards()
+        assertFalse(store.changesUnsaved.value)
+        val changes = listOf(
+            phone.file("rocket_settings", id) to { store.edit(id) { it.copy(pidKp = 0.3f) } },
+            phone.file("rockets", id) to { store.updateRocket(id) { it.copy(notes = "54 mm") } },
+        )
+        for ((file, change) in changes) {
+            phone.cannotWrite(file) {
+                change()
+                assertTrue(store.changesUnsaved.value, file.path)
+                assertFalse(store.boardsUnsaved.value)
+                store.saveAgain()
+                assertTrue(store.changesUnsaved.value, file.path)
+            }
+            store.saveAgain()
+            assertFalse(store.changesUnsaved.value, file.path)
+        }
+        phone.reloaded().let {
+            assertEquals(0.3f, it.settingsOf(id)?.pidKp)
+            assertEquals("54 mm", it.rocket(id)?.notes)
+        }
+
+        phone.cannotWrite(phone.file("rockets", id)) {
+            store.updateRocket(id) { it.copy(notes = "38 mm") }
+            assertTrue(store.changesUnsaved.value)
+            store.deleteRocket(id)
+            assertFalse(store.changesUnsaved.value)
+        }
+        phone.cannotWrite(File(phone.dir, "boards.json")) {
+            store.unassignBoard("C")
+            assertTrue(store.boardsUnsaved.value)
+            assertFalse(store.changesUnsaved.value)
+        }
+    }
+
     /** Its boards, then its file, then its settings, for the same reason. */
     @Test
     fun aRocketsSettings_areTheLastToBeDeleted() {
@@ -950,6 +1031,36 @@ class RocketStoreTest {
         assertEquals(setOf("X"), store.boards.value.keys)
     }
 
+    /** It goes with the calibration through every move, and says what the question before a move says of it. */
+    @Test
+    fun theRocketACalibrationWasMadeIn_isKeptWithIt() {
+        val phone = Phone()
+        val store = phone.store
+        val atlas = store.addRocket("Atlas").id
+        val comet = store.addRocket("Comet").id
+        store.moveBoard("X", atlas)
+        fun saysOf(rocketId: UUID?) = store.magCalElsewhere("X", rocketId)
+        val nothing = MagCalOrigin(false, null)
+        for (rocketId in listOf(atlas, comet, null)) assertEquals(nothing, saysOf(rocketId), "it has none")
+
+        store.saveMagCal("X", mag(1))
+        for (rocketId in listOf(atlas, comet, null)) {
+            assertEquals(MagCalOrigin(true, null), saysOf(rocketId), "nobody knows where it was made")
+        }
+
+        store.saveMagCal("X", mag(1).copy(rocketId = atlas))
+        assertEquals(nothing, saysOf(atlas))
+        for (rocketId in listOf(comet, null)) assertEquals(MagCalOrigin(true, "Atlas"), saysOf(rocketId))
+        store.moveBoard("X", comet)
+        store.renameRocket(atlas, "Atlas II")
+        for (s in phone.both()) assertEquals(mag(1).copy(rocketId = atlas), s.calibrationsOf("X").mag)
+        assertEquals(MagCalOrigin(true, "Atlas II"), saysOf(null))
+
+        store.deleteRocket(atlas)
+        for (rocketId in listOf(comet, null)) assertEquals(MagCalOrigin(true, null), saysOf(rocketId))
+        assertEquals(nothing, store.magCalElsewhere("Y", atlas), "no board of that ID")
+    }
+
     /** There is no such number in JSON: the file with every board in it could not be read again. */
     @Test
     fun aCalibrationThatIsNotFinite_isNotSaved() {
@@ -988,10 +1099,44 @@ class RocketStoreTest {
             assertEquals(500.0, s.settingsOf(a.id)?.mainDeployAltAglFt)
             assertEquals(emptySet(), s.ownedBy(a.id))
         }
-        store.renameRocket(z.id, "  ")
-        assertEquals("alpha 2", store.rocket(z.id)?.name)
+        for (name in listOf("  ", "alpha", " alpha ", "alpha 2")) {
+            store.renameRocket(z.id, name)
+            assertEquals("alpha 2", store.rocket(z.id)?.name, "as $name")
+        }
         store.updateRocket(UUID.randomUUID()) { it.copy(name = "Nobody") }
         assertEquals(2, store.rockets.value.size)
+    }
+
+    /**
+     * A rocket's page is opened for any rocket: what is typed there is that
+     * one's, whichever is active.  The landing prediction reads the active one's
+     * recovery numbers.
+     */
+    @Test
+    fun anEditOfOneRocket_leavesTheActiveOneAlone() {
+        val phone = Phone()
+        val store = phone.store
+        val atlas = store.addRocket("Atlas").id
+        val comet = store.addRocket("Comet").id
+        store.setActive(atlas)
+        val before = store.activeRocket to store.activeProfile
+        store.updateRocket(comet) {
+            it.copy(
+                name = "Comet II", notes = "54 mm",
+                apogeeAglFt = 1500.0, drogueRateFps = 70.0, mainRateFps = 20.0, mainDeployAltAglFt = 400.0,
+            )
+        }
+        for (s in phone.both()) {
+            assertEquals(atlas, s.activeId.value)
+            assertEquals(before, s.activeRocket to s.activeProfile)
+            assertEquals(listOf("Comet II", "54 mm"), s.rocket(comet)?.let { listOf(it.name, it.notes) })
+            assertEquals(1500.0, s.rocket(comet)?.apogeeAglFt)
+            val settings = assertNotNull(s.settingsOf(comet))
+            assertEquals(
+                listOf(70.0, 20.0, 400.0),
+                listOf(settings.drogueRateFps, settings.mainRateFps, settings.mainDeployAltAglFt),
+            )
+        }
     }
 
     @Test
@@ -1133,16 +1278,24 @@ class RocketStoreTest {
     fun boardRecordCodec_roundTrips_andLeavesOutWhatIsNotThere() {
         val rocket = UUID.randomUUID()
         val last = UUID.randomUUID()
+        val mag = MagCalData(-321, 456, -789, 48.2f, 3.7f, "A", 1_753_000_000_000)
         val boards = mapOf(
             "B" to BoardRecord(rocketId = rocket, owed = setOf(ConfigGroup.PYRO, ConfigGroup.SERVO)),
             "A" to BoardRecord(
                 lastRocketId = last,
-                magCal = MagCalData(-321, 456, -789, 48.2f, 3.7f, "A", 1_753_000_000_000),
+                magCal = mag,
                 sensorCal = SensorCalData(-4, 5, 6, -0.65f, 1.48f, 0.91f, "A", 1_753_000_001_000),
             ),
         )
         val json = BoardRecordCodec.encode(boards)
         assertEquals(boards, BoardRecordCodec.decode(json, 0))
+        assertEquals(1, "\"rocketId\"".toRegex().findAll(json).count(), json)
+        // A calibration without its rocket, or with one that is no ID, is a calibration all the same.
+        val made = BoardRecordCodec.encode(mapOf("A" to BoardRecord(magCal = mag.copy(rocketId = rocket))))
+        val id = rocket.toString().uppercase()
+        assertTrue(made.contains("\"rocketId\":\"$id\""), made)
+        assertEquals(rocket, BoardRecordCodec.decode(made, 0)?.get("A")?.magCal?.rocketId)
+        assertEquals(mag, BoardRecordCodec.decode(made.replace(id, "Atlas"), 0)?.get("A")?.magCal)
         assertTrue(
             json.contains("\"B\":{\"rocketId\":\"${rocket.toString().uppercase()}\",\"owed\":[\"SERVO\",\"PYRO\"]}"),
             json,
@@ -1368,6 +1521,58 @@ class ConfigGroupsTest {
         for (ascent in listOf(PyroTriggerRule.MODE_TIME_AFTER_LAUNCH, PyroTriggerRule.MODE_TIME_AFTER_BURNOUT)) {
             assertEquals(until, unseen(with(ascent, untilOn = false), limits + until))
             assertEquals(emptyList(), unseen(with(ascent, untilOn = true), limits + until))
+        }
+    }
+
+    /**
+     * A limit of 0 is "not given" to a rocket, which reports what it goes by
+     * instead: only that is no difference, and only for a channel that is off.
+     * One that is on is not sent with a 0.  In the rocket's settings the 0 is a
+     * value of its own.
+     */
+    @Test
+    fun sameOnWire_takesALimitOfZero_asWhatTheRocketGoesByInstead() {
+        class Zero(
+            val name: String,
+            val typed: (RocketProfile) -> RocketProfile,
+            val reported: (RocketProfile) -> RocketProfile,
+            val another: (RocketProfile) -> RocketProfile,
+        )
+        val zeros = listOf(
+            Zero(
+                "tilt since launch: the tilt when it fires", { it.copy(pyro1MaxTiltEverDeg = 0) },
+                { it.copy(pyro1MaxTiltEverDeg = 25) }, { it.copy(pyro1MaxTiltEverDeg = 60) },
+            ),
+            Zero(
+                "min height: 15 m", { it.copy(pyro1MinHeightM = 0f) },
+                { it.copy(pyro1MinHeightM = 15f) }, { it.copy(pyro1MinHeightM = 20f) },
+            ),
+            Zero(
+                "min climb: 15 m/s", { it.copy(pyro1MinClimbMps = 0f) },
+                { it.copy(pyro1MinClimbMps = 15f) }, { it.copy(pyro1MinClimbMps = 20f) },
+            ),
+            Zero(
+                "predicted tilt: delay until is off", { it.copy(pyro1UntilTiltDeg = 0) },
+                { it.copy(pyro1UntilTiltOn = false) }, { it.copy(pyro1UntilTiltDeg = 10) },
+            ),
+        )
+        for (ascent in listOf(PyroTriggerRule.MODE_TIME_AFTER_LAUNCH, PyroTriggerRule.MODE_TIME_AFTER_BURNOUT)) {
+            val channel = base.copy(
+                pyro1TriggerMode = ascent, pyro1MaxTiltDeg = 25, pyro1MaxTiltEverDeg = 70,
+                pyro1MinHeightM = 30f, pyro1MinClimbMps = 40f, pyro1UntilTiltOn = true, pyro1UntilTiltDeg = 12,
+            )
+            for (zero in zeros) {
+                val typed = zero.typed(channel)
+                val reported = zero.reported(channel)
+                val another = zero.another(channel)
+                assertTrue(ConfigGroups.sameOnWire(typed, reported, ConfigGroup.PYRO), zero.name)
+                assertTrue(ConfigGroups.sameOnWire(reported, typed, ConfigGroup.PYRO), zero.name)
+                assertFalse(ConfigGroups.sameOnWire(typed, another, ConfigGroup.PYRO), zero.name)
+                assertFalse(ConfigGroups.sameOnWire(another, typed, ConfigGroup.PYRO), zero.name)
+                assertEquals(setOf(ConfigGroup.PYRO), ConfigGroups.changed(reported, typed), zero.name)
+                val on = listOf(typed, reported).map { it.copy(pyro1Enabled = true) }
+                assertFalse(ConfigGroups.sameOnWire(on[0], on[1], ConfigGroup.PYRO), "${zero.name}, the channel on")
+            }
         }
     }
 

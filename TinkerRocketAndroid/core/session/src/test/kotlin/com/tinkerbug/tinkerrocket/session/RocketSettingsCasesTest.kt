@@ -48,7 +48,7 @@ class RocketSettingsCasesTest {
             ?: File(System.getProperty("tr.appBehaviorFixtures") ?: "").resolve("rocket_settings_sync.json")
         if (!file.isFile) fail("missing cases at ${file.absolutePath}")
         val cases = RocketSettingsCases(Json.parseToJsonElement(file.readText()).jsonObject)
-        if (cases.all.size < if (other == null) 84 else 1) fail("the file lost its cases")
+        if (cases.all.size < if (other == null) 86 else 1) fail("the file lost its cases")
         val failures = mutableListOf<String>()
         for ((name, steps) in cases.all) {
             try {
@@ -409,6 +409,7 @@ private class RocketSettingsReplay(
         return when (state) {
             SyncState.Idle -> "idle"
             SyncState.Reading -> "reading"
+            is SyncState.OtherBoard -> "otherBoard:" + state.name
             is SyncState.NeedsRocket -> "needsRocket" + state.reason?.let { ":" + it.name.lowercase() }.orEmpty()
             is SyncState.WaitingForPower -> "waitingForPower:" + state.groups.csv()
             is SyncState.WaitingInFlight -> "waitingInFlight:" + state.groups.csv()

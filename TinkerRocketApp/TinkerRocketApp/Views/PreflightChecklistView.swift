@@ -21,7 +21,7 @@ import SwiftUI
 // MARK: - Recording
 
 /// Writes what the live rocket shows into the rocket's run, as it changes:
-/// auto steps seen good, ones the rocket reports bad on the pad, liftoff.
+/// auto steps seen good, ones found not met on the pad, liftoff.
 /// Every view that evaluates a checklist against a live link carries it, so
 /// the record keeps up whichever of them is on screen.  What a link shows,
 /// and for which rocket, is `PreflightReading.now` (Models/PreflightLink.swift).
@@ -295,7 +295,7 @@ private struct PreflightChecklistBody: View {
         }
 
         if items.contains(where: { $0.kind.isAuto }) {
-            Text("Steps marked \u{201C}auto\u{201D} are verified by the app, not by hand. Once seen good they stay ticked until you reset. If the rocket reports one bad while it is on the pad, its tick comes off.")
+            Text("Steps marked \u{201C}auto\u{201D} are verified by the app, not by hand. Once seen good they stay ticked until you reset. If the rocket reports one bad while it is on the pad, its tick comes off. \u{201C}Board settings confirmed\u{201D} also comes off when a board still has to be sent a setting.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .listRowBackground(Color.clear)
@@ -566,10 +566,10 @@ private struct PreflightChecklistBody: View {
 /// owns that).
 ///
 /// The rocket is the link's own (`RocketProfileStore.rocketNamed(by:in:)`),
-/// never "the active rocket": that is the one of the board connected last,
-/// and under another rocket's board, a board in no rocket, a base station
-/// following someone else or the Virtual Rocket this row used to tick and
-/// un-tick the active rocket's list with their telemetry.  Renders nothing
+/// never "the active rocket": that is the one of the board whose settings are
+/// synced, and under another rocket's board, a board in no rocket, a base
+/// station following someone else or the Virtual Rocket this row used to tick
+/// and un-tick the active rocket's list with their telemetry.  Renders nothing
 /// when the link names no rocket, or its rocket has no checklist.
 ///
 /// A base station following a board ID that looks shared still names its

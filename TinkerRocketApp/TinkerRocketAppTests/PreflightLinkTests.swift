@@ -743,10 +743,10 @@ final class PreflightLinkTests: XCTestCase {
         register("aaaa1111", rid: 1)
         let steps = [PreflightItemKind.pyroArmed, .pyroContinuity]
             .map { preflight.addStep(PreflightItem.auto($0), to: a.id) }
-        func wait(on link: BLEDevice) {
+        func wait(on link: BLEDevice, _ why: String = PreflightChecklist.pyroNotKnown) {
             XCTAssertTrue(fleet.link(flying: a.id, in: store) === link)
             for step in steps {
-                XCTAssertEqual(row(step, of: a.id), .pending(PreflightChecklist.pyroNotKnown))
+                XCTAssertEqual(row(step, of: a.id), .pending(why))
             }
             XCTAssertTrue(reading(a.id).seen.isEmpty)
         }
@@ -756,6 +756,12 @@ final class PreflightLinkTests: XCTestCase {
         let d = direct("aaaa1111")
         d.receive(#"{"st":"READY","fs":16}"#)
         wait(on: d)
+        // The out computer's copy says nothing of what the flight computer has.
+        // Once that has said that it has none, only the person can set them.
+        d.receive(report: "config_pyro", ["src": "oc", "fnv": nil])
+        wait(on: d)
+        d.receive(report: "config_pyro", ["fnv": false])
+        wait(on: d, PreflightChecklist.pyroNotSet)
         store.edit(a.id) { $0.pyro1Enabled = true }
         store.edit(a.id) { $0.pyro1Enabled = false }
         for step in steps {
@@ -764,7 +770,8 @@ final class PreflightLinkTests: XCTestCase {
     }
 
     /// The syncer follows one board.  Only that board's steps read its state:
-    /// of another one, of whatever rocket, nobody knows yet what it holds.
+    /// of another one, of whatever rocket, nobody knows yet what it holds, and
+    /// its step waits with the name of the one that is synced.
     @MainActor
     func testTheSyncersStateIsReadOnlyForTheBoardItFollows() throws {
         let a = rocket("Alpha", board: "aaaa1111")
@@ -785,13 +792,14 @@ final class PreflightLinkTests: XCTestCase {
 
         let there = live(other, try XCTUnwrap(flown(other)))
         XCTAssertEqual(there.profile?.name, "Bravo")
-        XCTAssertEqual(there.syncState, .reading)
+        XCTAssertEqual(there.syncState, .otherBoard("Board A"))
         XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: there),
-                       .waiting(ActiveRocketSyncer.readingText))
+                       .waiting(BoardText.notSynced(board: "Board A")))
 
         // Neither is read once the syncer is let go.
         syncer.detach()
         XCTAssertEqual(live(d, try XCTUnwrap(flown(d))).syncState, .reading)
+        XCTAssertEqual(live(other, try XCTUnwrap(flown(other))).syncState, .reading)
     }
 
     /// The syncer gets to a board that was moved a moment after the phone has
@@ -910,6 +918,34 @@ final class PreflightLinkTests: XCTestCase {
         XCTAssertEqual(words(), "Waiting to send: Pyro.")
         store.unassignBoard("aaaa1111")
         XCTAssertNil(words())
+    }
+
+    /// A setting the rocket would refuse waits for the user, not for a board:
+    /// it says why, and once for all of the rocket's boards. A board that is
+    /// owed nothing else has no line of its own.
+    func testWhatTheRocketWouldRefuseSaysWhyOnce() {
+        let id = rocket("Alpha", board: "aaaa1111").id
+        register("aaaa1111", rid: 1, name: "Alpha FC")
+        let why = "Pyro settings not sent: channel 1's trigger is outside what the rocket accepts. Change it in the "
+            + "rocket's settings."
+        store.edit(id) { $0.pyro1Enabled = true; $0.pyro1TriggerValue = 200; $0.pidKp = 0.4 }
+        XCTAssertEqual(known.owedSettings(in: id, rockets: store), "Waiting to send: PID gains. " + why)
+        store.delivered([.pid], to: "aaaa1111")
+        XCTAssertEqual(known.owedSettings(in: id, rockets: store), why)
+        XCTAssertEqual(known.waitingToSend("aaaa1111", rockets: store), why)
+
+        register("cccc3333", rid: 3, name: "Spare FC")
+        store.moveBoard("cccc3333", to: id)
+        XCTAssertEqual(known.boardsWaiting(in: id, rockets: store), ["Spare FC: waiting to send PID gains.", why])
+        XCTAssertEqual(known.owedSettings(in: id, rockets: store), "Spare FC: waiting to send PID gains. " + why)
+        XCTAssertEqual(known.waitingToSend("cccc3333", rockets: store), "Waiting to send: PID gains. " + why)
+        // The first board has it: the rocket read it there.
+        store.delivered([.pyro], to: "aaaa1111")
+        XCTAssertEqual(known.boardsWaiting(in: id, rockets: store), ["Spare FC: waiting to send PID gains.", why])
+        XCTAssertNil(known.waitingToSend("aaaa1111", rockets: store))
+        store.edit(id) { $0.pyro1TriggerValue = 2 }
+        XCTAssertEqual(known.boardsWaiting(in: id, rockets: store),
+                       ["Alpha FC: waiting to send Pyro.", "Spare FC: waiting to send PID gains, Pyro."])
     }
 
     /// A board is called by the end of its hardware ID while it has no name:
@@ -1041,7 +1077,7 @@ final class PreflightLinkTests: XCTestCase {
         XCTAssertEqual(syncer.syncState, .synced)
         XCTAssertTrue(fleet.link(flying: id, in: store) === mine)
         XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: reading(id).ctx),
-                       .waiting(ActiveRocketSyncer.readingText))
+                       .waiting(BoardText.notSynced(board: "Board A")))
         XCTAssertTrue(reading(id).seen.isEmpty)
 
         store.edit(id) { $0.pyro1Enabled = true }

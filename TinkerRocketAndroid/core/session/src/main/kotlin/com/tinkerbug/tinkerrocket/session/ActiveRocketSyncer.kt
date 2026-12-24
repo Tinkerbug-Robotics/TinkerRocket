@@ -59,6 +59,12 @@ public class ActiveRocketSyncer(
         public data object Reading : SyncState
 
         /**
+         * Connected directly, and the syncer is attached to another flight
+         * computer: that one's [name].
+         */
+        public data class OtherBoard(val name: String) : SyncState
+
+        /**
          * The board is in no rocket: nothing is read or sent until the user
          * picks one.  With the reason, when the app took it out of its rocket.
          */
@@ -90,6 +96,7 @@ public class ActiveRocketSyncer(
             get() = when (this) {
                 Idle -> null
                 Reading -> "Reading this board's settings..."
+                is OtherBoard -> BoardText.notSynced(name)
                 is NeedsRocket -> "Not in a rocket. Choose the rocket this board flies in"
                 is WaitingForPower ->
                     if (groups.isEmpty()) "Power on the rocket to check its settings."
@@ -356,7 +363,7 @@ public class ActiveRocketSyncer(
         val power = powerOf(s)
         val held = settingsHold(s)
         val unsaved = st.boardsUnsaved.value
-        val downloading = s.downloadState.value.active || s.sendsFile.value
+        val downloading = s.isBusyWithFile
         val canTake = power == Power.ON && !held && !downloading
 
         // #836: "" is a hardware ID that has not arrived, not one to sync by.
@@ -418,7 +425,7 @@ public class ActiveRocketSyncer(
         if (lostSettings(s.settingsLink.value, now.settings!!, now.applying - now.owed)) {
             return st.unassignBoard(now.unitId, UnassignReason.ERASED)
         }
-        read(s, st, now, rocketId)
+        read(s, st, now)
         // Opened again, the app would go by the file.  A board that was sent
         // what the file does not say it is owed would be read, and what it was
         // sent for one rocket taken for another's.
@@ -446,7 +453,7 @@ public class ActiveRocketSyncer(
      * that one stands, or else the readback counts; either way it is owed to
      * the board: the failed write may have got there all the same.
      */
-    private fun read(s: DeviceSession, st: RocketProfileStore, now: Now, rocketId: UUID) {
+    private fun read(s: DeviceSession, st: RocketProfileStore, now: Now) {
         val settings = now.settings!!
         val notOwed = now.applying - now.owed
         // The flight computer now reports other channels than those it had:
@@ -557,10 +564,7 @@ public class ActiveRocketSyncer(
         if (!now.isRead) return SyncState.Reading
         val settings = now.settings ?: return SyncState.NeedsRocket(now.unassignReason)
         val owed = now.owed
-        // Pyro first, then in table order.
-        (listOf(ConfigGroup.PYRO) + ConfigGroup.entries).filter { it in owed }
-            .firstNotNullOfOrNull { SettingsLimits.notSentText(it, settings) }
-            ?.let { return SyncState.Failed(it) }
+        SettingsLimits.notSent(owed, settings).firstOrNull()?.let { return SyncState.Failed(it.why) }
         if (now.held && owed.isNotEmpty()) return SyncState.Failed(HELD_TEXT)
         if (now.unsaved) return SyncState.Failed(UNSAVED_TEXT)
         when (now.power) {
@@ -760,14 +764,20 @@ public class ActiveRocketSyncer(
     }
 
     /**
-     * Save the mag cal the board carries in its record (advisory accept).
+     * Save the mag cal the board carries in its record: what the advisory
+     * offers, or what the calibration screen hears, with the status it had
+     * heard [before].  One that the user has just accepted there was made in the
+     * rocket the board is in.  Otherwise the board was only asked, or has
+     * started again, and says which one it has: it is the saved one when the
+     * offset is that one's, and else nobody knows which rocket it was made in.
+     *
      * Refused while the hardware ID is unknown: the identity readback lands
      * later than the status frame that offers it, and a calibration of no
      * board could never be pushed again.  The advisory stands until then.
      * Saved on [scope], the store's single writer: the calibration screens
      * call from the main thread.
      */
-    public fun saveMagCalFromBoard(nowMs: Long) {
+    public fun saveMagCalFromBoard(nowMs: Long, before: MagCalSubType? = null) {
         val s = session ?: return
         val st = store ?: return
         val status = s.magCalStatus.value ?: return
@@ -779,7 +789,15 @@ public class ActiveRocketSyncer(
             calibratedOnUnitID = unitId, calibratedAtMs = nowMs,
         )
         if (!cal.isFinite) return
-        scope.launch { st.saveMagCal(unitId, cal) }
+        scope.launch {
+            val saved = st.calibrationsOf(unitId).mag
+            val rocketId = when {
+                saved != null && saved.hasOffsetOf(cal) -> saved.rocketId
+                before == MagCalSubType.REVIEW || before == MagCalSubType.VERIFYING -> st.rocketOfBoard(unitId)?.id
+                else -> null
+            }
+            st.saveMagCal(unitId, cal.copy(rocketId = rocketId))
+        }
         _magCalAdvisory.value = CalAdvisory.None
     }
 

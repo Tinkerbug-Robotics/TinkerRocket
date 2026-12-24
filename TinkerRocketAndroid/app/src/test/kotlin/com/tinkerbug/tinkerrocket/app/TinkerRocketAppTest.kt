@@ -1,0 +1,382 @@
+package com.tinkerbug.tinkerrocket.app
+
+import android.Manifest
+import android.content.Context
+import android.os.Looper
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.tinkerbug.tinkerrocket.protocol.Commands
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.BleTransport
+import com.tinkerbug.tinkerrocket.session.FakeFirmware
+import com.tinkerbug.tinkerrocket.session.PreflightItem
+import com.tinkerbug.tinkerrocket.session.PreflightItemKind
+import com.tinkerbug.tinkerrocket.session.RocketKey
+import com.tinkerbug.tinkerrocket.session.TransportEvent
+import com.tinkerbug.tinkerrocket.session.TransportFactory
+import com.tinkerbug.tinkerrocket.session.TrCharacteristic
+import java.io.File
+import java.io.IOException
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.AfterClass
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.BeforeClass
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * The app as a phone starts it: the real container, the real activity, and
+ * boards that say what a test has them say.  For what is only put together
+ * there: which board is synced, which board or rocket a screen is opened for,
+ * what is asked and saved on the way, what becomes of an older version's
+ * files, and what the phone's own bars cover.
+ * What the screens do with it is tested by themselves, with fakes, which is
+ * quicker.
+ *
+ * MapLibre's native library has no build for the JVM: with its package
+ * instrumented, Robolectric answers in its place.  On a wider screen the
+ * dialog that sets a board up never comes to rest here.
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(
+    application = TinkerRocketApp::class,
+    instrumentedPackages = ["org.maplibre.android"],
+    qualifiers = "w320dp-h1600dp-mdpi",
+)
+class TinkerRocketAppTest {
+
+    @get:Rule val compose = createEmptyComposeRule()
+
+    /** A board's link.  What it was sent waits until the session listens. */
+    private class Link : BleTransport {
+        private val fromBoard = MutableSharedFlow<TransportEvent>(replay = 64)
+        val written = CopyOnWriteArrayList<List<Byte>>()
+        override val events: Flow<TransportEvent> = fromBoard
+        override suspend fun connect() = Unit
+        override suspend fun requestMtu(target: Int): Int = 185
+        override suspend fun enableNotifications(char: TrCharacteristic) = Unit
+        override suspend fun write(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean) {
+            written += bytes.toList()
+        }
+        override suspend fun read(char: TrCharacteristic): ByteArray = ByteArray(0)
+        override suspend fun readRssi(): Int = -60
+        override fun disconnect() = Unit
+
+        fun report(json: String) {
+            fromBoard.tryEmit(TransportEvent.Notification(TrCharacteristic.TELEMETRY, json.encodeToByteArray()))
+        }
+
+        /** What its flight computer holds: every pyro channel is off. */
+        fun reportSettings() {
+            report(FakeFirmware.DEFAULT_CONFIG_JSON)
+            report("""{"type":"config_pyro","p1e":false,"p2e":false,"p3e":false,"p4e":false,"src":"fc","fnv":true}""")
+        }
+
+        fun drop() {
+            fromBoard.tryEmit(TransportEvent.Disconnected(reason = 0))
+        }
+    }
+
+    private val app = ApplicationProvider.getApplicationContext<TinkerRocketApp>()
+    private val container = app.container
+    private val links = mutableMapOf<String, Link>()
+
+    @Before fun setUp() {
+        container.testTransports = object : TransportFactory {
+            override fun create(deviceId: String, autoConnect: Boolean) = Link().also { links[deviceId] = it }
+        }
+        container.networkStore.setNetwork("Backyard")
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    }
+
+    /** On the thread that the fleet and the store are changed on, and after what is waiting there. */
+    private fun onFleet(block: () -> Unit = {}) = runBlocking { container.fleetScope.launch { block() }.join() }
+
+    /** The limit is for a slow computer: what is waited for comes in a moment. */
+    private fun waitFor(what: String, done: () -> Boolean) {
+        val end = System.currentTimeMillis() + 30_000
+        while (!done()) {
+            check(System.currentTimeMillis() < end) { "timed out: $what" }
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+    }
+
+    private fun session(deviceId: String) = container.fleet.devices.value.getValue(deviceId).session
+
+    /** [unitId] connects as [deviceId], and says which board it is. */
+    private fun connect(deviceId: String, unitId: String, type: String = "R"): Link {
+        onFleet { container.fleet.connect(deviceId) }
+        waitFor("$deviceId is connected") { deviceId in container.fleet.devices.value }
+        val link = links.getValue(deviceId)
+        if (type == "R") link.report("""{"st":"READY","fs":16}""")
+        link.report("""{"type":"config_identity","uid":"$unitId","dt":"$type"}""")
+        waitFor("$deviceId is identified") { session(deviceId).identity.value.unitId == unitId }
+        onFleet()
+        return link
+    }
+
+    /** A new one, with [boards] in it that were set up before: nothing is asked about them. */
+    private fun rocket(name: String, vararg boards: String): UUID {
+        lateinit var id: UUID
+        onFleet {
+            id = container.profileStore.addRocket(name).id
+            for (board in boards) {
+                container.profileStore.moveBoard(board, id)
+                container.knownDevices.markProvisioned(board)
+            }
+        }
+        return id
+    }
+
+    private fun open(block: (ActivityScenario<MainActivity>) -> Unit) =
+        ActivityScenario.launch(MainActivity::class.java).use(block)
+
+    private fun tap(text: String) {
+        compose.onNodeWithText(text).performScrollTo().performClick()
+        compose.waitForIdle()
+        onFleet()
+    }
+
+    private fun count(text: String): Int {
+        compose.waitForIdle()
+        return compose.onAllNodesWithText(text).fetchSemanticsNodes().size
+    }
+
+    /** Also while the base station is on screen, which takes none of a rocket's settings. */
+    @Test
+    fun besideABaseStation_theFlightComputerIsSynced() {
+        connect("bs:01", "STATION", type = "B")
+        connect("aa:01", "BOARD1")
+        assertEquals("bs:01", container.fleet.activeDeviceId.value)
+        waitFor("one is synced") { container.syncer.attachedTo.value != null }
+        assertSame(session("aa:01"), container.syncer.attachedTo.value)
+    }
+
+    /**
+     * The board may still take what it was sent last.  So the next rocket it is
+     * put in takes that over, and not what the board reports until then.
+     */
+    @Test
+    fun whatALinkLeftOpen_isKnownAtTheNext() {
+        val atlas = rocket("Atlas", "BOARD1")
+        onFleet { container.profileStore.edit(atlas) { it.copy(imuRateHz = 960) } }
+        val link = connect("aa:01", "BOARD1").also { it.reportSettings() }
+        waitFor("it is sent the rate") { Commands.imuRate(960).toList() in link.written }
+        link.drop()
+        waitFor("it is gone") { "aa:01" !in container.fleet.devices.value }
+
+        val comet = rocket("Comet", "BOARD1")
+        connect("aa:01", "BOARD1").reportSettings()
+        waitFor("it is read") { ConfigGroup.IMU_RATE in container.profileStore.ownedBy(comet) }
+        assertEquals(960, container.profileStore.settingsOf(comet)?.imuRateHz)
+    }
+
+    /** The gear's settings are the active device's: the base station's until then. */
+    @Test
+    fun theLineThatABoardsRadioIsOff_opensThatBoardsSettings() {
+        rocket("Atlas", "BOARD1")
+        container.knownDevices.markProvisioned("STATION")
+        open {
+            connect("bs:01", "STATION", type = "B")
+            val board = connect("aa:01", "BOARD1")
+            board.report(FakeFirmware.DEFAULT_CONFIG_JSON.replace(""""ltxd":false""", """"ltxd":true"""))
+            onFleet()
+            tap("  LoRa off — no telemetry downlink")
+            assertEquals(listOf(1, 1), listOf(count("Rocket Settings"), count("Board: Board ARD1")))
+        }
+        assertEquals("aa:01", container.fleet.activeDeviceId.value)
+    }
+
+    /** It stands at the foot of the page, and the app draws behind the phone's buttons. */
+    @Test
+    fun whereAChangeGoes_isSaidAboveTheNavigationBar() {
+        rocket("Atlas", "BOARD1", "BOARD2")
+        open { activity ->
+            connect("aa:02", "BOARD2")
+            val board = connect("aa:01", "BOARD1")
+            onFleet { container.fleet.setActiveDevice("aa:01") }
+            board.reportSettings()
+            compose.onNodeWithContentDescription("Settings").performClick()
+            waitFor("the board's settings") { count("Manual") == 1 }
+            tap("Manual")
+            val note = "Saved to Atlas. Also sent to Board ARD2 once you tap its rocket on the dashboard."
+            for (bar in listOf(0, 48, 24)) {
+                activity.onActivity { showBars(it, navigation = bar) }
+                compose.waitForIdle()
+                val bottom = compose.onNodeWithText(note).fetchSemanticsNode().layoutInfo.coordinates.boundsInWindow().bottom
+                assertEquals("over $bar dp", 1600f - bar - 10, bottom)
+            }
+        }
+    }
+
+    /** Only a page that is longer than the screen can end behind them. */
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun theEndOfAPage_scrollsClearOfTheNavigationBar() {
+        val atlas = rocket("Atlas", "BOARD1")
+        onFleet {
+            container.preflightStore.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), atlas)
+            repeat(12) { container.preflightStore.addStep(PreflightItem(title = "Step $it"), atlas) }
+            container.knownDevices.deviceDidReportIdentity(
+                "BOARD1", "Main", BleDeviceType.ROCKET, 5, rocketID = 1, pusher = null,
+            )
+        }
+        fun endsWith(text: String, vararg steps: String, connected: Boolean = false) = open { activity ->
+            if (connected) connect("aa:01", "BOARD1")
+            activity.onActivity { showBars(it, navigation = 48) }
+            steps.forEach(::tap)
+            val page = compose.onAllNodes(hasScrollAction()).onFirst()
+            page.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10_000f) }
+            val last = compose.onNodeWithText(text, substring = true).fetchSemanticsNode()
+            val bottom = last.layoutInfo.coordinates.positionInWindow().y + last.size.height
+            assertTrue("$text: ends at $bottom", bottom in 540f..592f)
+        }
+        endsWith("Removes it from this app only.", "My Devices", "Main")
+        endsWith("A board's rocket is picked on its page", "Rockets", "Atlas")
+        endsWith("One shared arm switch closes briefly", "Rockets", "Atlas", "Rocket Settings")
+        endsWith("Steps marked ⚡ are verified by the app", "Rockets", "Atlas", "Open checklist…")
+        endsWith("Link diagnostics", connected = true)
+    }
+
+    /** As the phone says how high its bars are, in pixels, which are dp here. */
+    private fun showBars(activity: MainActivity, navigation: Int) {
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 24, 0, 0))
+            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, navigation))
+            .build()
+        ViewCompat.dispatchApplyWindowInsets(activity.window.decorView, insets)
+        activity.window.decorView.requestLayout()
+    }
+
+    /** As the base station relays it.  My Devices calls the board otherwise, or not at all. */
+    @Test
+    fun aSavedLanding_isCalledAsTheBoardCallsItself() {
+        val station = connect("bs:01", "STATION", type = "B")
+        station.report("""{"type":"config_identity","uid":"STATION","dt":"B","nid":5}""")
+        station.report("""{"rid":3,"run":"Bench 3","st":"READY","palt":1.0}""")
+        waitFor("the board is heard") { session("bs:01").remoteRockets.value.isNotEmpty() }
+        assertEquals("Bench 3", container.landingLog.nameFor(RocketKey(5, 3)))
+    }
+
+    @Test
+    fun aBoardThatConnects_isAskedAbout() = open {
+        connect("aa:01", "BOARD1")
+        assertEquals(listOf(1, 1), listOf(count("New Flight Computer"), count("Skip")))
+    }
+
+    /** From the front page, whatever is active. */
+    @Test
+    fun aRocketsSettings_areThoseOfTheOpenedRocket() {
+        val atlas = rocket("Atlas")
+        val borealis = rocket("Borealis")
+        onFleet { container.profileStore.setActive(atlas) }
+        open {
+            for (step in listOf("Rockets", "Borealis", "Rocket Settings", "Manual")) tap(step)
+        }
+        assertEquals(
+            listOf(emptySet(), setOf(ConfigGroup.IMU_ORIENT)),
+            listOf(atlas, borealis).map { container.profileStore.ownedBy(it) },
+        )
+    }
+
+    /** Storage is freed outside the app, and the app is most often ended while it is out of sight. */
+    @Test
+    fun whatThePhoneHadNoRoomFor_isSavedAsTheAppIsLeftAndOpened() {
+        val atlas = rocket("Atlas")
+        val inTheWay = File(app.filesDir, "rocket_settings/${atlas.toString().uppercase()}.json.tmp")
+        open { activity ->
+            for ((bias, state) in listOf(1 to Lifecycle.State.CREATED, 2 to Lifecycle.State.RESUMED)) {
+                check(inTheWay.mkdir())
+                onFleet { container.profileStore.edit(atlas) { it.copy(servoBias1 = bias) } }
+                assertEquals(true, container.profileStore.changesUnsaved.value)
+                check(inTheWay.delete())
+                activity.moveToState(state)
+                onFleet()
+                assertEquals("$state", false, container.profileStore.changesUnsaved.value)
+            }
+        }
+    }
+
+    /**
+     * An older version's files are read by what My Devices knows of the boards.
+     * Two Beetles that differ in the fin gains, which a Beetle does not use,
+     * both stay in their rocket.  One that was forgotten is in none.
+     */
+    @Test
+    fun whatAnOlderVersionLeft_isReadByWhatMyDevicesKnows() {
+        val atlas = rocket("Atlas")
+        val boards = listOf("BOARD1", "BOARD2", "BOARD3")
+        onFleet {
+            for (board in boards) with(container.knownDevices) {
+                deviceDidReportIdentity(board, "", BleDeviceType.ROCKET, 5, rocketID = 1, pusher = null)
+                deviceDidReportFlightComputer(board, "1.0", "M3", "M3")
+            }
+            container.knownDevices.forget("BOARD3")
+        }
+        val id = atlas.toString().uppercase()
+        for (new in listOf("rocket_settings/$id.json", "boards.json")) File(app.filesDir, new).delete()
+        check(File(app.filesDir, "rocket_profiles").mkdir())
+        boards.forEachIndexed { i, board ->
+            val record = UUID.randomUUID().toString().uppercase()
+            File(app.filesDir, "rocket_profiles/$record.json").writeText(
+                """{"id":"$record","name":"Atlas","rocketId":"$id","lastUsedUnitID":"$board",""" +
+                    """"boardReadAt":80000000$i,"pidKp":0.${i + 2}}""",
+            )
+        }
+        app.getSharedPreferences("rocket_profiles", Context.MODE_PRIVATE).edit()
+            .putString("rocket_of_board", boards.joinToString(",", "{", "}") { """"$it":"$id"""" }).commit()
+
+        assertEquals(listOf("BOARD1", "BOARD2"), AppContainer(app).profileStore.boardsIn(atlas))
+    }
+
+    companion object {
+        private var before: ProxySelector? = null
+
+        /** The app looks for an update and for the ionosphere of the day as it starts: not from a test. */
+        @BeforeClass @JvmStatic fun goOffline() {
+            before = ProxySelector.getDefault()
+            ProxySelector.setDefault(
+                object : ProxySelector() {
+                    override fun select(uri: URI?): List<Proxy> = throw IOException("offline")
+                    override fun connectFailed(uri: URI?, sa: SocketAddress?, e: IOException?) = Unit
+                },
+            )
+        }
+
+        @AfterClass @JvmStatic fun goOnline() = ProxySelector.setDefault(before)
+    }
+}

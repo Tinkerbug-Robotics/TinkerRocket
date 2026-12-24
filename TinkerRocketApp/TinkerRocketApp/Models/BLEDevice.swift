@@ -1820,7 +1820,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// base station, whose own check is below. Computed when asked, like it.
     var pyroPathBlock: PyroPathBlock? {
         guard isConnected, !isBaseStation else { return nil }
-        if isDownloading { return .sendingFile }
+        if isBusyWithFile { return .sendingFile }
         return isSilent ? .noTelemetry : nil
     }
 

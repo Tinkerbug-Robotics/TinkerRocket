@@ -37,6 +37,14 @@ nonisolated enum BoardText {
         "Current Rocket: \(rocket ?? unassigned)"
     }
 
+    /// A board heard through a base station, by the name it sends. Until that
+    /// is heard, by the name of its record in My Devices, which can be empty;
+    /// `record` is nil when it is not one board's for sure
+    /// (`KnownDeviceStore.heardName`).
+    static func heardName(name: String, record: String?, boardID: UInt8) -> String {
+        [name, record ?? ""].first { !$0.isEmpty } ?? "Board ID \(boardID)"
+    }
+
     static func setupTitle(family: BoardFamily?) -> String {
         "New \(family?.displayName ?? "Flight Computer")"
     }
@@ -89,29 +97,51 @@ nonisolated enum BoardText {
     /// that asks.
     /// - Parameters:
     ///   - pyro: the rocket's channels 1 to 4.
+    ///   - notSent: what the rocket would refuse of what it owns, and why
+    ///     (`SettingsLimits.notSent`).
     ///   - connected: directly.
     ///   - canTake: the syncer's `canTakeSettings`.
     ///   - otherBoards: whether another board flies in the rocket.
+    ///   - calibratedElsewhere: the board's magnetometer calibration is not
+    ///     known to be from this rocket (`RocketProfileStore.magCalElsewhere`).
+    ///   - calibratedIn: the rocket it is from, when that is known.
     static func moveMessage(rocket: String, owned: Set<ConfigGroup>, family: BoardFamily?, pyro: [PyroChannelConfig],
-                            connected: Bool, canTake: Bool, otherBoards: Bool, units: UnitSystem) -> String {
+                            notSent: [SettingsLimits.NotSent], connected: Bool, canTake: Bool, otherBoards: Bool,
+                            calibratedElsewhere: Bool, calibratedIn: String?, units: UnitSystem) -> String {
         let move = BoardMove(owned: owned, family: family)
+        let refused = notSent.filter { move.sends.contains($0.group) }
+        let sends = move.sends.subtracting(refused.map(\.group))
         let readsPyro = move.reads.contains(.pyro)
         let when = connected && canTake ? "now" : "the next time it is connected and powered on"
         var says: [String] = []
         if move.sends.isEmpty {
             says.append("The board's settings, pyro channels included, are read into \(rocket) \(when).")
         } else {
-            says.append("\(rocket)'s settings are sent to the board \(when): \(names(move.sends)).")
-            if move.sends.contains(.pyro) { says.append(pyroChannels(pyro, units: units)) }
+            if !sends.isEmpty {
+                says.append("\(rocket)'s settings are sent to the board \(when): \(names(sends)).")
+                if sends.contains(.pyro) { says.append(pyroChannels(pyro, units: units)) }
+            }
+            if !refused.isEmpty {
+                says += refused.map(\.why)
+                says.append("Until then the board keeps its own"
+                            + (refused.contains { $0.group == .pyro } ? ", pyro channels included." : "."))
+            }
+            // When, only where no sentence before this one says it.
+            let read = "read from the board" + (sends.isEmpty ? " \(when)." : ".")
             if readsPyro {
-                says.append("Pyro channels, and anything else not set on \(rocket), are read from the board.")
+                says.append("Pyro channels, and anything else not set on \(rocket), are \(read)")
             } else if !move.reads.isEmpty {
-                says.append("Anything not set on \(rocket) is read from the board.")
+                says.append("Anything not set on \(rocket) is \(read)")
             }
         }
         if !move.reads.isEmpty, !connected, otherBoards {
             says.append("\(rocket) already has a board. The first one to connect sets what is not set yet, "
                         + (readsPyro ? "pyro channels included, " : "") + "and the others are sent it.")
+        }
+        if calibratedElsewhere {
+            says.append(calibratedIn.map {
+                "The board's magnetometer was calibrated in \($0): calibrate it again in \(rocket)."
+            } ?? "Calibrate the board's magnetometer again in \(rocket).")
         }
         return says.joined(separator: " ")
     }
@@ -174,9 +204,22 @@ nonisolated enum BoardText {
             : "The rocket this board flies in now. Its settings come from the rocket and are edited on the rocket's page."
     }
 
-    static func waitingToSend(_ groups: Set<ConfigGroup>) -> String { "Waiting to send: \(names(groups))." }
+    /// What a board is yet to be sent. The groups of `notSent`
+    /// (`SettingsLimits.notSent`) are waiting for the user, not for the board:
+    /// each says why instead.
+    static func waitingToSend(_ groups: Set<ConfigGroup>, notSent: [SettingsLimits.NotSent]) -> String {
+        let refused = notSent.filter { groups.contains($0.group) }
+        let goes = groups.subtracting(refused.map(\.group))
+        return ((goes.isEmpty ? [] : ["Waiting to send: \(names(goes))."]) + refused.map(\.why))
+            .joined(separator: " ")
+    }
 
     // MARK: - A rocket's settings
+
+    /// In red at the top of a rocket's page, of its settings and of a connected
+    /// board's, while a change is only in memory
+    /// (`RocketProfileStore.changesUnsaved`).
+    static let changesUnsaved = "The last change is not saved on this phone. Check its free storage."
 
     /// Under Rocket Settings on the rocket's page. `families`: its boards'.
     static func settingsCaption(owned: Set<ConfigGroup>, edition: AppEdition = .current,
@@ -194,22 +237,29 @@ nonisolated enum BoardText {
         let name: String
         /// Directly.
         let connected: Bool
-        /// The syncer's `canTakeSettings`.
+        /// The syncer is attached to it: one board is synced at a time.
+        let synced: Bool
+        /// The syncer's `canTakeSettings`: never of a board that is not synced.
         let canTake: Bool
     }
 
-    /// What becomes of a change, at the top of Rocket Settings.
+    /// What becomes of a change, at the top of Rocket Settings: of each board
+    /// that is connected, the synced one first.
     static func settingsNote(boards: [RocketBoard]) -> String {
         let connected = boards.filter(\.connected)
-        if let board = connected.first(where: \.canTake) {
-            return "\(board.name) is connected: changes are sent to it now."
+        guard !connected.isEmpty else {
+            return boards.isEmpty
+                ? "No board flies in this rocket yet. Changes are saved to the rocket and sent to the board you put in it."
+                : "Changes are saved to the rocket and sent to its boards the next time each one is connected and powered on."
         }
-        if let board = connected.first {
-            return "\(board.name) is connected but can't take changes yet. They are sent as soon as it can."
+        let synced = connected.filter(\.synced).map {
+            $0.canTake ? "\($0.name) is connected: changes are sent to it now."
+                : "\($0.name) is connected but can't take changes yet. They are sent as soon as it can."
         }
-        return boards.isEmpty
-            ? "No board flies in this rocket yet. Changes are saved to the rocket and sent to the board you put in it."
-            : "Changes are saved to the rocket and sent to its boards the next time each one is connected and powered on."
+        let others = connected.filter { !$0.synced }.map {
+            "\($0.name) is connected but not synced: changes are sent to it once you tap its rocket on the dashboard."
+        }
+        return (synced + others).joined(separator: " ")
     }
 
     /// The settings on that screen the rocket does not have yet. nil: it has
@@ -225,13 +275,47 @@ nonisolated enum BoardText {
         "\(board): waiting to send \(names(groups))."
     }
 
-    /// After a change on a connected board's settings screen. `others`: the
-    /// other boards in its rocket.
-    static func savedNote(rocket: String, others: [String]) -> String? {
-        guard let last = others.last else { return nil }
-        guard others.count > 1 else { return "Saved to \(rocket). Also sent to \(last) when it next connects." }
-        return "Saved to \(rocket). Also sent to \(others.dropLast().joined(separator: ", ")) and \(last) "
-            + "when they next connect."
+    /// What a board is yet to be sent.
+    struct Owed: Equatable {
+        /// Its name.
+        let board: String
+        let groups: Set<ConfigGroup>
+    }
+
+    /// What the boards of a rocket are yet to be sent, a line each, and then
+    /// why each group that the rocket would refuse is not sent
+    /// (`SettingsLimits.notSent`): once, for all of them.
+    static func boardsWaiting(_ owed: [Owed], notSent: [SettingsLimits.NotSent]) -> [String] {
+        let refused = notSent.filter { one in owed.contains { $0.groups.contains(one.group) } }
+        let boards = owed.compactMap { one -> String? in
+            let goes = one.groups.subtracting(refused.map(\.group))
+            return goes.isEmpty ? nil : boardWaiting(board: one.board, goes)
+        }
+        return boards + refused.map(\.why)
+    }
+
+    /// After a change on a connected board's settings screen.
+    /// - Parameters:
+    ///   - others: the other boards in its rocket that are not connected.
+    ///   - othersConnected: those that are. One board is synced at a time, so
+    ///     the change does not go to them by itself.
+    static func savedNote(rocket: String, others: [String], othersConnected: [String]) -> String? {
+        var says: [String] = []
+        if !othersConnected.isEmpty {
+            says.append("Also sent to \(listed(othersConnected)) once you tap "
+                        + (othersConnected.count == 1 ? "its rocket" : "each one's rocket") + " on the dashboard.")
+        }
+        if !others.isEmpty {
+            says.append("Also sent to \(listed(others)) when "
+                        + (others.count == 1 ? "it next connects." : "they next connect."))
+        }
+        return says.isEmpty ? nil : (["Saved to \(rocket)."] + says).joined(separator: " ")
+    }
+
+    /// The state of a connected flight computer while `board` is the one that
+    /// is synced.
+    static func notSynced(board: String) -> String {
+        "Not synced while \(board) is. Tap this board's rocket on the dashboard to sync it."
     }
 
     // MARK: - The dashboard's card
@@ -257,4 +341,10 @@ nonisolated enum BoardText {
     }
 
     private static func names(_ groups: Set<ConfigGroup>) -> String { ConfigGroup.names(ConfigGroup.ordered(groups)) }
+
+    /// "A", "A and B", "A, B and C".
+    private static func listed(_ names: [String]) -> String {
+        guard names.count > 1, let last = names.last else { return names.first ?? "" }
+        return "\(names.dropLast().joined(separator: ", ")) and \(last)"
+    }
 }

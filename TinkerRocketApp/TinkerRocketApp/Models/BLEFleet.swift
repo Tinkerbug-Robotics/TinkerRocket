@@ -253,7 +253,7 @@ class BLEFleet: NSObject, ObservableObject {
 
     /// Every rocket currently known, merged across links (#390).
     var rockets: [RocketSubject] {
-        RocketRoster.build(devices: devices)
+        RocketRoster.build(devices: devices, knownDevices: knownDevices)
     }
 
     /// The roster minus rockets the user hid — what the dashboard shows.
@@ -479,9 +479,10 @@ class BLEFleet: NSObject, ObservableObject {
     /// Same story as `flightAnnouncer`: this used to be decided inside
     /// `DashboardView.attachActiveDevice()`, so a reconnect while the app was
     /// backgrounded left the syncer bound to a dead BLEDevice.  Lower stakes
-    /// than the voice bug — an unsynced rocket shows `.reading` rather than
-    /// going quiet — but the same defect, and #375 exists precisely
-    /// because silent non-sync is how an unsynced rocket reached the pad.
+    /// than the voice bug — an unsynced rocket says that it is one
+    /// (`ActiveRocketSyncer.state(of:)`) — but the same defect, and #375
+    /// exists precisely because silent non-sync is how an unsynced rocket
+    /// reached the pad.
     var onDirectRocketChange: ((BLEDevice?) -> Void)? {
         didSet { routeProfileSync() }
     }
@@ -679,7 +680,7 @@ class BLEFleet: NSObject, ObservableObject {
             self?.noteLandingPrediction(p, from: frame)
         }
         self.landingLog.nameFor = { [weak self] key in
-            self?.rockets.first { $0.key.map { LandingLog.sameRocket($0, key) } ?? false }?.name
+            self?.rockets.first { $0.key.map { LandingLog.sameRocket($0, key) } ?? false }?.givenName
         }
         rebootReconnectExpected = { [weak self] id in
             self?.otaSessions[id]?.awaitsRebootReconnect ?? false

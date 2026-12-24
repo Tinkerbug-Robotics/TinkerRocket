@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -161,9 +162,11 @@ fun DeviceManagerScreen(
     onOpenRocket: (UUID) -> Unit,
 ) {
     // docs/plans/rockets-and-devices.md: only the boards that have been set
-    // up (linked) here; a device that only connected once is not "mine".
+    // up (linked) here; a device that only connected once is not "mine".  But
+    // any that is in a rocket: here it can be taken out again.
     val allDevices by store.devices.collectAsState()
-    val devices = allDevices.filter { it.provisioned }
+    val boards by rockets.boards.collectAsState()
+    val devices = allDevices.filter { it.provisioned || boards[it.unitID]?.rocketId != null }
     val fleetDevices by fleet.devices.collectAsState()
     val networkName by network.name.collectAsState()
     val networkId by network.id.collectAsState()
@@ -191,7 +194,6 @@ fun DeviceManagerScreen(
     }
     androidx.activity.compose.BackHandler(onBack = onBack)
     val rocketList by rockets.rockets.collectAsState()
-    val boards by rockets.boards.collectAsState()
     val bluetooth = rememberBluetoothAvailability()
     var adding by remember { mutableStateOf(false) }
 
@@ -538,7 +540,7 @@ private fun KnownDeviceDetail(
     var showForget by remember { mutableStateOf(false) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -783,6 +785,7 @@ private fun CurrentRocketCard(
 ) {
     val rocketList by rockets.rockets.collectAsState()
     val boards by rockets.boards.collectAsState()
+    val profiles by rockets.profiles.collectAsState()
     val record = boards[board.unitId]
     val rocket = rocketList.firstOrNull { it.id == record?.rocketId }
     var changing by remember { mutableStateOf(false) }
@@ -790,14 +793,16 @@ private fun CurrentRocketCard(
         Text(rocket?.name ?: BoardText.UNASSIGNED, style = MaterialTheme.typography.bodyLarge)
         OutlinedButton(onClick = { changing = true }) { Text("Change rocket…") }
         if (rocket != null) TextButton(onClick = { onOpenRocket(rocket.id) }) { Text("Open ${rocket.name}") }
-        SettingsCaption(BoardText.rocketCaption(rocket?.name))
+        val erased = erasedText(board.unitId, rockets)
+        SettingsCaption(erased ?: BoardText.rocketCaption(rocket?.name))
         if (rocket == null) {
-            rocketList.firstOrNull { it.id == record?.lastRocketId }?.let { SettingsCaption(BoardText.lastIn(it.name)) }
+            val last = rememberLastRocket(board.unitId, rockets)
+            if (erased == null && last != null) SettingsCaption(BoardText.lastIn(last.name))
         } else {
-            val waiting = record?.owed.orEmpty() intersect ConfigGroups.applyingTo(board.family)
-            if (waiting.isNotEmpty()) {
+            val owed = record?.owed.orEmpty() intersect ConfigGroups.applyingTo(board.family)
+            waitingToSend(owed, profiles.firstOrNull { it.id == rocket.id })?.let {
                 Text(
-                    BoardText.waitingToSend(waiting),
+                    it,
                     style = MaterialTheme.typography.bodySmall,
                     color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
                 )

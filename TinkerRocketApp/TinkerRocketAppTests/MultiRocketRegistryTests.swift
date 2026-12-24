@@ -207,6 +207,35 @@ final class MultiRocketRegistryTests: XCTestCase {
         XCTAssertNil(store.rocket(networkID: 9, rocketID: 3))
     }
 
+    /// What the screens call a board heard through a base station.
+    func testHeardName_isTheRecordsUntilTheBoardHasSentOne() {
+        let store = makeStore()
+        func name(_ id: UInt8, _ sent: String?, nid: UInt8 = 7) -> String {
+            store.heardName(networkID: nid, boardID: id, name: sent)
+        }
+        XCTAssertEqual(name(3, nil), "Board ID 3", "not in My Devices")
+        addRocket(store, "aaaa0001", name: "Dart", rid: 3)
+        XCTAssertEqual(name(3, nil), "Dart")
+        XCTAssertEqual(name(3, ""), "Dart", "a frame without a name")
+        XCTAssertEqual(name(3, "Booster"), "Booster", "renamed on another phone")
+        XCTAssertEqual(name(3, nil, nid: 9), "Board ID 3", "that is another board")
+        store.setName("Dart II", for: "aaaa0001", pusher: nil)
+        XCTAssertEqual(name(3, nil), "Dart II", "as My Devices shows it")
+        addRocket(store, "bbbb0002", name: "", rid: 4)
+        XCTAssertEqual(name(4, nil), "Board 0002", "it has none")
+        // Old firmware does not say what it runs on, so nothing calls it a board.
+        store.deviceDidReportIdentity(unitID: "dddd0004", name: "", deviceType: .unknown, networkID: 7, rocketID: 5,
+                                      pusher: nil)
+        XCTAssertEqual(name(5, nil), "Board ID 5", "nor has its record one")
+
+        // Two on one Board ID: without a name nobody knows which one it is.
+        addRocket(store, "cccc0003", name: "Twin", rid: 3)
+        XCTAssertEqual(name(3, nil), "Board ID 3")
+        XCTAssertEqual(name(3, "Twin"), "Twin")
+        XCTAssertEqual(name(3, "Dart"), "Dart")
+        XCTAssertEqual(name(3, "Third"), "Third")
+    }
+
     // MARK: - Settings per relayed rocket
 
     func testProfileLookup_relayedRocketGetsItsOwnBoundProfile_neverTheActiveOne() {

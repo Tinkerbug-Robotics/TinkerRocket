@@ -86,6 +86,26 @@ enum PreflightItemKind: String, Codable, CaseIterable {
         case .pyroContinuity:  return "Every enabled channel shows continuity. Needs the flight battery: on USB power alone, every channel falsely shows continuity."
         }
     }
+
+    /// What older apps called the step, and said of it. A step keeps the words
+    /// it was added with (`PreflightItem.init(from:)`).
+    fileprivate var olderWords: (titles: [String], details: [String]) {
+        switch self {
+        case .connected:
+            return (["Rocket powered on & connected"], ["Verified from the live telemetry link."])
+        case .settingsSynced:
+            return (["Rocket settings confirmed", "Settings applied to rocket"],
+                    ["The rocket reported its settings and they match the app.",
+                     "The rocket has reported its settings and the active profile matches them.",
+                     "The active rocket profile has been pushed and confirmed."])
+        case .pyroArmed:
+            return ([], ["The shared ARM FET is on."])
+        case .pyroContinuity:
+            return ([], ["Every channel enabled in this rocket's profile shows continuity. Requires the flight battery — USB power alone fakes continuity on all channels."])
+        case .manual, .heading, .gnssFix, .loraRegion, .cameraRecording, .loggingActive:
+            return ([], [])
+        }
+    }
 }
 
 // MARK: - Items
@@ -119,6 +139,11 @@ struct PreflightItem: Codable, Equatable, Identifiable {
         detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
         let raw = try c.decodeIfPresent(String.self, forKey: .kind) ?? "manual"
         kind = PreflightItemKind(rawValue: raw) ?? .manual
+        // An auto step with an older app's own words gets today's. What a
+        // person typed stays.
+        let older = kind.olderWords
+        if older.titles.contains(title) { title = kind.defaultTitle }
+        if older.details.contains(detail) { detail = kind.defaultDetail }
     }
 
     init(id: UUID = UUID(), title: String, detail: String = "",
@@ -168,9 +193,9 @@ struct PreflightMaster: Codable, Equatable {
 ///
 /// The auto steps' side of the run, kept by `PreflightStore.record`:
 /// `verified` maps an auto step's id to when the app saw it good, `lapsed`
-/// maps one the rocket then reported bad on the pad to when it had last been
-/// good (a step is in at most one of the two), and `launchedAt` is when the
-/// app saw the rocket leave the pad.  From then the run is frozen.
+/// maps one whose tick came off since to when it had last been good (a step is
+/// in at most one of the two), and `launchedAt` is when the app saw the rocket
+/// leave the pad.  From then the run is frozen.
 /// `notApplicable` maps an auto step the app saw not to apply (no camera, no
 /// pyro channel, a base station that cannot check it) to the reason, so the
 /// step still counts once the link is gone; a step is never in it and in
@@ -418,7 +443,8 @@ enum PreflightAutoState: Equatable {
     /// Seen good at `since` and nothing has said otherwise: the tick stands
     /// while the app cannot look (no link, flight over).  `note` says why not.
     case held(since: Date, note: String?)
-    /// Seen good at `wasGood`, then the rocket reported it bad on the pad.
+    /// Seen good at `wasGood`, then found not met before liftoff; `reason` says
+    /// why.
     case lapsed(wasGood: Date, reason: String)
     /// Not seen good in this run; the string says what's missing.
     case pending(String)
@@ -437,7 +463,7 @@ enum PreflightAutoState: Equatable {
 struct PreflightObservation: Equatable {
     /// Auto steps good now that the run does not hold as good.
     var verified: [UUID] = []
-    /// Auto steps the run holds as good that the rocket now reports bad.
+    /// Auto steps the run holds as good that are now found not met.
     var lapsed: [UUID] = []
     /// Auto steps that do not apply, with the reason, where the run does not
     /// hold that yet.
@@ -481,6 +507,9 @@ struct PreflightAutoContext {
     var owedSettings: String? = nil
     /// The settings of the rocket whose checklist this is.
     var profile: RocketProfile? = nil
+    /// The board's flight computer has said that it has no pyro settings
+    /// stored: none will be read from it.
+    var pyroNotStored: Bool = false
     /// The flight computer's guidance on/off against those settings'.
     var guidance: GuidanceStateCheck = .notApplicable
     /// Whether the rocket's board has a camera port (AppFeatures.camera). A
@@ -548,9 +577,10 @@ enum PreflightChecklist {
 
     /// Live status of one auto step; nil for manual steps and headings.
     ///
-    /// `.pending` is the rocket saying the condition is not met; `.waiting`
-    /// is the app having nothing to judge by.  The difference decides whether
-    /// a tick the run already holds comes off (`autoState`).
+    /// `.pending` says that the condition is not met: the rocket says so, or a
+    /// board is yet to be sent a setting; `.waiting` is the app having nothing
+    /// to judge by.  The difference decides whether a tick the run already
+    /// holds comes off (`autoState`).
     static func autoStatus(_ kind: PreflightItemKind,
                            in ctx: PreflightAutoContext) -> PreflightAutoStatus? {
         guard kind.isAuto else { return nil }
@@ -655,7 +685,7 @@ enum PreflightChecklist {
             return .pending("Not logging")
 
         case .pyroArmed:
-            guard let p = pyroSettings(ctx) else { return .waiting(pyroNotKnown) }
+            guard let p = pyroSettings(ctx) else { return .waiting(pyroWait(ctx)) }
             guard !enabledPyroChannels(p).isEmpty else {
                 return .notApplicable("No pyro channels enabled")
             }
@@ -670,7 +700,7 @@ enum PreflightChecklist {
             return .pending("Not armed")
 
         case .pyroContinuity:
-            guard let p = pyroSettings(ctx) else { return .waiting(pyroNotKnown) }
+            guard let p = pyroSettings(ctx) else { return .waiting(pyroWait(ctx)) }
             let channels = enabledPyroChannels(p)
             guard !channels.isEmpty else {
                 return .notApplicable("No pyro channels enabled")
@@ -705,7 +735,7 @@ enum PreflightChecklist {
             return !groups.isEmpty
         case .waitingInFlight, .waitingForDownload, .sending, .confirmingPyro, .failed:
             return true
-        case .idle, .reading, .needsRocket, .synced:
+        case .idle, .reading, .otherBoard, .needsRocket, .synced:
             return false
         }
     }
@@ -715,6 +745,13 @@ enum PreflightChecklist {
     /// steps of a rocket whose board has charges on it.
     private static func pyroSettings(_ ctx: PreflightAutoContext) -> RocketProfile? {
         ctx.profile.flatMap { $0.owned.contains(.pyro) ? $0 : nil }
+    }
+
+    /// Why the pyro steps wait until then. The channels may still come from the
+    /// board, until that has said that it has none: from then on only the person
+    /// can set them.
+    private static func pyroWait(_ ctx: PreflightAutoContext) -> String {
+        ctx.pyroNotStored ? pyroNotSet : pyroNotKnown
     }
 
     // MARK: - A run: what the app has seen, held until the operator resets
@@ -776,6 +813,7 @@ enum PreflightChecklist {
 
     static let settingsNotRead = "Board settings not read yet"
     static let pyroNotKnown = "Pyro settings not known yet"
+    static let pyroNotSet = "Pyro channels not set. Set them in the rocket's settings."
     /// A step this link never carries (`cannotCheck`).
     static let needsDirectLink = "Can't be checked over a base station"
     static let notGoodAtLiftoff = "Not good at liftoff"
@@ -938,8 +976,8 @@ enum PreflightChecklist {
     }
 
     /// What this look at the live rocket adds to the run's record: auto steps
-    /// newly good, ones held good that the rocket now reports bad, ones that
-    /// do not apply, and liftoff.  Empty once the run is frozen, and most of
+    /// newly good, ones held good that are now found not met, ones that do
+    /// not apply, and liftoff.  Empty once the run is frozen, and most of
     /// the time before.  Without a link it holds one thing at most: the
     /// settings step coming off for a setting a board is yet to be sent.
     static func observe(items: [PreflightItem],

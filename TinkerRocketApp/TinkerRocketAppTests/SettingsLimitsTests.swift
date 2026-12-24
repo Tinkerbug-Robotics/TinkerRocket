@@ -178,6 +178,22 @@ final class SettingsLimitsTests: XCTestCase {
                            + "Change it in the rocket's settings.")
     }
 
+    /// Of the groups asked about, the pyro channels first and then in table
+    /// order: the first is the reason the sync line gives.
+    func testWhatIsNotSentAndWhy() {
+        var settings = RocketProfile.makeDefault(name: "")
+        XCTAssertEqual(SettingsLimits.notSent(Set(ConfigGroup.allCases), settings), [])
+        settings.servoHz = 30
+        settings.pidKp = -1
+        settings.pyro2Enabled = true
+        settings.pyro2TriggerValue = 200
+        let all = SettingsLimits.notSent(Set(ConfigGroup.allCases), settings)
+        XCTAssertEqual(all.map(\.group), [.pyro, .servo, .pid])
+        XCTAssertEqual(all.map(\.why), [.pyro, .servo, .pid].map { SettingsLimits.notSentText($0, settings) })
+        XCTAssertEqual(SettingsLimits.notSent([.pid, .camera], settings).map(\.group), [.pid])
+        XCTAssertEqual(SettingsLimits.notSent([], settings), [])
+    }
+
     /// Pyro channels have their own rule, and its own words.
     func testThePyroChannelsKeepTheirRule() {
         var settings = RocketProfile.makeDefault(name: "")

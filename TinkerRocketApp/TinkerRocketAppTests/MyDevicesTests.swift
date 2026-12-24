@@ -77,6 +77,18 @@ final class MyDevicesTests: XCTestCase {
         XCTAssertTrue(shown.contains("a1b2c3d4, Current Rocket: Unassigned"), shown)
     }
 
+    /// A board can be in a rocket without its setup having been finished. It is
+    /// listed: here it can be moved, or taken out again.
+    func testABoardInARocketIsListedThoughItWasNotSetUp() async throws {
+        known.deviceDidReportIdentity(unitID: "5e6f7a8b", name: "Backup", deviceType: .rocket, networkID: 5,
+                                      rocketID: 14, pusher: nil)
+        let root = await host(DeviceManagerView(fleet: fleet))
+        XCTAssertFalse(root.labels.contains { $0.contains("5e6f7a8b") }, "\(root.labels)")
+        rockets.moveBoard("5e6f7a8b", to: borealis)
+        await settle()
+        XCTAssertTrue(root.labels.contains { $0.contains("5e6f7a8b, Current Rocket: Borealis") }, "\(root.labels)")
+    }
+
     /// Behind Add Device is the scan list, and the scan begins with it. What is
     /// picked there connects, and the front page shows how that is getting on.
     func testADeviceIsAddedFromTheScanList() async throws {
@@ -88,20 +100,20 @@ final class MyDevicesTests: XCTestCase {
         // The simulator has no Bluetooth: a scan that is asked for only says so.
         fleet.statusMessage = "Not asked"
         try await root.tap("Add Device")
-        await settle(1)
+        await settle(0.5)
         XCTAssertNotEqual(fleet.statusMessage, "Not asked", "a scan")
         let sheet = try XCTUnwrap(root.presentedViewController)
         XCTAssertTrue(sheet.labels.isSuperset(of: ["Scan", "Available Devices", "Done"]), "\(sheet.labels)")
 
         try await sheet.tap("Done")
-        await settle(1)
+        await settle(0.5)
         XCTAssertNil(root.presentedViewController)
         XCTAssertTrue(root.labels.contains("Add Device"), "still in My Devices: \(root.labels)")
 
         try await root.tap("Add Device")
-        await settle(1)
+        await settle(0.5)
         try await XCTUnwrap(root.presentedViewController).tap("Virtual Rocket")
-        await settle(1.5)
+        await settle(0.75)
         XCTAssertTrue(fleet.virtualRocketActive)
         XCTAssertNil(root.presentedViewController)
         XCTAssertFalse(root.labels.contains("Add Device"), "back on the front page: \(root.labels)")
@@ -209,6 +221,24 @@ final class MyDevicesTests: XCTestCase {
         XCTAssertTrue(shown.isDisjoint(with: ["Board ID", "Current Rocket", "Type"]), "\(shown)")
     }
 
+    /// Its flight computer has no settings that it could keep, or that a new
+    /// rocket could have.
+    func testThePageOfABoardThatWasErasedSaysOnlyThat() async throws {
+        rockets.unassignBoard("a1b2c3d4", reason: .erased)
+        let root = await host(page("a1b2c3d4"))
+        let others = [BoardText.rocketCaption(rocket: nil), BoardText.lastIn(rocket: "Atlas")]
+        XCTAssertTrue(root.labels.contains(BoardText.erased(rocket: "Atlas")), "\(root.labels)")
+        XCTAssertTrue(root.labels.isDisjoint(with: others), "\(root.labels)")
+        rockets.deleteRocket(atlas)
+        await settle()
+        XCTAssertTrue(root.labels.contains(BoardText.erased(rocket: nil)), "\(root.labels)")
+        XCTAssertTrue(root.labels.isDisjoint(with: others), "\(root.labels)")
+        rockets.moveBoard("a1b2c3d4", to: borealis)
+        await settle()
+        XCTAssertTrue(root.labels.contains(BoardText.rocketCaption(rocket: "Borealis")), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(BoardText.erased(rocket: nil)), "\(root.labels)")
+    }
+
     func testPickingAnotherRocketAsksWithTheMoveMessage() async throws {
         board("5e6f7a8b", "Backup", "V10", boardID: 14)
         rockets.moveBoard("5e6f7a8b", to: borealis)
@@ -236,6 +266,26 @@ final class MyDevicesTests: XCTestCase {
         XCTAssertEqual(after.checked, ["Borealis"])
     }
 
+    /// It names what the board is sent. A Beetle has neither a camera nor fins.
+    func testTheQuestionNamesOnlyWhatTheBoardHas() async throws {
+        rockets.edit(borealis, own: [.camera, .pid, .imuRate]) { _ in }
+        let root = await host(page("a1b2c3d4"))
+        try await root.pick("Borealis")
+        let question = try await root.alert()
+        XCTAssertEqual(question.message, "Borealis's settings are sent to the board the next time it is connected and"
+                       + " powered on: IMU rate. Pyro channels, and anything else not set on Borealis, are read from"
+                       + " the board.")
+    }
+
+    func testTheQuestionIsInTheUsersUnits() async throws {
+        defaults.set("metric", forKey: "unitSystem")
+        rockets.edit(borealis) { $0.pyro2Enabled = true; $0.pyro2TriggerMode = 1; $0.pyro2TriggerValue = 150 }
+        let root = await host(page("a1b2c3d4"))
+        try await root.pick("Borealis")
+        let question = try await root.alert()
+        XCTAssertTrue(question.message?.contains("CH2 150m on descent") ?? false, question.message ?? "")
+    }
+
     /// The question can't change its words: when they no longer hold it closes,
     /// and the next one says it.
     func testAQuestionThatNoLongerHoldsCloses() async throws {
@@ -243,7 +293,7 @@ final class MyDevicesTests: XCTestCase {
         try await root.pick("Borealis")
         _ = try await root.alert()
         rockets.edit(borealis) { $0.pyro1Enabled = true; $0.pyro1TriggerValue = 2 }
-        await settle(1)
+        await settle(0.5)
         XCTAssertNil(root.presentedViewController)
         XCTAssertEqual(rockets.rocketOfBoard("a1b2c3d4"), atlas)
 
@@ -387,7 +437,7 @@ final class MyDevicesTests: XCTestCase {
         return controller
     }
 
-    private func settle(_ seconds: TimeInterval = 0.5) async {
+    private func settle(_ seconds: TimeInterval = 0.25) async {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 }

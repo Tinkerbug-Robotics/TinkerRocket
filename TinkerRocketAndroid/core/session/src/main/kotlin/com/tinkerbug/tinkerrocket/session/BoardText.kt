@@ -5,6 +5,7 @@ import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.SettingsLimits.NotSent
 
 /**
  * What the screens say about boards and rockets
@@ -35,6 +36,15 @@ public object BoardText {
     /** Its name, or the end of its hardware ID while it has none. */
     public fun boardName(name: String, hardwareID: String): String =
         name.ifEmpty { "Board ${hardwareID.takeLast(4)}" }
+
+    /**
+     * What a board heard through a base station is called: the [name] it sends,
+     * until that has come the one of its [record] in My Devices (null: none, or
+     * not one board's for sure), or else its board ID, which is all that the
+     * radio says of it.  [KnownDeviceStore.heardName] looks the record up.
+     */
+    public fun heardName(name: String, record: String?, boardID: Int): String =
+        name.ifEmpty { record?.ifEmpty { null } ?: "Board ID $boardID" }
 
     /** Under its name in My Devices.  [boardID] 0 is one not set yet. */
     public fun boardLine(family: BoardFamily?, boardID: Int, hardwareID: String): String =
@@ -96,37 +106,55 @@ public object BoardText {
     /**
      * What putting a board in [rocket] does, said before it is done
      * ([BoardMove]): which settings it is sent, what its pyro channels will be,
-     * and which it is read for.
+     * which the app will not send and why, and which it is read for.
      *
      * @param owned what the rocket has set; nothing for a new one.
      * @param pyro the rocket's four channels.
+     * @param notSent of what the rocket has set, what it would refuse
+     *   ([SettingsLimits.notSent]); what does not apply to the board is not
+     *   mentioned.
      * @param connected the board is connected directly.
      * @param canTake it can take settings now ([ActiveRocketSyncer.canTakeSettings]).
      * @param otherBoards another board flies in the rocket.
+     * @param calibratedElsewhere the board has a magnetometer calibration that
+     *   is not known to be from this rocket ([RocketProfileStore.magCalElsewhere]).
+     * @param calibratedIn the rocket that is from, when it is known and still there.
      */
     public fun moveMessage(
         rocket: String,
         owned: Set<ConfigGroup>,
         family: BoardFamily?,
         pyro: List<PyroChannelConfig>,
+        notSent: List<NotSent>,
         connected: Boolean,
         canTake: Boolean,
         otherBoards: Boolean,
+        calibratedElsewhere: Boolean,
+        calibratedIn: String?,
         units: UnitSystem,
     ): String {
         val move = BoardMove(owned, family)
+        val refused = notSent.filter { it.group in move.sends }
+        val sent = move.sends - refused.groups()
         val readsPyro = ConfigGroup.PYRO in move.reads
         val at = if (connected && canTake) " now" else " the next time it is connected and powered on"
         val sentences = mutableListOf<String>()
         if (move.sends.isEmpty()) {
             sentences += "The board's settings, pyro channels included, are read into $rocket$at."
         } else {
-            sentences += "$rocket's settings are sent to the board$at: ${ConfigGroups.labels(move.sends)}."
+            if (sent.isNotEmpty()) sentences += "$rocket's settings are sent to the board$at: ${ConfigGroups.labels(sent)}."
+            if (ConfigGroup.PYRO in sent) sentences += pyroLine(pyro, units)
+            if (refused.isNotEmpty()) {
+                sentences += refused.map { it.why }
+                val includes = if (ConfigGroup.PYRO in refused.groups()) ", pyro channels included" else ""
+                sentences += "Until then the board keeps its own$includes."
+            }
+            // When, if no sentence before has said it.
+            val readAt = if (sent.isEmpty()) at else ""
             if (readsPyro) {
-                sentences += "Pyro channels, and anything else not set on $rocket, are read from the board."
-            } else {
-                sentences += pyroLine(pyro, units)
-                if (move.reads.isNotEmpty()) sentences += "Anything not set on $rocket is read from the board."
+                sentences += "Pyro channels, and anything else not set on $rocket, are read from the board$readAt."
+            } else if (move.reads.isNotEmpty()) {
+                sentences += "Anything not set on $rocket is read from the board$readAt."
             }
         }
         // Read later, the board can find that the other one was there first.
@@ -135,8 +163,18 @@ public object BoardText {
             sentences += "$rocket already has a board. The first one to connect sets what is not set yet$includes " +
                 "and the others are sent it."
         }
+        // The offset goes with the board, but depends on what is mounted around it.
+        if (calibratedElsewhere) {
+            sentences += if (calibratedIn == null) {
+                "Calibrate the board's magnetometer again in $rocket."
+            } else {
+                "The board's magnetometer was calibrated in $calibratedIn: calibrate it again in $rocket."
+            }
+        }
         return sentences.joinToString(" ")
     }
+
+    private fun List<NotSent>.groups(): Set<ConfigGroup> = map { it.group }.toSet()
 
     /** What each channel will be, in the words of the dashboard's pyro tiles. */
     private fun pyroLine(pyro: List<PyroChannelConfig>, units: UnitSystem): String {
@@ -186,10 +224,25 @@ public object BoardText {
             "The rocket this board flies in now. Its settings come from the rocket and are edited on the rocket's page."
         }
 
-    /** What a board is owed ([RocketProfileStore.owedTo]), of what applies to it. */
-    public fun waitingToSend(gs: Set<ConfigGroup>): String = "Waiting to send: ${ConfigGroups.labels(gs)}."
+    /**
+     * What a board is owed ([RocketProfileStore.owedTo]), of what applies to
+     * it.  Of that, what its rocket would refuse is not on its way: [notSent]
+     * says why ([SettingsLimits.notSent]).
+     */
+    public fun waitingToSend(gs: Set<ConfigGroup>, notSent: List<NotSent>): String {
+        val refused = notSent.filter { it.group in gs }
+        val waiting = gs - refused.groups()
+        val sentences = listOfNotNull("Waiting to send: ${ConfigGroups.labels(waiting)}.".takeIf { waiting.isNotEmpty() })
+        return (sentences + refused.map { it.why }).joinToString(" ")
+    }
 
     // ── A rocket's settings ──────────────────────────────────────────────
+
+    /**
+     * In red at the top of a rocket's page, of its settings and of a connected
+     * board's, while a change is only in memory ([RocketProfileStore.changesUnsaved]).
+     */
+    public const val CHANGES_UNSAVED: String = "The last change is not saved on this phone. Check its free storage."
 
     /** Under the row that opens them: what is not set yet, of what they show for its boards' [families]. */
     public fun settingsCaption(owned: Set<ConfigGroup>, edition: AppEdition, families: List<BoardFamily?>): String {
@@ -213,42 +266,88 @@ public object BoardText {
     }
 
     /** The groups a rocket's settings have a section for ([AppFeatures.ofRocket]). */
-    private fun shownGroups(edition: AppEdition, families: List<BoardFamily?>): Set<ConfigGroup> {
+    public fun shownGroups(edition: AppEdition, families: List<BoardFamily?>): Set<ConfigGroup> {
         // Every section that not all boards have goes with the fins.
         val all = AppFeatures.ofRocket(edition, families).finControl
         return ConfigGroups.applyingTo(if (all) null else BoardFamily.BEETLE)
     }
 
     /** One board of a rocket, for [settingsNote]. */
-    public data class RocketBoard(val name: String, val connected: Boolean, val canTake: Boolean)
+    public data class RocketBoard(
+        val name: String,
+        /** Directly. */
+        val connected: Boolean,
+        /** Of the connected boards, the one the syncer is attached to ([ActiveRocketSyncer.attachedTo]). */
+        val synced: Boolean,
+        /** That one can take settings now ([ActiveRocketSyncer.canTakeSettings]). */
+        val canTake: Boolean,
+    )
 
-    /** Where a change to a rocket's settings goes, by the [boards] that fly in it. */
+    /** Where a change to a rocket's settings goes, by the [boards] that fly in it: the synced one first. */
     public fun settingsNote(boards: List<RocketBoard>): String {
         if (boards.isEmpty()) {
             return "No board flies in this rocket yet. Changes are saved to the rocket and sent to the board you put in it."
         }
-        val connected = boards.filter { it.connected }
-        val taking = connected.firstOrNull { it.canTake }
-        return when {
-            taking != null -> "${taking.name} is connected: changes are sent to it now."
-            connected.isNotEmpty() ->
-                "${connected.first().name} is connected but can't take changes yet. They are sent as soon as it can."
-            else ->
-                "Changes are saved to the rocket and sent to its boards the next time each one is connected and powered on."
+        val (synced, others) = boards.filter { it.connected }.partition { it.synced }
+        if (synced.isEmpty() && others.isEmpty()) {
+            return "Changes are saved to the rocket and sent to its boards the next time each one is connected and powered on."
         }
+        val sentences = synced.map {
+            if (it.canTake) "${it.name} is connected: changes are sent to it now."
+            else "${it.name} is connected but can't take changes yet. They are sent as soon as it can."
+        } + others.map {
+            "${it.name} is connected but not synced: changes are sent to it once you tap its rocket on the dashboard."
+        }
+        return sentences.joinToString(" ")
     }
 
     /** One of a rocket's boards that is owed [gs]. */
     public fun boardWaiting(board: String, gs: Set<ConfigGroup>): String =
         "$board: waiting to send ${ConfigGroups.labels(gs)}."
 
-    /** After an edit in a connected board's settings: the rocket's [others] get it, too; null when it has none. */
-    public fun savedNote(rocket: String, others: List<String>): String? {
-        if (others.isEmpty()) return null
-        val saved = "Saved to $rocket. Also sent to"
-        if (others.size == 1) return "$saved ${others.single()} when it next connects."
-        return "$saved ${others.dropLast(1).joinToString()} and ${others.last()} when they next connect."
+    /** What one of a rocket's boards is owed, for [boardsWaiting]. */
+    public data class Owed(val board: String, val groups: Set<ConfigGroup>)
+
+    /**
+     * What a rocket's boards are [owed], a line each.  What the rocket would
+     * refuse is on its way to none of them, so [notSent] says why once, for all
+     * ([SettingsLimits.notSent]).
+     */
+    public fun boardsWaiting(owed: List<Owed>, notSent: List<NotSent>): List<String> {
+        val refused = notSent.filter { n -> owed.any { n.group in it.groups } }
+        val waiting = owed.map { it.copy(groups = it.groups - refused.groups()) }.filter { it.groups.isNotEmpty() }
+        return waiting.map { boardWaiting(it.board, it.groups) } + refused.map { it.why }
     }
+
+    /**
+     * After an edit in a connected board's settings: the rocket's other boards
+     * get it, too, and when.  [others] are the ones that are not connected now.
+     * One board is synced at a time, so those in [othersConnected] do not get
+     * it by themselves.  Null when it has neither.
+     */
+    public fun savedNote(rocket: String, others: List<String>, othersConnected: List<String>): String? {
+        if (others.isEmpty() && othersConnected.isEmpty()) return null
+        val sentences = mutableListOf("Saved to $rocket.")
+        if (othersConnected.isNotEmpty()) {
+            val whose = if (othersConnected.size == 1) "its" else "each one's"
+            sentences += "Also sent to ${names(othersConnected)} once you tap $whose rocket on the dashboard."
+        }
+        if (others.isNotEmpty()) {
+            val next = if (others.size == 1) "it next connects" else "they next connect"
+            sentences += "Also sent to ${names(others)} when $next."
+        }
+        return sentences.joinToString(" ")
+    }
+
+    private fun names(boards: List<String>): String =
+        if (boards.size < 2) boards.joinToString() else "${boards.dropLast(1).joinToString()} and ${boards.last()}"
+
+    /**
+     * The state of a connected flight computer while the syncer is attached to
+     * another one, [board] ([ActiveRocketSyncer.SyncState.OtherBoard]).
+     */
+    public fun notSynced(board: String): String =
+        "Not synced while $board is. Tap this board's rocket on the dashboard to sync it."
 
     // ── The dashboard's rocket card ──────────────────────────────────────
 

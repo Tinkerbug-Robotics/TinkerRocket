@@ -424,11 +424,14 @@ def test_ios_never_sends_an_unparseable_field_as_zero_nor_a_refused_config():
         owed.index("Self.send(g, profile: rocket, to: device)") < owed.index("deliver(done, to: device, store: store)")
     # ...and that, pyro before the rest, is the first thing the state says.
     state = braced(sync, sync.index("private func state("))
-    assert state.index("for g in [.pyro] + groups where owed.contains(g) { "
-                       "if let reason = SettingsLimits.notSentText(g, rocket) { return .failed(reason) } }") < \
+    assert state.index("if let refused = SettingsLimits.notSent(owed, rocket).first { "
+                       "return .failed(refused.why) }") < \
         state.index("return .failed(Self.heldText)") < state.index("return .waitingForPower(groups)") < \
         state.index("return owed.isEmpty ? .synced : .sending(groups)")
     limits = code(read(IOS_LIMITS))
+    refused = braced(limits, limits.index("static func notSent("))
+    assert refused.index("ordered(groups.intersection([.pyro])) + ConfigGroup.ordered(groups.subtracting([.pyro]))") < \
+        refused.index("notSentText(group, settings).map { NotSent(group: group, why: $0) }")
     assert "{ notSentText(group, settings) != nil }" == braced(limits, limits.index("static func refuses("))
     assert ("if group == .pyro { return PyroTriggerRule.firstRefused(ActiveRocketSyncer.pyroChannels(settings)) "
             ".map { PyroTriggerRule.notSentText(channel: $0) } }") in \
@@ -454,10 +457,12 @@ def test_android_never_stores_a_nan_entry_nor_sends_a_refused_config():
         send.index("s.sendSettings(g, settings, frame)") < send.index("s.mirrorPyroConfig(settings.pyroChannels)")
     # ...and that, pyro before the rest, is the first thing the state says.
     state = braced(syncer, syncer.index("private fun stateOf("))
-    assert state.index("(listOf(ConfigGroup.PYRO) + ConfigGroup.entries).filter { it in owed } "
-                       ".firstNotNullOfOrNull { SettingsLimits.notSentText(it, settings) } "
-                       "?.let { return SyncState.Failed(it) }") < \
+    assert state.index("SettingsLimits.notSent(owed, settings).firstOrNull()"
+                       "?.let { return SyncState.Failed(it.why) }") < \
         state.index("return SyncState.Failed(HELD_TEXT)") < state.index("SyncState.Synced")
+    assert ("(setOf(ConfigGroup.PYRO) + ConfigGroup.entries).filter { it in groups } "
+            ".mapNotNull { g -> notSentText(g, settings)?.let { NotSent(g, it) } }") in \
+        limits[limits.index("fun notSent("):]
     settings = code(read(KT_SETTINGS))
     # The label is the rule's: "Min time" while delay until is on (owner 2026-12-06).
     field = settings[settings.index('NumField(PyroTriggerRule.valueLabel(mode, untilTiltOn)'):]

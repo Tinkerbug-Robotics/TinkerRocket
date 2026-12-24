@@ -160,8 +160,8 @@ class PyroCardPolicyTest {
      */
     @Test
     fun theProvenanceNoteSpeaksOnlyWhenTheTilesAreNotTheFlightComputers() {
-        fun note(cfg: RocketConfig?, power: Boolean = true, relay: Boolean = false) =
-            PyroCardPolicy.provenanceNote(relay, cfg, power)
+        fun note(cfg: RocketConfig?, power: Boolean = true, relay: Boolean = false, inRocket: Boolean = true) =
+            PyroCardPolicy.provenanceNote(relay, cfg, power, inRocket)
 
         assertNull(note(null))
         val fc = RocketConfig(pyroSource = PyroConfigSource.FLIGHT_COMPUTER,
@@ -170,8 +170,11 @@ class PyroCardPolicyTest {
         assertNull(note(fc.copy(pyroStoredOnFlightComputer = null)))
         assertEquals("Flight computer has no deployment settings. Set a channel to store them.",
                      note(fc.copy(pyroStoredOnFlightComputer = false)))
+        // A board in no rocket has no channel to set.
+        assertNull(note(fc.copy(pyroStoredOnFlightComputer = false), inRocket = false))
         val oc = RocketConfig(pyroSource = PyroConfigSource.OUT_COMPUTER_CACHE)
         assertEquals("Not confirmed by the flight computer.", note(oc, power = true))
+        assertEquals("Not confirmed by the flight computer.", note(oc, power = true, inRocket = false))
         assertEquals("Flight computer is off. Showing the last settings it reported.",
                      note(oc, power = false))
         assertEquals("Not confirmed by the flight computer.",

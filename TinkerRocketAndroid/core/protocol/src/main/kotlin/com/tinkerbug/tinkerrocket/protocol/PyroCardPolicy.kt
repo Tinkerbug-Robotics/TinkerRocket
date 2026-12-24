@@ -140,17 +140,20 @@ public object PyroCardPolicy {
      * flight computer will fire on, or it holds nothing at all.  null = the
      * tiles are the FC's own stored configuration, which needs no caption.
      * Never on a relay: those tiles are the bound settings by construction.
+     * That it holds nothing is said only while the board is in a rocket: out
+     * of one ([inRocket] false) there is no channel to set.
      */
     public fun provenanceNote(
         isBaseStation: Boolean,
         config: RocketConfig?,
         powerPinOn: Boolean,
+        inRocket: Boolean,
     ): String? {
         if (isBaseStation) return null
         val cfg = config ?: return null
         return when (cfg.pyroSource) {
             PyroConfigSource.FLIGHT_COMPUTER ->
-                if (cfg.pyroStoredOnFlightComputer == false) {
+                if (cfg.pyroStoredOnFlightComputer == false && inRocket) {
                     "Flight computer has no deployment settings. Set a channel to store them."
                 } else {
                     null

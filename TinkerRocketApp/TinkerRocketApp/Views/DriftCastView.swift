@@ -501,7 +501,7 @@ struct DriftCastView: View {
     /// with no live device (#42).  Only "Send to Unit" needs a connection, and
     /// that control (DriftCastSendButton) is shown only when a device exists.
     var device: BLEDevice?
-    /// The rocket the cast is for (from a board's Guidance settings); nil =
+    /// The rocket the cast is for (from a rocket's Guidance settings); nil =
     /// the active board's rocket.
     var rocketId: UUID? = nil
     @Environment(\.dismiss) var dismiss

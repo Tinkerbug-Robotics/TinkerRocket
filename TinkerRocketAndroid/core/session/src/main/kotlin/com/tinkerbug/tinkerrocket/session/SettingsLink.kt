@@ -338,7 +338,10 @@ public data class SettingsLink(
 
     /** What a connection leaves open when it ends. */
     internal data class LeftOpen(
-        /** How many writes the flight computer has not had time to take, acknowledged or not. */
+        /**
+         * How many writes the flight computer has not had time to take,
+         * acknowledged or not, as far as the out computer can still have them.
+         */
         val writes: Int,
         /** The groups sent and not confirmed, with the settings they were sent from. */
         val sent: Map<ConfigGroup, RocketProfile>,
@@ -347,7 +350,7 @@ public data class SettingsLink(
     /** What is open now; null for nothing. */
     internal val leftOpen: LeftOpen?
         get() = LeftOpen(
-            writes = writes - taken,
+            writes = minOf(writes - taken, MOST_LEFT_OPEN),
             sent = standing.filterValues { !it.confirmed }.mapValues { (_, s) -> s.settings },
         ).takeIf { it.writes > 0 || it.sent.isNotEmpty() }
 
@@ -359,6 +362,16 @@ public data class SettingsLink(
         taken = taken - left.writes,
         sent = left.sent.mapValues { (_, settings) -> Sent(settings) } + sent,
     )
+
+    private companion object {
+        /**
+         * The most writes that can be ahead of the next connection's: the out
+         * computer's queue has 20 places (CMD_QUEUE_DEPTH), and a command
+         * written again takes the place of the one that waits.  One more may
+         * be on its way to the flight computer.
+         */
+        const val MOST_LEFT_OPEN = 21
+    }
 }
 
 /**

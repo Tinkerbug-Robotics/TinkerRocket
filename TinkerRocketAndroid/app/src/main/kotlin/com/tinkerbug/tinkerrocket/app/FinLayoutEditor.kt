@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -147,6 +148,7 @@ fun FinLayoutEditor(
                 ) {
                     Text(
                         "$servo",
+                        Modifier.wrapContentHeight(unbounded = true),   // large text is taller than the badge
                         style = MaterialTheme.typography.titleMedium,
                         color = if (sel) Color.White else MaterialTheme.colorScheme.onSurface,
                     )
@@ -233,7 +235,7 @@ fun FinLayoutEditor(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(enabled = canJog && jogHold == null, onClick = { jog(-10.0, selectedServo, reverse, finMinDeg, finMaxDeg, onJogAngles) }) {
                 Text("−10°")
             }

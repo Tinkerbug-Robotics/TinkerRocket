@@ -21,22 +21,34 @@ extension UIViewController {
         Set(Self.elements(in: view!).filter { $0.accessibilityTraits.contains(.button) }.compactMap(\.accessibilityLabel))
     }
 
-    /// The button or row with this label. A row's starts with its name: "Atlas,
-    /// No boards".
-    func element(_ label: String) throws -> NSObject {
-        try XCTUnwrap(Self.elements(in: view!).first {
+    /// The button or row with this label, with `last` the lowest one on the
+    /// screen. A row's starts with its name: "Atlas, No boards".
+    func element(_ label: String, last: Bool = false) throws -> NSObject {
+        let all = Self.elements(in: view!).filter {
             let has = $0.accessibilityLabel ?? ""
             return has == label || has.hasPrefix(label + ",")
-        }, "no \(label) in \(labels)")
+        }
+        return try XCTUnwrap(last ? all.max { $0.accessibilityFrame.minY < $1.accessibilityFrame.minY } : all.first,
+                             "no \(label) in \(labels)")
     }
 
     /// A disabled one takes no tap.
-    func tap(_ label: String, disabled: Bool = false) async throws {
-        let element = try element(label)
+    func tap(_ label: String, last: Bool = false, disabled: Bool = false) async throws {
+        let element = try element(label, last: last)
         XCTAssertEqual(element.accessibilityTraits.contains(.notEnabled), disabled, label)
         let taken = element.accessibilityActivate()
         if !disabled { XCTAssertTrue(taken, "\(label) takes no tap") }
-        await Self.wait(0.5)
+        await Self.wait(0.25)
+    }
+
+    /// Leaves a page for the one before it. The Back button takes no tap here.
+    func goBack() async throws {
+        func navigation(in controller: UIViewController) -> UINavigationController? {
+            controller as? UINavigationController ?? controller.children.lazy.compactMap(navigation).first
+        }
+        let left = try XCTUnwrap(navigation(in: self), "no pages").popViewController(animated: false)
+        XCTAssertNotNil(left, "no page before this one")
+        await Self.wait(0.25)
     }
 
     /// The alert over the screen, once it is up.
@@ -47,7 +59,7 @@ extension UIViewController {
 
     /// After the time one would take to come up, or to go.
     func hasAlert() async -> Bool {
-        await Self.wait(1)
+        await Self.wait(0.5)
         return alertNow != nil
     }
 
@@ -69,7 +81,7 @@ extension UIViewController {
         let item = try XCTUnwrap(items.first { $0.title == title }, "no \(title) in \(items.map(\.title))")
         item.performWithSender(nil, target: nil)
         button.contextMenuInteraction?.dismissMenu()
-        await Self.wait(1)
+        await Self.wait(0.5)
     }
 
     /// SwiftUI fills a menu when it opens.
@@ -77,7 +89,7 @@ extension UIViewController {
         guard #available(iOS 17.4, *) else { throw XCTSkip("a test can't open a menu before iOS 17.4") }
         let button = try XCTUnwrap(Self.views(UIButton.self, in: view!).first { $0.menu != nil }, "no menu")
         button.performPrimaryAction()
-        await Self.wait(0.5)
+        await Self.wait(0.25)
         return (button, button.menu.map(Self.actions) ?? [])
     }
 
@@ -93,7 +105,7 @@ extension UIViewController {
         let items = unsafeBitCast(block, to: Provider.self)([]).map(Self.actions) ?? []
         try XCTUnwrap(items.first { $0.title == title }, "no \(title) in \(items.map(\.title))")
             .performWithSender(nil, target: nil)
-        await Self.wait(0.5)
+        await Self.wait(0.25)
     }
 
     /// Taps a button that a swipe to the left on a list's row brings up. The
@@ -105,7 +117,7 @@ extension UIViewController {
         let buttons = (answer as? UISwipeActionsConfiguration)?.actions ?? []
         let button = try XCTUnwrap(buttons.first { $0.title == title }, "no \(title) in \(buttons.map(\.title))")
         button.handler(button, list) { _ in }
-        await Self.wait(0.5)
+        await Self.wait(0.25)
     }
 
     /// Where a row is in the screen's list.
@@ -131,7 +143,7 @@ extension UIViewController {
         let control = Self.views(UISegmentedControl.self, in: view!).first
         control?.selectedSegmentIndex = index
         control?.sendActions(for: .valueChanged)
-        await Self.wait(0.5)
+        await Self.wait(0.25)
     }
 
     /// What the text fields hold.
@@ -140,18 +152,34 @@ extension UIViewController {
     /// What those hold that can be typed in.
     var openFields: [String] { Self.views(UITextField.self, in: view!).filter(\.isEnabled).map { $0.text ?? "" } }
 
-    /// Types over what the field that shows `text` holds, and leaves it.
+    /// What the one that is typed in holds.
+    var focusedField: String? {
+        Self.views(UITextField.self, in: view!).first(where: \.isFirstResponder)?.text
+            ?? Self.views(UITextView.self, in: view!).first(where: \.isFirstResponder)?.text
+    }
+
+    /// Types over what the field that shows `text` holds, and leaves it. One
+    /// with more than one line is a text view.
     func type(_ new: String, over text: String, leave: Bool = true) async throws {
-        let field = try XCTUnwrap(Self.views(UITextField.self, in: view!).first { $0.text == text },
-                                  "no \(text) in \(fields)")
+        let line: (UIView & UITextInput)? = Self.views(UITextField.self, in: view!).first { $0.text == text }
+        let lines: (UIView & UITextInput)? = Self.views(UITextView.self, in: view!).first { $0.text == text }
+        let field = try XCTUnwrap(line ?? lines, "no \(text) in \(fields)")
         field.becomeFirstResponder()
-        await Self.wait(0.3)
+        await Self.wait(0.15)
         field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
         field.insertText(new)
-        await Self.wait(0.3)
+        await Self.wait(0.15)
         guard leave else { return }
         field.resignFirstResponder()
-        await Self.wait(0.3)
+        await Self.wait(0.15)
+    }
+
+    /// Presses Return in the field that is typed in.
+    func submit() async throws {
+        let field = try XCTUnwrap(Self.views(UITextField.self, in: view!).first(where: \.isFirstResponder), "no field")
+        XCTAssertEqual(field.delegate?.textFieldShouldReturn?(field), true)
+        field.sendActions(for: .editingDidEndOnExit)
+        await Self.wait(0.15)
     }
 
     /// Turns the switch in the row with this label.
@@ -192,6 +220,6 @@ extension UIAlertController {
         let handler = unsafeBitCast(block, to: Handler.self)
         dismiss(animated: false)
         handler(action)
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        try? await Task.sleep(nanoseconds: 250_000_000)
     }
 }

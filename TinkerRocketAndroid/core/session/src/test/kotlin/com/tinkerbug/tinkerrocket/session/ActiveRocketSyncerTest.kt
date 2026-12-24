@@ -663,6 +663,36 @@ class ActiveRocketSyncerTest {
         assertEquals(SyncState.Synced, rig.state)
     }
 
+    /**
+     * A link that drops again and again sends the same each time.  The out
+     * computer's queue has 20 places and keeps one of each command, and one
+     * more may be on its way: no more than those 21 are waited for.
+     */
+    @Test
+    fun manyDroppedLinks_leaveNoMoreOpen_thanTheBoardCanHave(): Unit = runTest {
+        for (drops in listOf(1, 2, 20)) {
+            val rig = Rig(this, directory.resolve("$drops"))
+            rig.edit { it.copy(pidKp = 0.2f, cameraType = 1, imuRateHz = 960) }
+            repeat(drops) {
+                rig.connect()
+                rig.disconnect()
+            }
+            rig.connect()
+            val writes = rig.link.settings.writes
+            val open = minOf(drops * writes, 21)
+            assertTrue(writes < 21 && 2 * writes > 21, "$writes: one connection leaves as many open, two leave more")
+            assertEquals(-open, rig.link.settings.taken, "after $drops")
+
+            val last = rig.link.settings.sent.values.maxOf { it.write }
+            rig.hear((open + last - 1) * TICK)
+            assertEquals(1, rig.owed.size, "after $drops")
+            rig.hear(TICK)
+            assertEquals(emptySet(), rig.owed, "after $drops")
+            assertEquals(SyncState.Synced, rig.state, "after $drops")
+            rig.disconnect()
+        }
+    }
+
     /** Send All makes everything be written again, but what the board took before still stands: its report is older. */
     @Test
     fun sendAllInFlight_andThenAnotherRocket_whichTakesWhatTheBoardHolds(): Unit = runTest {
@@ -1112,6 +1142,54 @@ class ActiveRocketSyncerTest {
         assertTrue(ConfigGroups.same(typed, rig.settings, ConfigGroup.PYRO))
     }
 
+    /**
+     * With a 0 in one of its limits a channel is refused.  The way out may be
+     * to switch it off: the board takes that, and reports what it goes by for
+     * the 0.  The 0 stays as typed, so the channel switched on is refused again.
+     */
+    @Test
+    fun aChannelThatIsOff_withALimitOfZero_isConfirmed() {
+        val zeros = mapOf<String, (RocketProfile) -> RocketProfile>(
+            "tilt since launch" to { it.copy(pyro1MaxTiltEverDeg = 0) },
+            "min height" to { it.copy(pyro1MinHeightM = 0f) },
+            "min climb" to { it.copy(pyro1MinClimbMps = 0f) },
+            "delay until" to { it.copy(pyro1UntilTiltOn = true, pyro1UntilTiltDeg = 0) },
+        )
+        val refused = SyncState.Failed(PyroTriggerRule.notSentText(1))
+        for ((name, zero) in zeros) {
+            runTest {
+                val rig = Rig(this, directory.resolve(name))
+                rig.edit {
+                    it.copy(pyro1Enabled = true, pyro1TriggerMode = PyroTriggerRule.MODE_TIME_AFTER_LAUNCH, pyro1TriggerValue = 5f)
+                }
+                fun report() = reportOf(rig.settings).let { (channels, limits) -> rig.receive(channels, limits!!) }
+                rig.connect()
+                rig.takesAll()
+                report()
+                assertEquals(SyncState.Synced, rig.state, name)
+
+                rig.edit(zero)
+                assertEquals(refused, rig.state, name)
+                assertEquals(1, rig.sent(BleCommandId.PYRO_CONFIG), name)
+
+                rig.edit { it.copy(pyro1Enabled = false) }
+                val typed = rig.settings
+                rig.takesAll()
+                report()
+                assertEquals(SyncState.Synced, rig.state, name)
+                assertEquals(emptySet(), rig.owed, name)
+                rig.hear(60_000)
+                assertEquals(SyncState.Synced, rig.state, name)
+                assertEquals(2, rig.sent(BleCommandId.PYRO_CONFIG), name)
+                assertTrue(ConfigGroups.same(typed, rig.settings, ConfigGroup.PYRO), "$name: the 0 is still there")
+
+                rig.edit { it.copy(pyro1Enabled = true) }
+                assertEquals(refused, rig.state, name)
+                assertEquals(2, rig.sent(BleCommandId.PYRO_CONFIG), name)
+            }
+        }
+    }
+
     // ── The board's calibrations ─────────────────────────────────────────
 
     @Test
@@ -1220,6 +1298,46 @@ class ActiveRocketSyncerTest {
         }
     }
 
+    /**
+     * The board says that its calibration is applied whenever it is asked, and
+     * after it has started again.  Only one that the user has just accepted is
+     * a new one, made in the rocket the board is in.
+     */
+    @Test
+    fun onlyACalibrationMadeNow_isOfTheRocketTheBoardIsIn(): Unit = runTest {
+        val rig = Rig(this)
+        rig.connect()
+        fun saved(offsetX: Int, before: MagCalSubType?): MagCalData? {
+            rig.firmware.emitFileOpsFrame(
+                rig.firmware.magCalStatusFrame(subType = MagCalSubType.APPLIED.raw, offsetX = offsetX),
+            )
+            runCurrent()
+            rig.syncer.saveMagCalFromBoard(nowMs = 5, before)
+            runCurrent()
+            return rig.store.calibrationsOf(BOARD).mag
+        }
+        val had = MagCalData(-1, 0, 0, 0f, 0f, BOARD, calibratedAtMs = 5, rocketId = null)
+        assertEquals(had, saved(-1, before = null))
+        for ((offset, before) in listOf(2 to MagCalSubType.REVIEW, 3 to MagCalSubType.VERIFYING)) {
+            assertEquals(had.copy(offsetX = offset, rocketId = rig.rocket), saved(offset, before))
+        }
+
+        val comet = rig.store.addRocket("Comet").id
+        rig.store.moveBoard(BOARD, comet)
+        for (before in MagCalSubType.entries + null) {
+            assertEquals(rig.rocket, saved(3, before)?.rocketId, "still the one made there, after $before")
+        }
+        val without = MagCalSubType.entries - setOf(MagCalSubType.REVIEW, MagCalSubType.VERIFYING) + null
+        for ((n, before) in without.withIndex()) {
+            assertEquals(had.copy(offsetX = 10 + n), saved(10 + n, before), "another one, after $before")
+        }
+        assertEquals(comet, saved(4, MagCalSubType.VERIFYING)?.rocketId)
+        assertEquals(comet, saved(4, MagCalSubType.APPLIED)?.rocketId, "and stays that rocket's")
+
+        rig.store.unassignBoard(BOARD)
+        assertEquals(had.copy(offsetX = 5), saved(5, MagCalSubType.VERIFYING), "made in no rocket")
+    }
+
     /** #1629: the flight computer has the new alignment by then, and the old bias must not go back under it. */
     @Test
     fun theHighGsNewBias_isSaved_whenTheLinkDropsRightAfterIt(): Unit = runTest {
@@ -1301,7 +1419,8 @@ class ActiveRocketSyncerTest {
         killed.edit {
             it.copy(pidKp = 0.3f, rollWaypoints = listOf(ProfileRollWaypoint(timeSeconds = 2f, angleDeg = 45f)))
         }
-        assertEquals(2, killed.sent(PID))
+        assertTrue(killed.store.changesUnsaved.value)
+        assertEquals(2, killed.sent(PID), "which holds nothing back")
         killed.disconnect()
         check(inTheWay.delete())
 
@@ -1365,6 +1484,40 @@ class ActiveRocketSyncerTest {
         rig.receive(reportOf(rig.store.settingsOf(comet)!!).first)
         assertEquals(SyncState.Synced, rig.state)
         assertEquals(comet, Rig(this).store.rocketOfBoard(BOARD)?.id)
+    }
+
+    /**
+     * A new rocket whose first settings can't be saved is gone when the app is
+     * closed.  A board put in it is sent none of them, and is then where it was.
+     */
+    @Test
+    fun aRocketThatIsNotSaved_sendsTheBoardNothing(): Unit = runTest {
+        val rig = Rig(this)
+        rig.edit { it.copy(pidKp = 0.2f) }
+        rig.connect()
+        rig.takesAll()
+        assertEquals(SyncState.Synced, rig.state)
+
+        val settings = directory.resolve("rocket_settings")
+        val aside = directory.resolve("aside")
+        check(settings.renameTo(aside) && settings.createNewFile())
+        val comet = rig.store.addRocket("Comet").id
+        rig.store.edit(comet) { it.copy(pidKp = 0.55f, pyro2Enabled = true) }
+        rig.store.moveBoard(BOARD, comet)
+        rig.hear(10_000)
+        assertEquals(SyncState.Failed(ActiveRocketSyncer.UNSAVED_TEXT), rig.state)
+        assertEquals(1, rig.sent(PID))
+        assertEquals(0, rig.sent(BleCommandId.PYRO_CONFIG))
+        check(settings.delete() && aside.renameTo(settings))
+
+        // The app is closed now, and opened again.
+        val after = Rig(this)
+        assertEquals(listOf("Atlas"), after.store.rockets.value.map { it.name })
+        assertEquals(after.rocket, after.store.rocketOfBoard(BOARD)?.id)
+        after.connect(main = MAIN.replace(""""kp":0.12""", """"kp":0.2"""))
+        assertEquals(SyncState.Synced, after.state)
+        assertEquals(0.2f, after.settings.pidKp)
+        assertEquals(0, after.sent(PID))
     }
 
     /** The board has what its rocket says, but not for long: the move is gone when the app is closed. */
@@ -1561,6 +1714,38 @@ class ActiveRocketSyncerTest {
     }
 
     // ── The link, from attach to detach ──────────────────────────────────
+
+    /**
+     * Until the board is matched to its rocket, its settings, its pyro channels
+     * and its servo test show nothing of the rocket's, but this.
+     */
+    @Test
+    fun whatIsSaid_untilTheBoardIsMatched(): Unit = runTest {
+        val rig = Rig(this)
+        fun says(state: SyncState) {
+            assertEquals(state, rig.state)
+            assertNull(rig.syncer.matchedRocketId.value)
+            assertNull(rig.syncer.matchedPyroRocketId.value)
+        }
+        rig.attach(rig.link)
+        says(SyncState.Reading)
+        rig.receive(IDENTITY, READY, MAIN, NOTHING_STORED)
+        says(SyncState.NeedsRocket())
+
+        rig.disconnect()
+        rig.store.moveBoard(BOARD, rig.rocket)
+        rig.attach(rig.link)
+        rig.receive(IDENTITY)
+        says(SyncState.Reading)
+        rig.receive(OFF, MAIN, OUT_COMPUTERS_COPY)
+        says(SyncState.WaitingForPower(emptySet()))
+        rig.receive(READY)
+        says(SyncState.Reading)
+        rig.receive(NOTHING_STORED)
+        assertEquals(SyncState.Synced, rig.state)
+        assertEquals(rig.rocket, rig.syncer.matchedRocketId.value)
+        assertEquals(rig.rocket, rig.syncer.matchedPyroRocketId.value)
+    }
 
     @Test
     fun theActiveRocket_isTheConnectedBoards_andNoneWhileThatIsInNone(): Unit = runTest {
@@ -1883,6 +2068,10 @@ class ActiveRocketSyncerTest {
         val two = setOf(ConfigGroup.PYRO, ConfigGroup.IMU_ORIENT)
         assertNull(SyncState.Idle.text)
         assertEquals("Reading this board's settings...", SyncState.Reading.text)
+        assertEquals(
+            "Not synced while Bench 2 is. Tap this board's rocket on the dashboard to sync it.",
+            SyncState.OtherBoard("Bench 2").text,
+        )
         assertEquals("Not in a rocket. Choose the rocket this board flies in", SyncState.NeedsRocket().text)
         assertEquals("Power on the rocket to check its settings.", SyncState.WaitingForPower(emptySet()).text)
         assertEquals("Power on the rocket to send: IMU mounting, Pyro.", SyncState.WaitingForPower(two).text)

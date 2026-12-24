@@ -110,9 +110,9 @@ class SendAllSettingsTest {
     }
 
     /**
-     * Of two boards connected directly the syncer is on one, and what it says
-     * is about that one: the other is still to be read.  (There was a state for
-     * no settings set at all; a rocket has settings from the start.)
+     * What the syncer says is about the board it is on: while it is on none,
+     * this one is still to be read.  (There was a state for no settings set at
+     * all; a rocket has settings from the start.)
      */
     @Test
     fun aBoardTheSyncerIsNotOn_hasNoSendAll() {

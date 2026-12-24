@@ -157,8 +157,9 @@ struct DeviceManagerView: View {
     private var devicesSection: some View {
         // Only the boards that have been set up (linked): a board the app
         // merely heard report its identity is not one of yours until its
-        // setup sheet is saved (docs/plans/rockets-and-devices.md).
-        let linked = store.devices.filter(\.provisioned)
+        // setup sheet is saved (docs/plans/rockets-and-devices.md). But any that
+        // is in a rocket: here it can be taken out again.
+        let linked = store.devices.filter { $0.provisioned || rockets.rocketOfBoard($0.unitID) != nil }
         return Section(header: Text("Devices"),
                        footer: Text("Connect to a board or base station and set it up to add it here.")) {
             if linked.isEmpty {
@@ -343,6 +344,15 @@ extension KnownDevice {
     }
 }
 
+extension BLEDevice {
+    /// A connected flight computer's name as My Devices shows it. Before it has
+    /// said which board it is, the one its link shows.
+    var boardName: String {
+        guard !unitID.isEmpty else { return displayName }
+        return fleet?.knownDevices.boardName(unitID) ?? BoardText.boardName(name: unitName, hardwareID: unitID)
+    }
+}
+
 extension KnownDeviceStore {
     /// A flight computer's name on every screen, also of one it has no record
     /// of, or a record that doesn't say what it is (one an older version of the
@@ -357,6 +367,25 @@ extension KnownDeviceStore {
     /// What a board is yet to be sent, of the settings it has.
     func waiting(_ unitID: String, rockets: RocketProfileStore) -> Set<ConfigGroup> {
         rockets.owed(to: unitID).intersection(ConfigGroup.applying(to: device(for: unitID)?.boardFamily))
+    }
+
+    /// The same in words, for the board's line on its own page and on its
+    /// rocket's. nil: nothing.
+    func waitingToSend(_ unitID: String, rockets: RocketProfileStore) -> String? {
+        let groups = waiting(unitID, rockets: rockets)
+        guard !groups.isEmpty, let settings = rockets.settings(of: rockets.rocketOfBoard(unitID)) else { return nil }
+        return BoardText.waitingToSend(groups, notSent: SettingsLimits.notSent(groups, settings))
+    }
+
+    /// What the boards of a rocket are yet to be sent, in lines
+    /// (`BoardText.boardsWaiting`), in the order of the rocket's page.
+    func boardsWaiting(in rocketId: UUID, rockets: RocketProfileStore) -> [String] {
+        guard let settings = rockets.settings(of: rocketId) else { return [] }
+        let owed = rockets.boards(in: rocketId).map {
+            BoardText.Owed(board: boardName($0), groups: waiting($0, rockets: rockets))
+        }
+        let groups = owed.reduce(into: Set<ConfigGroup>()) { $0.formUnion($1.groups) }
+        return BoardText.boardsWaiting(owed, notSent: SettingsLimits.notSent(groups, settings))
     }
 
     /// Forget a device, and take a board out of its rocket.
@@ -446,13 +475,17 @@ struct KnownDeviceDetailView: View {
             Text("Current Rocket")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                Text(BoardText.rocketCaption(rocket: current?.name))
-                if let last = rockets.rocket(rockets.lastRocket(of: unitID)) {
-                    Text(BoardText.lastIn(rocket: last.name))
+                let last = rockets.rocket(rockets.lastRocket(of: unitID))?.name
+                // It has no settings of its own to keep, nor any for a new
+                // rocket.
+                if current == nil, rockets.unassignReason(of: unitID) == .erased {
+                    Text(BoardText.erased(rocket: last))
+                } else {
+                    Text(BoardText.rocketCaption(rocket: current?.name))
+                    if let last { Text(BoardText.lastIn(rocket: last)) }
                 }
-                let waiting = store.waiting(unitID, rockets: rockets)
-                if !waiting.isEmpty {
-                    Text(BoardText.waitingToSend(waiting)).foregroundColor(.orange)
+                if let waiting = store.waitingToSend(unitID, rockets: rockets) {
+                    Text(waiting).foregroundColor(.orange)
                 }
             }
         }

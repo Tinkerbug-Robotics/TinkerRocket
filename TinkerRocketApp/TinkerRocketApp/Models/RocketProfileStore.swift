@@ -40,12 +40,16 @@ final class RocketProfileStore: ObservableObject {
     /// What is kept about each flight computer, by hardware ID: the only thing
     /// that says which rocket a board is in.
     @Published private(set) var boards: [String: BoardRecord] = [:]
-    /// The active rocket: the one of the board connected last. nil when there
-    /// is none, and while the attached board is in no rocket.
+    /// The active rocket: the one of the board whose settings are synced, or were
+    /// last. nil when there is none, and while the attached board is in no rocket.
     @Published private(set) var activeId: UUID?
     /// What is kept about the boards could not be written: opened again, the
     /// app would not know which rocket a board was put in, or what it is owed.
     @Published private(set) var boardsUnsaved = false
+    /// A rocket's settings, or its own file, could not be written: opened again,
+    /// the app would have it as it was before the last change, or not at all.
+    /// It is said (`BoardText.changesUnsaved`), and holds nothing back.
+    @Published private(set) var changesUnsaved = false
 
     /// Why a board became Unassigned, for the prompt. Until the app is closed.
     private var unassignReasons: [String: UnassignReason] = [:]
@@ -56,6 +60,9 @@ final class RocketProfileStore: ObservableObject {
     private var boardsToWrite = false
     private var unsavedSettings: Set<UUID> = []
     private var unsavedRockets: Set<UUID> = []
+    /// The records of an older build that were converted, until what they became
+    /// is written.
+    private var convertedRecords: [URL] = []
     private var cancellables: Set<AnyCancellable> = []
 
     private let rocketsDir: URL
@@ -120,7 +127,8 @@ final class RocketProfileStore: ObservableObject {
     func renameRocket(_ id: UUID, to newName: String) {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        updateRocket(id) { $0.name = name }
+        let deduped = dedupedRocketName(name, besides: id)
+        if deduped != rocket(id)?.name { updateRocket(id) { $0.name = deduped } }
     }
 
     /// Mutate a rocket, bump `updatedAt` and persist. Its settings carry a copy
@@ -170,6 +178,8 @@ final class RocketProfileStore: ObservableObject {
         if activeId == id || defaults.string(forKey: Self.activeIdKey) == id.uuidString {
             setActive(nil)
         }
+        // What waited for its files does no longer.
+        saveChanges()
     }
 
     /// A new rocket like `id`, "<name> copy": notes, recovery, settings and the
@@ -361,6 +371,32 @@ final class RocketProfileStore: ObservableObject {
         return true
     }
 
+    /// The calibration screen hears that a magnetometer calibration is applied;
+    /// `before` is what it had heard last. One that the user has just accepted
+    /// was made in the rocket the board is in. Otherwise the board was only
+    /// asked, and says which one it has: it is the saved one when the offset is
+    /// that one's, and else nobody knows which rocket it was made in.
+    func saveMagCal(applied status: MagCalStatus, after before: MagCalSubType?, for unitID: String) {
+        var cal = MagCalData(status: status, unitID: unitID)
+        if let saved = boards[unitID]?.magCal,
+           (saved.offsetX, saved.offsetY, saved.offsetZ) == (cal.offsetX, cal.offsetY, cal.offsetZ) {
+            cal.rocketId = saved.rocketId
+        } else if before == .review || before == .verifying {
+            cal.rocketId = rocketOfBoard(unitID)
+        }
+        saveMagCal(cal, for: unitID)
+    }
+
+    /// For the question before the board is put in `rocketId` (nil: a new
+    /// rocket): whether it has a magnetometer calibration that is not known to
+    /// be from there, and the name of the rocket it is from, while that exists.
+    func magCalElsewhere(_ unitID: String, than rocketId: UUID?) -> (isElsewhere: Bool, rocket: String?) {
+        guard let cal = boards[unitID]?.magCal, cal.rocketId == nil || cal.rocketId != rocketId else {
+            return (false, nil)
+        }
+        return (true, rocket(cal.rocketId)?.name)
+    }
+
     @discardableResult
     func saveSensorCal(_ cal: SensorCalData, for unitID: String) -> Bool {
         guard !unitID.isEmpty, cal.calibratedOnUnitID == unitID, Self.encoded(cal) != nil else { return false }
@@ -383,7 +419,7 @@ final class RocketProfileStore: ObservableObject {
     /// names the registry record, its unitID the board. nil when the rocket has
     /// never been on a direct Bluetooth link (no record, so no unitID) or that
     /// board is in no rocket — never the ACTIVE rocket's settings, which belong
-    /// to whichever board was connected last.
+    /// to the board that is synced, or was last.
     func profile(networkID: UInt8, rocketID: UInt8, name: String? = nil,
                  knownDevices: KnownDeviceStore, holding group: ConfigGroup? = nil) -> RocketProfile? {
         guard let rec = knownDevices.rocket(networkID: networkID, rocketID: rocketID, name: name)
@@ -461,19 +497,42 @@ final class RocketProfileStore: ObservableObject {
     /// any of the writes. The boards go before the settings, and no settings
     /// are written without them: the app then owes a board something it already
     /// has, which is harmless, while the other way round the board's next report
-    /// would undo the edit. A rocket goes after its settings, which it is never
-    /// without.
+    /// would undo the edit. Only a new rocket's first settings go before the
+    /// boards, and nothing is written without them: a board put in that rocket
+    /// is sent nothing then (`boardsUnsaved`). A rocket goes last, after its
+    /// settings, which it is never without. When all is written, the converted
+    /// records of an older build are put away.
     private func saveChanges() {
-        if boardsToWrite { boardsToWrite = !save(boards, to: boardsURL) }
-        if !boardsToWrite {
-            for settings in profiles where unsavedSettings.contains(settings.id) {
-                if save(settings, to: settingsURL(settings.id)) { unsavedSettings.remove(settings.id) }
+        if saveFirstSettings() {
+            if boardsToWrite { boardsToWrite = !save(boards, to: boardsURL) }
+            if !boardsToWrite {
+                for settings in profiles where unsavedSettings.contains(settings.id) {
+                    if save(settings, to: settingsURL(settings.id)) { unsavedSettings.remove(settings.id) }
+                }
+                for rocket in rockets where unsavedRockets.subtracting(unsavedSettings).contains(rocket.id) {
+                    if save(rocket, to: rocketURL(rocket.id)) { unsavedRockets.remove(rocket.id) }
+                }
+                if unsavedSettings.isEmpty && unsavedRockets.isEmpty { putConvertedRecordsAway() }
             }
         }
-        for rocket in rockets where unsavedRockets.subtracting(unsavedSettings).contains(rocket.id) {
-            if save(rocket, to: rocketURL(rocket.id)) { unsavedRockets.remove(rocket.id) }
+        publishUnsaved()
+    }
+
+    /// The settings of the rockets that have no settings file yet. False: one
+    /// could not be written.
+    private func saveFirstSettings() -> Bool {
+        for settings in profiles where unsavedSettings.contains(settings.id)
+            && !FileManager.default.fileExists(atPath: settingsURL(settings.id).path) {
+            guard save(settings, to: settingsURL(settings.id)) else { return false }
+            unsavedSettings.remove(settings.id)
         }
+        return true
+    }
+
+    private func publishUnsaved() {
         if boardsUnsaved != boardsToWrite { boardsUnsaved = boardsToWrite }
+        let changes = !unsavedSettings.isEmpty || !unsavedRockets.isEmpty
+        if changesUnsaved != changes { changesUnsaved = changes }
     }
 
     /// Try once more what could not be written: there may be room again.
@@ -489,11 +548,13 @@ final class RocketProfileStore: ObservableObject {
         profiles.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    /// Make `name` unique among the rockets by appending " 2", " 3", …
-    private func dedupedRocketName(_ name: String) -> String {
+    /// Make `name` unique among the rockets by appending " 2", " 3", …: it is
+    /// all that tells them apart where one is picked. `besides`: the one that is
+    /// renamed, whose own name does not count.
+    private func dedupedRocketName(_ name: String, besides id: UUID? = nil) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = trimmed.isEmpty ? "Rocket" : trimmed
-        let existing = Set(rockets.map { $0.name })
+        let existing = Set(rockets.filter { $0.id != id }.map(\.name))
         guard existing.contains(base) else { return base }
         var n = 2
         while existing.contains("\(base) \(n)") { n += 1 }
@@ -528,7 +589,12 @@ final class RocketProfileStore: ObservableObject {
             boards = records.compactMapValues(\.value)
         }
 
-        convertOlderBuild(&settings, boardFamily: boardFamily)
+        // Forget in My Devices left a board in its rocket until 2026-12-22, and
+        // still does in an older build that is run in between.
+        let recorded = KnownDeviceStore.storedUnitIDs(defaults: defaults)
+        let isForgotten = { (unitID: String) in recorded?.contains(unitID) == false }
+
+        convertOlderBuild(&settings, boardFamily: boardFamily, isForgotten: isForgotten)
 
         // The rocket's file has the say about its name and recovery. Settings
         // whose rocket is not there are left where they are.
@@ -539,19 +605,22 @@ final class RocketProfileStore: ObservableObject {
             return own
         })
 
-        // A board naming a rocket that is not there is in none, and one is owed
-        // only what its rocket owns: the app may have been stopped between the
-        // two writes of an edit.
-        let whole = boards.mapValues { record in
-            var record = record
-            if record.rocketId != nil, rocket(record.rocketId) == nil {
+        // A board naming a rocket that is not there is in none. Nor is one that
+        // was forgotten: no screen could take it out, and what the rocket's
+        // boards are yet to be sent would wait for it. One is owed only what its
+        // rocket owns: the app may have been stopped between the two writes of
+        // an edit.
+        var whole = boards
+        for (unitID, var record) in boards {
+            if let id = record.rocketId, rocket(id) == nil || isForgotten(unitID) {
                 record.rocketId = nil
-                record.lastRocketId = nil
+                record.lastRocketId = rocket(id)?.id
             }
             record.owed.formIntersection(record.rocketId.map(owned(by:)) ?? [])
-            return record
+            whole[unitID] = record
         }
         if whole != boards { replaceBoards(whole) }
+        saveChanges()
 
         restoreActive()
     }
@@ -560,12 +629,13 @@ final class RocketProfileStore: ObservableObject {
 
     /// Convert every rocket that has no settings file, once, from its old
     /// records, and make a record for every board they or the old board map
-    /// name. The new files are written before the old ones are moved away, and
-    /// if one cannot be written the old ones stay for the next start: a board
+    /// name. The new files are written before the old ones are moved away
+    /// (`saveChanges`), and until they are, the next start does it again: a board
     /// may have to be asked about then, but nothing is lost. The records of a
     /// rocket that is not there (its file cannot be read) stay for the day it
     /// is. Nothing to convert: nothing changes on disk.
-    private func convertOlderBuild(_ settings: inout [RocketProfile], boardFamily: (String) -> BoardFamily?) {
+    private func convertOlderBuild(_ settings: inout [RocketProfile], boardFamily: (String) -> BoardFamily?,
+                                   isForgotten: (String) -> Bool) {
         var legacy = Self.records(LegacySettings.self, in: legacyDir)
         if legacy.isEmpty && settings.isEmpty, let record = legacySettingsFromDefaults() {
             legacy = [record]
@@ -576,8 +646,22 @@ final class RocketProfileStore: ObservableObject {
             .compactMapValues(UUID.init(uuidString:))
         let boardsBefore = boards
 
+        // An older build that was run since has read the board as another
+        // rocket's, or put it there: its record of that is new, the ones
+        // converted before are no longer here. The board may hold that rocket's
+        // settings by now, so it is asked about.
+        for record in legacy.map(\.record) {
+            guard let unitID = record.unitID, let there = rocket(record.rocketId)?.id, map[unitID] == there,
+                  let now = boards[unitID]?.rocketId, now != there else { continue }
+            boards[unitID]?.rocketId = nil
+            boards[unitID]?.lastRocketId = there
+            boards[unitID]?.owed = []
+        }
+
         // The boards of the old map that have no record yet: in their rocket
-        // when it is converted now (below), else asked about.
+        // when it is converted now (below), else asked about. A forgotten one is
+        // not in it any more: its settings count last, so the rocket has them
+        // only where no board in use says otherwise.
         let unrecorded = map.filter { boards[$0.key] == nil }
         for (unitID, rocketId) in unrecorded {
             boards[unitID] = BoardRecord(lastRocketId: rocket(rocketId)?.id)
@@ -586,20 +670,22 @@ final class RocketProfileStore: ObservableObject {
             let converted = ConvertedRocket(
                 rocket: rocket,
                 records: legacy.map(\.record).filter { $0.rocketId == rocket.id },
-                boards: unrecorded.filter { $0.value == rocket.id }.map(\.key).sorted(),
+                boards: unrecorded.filter { $0.value == rocket.id && !isForgotten($0.key) }.map(\.key).sorted(),
                 family: boardFamily)
             for (unitID, owed) in converted.staying {
                 boards[unitID] = BoardRecord(rocketId: rocket.id, owed: owed)
             }
             for unitID in converted.leaving { unassignReasons[unitID] = .differed }
             settings.append(converted.settings)
-            if !save(converted.settings, to: settingsURL(rocket.id)) { unsavedSettings.insert(rocket.id) }
+            unsavedSettings.insert(rocket.id)
         }
 
-        // Each calibration goes to the board it was made on; the newest stays.
+        // Each calibration goes to the board it was made on, the magnetometer's
+        // with the rocket it was kept for; the newest stays.
         for record in legacy.map(\.record) {
             if let unitID = record.unitID, boards[unitID] == nil { boards[unitID] = BoardRecord() }
-            if let cal = record.magCal, !cal.calibratedOnUnitID.isEmpty {
+            if var cal = record.magCal, !cal.calibratedOnUnitID.isEmpty {
+                cal.rocketId = record.rocketId
                 let kept = boards[cal.calibratedOnUnitID, default: BoardRecord()].magCal
                 if kept.map({ $0.calibratedAt < cal.calibratedAt }) ?? true {
                     boards[cal.calibratedOnUnitID, default: BoardRecord()].magCal = cal
@@ -612,7 +698,7 @@ final class RocketProfileStore: ObservableObject {
                 }
             }
         }
-        if boards != boardsBefore { replaceBoards(boards) }
+        if boards != boardsBefore { boardsToWrite = true }
 
         // The active rocket is the old active settings' one.
         if defaults.string(forKey: Self.activeIdKey) == nil,
@@ -620,23 +706,22 @@ final class RocketProfileStore: ObservableObject {
            let rocketId = legacy.first(where: { $0.record.values.id.uuidString == old })?.record.rocketId {
             defaults.set(rocketId.uuidString, forKey: Self.activeIdKey)
         }
-        if unsavedSettings.isEmpty && !boardsUnsaved {
-            putAway(legacy.filter { rocket($0.record.rocketId) != nil }.map(\.url))
-        }
+        convertedRecords = legacy.filter { rocket($0.record.rocketId) != nil }.map(\.url)
     }
 
-    /// Move converted records where no build looks for them. An older build
-    /// run afterwards finds its rockets and no settings, so it reads each board
-    /// and sends nothing.
-    private func putAway(_ files: [URL]) {
-        guard !files.isEmpty else { return }
+    /// Move them where no build looks for them. An older build run afterwards
+    /// finds its rockets and no settings, so it reads each board and sends
+    /// nothing.
+    private func putConvertedRecordsAway() {
+        guard !convertedRecords.isEmpty else { return }
         let folder = legacyDir.appendingPathComponent(Self.convertedFolder, isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for file in files {
+        for file in convertedRecords {
             let target = folder.appendingPathComponent(file.lastPathComponent)
             try? FileManager.default.removeItem(at: target)
             try? FileManager.default.moveItem(at: file, to: target)
         }
+        convertedRecords = []
     }
 
     /// Once: every record from before rockets becomes a rocket with the same id
@@ -652,7 +737,7 @@ final class RocketProfileStore: ObservableObject {
             if rocket(p.id) == nil {
                 let r = Rocket(migrating: p)
                 rockets.append(r)
-                save(r, to: rocketURL(r.id))
+                if !save(r, to: rocketURL(r.id)) { unsavedRockets.insert(r.id) }
             }
             legacy[idx].record.rocketId = p.id
             if let unit = legacy[idx].record.unitID {

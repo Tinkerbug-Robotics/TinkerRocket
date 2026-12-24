@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
  * every guard still holds, re-checked at that instant:
  * - the command path is ready ([DeviceSession.pyroCommandPathReady]): on a
  *   base-station link, the followed rocket was heard live within 3 s and no
- *   second rocket shares its ID; on a direct link, the rocket is not sending a
+ *   second rocket shares its ID; on a direct link, the board is not sending a
  *   file and was heard within 3 s ([PyroPathBlock]), since a fire would wait
  *   there and go off later;
  * - on a base-station link, it still follows the rocket this test was opened

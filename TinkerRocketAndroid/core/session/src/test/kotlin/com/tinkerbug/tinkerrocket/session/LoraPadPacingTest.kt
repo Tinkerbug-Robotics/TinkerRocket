@@ -246,7 +246,7 @@ class LoraPadPacingTest {
         val heardAt = currentTime
         advanceTimeBy(30_000)
         runCurrent()
-        val subject = RocketRoster.build(listOf(fw.device(bs))).first { it.key?.rocketId == 1 }
+        val subject = RocketRoster.build(listOf(fw.device(bs)), known = emptyList()).first { it.key?.rocketId == 1 }
         assertEquals(RocketFreshness.Paced(currentTime - heardAt, 81200), subject.freshness(currentTime))
     }
 
@@ -257,7 +257,7 @@ class LoraPadPacingTest {
         runCurrent()
         advanceTimeBy(5_000)
         runCurrent()
-        val subject = RocketRoster.build(listOf(fw.device(bs))).first { it.key?.rocketId == 1 }
+        val subject = RocketRoster.build(listOf(fw.device(bs)), known = emptyList()).first { it.key?.rocketId == 1 }
         assertIs<RocketFreshness.Stale>(subject.freshness(currentTime), "a flight dropout must show after 3 s")
     }
 

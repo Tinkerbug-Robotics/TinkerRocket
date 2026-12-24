@@ -298,6 +298,71 @@ final class SettingsSyncTests: XCTestCase {
         XCTAssertEqual(rig.owed, [])
     }
 
+    /// With a 0 in one of its limits a channel is refused. The way out may be to
+    /// switch it off: the board takes that, and reports what it goes by for the
+    /// 0. The 0 stays as typed, so the channel switched on is refused again.
+    func testAChannelThatIsOffWithALimitOfZeroIsConfirmed() {
+        let zeros: [(name: String, limits: [String: Any?], zero: (inout RocketProfile) -> Void)] = [
+            ("tilt since launch", ["p1te": 20], { $0.pyro1MaxTiltEverDeg = 0 }),
+            ("min height", ["p1h": 15.0], { $0.pyro1AscentMinHeightM = 0 }),
+            ("min climb", ["p1c": 15.0], { $0.pyro1AscentMinClimbMps = 0 }),
+            ("delay until", ["p1ut": 0], { $0.pyro1UntilOn = true; $0.pyro1UntilTiltDeg = 0 }),
+        ]
+        let refused = ActiveRocketSyncer.SyncState.failed(PyroTriggerRule.notSentText(channel: 1))
+        for (name, reported, zero) in zeros {
+            rig = BoardRig()
+            rocketWithStagingChannel(height: 15, delivered: true)
+            rig.connectAndReport(["config_pyro": staging()])
+            rig.report("config_pyro_lim")
+            XCTAssertEqual(state, .synced, name)
+            rig.edit { zero(&$0) }
+            XCTAssertEqual(state, refused, name)
+            XCTAssertEqual(rig.sent, [], name)
+
+            rig.edit { $0.pyro1Enabled = false }
+            XCTAssertEqual(rig.sent, [.pyro], name)
+            let typed = rig.settings!
+            rig.takeWrites()
+            rig.report("config_pyro", staging().merging(["p1e": false]) { $1 })
+            rig.report("config_pyro_lim", reported)
+            XCTAssertEqual(state, .synced, name)
+            XCTAssertEqual(rig.owed, [], name)
+            rig.pass(300)
+            XCTAssertEqual(rig.sent, [.pyro], name)
+            XCTAssertTrue(ConfigGroup.pyro.same(rig.settings, typed), "\(name): the 0 is still there")
+
+            rig.edit { $0.pyro1Enabled = true }
+            XCTAssertEqual(state, refused, name)
+            XCTAssertEqual(rig.sent, [.pyro], name)
+        }
+    }
+
+    /// On, the channel is refused with the 0, though the board has just
+    /// confirmed what a rocket goes by for it: it was never sent the 0.
+    func testAChannelThatIsOnWithALimitOfZeroIsRefused() {
+        let zeros: [(name: String, zero: (inout RocketProfile) -> Void)] = [
+            ("tilt since launch", { $0.pyro1MaxTiltEverDeg = 0 }),
+            ("min height", { $0.pyro1AscentMinHeightM = 0 }),
+            ("min climb", { $0.pyro1AscentMinClimbMps = 0 }),
+            ("delay until", { $0.pyro1UntilOn = true; $0.pyro1UntilTiltDeg = 0 }),
+        ]
+        for (name, zero) in zeros {
+            rig = BoardRig()
+            rocketWithStagingChannel(height: 15)
+            rig.edit { $0.pyro1MaxTiltEverDeg = 20 }
+            connect()
+            rig.report("config_pyro")
+            rig.answerAndTakeWrites()
+            reportTogether(("config_pyro", staging()), ("config_pyro_lim", ["p1te": 20]))
+            XCTAssertEqual(state, .synced, name)
+
+            rig.edit { zero(&$0) }
+            XCTAssertEqual(state, .failed(PyroTriggerRule.notSentText(channel: 1)), name)
+            XCTAssertEqual(rig.owed, [.pyro], name)
+            XCTAssertEqual(rig.sent, [.pyro], name)
+        }
+    }
+
     // MARK: - The report that confirms pyro
 
     /// Whatever digits were typed, the flight computer's rounded report of them
@@ -542,6 +607,43 @@ final class SettingsSyncTests: XCTestCase {
             XCTAssertEqual(rig.store.rocketOfBoard(unit), comet)
             XCTAssertEqual(rig.owed, [])
         }
+    }
+
+    /// A new rocket whose first settings can't be saved is gone once the app is
+    /// closed. A board put in it is sent none of them, and is where it was then.
+    func testABoardIsSentNothingOfARocketThatIsNotSaved() {
+        let atlas = rig.rocket(delivered: true) { $0.pidKp = 0.2 }
+        let reports: [String: [String: Any?]] = ["config": ["kp": 0.2]]
+        rig.connectAndReport(reports)
+        XCTAssertEqual(state, .synced)
+        rig.phoneIsFull(true, folder: "RocketSettings")
+        rig.rocket("Comet") { $0.pidKp = 0.55; $0.pyro2Enabled = true }
+        rig.pass(10)
+        XCTAssertEqual(rig.sent, [])
+        XCTAssertEqual(state, notSaved)
+        XCTAssertTrue(rig.store.changesUnsaved)
+
+        rig.openApp()
+        rig.phoneIsFull(false, folder: "RocketSettings")
+        XCTAssertEqual(rig.store.rockets.map(\.name), ["Atlas"])
+        rig.connectAndReport(reports)
+        XCTAssertEqual(state, .synced)
+        XCTAssertEqual(rig.store.rocketOfBoard(unit), atlas)
+        XCTAssertEqual(rig.settings?.pidKp, 0.2)
+    }
+
+    /// Only the settings can't be saved: that holds nothing back.
+    func testAnEditThatIsNotSavedIsSent() {
+        rig.rocket(delivered: true) { $0.pidKp = 0.2 }
+        rig.connectAndReport(["config": ["kp": 0.2]])
+        rig.phoneIsFull(true, folder: "RocketSettings")
+        rig.edit { $0.pidKp = 0.3 }
+        XCTAssertTrue(rig.store.changesUnsaved)
+        XCTAssertEqual(rig.sent, [.pid])
+        rig.takeWrites()
+        XCTAssertEqual(state, .synced)
+        XCTAssertTrue(rig.store.changesUnsaved)
+        rig.phoneIsFull(false, folder: "RocketSettings")
     }
 
     /// The board has what its rocket says, but the move is gone once the app is
@@ -904,6 +1006,38 @@ final class SettingsSyncTests: XCTestCase {
         XCTAssertEqual(rig.sent, [.pid])
     }
 
+    /// Until the board is matched, its settings screen, its pyro sheet and its
+    /// fin test show no settings, but this.
+    func testWhatIsSaidUntilTheBoardIsMatched() {
+        func says(_ text: String, line: UInt = #line) {
+            XCTAssertFalse(rig.syncer.isMatched(rig.device), line: line)
+            XCTAssertFalse(rig.syncer.isPyroMatched(rig.device), line: line)
+            XCTAssertEqual(rig.syncer.waitingText(for: rig.device), text, line: line)
+        }
+        let reading = "Reading this board's settings..."
+        let id = rig.store.addRocket(name: "Atlas").id
+        rig.connect()
+        says(reading)
+        rig.identify()
+        rig.power(.on)
+        rig.reportAll()
+        says("Not in a rocket. Choose the rocket this board flies in")
+
+        rig.disconnect()
+        rig.store.moveBoard(rig.unitID, to: id)
+        rig.connect()
+        rig.identify()
+        says(reading)
+        rig.power(.off)
+        rig.report("config")
+        says("Power on the rocket to check its settings.")
+        rig.power(.on)
+        says(reading)
+        rig.reportAll()
+        XCTAssertTrue(rig.syncer.isMatched(rig.device))
+        XCTAssertTrue(rig.syncer.isPyroMatched(rig.device))
+    }
+
     /// Time in which the board only repeats what it last heard of its flight
     /// computer does not count. What was heard before it does.
     func testOldDataPausesTheWait() {
@@ -1057,6 +1191,7 @@ final class SettingsSyncTests: XCTestCase {
         XCTAssertEqual(rig.syncer.magCalAdvisory, .none)
         XCTAssertEqual(rig.syncer.sensorCalAdvisory, .none)
         XCTAssertEqual(rig.store.calibrations(of: unit).mag?.offsetX, 7)
+        XCTAssertNil(rig.store.calibrations(of: unit).mag?.rocketId, "nobody knows where it was made")
         XCTAssertEqual(rig.store.calibrations(of: unit).sensor?.gyroX, 8)
         XCTAssertEqual(pushed, [[], []])
         answer(mag: .applied, sensor: true)
@@ -1171,8 +1306,9 @@ final class SettingsSyncTests: XCTestCase {
         XCTAssertFalse(rig.syncer.isAttached(other))
         XCTAssertFalse(rig.syncer.isMatched(other))
         XCTAssertFalse(rig.syncer.canTakeSettings(other))
-        XCTAssertEqual(rig.syncer.state(of: other), .reading)
-        XCTAssertEqual(rig.syncer.waitingText(for: other), "Reading this board's settings...")
+        XCTAssertEqual(rig.syncer.state(of: other), .otherBoard("Board A"))
+        XCTAssertEqual(rig.syncer.waitingText(for: other),
+                       "Not synced while Board A is. Tap this board's rocket on the dashboard to sync it.")
         XCTAssertEqual(rig.settings.pidKp, 0.12)
 
         rig.edit { $0.imuRateHz = 960 }
@@ -1190,7 +1326,7 @@ final class SettingsSyncTests: XCTestCase {
         XCTAssertEqual(sentToOther, [.imuRate])
         XCTAssertEqual(rig.settings.pidKp, 0.9, "changed on that board since")
         XCTAssertFalse(rig.syncer.isMatched(rig.device))
-        XCTAssertEqual(rig.syncer.state(of: rig.device), .reading)
+        XCTAssertEqual(rig.syncer.state(of: rig.device), .otherBoard("Board A"))
         XCTAssertEqual(rig.owed, [.pid], "and so owed to this one")
 
         // Back to the first, on the link it still has.
@@ -1206,12 +1342,42 @@ final class SettingsSyncTests: XCTestCase {
         XCTAssertFalse(rig.syncer.canTakeSettings(rig.device))
     }
 
-    // MARK: - What it says
+    /// The one that is not synced names the one that is, as My Devices has it:
+    /// a new name waits there until the board has taken it.
+    func testABoardThatIsNotSyncedNamesTheOneThatIs() {
+        let fleet = BLEFleet(knownDevices: KnownDeviceStore(defaults: rig.defaults))
+        func connected(_ name: String) -> BLEDevice {
+            let link = UUID(), device = FirmwareUpdateLiveDeviceTests.LinkedDevice(link, name: name)
+            fleet.linkDidConnect(device, link: link, name: name)
+            return device
+        }
+        let synced = connected("TR-R-Ab12"), other = connected("TR-R-Other")
+        XCTAssertEqual(rig.syncer.state(of: other), .reading, "none is synced")
+        rig.syncer.attach(device: synced, store: rig.store)
+        XCTAssertEqual(rig.syncer.state(of: other), .otherBoard("TR-R-Ab12"), "it has not said which board it is")
+        synced.receive(report: "config_identity", ["uid": "BOARD0001", "un": "Bench 2"])
+        XCTAssertEqual(rig.syncer.state(of: other), .otherBoard("Bench 2"))
+        XCTAssertEqual(rig.syncer.state(of: other, in: UUID()), .otherBoard("Bench 2"), "on a checklist, too")
+        fleet.knownDevices.setName("Bench 3", for: "BOARD0001", pusher: nil)
+        XCTAssertEqual(rig.syncer.state(of: other), .otherBoard("Bench 3"))
+        XCTAssertEqual(rig.syncer.state(of: synced), .reading)
+
+        let station = connected("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "dt": "B"])
+        XCTAssertEqual(rig.syncer.state(of: station), .idle)
+        other.isConnected = false
+        XCTAssertEqual(rig.syncer.state(of: other), .idle)
+        rig.syncer.detach()
+        XCTAssertEqual(rig.syncer.state(of: synced), .reading)
+        fleet.disconnectAll()
+    }
 
     func testTheTextOfEveryState() {
         let texts: [(ActiveRocketSyncer.SyncState, String?)] = [
             (.idle, nil),
             (.reading, "Reading this board's settings..."),
+            (.otherBoard("Bench 2"),
+             "Not synced while Bench 2 is. Tap this board's rocket on the dashboard to sync it."),
             (.needsRocket(nil), "Not in a rocket. Choose the rocket this board flies in"),
             (.needsRocket(.erased), "Not in a rocket. Choose the rocket this board flies in"),
             (.needsRocket(.differed), "Not in a rocket. Choose the rocket this board flies in"),
@@ -1226,6 +1392,10 @@ final class SettingsSyncTests: XCTestCase {
             (.failed("The reason."), "The reason."),
         ]
         for (state, text) in texts { XCTAssertEqual(state.text, text) }
+        // What a board that is not synced has is not known either.
+        let reading = SyncStatusRow(state: .reading).look, other = SyncStatusRow(state: .otherBoard("Bench 2")).look
+        XCTAssertEqual(other.color, reading.color)
+        XCTAssertEqual(other.icon, reading.icon)
     }
 
     func testTheReasonsAndTheLinesBesideTheState() {

@@ -122,7 +122,7 @@ final class RocketPickerTests: XCTestCase {
         // Its battery is pulled while the question is up, which can't change its
         // words: it closes, and the next one says it.
         setup.device.receive(BoardPower.off.rawValue)
-        await settle(1)
+        await settle(0.5)
         XCTAssertNil(root.presentedViewController)
         XCTAssertEqual(setup.store.rocketOfBoard("BOARD1"), setup.atlas.id)
         try await root.tap("Borealis")
@@ -263,7 +263,7 @@ final class RocketPickerTests: XCTestCase {
         (view as? UICollectionView).map { [$0] } ?? view.subviews.flatMap(collectionViews)
     }
 
-    private func settle(_ seconds: TimeInterval = 0.5) async {
+    private func settle(_ seconds: TimeInterval = 0.25) async {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 }

@@ -5,11 +5,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
+import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
@@ -17,16 +20,38 @@ import java.util.UUID
 
 /**
  * The sync state of the board on [session].  Of two flight computers connected
- * directly the syncer reads and sends one; the other is still to be read.
+ * directly the syncer reads and sends one; the other's state says which, by its
+ * name in My Devices ([known]).
  */
 @Composable
-internal fun rememberSyncState(syncer: ActiveRocketSyncer, session: DeviceSession): SyncState {
-    val attachedTo by syncer.attachedTo.collectAsState()
+internal fun rememberSyncState(
+    syncer: ActiveRocketSyncer,
+    session: DeviceSession,
+    known: KnownDeviceStore?,
+): SyncState {
+    val synced = syncer.attachedTo.collectAsState().value
     val state by syncer.syncState.collectAsState()
+    val connected by session.isConnected.collectAsState()
     return when {
-        attachedTo === session -> state
+        synced === session -> state
         session.isBaseStation -> SyncState.Idle
-        else -> SyncState.Reading
+        synced == null || synced.isBaseStation || !connected -> SyncState.Reading
+        else -> SyncState.OtherBoard(rememberBoardName(synced, known))
+    }
+}
+
+/**
+ * The name of the flight computer on [session], as My Devices ([known]) shows
+ * it.  Before it has said which board it is, the one its link shows.
+ */
+@Composable
+private fun rememberBoardName(session: DeviceSession, known: KnownDeviceStore?): String = key(session) {
+    val identity by session.identity.collectAsState()
+    val devices = known?.devices?.collectAsState()?.value
+    when {
+        identity.unitId.isEmpty() -> session.displayName
+        devices != null -> boardName(identity.unitId, devices)
+        else -> BoardText.boardName(identity.unitName, identity.unitId)
     }
 }
 
@@ -37,10 +62,15 @@ internal fun rememberSyncState(syncer: ActiveRocketSyncer, session: DeviceSessio
  * ([ActiveRocketSyncer.shownRocketId], read before the state).
  */
 @Composable
-internal fun rememberSyncState(syncer: ActiveRocketSyncer, session: DeviceSession, rocketId: UUID): SyncState {
+internal fun rememberSyncState(
+    syncer: ActiveRocketSyncer,
+    session: DeviceSession,
+    rocketId: UUID,
+    known: KnownDeviceStore?,
+): SyncState {
     val shownRocketId by syncer.shownRocketId.collectAsState()
     val attachedTo by syncer.attachedTo.collectAsState()
-    val state = rememberSyncState(syncer, session)
+    val state = rememberSyncState(syncer, session, known)
     val isOfAnother = attachedTo === session && !session.isBaseStation && shownRocketId != rocketId
     return if (isOfAnother) SyncState.Reading else state
 }
@@ -106,7 +136,7 @@ internal fun SyncStateLine(state: SyncState) {
         text,
         style = MaterialTheme.typography.bodySmall,
         color = when (state) {
-            SyncState.Idle, SyncState.Reading, is SyncState.NeedsRocket,
+            SyncState.Idle, SyncState.Reading, is SyncState.OtherBoard, is SyncState.NeedsRocket,
             is SyncState.WaitingInFlight, is SyncState.WaitingForDownload -> tr.statusWarn
             is SyncState.WaitingForPower -> if (state.groups.isEmpty()) quiet else tr.statusWarn
             is SyncState.Sending, SyncState.ConfirmingPyro -> quiet

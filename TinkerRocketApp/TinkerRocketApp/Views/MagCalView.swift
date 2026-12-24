@@ -94,6 +94,7 @@ struct MagCalView: View {
         .navigationTitle("Mag Calibration")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: device.magCalStatus) { newStatus in
+            let before = lastSeenSubType
             // Mark that a real run happened this session the moment we see
             // a live cal frame, so a later APPLIED shows the Saved banner
             // (not the intro).  A bare APPLIED on entry never sets this.
@@ -117,7 +118,7 @@ struct MagCalView: View {
             // (#132) save a freshly-accepted cal for this board, so the syncer
             // can re-apply it on connect.
             guard let s = newStatus, s.subType == .applied, !device.unitID.isEmpty else { return }
-            store.saveMagCal(MagCalData(status: s, unitID: device.unitID), for: device.unitID)
+            store.saveMagCal(applied: s, after: before, for: device.unitID)
         }
         .onDisappear {
             // #1037: the uncontrolled exits — a swipe-down on the hosting

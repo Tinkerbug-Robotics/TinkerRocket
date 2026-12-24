@@ -111,7 +111,7 @@ final class SettingsNavigationTests: XCTestCase {
             .environmentObject(fleet)
             .environmentObject(store)
             .environmentObject(ActiveRocketSyncer()))
-        // Active Rocket, Network (after the region, hidden here with no "lrg"
+        // Current Rocket, Network (after the region, hidden here with no "lrg"
         // readback), Link Mode, Transmit Slots, LoRa Frequency, LoRa TX Power,
         // then Firmware: Version, "Update firmware…", App build.
         try await open(row: IndexPath(item: 1, section: 6), expecting: "Firmware update", in: root)

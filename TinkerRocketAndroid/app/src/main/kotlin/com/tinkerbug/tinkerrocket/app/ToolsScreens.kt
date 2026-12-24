@@ -52,6 +52,7 @@ import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.FrequencyScanSample
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LoraApplyRefusal
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.StartRefusal
@@ -87,6 +88,8 @@ fun ServoTestScreen(
     syncer: ActiveRocketSyncer,
     store: RocketProfileStore,
     onBack: () -> Unit,
+    /** My Devices, for the name of the board that is synced instead of this one. */
+    knownDevices: KnownDeviceStore? = null,
 ) {
     val profiles by store.profiles.collectAsState()
     val rocketId = rememberMatchedRocketId(syncer, session)
@@ -129,7 +132,7 @@ fun ServoTestScreen(
         }
         val reason = hold
         if (settings == null) {
-            SyncStateLine(rememberSyncState(syncer, session))
+            SyncStateLine(rememberSyncState(syncer, session, knownDevices))
         } else if (reason != null) {
             Text(
                 reason,

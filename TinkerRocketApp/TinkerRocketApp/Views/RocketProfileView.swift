@@ -443,9 +443,9 @@ struct SyncStatusRow: View {
         }
     }
 
-    private var look: (icon: String, color: Color) {
+    var look: (icon: String, color: Color) {
         switch state {
-        case .idle, .reading:
+        case .idle, .reading, .otherBoard:
             return ("arrow.down.circle", .orange)
         case .needsRocket:
             return ("questionmark.circle", .orange)

@@ -254,7 +254,7 @@ final class AntennaOffsetDraftTests: XCTestCase {
         window?.rootViewController = UIViewController()
     }
 
-    private func settle(_ seconds: TimeInterval = 0.5) async {
+    private func settle(_ seconds: TimeInterval = 0.25) async {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 
@@ -306,10 +306,10 @@ final class AntennaOffsetDraftTests: XCTestCase {
     /// turn "-25" into "0-25" and refuse it, which hides the seed.
     private func enter(_ text: String, in field: UITextField) async {
         field.becomeFirstResponder()
-        await settle(0.3)
+        await settle(0.15)
         field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
         field.insertText(text)
-        await settle(0.3)
+        await settle(0.15)
     }
 
     private func views<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {
