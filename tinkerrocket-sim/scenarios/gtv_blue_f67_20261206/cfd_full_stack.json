@@ -1,0 +1,304 @@
+{
+  "source": "OpenFOAM 2412 simpleFoam, k-omega SST, 95 m/s along the body axis (zero angle of attack), 1.225 kg/m^3; whole vehicle with camera pod, +X tab at 0 and +10 deg; ~/cfd/67mm-fullstack/cases_resume on the CFD machine",
+  "built_by": "scripts/build_gtv_blue_cfd_summary.py",
+  "cases": {
+    "0deg": "V95_full_0deg_fresh",
+    "10deg": "V95_full_10deg"
+  },
+  "geometry_cfd": {
+    "nose_tip_z_m": 0.0194,
+    "tail_end_z_m": 1.1659,
+    "fin_z_m": [
+      1.0488,
+      1.143
+    ],
+    "tab_z_m": [
+      1.0956,
+      1.143
+    ],
+    "tab_radius_m": [
+      0.0587,
+      0.1147
+    ],
+    "body_radius_m": 0.0337,
+    "camera_pod": "z 0.30-0.40 m, 16 mm proud, azimuth 45 deg",
+    "rail_buttons": "z 0.56-0.60 m and 0.72-0.76 m, azimuth 135 deg"
+  },
+  "averages": {
+    "0deg": {
+      "all": {
+        "iterations": [
+          200,
+          290
+        ],
+        "samples": 10,
+        "F_N": [
+          0.185206,
+          0.118732,
+          11.6061
+        ],
+        "F_sd_N": [
+          0.110313,
+          0.0700535,
+          0.0938817
+        ],
+        "F_drift_N": [
+          0.152674,
+          -0.104264,
+          0.152626
+        ],
+        "M_Nm": [
+          -0.157023,
+          0.285886,
+          -0.422551
+        ],
+        "M_sd_Nm": [
+          0.0789239,
+          0.126123,
+          0.0116056
+        ],
+        "M_drift_Nm": [
+          0.118918,
+          0.175012,
+          -0.0200732
+        ],
+        "F_pressure_N": [
+          0.173475,
+          0.122558,
+          7.00944
+        ],
+        "F_viscous_N": [
+          0.0117313,
+          -0.00382593,
+          4.59664
+        ]
+      },
+      "tab": {
+        "iterations": [
+          197,
+          296
+        ],
+        "samples": 100,
+        "F_N": [
+          0.0200589,
+          -0.187856,
+          -0.170215
+        ],
+        "F_sd_N": [
+          0.000357767,
+          0.00972406,
+          0.00375078
+        ],
+        "F_drift_N": [
+          -0.000596423,
+          -0.0168845,
+          -0.00600704
+        ],
+        "M_Nm": [
+          0.210559,
+          0.0370191,
+          -0.0155728
+        ],
+        "M_sd_Nm": [
+          0.0108985,
+          0.000118003,
+          0.000720658
+        ],
+        "M_drift_Nm": [
+          0.0189185,
+          -0.00020803,
+          -0.00125625
+        ],
+        "F_pressure_N": [
+          0.0260426,
+          -0.187998,
+          -0.226737
+        ],
+        "F_viscous_N": [
+          -0.00598368,
+          0.000142372,
+          0.0565223
+        ]
+      }
+    },
+    "10deg": {
+      "all": {
+        "iterations": [
+          600,
+          690
+        ],
+        "samples": 10,
+        "F_N": [
+          0.0997898,
+          -9.79128,
+          12.6329
+        ],
+        "F_sd_N": [
+          0.0502408,
+          0.476319,
+          0.02961
+        ],
+        "F_drift_N": [
+          -0.0911216,
+          0.845948,
+          -0.00605242
+        ],
+        "M_Nm": [
+          10.6589,
+          0.127501,
+          -1.02222
+        ],
+        "M_sd_Nm": [
+          0.518574,
+          0.0526433,
+          0.0194681
+        ],
+        "M_drift_Nm": [
+          -0.922027,
+          -0.0945355,
+          0.0330632
+        ],
+        "F_pressure_N": [
+          0.0783674,
+          -9.79327,
+          7.99902
+        ],
+        "F_viscous_N": [
+          0.0214224,
+          0.00199456,
+          4.63392
+        ]
+      },
+      "tab": {
+        "iterations": [
+          596,
+          695
+        ],
+        "samples": 100,
+        "F_N": [
+          -0.004929,
+          -3.317,
+          0.765936
+        ],
+        "F_sd_N": [
+          0.0109822,
+          0.140082,
+          0.028531
+        ],
+        "F_drift_N": [
+          -0.0153286,
+          0.232507,
+          -0.00443941
+        ],
+        "M_Nm": [
+          3.69124,
+          -0.0728026,
+          -0.292198
+        ],
+        "M_sd_Nm": [
+          0.155479,
+          0.0137495,
+          0.0105563
+        ],
+        "M_drift_Nm": [
+          -0.257188,
+          -0.0170665,
+          0.0167685
+        ],
+        "F_pressure_N": [
+          -0.00189131,
+          -3.31933,
+          0.719974
+        ],
+        "F_viscous_N": [
+          -0.00303768,
+          0.00232214,
+          0.0459623
+        ]
+      }
+    }
+  },
+  "reference": {
+    "velocity_mps": 95.0,
+    "rho_kg_m3": 1.225,
+    "area_m2": 0.00350484,
+    "qS_N": 19.3741,
+    "profile_cg_from_nose_m": 0.5515,
+    "profile_tab_le_from_nose_m": 0.778546
+  },
+  "whole_vehicle_per_tab": {
+    "delta_F_N": [
+      -0.0854161,
+      -9.91001,
+      1.02685
+    ],
+    "delta_M_Nm": [
+      10.8159,
+      -0.158385,
+      -0.599672
+    ],
+    "force_N_per_deg": 0.991001,
+    "cp_z_cfd_m": 1.09142,
+    "cp_radius_m": 0.0605118,
+    "cp_from_nose_m": 1.07202,
+    "roll_moment_Nm_per_deg": 0.0599672,
+    "axial_force_added_N": 1.02685,
+    "profile_station_m": 0.774361,
+    "profile_arm_m": 0.222861,
+    "profile_moment_Nm_per_deg": 0.220856
+  },
+  "tab_surface_only": {
+    "delta_F_N": [
+      -0.0249879,
+      -3.12915,
+      0.936151
+    ],
+    "delta_M_Nm": [
+      3.48068,
+      -0.109822,
+      -0.276625
+    ],
+    "force_N_per_deg": 0.312915,
+    "cp_z_cfd_m": 1.11234,
+    "cp_radius_m": 0.0884026,
+    "cp_from_nose_m": 1.09294,
+    "roll_moment_Nm_per_deg": 0.0276625,
+    "axial_force_added_N": 0.936151,
+    "profile_station_m": 0.795289,
+    "profile_arm_m": 0.243789,
+    "profile_moment_Nm_per_deg": 0.0762851
+  },
+  "whole_over_tab_only_force": 3.167,
+  "axial": {
+    "CA_zero_deflection": 0.599051,
+    "CA_pressure": 0.361794,
+    "CA_viscous": 0.237257,
+    "CA_added_one_tab_10deg": 0.0530014,
+    "tab_drag_per_deg2": 0.000530014
+  },
+  "zero_deflection_asymmetry": {
+    "side_force_N": [
+      0.185206,
+      0.118732
+    ],
+    "moment_Nm": [
+      -0.157023,
+      0.285886,
+      -0.422551
+    ]
+  },
+  "sim": {
+    "V_ref_mps": 95.0,
+    "Kf_N_per_deg": 0.991001,
+    "control_cp_from_nose_m": 1.07202,
+    "Kt_roll_Nm_per_deg": 0.239869,
+    "profile_Kt_Nm_per_deg": 0.220856,
+    "tab_drag_per_deg2": 0.000530014
+  },
+  "profile_linearized": {
+    "moment_arm_m": 0.222861,
+    "C3c_N_per_rad": 113.56,
+    "C1c_Nm_per_rad": 25.3082,
+    "C1z_Nm_per_rad": 13.7435
+  }
+}

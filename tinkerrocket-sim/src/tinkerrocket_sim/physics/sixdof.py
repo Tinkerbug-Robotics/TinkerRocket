@@ -5,8 +5,13 @@ State vector (13 elements):
 
 Coordinate frames:
     - Inertial: ENU (East-North-Up), origin at launch site
-    - Body: x=forward (along rocket axis toward nose), y=right, z=down
-      (FRD body frame, consistent with flight convention)
+    - Body: x=forward (along rocket axis toward nose), y=left, z=up (FLU).
+      The quaternion is body-to-ENU built from ZYX Euler angles, which makes
+      the body frame Forward-Left-Up: a nose-up rocket heading north has
+      body y = west and body z = south.  The flight computer's frame is FRD
+      (y, z negated); ``quat_enu_flu_to_ned_frd`` converts.  A few older
+      comments below still say "right"/"down" - read them as -y / -z of
+      this frame when the sign matters.
 
 Body axis convention:
     - Roll (wx): rotation about body x-axis (rocket longitudinal axis)
@@ -171,6 +176,18 @@ def quat_enu_flu_to_ned_frd(q: np.ndarray) -> np.ndarray:
     return np.array([ew, ex, ey, ez])
 
 
+def quat_ned_frd_to_enu_flu(q: np.ndarray) -> np.ndarray:
+    """Inverse of :func:`quat_enu_flu_to_ned_frd`: body-to-NED (FRD) quaternion,
+    e.g. a flight computer's logged attitude, to this module's body-to-ENU (FLU).
+    """
+    inv2 = 1.0 / np.sqrt(2.0)
+    ew, ex, ey, ez = q[0], q[1], q[2], q[3]
+    out = np.array([-(ew + ez), -(ex + ey), (ey - ex), (ez - ew)]) * inv2
+    if out[0] < 0:
+        out = -out
+    return out / np.linalg.norm(out)
+
+
 def euler_to_quat(roll: float, pitch: float, yaw: float) -> np.ndarray:
     """Euler angles to quaternion (3-2-1 ZYX convention)."""
     cr, sr = np.cos(roll/2), np.sin(roll/2)
@@ -220,14 +237,52 @@ class SixDOF:
             rocket_def: RocketDefinition with geometry, mass, motor, fin tabs.
         """
         self.rocket = rocket_def
+        # Launch rail (off by default).  See set_launch_rail().
+        self.rail_length = 0.0
+        self.rail_axis = np.array([0.0, 0.0, 1.0])
+
+    def set_launch_rail(self, length_m: float, launch_angle_deg: float = 85.0,
+                        heading_deg: float = 0.0, axis_enu: np.ndarray = None) -> None:
+        """Constrain the vehicle to a launch rail for its first ``length_m``.
+
+        While the distance travelled along the launch axis is below
+        ``length_m`` the attitude is held and only the along-rail component of
+        the acceleration acts (never negative, so the vehicle cannot slide
+        back down before thrust exceeds weight).  Without a rail the airframe
+        is free at zero airspeed, where any wind is a 90 deg angle of attack
+        and the vehicle turns into it far harder than a real rocket leaving a
+        rail at 10-15 m/s.  ``length_m`` is the guided travel (rail length
+        minus the distance from the rail base to the upper button), 0 = off.
+        """
+        self.rail_length = max(0.0, float(length_m))
+        elev = np.radians(launch_angle_deg)
+        head = np.radians(heading_deg)
+        self.rail_axis = np.array([np.cos(elev) * np.sin(head),
+                                   np.cos(elev) * np.cos(head),
+                                   np.sin(elev)])
+        if axis_enu is not None:
+            # Explicit rail direction (e.g. the nose axis of a logged pad
+            # attitude) instead of elevation/heading.
+            axis = np.asarray(axis_enu, dtype=float)
+            self.rail_axis = axis / np.linalg.norm(axis)
+
+    def on_rail(self, state: np.ndarray) -> bool:
+        """True while the vehicle is still guided by the launch rail."""
+        return (self.rail_length > 0.0
+                and float(np.dot(state[0:3], self.rail_axis)) < self.rail_length)
 
     def initial_state(self, launch_angle_deg: float = 85.0,
-                      heading_deg: float = 0.0) -> SimState:
+                      heading_deg: float = 0.0,
+                      roll_deg: float = 0.0) -> SimState:
         """Create initial state on the launch pad.
 
         Args:
             launch_angle_deg: Angle from horizontal (90=vertical).
             heading_deg: Heading direction (0=North).
+            roll_deg: Initial roll about the body x-axis (FLU, right-handed).
+                At 0 the body y-axis (left) points west and z (up) points
+                south for a heading-north launch, i.e. the flight computer's
+                FRD y is east and z is north.
 
         Returns:
             SimState at t=0.
@@ -250,7 +305,7 @@ class SixDOF:
         pitch = -elevation_rad
         yaw = np.pi/2 - heading_rad
 
-        q = euler_to_quat(0.0, pitch, yaw)
+        q = euler_to_quat(np.radians(roll_deg), pitch, yaw)
 
         return SimState(
             time=0.0,
@@ -302,6 +357,14 @@ class SixDOF:
         # 1. Thrust (along body x-axis)
         thrust = self.rocket.motor.thrust_at(t)
         forces_body[0] += thrust
+        # Thrust line offset from the CG (m, body y/z of this FLU frame), e.g.
+        # an off-axis mass such as an external camera pod: M = r x [T, 0, 0].
+        # Acts only while the motor burns, so it shows up as an attitude step
+        # at burnout.  Optional per-vehicle attribute; absent = on axis.
+        _toff = getattr(self.rocket, 'thrust_offset_m', None)
+        if _toff is not None and thrust > 0.0:
+            moments_body[1] += _toff[1] * thrust
+            moments_body[2] -= _toff[0] * thrust
 
         # 2. Gravity in body frame
         g_enu = np.array([0.0, 0.0, -self.G])
@@ -324,6 +387,8 @@ class SixDOF:
 
             # Cd from Barrowman component buildup (velocity and altitude dependent)
             Cd = compute_Cd(self.rocket, v_air_mag, alt)
+            # Optional per-vehicle axial-drag calibration (flight-fitted).
+            Cd *= getattr(self.rocket, 'Cd_scale', 1.0)
 
             # --- Angle of attack ---
             # Body frame: x=forward (nose), y=right, z=down (FRD)
@@ -349,7 +414,13 @@ class SixDOF:
             CNa = self.rocket.CNa_total
             if abs(alpha) > 1e-6 and CNa > 0:
                 sin_a = np.sin(alpha)
-                Cd_induced = CNa * sin_a * sin_a
+                # Optional per-vehicle factor on this term (default 1).  The
+                # normal force below already carries a CN*sin(alpha) component
+                # along the airspeed, so this term is extra axial force at
+                # angle of attack; a vehicle whose control-surface drag is
+                # modelled separately (tab_drag_per_deg2) can scale it down.
+                Cd_induced = (CNa * sin_a * sin_a
+                              * getattr(self.rocket, 'induced_drag_scale', 1.0))
                 Cd_total = Cd + Cd_induced
             else:
                 Cd_total = Cd
@@ -441,11 +512,31 @@ class SixDOF:
                 # previous model produced only the moments above.  The force
                 # acts on the body translation, changes alpha/beta at the next
                 # step and is the cross-coupling that raises pitch/yaw damping.
-                # Signs are the same as the moment command: +pitch -> +Fz
-                # (down, FRD), +yaw -> +Fy (right); the fin force sign is fitted
-                # by the system-ID scripts if a vehicle differs.
+                #
+                # The force has to be the one that makes the moment.  For a
+                # surface a distance L aft of the CG, r = [-L, 0, 0] and
+                # M = r x F gives
+                #     M_y = +L * F_z        M_z = -L * F_y
+                # in any right-handed body frame with x forward.  So with
+                # positive Kt and Kf (an aft surface, Kt = L * Kf) the pitch
+                # force has the sign of the pitch moment and the yaw force the
+                # OPPOSITE sign of the yaw moment.  Both terms used "+", which
+                # made the yaw pair act like a canard: its direct force pushed
+                # the vehicle the way the command wanted instead of the
+                # non-minimum-phase way a tail surface does, and yaw responded
+                # ~3x harder than pitch to the same command.  A forward
+                # (canard) surface is a negative Kf on both axes.
                 forces_body[2] += cf.Kf_pitch * V_ratio_sq * pitch_diff
-                forces_body[1] += cf.Kf_yaw * V_ratio_sq * yaw_diff
+                forces_body[1] -= cf.Kf_yaw * V_ratio_sq * yaw_diff
+
+                # Axial drag of the deflected control surfaces (optional,
+                # default 0): dCA = k * sum(deflection_deg^2), referenced to
+                # the vehicle's reference area.  A deflected surface's force
+                # is normal to the surface, so it leans aft by the deflection.
+                k_tab = getattr(self.rocket, 'tab_drag_per_deg2', 0.0)
+                if k_tab > 0.0:
+                    forces_body[0] -= (k_tab * (d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3)
+                                       * q_dyn * self.rocket.reference_area)
             elif abs(fin_tab_deflection_deg) > 0.001:
                 # --- Single fin tab mode (roll-only) ---
                 ft = self.rocket.fin_tabs
@@ -489,6 +580,13 @@ class SixDOF:
 
         # Quaternion kinematics
         q_dot = quat_derivative(q, omega)
+
+        # Launch rail: attitude held, translation along the rail only.
+        if self.rail_length > 0.0 and float(np.dot(pos, self.rail_axis)) < self.rail_length:
+            a_along = max(0.0, float(np.dot(a_enu, self.rail_axis)))
+            a_enu = a_along * self.rail_axis
+            omega_dot = np.zeros(3)
+            q_dot = np.zeros(4)
 
         return np.concatenate([vel, a_enu, q_dot, omega_dot])
 

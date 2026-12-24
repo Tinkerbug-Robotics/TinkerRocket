@@ -1,5 +1,12 @@
 # Full 6-DOF validation status (Dec 6 F67)
 
+> **Superseded (2026-12-24).**  The Dec 6 flight is now reproduced closed loop:
+> see [FLIGHT_MATCH.md](FLIGHT_MATCH.md).  Two entries in this log are wrong:
+> "Yaw-sign confirmation and flip" (the flip made the yaw loop positive
+> feedback; the profile's signs were already the flown ones) and "Wind
+> direction/magnitude" (the wind was from the east: the rocket leaned east by
+> weathercocking into it).  The log below is otherwise left as written.
+
 ## Baseline / direct map
 
 - Simulated with the active full-stack profile, F67W, Dec 6 settings, launch 85°,

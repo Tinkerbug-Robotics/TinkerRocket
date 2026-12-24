@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ..physics.sixdof import (SixDOF, SimState, quat_to_dcm, quat_to_euler,
-                               quat_normalize, quat_enu_flu_to_ned_frd)
+                               quat_normalize, quat_enu_flu_to_ned_frd,
+                               quat_ned_frd_to_enu_flu)
 from ..physics import atmosphere as atm
 from ..physics.qbar_schedule import (effective_accel_limit_mps2,
                                      qbar_accel_to_fin_scale)
@@ -67,6 +68,18 @@ class SimConfig:
     # Launch
     launch_angle_deg: float = 85.0
     heading_deg: float = 0.0
+    # Guided travel on the launch rail (m): attitude is held and only the
+    # along-rail acceleration acts until the vehicle has moved this far
+    # (SixDOF.set_launch_rail).  0 = no rail (legacy): the airframe is free at
+    # zero airspeed, which is only harmless in calm air.
+    rail_length_m: float = 0.0
+    # Pad attitude as a body-FRD -> NED quaternion (scalar first), e.g. the
+    # flight computer's logged attitude just before launch.  When set it
+    # replaces launch_angle_deg / heading_deg (the rail points along the nose)
+    # and fixes the roll orientation of the fins, and the EKF attitude is
+    # seeded from truth at init - standing in for the pad alignment a real
+    # flight computer does (the accel+heading init cannot see roll at ~90 deg).
+    initial_quat_ned_frd: Optional[tuple] = None
 
     # Control — flight-proven gains from Rolly Poly IV (2026-03-08)
     pid_kp: float = 0.04
@@ -149,6 +162,11 @@ class SimConfig:
     # Wind (constant ENU, m/s)
     wind_speed: float = 0.0             # m/s
     wind_direction_deg: float = 0.0     # direction wind comes FROM (0=North, 90=East)
+    # Steady wind that varies with height: rows of (altitude_agl_m, speed_mps,
+    # from_deg), altitude increasing.  The East/North components are
+    # interpolated linearly in altitude and held beyond the first/last row.
+    # When set it replaces wind_speed / wind_direction_deg.
+    wind_profile: Optional[list] = None
 
     # Dryden atmospheric turbulence (physics/dryden.py), added on top of the
     # steady wind above and independent of it — a gust may be flown with zero
@@ -332,6 +350,14 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
     sim = SixDOF(rocket_def)
     state_obj = sim.initial_state(config.launch_angle_deg, config.heading_deg)
     state = state_obj.to_array()
+    rail_axis = None
+    if config.initial_quat_ned_frd is not None:
+        state[6:10] = quat_ned_frd_to_enu_flu(
+            np.asarray(config.initial_quat_ned_frd, dtype=float))
+        rail_axis = quat_to_dcm(state[6:10])[:, 0]   # nose axis, ENU
+    if config.rail_length_m > 0.0:
+        sim.set_launch_rail(config.rail_length_m, config.launch_angle_deg,
+                            config.heading_deg, axis_enu=rail_axis)
 
     # Wind vector in ENU
     # wind_direction_deg is where wind comes FROM (meteorological convention)
@@ -343,6 +369,13 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
         wind_east = -config.wind_speed * math.sin(wind_from_rad)
         wind_north = -config.wind_speed * math.cos(wind_from_rad)
         wind_steady_enu = np.array([wind_east, wind_north, 0.0])
+    # Height-varying steady wind: E/N components tabulated against altitude.
+    wind_tab = None
+    if config.wind_profile:
+        _wp = np.asarray(config.wind_profile, dtype=float).reshape(-1, 3)
+        _wfrom = np.radians(_wp[:, 2])
+        wind_tab = (_wp[:, 0], -_wp[:, 1] * np.sin(_wfrom), -_wp[:, 1] * np.cos(_wfrom))
+        wind_steady_enu = np.array([wind_tab[1][0], wind_tab[2][0], 0.0])
     # With the gust off this is never rebound, so wind_enu keeps its None
     # sentinel and every downstream consumer behaves exactly as before.
     wind_enu = wind_steady_enu
@@ -573,6 +606,11 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
         # through it would make the gust at t=0 depend on pad_time, coupling
         # two knobs that are currently independent. reset()'s burn-in already
         # starts the filter stationary.
+        if wind_tab is not None:
+            wind_steady_enu = np.array([np.interp(alt, wind_tab[0], wind_tab[1]),
+                                        np.interp(alt, wind_tab[0], wind_tab[2]),
+                                        0.0])
+            wind_enu = wind_steady_enu
         if gust is not None and not in_pad_phase:
             gust_enu = gust.step(config.physics_dt, float(speed), float(alt))
             wind_enu = (gust_enu if wind_steady_enu is None
@@ -605,7 +643,14 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
             else:
                 # Use actual time: motor returns 0 thrust for t<0 (pad phase),
                 # so we get gravity-only derivatives before ignition.
-                deriv = sim.derivatives(state, t, fin_tab_actual, wind_enu)
+                # flight_stabilization_active / shadow_active still hold the
+                # previous tick's value here, i.e. which fin model the physics
+                # step has been integrating.  Without the per-fin deflections
+                # the accelerometer never saw the control-fin normal force.
+                deriv = sim.derivatives(
+                    state, t, fin_tab_actual, wind_enu,
+                    fin_deflections=(fin_actuals if (flight_stabilization_active
+                                                     or shadow_active) else None))
                 accel_enu = deriv[3:6]
 
             vel_imu = np.zeros(3) if in_pad_phase else vel
@@ -693,7 +738,12 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                     ay_frd = -imu_meas['acc_y']       # FLU→FRD: negate y
                     az_frd = -imu_meas['acc_z']       # FLU→FRD: negate z
                     g_mag = math.sqrt(ax_frd**2 + ay_frd**2 + az_frd**2)
-                    if g_mag > 0.1:
+                    if config.initial_quat_ned_frd is not None:
+                        # Rolled on the pad: take the attitude from truth (a
+                        # real FC aligns roll on the pad from its sensors).
+                        _q0 = quat_enu_flu_to_ned_frd(quat_normalize(q))
+                        ekf.set_quaternion(_q0[0], _q0[1], _q0[2], _q0[3])
+                    elif g_mag > 0.1:
                         # NED pitch = elevation from horizontal (positive = nose up).
                         # In FRD, specific force x-axis points along the body
                         # longitudinal axis.  On a nose-up pad ax_frd ≈ +g, so
@@ -922,11 +972,14 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                 guid_accel_to_fin_deg = None
                 guid_accel_limit_mps2 = None
                 if (config.flight_stabilization_use_launch_origin and ekf_initialized
-                        and flight_stabilization_origin_e is None):
+                        and flight_stabilization_origin_e is None and t >= 0.0):
                     # FC captures the EKF launch position and subtracts it
                     # from the position fed to station-keep (main.cpp
                     # guid_pos = imu_pos - flight_stabilization_origin). Capture
-                    # at the first control tick after EKF init, approximating launch.
+                    # at the first control tick at or after launch (t = 0) -
+                    # not at EKF init, which with a pad warm-up (pad_time) is
+                    # seconds earlier and leaves the pad-phase position wander
+                    # in the origin as a standing station-keep error.
                     _ep = ekf.get_position()
                     flight_stabilization_origin_e = ((_ep[1] - ref_lon_rad) * 6378137.0
                                          * math.cos(ref_lat_rad))
@@ -1423,6 +1476,9 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                 'true_vn': vel[1],
                 'true_ve': vel[0],
                 'true_vd': -vel[2],
+                'wind_e': 0.0 if wind_enu is None else float(wind_enu[0]),
+                'wind_n': 0.0 if wind_enu is None else float(wind_enu[1]),
+                'on_rail': bool(sim.on_rail(state)),
             }
 
             # Truth orientation in NED/FRD convention (for direct EKF comparison)

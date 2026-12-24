@@ -1,0 +1,171 @@
+{
+  "source": "Fusion assembly 'Full Stack' (shape, stations, radii of gyration; read 2026-12-24) with the OpenRocket component masses of 2026-12-07 and density estimates for the parts in the 0.60 m tube.  The vehicle was lost in the flight: nothing here was weighed or balanced.",
+  "built_by": "scripts/build_gtv_blue_asflown_airframe.py",
+  "geometry": {
+    "body_length_m": 1.1465,
+    "nose_length_m": 0.25,
+    "nose_shape": "parabolic",
+    "body_tube_m": [
+      0.3766,
+      0.9766
+    ],
+    "boat_tail": {
+      "position_from_nose_m": 1.04,
+      "length_m": 0.1065,
+      "aft_diameter_m": 0.042
+    },
+    "fin": {
+      "root_le_from_nose_m": 1.0255,
+      "root_chord_m": 0.0981,
+      "tip_chord_m": 0.0707,
+      "semi_span_m": 0.0963,
+      "sweep_m": 0.0274
+    },
+    "tab_le_from_nose_m": 1.0762,
+    "cfd_nose_tip_z_m": 0.0194
+  },
+  "components": [
+    {
+      "name": "nose cone",
+      "mass_kg": 0.05,
+      "cg_from_nose_m": 0.175,
+      "k2_transverse_m2": 0.004413,
+      "k2_axial_m2": 0.000676,
+      "basis": "OpenRocket component mass"
+    },
+    {
+      "name": "avionics section, printed",
+      "mass_kg": 0.172,
+      "cg_from_nose_m": 0.3472,
+      "k2_transverse_m2": 0.003778,
+      "k2_axial_m2": 0.000804,
+      "basis": "OpenRocket 'Top Coupler' 0.250 kg less battery and electronics"
+    },
+    {
+      "name": "battery, 600 mAh 2S",
+      "mass_kg": 0.038,
+      "cg_from_nose_m": 0.3454,
+      "k2_transverse_m2": 0.000249,
+      "k2_axial_m2": 4.8e-05,
+      "basis": "typical pack"
+    },
+    {
+      "name": "flight computer, GNSS, radio, camera",
+      "mass_kg": 0.04,
+      "cg_from_nose_m": 0.3066,
+      "k2_transverse_m2": 0.000729,
+      "k2_axial_m2": 0.000319,
+      "basis": "estimate"
+    },
+    {
+      "name": "body tube, 0.60 m",
+      "mass_kg": 0.16471,
+      "cg_from_nose_m": 0.6766,
+      "k2_transverse_m2": 0.030548,
+      "k2_axial_m2": 0.001096,
+      "basis": "CAD wall volume x 1.1 g/cm^3"
+    },
+    {
+      "name": "parachute piston and sleeve",
+      "mass_kg": 0.08316,
+      "cg_from_nose_m": 0.4768,
+      "k2_transverse_m2": 0.003011,
+      "k2_axial_m2": 0.00087,
+      "basis": "CAD volume x 0.6 g/cm^3 (printed)"
+    },
+    {
+      "name": "rail button holder and buttons",
+      "mass_kg": 0.04122,
+      "cg_from_nose_m": 0.6446,
+      "k2_transverse_m2": 0.002896,
+      "k2_axial_m2": 0.000918,
+      "basis": "CAD volume x printed density + OpenRocket buttons"
+    },
+    {
+      "name": "parachute and shock cord",
+      "mass_kg": 0.075,
+      "cg_from_nose_m": 0.7536,
+      "k2_transverse_m2": 0.0075,
+      "k2_axial_m2": 0.00045,
+      "basis": "18 in nylon parachute + OpenRocket cord, packed below the piston"
+    },
+    {
+      "name": "fin can body",
+      "mass_kg": 0.21325,
+      "cg_from_nose_m": 1.0558,
+      "k2_transverse_m2": 0.003334,
+      "k2_axial_m2": 0.003943,
+      "basis": "share by volume of the OpenRocket fin can + transition + fins"
+    },
+    {
+      "name": "fin can coupler",
+      "mass_kg": 0.04483,
+      "cg_from_nose_m": 0.9698,
+      "k2_transverse_m2": 0.000477,
+      "k2_axial_m2": 0.000675,
+      "basis": "share by volume of the OpenRocket fin can + transition + fins"
+    },
+    {
+      "name": "fin tabs",
+      "mass_kg": 0.04781,
+      "cg_from_nose_m": 1.0939,
+      "k2_transverse_m2": 0.004038,
+      "k2_axial_m2": 0.007829,
+      "basis": "share by volume of the OpenRocket fin can + transition + fins"
+    },
+    {
+      "name": "fin can small parts",
+      "mass_kg": 0.00812,
+      "cg_from_nose_m": 1.1114,
+      "k2_transverse_m2": 0.001795,
+      "k2_axial_m2": 0.001185,
+      "basis": "share by volume of the OpenRocket fin can + transition + fins"
+    },
+    {
+      "name": "tab servos (4)",
+      "mass_kg": 0.036,
+      "cg_from_nose_m": 1.0734,
+      "k2_transverse_m2": 0.001266,
+      "k2_axial_m2": 0.002437,
+      "basis": "estimate, 9 g each"
+    }
+  ],
+  "motor": {
+    "designation": "F67W",
+    "total_kg": 0.081,
+    "propellant_kg": 0.03,
+    "length_cm": 8.3,
+    "aft_z_cm": 2.08,
+    "radius_cm": 1.45,
+    "cg_from_nose_m": 1.0913
+  },
+  "mass": {
+    "launch": {
+      "total_mass_kg": 1.0951,
+      "cg_from_nose_m": 0.71686,
+      "I_transverse_kg_m2": 0.11479,
+      "I_roll_kg_m2": 0.00186
+    },
+    "burnout": {
+      "total_mass_kg": 1.0651,
+      "cg_from_nose_m": 0.70631,
+      "I_transverse_kg_m2": 0.11046,
+      "I_roll_kg_m2": 0.00186
+    }
+  },
+  "range": {
+    "note": "launch values for lighter and heavier ends: nose 0.050 or 0.105 kg (the 'Testbed B' file's value), printed fin can 0.30 to 0.40 kg",
+    "light_ends": {
+      "total_mass_kg": 1.0451,
+      "cg_from_nose_m": 0.7009,
+      "I_transverse_kg_m2": 0.1087,
+      "I_roll_kg_m2": 0.0017
+    },
+    "heavy_ends": {
+      "total_mass_kg": 1.2001,
+      "cg_from_nose_m": 0.7059,
+      "I_transverse_kg_m2": 0.1368,
+      "I_roll_kg_m2": 0.0021
+    }
+  }
+}

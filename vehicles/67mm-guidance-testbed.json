@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "67mm-guidance-testbed",
   "name": "67mm Guidance Testbed",
-  "revision": 1,
+  "revision": 2,
   "status": "draft",
-  "notes": "Generated from the provided 67mm Guidance Testbed.ork (4 full fins, 0.835 m). Mass/CG/inertia are taken from the loaded OpenRocket simulations for each motor; the component sum is ~35 g lower, consistent with fin fillet/subcomponent mass not parsed from the ORK. The F67W motor data was added from ThrustCurve. OpenRocket reference simulation: F67W apogee 147.6 m / 52.0 m/s vertical, versus the 2026-12-06 flight's 130.7 m / 47.7 m/s at ~7.8 deg pre-guidance tilt. CFD/CAD are recorded as optional sources and were not used in the computed coefficients. User clarified there are 4 fins and the trailing-edge tab on the back edge of the Fusion model is the actuated fin surface. The Fusion OGS display mesh has a separate tab body measured at 56.0 x 47.4 x 13.0 mm; it is modeled as tail.tab (4 tabs, fin_tab) under the stabilizing full fin tail. Tab placement is trailing-edge aligned pending the assembly transform. The provided 3-fin CFD is out of date for this 4-fin/tab geometry and is not applied; rerun CFD or identify from flight. Replace actuator/control/identification data after that. Control defaults and the 2026-12-06 flight record are curated; guidance tilt limits and any other unlogged app/NVS overrides remain marked unknown. Tab radial station corrected to the whole-can value (58.681 mm from body center) after the 2026-12-23 Fusion confirmation; the earlier 33.68 mm value was the single-fin local coordinate. Hinge axis confirmed spanwise at station 0.7820 m. Additional GTV 67 mm validation flights recorded from Flight Log.xlsx: 2026-05-09 (V5, recovered), 2026-06-23/24 (roll-only), 2026-06-25 (LoRa-only), 2026-06-26 (guidance test). Their roll fits are not identifiable; use as time-domain validation only. The 2026-07-05 67 mm Large Fin flight is included as the large-fin roll reference (roll-only, 0->90->0 angle profile, 175 m/55 m/s). Single-fin CFD at 95 m/s (0/\u00b110 deg, 1200-iteration averages) gives C3c 43.80 N/rad, C1c 10.40 Nm/rad and C1z 7.57 Nm/rad (4 tabs); the isolated-talk geometry estimate was 2.8x high. Tab radial station and hinge station were confirmed from the whole-can Fusion model. 2026-12-23 model retune: with new CFD tab coefficients, station-keep outer 0.8/1.5 -> 0.6/1.2 and qbar v_ref=35 improve the 67mm apogee model (125.2 -> 130.8 m); qbar v_ref=50/95 degrade it. Model-only, pending exact Dec 6 tilt/gain overrides; FC unchanged. 2026-12-23 corrected pitch/yaw mapping: C1c/C3c pair values are halved for the d1-d3 differential; with that correction fixed and qbar35 both model ~132 m and the earlier qbar gain was a doubled-mapping artifact. Model remains under the Dec 6 flight (162 m, 0.7 m drift); missing config/4-fin interference. FC unchanged. 2026-12-23 4-fin whole-can CFD (target +X tab 10 deg, 2.64M cells, stopped at iter 130) gives -4.07 N vs single-fin -3.94 N; fin-to-fin interference is only ~+3% force / +6% slope, so it does not explain the ~29% pitch/yaw shortfall. Whole-stack CFD with the camera pod is the next test. CORRECTION 2026-12-23: the 4-fin can target-tab comparison must be same-iteration: at t=100 the 4-fin can is -3.369 N vs single-fin -2.691 N (4-fin +25% force / +30% slope), not the +3%/+6% from comparing 4-fin at 130 with single-fin at 1200. The 4-fin can interference can explain the ~29% authority shortfall. Full-stack 100-iteration target is -1.589 N, but Full Stack.stl is missing the 67mm body tube: fin can, camera pod and forward body are separate pieces, so that whole-stack result is not a valid whole-rocket run. The body tube is required before the camera-pod effect can be isolated. 2026-12-23: active control aero switched to the complete 4-fin can result (C3c 57.07 N/rad, C1c 13.55 Nm/rad, C1z 9.55 Nm/rad); the single-fin values are retained as tail.tab_single. This restores roughly +30% pitch/yaw authority, matching the Dec 6 under-drive. Camera-pod whole-body geometry is still unresolved; no FC change. 2026-12-23: complete 4-fin can response ~0.99 mean vs flight 0.81 and single-fin 0.51; 4-fin can is active control aero, single-fin retained. Camera-pod whole-stack CFD paused pending geometry confirmation. 2026-12-23 corrected full-stack with user re-export (continuous tube + external camera pod): target +10 at t=100 -1.434 N vs 4-fin can -3.369 N and single -2.691 N; 0 deg baseline +0.049 N. The pod wake is a large effect. 0/10 still running at 75/118 iterations; 4-fin can remains active control aero. Convergence update: whole stack with camera pod at t=168 target -3.10 N (+15% vs single) vs 4-fin can -3.37 N (+25%); t=100 -1.43 N was transient. 0/10 still running. 2026-12-23: active control aero set to the full-stack with camera pod (pitch/yaw slope +19.2% over single fin, C1z kept at single-fin roll value). 4-fin can and single retained as tail.tab_4fin_can/tail.tab_single. 2026-12-23: full-stack camera-pod coefficients set active; fixed response 0.64 vs flight 0.81 (4-fin can 0.99, single 0.51). qbar no meaningful gain.",
+  "notes": "Generated from the provided 67mm Guidance Testbed.ork (4 full fins, 0.835 m). Mass/CG/inertia are taken from the loaded OpenRocket simulations for each motor; the component sum is ~35 g lower, consistent with fin fillet/subcomponent mass not parsed from the ORK. The F67W motor data was added from ThrustCurve. OpenRocket reference simulation: F67W apogee 147.6 m / 52.0 m/s vertical, versus the 2026-12-06 flight's 130.7 m / 47.7 m/s at ~7.8 deg pre-guidance tilt. CFD/CAD are recorded as optional sources and were not used in the computed coefficients. User clarified there are 4 fins and the trailing-edge tab on the back edge of the Fusion model is the actuated fin surface. The Fusion OGS display mesh has a separate tab body measured at 56.0 x 47.4 x 13.0 mm; it is modeled as tail.tab (4 tabs, fin_tab) under the stabilizing full fin tail. Tab placement is trailing-edge aligned pending the assembly transform. The provided 3-fin CFD is out of date for this 4-fin/tab geometry and is not applied; rerun CFD or identify from flight. Replace actuator/control/identification data after that. Control defaults and the 2026-12-06 flight record are curated; guidance tilt limits and any other unlogged app/NVS overrides remain marked unknown. Tab radial station corrected to the whole-can value (58.681 mm from body center) after the 2026-12-23 Fusion confirmation; the earlier 33.68 mm value was the single-fin local coordinate. Hinge axis confirmed spanwise at station 0.7820 m. Additional GTV 67 mm validation flights recorded from Flight Log.xlsx: 2026-05-09 (V5, recovered), 2026-06-23/24 (roll-only), 2026-06-25 (LoRa-only), 2026-06-26 (guidance test). Their roll fits are not identifiable; use as time-domain validation only. The 2026-07-05 67 mm Large Fin flight is included as the large-fin roll reference (roll-only, 0->90->0 angle profile, 175 m/55 m/s). Single-fin CFD at 95 m/s (0/\u00b110 deg, 1200-iteration averages) gives C3c 43.80 N/rad, C1c 10.40 Nm/rad and C1z 7.57 Nm/rad (4 tabs); the isolated-talk geometry estimate was 2.8x high. Tab radial station and hinge station were confirmed from the whole-can Fusion model. 2026-12-23 model retune: with new CFD tab coefficients, station-keep outer 0.8/1.5 -> 0.6/1.2 and qbar v_ref=35 improve the 67mm apogee model (125.2 -> 130.8 m); qbar v_ref=50/95 degrade it. Model-only, pending exact Dec 6 tilt/gain overrides; FC unchanged. 2026-12-23 corrected pitch/yaw mapping: C1c/C3c pair values are halved for the d1-d3 differential; with that correction fixed and qbar35 both model ~132 m and the earlier qbar gain was a doubled-mapping artifact. Model remains under the Dec 6 flight (162 m, 0.7 m drift); missing config/4-fin interference. FC unchanged. 2026-12-23 4-fin whole-can CFD (target +X tab 10 deg, 2.64M cells, stopped at iter 130) gives -4.07 N vs single-fin -3.94 N; fin-to-fin interference is only ~+3% force / +6% slope, so it does not explain the ~29% pitch/yaw shortfall. Whole-stack CFD with the camera pod is the next test. CORRECTION 2026-12-23: the 4-fin can target-tab comparison must be same-iteration: at t=100 the 4-fin can is -3.369 N vs single-fin -2.691 N (4-fin +25% force / +30% slope), not the +3%/+6% from comparing 4-fin at 130 with single-fin at 1200. The 4-fin can interference can explain the ~29% authority shortfall. Full-stack 100-iteration target is -1.589 N, but Full Stack.stl is missing the 67mm body tube: fin can, camera pod and forward body are separate pieces, so that whole-stack result is not a valid whole-rocket run. The body tube is required before the camera-pod effect can be isolated. 2026-12-23: active control aero switched to the complete 4-fin can result (C3c 57.07 N/rad, C1c 13.55 Nm/rad, C1z 9.55 Nm/rad); the single-fin values are retained as tail.tab_single. This restores roughly +30% pitch/yaw authority, matching the Dec 6 under-drive. Camera-pod whole-body geometry is still unresolved; no FC change. 2026-12-23: complete 4-fin can response ~0.99 mean vs flight 0.81 and single-fin 0.51; 4-fin can is active control aero, single-fin retained. Camera-pod whole-stack CFD paused pending geometry confirmation. 2026-12-23 corrected full-stack with user re-export (continuous tube + external camera pod): target +10 at t=100 -1.434 N vs 4-fin can -3.369 N and single -2.691 N; 0 deg baseline +0.049 N. The pod wake is a large effect. 0/10 still running at 75/118 iterations; 4-fin can remains active control aero. Convergence update: whole stack with camera pod at t=168 target -3.10 N (+15% vs single) vs 4-fin can -3.37 N (+25%); t=100 -1.43 N was transient. 0/10 still running. 2026-12-23: active control aero set to the full-stack with camera pod (pitch/yaw slope +19.2% over single fin, C1z kept at single-fin roll value). 4-fin can and single retained as tail.tab_4fin_can/tail.tab_single. 2026-12-23: full-stack camera-pod coefficients set active; fixed response 0.64 vs flight 0.81 (4-fin can 0.99, single 0.51). qbar no meaningful gain. 2026-12-24: the 2026-12-23 full-stack runs had stopped at 134/174 of 300 iterations with the forces still moving, and the zero-deflection run's turbulence field had diverged. The +10 deg run was resumed and the zero-deflection run repeated from the start with limited diffusion schemes (cases_resume). The active control aero is now the force and moment on the WHOLE vehicle per tab (all surfaces, +10 deg minus 0 deg), not the force on the tab surface: a deflected tab loads the fin ahead of it, which is most of the control force. The previous active entry (tab-surface force, scaled by a ratio taken between runs at different iteration counts) is retained as tail.tab_surface_only. The Dec 6 flight agrees with the whole-vehicle value (scenarios/gtv_blue_f67_20261206).",
   "sources": {
     "openrocket": {
       "path": "vehicles/models/67mm Guidance Testbed.ork",
@@ -256,24 +256,26 @@
         "tail.tab": {
           "rho_kg_m3": 1.225,
           "velocity_mps": 95.0,
-          "cg_from_nose_m": 0.555,
-          "moment_arm_m": 0.2374947802,
-          "C1c_Nm_per_rad": 12.399855077881599,
-          "C3c_N_per_rad": 52.211063624616,
-          "C1z_Nm_per_rad": 7.5652746926,
+          "cg_from_nose_m": 0.5515,
+          "moment_arm_m": 0.222861,
+          "C1c_Nm_per_rad": 25.3082,
+          "C3c_N_per_rad": 113.56,
+          "C1z_Nm_per_rad": 13.7435,
           "C1_Nm_per_rad": null,
           "C2_Nm_s_per_rad": null,
           "C3_N_per_rad": null,
           "C1p_Nm_per_rad": null,
           "C2z_Nm_s_per_rad": null,
-          "source": "full-stack CFD with camera pod (corrected re-export) at t=174/134; pitch/yaw slope +19.2% over single fin; roll authority kept at single-fin value because full-stack roll was not isolated",
+          "source": "full-stack CFD with camera pod, whole-vehicle force and moment per tab (all surfaces, +10 deg minus 0 deg), averaged over iterations 600-690",
           "provenance": {
-            "full_stack_target_t174_N": -3.11019786,
-            "full_stack_0deg_t134_N": -0.03321532,
-            "single_target_t174_proxy_N": -2.69129167,
-            "slope_factor": 1.192,
-            "four_fin_can_slope_factor": 1.303,
-            "note": "Camera pod reduces the full-stack pitch/yaw slope versus the 4-fin can. The 4-fin can remains retained as tail.tab_4fin_can; the single fin as tail.tab_single."
+            "built_by": "tinkerrocket-sim/scripts/build_gtv_blue_cfd_summary.py",
+            "summary": "tinkerrocket-sim/scenarios/gtv_blue_f67_20261206/cfd_full_stack.json",
+            "force_N_per_deg_per_tab": 0.991001,
+            "moment_Nm_per_deg_per_tab": 0.220856,
+            "force_station_from_nose_flown_vehicle_m": 1.07202,
+            "roll_moment_Nm_per_deg_per_tab": 0.0599672,
+            "tab_surface_only_force_N_per_deg": 0.312915,
+            "note": "moment_arm_m is to this profile's CG, which is the 0.835 m OpenRocket model's, with the tab leading edges lined up; see the airframe-length warning."
           }
         },
         "tail.tab_single": {
@@ -327,6 +329,29 @@
             "roll_ratio": 1.262,
             "note": "The 4-fin can is a complete 4-tab can; the single-fin coefficients were low for pitch/yaw. A whole-stack camera-pod correction is pending and not applied here."
           }
+        },
+        "tail.tab_surface_only": {
+          "rho_kg_m3": 1.225,
+          "velocity_mps": 95.0,
+          "cg_from_nose_m": 0.555,
+          "moment_arm_m": 0.2374947802,
+          "C1c_Nm_per_rad": 12.399855077881599,
+          "C3c_N_per_rad": 52.211063624616,
+          "C1z_Nm_per_rad": 7.5652746926,
+          "C1_Nm_per_rad": null,
+          "C2_Nm_s_per_rad": null,
+          "C3_N_per_rad": null,
+          "C1p_Nm_per_rad": null,
+          "C2z_Nm_s_per_rad": null,
+          "source": "full-stack CFD with camera pod (corrected re-export) at t=174/134; pitch/yaw slope +19.2% over single fin; roll authority kept at single-fin value because full-stack roll was not isolated -- retired 2026-12-24: force on the tab surface only, not on the whole vehicle",
+          "provenance": {
+            "full_stack_target_t174_N": -3.11019786,
+            "full_stack_0deg_t134_N": -0.03321532,
+            "single_target_t174_proxy_N": -2.69129167,
+            "slope_factor": 1.192,
+            "four_fin_can_slope_factor": 1.303,
+            "note": "Camera pod reduces the full-stack pitch/yaw slope versus the 4-fin can. The 4-fin can remains retained as tail.tab_4fin_can; the single fin as tail.tab_single."
+          }
         }
       },
       "control_surface_geometry_estimate": {
@@ -376,6 +401,46 @@
         "target_force_0deg_t131_N": -0.03242497,
         "target_force_t174_N": -3.11019786,
         "target_force_0deg_t134_N": -0.03321532
+      },
+      "full_stack_camera_pod_20261224": {
+        "geometry": "Full Stack CAD export: nose, continuous 67 mm tube, camera pod, rail buttons, four fins and tabs; +X tab at 0 and +10 deg",
+        "iterations_averaged": {
+          "0deg": [
+            200,
+            290
+          ],
+          "10deg": [
+            600,
+            690
+          ]
+        },
+        "whole_vehicle_force_N": {
+          "0deg": [
+            0.185206,
+            0.118732,
+            11.6061
+          ],
+          "10deg": [
+            0.0997898,
+            -9.79128,
+            12.6329
+          ]
+        },
+        "tab_surface_force_N": {
+          "0deg": [
+            0.0200589,
+            -0.187856,
+            -0.170215
+          ],
+          "10deg": [
+            -0.004929,
+            -3.317,
+            0.765936
+          ]
+        },
+        "CA_zero_deflection": 0.599051,
+        "tab_drag_per_deg2": 0.000530014,
+        "note": "Supersedes full_stack_camera_pod_20261223, whose runs were not converged."
       }
     },
     "overrides": {},
@@ -1165,8 +1230,9 @@
     "OpenRocket Simulation 8 (F52C) launch mass 1.031 kg differs from the component-model launch mass 0.996 kg by +0.035 kg; the mass cases use the simulation values. The delta is consistent with unparsed subcomponent/fillet mass; inspect before flight.",
     "OpenRocket Simulation 9 (F67W) launch mass 1.030 kg differs from the component-model launch mass 0.996 kg by +0.034 kg; the mass cases use the simulation values. The delta is consistent with unparsed subcomponent/fillet mass; inspect before flight.",
     "OpenRocket Simulation 11 (G80T) launch mass 1.078 kg differs from the component-model launch mass 1.043 kg by +0.035 kg; the mass cases use the simulation values. The delta is consistent with unparsed subcomponent/fillet mass; inspect before flight.",
-    "Control surface is the trailing-edge tab, not the full stabilizing fin: 4 tabs, 56.0 mm span x 47.4 mm chord x 13.0 mm thick from the whole-can Fusion model. The 3-fin CFD is not applied. The new single-fin 4-fin-tab CFD at V=95 m/s, 0/\u00b110 deg (1200-iteration averages) gives C3c 43.80 N/rad, C1c 10.40 Nm/rad and C1z 7.57 Nm/rad; these are recorded in linearized.tail.tab. The isolated-talk geometry estimate is retained only under control_surface_geometry_estimate for comparison (about 2.8x high)."
+    "Control surface is the trailing-edge tab, not the full stabilizing fin: 4 tabs, 56.0 mm span x 47.4 mm chord x 13.0 mm thick from the whole-can Fusion model. The 3-fin CFD is not applied. The new single-fin 4-fin-tab CFD at V=95 m/s, 0/\u00b110 deg (1200-iteration averages) gives C3c 43.80 N/rad, C1c 10.40 Nm/rad and C1z 7.57 Nm/rad; these are recorded in linearized.tail.tab. The isolated-talk geometry estimate is retained only under control_surface_geometry_estimate for comparison (about 2.8x high).",
+    "Airframe length: this profile's OpenRocket model is 0.835 m long. The vehicle flown on 2026-12-06 was the Fusion 'Full Stack' assembly, 1.1465 m (a 0.60 m body tube and a 0.25 m nose); the full-stack CFD was meshed from it and the launch video gives 1.07-1.20 m. Mass, CG, inertia, Barrowman CNa/CP and the control moment arm here are the shorter model's. The Dec 6 scenario does not use them: it flies the as-flown estimate in tinkerrocket-sim/scenarios/gtv_blue_f67_20261206/airframe_asflown.json."
   ],
   "unresolved_motors": [],
-  "profile_sha256": "0eb4cd41ff00fa0e6d118b4147df50cb09b089da0eb875c89f328e289c2cc057"
+  "profile_sha256": "a5d78dc212b6c055b0777667884d94f5408398fa9ec59561563b9cf3ba32952d"
 }

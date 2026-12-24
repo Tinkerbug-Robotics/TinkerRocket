@@ -5,6 +5,14 @@
 **Profile:** `vehicles/67mm-guidance-testbed.json` (4 fins, trailing-edge tabs, full-stack camera-pod control aero)<br>
 **Scope:** simulator/plant identification and flight-computer telemetry/logging instrumentation only. No flight-computer control-law change and no controller redesign in this pass.
 
+> **Superseded (2026-12-24).**  The translation gap described below is closed:
+> see [FLIGHT_MATCH.md](FLIGHT_MATCH.md).  Three conclusions on this page were
+> wrong and should not be reused: the yaw channel did not need negating (the
+> simulator's body axes are forward-left-up, so only its yaw *reads* inverted),
+> the wind was 7.5-9 m/s from the **east**, not from the west, and the
+> closed-loop "failure" at 3.46 s came from that yaw flip.  The rest of this
+> page is the record of the earlier audit.
+
 ## Bottom line
 
 The Dec 6 run is not yet a plant-validation dataset.  The simulator and the
