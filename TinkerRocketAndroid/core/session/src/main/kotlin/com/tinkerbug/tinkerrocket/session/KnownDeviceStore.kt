@@ -201,14 +201,32 @@ public class KnownDeviceStore(
         _devices.value.firstOrNull { it.unitID == unitID }
 
     /**
-     * The registry record for a rocket heard as [rocketID] on [networkID], by
-     * its last REPORTED identity (iOS `rocket(networkID:rocketID:name:)`).
-     * Two records claiming the pair is the shared-ID case: [name] (the
-     * relayed unit name) picks between them, and with no name to go on the
-     * answer is null rather than a guess.
+     * The registry record for a rocket a base station relays as [rocketID] on
+     * [networkID] (iOS `rocket(networkID:rocketID:name:relayedID:)`).
+     *
+     * [relayedId] is the base station's word on which board that is
+     * ([RelayedRocket.relayedUnitId], the unit ID from the rocket's name
+     * beacon), and it comes first:
+     *
+     * - **an ID**: the board with that unit ID, whatever network, number or
+     *   name My Devices last read from it (a board renumbered from another
+     *   phone is still that board).  A board My Devices does not have is
+     *   nobody's here: null, never the board that happens to be on the
+     *   number.
+     * - **""** (it cannot say right now): the one board on the number, by its
+     *   last REPORTED identity; with two, null.  The name is not asked: after
+     *   a swap it is still the last board's.
+     * - **null** (no ID sent: a base station or a rocket from before it): the
+     *   number as above, and with two boards on it [name] (the relayed unit
+     *   name) picks between them; with no name to go on, null rather than a
+     *   guess.
      */
-    public fun rocket(networkID: Int, rocketID: Int, name: String? = null): KnownDevice? =
-        rocketIn(_devices.value, networkID, rocketID, name)
+    public fun rocket(
+        networkID: Int,
+        rocketID: Int,
+        name: String? = null,
+        relayedId: String? = null,
+    ): KnownDevice? = rocketIn(_devices.value, networkID, rocketID, name, relayedId)
 
     /**
      * Gates the first-connect provisioning sheet.  Empty unitID reads as
@@ -682,8 +700,8 @@ public class KnownDeviceStore(
 
         /**
          * Every board record in [devices] on [rocketID] of [networkID], by its
-         * last REPORTED identity: the ones [rocketIn] picks among (iOS
-         * `boards(networkID:rocketID:)`).
+         * last REPORTED identity: the ones [rocketIn] picks among when the
+         * base station names no board (iOS `boards(networkID:rocketID:)`).
          */
         public fun boardsIn(devices: List<KnownDevice>, networkID: Int, rocketID: Int): List<KnownDevice> {
             if (rocketID <= 0) return emptyList()
@@ -698,12 +716,23 @@ public class KnownDeviceStore(
             networkID: Int,
             rocketID: Int,
             name: String? = null,
+            relayedId: String? = null,
         ): KnownDevice? {
+            if (!relayedId.isNullOrEmpty()) {
+                return devices.firstOrNull {
+                    it.unitID == relayedId && it.deviceType != BleDeviceType.BASE_STATION
+                }
+            }
             val matches = boardsIn(devices, networkID, rocketID)
             if (matches.size <= 1) return matches.firstOrNull()
+            if (relayedId != null) return null
             if (name.isNullOrEmpty()) return null
             return matches.filter { it.name == name }.singleOrNull()
         }
+
+        /** [rocketIn] for the rocket [remote], heard through a base station on [networkID]. */
+        public fun rocketIn(devices: List<KnownDevice>, networkID: Int, remote: RelayedRocket): KnownDevice? =
+            rocketIn(devices, networkID, remote.rocketId, remote.unitName, remote.relayedUnitId)
     }
 
     private fun tolerantDeviceType(obj: JsonObject): BleDeviceType {

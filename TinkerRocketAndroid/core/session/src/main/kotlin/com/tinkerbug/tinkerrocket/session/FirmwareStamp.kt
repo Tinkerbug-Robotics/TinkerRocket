@@ -91,14 +91,16 @@ public object FirmwareStamp {
     }
 
     /**
-     * The My Devices record of a relayed rocket: (network, radio ID), with the
-     * relayed name picking between two records that share an ID (iOS
-     * `knownDevices.rocket(networkID:rocketID:name:)`).
+     * The My Devices record of a relayed rocket: the unit ID the base station
+     * relays, or else (network, radio ID) with the relayed name picking
+     * between two records that share an ID (iOS
+     * `knownDevices.rocket(networkID:rocketID:name:relayedID:)`).
      */
     public fun record(subject: RocketSubject, knownDevices: List<KnownDevice>): KnownDevice? {
         val key = subject.key ?: return null
+        val remote = subject.freshestRelay?.remote
         return KnownDeviceStore.rocketIn(
-            knownDevices, key.networkId, key.rocketId, subject.freshestRelay?.remote?.unitName,
+            knownDevices, key.networkId, key.rocketId, remote?.unitName, remote?.relayedUnitId,
         )
     }
 

@@ -377,6 +377,20 @@ class RocketStoreTest {
         assertNull(store.profileFor(7, 1, "", known))
     }
 
+    /** The settings a relayed rocket is drawn with follow the relayed board ID. */
+    @Test
+    fun profileFor_twoBoardsWithOneName_takesTheRelayedBoardIdToPick() {
+        val store = store()
+        val known = registry(Triple("boardB", "TinkerRocket", 1), Triple("boardS", "TinkerRocket", 1))
+        val bSet = assertNotNull(store.addBoard("boardB", store.addRocket("Booster").id))
+        val sSet = assertNotNull(store.addBoard("boardS", store.addRocket("Sustainer").id))
+        assertNull(store.profileFor(7, 1, "TinkerRocket", known), "one name on both: no guess")
+        assertEquals(sSet.id, store.profileFor(7, 1, "TinkerRocket", known, relayedId = "boardS")?.id)
+        assertEquals(bSet.id, store.profileFor(7, 1, "TinkerRocket", known, relayedId = "boardB")?.id)
+        assertNull(store.profileFor(7, 1, "TinkerRocket", known, relayedId = ""))
+        assertNull(store.profileFor(7, 1, "TinkerRocket", known, relayedId = "ffff9999"))
+    }
+
     @Test
     fun profileFor_aRecordWithNoSettings_isUnbound() {
         val store = store()

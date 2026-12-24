@@ -652,9 +652,10 @@ private fun RegistryCalibrationLine(
 ) {
     val records by knownDevices.devices.collectAsState()
     val key = subject.key ?: return
-    val name = subject.freshestRelay?.remote?.unitName
+    val remote = subject.freshestRelay?.remote
     val line = com.tinkerbug.tinkerrocket.session.KnownDeviceStore
-        .rocketIn(records, key.networkId, key.rocketId, name)?.calibration?.notCalibratedLine ?: return
+        .rocketIn(records, key.networkId, key.rocketId, remote?.unitName, remote?.relayedUnitId)
+        ?.calibration?.notCalibratedLine ?: return
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),

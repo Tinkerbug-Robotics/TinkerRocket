@@ -279,9 +279,10 @@ public class RocketProfileStore(
 
     /**
      * #1676: the settings of a board heard through a base station (iOS
-     * `profile(networkID:rocketID:name:knownDevices:)`): (network, rocket ID)
-     * names its My Devices record ([KnownDeviceStore.rocket], with the relayed
-     * [name] picking between two records that share the ID), and that
+     * `profile(networkID:rocketID:name:relayedID:knownDevices:)`): the unit
+     * ID the base station relays ([relayedId]), or else (network, rocket ID)
+     * with the relayed [name] picking between two records that share the ID,
+     * names its My Devices record ([KnownDeviceStore.rocket]), and that
      * record's unit ID names the bound settings ([profileBoundTo]), offline
      * edits included. Null when the board has never been on a direct
      * Bluetooth link (no record, so no unit ID) or has no settings: never the
@@ -292,8 +293,9 @@ public class RocketProfileStore(
         rocketId: Int,
         name: String?,
         knownDevices: KnownDeviceStore,
+        relayedId: String? = null,
     ): RocketProfile? {
-        val record = knownDevices.rocket(networkId, rocketId, name) ?: return null
+        val record = knownDevices.rocket(networkId, rocketId, name, relayedId) ?: return null
         return profileBoundTo(record.unitID)
     }
 

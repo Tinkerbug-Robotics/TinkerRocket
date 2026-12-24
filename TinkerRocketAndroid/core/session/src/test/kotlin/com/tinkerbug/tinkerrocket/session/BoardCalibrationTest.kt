@@ -208,4 +208,53 @@ class BoardCalibrationTest {
         assertNull(KnownDeviceStore.rocketIn(listOf(a, b), 5, 1), "two boards on one ID: no guess")
         assertEquals("b", KnownDeviceStore.rocketIn(listOf(a, b), 5, 1, name = "Twin")?.unitID)
     }
+
+    /**
+     * 2026-12-24: a base station that relays the board's unit ID ("rui") is
+     * believed before the number and the name (iOS
+     * testRocketLookup_theRelayedBoardIDComesBeforeNumberAndName).
+     */
+    @Test
+    fun aRelayedRocketsRecordIsFoundByTheRelayedBoardIdFirst() {
+        fun rocket(unit: String, name: String, rid: Int) =
+            KnownDevice(unitID = unit, name = name, deviceType = BleDeviceType.ROCKET, networkID = 7, rocketID = rid)
+        // Two boards set up with Skip: one name, one number.
+        val a = rocket("aaaa1111", "TinkerRocket", 1)
+        val b = rocket("bbbb2222", "TinkerRocket", 1)
+        val c = rocket("cccc3333", "Dart", 3)
+        val bs = KnownDevice(unitID = "base0001", name = "Base", deviceType = BleDeviceType.BASE_STATION, networkID = 7)
+        val all = listOf(a, b, c, bs)
+
+        // An ID: that board, where the name could never pick.
+        assertNull(KnownDeviceStore.rocketIn(all, 7, 1, "TinkerRocket"))
+        assertEquals("bbbb2222", KnownDeviceStore.rocketIn(all, 7, 1, "TinkerRocket", "bbbb2222")?.unitID)
+        assertEquals("aaaa1111", KnownDeviceStore.rocketIn(all, 7, 1, "TinkerRocket", "aaaa1111")?.unitID)
+        // Whatever number, network or name My Devices last read from it: a
+        // board renumbered from another phone is still that board.
+        assertEquals("cccc3333", KnownDeviceStore.rocketIn(all, 7, 5, "Renamed", "cccc3333")?.unitID)
+        assertEquals("cccc3333", KnownDeviceStore.rocketIn(all, 9, 3, null, "cccc3333")?.unitID)
+        // A board My Devices does not have is nobody's here: never the board
+        // that happens to be on the number, and never a base station.
+        assertNull(KnownDeviceStore.rocketIn(all, 7, 3, "Dart", "dddd4444"))
+        assertNull(KnownDeviceStore.rocketIn(all, 7, 3, "Dart", "base0001"))
+
+        // "": it cannot say right now.  The one board on the number is still
+        // it; with two, nothing is, and the name is not asked.
+        assertEquals("cccc3333", KnownDeviceStore.rocketIn(all, 7, 3, "Other", "")?.unitID)
+        val named = listOf(a.copy(name = "Atlas FC"), b.copy(name = "Zeus FC"), c, bs)
+        assertNull(
+            KnownDeviceStore.rocketIn(named, 7, 1, "Zeus FC", ""),
+            "after a swap the relayed name is still the last board's",
+        )
+        // No ID sent (an older base station or rocket): the name, as before.
+        assertEquals("bbbb2222", KnownDeviceStore.rocketIn(named, 7, 1, "Zeus FC")?.unitID)
+        assertEquals("bbbb2222", KnownDeviceStore.rocketIn(named, 7, 1, "Zeus FC", null)?.unitID)
+
+        // The same word through a relayed rocket as the session holds it.
+        val heard = RelayedRocket(
+            rocketId = 1, unitName = "TinkerRocket", lastSeenMs = 0,
+            telemetry = com.tinkerbug.tinkerrocket.protocol.TelemetryData(sourceRocketId = 1, sourceUnitId = "aaaa1111"),
+        )
+        assertEquals("aaaa1111", KnownDeviceStore.rocketIn(all, 7, heard)?.unitID)
+    }
 }

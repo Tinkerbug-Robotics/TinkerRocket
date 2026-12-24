@@ -835,11 +835,13 @@ private fun DeviceDashboardContent(
                 val boardMap by profileStore.rocketOfBoardMap.collectAsState()
                 remember(focusRocketId, identity.networkId, remotes, registry, sets, boardMap) {
                     focusRocketId?.let { rid ->
+                        val remote = remotes.firstOrNull { it.rocketId == rid }
                         profileStore.profileFor(
                             networkId = identity.networkId ?: 0,
                             rocketId = rid,
-                            name = remotes.firstOrNull { it.rocketId == rid }?.unitName,
+                            name = remote?.unitName,
                             knownDevices = knownDevices,
+                            relayedId = remote?.relayedUnitId,
                         )
                     }
                 }
