@@ -15156,14 +15156,14 @@ static void loop_fc()
                     ESP_LOGI(TAG, "[MAGCAL] verify_reset: accumulators cleared, timer restarted");
                 }
             }
-            // Issue #132 — app pushes a saved cal from the active rocket profile
+            // Issue #132 — app pushes the cal it has saved for this board
             // back into FC NVS.  Bypasses the sampling / sphere-fit flow entirely
             // but writes the same NVS keys as MAG_CAL_ACCEPT so the boot-time
             // load path is identical.  #1138 item 4: refused only where the
             // stated hazard actually is — mid-flight or mid-cal, i.e.
             // isCommandLockoutState — plus post-flight.  It used to require
             // READY, which was NOT "same as MAG_CAL_START" (that admits READY,
-            // PRELAUNCH and MAG_CALIBRATION) and refused the profile push in
+            // PRELAUNCH and MAG_CALIBRATION) and refused the app's push in
             // PRELAUNCH, the state a field cal is actually done in.
             else if (out_pending_command == MAG_CAL_APPLY_PENDING)
             {
@@ -15212,8 +15212,8 @@ static void loop_fc()
                 }
             }
             // Issue #132 — pure NVS query.  No state side-effect; publishes one
-            // status frame so the app can diff against the active profile and
-            // decide push / pull / re-cal.
+            // status frame so the app can offer to save a cal it does not have
+            // for this board.
             else if (out_pending_command == MAG_CAL_READ)
             {
                 ESP_LOGI(TAG, "[MAGCAL] READ -> publish status from NVS");
@@ -16420,7 +16420,7 @@ static void loop_fc()
                     // #435: every applied cmd-65 guidance config supersedes a
                     // Drift-Cast geodetic point (pn_target_e/n were just
                     // overwritten above).  Refresh the echo so the app SEES
-                    // the wipe — e.g. the connect-time profile push asserting
+                    // the wipe — e.g. the app's guidance settings asserting
                     // OVERHEAD over a previously-sent Drift-Cast point.  Bump
                     // tgt_seq ONLY when the echo content actually changed,
                     // so a no-op connect-time push (no cmd-28 point in play)

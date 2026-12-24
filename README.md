@@ -137,7 +137,7 @@ from reading the code — see **[docs/architecture/](docs/architecture/README.md
 | [Flight Computer](docs/architecture/flight-computer.md) | ESP32-P4 — two-core task model, the 1 kHz loop, flight states, estimation gates, roll vs guidance, pyro |
 | [Out Computer](docs/architecture/out-computer.md) | ESP32-S3 — the two power states, telemetry ingest, flight log, radios, BLE dispatch |
 | [Base Station](docs/architecture/base-station.md) | ESP32-S3 — link recovery, the multi-rocket tracker, host-tested policy headers |
-| [iOS App](docs/architecture/ios-app.md) | SwiftUI — fleet/roster model, transport, profile sync, offline maps |
+| [iOS App](docs/architecture/ios-app.md) | SwiftUI — fleet/roster model, transport, settings sync, offline maps |
 | [Protocols](docs/architecture/protocols.md) | the four links, why each is shaped that way, and how to add to the wire safely |
 
 Each page ends with a **Gotchas** section carrying the details that have cost bench time.

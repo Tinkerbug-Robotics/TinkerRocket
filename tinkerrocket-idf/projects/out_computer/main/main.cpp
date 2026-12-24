@@ -670,7 +670,7 @@ static volatile uint8_t retiring_out_command = 0U;
 // ==========================================================================
 // ---- FC command queue (#366) -----------------------------------------------
 // The old single pending slot meant every setPendingCommand() overwrote the
-// previous one — the app's connect-time profile sync bursts ~13 commands
+// previous one — the app's connect-time settings sync burst ~13 commands
 // 60-90 ms apart while the FC drains one per 250 ms poll (or none at all with
 // the rail off), so most of the burst was silently lost; even the sim's
 // config+start pair raced (SIM_START stomped SIM_CONFIG → sims flew default
@@ -685,12 +685,13 @@ static volatile uint8_t retiring_out_command = 0U;
 //     carry a channel byte instead, so their key is (id, channel) — see
 //     cmd_queue_dedupe_policy.h and #837 item 11.
 //   - PYRO_FIRE_TEST / PYRO_CONT_TEST jump to the FRONT: a manual pyro test
-//     keeps its immediacy instead of waiting ~15 s behind a profile sync
+//     keeps its immediacy instead of waiting ~15 s behind a settings sync
 //   - one idle (cmd=0) poll is served between commands so the FC's dedup
 //     (#368: last_processed_cmd resets only when the OC reports 0) sees a
 //     reset edge even between back-to-back identical command ids
-// With the rail off the queue simply holds; powering on drains the whole
-// sync in order — connecting before power-on now works by design.
+// With the rail off the queue simply holds; powering on drains it in order.
+// (The apps send a setting only while the FC runs: a pulled battery empties
+// this queue.)
 // EXCEPTION: pyro test commands are never enqueued while the rail is off —
 // a held PYRO_FIRE_TEST (or PYRO_CONT_TEST's momentary ARM) would energize
 // the channel at the NEXT power-on, possibly while someone is handling the
@@ -721,7 +722,7 @@ struct QueuedCommand
 // pyro tests are now keyed by channel, so checking all four continuity
 // channels can hold 4 slots where the id-only dedupe collapsed them into 1.
 // 15 + 4 = 19 would have overflowed a 16-deep queue and dropped a pyro test
-// on the floor (logged, but invisible to the operator) if a profile sync were
+// on the floor (logged, but invisible to the operator) if a settings sync were
 // still draining. Costs 4 x sizeof(QueuedCommand) = 336 B of static RAM.
 static constexpr size_t CMD_QUEUE_DEPTH = 20;
 static QueuedCommand cmd_queue[CMD_QUEUE_DEPTH];
@@ -889,7 +890,7 @@ static void setPendingCommand(uint8_t cmd)
 // Command repeat: each served command is repeated for CMD_REPEAT_LIMIT polls.
 // Was 5 as insurance against the lossy pre-#399 channel; with the TX-ring
 // desync fixed the link runs 100% clean on the bench (311/0 reads through a
-// full flight), so 3 keeps plenty of margin while a queued 13-command profile
+// full flight), so 3 keeps plenty of margin while a queued 13-command settings
 // sync drains in ~13 s instead of ~20 s ((3+1 idle) x 250 ms per command).
 static const uint8_t CMD_REPEAT_LIMIT = 3;
 static uint8_t cmd_delivery_count = 0;
@@ -910,7 +911,7 @@ static uint8_t cmd_delivery_count = 0;
 //
 // Repeating the idle gap CMD_REPEAT_LIMIT times would also have closed it, but
 // at a cost the comment above deliberately tuned away: a queued 13-command
-// profile sync would go from ~13 s back to ~19.5 s.  The epoch costs one byte
+// settings sync would go from ~13 s back to ~19.5 s.  The epoch costs one byte
 // and no time.
 //
 // 0 is reserved to mean "idle / no window", so the counter skips it on wrap.
@@ -4108,7 +4109,7 @@ static void applyBLEParams(const char* what, const struct ble_gap_upd_params& pa
 
 // #542: how long after the connect-time config push to keep the FAST link
 // before dropping to the low-power idle set. The app's connect burst (identity,
-// config readbacks, MagCal read, profile sync) keeps issuing commands for a few
+// config readbacks, MagCal read, settings sync) keeps issuing commands for a few
 // seconds past the push; dropping to 200 ms/latency-4 mid-burst made every
 // remaining exchange cost ~500 ms (measured: first command 57 ms, then
 // 300-800 ms — 5-8 s of "connecting…" in the app). 8 s covers the burst with
@@ -8976,7 +8977,7 @@ static void sendGuidTarget()
 
 // #915: the settings the "config" frame never carried, published from the
 // FC's own report so the app can SHOW and VERIFY them instead of displaying
-// profile values it has no way to check.  Split across four frames for the
+// its own values it has no way to check.  Split across four frames for the
 // same reason everything else here is kept small — sendConfigJSON silently
 // drops anything over the BLE notify MTU, so a single fat frame would vanish
 // without a trace.
@@ -9051,9 +9052,9 @@ static void sendConfigExtras()
     // their own: config_guid is already ~170 bytes against a 182-byte notify
     // at the usual iPhone MTU, and two more keys would have it skipped
     // outright.  Only from a v5 report — an older FC has no limits to show
-    // but its compiled ones, and the app keeps the profile's for it.  Keep it
-    // BEFORE config_roll: the apps' connect-time adopt runs when config_roll
-    // lands, and a later config_tilt would miss it.
+    // but its compiled ones, and the app keeps the rocket's for it.  Keep it
+    // BEFORE config_roll: an older app takes the settings over when
+    // config_roll lands, and a later config_tilt would miss it.
     if (has_guidance_tilt) {
         String t = "{\"type\":\"config_tilt\"";
         t += ",\"gtlb\":"; t += fmtf(r.guidance_tilt.tilt_limit_boost_deg, 1);
@@ -9306,7 +9307,7 @@ static void sendCurrentConfig()
     j += ",\"pmx\":"; j += fmtf(cfg_pid_max, 1);
     // #1708: the FC's own when its report is current, the OC's cache otherwise
     // (rollReadback, roll_readback_policy.h), and which: "sensrc" / "gssrc"
-    // "fc" or "oc". The apps take only the FC's into the profile.
+    // "fc" or "oc". The apps take only the FC's into the rocket's settings.
     const RollReadback rb_servo = rollReadback(ROLL_SET_SERVO);
     const RollReadback rb_gs    = rollReadback(ROLL_SET_GAIN_SCHED);
     j += ",\"sen\":"; j += rb_servo.on ? "true" : "false";
@@ -16527,10 +16528,10 @@ static void loop_oc()
                 // redundancy for its own sake: the OC is the only hop that can
                 // refuse the frame while the operator is still standing at the
                 // pad with the app open, and it keeps the whole exchange out
-                // of the flight task.  Neither app clamps the free-text angle
-                // or time field (iOS `Float($0.angle) ?? 0`, Android
-                // `f32(w.angleDeg)`), so a ten-digit typo or a pasted "inf"
-                // arrives verbatim.  REJECT, never clamp — see RollProfileGate.h.
+                // of the flight task.  Both apps check the same bounds before
+                // they send (settings_limits.json); from an older one a ten-digit
+                // typo or a pasted "inf" arrives verbatim.  REJECT, never clamp —
+                // see RollProfileGate.h.
                 RollProfileData incoming;
                 memcpy(&incoming, payload, sizeof(RollProfileData));
                 const RollProfileRc prof_rc = rollProfileRc(incoming);
@@ -17221,8 +17222,8 @@ static void loop_oc()
             setPendingCommand(MAG_CAL_FORCE_APPLY);
             ESP_LOGI("BLE", "Mag cal FORCE_APPLY -> FlightComputer");
         }
-        // Issue #132 — app pushes a saved cal back into FC NVS as part of the
-        // rocket-profile auto-sync on connect.  14-byte payload mirrors the
+        // Issue #132 — app pushes the cal it has saved for this board back into
+        // FC NVS when it connects.  14-byte payload mirrors the
         // values cmd 52 would have persisted after a fresh sphere fit.
         else if (ble_cmd == 55)
         {
@@ -17239,11 +17240,11 @@ static void loop_oc()
                               (unsigned)plen, (unsigned)sizeof(MagCalApplyData));
             }
         }
-        // #132 profile-cal READ + sensor APPLY/READ.  Renumbered from
+        // #132 saved-cal READ + sensor APPLY/READ.  Renumbered from
         // 56/57/58 to 61/62/63: the #148 mag-cal verify commands
         // (VERIFY_DONE/RESET/FORCE_APPLY) own 56/57/58 and are matched first
         // in this if/else-if chain, so at 56/57/58 these three branches were
-        // dead and the app's connect-time profile reads mis-fired as
+        // dead and the app's connect-time cal reads mis-fired as
         // mag-verify commands.  Must stay in sync with BLEDevice.swift
         // (sendMagCalRead / sendSensorCalApply / sendSensorCalRead).
         else if (ble_cmd == 61)
@@ -17251,8 +17252,8 @@ static void loop_oc()
             setPendingCommand(MAG_CAL_READ);
             ESP_LOGI("BLE", "Mag cal READ -> FlightComputer");
         }
-        // Issue #132 — app pushes a saved sensor cal (gyro + high-g) back into
-        // FC NVS as part of the rocket-profile auto-sync on connect.
+        // Issue #132 — app pushes the sensor cal (gyro + high-g) it has saved
+        // for this board back into FC NVS when it connects.
         // (Renumbered 57 -> 62, see note on the MAG_CAL_READ case above.)
         else if (ble_cmd == 62)
         {
