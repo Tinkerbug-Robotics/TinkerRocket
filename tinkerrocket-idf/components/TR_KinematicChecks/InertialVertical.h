@@ -44,8 +44,9 @@
 // the attitude took the rest: its pitch went 74 -> 21 deg in 0.3 s and never
 // came back (the FC's own PyroAscentTrace), so its climb peaked at 106 m/s
 // against the barometer's 190 and crossed zero 2.7 s before the top, and its
-// pitch went below -5 deg 1.65 s before it.  With GNSS stale, those two voters outvoted the
-// barometer and apogee came 1.65 s early.  Replayed with this hold the climb
+// pitch went below -5 deg 1.65 s before it.  The barometer and GNSS (a fix 0.7 s old) both
+// still read a climb, but as two voters of four those two carried the call, and apogee came
+// 1.65 s early.  Replayed with this hold the climb
 // tracked the barometer's within 5 m/s from T+4 to T+11 s.  On the other 49
 // archived flights it changed the estimate on two, both closer to the truth:
 // RollyPolly 54 mm (2026-05-17) at apogee -2.0 -> -0.5 m/s, and the V9 nose
