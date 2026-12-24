@@ -2,11 +2,12 @@
 //  DeviceManagerView.swift
 //  TinkerRocketApp
 //
-//  "My Devices" — one place to see and manage every provisioned rocket and
-//  base station: rename them, fix rocket IDs, and keep the whole fleet on
-//  the app's network ID.  Reachable from the first screen, with or without
-//  anything connected: edits to offline devices queue in the registry and
-//  are pushed automatically on that device's next connect.
+//  "My Devices" — one place to see and manage every provisioned board and
+//  base station: add and rename them, pick the rocket a board flies in, fix
+//  board IDs, and keep the whole fleet on the app's network ID
+//  (docs/plans/rockets-and-devices.md).  Reachable from the first screen,
+//  with nothing connected: edits queue in the registry and are pushed
+//  automatically on that device's next connect.
 //
 
 import SwiftUI
@@ -15,6 +16,7 @@ struct DeviceManagerView: View {
     @ObservedObject var fleet: BLEFleet
     @ObservedObject var store: KnownDeviceStore
     @EnvironmentObject private var rockets: RocketProfileStore
+    @Environment(\.dismiss) private var dismiss
 
     init(fleet: BLEFleet) {
         _fleet = ObservedObject(initialValue: fleet)
@@ -27,6 +29,14 @@ struct DeviceManagerView: View {
 
     @State private var editingNetworkName = false
     @State private var networkNameInput = ""
+
+    @State private var addingDevice = false
+    /// A device was picked behind Add Device, and connects.
+    @State private var pickedDevice = false
+    /// The device swiped to forget, and whether that is being asked. (Two, so
+    /// the question keeps its words while it closes.)
+    @State private var toForget: KnownDevice?
+    @State private var askingToForget = false
 
     private var appNid: UInt8 { UInt8(clamping: networkID) }
 
@@ -43,6 +53,24 @@ struct DeviceManagerView: View {
         }
         .navigationTitle("My Devices")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $addingDevice, onDismiss: {
+            fleet.stopScanning()
+            if pickedDevice { dismiss() }
+        }) {
+            AddDeviceSheet(fleet: fleet) {
+                pickedDevice = true
+                addingDevice = false
+            }
+        }
+        // On the List: an alert on a row dies when the swipe closes (#1262).
+        .alert(toForget?.forgetTitle ?? "", isPresented: $askingToForget) {
+            Button("Cancel", role: .cancel) {}
+            Button("Forget Device", role: .destructive) {
+                if let toForget { store.forget(toForget.unitID, rockets: rockets) }
+            }
+        } message: {
+            if let text = toForget?.forgetMessage(rockets: rockets) { Text(text) }
+        }
     }
 
     // MARK: - Network
@@ -131,9 +159,10 @@ struct DeviceManagerView: View {
         // merely heard report its identity is not one of yours until its
         // setup sheet is saved (docs/plans/rockets-and-devices.md).
         let linked = store.devices.filter(\.provisioned)
-        return Section(header: Text("Devices")) {
+        return Section(header: Text("Devices"),
+                       footer: Text("Connect to a board or base station and set it up to add it here.")) {
             if linked.isEmpty {
-                Text("No devices yet. Connect to a rocket or base station and set it up.")
+                Text("No devices yet.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -145,32 +174,53 @@ struct DeviceManagerView: View {
                 }
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) {
-                        store.forget(rec.unitID)
-                        rockets.unassignBoard(rec.unitID)
+                        toForget = rec
+                        askingToForget = true
                     } label: {
                         Label("Forget", systemImage: "trash")
                     }
                 }
             }
+            Button {
+                fleet.startScanning()
+                addingDevice = true
+            } label: {
+                Label("Add Device", systemImage: "plus")
+            }
         }
     }
 
     private func deviceRow(_ rec: KnownDevice) -> some View {
-        let connected = fleet.connectedDevice(unitID: rec.unitID) != nil
-        let mismatch = networkID > 0 && rec.effectiveNetworkID != appNid
-        return HStack(spacing: 12) {
-            DeviceTypeIcon(type: rec.deviceType)
-                .frame(width: 32)
+        HStack(spacing: 12) {
+            DeviceTypeIcon(kind: .init(rec.deviceType))
+                .frame(minWidth: 32)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(rec.effectiveName.isEmpty ? "Unnamed" : rec.effectiveName)
-                    .fontWeight(.medium)
-                    .foregroundColor(rec.effectiveName.isEmpty ? .secondary : .primary)
-                Text(subtitle(rec))
+                SideBySide {
+                    Text(rec.listName.isEmpty ? "Unnamed" : rec.listName)
+                        .fontWeight(.medium)
+                        .foregroundColor(rec.effectiveName.isEmpty ? .secondary : .primary)
+                } trailing: {
+                    networkLabel(rec)
+                }
+                let subtitle = Text(Self.subtitle(rec))
                     .font(.caption)
                     .foregroundColor(.secondary)
-                // #1629: what this board's flight computer holds, as last read.
+                if rec.hasPendingChanges {
+                    SideBySide { subtitle } trailing: {
+                        smallLabel("queued", systemImage: "clock")
+                            .font(.caption2)
+                            .foregroundColor(.blue)
+                    }
+                } else {
+                    subtitle
+                }
                 if rec.deviceType == .rocket {
+                    Text(BoardText.currentRocket(rocket: rockets.rocket(rockets.rocketOfBoard(rec.unitID))?.name))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    // #1629: what this board's flight computer holds, as last read.
                     let cal = rec.calibration ?? BoardCalibration()
                     Text(cal.summary)
                         .font(.caption)
@@ -178,72 +228,170 @@ struct DeviceManagerView: View {
                                          : cal.fullyCalibrated ? .green : .secondary)
                 }
                 ForEach(Self.conflictBadges(store.rocketIDConflicts(for: rec.unitID)), id: \.text) { badge in
-                    Label(badge.text, systemImage: badge.severe
-                          ? "exclamationmark.triangle.fill" : "clock.arrow.2.circlepath")
+                    smallLabel(badge.text, systemImage: badge.severe
+                               ? "exclamationmark.triangle.fill" : "clock.arrow.2.circlepath")
                         .font(.caption2.weight(badge.severe ? .semibold : .regular))
                         .foregroundColor(badge.severe ? .red : .orange)
-                }
-            }
-
-            Spacer()
-
-            VStack(alignment: .trailing, spacing: 2) {
-                HStack(spacing: 6) {
-                    if connected {
-                        Circle().fill(Color.green).frame(width: 8, height: 8)
-                    }
-                    if mismatch {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                    }
-                    Text("ID \(rec.effectiveNetworkID)")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundColor(mismatch ? .orange : .secondary)
-                }
-                if rec.hasPendingChanges {
-                    Label("queued", systemImage: "clock")
-                        .font(.caption2)
-                        .foregroundColor(.blue)
                 }
             }
         }
         .padding(.vertical, 2)
     }
 
+    /// Not a Label: in a List that keeps the icon column of the full-size rows,
+    /// and the row's separator starts at its text.
+    private func smallLabel(_ text: String, systemImage: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Image(systemName: systemImage)
+                .accessibilityHidden(true)
+            Text(text)
+        }
+    }
+
+    private func networkLabel(_ rec: KnownDevice) -> some View {
+        let connected = fleet.connectedDevice(unitID: rec.unitID) != nil
+        let mismatch = networkID > 0 && rec.effectiveNetworkID != appNid
+        return HStack(spacing: 6) {
+            if connected {
+                Circle().fill(Color.green).frame(width: 8, height: 8)
+                    .accessibilityElement()
+                    .accessibilityLabel("Connected")
+            }
+            if mismatch {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .accessibilityLabel("Different network ID")
+            }
+            Text("Network \(rec.effectiveNetworkID)")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundColor(mismatch ? .orange : .secondary)
+                // Too wide, it wraps: the number is never cut off.
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     struct ConflictBadge: Equatable {
         let text: String
-        /// Same rocket ID: the base station cannot tell the two apart and pyro
+        /// Same board ID: the base station cannot tell the two apart and pyro
         /// testing is blocked.
         let severe: Bool
     }
 
-    /// "Same ID as <name>", naming every rocket involved.
+    /// "Same Board ID as <name>", naming every board involved.
     static func conflictBadges(_ c: KnownDeviceStore.RocketIDConflicts) -> [ConflictBadge] {
         func names(_ recs: [KnownDevice]) -> String {
-            recs.map { $0.effectiveName.isEmpty ? $0.unitID : $0.effectiveName }
+            recs.map { $0.listName.isEmpty ? $0.unitID : $0.listName }
                 .joined(separator: ", ")
         }
         var out: [ConflictBadge] = []
         if !c.sameID.isEmpty {
-            out.append(ConflictBadge(text: "Same ID as \(names(c.sameID))", severe: true))
+            out.append(ConflictBadge(text: "Same Board ID as \(names(c.sameID))", severe: true))
         }
         return out
     }
 
-    private func subtitle(_ rec: KnownDevice) -> String {
-        var parts: [String] = []
+    /// What it is, under its name.
+    static func subtitle(_ rec: KnownDevice) -> String {
         switch rec.deviceType {
         case .rocket:
-            parts.append("Rocket")
-            if rec.effectiveRocketID > 0 { parts.append("R\(rec.effectiveRocketID)") }
+            return BoardText.boardLine(family: rec.boardFamily, boardID: rec.effectiveRocketID,
+                                       hardwareID: rec.unitID)
         case .baseStation:
-            parts.append("Base Station")
+            return "Base Station · \(rec.unitID)"
         case .unknown:
-            parts.append("Unknown type")
+            return "Unknown type · \(rec.unitID)"
         }
-        parts.append(rec.unitID)
-        return parts.joined(separator: " · ")
+    }
+}
+
+/// Two things at the two ends of a row, or one below the other where one of
+/// them would have to wrap.
+struct SideBySide<Leading: View, Trailing: View>: View {
+    @ViewBuilder let leading: Leading
+    @ViewBuilder let trailing: Trailing
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) {
+                leading.fixedSize()
+                Spacer(minLength: 8)
+                trailing.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                leading
+                trailing
+            }
+        }
+    }
+}
+
+extension KnownDevice {
+    /// Its name on every screen. Empty for a base station that has none.
+    var listName: String {
+        deviceType == .rocket ? BoardText.boardName(name: effectiveName, hardwareID: unitID) : effectiveName
+    }
+
+    /// The question before it is forgotten, from the list's swipe and from its
+    /// page.
+    var forgetTitle: String { "Forget \u{201C}\(listName.isEmpty ? unitID : listName)\u{201D}?" }
+
+    /// nil: nothing but the device's record goes.
+    func forgetMessage(rockets: RocketProfileStore) -> String? {
+        guard deviceType == .rocket else { return nil }
+        return BoardText.forgetMessage(rocket: rockets.rocket(rockets.rocketOfBoard(unitID))?.name)
+    }
+}
+
+extension KnownDeviceStore {
+    /// A flight computer's name on every screen, also of one it has no record
+    /// of.
+    func boardName(_ unitID: String) -> String {
+        device(for: unitID)?.listName ?? BoardText.boardName(name: "", hardwareID: unitID)
+    }
+
+    /// What the boards of a rocket are, for the settings it has (AppFeatures).
+    func families(_ boards: [String]) -> [BoardFamily?] { boards.map { device(for: $0)?.boardFamily } }
+
+    /// What a board is yet to be sent, of the settings it has.
+    func waiting(_ unitID: String, rockets: RocketProfileStore) -> Set<ConfigGroup> {
+        rockets.owed(to: unitID).intersection(ConfigGroup.applying(to: device(for: unitID)?.boardFamily))
+    }
+
+    /// Forget a device, and take a board out of its rocket.
+    func forget(_ unitID: String, rockets: RocketProfileStore) {
+        forget(unitID)
+        rockets.unassignBoard(unitID)
+    }
+}
+
+// MARK: - Add Device
+
+/// The scan list behind My Devices' Add Device. Nothing is connected here, so
+/// it has the front page's Scan button, which also says when Bluetooth is off.
+private struct AddDeviceSheet: View {
+    @ObservedObject var fleet: BLEFleet
+    /// A device was tapped, and connects.
+    let onPick: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 20) {
+                    ScanControls(fleet: fleet)
+                    DevicePickerView(fleet: fleet, onPick: onPick)
+                }
+                .padding()
+            }
+            .navigationTitle("Add Device")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
     }
 }
 
@@ -264,29 +412,192 @@ struct KnownDeviceDetailView: View {
     @AppStorage("networkName") private var networkName: String = ""
     @AppStorage("networkID") private var networkID: Int = 0
 
-    @State private var showRename = false
-    @State private var renameText = ""
-    @State private var showForgetConfirm = false
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     @EnvironmentObject private var rockets: RocketProfileStore
+    @EnvironmentObject private var syncer: ActiveRocketSyncer
 
-    /// The rocket this flight computer flies in
+    /// What the page's one alert is for: what is named there, or asked before
+    /// it is done.
+    private enum Prompt {
+        case rename
+        case newRocket
+        /// `text`: the move message it shows.
+        case fly(UUID, text: String)
+        /// The rocket picked is the one it is in.
+        case alreadyIn
+        case unassign
+        case forget
+    }
+    @State private var prompt: Prompt = .rename
+    @State private var prompting = false
+    @State private var nameText = ""
+
+    /// The rocket this flight computer flies in, and the way to change it
     /// (docs/plans/rockets-and-devices.md).
-    private func rocketSection(_ rec: KnownDevice) -> some View {
-        Section(header: Text("Rocket"),
-                footer: Text("A board flies in one rocket at a time, with that rocket's settings. Move it from a rocket's page.")) {
-            if let rocket = rockets.rocket(rockets.rocketOfBoard(rec.unitID)) {
-                NavigationLink(rocket.name) { RocketDetailView(rocketId: rocket.id) }
-            } else {
-                Text("Not in a rocket. Add it from Rockets, or pick one when it is connected.").foregroundColor(.secondary)
+    private func currentRocketSection(_ rec: KnownDevice) -> some View {
+        let current = rockets.rocket(rockets.rocketOfBoard(unitID))
+        return Section {
+            rocketMenu(rec, current: current)
+            if let current {
+                NavigationLink("Open \(current.name)") { RocketDetailView(rocketId: current.id) }
+            }
+        } header: {
+            Text("Current Rocket")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(BoardText.rocketCaption(rocket: current?.name))
+                if let last = rockets.rocket(rockets.lastRocket(of: unitID)) {
+                    Text(BoardText.lastIn(rocket: last.name))
+                }
+                let waiting = store.waiting(unitID, rockets: rockets)
+                if !waiting.isEmpty {
+                    Text(BoardText.waitingToSend(waiting)).foregroundColor(.orange)
+                }
             }
         }
     }
 
-    private func calibrationRow(_ label: String, _ text: String) -> some View {
-        HStack {
-            Text(label)
-            Spacer()
-            Text(text).foregroundColor(.secondary)
+    /// Toggles, so that the current one has the menu's own check and a tap on
+    /// it is heard, too.
+    private func rocketMenu(_ rec: KnownDevice, current: Rocket?) -> some View {
+        Menu {
+            ForEach(rockets.rockets) { rocket in
+                Toggle(rocket.name, isOn: Binding(
+                    get: { rocket.id == current?.id },
+                    set: { _ in
+                        ask(rocket.id == current?.id
+                            ? .alreadyIn : .fly(rocket.id, text: moveText(.existing(rocket.id), rec)))
+                    }))
+            }
+            Toggle(BoardText.unassigned, isOn: Binding(
+                get: { current == nil },
+                set: { _ in if current != nil { ask(.unassign) } }))
+            Divider()
+            Button {
+                nameText = board(rec).rocketName
+                ask(.newRocket)
+            } label: {
+                Label("New Rocket", systemImage: "plus")
+            }
+        } label: {
+            HStack {
+                Text(current?.name ?? BoardText.unassigned)
+                    .foregroundColor(current == nil ? .secondary : .primary)
+                    .multilineTextAlignment(.leading)
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+            // A menu is as high as its label, not as its row: the label takes
+            // the row's own space above and below, for 44 points to tap.
+            .padding(.vertical, 11)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .padding(.vertical, -11)
+        .menuOrder(.fixed)
+        .accessibilityLabel("Current Rocket")
+        .accessibilityValue(current?.name ?? BoardText.unassigned)
+    }
+
+    private func board(_ rec: KnownDevice) -> BoardToMove { BoardToMove(rec, link: live) }
+
+    private func ask(_ what: Prompt) {
+        prompt = what
+        prompting = true
+    }
+
+    private func title(_ rec: KnownDevice) -> String {
+        let current = rockets.rocket(rockets.rocketOfBoard(unitID))?.name ?? ""
+        switch prompt {
+        case .rename: return "Rename Device"
+        case .newRocket: return "New Rocket"
+        case .fly(let id, _):
+            return BoardText.moveTitle(board: rec.listName, rocket: rockets.rocket(id)?.name ?? "")
+        case .alreadyIn: return BoardText.alreadyIn(board: rec.listName)
+        case .unassign: return BoardText.unassignTitle(board: rec.listName, rocket: current)
+        case .forget: return rec.forgetTitle
+        }
+    }
+
+    private func message(_ rec: KnownDevice) -> String? {
+        switch prompt {
+        case .rename:
+            return live != nil
+                ? "The name is sent to the device now."
+                : "The device is offline. The name applies at its next connect."
+        case .newRocket:
+            return "Name the rocket \(rec.listName) flies in. \(moveText(.new, rec))"
+        case .fly(_, let text):
+            return text
+        case .alreadyIn:
+            return nil
+        case .unassign:
+            return rockets.rocket(rockets.rocketOfBoard(unitID)).map { BoardText.unassignMessage(rocket: $0.name) }
+        case .forget:
+            return rec.forgetMessage(rockets: rockets)
+        }
+    }
+
+    @ViewBuilder
+    private func actions(_ rec: KnownDevice) -> some View {
+        switch prompt {
+        case .rename:
+            TextField("Name (max 20 chars)", text: $nameText)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { store.setName(nameText, for: unitID, pusher: live) }
+        case .newRocket:
+            TextField("Name", text: $nameText)
+            Button("Cancel", role: .cancel) {}
+            Button("Fly Here") {
+                RocketChoice.new.apply(unitID: unitID, newName: nameText, store: rockets)
+            }
+            .disabled(!RocketChoice.new.isMade(newName: nameText, store: rockets))
+        case .fly(let id, _):
+            Button("Cancel", role: .cancel) {}
+            Button("Fly Here") { if holds(rec) { rockets.moveBoard(unitID, to: id) } }
+        case .alreadyIn:
+            Button("OK", role: .cancel) {}
+        case .unassign:
+            Button("Cancel", role: .cancel) {}
+            Button("Unassign") { rockets.unassignBoard(unitID) }
+        case .forget:
+            Button("Cancel", role: .cancel) {}
+            Button("Forget Device", role: .destructive) {
+                store.forget(unitID, rockets: rockets)
+                dismiss()
+            }
+        }
+    }
+
+    private func moveText(_ choice: RocketChoice, _ rec: KnownDevice) -> String {
+        choice.text(for: board(rec), store: rockets, syncer: syncer, units: unitSystem) ?? ""
+    }
+
+    /// Whether the move would still do what the confirm says, as in the picker
+    /// (RocketPicker).
+    private func holds(_ rec: KnownDevice) -> Bool {
+        guard case .fly(let id, let text) = prompt else { return true }
+        return moveText(.existing(id), rec) == text
+    }
+
+    private func infoRow(_ label: String, _ text: String) -> some View {
+        SideBySide { Text(label) } trailing: { Text(text).foregroundColor(.secondary) }
+    }
+
+    /// When the device last said something.
+    private func timeRow(_ label: String, _ date: Date, connected: Bool) -> some View {
+        SideBySide { Text(label) } trailing: {
+            HStack {
+                if connected {
+                    Text("Now")
+                } else {
+                    Text(date, style: .relative)
+                    Text("ago")
+                }
+            }
+            .foregroundColor(.secondary)
         }
     }
 
@@ -304,7 +615,7 @@ struct KnownDeviceDetailView: View {
                     .foregroundColor(.secondary)
             }
         }
-        .navigationTitle(store.device(for: unitID)?.effectiveName ?? "Device")
+        .navigationTitle(store.device(for: unitID)?.listName ?? "Device")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -317,10 +628,11 @@ struct KnownDeviceDetailView: View {
                     ? Text("Rename to \u{201C}\(rec.pendingName!)\u{201D} queued for the next connect.")
                     : Text("")) {
                 HStack(spacing: 12) {
-                    DeviceTypeIcon(type: rec.deviceType)
-                        .frame(width: 32)
+                    DeviceTypeIcon(kind: .init(rec.deviceType))
+                        .frame(minWidth: 32)
+                        .accessibilityLabel(typeName(rec))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(rec.effectiveName.isEmpty ? "Unnamed" : rec.effectiveName)
+                        Text(rec.listName.isEmpty ? "Unnamed" : rec.listName)
                             .font(.headline)
                             .foregroundColor(rec.effectiveName.isEmpty ? .secondary : .primary)
                         HStack(spacing: 6) {
@@ -335,27 +647,26 @@ struct KnownDeviceDetailView: View {
                     Spacer()
                 }
                 Button {
-                    renameText = rec.effectiveName
-                    showRename = true
+                    nameText = rec.effectiveName
+                    ask(.rename)
                 } label: {
                     Label("Rename…", systemImage: "pencil")
                 }
             }
 
-            // Positively-identified rockets only: a legacy-migrated record is
-            // .unknown until its next readback and may really be a base
-            // station, which has no rocket ID to edit.
+            // Positively-identified flight computers only: a legacy-migrated
+            // record is .unknown until its next readback and may really be a
+            // base station, which has no board ID to edit and flies in nothing.
             if rec.deviceType == .rocket {
-                rocketIDSection(rec, connected: connected)
-                rocketSection(rec)
+                boardIDSection(rec, connected: connected)
+                currentRocketSection(rec)
             }
 
             networkSection(rec, mismatch: mismatch, connected: connected)
 
             Section(header: Text("Info")) {
-                HStack {
-                    Text("Hardware ID")
-                    Spacer()
+                if rec.deviceType == .rocket { infoRow("Type", typeName(rec)) }
+                SideBySide { Text("Hardware ID") } trailing: {
                     Text(rec.unitID)
                         .font(.system(.body, design: .monospaced))
                         .foregroundColor(.secondary)
@@ -365,36 +676,13 @@ struct KnownDeviceDetailView: View {
                     // when it was read. A board never read says so rather
                     // than "not calibrated".
                     let cal = rec.calibration ?? BoardCalibration()
-                    calibrationRow("Magnetometer", BoardCalibration.rowText(cal.mag))
-                    calibrationRow("Accelerometer", BoardCalibration.rowText(cal.accel))
-                    calibrationRow("Gyro", BoardCalibration.rowText(cal.gyro))
-                    calibrationRow("High-g alignment", BoardCalibration.highGRowText(cal.highGAligned))
-                    if let read = cal.readAt {
-                        HStack {
-                            Text("Calibration read")
-                            Spacer()
-                            if connected {
-                                Text("Now").foregroundColor(.secondary)
-                            } else {
-                                Text(read, style: .relative).foregroundColor(.secondary)
-                                Text("ago").foregroundColor(.secondary)
-                            }
-                        }
-                    }
+                    infoRow("Magnetometer", BoardCalibration.rowText(cal.mag))
+                    infoRow("Accelerometer", BoardCalibration.rowText(cal.accel))
+                    infoRow("Gyro", BoardCalibration.rowText(cal.gyro))
+                    infoRow("High-g alignment", BoardCalibration.highGRowText(cal.highGAligned))
+                    if let read = cal.readAt { timeRow("Calibration read", read, connected: connected) }
                 }
-                if let seen = rec.lastSeen {
-                    HStack {
-                        Text("Last seen")
-                        Spacer()
-                        if connected {
-                            Text("Now").foregroundColor(.secondary)
-                        } else {
-                            Text(seen, style: .relative)
-                                .foregroundColor(.secondary)
-                            Text("ago").foregroundColor(.secondary)
-                        }
-                    }
-                }
+                if let seen = rec.lastSeen { timeRow("Last seen", seen, connected: connected) }
             }
 
             if rec.hasPendingChanges {
@@ -409,51 +697,48 @@ struct KnownDeviceDetailView: View {
 
             Section(footer: Text("Removes it from this app only. The device keeps its name and IDs and is set up as new at its next connect.")) {
                 Button(role: .destructive) {
-                    showForgetConfirm = true
+                    ask(.forget)
                 } label: {
                     Label("Forget This Device", systemImage: "trash")
                 }
             }
         }
-        .alert("Rename Device", isPresented: $showRename) {
-            TextField("Name (max 20 chars)", text: $renameText)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
-                store.setName(renameText, for: unitID, pusher: live)
-            }
+        .alert(title(rec), isPresented: $prompting) {
+            actions(rec)
         } message: {
-            Text(connected
-                 ? "The name is sent to the device now."
-                 : "The device is offline. The name applies at its next connect.")
+            if let text = message(rec) { Text(text) }
         }
-        .confirmationDialog("Forget \u{201C}\(rec.effectiveName.isEmpty ? rec.unitID : rec.effectiveName)\u{201D}?",
-                            isPresented: $showForgetConfirm, titleVisibility: .visible) {
-            Button("Forget Device", role: .destructive) {
-                store.forget(unitID)
-                rockets.unassignBoard(unitID)
-                dismiss()
-            }
+        // An alert on screen keeps its words.
+        .onChange(of: holds(rec)) { if !$0 { prompting = false } }
+    }
+
+    /// In words what the icon shows.
+    private func typeName(_ rec: KnownDevice) -> String {
+        switch rec.deviceType {
+        case .rocket: return BoardText.boardLabel(family: rec.boardFamily)
+        case .baseStation: return "Base Station"
+        case .unknown: return "Unknown type"
         }
     }
 
     private var appNid: UInt8 { UInt8(clamping: networkID) }
 
-    private func rocketIDSection(_ rec: KnownDevice, connected: Bool) -> some View {
-        Section(header: Text("Rocket ID"),
+    private func boardIDSection(_ rec: KnownDevice, connected: Bool) -> some View {
+        Section(header: Text("Board ID"),
                 footer: Text(connected
                              ? "1–254, unique within your network."
                              : "1–254, unique within your network. Changes apply at the next connect.")) {
             Stepper {
-                Text(rocketIDLabel(rec))
+                Text(boardIDLabel(rec))
             } onIncrement: {
-                bumpRocketID(rec, by: +1)
+                bumpBoardID(rec, by: +1)
             } onDecrement: {
-                bumpRocketID(rec, by: -1)
+                bumpBoardID(rec, by: -1)
             }
         }
     }
 
-    private func rocketIDLabel(_ rec: KnownDevice) -> String {
+    private func boardIDLabel(_ rec: KnownDevice) -> String {
         guard rec.effectiveRocketID > 0 else { return "ID: not set" }
         return "ID: \(rec.effectiveRocketID)\(rec.pendingRocketID != nil ? "  (queued)" : "")"
     }
@@ -461,7 +746,7 @@ struct KnownDeviceDetailView: View {
     /// Unset (0) becomes 1 on the first tap in either direction — a
     /// value-bound Stepper pinned at its minimum could display 1 but never
     /// actually assign it.  Thereafter steps clamp to the firmware's 1–254.
-    private func bumpRocketID(_ rec: KnownDevice, by delta: Int) {
+    private func bumpBoardID(_ rec: KnownDevice, by delta: Int) {
         let current = Int(rec.effectiveRocketID)
         let next = current == 0 ? 1 : min(254, max(1, current + delta))
         guard next != current else { return }
@@ -470,25 +755,25 @@ struct KnownDeviceDetailView: View {
 
     private func networkSection(_ rec: KnownDevice, mismatch: Bool, connected: Bool) -> some View {
         Section(header: Text("Network"), footer: Text(networkSectionFooter(rec, mismatch: mismatch, connected: connected))) {
-            HStack {
-                Text("App network")
-                Spacer()
-                Text(networkName.isEmpty ? "Not set" : networkName)
-                    .foregroundColor(.secondary)
-                Text("ID: \(networkID)")
-                    .foregroundColor(.secondary)
-                    .font(.system(.body, design: .monospaced))
-            }
-            HStack {
-                Text("This device")
-                Spacer()
-                if mismatch {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
+            SideBySide { Text("App network") } trailing: {
+                HStack {
+                    Text(networkName.isEmpty ? "Not set" : networkName)
+                        .foregroundColor(.secondary)
+                    Text("ID: \(networkID)")
+                        .foregroundColor(.secondary)
+                        .font(.system(.body, design: .monospaced))
                 }
-                Text("ID: \(rec.effectiveNetworkID)\(rec.pendingNetworkID != nil ? "  (queued)" : "")")
-                    .foregroundColor(mismatch ? .orange : .secondary)
-                    .font(.system(.body, design: .monospaced))
+            }
+            SideBySide { Text("This device") } trailing: {
+                HStack {
+                    if mismatch {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                    }
+                    Text("ID: \(rec.effectiveNetworkID)\(rec.pendingNetworkID != nil ? "  (queued)" : "")")
+                        .foregroundColor(mismatch ? .orange : .secondary)
+                        .font(.system(.body, design: .monospaced))
+                }
             }
             if mismatch && networkID > 0 {
                 Button("Set to \u{201C}\(networkName)\u{201D} (ID \(networkID))") {

@@ -319,7 +319,7 @@ struct MagCalView: View {
                 }
             } else {
                 Section {
-                    ProgressView("Waiting for rocket…")
+                    ProgressView("Waiting for the board…")
                 }
             }
         }

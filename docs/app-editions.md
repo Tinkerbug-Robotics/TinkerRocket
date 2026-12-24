@@ -16,7 +16,7 @@ The iOS and Android apps build as two editions from the same `main`:
 | iOS devices | iPhone only | iPhone only |
 
 The dev edition keeps the IDs the apps always had. Every phone that already has the
-app updates in place and keeps its flights, rocket profiles and offline map tiles.
+app updates in place and keeps its flights, rockets and offline map tiles.
 The store edition is a new app with its own IDs.
 
 ## The dev icon
@@ -30,7 +30,7 @@ Re-run the script whenever the store icon changes.
 ## Both on one phone
 
 The two editions have different IDs, so they install side by side, each under its
-own name. They do not share anything: each has its own flights, rocket profiles,
+own name. They do not share anything: each has its own flights, rockets,
 offline maps and list of known boards. Use one at a time near the boards. Both
 reconnect to boards they already know, and both would announce the flight.
 

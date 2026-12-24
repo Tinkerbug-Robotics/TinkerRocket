@@ -13,7 +13,9 @@
 import SwiftUI
 
 struct FinLayoutView: View {
-    let device: BLEDevice
+    /// nil: no board's servos are at hand (a rocket's settings opened from its
+    /// page), and there is no jog.
+    let device: BLEDevice?
     let ringMode: UInt8            // 0 = "+", 1 = "×"
     let servoAtSlot: [Int]         // servo (1-4) at ring slot 0..3
     let reverse: [Bool]            // per-servo (1-4) tilt (pitch/yaw) reverse
@@ -150,23 +152,7 @@ struct FinLayoutView: View {
             Toggle("Reverse pitch/yaw (tilt)", isOn: reverseBinding)
             Toggle("Reverse roll (this fin only)", isOn: rollReverseBinding)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Jog servo \(selectedServo) to confirm direction")
-                    .font(.caption).foregroundColor(.secondary)
-                HStack(spacing: 8) {
-                    Button { jog(-10) } label: { Label("−10°", systemImage: "minus") }
-                        .disabled(jogHold != nil)
-                    Button { jogStop() } label: { Label("Stop", systemImage: "stop.fill") }
-                    Button { jog(10) } label: { Label("+10°", systemImage: "plus") }
-                        .disabled(jogHold != nil)
-                }
-                .buttonStyle(.bordered)
-                .disabled(!canJog)
-                if let reason = canJog ? jogHold : "Connect and power on the rocket to jog the servos." {
-                    Text(reason)
-                        .font(.caption2).foregroundColor(.secondary)
-                }
-            }
+            if device != nil { jogControls }
         }
     }
 
@@ -215,6 +201,26 @@ struct FinLayoutView: View {
 
     // MARK: Jog (reuses the servo-test path)
 
+    private var jogControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Jog servo \(selectedServo) to confirm direction")
+                .font(.caption).foregroundColor(.secondary)
+            HStack(spacing: 8) {
+                Button { jog(-10) } label: { Label("−10°", systemImage: "minus") }
+                    .disabled(jogHold != nil)
+                Button { jogStop() } label: { Label("Stop", systemImage: "stop.fill") }
+                Button { jog(10) } label: { Label("+10°", systemImage: "plus") }
+                    .disabled(jogHold != nil)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!canJog)
+            if let reason = canJog ? jogHold : "Connect and power on the rocket to jog the servos." {
+                Text(reason)
+                    .font(.caption2).foregroundColor(.secondary)
+            }
+        }
+    }
+
     private func jog(_ deg: Double) {
         let idx = selectedServo - 1
         guard idx >= 0 && idx < 4 else { return }
@@ -227,9 +233,9 @@ struct FinLayoutView: View {
         let lo = Swift.min(finMinDeg, finMaxDeg)
         let hi = Swift.max(finMinDeg, finMaxDeg)
         angles[idx] = Swift.min(Swift.max(target, lo), hi)
-        device.sendServoTestAngles(angles)
+        device?.sendServoTestAngles(angles)
     }
-    private func jogStop() { device.sendServoTestStop() }
+    private func jogStop() { device?.sendServoTestStop() }
 
     // MARK: Geometry + labels
 

@@ -6,7 +6,7 @@
 //  shows (docs/plans/rockets-and-devices.md): to set it up, when this phone has
 //  not done so, and which rocket it flies in, when it is in none. Each once per
 //  connection: put off, it stays away until the board disconnects
-//  (`BLEDevice.asked`).
+//  (`BLEDevice.asked`), or loses a rocket that it was given since.
 //
 
 import SwiftUI
@@ -42,16 +42,24 @@ struct BoardPrompts: ViewModifier {
                 set: { if !$0 { inNoRocket?.noteAsked(.whichRocket) } }
             )) {
                 if let device = fleet.directRocket {
-                    NavigationStack {
-                        Form { WhichRocketSection(device: device) }
-                            .navigationTitle("Choose Rocket")
-                            .navigationBarTitleDisplayMode(.inline)
-                    }
+                    // By board: what was picked for one is not for the next.
+                    Form { WhichRocketSection(device: device, notNow: { device.noteAsked(.whichRocket) }) }
+                        .id(device.id)
                 }
+            }
+            // Put off, and then put in a rocket on another screen: when it
+            // loses that, it is asked about again.
+            .onChange(of: inRockets) { boards in
+                for device in fleet.devices where boards.contains(device.unitID) { device.forgetAsked(.whichRocket) }
             }
     }
 
     private var toSetUpNext: BLEDevice? { settingUp == nil ? fleet.boardsToSetUp.first : nil }
+
+    /// The connected boards that are in a rocket.
+    private var inRockets: Set<String> {
+        Set(fleet.devices.map(\.unitID).filter { store.rocketOfBoard($0) != nil })
+    }
 
     /// The board to ask about its rocket: the attached one, set up and in none
     /// (its rocket was deleted, or the app took the board out of it). The store

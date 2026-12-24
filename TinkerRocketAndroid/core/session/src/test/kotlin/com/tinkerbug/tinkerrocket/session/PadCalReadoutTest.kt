@@ -130,7 +130,7 @@ class PadCalReadoutTest {
     }
 
     /**
-     * Why "Rocket uses" reads none: a set too old or dated ahead, or a filter
+     * Why "Board uses" reads none: a set too old or dated ahead, or a filter
      * not yet running, which picks its set only on an epoch it fuses.
      */
     @Test
@@ -140,23 +140,23 @@ class PadCalReadoutTest {
         assertNull(PadCalReadout.ionosphereReason(status(ionoSource = PadIonoSource.PAD_SURVEY)))
         // none, running (0x0F): the age says why, else nothing to say
         assertEquals(
-            "Its set is 44 days old: the rocket uses none older than 30 days.",
+            "Its set is 44 days old: the board uses none older than 30 days.",
             PadCalReadout.ionosphereReason(status(ionoSource = none, ionoAgeDays = 44)),
         )
         assertNull(PadCalReadout.ionosphereReason(status(ionoSource = none, ionoAgeDays = 30)))
         assertEquals(
-            "Its set is dated after the receiver's date, so the rocket does not use it.",
+            "Its set is dated after the receiver's date, so the board does not use it.",
             PadCalReadout.ionosphereReason(status(ionoSource = none)),
         )
         assertNull(PadCalReadout.ionosphereReason(status(ionoSource = none, ionoAgeDays = 0)))
         // none, the filter not running (0x0D): it has not picked yet
         assertEquals(
-            "The rocket picks a set once its raw-GNSS filter runs.",
+            "The board picks a set once its raw-GNSS filter runs.",
             PadCalReadout.ionosphereReason(status(ionoSource = none, flags = 0x0D, ionoAgeDays = 0)),
         )
         // no age known: only the filter's state can say
         assertEquals(
-            "The rocket picks a set once its raw-GNSS filter runs.",
+            "The board picks a set once its raw-GNSS filter runs.",
             PadCalReadout.ionosphereReason(status(ionoSource = none, flags = 0x01)),
         )
         assertNull(PadCalReadout.ionosphereReason(status(ionoSource = none, flags = 0x03)))

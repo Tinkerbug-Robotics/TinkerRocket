@@ -57,7 +57,7 @@ nonisolated enum RocketUpdateRefusal: String, Equatable {
     /// Written for the person at the rocket.
     func message(soc: Float?) -> String {
         switch self {
-        case .notConnected: return "Connect to the rocket first."
+        case .notConnected: return "Connect to the board first."
         case .baseStation:  return "A base station has no flight computer to update with it."
         case .noTelemetry:  return "Waiting for the rocket's first telemetry."
         case .inFlight:     return "The rocket reports that it is in flight."

@@ -1,0 +1,503 @@
+//
+//  RocketPagesTests.swift
+//  TinkerRocketAppTests
+//
+//  Rockets, a rocket's page and its settings (docs/plans/rockets-and-devices.md):
+//  what is changed there is the rocket's, whatever is connected, and goes to the
+//  boards in it. None of them puts a board in a rocket. Hosted, and async for
+//  the teardown (iOS 26.2, see SettingsNavigationTests).
+//
+
+import SwiftUI
+import XCTest
+@testable import TinkerRocketApp
+
+@MainActor
+final class RocketPagesTests: XCTestCase {
+
+    private var directory: URL!
+    private var suiteName: String!
+    private var defaults: UserDefaults!
+    private var window: UIWindow?
+    private var automationWas: Int32?
+    private var rockets: RocketProfileStore!
+    private var preflight: PreflightStore!
+    private var known: KnownDeviceStore!
+    private var fleet: BLEFleet!
+    private var syncer: ActiveRocketSyncer!
+    private var atlas: UUID!
+    private var borealis: UUID!
+    /// The Beetle in Atlas, and the Mantis in Borealis.
+    private let bench = "a1b2c3d4", backup = "5e6f7a8b"
+
+    override func setUp() async throws {
+        automationWas = try XCTUnwrap(AccessibilityAutomation.get(), "no accessibility automation setting")
+        AccessibilityAutomation.set(1)
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RocketPagesTests-\(UUID().uuidString)", isDirectory: true)
+        suiteName = "RocketPagesTests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+        rockets = RocketProfileStore(directory: directory.appendingPathComponent("rockets"), defaults: defaults)
+        preflight = PreflightStore(directory: directory.appendingPathComponent("preflight"))
+        known = KnownDeviceStore(defaults: defaults)
+        fleet = BLEFleet(knownDevices: known)
+        syncer = ActiveRocketSyncer()
+        fleet.onDirectRocketChange = { [syncer, rockets] device in
+            if let device { syncer!.attach(device: device, store: rockets!) } else { syncer!.detach() }
+        }
+        atlas = rockets.addRocket(name: "Atlas").id
+        borealis = rockets.addRocket(name: "Borealis").id
+        board(bench, "Bench 2", "M2", in: atlas)
+        board(backup, "Backup", "V10", in: borealis)
+    }
+
+    override func tearDown() async throws {
+        syncer.detach()
+        window?.rootViewController?.presentedViewController?.dismiss(animated: false)
+        window?.isHidden = true
+        window = nil
+        if let was = automationWas { AccessibilityAutomation.set(was) }
+        automationWas = nil
+        try? FileManager.default.removeItem(at: directory)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    // MARK: - The list
+
+    func testARowSaysWhichBoardsFlyInTheRocket() async throws {
+        rockets.moveBoard(backup, to: atlas)
+        let root = await host(RocketProfileView(device: nil))
+        XCTAssertTrue(root.labels.isSuperset(of: [
+            "Atlas, Backup, Bench 2", "Borealis, No boards", "Add Rocket",
+            "Each rocket keeps its settings, recovery numbers and checklist.",
+        ]), "\(root.labels)")
+
+        // As Edit Rockets shows it.
+        connect(bench, "Bench 2")
+        await settle()
+        XCTAssertTrue(root.labels.isSuperset(of: [
+            "Atlas, Backup, Bench 2, The connected board flies in this rocket", "Borealis, No boards",
+        ]), "\(root.labels)")
+    }
+
+    func testARocketIsAdded() async throws {
+        let root = await host(RocketProfileView(device: nil))
+        try await root.tap("Add Rocket")
+        let prompt = try await root.alert()
+        XCTAssertEqual(prompt.title, "New Rocket")
+        XCTAssertEqual(prompt.message, "Name this airframe (e.g. \u{201C}Big Bertha\u{201D}).")
+        try name("Comet", in: prompt)
+        try await prompt.press("Add")
+        let comet = try XCTUnwrap(rockets.rockets.first { $0.name == "Comet" })
+        XCTAssertEqual(rockets.owned(by: comet.id), [])
+        XCTAssertEqual(rockets.rockets.count, 3)
+        XCTAssertTrue(root.labels.contains("Comet, No boards"), "\(root.labels)")
+    }
+
+    func testARocketIsRenamed() async throws {
+        let root = await host(RocketProfileView(device: nil))
+        try await root.pick("Rename", inTheMenuOf: "Atlas")
+        let prompt = try await root.alert()
+        XCTAssertEqual(prompt.title, "Rename Rocket")
+        XCTAssertEqual(prompt.textFields?.first?.text, "Atlas")
+        try name("Atlas II", in: prompt)
+        try await prompt.press("Save")
+        XCTAssertEqual(rockets.rockets.map(\.name), ["Atlas II", "Borealis"])
+        XCTAssertEqual(rockets.rocketOfBoard(bench), atlas)
+        XCTAssertTrue(root.labels.contains("Atlas II, Bench 2"), "\(root.labels)")
+    }
+
+    func testARocketIsDuplicatedWithoutItsBoards() async throws {
+        rockets.edit(atlas) { $0.imuRateHz = 960 }
+        let root = await host(RocketProfileView(device: nil))
+        try await root.pick("Duplicate", inTheMenuOf: "Atlas")
+        let copy = try XCTUnwrap(rockets.rockets.first { $0.name == "Atlas copy" })
+        XCTAssertEqual(rockets.settings(of: copy.id)?.imuRateHz, 960)
+        XCTAssertTrue(root.labels.isSuperset(of: ["Atlas, Bench 2", "Atlas copy, No boards"]), "\(root.labels)")
+    }
+
+    /// It takes its checklist along, and leaves its boards as they are.
+    func testDeletingARocketAsksFirst() async throws {
+        let step = preflight.addMasterItem(.auto(.settingsSynced))
+        for rocket in [atlas!, borealis!] { preflight.assign(step.id, to: rocket) }
+        rockets.edit(atlas) { $0.imuRateHz = 960 }
+        let root = await host(RocketProfileView(device: nil))
+        for answer in ["Cancel", "Delete"] {
+            XCTAssertNotNil(rockets.rocket(atlas))
+            try await root.pick("Delete", inTheMenuOf: "Atlas")
+            let question = try await root.alert()
+            XCTAssertEqual(question.title, "Delete \u{201C}Atlas\u{201D}?")
+            XCTAssertEqual(question.message, "Deletes its settings and its checklist. Its boards become unassigned; "
+                           + "nothing on them changes. This can't be undone.")
+            XCTAssertEqual(rockets.rocketOfBoard(bench), atlas)
+            try await question.press(answer)
+        }
+        XCTAssertEqual(rockets.rockets.map(\.id), [borealis])
+        XCTAssertNil(rockets.rocketOfBoard(bench))
+        XCTAssertEqual(rockets.owed(to: bench), [])
+        XCTAssertNotNil(known.device(for: bench))
+        XCTAssertNil(preflight.config(for: atlas))
+        XCTAssertNotNil(preflight.config(for: borealis))
+        XCTAssertEqual(rockets.rocketOfBoard(backup), borealis)
+    }
+
+    // MARK: - A rocket's page
+
+    /// Which boards fly in it and what they wait for: a Beetle, for nothing that
+    /// only a Mantis has. The rows open nothing, and no board is put in it,
+    /// moved or taken out here.
+    func testARocketsPageShowsItsBoardsAndAssignsNone() async throws {
+        rockets.edit(atlas, own: [.camera]) { $0.imuRateHz = 960 }
+        rockets.moveBoard(backup, to: atlas)
+        let root = await host(RocketDetailView(rocketId: atlas))
+        XCTAssertTrue(root.labels.isSuperset(of: [
+            "Bench 2, Beetle, Waiting to send: IMU rate.", "Backup, Mantis, Waiting to send: Camera, IMU rate.",
+            BoardText.settingsCaption(owned: [.camera, .imuRate], families: [.beetle, .mantis]),
+            "A board's rocket is picked on its page in My Devices, or from the dashboard while it is connected.",
+        ]), "\(root.labels)")
+        XCTAssertEqual(root.buttons, ["Rocket Settings", "Pre-flight Checklist"])
+
+        connect(bench, "Bench 2")
+        await settle()
+        XCTAssertTrue(root.labels.contains { $0.hasPrefix("Bench 2, Connected, Beetle") }, "\(root.labels)")
+        rockets.delivered(Set(ConfigGroup.allCases), to: backup)
+        await settle()
+        XCTAssertTrue(root.labels.contains("Backup, Mantis"), "\(root.labels)")
+    }
+
+    func testTheRocketSettingsCaptionGoesByTheRocketsBoards() async throws {
+        let comet = rockets.addRocket(name: "Comet").id
+        var root = await host(RocketDetailView(rocketId: comet))
+        XCTAssertTrue(root.labels.isSuperset(of: [
+            "No boards fly in this rocket yet.",
+            "Not set yet. They are read from the next board that connects in this rocket.",
+        ]), "\(root.labels)")
+
+        // What only a Mantis has is not missing for a Beetle.
+        rockets.edit(atlas, own: ConfigGroup.applying(to: .beetle)) { _ in }
+        root = await host(RocketDetailView(rocketId: atlas))
+        XCTAssertTrue(root.labels.contains("What a board in this rocket is sent."), "\(root.labels)")
+        rockets.moveBoard(backup, to: atlas)
+        await settle()
+        XCTAssertTrue(root.labels.contains(BoardText.settingsCaption(owned: ConfigGroup.applying(to: .beetle),
+                                                                     families: [.beetle, .mantis])), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains("What a board in this rocket is sent."), "\(root.labels)")
+    }
+
+    // MARK: - Rocket Settings
+
+    /// Another rocket's board is connected, and synced. Nothing changed here is
+    /// its, and nothing is sent to it.
+    func testRocketSettingsAreTheOpenedRocketsWhateverIsConnected() async throws {
+        rockets.edit(atlas, own: [.pyro]) { $0.pyro1Enabled = true }
+        rockets.delivered([.pyro], to: bench)
+        let connected = connect(backup, "Backup", "V10")
+        var written: [UInt8] = []
+        connected.commandTap = { command, _ in written.append(command) }
+        await settle()
+        XCTAssertEqual(rockets.activeRocket?.id, borealis)
+        let others = rockets.settings(of: borealis)
+        let page = await host(RocketDetailView(rocketId: atlas))
+        try await page.tap("Rocket Settings")
+        await settle(1)
+        let root = try XCTUnwrap(page.presentedViewController)
+        XCTAssertTrue(root.labels.isSuperset(of: [
+            "Changes are saved to the rocket and sent to its boards the next time each one is connected and powered on.",
+            "Calibration, radio, network ID and firmware belong to a board. Connect the board to change them.",
+        ]), "\(root.labels)")
+
+        try await root.openTab("Pyro")
+        try await root.turn("Enabled", on: false)
+        let settings = try XCTUnwrap(rockets.settings(of: atlas))
+        XCTAssertFalse(settings.pyro1Enabled)
+        XCTAssertEqual(rockets.owed(to: bench), [.pyro])
+        XCTAssertTrue(root.labels.contains("Bench 2: waiting to send Pyro."), "\(root.labels)")
+        XCTAssertEqual(rockets.settings(of: borealis), others)
+        XCTAssertEqual(rockets.owed(to: backup), [])
+        XCTAssertFalse(written.contains { ConfigGroup.ofCommand[$0] != nil }, "\(written)")
+    }
+
+    /// Its own board is connected: the change goes out now, and the screen says
+    /// so, or why not yet.
+    func testRocketSettingsSayWhereAChangeGoes() async throws {
+        let connected = connect(bench, "Bench 2")
+        var written: [UInt8] = []
+        connected.commandTap = { command, _ in written.append(command) }
+        await settle()
+        let root = await host(RocketSettingsHost(rocketId: atlas))
+        XCTAssertTrue(root.labels.contains("Bench 2 is connected: changes are sent to it now."), "\(root.labels)")
+        try await root.openTab("Pyro")
+        try await root.turn("Enabled", on: true)
+        XCTAssertTrue(written.contains(34), "\(written)")
+
+        connected.receive(BoardPower.off.rawValue)
+        await settle()
+        XCTAssertTrue(root.labels.contains("Bench 2 is connected but can't take changes yet. They are sent as soon as"
+                                           + " it can."), "\(root.labels)")
+        fleet.linkDidDrop(connected.peripheralID!, name: "Test") {}
+        await settle()
+        XCTAssertTrue(root.labels.contains("Changes are saved to the rocket and sent to its boards the next time each"
+                                           + " one is connected and powered on."), "\(root.labels)")
+    }
+
+    /// The cursor is still in the field when they do.
+    func testANumberThatIsTypedWhenTheSettingsCloseIsSaved() async throws {
+        let page = await host(RocketDetailView(rocketId: borealis))
+        try await page.tap("Rocket Settings")
+        await settle(1)
+        let root = try XCTUnwrap(page.presentedViewController)
+        try await root.openTab("Control")
+        try await root.type("100", over: "333", leave: false)
+        XCTAssertEqual(rockets.settings(of: borealis)?.servoHz, 333)
+        root.dismiss(animated: false)
+        await settle(1)
+        XCTAssertNil(page.presentedViewController)
+        XCTAssertEqual(rockets.settings(of: borealis)?.servoHz, 100)
+    }
+
+    /// Reverse Drift Cast there is for the opened rocket, not the active one.
+    func testReverseDriftCastIsForTheOpenedRocket() async throws {
+        rockets.setActive(atlas)
+        rockets.edit(borealis) { $0.guidanceEnabled = true }
+        let root = await host(RocketSettingsHost(rocketId: borealis))
+        try await root.openTab("Control")
+        try await root.tap("Reverse Drift Cast")
+        await settle(1)
+        let cast = try XCTUnwrap(root.presentedViewController)
+        XCTAssertEqual(cast.labels.filter { $0.contains("edits save to the rocket") },
+                       ["From “Borealis”; edits save to the rocket."])
+    }
+
+    func testOpeningRocketSettingsChangesNothing() async throws {
+        let before = try filesOnDisk(in: directory)
+        XCTAssertFalse(before.isEmpty)
+        for rocket in [atlas!, borealis!] {
+            let root = await host(RocketSettingsHost(rocketId: rocket))
+            for tab in root.tabs { try await root.openTab(tab) }
+            _ = await host(Color.clear)
+        }
+        XCTAssertEqual(try filesOnDisk(in: directory), before)
+        XCTAssertEqual(rockets.owned(by: borealis), [])
+    }
+
+    /// A Mantis has what a Beetle lacks, and so may the board of a rocket that
+    /// has none yet.
+    func testTheTabsFollowTheBoards() async throws {
+        let all = ["General", "Control", "Camera", "Pyro"]
+        let comet = rockets.addRocket(name: "Comet").id
+        let empty = await host(RocketSettingsHost(rocketId: comet))
+        XCTAssertEqual(empty.tabs, all)
+        XCTAssertTrue(empty.labels.contains("No board flies in this rocket yet. Changes are saved to the rocket and"
+                                            + " sent to the board you put in it."), "\(empty.labels)")
+
+        let root = await host(RocketSettingsHost(rocketId: atlas))
+        XCTAssertEqual(root.tabs, ["General", "Pyro"])
+        rockets.moveBoard(backup, to: atlas)
+        await settle()
+        XCTAssertEqual(root.tabs, all)
+    }
+
+    /// Four channels off can be what nobody set. The rocket's boards get them
+    /// once one is changed, or as they are with the button.
+    func testPyroChannelsNobodySet() async throws {
+        rockets.moveBoard(bench, to: borealis)
+        let note = "Not set yet: the next board keeps its own channels. Changing one channel sets all four as shown."
+        let root = await host(RocketSettingsHost(rocketId: borealis))
+        try await root.openTab("Pyro")
+        XCTAssertTrue(root.labels.isSuperset(of: [note, "Use These Pyro Settings"]), "\(root.labels)")
+        XCTAssertEqual(rockets.owed(to: bench), [])
+        try await root.tap("Use These Pyro Settings")
+        XCTAssertEqual(rockets.owned(by: borealis), [.pyro])
+        XCTAssertEqual(rockets.owed(to: bench), [.pyro])
+        XCTAssertEqual(rockets.owed(to: backup), [.pyro])
+        XCTAssertTrue(root.labels.isDisjoint(with: [note, "Use These Pyro Settings"]), "\(root.labels)")
+
+        let other = await host(RocketSettingsHost(rocketId: atlas))
+        try await other.openTab("Pyro")
+        XCTAssertTrue(other.labels.contains(note), "\(other.labels)")
+        try await other.turn("Enabled", on: true)
+        XCTAssertEqual(rockets.owned(by: atlas), [.pyro])
+        XCTAssertFalse(other.labels.contains(note), "\(other.labels)")
+    }
+
+    /// What acts on a board is on the connected board's screen alone.
+    func testRocketSettingsHaveNothingOfTheConnectedBoard() async throws {
+        let connected = connect(backup, "Backup", "V10")
+        rockets.edit(borealis) { $0.guidanceEnabled = true }
+        await settle()
+        let guidance = try XCTUnwrap(GuidanceStateCheck.rocketOff.message)
+        for (view, isTheBoards) in [(AnyView(SettingsView(device: connected)), true),
+                                    (AnyView(RocketSettingsHost(rocketId: borealis)), false)] {
+            let root = await host(view)
+            for text in ["Calibration", "Radio", "Network", "Firmware"] {
+                XCTAssertEqual(root.labels.contains(text), isTheBoards, text)
+            }
+            try await root.openTab("Control")
+            XCTAssertEqual(root.labels.contains("Jog servo 1 to confirm direction"), isTheBoards)
+            XCTAssertEqual(root.labels.contains(guidance), isTheBoards)
+            XCTAssertFalse(root.labels.contains { $0.contains("unverified") }, "\(root.labels)")
+            try await root.openTab("Pyro")
+            XCTAssertEqual(root.labels.contains("Test Pyro Channel"), isTheBoards)
+        }
+    }
+
+    func testTheSettingsOfADeletedRocket() async throws {
+        let root = await host(RocketSettingsHost(rocketId: atlas))
+        rockets.deleteRocket(atlas)
+        await settle()
+        XCTAssertTrue(root.labels.contains("This rocket was deleted."), "\(root.labels)")
+        XCTAssertEqual(root.tabs, [])
+        XCTAssertEqual(root.buttons, ["Done"])
+    }
+
+    // MARK: - What the rocket would refuse
+
+    /// In red under the section's values, with a board connected or not, until
+    /// it is changed there.
+    func testValuesTheRocketWouldRefuseSaySo() async throws {
+        let connected = connect(backup, "Backup", "V10")
+        await settle()
+        let refused = "Frequency must be 40 to 400 Hz. Not sent until it is changed."
+        for view in [AnyView(RocketSettingsHost(rocketId: borealis)), AnyView(SettingsView(device: connected))] {
+            let root = await host(view)
+            try await root.openTab("Control")
+            XCTAssertFalse(root.labels.contains(refused), "\(root.labels)")
+            try await root.type("30", over: "333")
+            XCTAssertEqual(rockets.settings(of: borealis)?.servoHz, 30)
+            XCTAssertTrue(root.labels.contains(refused), "\(root.labels)")
+            try await root.type("333", over: "30")
+            XCTAssertFalse(root.labels.contains(refused), "\(root.labels)")
+        }
+    }
+
+    /// The mode's section shows. The other's does while the rocket would refuse
+    /// what is in it: that is not sent either, and has to be changed somewhere.
+    func testTheOtherModesValuesShowWhileTheRocketWouldRefuseThem() async throws {
+        rockets.edit(borealis) { $0.guidanceEnabled = false; $0.pnMaxAccel = 0 }
+        let root = await host(RocketSettingsHost(rocketId: borealis))
+        try await root.openTab("Control")
+        let guidance = "Max Accel must be above 0, up to 200 m/s\u{00B2}. Not sent until it is changed."
+        XCTAssertTrue(root.labels.isSuperset(of: ["Max Accel", guidance, "Rate Cap"]), "\(root.labels)")
+        rockets.edit(borealis) { $0.pnMaxAccel = 20 }
+        await settle()
+        XCTAssertTrue(root.labels.isDisjoint(with: ["Max Accel", guidance]), "\(root.labels)")
+
+        let roll = "Rate Cap must be above 0, up to 2000\u{00B0}/s. Not sent until it is changed."
+        let profile = "Each Time must be 0 to 600 s, and not before the one above it. Not sent until it is changed."
+        rockets.edit(borealis) {
+            $0.guidanceEnabled = true
+            $0.rateCapDps = 0
+            $0.rollWaypoints = [RollWaypoint(timeSeconds: 3, angleDeg: 0), RollWaypoint(timeSeconds: 1, angleDeg: 90)]
+        }
+        await settle()
+        XCTAssertTrue(root.labels.isSuperset(of: ["Max Accel", "Rate Cap", roll, "Add Waypoint", profile]),
+                      "\(root.labels)")
+        rockets.edit(borealis) { $0.rateCapDps = 60; $0.rollWaypoints = [] }
+        await settle()
+        XCTAssertTrue(root.labels.isDisjoint(with: ["Rate Cap", roll, "Add Waypoint", profile]), "\(root.labels)")
+    }
+
+    /// With Servo Control off, what only moves the fins is locked. Not a section
+    /// with a value the rocket would refuse: the red line asks for a change.
+    func testAValueTheRocketWouldRefuseCanBeChangedWithServoControlOff() async throws {
+        rockets.edit(borealis) { $0.servoControlEnabled = false }
+        let root = await host(RocketSettingsHost(rocketId: borealis))
+        try await root.openTab("Control")
+        XCTAssertTrue(root.fields.contains("333"), "\(root.fields)")
+        XCTAssertEqual(root.openFields, [])
+
+        let refused = "Min Deflection must be below 0 and Max Deflection above 0, up to 90\u{00B0} each way. Not sent until"
+            + " it is changed."
+        rockets.edit(borealis) { $0.pidMinCmd = 21; $0.pidMaxCmd = -22 }
+        await settle()
+        XCTAssertTrue(root.labels.contains(refused), "\(root.labels)")
+        XCTAssertEqual(Array(root.openFields.suffix(2)), ["21.0", "-22.0"])
+        XCTAssertFalse(root.openFields.contains("333"), "the servos' stay locked: \(root.openFields)")
+        try await root.type("-21", over: "21.0")
+        XCTAssertTrue(root.labels.contains(refused), "\(root.labels)")
+        try await root.type("22", over: "-22.0")
+        XCTAssertFalse(root.labels.contains(refused), "\(root.labels)")
+        XCTAssertEqual(root.openFields, [])
+        XCTAssertEqual(rockets.settings(of: borealis)?.pidMinCmd, -21)
+        XCTAssertEqual(rockets.settings(of: borealis)?.pidMaxCmd, 22)
+    }
+
+    /// Each section by itself, with Activation Speed where it is shown.
+    func testEverySectionOpensForWhatTheRocketWouldRefuseInIt() async throws {
+        let changes: [(String, (inout RocketProfile) -> Void)] = [
+            ("500", { $0.servoHz = 500 }),
+            ("2222", { $0.rateCapDps = 2222 }),
+            ("333.5", { $0.rollMinSpeedMps = 333.5 }),
+            ("777", { $0.rollWaypoints = [RollWaypoint(timeSeconds: 0, angleDeg: 777)] }),
+            ("222.0", { $0.guidanceEnabled = true; $0.pnMaxAccel = 222 }),
+            ("333.5", { $0.guidanceEnabled = true; $0.rollMinSpeedMps = 333.5 }),
+        ]
+        let plain = try XCTUnwrap(rockets.settings(of: borealis))
+        let root = await host(RocketSettingsHost(rocketId: borealis))
+        try await root.openTab("Control")
+        for (text, change) in changes {
+            rockets.edit(borealis) { $0 = plain; $0.servoControlEnabled = false; change(&$0) }
+            await settle()
+            XCTAssertTrue(root.openFields.contains(text), "\(text) in \(root.openFields) of \(root.fields)")
+            XCTAssertLessThan(root.openFields.count, root.fields.count, text)
+        }
+    }
+
+    // MARK: - Setup
+
+    /// A board that is set up, of the family its revision says.
+    private func board(_ unitID: String, _ name: String, _ revision: String, in rocket: UUID) {
+        known.deviceDidReportIdentity(unitID: unitID, name: name, deviceType: .rocket, networkID: 5, rocketID: 1,
+                                      pusher: nil)
+        known.deviceDidReportFlightComputer(unitID: unitID, fcFirmware: "test", fcBoard: revision, ocBoard: revision)
+        known.markProvisioned(unitID)
+        rockets.moveBoard(unitID, to: rocket)
+    }
+
+    /// Its direct link, with the flight computer running and factory settings
+    /// reported.
+    @discardableResult
+    private func connect(_ unitID: String, _ name: String, _ revision: String = "M2") -> BLEDevice {
+        let link = UUID()
+        let device = FirmwareUpdateLiveDeviceTests.LinkedDevice(link, name: name)
+        fleet.linkDidConnect(device, link: link, name: name)
+        device.fcBoardRev = revision
+        device.ocBoardRev = revision
+        device.receive(BoardPower.on.rawValue)
+        for report in ["config", "config_pyro", "imu_orient", "config_servo", "config_guid", "config_tilt",
+                       "config_roll"] {
+            device.receive(report: report)
+        }
+        device.receive(report: "config_identity", ["uid": unitID, "un": name])
+        return device
+    }
+
+    private func name(_ text: String, in prompt: UIAlertController) throws {
+        let field = try XCTUnwrap(prompt.textFields?.first)
+        field.text = text
+        field.sendActions(for: .editingChanged)
+    }
+
+    private func host<V: View>(_ view: V) async -> UIViewController {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let w = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        // High enough for a List to build every row.
+        w.frame = CGRect(x: 0, y: 0, width: 390, height: 5000)
+        let controller = UIHostingController(rootView: NavigationStack { view }
+            .environmentObject(rockets)
+            .environmentObject(preflight)
+            .environmentObject(fleet)
+            .environmentObject(syncer)
+            .defaultAppStorage(defaults))
+        w.rootViewController = controller
+        w.makeKeyAndVisible()
+        window?.isHidden = true
+        window = w
+        await settle()
+        return controller
+    }
+
+    private func settle(_ seconds: TimeInterval = 0.5) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+}

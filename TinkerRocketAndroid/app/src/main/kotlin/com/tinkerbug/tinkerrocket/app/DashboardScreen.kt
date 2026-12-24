@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
@@ -33,7 +34,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -64,14 +64,15 @@ import com.tinkerbug.tinkerrocket.protocol.TrimAdvisory
 import com.tinkerbug.tinkerrocket.protocol.showRocketBatteryRow
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.ReadinessHold
+import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import java.util.Locale
 import com.tinkerbug.tinkerrocket.protocol.PyroCardPolicy
-import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 
 /**
  * Phase 3 dashboard slice — the pad-ops core: identity header, staleness
@@ -189,6 +190,7 @@ fun DashboardScreen(
     val voiceOn = container?.announcer?.enabled?.collectAsState()?.value ?: false
     FleetDashboardContent(
         fleet = fleet,
+        rockets = profileStore,
         activeDevice = device,
         phoneLocation = phoneLocation,
         voiceOn = voiceOn,
@@ -276,52 +278,11 @@ private fun DeviceDashboardContent(
     ) {
         // Header — direct links only since #1650: a base station's name and
         // ids moved to the strip above the sections (iOS BaseStationStripView),
-        // and this is the iOS ActiveRocketHeader's slot.
-        if (!session.isBaseStation) Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // weight(1f) so a wide device name YIELDS instead of shoving the
-            // action row off-screen: #645's voice chip widened the right side
-            // and "Rocket Computer V6" pushed Disconnect past the screen edge
-            // — clipped to invisible, leaving no way off the device. The name
-            // wraps; the actions never move.
-            Column(Modifier.weight(1f)) {
-                Text(
-                    (identity.unitName.ifEmpty { device.advertisedName }) +
-                        if (demo) "  (virtual)" else "",
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Text(
-                    "nid ${identity.networkId ?: "—"} · rid ${identity.rocketId ?: "—"} · " +
-                        "fw ${identity.firmwareVersion ?: "—"}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                // #375: "connected but not yet read or sent" must never
-                // render as silent nothing — this line is always on the header.
-                syncer?.let { SyncStateLine(rememberSyncState(it, session)) }
-                // docs/plans/rockets-and-devices.md: the rocket this board flies
-                // in; opens the Rockets screen, where it can be changed.
-                if (profileStore != null && container != null) {
-                    val boards by profileStore.boards.collectAsState()
-                    val rocketList by profileStore.rockets.collectAsState()
-                    val rocketName = boards[identity.unitId]?.rocketId
-                        ?.let { rid -> rocketList.firstOrNull { it.id == rid }?.name }
-                    TextButton(
-                        onClick = { onTool("rockets") },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                    ) {
-                        Text(
-                            rocketName?.let { "Rocket: $it ›" } ?: "Rockets ›",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-            }
-            // Voice + disconnect moved to ConnectedTopBar (iOS toolbar
-            // arrangement, design pass) — the header is identity only now,
-            // which also retires the #645 clipped-Disconnect hazard for good.
+        // and this is the iOS ActiveRocketHeader's slot.  Voice and Disconnect
+        // are in ConnectedTopBar.
+        val rocket = profileStore?.let { rememberRocketOfBoard(it, identity.unitId) }
+        if (!session.isBaseStation) {
+            BoardHeader(session, rocket, syncer, demo, onOpenRocket = { onTool("rockets") })
         }
 
         // Staleness banner (#390 worsen-only overlay), or the calm pad-pacing
@@ -853,19 +814,6 @@ private fun DeviceDashboardContent(
                 }
             }
 
-            // iOS triggerDescription: mode 0 = seconds after apogee; 2 and 3
-            // (staging, air start) seconds after launch / burnout; else
-            // altitude, stored in meters, shown in the display unit with no
-            // space before the unit ("150m on descent" / "492ft on descent").
-            fun triggerText(mode: Int, value: Float): String =
-                PyroTriggerRule.triggerText(mode, value) { m ->
-                    String.format(
-                        Locale.ROOT, "%.0f%s",
-                        UnitFormatter.altitudeValue(m.toDouble(), units),
-                        UnitFormatter.altitudeUnit(units),
-                    )
-                }
-
             @Composable
             fun tile(ch: Int, cont: Boolean, fired: Boolean, modifier: Modifier) {
                 // #828: `cont && live` collapsed "never measured" into the
@@ -885,7 +833,9 @@ private fun DeviceDashboardContent(
                 val (enabled, mode, value) = channelConfig(ch)
                 PyroTile(
                     ch = ch,
-                    text = PyroCardPolicy.tileText(relay, settingsKnown, enabled) { triggerText(mode, value) },
+                    text = PyroCardPolicy.tileText(relay, settingsKnown, enabled) {
+                        UnitFormatter.pyroTrigger(mode, value, units)
+                    },
                     fired = fired,
                     continuity = continuity,
                     // Always revealed on a relay: `armed` is unavailable there,
@@ -982,7 +932,8 @@ private fun DeviceDashboardContent(
                         if (features.finControl) {
                             com.tinkerbug.tinkerrocket.app.theme.TrCompactButton(
                                 "Servo test", tr.servoTest, { onTool("servo") },
-                                enabled = onPad && !simLaunched && !groundTestActive,
+                                // The fin limits are the rocket's: none, no test.
+                                enabled = onPad && !simLaunched && !groundTestActive && rocket != null,
                             )
                         }
                         // #1084: cmds 15/16, direct links only — the base
@@ -1049,6 +1000,54 @@ private fun DeviceDashboardContent(
         // advisory is a follow-up (see #1096).
         LinkDiagnosticsCard(telemetry)
 
+    }
+}
+
+/**
+ * The top of a flight computer's dashboard (iOS `ActiveRocketHeader`): the
+ * [rocket] it flies in, which opens the Rockets screen to change it, then the
+ * board itself, and how its settings stand (docs/plans/rockets-and-devices.md).
+ */
+@Composable
+private fun BoardHeader(
+    session: DeviceSession,
+    rocket: Rocket?,
+    syncer: com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer?,
+    demo: Boolean,
+    onOpenRocket: () -> Unit,
+) {
+    val identity by session.identity.collectAsState()
+    val identified = identity.unitId.isNotEmpty()
+    val card = BoardText.card(identified, identity.unitName, identity.unitId, session.boardFamily, rocket?.name)
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenRocket)
+                .heightIn(min = 48.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                if (identified) "${BoardText.currentRocket(rocket?.name)} ›" else card.rocket,
+                style = MaterialTheme.typography.titleLarge,
+            )
+            card.hint?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = quiet) }
+        }
+        card.board?.let {
+            Text(if (demo) "$it  (virtual)" else it, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "Network ${identity.networkId.takeIf { n -> n > 0 } ?: "—"} · " +
+                    "Board ID ${identity.rocketId.takeIf { n -> n > 0 } ?: "—"} · " +
+                    "fw ${identity.firmwareVersion.ifEmpty { "—" }}",
+                style = MaterialTheme.typography.bodySmall,
+                color = quiet,
+            )
+        }
+        // #375: "connected but not yet read or sent" must never render as
+        // silent nothing — this line is always on the header, but for a board
+        // in no rocket, of which the lines above say it.
+        if (syncer != null && card.hint == null) SyncStateLine(rememberSyncState(syncer, session))
     }
 }
 
@@ -1883,7 +1882,7 @@ internal fun StorageCard(
         }
         !isBaseStation && rocket != null && rocket.initialized -> {
             val n = rocket.flightCount
-            StorageRow("Rocket Storage", "$n flight${if (n == 1) "" else "s"}",
+            StorageRow("Board Storage", "$n flight${if (n == 1) "" else "s"}",
                 rocket.usedBytes, rocket.reservedBytes, rocket.freeBytes,
                 rocket.totalBytes, rocket.autoEvicted)
         }

@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 
 struct FileManagerView: View {
     @ObservedObject var device: BLEDevice
-    /// #1658: the downloaded flight records the rocket profile bound to this unit.
+    /// #1658: the downloaded flight records the rocket this board flies in.
     @EnvironmentObject private var profileStore: RocketProfileStore
     @State private var fileToDelete: FileInfo?
     @State private var showDeleteConfirm = false
@@ -195,7 +195,7 @@ struct FileManagerView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(warning)
                                 .font(.caption)
-                            Text("Update the rocket's firmware to get the whole file.")
+                            Text("Update the board's firmware to get the whole file.")
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
@@ -268,7 +268,7 @@ struct FileManagerView: View {
                         }
                     } message: {
                         if let file = fileToDelete {
-                            Text("Removes \"\(file.displayTitle)\" from the \(device.isBaseStation ? "base station" : "rocket"). This can't be undone.")
+                            Text("Removes \"\(file.displayTitle)\" from the \(device.isBaseStation ? "base station" : "board"). This can't be undone.")
                         }
                     }
                     .alert("Delete \(selection.count) \(device.isBaseStation ? "LoRa Log" : "Flight")\(selection.count == 1 ? "" : "s")?",
@@ -276,7 +276,7 @@ struct FileManagerView: View {
                         Button("Delete", role: .destructive) { deleteSelected() }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("Removes \(selection.count) \(device.isBaseStation ? "log" : "flight")\(selection.count == 1 ? "" : "s") from the \(device.isBaseStation ? "base station" : "rocket"). This can't be undone.")
+                        Text("Removes \(selection.count) \(device.isBaseStation ? "log" : "flight")\(selection.count == 1 ? "" : "s") from the \(device.isBaseStation ? "base station" : "board"). This can't be undone.")
                     }
 
                     // Pagination — numbered page navigator so many saved files

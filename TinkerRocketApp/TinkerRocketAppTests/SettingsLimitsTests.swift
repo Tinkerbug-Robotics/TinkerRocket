@@ -155,15 +155,23 @@ final class SettingsLimitsTests: XCTestCase {
         }
     }
 
-    // MARK: - What the sync line says
+    // MARK: - What the sync line and the settings say
 
     func testTheTexts() {
         var settings = RocketProfile.makeDefault(name: "")
-        for group in ConfigGroup.allCases { XCTAssertNil(SettingsLimits.notSentText(group, settings)) }
+        for group in ConfigGroup.allCases {
+            XCTAssertNil(SettingsLimits.notSentText(group, settings))
+            XCTAssertNil(SettingsLimits.refusedText(group, settings))
+        }
 
         settings.servoHz = 30
         XCTAssertEqual(SettingsLimits.notSentText(.servo, settings),
                        "Servo not sent: Frequency must be 40 to 400 Hz. Change it in the rocket's settings.")
+        XCTAssertEqual(SettingsLimits.refusedText(.servo, settings),
+                       "Frequency must be 40 to 400 Hz. Not sent until it is changed.")
+        settings.rollWaypoints = [RollWaypoint(timeSeconds: 601, angleDeg: 0)]
+        XCTAssertEqual(SettingsLimits.refusedText(.rollProfile, settings),
+                       "Each Time must be 0 to 600 s, and not before the one above it. Not sent until it is changed.")
         settings.antennaOffset = AntennaOffset(known: true, xMm: 2001, yMm: 0, zMm: 0)
         XCTAssertEqual(SettingsLimits.notSentText(.antennaOffset, settings),
                        "GNSS antenna offset not sent: Board X, Y and Z must be within 2000 mm either way. "

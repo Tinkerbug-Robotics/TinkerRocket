@@ -117,6 +117,11 @@ final class RocketUpdatePlanTests: XCTestCase {
                           RocketUpdatePlan.buildStamp(of: "b+20261210-0000")!)
     }
 
+    /// It is the board that is connected and updated, not the rocket.
+    func testNotConnectedMessage() {
+        XCTAssertEqual(RocketUpdateRefusal.notConnected.message(soc: nil), "Connect to the board first.")
+    }
+
     func testLowBatteryMessage_namesTheChargeAndTheThreshold() {
         XCTAssertEqual(RocketUpdateRefusal.lowBattery.message(soc: 21.6),
                        "The battery is at 22 %. Charge it above 30 % first.")

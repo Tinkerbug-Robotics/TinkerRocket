@@ -54,6 +54,12 @@ enum SettingsLimits {
         }
     }
 
+    /// The same in the settings themselves, under the group's values. The pyro
+    /// channels have lines of their own.
+    static func refusedText(_ group: ConfigGroup, _ settings: RocketProfile) -> String? {
+        refusal(group, settings).map { "\($0.prefix(1).uppercased())\($0.dropFirst()). Not sent until it is changed." }
+    }
+
     // MARK: - The groups
     //
     // Each check says what is in range and not what is out of it: NaN is

@@ -172,8 +172,10 @@ struct DashboardView: View {
                         .phoneRegionReportAll(fleet, locationManager)
                     } else {
                         // --- Not connected ---
-                        // Rockets: every rocket and each board's settings in
-                        // it, editable with nothing connected
+                        LeftRocketLines(devices: fleet.knownDevices)
+
+                        // Rockets: every rocket and its settings, editable
+                        // with nothing connected
                         // (docs/plans/rockets-and-devices.md).
                         NavigationLink(destination: RocketProfileView(device: nil)) {
                             HStack {
@@ -264,37 +266,7 @@ struct DashboardView: View {
                             .cornerRadius(TRShape.radiusButton)
                         }
 
-                        HStack(spacing: 12) {
-                            // #1413: a scan that cannot run should not offer
-                            // itself. Stop stays live so an in-flight scan can
-                            // always be cancelled.
-                            let canScan = fleet.bluetoothAvailability.canScan
-                            Button {
-                                if fleet.isScanning {
-                                    fleet.stopScanning()
-                                } else {
-                                    fleet.startScanning()
-                                }
-                            } label: {
-                                Text(fleet.isScanning ? "Stop" : "Scan")
-                                    .fontWeight(.semibold)
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 12)
-                                    .background(fleet.isScanning ? .red
-                                                : (canScan ? .green : Color(.systemGray3)))
-                                    .foregroundColor(.white)
-                                    .cornerRadius(TRShape.radiusButton)
-                            }
-                            .disabled(!fleet.isScanning && !canScan)
-
-                            ConnectionStatusView(
-                                isConnected: false,
-                                isScanning: fleet.isScanning,
-                                statusMessage: fleet.statusMessage,
-                                connectedDeviceName: "",
-                                availability: fleet.bluetoothAvailability
-                            )
-                        }
+                        ScanControls(fleet: fleet)
 
                         DevicePickerView(fleet: fleet)
                     }
@@ -322,10 +294,9 @@ struct DashboardView: View {
                     // the session's infrastructure — else the first link.
                     if let device = fleet.toolbarDevice {
                         HStack(spacing: 16) {
-                            // Rocket icon → pick / manage rocket profiles (#132).
-                            // Hidden on a base station: rocket selection is
-                            // read-only there (you manage rockets connected
-                            // directly to a rocket).
+                            // Rocket icon → pick the rocket the board flies in,
+                            // or edit the rockets (#132). A base station flies in
+                            // none.
                             if !device.isBaseStation {
                                 NavigationLink(destination: RocketProfileView(device: device)) {
                                     Image("RocketIcon")
@@ -439,26 +410,7 @@ struct DashboardView: View {
                 case .settings(let device):
                     SettingsView(device: device)
                 case .servoTest(let device):
-                    // A base station relays the test to its focused rocket, so
-                    // the fin limits are THAT rocket's — never the active
-                    // one's, which belongs to the last direct link — and only
-                    // when its board is known to hold them. On a direct link
-                    // they are the board's rocket's, once the board is matched.
-                    // No known limits, no test.
-                    let settings = device.isBaseStation
-                        ? device.focusRocketID.flatMap { rid in
-                            profileStore.profile(
-                                networkID: device.networkID, rocketID: rid,
-                                name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
-                                knownDevices: fleet.knownDevices, holding: .servo)
-                        }
-                        : syncer.isMatched(device) ? profileStore.profile(boundToUnitID: device.unitID) : nil
-                    ServoTestView(device: device,
-                                  finMinDeg: Double(settings?.finMinDeg ?? -20),
-                                  finMaxDeg: Double(settings?.finMaxDeg ?? 20),
-                                  unavailableReason: settings != nil ? nil
-                                      : device.isBaseStation ? ServoTestView.unboundRelayReason
-                                      : syncer.waitingText(for: device))
+                    ServoTestSheet(device: device)
                 case .frequencyScan(let device):
                     // #150: restored — the scan pipeline (cmd 60 → 0xAA
                     // blob → scanSamples) survived #136 intact; while
@@ -470,8 +422,9 @@ struct DashboardView: View {
                 }
             }
             // SwiftUI sheets get a fresh environment by default — re-inject
-            // fleet: SettingsView resolves its live device off it, and its
-            // FirmwareUpdateView the OTASession (#15 second pass).
+            // fleet: SettingsView resolves its live device off it, its
+            // FirmwareUpdateView the OTASession (#15 second pass), and
+            // ServoTestSheet the board of a relayed rocket.
             .environmentObject(fleet)
         }
         // Of two flight computers connected directly, the one whose settings or
@@ -658,6 +611,31 @@ struct ConnectedFleetView: View {
     }
 }
 
+/// Which boards are in no rocket any more, since a rocket has one set of
+/// settings and theirs were different, until the app is closed.
+struct LeftRocketLines: View {
+    @ObservedObject var devices: KnownDeviceStore
+    @EnvironmentObject private var store: RocketProfileStore
+
+    private var lines: [String] {
+        // Of the boards in My Devices, where the line says to go.
+        devices.devices.filter(\.provisioned).compactMap { record in
+            guard store.rocketOfBoard(record.unitID) == nil,
+                  store.unassignReason(of: record.unitID) == .differed,
+                  let last = store.rocket(store.lastRocket(of: record.unitID)) else { return nil }
+            return BoardText.leftRocket(board: record.listName, rocket: last.name)
+        }
+    }
+
+    var body: some View {
+        ForEach(lines, id: \.self) { line in
+            Label(line, systemImage: "exclamationmark.triangle")
+                .font(.subheadline).foregroundColor(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 /// Full interactive section for a directly connected rocket.
 private struct DirectRocketSection: View {
     let subject: RocketSubject
@@ -683,7 +661,7 @@ private struct DirectRocketSection: View {
         if collapsed {
             CollapsedRocketSummary(telemetry: device.telemetry)
         } else {
-            // Active rocket profile summary + sync status (#132).
+            // The board's rocket and whether the board has its settings (#132).
             ActiveRocketHeader(device: device)
             ConnectedDashboardView(device: device,
                                    fleet: fleet,
@@ -748,8 +726,8 @@ struct ConnectedDashboardView: View {
     @ObservedObject var fleet: BLEFleet
     @ObservedObject var locationManager: LocationManager
     @Binding var activeSheet: DashboardSheet?
-    /// Base-station pyro cards: the app owns pyro config (the BS sends no
-    /// config_pyro readback), so trigger text comes from the active profile.
+    /// Base-station pyro cards: the BS sends no config_pyro readback, so the
+    /// trigger text comes from the settings of the focused rocket's board.
     @EnvironmentObject private var profileStore: RocketProfileStore
     /// Channel whose stand-back LoRa test cover is up (BS links only).
     @State private var pyroTestChannel: Int?
@@ -1375,59 +1353,77 @@ struct IdentifyingDeviceView: View {
     }
 }
 
-struct ConnectionStatusView: View {
-    let isConnected: Bool
-    let isScanning: Bool
-    let statusMessage: String
-    var connectedDeviceName: String = ""
-    // Resolved role, not a name-substring guess: renamed devices carry no
-    // type hint in the name, and a rocket called "SUBSONIC" contains "BS".
-    var connectedDeviceType: BLEDeviceType = .unknown
-    /// #1413: lets the disconnected state say what to do about it. Defaults to
-    /// .ready so nothing is said unless a caller knows otherwise.
-    var availability: BluetoothAvailability = .ready
+/// Scan and Stop, and beside it how the scan or the connection is getting on:
+/// above the scan list where nothing is connected, on the front page and
+/// behind My Devices' Add Device.
+struct ScanControls: View {
+    @ObservedObject var fleet: BLEFleet
+    @Environment(\.dynamicTypeSize) private var textSize
 
-    private var roleLabel: String {
-        switch connectedDeviceType {
-        case .rocket: return "Rocket"
-        case .baseStation: return "Base Station"
-        case .unknown: return "TinkerRocket device"
+    var body: some View {
+        // One below the other when the text is too large for both in a row.
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            // #1413: a scan that cannot run should not offer itself. Stop
+            // stays live so an in-flight scan can always be cancelled.
+            let canScan = fleet.bluetoothAvailability.canScan
+            Button {
+                if fleet.isScanning {
+                    fleet.stopScanning()
+                } else {
+                    fleet.startScanning()
+                }
+            } label: {
+                Text(fleet.isScanning ? "Stop" : "Scan")
+                    .fontWeight(.semibold)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(fleet.isScanning ? .red
+                                : (canScan ? .green : Color(.systemGray3)))
+                    .foregroundColor(.white)
+                    .cornerRadius(TRShape.radiusButton)
+            }
+            .disabled(!fleet.isScanning && !canScan)
+
+            ConnectionStatusView(
+                isScanning: fleet.isScanning,
+                statusMessage: fleet.statusMessage,
+                availability: fleet.bluetoothAvailability
+            )
         }
     }
+}
+
+struct ConnectionStatusView: View {
+    let isScanning: Bool
+    let statusMessage: String
+    /// #1413: lets it say what to do about it.
+    let availability: BluetoothAvailability
 
     var body: some View {
         HStack {
             Circle()
-                .fill(isConnected ? Color.green : (isScanning ? Color.orange : Color.gray))
+                .fill(isScanning ? Color.orange : Color.gray)
                 .frame(width: 12, height: 12)
-            if isConnected && !connectedDeviceName.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(connectedDeviceName)
-                        .font(.headline)
-                    Text(roleLabel)
+            // #1413: the headline, and under it one quiet line saying what to
+            // do — no recoloured dot, no banner. `advice` is nil whenever
+            // Bluetooth is fine, so this collapses to the old single line in
+            // the ordinary case.
+            VStack(alignment: .leading, spacing: 2) {
+                Text(statusMessage)
+                    .font(.headline)
+                if let advice = availability.advice {
+                    Text(advice)
                         .font(.caption)
                         .foregroundColor(.secondary)
-                }
-            } else {
-                // #1413: the headline, and under it one quiet line saying what
-                // to do — no recoloured dot, no banner. `advice` is nil
-                // whenever Bluetooth is fine, so this collapses to the old
-                // single line in the ordinary case.
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(statusMessage)
-                        .font(.headline)
-                    if let advice = availability.advice {
-                        Text(advice)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if availability.offersAppSettings,
-                           let url = URL(string: UIApplication.openSettingsURLString) {
-                            Button("Open Settings") {
-                                UIApplication.shared.open(url)
-                            }
-                            .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if availability.offersAppSettings,
+                       let url = URL(string: UIApplication.openSettingsURLString) {
+                        Button("Open Settings") {
+                            UIApplication.shared.open(url)
                         }
+                        .font(.caption)
                     }
                 }
             }
@@ -1439,7 +1435,7 @@ struct ConnectionStatusView: View {
         }
         .padding()
         .frame(maxWidth: .infinity)
-        .background(isConnected ? Color.green.opacity(0.1) : Color(.systemGray6))
+        .background(Color(.systemGray6))
         .cornerRadius(10)
     }
 }
@@ -2146,7 +2142,7 @@ struct RailPowerView: View {
 }
 
 // Flash-space card: a segmented used / reserved / free bar for the connected
-// device — rocket NAND on a direct rocket link, base-station FS on a BS link
+// device — the board's NAND on a direct link, base-station FS on a BS link
 // (v1: each device reports its own; no rocket-over-LoRa plumbing).
 struct StorageBarView: View {
     @ObservedObject var device: BLEDevice
@@ -2180,7 +2176,7 @@ struct StorageBarView: View {
                          fallback: s.fallback, unmounted: !s.mounted)
                 }
             } else if let s = device.rocketStorage, s.initialized {
-                card(title: "Rocket Storage",
+                card(title: "Board Storage",
                      subtitle: "\(s.flightCount) flight\(s.flightCount == 1 ? "" : "s")",
                      used: s.usedBytes, reserved: s.reservedBytes, free: s.freeBytes,
                      total: s.totalBytes,
@@ -2744,8 +2740,13 @@ struct StatusFlagsView: View {
     }
 }
 
+/// The scan list: on the front page, behind the dashboard's Add and behind My
+/// Devices' Add Device.
 struct DevicePickerView: View {
     @ObservedObject var fleet: BLEFleet
+    /// A device was tapped, and connects.
+    var onPick: () -> Void = {}
+    @EnvironmentObject private var rockets: RocketProfileStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -2774,38 +2775,16 @@ struct DevicePickerView: View {
             ForEach(fleet.discoveredDevices) { device in
                 let alreadyConnected = fleet.devices.contains { $0.peripheral?.identifier == device.id }
                 Button(action: {
-                    if !alreadyConnected { fleet.connect(to: device) }
-                }) {
-                    HStack {
-                        // Resolved type: registry hint for renamed devices,
-                        // name prefix for factory defaults, honest question
-                        // mark when neither knows.
-                        DeviceTypeIcon(type: device.deviceType, symbolFont: .title2)
-                            .frame(width: 36)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(device.name)
-                                .font(.body)
-                                .fontWeight(.medium)
-                            Text(device.typeLabel)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-
-                        Spacer()
-
-                        // BLE signal strength or connected badge
-                        if alreadyConnected {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundColor(.green)
-                        } else {
-                            BLESignalIndicator(rssi: device.rssi)
-                        }
+                    if !alreadyConnected {
+                        fleet.connect(to: device)
+                        onPick()
                     }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 12)
-                    .background(alreadyConnected ? Color.green.opacity(0.1) : Color(.systemGray5))
-                    .cornerRadius(10)
+                }) {
+                    // Asked at each redraw: a record, or its rocket, can change
+                    // while the list is up.
+                    ScanRowView(name: device.name,
+                                row: fleet.knownDevices.scanRow(name: device.name, rockets: rockets),
+                                rssi: device.rssi, alreadyConnected: alreadyConnected)
                 }
                 .buttonStyle(PlainButtonStyle())
                 .disabled(alreadyConnected)
@@ -2818,10 +2797,12 @@ struct DevicePickerView: View {
             // rocket); "Simulate" flies the real one.
             Button {
                 fleet.startVirtualRocket()
+                onPick()
             } label: {
                 HStack {
                     Image(systemName: "sparkles")
-                        .frame(width: 36)
+                        .frame(minWidth: 36)
+                        .accessibilityHidden(true)
                     Text(fleet.virtualRocketActive ? "Virtual Rocket connected"
                                                    : "Virtual Rocket")
                         .font(.subheadline)
@@ -2829,10 +2810,12 @@ struct DevicePickerView: View {
                     if fleet.virtualRocketActive {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundColor(.green)
+                            .accessibilityHidden(true)
                     }
                 }
                 .padding(.vertical, 8)
                 .padding(.horizontal, 12)
+                .frame(minHeight: 44)
                 .background(Color(.systemGray5).opacity(0.6))
                 .cornerRadius(10)
             }
@@ -2842,6 +2825,62 @@ struct DevicePickerView: View {
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.systemGray6))
+        .cornerRadius(10)
+    }
+}
+
+extension KnownDeviceStore {
+    /// What the scan list says of a device that advertises `name`.
+    func scanRow(name: String, rockets: RocketProfileStore) -> BoardText.ScanRow {
+        BoardText.scanRow(name: name, records: devices.map { rec in
+            BoardText.ScanRecord(name: rec.name, type: rec.deviceType, family: rec.boardFamily,
+                                 rocket: rockets.rocket(rockets.rocketOfBoard(rec.unitID))?.name)
+        })
+    }
+}
+
+/// One device in the scan list: what it is, and the rocket a flight computer
+/// flies in when the app is sure which one it is.
+struct ScanRowView: View {
+    let name: String
+    let row: BoardText.ScanRow
+    let rssi: Int
+    let alreadyConnected: Bool
+
+    var body: some View {
+        HStack {
+            DeviceTypeIcon(kind: .init(row.type), symbolFont: .title2)
+                .frame(minWidth: 36)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.body)
+                    .fontWeight(.medium)
+                Text(row.label)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                if let rocketLine = row.rocketLine {
+                    Text(rocketLine)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Spacer()
+
+            // BLE signal strength or connected badge
+            if alreadyConnected {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundColor(.green)
+                    .accessibilityLabel("Connected")
+            } else {
+                BLESignalIndicator(rssi: rssi)
+            }
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .background(alreadyConnected ? Color.green.opacity(0.1) : Color(.systemGray5))
         .cornerRadius(10)
     }
 }
@@ -2865,6 +2904,8 @@ struct BLESignalIndicator: View {
                     .frame(width: 4, height: CGFloat(6 + i * 4))
             }
         }
+        .accessibilityElement()
+        .accessibilityLabel("Signal \(bars) of 4")
     }
 }
 
@@ -3465,8 +3506,12 @@ struct PyroConfigSheet: View {
                         .disabled(!canSave)
                 }
             }
-            .onAppear { loadOnceMatched() }
-            .onChange(of: syncer.isPyroMatched) { _ in loadOnceMatched() }
+            // Of two flight computers, the one whose channel is open is synced.
+            .onAppear {
+                device.fleet?.makeActive(device)
+                loadOnceMatched()
+            }
+            .onChange(of: syncer.isPyroMatched(device)) { _ in loadOnceMatched() }
         }
     }
 

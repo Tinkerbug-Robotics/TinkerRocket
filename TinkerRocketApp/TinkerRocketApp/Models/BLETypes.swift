@@ -119,24 +119,6 @@ struct DiscoveredDevice: Identifiable {
     /// registry — e.g. a fresh app install, or a board renamed on another
     /// phone.
     var knownType: BLEDeviceType? = nil
-
-    /// Registry hint first; the TR-R-/TR-B- name heuristic only works for
-    /// factory-default names (the firmware advertises the raw unit name).
-    var deviceType: BLEDeviceType {
-        knownType ?? BLEDeviceType.from(name: name)
-    }
-
-    var isBaseStation: Bool {
-        deviceType == .baseStation
-    }
-
-    var typeLabel: String {
-        switch deviceType {
-        case .rocket: return "Rocket"
-        case .baseStation: return "Base Station"
-        case .unknown: return "TinkerRocket device"
-        }
-    }
 }
 
 /// Servo trim 2-4, fin travel and fin layout, from the rocket's own
@@ -624,7 +606,7 @@ nonisolated enum GuidanceSendOutcome: Equatable {
 /// - `.confirmed` is self-authenticating (fresh ACCEPTED + GEO_ACTIVE +
 ///   coordinate match after a real seq advance) and settles immediately.
 /// - `.rejected` / `.mismatch` frames are only PROVISIONAL: an interleaved
-///   cmd-65 apply (connect-time profile sync, settings self-apply) also bumps
+///   cmd-65 apply (the rocket's guidance settings being sent) also bumps
 ///   seq while carrying a STALE rc, so the true accept may still be one poll
 ///   behind. The provisional reason settles as `.failed` only at timeout, and
 ///   a later genuine `.confirmed` upgrades over it.
@@ -700,7 +682,7 @@ nonisolated enum GuidancePointRc: Int {
         case .rejectedState:
             return "Rocket must be in READY or PRELAUNCH (and not post-flight)."
         case .rejectedLaw:
-            return "Rocket guidance law is PN — set the profile's law to Station-Keep and push settings first."
+            return "Guidance law is PN on this board — set it to Station-Keep in the rocket's settings first."
         case .rejectedNoRef:
             return "Rocket has no GNSS reference yet — wait for pad fix averaging."
         case .rejectedBadValue:

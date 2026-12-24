@@ -250,7 +250,7 @@ public enum class GuidancePointRc(public val raw: Int) {
                 "Aim point is more than 100 m from the launch reference — recompute closer to the pad."
             REJECTED_STATE -> "Rocket must be in READY or PRELAUNCH (and not post-flight)."
             REJECTED_LAW ->
-                "Rocket guidance law is PN — set the profile's law to Station-Keep and push settings first."
+                "Guidance law is PN on this board — set it to Station-Keep in the rocket's settings first."
             REJECTED_NO_REF -> "Rocket has no GNSS reference yet — wait for pad fix averaging."
             REJECTED_BAD_VALUE -> "Rejected: invalid values."
         }

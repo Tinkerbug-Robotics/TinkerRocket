@@ -120,13 +120,14 @@ final class GuidanceStateReadbackTests: XCTestCase {
         let c = check(profile(guidance: true, law: 1), config(fc: false, law: 1))
         XCTAssertEqual(c, .rocketOff)
         XCTAssertTrue(c.isMismatch)
-        XCTAssertEqual(c.message, "Rocket guidance OFF \u{2014} profile says ON")
+        XCTAssertEqual(c.message, "Guidance is OFF on this board, ON in the rocket's settings")
     }
 
     func testProfileOffRocketOn() {
         let c = check(profile(guidance: false), config(fc: true))
         XCTAssertEqual(c, .rocketOn)
         XCTAssertTrue(c.isMismatch)
+        XCTAssertEqual(c.message, "Guidance is ON on this board, OFF in the rocket's settings")
     }
 
     func testAgreementSaysNothing() {
@@ -139,19 +140,20 @@ final class GuidanceStateReadbackTests: XCTestCase {
         let c = check(profile(guidance: true, law: 1), config(fc: true, law: 0))
         XCTAssertEqual(c, .lawDiffers(rocket: 0, profile: 1))
         XCTAssertTrue(c.isMismatch)
-        XCTAssertEqual(c.message, "Rocket flies PN \u{2014} profile says station-keep")
+        XCTAssertEqual(c.message, "Guidance law is PN on this board, station-keep in the rocket's settings")
     }
 
     func testAGuidanceProfileWithoutTheFlightComputersWordIsUnverified() {
         let p = profile(guidance: true)
         for (c, why) in [
             (check(p, config(fc: true), connected: false), "not connected"),
-            (check(p, config(fc: true), baseStation: true), "connect to the rocket directly to check"),
-            (check(p, nil), "rocket settings not read yet"),
+            (check(p, config(fc: true), baseStation: true), "connect to the board directly to check"),
+            (check(p, nil), "the board's settings not read yet"),
             (check(p, RocketConfig()), "flight computer not reporting (power it on)"),
-            (check(p, config(fc: nil)), "this rocket's firmware doesn't report it"),
+            (check(p, config(fc: nil)), "this board's firmware doesn't report it"),
         ] {
             XCTAssertEqual(c, .unverified(why))
+            XCTAssertEqual(c.message, "Guidance unverified \u{2014} \(why)")
             XCTAssertFalse(c.isMismatch)
         }
     }
@@ -159,7 +161,7 @@ final class GuidanceStateReadbackTests: XCTestCase {
     func testTheOutComputersGeNeverVouches() {
         // "ge" true with no "gen": the stale-NVS case.  Unverified, not agrees.
         XCTAssertEqual(check(profile(guidance: true), config(fc: nil, ge: true)),
-                       .unverified("this rocket's firmware doesn't report it"))
+                       .unverified("this board's firmware doesn't report it"))
     }
 
     func testARollProfileWithNothingToCompareIsQuiet() {
@@ -191,10 +193,10 @@ final class GuidanceStateReadbackTests: XCTestCase {
         ctx.syncState = .synced
         ctx.guidance = .rocketOff
         XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: ctx),
-                       .pending("Rocket guidance OFF \u{2014} profile says ON"))
+                       .pending("Guidance is OFF on this board, ON in the rocket's settings"))
         ctx.guidance = .agrees
         XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: ctx), .satisfied)
-        ctx.guidance = .unverified("this rocket's firmware doesn't report it")
+        ctx.guidance = .unverified("this board's firmware doesn't report it")
         XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: ctx), .satisfied,
                        "older out computers never say; the header carries that line")
     }

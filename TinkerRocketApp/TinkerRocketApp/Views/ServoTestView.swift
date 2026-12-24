@@ -12,6 +12,35 @@
 
 import SwiftUI
 
+/// The test with the fin limits of the rocket it moves. A base station relays
+/// it to its focused rocket, so the limits are THAT rocket's — never the active
+/// one's, which belongs to the last direct link — and only when its board is
+/// known to hold them. On a direct link they are the board's rocket's, once the
+/// board is matched. No known limits, no test.
+struct ServoTestSheet: View {
+    @ObservedObject var device: BLEDevice
+    @EnvironmentObject private var profileStore: RocketProfileStore
+    @EnvironmentObject private var syncer: ActiveRocketSyncer
+    @EnvironmentObject private var fleet: BLEFleet
+
+    var body: some View {
+        let settings = device.isBaseStation
+            ? device.focusRocketID.flatMap { rid in
+                profileStore.profile(
+                    networkID: device.networkID, rocketID: rid,
+                    name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
+                    knownDevices: fleet.knownDevices, holding: .servo)
+            }
+            : syncer.isMatched(device) ? profileStore.profile(boundToUnitID: device.unitID) : nil
+        ServoTestView(device: device,
+                      finMinDeg: Double(settings?.finMinDeg ?? -20),
+                      finMaxDeg: Double(settings?.finMaxDeg ?? 20),
+                      unavailableReason: settings != nil ? nil
+                          : device.isBaseStation ? ServoTestView.unboundRelayReason
+                          : syncer.waitingText(for: device))
+    }
+}
+
 struct ServoTestView: View {
     @ObservedObject var device: BLEDevice
     @Environment(\.dismiss) var dismiss

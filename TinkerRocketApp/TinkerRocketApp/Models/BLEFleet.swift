@@ -204,7 +204,7 @@ class BLEFleet: NSObject, ObservableObject {
     /// last one the fleet held for that peripheral, disconnected: the versions
     /// it last heard, not the ones the screen was opened with. After a rocket
     /// update the phone may drop once the check has read the new versions, and
-    /// the Device card read the pre-update ones under a green "Rocket updated"
+    /// the Device card read the pre-update ones under a green "Board updated"
     /// (2026-12-20).
     func liveDevice(for device: BLEDevice) -> BLEDevice {
         guard let id = device.peripheralID else { return device }
@@ -723,6 +723,9 @@ class BLEFleet: NSObject, ObservableObject {
 
     func stopScanning() {
         centralManager.stopScan()
+        // Stopped before it found anything: the status line must not go on
+        // saying that it scans.
+        if isScanning, discoveredDevices.isEmpty, devices.isEmpty { statusMessage = "Not connected" }
         isScanning = false
         userInitiatedScan = false  // #394
     }
@@ -809,8 +812,8 @@ class BLEFleet: NSObject, ObservableObject {
 
     /// Seed a just-created BLEDevice's type from what we already know,
     /// BEFORE the config_identity readback arrives.  Registry knowledge
-    /// wins over BLEDevice.init's name parse (mirrors DiscoveredDevice's
-    /// precedence): the firmware advertises the raw user-set name, so a
+    /// wins over BLEDevice.init's name parse (as in the scan list,
+    /// BoardText.scanRow): the firmware advertises the raw user-set name, so a
     /// renamed device either parses .unknown or — worse — mis-parses via
     /// the legacy substring check (a rocket called "SUBSONIC" reads as a
     /// base station), and a wrong role at connect latches the settings

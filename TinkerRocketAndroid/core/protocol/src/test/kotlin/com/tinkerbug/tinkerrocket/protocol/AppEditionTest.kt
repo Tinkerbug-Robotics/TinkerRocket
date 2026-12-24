@@ -140,6 +140,22 @@ class AppEditionTest {
         assertEquals(setOf<String?>("m2", "v10"), boards("out_computer", AppEdition.DEV).toSet())
     }
 
+    @Test
+    fun `a rocket's settings follow the boards in it`() {
+        val beetle = BoardFamily.BEETLE
+        for (all in listOf(listOf(beetle), listOf(beetle, beetle))) {
+            assertEquals(AppFeatures(AppEdition.DEV, beetle), AppFeatures.ofRocket(AppEdition.DEV, all), "$all")
+        }
+        val others = listOf(
+            emptyList(), listOf(null), listOf(beetle, null), listOf(beetle, BoardFamily.MANTIS), listOf(BoardFamily.MANTIS),
+        )
+        for (families in others) {
+            val features = AppFeatures.ofRocket(AppEdition.DEV, families)
+            assertTrue(features.finControl && features.camera && features.antennaOffsetSetting, "$families")
+            assertFalse(AppFeatures.ofRocket(AppEdition.STORE, families).finControl, "$families")
+        }
+    }
+
     /** User 2026-11-30: the Beetle flies its built-in antenna offset, so there is no setting for it. */
     @Test
     fun `the antenna offset setting is never shown for a Beetle`() {

@@ -74,7 +74,7 @@ struct Rocket: Codable, Equatable, Identifiable {
 /// owned, owed to a board, sent and read in, in the order they are sent. Raw
 /// names are Android's ConfigGroup, so what one platform stored reads on the
 /// other.
-enum ConfigGroup: String, CaseIterable, Codable {
+nonisolated enum ConfigGroup: String, CaseIterable, Codable {
     case servo = "SERVO"                    // cmd 12
     case pid = "PID"                        // cmd 13
     case servoEnable = "SERVO_ENABLE"       // cmd 14
@@ -226,7 +226,7 @@ enum ConfigGroup: String, CaseIterable, Codable {
     /// True when `a` and `b` agree exactly on every field of this group: what
     /// an edit changed is a group that is not. A roll waypoint's id and its
     /// legacy mode are not settings, so they are not compared.
-    func same(_ a: RocketProfile, _ b: RocketProfile) -> Bool {
+    @MainActor func same(_ a: RocketProfile, _ b: RocketProfile) -> Bool {
         if self == .rollProfile {
             return a.rollWaypoints.elementsEqual(b.rollWaypoints) {
                 $0.timeSeconds == $1.timeSeconds && $0.angleDeg == $1.angleDeg
@@ -239,7 +239,7 @@ enum ConfigGroup: String, CaseIterable, Codable {
 
     /// The groups whose fields differ between two versions of a rocket's
     /// settings.
-    static func changed(from old: RocketProfile, to new: RocketProfile) -> Set<ConfigGroup> {
+    @MainActor static func changed(from old: RocketProfile, to new: RocketProfile) -> Set<ConfigGroup> {
         Set(allCases.filter { !$0.same(old, new) })
     }
 

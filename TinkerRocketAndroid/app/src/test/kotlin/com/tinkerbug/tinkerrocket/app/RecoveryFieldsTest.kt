@@ -45,20 +45,14 @@ class RecoveryFieldsTest {
     private fun top(text: String): Float =
         compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
 
-    private fun left(text: String): Float =
-        compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
-
     private fun count(text: String) =
         compose.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().size
 
     @Test
     fun theFields_followTheSpecsOrder() {
         show()
-        val order = listOf("Apogee ft AGL", "Drogue ft/s", "Main deploy ft AGL").map(::top)
+        val order = listOf("Apogee ft AGL", "Drogue ft/s", "Main deploy ft AGL", "Main ft/s").map(::top)
         assertTrue("each on its own line, in order", order.zipWithNext().all { (a, b) -> a < b })
-        // Main Deploy, then Main Rate, on one line.
-        assertEquals(top("Main deploy ft AGL"), top("Main ft/s"), 1f)
-        assertTrue(left("Main deploy ft AGL") < left("Main ft/s"))
         compose.onNodeWithText("2950").fetchSemanticsNode()
     }
 

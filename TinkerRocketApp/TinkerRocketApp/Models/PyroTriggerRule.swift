@@ -42,7 +42,7 @@ typealias PyroChannelConfig = (enabled: Bool, mode: UInt8, value: Float, maxTilt
 /// - The value must be finite, and the mode 0 to 3.
 ///
 /// A disabled channel is never checked: the rocket never reads its trigger.
-enum PyroTriggerRule {
+nonisolated enum PyroTriggerRule {
     static let maxDelaySeconds: Float = 120
     static let minAltitudeMeters: Float = 30
 

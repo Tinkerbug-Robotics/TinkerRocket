@@ -3,7 +3,7 @@
 //  TinkerRocketAppTests
 //
 //  Three rockets, one base station — the registry side: next free rocket ID,
-//  the "Same ID" badge, the board and firmware a
+//  the "Same Board ID" badge, the board and firmware a
 //  record keeps for a rocket later heard only over LoRa, and the settings a
 //  relayed rocket's pyro cards and servo limits read.
 //
@@ -114,7 +114,7 @@ final class MultiRocketRegistryTests: XCTestCase {
         XCTAssertTrue(store.rocketIDConflicts(for: "ddd").sameID.isEmpty)
 
         let badges = DeviceManagerView.conflictBadges(c)
-        XCTAssertEqual(badges.map(\.text), ["Same ID as Twin"])
+        XCTAssertEqual(badges.map(\.text), ["Same Board ID as Twin"])
         XCTAssertEqual(badges.map(\.severe), [true])
     }
 

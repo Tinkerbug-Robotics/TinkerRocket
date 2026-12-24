@@ -16,7 +16,7 @@ import Combine
 import UIKit
 
 /// Device type derived from BLE name prefix or config_identity readback.
-enum BLEDeviceType: String {
+nonisolated enum BLEDeviceType: String {
     case rocket = "R"
     case baseStation = "B"
     case unknown = "?"
@@ -274,6 +274,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
     /// `question` was asked, and is not to come back on this connection.
     func noteAsked(_ question: BoardQuestion) { asked.insert(question) }
+
+    /// What `question` asked for is done since: should it come up anew, it is
+    /// asked again.
+    func forgetAsked(_ question: BoardQuestion) { asked.remove(question) }
 
     /// Firmware version stamp from config_identity "fw" field (#8).
     /// Format: `<git_short_sha>+<build_yyyymmdd-hhmm>`, optionally with

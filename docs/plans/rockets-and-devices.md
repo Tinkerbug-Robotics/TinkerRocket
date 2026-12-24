@@ -573,13 +573,14 @@ the board directly, as before.
   "Not Now". It says why, when it knows: "Last in <rocket>. …" as above, or for a flight computer that lost its
   settings "This board's flight computer has no stored settings: it was erased or replaced. Put it back in <rocket>
   to send it <rocket>'s settings." Neither it nor the setup sheet offers Unassigned. **Each is asked once per
-  connection:** Skip, Not Now or closing it holds until that board disconnects. A board that was given a rocket and
-  loses it again (the rocket is deleted) is asked about again.
+  connection:** Skip, Not Now or closing it holds until that board disconnects, or until it is put in a rocket: a
+  board that was given a rocket and loses it again (the rocket is deleted) is asked about again.
 - **Rockets:** list of rockets (name; the boards flying in it now, or "No boards"). Add, rename, duplicate, delete.
   Footer: "Each rocket keeps its settings, recovery numbers and checklist." Delete asks with: "Deletes its settings and
   its checklist. Its boards become unassigned; nothing on them changes. This can't be undone." With a board connected
   directly it is the picker ("Choose Rocket": the rockets with a check on the board's, New Rocket, Edit Rockets),
-  unchanged except that its confirm uses the move message.
+  unchanged except that its confirm uses the move message and its footer says "Its settings are in Settings once it is
+  in a rocket."
 - **Rocket page:** name and notes; **Rocket Settings**, one row that opens them (caption: "What a board in this rocket
   is sent." plus "Not set yet: <groups>." when there are any; when it owns nothing: "Not set yet. They are read from
   the next board that connects in this rocket."); Recovery; Pre-flight checklist; **Boards**: the boards flying in this
@@ -602,6 +603,8 @@ the board directly, as before.
   - per board owed something: "<board>: waiting to send <groups>."
 
   A section whose values the rocket would refuse says so in red under them: "<reason>. Not sent until it is changed."
+  The field to change is always there and can be changed: the section stays open while Servo Control is off, and a
+  field that only another control mode or guidance law uses is shown.
 
   While the rocket does not own `PYRO`, the pyro section says "Not set yet: the next board keeps its own channels.
   Changing one channel sets all four as shown." with one button, "Use These Pyro Settings" (`edit` with `PYRO` as

@@ -10,6 +10,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import java.util.UUID
@@ -47,6 +48,26 @@ internal fun rememberMatchedPyroRocketId(syncer: ActiveRocketSyncer, session: De
     val attachedTo by syncer.attachedTo.collectAsState()
     val rocketId by syncer.matchedPyroRocketId.collectAsState()
     return rocketId.takeIf { attachedTo === session }
+}
+
+/**
+ * Whether the board on [session] takes settings now
+ * ([ActiveRocketSyncer.canTakeSettings]).  False without one, and for a board
+ * the syncer is not attached to.
+ */
+@Composable
+internal fun rememberCanTakeSettings(syncer: ActiveRocketSyncer, session: DeviceSession?): Boolean {
+    val attachedTo by syncer.attachedTo.collectAsState()
+    val canTake by syncer.canTakeSettings.collectAsState()
+    return canTake && session != null && attachedTo === session
+}
+
+/** The rocket the board [unitId] is in; null = in none. */
+@Composable
+internal fun rememberRocketOfBoard(store: RocketProfileStore, unitId: String): Rocket? {
+    val boards by store.boards.collectAsState()
+    val rockets by store.rockets.collectAsState()
+    return remember(store, unitId, boards, rockets) { store.rocketOfBoard(unitId) }
 }
 
 /** The settings of the rocket the board [unitId] is in; null = in none. */

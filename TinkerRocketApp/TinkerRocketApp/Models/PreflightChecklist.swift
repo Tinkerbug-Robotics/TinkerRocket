@@ -30,7 +30,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
     case manual                       // operator checks it off by hand
 
     // Auto steps — verified from telemetry / app state, never hand-checked.
-    case connected                    // rocket powered on & telemetry flowing
+    case connected                    // the board is on and its telemetry flows
     case settingsSynced               // the board has the rocket's settings (#915)
     case gnssFix                      // usable GNSS solution
     case loraRegion                   // a LoRa region in force, so the radio transmits (#2019)
@@ -47,8 +47,8 @@ enum PreflightItemKind: String, Codable, CaseIterable {
     var defaultTitle: String {
         switch self {
         case .manual:          return ""
-        case .connected:       return "Rocket powered on & connected"
-        case .settingsSynced:  return "Rocket settings confirmed"
+        case .connected:       return "Board powered on & connected"
+        case .settingsSynced:  return "Board settings confirmed"
         case .gnssFix:         return "GNSS fix acquired"
         case .loraRegion:      return "LoRa region set"
         case .cameraRecording: return "Camera recording"
@@ -62,7 +62,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
         switch self {
         case .manual:          return ""
         case .connected:       return "Verified from live telemetry."
-        case .settingsSynced:  return "The rocket reported its settings and they match the app."
+        case .settingsSynced:  return "The board reported its settings and they match the rocket's."
         case .gnssFix:         return "Position fix with enough satellites for a 3D solution."
         case .loraRegion:      return "The rocket has a LoRa region, so its radio transmits."
         case .cameraRecording: return "The flight computer reports the camera is recording."
@@ -416,7 +416,7 @@ enum PreflightChecklist {
                 return .pending(line)
             }
             if ctx.syncState == .synced { return .satisfied }
-            return .pending(ctx.syncState.text ?? "Rocket settings not read yet")
+            return .pending(ctx.syncState.text ?? "Board settings not read yet")
 
         case .gnssFix:
             guard ctx.hasTelemetry else { return .pending("Waiting for telemetry") }
@@ -437,8 +437,8 @@ enum PreflightChecklist {
             if ctx.isRelay {
                 return ctx.hasTelemetry ? .satisfied : .pending("Waiting for telemetry")
             }
-            guard ctx.rocketConfigRead else { return .pending("Rocket settings not read yet") }
-            guard let r = ctx.loraRegion else { return .notApplicable("Rocket firmware reports no region") }
+            guard ctx.rocketConfigRead else { return .pending("Board settings not read yet") }
+            guard let r = ctx.loraRegion else { return .notApplicable("This board's firmware reports no region") }
             return r != LoraRegion.none ? .satisfied : .pending(LoraRegionText.transmitterOff)
 
         case .cameraRecording:

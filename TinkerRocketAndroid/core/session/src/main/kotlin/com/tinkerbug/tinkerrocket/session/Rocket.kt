@@ -83,11 +83,15 @@ public object RocketCodec {
 
 /**
  * A choice in a "which rocket is this board in" picker (the setup sheet, the
- * "Which rocket is X in?" dialog): an existing rocket, or a new one.
+ * "Which rocket is X in?" dialog, a board's page): an existing rocket, a new
+ * one, or none.
  */
 public sealed interface RocketPick {
     public data class Existing(val rocketId: UUID) : RocketPick
     public data object New : RocketPick
+
+    /** In no rocket: offered on a board's page, not where the app asks for its rocket. */
+    public data object Unassigned : RocketPick
 
     public companion object {
         /**

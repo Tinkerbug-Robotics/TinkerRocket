@@ -289,6 +289,10 @@ class GuidanceSendFlowTest {
         for (rc in 0..6) {
             assertNotNull(GuidancePointRc.fromRaw(rc), "rc=$rc")
         }
+        assertEquals(
+            "Guidance law is PN on this board — set it to Station-Keep in the rocket's settings first.",
+            GuidancePointRc.REJECTED_LAW.message,
+        )
         // Unknown codes must still produce a readable failure string.
         assertTrue(GuidancePointRc.messageForRaw(99).contains("99"))
     }

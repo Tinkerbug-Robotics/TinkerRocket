@@ -49,6 +49,10 @@ public object SettingsLimits {
             refusal(g, settings)?.let { "${ConfigGroups.label(g)} not sent: $it. Change it in the rocket's settings." }
         }
 
+    /** The same in the settings themselves, under the values of [g]; the pyro channels have lines of their own. */
+    public fun refusedText(g: ConfigGroup, settings: RocketProfile): String? =
+        refusal(g, settings)?.let { "${it.replaceFirstChar(Char::uppercaseChar)}. Not sent until it is changed." }
+
     // ── The groups ───────────────────────────────────────────────────────
     // `!(…)` rather than the opposite comparison: a NaN is in no range.
 

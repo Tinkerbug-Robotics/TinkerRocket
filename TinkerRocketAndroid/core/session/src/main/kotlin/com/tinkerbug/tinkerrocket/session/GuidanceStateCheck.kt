@@ -42,10 +42,11 @@ public sealed interface GuidanceStateCheck {
     public val message: String?
         get() = when (this) {
             Agrees, NotApplicable -> null
-            RocketOff -> "Rocket guidance OFF — profile says ON"
-            RocketOn -> "Rocket guidance ON — profile says OFF"
-            is LawDiffers -> "Rocket flies ${lawName(rocket)} — profile says ${lawName(profile)}"
-            is Unverified -> "Rocket guidance unverified — $why"
+            RocketOff -> "Guidance is OFF on this board, ON in the rocket's settings"
+            RocketOn -> "Guidance is ON on this board, OFF in the rocket's settings"
+            is LawDiffers ->
+                "Guidance law is ${lawName(rocket)} on this board, ${lawName(profile)} in the rocket's settings"
+            is Unverified -> "Guidance unverified — $why"
         }
 
     public companion object {
@@ -60,12 +61,12 @@ public sealed interface GuidanceStateCheck {
             fun unknown(why: String): GuidanceStateCheck = if (wantOn) Unverified(why) else NotApplicable
             if (!isConnected) return unknown("not connected")
             // Settings never ride LoRa: a base-station link cannot see them.
-            if (isBaseStation) return unknown("connect to the rocket directly to check")
-            if (config == null) return unknown("rocket settings not read yet")
+            if (isBaseStation) return unknown("connect to the board directly to check")
+            if (config == null) return unknown("the board's settings not read yet")
             val extras = config.guidanceExtras
                 ?: return unknown("flight computer not reporting (power it on)")
             val rocketOn = extras.enabled
-                ?: return unknown("this rocket's firmware doesn't report it")
+                ?: return unknown("this board's firmware doesn't report it")
             return when {
                 wantOn && !rocketOn -> RocketOff
                 !wantOn && rocketOn -> RocketOn

@@ -27,9 +27,6 @@ final class RocketPickerTests: XCTestCase {
     private var automationWas: Int32?
 
     override func setUpWithError() throws {
-        // A test can't fire a SwiftUI Button row by selecting its cell; it
-        // activates the row's accessibility element, as VoiceOver does, and
-        // SwiftUI builds those only for an accessibility client.
         automationWas = try XCTUnwrap(AccessibilityAutomation.get(), "no accessibility automation setting")
         AccessibilityAutomation.set(1)
         tempDir = FileManager.default.temporaryDirectory
@@ -61,19 +58,19 @@ final class RocketPickerTests: XCTestCase {
         XCTAssertEqual(list.numberOfItems(inSection: 0), 3, "Atlas, Borealis and New Rocket")
         XCTAssertEqual(list.numberOfItems(inSection: 1), 1, "Edit Rockets")
         XCTAssertEqual(navigation(root)?.topViewController?.navigationItem.title, "Choose Rocket")
+        XCTAssertTrue(root.labels.contains("Its settings are in Settings once it is in a rocket."), "\(root.labels)")
     }
 
     func testTappingAnotherRocketAsksFirstThenFliesTheBoardThere() async throws {
         let setup = makeBoardInRocket()
         let root = await host(RocketProfileView(device: setup.device), setup)
 
-        try await tap("Borealis", in: root)
-        let shown = await presentedAlert(root)
-        let dialog = try XCTUnwrap(shown, "picking a rocket asks first")
+        try await root.tap("Borealis")
+        let dialog = try await root.alert()
         XCTAssertEqual(dialog.title, "Fly RC V9 in Borealis?")
         XCTAssertEqual(setup.store.rocketOfBoard("BOARD1"), setup.atlas.id, "nothing moves before the confirm")
 
-        try press("Fly Here", in: dialog)
+        try await dialog.press("Fly Here")
         await settle()
         XCTAssertEqual(setup.store.rocketOfBoard("BOARD1"), setup.borealis.id)
     }
@@ -82,10 +79,9 @@ final class RocketPickerTests: XCTestCase {
         let setup = makeBoardInRocket()
         let root = await host(RocketProfileView(device: setup.device), setup)
 
-        try await tap("Borealis", in: root)
-        let shown = await presentedAlert(root)
-        let dialog = try XCTUnwrap(shown)
-        try press("Cancel", in: dialog)
+        try await root.tap("Borealis")
+        let dialog = try await root.alert()
+        try await dialog.press("Cancel")
         await settle()
 
         XCTAssertEqual(setup.store.rocketOfBoard("BOARD1"), setup.atlas.id)
@@ -95,39 +91,105 @@ final class RocketPickerTests: XCTestCase {
         let setup = makeBoardInRocket()
         let root = await host(RocketProfileView(device: setup.device), setup)
 
-        try await tap("Atlas", in: root)
-        let dialog = await presentedAlert(root, waiting: 1)
+        try await root.tap("Atlas")
+        let asked = await root.hasAlert()
 
-        XCTAssertNil(dialog, "no question for the rocket it already flies in")
+        XCTAssertFalse(asked, "no question for the rocket it already flies in")
         XCTAssertEqual(setup.store.rocketOfBoard("BOARD1"), setup.atlas.id)
     }
 
-    /// What is sent is what the rocket owns and the board can use. (It hung on
-    /// whether the board had been read in this rocket before.)
-    func testTheMessageSaysWhetherSettingsAreSentOrRead() async throws {
+    /// The move message for the rocket tapped: what it sends and reads, and
+    /// whether that is now (the board's flight computer runs) or later.
+    func testTheConfirmSaysWhatTheMoveDoes() async throws {
         let setup = makeBoardInRocket()
         let root = await host(RocketProfileView(device: setup.device), setup)
-        try await tap("Borealis", in: root)
-        var shown = await presentedAlert(root)
-        var dialog = try XCTUnwrap(shown)
-        XCTAssertEqual(dialog.message, "The board's settings, pyro channels included, are read into the rocket.",
-                       "Borealis owns nothing")
-        try press("Cancel", in: dialog)
+        try await root.tap("Borealis")
+        var dialog = try await root.alert()
+        XCTAssertEqual(dialog.message, "The board's settings, pyro channels included, are read into Borealis"
+                       + " the next time it is connected and powered on.", "Borealis owns nothing")
+        try await dialog.press("Cancel")
         await settle()
 
-        setup.store.edit(setup.borealis.id) { $0.pyro1Enabled = true; $0.cameraType = 1 }
+        setup.device.receive(BoardPower.on.rawValue)
+        setup.store.edit(setup.borealis.id) { $0.pyro1Enabled = true; $0.pyro1TriggerValue = 2; $0.cameraType = 1 }
         await settle()
-        try await tap("Borealis", in: root)
-        shown = await presentedAlert(root)
-        dialog = try XCTUnwrap(shown)
-        XCTAssertEqual(dialog.message, "The rocket's settings are sent to the board: Camera, Pyro."
-                       + " Anything not set on the rocket is read from the board.")
-        try press("Cancel", in: dialog)
-        XCTAssertEqual(BoardMove(owned: [.camera, .pyro], family: .beetle).text,
-                       "The rocket's settings are sent to the board: Pyro."
-                       + " Anything not set on the rocket is read from the board.", "a Beetle has no camera port")
-        XCTAssertEqual(BoardMove(owned: Set(ConfigGroup.allCases), family: .beetle).text,
-                       "The rocket's settings are sent to the board: IMU mounting, IMU rate, GNSS log, Pyro.")
+        try await root.tap("Borealis")
+        dialog = try await root.alert()
+        XCTAssertEqual(dialog.message, "Borealis's settings are sent to the board now: Camera, Pyro."
+                       + " Pyro: CH1 2.0s after apogee, CH2 off, CH3 off, CH4 off."
+                       + " Anything not set on Borealis is read from the board.")
+
+        // Its battery is pulled while the question is up, which can't change its
+        // words: it closes, and the next one says it.
+        setup.device.receive(BoardPower.off.rawValue)
+        await settle(1)
+        XCTAssertNil(root.presentedViewController)
+        XCTAssertEqual(setup.store.rocketOfBoard("BOARD1"), setup.atlas.id)
+        try await root.tap("Borealis")
+        dialog = try await root.alert()
+        XCTAssertTrue(dialog.message?.hasPrefix("Borealis's settings are sent to the board the next time it is connected"
+                                                + " and powered on: Camera, Pyro.") ?? false, "\(dialog.message ?? "")")
+        try await dialog.press("Fly Here")
+        await settle()
+        XCTAssertEqual(setup.store.rocketOfBoard("BOARD1"), setup.borealis.id)
+    }
+
+    func testANewRocketIsNamedAndReadsTheBoard() async throws {
+        let setup = makeBoardInRocket()
+        let root = await host(RocketProfileView(device: setup.device), setup)
+        try await root.tap("New Rocket")
+        let prompt = try await root.alert()
+        XCTAssertEqual(prompt.message, "Name the rocket RC V9 flies in. The board's settings, pyro channels included,"
+                       + " are read into the new rocket the next time it is connected and powered on.")
+        XCTAssertEqual(prompt.textFields?.first?.text, "RC V9")
+        try await prompt.press("Fly Here")
+        await settle()
+        let rocket = try XCTUnwrap(setup.store.rocket(setup.store.rocketOfBoard("BOARD1")))
+        XCTAssertEqual(rocket.name, "RC V9")
+        XCTAssertEqual(setup.store.owed(to: "BOARD1"), [], "it owns nothing to send")
+    }
+
+    /// Before it has said which one it is, there is no board to put anywhere.
+    func testTheRocketsWaitForTheBoardsIdentity() async throws {
+        let setup = makeBoardInRocket(identified: false)
+        let root = await host(RocketProfileView(device: setup.device), setup)
+        XCTAssertTrue(root.labels.contains(BoardText.identifying), "\(root.labels)")
+        for row in ["Borealis", "New Rocket"] {
+            try await root.tap(row, disabled: true)
+            let asked = await root.hasAlert()
+            XCTAssertFalse(asked, row)
+        }
+
+        setup.device.unitID = "BOARD1"
+        setup.device.unitName = "RC V9"
+        await settle()
+        XCTAssertFalse(root.labels.contains(BoardText.identifying), "\(root.labels)")
+        try await root.tap("Borealis")
+        let dialog = try await root.alert()
+        XCTAssertEqual(dialog.title, "Fly RC V9 in Borealis?")
+    }
+
+    /// Two flight computers, and the link of the one that is asked about drops:
+    /// the question goes with it, and the picker is the other's.
+    func testAQuestionAboutOneBoardIsNotLeftForTheNext() async throws {
+        struct Toolbar: View {
+            @EnvironmentObject var fleet: BLEFleet
+            var body: some View { RocketProfileView(device: fleet.toolbarDevice) }
+        }
+        let setup = makeBoardInRocket()
+        let link = UUID(), other = LinkedDevice(link)
+        setup.fleet.linkDidConnect(other, link: link, name: "TR-R-Test")
+        other.unitID = "BOARD2"
+        other.unitName = "RC V10"
+        let root = await host(Toolbar(), setup)
+        try await root.tap("Borealis")
+        _ = try await root.alert()
+        setup.fleet.linkDidDrop(try XCTUnwrap(setup.device.peripheralID), name: "TR-R-Test") {}
+        let asked = await root.hasAlert()
+        XCTAssertFalse(asked)
+        XCTAssertTrue(root.labels.contains("Fly RC V10 in"), "\(root.labels)")
+        XCTAssertEqual(setup.store.rocketOfBoard("BOARD1"), setup.atlas.id)
+        XCTAssertNil(setup.store.rocketOfBoard("BOARD2"))
     }
 
     func testWithNothingConnectedItIsTheRocketsList() async throws {
@@ -146,24 +208,29 @@ final class RocketPickerTests: XCTestCase {
     private struct Setup {
         let store: RocketProfileStore
         let fleet: BLEFleet
+        let syncer = ActiveRocketSyncer()
         let device: BLEDevice
         let atlas: Rocket
         let borealis: Rocket
     }
 
     /// Two rockets; board BOARD1 ("RC V9") flies in Atlas and is connected.
-    private func makeBoardInRocket() -> Setup {
+    private func makeBoardInRocket(identified: Bool = true) -> Setup {
         let store = RocketProfileStore(directory: tempDir, defaults: defaults)
         let atlas = store.addRocket(name: "Atlas")
         let borealis = store.addRocket(name: "Borealis")
         store.moveBoard("BOARD1", to: atlas.id)
-        let fleet = BLEFleet()
-        let device = LinkedDevice(UUID())
-        device.unitID = "BOARD1"
-        device.unitName = "RC V9"
-        fleet.devices.append(device)
-        device.isConnected = true
-        return Setup(store: store, fleet: fleet, device: device, atlas: atlas, borealis: borealis)
+        let fleet = BLEFleet(knownDevices: KnownDeviceStore(defaults: defaults))
+        let link = UUID()
+        let device = LinkedDevice(link)
+        fleet.linkDidConnect(device, link: link, name: "TR-R-Test")
+        if identified {
+            device.unitID = "BOARD1"
+            device.unitName = "RC V9"
+        }
+        let setup = Setup(store: store, fleet: fleet, device: device, atlas: atlas, borealis: borealis)
+        setup.syncer.attach(device: device, store: store)
+        return setup
     }
 
     // MARK: - Helpers
@@ -176,56 +243,12 @@ final class RocketPickerTests: XCTestCase {
             .environmentObject(setup.store)
             .environmentObject(setup.fleet)
             .environmentObject(PreflightStore(directory: tempDir.appendingPathComponent("preflight")))
-            .environmentObject(ActiveRocketSyncer()))
+            .environmentObject(setup.syncer))
         w.rootViewController = controller
         w.makeKeyAndVisible()
         window = w
         await settle()
         return controller
-    }
-
-    /// Tap the picker's row for `rocket` as VoiceOver does: its accessibility
-    /// element ("<name>, <boards>") is activated.
-    private func tap(_ rocket: String, in root: UIViewController) async throws {
-        let list = try XCTUnwrap(collectionViews(root.view).first, "no list drawn")
-        let rows = (0..<list.numberOfItems(inSection: 0)).compactMap {
-            list.cellForItem(at: IndexPath(item: $0, section: 0))
-        }
-        let element = try XCTUnwrap(rows.flatMap(accessibilityElements).first {
-            ($0.accessibilityLabel ?? "").hasPrefix(rocket + ",")
-        }, "no row for \(rocket)")
-        XCTAssertTrue(element.accessibilityActivate(), "the \(rocket) row did not take the tap")
-        await settle()
-    }
-
-    private func accessibilityElements(_ element: Any) -> [NSObject] {
-        guard let o = element as? NSObject else { return [] }
-        let children = (o.accessibilityElements ?? []) + ((o as? UIView)?.subviews ?? [])
-        return (o.isAccessibilityElement ? [o] : []) + children.flatMap(accessibilityElements)
-    }
-
-    /// The confirm the screen put up, waiting up to `waiting` seconds for it.
-    private func presentedAlert(_ root: UIViewController, waiting: TimeInterval = 3) async -> UIAlertController? {
-        let deadline = Date().addingTimeInterval(waiting)
-        repeat {
-            var top = root.presentedViewController
-            while let next = top?.presentedViewController { top = next }
-            if let alert = top as? UIAlertController { return alert }
-            await settle(0.1)
-        } while Date() < deadline
-        return nil
-    }
-
-    /// Run a dialog button's action as a tap does. UIAlertAction keeps its
-    /// handler private; this reads it the way UI test helpers commonly do.
-    private func press(_ title: String, in alert: UIAlertController) throws {
-        let action = try XCTUnwrap(alert.actions.first { $0.title == title },
-                                   "no \(title) in \(alert.actions.compactMap(\.title))")
-        typealias Handler = @convention(block) (UIAlertAction) -> Void
-        let block = try XCTUnwrap(action.value(forKey: "handler") as AnyObject?, "\(title) has no handler")
-        let handler = unsafeBitCast(block, to: Handler.self)
-        alert.dismiss(animated: false)
-        handler(action)
     }
 
     private func navigation(_ root: UIViewController) -> UINavigationController? {

@@ -159,6 +159,13 @@ public data class KnownDevice(
     public val effectiveRocketID: Int get() = pendingRocketID ?: rocketID
 
     /**
+     * Its name where it is listed: a board without one goes by its hardware ID
+     * ([BoardText.boardName]).  Empty for another device that has none.
+     */
+    public val listName: String
+        get() = if (deviceType == BleDeviceType.ROCKET) BoardText.boardName(effectiveName, unitID) else effectiveName
+
+    /**
      * The flight computer's family, from what it last reported.  Null when it
      * has not been read since those fields existed, and for a base station:
      * its firmware carries a board suffix too, which names no flight computer.
@@ -682,11 +689,11 @@ public class KnownDeviceStore(
 
         /**
          * The My Devices badge (iOS `DeviceManagerView.conflictBadges`):
-         * "Same ID as <name>", naming every board involved; null when none.
+         * "Same Board ID as <name>", naming every board involved; null when none.
          */
         public fun sameIDBadge(others: List<KnownDevice>): String? {
             if (others.isEmpty()) return null
-            return "Same ID as " + others.joinToString(", ") { it.effectiveName.ifEmpty { it.unitID } }
+            return "Same Board ID as " + others.joinToString(", ") { it.listName.ifEmpty { it.unitID } }
         }
 
         /** [rocket] over a list a screen has already collected. */

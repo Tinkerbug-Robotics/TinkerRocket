@@ -338,7 +338,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (launching) "Launching…" else "🔥 Launch Simulation") }
         if (!connected) {
-            Text("Not connected to rocket", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            Text("Not connected to a board", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         } else if (!inputsValid) {
             Text("All fields must be positive numbers", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }

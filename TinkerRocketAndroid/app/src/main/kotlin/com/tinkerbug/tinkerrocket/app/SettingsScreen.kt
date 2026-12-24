@@ -15,11 +15,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -33,7 +34,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -44,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,10 +58,14 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.tinkerbug.tinkerrocket.BuildConfig
 import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
@@ -72,15 +80,21 @@ import com.tinkerbug.tinkerrocket.session.LoraRegionText
 import com.tinkerbug.tinkerrocket.session.LoraAutoApply
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.CalAdvisory
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BoardCalibration
+import com.tinkerbug.tinkerrocket.session.BoardRecord
+import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.ConfigGroups
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.FlightComputerNotice
 import com.tinkerbug.tinkerrocket.session.SettingsAccess
 import com.tinkerbug.tinkerrocket.session.SettingsExchange
+import com.tinkerbug.tinkerrocket.session.SettingsLimits
+import com.tinkerbug.tinkerrocket.session.appliesTo
 import com.tinkerbug.tinkerrocket.session.settingsAccess
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import kotlinx.coroutines.CoroutineScope
@@ -138,6 +152,8 @@ fun SettingsScreen(
      * connected board flies in.
      */
     rocketId: java.util.UUID? = null,
+    /** The flight computers connected directly, by hardware ID: what becomes of a change to [rocketId]'s settings. */
+    links: Map<String, DeviceSession> = emptyMap(),
     /** Shows a back arrow (and takes the system back) when opened from the Rocket screen. */
     onBack: (() -> Unit)? = null,
     /**
@@ -188,13 +204,12 @@ fun SettingsScreen(
     val features = if (rocketId == null) {
         rememberFeatures(session)
     } else {
-        val families = boardsIn(rocketId, boards).keys.map { boardFamily(it, knownList) }.distinct()
-        AppFeatures(currentEdition, families.singleOrNull().takeIf { it == BoardFamily.BEETLE })
+        AppFeatures.ofRocket(currentEdition, boardsIn(rocketId, boards).keys.map { boardFamily(it, knownList) })
     }
     // #1072: the roll sub-mode to restore when the control mode comes back
     // from Guidance (iOS's savedRollUsesAngle). Null until the operator has
     // switched at least once this visit — the rocket's own value stands then.
-    var savedRollUsesAngle by remember { mutableStateOf<Boolean?>(null) }
+    var savedRollUsesAngle by remember(editId) { mutableStateOf<Boolean?>(null) }
 
     // #361 analog: never subscribe this screen to raw telemetry — the jog
     // gate collects a distinct-until-changed Boolean, so recomposition only
@@ -323,51 +338,44 @@ fun SettingsScreen(
             ?: kotlinx.coroutines.flow.flowOf(false)
     }.collectAsState(initial = false)
 
+    // What was changed here since the rocket's settings were opened, for the
+    // note about its other boards.
+    var changedHere by remember(editId) { mutableStateOf(emptySet<ConfigGroup>()) }
+
     // Self-apply (#144), for every control below.
     fun edit(mutate: (RocketProfile) -> RocketProfile) {
         val id = active?.id ?: return
-        fleetScope.launch { store.edit(id, mutate = mutate) }
+        fleetScope.launch {
+            val before = store.settingsOf(id) ?: return@launch
+            store.edit(id, mutate = mutate)
+            store.settingsOf(id)?.let { changedHere = changedHere + ConfigGroups.changed(before, it) }
+        }
     }
 
+    // The board is connected and in no rocket: nothing is read or sent until
+    // it is in one, and only what is the board's own can be set.
+    val unassigned = board != null && connected && unitId.isNotEmpty() && boards[unitId]?.rocketId == null
     var changingRocket by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            // Tap outside any field = blur = commit (see NumField).
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { focusManager.clearFocus() })
-            }
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    SettingsPage(
+        editId,
+        // A rocket's own settings say at the top where a change goes.
+        note = if (rocketId == null && board != null && active != null && rocket != null) {
+            val sent = changedHere.filterNot { SettingsLimits.refuses(it, active) }
+            val others = boardsIn(rocket.id, boards).keys
+                .filter { unit -> unit != unitId && sent.any { it.appliesTo(boardFamily(unit, knownList)) } }
+            BoardText.savedNote(rocket.name, others.map { boardName(it, knownList) })
+        } else {
+            null
+        },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) TextButton(onClick = onBack) { Text("← Back") }
-            Text("Rocket Settings", style = MaterialTheme.typography.titleLarge)
-        }
-
-        // The board is connected and in no rocket: nothing is read or sent
-        // until it is in one.
-        if (board != null && connected && unitId.isNotEmpty() && boards[unitId]?.rocketId == null) {
-            val name = boardName(unitId, knownList)
-            Section("Which rocket is $name in?") {
-                Caption("Nothing is read from or sent to this board until it is in a rocket.")
-                OutlinedButton(onClick = { changingRocket = true }) { Text("Choose rocket…") }
-            }
-            if (changingRocket) {
-                ChangeRocketDialog(
-                    unitId = unitId,
-                    boardName = name,
-                    family = board.boardFamily,
-                    store = store,
-                    fleetScope = fleetScope,
-                    title = "Which rocket is $name in?",
-                    onDone = { changingRocket = false },
-                )
-            }
-            return@Column
+            Text(
+                if (unassigned || session?.isBaseStation == true) "Settings" else "Rocket Settings",
+                style = MaterialTheme.typography.titleLarge,
+            )
         }
 
         // Which of the sections below the rocket can honour right now
@@ -386,6 +394,33 @@ fun SettingsScreen(
             firmwareUpdateHeld = firmwareUpdateHeld,
         )
 
+        if (board != null && unassigned) {
+            Section("Which rocket is ${boardName(unitId, knownList)} in?") {
+                Caption(BoardText.NO_ROCKET)
+                OutlinedButton(onClick = { changingRocket = true }) { Text("Choose rocket…") }
+            }
+            if (changingRocket) {
+                ChangeRocketDialog(
+                    board = rememberBoardToMove(board, syncer),
+                    store = store,
+                    fleetScope = fleetScope,
+                    asks = true,
+                    onDone = { changingRocket = false },
+                )
+            }
+            BuildLine()
+            when (access) {
+                // Its rows say when the flight computer is off.
+                SettingsAccess.FULL, SettingsAccess.ROCKET_OFF ->
+                    CalibrationSection(board, connected, powerOn, onOpenMagCal, onOpenAccelCal, onOpenGyroCal)
+                SettingsAccess.FIRMWARE_UPDATING, SettingsAccess.FLIGHT_COMPUTER_NOT_RUNNING ->
+                    AccessNotice(access, bootNotice)
+            }
+            RadioSection(board, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
+            if (onOpenFirmware != null) FirmwareSection(onOpenFirmware)
+            return@SettingsPage
+        }
+
         if (board != null) {
             RocketSyncSection(
                 syncer = syncer, session = board, rocketName = rocket?.name, fleetScope = fleetScope,
@@ -395,22 +430,22 @@ fun SettingsScreen(
 
         // ── The rocket these settings belong to ──────────────────────────
         // A board flies in one rocket; the Rockets screen is where rockets
-        // are added, renamed and deleted.
-        if (active != null && rocket != null) {
-            Section("Rocket") {
+        // are added, renamed and deleted.  Over a base station it is the
+        // active one, and its settings are read only (#1038, iOS
+        // SettingsView.baseStationSections): the syncer sends nothing over the
+        // relay, so an edit here would look as if the rocket had taken it.
+        // Pushing config over the BS relay is a separate design question
+        // (BLE_BS_CMD_RELAY_TO_ROCKET exists).
+        val overBaseStation = session != null && connected && session.isBaseStation
+        if (overBaseStation) {
+            Section("Active Rocket") {
+                Text(rocket?.name ?: "None selected", style = MaterialTheme.typography.titleSmall)
+                Caption("Settings are saved per rocket. Change them on the rocket's page.")
+            }
+        } else if (active != null && rocket != null) {
+            Section(if (rocketId == null) "Current Rocket" else "Rocket") {
                 Text(rocket.name, style = MaterialTheme.typography.titleSmall)
-                if (rocketId != null) {
-                    Caption(
-                        "Changes are saved to the rocket and sent to its boards when they are connected and " +
-                            "powered on. Radio, network ID, firmware and calibration need the board connected.",
-                    )
-                    for ((unit, record) in boardsIn(rocketId, boards)) {
-                        val owed = record.owed intersect ConfigGroups.applyingTo(boardFamily(unit, knownList))
-                        if (owed.isNotEmpty()) {
-                            Caption("${boardName(unit, knownList)}: waiting to send ${ConfigGroups.labels(owed)}.")
-                        }
-                    }
-                }
+                if (rocketId != null) RocketNotes(active, boardsIn(rocketId, boards), knownList, links, syncer)
                 if (board != null) {
                     Caption("Board: ${boardName(unitId, knownList)}")
                     if (connected) {
@@ -420,46 +455,26 @@ fun SettingsScreen(
             }
             if (changingRocket && board != null) {
                 ChangeRocketDialog(
-                    unitId = unitId,
-                    boardName = boardName(unitId, knownList),
-                    family = board.boardFamily,
+                    board = rememberBoardToMove(board, syncer),
                     store = store,
                     fleetScope = fleetScope,
-                    title = "Change rocket",
                     onDone = { changingRocket = false },
                 )
             }
-            // The rocket's own values (user 2026-11-30: moved up from below
-            // the pyro channels, as iOS moved them to its General tab), under
-            // the rocket they belong to, whatever the flight computer is doing.
-            AppOnlySections(rocket, store, fleetScope)
         }
+        // The rocket's own values (user 2026-11-30: moved up from below
+        // the pyro channels, as iOS moved them to its General tab), under
+        // the rocket they belong to, whatever the flight computer is doing.
+        if (active != null && rocket != null) AppOnlySections(rocket, store, fleetScope)
 
         // #974: which build is this?  Deliberately ABOVE the guard for no
         // settings below — build provenance must be readable even with no
         // rocket to show, which is exactly the state someone is in when they
         // are trying to work out what is installed.
-        Text(
-            "Build ${BuildConfig.VERSION_NAME} (${BuildConfig.TR_GIT_SHA})",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        BuildLine()
 
-        // Over a BASE-STATION link the settings are read only (#1038, iOS
-        // SettingsView.baseStationSections): the syncer sends nothing over the
-        // relay, so an edit here would look as if the rocket had taken it.
-        // Pushing config over the BS relay is a separate design question
-        // (BLE_BS_CMD_RELAY_TO_ROCKET exists).  Its own radio shows whether or
-        // not a rocket is active.
-        if (session != null && connected && session.isBaseStation) {
-            Section("Active Rocket") {
-                Text(rocket?.name ?: "None selected", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    "Settings are saved per rocket. Connect to the rocket directly to change them.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        // The base station's own radio shows whether or not a rocket is active.
+        if (overBaseStation) {
             if (active != null) {
                 Section("Summary") {
                     if (features.finControl) SummaryRow("Control mode", active.controlModeLabel)
@@ -487,7 +502,7 @@ fun SettingsScreen(
             // The network ID rides inside, right after the region.
             LoraSections(session, network, knownDevices)
 
-            return@Column
+            return@SettingsPage
         }
 
         if (active == null) {
@@ -500,7 +515,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            return@Column
+            return@SettingsPage
         }
 
         // ── Device-state gate ────────────────────────────────────────────
@@ -514,48 +529,12 @@ fun SettingsScreen(
         // in core/session SettingsAccess.kt, shared with iOS through
         // tests_cpp/fixtures/app_behavior/settings_access.json.
         if (!matched || !access.allowsFlightComputerSettings) {
-            when (access) {
-                // Not matched yet: the sync line says the board is being read.
-                SettingsAccess.FULL -> Unit
-                // A whole-rocket update is running or unfinished: the two
-                // computers may disagree (iOS FirmwareUpdateHeldSection).
-                SettingsAccess.FIRMWARE_UPDATING -> GateNotice(
-                    com.tinkerbug.tinkerrocket.session.FirmwareUpdateHeldNotice.TITLE,
-                    com.tinkerbug.tinkerrocket.session.FirmwareUpdateHeldNotice.EXPLANATION,
-                    warn = true,
-                )
-                SettingsAccess.ROCKET_OFF -> GateNotice(
-                    "Rocket is off",
-                    "Most settings are on the flight computer, which is off. Power on the " +
-                        "rocket to change them. The radio, network ID and firmware below still work.",
-                )
-                SettingsAccess.FLIGHT_COMPUTER_NOT_RUNNING -> {
-                    val halted = bootNotice.rescue || bootNotice.noFlightLoop
-                    GateNotice(
-                        FlightComputerNotice.title(
-                            bootNotice.stepRaw != null, bootNotice.rescue, bootNotice.noFlightLoop),
-                        FlightComputerNotice.explanation(
-                            bootNotice.stepRaw != null, bootNotice.rescue, bootNotice.noFlightLoop),
-                        // The step it is on; the rescue and no-flight-loop titles
-                        // already say it all.
-                        detail = bootNotice.line.takeIf { bootNotice.stepRaw != null && !halted },
-                        warn = halted,
-                    )
-                }
-            }
+            AccessNotice(access, bootNotice)
             // The out computer's radio, region and network ID: none of them
             // goes through the flight computer.
             RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
-            if (onOpenFirmware != null) {
-                Section("Firmware") {
-                    OutlinedButton(onClick = onOpenFirmware) { Text("Update firmware…") }
-                    Caption(
-                        "Updates the out computer or flight computer. A flight computer update " +
-                            "shows whether it answered.",
-                    )
-                }
-            }
-            return@Column
+            if (onOpenFirmware != null) FirmwareSection(onOpenFirmware)
+            return@SettingsPage
         }
 
         // #624: iOS carries the Network section on the rocket General tab as
@@ -566,25 +545,8 @@ fun SettingsScreen(
             RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
         }
 
-        // ── Calibration (#1629) ──────────────────────────────────────────
-        // What THIS flight computer holds, read from the board (never the
-        // copy saved here), one row per sensor as iOS SettingsView has them;
-        // each row opens the dashboard tool that calibrates it. The
-        // magnetometer and accelerometer rows are gated as on iOS (the rocket
-        // itself, connected and powered); the gyro row opens regardless and
-        // its screen says why it cannot run.
-        if (session != null && !session.isBaseStation) Section("Calibration") {
-            val canCalibrate = com.tinkerbug.tinkerrocket.session.AccelSixFace.canCalibrate(
-                connected, session.isBaseStation, powerOn,
-            )
-            BoardCalibrationRows(session, canCalibrate, onOpenMagCal, onOpenAccelCal, onOpenGyroCal)
-            if ((onOpenMagCal != null || onOpenAccelCal != null) && !canCalibrate) {
-                Text(
-                    com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_POWER,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
-                )
-            }
+        if (board != null) {
+            CalibrationSection(board, connected, powerOn, onOpenMagCal, onOpenAccelCal, onOpenGyroCal)
         }
 
         // ── IMU Mounting (iOS General-tab section; raw-int field replaced
@@ -660,6 +622,7 @@ fun SettingsScreen(
         if (features.antennaOffsetSetting) {
             AntennaOffsetSection(
                 active.antennaOffset, connected, haveConfig, reportedAntenna, antennaReportedByFc, fcGnss, inflight,
+                refusal = SettingsLimits.refusedText(ConfigGroup.ANTENNA_OFFSET, active),
             ) { o -> edit { it.withAntennaOffset(o) } }
         }
 
@@ -686,17 +649,8 @@ fun SettingsScreen(
             // ── Servo control ────────────────────────────────────────────────
             // The master switch for every control setting below it, so it leads
             // the block instead of sitting mid-way down a mixed "Rocket" section
-            // (iOS Control-tab twin).  Nothing under it reaches the fins except
-            // through the servo driver — the bench jog included, which cannot move
-            // a servo the FC never writes to.  Dimmed and locked rather than
-            // removed: the values stay readable for a preflight check, and a block
-            // that vanishes reads as broken rather than as switched off.
+            // (iOS Control-tab twin).
             val servoOn = active.servoControlEnabled
-            // Close the keyboard when the gate shuts: the scrim swallows taps, not
-            // keystrokes, so a field focused before the switch was turned off would
-            // still take typing through it.  Blurring also commits that pending
-            // edit (NumField commits on blur) instead of stranding it.
-            LaunchedEffect(servoOn) { if (!servoOn) focusManager.clearFocus() }
             Section("Servo control") {
                 ToggleRow("Servo control", servoOn) { v ->
                     edit { it.copy(servoControlEnabled = v) }
@@ -711,368 +665,389 @@ fun SettingsScreen(
                 )
             }
 
-            GatedControls(enabled = servoOn) {
-                // ── PID ──────────────────────────────────────────────────────
-                Section("PID") {
-                    FieldRow {
-                        NumField("Kp", fmt(active.pidKp), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit { it.copy(pidKp = v) } }
-                        }
-                        NumField("Ki", fmt(active.pidKi), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit { it.copy(pidKi = v) } }
-                        }
-                        NumField("Kd", fmt(active.pidKd), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit { it.copy(pidKd = v) } }
-                        }
+            // ── PID ──────────────────────────────────────────────────────────
+            FinSection("PID", active, ConfigGroup.PID) {
+                FieldRow {
+                    NumField("Kp", fmt(active.pidKp), Modifier.weight(1f)) { s ->
+                        s.toFloatOrNull()?.let { v -> edit { it.copy(pidKp = v) } }
                     }
-                    FieldRow {
-                        NumField("Min Deflection °", fmt(active.pidMinCmd), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit { it.copy(pidMinCmd = v) } }
-                        }
-                        NumField("Max Deflection °", fmt(active.pidMaxCmd), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit { it.copy(pidMaxCmd = v) } }
-                        }
+                    NumField("Ki", fmt(active.pidKi), Modifier.weight(1f)) { s ->
+                        s.toFloatOrNull()?.let { v -> edit { it.copy(pidKi = v) } }
                     }
-                    ToggleRow("Gain schedule", active.gainScheduleEnabled) { v ->
-                        edit { it.copy(gainScheduleEnabled = v) }
+                    NumField("Kd", fmt(active.pidKd), Modifier.weight(1f)) { s ->
+                        s.toFloatOrNull()?.let { v -> edit { it.copy(pidKd = v) } }
                     }
-                    Caption(
-                        "Scales the gains by (V_ref/V)² to keep fin authority steady as speed " +
-                            "changes. Off uses fixed gains.",
-                    )
                 }
+                FieldRow {
+                    NumField("Min Deflection °", fmt(active.pidMinCmd), Modifier.weight(1f)) { s ->
+                        s.toFloatOrNull()?.let { v -> edit { it.copy(pidMinCmd = v) } }
+                    }
+                    NumField("Max Deflection °", fmt(active.pidMaxCmd), Modifier.weight(1f)) { s ->
+                        s.toFloatOrNull()?.let { v -> edit { it.copy(pidMaxCmd = v) } }
+                    }
+                }
+                RefusedLine(SettingsLimits.refusedText(ConfigGroup.PID, active))
+                ToggleRow("Gain schedule", active.gainScheduleEnabled) { v ->
+                    edit { it.copy(gainScheduleEnabled = v) }
+                }
+                Caption(
+                    "Scales the gains by (V_ref/V)² to keep fin authority steady as speed " +
+                        "changes. Off uses fixed gains.",
+                )
+            }
 
-                // ── Roll control (iOS Control-tab "Roll Control" section) ────
-                Section("Roll control") {
-                    // #1072: iOS makes this a top-level CONTROL MODE — Roll Control
-                    // or Guidance — because the two are exclusive in the firmware:
-                    // guidance rate-nulls roll in every phase, so settings with
-                    // both on describe a flight the rocket will not fly. Android
-                    // had two independent toggles, so the operator could ask for
-                    // both and get neither explanation. Switching to Guidance
-                    // stashes the roll sub-mode and restores it on the way back,
-                    // exactly as controlModeBinding does.
-                    SegmentedPicker(
-                        listOf("Roll control", "Guidance"),
-                        if (active.guidanceEnabled) 1 else 0,
-                    ) { i ->
-                        if (i == 1) {
-                            savedRollUsesAngle = active.useAngleControl
-                            edit { it.copy(guidanceEnabled = true, useAngleControl = false) }
-                        } else {
-                            val restore = savedRollUsesAngle
-                            edit {
-                                it.copy(
-                                    guidanceEnabled = false,
-                                    useAngleControl = restore ?: it.useAngleControl,
-                                )
-                            }
+            // ── Roll control (iOS Control-tab "Roll Control" section) ────────
+            FinSection("Roll control", active, ConfigGroup.ROLL_CONTROL) {
+                // #1072: iOS makes this a top-level CONTROL MODE — Roll Control
+                // or Guidance — because the two are exclusive in the firmware:
+                // guidance rate-nulls roll in every phase, so settings with
+                // both on describe a flight the rocket will not fly. Android
+                // had two independent toggles, so the operator could ask for
+                // both and get neither explanation. Switching to Guidance
+                // stashes the roll sub-mode and restores it on the way back,
+                // exactly as controlModeBinding does.
+                SegmentedPicker(
+                    listOf("Roll control", "Guidance"),
+                    if (active.guidanceEnabled) 1 else 0,
+                ) { i ->
+                    if (i == 1) {
+                        savedRollUsesAngle = active.useAngleControl
+                        edit { it.copy(guidanceEnabled = true, useAngleControl = false) }
+                    } else {
+                        val restore = savedRollUsesAngle
+                        edit {
+                            it.copy(
+                                guidanceEnabled = false,
+                                useAngleControl = restore ?: it.useAngleControl,
+                            )
                         }
                     }
-                    Caption(
-                        if (active.guidanceEnabled) {
-                            "Guidance steers pitch and yaw. Roll is held at zero spin; the roll " +
-                                "profile is ignored."
-                        } else {
-                            "The fins hold zero roll or track a roll profile. No guidance."
-                        },
-                    )
-                    // The picker is the rocket's setting; this is what the flight
-                    // computer holds.
-                    if (session != null) {
-                        GuidanceStateLine(rememberGuidanceStateCheck(session, active))
-                    }
-                    ToggleRow(
-                        "Angle control",
-                        active.useAngleControl,
-                        enabled = !active.guidanceEnabled,
-                    ) { v ->
-                        edit { it.copy(useAngleControl = v) }
-                    }
-                    Caption(
-                        if (active.useAngleControl) {
-                            "Fins track the roll profile below."
-                        } else {
-                            "Fins hold zero roll rate."
-                        },
-                    )
+                }
+                Caption(
+                    if (active.guidanceEnabled) {
+                        "Guidance steers pitch and yaw. Roll is held at zero spin; the roll " +
+                            "profile is ignored."
+                    } else {
+                        "The fins hold zero roll or track a roll profile. No guidance."
+                    },
+                )
+                // The picker is the rocket's setting; this is what the flight
+                // computer holds.
+                if (session != null) {
+                    GuidanceStateLine(rememberGuidanceStateCheck(session, active))
+                }
+                ToggleRow(
+                    "Angle control",
+                    active.useAngleControl,
+                    enabled = !active.guidanceEnabled,
+                ) { v ->
+                    edit { it.copy(useAngleControl = v) }
+                }
+                Caption(
                     if (active.useAngleControl) {
-                        FieldRow {
-                            NumField("Angle Gain (Kp)", fmt(active.kpAngle), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit { it.copy(kpAngle = v) } }
-                            }
-                            NumField("Rate Cap °/s", fmt(active.rateCapDps), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit { it.copy(rateCapDps = v) } }
-                            }
+                        "Fins track the roll profile below."
+                    } else {
+                        "Fins hold zero roll rate."
+                    },
+                )
+                // Refused, they show without Angle control, too: roll control
+                // is not sent until they are changed.
+                if (active.useAngleControl ||
+                    refusedFor(ConfigGroup.ROLL_CONTROL) { copy(kpAngle = active.kpAngle, rateCapDps = active.rateCapDps) }
+                ) {
+                    FieldRow {
+                        NumField("Angle Gain (Kp)", fmt(active.kpAngle), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit { it.copy(kpAngle = v) } }
                         }
+                        NumField("Rate Cap °/s", fmt(active.rateCapDps), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit { it.copy(rateCapDps = v) } }
+                        }
+                    }
+                }
+                NumField(
+                    "Activation Delay ms", active.rollDelayMs.toString(), Modifier.fillMaxWidth(),
+                    range = WireBounds.U16,
+                ) { s ->
+                    s.toIntOrNull()?.let { v -> edit { it.copy(rollDelayMs = v) } }
+                }
+                Caption("Time after launch before control starts. Fins stay neutral until then.")
+                NumField("Activation Speed m/s", fmt(active.rollMinSpeedMps), Modifier.fillMaxWidth()) { s ->
+                    // Clamped to the firmware's accepted range: the rocket
+                    // rejects anything above it, and a gate that never opens
+                    // means no roll control for the whole flight.
+                    s.toFloatOrNull()?.let { v ->
+                        edit {
+                            it.copy(rollMinSpeedMps = v.coerceIn(0f, 300f))
+                        }
+                    }
+                }
+                Caption(
+                    "Airspeed needed before control starts, since fins have little authority at " +
+                        "low speed. Both this and the Activation Delay must be met. 0 turns it off.",
+                )
+                NumField("Anti-Windup °/s", fmt(active.integralSepThreshold), Modifier.fillMaxWidth()) { s ->
+                    s.toFloatOrNull()?.let { v -> edit { it.copy(integralSepThreshold = v) } }
+                }
+                Caption(
+                    "The PID's integral term pauses while roll-rate error is above this, to avoid " +
+                        "windup at launch. 0 turns it off.",
+                )
+                RefusedLine(SettingsLimits.refusedText(ConfigGroup.ROLL_CONTROL, active))
+            }
+
+            // ── Servo ────────────────────────────────────────────────────────
+            FinSection("Servo", active, ConfigGroup.SERVO) {
+                FieldRow {
+                    NumField(
+                        "Bias 1", active.servoBias1.toString(), Modifier.weight(1f),
+                        range = WireBounds.I16,
+                    ) { s ->
+                        s.toIntOrNull()?.let { v -> edit { it.copy(servoBias1 = v) } }
                     }
                     NumField(
-                        "Activation Delay ms", active.rollDelayMs.toString(), Modifier.fillMaxWidth(),
-                        range = WireBounds.U16,
+                        "Bias 2", active.servoBias2.toString(), Modifier.weight(1f),
+                        range = WireBounds.I16,
                     ) { s ->
-                        s.toIntOrNull()?.let { v -> edit { it.copy(rollDelayMs = v) } }
+                        s.toIntOrNull()?.let { v -> edit { it.copy(servoBias2 = v) } }
                     }
-                    Caption("Time after launch before control starts. Fins stay neutral until then.")
-                    NumField("Activation Speed m/s", fmt(active.rollMinSpeedMps), Modifier.fillMaxWidth()) { s ->
-                        // Clamped to the firmware's accepted range: the rocket
-                        // rejects anything above it, and a gate that never opens
-                        // means no roll control for the whole flight.
-                        s.toFloatOrNull()?.let { v ->
-                            edit {
-                                it.copy(rollMinSpeedMps = v.coerceIn(0f, 300f))
-                            }
-                        }
+                    NumField(
+                        "Bias 3", active.servoBias3.toString(), Modifier.weight(1f),
+                        range = WireBounds.I16,
+                    ) { s ->
+                        s.toIntOrNull()?.let { v -> edit { it.copy(servoBias3 = v) } }
                     }
-                    Caption(
-                        "Airspeed needed before control starts, since fins have little authority at " +
-                            "low speed. Both this and the Activation Delay must be met. 0 turns it off.",
-                    )
-                    NumField("Anti-Windup °/s", fmt(active.integralSepThreshold), Modifier.fillMaxWidth()) { s ->
-                        s.toFloatOrNull()?.let { v -> edit { it.copy(integralSepThreshold = v) } }
-                    }
-                    Caption(
-                        "The PID's integral term pauses while roll-rate error is above this, to avoid " +
-                            "windup at launch. 0 turns it off.",
-                    )
-                }
-
-                // ── Servo ────────────────────────────────────────────────────
-                Section("Servo") {
-                    FieldRow {
-                        NumField(
-                            "Bias 1", active.servoBias1.toString(), Modifier.weight(1f),
-                            range = WireBounds.I16,
-                        ) { s ->
-                            s.toIntOrNull()?.let { v -> edit { it.copy(servoBias1 = v) } }
-                        }
-                        NumField(
-                            "Bias 2", active.servoBias2.toString(), Modifier.weight(1f),
-                            range = WireBounds.I16,
-                        ) { s ->
-                            s.toIntOrNull()?.let { v -> edit { it.copy(servoBias2 = v) } }
-                        }
-                        NumField(
-                            "Bias 3", active.servoBias3.toString(), Modifier.weight(1f),
-                            range = WireBounds.I16,
-                        ) { s ->
-                            s.toIntOrNull()?.let { v -> edit { it.copy(servoBias3 = v) } }
-                        }
-                        NumField(
-                            "Bias 4", active.servoBias4.toString(), Modifier.weight(1f),
-                            range = WireBounds.I16,
-                        ) { s ->
-                            s.toIntOrNull()?.let { v -> edit { it.copy(servoBias4 = v) } }
-                        }
-                    }
-                    FieldRow {
-                        NumField(
-                            "Frequency Hz", active.servoHz.toString(), Modifier.weight(1f),
-                            range = WireBounds.I16,
-                        ) { s ->
-                            s.toIntOrNull()?.let { v -> edit { it.copy(servoHz = v) } }
-                        }
-                        // #449: travel is the editable quantity; fin angles derive.
-                        NumField("Fin Travel °", fmt(active.finTravelDeg), Modifier.weight(1f)) { s ->
-                            s.toFloatOrNull()?.let { v -> edit { it.copy(finTravelDeg = v) } }
-                        }
-                    }
-                    FieldRow {
-                        NumField(
-                            "Min Pulse µs", active.servoMinUs.toString(), Modifier.weight(1f),
-                            range = WireBounds.I16,
-                        ) { s ->
-                            s.toIntOrNull()?.let { v -> edit { it.copy(servoMinUs = v) } }
-                        }
-                        NumField(
-                            "Max Pulse µs", active.servoMaxUs.toString(), Modifier.weight(1f),
-                            range = WireBounds.I16,
-                        ) { s ->
-                            s.toIntOrNull()?.let { v -> edit { it.copy(servoMaxUs = v) } }
-                        }
+                    NumField(
+                        "Bias 4", active.servoBias4.toString(), Modifier.weight(1f),
+                        range = WireBounds.I16,
+                    ) { s ->
+                        s.toIntOrNull()?.let { v -> edit { it.copy(servoBias4 = v) } }
                     }
                 }
-
-                // ── Fin layout (cmd 66) ──────────────────────────────────────
-                Section("Fin layout") {
-                    FinLayoutEditor(
-                        ringMode = active.finRingMode,
-                        servoAtSlot = active.finServoAtSlot,
-                        reverse = active.finReverse,
-                        rollReverse = active.finRollReverse,
-                        canJog = canJog,
-                        jogHold = jogHold,
-                        finMinDeg = active.finMinDeg,
-                        finMaxDeg = active.finMaxDeg,
-                        onSetRingMode = { v -> edit { it.copy(finRingMode = v) } },
-                        onSetServoAtSlot = { v -> edit { it.copy(finServoAtSlot = v) } },
-                        onSetReverse = { v -> edit { it.copy(finReverse = v) } },
-                        onSetRollReverse = { v -> edit { it.copy(finRollReverse = v) } },
-                        onJogAngles = { angles -> session?.sendServoTest(angles) },
-                        onJogStop = { session?.sendBareCommand(BleCommandId.SERVO_TEST_STOP) },
-                    )
-                }
-
-                // ── Roll profile (cmd 26; Clear sends no waypoints) ──────────
-                Section("Roll profile") {
-                    Text(
-                        "The roll angle ramps between waypoints. Before the first, roll rate " +
-                            "is held at zero; after the last, its angle is held. To hold an " +
-                            "angle, give two waypoints in a row the same angle.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    active.rollWaypoints.forEachIndexed { i, wp ->
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("WP ${i + 1}", style = MaterialTheme.typography.bodySmall)
-                            NumField("Time s", fmt(wp.timeSeconds), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v ->
-                                    edit { p ->
-                                        p.copy(
-                                            rollWaypoints = p.rollWaypoints.mapIndexed { j, w ->
-                                                if (j == i) w.copy(timeSeconds = v) else w
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                            NumField("Angle °", fmt(wp.angleDeg), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v ->
-                                    edit { p ->
-                                        p.copy(
-                                            rollWaypoints = p.rollWaypoints.mapIndexed { j, w ->
-                                                if (j == i) w.copy(angleDeg = v) else w
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                            TextButton(onClick = {
-                                edit { p ->
-                                    p.copy(rollWaypoints = p.rollWaypoints.filterIndexed { j, _ -> j != i })
-                                }
-                            }) { Text("✕") }
-                        }
+                FieldRow {
+                    NumField(
+                        "Frequency Hz", active.servoHz.toString(), Modifier.weight(1f),
+                        range = WireBounds.I16,
+                    ) { s ->
+                        s.toIntOrNull()?.let { v -> edit { it.copy(servoHz = v) } }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (active.rollWaypoints.size < 8) {
-                            OutlinedButton(onClick = {
-                                val t = (active.rollWaypoints.lastOrNull()?.timeSeconds ?: -1f) + 1f
+                    // #449: travel is the editable quantity; fin angles derive.
+                    NumField("Fin Travel °", fmt(active.finTravelDeg), Modifier.weight(1f)) { s ->
+                        s.toFloatOrNull()?.let { v -> edit { it.copy(finTravelDeg = v) } }
+                    }
+                }
+                FieldRow {
+                    NumField(
+                        "Min Pulse µs", active.servoMinUs.toString(), Modifier.weight(1f),
+                        range = WireBounds.I16,
+                    ) { s ->
+                        s.toIntOrNull()?.let { v -> edit { it.copy(servoMinUs = v) } }
+                    }
+                    NumField(
+                        "Max Pulse µs", active.servoMaxUs.toString(), Modifier.weight(1f),
+                        range = WireBounds.I16,
+                    ) { s ->
+                        s.toIntOrNull()?.let { v -> edit { it.copy(servoMaxUs = v) } }
+                    }
+                }
+                RefusedLine(SettingsLimits.refusedText(ConfigGroup.SERVO, active))
+            }
+
+            // ── Fin layout (cmd 66) ──────────────────────────────────────────
+            FinSection("Fin layout", active) {
+                FinLayoutEditor(
+                    ringMode = active.finRingMode,
+                    servoAtSlot = active.finServoAtSlot,
+                    reverse = active.finReverse,
+                    rollReverse = active.finRollReverse,
+                    canJog = canJog,
+                    jogHold = jogHold,
+                    finMinDeg = active.finMinDeg,
+                    finMaxDeg = active.finMaxDeg,
+                    onSetRingMode = { v -> edit { it.copy(finRingMode = v) } },
+                    onSetServoAtSlot = { v -> edit { it.copy(finServoAtSlot = v) } },
+                    onSetReverse = { v -> edit { it.copy(finReverse = v) } },
+                    onSetRollReverse = { v -> edit { it.copy(finRollReverse = v) } },
+                    onJogAngles = session?.let { it::sendServoTest },
+                    onJogStop = { session?.sendBareCommand(BleCommandId.SERVO_TEST_STOP) },
+                )
+            }
+
+            // ── Roll profile (cmd 26; Clear sends no waypoints) ──────────────
+            FinSection("Roll profile", active, ConfigGroup.ROLL_PROFILE) {
+                Text(
+                    "The roll angle ramps between waypoints. Before the first, roll rate " +
+                        "is held at zero; after the last, its angle is held. To hold an " +
+                        "angle, give two waypoints in a row the same angle.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                active.rollWaypoints.forEachIndexed { i, wp ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("WP ${i + 1}", style = MaterialTheme.typography.bodySmall)
+                        NumField("Time s", fmt(wp.timeSeconds), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v ->
                                 edit { p ->
                                     p.copy(
-                                        rollWaypoints = p.rollWaypoints +
-                                            ProfileRollWaypoint(timeSeconds = t, angleDeg = 0f),
+                                        rollWaypoints = p.rollWaypoints.mapIndexed { j, w ->
+                                            if (j == i) w.copy(timeSeconds = v) else w
+                                        },
                                     )
                                 }
-                            }) { Text("Add Waypoint") }
-                        }
-                        if (active.rollWaypoints.isNotEmpty()) {
-                            OutlinedButton(onClick = { edit { it.copy(rollWaypoints = emptyList()) } }) {
-                                Text("Clear Roll Profile")
                             }
+                        }
+                        NumField("Angle °", fmt(wp.angleDeg), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v ->
+                                edit { p ->
+                                    p.copy(
+                                        rollWaypoints = p.rollWaypoints.mapIndexed { j, w ->
+                                            if (j == i) w.copy(angleDeg = v) else w
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(onClick = {
+                            // What is being typed goes in the waypoint it
+                            // was typed for, before those below move up.
+                            focusManager.clearFocus()
+                            edit { p ->
+                                p.copy(rollWaypoints = p.rollWaypoints.filterIndexed { j, _ -> j != i })
+                            }
+                        }) { Text("✕") }
+                    }
+                }
+                RefusedLine(SettingsLimits.refusedText(ConfigGroup.ROLL_PROFILE, active))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (active.rollWaypoints.size < 8) {
+                        OutlinedButton(onClick = {
+                            val t = (active.rollWaypoints.lastOrNull()?.timeSeconds ?: -1f) + 1f
+                            edit { p ->
+                                p.copy(
+                                    rollWaypoints = p.rollWaypoints +
+                                        ProfileRollWaypoint(timeSeconds = t, angleDeg = 0f),
+                                )
+                            }
+                        }) { Text("Add Waypoint") }
+                    }
+                    if (active.rollWaypoints.isNotEmpty()) {
+                        OutlinedButton(onClick = { edit { it.copy(rollWaypoints = emptyList()) } }) {
+                            Text("Clear Roll Profile")
                         }
                     }
                 }
+            }
 
-                // ── Guidance ─────────────────────────────────────────────────
-                // #1072: the law selector and its per-law tuning were missing
-                // entirely, so station-keeping was reachable on Android only by
-                // adopting a rocket already configured that way — and once
-                // adopted, its two gains could not be edited. The syncer has
-                // always SENT every field; only the controls were absent.
-                Section("Guidance") {
-                    if (active.guidanceEnabled) {
-                        SegmentedPicker(
-                            listOf("Proportional Nav", "Station-Keep"),
-                            active.pnGuidanceLaw.coerceIn(0, 1),
-                        ) { i ->
-                            edit { it.copy(pnGuidanceLaw = i) }
-                        }
-                        Caption(
-                            "Station-Keep holds the rocket over the aim point. Proportional Nav " +
-                                "steers toward a target altitude.",
-                        )
-                        // The aim point for a landing target, from forecast
-                        // winds; seeded from this rocket, reachable offline
-                        // too.
-                        if (rocket != null && onOpenReverseDriftCast != null) {
-                            NavRow(
-                                title = "Reverse Drift Cast",
-                                caption = "Aim point for a landing target, from forecast winds.",
-                                onClick = { onOpenReverseDriftCast(rocket.id) },
-                            )
-                        }
-                        // Per-law tuning. The other law's values stay in the
-                        // settings and keep going out on the wire, so switching
-                        // laws never zeroes its tune (iOS guidanceLawFields).
-                        if (active.pnGuidanceLaw == 0) {
-                            FieldRow {
-                                NumField("Target Altitude m", fmt(active.pnTargetAltM), Modifier.weight(1f)) { s ->
-                                    s.toFloatOrNull()?.let { v -> edit { it.copy(pnTargetAltM = v) } }
-                                }
-                                NumField("Nav Gain (N)", fmt(active.pnNavGain), Modifier.weight(1f)) { s ->
-                                    s.toFloatOrNull()?.let { v -> edit { it.copy(pnNavGain = v) } }
-                                }
-                            }
-                            Caption(
-                                "Aim-point height above the pad. Set it near or just above " +
-                                    "expected apogee; much higher weakens guidance.",
-                            )
-                        } else {
-                            FieldRow {
-                                NumField("Pos Gain (kp) 1/s²", fmt(active.pnKpPos), Modifier.weight(1f)) { s ->
-                                    s.toFloatOrNull()?.let { v -> edit { it.copy(pnKpPos = v) } }
-                                }
-                                NumField("Vel Gain (kd) 1/s", fmt(active.pnKdVel), Modifier.weight(1f)) { s ->
-                                    s.toFloatOrNull()?.let { v -> edit { it.copy(pnKdVel = v) } }
-                                }
-                            }
-                        }
-                        FieldRow {
-                            NumField("Max Accel m/s²", fmt(active.pnMaxAccel), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit { it.copy(pnMaxAccel = v) } }
-                            }
-                            NumField("Max Fin °", fmt(active.pnMaxFinDeg), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit { it.copy(pnMaxFinDeg = v) } }
-                            }
-                        }
-                        FieldRow {
-                            NumField("Min Speed m/s", fmt(active.pnMinSpeed), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit { it.copy(pnMinSpeed = v) } }
-                            }
-                            NumField("Accel→Fin °", fmt(active.pnAccelToFin), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit { it.copy(pnAccelToFin = v) } }
-                            }
-                        }
-                        Caption(
-                            "Starts once the Activation Delay and Activation Speed under Roll control are " +
-                                "both met, not at burnout.",
-                        )
-                        // Both laws. Clamped to what the flight computer takes,
-                        // (0, 60]: it keeps its old limit for anything else.
-                        FieldRow {
-                            NumField("Tilt limit, boost (°)", fmt(active.pnTiltLimitBoostDeg), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
-                                    edit { it.copy(pnTiltLimitBoostDeg = v.coerceIn(1f, 60f)) }
-                                }
-                            }
-                            NumField("Tilt limit, coast (°)", fmt(active.pnTiltLimitCoastDeg), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
-                                    edit { it.copy(pnTiltLimitCoastDeg = v.coerceIn(1f, 60f)) }
-                                }
-                            }
-                        }
-                        Caption(
-                            "Guidance shuts off for the rest of the flight if the rocket tilts " +
-                                "past this from vertical. Boost is before burnout, coast after. 1–60°.",
-                        )
-                    } else {
-                        Caption("Set the control mode above to Guidance to use this.")
+            // ── Guidance ─────────────────────────────────────────────────────
+            // #1072: the law selector and its per-law tuning were missing
+            // entirely, so station-keeping was reachable on Android only by
+            // adopting a rocket already configured that way — and once
+            // adopted, its two gains could not be edited. The syncer has
+            // always SENT every field; only the controls were absent.
+            FinSection("Guidance", active, ConfigGroup.GUIDANCE) {
+                val refused = SettingsLimits.refusedText(ConfigGroup.GUIDANCE, active)
+                // Refused, they show with guidance off, too: that is not
+                // sent either until they are changed.
+                if (active.guidanceEnabled || refused != null) {
+                    SegmentedPicker(
+                        listOf("Proportional Nav", "Station-Keep"),
+                        active.pnGuidanceLaw.coerceIn(0, 1),
+                    ) { i ->
+                        edit { it.copy(pnGuidanceLaw = i) }
                     }
+                    Caption(
+                        "Station-Keep holds the rocket over the aim point. Proportional Nav " +
+                            "steers toward a target altitude.",
+                    )
+                    // The aim point for a landing target, from forecast
+                    // winds; seeded from this rocket, reachable offline
+                    // too.
+                    if (rocket != null && onOpenReverseDriftCast != null) {
+                        NavRow(
+                            title = "Reverse Drift Cast",
+                            caption = "Aim point for a landing target, from forecast winds.",
+                            onClick = { onOpenReverseDriftCast(rocket.id) },
+                        )
+                    }
+                    // Per-law tuning. The other law's values stay in the
+                    // settings and keep going out on the wire, so switching
+                    // laws never zeroes its tune (iOS guidanceLawFields).
+                    // They show, too, while the rocket would refuse them.
+                    if (active.pnGuidanceLaw == 0 ||
+                        refusedFor(ConfigGroup.GUIDANCE) {
+                            copy(pnTargetAltM = active.pnTargetAltM, pnNavGain = active.pnNavGain)
+                        }
+                    ) {
+                        FieldRow {
+                            NumField("Target Altitude m", fmt(active.pnTargetAltM), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v -> edit { it.copy(pnTargetAltM = v) } }
+                            }
+                            NumField("Nav Gain (N)", fmt(active.pnNavGain), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v -> edit { it.copy(pnNavGain = v) } }
+                            }
+                        }
+                        Caption(
+                            "Aim-point height above the pad. Set it near or just above " +
+                                "expected apogee; much higher weakens guidance.",
+                        )
+                    }
+                    if (active.pnGuidanceLaw != 0 ||
+                        refusedFor(ConfigGroup.GUIDANCE) { copy(pnKpPos = active.pnKpPos, pnKdVel = active.pnKdVel) }
+                    ) {
+                        FieldRow {
+                            NumField("Pos Gain (kp) 1/s²", fmt(active.pnKpPos), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v -> edit { it.copy(pnKpPos = v) } }
+                            }
+                            NumField("Vel Gain (kd) 1/s", fmt(active.pnKdVel), Modifier.weight(1f)) { s ->
+                                s.toFloatOrNull()?.let { v -> edit { it.copy(pnKdVel = v) } }
+                            }
+                        }
+                    }
+                    FieldRow {
+                        NumField("Max Accel m/s²", fmt(active.pnMaxAccel), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit { it.copy(pnMaxAccel = v) } }
+                        }
+                        NumField("Max Fin °", fmt(active.pnMaxFinDeg), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit { it.copy(pnMaxFinDeg = v) } }
+                        }
+                    }
+                    FieldRow {
+                        NumField("Min Speed m/s", fmt(active.pnMinSpeed), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit { it.copy(pnMinSpeed = v) } }
+                        }
+                        NumField("Accel→Fin °", fmt(active.pnAccelToFin), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.let { v -> edit { it.copy(pnAccelToFin = v) } }
+                        }
+                    }
+                    Caption(
+                        "Starts once the Activation Delay and Activation Speed under Roll control are " +
+                            "both met, not at burnout.",
+                    )
+                    // Both laws. Clamped to what the flight computer takes,
+                    // (0, 60]: it keeps its old limit for anything else.
+                    FieldRow {
+                        NumField("Tilt limit, boost (°)", fmt(active.pnTiltLimitBoostDeg), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
+                                edit { it.copy(pnTiltLimitBoostDeg = v.coerceIn(1f, 60f)) }
+                            }
+                        }
+                        NumField("Tilt limit, coast (°)", fmt(active.pnTiltLimitCoastDeg), Modifier.weight(1f)) { s ->
+                            s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
+                                edit { it.copy(pnTiltLimitCoastDeg = v.coerceIn(1f, 60f)) }
+                            }
+                        }
+                    }
+                    Caption(
+                        "Guidance shuts off for the rest of the flight if the rocket tilts " +
+                            "past this from vertical. Boost is before burnout, coast after. 1–60°.",
+                    )
+                } else {
+                    Caption("Set the control mode above to Guidance to use this.")
                 }
+                RefusedLine(refused)
             }
         }
 
@@ -1083,7 +1058,19 @@ fun SettingsScreen(
         //    tiles update without a readback. ──────────────────────────────
         if (!pyroReady) {
             Section("Pyro Channels") { Caption(ActiveRocketSyncer.SyncState.Reading.text.orEmpty()) }
-            return@Column
+            return@SettingsPage
+        }
+        // Four channels off that nobody set are only the default, and nothing
+        // else here can say that they are what the rocket's boards are to have.
+        if (rocketId != null && ConfigGroup.PYRO !in active.ownedGroups) {
+            Section("Pyro Channels") {
+                Caption(
+                    "Not set yet: the next board keeps its own channels. Changing one channel sets all four as shown.",
+                )
+                OutlinedButton(onClick = {
+                    fleetScope.launch { store.edit(rocketId, own = setOf(ConfigGroup.PYRO)) { it } }
+                }) { Text("Use These Pyro Settings") }
+            }
         }
         PyroChannelSection(
             1, active.pyro1Enabled, active.pyro1TriggerMode, active.pyro1TriggerValue,
@@ -1272,6 +1259,159 @@ fun SettingsScreen(
 
 // ── Pieces ──────────────────────────────────────────────────────────────
 
+/**
+ * The settings of the rocket [rocketId], which scroll, and under them, always
+ * in view, a [note] when there is one.  Another rocket's are built anew: what is
+ * still being typed goes in the rocket it was typed for.
+ */
+@Composable
+private fun SettingsPage(rocketId: java.util.UUID?, note: String?, content: @Composable ColumnScope.() -> Unit) {
+    val focusManager = LocalFocusManager.current
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                // Tap outside any field = blur = commit (see NumField).
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { focusManager.clearFocus() })
+                }
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) { key(rocketId) { content() } }
+        if (note != null) {
+            HorizontalDivider()
+            // Read out when it comes: the eye is on the field just left.
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+                Caption(note)
+            }
+        }
+    }
+}
+
+/**
+ * Of a rocket's settings opened from its page: where a change goes, what is
+ * not set yet, what is a board's own, and what each of its [boards] waits for.
+ */
+@Composable
+private fun RocketNotes(
+    settings: RocketProfile,
+    boards: Map<String, BoardRecord>,
+    known: List<KnownDevice>,
+    links: Map<String, DeviceSession>,
+    syncer: ActiveRocketSyncer,
+) {
+    Caption(
+        BoardText.settingsNote(
+            boards.keys.map { unit ->
+                BoardText.RocketBoard(
+                    boardName(unit, known),
+                    connected = unit in links,
+                    canTake = rememberCanTakeSettings(syncer, links[unit]),
+                )
+            },
+        ),
+    )
+    BoardText.notSetNote(settings.ownedGroups, currentEdition, boards.keys.map { boardFamily(it, known) })
+        ?.let { Caption(it) }
+    Caption("Calibration, radio, network ID and firmware belong to a board. Connect the board to change them.")
+    for ((unit, board) in boards) {
+        val owed = board.owed intersect ConfigGroups.applyingTo(boardFamily(unit, known))
+        if (owed.isNotEmpty()) {
+            Text(
+                BoardText.boardWaiting(boardName(unit, known), owed),
+                style = MaterialTheme.typography.bodySmall,
+                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+            )
+        }
+    }
+}
+
+/** Under the values of a section, when the rocket would refuse them ([SettingsLimits.refusedText]). */
+@Composable
+private fun RefusedLine(text: String?) {
+    if (text != null) {
+        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+}
+
+/** Whether the rocket would refuse [g] for the values [taken] over into settings it takes. */
+private fun refusedFor(g: ConfigGroup, taken: RocketProfile.() -> RocketProfile): Boolean =
+    SettingsLimits.refuses(g, RocketProfile.makeDefault("", 0L).taken())
+
+@Composable
+private fun BuildLine() = Caption("Build ${BuildConfig.VERSION_NAME} (${BuildConfig.TR_GIT_SHA})")
+
+/** Why the flight computer's settings are not there, in their place. */
+@Composable
+private fun AccessNotice(access: SettingsAccess, bootNotice: FcBootNotice) = when (access) {
+    // Not matched yet: the sync line says the board is being read.
+    SettingsAccess.FULL -> Unit
+    // A whole-rocket update is running or unfinished: the two
+    // computers may disagree (iOS FirmwareUpdateHeldSection).
+    SettingsAccess.FIRMWARE_UPDATING -> GateNotice(
+        com.tinkerbug.tinkerrocket.session.FirmwareUpdateHeldNotice.TITLE,
+        com.tinkerbug.tinkerrocket.session.FirmwareUpdateHeldNotice.EXPLANATION,
+        warn = true,
+    )
+    SettingsAccess.ROCKET_OFF -> GateNotice(
+        "Rocket is off",
+        "Most settings are on the flight computer, which is off. Power on the " +
+            "rocket to change them. The radio, network ID and firmware below still work.",
+    )
+    SettingsAccess.FLIGHT_COMPUTER_NOT_RUNNING -> {
+        val halted = bootNotice.rescue || bootNotice.noFlightLoop
+        GateNotice(
+            FlightComputerNotice.title(bootNotice.stepRaw != null, bootNotice.rescue, bootNotice.noFlightLoop),
+            FlightComputerNotice.explanation(bootNotice.stepRaw != null, bootNotice.rescue, bootNotice.noFlightLoop),
+            // The step it is on; the rescue and no-flight-loop titles
+            // already say it all.
+            detail = bootNotice.line.takeIf { bootNotice.stepRaw != null && !halted },
+            warn = halted,
+        )
+    }
+}
+
+/**
+ * Calibration (#1629): what THIS flight computer holds, read from the board
+ * (never the copy saved here), one row per sensor as iOS SettingsView has them;
+ * each row opens the dashboard tool that calibrates it. The magnetometer and
+ * accelerometer rows are gated as on iOS (the rocket itself, connected and
+ * powered); the gyro row opens regardless and its screen says why it cannot
+ * run.
+ */
+@Composable
+private fun CalibrationSection(
+    board: DeviceSession,
+    connected: Boolean,
+    powerOn: Boolean,
+    onOpenMagCal: (() -> Unit)?,
+    onOpenAccelCal: (() -> Unit)?,
+    onOpenGyroCal: (() -> Unit)?,
+) = Section("Calibration") {
+    val canCalibrate = com.tinkerbug.tinkerrocket.session.AccelSixFace.canCalibrate(
+        connected, board.isBaseStation, powerOn,
+    )
+    BoardCalibrationRows(board, canCalibrate, onOpenMagCal, onOpenAccelCal, onOpenGyroCal)
+    if ((onOpenMagCal != null || onOpenAccelCal != null) && !canCalibrate) {
+        Text(
+            com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_POWER,
+            style = MaterialTheme.typography.bodySmall,
+            color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+        )
+    }
+}
+
+/** The dashboard's Firmware tool, from where the flight computer's settings are not shown. */
+@Composable
+private fun FirmwareSection(onOpen: () -> Unit) = Section("Firmware") {
+    OutlinedButton(onClick = onOpen) { Text("Update firmware…") }
+    Caption(
+        "Updates the out computer or flight computer. A flight computer update shows whether it answered.",
+    )
+}
+
 /** A line of news with something to do about it. */
 @Composable
 private fun Banner(message: String, action: String, onAction: () -> Unit) {
@@ -1355,23 +1495,17 @@ internal fun RocketRecoveryFields(
     rocket: com.tinkerbug.tinkerrocket.session.Rocket,
     edit: ((com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) -> Unit,
 ) {
-    FieldRow {
-        NumField("Apogee ft AGL", fmtD(rocket.apogeeAglFt), Modifier.weight(1f)) { s ->
-            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(apogeeAglFt = v) } }
-        }
+    NumField("Apogee ft AGL", fmtD(rocket.apogeeAglFt), Modifier.fillMaxWidth()) { s ->
+        s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(apogeeAglFt = v) } }
     }
-    FieldRow {
-        NumField("Drogue ft/s", fmtD(rocket.drogueRateFps), Modifier.weight(1f)) { s ->
-            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(drogueRateFps = v) } }
-        }
+    NumField("Drogue ft/s", fmtD(rocket.drogueRateFps), Modifier.fillMaxWidth()) { s ->
+        s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(drogueRateFps = v) } }
     }
-    FieldRow {
-        NumField("Main deploy ft AGL", fmtD(rocket.mainDeployAltAglFt), Modifier.weight(1f)) { s ->
-            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
-        }
-        NumField("Main ft/s", fmtD(rocket.mainRateFps), Modifier.weight(1f)) { s ->
-            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainRateFps = v) } }
-        }
+    NumField("Main deploy ft AGL", fmtD(rocket.mainDeployAltAglFt), Modifier.fillMaxWidth()) { s ->
+        s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
+    }
+    NumField("Main ft/s", fmtD(rocket.mainRateFps), Modifier.fillMaxWidth()) { s ->
+        s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainRateFps = v) } }
     }
 }
 
@@ -1441,6 +1575,20 @@ internal fun UnverifiedSettingsBanner(groups: List<String>, canSend: Boolean, on
 @Composable
 internal fun SettingsSectionCard(title: String, content: @Composable () -> Unit) = Section(title, content)
 
+/** A section that is one row and opens another screen. */
+@Composable
+internal fun SettingsNavCard(title: String, caption: String, onClick: () -> Unit) {
+    Card(onClick = onClick) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Caption(caption)
+            }
+            Chevron()
+        }
+    }
+}
+
 @Composable
 internal fun SettingsCaption(text: String) = Caption(text)
 
@@ -1488,7 +1636,7 @@ private fun RadioSection(
                 inflight ->
                     "Locked while the rocket is flying, so you don’t lose tracking."
                 connected && haveConfig && loraTxDisabled == null ->
-                    "Update this rocket’s firmware to turn the radio off."
+                    "Update this board’s firmware to turn the radio off."
                 loraTxDisabled == true ->
                     "The rocket transmits nothing, so there is no tracking in flight. It " +
                         "still listens, so the base station can turn it back on."
@@ -1713,26 +1861,21 @@ internal fun BoardCalibrationRows(
         ) {
             Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(12.dp))
-            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            Text(
-                text,
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.End,
-                // The label takes the free width; a long status wraps.
-                modifier = Modifier.widthIn(max = 180.dp).padding(start = 8.dp),
-                color = when (value) {
-                    true -> tr.statusOk
-                    false -> tr.statusWarn
-                    null -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-            if (onClick != null) {
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Box(Modifier.weight(1f)) {
+                SideBySide {
+                    Text(label, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = when (value) {
+                            true -> tr.statusOk
+                            false -> tr.statusWarn
+                            null -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
             }
+            if (onClick != null) Chevron()
         }
     }
     row("Magnetometer", Icons.Outlined.Explore, cal.mag, BoardCalibration.rowText(cal.mag),
@@ -2133,10 +2276,37 @@ private fun Section(title: String, content: @Composable () -> Unit) {
 }
 
 /**
- * Dim-and-lock wrapper for the control block under the servo-control switch.
+ * A section of what reaches the fins only through the servo driver, so with
+ * servo control off all of it is inert — the bench jog included, which cannot
+ * move a servo the FC never writes to.  Dimmed and locked then rather than
+ * removed: the values stay readable for a preflight check, and a block that
+ * vanishes reads as broken rather than as switched off.  Open all the same
+ * while the rocket would refuse what it holds of [group]: the red line under
+ * it asks for a change.
+ */
+@Composable
+private fun FinSection(
+    title: String,
+    settings: RocketProfile,
+    group: ConfigGroup? = null,
+    content: @Composable () -> Unit,
+) {
+    val open = settings.servoControlEnabled || (group != null && SettingsLimits.refuses(group, settings))
+    // Close the keyboard when the gate shuts: the scrim swallows taps, not
+    // keystrokes, so a field focused before would still take typing through
+    // it.  Blurring also commits that pending edit (NumField commits on blur)
+    // instead of stranding it.
+    var focused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(open) { if (!open && focused) focusManager.clearFocus() }
+    GatedControls(enabled = open, Modifier.onFocusChanged { focused = it.hasFocus }) { Section(title, content) }
+}
+
+/**
+ * Dim-and-lock wrapper for controls that change nothing now.
  *
- * A scrim rather than an `enabled` flag threaded through every field: the
- * block holds NumFields, FilterChips, dropdowns and the fin-layout jog canvas,
+ * A scrim rather than an `enabled` flag threaded through every field: a
+ * section holds NumFields, FilterChips, dropdowns and the fin-layout jog canvas,
  * none of which take one, and all of which must go inert together.  The scrim
  * detects taps only — it never consumes the drag, so the settings list still
  * scrolls through the grayed region.  [content] stays composed, so no
@@ -2144,8 +2314,12 @@ private fun Section(title: String, content: @Composable () -> Unit) {
  * servo control was switched off mid-edit.
  */
 @Composable
-private fun GatedControls(enabled: Boolean, content: @Composable ColumnScope.() -> Unit) {
-    Box {
+private fun GatedControls(
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Box(modifier) {
         Column(
             Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f),
             verticalArrangement = Arrangement.spacedBy(10.dp),   // matches the screen Column
@@ -2172,13 +2346,17 @@ private fun NavRow(title: String, caption: String, onClick: () -> Unit) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Caption(caption)
         }
-        Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Chevron()
     }
 }
+
+/** At the end of a row that opens another screen. */
+@Composable
+private fun Chevron() = Icon(
+    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+    contentDescription = null,
+    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+)
 
 @Composable
 private fun ToggleRow(
@@ -2203,12 +2381,12 @@ private fun FieldRow(content: @Composable androidx.compose.foundation.layout.Row
 }
 
 /**
- * Commit-on-blur/Done field (#361 analog): local text while focused, the
- * committed value only re-seeds when it changes externally (the board was read,
- * another rocket).  A parse-rejected commit leaves the saved value untouched.  Compose does
- * NOT blur on taps outside focusables — the screen root clears focus on
- * background taps, and the dispose hook catches tab switches, so a pending
- * edit is never silently dropped.
+ * Commit-on-blur/Done field (#361 analog): the text typed is local until then.
+ * The saved value replaces it when it changes elsewhere (the board was read),
+ * but not while the user is typing in it.  A parse-rejected commit leaves the
+ * saved value untouched.  Compose does NOT blur on taps outside focusables —
+ * the screen root clears focus on background taps, and the dispose hook catches
+ * tab switches, so a pending edit is never silently dropped.
  */
 @Composable
 private fun NumField(
@@ -2226,29 +2404,35 @@ private fun NumField(
     range: IntRange? = null,
     onCommit: (String) -> Unit,
 ) {
-    var text by remember(value) { mutableStateOf(value) }
+    var text by remember { mutableStateOf(value) }
+    // Set by a keystroke, cleared when the field is left.
+    var typing by remember { mutableStateOf(false) }
+    LaunchedEffect(value) { if (!typing) text = value }
     var focused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val commit: (String) -> Unit = { entered ->
         val clamped = range?.let { r -> entered.toIntOrNull()?.coerceIn(r)?.toString() } ?: entered
         onCommit(clamped)
     }
-    val pending by androidx.compose.runtime.rememberUpdatedState(Triple(text, value, commit))
+    val pending by androidx.compose.runtime.rememberUpdatedState(Triple(text.takeIf { typing }, value, commit))
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose {
             val (t, v, commit) = pending
-            if (t != v) commit(t)
+            if (t != null && t != v) commit(t)
         }
     }
     OutlinedTextField(
         value = text,
-        onValueChange = { text = it },
+        onValueChange = { text = it; typing = true },
         label = { Text(label) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
         modifier = modifier.onFocusChanged { st ->
-            if (focused && !st.isFocused && text != value) commit(text)
+            if (focused && !st.isFocused) {
+                if (typing && text != value) commit(text)
+                typing = false
+            }
             focused = st.isFocused
         },
     )
@@ -2627,14 +2811,14 @@ private val IMU_RATE_CHOICES: List<Pair<String, Int>> = listOf(
 
 /** iOS `SettingsView.imuRateFooter`. */
 private fun imuRateCaption(rate: Int, maxHz: Int?, gnssLogHoldsImuAt4k: Boolean = false): String {
-    // The mosaic-G5's detailed GNSS log is what holds this rocket at 4k.
+    // The mosaic-G5's detailed GNSS log is what holds this board at 4k.
     val gnssHint = if (gnssLogHoldsImuAt4k) " The 8k rates need GNSS Logging set to Reduced." else ""
     if (maxHz != null && RocketProfile.imuRatePeakHz(rate) > maxHz) {
-        return "This rocket logs at up to $maxHz Hz. It keeps its current rate until you " +
+        return "This board logs at up to $maxHz Hz. It keeps its current rate until you " +
             "pick a supported one." + gnssHint
     }
     if (gnssHint.isNotEmpty()) {
-        return "With detailed GNSS logging, this rocket logs at up to 4k." + gnssHint
+        return "With detailed GNSS logging, this board logs at up to 4k." + gnssHint
     }
     return when (rate) {
         RocketProfile.IMU_RATE_DYNAMIC ->
@@ -2690,7 +2874,7 @@ private fun gnssLogCaption(
     if (connected) {
         if (inflight) return "Locked while the rocket is flying."
         if (haveConfig && reported == null) {
-            return "Update this rocket’s firmware to use this setting."
+            return "Update this board’s firmware to use this setting."
         }
     }
     return gnssLogModesCaption(receiver, setting, reaches8k)
@@ -2761,21 +2945,31 @@ internal fun AntennaOffsetSection(
     reportedByFlightComputer: Boolean,
     receiver: String?,
     inflight: Boolean,
+    /** Why the rocket would refuse [offset], in red under it. */
+    refusal: String? = null,
     onCommit: (AntennaOffset) -> Unit,
 ) {
     // Local, so the picker can say Measured before anything is stored
-    // (iOS antennaDraft). Re-seeded when the saved value itself flips. Each
-    // field re-seeds on its OWN component only (the NumField rule), so one
-    // field's commit landing cannot reset another mid-edit.
-    var measured by remember(offset.known) { mutableStateOf(offset.known) }
-    var xText by remember(offset.xMm) { mutableStateOf(offset.xMm.toString()) }
-    var yText by remember(offset.yMm) { mutableStateOf(offset.yMm.toString()) }
-    var zText by remember(offset.zMm) { mutableStateOf(offset.zMm.toString()) }
+    // (iOS antennaDraft).
+    var measured by remember { mutableStateOf(offset.known) }
+    var xText by remember { mutableStateOf(offset.xMm.toString()) }
+    var yText by remember { mutableStateOf(offset.yMm.toString()) }
+    var zText by remember { mutableStateOf(offset.zMm.toString()) }
     // Typing not yet committed (iOS antennaTyped): set by a keystroke,
     // cleared when the three go out. Until the user types, an empty field
     // is no error, and leaving the screen commits nothing — a Measured
     // offset shown and left alone is never sent again.
     var typed by remember { mutableStateOf(false) }
+    // The saved offset replaces what is shown when it changes, but not while
+    // the user is typing (the NumField rule).
+    LaunchedEffect(offset) {
+        if (!typed) {
+            measured = offset.known
+            xText = offset.xMm.toString()
+            yText = offset.yMm.toString()
+            zText = offset.zMm.toString()
+        }
+    }
     val focusManager = LocalFocusManager.current
     // Reads the CURRENT state, so a field disposed after the switch to
     // Unknown cannot commit its text and undo it.
@@ -2805,6 +2999,7 @@ internal fun AntennaOffsetSection(
                     measured = true
                 } else {
                     measured = false
+                    typed = false
                     focusManager.clearFocus()
                     onCommit(AntennaOffset.UNKNOWN)
                 }
@@ -2828,6 +3023,7 @@ internal fun AntennaOffsetSection(
                 }
             }
         }
+        RefusedLine(refusal)
         Caption(
             antennaOffsetCaption(
                 measured, offset, connected, haveConfig, reported, reportedByFlightComputer,
@@ -2904,13 +3100,13 @@ internal fun antennaOffsetCaption(
     if (!connected) return text
     if (inflight) return "$text Locked while the rocket is flying."
     if (!haveConfig) return text
-    if (reported == null) return "$text Update this rocket’s firmware to use this setting."
+    if (reported == null) return "$text Update this board’s firmware to use this setting."
     val note = antennaOffsetReceiverNote(receiver)
     text += when {
         measuredShown && !profile.known -> " Not sent yet: enter all three, then tap Done."
         reported == profile && reportedByFlightComputer ->
             if (note == null) " In use by the flight computer." else " Held by the flight computer."
-        reported == profile -> " Sent to the rocket; the flight computer has not reported it yet."
+        reported == profile -> " Sent to the board; the flight computer has not reported it yet."
         reportedByFlightComputer -> " The flight computer reports ${reported.label}."
         else -> " The out computer holds ${reported.label}; the flight computer has not reported it yet."
     }
@@ -2954,6 +3150,7 @@ private fun SegmentedPicker(
     enabled: Boolean = true,
     onSelect: (Int) -> Unit,
 ) {
+    val style = MaterialTheme.typography.labelMedium
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEachIndexed { i, label ->
             FilterChip(
@@ -2961,12 +3158,15 @@ private fun SegmentedPicker(
                 onClick = { if (i != selected) onSelect(i) },
                 enabled = enabled,
                 label = {
-                    Text(
+                    BasicText(
                         label,
                         maxLines = 1,
-                        style = MaterialTheme.typography.labelMedium,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        style = style.copy(
+                            color = LocalContentColor.current,
+                            textAlign = TextAlign.Center,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
+                        autoSize = TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = style.fontSize),
                     )
                 },
                 modifier = Modifier.weight(1f),
@@ -2985,7 +3185,11 @@ private fun Caption(text: String) {
     )
 }
 
-/** iOS wheel/menu Picker analog: labeled dropdown. */
+/**
+ * iOS wheel/menu Picker analog: labeled dropdown.  Opening it leaves the field
+ * being typed in: what is typed there was meant for the choice so far (a pyro
+ * channel's value, before another trigger).
+ */
 @Composable
 private fun DropdownField(
     label: String,
@@ -2996,8 +3200,16 @@ private fun DropdownField(
     enabled: Boolean = true,
 ) {
     var open by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     Box(modifier) {
-        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), enabled = enabled) {
+        OutlinedButton(
+            onClick = {
+                focusManager.clearFocus()
+                open = true
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = enabled,
+        ) {
             Text("$label: ${options.getOrElse(selected) { "?" }}")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -3009,7 +3221,7 @@ private fun DropdownField(
 }
 
 /**
- * iOS "Active on rocket" row: the device-reported ACTIVE mounting beside the
+ * iOS "Active on this board" row: the device-reported ACTIVE mounting beside the
  * SETTING (a v3-orientation FC reports it via imu_orient; hidden
  * until then).  A child composable so the session flows don't recompose the
  * whole Settings screen.
@@ -3019,12 +3231,8 @@ private fun ActiveOrientRow(session: DeviceSession) {
     val name by session.imuOrientationName.collectAsState()
     val mode by session.imuOrientationMode.collectAsState()
     if (name.isEmpty()) return
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("Active on rocket", style = MaterialTheme.typography.bodyLarge)
+    SideBySide {
+        Text("Active on this board", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyLarge)
         Text(
             "$name (${mode.label})",
             style = MaterialTheme.typography.bodyLarge,

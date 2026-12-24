@@ -21,7 +21,8 @@ import kotlinx.coroutines.CoroutineScope
  * What the app asks about a connected board, over whatever screen is up: to
  * set it up, when this phone has not done so (#1057), and which rocket it is
  * in, when it is in none.  Each once per connection: put off, it stays away
- * until the board disconnects ([DeviceSession.asked]).
+ * until the board disconnects ([DeviceSession.asked]), or loses a rocket that
+ * it was given since.
  *
  * The board the syncer is attached to is asked about before the [active]
  * device: with a base station active that is the flight computer connected
@@ -36,7 +37,7 @@ internal fun BoardQuestions(
     knownDevices: KnownDeviceStore,
     appNetworkId: Int,
     fleetScope: CoroutineScope,
-    /** The rocket IDs the other boards on a network hold. */
+    /** The board IDs the other boards on a network hold. */
     rocketIdsInUse: (networkId: Int, unitId: String) -> Set<Int>,
 ) {
     val attachedTo by syncer.attachedTo.collectAsState()
@@ -56,6 +57,18 @@ internal fun BoardQuestions(
     val moved = moving?.let { boards[it.identity.value.unitId]?.rocketId } != null
     LaunchedEffect(moved) { if (moved) moving = null }
 
+    // Put off, and then put in a rocket on another screen: when it loses that,
+    // it is asked about again.
+    for (device in connected) {
+        key(device.session) {
+            val identity by device.session.identity.collectAsState()
+            val inRocket = boards[identity.unitId]?.rocketId != null
+            LaunchedEffect(inRocket) {
+                if (inRocket) device.session.forgetAsked(BoardQuestion.WHICH_ROCKET)
+            }
+        }
+    }
+
     // #1057: first-connect provisioning.  The identity readback lands ~1 s
     // after connect and carries the board's unit id; the registry says whether
     // this app has ever set that board up.
@@ -68,7 +81,7 @@ internal fun BoardQuestions(
         // #1676: the network the board will be on once saved (the app's, which
         // Save pushes, else its own), and the IDs other boards hold there: the
         // registry's and every rocket the fleet hears.  Keep the board's own
-        // ID only while nobody else holds it; two rockets under one ID
+        // ID only while nobody else holds it; two boards under one ID
         // interleave on the base station and block each other's pyro commands.
         val targetNetworkId = if (appNetworkId > 0) appNetworkId else identity.networkId
         val takenRocketIds = rocketIdsInUse(targetNetworkId, identity.unitId)
@@ -88,13 +101,14 @@ internal fun BoardQuestions(
             // docs/plans/rockets-and-devices.md: and which rocket it is in.
             rockets = rockets,
             fleetScope = fleetScope,
+            family = device.session.boardFamily,
+            canTake = rememberCanTakeSettings(syncer, device.session),
         )
     }
 
     // A set-up board in no rocket (its rocket was deleted, or it was taken out
     // of it): the syncer waits, reading and sending nothing, until the user
-    // puts it in one.  One that was given a rocket and lost it again is asked
-    // about again.
+    // puts it in one.
     val syncState by syncer.syncState.collectAsState()
     val waiting = askedAbout.firstOrNull { (device, identity, asked) ->
         device.session === attachedTo &&
@@ -105,15 +119,12 @@ internal fun BoardQuestions(
             knownDevices.isProvisioned(identity.unitId)
     }
     if (waiting != null && toSetUp == null) {
-        val (device, identity) = waiting
-        val boardName = identity.unitName.ifEmpty { device.advertisedName }
+        val (device) = waiting
         ChangeRocketDialog(
-            unitId = identity.unitId,
-            boardName = boardName,
-            family = device.session.boardFamily,
+            board = rememberBoardToMove(device.session, syncer),
             store = rockets,
             fleetScope = fleetScope,
-            title = "Which rocket is $boardName in?",
+            asks = true,
             onDone = { moving = device.session },
             onDismiss = { device.session.noteAsked(BoardQuestion.WHICH_ROCKET) },
             dismissLabel = "Not now",

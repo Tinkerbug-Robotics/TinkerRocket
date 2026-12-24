@@ -38,7 +38,7 @@ public object LoraTxSlots {
         val sf = config?.loraSF
         if (on && sf != null && sf != SLOT_SF) return "On, but inactive at SF$sf. $whenText"
         return if (on) {
-            "Each rocket (IDs 1–3) gets its own time slot, so up to three share the " +
+            "Each board (Board IDs 1-3) gets its own time slot, so up to three share the " +
                 "channel without colliding. $whenText"
         } else {
             "Rockets transmit on their own timing. Fine for one; with several, packets " +

@@ -63,6 +63,7 @@ import com.tinkerbug.tinkerrocket.session.FirmwareStamp
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
+import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
 import com.tinkerbug.tinkerrocket.session.RocketSubject
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
@@ -85,6 +86,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun FleetDashboardContent(
     fleet: FleetManager<DeviceSession>,
+    rockets: RocketProfileStore?,
     activeDevice: FleetDevice<DeviceSession>,
     phoneLocation: PhoneLocationManager?,
     deviceContent: @Composable (FleetDevice<DeviceSession>, DashboardSection?) -> Unit,
@@ -105,19 +107,7 @@ internal fun FleetDashboardContent(
     // (#394).
     var adding by remember { mutableStateOf(false) }
     val bluetooth = rememberBluetoothAvailability()
-    if (adding) {
-        val discovered by fleet.discoveredDevices.collectAsState()
-        val scanning by fleet.isScanning.collectAsState()
-        AddDeviceDialog(
-            discovered = discovered,
-            connectedIds = devices.keys,
-            scanning = scanning,
-            bluetooth = bluetooth,
-            onScan = { fleet.scan(userInitiated = true) },
-            onConnect = { id -> fleet.connect(id); adding = false },
-            onDone = { fleet.stopScanning(); adding = false },
-        )
-    }
+    if (adding && rockets != null) AddDevice(fleet, rockets, bluetooth, onClose = { adding = false })
     val foreground = FleetDashboard.foregroundBaseStation(devices.values, foregroundId)
     val focus = foreground?.session?.focusRocketId?.collectAsState()?.value
     val layout = FleetDashboard.layout(roster, foreground, focus, hidden)

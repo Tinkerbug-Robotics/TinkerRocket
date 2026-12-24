@@ -206,8 +206,11 @@ class RocketPackageTest {
         val inbox = RocketPackageInbox()
         inbox.receive("mantis.trfw", packageBytes("ok.trfw"))
         assertEquals("mantis.trfw", inbox.pending.value?.name)
-        val notice = inbox.notice.value.orEmpty()
-        assertTrue(notice.contains("Tinker-Mantis V10"), notice)
+        assertEquals(
+            "Firmware for a Tinker-Mantis V10 (local-c0ffee12) is ready. Connect to the board and tap Firmware on " +
+                "its dashboard to install it.",
+            inbox.notice.value,
+        )
         assertNotNull(inbox.take())
         assertNull(inbox.take(), "handed over once")
 

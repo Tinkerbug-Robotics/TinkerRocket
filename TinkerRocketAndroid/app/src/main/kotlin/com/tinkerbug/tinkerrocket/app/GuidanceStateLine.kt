@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.GuidanceStateCheck
 import com.tinkerbug.tinkerrocket.session.RocketProfile
@@ -24,14 +25,15 @@ import com.tinkerbug.tinkerrocket.session.RocketProfile
 /**
  * The flight computer's guidance on/off against the rocket's settings
  * ([profile]), live from the session (iOS: `GuidanceStateCheck.evaluate` at
- * each call site).
+ * each call site).  Until the rocket has the setting there is nothing to
+ * compare: what [profile] holds is a default that nobody set.
  */
 @Composable
 fun rememberGuidanceStateCheck(session: DeviceSession, profile: RocketProfile?): GuidanceStateCheck {
     val connected by session.isConnected.collectAsState()
     val config by session.rocketConfig.collectAsState()
     return GuidanceStateCheck.evaluate(
-        profile = profile,
+        profile = profile?.takeIf { ConfigGroup.GUIDANCE in it.ownedGroups },
         config = config,
         isConnected = connected,
         isBaseStation = session.isBaseStation,

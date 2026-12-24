@@ -519,7 +519,7 @@ class AccelCalScreenTest {
         // No telemetry yet: the rocket reads as off. As on iOS, not even the
         // opening read goes out.
         compose.onNodeWithText("Measure This Face").assertIsNotEnabled()
-        compose.onNodeWithText("Connect to the rocket and power it on to calibrate it.").assertExists()
+        compose.onNodeWithText("Connect to the board and power it on to calibrate it.").assertExists()
         compose.onNodeWithText("Not read yet").assertExists()
         assertEquals(emptyList<Int>(), fc.accelCommands)
 
@@ -581,7 +581,7 @@ class AccelCalScreenTest {
         val session = connect(fc)
         powered(fc)
         open(session)
-        compose.onNodeWithText("Waiting for the rocket's reading…").assertExists()
+        compose.onNodeWithText("Waiting for the board's reading…").assertExists()
         compose.onNodeWithText("Any order: the app detects which face it's on.").assertExists()
 
         leaningOnPlusY(fc, tiltDeg = 5.0)

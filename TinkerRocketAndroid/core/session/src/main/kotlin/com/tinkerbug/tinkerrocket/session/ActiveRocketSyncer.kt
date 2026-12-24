@@ -137,6 +137,15 @@ public class ActiveRocketSyncer(
      */
     public val attachedTo: StateFlow<DeviceSession?> = _attachedTo.asStateFlow()
 
+    private val _canTakeSettings = MutableStateFlow(false)
+
+    /**
+     * Whether the board takes settings now: powered on, not in flight, no
+     * firmware update held open on it and no file being sent.  What a screen
+     * says happens "now", rather than at the next connect, goes by this.
+     */
+    public val canTakeSettings: StateFlow<Boolean> = _canTakeSettings.asStateFlow()
+
     private val _syncState = MutableStateFlow<SyncState>(SyncState.Idle)
     public val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
 
@@ -259,6 +268,7 @@ public class ActiveRocketSyncer(
         // The saved choice again, where an Unassigned board had none.
         store?.restoreActive()
         _attachedTo.value = null
+        _canTakeSettings.value = false
         store = null
         magCalReadPending = false
         sensorCalReadPending = false
@@ -299,6 +309,7 @@ public class ActiveRocketSyncer(
     }
 
     private fun run(s: DeviceSession, st: RocketProfileStore) {
+        _canTakeSettings.value = s.isConnected.value && !s.isBaseStation && Now(s, st).canTake
         if (!s.isConnected.value) return
         // A role read from the advertised name can be wrong until the identity
         // arrives (the SUBSONIC case), so it is asked at every run (#375).

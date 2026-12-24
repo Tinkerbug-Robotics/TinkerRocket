@@ -63,7 +63,7 @@ enum UnassignReason: Equatable {
 /// What putting a board in a rocket does, for the prompts: the board is sent
 /// the groups the rocket owns and is read for the rest, among the groups that
 /// apply to it.
-struct BoardMove: Equatable {
+nonisolated struct BoardMove: Equatable {
     let sends: Set<ConfigGroup>
     let reads: Set<ConfigGroup>
 

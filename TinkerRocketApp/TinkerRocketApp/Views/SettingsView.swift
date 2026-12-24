@@ -63,19 +63,10 @@ private struct SettingsContent: View {
     /// in the rocket.
     private var boards: [String] { openedRocketId.map(store.boards(in:)) ?? [device.unitID] }
 
-    /// A board's name in My Devices.
-    private func boardName(_ unitID: String) -> String {
-        fleet.knownDevices.device(for: unitID)?.effectiveName ?? "Board \(unitID.suffix(4))"
-    }
-
-    /// What the board has (AppEdition.swift). For a rocket opened from its
-    /// page: the Beetle's when it has boards and all are Beetles, by what they
-    /// last reported; otherwise an unknown board's.
+    /// What the board has, or the boards of a rocket opened from its page
+    /// (AppEdition.swift).
     private var features: AppFeatures {
-        guard offline else { return device.features }
-        let families = boards.map { fleet.knownDevices.device(for: $0)?.boardFamily }
-        let allBeetles = !families.isEmpty && families.allSatisfy { $0 == .beetle }
-        return AppFeatures(board: allBeetles ? .beetle : nil)
+        offline ? AppFeatures(families: fleet.knownDevices.families(boards)) : device.features
     }
 
     // App-wide display-unit preference (#160).  The picker lives on the
@@ -213,6 +204,10 @@ private struct SettingsContent: View {
     private enum Screen: Hashable {
         case firmwareUpdate
     }
+
+    /// What was changed here since the rocket's settings were opened, for the
+    /// note about its other boards.
+    @State private var changedHere: Set<ConfigGroup> = []
 
     // "Sent" feedback in section headers.
     @State private var servoApplied = false
@@ -447,14 +442,23 @@ private struct SettingsContent: View {
                 // single firmwareSection here. With a rocket's settings it
                 // lives inside generalSections so it shows on the General tab
                 // only, not duplicated across every tab (#314).
-                if offline {
-                    openedRocketSection
+                if offline && rocket == nil {
+                    Text("This rocket was deleted.").foregroundColor(.secondary)
+                } else if offline {
+                    Section { OpenedRocketNotes(boards: boards, owned: profile.owned) }
                     rocketSettingsSections
                 } else if device.isBaseStation {
                     baseStationSections
                     firmwareSection
                 } else if rocketId == nil && !device.unitID.isEmpty {
                     WhichRocketSection(device: device)
+                    // What is the board's own, whichever rocket it goes in.
+                    switch access {
+                    case .full, .rocketOff: calibrationSection
+                    case .firmwareUpdating: FirmwareUpdateHeldSection()
+                    case .flightComputerNotRunning: FlightComputerNotRunningSection(device: device)
+                    }
+                    radioSection
                     firmwareSection
                 } else if settingsReady {
                     rocketSettingsSections
@@ -501,6 +505,19 @@ private struct SettingsContent: View {
                     }
                 }
             }
+            // In view on every tab, under the field that was just left.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let savedNote, focusedField == nil {
+                    Text(savedNote)
+                        .font(.caption).foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal).padding(.vertical, 10)
+                        .background(.bar)
+                }
+            }
+            .onChange(of: savedNote) {
+                if let note = $0 { UIAccessibility.post(notification: .announcement, argument: note) }
+            }
             .onAppear { fillAll() }
             // Test Pyro Channel (from the Pyro tab) presents the same full-screen
             // test-fire flow the dashboard uses.
@@ -511,6 +528,7 @@ private struct SettingsContent: View {
             .onChange(of: rocketId) { _ in
                 lastFocusedField = nil
                 focusedField = nil
+                changedHere = []
                 fillAll()
             }
             // The board was read, an edit saved, or Drift Cast changed the
@@ -570,7 +588,7 @@ private struct SettingsContent: View {
                 Text(store.activeProfile?.name ?? "None selected")
                     .fontWeight(.semibold)
             }
-            Text("Settings are saved per rocket. Connect to the rocket directly to change them.")
+            Text("Settings are saved per rocket. Change them on the rocket's page.")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -745,27 +763,6 @@ private struct SettingsContent: View {
         }
     }
 
-    // MARK: - A rocket opened from its page
-
-    /// What happens to an edit, and what is still to be sent.
-    private var openedRocketSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Changes are saved to the rocket and sent to its boards when they are connected and powered on. Radio, network ID, firmware and calibration need the board connected.")
-                    .font(.caption).foregroundColor(.secondary)
-                ForEach(boards, id: \.self) { board in
-                    let family = fleet.knownDevices.device(for: board)?.boardFamily
-                    let owed = store.owed(to: board).intersection(ConfigGroup.applying(to: family))
-                    if !owed.isEmpty {
-                        Text("\(boardName(board)): waiting to send \(ConfigGroup.names(ConfigGroup.ordered(owed))).")
-                            .font(.caption).foregroundColor(.orange)
-                    }
-                }
-            }
-            .padding(.vertical, 2)
-        }
-    }
-
     // MARK: - Rocket settings
 
     @ViewBuilder
@@ -808,25 +805,31 @@ private struct SettingsContent: View {
     @ViewBuilder
     private var controlSections: some View {
         servoEnableSection
-        // Everything below only ever reaches the fins through the servo
-        // driver, so with servo control off it is all inert — the bench jog
-        // included, since it cannot move a servo the FC never writes to.
-        // Dimmed and locked rather than removed: the values stay readable for
-        // a preflight check, and a tab that collapses to a single row reads as
-        // broken rather than as switched off.
-        Group {
-            pidGainsSection
-            servoSection
-            controlModeSection
-            if profile.guidanceEnabled {
-                guidanceSection
-            } else {
-                rollControlSection
-            }
-            finLayoutSection
+        gated(pidGainsSection, .pid)
+        gated(servoSection, .servo)
+        gated(controlModeSection)
+        // The mode's own, and what the rocket would refuse of the other's:
+        // that is not sent either until it is changed.
+        if profile.guidanceEnabled || refused(.guidance) {
+            // Roll Control's Activation Speed is in it, too.
+            gated(guidanceSection, .guidance, .rollControl)
         }
-        .disabled(!profile.servoControlEnabled)
-        .opacity(profile.servoControlEnabled ? 1.0 : 0.5)
+        if !profile.guidanceEnabled || refused(.rollControl) || refused(.rollProfile) {
+            gated(rollControlSection, .rollControl, .rollProfile)
+        }
+        gated(finLayoutSection)
+    }
+
+    /// A section of what only ever reaches the fins through the servo driver:
+    /// with servo control off it is all inert — the bench jog included, since
+    /// it cannot move a servo the FC never writes to. Dimmed and locked rather
+    /// than removed: the values stay readable for a preflight check, and a tab
+    /// that collapses to a single row reads as broken rather than as switched
+    /// off. Open all the same while the rocket would refuse one of its
+    /// `groups`: the red line under them asks for a change.
+    private func gated<Content: View>(_ section: Content, _ groups: ConfigGroup...) -> some View {
+        let locked = !profile.servoControlEnabled && !groups.contains { refused($0) }
+        return section.disabled(locked).opacity(locked ? 0.5 : 1)
     }
 
     /// The master switch for everything else on this tab, so it sits alone at
@@ -854,6 +857,7 @@ private struct SettingsContent: View {
             stringRow("Max Deflection", text: $sPidMaxCmd, field: .pidMax, unit: "deg")
             Text("Limits commanded fin deflection. Keep it within the fin range set under Servo.")
                 .font(.caption).foregroundColor(.secondary)
+            refusedRow(.pid)
             Toggle("Velocity Gain Scheduling", isOn: bind(\.gainScheduleEnabled))
             Text("Scales the gains by (V_ref/V)\u{00B2} to keep fin authority steady as speed changes. Off uses fixed gains.")
                 .font(.caption).foregroundColor(.secondary)
@@ -875,8 +879,19 @@ private struct SettingsContent: View {
             finCalibrationReadout
             Text("From the servo datasheet: the pulse endpoints and the total fin travel between them (servo travel \u{00D7} linkage ratio). Narrowing the pulse range narrows the fins.")
                 .font(.caption).foregroundColor(.secondary)
+            refusedRow(.servo)
         }
     }
+
+    /// Under a section's values, when the rocket would refuse them.
+    @ViewBuilder
+    private func refusedRow(_ group: ConfigGroup) -> some View {
+        if let text = SettingsLimits.refusedText(group, profile) {
+            Text(text).font(.caption).foregroundColor(.red)
+        }
+    }
+
+    private func refused(_ group: ConfigGroup) -> Bool { SettingsLimits.refuses(group, profile) }
 
     @ViewBuilder
     private var cameraSections: some View {
@@ -895,6 +910,18 @@ private struct SettingsContent: View {
     @ViewBuilder
     private var pyroSections: some View {
         if pyroReady {
+            // Four channels off that nobody set are only the default, and
+            // nothing else here can say that they are what the rocket's boards
+            // are to have.
+            if offline && !profile.owned.contains(.pyro) {
+                Section {
+                    Text("Not set yet: the next board keeps its own channels. Changing one channel sets all four as shown.")
+                        .font(.caption).foregroundColor(.secondary)
+                    Button("Use These Pyro Settings") {
+                        if let rocketId { store.edit(rocketId, own: [.pyro]) { _ in } }
+                    }
+                }
+            }
             // One AnyView per channel, for the reason in rocketSettingsSections.
             AnyView(pyroChannelSection(1))
             AnyView(pyroChannelSection(2))
@@ -1277,17 +1304,10 @@ private struct SettingsContent: View {
     @ViewBuilder
     private var generalSections: some View {
         Section("Rocket") {
-            HStack {
-                Text(offline ? "Rocket" : "Active rocket")
-                Spacer()
-                Text(profile.name).foregroundColor(.secondary)
-            }
+            summaryRow(offline ? "Rocket" : "Current Rocket", profile.name)
             if !boards.isEmpty {
-                HStack {
-                    Text(boards.count == 1 ? "Board" : "Boards")
-                    Spacer()
-                    Text(boards.map(boardName).joined(separator: ", ")).foregroundColor(.secondary)
-                }
+                summaryRow(boards.count == 1 ? "Board" : "Boards",
+                           boards.map(fleet.knownDevices.boardName).joined(separator: ", "))
             }
         }
 
@@ -1296,13 +1316,7 @@ private struct SettingsContent: View {
         recoverySection
 
         // Calibration acts on the connected board itself: not offline.
-        if !offline {
-            Section("Calibration") {
-                // #1629: what THIS flight computer holds, read from the board
-                // (never the app's copy). Each status row opens its calibration.
-                BoardCalibrationRows(device: device)
-            }
-        }
+        if !offline { calibrationSection }
 
         Section("IMU Mounting") {
             Picker("Mode", selection: orientModeBinding) {
@@ -1335,7 +1349,7 @@ private struct SettingsContent: View {
 
             if !device.imuOrientationName.isEmpty {
                 HStack {
-                    Text("Active on rocket")
+                    Text("Active on this board")
                     Spacer()
                     Text("\(device.imuOrientationName) (\(device.imuOrientationMode.label))")
                         .foregroundColor(.secondary)
@@ -1374,6 +1388,12 @@ private struct SettingsContent: View {
         }
     }
 
+    /// #1629: what THIS flight computer holds, read from the board (never the
+    /// app's copy). Each status row opens its calibration.
+    private var calibrationSection: some View {
+        Section("Calibration") { BoardCalibrationRows(device: device) }
+    }
+
     /// "LoRa off": hold the rocket's transmitter silent.  Lives on General
     /// (not in loRaSections, which is the base station's read-only view of
     /// frequency and power) because this one is a per-rocket operating
@@ -1406,7 +1426,7 @@ private struct SettingsContent: View {
             return "Locked while the rocket is flying, so you don\u{2019}t lose tracking."
         }
         if device.isConnected, device.rocketConfig != nil, !radioSettingSupported {
-            return "Update this rocket\u{2019}s firmware to turn the radio off."
+            return "Update this board\u{2019}s firmware to turn the radio off."
         }
         return loraTxOff
             ? "The rocket transmits nothing, so there is no tracking in flight. It still listens, so the base station can turn it back on."
@@ -1488,14 +1508,14 @@ private struct SettingsContent: View {
     private var imuRateFooter: String {
         let rate = profile.imuRateHz
         let peak = RocketProfile.imuRateChoices.first { $0.setting == rate }?.peakHz ?? 0
-        // The mosaic-G5's or PX100's detailed GNSS log is what holds this rocket at 4k.
+        // The mosaic-G5's or PX100's detailed GNSS log is what holds this board at 4k.
         let gnssHint = gnssLogHoldsImuAt4k
             ? " The 8k rates need GNSS Logging set to Reduced." : ""
         if let maxHz = imuRateMaxHz, peak > maxHz {
-            return "This rocket logs at up to \(maxHz) Hz. It keeps its current rate until you pick a supported one." + gnssHint
+            return "This board logs at up to \(maxHz) Hz. It keeps its current rate until you pick a supported one." + gnssHint
         }
         if !gnssHint.isEmpty {
-            return "With detailed GNSS logging, this rocket logs at up to 4k." + gnssHint
+            return "With detailed GNSS logging, this board logs at up to 4k." + gnssHint
         }
         switch rate {
         case RocketProfile.imuRateDynamic:
@@ -1554,7 +1574,7 @@ private struct SettingsContent: View {
                 return "Locked while the rocket is flying."
             }
             if device.rocketConfig != nil, !gnssLogSettingSupported {
-                return "Update this rocket\u{2019}s firmware to use this setting."
+                return "Update this board\u{2019}s firmware to use this setting."
             }
         }
         // A Beetle's receiver is always its PX100, connected or not.
@@ -1597,7 +1617,7 @@ private struct SettingsContent: View {
                               placeholder: "")
                     stringRow("Board Z", text: antennaText($sAntZ), field: .antennaZ, unit: "mm",
                               placeholder: "")
-                    if let error = antennaInputError {
+                    if let error = antennaInputError ?? SettingsLimits.refusedText(.antennaOffset, profile) {
                         Text(error)
                             .font(.caption).foregroundColor(.red)
                     }
@@ -1647,7 +1667,7 @@ private struct SettingsContent: View {
         }
         guard let cfg = device.rocketConfig else { return text }
         guard let reported = cfg.antennaOffset else {
-            return text + " Update this rocket\u{2019}s firmware to use this setting."
+            return text + " Update this board\u{2019}s firmware to use this setting."
         }
         // "antsrc": the flight computer's own report, or the out computer's
         // copy of what it last relayed (and the app's mirror of a send).
@@ -1658,7 +1678,7 @@ private struct SettingsContent: View {
         } else if reported == profile.antennaOffset && fromFc {
             text += note == nil ? " In use by the flight computer." : " Held by the flight computer."
         } else if reported == profile.antennaOffset {
-            text += " Sent to the rocket; the flight computer has not reported it yet."
+            text += " Sent to the board; the flight computer has not reported it yet."
         } else if fromFc {
             text += " The flight computer reports \(reported.label)."
         } else {
@@ -1737,15 +1757,32 @@ private struct SettingsContent: View {
                 .font(.caption).foregroundColor(.secondary)
             // The picker is the rocket's setting; this is what the flight
             // computer holds.
-            GuidanceStateLine(check: GuidanceStateCheck.evaluate(
-                profile: profile, config: device.rocketConfig,
-                isConnected: device.isConnected,
-                isBaseStation: device.isBaseStation))
+            if !offline {
+                GuidanceStateLine(check: GuidanceStateCheck.evaluate(
+                    profile: profile, config: device.rocketConfig,
+                    isConnected: device.isConnected,
+                    isBaseStation: device.isBaseStation))
+            }
         }
     }
 
     private var rollControlSection: some View {
         Section(header: configHeader("Roll Control", applied: rollControlApplied)) {
+            if !profile.guidanceEnabled { rollModeFields }
+            if !profile.guidanceEnabled || refused(.rollControl) { rollGainFields }
+
+            if profile.useAngleControl || refused(.rollProfile) {
+                rollWaypointEditor
+            }
+
+            Text("Saved to this rocket and kept across reboots.")
+                .font(.caption).foregroundColor(.secondary)
+        }
+    }
+
+    /// Not beside the Guidance section, which has the last two as well.
+    @ViewBuilder private var rollModeFields: some View {
+        Group {
             Picker("Mode", selection: angleControlBinding) {
                 Text("Null Roll").tag(false)
                 Text("Track Profile").tag(true)
@@ -1781,7 +1818,11 @@ private struct SettingsContent: View {
             }
             Text("Airspeed needed before control starts, since fins have little authority at low speed. Both this and the Activation Delay must be met. 0 turns it off.")
                 .font(.caption).foregroundColor(.secondary)
+        }
+    }
 
+    @ViewBuilder private var rollGainFields: some View {
+        Group {
             HStack {
                 Text("Rate Cap")
                 Spacer()
@@ -1819,20 +1860,14 @@ private struct SettingsContent: View {
             }
             Text("The PID\u{2019}s integral term pauses while roll-rate error is above this, to avoid windup at launch. 0 turns it off.")
                 .font(.caption).foregroundColor(.secondary)
-
-            if profile.useAngleControl {
-                rollWaypointEditor
-            }
-
-            Text("Saved to this rocket and kept across reboots.")
-                .font(.caption).foregroundColor(.secondary)
+            refusedRow(.rollControl)
         }
     }
 
     private var finLayoutSection: some View {
         Section(header: configHeader("Fin Layout", applied: finApplied)) {
             FinLayoutView(
-                device: device,
+                device: offline ? nil : device,
                 ringMode: profile.finRingMode,
                 servoAtSlot: profile.finServoAtSlot,
                 reverse: profile.finReverse,
@@ -1846,12 +1881,13 @@ private struct SettingsContent: View {
                 onSetReverse: { r in edit($finApplied) { $0.finReverse = r } },
                 onSetRollReverse: { r in edit($finApplied) { $0.finRollReverse = r } }
             )
-            Text("Map each servo to its fin and set the ring (+ or \u{00D7} at 45\u{00B0}). If the rocket rolls the wrong way in ground test, flip Reverse roll direction. The per-fin toggles fix a single wrong fin. Jog each servo to check its direction.")
+            Text("Map each servo to its fin and set the ring (+ or \u{00D7} at 45\u{00B0}). If the rocket rolls the wrong way in ground test, flip Reverse roll direction. The per-fin toggles fix a single wrong fin."
+                 + (offline ? "" : " Jog each servo to check its direction."))
                 .font(.caption).foregroundColor(.secondary)
         }
     }
 
-    // The section body is split into three @ViewBuilder pieces purely to stay
+    // The section body is split into @ViewBuilder pieces purely to stay
     // under SwiftUI's 10-subview ViewBuilder limit now that the law picker and
     // the per-law field set live here.
     private var guidanceSection: some View {
@@ -1862,7 +1898,11 @@ private struct SettingsContent: View {
             guidanceIntroCopy
             guidanceLawFields
             guidanceSharedFields
+            // Roll Control's, which shows them itself without Guidance.
+            if profile.guidanceEnabled { guidanceActivationFields }
+            guidanceSpeedCopy
             guidanceTiltFields
+            refusedRow(.guidance)
         }
     }
 
@@ -1892,9 +1932,10 @@ private struct SettingsContent: View {
     }
 
     /// Per-law tuning. The other law's values stay in the settings and keep
-    /// going out on the wire, so switching laws never zeroes its tune.
+    /// going out on the wire, so switching laws never zeroes its tune. They
+    /// show, too, while the rocket would refuse them.
     @ViewBuilder private var guidanceLawFields: some View {
-        if profile.pnGuidanceLaw == 0 {
+        if profile.pnGuidanceLaw == 0 || refusesGuidance(\.pnTargetAltM, \.pnNavGain) {
             HStack {
                 Text("Target Altitude")
                 Spacer()
@@ -1913,7 +1954,8 @@ private struct SettingsContent: View {
                     .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 80)
                     .focused($focusedField, equals: .guidNavGain)
             }
-        } else {
+        }
+        if profile.pnGuidanceLaw != 0 || refusesGuidance(\.pnKpPos, \.pnKdVel) {
             HStack {
                 Text("Pos Gain (kp)")
                 Spacer()
@@ -1930,9 +1972,16 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .guidKdVel)
                 Text("1/s").foregroundColor(.secondary)
             }
-            Text("Lateral accel = \u{2212}kp\u{00D7}offset \u{2212} kd\u{00D7}velocity. Both must be above 0 and at most 10, or the rocket keeps its previous values.")
+            Text("Lateral accel = \u{2212}kp\u{00D7}offset \u{2212} kd\u{00D7}velocity. Both must be above 0 and at most 10, or the board keeps its previous values.")
                 .font(.caption).foregroundColor(.secondary)
         }
+    }
+
+    /// Whether the rocket would refuse guidance for these values alone.
+    private func refusesGuidance(_ values: WritableKeyPath<RocketProfile, Float>...) -> Bool {
+        var settings = RocketProfile.makeDefault(name: "")
+        for value in values { settings[keyPath: value] = profile[keyPath: value] }
+        return SettingsLimits.refuses(.guidance, settings)
     }
 
     /// Shared by both laws.
@@ -1969,6 +2018,11 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .guidMinSpeed)
                 Text("m/s").foregroundColor(.secondary)
             }
+        }
+    }
+
+    @ViewBuilder private var guidanceActivationFields: some View {
+        Group {
             HStack {
                 Text("Activation Delay")
                 Spacer()
@@ -1992,11 +2046,14 @@ private struct SettingsContent: View {
             }
             Text("Airspeed needed before any fin moves, shared with Roll Control. Once reached, it stays open for the flight. 0 turns it off.")
                 .font(.caption).foregroundColor(.secondary)
-            Text(profile.pnGuidanceLaw == 0
-                 ? "Nav gain sets how hard it steers (3\u{2013}5). Below Min Speed, steering stops but roll is still held."
-                 : "Below Min Speed, steering stops but roll is still held.")
-                .font(.caption).foregroundColor(.secondary)
         }
+    }
+
+    private var guidanceSpeedCopy: some View {
+        Text(profile.pnGuidanceLaw == 0
+             ? "Nav gain sets how hard it steers (3\u{2013}5). Below Min Speed, steering stops but roll is still held."
+             : "Below Min Speed, steering stops but roll is still held.")
+            .font(.caption).foregroundColor(.secondary)
     }
 
     /// The tilt-limit safety latch, shared by both laws.
@@ -2056,6 +2113,8 @@ private struct SettingsContent: View {
             }
         }
 
+        refusedRow(.rollProfile)
+
         if rollWaypoints.count < 8 {
             Button {
                 let time = rollWaypoints.last.map { $0.waypoint.timeSeconds + 1 } ?? 0
@@ -2102,10 +2161,23 @@ private struct SettingsContent: View {
         let before = profile
         store.edit(rocketId, mutate)
         let changed = ConfigGroup.changed(from: before, to: profile)
+        changedHere.formUnion(changed)
         guard let badge, !changed.isEmpty, syncer.canTakeSettings(device),
               !changed.contains(where: { SettingsLimits.refuses($0, profile) }) else { return }
         badge.wrappedValue = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { badge.wrappedValue = false }
+    }
+
+    /// What a connected board's screen says after a change: the rocket's other
+    /// boards are to have it, too.
+    private var savedNote: String? {
+        guard !offline, let rocket else { return nil }
+        let sent = changedHere.filter { !refused($0) }
+        let others = store.boards(in: rocket.id).filter { unit in
+            unit != device.unitID
+                && !sent.isDisjoint(with: ConfigGroup.applying(to: fleet.knownDevices.device(for: unit)?.boardFamily))
+        }
+        return BoardText.savedNote(rocket: rocket.name, others: others.map(fleet.knownDevices.boardName))
     }
 
     /// Binding into a setting.
@@ -2413,7 +2485,7 @@ private struct SettingsContent: View {
     }
 
     private func summaryRow(_ label: String, _ value: String) -> some View {
-        HStack { Text(label); Spacer(); Text(value).foregroundColor(.secondary) }
+        SideBySide { Text(label) } trailing: { Text(value).foregroundColor(.secondary) }
     }
 
     private func cameraLabel(_ t: UInt8) -> String {
@@ -2583,7 +2655,7 @@ private struct SettingsContent: View {
             return "On, but inactive at SF\(sf). " + when
         }
         return txSlotsOn
-            ? "Each rocket (IDs 1\u{2013}3) gets its own time slot, so up to three share the channel without colliding. " + when
+            ? "Each board (Board IDs 1-3) gets its own time slot, so up to three share the channel without colliding. " + when
             : "Rockets transmit on their own timing. Fine for one; with several, packets collide. " + when
     }
 
@@ -2713,6 +2785,41 @@ private struct SettingsContent: View {
 
 }
 
+// MARK: - A rocket opened from its page
+
+/// At the top of its settings: where a change goes, what is not set yet, what is
+/// a board's own, and what each of its boards waits for. Whether a change goes
+/// out now follows a connected board's telemetry, which is why this is a view of
+/// its own (#361).
+private struct OpenedRocketNotes: View {
+    let boards: [String]
+    let owned: Set<ConfigGroup>
+    @EnvironmentObject var store: RocketProfileStore
+    @EnvironmentObject var syncer: ActiveRocketSyncer
+    @EnvironmentObject var fleet: BLEFleet
+
+    var body: some View {
+        let known = fleet.knownDevices
+        VStack(alignment: .leading, spacing: 6) {
+            Text(BoardText.settingsNote(boards: boards.map { board in
+                let link = fleet.connectedDevice(unitID: board)
+                return BoardText.RocketBoard(name: known.boardName(board), connected: link != nil,
+                                             canTake: link.map(syncer.canTakeSettings) ?? false)
+            }))
+            if let text = BoardText.notSetNote(owned: owned, families: known.families(boards)) { Text(text) }
+            Text("Calibration, radio, network ID and firmware belong to a board. Connect the board to change them.")
+            ForEach(boards, id: \.self) { board in
+                let waiting = known.waiting(board, rockets: store)
+                if !waiting.isEmpty {
+                    Text(BoardText.boardWaiting(board: known.boardName(board), waiting)).foregroundColor(.orange)
+                }
+            }
+        }
+        .font(.caption).foregroundColor(.secondary)
+        .padding(.vertical, 2)
+    }
+}
+
 // MARK: - Pyro live controls
 
 /// #1629: what this flight computer holds for calibration, one row per sensor,
@@ -2748,10 +2855,10 @@ private struct BoardCalibrationRows: View {
             destination()
                 .onDisappear { device.requestCalibrationStatus() }
         } label: {
-            HStack {
-                Label(label, systemImage: icon)
-                Spacer()
-                Text(text).foregroundColor(color(value))
+            Label {
+                SideBySide { Text(label) } trailing: { Text(text).foregroundColor(color(value)) }
+            } icon: {
+                Image(systemName: icon)
             }
         }
     }
@@ -2787,7 +2894,7 @@ private struct BoardCalibrationRows: View {
         .disabled(!canCalibrate)
 
         if !canCalibrate {
-            Label("Power on the rocket to run calibrations.", systemImage: "bolt.slash")
+            Label("Power on the board to run calibrations.", systemImage: "bolt.slash")
                 .font(.caption).foregroundColor(.orange)
         }
     }

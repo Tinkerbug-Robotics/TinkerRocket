@@ -80,7 +80,7 @@ class MultiRocketRegistryTest {
         assertEquals(1, KnownDeviceStore.provisioningRocketID(reported = 255, taken = emptySet()))
     }
 
-    // ── "Same ID as …" (item 3) ──────────────────────────────────────────
+    // ── "Same Board ID as …" (item 3) ────────────────────────────────────
 
     @Test
     fun sameRocketID_sameIDOnly() {
@@ -98,7 +98,7 @@ class MultiRocketRegistryTest {
             "the base station gives a rocket whose slot is taken a free one",
         )
         assertTrue(s.sameRocketID("ddd").isEmpty())
-        assertEquals("Same ID as Twin", KnownDeviceStore.sameIDBadge(same))
+        assertEquals("Same Board ID as Twin", KnownDeviceStore.sameIDBadge(same))
     }
 
     @Test
@@ -113,13 +113,13 @@ class MultiRocketRegistryTest {
     }
 
     @Test
-    fun sameIDBadge_namesEveryBoard_unnamedByUnitID() {
+    fun sameIDBadge_namesEveryBoard_asTheListDoes() {
         val s = store()
         s.addRocket("aaa", "Booster", rid = 1)
         s.addRocket("bbb", "Twin", rid = 1)
         s.addRocket("c3c3", "", rid = 1)
         // In the registry's order (sorted by name, so the unnamed one first).
-        assertEquals("Same ID as c3c3, Twin", KnownDeviceStore.sameIDBadge(s.sameRocketID("aaa")))
+        assertEquals("Same Board ID as Board c3c3, Twin", KnownDeviceStore.sameIDBadge(s.sameRocketID("aaa")))
     }
 
     @Test

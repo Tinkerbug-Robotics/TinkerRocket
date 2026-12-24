@@ -143,6 +143,12 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertEqual(PreflightChecklist.autoStatus(.connected, in: ctx), .satisfied)
     }
 
+    /// The steps that are about the board say so.
+    func testTheStepsOfTheBoardNameIt() {
+        XCTAssertEqual(PreflightItemKind.connected.defaultTitle, "Board powered on & connected")
+        XCTAssertEqual(PreflightItemKind.settingsSynced.defaultTitle, "Board settings confirmed")
+    }
+
     /// Done only while the board is known to have every setting of its rocket;
     /// in any other state the step says what the sync line says.  (#915:
     /// settings taken from the board leave it `synced` too, with the groups on
@@ -152,7 +158,7 @@ final class PreflightChecklistTests: XCTestCase {
             .settingsSynced, in: connectedCtx(syncState: .synced)), .satisfied)
         XCTAssertEqual(PreflightChecklist.autoStatus(
             .settingsSynced, in: connectedCtx(syncState: .idle)),
-            .pending("Rocket settings not read yet"))
+            .pending("Board settings not read yet"))
         let pending: [(ActiveRocketSyncer.SyncState, String)] = [
             (.reading, "Reading this board's settings..."),
             (.needsRocket(nil), "Not in a rocket. Choose the rocket this board flies in"),
@@ -215,7 +221,7 @@ final class PreflightChecklistTests: XCTestCase {
     func testLoraRegionWaitsWhileTheRocketHasNone() {
         var direct = connectedCtx()
         XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
-                       .pending("Rocket settings not read yet"))
+                       .pending("Board settings not read yet"))
         direct.rocketConfigRead = true
         direct.loraRegion = LoraRegion.none
         XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
@@ -225,7 +231,7 @@ final class PreflightChecklistTests: XCTestCase {
         // Firmware from before regions reports none: the step does not apply.
         direct.loraRegion = nil
         XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
-                       .notApplicable("Rocket firmware reports no region"))
+                       .notApplicable("This board's firmware reports no region"))
         // Heard through a base station: it transmits, so it has a region.
         XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: connectedCtx(isRelay: true)),
                        .satisfied)

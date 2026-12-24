@@ -297,7 +297,7 @@ final class AccelLiveFaceTests: XCTestCase {
         XCTAssertEqual(LiveFace.askew(face("+X UP"), tiltDeg: 12.6).text,
                        "Set it squarer: +X UP is 13° off vertical")
         XCTAssertEqual(LiveFace.moving.text, "Hold it still")
-        XCTAssertEqual(LiveFace.waiting.text, "Waiting for the rocket's reading\u{2026}")
+        XCTAssertEqual(LiveFace.waiting.text, "Waiting for the board's reading\u{2026}")
     }
 
     func testTheHighlightedRow() {

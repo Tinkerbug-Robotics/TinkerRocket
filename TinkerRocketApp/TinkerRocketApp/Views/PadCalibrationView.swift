@@ -121,8 +121,8 @@ struct PadCalibrationView: View {
                 .font(.caption).foregroundColor(.secondary)
             if !canRun {
                 Label(device.isBaseStation
-                          ? "Connect to the rocket itself to calibrate it."
-                          : "Connect to the rocket and power it on to calibrate it.",
+                          ? "Connect to the board itself to calibrate it."
+                          : "Connect to the board and power it on to calibrate it.",
                       systemImage: "bolt.slash")
                     .font(.caption).foregroundColor(.orange)
             }

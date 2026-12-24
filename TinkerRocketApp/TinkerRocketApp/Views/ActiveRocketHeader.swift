@@ -2,11 +2,9 @@
 //  ActiveRocketHeader.swift
 //  TinkerRocketApp
 //
-//  Top-of-dashboard summary of the rocket the connected board flies in (issue
-//  #132): name + a few key settings + the board's sync status.  Tapping it
-//  opens the rocket picker.  On a base-station connection it is of the active
-//  rocket, read-only, and reminds the user that settings are edited on the
-//  rocket.
+//  Top of a direct link's dashboard (issue #132): the rocket its board flies
+//  in, the board, a few of the rocket's settings and whether the board has
+//  them.  Tapping it opens the rocket picker.
 //
 
 import SwiftUI
@@ -17,62 +15,58 @@ struct ActiveRocketHeader: View {
     @EnvironmentObject var syncer: ActiveRocketSyncer
 
     var body: some View {
-        // On a base station the rocket is read-only — the picker isn't
-        // reachable here (you change/manage rockets connected directly to a
-        // rocket).  So the header navigates only for a direct rocket link.
-        if device.isBaseStation {
-            card
-        } else {
-            NavigationLink(destination: RocketProfileView(device: device)) { card }
-                .buttonStyle(.plain)
-        }
+        NavigationLink(destination: RocketProfileView(device: device)) { card }
+            .buttonStyle(.plain)
     }
 
-    /// A board connected directly says which one it is about a second after
-    /// it connects. Until then its rocket is not known.
-    private var isIdentified: Bool { device.isBaseStation || !device.unitID.isEmpty }
-
     private var card: some View {
-        let settings = store.settings(onScreen: device)
+        let rocket = store.rocket(store.rocketOfBoard(device.unitID))
+        let settings = store.settings(of: rocket?.id)
+        let text = BoardText.card(identified: !device.unitID.isEmpty, board: device.unitName,
+                                  hardwareID: device.unitID, family: device.boardFamily, rocket: rocket?.name)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 // Always the rocket glyph (this header is about the rocket),
                 // accent-tinted to read as tappable.
-                DeviceTypeIcon(type: .rocket, size: 20, tint: .custom(.accentColor))
-                Text(isIdentified ? settings?.name ?? "No rocket selected" : "Identifying board\u{2026}")
-                    .font(.headline)
-                    .foregroundColor(.primary)
-                Spacer()
-                if !device.isBaseStation {
-                    Image(systemName: "chevron.right")
-                        .font(.caption).foregroundColor(.secondary)
+                DeviceTypeIcon(kind: .rocket, size: 24, tint: .custom(.accentColor))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    if text.board != nil {
+                        Text("Current Rocket").font(.caption).foregroundColor(.secondary)
+                    }
+                    Text(text.rocket).font(.headline).foregroundColor(.primary)
+                    if let hint = text.hint {
+                        Text(hint).font(.caption).foregroundColor(.secondary)
+                    }
                 }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundColor(.secondary)
+                    .accessibilityHidden(true)
             }
 
-            if let p = settings {
-                Text(keyline(p))
+            if let board = text.board {
+                Text(board).font(.subheadline).foregroundColor(.secondary)
+            }
+
+            if let settings {
+                Text(keyline(settings))
                     .font(.caption).foregroundColor(.secondary)
                 // The keyline is the rocket's settings; this is the flight
                 // computer's own word on guidance, when the two disagree or it
                 // has not given one (GuidanceStateCheck).
-                // Guidance flies the fins: no line for a board without them.
-                if device.features.finControl {
+                // Guidance flies the fins: no line for a board without them,
+                // nor before the rocket has the setting.
+                if device.features.finControl, settings.owned.contains(.guidance) {
                     GuidanceStateLine(check: GuidanceStateCheck.evaluate(
-                        profile: p, config: device.rocketConfig,
+                        profile: settings, config: device.rocketConfig,
                         isConnected: device.isConnected,
-                        isBaseStation: device.isBaseStation))
+                        isBaseStation: false))
                 }
-            } else if !device.isBaseStation && isIdentified {
-                Text("Tap to pick or create a rocket.")
-                    .font(.caption).foregroundColor(.secondary)
             }
 
-            if device.isBaseStation {
-                Text("Settings are edited on the rocket.")
-                    .font(.caption2).foregroundColor(.secondary)
-            } else {
-                SyncStatusRow(state: syncer.state(of: device))
-            }
+            // For a board in no rocket the hint above says it.
+            if text.hint == nil { SyncStatusRow(state: syncer.state(of: device)) }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -84,22 +78,26 @@ struct ActiveRocketHeader: View {
         // The control mode and camera only where the board has fins and a
         // camera (AppFeatures): a Beetle has neither, and a summary saying
         // "Null Roll \u{2022} RunCam" for it would describe hardware it lacks.
+        // And only what the rocket has: until the board is read, the rest is
+        // a default that nobody set.
         let features = device.features
         var parts: [String] = []
-        if features.finControl { parts.append(p.controlModeLabel) }
-        if features.camera {
+        if features.finControl, p.owned.isSuperset(of: [.guidance, .rollControl]) {
+            parts.append(p.controlModeLabel)
+        }
+        if features.camera, p.owned.contains(.camera) {
             switch p.cameraType {
             case 1: parts.append("GoPro")
             case 2: parts.append("RunCam")
             default: parts.append("No cam")
             }
         }
-        let anyPyro = p.pyro1Enabled || p.pyro2Enabled || p.pyro3Enabled || p.pyro4Enabled
-        parts.append(anyPyro ? "Pyro on" : "Pyro off")
-        // The calibration is the board's, and a base station has none.
-        if !device.isBaseStation {
-            parts.append(store.calibrations(of: device.unitID).mag == nil ? "Uncalibrated" : "Cal saved")
+        if p.owned.contains(.pyro) {
+            let anyPyro = p.pyro1Enabled || p.pyro2Enabled || p.pyro3Enabled || p.pyro4Enabled
+            parts.append(anyPyro ? "Pyro on" : "Pyro off")
         }
+        // The calibration is the board's.
+        parts.append(store.calibrations(of: device.unitID).mag == nil ? "Uncalibrated" : "Cal saved")
         return parts.joined(separator: " \u{2022} ")
     }
 }

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.PinDrop
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,9 +70,13 @@ import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BluetoothAvailability
 import com.tinkerbug.tinkerrocket.session.BluetoothFix
+import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DiscoveredDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+import com.tinkerbug.tinkerrocket.session.RocketProfileStore
+import com.tinkerbug.tinkerrocket.session.UnassignReason
 import com.tinkerbug.tinkerrocket.session.UnitSystem
 
 /**
@@ -92,6 +97,7 @@ import com.tinkerbug.tinkerrocket.session.UnitSystem
 @Composable
 fun ScannerScreen(
     fleet: FleetManager<DeviceSession>,
+    rockets: RocketProfileStore,
     onDemo: () -> Unit,
     onRockets: () -> Unit = {},
     onMyDevices: () -> Unit = {},
@@ -168,6 +174,8 @@ fun ScannerScreen(
                 OutlinedButton(onClick = onGetUpdate) { Text("Get") }
             }
         }
+
+        BoardsThatLeftTheirRocket(fleet.knownDevices, rockets)
 
         // docs/plans/rockets-and-devices.md: Rockets at the top, then My
         // Devices (the boards), then the rest.
@@ -287,8 +295,9 @@ fun ScannerScreen(
                 }
             }
 
+            val rowOf = rememberScanRows(fleet.knownDevices, rockets)
             discovered.forEach { dev ->
-                DeviceRow(dev) { fleet.connect(dev.deviceId) }
+                DeviceRow(dev, rowOf(dev.name)) { fleet.connect(dev.deviceId) }
             }
 
             // Virtual Rocket: the no-hardware world, last row of the device
@@ -317,14 +326,49 @@ fun ScannerScreen(
     }
 }
 
-/** iOS DevicePickerView row: type icon, name + role, signal bars; the row
- *  itself is the connect control. */
+/** One line per board that the update from an older build took out of its rocket, until the app is closed. */
+@Composable
+private fun BoardsThatLeftTheirRocket(known: KnownDeviceStore, rockets: RocketProfileStore) {
+    val records by known.devices.collectAsState()
+    val warn = TrTheme.colors.statusWarn
+    // Of the boards in My Devices, where the line says to go.
+    for (record in records.filter { it.provisioned }) {
+        if (rememberRocketOfBoard(rockets, record.unitID) != null) continue
+        if (rockets.unassignReason(record.unitID) != UnassignReason.DIFFERED) continue
+        val left = rockets.lastRocketOf(record.unitID) ?: continue
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
+            Icon(Icons.Filled.Warning, contentDescription = null, tint = warn, modifier = Modifier.size(20.dp))
+            Text(
+                BoardText.leftRocket(record.listName, left.name),
+                style = MaterialTheme.typography.bodyMedium,
+                color = warn,
+            )
+        }
+    }
+}
+
+/** What the scan list says of a device, by the name it advertises ([BoardText.scanRow]). */
+@Composable
+internal fun rememberScanRows(known: KnownDeviceStore, rockets: RocketProfileStore): (String) -> BoardText.ScanRow {
+    val records by known.devices.collectAsState()
+    val rocketList by rockets.rockets.collectAsState()
+    val boards by rockets.boards.collectAsState()
+    return { name ->
+        BoardText.scanRow(name, records) { unit ->
+            boards[unit]?.rocketId?.let { id -> rocketList.firstOrNull { it.id == id } }?.name
+        }
+    }
+}
+
+/** iOS DevicePickerView row: type icon, name, kind and a board's rocket,
+ *  signal bars; the row itself is the connect control. */
 // `internal`, not `private`, so the module's Compose tests can drive this
 // row directly (#624). Kotlin `internal` is visible to the test source set
 // and to nothing outside the module, so this widens no public surface.
 @Composable
 internal fun DeviceRow(
     dev: DiscoveredDevice,
+    row: BoardText.ScanRow,
     // #1676 item 9: Add Device, over the dashboard, lists a board that is
     // already connected with a tick and does not offer it again (iOS
     // DevicePickerView's `alreadyConnected`).
@@ -332,9 +376,6 @@ internal fun DeviceRow(
     onConnect: () -> Unit,
 ) {
     val tr = TrTheme.colors
-    // Registry hint outranks the name heuristic, matching the iOS scan site
-    // (renamed devices advertise raw names — only the registry knows them).
-    val type = dev.knownType ?: BleDeviceType.fromName(dev.name)
     Row(
         Modifier
             .fillMaxWidth()
@@ -346,41 +387,34 @@ internal fun DeviceRow(
             .padding(vertical = 8.dp, horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            when (type) {
-                BleDeviceType.ROCKET -> Icons.Filled.RocketLaunch
-                BleDeviceType.BASE_STATION -> Icons.Filled.CellTower
-                BleDeviceType.UNKNOWN -> Icons.AutoMirrored.Filled.HelpOutline
-            },
-            // Decorative, and #1442 was wrong to label it. That change argued
-            // "the row's text is the device NAME, so the glyph is the only
-            // thing that says which KIND of device it is" -- but the Column
-            // below prints the kind in words on its own line ("Rocket" /
-            // "Base Station" / "TinkerRocket device"), which the labelled icon
-            // then made TalkBack announce twice. Double-announcement is the
-            // exact fault #1442 cited as its reason for leaving 44 other icons
-            // silent. Caught by StatusIconLabelTest, which is the test setup
-            // #1442 said it needed and did not have.
-            contentDescription = null,
-            modifier = Modifier.size(26.dp),
-            tint = MaterialTheme.colorScheme.onSurface,
-        )
+        // Decorative: the words beside it say which kind of device it is. A
+        // label would make TalkBack say it twice (StatusIconLabelTest).
+        when (row.type) {
+            BleDeviceType.ROCKET -> BoardIcon(Modifier.size(26.dp))
+            BleDeviceType.BASE_STATION -> Icon(
+                Icons.Filled.CellTower, contentDescription = null,
+                modifier = Modifier.size(26.dp), tint = MaterialTheme.colorScheme.onSurface,
+            )
+            BleDeviceType.UNKNOWN -> Icon(
+                Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null,
+                modifier = Modifier.size(26.dp), tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 dev.name,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                when (type) {
-                    BleDeviceType.ROCKET -> "Rocket"
-                    BleDeviceType.BASE_STATION -> "Base Station"
-                    BleDeviceType.UNKNOWN -> "TinkerRocket device"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            for (line in listOfNotNull(row.label, row.rocketLine)) {
+                Text(
+                    line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         if (connected) {
             // Labelled: nothing else on the row says it is connected.
@@ -397,8 +431,36 @@ internal fun DeviceRow(
 }
 
 /**
- * #1676 item 9: "Add Device", opened by the units bar's Add while a board is
- * connected (iOS's sheet from `UnitsBarView`, DashboardView). It lists what the
+ * "Add Device" over [fleet]: from the dashboard's units bar while a board is
+ * connected (#1676 item 9), and from My Devices.  What opens it starts the
+ * scan.
+ */
+@Composable
+internal fun AddDevice(
+    fleet: FleetManager<DeviceSession>,
+    rockets: RocketProfileStore,
+    bluetooth: BluetoothAvailability,
+    onClose: () -> Unit,
+    /** Closed by a pick, which is connecting. */
+    onPicked: () -> Unit = onClose,
+) {
+    val discovered by fleet.discoveredDevices.collectAsState()
+    val devices by fleet.devices.collectAsState()
+    val scanning by fleet.isScanning.collectAsState()
+    AddDeviceDialog(
+        discovered = discovered,
+        rowOf = rememberScanRows(fleet.knownDevices, rockets),
+        connectedIds = devices.keys,
+        scanning = scanning,
+        bluetooth = bluetooth,
+        onScan = { fleet.scan(userInitiated = true) },
+        onConnect = { id -> fleet.connect(id); onPicked() },
+        onDone = { fleet.stopScanning(); onClose() },
+    )
+}
+
+/**
+ * iOS's sheet from `UnitsBarView` and My Devices. It lists what the
  * scan finds. A tap connects that board beside the ones already connected,
  * and the dashboard stays on the board it was showing. A board already
  * connected is marked and cannot be picked again.
@@ -410,6 +472,7 @@ internal fun DeviceRow(
 @Composable
 internal fun AddDeviceDialog(
     discovered: List<DiscoveredDevice>,
+    rowOf: (String) -> BoardText.ScanRow,
     connectedIds: Set<String>,
     scanning: Boolean,
     bluetooth: BluetoothAvailability,
@@ -452,7 +515,9 @@ internal fun AddDeviceDialog(
                     }
                 }
                 discovered.forEach { dev ->
-                    DeviceRow(dev, connected = dev.deviceId in connectedIds) { onConnect(dev.deviceId) }
+                    DeviceRow(dev, rowOf(dev.name), connected = dev.deviceId in connectedIds) {
+                        onConnect(dev.deviceId)
+                    }
                 }
             }
         },

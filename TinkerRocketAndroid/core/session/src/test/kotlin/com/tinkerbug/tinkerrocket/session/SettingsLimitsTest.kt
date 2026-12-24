@@ -171,6 +171,24 @@ class SettingsLimitsTest {
         )
     }
 
+    // ── What the settings say under the values ───────────────────────────
+
+    /** The reason starts a sentence there. */
+    @Test
+    fun theTextsInTheSettings() {
+        for (g in ConfigGroup.entries) assertNull(SettingsLimits.refusedText(g, factory), "$g")
+
+        assertEquals(
+            "Frequency must be 40 to 400 Hz. Not sent until it is changed.",
+            SettingsLimits.refusedText(ConfigGroup.SERVO, factory.copy(servoHz = 30)),
+        )
+        val back = listOf(ProfileRollWaypoint(timeSeconds = 2f, angleDeg = 0f), ProfileRollWaypoint(timeSeconds = 1f, angleDeg = 0f))
+        assertEquals(
+            "Each Time must be 0 to 600 s, and not before the one above it. Not sent until it is changed.",
+            SettingsLimits.refusedText(ConfigGroup.ROLL_PROFILE, factory.copy(rollWaypoints = back)),
+        )
+    }
+
     /** Pyro channels have their own rule, and its own words. */
     @Test
     fun thePyroChannelsKeepTheirRule() {
@@ -179,6 +197,7 @@ class SettingsLimitsTest {
         val on = off.copy(pyro2Enabled = true)
         assertTrue(SettingsLimits.refuses(ConfigGroup.PYRO, on))
         assertNull(SettingsLimits.refusal(ConfigGroup.PYRO, on))
+        assertNull(SettingsLimits.refusedText(ConfigGroup.PYRO, on))
         assertNull(ConfigGroups.frame(ConfigGroup.PYRO, on))
         assertEquals(
             "Pyro settings not sent: channel 2's trigger is outside what the rocket accepts. " +

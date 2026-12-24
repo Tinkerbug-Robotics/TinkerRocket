@@ -1231,9 +1231,9 @@ private struct DriftCastSendButton: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            // Live FC-side target state (#435 decision 5): the connect-time
-            // profile push asserting its own target visibly wipes a
-            // previously sent Drift-Cast point right here.
+            // Live FC-side target state (#435 decision 5): the rocket's
+            // guidance settings carry a target of their own, and sending them
+            // visibly wipes a previously sent Drift-Cast point right here.
             if let echo = device.guidanceTargetEcho {
                 HStack {
                     Text("Unit target")
@@ -1248,7 +1248,7 @@ private struct DriftCastSendButton: View {
             // The flight computer's own word ("gen"), not the out computer's
             // copy: a lost guidance send must not read as "on" here.
             if device.rocketConfig?.guidanceEnabledOnFlightComputer == false {
-                Label("Rocket guidance is OFF. Turn it on or the aim point won't fly.",
+                Label("Guidance is OFF on this board. Turn it on or the aim point won't fly.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
@@ -1303,8 +1303,9 @@ private struct DriftCastSendButton: View {
             EmptyView()
         case .confirmed:
             // "Accepted", never "locked": the FC re-converts against the
-            // frozen GNSS reference at launch, and a later profile push can
-            // still overwrite the point (watch the Unit target row).
+            // frozen GNSS reference at launch, and the rocket's guidance
+            // settings, sent later, still overwrite the point (watch the Unit
+            // target row).
             Label("Rocket accepted the aim point for Station-Keep. A settings push or reboot clears it, so recheck Unit target before launch.",
                   systemImage: "checkmark.circle")
                 .font(.caption)
@@ -1316,7 +1317,7 @@ private struct DriftCastSendButton: View {
                 .foregroundColor(.red)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .sentUnconfirmedBS:
-            Label("Sent via base station. Delivery and acceptance UNCONFIRMED: the radio link has no acknowledgment. Verify over a direct connection, or fly the profile target.",
+            Label("Sent via base station. Delivery and acceptance UNCONFIRMED: the radio link has no acknowledgment. Verify over a direct connection, or fly the target in the rocket's settings.",
                   systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundColor(.orange)
@@ -1330,7 +1331,7 @@ private struct DriftCastSendButton: View {
             return String(format: "%.6f, %.6f (%@)", echo.lat, echo.lon,
                           UnitFormatter.altitude(Double(echo.altM), system: unitSystem))
         case GuidanceTargetEcho.statusEnActive:
-            return "profile E/N point"
+            return "E/N point from the settings"
         default:
             return "none (overhead)"
         }

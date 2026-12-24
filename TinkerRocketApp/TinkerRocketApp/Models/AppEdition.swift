@@ -48,6 +48,14 @@ nonisolated enum BoardFamily: Equatable {
     /// The V family: the Mantis (V10, V11) and the V boards before it (V9).
     case mantis
 
+    /// What the app calls such a board, in both editions.
+    var displayName: String {
+        switch self {
+        case .beetle: return "Beetle"
+        case .mantis: return "Mantis"
+        }
+    }
+
     /// nil when the text names no family this app knows: empty, unprovisioned,
     /// or a letter without a revision number after it.
     init?(revision: String?) {
@@ -85,6 +93,14 @@ nonisolated struct AppFeatures: Equatable {
     init(edition: AppEdition = .current, board: BoardFamily?) {
         self.edition = edition
         self.board = board
+    }
+
+    /// For a rocket's settings, opened from its page: the Beetle's when it has
+    /// boards and all are Beetles, by what they last reported, otherwise an
+    /// unknown board's.
+    init(edition: AppEdition = .current, families: [BoardFamily?]) {
+        let allBeetles = !families.isEmpty && families.allSatisfy { $0 == .beetle }
+        self.init(edition: edition, board: allBeetles ? .beetle : nil)
     }
 
     /// The fin servos and everything that only reaches the fins through them:
@@ -134,6 +150,19 @@ nonisolated struct AppFeatures: Equatable {
         case .store: return false
         case .dev:   return board != .beetle
         }
+    }
+
+    /// The groups the settings screen shows.
+    var shownGroups: Set<ConfigGroup> {
+        Set(ConfigGroup.allCases.filter { group in
+            switch group {
+            case .servo, .pid, .servoEnable, .gainSchedule, .rollControl, .rollProfile, .guidance, .finLayout:
+                return finControl
+            case .camera: return camera
+            case .antennaOffset: return antennaOffsetSetting
+            case .imuOrient, .imuRate, .gnssLog, .pyro: return true
+            }
+        })
     }
 
     /// Whether this edition supports the rocket at all. The store edition

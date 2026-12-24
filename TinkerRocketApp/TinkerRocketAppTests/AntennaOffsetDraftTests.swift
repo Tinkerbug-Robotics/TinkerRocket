@@ -176,7 +176,7 @@ final class AntennaOffsetDraftTests: XCTestCase {
 
         XCTAssertEqual(antennaFrames.count, 1)
         let footer = try antennaFooter(root)
-        XCTAssertTrue(footer.hasSuffix(" Sent to the rocket; the flight computer has not reported it yet."),
+        XCTAssertTrue(footer.hasSuffix(" Sent to the board; the flight computer has not reported it yet."),
                       footer)
         XCTAssertFalse(footer.contains("In use"), footer)
     }

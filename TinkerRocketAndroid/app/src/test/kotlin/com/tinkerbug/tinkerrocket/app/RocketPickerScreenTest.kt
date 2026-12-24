@@ -1,6 +1,15 @@
 package com.tinkerbug.tinkerrocket.app
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -8,19 +17,19 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.unit.roundToIntRect
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
-import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
-import com.tinkerbug.tinkerrocket.session.BoardMove
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * With a board connected directly, the dashboard's rocket button opens only
@@ -44,6 +53,7 @@ class RocketPickerScreenTest {
     )
     private val atlas = store.addRocket("Atlas")
     private val borealis = store.addRocket("Borealis")
+    private val v9 = BoardToMove("BOARD1", "RC V9", family = null, connected = true, canTake = true)
     private var done = 0
     private var edits = 0
 
@@ -51,12 +61,14 @@ class RocketPickerScreenTest {
         store.moveBoard("BOARD1", atlas.id)
     }
 
-    private fun show() {
+    private var board by mutableStateOf(v9)
+
+    private fun show(of: BoardToMove = v9) {
+        board = of
         compose.setContent {
             RocketPickerScreen(
                 store = store,
-                unitId = "BOARD1",
-                board = "RC V9",
+                board = board,
                 known = emptyList(),
                 fleetScope = CoroutineScope(Dispatchers.Unconfined),
                 onDone = { done++ },
@@ -78,6 +90,8 @@ class RocketPickerScreenTest {
         assertEquals("one check, on the rocket it flies in",
             1, compose.onAllNodesWithContentDescription("Flies in this rocket now").fetchSemanticsNodes().size)
         assertEquals("no sync section", 0, count("Send All Settings to Board"))
+        // A board's calibration is there without a rocket.
+        assertEquals(1, count("Its settings are in Settings once it is in a rocket."))
     }
 
     @Test
@@ -119,8 +133,10 @@ class RocketPickerScreenTest {
         show()
         compose.onNodeWithText("New rocket").performClick()
         compose.onNodeWithText("Name the rocket RC V9 flies in").assertIsDisplayed()
+        compose.onNodeWithText("The board's settings, pyro channels included, are read into the new rocket now.")
+            .assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextReplacement("Comet")
-        compose.onNodeWithText("OK").performClick()
+        compose.onNodeWithText("Fly here").performClick()
         compose.waitForIdle()
         val comet = store.rockets.value.firstOrNull { it.name == "Comet" }
         assertNotNull("a rocket named Comet", comet)
@@ -135,35 +151,61 @@ class RocketPickerScreenTest {
         assertEquals(1, edits)
     }
 
-    /**
-     * The rocket has one set of settings, so whether the board was in it
-     * before makes no difference: what the rocket owns is sent, pyro named
-     * with the rest, and the rest is read.
-     */
-    @Test
-    fun theConfirmSaysWhetherSettingsAreSentOrRead() {
-        assertEquals(
-            "The board's settings, pyro channels included, are read into the rocket.",
-            BoardMove(owned = emptySet(), family = BoardFamily.BEETLE).text,
-        )
-        assertEquals(
-            "The rocket's settings are sent to the board: IMU mounting, IMU rate, GNSS log, Pyro.",
-            BoardMove(owned = ConfigGroup.entries.toSet(), family = BoardFamily.BEETLE).text,
-        )
-        assertEquals(
-            "The rocket's settings are sent to the board: IMU rate, Pyro. " +
-                "Anything not set on the rocket is read from the board.",
-            BoardMove(owned = setOf(ConfigGroup.PYRO, ConfigGroup.IMU_RATE), family = BoardFamily.MANTIS).text,
-        )
-    }
-
-    /** The question names what this rocket would send. */
+    /** The question names what this rocket would send, and what its pyro channels will be. */
     @Test
     fun theQuestionNamesWhatThePickedRocketSends() {
-        store.edit(borealis.id) { it.copy(imuRateHz = 960) }
+        store.edit(borealis.id) { it.copy(pyro2Enabled = true, pyro2TriggerMode = 1, pyro2TriggerValue = 150f) }
         show()
         compose.onNodeWithText("Borealis").performClick()
-        compose.onNodeWithText("The rocket's settings are sent to the board: IMU rate.", substring = true)
-            .assertIsDisplayed()
+        compose.onNodeWithText(
+            "Borealis's settings are sent to the board now: Pyro. Pyro: CH1 off, CH2 492ft on descent, CH3 off, " +
+                "CH4 off. Anything not set on Borealis is read from the board.",
+        ).assertIsDisplayed()
+    }
+
+    /** It is connected, and takes no settings until its flight computer is on. */
+    @Test
+    fun withTheFlightComputerOff_theBoardIsSentAndReadLater() {
+        store.edit(borealis.id) { it.copy(pyro2Enabled = true, pyro2TriggerMode = 1, pyro2TriggerValue = 150f) }
+        show(v9.copy(canTake = false))
+        compose.onNodeWithText("Borealis").performClick()
+        compose.onNodeWithText(
+            "Borealis's settings are sent to the board the next time it is connected and powered on: Pyro. Pyro: CH1 off, " +
+                "CH2 492ft on descent, CH3 off, CH4 off. Anything not set on Borealis is read from the board.",
+        ).assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("New rocket").performClick()
+        compose.onNodeWithText(
+            "The board's settings, pyro channels included, are read into the new rocket the next time it is connected and " +
+                "powered on.",
+        ).assertIsDisplayed()
+    }
+
+    /** Which board it is comes about a second after it connects. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)   // drawn: what can't be picked is dimmed
+    fun beforeTheBoardSaysWhichItIs_nothingCanBePicked() {
+        show(v9.copy(unitId = "", givenName = ""))
+        compose.onNodeWithText("Identifying board…").assertIsDisplayed()
+        compose.onNodeWithText("Borealis").performClick()
+        assertEquals(0, count("Fly here"))
+        compose.onNodeWithText("New rocket").assertIsNotEnabled()
+
+        val waiting = darkest("Borealis")
+        board = v9
+        assertTrue("$waiting", darkest("Borealis") < waiting - 0.2f)
+    }
+
+    /** The luminance of the darkest dot of a text: its letters'. */
+    private fun darkest(text: String): Float {
+        compose.waitForIdle()
+        val node = compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode()
+        val view = (node.root as ViewRootForTest).view
+        val drawn = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(drawn))
+        val at = node.boundsInRoot.roundToIntRect()
+        return (at.left until at.right).minOf { x ->
+            (at.top until at.bottom).minOf { y -> Color(drawn.getPixel(x, y)).luminance() }
+        }
     }
 }

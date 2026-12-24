@@ -50,8 +50,8 @@ public enum class PreflightItemKind(public val wire: String) {
     public val defaultTitle: String
         get() = when (this) {
             MANUAL -> ""
-            CONNECTED -> "Rocket powered on & connected"
-            SETTINGS_SYNCED -> "Rocket settings confirmed"
+            CONNECTED -> "Board powered on & connected"
+            SETTINGS_SYNCED -> "Board settings confirmed"
             GNSS_FIX -> "GNSS fix acquired"
             LORA_REGION -> "LoRa region set"
             CAMERA_RECORDING -> "Camera recording"
@@ -64,7 +64,7 @@ public enum class PreflightItemKind(public val wire: String) {
         get() = when (this) {
             MANUAL -> ""
             CONNECTED -> "Verified from live telemetry."
-            SETTINGS_SYNCED -> "The rocket reported its settings and they match the app."
+            SETTINGS_SYNCED -> "The board reported its settings and they match the rocket's."
             GNSS_FIX -> "Position fix with enough satellites for a 3D solution."
             LORA_REGION -> "The rocket has a LoRa region, so its radio transmits."
             CAMERA_RECORDING -> "The flight computer reports the camera is recording."
@@ -284,10 +284,9 @@ public object PreflightChecklist {
                 // a guidance send can be acknowledged and still not reach the
                 // flight computer (GTV Blue, 2026-11-01).  Unverified does not
                 // block — older out computers never say — the header carries it.
-                ctx.guidance.isMismatch ->
-                    PreflightAutoStatus.Pending(ctx.guidance.message ?: "Rocket guidance differs")
+                ctx.guidance.isMismatch -> PreflightAutoStatus.Pending(ctx.guidance.message.orEmpty())
                 ctx.syncState == ActiveRocketSyncer.SyncState.Synced -> PreflightAutoStatus.Satisfied
-                else -> PreflightAutoStatus.Pending(ctx.syncState.text ?: "Rocket settings not read yet")
+                else -> PreflightAutoStatus.Pending(ctx.syncState.text ?: "Board settings not read yet")
             }
 
             PreflightItemKind.GNSS_FIX -> {
@@ -313,8 +312,8 @@ public object PreflightChecklist {
                 ctx.isRelay ->
                     if (ctx.hasTelemetry) PreflightAutoStatus.Satisfied
                     else PreflightAutoStatus.Pending("Waiting for telemetry")
-                !ctx.rocketConfigRead -> PreflightAutoStatus.Pending("Rocket settings not read yet")
-                ctx.loraRegion == null -> PreflightAutoStatus.NotApplicable("Rocket firmware reports no region")
+                !ctx.rocketConfigRead -> PreflightAutoStatus.Pending("Board settings not read yet")
+                ctx.loraRegion == null -> PreflightAutoStatus.NotApplicable("This board's firmware reports no region")
                 ctx.loraRegion != LoraRegion.NONE -> PreflightAutoStatus.Satisfied
                 else -> PreflightAutoStatus.Pending(LoraRegionText.TRANSMITTER_OFF)
             }

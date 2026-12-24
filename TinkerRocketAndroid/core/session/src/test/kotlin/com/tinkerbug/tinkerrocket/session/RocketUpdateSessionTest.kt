@@ -557,6 +557,10 @@ class RocketUpdateSessionTest {
             "flight computer runs the new firmware but did not confirm it within 60 s" in failed.reason,
             failed.reason,
         )
+        assertTrue(
+            failed.reason.endsWith("the new firmware does not work on this board: flash the previous pair."),
+            failed.reason,
+        )
         assertEquals(listOf(RocketComputer.OUT_COMPUTER, RocketComputer.FLIGHT_COMPUTER), rocket.flashed)
         assertNotNull(store.record("u1"), "the run stays on record")
     }
@@ -608,7 +612,11 @@ class RocketUpdateSessionTest {
         runToTheEnd(session)
 
         val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
-        assertTrue(failed.reason.contains("went back to $oldFc"), failed.reason)
+        assertEquals(
+            "The flight computer went back to $oldFc: it did not keep the new image. The board now runs a mix of " +
+                "firmware; finish the update or flash the previous pair before flying.",
+            failed.reason,
+        )
         assertEquals(newTarget, store.record("u1")?.target, "the run stays on record")
         assertFalse("u1" in store.running.value)
         assertTrue(
@@ -668,7 +676,10 @@ class RocketUpdateSessionTest {
         session.cancel()
 
         val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
-        assertTrue(failed.reason.startsWith("Cancelled"), failed.reason)
+        assertEquals(
+            "Cancelled. The board may now run a mix of old and new firmware: finish the update before flying.",
+            failed.reason,
+        )
         assertFalse("u1" in store.running.value)
         assertNotNull(store.record("u1"))
         // It stays cancelled: nothing later overwrites it.
@@ -687,7 +698,28 @@ class RocketUpdateSessionTest {
         session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
         runCurrent()
 
-        assertEquals(RocketUpdateSession.Phase.Failed("The rocket is not connected."), session.phase.value)
+        assertEquals(RocketUpdateSession.Phase.Failed("The board is not connected."), session.phase.value)
+        assertTrue(store.records.value.isEmpty())
+    }
+
+    /** A run is recorded by the hardware ID, which comes a moment after the link. */
+    @Test
+    fun beforeTheHardwareIdIsKnown_saysSoAndRecordsNothing() = runTest {
+        val fw = FakeFirmware(backgroundScope).apply { configIdentityJson = """{"type":"config_identity","dt":"R"}""" }
+        val board = DeviceSession(backgroundScope, fw, connectedDeviceName = "TR-R-Atlas", clock = { currentTime })
+        board.start()
+        runCurrent()
+        val store = RocketUpdateStore(directory = null)
+        val ota = OtaSession(scope = backgroundScope, sessionLookup = { board })
+        val session = RocketUpdateSession(backgroundScope, ota, store) { board }
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runCurrent()
+
+        assertEquals(
+            RocketUpdateSession.Phase.Failed("The board has not reported its hardware ID yet. Try again in a moment."),
+            session.phase.value,
+        )
         assertTrue(store.records.value.isEmpty())
     }
 
@@ -738,8 +770,10 @@ class RocketUpdateSessionTest {
         val rocket = rocket(newOc, oldFc)
         val session = make(rocket, RocketUpdateStore(directory = null))
         session.finish()
-        val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
-        assertTrue(failed.reason.contains("no unfinished update"), failed.reason)
+        assertEquals(
+            RocketUpdateSession.Phase.Failed("There is no unfinished update for this board on this phone."),
+            session.phase.value,
+        )
     }
 
     @Test

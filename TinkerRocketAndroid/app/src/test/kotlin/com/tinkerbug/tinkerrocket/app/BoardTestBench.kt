@@ -1,0 +1,256 @@
+package com.tinkerbug.tinkerrocket.app
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.test.core.app.ApplicationProvider
+import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
+import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.BleTransport
+import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.FakeFirmware
+import com.tinkerbug.tinkerrocket.session.FleetDevice
+import com.tinkerbug.tinkerrocket.session.PreflightItem
+import com.tinkerbug.tinkerrocket.session.PreflightItemKind
+import com.tinkerbug.tinkerrocket.session.PreflightStore
+import com.tinkerbug.tinkerrocket.session.RocketProfileStore
+import com.tinkerbug.tinkerrocket.session.TrCharacteristic
+import com.tinkerbug.tinkerrocket.session.TransportEvent
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import org.junit.After
+import org.junit.Rule
+
+/** The color a text is drawn in. */
+internal fun SemanticsNodeInteraction.color(): Color {
+    val layouts = mutableListOf<TextLayoutResult>()
+    performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+    return layouts.single().layoutInput.style.color
+}
+
+/**
+ * Boards that play what a test has them report, and what the screens read
+ * them through: the store of rockets, their checklists, the syncer and My
+ * Devices.  For the tests of a screen that shows a board or its rocket.
+ */
+abstract class BoardTestBench {
+
+    @get:Rule val compose = createComposeRule()
+
+    /** A board's link, which plays what the test has it report. */
+    private class Link : BleTransport {
+        private val fromBoard = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 64)
+        override val events: Flow<TransportEvent> = fromBoard
+
+        /** The command whose write fails. */
+        var refuses: Int? = null
+        override suspend fun connect() = Unit
+        override suspend fun requestMtu(target: Int): Int = 185
+        override suspend fun enableNotifications(char: TrCharacteristic) = Unit
+        override suspend fun write(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean) =
+            check(bytes[0].toInt() != refuses) { "not acknowledged" }
+        override suspend fun read(char: TrCharacteristic): ByteArray = ByteArray(0)
+        override suspend fun readRssi(): Int = -60
+        override fun disconnect() = Unit
+
+        fun report(json: String) = send(TrCharacteristic.TELEMETRY, json.encodeToByteArray())
+
+        fun send(char: TrCharacteristic, frame: ByteArray) {
+            fromBoard.tryEmit(TransportEvent.Notification(char, frame))
+        }
+    }
+
+    protected inner class Board(val unitId: String, type: BleDeviceType = BleDeviceType.ROCKET) {
+        private val link = Link()
+        val session = DeviceSession(
+            scope = scope,
+            transport = link,
+            connectedDeviceName = "TR-R-$unitId",
+            initialDeviceType = type,
+            clock = { nowMs },
+        ).also { sessions += it; it.start() }
+
+        /** This connection, as the fleet has it. */
+        val device = FleetDevice(
+            deviceId = unitId, advertisedName = "TR-R-$unitId", generation = 1, session = session,
+            transport = link, deviceType = type,
+        )
+
+        fun telemetry(railOn: Boolean = true) = link.report("""{"st":"READY","fs":${if (railOn) 16 else 0}}""")
+
+        /** It runs, and reports its settings; [pyro] is its channel 1.  The hardware ID comes with them. */
+        fun reports(pyro: String = """"p1e":true,"p1m":0,"p1v":1.0""") {
+            telemetry()
+            link.report(FakeFirmware.DEFAULT_CONFIG_JSON)
+            link.report(
+                """{"type":"config_pyro",$pyro,"p2e":false,"p2m":0,"p2v":0,"p3e":false,"p3m":0,"p3v":0,""" +
+                    """"p4e":false,"p4m":0,"p4v":0,"src":"fc","fnv":true}""",
+            )
+            link.report("""{"type":"config_identity","uid":"$unitId","dt":"R"}""")
+        }
+
+        /** What it is called, and which board it is. */
+        fun saysItIs(name: String, fcBoard: String) {
+            link.report("""{"type":"config_identity","uid":"$unitId","un":"$name","dt":"R"}""")
+            link.report("""{"type":"fc_identity","fc_board":"$fcBoard"}""")
+        }
+
+        /** The firmware of its out computer and of its flight computer. */
+        fun runs(oc: String, fc: String) {
+            link.report("""{"type":"config_identity","uid":"$unitId","dt":"R","fw":"$oc"}""")
+            link.report("""{"type":"fc_identity","fc_fw":"$fc"}""")
+        }
+
+        /** What an out computer that relays the flight computer's report adds; with [guidance] on or not. */
+        fun reportsTheRest(guidance: Boolean = false) {
+            link.report("""{"type":"config_pyro","camt":2,"camsrc":"fc"}""")
+            link.report("""{"type":"config_servo","sb2":0,"sb3":0,"sb4":0,"fmn":-20,"fmx":20,"faz":[0,90,180,270],"frv":0,"frrv":0}""")
+            link.report(
+                """{"type":"config_guid","gng":3,"gma":20,"gaf":0.5,"gmf":15,"gms":30,"gcd":0,"gtm":0,"gte":0,"gtn":0,""" +
+                    """"gta":600,"gkp":0.1,"gkd":0.5,"glw":0,"gen":$guidance}""",
+            )
+            link.report("""{"type":"config_roll","n":0,"wp":[]}""")
+        }
+
+        fun saysItIsABaseStation(network: Int = 0) =
+            link.report("""{"type":"config_identity","uid":"$unitId","dt":"B","nid":$network}""")
+
+        /** A base station that hears the board of [boardId] over the radio. */
+        fun hears(boardId: Int, name: String) =
+            link.report("""{"rid":$boardId,"run":"$name","st":"READY","palt":1.0}""")
+
+        fun refuses(command: Int?) {
+            link.refuses = command
+        }
+
+        fun lists(json: String) = link.send(TrCharacteristic.FILE_OPS, json.encodeToByteArray())
+
+        /** Four bytes of a file from its byte [offset] on, the [last] of it or not. */
+        fun sendsPiece(offset: Int, last: Boolean = false) = link.send(
+            TrCharacteristic.FILE_TRANSFER,
+            byteArrayOf(offset.toByte(), 0, 0, 0, 4, 0, if (last) 1 else 0, 1, 2, 3, 4),
+        )
+
+        /** The max tilt since launch of its channel 1, in the report that follows the channels. */
+        fun reportsLimits(tilt: Int) = link.report("""{"type":"config_pyro_lim","p1te":$tilt,"src":"fc"}""")
+    }
+
+    private val sessions = mutableListOf<DeviceSession>()
+    protected val scope = CoroutineScope(Dispatchers.Unconfined)
+
+    /** The clock the boards' telemetry arrives by. */
+    protected var nowMs = 1_800_000_000_000L
+    private val folder = java.nio.file.Files.createTempDirectory("boardscreens").toFile()
+    protected val store = RocketProfileStore(
+        File(folder, "rockets"),
+        object : ActiveProfileStorage {
+            override fun loadActiveId(): String? = null
+            override fun saveActiveId(id: String?) = Unit
+        },
+    )
+    protected val preflight = PreflightStore(File(folder, "preflight")).also { it.migrateToStepMenu(emptyList()) }
+    private val settingsStep = preflight.addMasterItem(PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED))
+    protected val syncer = ActiveRocketSyncer(scope)
+
+    /** It connects to nothing: a test shows the screens the boards it made. */
+    protected val fleet = buildDemoFleet(ApplicationProvider.getApplicationContext(), scope)
+
+    /** My Devices, which [knows] fills. */
+    protected val known = fleet.knownDevices
+
+    /** The board [unitId] was here before, and said what it is called and which board it is. */
+    protected fun knows(unitId: String, name: String, fcBoard: String) {
+        known.deviceDidReportIdentity(unitId, name, BleDeviceType.ROCKET, NETWORK, rocketID = 1, pusher = null)
+        known.deviceDidReportFlightComputer(unitId, fcFirmware = "", fcBoard = fcBoard, ocBoard = null)
+    }
+
+    @After fun close() {
+        syncer.detach()
+        sessions.forEach { it.close() }
+        folder.deleteRecursively()
+    }
+
+    /** A rocket whose checklist is the settings step, with [board] in it. */
+    protected fun rocket(name: String, board: String? = null): UUID {
+        val id = store.addRocket(name).id
+        if (board != null) store.moveBoard(board, id)
+        preflight.assign(settingsStep.id, id)
+        return id
+    }
+
+    private var screen by mutableStateOf<(@Composable () -> Unit)?>(null)
+    private var isHosted = false
+
+    protected fun show(content: @Composable () -> Unit) {
+        screen = content
+        if (!isHosted) compose.setContent { screen?.invoke() }
+        isHosted = true
+        compose.waitForIdle()
+    }
+
+    protected fun showSettings(board: Board) = show { SettingsScreen(store, syncer, scope, board.session) }
+
+    protected fun showDashboard(board: Board) = show {
+        DashboardScreen(fleet, board.device, onDisconnect = {}, syncer = syncer, profileStore = store)
+    }
+
+    /** The board [unitId], connected: the syncer is on it, and it has said which it is. */
+    protected fun connect(unitId: String): Board {
+        val board = Board(unitId)
+        syncer.attach(board.session, store)
+        board.reports()
+        return board
+    }
+
+    protected fun count(text: String, substring: Boolean = false): Int {
+        compose.waitForIdle()
+        return compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().size
+    }
+
+    /** What the field [label] holds; null: there is none. */
+    protected fun field(label: String): String? {
+        compose.waitForIdle()
+        return compose.onAllNodes(hasText(label) and hasSetTextAction()).fetchSemanticsNodes().firstOrNull()
+            ?.config?.get(SemanticsProperties.EditableText)?.text
+    }
+
+    protected fun type(label: String, text: String) {
+        fill(label, text)
+        compose.onNode(hasText(label) and hasSetTextAction()).performImeAction()
+        compose.waitForIdle()
+    }
+
+    /** The same in a dialog, which takes a field as it is. */
+    protected fun fill(label: String, text: String) {
+        compose.onNode(hasText(label) and hasSetTextAction()).performTextReplacement(text)
+        compose.waitForIdle()
+    }
+
+    /** A rocket with its first pyro channel set. */
+    protected fun pyroRocket(name: String) = rocket(name).also { id ->
+        store.edit(id) { it.copy(pyro1Enabled = true, pyro1TriggerMode = 0, pyro1TriggerValue = 1f) }
+    }
+
+    protected companion object {
+        /** The network of the boards in [known]. */
+        const val NETWORK = 5
+    }
+}

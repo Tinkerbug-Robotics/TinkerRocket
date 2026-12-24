@@ -4,7 +4,7 @@
 //
 //  Three rockets, one base station — the parts that decide what a pyro
 //  command reaches and which rocket the screen follows: two rockets under one
-//  rocket ID (the base station's "dup", and the app's own name-alternation
+//  Board ID (the base station's "dup", and the app's own name-alternation
 //  check), the pyro refusal that follows from it, and the flown latch that
 //  keeps the focus heal off a rocket that has flown.
 //
@@ -128,14 +128,14 @@ final class MultiRocketSafetyTests: XCTestCase {
         XCTAssertEqual(bs.remoteRockets.count, 1, "one rid, one roster entry — that is the problem")
     }
 
-    func testSectionHeaderWarning_namesTheRocketID() {
+    func testSectionHeaderWarning_namesTheBoardID() {
         let bs = makeBaseStation()
         bs.isConnected = true
         bs.parseTelemetryData(frame(rid: 2, name: "Dart", extra: #""dup":1"#))
         let subject = RocketRoster.build(devices: [bs]).first!
-        let warning = RocketSectionHeader.duplicateIDWarning(for: subject)
-        XCTAssertNotNil(warning)
-        XCTAssertTrue(warning?.contains("rocket ID 2") ?? false)
+        XCTAssertEqual(RocketSectionHeader.duplicateIDWarning(for: subject),
+                       "Two boards may be using board ID 2, so pyro testing is blocked. "
+                           + "Disconnect, then give one a different ID in My Devices.")
         XCTAssertTrue(RocketSectionHeader.needsHeaderWhenSolo(subject, flown: false),
                       "the warning must show even when this is the only section")
     }

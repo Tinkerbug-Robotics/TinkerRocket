@@ -79,11 +79,13 @@ class GuidanceStateCheckTest {
         val c = check(profile(true, law = 1), config(fc = false, law = 1))
         assertEquals(GuidanceStateCheck.RocketOff, c)
         assertTrue(c.isMismatch)
-        assertEquals("Rocket guidance OFF — profile says ON", c.message)
+        assertEquals("Guidance is OFF on this board, ON in the rocket's settings", c.message)
     }
 
     @Test fun profileOffRocketOn() {
-        assertEquals(GuidanceStateCheck.RocketOn, check(profile(false), config(fc = true)))
+        val c = check(profile(false), config(fc = true))
+        assertEquals(GuidanceStateCheck.RocketOn, c)
+        assertEquals("Guidance is ON on this board, OFF in the rocket's settings", c.message)
     }
 
     @Test fun agreementSaysNothing() {
@@ -95,17 +97,17 @@ class GuidanceStateCheckTest {
     @Test fun bothOnDifferentLaws() {
         val c = check(profile(true, law = 1), config(fc = true, law = 0))
         assertEquals(GuidanceStateCheck.LawDiffers(rocket = 0, profile = 1), c)
-        assertEquals("Rocket flies PN — profile says station-keep", c.message)
+        assertEquals("Guidance law is PN on this board, station-keep in the rocket's settings", c.message)
     }
 
     @Test fun aGuidanceProfileWithoutTheFlightComputersWordIsUnverified() {
         val p = profile(true)
         listOf(
             check(p, config(fc = true), connected = false) to "not connected",
-            check(p, config(fc = true), baseStation = true) to "connect to the rocket directly to check",
-            check(p, null) to "rocket settings not read yet",
+            check(p, config(fc = true), baseStation = true) to "connect to the board directly to check",
+            check(p, null) to "the board's settings not read yet",
             check(p, RocketConfig()) to "flight computer not reporting (power it on)",
-            check(p, config(fc = null)) to "this rocket's firmware doesn't report it",
+            check(p, config(fc = null)) to "this board's firmware doesn't report it",
         ).forEach { (c, why) ->
             assertEquals(GuidanceStateCheck.Unverified(why), c)
             assertFalse(c.isMismatch)
@@ -142,7 +144,7 @@ class GuidanceStateCheckTest {
             syncState = ActiveRocketSyncer.SyncState.Synced,
         )
         assertEquals(
-            PreflightAutoStatus.Pending("Rocket guidance OFF — profile says ON"),
+            PreflightAutoStatus.Pending("Guidance is OFF on this board, ON in the rocket's settings"),
             PreflightChecklist.autoStatus(
                 PreflightItemKind.SETTINGS_SYNCED, base.copy(guidance = GuidanceStateCheck.RocketOff),
             ),
@@ -157,7 +159,7 @@ class GuidanceStateCheckTest {
             PreflightAutoStatus.Satisfied,
             PreflightChecklist.autoStatus(
                 PreflightItemKind.SETTINGS_SYNCED,
-                base.copy(guidance = GuidanceStateCheck.Unverified("this rocket's firmware doesn't report it")),
+                base.copy(guidance = GuidanceStateCheck.Unverified("this board's firmware doesn't report it")),
             ),
             "older out computers never say; the dashboard carries that line",
         )

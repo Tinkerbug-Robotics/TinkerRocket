@@ -327,8 +327,11 @@ class FleetDashboardTest {
         runCurrent()
         val subject = RocketRoster.build(listOf(bs.device)).single()
 
-        val warning = assertNotNull(FleetDashboard.duplicateIdWarning(subject, currentTime))
-        assertTrue("rocket ID 2" in warning)
+        assertEquals(
+            "Two boards may be using board ID 2, so pyro testing is blocked. Disconnect, then give one a different ID " +
+                "in My Devices.",
+            FleetDashboard.duplicateIdWarning(subject, currentTime),
+        )
         assertTrue(FleetDashboard.needsHeaderWhenSolo(subject, flown = false, nowMs = currentTime))
 
         bs.relay(2, "Dart")   // the base station omits dup once it clears

@@ -254,7 +254,7 @@ struct BaseStationStripView: View {
 /// dashboard is showing more than one rocket. A relayed rocket also gets its
 /// board and firmware from its last Bluetooth link, a Follow button when the
 /// base station is following another rocket, and a red line while its
-/// rocket ID looks shared by two rockets. Once nothing hears the rocket, the
+/// Board ID looks shared by two boards. Once nothing hears the rocket, the
 /// transport line says which link saw it last and how long ago.
 struct RocketSectionHeader: View {
     let subject: RocketSubject
@@ -271,14 +271,14 @@ struct RocketSectionHeader: View {
     /// The voice callouts follow this rocket (`BLEFleet.speaksFor`).
     var speaks: Bool = false
 
-    /// The warning for a rocket ID that looks like two rockets — the base
+    /// The warning for a Board ID that looks like two boards — the base
     /// station's "dup", or the relayed name alternating — or nil.
     static func duplicateIDWarning(for subject: RocketSubject, now: Date = Date()) -> String? {
         guard let key = subject.key,
               subject.relays.contains(where: { $0.remote.duplicateIDSuspected(now: now) })
         else { return nil }
-        return "Two rockets may be using rocket ID \(key.rocketID), so pyro testing is blocked. "
-            + "Give one a different ID in My Devices."
+        return "Two boards may be using board ID \(key.rocketID), so pyro testing is blocked. "
+            + "Disconnect, then give one a different ID in My Devices."
     }
 
     /// Whether a section that hides its header when it is the only one on

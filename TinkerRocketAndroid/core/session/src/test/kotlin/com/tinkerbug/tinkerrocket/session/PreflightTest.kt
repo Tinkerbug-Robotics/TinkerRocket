@@ -304,6 +304,16 @@ class PreflightTest {
         )
     }
 
+    @Test
+    fun whatIsCheckedOfTheLink_isTheBoards() {
+        assertEquals("Board powered on & connected", PreflightItemKind.CONNECTED.defaultTitle)
+        assertEquals("Board settings confirmed", PreflightItemKind.SETTINGS_SYNCED.defaultTitle)
+        assertEquals(
+            "The board reported its settings and they match the rocket's.",
+            PreflightItemKind.SETTINGS_SYNCED.defaultDetail,
+        )
+    }
+
     /**
      * Done only while the board is known to have every setting of its rocket;
      * in any other state the step says what the sync line says.  (#915:
@@ -316,7 +326,7 @@ class PreflightTest {
             PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, connectedCtx(syncState = state))
         assertEquals(PreflightAutoStatus.Satisfied, step(ActiveRocketSyncer.SyncState.Synced))
         assertEquals(
-            PreflightAutoStatus.Pending("Rocket settings not read yet"),
+            PreflightAutoStatus.Pending("Board settings not read yet"),
             step(ActiveRocketSyncer.SyncState.Idle),
         )
         listOf(
@@ -407,7 +417,7 @@ class PreflightTest {
     fun loraRegion_waitsWhileTheRocketHasNone() {
         val direct = connectedCtx()
         assertEquals(
-            PreflightAutoStatus.Pending("Rocket settings not read yet"),
+            PreflightAutoStatus.Pending("Board settings not read yet"),
             PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, direct),
         )
         assertEquals(
@@ -425,7 +435,7 @@ class PreflightTest {
         )
         // Firmware from before regions reports none: the step does not apply.
         assertEquals(
-            PreflightAutoStatus.NotApplicable("Rocket firmware reports no region"),
+            PreflightAutoStatus.NotApplicable("This board's firmware reports no region"),
             PreflightChecklist.autoStatus(
                 PreflightItemKind.LORA_REGION, direct.copy(rocketConfigRead = true, loraRegion = null),
             ),

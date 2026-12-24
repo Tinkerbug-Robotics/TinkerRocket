@@ -302,7 +302,7 @@ firmware.
 Built:
 
 - iOS: `RocketUpdatePlan`, `RocketUpdateStore`, `RocketUpdateSession`, the
-  "Update the rocket" section of the firmware screen (`RocketUpdateSection`), the
+  "Update the board" section of the firmware screen (`RocketUpdateSection`), the
   settings hold in `ActiveRocketSyncer` (`settingsHold`) and
   `SettingsAccess.firmwareUpdating`, wired in `DashboardView`.
 - Android: the same in `core/session`, `FirmwareUpdateScreen` and

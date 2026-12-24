@@ -64,7 +64,7 @@ struct SimulationView: View {
                               || device.simLaunched)
 
                     if !device.isConnected {
-                        Text("Not connected to rocket")
+                        Text("Not connected to a board")
                             .font(.caption)
                             .foregroundColor(.red)
                     } else if !inputsValid {

@@ -304,6 +304,11 @@ public class DeviceSession(
         _asked.update { it + question }
     }
 
+    /** What [question] asked for is done since: should it come up anew, it is asked again. */
+    public fun forgetAsked(question: BoardQuestion) {
+        _asked.update { it - question }
+    }
+
     public val isBaseStation: Boolean
         get() = _identity.value.deviceType == BleDeviceType.BASE_STATION
 

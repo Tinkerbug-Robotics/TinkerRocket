@@ -243,7 +243,7 @@ fun FilesScreen(
         if (confirmBulkDelete) {
             val noun = if (session.isBaseStation) "LoRa Log" else "Flight"
             val nounLower = if (session.isBaseStation) "log" else "flight"
-            val where = if (session.isBaseStation) "base station" else "rocket"
+            val where = if (session.isBaseStation) "base station" else "board"
             val n = selection.size
             val s = if (n == 1) "" else "s"
             AlertDialog(
@@ -307,7 +307,7 @@ fun FilesScreen(
                 text = {
                     Text(
                         "Removes \"${displayTitle(doomed)}\" from the " +
-                            (if (session.isBaseStation) "base station" else "rocket") +
+                            (if (session.isBaseStation) "base station" else "board") +
                             ". This can't be undone.",
                     )
                 },
@@ -644,7 +644,7 @@ private suspend fun downloadAndConvert(
             )
             " — the board sent ${result.bytes.size} of ${result.listedSize} bytes " +
                 "(${result.listedSize - result.bytes.size} short); kept. " +
-                "Update the rocket's firmware to get the whole file."
+                "Update the board's firmware to get the whole file."
         } else {
             ""
         }

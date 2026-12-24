@@ -1898,7 +1898,7 @@ nonisolated extension AccelSixFace.LiveFace {
         case .moving:
             return "Hold it still"
         case .waiting:
-            return "Waiting for the rocket's reading…"
+            return "Waiting for the board's reading…"
         }
     }
 
@@ -1921,7 +1921,7 @@ nonisolated extension AccelSixFace.LiveFace {
         case .moving:
             return "Hold it still"
         case .waiting:
-            return "Waiting for the rocket's reading…"
+            return "Waiting for the board's reading…"
         }
     }
 }

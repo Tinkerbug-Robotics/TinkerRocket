@@ -172,6 +172,11 @@ class RocketUpdatePlanTest {
         )
     }
 
+    @Test
+    fun withoutALink_theBoardIsToBeConnected() {
+        assertEquals("Connect to the board first.", RocketUpdateRefusal.NOT_CONNECTED.message(null))
+    }
+
     // ── Whether the flight computer can take an image ────────────────────
 
     @Test

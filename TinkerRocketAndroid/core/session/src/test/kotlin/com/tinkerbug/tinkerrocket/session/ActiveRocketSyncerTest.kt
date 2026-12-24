@@ -1569,7 +1569,8 @@ class ActiveRocketSyncerTest {
         assertEquals(SyncState.Synced, rig.state)
         val published = mutableListOf<Any?>()
         val all: List<Flow<Any?>> = listOf(
-            rig.syncer.syncState, rig.syncer.matchedRocketId, rig.syncer.matchedPyroRocketId, rig.syncer.exchange,
+            rig.syncer.canTakeSettings, rig.syncer.syncState, rig.syncer.matchedRocketId,
+            rig.syncer.matchedPyroRocketId, rig.syncer.exchange,
             rig.syncer.unreportedGroups, rig.syncer.magCalAdvisory, rig.syncer.sensorCalAdvisory, rig.session.settingsLink,
             rig.store.boards, rig.store.profiles, rig.store.rockets, rig.store.activeId,
         )
@@ -1606,6 +1607,7 @@ class ActiveRocketSyncerTest {
         assertEquals(0, rig.sent(CAMERA))
         assertEquals(setOf(ConfigGroup.CAMERA), rig.owed)
         assertEquals(SyncState.Synced, rig.state)
+        assertFalse(rig.syncer.canTakeSettings.value)
         assertEquals(SettingsLink(), rig.session.settingsLink.value, "what it showed goes with it")
     }
 
@@ -1635,6 +1637,7 @@ class ActiveRocketSyncerTest {
         val syncer = rig.syncer
         syncer.detach()
         assertNull(syncer.attachedTo.value)
+        assertFalse(syncer.canTakeSettings.value)
         assertEquals(SyncState.Idle, rig.state)
         assertNull(syncer.matchedRocketId.value)
         assertNull(syncer.matchedPyroRocketId.value)
@@ -1705,6 +1708,45 @@ class ActiveRocketSyncerTest {
     }
 
     // ── What is said ─────────────────────────────────────────────────────
+
+    /** What the screens say happens now, and not at the next connect.  In a rocket or in none, that is the same. */
+    @Test
+    fun theBoardTakesSettings_whilePoweredOn_andNotInFlight_norDuringAFileOrAnUnfinishedUpdate(): Unit = runTest {
+        val rig = Rig(this)
+        var held = false
+        rig.syncer.settingsHold = { held }
+        fun check(expected: Boolean, what: String) = assertEquals(expected, rig.syncer.canTakeSettings.value, what)
+
+        check(false, "nothing is attached")
+        rig.attach(rig.link)
+        rig.receive(IDENTITY, MAIN, NOTHING_STORED)
+        check(false, "no telemetry yet")
+        for ((frame, takes) in listOf(READY to true, OFF to false, IN_FLIGHT to false, READY to true)) {
+            rig.receive(frame)
+            check(takes, frame)
+        }
+        rig.store.moveBoard(BOARD, rig.rocket)
+        runCurrent()
+        check(true, "in a rocket")
+
+        rig.session.setDownloading(true)
+        runCurrent()
+        check(false, "a file is downloaded")
+        rig.session.setDownloading(false)
+        runCurrent()
+        check(true, "it was")
+        held = true
+        rig.syncer.refresh()
+        runCurrent()
+        check(false, "a firmware update is not finished")
+        held = false
+        rig.syncer.refresh()
+        runCurrent()
+        check(true, "it is")
+
+        rig.receive(IDENTITY.replace(""""dt":"R"""", """"dt":"B""""))
+        check(false, "a base station")
+    }
 
     /** Everything is in the way, and goes one by one.  What only the user can mend is said first. */
     @Test

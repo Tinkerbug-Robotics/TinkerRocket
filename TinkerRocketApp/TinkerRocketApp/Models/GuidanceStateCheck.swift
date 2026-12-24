@@ -40,13 +40,13 @@ enum GuidanceStateCheck: Equatable {
         }
         guard isConnected else { return unknown("not connected") }
         // Settings never ride LoRa: a base-station link cannot see them.
-        guard !isBaseStation else { return unknown("connect to the rocket directly to check") }
-        guard let config else { return unknown("rocket settings not read yet") }
+        guard !isBaseStation else { return unknown("connect to the board directly to check") }
+        guard let config else { return unknown("the board's settings not read yet") }
         guard let extras = config.guidanceExtras else {
             return unknown("flight computer not reporting (power it on)")
         }
         guard let rocketOn = extras.enabled else {
-            return unknown("this rocket's firmware doesn't report it")
+            return unknown("this board's firmware doesn't report it")
         }
         switch (wantOn, rocketOn) {
         case (true, false):  return .rocketOff
@@ -74,13 +74,13 @@ enum GuidanceStateCheck: Equatable {
         case .agrees, .notApplicable:
             return nil
         case .rocketOff:
-            return "Rocket guidance OFF \u{2014} profile says ON"
+            return "Guidance is OFF on this board, ON in the rocket's settings"
         case .rocketOn:
-            return "Rocket guidance ON \u{2014} profile says OFF"
+            return "Guidance is ON on this board, OFF in the rocket's settings"
         case .lawDiffers(let rocket, let profile):
-            return "Rocket flies \(Self.lawName(rocket)) \u{2014} profile says \(Self.lawName(profile))"
+            return "Guidance law is \(Self.lawName(rocket)) on this board, \(Self.lawName(profile)) in the rocket's settings"
         case .unverified(let why):
-            return "Rocket guidance unverified \u{2014} \(why)"
+            return "Guidance unverified \u{2014} \(why)"
         }
     }
 

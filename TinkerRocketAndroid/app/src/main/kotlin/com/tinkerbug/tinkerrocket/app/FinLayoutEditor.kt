@@ -7,10 +7,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
@@ -44,6 +47,7 @@ import kotlin.math.sin
  * Pure presentation: values in, edit closures out — the parent changes the
  * rocket's settings.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FinLayoutEditor(
     ringMode: Int,
@@ -59,7 +63,8 @@ fun FinLayoutEditor(
     onSetServoAtSlot: (List<Int>) -> Unit,
     onSetReverse: (List<Boolean>) -> Unit,
     onSetRollReverse: (List<Boolean>) -> Unit,
-    onJogAngles: (List<Double>) -> Unit,
+    /** Null where no board's servos are at hand: a rocket's settings opened from its page. */
+    onJogAngles: ((List<Double>) -> Unit)?,
     onJogStop: () -> Unit,
 ) {
     var selectedSlot by remember { mutableIntStateOf(0) }
@@ -194,13 +199,9 @@ fun FinLayoutEditor(
             )
         }
 
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Servo here", style = MaterialTheme.typography.bodyLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        SideBySide {
+            Text("Servo here", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (s in 1..4) {
                     SegBtn("$s", s == selectedServo) {
                         // Assigning a servo already on another slot SWAPS them.
@@ -226,6 +227,7 @@ fun FinLayoutEditor(
             }
         }
 
+        if (onJogAngles == null) return@Column
         Text(
             "Jog servo $selectedServo to confirm direction",
             style = MaterialTheme.typography.bodySmall,
@@ -320,12 +322,8 @@ private fun SegBtn(label: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun ToggleRowSmall(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f).padding(end = 8.dp), style = MaterialTheme.typography.bodyLarge)
         androidx.compose.material3.Switch(checked = value, onCheckedChange = onChange)
     }
 }

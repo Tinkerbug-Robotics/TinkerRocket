@@ -3,6 +3,7 @@ package com.tinkerbug.tinkerrocket.app
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BluetoothAvailability
+import com.tinkerbug.tinkerrocket.session.BoardText.ScanRow
 import com.tinkerbug.tinkerrocket.session.DiscoveredDevice
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -29,8 +31,12 @@ class AddDeviceTest {
 
     @get:Rule val compose = createComposeRule()
 
-    private val bs = DiscoveredDevice("bs:01", "Field Base", rssi = -45, knownType = BleDeviceType.BASE_STATION)
-    private val atlas = DiscoveredDevice("aa:02", "Atlas", rssi = -60, knownType = BleDeviceType.ROCKET)
+    private val bs = DiscoveredDevice("bs:01", "Field Base", rssi = -45, knownType = null)
+    private val board = DiscoveredDevice("aa:02", "Bench 2", rssi = -60, knownType = null)
+    private val rows = mapOf(
+        "Field Base" to ScanRow(BleDeviceType.BASE_STATION, "Base Station"),
+        "Bench 2" to ScanRow(BleDeviceType.ROCKET, "Beetle", "Current Rocket: Atlas"),
+    )
 
     @Test
     fun addChip_startsTheAdd_andIsGreyedWhileBluetoothCannotScan() {
@@ -51,7 +57,8 @@ class AddDeviceTest {
         val picked = mutableListOf<String>()
         compose.setContent {
             AddDeviceDialog(
-                discovered = listOf(bs, atlas),
+                discovered = listOf(bs, board),
+                rowOf = rows::getValue,
                 connectedIds = setOf("bs:01"),
                 scanning = true,
                 bluetooth = BluetoothAvailability.READY,
@@ -67,7 +74,8 @@ class AddDeviceTest {
         compose.onNodeWithText("Field Base").assertIsNotEnabled().performClick()
         assertEquals(emptyList<String>(), picked)
 
-        compose.onNodeWithText("Atlas").assertIsEnabled().performClick()
+        compose.onNodeWithText("Current Rocket: Atlas").assertIsDisplayed()
+        compose.onNodeWithText("Bench 2").assertIsEnabled().performClick()
         assertEquals(listOf("aa:02"), picked)
     }
 
@@ -79,6 +87,7 @@ class AddDeviceTest {
         compose.setContent {
             AddDeviceDialog(
                 discovered = emptyList(),
+                rowOf = rows::getValue,
                 connectedIds = setOf("bs:01"),
                 scanning = scanning,
                 bluetooth = BluetoothAvailability.READY,
@@ -105,6 +114,7 @@ class AddDeviceTest {
         compose.setContent {
             AddDeviceDialog(
                 discovered = emptyList(),
+                rowOf = rows::getValue,
                 connectedIds = emptySet(),
                 scanning = false,
                 bluetooth = BluetoothAvailability.ADAPTER_OFF,

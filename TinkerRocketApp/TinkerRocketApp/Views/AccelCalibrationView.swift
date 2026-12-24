@@ -15,14 +15,14 @@
 //  The save goes out by itself after the sixth face; Save Again resends it.
 //  This view sends what the flow asks for, arms its timeouts and hands it the
 //  0xD1 frames. The offset is a board property that only this screen writes:
-//  it is in no rocket profile and no connect-time sync.
+//  it is none of the rocket's settings and in no connect-time sync.
 //
 //  The same windows carry the high-g's reading (a flight and out computer
 //  that send it): the screen fits it to the low-g (AccelSixFace.solveHighG),
 //  shows its scale, offset, cross-axis, fit and its own gravity fit's
 //  agreement, and saves it after the offset (80, read back with 77). The
 //  pad calibration then keeps the alignment and re-measures only the
-//  high-g's bias; a rocket profile holding this board's sensor cal gets the
+//  high-g's bias; the sensor cal the app has saved for this board gets the
 //  new bias, so its connect-time push does not put the old one back.
 //
 //  While the board turns, a live line names the face it is on now (from
@@ -76,9 +76,9 @@ struct AccelCalibrationView: View {
     /// flight (the post-flight lockout reads LANDED until it restarts), and
     /// measures no face during a sim.
     private var blockedReason: String? {
-        if device.isBaseStation { return "Connect to the rocket itself to calibrate it." }
+        if device.isBaseStation { return "Connect to the board itself to calibrate it." }
         guard device.isConnected, device.telemetry.pwr_pin_on else {
-            return "Connect to the rocket and power it on to calibrate it."
+            return "Connect to the board and power it on to calibrate it."
         }
         if device.telemetry.state == "INITIALIZATION" || device.telemetry.fc_boot_step != nil {
             return "Wait for the flight computer to finish starting."

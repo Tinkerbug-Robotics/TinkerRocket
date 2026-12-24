@@ -426,6 +426,7 @@ class MainActivity : ComponentActivity() {
                             var showRockets by remember { mutableStateOf(false) }
                             var rocketToOpen by remember { mutableStateOf<java.util.UUID?>(null) }
                             var showMyDevices by remember { mutableStateOf(false) }
+                            var deviceToShow by remember { mutableStateOf<String?>(null) }
                             var showSavedFlights by remember { mutableStateOf(false) }
                             var showSavedLandings by remember { mutableStateOf(false) }
                             var showDriftPrediction by remember { mutableStateOf(false) }
@@ -474,17 +475,21 @@ class MainActivity : ComponentActivity() {
                             } else if (showMyDevices) {
                                 DeviceManagerScreen(
                                     store = container.knownDevices,
+                                    rockets = container.profileStore,
+                                    syncer = container.syncer,
                                     fleet = container.fleet,
                                     network = container.networkStore,
                                     fleetScope = container.fleetScope,
                                     onBack = { showMyDevices = false },
-                                    rockets = container.profileStore,
+                                    detailUnit = deviceToShow,
+                                    onDetail = { deviceToShow = it },
                                     onOpenRocket = { id -> rocketToOpen = id; showRockets = true },
                                 )
                             } else {
                                 val update by container.updateChecker.available.collectAsState()
                                 ScannerScreen(
                                     fleet = container.fleet,
+                                    rockets = container.profileStore,
                                     onDemo = {
                                         demoFleet = buildDemoFleet(
                                             this@MainActivity, container.fleetScope,

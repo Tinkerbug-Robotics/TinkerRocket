@@ -72,7 +72,7 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
 
         if (flights.isEmpty()) {
             Text(
-                "No downloaded flights yet.\n\nConnect to a rocket or base station " +
+                "No downloaded flights yet.\n\nConnect to a board or base station " +
                     "and download a flight to see it here.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 16.dp),
