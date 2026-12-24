@@ -206,6 +206,13 @@ from the rocket's page, the Preflight Checklist page's Rockets list and the dash
 without a board connected**: the prep-table steps are ticked before the rocket is powered. (Before: an editor on
 the rocket's page, and a run screen that only a connected board's dashboard could open.)
 
+Opened from the dashboard it is still **the rocket's, not the link's**: the "Preflight n/m" line hands up its
+rocket's id (iOS `DashboardSheet.preflight` carries it; Android `DashboardChecklist`, held above the active
+device). The checklist stays on that rocket when a base station moves on to another, and stays open when the
+link it was opened on drops, until the person goes back; its rows then read from what the run holds, and hand
+ticks still work. The dashboard's tools (servo test, pyro test, the calibrations) talk to one board and close
+with its link.
+
 - **Running** (how it opens): the rocket's name, progress ("3 of 12 steps done"), when the run started or flew,
   then the steps under their headings. A manual step is ticked by tapping it and shows the time it was ticked.
   An auto step can't be tapped. **Reset** and **Edit** are in the top bar.
@@ -510,7 +517,8 @@ dashboard's slot hold their sentence whatever name is relayed; the dashboard's s
 station speaks for the rocket it follows once heard, and its frame is read only when it names that rocket and
 is fresh; the rocket's own board is read before a base station; a quiet direct link's last frame is not live;
 the syncer's state is read only on its own board; a followed Beetle has no camera; the dashboard's checklist
-stays on the rocket it opened on.
+stays on the rocket it opened on, and stays open when its link drops or the dashboard moves to another board,
+where a tool closes (iOS `DashboardSheetLiveDeviceTests`, Android `PreflightLinkScreenTest`).
 
 ## Drift Prediction (user, 2026-11-27)
 
