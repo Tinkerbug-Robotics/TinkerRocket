@@ -1712,6 +1712,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         return Date() < until
     }
 
+    /// Whether a frame has arrived inside the #831 window.  Connected is not
+    /// the same as talking: a link that has gone quiet still holds its last
+    /// frame, marked live.
+    var heardTelemetryLately: Bool {
+        guard let seen = lastTelemetryAt else { return false }
+        return nowProvider().timeIntervalSince(seen) * 1000
+            <= Double(Self.telemetryStaleThresholdMs)
+    }
+
     /// Why no pyro command may go out on a direct link now, or nil. Never for a
     /// base station, whose own check is below. Computed when asked, like it.
     var pyroPathBlock: PyroPathBlock? {
@@ -1814,51 +1823,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
               nowProvider().timeIntervalSince(seen) * 1000
                   <= Double(Self.telemetryStaleThresholdMs)
         else { return .noData }
-        if isBaseStation {
-            if let measured = telemetry.pyroMeasuredContinuity(channel: channel) {
-                switch measured {
-                case .ok:  return .present
-                case .bad: return .open
-                default:   return .untested      // .na here = not tested yet
-                }
-            }
-            // Older rocket firmware: only the config-gated bits exist. An
-            // unconfigured channel (.na) is unknowable on this path, and
-            // .degraded means configured-but-untested — both are "untested",
-            // NOT an open circuit.
-            switch telemetry.pyroHealth(channel: channel) {
-            case .ok:  return .present
-            case .bad: return .open
-            default:   return .untested
-            }
-        }
-        // Direct link: prefer the measured scorecard bits when present, since
-        // they distinguish untested from open; the raw cont bit cannot.
-        if let measured = telemetry.pyroMeasuredContinuity(channel: channel) {
-            switch measured {
-            case .ok:  return .present
-            case .bad: return .open
-            default:   return .untested
-            }
-        }
-        // The raw "ps" cont bit can only ever prove PRESENCE, never an open.
-        // The FC sets it as `cont_known[i] && cont_state[i]`
-        // (flight_computer/main.cpp), so a SET bit is unambiguous — measured,
-        // and continuous — while a CLEAR bit conflates "never measured" with
-        // "measured open". Red is reserved for a measurement, so a clear bit
-        // is .untested and a measured open can only come from the scorecard's
-        // SH_PYRO_MEAS = BAD above.
-        //
-        // Found on the bench 2026-08-22, and it is the state every session
-        // STARTS in: before any continuity test, all four SH_PYRO_MEAS fields
-        // read NA, so pyroMeasuredContinuity returns nil for every channel and
-        // execution reaches here. The live board reported
-        // sensor_health = 1092981 with a clear cont bit, and all four channels
-        // rendered a confident red "NO CONT". #828 fixed that at the view
-        // layer and #831 fixed the powered-off case, but both missed this one:
-        // their tests always had at least one channel measured, which is what
-        // makes pyroMeasuredContinuity return non-nil.
-        return telemetry.pyroCont(channel: channel) ? .present : .untested
+        return telemetry.pyroContinuity(channel: channel, viaRelay: isBaseStation)
     }
 
     /// Fail-safe Bool for callers that must reduce to go/no-go: ONLY a
@@ -3885,5 +3850,62 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         } catch {
             print("Failed to parse file list: \(error)")
         }
+    }
+}
+
+// MARK: - Pyro continuity as one frame reports it
+
+extension TelemetryData {
+    /// One channel's continuity as THIS frame reports it, on a direct link or
+    /// through a base station.  Whether the frame is current is the caller's
+    /// to decide: `BLEDevice.pyroContinuity(channel:)` adds the link's
+    /// freshness for the pyro cards, and the pre-flight checklist judges only
+    /// live frames (`PreflightChecklist.autoStatus`).  Never `.noData`.
+    func pyroContinuity(channel: Int, viaRelay: Bool) -> BLEDevice.PyroContinuity {
+        if viaRelay {
+            if let measured = pyroMeasuredContinuity(channel: channel) {
+                switch measured {
+                case .ok:  return .present
+                case .bad: return .open
+                default:   return .untested      // .na here = not tested yet
+                }
+            }
+            // Older rocket firmware: only the config-gated bits exist. An
+            // unconfigured channel (.na) is unknowable on this path, and
+            // .degraded means configured-but-untested — both are "untested",
+            // NOT an open circuit.
+            switch pyroHealth(channel: channel) {
+            case .ok:  return .present
+            case .bad: return .open
+            default:   return .untested
+            }
+        }
+        // Direct link: prefer the measured scorecard bits when present, since
+        // they distinguish untested from open; the raw cont bit cannot.
+        if let measured = pyroMeasuredContinuity(channel: channel) {
+            switch measured {
+            case .ok:  return .present
+            case .bad: return .open
+            default:   return .untested
+            }
+        }
+        // The raw "ps" cont bit can only ever prove PRESENCE, never an open.
+        // The FC sets it as `cont_known[i] && cont_state[i]`
+        // (flight_computer/main.cpp), so a SET bit is unambiguous — measured,
+        // and continuous — while a CLEAR bit conflates "never measured" with
+        // "measured open". Red is reserved for a measurement, so a clear bit
+        // is .untested and a measured open can only come from the scorecard's
+        // SH_PYRO_MEAS = BAD above.
+        //
+        // Found on the bench 2026-08-22, and it is the state every session
+        // STARTS in: before any continuity test, all four SH_PYRO_MEAS fields
+        // read NA, so pyroMeasuredContinuity returns nil for every channel and
+        // execution reaches here. The live board reported
+        // sensor_health = 1092981 with a clear cont bit, and all four channels
+        // rendered a confident red "NO CONT". #828 fixed that at the view
+        // layer and #831 fixed the powered-off case, but both missed this one:
+        // their tests always had at least one channel measured, which is what
+        // makes pyroMeasuredContinuity return non-nil.
+        return pyroCont(channel: channel) ? .present : .untested
     }
 }

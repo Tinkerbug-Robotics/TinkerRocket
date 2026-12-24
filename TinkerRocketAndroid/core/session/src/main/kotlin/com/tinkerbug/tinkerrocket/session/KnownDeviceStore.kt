@@ -680,6 +680,18 @@ public class KnownDeviceStore(
             return "Same ID as " + others.joinToString(", ") { it.effectiveName.ifEmpty { it.unitID } }
         }
 
+        /**
+         * Every board record in [devices] on [rocketID] of [networkID], by its
+         * last REPORTED identity: the ones [rocketIn] picks among (iOS
+         * `boards(networkID:rocketID:)`).
+         */
+        public fun boardsIn(devices: List<KnownDevice>, networkID: Int, rocketID: Int): List<KnownDevice> {
+            if (rocketID <= 0) return emptyList()
+            return devices.filter {
+                it.deviceType != BleDeviceType.BASE_STATION && it.networkID == networkID && it.rocketID == rocketID
+            }
+        }
+
         /** [rocket] over a list a screen has already collected. */
         public fun rocketIn(
             devices: List<KnownDevice>,
@@ -687,10 +699,7 @@ public class KnownDeviceStore(
             rocketID: Int,
             name: String? = null,
         ): KnownDevice? {
-            if (rocketID <= 0) return null
-            val matches = devices.filter {
-                it.deviceType != BleDeviceType.BASE_STATION && it.networkID == networkID && it.rocketID == rocketID
-            }
+            val matches = boardsIn(devices, networkID, rocketID)
             if (matches.size <= 1) return matches.firstOrNull()
             if (name.isNullOrEmpty()) return null
             return matches.filter { it.name == name }.singleOrNull()

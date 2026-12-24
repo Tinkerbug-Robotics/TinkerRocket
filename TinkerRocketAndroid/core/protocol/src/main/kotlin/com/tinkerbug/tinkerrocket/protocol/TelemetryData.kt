@@ -402,6 +402,16 @@ public data class TelemetryData(
     // fix trims like that on every frame. Only this one drives the trim
     // advisory ([TrimAdvisory]). iOS twin: `tier1_trimmed`.
     val tier1Trimmed: Boolean = false,
+    /**
+     * "fs" and "nsat" were in the frame.  The firmware sends both on every
+     * frame they fit in, so absent they did not fit: the flags then read
+     * clear and the count 0, and neither is the rocket's word.  Asked only of
+     * a frame marked "tr":1, where the pre-flight checklist judges a value by
+     * whether its own key came (PreflightChecklist.autoStatus): firmware from
+     * before "tr":2 marks every trim 1, with Tier 1 whole.
+     */
+    val flagsReceived: Boolean = false,
+    val numSatsReceived: Boolean = false,
 ) {
     /**
      * iOS `socDisplay` twin.  Clamped to 0..100 for display only — the stored
@@ -1050,6 +1060,7 @@ public data class TelemetryData(
             longitude = strictDouble(json, "lon"),
             // gdop: intentionally NOT decoded — absent from iOS CodingKeys.
             numSats = flexInt(json, "nsat") ?: 0,                       // #571
+            numSatsReceived = flexInt(json, "nsat") != null,
             gnssHAccM = flexInt(json, "hacc"),                          // #552
             gnssTrack = flexInt(json, "gt"),                            // absent stays null: the count alone
             state = strictString(json, "st") ?: "UNKNOWN",
@@ -1100,6 +1111,7 @@ public data class TelemetryData(
             bsLogSilenceRemainingS = flexLong(json, "slrm")?.let(::clampU16),  // #571
             imuOrientPacked = flexInt(json, "imo"),          // #293: tolerant, like fs/ps
             flightStatusBits = flexInt(json, "fs") ?: 0,     // #293: tolerant
+            flagsReceived = flexInt(json, "fs") != null,
             pyroStatusBits = flexInt(json, "ps") ?: 0,       // #293: tolerant
             sensorHealth = flexInt(json, "h") ?: 0,                     // #571
             gnssImuState = flexInt(json, "gi"),                         // absent stays null = NA

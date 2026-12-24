@@ -32,21 +32,22 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
         fleet.devices.removeAll { $0 === device }
     }
 
-    /// Every sheet that talks to a device, as the dashboard opens it.
+    /// Every sheet that talks to a device, as the dashboard opens it.  The
+    /// pre-flight checklist is not one: it is opened for a rocket, and finds
+    /// that rocket's link itself on every render (PreflightLinkTests).
     private let deviceSheets: [(name: String, open: (BLEDevice) -> DashboardSheet)] = [
         ("settings", DashboardSheet.settings),
         ("simulator", DashboardSheet.simulator),
         ("servoTest", DashboardSheet.servoTest),
         ("frequencyScan", DashboardSheet.frequencyScan),
-        ("preflight", DashboardSheet.preflight),
     ]
 
     private func device(of sheet: DashboardSheet) -> BLEDevice? {
         switch sheet {
         case .settings(let d), .simulator(let d), .servoTest(let d),
-             .frequencyScan(let d), .preflight(let d):
+             .frequencyScan(let d):
             return d
-        case .driftCast:
+        case .driftCast, .preflight:
             return nil
         }
     }
@@ -97,6 +98,27 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
         drop(opened, from: fleet)
         connect(rebuilt, to: fleet)
         let sheet = DashboardSheet.settings(opened)
+        XCTAssertEqual(sheet.live(in: fleet).id, sheet.id)
+    }
+
+    /// The checklist sheet is a rocket's, not a link's.  Its id follows the
+    /// rocket alone: the same for one rocket, different for another.  And
+    /// resolving it against the fleet after a link has connected and dropped
+    /// leaves it the same sheet on the same rocket.
+    func testThePreflightSheetNamesARocketNotALink() {
+        let rocket = UUID()
+        let sheet = DashboardSheet.preflight(rocket)
+        XCTAssertEqual(sheet.id, DashboardSheet.preflight(rocket).id)
+        XCTAssertNotEqual(sheet.id, DashboardSheet.preflight(UUID()).id)
+
+        let fleet = BLEFleet()
+        let opened = LinkedDevice(UUID())
+        connect(opened, to: fleet)
+        drop(opened, from: fleet)
+        guard case .preflight(let still) = sheet.live(in: fleet) else {
+            return XCTFail("The checklist must stay the checklist")
+        }
+        XCTAssertEqual(still, rocket)
         XCTAssertEqual(sheet.live(in: fleet).id, sheet.id)
     }
 

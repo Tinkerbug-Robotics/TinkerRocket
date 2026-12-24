@@ -13,7 +13,17 @@
 //  checks off by hand ("wadding installed", "motor retained").  AUTO steps
 //  are verified by the app from live telemetry / sync state and can never
 //  be hand-checked — the checklist only completes when the app has actually
-//  observed the condition (camera recording, logging active, …).
+//  observed the condition (camera recording, logging active, …).  A HEADING
+//  is neither: a line that groups the steps under it ("At the pad"), never
+//  ticked and never counted.
+//
+//  A RUN is one flight day's worth of ticks on one rocket, and it ends only
+//  when the operator resets it.  Hand ticks stay until then.  An auto step
+//  the app has seen good stays ticked too, with its time: a lost link or the
+//  end of the flight changes nothing.  Only the rocket itself reporting the
+//  step bad while it is still on the pad takes the tick off, and from liftoff
+//  the whole list stands as it stood (docs/plans/rockets-and-devices.md,
+//  "a checklist's run").
 //
 //  Storage schema is shared with the Android app (same JSON key names,
 //  Apple-epoch dates, uppercase UUID strings) so checklists could
@@ -39,14 +49,19 @@ enum PreflightItemKind: String, Codable, CaseIterable {
     case pyroArmed                    // pyro ARM FET on
     case pyroContinuity               // continuity on every enabled channel
 
-    var isAuto: Bool { self != .manual }
+    // Not a step: a line that groups the steps under it.  Never ticked,
+    // never counted.  An app from before headings reads it as a manual step.
+    case heading
+
+    var isAuto: Bool { self != .manual && self != .heading }
+    var isHeading: Bool { self == .heading }
 
     /// Default title when the step is added from the auto library.  The
     /// title stays user-editable — it's just a label; `kind` drives the
     /// verification.
     var defaultTitle: String {
         switch self {
-        case .manual:          return ""
+        case .manual, .heading: return ""
         case .connected:       return "Rocket powered on & connected"
         case .settingsSynced:  return "Rocket settings confirmed"
         case .gnssFix:         return "GNSS fix acquired"
@@ -60,7 +75,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
 
     var defaultDetail: String {
         switch self {
-        case .manual:          return ""
+        case .manual, .heading: return ""
         case .connected:       return "Verified from live telemetry."
         case .settingsSynced:  return "The rocket reported its settings and they match the app."
         case .gnssFix:         return "Position fix with enough satellites for a 3D solution."
@@ -86,6 +101,11 @@ struct PreflightItem: Codable, Equatable, Identifiable {
     /// A step seeded from the auto library.
     static func auto(_ kind: PreflightItemKind) -> PreflightItem {
         PreflightItem(title: kind.defaultTitle, detail: kind.defaultDetail, kind: kind)
+    }
+
+    /// A heading: a line that groups the steps under it.
+    static func heading(_ title: String) -> PreflightItem {
+        PreflightItem(title: title, kind: .heading)
     }
 
     // Decode-with-defaults (the RocketProfile rule): a missing key must
@@ -141,10 +161,21 @@ struct PreflightMaster: Codable, Equatable {
     }
 }
 
-/// A rocket's diff against the master, plus the checked state of the
-/// current run.  `checked` maps item id (uppercase UUID string — JSON
-/// dictionary keys must be strings) to when the operator checked it;
-/// only manual steps ever appear in it.
+/// A rocket's diff against the master, plus the state of the current run.
+/// `checked` maps item id (uppercase UUID string — JSON dictionary keys must
+/// be strings) to when the operator checked it; only manual steps ever
+/// appear in it.
+///
+/// The auto steps' side of the run, kept by `PreflightStore.record`:
+/// `verified` maps an auto step's id to when the app saw it good, `lapsed`
+/// maps one the rocket then reported bad on the pad to when it had last been
+/// good (a step is in at most one of the two), and `launchedAt` is when the
+/// app saw the rocket leave the pad.  From then the run is frozen.
+/// `notApplicable` maps an auto step the app saw not to apply (no camera, no
+/// pyro channel, a base station that cannot check it) to the reason, so the
+/// step still counts once the link is gone; a step is never in it and in
+/// `verified` or `lapsed`.  All five are cleared together, and only by
+/// `PreflightStore.resetRun`.
 ///
 /// `orderedIds` is this rocket's step order, set the first time the
 /// operator reorders its list.  Empty = the default order (master order,
@@ -164,12 +195,30 @@ struct PreflightRocketConfig: Codable, Equatable {
     var extraItems: [PreflightItem] = []
     var orderedIds: [UUID] = []
     var checked: [String: Date] = [:]
+    var verified: [String: Date] = [:]
+    var lapsed: [String: Date] = [:]
+    var notApplicable: [String: String] = [:]
+    var launchedAt: Date? = nil
     var updatedAt: Date = Date()
 
     // Explicit so lenientUUIDs can name the type in its signature — the
     // synthesized CodingKeys isn't referable from other members' signatures.
     enum CodingKeys: String, CodingKey {
-        case profileId, assignedIds, disabledMasterIds, extraItems, orderedIds, checked, updatedAt
+        case profileId, assignedIds, disabledMasterIds, extraItems, orderedIds, checked
+        case verified, lapsed, notApplicable, launchedAt, updatedAt
+    }
+
+    /// Whether the run holds anything a reset would clear: a tick, a step
+    /// recorded as not applying (it counts as done, so it has to be
+    /// clearable), or a liftoff.
+    var hasRunState: Bool {
+        !(checked.isEmpty && verified.isEmpty && lapsed.isEmpty && notApplicable.isEmpty)
+            || launchedAt != nil
+    }
+
+    /// The earliest tick of the run, hand-made or auto: when it began.
+    var runStartedAt: Date? {
+        (Array(checked.values) + Array(verified.values) + Array(lapsed.values)).min()
     }
 
     /// True while the pre-Step-Menu fields still hold a customization.
@@ -180,13 +229,19 @@ struct PreflightRocketConfig: Codable, Equatable {
 
     init(profileId: UUID, assignedIds: [UUID]? = nil, disabledMasterIds: [UUID] = [],
          extraItems: [PreflightItem] = [], orderedIds: [UUID] = [],
-         checked: [String: Date] = [:], updatedAt: Date = Date()) {
+         checked: [String: Date] = [:], verified: [String: Date] = [:],
+         lapsed: [String: Date] = [:], notApplicable: [String: String] = [:],
+         launchedAt: Date? = nil, updatedAt: Date = Date()) {
         self.profileId = profileId
         self.assignedIds = assignedIds
         self.disabledMasterIds = disabledMasterIds
         self.extraItems = extraItems
         self.orderedIds = orderedIds
         self.checked = checked
+        self.verified = verified
+        self.lapsed = lapsed
+        self.notApplicable = notApplicable
+        self.launchedAt = launchedAt
         self.updatedAt = updatedAt
     }
 
@@ -219,6 +274,12 @@ struct PreflightRocketConfig: Codable, Equatable {
         // takes a fallback instead of failing, so a bad value costs a step its
         // clock reading, never its tick.
         checked = Self.lenientChecked(c, .checked)
+        // The auto steps' record decodes the same way, and a file from before
+        // it has none: every key absent reads as nothing recorded.
+        verified = Self.lenientChecked(c, .verified)
+        lapsed = Self.lenientChecked(c, .lapsed)
+        notApplicable = Self.lenientReasons(c, .notApplicable)
+        launchedAt = lenientDate(c, .launchedAt)
         updatedAt = lenientDate(c, .updatedAt) ?? Date()
     }
 
@@ -241,8 +302,25 @@ struct PreflightRocketConfig: Codable, Equatable {
         return raw?.mapValues { $0.value ?? Date() } ?? [:]
     }
 
+    /// Step id to reason, where an entry that is not a string is skipped and a
+    /// wrong-typed value for the whole key yields [:] — never a throw.  The
+    /// next look at the rocket records a skipped one again.
+    private static func lenientReasons(_ c: KeyedDecodingContainer<CodingKeys>,
+                                       _ key: CodingKeys) -> [String: String] {
+        let raw = (try? c.decodeIfPresent([String: FailableString].self, forKey: key)) ?? nil
+        return raw?.compactMapValues(\.value) ?? [:]
+    }
+
     func isChecked(_ itemId: UUID) -> Bool {
         checked[itemId.uuidString] != nil
+    }
+
+    /// Forget one step's part of the run (it left the list, or the menu).
+    mutating func dropRunState(of itemId: UUID) {
+        checked.removeValue(forKey: itemId.uuidString)
+        verified.removeValue(forKey: itemId.uuidString)
+        lapsed.removeValue(forKey: itemId.uuidString)
+        notApplicable.removeValue(forKey: itemId.uuidString)
     }
 }
 
@@ -285,6 +363,15 @@ private func lenientDate<K: CodingKey>(_ c: KeyedDecodingContainer<K>,
     return raw?.value
 }
 
+/// Per-entry tolerant String decode: anything but a string decodes as nil.
+private struct FailableString: Decodable {
+    let value: String?
+    init(from decoder: Decoder) {
+        value = (try? decoder.singleValueContainer())
+            .flatMap { try? $0.decode(String.self) }
+    }
+}
+
 private struct FailableUUID: Decodable {
     let value: UUID?
     init(from decoder: Decoder) {
@@ -296,20 +383,85 @@ private struct FailableUUID: Decodable {
 
 // MARK: - Effective list + progress
 
-/// Status of one AUTO step, evaluated from live app state.
+/// What the app can see of one AUTO step right now, from live app state
+/// alone.  `PreflightAutoState` joins it with what the run has recorded.
 enum PreflightAutoStatus: Equatable {
     case satisfied
-    /// Condition not yet observed; the string says what's missing.
+    /// The rocket (or the settings sync with it) says the condition is not
+    /// met; the string says what's missing.
     case pending(String)
+    /// Nothing to judge by right now: no link, no telemetry yet, settings not
+    /// read.  The string says which.  Not evidence against the step.
+    case waiting(String)
     /// The step doesn't apply to this rocket (e.g. no camera configured).
     /// Counts as done — an inapplicable step must not block completion.
     case notApplicable(String)
+    /// This link can never check the step: a base station relays no settings
+    /// sync.  A tick or a lapse the run holds stands; with neither, the step
+    /// counts as done the way a not-applicable one does.
+    case cannotCheck(String)
 
-    /// Whether this status counts toward completion.
+    /// Whether this status alone counts toward completion.
     var countsAsDone: Bool {
-        if case .pending = self { return false }
-        return true
+        switch self {
+        case .satisfied, .notApplicable, .cannotCheck: return true
+        case .pending, .waiting:                       return false
+        }
     }
+}
+
+/// How one AUTO step stands in the current run: what the app sees now joined
+/// with what the run has recorded (`PreflightChecklist.autoState`).
+enum PreflightAutoState: Equatable {
+    /// Good right now; `since` is when the run first saw it good, once recorded.
+    case good(since: Date?)
+    /// Seen good at `since` and nothing has said otherwise: the tick stands
+    /// while the app cannot look (no link, flight over).  `note` says why not.
+    case held(since: Date, note: String?)
+    /// Seen good at `wasGood`, then the rocket reported it bad on the pad.
+    case lapsed(wasGood: Date, reason: String)
+    /// Not seen good in this run; the string says what's missing.
+    case pending(String)
+    case notApplicable(String)
+
+    var countsAsDone: Bool {
+        switch self {
+        case .good, .held, .notApplicable: return true
+        case .lapsed, .pending:            return false
+        }
+    }
+}
+
+/// What one look at the live rocket adds to a run's record
+/// (`PreflightChecklist.observe`, written by `PreflightStore.record`).
+struct PreflightObservation: Equatable {
+    /// Auto steps good now that the run does not hold as good.
+    var verified: [UUID] = []
+    /// Auto steps the run holds as good that the rocket now reports bad.
+    var lapsed: [UUID] = []
+    /// Auto steps that do not apply, with the reason, where the run does not
+    /// hold that yet.
+    var notApplicable: [UUID: String] = [:]
+    /// Auto steps the run holds as not applicable that apply after all: the
+    /// rocket reports one as not met, or a link that can check it waits on it.
+    var applicable: [UUID] = []
+    /// The rocket has left the pad: the run freezes.
+    var launched = false
+
+    var isEmpty: Bool {
+        verified.isEmpty && lapsed.isEmpty && notApplicable.isEmpty
+            && applicable.isEmpty && !launched
+    }
+}
+
+/// A rocket's checklist split at its headings, for the run screen.
+struct PreflightSection: Equatable, Identifiable {
+    /// nil for the steps above the first heading.
+    var heading: PreflightItem?
+    var steps: [PreflightItem]
+
+    var id: UUID { heading?.id ?? Self.leadingId }
+    private static let leadingId = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
 }
 
 /// Everything the auto evaluation can see.  Bundled so the pure functions
@@ -318,8 +470,8 @@ struct PreflightAutoContext {
     var isConnected: Bool = false
     var hasTelemetry: Bool = false
     /// Base-station relay link: some signals never ride LoRa (settings
-    /// sync is a direct-BLE flow), so the affected steps go N/A instead
-    /// of pending forever.
+    /// sync is a direct-BLE flow), so the affected steps read as ones this
+    /// link cannot check (`cannotCheck`) instead of pending forever.
     var isRelay: Bool = false
     var telemetry: TelemetryData = TelemetryData()
     var syncState: ActiveRocketSyncer.SyncState = .idle
@@ -389,24 +541,45 @@ enum PreflightChecklist {
         return listed + unlisted
     }
 
-    /// Live status of one auto step; nil for manual steps.
+    /// Live status of one auto step; nil for manual steps and headings.
+    ///
+    /// `.pending` is the rocket saying the condition is not met; `.waiting`
+    /// is the app having nothing to judge by.  The difference decides whether
+    /// a tick the run already holds comes off (`autoState`).
     static func autoStatus(_ kind: PreflightItemKind,
                            in ctx: PreflightAutoContext) -> PreflightAutoStatus? {
         guard kind.isAuto else { return nil }
 
         // Everything below reads telemetry — without a link there is
         // nothing to verify against.
-        guard ctx.isConnected else { return .pending("Not connected") }
+        guard ctx.isConnected else { return .waiting("Not connected") }
+
+        // Only a live frame is the rocket's word, and on one cut short only
+        // the values whose keys came (`flagsUnheard`).  Not one a base
+        // station replays from memory, nor its placeholder before any rocket
+        // is heard; not the out computer's frame while the flight computer is
+        // switched off, whose every flag is clear; not one cut so short that
+        // not even the state came; not one in a flight state that cannot say
+        // whether the flight is simulated (`simUnheard`), which is neither a
+        // pad to judge nor a liftoff.  Read as a report, each would tick
+        // steps the rocket never showed or take ticks off for a rocket that
+        // said nothing.  `noFrame` says why there is nothing to judge by.  A
+        // frame with no status is live (older firmware).
+        let noFrame = frameWait(ctx)
+        // What a clear flag or a zero means where its value has not come (a
+        // frame cut short without its key, `relayHalfHeard`): nothing yet.
+        let unheard = PreflightAutoStatus.waiting("Waiting for telemetry")
 
         switch kind {
-        case .manual:
+        case .manual, .heading:
             return nil
 
         case .connected:
-            return ctx.hasTelemetry ? .satisfied : .pending("Waiting for telemetry")
+            if let noFrame { return .waiting(noFrame) }
+            return .satisfied
 
         case .settingsSynced:
-            if ctx.isRelay { return .notApplicable("Needs a direct connection") }
+            if ctx.isRelay { return .cannotCheck(needsDirectLink) }
             // Read and adopted is not enough when the rocket will fly
             // something else: a guidance send can be lost after the adopt,
             // and the profile then shows a guidance the flight computer does
@@ -421,13 +594,14 @@ enum PreflightChecklist {
             // exactly what this step asks.  The changed groups are surfaced
             // as their own line, not as a blocked checklist item.
             case .synced, .adopted:   return .satisfied
-            case .noProfile: return .pending("No active rocket selected")
+            case .noProfile: return .waiting("No active rocket selected")
+            // A send the rocket did not take: the app and it disagree.
             case .failed(let reason): return .pending(reason)
-            default:         return .pending("Rocket settings not read yet")
+            default:         return .waiting("Rocket settings not read yet")
             }
 
         case .gnssFix:
-            guard ctx.hasTelemetry else { return .pending("Waiting for telemetry") }
+            if let noFrame { return .waiting(noFrame) }
             let t = ctx.telemetry
             // Same usability bar as the map's latched fix (LastValidRocketFix):
             // a real position and enough satellites for a 3D solution.
@@ -436,6 +610,7 @@ enum PreflightChecklist {
                t.num_sats >= LastValidRocketFix.minSatsForValidFix {
                 return .satisfied
             }
+            if relayHalfHeard(ctx) || positionUnheard(t) { return unheard }
             // With "gt" the line also says what the receiver tracks, so
             // "0 sats" before the first fix no longer reads as a dead antenna.
             return .pending("No fix (\(t.satsNoFixText))")
@@ -443,9 +618,10 @@ enum PreflightChecklist {
         case .loraRegion:
             // Heard through a base station: it is transmitting, so it has one.
             if ctx.isRelay {
-                return ctx.hasTelemetry ? .satisfied : .pending("Waiting for telemetry")
+                if let noFrame { return .waiting(noFrame) }
+                return .satisfied
             }
-            guard ctx.rocketConfigRead else { return .pending("Rocket settings not read yet") }
+            guard ctx.rocketConfigRead else { return .waiting("Rocket settings not read yet") }
             guard let r = ctx.loraRegion else { return .notApplicable("Rocket firmware reports no region") }
             return r != LoraRegion.none ? .satisfied : .pending(LoraRegionText.transmitterOff)
 
@@ -456,19 +632,29 @@ enum PreflightChecklist {
             if let p = ctx.profile, p.cameraType == 0 {
                 return .notApplicable("No camera on this rocket")
             }
-            guard ctx.hasTelemetry else { return .pending("Waiting for telemetry") }
-            return ctx.telemetry.camera_recording ? .satisfied : .pending("Not recording")
+            if let noFrame { return .waiting(noFrame) }
+            if ctx.telemetry.camera_recording { return .satisfied }
+            return flagsUnheard(ctx.telemetry) ? unheard : .pending("Not recording")
 
         case .loggingActive:
-            guard ctx.hasTelemetry else { return .pending("Waiting for telemetry") }
-            return ctx.telemetry.logging_active ? .satisfied : .pending("Not logging")
+            if let noFrame { return .waiting(noFrame) }
+            if ctx.telemetry.logging_active { return .satisfied }
+            if relayHalfHeard(ctx) || flagsUnheard(ctx.telemetry) { return unheard }
+            return .pending("Not logging")
 
         case .pyroArmed:
             guard let p = ctx.profile, !enabledPyroChannels(p).isEmpty else {
                 return .notApplicable("No pyro channels enabled")
             }
-            guard ctx.hasTelemetry else { return .pending("Waiting for telemetry") }
-            return ctx.telemetry.pyro_armed ? .satisfied : .pending("Not armed")
+            // The armed bit does not ride LoRa: through a base station it
+            // reads clear whatever the rocket is doing.
+            if ctx.isRelay { return .cannotCheck(needsDirectLink) }
+            if let noFrame { return .waiting(noFrame) }
+            if ctx.telemetry.pyro_armed { return .satisfied }
+            // "ps" is left out of a frame when every bit is clear, so on one
+            // cut short a zero may be a key that did not fit.
+            if ctx.telemetry.tier1_trimmed, ctx.telemetry.pyro_status_bits == 0 { return unheard }
+            return .pending("Not armed")
 
         case .pyroContinuity:
             guard let p = ctx.profile else {
@@ -478,27 +664,317 @@ enum PreflightChecklist {
             guard !channels.isEmpty else {
                 return .notApplicable("No pyro channels enabled")
             }
-            guard ctx.hasTelemetry else { return .pending("Waiting for telemetry") }
-            let open = channels.filter { !ctx.telemetry.pyroCont(channel: $0) }
-            if open.isEmpty { return .satisfied }
-            return .pending("Ch \(open.map(String.init).joined(separator: ", ")) open")
+            if let noFrame { return .waiting(noFrame) }
+            // Through a base station continuity rides the health word, which
+            // has not come yet: not heard is not "not tested".
+            if relayHalfHeard(ctx) { return unheard }
+            // The same reading as the pyro cards, on either link, and a
+            // channel nobody has tested is not an open one.  Only a measured
+            // open is the rocket saying the step is not met, and it is read
+            // from set bits alone, so a frame cut short cannot invent one.
+            let read = channels.map {
+                ($0, ctx.telemetry.pyroContinuity(channel: $0, viaRelay: ctx.isRelay))
+            }
+            let open = read.filter { $0.1 == .open }.map(\.0)
+            if !open.isEmpty {
+                return .pending("Ch \(open.map(String.init).joined(separator: ", ")) open")
+            }
+            let untested = read.filter { $0.1 != .present }.map(\.0)
+            if untested.isEmpty { return .satisfied }
+            return .waiting("Ch \(untested.map(String.init).joined(separator: ", ")) not tested")
         }
     }
 
-    /// Rollup: manual steps count when checked, auto steps when satisfied
-    /// or N/A.  An empty list is never "complete" — no checklist, no badge.
+    // MARK: - A run: what the app has seen, held until the operator resets
+
+    /// Whether the live frame says the rocket has left the pad: the same rule
+    /// as `BLEFleet.noteFlightProgress` (a simulated flight does not count,
+    /// nor does a frame the base station is replaying from memory).  Nor one
+    /// that cannot say whether the flight is simulated (`simUnheard`).
+    static func showsFlight(_ ctx: PreflightAutoContext) -> Bool {
+        guard ctx.isConnected, ctx.hasTelemetry else { return false }
+        let t = ctx.telemetry
+        guard t.data_status == .live, !t.sim_active, !simUnheard(ctx) else { return false }
+        return inFlightState(t)
+    }
+
+    /// The frame's state or launch flag says the rocket has left the pad.
+    private static func inFlightState(_ t: TelemetryData) -> Bool {
+        t.state == "INFLIGHT" || t.state == "LANDED" || t.launch_flag
+    }
+
+    /// A frame cut short to fit the link ("tr":1) says nothing about a key
+    /// that did not fit: its flags read clear and its counts zero.  So on
+    /// such a frame a value is judged only when its own key came.  The frame
+    /// as a whole still counts: firmware from before "tr":2 (2026-12-17)
+    /// marks every trim 1, and a base station running it relays a rocket
+    /// with a fix that way on every frame, with all of these keys in it.
+    private static func flagsUnheard(_ t: TelemetryData) -> Bool {
+        t.tier1_trimmed && !t.flags_received
+    }
+
+    /// The satellite count alone says "no fix" when it came and is too low:
+    /// a base station sends no position at all then.  With enough satellites
+    /// a missing position is one that did not fit.
+    private static func positionUnheard(_ t: TelemetryData) -> Bool {
+        guard t.tier1_trimmed else { return false }
+        guard t.num_sats_received else { return true }
+        if t.num_sats < LastValidRocketFix.minSatsForValidFix { return false }
+        return t.latitude == nil || t.longitude == nil
+    }
+
+    /// "Simulated" is one of the flags, and one of the values a base station
+    /// has not heard yet (`relayHalfHeard`).  Without it a flight state is
+    /// not known to be a real flight.
+    private static func simUnheard(_ ctx: PreflightAutoContext) -> Bool {
+        flagsUnheard(ctx.telemetry) || relayHalfHeard(ctx)
+    }
+
+    /// A base station hears a rocket in two kinds of LoRa frame.  The state,
+    /// the launch flag and the camera ride both; logging, the satellite
+    /// count, "simulated" and the health word ride only the fuller one, and
+    /// until the first of those arrives the base station sends zeros for
+    /// them (up to a minute or more on the pad where airtime is limited).
+    /// A health word of zero is that window: a rocket with any working
+    /// sensor never sends one.  A zero or a clear flag in it is not the
+    /// rocket's word; a set flag is.
+    static func relayHalfHeard(_ ctx: PreflightAutoContext) -> Bool {
+        ctx.isRelay && ctx.telemetry.sensor_health == 0
+    }
+
+    /// A step this link never carries (`cannotCheck`).
+    static let needsDirectLink = "Can't be checked over a base station"
+    static let notGoodAtLiftoff = "Not good at liftoff"
+    /// A step that came off, on a look that cannot say what is wrong now.
+    static let notGoodWhenLastSeen = "Not good when last seen"
+
+    /// Why a base station that hears this rocket's number is not read for
+    /// its auto steps (`BLEFleet.checklistPause`).
+    static func pausedSharedNumber(rocketID: Int) -> String {
+        "Auto steps are paused over the base station: two rockets may be using rocket ID "
+            + "\(rocketID). Connect to this rocket directly, or give one a different ID in My Devices."
+    }
+    /// Two boards in My Devices are on the number and the name the base
+    /// station relays picks neither (both have one name, or neither has it).
+    static func pausedTwoBoards(rocketID: Int) -> String {
+        "The base station can\u{2019}t tell which of your boards on rocket ID \(rocketID) this is, "
+            + "so no checklist is read. Connect to the rocket directly, or give one a different "
+            + "ID or name in My Devices."
+    }
+    /// For the dashboard's slot under a base station following a shared
+    /// number that two or more boards in My Devices are on: there is no one
+    /// rocket to show a line for.  It speaks of the missing line, not of
+    /// auto steps: the lists may have none, or be flown already.
+    static func sharedNumberNoLine(rocketID: Int) -> String {
+        "Two rockets may be using rocket ID \(rocketID), so the base station can\u{2019}t tell "
+            + "which of your boards this is. Open the checklist from the rocket\u{2019}s page, "
+            + "or give one a different ID in My Devices."
+    }
+    /// Two or more boards in My Devices are on the number and the base
+    /// station has relayed no name for it yet on this connection.
+    static func nameNotHeard(rocketID: Int) -> String {
+        "The base station hasn\u{2019}t said yet which of your boards on rocket ID \(rocketID) "
+            + "this is, so no checklist is read. Connect to the rocket directly to read it now."
+    }
+    static let notSeenBeforeLiftoff = "Not seen good before liftoff"
+    static let stillReportsLastFlight = "The rocket still reports its last flight"
+
+    /// How one auto step stands in the run; nil for manual steps and headings.
+    ///
+    /// On the pad a step is live, and a tick the run holds stays unless the
+    /// rocket itself says otherwise: no link, or nothing read yet, is not
+    /// evidence against it.  From liftoff the list stands as recorded, so a
+    /// camera that stops at landing, or a link lost on the walk out, takes
+    /// nothing off.
+    static func autoState(_ item: PreflightItem,
+                          in ctx: PreflightAutoContext,
+                          config: PreflightRocketConfig?) -> PreflightAutoState? {
+        guard let live = autoStatus(item.kind, in: ctx) else { return nil }
+        let key = item.id.uuidString
+        let goodSince = config?.verified[key]
+        let wasGood = config?.lapsed[key]
+        let doesNotApply = config?.notApplicable[key]
+
+        let frozen = config?.launchedAt != nil
+        if frozen || showsFlight(ctx) {
+            if let goodSince { return .held(since: goodSince, note: nil) }
+            if let wasGood { return .lapsed(wasGood: wasGood, reason: notGoodAtLiftoff) }
+            if let doesNotApply { return .notApplicable(doesNotApply) }
+            // A frozen run reads its record alone, so a row cannot change
+            // with the link.  One reset with the rocket still on the ground
+            // from its flight is new: what does not apply still does not, and
+            // the rest waits, since that rocket has nothing to say about a pad.
+            guard !frozen else { return .pending(notSeenBeforeLiftoff) }
+            switch live {
+            case .notApplicable(let why), .cannotCheck(let why): return .notApplicable(why)
+            default: return .pending(stillReportsLastFlight)
+            }
+        }
+
+        switch live {
+        case .satisfied:
+            return .good(since: goodSince)
+        case .notApplicable(let why):
+            // The rocket's own setup says the step does not apply.  That
+            // beats a lapse: a camera taken off the rocket after it stopped
+            // recording no longer blocks the list (`observe` drops the lapse).
+            if let goodSince { return .held(since: goodSince, note: why) }
+            return .notApplicable(why)
+        case .cannotCheck(let why):
+            // Verified over the direct link, now heard through a base station
+            // that cannot check it: the tick stands, and so does a lapse.
+            if let goodSince { return .held(since: goodSince, note: why) }
+            if let wasGood { return .lapsed(wasGood: wasGood, reason: notGoodWhenLastSeen) }
+            return .notApplicable(why)
+        case .waiting(let why):
+            if let goodSince { return .held(since: goodSince, note: why) }
+            if let wasGood { return .lapsed(wasGood: wasGood, reason: notGoodWhenLastSeen) }
+            // Seen not to apply the last time it could be judged: it still
+            // counts, unless this wait itself says it applies now.
+            if let doesNotApply, !waitingMeansItApplies(item.kind, ctx) {
+                return .notApplicable(doesNotApply)
+            }
+            return .pending(why)
+        case .pending(let why):
+            // `goodSince` here is the frame before `record` moves it to lapsed.
+            if let was = goodSince ?? wasGood { return .lapsed(wasGood: was, reason: why) }
+            return .pending(why)
+        }
+    }
+
+    /// Why the frame in hand is not the rocket's word about a pad, or nil
+    /// when it is (`autoStatus` says which frames are not).
+    private static func frameWait(_ ctx: PreflightAutoContext) -> String? {
+        guard ctx.hasTelemetry else { return "Waiting for telemetry" }
+        let t = ctx.telemetry
+        if !ctx.isRelay, t.state == "OFF" { return "Rocket power is off" }
+        if t.data_status != .live { return "Waiting for telemetry" }
+        if t.tier1_trimmed, !t.state_received { return "Waiting for telemetry" }
+        if inFlightState(t), simUnheard(ctx) { return "Waiting for telemetry" }
+        return nil
+    }
+
+    /// Whether this look may put a tick into the run: only with a live frame
+    /// in hand that is the rocket's word about a pad, or that says its power
+    /// is off.  The steps read from the frame wait without one anyway.
+    /// "Rocket settings confirmed" and, on a direct link, "LoRa region set"
+    /// are read from the settings exchange, which answers before the first
+    /// frame and whatever state the rocket is in.  Written down then, a run
+    /// reset beside a landed rocket would hold a tick by the time its LANDED
+    /// frame came, and that frame would freeze the new run.  They show
+    /// their live answer meanwhile and are written down with the next such
+    /// frame, so every tick the run holds was put there with the rocket
+    /// known not to be flying.
+    ///
+    /// Taking a tick off needs no such frame.  It can only happen to a tick
+    /// the run already holds, so it adds no sighting of the pad, and a
+    /// failed settings send that waited for a frame was lost if the link
+    /// dropped first: the row went back to "Verified".
+    ///
+    /// Putting one back does need the frame, like any tick.  A step that was
+    /// off at liftoff reads good again on the reconnect beside the landed
+    /// rocket (the settings exchange answers first), and put back then, the
+    /// LANDED frame that follows would freeze the list with it "Verified".
+    /// So a send put right while no frame is in hand shows good at once and
+    /// is written with the next pad frame; if the link drops first the row
+    /// reads "Not good when last seen" until the rocket is read again.
+    private static func mayRecord(_ ctx: PreflightAutoContext) -> Bool {
+        guard ctx.hasTelemetry, ctx.telemetry.data_status == .live else { return false }
+        if !ctx.isRelay, ctx.telemetry.state == "OFF" { return true }
+        return frameWait(ctx) == nil
+    }
+
+    /// Whether a `.waiting` status says the step applies and this link can
+    /// check it.  With a link up it does: `autoStatus` answers "does not
+    /// apply" and "this link cannot check it" before any wait.  So a record
+    /// that the step did not apply is out of date (a pyro channel enabled
+    /// since, a direct link where there was a base station), and `observe`
+    /// drops it.  The LoRa region is the exception: its wait comes first,
+    /// while the rocket's settings are still being read.
+    private static func waitingMeansItApplies(_ kind: PreflightItemKind,
+                                              _ ctx: PreflightAutoContext) -> Bool {
+        ctx.isConnected && kind != .loraRegion
+    }
+
+    /// What this look at the live rocket adds to the run's record: auto steps
+    /// newly good, ones held good that the rocket now reports bad, ones that
+    /// do not apply, and liftoff.  Empty once the run is frozen, and most of
+    /// the time before.
+    static func observe(items: [PreflightItem],
+                        config: PreflightRocketConfig?,
+                        ctx: PreflightAutoContext) -> PreflightObservation {
+        var seen = PreflightObservation()
+        guard config?.launchedAt == nil else { return seen }
+        if showsFlight(ctx) {
+            // Only a run that saw this rocket on the pad has a liftoff to
+            // record.  One reset while the rocket still says LANDED has none,
+            // and freezing it would lock the next flight's list.  A tick, or
+            // one that came off, is such a sighting (`mayRecord`).  A step
+            // that does not apply is not: it is known from the rocket's
+            // settings alone.
+            seen.launched = !(config?.verified.isEmpty ?? true) || !(config?.lapsed.isEmpty ?? true)
+            return seen
+        }
+        let recording = mayRecord(ctx)
+        for item in items {
+            guard let live = autoStatus(item.kind, in: ctx) else { continue }
+            let key = item.id.uuidString
+            let held = config?.verified[key] != nil
+            let hasLapsed = config?.lapsed[key] != nil
+            let doesNotApply = config?.notApplicable[key]
+            switch live {
+            case .satisfied:
+                if !held, recording { seen.verified.append(item.id) }
+            case .pending:
+                if held { seen.lapsed.append(item.id) }
+                else if doesNotApply != nil { seen.applicable.append(item.id) }
+            case .notApplicable(let why):
+                if !held, doesNotApply != why { seen.notApplicable[item.id] = why }
+            case .cannotCheck(let why):
+                if !held, !hasLapsed, doesNotApply != why { seen.notApplicable[item.id] = why }
+            case .waiting:
+                if doesNotApply != nil, waitingMeansItApplies(item.kind, ctx) {
+                    seen.applicable.append(item.id)
+                }
+            }
+        }
+        return seen
+    }
+
+    /// The checklist split at its headings, in run order.  Steps above the
+    /// first heading come first, under no heading.
+    static func sections(_ items: [PreflightItem]) -> [PreflightSection] {
+        var out: [PreflightSection] = []
+        var current = PreflightSection(heading: nil, steps: [])
+        for item in items {
+            if item.kind.isHeading {
+                if current.heading != nil || !current.steps.isEmpty { out.append(current) }
+                current = PreflightSection(heading: item, steps: [])
+            } else {
+                current.steps.append(item)
+            }
+        }
+        if current.heading != nil || !current.steps.isEmpty { out.append(current) }
+        return out
+    }
+
+    /// Rollup: manual steps count when checked, auto steps when good, held
+    /// or N/A (`autoState`).  Headings are not steps.  An empty list is never
+    /// "complete" — no checklist, no badge.
     static func progress(items: [PreflightItem],
                          config: PreflightRocketConfig?,
                          ctx: PreflightAutoContext) -> PreflightProgress {
         var done = 0
-        for item in items {
-            if let status = autoStatus(item.kind, in: ctx) {
-                if status.countsAsDone { done += 1 }
+        var total = 0
+        for item in items where !item.kind.isHeading {
+            total += 1
+            if let state = autoState(item, in: ctx, config: config) {
+                if state.countsAsDone { done += 1 }
             } else if config?.isChecked(item.id) == true {
                 done += 1
             }
         }
-        return PreflightProgress(done: done, total: items.count)
+        return PreflightProgress(done: done, total: total)
     }
 
     /// Pyro channels (1–4) enabled in the profile — the set continuity and

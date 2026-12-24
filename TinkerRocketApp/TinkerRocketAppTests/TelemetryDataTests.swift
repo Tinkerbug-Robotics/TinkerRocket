@@ -775,6 +775,57 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertTrue(future.tier1_trimmed)
     }
 
+    /// On a frame marked "tr":1 the pre-flight checklist judges the flags and
+    /// the satellite count only when their own keys came, so the decoder says
+    /// whether "fs" and "nsat" were in the frame.  A zero that was sent is
+    /// not a key that did not fit.
+    func testTheFlagsAndSatelliteKeysAreMarkedWhenTheyCome() throws {
+        func decode(_ json: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: json.data(using: .utf8)!)
+        }
+        let sent = try decode(#"{"st":"READY","fs":0,"nsat":0,"tr":1}"#)
+        XCTAssertTrue(sent.flags_received)
+        XCTAssertTrue(sent.num_sats_received)
+        XCTAssertEqual(sent.flight_status_bits, 0)
+        XCTAssertEqual(sent.num_sats, 0)
+
+        // Neither fit: the same zeros, and neither is marked.
+        let cut = try decode(#"{"st":"READY","tr":1}"#)
+        XCTAssertFalse(cut.flags_received)
+        XCTAssertFalse(cut.num_sats_received)
+        XCTAssertEqual(cut.flight_status_bits, 0)
+        XCTAssertEqual(cut.num_sats, 0)
+
+        // Each key marks its own value only.
+        let flagsOnly = try decode(#"{"st":"READY","fs":64,"tr":1}"#)
+        XCTAssertTrue(flagsOnly.flags_received)
+        XCTAssertFalse(flagsOnly.num_sats_received)
+        let satsOnly = try decode(#"{"st":"READY","nsat":9,"tr":1}"#)
+        XCTAssertFalse(satsOnly.flags_received)
+        XCTAssertTrue(satsOnly.num_sats_received)
+
+        // Sent as a float or a string (#571), the key still came.
+        let drift = try decode(#"{"st":"READY","fs":"64","nsat":9.0}"#)
+        XCTAssertTrue(drift.flags_received)
+        XCTAssertTrue(drift.num_sats_received)
+        XCTAssertTrue(drift.logging_active)
+        XCTAssertEqual(drift.num_sats, 9)
+    }
+
+    /// #95: only the base station's periodic re-push and a rocket that is not
+    /// live send "ds".  A frame without the key is live, as every frame from
+    /// older firmware is.
+    func testAFrameWithNoStatusKeyDecodesAsLive() throws {
+        func decode(_ json: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: json.data(using: .utf8)!)
+        }
+        XCTAssertEqual(try decode(#"{"st":"READY","fs":64}"#).data_status, .live)
+        XCTAssertEqual(try decode(#"{"st":"READY","fs":64,"ds":0}"#).data_status, .live)
+        // The key, when it comes, is read.
+        XCTAssertEqual(try decode(#"{"st":"READY","fs":64,"ds":1}"#).data_status, .stale)
+        XCTAssertEqual(try decode(#"{"st":"READY","fs":64,"ds":2}"#).data_status, .syncing)
+    }
+
     // MARK: - Relayed IMU orientation (#390: "imo" = (mode << 5) | code)
 
     private func decodeIMO(_ imo: Int?) throws -> TelemetryData {
