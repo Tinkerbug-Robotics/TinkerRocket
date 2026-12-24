@@ -63,7 +63,6 @@ import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
-import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.LoraTxSlots
@@ -81,6 +80,7 @@ import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.FlightComputerNotice
 import com.tinkerbug.tinkerrocket.session.SettingsAccess
+import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.settingsAccess
 import com.tinkerbug.tinkerrocket.session.pyroPathBlockFlow
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
@@ -971,9 +971,12 @@ private fun SettingsBody(
                         onSetServoAtSlot = { v -> edit(ConfigGroup.FIN_LAYOUT) { it.copy(finServoAtSlot = v) } },
                         onSetReverse = { v -> edit(ConfigGroup.FIN_LAYOUT) { it.copy(finReverse = v) } },
                         onSetRollReverse = { v -> edit(ConfigGroup.FIN_LAYOUT) { it.copy(finRollReverse = v) } },
-                        onJogAngles = { angles -> session?.sendCommandFrame(Commands.servoTestAngles(angles)) },
-                        onJogStop = { session?.sendBareCommand(BleCommandId.SERVO_TEST_STOP) },
+                        onJogAngles = { angles -> session?.sendServoTest(angles) },
+                        onJogStop = { session?.sendServoTestStop() },
                     )
+                    // The jog is a servo test.
+                    val refusal = session?.startRefusal?.collectAsState()?.value
+                    StartRefusedCaption(refusal?.takeIf { it.test == StartRefusal.Test.SERVO_TEST })
                 }
 
                 // ── Roll profile (cmd 26; Clear = cmd 27, matching iOS) ──────

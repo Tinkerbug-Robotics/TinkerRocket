@@ -337,6 +337,14 @@ public class DeviceSession(
     private val _contTestRefusal = MutableStateFlow<PyroTestRefusal?>(null)
     public val contTestRefusal: StateFlow<PyroTestRefusal?> = _contTestRefusal.asStateFlow()
 
+    /**
+     * The simulation, ground test or servo test the rocket did not start
+     * (0xD6), for as long as the screens say so: until the user closes it or
+     * asks for another test (iOS `startRefusal`).
+     */
+    private val _startRefusal = MutableStateFlow<StartRefusal?>(null)
+    public val startRefusal: StateFlow<StartRefusal?> = _startRefusal.asStateFlow()
+
     // ── Files / downloads ────────────────────────────────────────────────
 
     private val _files = MutableStateFlow<List<FileInfo>>(emptyList())
@@ -776,6 +784,7 @@ public class DeviceSession(
         // #1084: this app can no longer stop a running ground test, so it must
         // not keep offering to. iOS drops the flag with the BLEDevice.
         _groundTestActive.value = false
+        _startRefusal.value = null
         clearPoweringOnNow()
         _rocketConfig.value = null
         // iOS equivalent is implicit: BLEDevice is recreated per connection,
@@ -1196,6 +1205,7 @@ public class DeviceSession(
             is FileOpsMessage.RocketStorage -> _rocketStorage.value = msg.stats
             is FileOpsMessage.BsStorage -> _bsStorage.value = msg.stats
             is FileOpsMessage.PyroRefusal -> foldPyroRefusal(msg.cmd, msg.channel, msg.reason)
+            is FileOpsMessage.StartRefused -> foldStartRefusal(msg.cmd, msg.reason)
             is FileOpsMessage.Ota -> _otaStatus.value = msg.status
             is FileOpsMessage.FileList -> {
                 _files.value = msg.page.files
@@ -2299,10 +2309,13 @@ public class DeviceSession(
     }
 
     public fun markSimLaunched() {
-        sessionScope.launch {
-            _simLaunched.value = true
-            simSawNonReady = false
-        }
+        sessionScope.launch { markSimLaunchedNow() }
+    }
+
+    private fun markSimLaunchedNow() {
+        _simLaunched.value = true
+        simSawNonReady = false
+        clearStartRefusal()
     }
 
     /**
@@ -2325,8 +2338,7 @@ public class DeviceSession(
             fun wrap(frame: ByteArray) = if (relay) Commands.relayToRocket(focus!!, frame) else frame
             writeCommand(wrap(configFrame))
             delay(gapMs)
-            _simLaunched.value = true
-            simSawNonReady = false
+            markSimLaunchedNow()
             writeCommand(wrap(Commands.bare(BleCommandId.SIM_START)))
         }
 
@@ -2363,7 +2375,35 @@ public class DeviceSession(
                 if (active) BleCommandId.GROUND_TEST_START else BleCommandId.GROUND_TEST_STOP,
             ))
             _groundTestActive.value = active
+            if (active) clearStartRefusal()
         }
+    }
+
+    /** The servo test's [angles] (cmd 24). */
+    public fun sendServoTest(angles: List<Double>) {
+        sendCommandFrame(Commands.servoTestAngles(angles))
+        clearStartRefusal()
+    }
+
+    public fun sendServoTestStop() {
+        sendBareCommand(BleCommandId.SERVO_TEST_STOP)
+        if (_startRefusal.value?.test == StartRefusal.Test.SERVO_TEST) clearStartRefusal()
+    }
+
+    public fun clearStartRefusal() {
+        _startRefusal.value = null
+    }
+
+    private fun foldStartRefusal(cmd: Int, reason: Int) {
+        val test = StartRefusal.Test.entries.firstOrNull { it.cmd == cmd } ?: return
+        // Its banner went up with the tap, and nothing is running.  A simulation
+        // from before that is still flying keeps SIM MODE up by its telemetry.
+        when (test) {
+            StartRefusal.Test.SIMULATION -> clearSimBannerNow()
+            StartRefusal.Test.GROUND_TEST -> _groundTestActive.value = false
+            StartRefusal.Test.SERVO_TEST -> Unit
+        }
+        _startRefusal.value = StartRefusal(test, reason)
     }
 
     public fun clearSimBanner() {
@@ -2722,6 +2762,28 @@ public fun pyroFireRefusalText(reason: Int): String = when (reason) {
     // Not "Rocket": the base station, or this app, refuses one the same way.
     PYRO_REFUSED_TOO_OLD -> "Fire refused — the command waited too long"
     else -> "Rocket refused the fire — reason $reason"
+}
+
+/**
+ * A test the rocket was asked for and did not start (0xD6): the command waited
+ * too long, e.g. while the out computer was sending a file.  Run then, it
+ * would move the fins, or begin a simulated flight, minutes after the tap.
+ * [reason] is from the list of [PyroTestRefusal]; the rocket sends only
+ * [PYRO_REFUSED_TOO_OLD] so far, and one this build has no text for is given as
+ * its number.  iOS twin: `StartRefusal`; the same texts.
+ */
+public data class StartRefusal(val test: Test, val reason: Int) {
+
+    /** By the BLE [cmd] that starts it.  A simulation's config (5) counts as its start. */
+    public enum class Test(public val cmd: Int, internal val label: String) {
+        SIMULATION(BleCommandId.SIM_START, "Simulation"),
+        GROUND_TEST(BleCommandId.GROUND_TEST_START, "Ground test"),
+        SERVO_TEST(BleCommandId.SERVO_TEST, "Servo test"),
+    }
+
+    public val text: String
+        get() = "${test.label} not started — " +
+            if (reason == PYRO_REFUSED_TOO_OLD) "the command waited too long" else "reason $reason"
 }
 
 /** One rocket seen via this base-station link's LoRa relay (iOS RemoteRocket). */

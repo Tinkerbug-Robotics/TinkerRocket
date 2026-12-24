@@ -405,6 +405,14 @@ class FileOpsDispatchGoldenTest {
     }
 
     @Test
+    fun `a test that was not started parses and a cut frame drops`() {
+        // [0xD6][the command that starts it][reason] — OC sendStartRefusal.
+        val msg = FileOpsDispatch.parse(byteArrayOf(0xD6.toByte(), 15, 4))
+        assertEquals(FileOpsMessage.StartRefused(cmd = 15, reason = 4), msg)
+        assertNull(FileOpsDispatch.parse(byteArrayOf(0xD6.toByte(), 15)))
+    }
+
+    @Test
     fun `magcal golden frame also dispatches through the demux`() {
         // The MagCalStatusTest suite covers decode() in depth; this pins the
         // demux path (discriminator stripped, ≥23 gate) end-to-end.

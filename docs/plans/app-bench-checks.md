@@ -17,7 +17,7 @@ The first ten came from #1211, the firmware bench-validation backlog, closed on 
 
 One that came later, with its own steps:
 
-- [ ] **A pyro test never runs late**: refused by the rocket after a file download, and FIRE grey in the app during one. The same run checks that a servo test, a ground test and a simulation are refused then, too. No live charge. [`pyro_test_never_late.txt`](../../tests/bench/pyro_test_never_late.txt).
+- [ ] **A pyro test never runs late**: refused by the rocket after a file download, and FIRE grey in the app during one. The same run checks that a servo test, a ground test and a simulation are refused then, too, and that the app says so. No live charge. [`pyro_test_never_late.txt`](../../tests/bench/pyro_test_never_late.txt).
 
 ## Three rockets, one base station, on Android (#1676)
 
