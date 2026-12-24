@@ -113,8 +113,10 @@ are held to 12 rows, the L1 band's first and the L5 band's where those leave roo
 S3 is estimated to take about twice the P4's time over a row
 (`ReceiverProfileApply.h` `applyBeetlePx100FlightProfile`). That profile also has a
 rule the V9's and V10 board's PX1105R image does not: the L1 band's Dopplers alone decide
-whether an epoch's are averaged in pairs. On all three, an L5-band cell the receiver flags as
-slipped gives no Doppler and no code that epoch (`applyPx1105rFlightProfile`).
+whether an epoch's are averaged in pairs. It also corrects each Doppler for the troposphere's
+delay shrinking as the rocket climbs. The gnss-sdr-dev image does this too; the V9's and V10
+board's PX1105R image does not. On the Beetle V3, the V9 and the V10 with this receiver, an
+L5-band cell the receiver flags as slipped gives no Doppler and no code that epoch (`applyPx1105rFlightProfile`).
 
 The IMU task reads the chip's FIFO where the board header turns that on
 (`ISM6_FIFO_CAPTURE`: the Tinker-Beetle and V9/V10; #1485), a burst at a time on the FIFO-threshold

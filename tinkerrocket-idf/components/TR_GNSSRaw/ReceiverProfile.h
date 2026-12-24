@@ -220,7 +220,8 @@ struct GnssReceiverProfile
     // The troposphere's rate off each Doppler as the receiver climbs
     // (RawMeasBuilder::Config::tropo_rate): the delay thins upward, and a
     // climb puts that rate in every measured range rate. Off in every profile:
-    // the V10's gnss-sdr-dev image turns it on (applySdrFlightProfile), a bench
+    // the V10's gnss-sdr-dev image (applySdrFlightProfile) and the
+    // Tinker-Beetle V3's (applyBeetlePx100FlightProfile) turn it on, a bench
     // image off again (TR_BENCH_RAW_TROPO_RATE=0).
     bool   rr_tropo_rate = false;
     double epoch_slice_us = 2500.0;       // the navigation filter works an epoch at most this long a 10 ms step

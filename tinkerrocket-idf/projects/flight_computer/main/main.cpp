@@ -5853,8 +5853,8 @@ static void startRawShadow()
     // overrides below
     RAW_NAV_WHEN(RAW_IS_PX)
 #if defined(TR_BOARD_M2) && TR_BOARD_M2
-    // the Tinker-Beetle V3's: the same with an epoch's rows held to what its
-    // ESP32-S3 has time for, the L1 band's first
+    // the Tinker-Beetle V3's: the same, its epochs' rows held to what its
+    // ESP32-S3 has time for, and two Doppler rules more (ReceiverProfileApply.h)
     gnss_raw::applyBeetlePx100FlightProfile(rx);
 #else
     gnss_raw::applyPx1105rFlightProfile(rx);
@@ -5970,7 +5970,7 @@ static void startRawShadow()
 #ifdef TR_BENCH_RAW_TROPO_RATE
     // bench: the troposphere's rate off each Doppler as the receiver climbs
     // (RawMeasBuilder.h tropo_rate): on (1, the gnss-sdr-dev flight
-    // profile's) or off (0, the image before it)
+    // profile's and the Tinker-Beetle V3's) or off (0, those images before it)
     static_assert(TR_BENCH_RAW_TROPO_RATE == 0 || TR_BENCH_RAW_TROPO_RATE == 1, "TR_BENCH_RAW_TROPO_RATE is 0 or 1");
     rx.rr_tropo_rate = (TR_BENCH_RAW_TROPO_RATE) != 0;
     ESP_LOGW(TAG, "[RAWGNSS] BENCH: the troposphere's rate off the Doppler %s (TR_BENCH_RAW_TROPO_RATE)",

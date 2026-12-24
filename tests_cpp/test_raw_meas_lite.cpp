@@ -883,7 +883,7 @@ TEST(RawMeasLite, TheCapHoldsAPickWaitingForItsSolve)
 }
 
 // ---- The troposphere's rate off each Doppler (Config::tropo_rate; the
-// gnss-sdr-dev flight profile's rr_tropo_rate) ----
+// gnss-sdr-dev and Tinker-Beetle V3 flight profiles' rr_tropo_rate) ----
 
 namespace
 {
@@ -939,9 +939,9 @@ TEST(RawMeasTropoRate, TheZenithGradientIsTheModelsSlope)
 
 TEST(RawMeasTropoRate, OffTheClimbChangesNothing)
 {
-    // the default (every profile but the gnss-sdr-dev image's): a climb rate
-    // given is kept and not used -- the Doppler and the code to the bit, the
-    // full build and the cheaper one alike
+    // the default (every flight profile but the gnss-sdr-dev image's and the
+    // Tinker-Beetle V3's): a climb rate given is kept and not used -- the
+    // Doppler and the code to the bit, the full build and the cheaper one alike
     const std::vector<RawEpoch> eps = parseEpochs();
     const EphemerisStore store = storeAll();
     for (bool lite : {false, true})
