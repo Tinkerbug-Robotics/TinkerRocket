@@ -81,7 +81,8 @@ static inline std::string itos(int v)
 #include <esp_adc/adc_cali_scheme.h>
 #include "dedup_reboot_policy.h"
 #include "cmd_queue_dedupe_policy.h"  // #837 item 11: pyro tests key on channel
-#include "cmd_queue_session_policy.h" // #1105: retire one-shots when the FC reports a boot, and old pyro tests
+#include "cmd_queue_session_policy.h" // #1105: retire one-shots when the FC reports a boot, or when they come too late
+#include "start_command_age_policy.h" // a servo test, ground test or simulation that waited too long is not started
 #include "cmd_queue_admit_policy.h"   // #1116: two slots held back for OTA_FINISH/ABORT
 #include "inflight_refusal_policy.h"  // #1162: INFLIGHT gates hold through a silent FC
 #include "restore_radio_defer_policy.h" // #1715: a restore boot hears the FC before the radio
@@ -705,7 +706,9 @@ static volatile uint8_t retiring_out_command = 0U;
 // EXCEPTION 3: a pyro test must reach the FC while it still means "now". The
 // queue moves only on FC polls, so one that waits for an FC that hangs, or for
 // this loop to come back from a file download, is retired from both once it is
-// older than PyroTestAgePolicy.h allows (retireStalePyroTests).
+// older than PyroTestAgePolicy.h allows (retireLateCommands). The other one-shots,
+// a servo test, a ground test or a simulation start, go once they stood still in
+// there for too long (start_command_age_policy.h).
 struct QueuedCommand
 {
     uint8_t cmd;
@@ -735,9 +738,12 @@ static uint32_t serving_arrived_ms = 0;         // QueuedCommand::arrived_ms of 
 // What the answer staged for the FC's next read says: its command (0: none, or
 // it is a flight snapshot) and when that one reached this board. The answer
 // stays staged until the next query, however long the FC takes to ask, so a
-// pyro test that got too old in there is taken back (takeBackStalePyroTest).
+// one-shot that gets too late in there is taken back (takeBackLateCommand).
 static uint8_t  staged_out_command = 0U;
 static uint32_t staged_arrived_ms = 0;
+// When an answer to a poll was last staged. The FC polls every 250 ms, so once
+// this is old the queue stands still.
+static uint32_t staged_at_ms = 0;
 static bool    cmd_idle_gap_pending = false;    // serve one cmd=0 poll between commands
 #if defined(TR_TEST_CFG_DROP)
 // Bench-only hook (the "-cfgdrop" image; -DTR_TEST_CFG_DROP=1).  BLE cmd 200
@@ -980,21 +986,25 @@ static void retireOneShotCommandsForFcBoot()
     }
 }
 
-// The FC never saw this one: log it, and tell the app that nothing ran.
-static void refuseOldPyroTest(const CmdQueueRetired& test)
+// The FC never saw this one: log it, and tell the app that a pyro test did not
+// run. The apps have no such message for the others.
+static void refuseLateCommand(const CmdQueueRetired& late)
 {
-    ESP_LOGW("OC", "Pyro test cmd 0x%02X CH%u refused: the FC did not take it in time, and it is not "
-                   "run late", (unsigned)test.cmd, (unsigned)test.sel);
-    ble_app.sendPyroTestRefusal(PyroTestAgePolicy::bleCmdOf(test.cmd), test.sel,
-                                PyroTestAgePolicy::kRefusalTooOld);
+    ESP_LOGW("OC", "Cmd 0x%02X (sel=%u) refused: the FC did not take it in time, and it is not "
+                   "run late", (unsigned)late.cmd, (unsigned)late.sel);
+    if (PyroTestAgePolicy::isFcPyroTest(late.cmd))
+    {
+        ble_app.sendPyroTestRefusal(PyroTestAgePolicy::bleCmdOf(late.cmd), late.sel,
+                                    PyroTestAgePolicy::kRefusalTooOld);
+    }
 }
 
-// A pyro test the FC did not take in time (PyroTestAgePolicy.h) goes from the
-// serving slot and the queue, and the app is told. Runs before every serve, so
-// an old one is never handed to the FC, and once per loop pass, so it is gone
-// while the FC is still silent and not only at its next poll. loop_oc only:
-// the serving slot has no other writer.
-static void retireStalePyroTests()
+// A one-shot the FC did not take in time (cmdTooLateForFc) goes from the
+// serving slot and the queue. Runs before every serve, so an old one is never
+// handed to the FC, and once per loop pass, so it is gone while the FC is still
+// silent and not only at its next poll. loop_oc only: the serving slot has no
+// other writer.
+static void retireLateCommands()
 {
     CmdQueueRetired dropped[CMD_QUEUE_DEPTH];
     CmdQueueRetired serving = {0U, 0U};
@@ -1004,30 +1014,30 @@ static void retireStalePyroTests()
     // Taken inside: an entry is stamped before it gets in, so none is newer
     // than this, and a new command can't look ancient.
     const uint32_t now_ms = millis();
-    if (PyroTestAgePolicy::refuseInFcQueue(pending_out_command, now_ms - serving_arrived_ms))
+    if (cmdTooLateForFc(pending_out_command, now_ms - serving_arrived_ms, now_ms - staged_at_ms))
     {
         serving_staged = cmd_delivery_count;
         serving = emptyServingSlotLocked();
     }
-    const size_t n_dropped = cmdQueueRetireStalePyroTests(cmd_queue, cmd_queue_head, cmd_queue_count,
-                                                          now_ms, dropped, CMD_QUEUE_DEPTH);
+    const size_t n_dropped = cmdQueueRetireLate(cmd_queue, cmd_queue_head, cmd_queue_count,
+                                                now_ms, staged_at_ms, dropped, CMD_QUEUE_DEPTH);
     portEXIT_CRITICAL(&cmd_queue_mux);
 
     if (serving.cmd != 0U && serving_staged > 0U)
     {
         // Staged for the FC at least once, so the FC may have run it: no
         // refusal to the app, which would say that it did not.
-        ESP_LOGW("OC", "Pyro test cmd 0x%02X CH%u: staged %u of %u times for the FC, too old for the "
+        ESP_LOGW("OC", "Cmd 0x%02X (sel=%u): staged %u of %u times for the FC, too late for the "
                        "rest", (unsigned)serving.cmd, (unsigned)serving.sel,
                  (unsigned)serving_staged, (unsigned)CMD_REPEAT_LIMIT);
     }
     else if (serving.cmd != 0U)
     {
-        refuseOldPyroTest(serving);
+        refuseLateCommand(serving);
     }
     for (size_t i = 0; i < n_dropped && i < CMD_QUEUE_DEPTH; i++)
     {
-        refuseOldPyroTest(dropped[i]);
+        refuseLateCommand(dropped[i]);
     }
 }
 static bool camera_recording_requested = false;
@@ -5037,7 +5047,7 @@ static void queueOutStatusResponse(bool ready)
         fc_boot_retire_pending = false;
         retireOneShotCommandsForFcBoot();
     }
-    retireStalePyroTests();   // nor a pyro test that waited too long for this poll
+    retireLateCommands();   // nor a one-shot that waited too long for this poll
 
     // #366: serving-slot lifecycle.  When idle, first serve one cmd=0 poll
     // (the FC's dedup reset edge — #368), then pop the next queued command
@@ -5212,6 +5222,7 @@ static void queueOutStatusResponse(bool ready)
     }
     staged_out_command = cmd;
     staged_arrived_ms  = serving_arrived_ms;
+    staged_at_ms       = millis();
 
     // Repeat each command for CMD_REPEAT_LIMIT polls so the FlightComputer
     // has multiple chances to receive it; then clear the serving slot and
@@ -5241,22 +5252,23 @@ static void queueOutStatusResponse(bool ready)
     }
 }
 
-// An FC that hangs with a pyro test in the staged answer would read it when it
+// An FC that hangs with a one-shot in the staged answer would read it when it
 // comes back. The answer sits in this board's memory until a read starts, so
-// one that got too old is replaced by an answer without a command. loop_oc,
+// one that got too late is replaced by an answer without a command. loop_oc,
 // every pass; an FC that polls has had it replaced long before. The FC refuses
-// such a test, too (PyroTestAgePolicy::AnswerWatch), for the time this loop is
-// the one that is busy.
-static void takeBackStalePyroTest()
+// a pyro test then, too (PyroTestAgePolicy::AnswerWatch), for the time this
+// loop is the one that is busy.
+static void takeBackLateCommand()
 {
-    const uint8_t cmd = staged_out_command;
-    if (!PyroTestAgePolicy::refuseInFcQueue(cmd, millis() - staged_arrived_ms)) return;
+    const uint8_t  cmd    = staged_out_command;
+    const uint32_t now_ms = millis();
+    if (!cmdTooLateForFc(cmd, now_ms - staged_arrived_ms, now_ms - staged_at_ms)) return;
 
     if (pending_out_command == 0U) cmd_idle_gap_pending = true;   // no command, not the next one
     queueOutStatusResponse(true);
     if (staged_out_command != cmd)   // or the stage was dropped: again on the next pass
     {
-        ESP_LOGW("OC", "Pyro test cmd 0x%02X taken back: no query from the FC since it was staged",
+        ESP_LOGW("OC", "Cmd 0x%02X taken back: no query from the FC since it was staged",
                  (unsigned)cmd);
     }
 }
@@ -9741,6 +9753,18 @@ static void serviceChannelSetSave()
     }
 }
 
+// A servo test, a ground test or a simulation that waited too long for this
+// loop is not started. One gate for LoRa and Bluetooth: a simulation whose
+// config was refused must not start on either.
+static StartCommandAgePolicy::Gate start_command_gate;
+
+// Why the gate refused a command that waited age_ms, for the log.
+static const char* refusedStartReason(uint32_t age_ms)
+{
+    return (age_ms > StartCommandAgePolicy::kMaxAgeMs) ? "too late to run"
+                                                       : "a simulation needs a new config after a refusal";
+}
+
 // age_ms: how long the frame can have waited here for this loop, at most.
 static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t payload_len,
                                  uint8_t target_rid, uint32_t age_ms)
@@ -9803,6 +9827,14 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         ESP_LOGW("LORA", "UPLINK cmd=%u CH%u refused: it may have waited %lu ms (limit %lu)",
                  cmd, (unsigned)(payload_len >= 1 ? payload[0] : 0U), (unsigned long)age_ms,
                  (unsigned long)PyroTestAgePolicy::kMaxAgeMs);
+        return;
+    }
+
+    // The same for a servo test and a simulation. Their stops always pass.
+    if (start_command_gate.refuseUplink(cmd, age_ms))
+    {
+        ESP_LOGW("LORA", "UPLINK cmd=%u refused, it may have waited %lu ms: %s",
+                 cmd, (unsigned long)age_ms, refusedStartReason(age_ms));
         return;
     }
 
@@ -14751,10 +14783,10 @@ static void loop_oc()
         }
     }
 
-    // A pyro test the FC has not come for goes on time, every pass, even when
+    // A one-shot the FC has not come for goes on time, every pass, even when
     // no poll comes: from the queue, and from the answer staged for it.
-    retireStalePyroTests();
-    takeBackStalePyroTest();
+    retireLateCommands();
+    takeBackLateCommand();
 
     // Arm consent (arm_consent_policy.h), every pass: the flight hold follows
     // the FC's reported state within one pass, and a fire-test window closes
@@ -15470,6 +15502,16 @@ static void loop_oc()
     // SECTION: BLE command dispatch
     // ==========================================================================
     uint8_t ble_cmd = ble_app.getCommand();
+    // It sat in the Bluetooth ring while this loop was busy, most likely with a
+    // file for the phone: a servo test, a ground test or a simulation the
+    // operator asked for then is not started now. Their stops always pass.
+    const uint32_t ble_cmd_age_ms = ble_app.getCommandAgeMs();
+    if (start_command_gate.refuseBle(ble_cmd, ble_cmd_age_ms))
+    {
+        ESP_LOGW("OC_CMD", "BLE cmd=%u refused, it waited %lu ms: %s", (unsigned)ble_cmd,
+                 (unsigned long)ble_cmd_age_ms, refusedStartReason(ble_cmd_age_ms));
+        ble_cmd = 0;   // no branch below may see it
+    }
     if (ble_cmd != 0)
     {
         ESP_LOGI("OC_CMD", "BLE cmd=%u", (unsigned)ble_cmd);

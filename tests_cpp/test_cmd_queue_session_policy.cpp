@@ -7,9 +7,10 @@
 // retired from both; everything else (a config sync queued across power-on)
 // keeps its place and order.
 //
-// The queue also outlives the moment a pyro test was meant for: it moves only
-// on FC polls, so a test fire waits in it while the FC hangs. A pyro test that
-// is too old (PyroTestAgePolicy.h) is retired from both without a boot.
+// The queue also outlives the moment a one-shot was meant for: it moves only
+// on FC polls, so a test fire waits in it while the FC hangs or the OC streams a
+// file. A pyro test that is too old (PyroTestAgePolicy.h) and a start that stood
+// still there (start_command_age_policy.h) are retired from both without a boot.
 //
 // The ring compaction is the policy, so these drive the real template with a
 // stand-in QueuedCommand, including the wrap-around cases.
@@ -191,7 +192,14 @@ TEST(CmdQueueSessionPolicy, RecordCapIsHonouredButTheCountIsNot)
     EXPECT_EQ(ring[0].cmd, SERVO_CONFIG_PENDING);
 }
 
-// ---- a pyro test the FC did not take in time -------------------------------
+// ---- a one-shot the FC did not take in time --------------------------------
+
+// The FC has just polled: only a pyro test's own age counts.
+size_t retireOldPyroTests(Entry (&ring)[kDepth], size_t head, size_t& count, uint32_t now_ms,
+                          CmdQueueRetired* out, size_t out_cap)
+{
+    return cmdQueueRetireLate(ring, head, count, now_ms, /*last_answer_ms=*/now_ms, out, out_cap);
+}
 
 TEST(CmdQueueStalePyroTests, AFireTheHungFcNeverCameForIsRetired)
 {
@@ -200,12 +208,12 @@ TEST(CmdQueueStalePyroTests, AFireTheHungFcNeverCameForIsRetired)
     size_t count = load(ring, 0, {arrivedAt(withChannel(PYRO_FIRE_TEST, 2), 10000)});
     CmdQueueRetired out[kDepth];
     // At the limit it may still be served ...
-    EXPECT_EQ(cmdQueueRetireStalePyroTests(ring, 0, count, 10000 + PyroTestAgePolicy::kMaxAgeMs,
-                                           out, kDepth), 0u);
+    EXPECT_EQ(retireOldPyroTests(ring, 0, count, 10000 + PyroTestAgePolicy::kMaxAgeMs,
+                                 out, kDepth), 0u);
     EXPECT_EQ(count, 1u);
     // ... and a millisecond later it is gone, long before the FC is back.
-    EXPECT_EQ(cmdQueueRetireStalePyroTests(ring, 0, count, 10001 + PyroTestAgePolicy::kMaxAgeMs,
-                                           out, kDepth), 1u);
+    EXPECT_EQ(retireOldPyroTests(ring, 0, count, 10001 + PyroTestAgePolicy::kMaxAgeMs,
+                                 out, kDepth), 1u);
     EXPECT_EQ(count, 0u);
     EXPECT_EQ(out[0].cmd, PYRO_FIRE_TEST);
     EXPECT_EQ(out[0].sel, 2u);
@@ -214,7 +222,8 @@ TEST(CmdQueueStalePyroTests, AFireTheHungFcNeverCameForIsRetired)
 TEST(CmdQueueStalePyroTests, OnlyTheOldOnesGoAndTheRestKeepsItsOrder)
 {
     // A profile sync that has waited for minutes stays, and so does a one-shot
-    // that is not a pyro test. A pyro test that has just come in stays too.
+    // that is not a pyro test while the queue moves. A pyro test that has just
+    // come in stays too.
     Entry ring[kDepth] = {};
     size_t count = load(ring, 0, {arrivedAt(withChannel(PYRO_FIRE_TEST, 1), 1000),
                                   arrivedAt(withChannel(PYRO_CONT_TEST, 3), 1000),
@@ -223,7 +232,7 @@ TEST(CmdQueueStalePyroTests, OnlyTheOldOnesGoAndTheRestKeepsItsOrder)
                                   arrivedAt(cmdOnly(SERVO_TEST_PENDING), 500),
                                   arrivedAt(cmdOnly(PID_CONFIG_PENDING), 600)});
     CmdQueueRetired out[kDepth];
-    EXPECT_EQ(cmdQueueRetireStalePyroTests(ring, 0, count, 100000, out, kDepth), 2u);
+    EXPECT_EQ(retireOldPyroTests(ring, 0, count, 100000, out, kDepth), 2u);
     EXPECT_EQ(count, 4u);
     EXPECT_EQ(cmdsInOrder(ring, 0, count),
               (std::vector<uint8_t>{PYRO_CONT_TEST, SERVO_CONFIG_PENDING, SERVO_TEST_PENDING,
@@ -247,7 +256,7 @@ TEST(CmdQueueStalePyroTests, FourContinuityTestsInARowAllGetTheirTurn)
                                      arrivedAt(withChannel(PYRO_CONT_TEST, 4), 1900)});
     for (uint32_t now = 2000; count > 0; now += 1100)
     {
-        ASSERT_EQ(cmdQueueRetireStalePyroTests(ring, head, count, now, nullptr, 0), 0u) << now;
+        ASSERT_EQ(retireOldPyroTests(ring, head, count, now, nullptr, 0), 0u) << now;
         head = (head + 1) % kDepth;   // served
         count--;
     }
@@ -262,12 +271,68 @@ TEST(CmdQueueStalePyroTests, WorksAcrossTheRingWrapAndTheClockWrap)
     size_t count = load(ring, head, {arrivedAt(withChannel(PYRO_FIRE_TEST, 1), before_wrap),
                                      arrivedAt(cmdOnly(PID_CONFIG_PENDING), before_wrap),
                                      arrivedAt(withChannel(PYRO_FIRE_TEST, 2), 1400)});
-    EXPECT_EQ(cmdQueueRetireStalePyroTests(ring, head, count, 1000 + 400, nullptr, 0), 0u)
+    EXPECT_EQ(retireOldPyroTests(ring, head, count, 1000 + 400, nullptr, 0), 0u)
         << "1.9 s old is not too old";
-    EXPECT_EQ(cmdQueueRetireStalePyroTests(ring, head, count, 1600, nullptr, 0), 1u);
+    EXPECT_EQ(retireOldPyroTests(ring, head, count, 1600, nullptr, 0), 1u);
     EXPECT_EQ(cmdsInOrder(ring, head, count),
               (std::vector<uint8_t>{PID_CONFIG_PENDING, PYRO_FIRE_TEST}));
     EXPECT_EQ(ring[(head + 1) % kDepth].cfg[0], 2u);
+}
+
+TEST(CmdQueueStuckStarts, AStartQueuedBeforeADownloadIsNotServedAfterIt)
+{
+    // The app has just connected, and its settings are still going out. The
+    // operator starts a simulation, and then downloads a file. The last answer
+    // before the file is at 10.000 s, and the loop comes back at 100.000 s.
+    Entry ring[kDepth] = {};
+    const size_t head = kDepth - 2;   // wraps
+    size_t count = load(ring, head, {arrivedAt(cmdOnly(PID_CONFIG_PENDING), 5000),
+                                     arrivedAt(cmdOnly(SERVO_TEST_PENDING), 8000),
+                                     arrivedAt(cmdOnly(SERVO_TEST_STOP), 8500),
+                                     arrivedAt(cmdOnly(SIM_CONFIG_PENDING), 9000),
+                                     arrivedAt(cmdOnly(SIM_START_CMD), 9300),
+                                     arrivedAt(withChannel(PYRO_CONT_TEST, 2), 99900),
+                                     arrivedAt(cmdOnly(GROUND_TEST_START), 99950)});
+    CmdQueueRetired out[kDepth];
+    EXPECT_EQ(cmdQueueRetireLate(ring, head, count, 100000, 10000, out, kDepth), 2u);
+    EXPECT_EQ(out[0].cmd, SERVO_TEST_PENDING);
+    EXPECT_EQ(out[1].cmd, SIM_START_CMD);
+    // The setting, the stop and the config stay, and so do the two that came in
+    // during the last 100 ms of the file.
+    EXPECT_EQ(cmdsInOrder(ring, head, count),
+              (std::vector<uint8_t>{PID_CONFIG_PENDING, SERVO_TEST_STOP, SIM_CONFIG_PENDING,
+                                    PYRO_CONT_TEST, GROUND_TEST_START}));
+}
+
+TEST(CmdQueueStuckStarts, AStartWaitsItsTurnWhileTheQueueMoves)
+{
+    // Seven settings ahead of it, a second each, and an answer every 250 ms.
+    Entry ring[kDepth] = {};
+    size_t head = 0;
+    std::vector<Entry> sync(kDepth - 1, arrivedAt(cmdOnly(SERVO_CONFIG_PENDING), 1000));
+    sync.push_back(arrivedAt(cmdOnly(SERVO_TEST_PENDING), 1500));
+    size_t count = load(ring, head, sync);
+    for (uint32_t now = 1750; count > 1; now += 250)
+    {
+        ASSERT_EQ(cmdQueueRetireLate(ring, head, count, now, now - 250, nullptr, 0), 0u) << now;
+        if ((now - 1750) % 1000 == 750)
+        {
+            head = (head + 1) % kDepth;   // served
+            count--;
+        }
+    }
+    EXPECT_EQ(cmdsInOrder(ring, head, count), (std::vector<uint8_t>{SERVO_TEST_PENDING}));
+}
+
+TEST(CmdQueueStuckStarts, TheServingSlotGoesByTheSameRule)
+{
+    // main.cpp asks it for the slot and for the staged answer.
+    EXPECT_FALSE(cmdTooLateForFc(SERVO_TEST_PENDING, 90000, 250));
+    EXPECT_TRUE(cmdTooLateForFc(SERVO_TEST_PENDING, 90000, 90000));
+    EXPECT_FALSE(cmdTooLateForFc(SERVO_TEST_STOP, 90000, 90000));
+    // A pyro test goes by its age even while the FC polls.
+    EXPECT_TRUE(cmdTooLateForFc(PYRO_FIRE_TEST, PyroTestAgePolicy::kMaxAgeMs + 1, 0));
+    EXPECT_FALSE(cmdTooLateForFc(0, UINT32_MAX, UINT32_MAX)) << "an empty slot";
 }
 
 }  // namespace

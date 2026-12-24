@@ -5,6 +5,7 @@
 
 #include "PyroTestAgePolicy.h"
 #include "RocketComputerTypes.h"
+#include "start_command_age_policy.h"
 
 // #1105: retire one-shot actuating commands at an FC session boundary.
 //
@@ -29,10 +30,12 @@
 // which covers the case where every boot frame was missed.
 //
 // A pyro test is retired without a boot, too, once it is old
-// (PyroTestAgePolicy.h). The queue moves only on FC polls, and the FC stops
-// polling when it hangs or while a launch detector counts, and the OC stops
-// answering while it streams a file. A test fire that waited through that used
-// to be delivered at the first poll afterwards.
+// (PyroTestAgePolicy.h), and every other one-shot once it stood still here for
+// too long (start_command_age_policy.h). The queue moves only on FC polls, and
+// the FC stops polling when it hangs or while a launch detector counts, and the
+// OC stops answering while it streams a file. A test fire that waited through
+// that used to be delivered at the first poll afterwards, and so did a servo
+// test or a simulation start.
 //
 // Pure: the ring compaction below is the whole policy, templated on the entry
 // type so the host suite can drive it with a stand-in QueuedCommand and cover
@@ -104,16 +107,27 @@ inline size_t cmdQueueRetireOneShots(Entry (&ring)[N], size_t head, size_t& coun
                             out, out_cap);
 }
 
-// Every pyro test the FC did not take in time goes. Entry must also expose
-// `arrived_ms`, millis() when the command reached this board. now_ms must not
-// be older than any entry's stamp, or a new command would look ancient.
+// A one-shot the FC did not take in time: a pyro test that is old, or a start
+// that stood still. waited_ms: since the command reached this board; for a start,
+// since it was queued. since_answer_ms: since this board last staged an answer
+// for an FC poll.
+inline constexpr bool cmdTooLateForFc(uint8_t fc_cmd, uint32_t waited_ms, uint32_t since_answer_ms)
+{
+    return PyroTestAgePolicy::refuseInFcQueue(fc_cmd, waited_ms) ||
+           StartCommandAgePolicy::refuseInFcQueue(fc_cmd, waited_ms, since_answer_ms);
+}
+
+// Every one of those in the queue goes. Entry must also expose `arrived_ms`,
+// millis() when the command reached this board. now_ms must not be older than
+// any stamp, or a new command would look ancient.
 template <typename Entry, size_t N>
-inline size_t cmdQueueRetireStalePyroTests(Entry (&ring)[N], size_t head, size_t& count,
-                                           uint32_t now_ms, CmdQueueRetired* out, size_t out_cap)
+inline size_t cmdQueueRetireLate(Entry (&ring)[N], size_t head, size_t& count,
+                                 uint32_t now_ms, uint32_t last_answer_ms,
+                                 CmdQueueRetired* out, size_t out_cap)
 {
     return cmdQueueRetireIf(ring, head, count,
-                            [now_ms](const Entry& e) {
-                                return PyroTestAgePolicy::refuseInFcQueue(e.cmd, now_ms - e.arrived_ms);
+                            [now_ms, last_answer_ms](const Entry& e) {
+                                return cmdTooLateForFc(e.cmd, now_ms - e.arrived_ms, now_ms - last_answer_ms);
                             },
                             out, out_cap);
 }

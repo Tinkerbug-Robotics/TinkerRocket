@@ -158,6 +158,11 @@ The clock starts when a board *receives* the command. What a phone's own Bluetoo
 holds back is not in it. The Android app therefore drops a pyro command whose turn at the
 link comes more than 2 s late. iOS has no way to withdraw a write.
 
+The Out Computer also refuses a servo test (24), a ground test (15) and a simulation (5, 6)
+that waited more than 2 s for its loop, but it sends the app nothing
+([Out Computer](out-computer.md#ble)). The Base Station has no such limit: it relays one that
+waited there, and the rocket takes it for a new one.
+
 ## Adding to the wire
 
 The rule that matters: **the firmware dispatch is the authority, and it is a
