@@ -386,9 +386,11 @@ private fun DeviceDashboardContent(
         }
 
         // Pre-flight checklist advisory: one quiet progress line for the
-        // rocket this link speaks for, right under the state banner.  Advisory only — it
+        // rocket this link names, right under the state banner.  Advisory only — it
         // never recolors the banner (sensor health owns that) and renders
-        // nothing when no checklist is configured.
+        // nothing when it names no rocket or no checklist is configured,
+        // apart from one sentence when a base station cannot choose between
+        // two of the person's boards.
         if (container != null && profileStore != null) {
             PreflightAdvisoryLine(
                 session = session,

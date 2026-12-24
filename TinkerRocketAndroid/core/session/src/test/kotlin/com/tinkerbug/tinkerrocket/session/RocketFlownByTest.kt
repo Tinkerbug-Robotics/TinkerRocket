@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import java.io.File
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -44,6 +45,18 @@ class RocketFlownByTest {
 
     private fun heard(rid: Int, name: String) =
         RelayedRocket(rocketId = rid, unitName = name, telemetry = TelemetryData(), lastSeenMs = 0)
+
+    /** [checklistCannotTell], every rocket having a checklist unless [has] says otherwise. */
+    private fun cannotTell(
+        bs: DeviceIdentity,
+        focus: Int?,
+        remotes: List<RelayedRocket>,
+        store: RocketProfileStore,
+        known: KnownDeviceStore?,
+        shared: Boolean = false,
+        virtual: Boolean = false,
+        has: (UUID) -> Boolean = { true },
+    ): String? = checklistCannotTell(bs, focus, remotes, store, known, shared, virtual, has)
 
     // ── Which rocket a link speaks for ───────────────────────────────────
 
@@ -131,9 +144,9 @@ class RocketFlownByTest {
     /**
      * Two boards in My Devices on one rocket number: the name the base
      * station relays picks between them.  When it picks neither (neither has
-     * the name, or both do, as two boards set up with Skip) the base station
-     * names no rocket, and both checklists and the dashboard's line say why:
-     * nothing else on screen would.
+     * the name, or both do, as two boards set up with Skip, or none has been
+     * relayed yet) the base station names no rocket, and both checklists and
+     * the dashboard's line say why: nothing else on screen would.
      */
     @Test
     fun aBaseStation_twoBoardsOnOneRocketNumber_areToldApartByTheRelayedName() {
@@ -148,38 +161,51 @@ class RocketFlownByTest {
         val bs = baseStation()
         val named = listOf(heard(1, "Sustainer"))
         assertEquals(sustainer.id, flownRocket(bs, 1, named, store, known)?.rocketId)
+        assertEquals(sustainer.id, rocketNamed(bs, 1, named, store, known)?.rocketId)
         assertNull(checklistPause(sustainer.id, bs, 1, named, store, known))
         // Booster is simply not on the air: "Not connected" is the whole truth.
         assertNull(checklistPause(booster.id, bs, 1, named, store, known))
-        assertNull(checklistCannotTell(bs, 1, named, store, known))
+        assertNull(cannotTell(bs, 1, named, store, known))
 
-        // A name neither board has, or none at all.
-        val why = PreflightChecklist.pausedTwoBoards(1)
-        for (name in listOf("TinkerRocket", "")) {
+        // A name neither board has, and no name relayed yet (the roster
+        // starts empty with every connection): each has its own sentence,
+        // since "give one a different name" is no advice for the second.
+        val cases = mapOf(
+            "TinkerRocket" to PreflightChecklist.pausedTwoBoards(1),
+            "" to PreflightChecklist.nameNotHeard(1),
+        )
+        for ((name, why) in cases) {
             val unnamed = listOf(heard(1, name))
             assertNull(flownRocket(bs, 1, unnamed, store, known), name)
+            assertNull(rocketNamed(bs, 1, unnamed, store, known), name)
             assertEquals(why, checklistPause(booster.id, bs, 1, unnamed, store, known), name)
             assertEquals(why, checklistPause(sustainer.id, bs, 1, unnamed, store, known), name)
             assertNull(checklistPause(other.id, bs, 1, unnamed, store, known), name)
-            assertEquals(why, checklistCannotTell(bs, 1, unnamed, store, known), name)
+            assertEquals(why, cannotTell(bs, 1, unnamed, store, known), name)
         }
         // Both boards under one name.
+        val why = PreflightChecklist.pausedTwoBoards(1)
         val same = registry(Triple("boardB", "TinkerRocket", 1), Triple("boardS", "TinkerRocket", 1))
         val relayed = listOf(heard(1, "TinkerRocket"))
         assertNull(flownRocket(bs, 1, relayed, store, same))
         assertEquals(why, checklistPause(booster.id, bs, 1, relayed, store, same))
-        assertEquals(why, checklistCannotTell(bs, 1, relayed, store, same))
+        assertEquals(why, cannotTell(bs, 1, relayed, store, same))
 
         // Not before the number is heard, when following nothing, on a
         // board's own link, for the Virtual Rocket, or when neither board is
         // in a rocket (nobody's checklist is missing a line).
-        val unnamed = listOf(heard(1, ""))
+        val unnamed = listOf(heard(1, "TinkerRocket"))
         assertNull(checklistPause(booster.id, bs, 1, emptyList(), store, known))
         assertNull(checklistPause(booster.id, bs, null, unnamed, store, known))
         assertNull(checklistPause(booster.id, board("boardB"), 1, unnamed, store, known))
-        assertNull(checklistCannotTell(bs, 1, emptyList(), store, known))
-        assertNull(checklistCannotTell(bs, 1, unnamed, store, known, isVirtual = true))
-        assertNull(checklistCannotTell(bs, 1, unnamed, store(), known))
+        assertNull(cannotTell(bs, 1, emptyList(), store, known))
+        assertNull(cannotTell(bs, 1, unnamed, store, known, virtual = true))
+        assertNull(cannotTell(bs, 1, unnamed, store(), known))
+        // Nor when neither rocket has a checklist: no line is missing then,
+        // and a rocket with no steps shows none under a link that names it.
+        assertNull(cannotTell(bs, 1, unnamed, store, known) { false })
+        assertNull(cannotTell(bs, 1, unnamed, store, known) { it == other.id })
+        assertEquals(why, cannotTell(bs, 1, unnamed, store, known) { it == booster.id })
     }
 
     /** A rocket number two rockets in range seem to share: the checklist says so. */
@@ -192,15 +218,58 @@ class RocketFlownByTest {
         val bs = baseStation()
         val remotes = listOf(heard(1, "Alpha FC"))
         assertNull(checklistPause(alpha.id, bs, 1, remotes, store, known), "read as usual")
-        assertEquals(
-            PreflightChecklist.pausedSharedNumber(1),
-            checklistPause(alpha.id, bs, 1, remotes, store, known, focusShared = true),
-        )
+        val why = PreflightChecklist.pausedSharedNumber(1)
+        assertEquals(why, checklistPause(alpha.id, bs, 1, remotes, store, known, focusShared = true))
         assertNull(
             checklistPause(alpha.id, bs, 1, remotes, store, known, focusShared = true, isVirtual = true),
         )
-        // One board on the number is no "can't tell which".
-        assertNull(checklistCannotTell(bs, 1, remotes, store, known))
+        // The link reads nothing, yet still names its rocket: the dashboard
+        // keeps the line and the checklist opens.  One board on the number
+        // is no "can't tell which".
+        assertNull(flownRocket(bs, 1, remotes, store, known, focusShared = true))
+        assertEquals(alpha.id, rocketNamed(bs, 1, remotes, store, known, focusShared = true)?.rocketId)
+        assertNull(cannotTell(bs, 1, remotes, store, known))
+        assertNull(cannotTell(bs, 1, remotes, store, known, shared = true))
+    }
+
+    /**
+     * The usual way a person's own number gets flagged: two of their boards
+     * on it, both switched on.  The relayed name then alternates about once
+     * a second, so nothing here may go by it: the link names no rocket, and
+     * both checklists and the dashboard's slot hold one steady sentence.
+     */
+    @Test
+    fun aSharedRocketNumber_twoOfYourBoardsAreOn_namesNeitherWhateverTheRelayedName() {
+        val store = store()
+        val booster = store.addRocket("Booster")
+        val sustainer = store.addRocket("Sustainer")
+        val other = store.addRocket("Other")
+        assertNotNull(store.moveBoard("boardB", booster.id))
+        assertNotNull(store.moveBoard("boardS", sustainer.id))
+        assertNotNull(store.moveBoard("boardO", other.id))
+        val known = registry(Triple("boardB", "Booster", 1), Triple("boardS", "Sustainer", 1))
+        val bs = baseStation()
+        val why = PreflightChecklist.pausedSharedNumber(1)
+        for (name in listOf("Booster", "Sustainer", "")) {
+            val remotes = listOf(heard(1, name))
+            assertNull(flownRocket(bs, 1, remotes, store, known, focusShared = true), name)
+            assertNull(rocketNamed(bs, 1, remotes, store, known, focusShared = true), name)
+            assertEquals(
+                why, checklistPause(booster.id, bs, 1, remotes, store, known, focusShared = true), name,
+            )
+            assertEquals(
+                why, checklistPause(sustainer.id, bs, 1, remotes, store, known, focusShared = true), name,
+            )
+            assertNull(checklistPause(other.id, bs, 1, remotes, store, known, focusShared = true), name)
+            assertEquals(why, cannotTell(bs, 1, remotes, store, known, shared = true), name)
+            assertNull(cannotTell(bs, 1, remotes, store, known, shared = true) { false }, name)
+            assertNull(cannotTell(bs, 1, remotes, store, known, shared = true, virtual = true), name)
+        }
+        // The flag gone and the name steady, the named board is read again.
+        val steady = listOf(heard(1, "Booster"))
+        assertEquals(booster.id, flownRocket(bs, 1, steady, store, known)?.rocketId)
+        assertEquals(booster.id, rocketNamed(bs, 1, steady, store, known)?.rocketId)
+        assertNull(checklistPause(sustainer.id, bs, 1, steady, store, known))
     }
 
     /**

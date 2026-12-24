@@ -87,6 +87,12 @@ final class PreflightLinkTests: XCTestCase {
 
     private func flown(_ d: BLEDevice) -> FlownRocket? { store.flownRocket(by: d, in: fleet) }
 
+    /// The sentence the dashboard's slot under `d` shows, every rocket
+    /// having a checklist unless `has` says otherwise.
+    private func cannotTell(_ d: BLEDevice, has: (UUID) -> Bool = { _ in true }) -> String? {
+        fleet.checklistCannotTell(for: d, in: store, hasChecklist: has)
+    }
+
     private func reading(_ rocketId: UUID) -> PreflightReading {
         PreflightReading.now(rocketId: rocketId, fleet: fleet, profileStore: store,
                              preflight: preflight, syncer: syncer)
@@ -182,9 +188,10 @@ final class PreflightLinkTests: XCTestCase {
 
     /// Two boards in My Devices on one rocket number: the name the base
     /// station relays picks between them.  When it picks neither (neither
-    /// has the name, or both do, as two boards set up with Skip) the base
-    /// station names no rocket, and both checklists and the dashboard's line
-    /// say why: nothing else on screen would.
+    /// has the name, or both do, as two boards set up with Skip, or none has
+    /// been relayed yet) the base station names no rocket, and both
+    /// checklists and the dashboard's line say why: nothing else on screen
+    /// would.
     func testTwoBoardsOnOneRocketNumberAreToldApartByTheRelayedName() {
         let atlas = rocket("Atlas", board: "aaaa1111")
         let zeus = rocket("Zeus", board: "bbbb2222")
@@ -192,13 +199,28 @@ final class PreflightLinkTests: XCTestCase {
         register("aaaa1111", rid: 1, name: "Atlas FC")
         register("bbbb2222", rid: 1, name: "Zeus FC")
         let bs = baseStation()
+
+        // No name relayed yet (the roster starts empty with every
+        // connection, and a full frame can leave the name out): its own
+        // sentence, since "give one a different name" is no advice here.
+        let waiting = PreflightChecklist.nameNotHeard(rocketID: 1)
+        bs.parseTelemetryData(frame(#""rid":1,"st":"READY","fs":64,"h":1"#))
+        XCTAssertEqual(bs.remoteRockets.first?.unitName, "")
+        XCTAssertNil(flown(bs))
+        XCTAssertNil(store.rocketNamed(by: bs, in: fleet))
+        XCTAssertEqual(reading(atlas.id).pause, waiting)
+        XCTAssertEqual(reading(zeus.id).pause, waiting)
+        XCTAssertNil(reading(other.id).pause)
+        XCTAssertEqual(cannotTell(bs), waiting)
+
         bs.parseTelemetryData(relayed(rid: 1, name: "Zeus FC"))
         XCTAssertEqual(flown(bs)?.rocketId, zeus.id)
+        XCTAssertEqual(store.rocketNamed(by: bs, in: fleet)?.rocketId, zeus.id)
         XCTAssertTrue(fleet.link(flying: zeus.id, in: store) === bs)
         XCTAssertNil(reading(zeus.id).pause)
         // Atlas is simply not on the air: "Not connected" is the whole truth.
         XCTAssertNil(reading(atlas.id).pause)
-        XCTAssertNil(fleet.checklistCannotTell(for: bs, in: store))
+        XCTAssertNil(cannotTell(bs))
 
         // A name neither board has.
         let why = PreflightChecklist.pausedTwoBoards(rocketID: 1)
@@ -210,14 +232,27 @@ final class PreflightLinkTests: XCTestCase {
         XCTAssertEqual(reading(atlas.id).pause, why)
         XCTAssertEqual(reading(zeus.id).pause, why)
         XCTAssertNil(reading(other.id).pause)
-        XCTAssertEqual(fleet.checklistCannotTell(for: bs, in: store), why)
+        XCTAssertEqual(cannotTell(bs), why)
+
+        // Only where a checklist line is missing: with no checklist on
+        // either rocket the slot stays empty, as it does under a link that
+        // names a rocket with no steps.
+        XCTAssertNil(cannotTell(bs) { _ in false })
+        XCTAssertNil(cannotTell(bs) { $0 == other.id })
+        XCTAssertEqual(cannotTell(bs) { $0 == atlas.id }, why)
+
+        // A base station that is gone explains nothing.
+        bs.isConnected = false
+        XCTAssertNil(cannotTell(bs))
+        XCTAssertNil(reading(atlas.id).pause)
+        bs.isConnected = true
 
         // Both boards under that one name.
         register("aaaa1111", rid: 1, name: "TinkerRocket")
         register("bbbb2222", rid: 1, name: "TinkerRocket")
         XCTAssertNil(flown(bs))
         XCTAssertEqual(reading(atlas.id).pause, why)
-        XCTAssertEqual(fleet.checklistCannotTell(for: bs, in: store), why)
+        XCTAssertEqual(cannotTell(bs), why)
 
         // Its own board connected: that link reads the rocket, nothing is
         // paused for it.
@@ -229,7 +264,36 @@ final class PreflightLinkTests: XCTestCase {
         // Neither board in a rocket: nobody's checklist is missing a line.
         store.removeBoard("aaaa1111", from: atlas.id)
         store.removeBoard("bbbb2222", from: zeus.id)
-        XCTAssertNil(fleet.checklistCannotTell(for: bs, in: store))
+        XCTAssertNil(cannotTell(bs))
+    }
+
+    /// The usual way a person's own number gets flagged: two of their boards
+    /// on it, both switched on.  The relayed name then alternates about once
+    /// a second, so nothing here may go by it: the link names no rocket, and
+    /// both checklists and the dashboard's slot hold one steady sentence.
+    func testASharedRocketNumberTwoOfYourBoardsAreOnNamesNeitherWhateverTheRelayedName() {
+        let atlas = rocket("Atlas", board: "aaaa1111")
+        let zeus = rocket("Zeus", board: "bbbb2222")
+        let other = rocket("Other", board: "cccc3333")
+        register("aaaa1111", rid: 1, name: "Atlas FC")
+        register("bbbb2222", rid: 1, name: "Zeus FC")
+        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: atlas.id)
+        preflight.assign(log.id, to: zeus.id)
+        let bs = baseStation()
+        let why = PreflightChecklist.pausedSharedNumber(rocketID: 1)
+        for name in ["Atlas FC", "Zeus FC", "Atlas FC", "Zeus FC"] {
+            bs.parseTelemetryData(relayed(rid: 1, name: name, extra: #","dup":1"#))
+            XCTAssertTrue(bs.focusedRocketIDShared, name)
+            XCTAssertNil(flown(bs), name)
+            XCTAssertNil(store.rocketNamed(by: bs, in: fleet), name)
+            XCTAssertEqual(reading(atlas.id).pause, why, name)
+            XCTAssertEqual(reading(zeus.id).pause, why, name)
+            XCTAssertNil(reading(other.id).pause, name)
+            XCTAssertTrue(reading(atlas.id).seen.isEmpty, name)
+            XCTAssertTrue(reading(zeus.id).seen.isEmpty, name)
+            XCTAssertEqual(cannotTell(bs), why, name)
+            XCTAssertNil(cannotTell(bs) { _ in false }, name)
+        }
     }
 
     /// A relayed rocket's board that is in no rocket speaks for none.
@@ -303,7 +367,7 @@ final class PreflightLinkTests: XCTestCase {
         // The link still names its rocket, so the dashboard keeps the line
         // and its checklist opens; one board on the number is no "can't tell".
         XCTAssertEqual(store.rocketNamed(by: bs, in: fleet)?.rocketId, a.id)
-        XCTAssertNil(fleet.checklistCannotTell(for: bs, in: store))
+        XCTAssertNil(cannotTell(bs))
 
         // Shared, and not logging: a tick the run holds is not taken off.
         preflight.record(PreflightObservation(verified: [log.id]), for: a.id)
@@ -337,6 +401,14 @@ final class PreflightLinkTests: XCTestCase {
         XCTAssertEqual(virtual.focusRocketID, 1, "the virtual rocket is being relayed")
         XCTAssertEqual(virtual.networkID, 7)
         XCTAssertNil(flown(virtual))
+        // Nor does it explain a missing line: with two real boards on its
+        // numbers that no name tells apart, the slot under it stays empty.
+        _ = rocket("Bravo", board: "bbbb2222")
+        register("aaaa1111", rid: 1, name: "TinkerRocket")
+        register("bbbb2222", rid: 1, name: "TinkerRocket")
+        XCTAssertNil(store.rocketNamed(by: virtual, in: fleet))
+        XCTAssertNil(cannotTell(virtual))
+        register("bbbb2222", rid: 2, name: "TinkerRocket")
         // The real board on those numbers is unaffected.
         XCTAssertTrue(fleet.link(flying: a.id, in: store) === fleet.devices.first { $0.unitID == "aaaa1111" })
     }

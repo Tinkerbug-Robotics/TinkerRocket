@@ -75,13 +75,42 @@ public fun flownRocket(
 }
 
 /**
+ * The rocket a link with these facts names, whether or not its frames may be
+ * read for that rocket now.  The dashboard's line shows and opens this
+ * rocket's checklist, so while its auto steps are paused the list is still
+ * there to tick by hand, and to say why ([checklistPause]).  Nothing is read
+ * or recorded through it: that goes by [flownRocket].
+ *
+ * It is [flownRocket] without the shared-number guard, with one exception: a
+ * shared number that two or more boards in My Devices are on names none.
+ * Those boards are then the likely pair, the relayed name alternates between
+ * them about once a second, and a line that went by it flipped between two
+ * rockets' checklists.
+ */
+public fun rocketNamed(
+    identity: DeviceIdentity,
+    focusRocketId: Int?,
+    remotes: List<RelayedRocket>,
+    profiles: RocketProfileStore,
+    knownDevices: KnownDeviceStore?,
+    focusShared: Boolean = false,
+    isVirtual: Boolean = false,
+): FlownRocket? {
+    if (focusShared && focusRocketId != null && identity.deviceType == BleDeviceType.BASE_STATION) {
+        val records = knownDevices?.devices?.value.orEmpty()
+        if (KnownDeviceStore.boardsIn(records, identity.networkId, focusRocketId).size > 1) return null
+    }
+    return flownRocket(identity, focusRocketId, remotes, profiles, knownDevices, false, isVirtual)
+}
+
+/**
  * Why a base station with these facts is not read for [rocketId]'s auto
- * steps although it hears that rocket's number, or null.  Either the number
- * is one two rockets in range seem to share ([focusShared]), or two boards
- * in My Devices are on it and the relayed name picks neither.  Without this
- * line the rows say "Not connected" beside a base station that is plainly
- * connected and following the rocket.  Ask only when no link speaks for the
- * rocket.
+ * steps although it hears that rocket's number, or null ([boardsNotRead]).
+ * Without this line the rows say "Not connected" beside a base station that
+ * is plainly connected and following the rocket.  It goes by the boards on
+ * the number, never by the relayed name, so it does not come and go as two
+ * rockets on one number take turns naming it.  Ask only when no link speaks
+ * for the rocket.
  */
 public fun checklistPause(
     rocketId: UUID,
@@ -93,24 +122,21 @@ public fun checklistPause(
     focusShared: Boolean = false,
     isVirtual: Boolean = false,
 ): String? {
-    val rid = focusRocketId ?: return null
-    if (focusShared &&
-        flownRocket(identity, rid, remotes, profiles, knownDevices, false, isVirtual)?.rocketId == rocketId
-    ) {
-        return PreflightChecklist.pausedSharedNumber(rid)
-    }
-    val apart = boardsNotToldApart(identity, rid, remotes, knownDevices, isVirtual) ?: return null
-    val boards = profiles.rocketOfBoardMap.value
-    if (apart.none { boards[it.unitID] == rocketId }) return null
-    return PreflightChecklist.pausedTwoBoards(rid)
+    val unread = boardsNotRead(identity, focusRocketId, remotes, knownDevices, focusShared, isVirtual)
+        ?: return null
+    val map = profiles.rocketOfBoardMap.value
+    if (unread.boards.none { map[it.unitID] == rocketId }) return null
+    return unread.why
 }
 
 /**
- * For the dashboard's line under a base station that names no rocket: the
- * sentence to show there when the reason is two boards it cannot tell apart,
- * one of them in a rocket.  The checklist cannot be opened from there then
+ * For the dashboard's line under a base station that names no rocket
+ * ([rocketNamed]): the sentence to show there when the reason is two or more
+ * boards it cannot choose between, one of them in a rocket that has a
+ * checklist ([hasChecklist]).  The checklist cannot be opened from there then
  * (which rocket's?), so this is where the person learns why the line is
- * missing.
+ * missing.  With no checklist on any of them no line is missing, and the slot
+ * stays empty, as it does for a named rocket without one.
  */
 public fun checklistCannotTell(
     identity: DeviceIdentity,
@@ -118,37 +144,58 @@ public fun checklistCannotTell(
     remotes: List<RelayedRocket>,
     profiles: RocketProfileStore,
     knownDevices: KnownDeviceStore?,
+    focusShared: Boolean = false,
     isVirtual: Boolean = false,
+    hasChecklist: (UUID) -> Boolean,
 ): String? {
-    val rid = focusRocketId ?: return null
-    val apart = boardsNotToldApart(identity, rid, remotes, knownDevices, isVirtual) ?: return null
-    val boards = profiles.rocketOfBoardMap.value
-    if (apart.none { boards.containsKey(it.unitID) }) return null
-    return PreflightChecklist.pausedTwoBoards(rid)
+    val unread = boardsNotRead(identity, focusRocketId, remotes, knownDevices, focusShared, isVirtual)
+        ?: return null
+    if (unread.boards.size < 2) return null
+    val map = profiles.rocketOfBoardMap.value
+    val rockets = profiles.rockets.value
+    val missed = unread.boards.any { board ->
+        val id = map[board.unitID]
+        id != null && rockets.any { it.id == id } && hasChecklist(id)
+    }
+    return if (missed) unread.why else null
 }
+
+/** Boards a base station hears the number of and reads none of, and why. */
+private class Unread(val boards: List<KnownDevice>, val why: String)
 
 /**
  * The boards in My Devices on the rocket number a base station follows and
- * has heard, when there are two or more and the name it relays picks none.
+ * has heard, when it reads none of them, with the sentence that says why:
+ *
+ * - the number looks shared by two rockets in range: every board on it;
+ * - two or more boards are on it and the relayed name picks none: no name
+ *   heard yet on this connection (the roster starts empty, and a full frame
+ *   can leave the name out), or a name that none or several of them have.
  */
-private fun boardsNotToldApart(
+private fun boardsNotRead(
     identity: DeviceIdentity,
-    rid: Int,
+    focusRocketId: Int?,
     remotes: List<RelayedRocket>,
     knownDevices: KnownDeviceStore?,
+    focusShared: Boolean,
     isVirtual: Boolean,
-): List<KnownDevice>? {
+): Unread? {
     if (isVirtual || identity.unitId.isEmpty()) return null
     if (identity.deviceType != BleDeviceType.BASE_STATION) return null
+    val rid = focusRocketId ?: return null
     val remote = remotes.firstOrNull { it.rocketId == rid } ?: return null
     val records = knownDevices?.devices?.value ?: return null
-    val boards = records.filter {
-        it.deviceType != BleDeviceType.BASE_STATION &&
-            it.networkID == identity.networkId && it.rocketID == rid
+    val boards = KnownDeviceStore.boardsIn(records, identity.networkId, rid)
+    if (focusShared) {
+        return if (boards.isEmpty()) null else Unread(boards, PreflightChecklist.pausedSharedNumber(rid))
     }
     if (boards.size < 2) return null
     if (KnownDeviceStore.rocketIn(records, identity.networkId, rid, remote.unitName) != null) return null
-    return boards
+    return Unread(
+        boards,
+        if (remote.unitName.isEmpty()) PreflightChecklist.nameNotHeard(rid)
+        else PreflightChecklist.pausedTwoBoards(rid),
+    )
 }
 
 /** The frame a session holds before it has heard one. */

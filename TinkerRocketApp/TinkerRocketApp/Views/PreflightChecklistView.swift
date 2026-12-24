@@ -574,7 +574,9 @@ private struct PreflightChecklistBody: View {
 /// its rocket here, so the line stays and the checklist opens (hand ticks,
 /// and the reason its auto steps are paused); the reading below goes through
 /// `BLEFleet.link(flying:in:)`, which reads nothing then.  When it names none
-/// because two of the person's boards cannot be told apart, the row says so.
+/// because it cannot choose between two of the person's boards, and one of
+/// their rockets has a checklist, the row says why
+/// (`BLEFleet.checklistCannotTell`).
 ///
 /// It is on screen whenever a rocket's dashboard is, so it is also what
 /// keeps the run's record of the auto steps up to date at the pad.
@@ -618,7 +620,11 @@ struct PreflightAdvisoryRow: View {
                 .buttonStyle(.plain)
                 .recordingPreflight(reading.seen, for: rocketId)
             }
-        } else if let why = fleet.checklistCannotTell(for: device, in: profileStore) {
+        } else if let why = fleet.checklistCannotTell(
+            for: device, in: profileStore,
+            hasChecklist: { id in
+                preflight.effectiveItems(for: id).contains { !$0.kind.isHeading }
+            }) {
             Text(why)
                 .font(.caption)
                 .foregroundColor(.orange)

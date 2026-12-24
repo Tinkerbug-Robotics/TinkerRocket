@@ -1006,9 +1006,18 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertEqual(PreflightChecklist.autoState(sync, in: failedGap, config: held),
                        .lapsed(wasGood: t0, reason: why))
         // Written, it stands with the link gone.
+        let takenOff = runConfig(lapsed: [sync])
         XCTAssertEqual(PreflightChecklist.autoState(sync, in: PreflightAutoContext(),
-                                                    config: runConfig(lapsed: [sync])),
+                                                    config: takenOff),
                        .lapsed(wasGood: t0, reason: PreflightChecklist.notGoodWhenLastSeen))
+        // And it goes back on the same way once the send is put right: the
+        // run has seen this step good on the pad before, so it is no new
+        // sighting.  Waiting for a frame left "Not good when last seen"
+        // behind when the link dropped first.
+        XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: takenOff, ctx: gap),
+                       PreflightObservation(verified: [sync.id]))
+        // Only a tick the run took off: one it never held still waits.
+        XCTAssertTrue(PreflightChecklist.observe(items: [sync], config: nil, ctx: gap).isEmpty)
 
         // A list whose only tick is a settings step is still flown at liftoff.
         XCTAssertEqual(PreflightChecklist.observe(items: items, config: held, ctx: landed),

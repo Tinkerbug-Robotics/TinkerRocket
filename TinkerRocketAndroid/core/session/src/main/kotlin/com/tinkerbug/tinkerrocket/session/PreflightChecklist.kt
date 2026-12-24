@@ -661,6 +661,14 @@ public object PreflightChecklist {
         "The base station can\u2019t tell which of your boards on rocket ID $rocketId this is, " +
             "so no checklist is read. Connect to the rocket directly, or give one a different " +
             "ID or name in My Devices."
+
+    /**
+     * Two or more boards in My Devices are on the number and the base station
+     * has relayed no name for it yet on this connection.
+     */
+    public fun nameNotHeard(rocketId: Int): String =
+        "The base station hasn\u2019t said yet which of your boards on rocket ID $rocketId " +
+            "this is, so no checklist is read. Connect to the rocket directly to read it now."
     public const val NOT_SEEN_BEFORE_LIFTOFF: String = "Not seen good before liftoff"
     public const val STILL_REPORTS_LAST_FLIGHT: String = "The rocket still reports its last flight"
 
@@ -761,10 +769,12 @@ public object PreflightChecklist {
      * so every tick the run holds was put there with the rocket known not to
      * be flying.
      *
-     * Taking a tick off needs no such frame.  It can only happen to a tick
-     * the run already holds, so it adds no sighting of the pad, and a failed
-     * settings send that waited for a frame was lost if the link dropped
-     * first: the row went back to "Verified".
+     * Taking a tick off needs no such frame, and neither does putting back
+     * one the run took off.  Both happen only to a tick the run has held, so
+     * neither adds a sighting of the pad.  A failed settings send that waited
+     * for a frame was lost if the link dropped first (the row went back to
+     * "Verified"), and a send put right that waited for one left "Not good
+     * when last seen" behind the same way.
      */
     private fun mayRecord(ctx: PreflightAutoContext): Boolean {
         val t = ctx.telemetry
@@ -820,7 +830,11 @@ public object PreflightChecklist {
             val hasLapsed = config?.lapsed?.containsKey(key) == true
             val doesNotApply = config?.notApplicable?.get(key)
             when (live) {
-                is PreflightAutoStatus.Satisfied -> if (!held && recording) verified += item.id
+                // A tick the run took off goes back on without a frame, as
+                // it came off without one: the run has seen this step good on
+                // the pad before, so it is no new sighting.
+                is PreflightAutoStatus.Satisfied ->
+                    if (!held && (recording || hasLapsed)) verified += item.id
                 is PreflightAutoStatus.Pending ->
                     if (held) lapsed += item.id
                     else if (doesNotApply != null) applicable += item.id

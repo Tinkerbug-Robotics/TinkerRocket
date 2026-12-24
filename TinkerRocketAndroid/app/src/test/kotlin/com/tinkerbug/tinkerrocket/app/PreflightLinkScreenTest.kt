@@ -1,10 +1,12 @@
 package com.tinkerbug.tinkerrocket.app
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.protocol.AppEdition
@@ -19,6 +21,7 @@ import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.PreflightChecklist
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
+import com.tinkerbug.tinkerrocket.session.PreflightObservation
 import com.tinkerbug.tinkerrocket.session.PreflightStore
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.TrCharacteristic
@@ -443,12 +446,16 @@ class PreflightLinkScreenTest {
     /**
      * While the number looks shared the dashboard's line stays, on what the
      * run holds, and still opens the rocket's checklist: the hand ticks are
-     * there, and the reason the auto steps are paused.
+     * there, and the reason the auto steps are paused.  Nothing is read: a
+     * frame that says the held step is not good takes nothing off.
      */
     @Test
     fun aBaseStationToldItsRocketNumberIsShared_keepsTheDashboardLine() {
+        val pin = preflight.addStep(PreflightItem(title = "Remove the pin"), alpha.id)
+        preflight.record(PreflightObservation(verified = listOf(logging.id)), alpha.id)
+        val radio = Radio()
         val baseStation = baseStationOnAlpha(
-            Radio(), """{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1,"dup":1}""",
+            radio, """{"rid":1,"run":"Alpha FC","st":"READY","fs":0,"h":1,"dup":1}""",
         )
         val links = PreflightLinks(listOf(baseStation), known)
         compose.setContent {
@@ -464,18 +471,123 @@ class PreflightLinkScreenTest {
             }
         }
         compose.waitForIdle()
-        compose.onNodeWithText("Preflight 0/1", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Preflight 1/2", substring = true).assertIsDisplayed()
         shows(PreflightChecklist.pausedSharedNumber(1))
+        assertEquals(setOf(loggingKey), verified(alpha.id))
+        assertEquals(emptySet<String>(), lapsed(alpha.id))
+
+        compose.onNodeWithText("Remove the pin").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(setOf(key(pin)), preflight.configs.value[alpha.id]?.checked?.keys)
+        compose.onNodeWithText("Preflight complete", substring = true).assertIsDisplayed()
+
+        // The flag gone, the frame is the rocket's word again: not logging.
+        radio.send("""{"rid":1,"run":"Alpha FC","st":"READY","fs":0,"h":1}""")
+        compose.waitForIdle()
+        assertEquals(setOf(loggingKey), lapsed(alpha.id))
+        compose.onNodeWithText(PreflightChecklist.pausedSharedNumber(1)).assertDoesNotExist()
+    }
+
+    /**
+     * The usual way a person's own number gets flagged: two of their boards
+     * on it, both switched on, taking turns naming it.  The slot holds one
+     * steady sentence whichever name came last, and no rocket's line.
+     */
+    @Test
+    fun aSharedRocketNumberTwoOfYourBoardsAreOn_holdsOneSentenceInTheDashboardSlot() {
+        known.deviceDidReportIdentity("boardB", "Bravo FC", BleDeviceType.ROCKET, 7, 1, pusher = null)
+        val radio = Radio()
+        val baseStation = baseStationOnAlpha(
+            radio, """{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1,"dup":1}""",
+        )
+        compose.setContent {
+            PreflightAdvisoryLine(
+                session = baseStation, links = PreflightLinks(listOf(baseStation), known),
+                preflight = preflight, profiles = profiles,
+                syncer = null, fleetScope = scope, onOpen = {},
+            )
+        }
+        for (name in listOf("Alpha FC", "Bravo FC", "Alpha FC")) {
+            radio.send("""{"rid":1,"run":"$name","st":"READY","fs":64,"h":1,"dup":1}""")
+            compose.waitForIdle()
+            compose.onNodeWithText(PreflightChecklist.pausedSharedNumber(1)).assertIsDisplayed()
+            assertEquals(name, 0, count("Preflight"))
+        }
         assertEquals(emptySet<String>(), verified(alpha.id))
+        assertEquals(emptySet<String>(), verified(bravo.id))
+    }
+
+    /** And each of the two rockets' checklists says why, whichever name came last. */
+    @Test
+    fun aSharedRocketNumberTwoOfYourBoardsAreOn_saysWhyInBothChecklists() {
+        known.deviceDidReportIdentity("boardB", "Bravo FC", BleDeviceType.ROCKET, 7, 1, pusher = null)
+        val radio = Radio()
+        val baseStation = baseStationOnAlpha(
+            radio, """{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1,"dup":1}""",
+        )
+        val links = PreflightLinks(listOf(baseStation), known)
+        compose.setContent {
+            Column {
+                for (rocket in listOf(alpha.id, bravo.id)) {
+                    Column(Modifier.weight(1f)) {
+                        PreflightChecklistScreen(
+                            rocketId = rocket, links = links, preflight = preflight,
+                            profiles = profiles, syncer = null, fleetScope = scope, onBack = {},
+                        )
+                    }
+                }
+            }
+        }
+        for (name in listOf("Alpha FC", "Bravo FC", "Alpha FC")) {
+            radio.send("""{"rid":1,"run":"$name","st":"READY","fs":64,"h":1,"dup":1}""")
+            compose.waitForIdle()
+            assertEquals(name, 2, count(PreflightChecklist.pausedSharedNumber(1)))
+        }
+        assertEquals(emptySet<String>(), verified(alpha.id))
+        assertEquals(emptySet<String>(), verified(bravo.id))
     }
 
     /**
      * Two of the person's boards on one rocket number and a relayed name that
      * picks neither: there is no rocket to show a line for, so the slot says
-     * why.  With a name that picks, the line is that rocket's.
+     * why, while the base station is connected.  With a name that picks, the
+     * line is that rocket's.
      */
     @Test
     fun twoBoardsABaseStationCannotTellApart_sayWhyInTheDashboardSlot() {
+        known.deviceDidReportIdentity("boardB", "Bravo FC", BleDeviceType.ROCKET, 7, 1, pusher = null)
+        val radio = Radio()
+        // No name relayed yet: a new connection's first frames may have none.
+        val baseStation = baseStationOnAlpha(radio, """{"rid":1,"st":"READY","fs":64,"h":1}""")
+        compose.setContent {
+            PreflightAdvisoryLine(
+                session = baseStation, links = PreflightLinks(listOf(baseStation), known),
+                preflight = preflight, profiles = profiles,
+                syncer = null, fleetScope = scope, onOpen = {},
+            )
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(PreflightChecklist.nameNotHeard(1)).assertIsDisplayed()
+        assertEquals(0, count("Preflight"))
+
+        radio.send("""{"rid":1,"run":"TinkerRocket","st":"READY","fs":64,"h":1}""")
+        compose.waitForIdle()
+        compose.onNodeWithText(PreflightChecklist.pausedTwoBoards(1)).assertIsDisplayed()
+        assertEquals(0, count("Preflight"))
+        assertEquals(emptySet<String>(), verified(alpha.id))
+        assertEquals(emptySet<String>(), verified(bravo.id))
+
+        radio.send("""{"rid":1,"run":"Bravo FC","st":"READY","fs":64,"h":1}""")
+        compose.waitForIdle()
+        compose.onNodeWithText("Preflight complete", substring = true).assertIsDisplayed()
+        compose.onNodeWithText(PreflightChecklist.pausedTwoBoards(1)).assertDoesNotExist()
+        assertEquals(setOf(loggingKey), verified(bravo.id))
+        assertEquals(emptySet<String>(), verified(alpha.id))
+    }
+
+    /** A base station that is gone explains nothing: the sentence goes with the link. */
+    @Test
+    fun twoBoardsABaseStationCannotTellApart_sayNothingOnceItsLinkDrops() {
         known.deviceDidReportIdentity("boardB", "Bravo FC", BleDeviceType.ROCKET, 7, 1, pusher = null)
         val radio = Radio()
         val baseStation = baseStationOnAlpha(
@@ -490,16 +602,44 @@ class PreflightLinkScreenTest {
         }
         compose.waitForIdle()
         compose.onNodeWithText(PreflightChecklist.pausedTwoBoards(1)).assertIsDisplayed()
-        assertEquals(0, count("Preflight"))
-        assertEquals(emptySet<String>(), verified(alpha.id))
-        assertEquals(emptySet<String>(), verified(bravo.id))
-
-        radio.send("""{"rid":1,"run":"Bravo FC","st":"READY","fs":64,"h":1}""")
+        radio.drop()
         compose.waitForIdle()
-        compose.onNodeWithText("Preflight complete", substring = true).assertIsDisplayed()
+        assertFalse(baseStation.isConnected.value)
         compose.onNodeWithText(PreflightChecklist.pausedTwoBoards(1)).assertDoesNotExist()
-        assertEquals(setOf(loggingKey), verified(bravo.id))
-        assertEquals(emptySet<String>(), verified(alpha.id))
+    }
+
+    /**
+     * The sentence is for a checklist line that is missing.  Two such boards
+     * in rockets with no checklist miss none: the slot stays empty, as it
+     * does under a link that names a rocket with no steps.
+     */
+    @Test
+    fun twoBoardsABaseStationCannotTellApart_sayNothingWithNoChecklistBetweenThem() {
+        val charlie = profiles.addRocket("Charlie")
+        val delta = profiles.addRocket("Delta")
+        checkNotNull(profiles.moveBoard("boardC", charlie.id))
+        checkNotNull(profiles.moveBoard("boardD", delta.id))
+        known.deviceDidReportIdentity("boardC", "TinkerRocket", BleDeviceType.ROCKET, 7, 3, pusher = null)
+        known.deviceDidReportIdentity("boardD", "TinkerRocket", BleDeviceType.ROCKET, 7, 3, pusher = null)
+        val radio = Radio()
+        val baseStation = connect(radio, BleDeviceType.BASE_STATION)
+        radio.send("""{"type":"config_identity","uid":"base0001","un":"Base","nid":7,"rid":0,"dt":"B"}""")
+        radio.send("""{"rid":3,"run":"TinkerRocket","st":"READY","fs":64,"h":1}""")
+        assertEquals(3, baseStation.focusRocketId.value)
+        compose.setContent {
+            PreflightAdvisoryLine(
+                session = baseStation, links = PreflightLinks(listOf(baseStation), known),
+                preflight = preflight, profiles = profiles,
+                syncer = null, fleetScope = scope, onOpen = {},
+            )
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(PreflightChecklist.pausedTwoBoards(3)).assertDoesNotExist()
+        assertEquals(0, count("Preflight"))
+
+        preflight.assign(logging.id, delta.id)
+        compose.waitForIdle()
+        compose.onNodeWithText(PreflightChecklist.pausedTwoBoards(3)).assertIsDisplayed()
     }
 
     // ── A frame cut short, through an older base station ─────────────────

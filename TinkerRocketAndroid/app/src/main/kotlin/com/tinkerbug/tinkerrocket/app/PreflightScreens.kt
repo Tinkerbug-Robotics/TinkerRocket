@@ -79,6 +79,7 @@ import com.tinkerbug.tinkerrocket.session.checklistPause
 import com.tinkerbug.tinkerrocket.session.flownRocket
 import com.tinkerbug.tinkerrocket.session.focusIdShared
 import com.tinkerbug.tinkerrocket.session.preflightFrame
+import com.tinkerbug.tinkerrocket.session.rocketNamed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -820,12 +821,14 @@ private fun PreflightEditBody(
  * recolors the state banner (design decision 2026-08-22: sensor health owns
  * that).
  *
- * The rocket is the link's own ([flownRocket]), never "the active rocket":
- * that is the last board settings were bound to, and under another rocket's
- * board, a board in no rocket, a base station following someone else or the
- * Virtual Rocket this line used to tick and un-tick the active rocket's list
- * with their telemetry.  Renders nothing when the link speaks for no rocket,
- * or its rocket has no checklist.
+ * The rocket is the one the link names ([rocketNamed]), never "the active
+ * rocket": that is the last board settings were bound to, and under another
+ * rocket's board, a board in no rocket, a base station following someone else
+ * or the Virtual Rocket this line used to tick and un-tick the active
+ * rocket's list with their telemetry.  Renders nothing when the link names
+ * no rocket, or its rocket has no checklist, apart from one sentence when a
+ * base station cannot choose between two of the person's boards and one of
+ * their rockets has a checklist ([checklistCannotTell]).
  *
  * It is on screen whenever a rocket's dashboard is, so it is also what keeps
  * the run's record of the auto steps up to date at the pad.
@@ -848,9 +851,9 @@ fun PreflightAdvisoryLine(
     // through rememberLinkFlying, which reads nothing then.
     val rocketId = rememberFlownRocket(session, profiles, links, named = true)?.rocketId
     if (rocketId == null) {
-        // Names none because two of the person's boards cannot be told
-        // apart: no checklist to open, so this is where they learn why.
-        rememberCannotTell(session, profiles, links)?.let { why ->
+        // Names none because it cannot choose between two of the person's
+        // boards: no checklist to open, so this is where they learn why.
+        rememberCannotTell(session, profiles, links, preflight)?.let { why ->
             Text(
                 why,
                 style = MaterialTheme.typography.bodySmall,
@@ -930,9 +933,9 @@ fun rememberPreflightLinks(fleet: FleetManager<DeviceSession>, virtual: Boolean 
  * as its identity, the rocket it follows, the board map or My Devices change.
  *
  * [named] asks which rocket the link names, whether or not its frames may be
- * read for that rocket now: the same without the shared-number guard.  The
- * dashboard's line and the checklist it opens go by that; nothing is read or
- * recorded through it ([rememberLinkFlying] does that).
+ * read for that rocket now ([rocketNamed]).  The dashboard's line and the
+ * checklist it opens go by that; nothing is read or recorded through it
+ * ([rememberLinkFlying] does that).
  */
 @Composable
 private fun rememberFlownRocket(
@@ -950,9 +953,15 @@ private fun rememberFlownRocket(
     val rockets by profiles.rockets.collectAsState()
     val registry = links.knownDevices?.devices?.collectAsState()?.value
     // Re-asked with every relayed frame (`remotes` changes with each).
-    val shared = !named && focusIdShared(session, focus)
-    return remember(links.virtual, identity, focus, remotes, boardMap, sets, rockets, registry, shared) {
-        flownRocket(identity, focus, remotes, profiles, links.knownDevices, shared, links.virtual)
+    val shared = focusIdShared(session, focus)
+    return remember(
+        links.virtual, identity, focus, remotes, boardMap, sets, rockets, registry, shared, named,
+    ) {
+        if (named) {
+            rocketNamed(identity, focus, remotes, profiles, links.knownDevices, shared, links.virtual)
+        } else {
+            flownRocket(identity, focus, remotes, profiles, links.knownDevices, shared, links.virtual)
+        }
     }
 }
 
@@ -986,16 +995,29 @@ private fun rememberCannotTell(
     session: DeviceSession,
     profiles: RocketProfileStore,
     links: PreflightLinks,
+    preflight: PreflightStore,
 ): String? {
     val connected by session.isConnected.collectAsState()
     val identity by session.identity.collectAsState()
     val focus by session.focusRocketId.collectAsState()
     val remotes by session.remoteRockets.collectAsState()
+    val master by preflight.master.collectAsState()
+    val configs by preflight.configs.collectAsState()
     // Collected only to re-read when they change.
     val boardMap by profiles.rocketOfBoardMap.collectAsState()
+    val rockets by profiles.rockets.collectAsState()
     val registry = links.knownDevices?.devices?.collectAsState()?.value
-    val why = remember(links.virtual, identity, focus, remotes, boardMap, registry) {
-        checklistCannotTell(identity, focus, remotes, profiles, links.knownDevices, links.virtual)
+    // Re-asked with every relayed frame (`remotes` changes with each).
+    val shared = focusIdShared(session, focus)
+    val why = remember(
+        links.virtual, identity, focus, remotes, boardMap, rockets, registry, shared, master, configs,
+    ) {
+        checklistCannotTell(
+            identity, focus, remotes, profiles, links.knownDevices, shared, links.virtual,
+        ) { id ->
+            // Headings alone are no checklist.
+            PreflightChecklist.effectiveItems(master, configs[id]).any { !it.kind.isHeading }
+        }
     }
     return why.takeIf { connected }
 }

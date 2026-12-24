@@ -1450,10 +1450,21 @@ class PreflightTest {
             PreflightChecklist.autoState(sync, failedGap, held),
         )
         // Written, it stands with the link gone.
+        val takenOff = runConfig(lapsed = listOf(sync))
         assertEquals(
             PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_WHEN_LAST_SEEN),
-            PreflightChecklist.autoState(sync, PreflightAutoContext(), runConfig(lapsed = listOf(sync))),
+            PreflightChecklist.autoState(sync, PreflightAutoContext(), takenOff),
         )
+        // And it goes back on the same way once the send is put right: the
+        // run has seen this step good on the pad before, so it is no new
+        // sighting.  Waiting for a frame left "Not good when last seen"
+        // behind when the link dropped first.
+        assertEquals(
+            PreflightObservation(verified = listOf(sync.id)),
+            PreflightChecklist.observe(listOf(sync), takenOff, gap),
+        )
+        // Only a tick the run took off: one it never held still waits.
+        assertTrue(PreflightChecklist.observe(listOf(sync), null, gap).isEmpty)
 
         // A list whose only tick is a settings step is still flown at liftoff.
         assertEquals(

@@ -134,8 +134,10 @@ final class MultiRocketSafetyTests: XCTestCase {
         bs.parseTelemetryData(frame(rid: 2, name: "Dart", extra: #""dup":1"#))
         let subject = RocketRoster.build(devices: [bs]).first!
         let warning = RocketSectionHeader.duplicateIDWarning(for: subject)
-        XCTAssertNotNil(warning)
-        XCTAssertTrue(warning?.contains("rocket ID 2") ?? false)
+        // The whole sentence: it names pyro testing and nothing else (the
+        // checklist says its own piece, where it applies).
+        XCTAssertEqual(warning, "Two rockets may be using rocket ID 2, so pyro testing is blocked. "
+                       + "Give one a different ID in My Devices.")
         XCTAssertTrue(RocketSectionHeader.needsHeaderWhenSolo(subject, flown: false),
                       "the warning must show even when this is the only section")
     }

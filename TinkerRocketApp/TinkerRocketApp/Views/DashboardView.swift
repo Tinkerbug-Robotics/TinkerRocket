@@ -899,7 +899,9 @@ struct ConnectedDashboardView: View {
                 // the rocket this link speaks for, right under the state
                 // banner.  Advisory only — it never recolors the banner
                 // (sensor health owns that) and renders nothing when the link
-                // speaks for no rocket or no checklist is configured.
+                // names no rocket or no checklist is configured, apart from
+                // one sentence when a base station cannot choose between two
+                // of the person's boards.
                 PreflightAdvisoryRow(device: device) { rocketId in
                     activeSheet = .preflight(rocketId)
                 }

@@ -293,10 +293,12 @@ a settings tick in the moment between connecting and the first frame, and the LA
 the new run. So every tick a run holds was put there with the rocket known not to be flying, which is what
 makes it a sighting of the pad.
 
-A tick is **taken off at once**, frame or no frame. Only a tick the run already holds can come off, so it adds
-no sighting of the pad, and a failed settings send that waited for a frame was lost if the link dropped first:
-the row went back to "Verified". The cost is the other way round: a send that fails after a flight the app
-never saw, before the landed rocket's first frame, is written as not good and the list is then frozen with it.
+A tick is **taken off at once**, frame or no frame, and one the run took off **goes back on at once** the same
+way. Both happen only to a tick the run has held, so neither adds a sighting of the pad. A failed settings
+send that waited for a frame was lost if the link dropped first (the row went back to "Verified"), and a send
+put right that waited for one left "Not good when last seen" behind. The cost: a send that fails after a
+flight the app never saw, before the landed rocket's first frame, is written as not good and the list is then
+frozen with it.
 
 Android only: a session marks telemetry as received a moment before it publishes its first frame, and a screen
 collects the two apart. `preflightFrame` therefore never counts the frame a session starts with as heard.
@@ -333,26 +335,37 @@ only the last board settings were bound to.
 | A board connected directly | the rocket the board-to-rocket map puts it in |
 | A base station | the rocket of the board it is following, found in My Devices by network and rocket number (and the relayed name when two boards share a number), once that rocket has been heard on this connection |
 | Identity not read yet, a board in no rocket, a base station following nothing or a board My Devices can't name | none |
-| A base station following a rocket number that two boards in My Devices are on, when the relayed name picks neither (neither has it, or both do: two boards set up with Skip are both "TinkerRocket" on network 0, rocket 1) | none |
+| A base station following a rocket number that two boards in My Devices are on, when the relayed name picks neither (neither has it, or both do: two boards set up with Skip are both "TinkerRocket" on network 0, rocket 1; or none has been relayed yet on this connection) | none |
 | A base station following a rocket number that two rockets in range seem to share (the frame's `"dup"` flag, or the relayed name alternating) | none: it folds both into one, so a frame may be the other rocket's or a blend. The pyro commands refuse on the same flag |
 | The Virtual Rocket (Android: the demo fleet) | none: its scripted flights carry no "simulated" flag and its numbers can match a real board's |
 
 The map is the only authority: settings a board once flew with do not put it in a rocket.
 
 In those last two base-station rows a base station is connected and following the rocket, yet no link reads
-it, so the rows say "Not connected". The screens say why (iOS `BLEFleet.checklistPause` and
-`checklistCannotTell`, Android `checklistPause` and `checklistCannotTell`):
+it, so the rows say "Not connected". The screens say why. Both go by the boards My Devices has on the followed
+number, never by the relayed name alone (iOS `BLEFleet.checklistPause` and `checklistCannotTell`, Android
+`checklistPause` and `checklistCannotTell`):
 
-- **A rocket number that looks shared.** The link still names its rocket (iOS `rocketNamed(by:in:)`, Android
-  `rememberFlownRocket(named = true)`), so the dashboard keeps the "Preflight n/m" line, on what the run holds,
-  and the checklist opens: hand ticks work, and its header reads in orange "Auto steps are paused over the base
-  station: two rockets may be using rocket ID 1. Connect to this rocket directly, or give one a different ID in
-  My Devices." Nothing is read or recorded meanwhile.
-- **Two boards the base station can't tell apart.** There is no rocket to show a line for, so the dashboard's
-  slot itself reads "The base station can't tell which of your boards on rocket ID 1 this is, so no checklist
-  is read. Connect to the rocket directly, or give one a different ID or name in My Devices." Each of the two
-  rockets' checklists shows the same sentence in its header when opened another way. It shows only when one of
-  the two boards is in a rocket.
+- **A rocket number that looks shared.** Every rocket with a board on the number reads in its checklist's
+  header, in orange, "Auto steps are paused over the base station: two rockets may be using rocket ID 1.
+  Connect to this rocket directly, or give one a different ID in My Devices." Nothing is read or recorded
+  meanwhile; hand ticks work.
+  - With **one** of this phone's boards on the number, the link still names its rocket (iOS
+    `rocketNamed(by:in:)`, Android `rocketNamed`), so the dashboard keeps the "Preflight n/m" line, on what the
+    run holds, and the checklist opens from it.
+  - With **two or more** on it (the usual way a person's own number gets flagged: both switched on), the link
+    names none: the relayed name alternates between them about once a second, and a line that went by it
+    flipped between two rockets' checklists. The dashboard's slot holds the same sentence instead.
+- **Two boards the base station can't tell apart** (no flag). There is no rocket to show a line for, so the
+  dashboard's slot itself reads "The base station can't tell which of your boards on rocket ID 1 this is, so no
+  checklist is read. Connect to the rocket directly, or give one a different ID or name in My Devices." Before
+  any name has been relayed on this connection (the roster starts empty each time, and a full frame can leave
+  the name out) it reads "The base station hasn't said yet which of your boards on rocket ID 1 this is, so no
+  checklist is read. Connect to the rocket directly to read it now." Each of those rockets' checklists shows
+  the same sentence in its header when opened another way.
+
+The dashboard's slot shows a sentence only where a checklist line is missing: one of the boards is in a rocket
+that has a checklist. A base station that is not connected explains nothing.
 
 A frozen run shows no such line: nothing in it is paused. A change made in My Devices reaches a board the next
 time it connects by Bluetooth, and the checklist goes by what the board last reported, so the sentence can
@@ -392,6 +405,10 @@ Not covered, all through a base station, where a rocket is known only by its net
   the relayed name is still the first board's (at least 2 s, the beacon period; longer where pad frames are
   spaced out), and the second rocket's frames are read as the first rocket's. No flag follows, since only one
   board is on the air.
+- The same two boards both switched on: until the base station raises the flag (a few seconds: it needs the
+  name to change twice, or three sequence gaps), each one's frames are read as whichever rocket the last
+  relayed name picked, so a tick can be put on or taken off the other's run. The flag then pauses reading, and
+  what was written stays until the rocket is read again.
 - A board renumbered from another phone: this phone's My Devices keeps the old number until the board next
   connects to it by Bluetooth, so the board now on that number is read as the old one. No flag follows.
 - A base station whose network is changed while it follows a rocket: for about 3 s its last frame from the old
@@ -464,14 +481,18 @@ rocket drops what the app saw of it. Headings: not counted, not auto, split the 
 up an auto check. A step made on a rocket joins the menu and that rocket only. Copying a checklist takes steps
 and order, not ticks. A file from before the run record reads as nothing recorded.
 
-The rocket's word: a stale, syncing, powered-off or half-heard frame ticks nothing, takes nothing off and is
-no liftoff; a cut-short frame is judged key by key (an older base station's frames tick, lapse and show
+The rocket's word: for a step read from the frame, a stale, syncing, powered-off or half-heard frame ticks
+nothing, takes nothing off and is no liftoff; a settings step is ticked only with a live pad frame in hand,
+comes off without one and goes back on without one; a cut-short frame is judged key by key (an older base station's frames tick, lapse and show
 liftoff; a flag whose key did not fit does neither); a flight state that cannot say "simulated" judges
 nothing; pyro steps over a base station (armed can't be checked, continuity from the health word, untested is
 not open); a step that does not apply is kept, and dropped when it applies after all or a link that can check
 it waits; a lapse stands over a link that can't check. Whose telemetry (iOS `PreflightLinkTests`, Android
 `RocketFlownByTest` and `PreflightLinkScreenTest`): a board speaks for the rocket it is in and never for the
-active one; no identity, no rocket, a shared rocket number or the Virtual Rocket speak for none; a base
+active one; no identity, no rocket, a shared rocket number or the Virtual Rocket speak for none; the relayed
+name picks between two boards on a number, and with none that picks (or none relayed yet) the screens say
+why; a shared number names its rocket only when one board is on it, and holds one sentence whatever name is
+relayed when two are; the dashboard's slot is empty where no checklist is missing; a base
 station speaks for the rocket it follows once heard, and its frame is read only when it names that rocket and
 is fresh; the rocket's own board is read before a base station; a quiet direct link's last frame is not live;
 the syncer's state is read only on its own board; a followed Beetle has no camera; the dashboard's checklist
