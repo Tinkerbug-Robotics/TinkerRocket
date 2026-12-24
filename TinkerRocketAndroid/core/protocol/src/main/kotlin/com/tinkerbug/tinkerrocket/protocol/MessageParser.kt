@@ -127,4 +127,5 @@ public object MsgType {
     public const val IIS2MDC: Int = 0xD1
     public const val FLIGHT_SETTINGS: Int = 0xE1  // 188/200/208/210/219 B by version
     public const val OC_IDENTITY: Int = 0x87  // 68 B OcIdentityData: the out computer that wrote the log (#1658)
+    public const val PAD_CONTEXT: Int = 0x9E  // PadContextHeader + a kind's body; PCX_GNSS (kind 10) carries the receiver + firmware (#2054)
 }

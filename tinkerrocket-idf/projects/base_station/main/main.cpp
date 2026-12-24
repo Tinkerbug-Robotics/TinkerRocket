@@ -44,6 +44,7 @@
 #include "bs_log_policy.h"        // parseSequentialFilename() (#137)
 #include "bs_uplink_policy.h"     // mayTransmitUplink() scan gate (#379)
 #include "bs_uplink_queue.h"      // uplink command FIFO (#502)
+#include "bs_pyro_relay.h"        // a relayed pyro test's place in it, and when it is too old
 #include "bs_uplink_txwin.h"      // TX-in-the-RX-gap window policy (#506)
 #include "bs_dup_detect.h"        // duplicate rocket-ID flag (three-rocket support)
 #include "bs_name_cache.h"        // each rocket's last name, kept across restarts
@@ -78,6 +79,7 @@
 #include <LoraRegionGrid.h>   // shared with the rocket; the base station takes its region from the rocket
 #include "bs_region_follow.h"      // #2004: rockets that disagree never flip the region
 #include <UplinkAddressPolicy.h>   // #1724: never relay a pyro test to every rocket
+#include <PyroTestAgePolicy.h>     // a pyro test that waited too long is refused, not sent late
 #include <JsonEscape.h>           // #1155 item 4: unit name in the identity readback
 // #1155 item 11: the queue's packet bound and the rocket's receive buffer are
 // the same number, or a command the queue accepts is one the rocket drops.
@@ -3798,14 +3800,25 @@ static void sendCurrentConfig()
 // SECTION: LoRa uplink to the rocket
 // ==========================================================================
 
+// Another command is at the head of the queue now: its own defer clock (#506)
+// and gap budget.
+static void startUplinkHead()
+{
+    uplink_defer_start_ms = 0;
+    uplink_gap_budget.reset();
+}
+
 /// Build an uplink packet with routing header.
 /// target_rid: destination rocket_id (0xFF = broadcast to all rockets in network)
 /// retries: number of TX attempts.  Defaults to config::UPLINK_RETRIES (8) for
 ///   reliability on important commands; heartbeat-style traffic can pass a
 ///   smaller value to keep airtime low.
+/// age_ms: how long the command had already waited on this board. Only the
+///   pyro tests need it: their age limit counts from arrival.
 static bool buildUplinkPacket(uint8_t cmd, const uint8_t* payload, size_t payload_len,
                               uint8_t target_rid = 0xFF,
-                              uint8_t retries = config::UPLINK_RETRIES)
+                              uint8_t retries = config::UPLINK_RETRIES,
+                              uint32_t age_ms = 0)
 {
     // An idle queue transmits immediately; a busy one keeps pacing off the last
     // TX so a queued command can't fire back-to-back with the one ahead of it.
@@ -3814,7 +3827,7 @@ static bool buildUplinkPacket(uint8_t cmd, const uint8_t* payload, size_t payloa
     const auto res = uplink_q.push(config::UPLINK_SYNC_BYTE,   // 0xCA
                                    network_id, target_rid,
                                    LORA_NEXT_CH_NO_HOP,        // phase 1: hop logic deferred
-                                   cmd, payload, payload_len, retries);
+                                   cmd, payload, payload_len, retries, millis() - age_ms);
 
     switch (res)
     {
@@ -3843,6 +3856,12 @@ static bool buildUplinkPacket(uint8_t cmd, const uint8_t* payload, size_t payloa
         uplink_last_tx_ms = 0;
         uplink_gap_budget.reset();   // a new head command: a fresh gap budget
     }
+    // A pyro test means now: it does not wait for the log command's repeats,
+    // nor for a heartbeat's.
+    else if (bs_pyro_relay::place(uplink_q))
+    {
+        startUplinkHead();
+    }
 
     ESP_LOGI(TAG, "[UPLINK] Queued cmd=%u -> rid=%u payload=%u bytes, %u retries (queue=%u)",
              cmd, target_rid, (unsigned)payload_len, (unsigned)retries,
@@ -3859,8 +3878,31 @@ static void popUplinkHead()
     if (tx == nullptr) return;
     if (tx->cmd() == LORA_CMD_TX_SLOT_ADJUST) txSlotAdjustDone(tx->buf[2]);
     uplink_q.pop();
-    uplink_defer_start_ms = 0;   // #506: don't carry this command's defer clock over
-    uplink_gap_budget.reset();
+    startUplinkHead();
+}
+
+// A pyro test still waiting for its turn on the air, or for the rest of its
+// turns, after PyroTestAgePolicy::kRelayMaxAgeMs goes: a scan, the commands
+// ahead of it or the region's hourly airtime held it, and its moment is over.
+// The app hears of it, unless one of its transmissions went out: the rocket may
+// have acted on that one. Runs before every transmission, on every pass.
+static void dropOldPyroTests()
+{
+    const uint32_t now = millis();
+    for (size_t i; (i = bs_pyro_relay::firstTooOld(uplink_q, now)) < uplink_q.size();)
+    {
+        const bs_uplink_queue::Entry& e = uplink_q.at(i);
+        const uint8_t cmd  = e.cmd();
+        const uint8_t ch   = e.firstPayloadByte();
+        const uint8_t sent = e.sent;
+        ESP_LOGW(TAG, "[UPLINK] pyro test cmd=%u CH%u dropped: %lu ms old (limit %lu), %u of its "
+                      "transmissions went out",
+                 (unsigned)cmd, (unsigned)ch, (unsigned long)(now - e.arrived_ms),
+                 (unsigned long)PyroTestAgePolicy::kRelayMaxAgeMs, (unsigned)sent);
+        if (i == 0) popUplinkHead();
+        else        uplink_q.removeAt(i);
+        if (sent == 0) ble_app.sendPyroTestRefusal(cmd, ch, PyroTestAgePolicy::kRefusalTooOld);
+    }
 }
 
 // Channel + modulation as one comparable key: a rocket heard under another key
@@ -4007,6 +4049,8 @@ static bool hopTxRetune(const HopTxPlan& plan)
 
 static void serviceUplink()
 {
+    dropOldPyroTests();
+
     bs_uplink_queue::Entry* tx = uplink_q.head();
     if (tx == nullptr) return;  // nothing queued
 
@@ -4260,11 +4304,15 @@ static void serviceUplink()
         uplink_tx_count++;
         uplink_tx_airtime_ms += win.tx_airtime_ms;
         tx->retries_left--;
+        tx->sent++;
         tx->send_failures = 0;  // #565: the radio works again — count CONSECUTIVE failures
         uplink_last_tx_ms = now;
         // #285: "blind" + "unconfirmed" so the log is not mistaken for an ACK.
         ESP_LOGI(TAG, "[UPLINK] blind TX cmd=%u, %u attempt(s) left (unconfirmed, no ACK)",
                  (unsigned)tx->cmd(), tx->retries_left);
+        // Continuity tests of several channels share the air. The gap budget
+        // goes on: it bounds what the gate adds to all of them together.
+        (void)bs_pyro_relay::takeTurns(uplink_q);   // tx is not the head any more
     }
     else
     {
@@ -8737,6 +8785,7 @@ static void loop_bs()
             uint8_t inner_cmd  = payload[1];
             const uint8_t* inner_payload = (plen > 2) ? &payload[2] : nullptr;
             size_t inner_len = (plen > 2) ? (plen - 2) : 0;
+            const uint32_t age_ms = ble_app.getCommandAgeMs();
             // #1724: a pyro continuity test or test fire goes to one rocket,
             // never to the broadcast id every rocket on the network accepts.
             if (UplinkAddressPolicy::refuseRelay(inner_cmd, target_rid))
@@ -8745,9 +8794,21 @@ static void loop_bs()
                               "test must name one rocket (#1724)",
                          inner_cmd, target_rid);
             }
+            // Nor one that sat in this board's Bluetooth ring while its loop
+            // was busy: the operator meant then, not now.
+            else if (PyroTestAgePolicy::refuseOnArrival(inner_cmd, age_ms))
+            {
+                const uint8_t ch = (inner_len >= 1) ? inner_payload[0] : 0;
+                ble_app.sendPyroTestRefusal(inner_cmd, ch, PyroTestAgePolicy::kRefusalTooOld);
+                ESP_LOGW(TAG, "[BLE->UPLINK] Relay cmd=%u CH%u to rid=%u REFUSED: it waited %lu ms "
+                              "(limit %lu)",
+                         inner_cmd, (unsigned)ch, target_rid, (unsigned long)age_ms,
+                         (unsigned long)PyroTestAgePolicy::kMaxAgeMs);
+            }
             else
             {
-                buildUplinkPacket(inner_cmd, inner_payload, inner_len, target_rid);
+                buildUplinkPacket(inner_cmd, inner_payload, inner_len, target_rid,
+                                  config::UPLINK_RETRIES, age_ms);
                 ESP_LOGI(TAG, "[BLE->UPLINK] Relay cmd=%u -> rid=%u (%u bytes)",
                          inner_cmd, target_rid, (unsigned)inner_len);
             }

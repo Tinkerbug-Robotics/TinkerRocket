@@ -313,6 +313,7 @@ int RawMeasBuilder::next(const RawEpoch& ep, const EphemerisStore& eph, RawMeas*
         m.tau_pr = static_cast<float>(cfg_.pr_tau_s);
         m.sigma_rr = static_cast<float>(std::sqrt(s_rr2 * s_rr2 + s_dyn * s_dyn + s_rel * s_rel));
         m.tau_rr = static_cast<float>(cfg_.rr_tau_s);
+        m.rr_settled = o.band == kBandL5 && cfg_.rr_l5_hold_ms > 0 && o.lock_ms >= cfg_.rr_l5_hold_ms;
 
         // the carrier range rate (RawMeasCarrier.cpp)
         carrierRate(o, sig, ep.tow_s, dts, iono, trop, rs, m);

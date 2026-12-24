@@ -1173,6 +1173,39 @@ Built where the tree has the PX1105R's code and image profile (`RAW_REPLAY_PX110
 `--receiver lc86g` and `mosaic` are unchanged by it (their CSV, digest and events JSON compared byte for byte before
 and after, 2026-10-21: a V9 mosaic log and the Beetle's ec10).
 
+**Its ephemerides: a flight log replays by itself.** The PX1105R sends navigation subframes, not RTCM3, and a
+flight's worth of them completes no satellite's set (a Mantis V10's log of 2026-12-13: 19 navigation frames in 64 s),
+so its logs used to hold no orbits. A log from a build with `PadEphRelay.h` (TR_RawGnssShadow; a Mantis V9 or V10 on
+the PX1105R, and the Tinker-Beetle V3's image, which shares the path) carries them in its pad context like any other
+receiver's: the GNSS task hands each satellite's set on to the filter's task as the RTCM3 message of its system (1019,
+1046, 1042: the subframes' own integers, so `decodeEphemeris` gives the set back bit for bit), the pad context writes
+each as a PCX_EPH record, `extract.py` passes them on as PEPH lines, and the replay has every satellite's orbit from
+its first epoch. No `--rinex`:
+
+```
+python3 tools/raw_replay/extract.py FLIGHT.bin run.events --blob none
+build/raw_replay_mosaic --receiver px1105r --l5 1 --l5-pr 1 --px-tag line --px-seed-locks 1 --in run.events --out run.csv
+```
+
+`--l5 1 --l5-pr 1` because such a build flies with the L5 band and its codes on (`TR_RAW_L5`, `TR_RAW_L5_PR`) and
+the replay has both off unless asked. A Tinker-Beetle V3's log takes `--receiver beetle` in their place, which has
+both on and the Beetle's own rows. The receiver's delay between its bands is not in the pad context: a replay
+measures it afresh, and fuses no L5-band code for its first 50 epochs with a pair (5 s or more), where the flight
+had it from the pad.
+
+The summary says where the orbits came from: `ephemerides N pad + M in flight`, and
+`px1105r pad context: N ephemerides held (... from the events file's PEPH frames; ...)`. **A log from an older build
+has no PEPH line** (`ephemerides 0 pad`) and fuses no satellite by itself: give it the day's broadcast file
+(`--rinex`, above) as before. On the board, the console's `[RAWGNSS] PX1105R pad context: N ephemerides held for the
+flight log` says before a flight how many its log will carry.
+
+What the pad context holds: one set a satellite (64 satellites at most), the one the stage placed the satellite by
+when it was handed over (`RawGnssMeasStage::padEphemeris`; each is handed over again every 30 s), for GPS, Galileo
+and BeiDou. A set first issued during the flight reaches a replay only where the log's own subframes complete it, and
+GLONASS sets are not carried (`RtcmEphemeris` reads no 1020): `--glonass 1` still needs `--rinex`. The harness
+mirrors the hand-off (`RAW_REPLAY_PADEPH`, on where the tree has `PadEphRelay.h`): where a log's own subframes
+complete a set (a long static log), it encodes it as the firmware does and counts it in the same line.
+
 - `--px-tag sync|line`: the epochs placed by the driver's time sync on the frames' arrivals (the firmware's, default),
   or on the events file's K line (an ideal tag); `--px-latency-ms X` a latency for the time sync (default none, as the
   driver's on the V9's and V10's carrier: the filter takes the profile's `epoch_latency_s` off itself, 0, and no 1PPS
@@ -1207,20 +1240,22 @@ and after, 2026-10-21: a V9 mosaic log and the Beetle's ec10).
   go, a third more Dopplers.
 - `--l5 1`: the PX1105R's L5-band cells as well (GPS L5, Galileo E5a, BeiDou B2a; Px1105rRawEpoch.h's `l5`, the
   image's TR_RAW_L5), as band 1 beside each satellite's L1-band cell. Their Dopplers are fused at their own instant,
-  the profile's `rr_lag_l5_s` (40 ms) further back than the L1 band's; the vertical check, the boost screen and the
+  the profile's `rr_lag_l5_s` (40 ms) further back than the L1 band's until their channel has held its carrier the
+  profile's `rr_l5_hold_ms` (800), and at the L1 band's from there on; the vertical check, the boost screen and the
   change check judge the L1-band rows alone. Their code is fused only where the satellite's L1-band code is gone,
   moved onto it by the driver's bridge (TR_GNSSRaw/CodeBridge.h: each satellite's L5 - L1 difference kept while it
-  has both). `--rr-lag-l5-ms X` (offline only) puts X in place of the profile's L5 lag. The 11-21 flight with it:
+  has both). `--rr-lag-l5-ms X` (offline only) puts X in place of the profile's L5 lag, `--rr-l5-hold-ms X`
+  X in place of its hold (0: the lag on every L5-band Doppler, as before 2026-12-22). The 11-21 flight with it:
   116 more Dopplers on the pad, 8 in the burn, none in the coast (the change check held every Doppler, as flown, and
   the receiver had lost the L5 band before the L1 band) and 4 after; the velocity against the PX100's own fix
   unchanged (1.00 / 0.95 / 4.72 m/s rms N / E / D, T+8.95-14; run before #1771, at the last byte's stamp). With
   `--l5 0` (the default) the L5 change left every PX1105R replay byte-identical to the tree before it. An L5-band
-  cell flagged as slipped is fused as any other here, as on the V9 and V10; the Beetle's differs (below).
+  cell flagged as slipped gives neither Doppler nor code that epoch, as on the V9, the V10 and the Beetle (the
+  profile's `l5_slip_hold`; the V9's and V10's since 2026-12-22, after the counts and velocities above).
 - `--receiver beetle`: the Tinker-Beetle V3's image (`-DTR_BOARD_M2=1`), the PX1105R's with
   `applyBeetlePx100FlightProfile()`: at most 12 satellites and 12 rows an epoch, the L1 band's first and the L5 band's
-  filling what they leave (RawGnssMeasStage.h, the row budget). Its profile alone also has an L5-band cell flagged as
-  slipped give neither Doppler nor code that epoch, and the L1 band's Dopplers alone decide whether an epoch goes in
-  pairs. As that build, it has `--l5 1 --l5-pr 1` on; `--l5 0`
+  filling what they leave (RawGnssMeasStage.h, the row budget). Its profile alone also has the L1 band's Dopplers
+  alone decide whether an epoch goes in pairs. As that build, it has `--l5 1 --l5-pr 1` on; `--l5 0`
   after it turns both off. (With a budget the L5 band's own codes are fused only after epochs with four satellites of
   one group -- GPS, or Galileo and BeiDou -- on both bands: seldom.) `--row-cap N` (`TR_BENCH_RAW_ROW_CAP`) sets the
   budget for any receiver with a satellite cap (the profile's or `--sat-cap`), 0 for none; without a cap there is no
@@ -1228,6 +1263,18 @@ and after, 2026-10-21: a V9 mosaic log and the Beetle's ec10).
   the ESP32-S3 has the time for one is its bench's to say.
 
 Beside it:
+- `--records-out FILE` (any `--receiver`; a `RAW_REPLAY_VCHECK` + `RAW_REPLAY_LATCH` build; not with `--digest`):
+  the harness as the flight computer's stand-in. It writes the records the filter's task would have logged while it
+  replays (RawGnssEkf, RawGnssAtt, the pad context a launch's 6 s after it, HeadingFit; with the PX1105R, the
+  driver's clock line as well), `<type hex> <payload hex>` a line: the records `--digest` hashes, as they are.
+- `px_synth_log --out SESSION.bin [--truth TRUTH.txt]` (built with it): a synthetic PX1105R session as an OC log
+  holds one, for a made-up pad (30 N, 40 W): the IMU, the flight loop's state, the barometer, and the receiver's
+  0xE5 and 0xDF at 20 Hz with, in its first seconds, the navigation subframes of the satellites in view
+  (`tests_cpp/fixtures/skytraq_nav_frames.h`), from power-on through a 2 s burn to 8 s after ignition. Its
+  measurements are computed for that pad with the firmware's own satellite, troposphere and ionosphere code;
+  nothing in it is a recording. `tests/unit/test_px1105r_pad_eph_replay.py` chains the two: the session
+  cold-started with `--records-out`, those records put into the session's last seconds as a flight log, that log
+  through `extract.py` and replayed with no `--rinex` (and, as the control, without its PCX_EPH records).
 - `px_events.py`: a rig capture of the PX1105R (`<host_t> B <hex body>`) beside the same simulated flight's sensors
   (`scenarios/sim_<flight>_sensors.csv.gz`) as an events file on one MCU clock by GPS time (sim_events.py's I, B and
   M conventions; the frames' host stamps mapped to GPS time by the 0xE5s' lower envelope, plus `--latency-ms`, a

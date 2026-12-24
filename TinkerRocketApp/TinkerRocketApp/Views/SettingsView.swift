@@ -2884,14 +2884,9 @@ private struct BoardCalibrationRows: View {
         row("Gyro", icon: "gyroscope", cal.gyro, gyroText(cal.gyro)) {
             PadCalibrationView(device: device)
         }
-        // The high-g alignment ("hg_cal", the matrix that makes the high-g read
-        // as the low-g) is stored only by the six faces, so it opens the
-        // accelerometer's screen. A refinement, not a need: never orange.
-        row("High-g alignment", icon: "scale.3d", cal.highGAligned == true ? true : nil,
-            BoardCalibration.highGRowText(cal.highGAligned)) {
-            AccelCalibrationView(device: device)
-        }
-        .disabled(!canCalibrate)
+        // No row for the high-g alignment ("hg_cal"): the six faces store it
+        // with the accelerometer's offset, so the Accelerometer row is its way
+        // in, and that screen's Stored Offset says whether it is in use.
 
         if !canCalibrate {
             Label("Power on the board to run calibrations.", systemImage: "bolt.slash")
@@ -2967,6 +2962,10 @@ private struct PyroChannelTestControls: View {
                 // refused. #377: pwr_pin_on reads false until the first
                 // telemetry frame, which fails safe to disabled here.
                 let railOn = device.telemetry.pwr_pin_on
+                // Nor while the rocket sends a file, or nothing at all: a test
+                // would wait there and run later.
+                let pathBlock = device.pyroPathBlock
+                let canTest = railOn && pathBlock == nil
                 Button("Test Continuity") {
                     device.sendPyroContTest(channel: UInt8(channel))
                     contTestActive = true
@@ -2975,11 +2974,14 @@ private struct PyroChannelTestControls: View {
                         contTestActive = false
                     }
                 }
-                .disabled(!railOn)
+                .disabled(!canTest)
                 Button("Test Pyro Channel") { onTestFire(channel) }
-                    .foregroundColor(railOn ? .orange : .secondary)
-                    .disabled(!railOn)
-                if !railOn {
+                    .foregroundColor(canTest ? .orange : .secondary)
+                    .disabled(!canTest)
+                if let pathBlock {
+                    Label(pathBlock.text, systemImage: pathBlock.symbolName)
+                        .font(.caption).foregroundColor(.orange)
+                } else if !railOn {
                     Label("Power on the rocket to test.", systemImage: "bolt.slash")
                         .font(.caption).foregroundColor(.orange)
                 }

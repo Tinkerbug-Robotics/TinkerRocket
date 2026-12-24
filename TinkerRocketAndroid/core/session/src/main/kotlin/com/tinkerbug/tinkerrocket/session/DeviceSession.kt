@@ -386,12 +386,17 @@ public class DeviceSession(
     public val contTestPendingUntil: StateFlow<Map<Int, Long>> = _contTestPendingUntil.asStateFlow()
 
     /**
-     * The last pyro-test refusal (0xCE) the out computer sent, stamped on
-     * arrival so two refusals of one channel are still two events (iOS
-     * `pyroTestRefusal`). The test-fire screen aborts on a cmd-36 one.
+     * The last test fire (cmd 36) the board refused (0xCE), or this app's own
+     * queue dropped, stamped so that two refusals of one channel are still two
+     * events (iOS `pyroTestRefusal`). The test-fire screen aborts on it. Not a
+     * refused continuity test: one right behind a fire's would hide it here.
      */
     private val _pyroTestRefusal = MutableStateFlow<PyroTestRefusal?>(null)
     public val pyroTestRefusal: StateFlow<PyroTestRefusal?> = _pyroTestRefusal.asStateFlow()
+
+    /** The same for a continuity test (cmd 35): no reading is coming (iOS `contTestRefusal`). */
+    private val _contTestRefusal = MutableStateFlow<PyroTestRefusal?>(null)
+    public val contTestRefusal: StateFlow<PyroTestRefusal?> = _contTestRefusal.asStateFlow()
 
     // ── Files / downloads ────────────────────────────────────────────────
 
@@ -1306,16 +1311,7 @@ public class DeviceSession(
                 }
             is FileOpsMessage.RocketStorage -> _rocketStorage.value = msg.stats
             is FileOpsMessage.BsStorage -> _bsStorage.value = msg.stats
-            is FileOpsMessage.PyroRefusal -> {
-                // Refused: no reading is coming back, so close the
-                // TESTING window instead of letting the spinner run out its
-                // 2.5 s implying a round trip happened.  A cmd-36 refusal is
-                // for the test-fire screen, which aborts on it.
-                if (msg.cmd == 35) {
-                    _contTestPendingUntil.value = _contTestPendingUntil.value - msg.channel
-                }
-                _pyroTestRefusal.value = PyroTestRefusal(msg.cmd, msg.channel, msg.reason, clock())
-            }
+            is FileOpsMessage.PyroRefusal -> foldPyroRefusal(msg.cmd, msg.channel, msg.reason)
             is FileOpsMessage.Ota -> _otaStatus.value = msg.status
             is FileOpsMessage.FileList -> {
                 _files.value = msg.page.files
@@ -2169,28 +2165,72 @@ public class DeviceSession(
      * `sendPyroContTest`): relayed in the cmd-50 envelope to the FOCUSED
      * rocket. Never broadcast — a pyro command must name its rocket — and
      * refused, with no TESTING window, when that rocket ID looks like two
-     * rockets: both would act on it.
+     * rockets: both would act on it.  On a direct link it is refused the same
+     * way while [pyroPathBlock] says that it would wait there.
      */
     public fun sendPyroContTest(channel: Int) {
+        val askedMs = clock()
         sessionScope.launch {
             val frame = if (isBaseStation) {
                 val rid = _focusRocketId.value ?: return@launch
                 if (isDuplicateIdSuspected(rid)) return@launch
                 Commands.relayToRocket(rid, Commands.pyroContTest(channel))
             } else {
+                if (pyroPathBlock() != null) return@launch
                 Commands.pyroContTest(channel)
             }
             val window = if (isBaseStation) CONT_TEST_PENDING_WINDOW_RELAY_MS
             else CONT_TEST_PENDING_WINDOW_MS
             _contTestPendingUntil.value = _contTestPendingUntil.value +
                 (channel to clock() + window)
-            writeCommand(frame)
+            writePyroCommand(frame, 35, channel, askedMs)
         }
     }
 
     /**
+     * Send a pyro command, unless it had to wait for the link.  Every write
+     * takes its turn there, for up to 10 s behind one that hangs, and the board
+     * would take a late one for fresh.  So the clock and [pyroPathBlock] are
+     * asked when the turn comes.  A command dropped then counts as refused, with
+     * the board's own reason for one that waited too long.
+     */
+    private suspend fun writePyroCommand(frame: ByteArray, cmd: Int, channel: Int, askedMs: Long) {
+        val written = counted(frame) {
+            transport.writeIf(TrCharacteristic.COMMAND, frame, withResponse = true) {
+                clock() - askedMs in 0..PYRO_WRITE_MAX_WAIT_MS && pyroPathBlock() == null
+            }
+        }
+        if (written.getOrNull() == false) foldPyroRefusal(cmd, channel, PYRO_REFUSED_TOO_OLD)
+    }
+
+    private fun foldPyroRefusal(cmd: Int, channel: Int, reason: Int) {
+        val refusal = PyroTestRefusal(cmd, channel, reason, clock())
+        if (cmd == 35) {
+            // No reading is coming back, so close the TESTING window instead of
+            // letting the spinner run out its 2.5 s implying a round trip
+            // happened.
+            _contTestPendingUntil.value = _contTestPendingUntil.value - channel
+            _contTestRefusal.value = refusal
+        } else {
+            _pyroTestRefusal.value = refusal
+        }
+    }
+
+    /**
+     * Why no pyro command may go out on a direct link now, or null (iOS
+     * `pyroPathBlock`). From the last frame's own time at every call.
+     */
+    public fun pyroPathBlock(nowMs: Long = clock()): PyroPathBlock? = pyroPathBlockOf(
+        connected = _isConnected.value,
+        relay = isBaseStation,
+        downloading = _downloadState.value.active,
+        telemetryAgeMs = lastTelemetryAtMs?.let { nowMs - it },
+    )
+
+    /**
      * True when a pyro command sent right now will actually go out (iOS
-     * `pyroCommandPathReady`). Direct link: connected. Base-station link:
+     * `pyroCommandPathReady`). Direct link: connected, and nothing in
+     * [pyroPathBlock], or the command would wait there. Base-station link:
      * connected AND a focused rocket heard live within
      * [RELAY_STALE_THRESHOLD_MS] — a base station that has not heard the
      * rocket would queue a blind uplink into silence (no ACK, #285) — AND that
@@ -2201,7 +2241,7 @@ public class DeviceSession(
      */
     public fun pyroCommandPathReady(nowMs: Long = clock()): Boolean {
         if (!_isConnected.value) return false
-        if (!isBaseStation) return true
+        if (!isBaseStation) return pyroPathBlock(nowMs) == null
         val focus = _focusRocketId.value ?: return false
         val remote = _remoteRockets.value.firstOrNull { it.rocketId == focus } ?: return false
         if (remote.duplicateIdSuspected(nowMs)) return false
@@ -2218,6 +2258,7 @@ public class DeviceSession(
      * and it checks [pyroCommandPathReady] first.
      */
     public fun sendPyroFire(channel: Int) {
+        val askedMs = clock()
         sessionScope.launch {
             val frame = if (isBaseStation) {
                 val rid = _focusRocketId.value ?: return@launch
@@ -2226,7 +2267,7 @@ public class DeviceSession(
             } else {
                 Commands.pyroFire(channel)
             }
-            writeCommand(frame)
+            writePyroCommand(frame, 36, channel, askedMs)
         }
     }
 
@@ -2682,27 +2723,38 @@ public class DeviceSession(
     /**
      * Write a command; true once the device has acknowledged it.  Not
      * connected, it is silently dropped (iOS "Cannot send command: not
-     * connected").
+     * connected").  [noted]: see [counted].
+     */
+    private suspend fun writeCommand(
+        frame: ByteArray,
+        noted: (SettingsLink) -> SettingsLink = { it.withWrite(frame[0].toInt() and 0xFF) },
+    ): Boolean = counted(frame, noted) {
+        transport.write(TrCharacteristic.COMMAND, frame, withResponse = true)
+        true
+    }.isSuccess
+
+    /**
+     * [write] gives the command in [frame] to the transport: true once the
+     * device has acknowledged it, false when it was dropped instead.
      *
      * One that the out computer hands on is numbered in [settingsLink] as the
      * transport gets it, and answered there by that number: the transport makes
      * the writes one after the other.  [noted] notes it, or gives it no number.
      */
-    private suspend fun writeCommand(
+    private suspend fun counted(
         frame: ByteArray,
         noted: (SettingsLink) -> SettingsLink = { it.withWrite(frame[0].toInt() and 0xFF) },
-    ): Boolean {
+        write: suspend () -> Boolean,
+    ): Result<Boolean> {
         val before = _settingsLink.value.writes
         if (_isConnected.value && (frame[0].toInt() and 0xFF) !in BleCommandId.KEPT_BY_OUT_COMPUTER) {
             updateSettingsLink(noted)
         }
         val number = _settingsLink.value.writes
-        val written = runCatching {
-            transport.write(TrCharacteristic.COMMAND, frame, withResponse = true)
-        }.isSuccess
+        val written = runCatching { write() }
         // One cut off by the link dropping says nothing about the board.
         if (number > before && currentCoroutineContext().isActive && _isConnected.value) {
-            updateSettingsLink { it.withAnswer(number, failed = !written, nowMs()) }
+            updateSettingsLink { it.withAnswer(number, failed = written.getOrNull() != true, nowMs()) }
         }
         return written
     }
@@ -2754,6 +2806,10 @@ public class DeviceSession(
          *  over LoRa, where the test rides the uplink and the reading the
          *  next downlink frames (#1650). */
         public const val CONT_TEST_PENDING_WINDOW_RELAY_MS: Long = 8_000
+
+        /** A pyro command whose turn at the link comes later than this is
+         *  dropped: the board's own limit (PyroTestAgePolicy.h kMaxAgeMs). */
+        public const val PYRO_WRITE_MAX_WAIT_MS: Long = 2_000
 
         /** iOS asyncAfter(0.5) between the cmd-2 write and the explicit read. */
         public const val FILE_LIST_READ_DELAY_MS: Long = 500
@@ -2836,8 +2892,8 @@ public data class DeviceIdentity(
 /**
  * A pyro test the out computer refused (0xCE, iOS `PyroTestRefusal`): [cmd] 35
  * continuity or 36 fire, [channel] 1..4, [reason] 1 = FC rail off, 2 =
- * INFLIGHT, 3 = pack overvoltage (fire only); [atMs] is the session-clock
- * arrival time.
+ * INFLIGHT, 3 = pack overvoltage (fire only), 4 = it waited too long
+ * ([PYRO_REFUSED_TOO_OLD]); [atMs] is the session-clock arrival time.
  */
 public data class PyroTestRefusal(
     val cmd: Int,
@@ -2845,6 +2901,12 @@ public data class PyroTestRefusal(
     val reason: Int,
     val atMs: Long,
 )
+
+/**
+ * Refusal reason 4: the command waited too long, on the rocket's board, on the
+ * base station or in this app's own Bluetooth queue. No fire took place.
+ */
+public const val PYRO_REFUSED_TOO_OLD: Int = 4
 
 /**
  * What the test-fire screen says when the rocket refuses a fire. The codes are
@@ -2857,6 +2919,8 @@ public fun pyroFireRefusalText(reason: Int): String = when (reason) {
     1 -> "Rocket refused the fire — power is off"
     2 -> "Rocket refused the fire — it is in flight"
     3 -> "Rocket refused the fire — battery voltage too high"
+    // Not "Rocket": the base station, or this app, refuses one the same way.
+    PYRO_REFUSED_TOO_OLD -> "Fire refused — the command waited too long"
     else -> "Rocket refused the fire — reason $reason"
 }
 

@@ -288,6 +288,61 @@ TEST(RawGnssMeas, AnL5BandSignalGivesItsDopplerAndOnlyAMovedCode)
     }
 }
 
+// An L5-band Doppler's lag ends once its channel has held its carrier rr_l5_hold_ms (RawMeas::rr_settled, which
+// the filter reads): the L5-band rows locked that long are marked, a shorter lock's and every L1-band row are not,
+// and with no hold (every receiver but the PX1105R) none is. A row's mark is this epoch's, whatever the array held.
+TEST(RawGnssMeas, AnL5BandDopplerIsSettledOnceItsLockHasLasted)
+{
+    const auto eps = parseEpochs();
+    ASSERT_EQ(eps.size(), 2u);
+    EphemerisStore eph;
+    for (int i = 0; i < kGoldenRmEphN; ++i)
+    {
+        gps_eph_t e;
+        ASSERT_TRUE(gnss_raw::decodeEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len), kNearWeek,
+                                              e));
+        eph.add(e);
+    }
+    // the golden epoch, every L1-band signal long locked, with an L5-band twin of each
+    RawEpoch ep = eps[1];
+    const int n1 = ep.n;
+    ASSERT_LE(2 * n1, RawEpoch::kMaxObs);
+    for (int i = 0; i < n1; ++i)
+    {
+        ep.obs[i].lock_ms = 100000;
+        ep.obs[ep.n] = ep.obs[i];
+        ep.obs[ep.n].band = gnss_raw::kBandL5;
+        ep.obs[ep.n++].has_phase = false;
+    }
+    for (bool lite : {false, true})
+        for (uint32_t hold : {0u, 800u})
+            for (uint32_t lock : {0u, 799u, 800u, 100000u})
+            {
+                SCOPED_TRACE(testing::Message() << (lite ? "the cheaper build" : "the full build") << ", hold " << hold
+                                                << " ms, L5 locked " << lock << " ms");
+                for (int i = n1; i < ep.n; ++i)
+                    ep.obs[i].lock_ms = lock;
+                RawMeasBuilder::Config cfg;
+                cfg.lite = lite;
+                cfg.rr_l5_hold_ms = hold;
+                RawMeasBuilder b(cfg);
+                b.setIono(goldenIono());
+                RawMeas m[RawEpoch::kMaxObs];
+                for (RawMeas& x : m)
+                    x.rr_settled = true;         // left by an epoch before
+                const int n = b.build(ep, eph, kGoldenRmRx, 0.0, m, RawEpoch::kMaxObs);
+                int rows[2] = {0, 0};
+                for (int i = 0; i < n; ++i)
+                {
+                    const bool l5 = m[i].band == gnss_raw::kBandL5;
+                    rows[l5 ? 1 : 0]++;
+                    EXPECT_EQ(m[i].rr_settled, l5 && hold > 0 && lock >= hold) << "row " << i;
+                }
+                EXPECT_GE(rows[0], 4);
+                EXPECT_EQ(rows[1], rows[0]);
+            }
+}
+
 // An L5-band code fused as its own band's (a sig_l5 entry's pr_fused: ReceiverProfile.h enableL5Ranges), in the
 // full build and the cheaper one. It leaves the builder corrected as that band's, with the receiver's delay
 // between the bands still in it (RawMeas::pr_own; L5CodeBias takes that out):

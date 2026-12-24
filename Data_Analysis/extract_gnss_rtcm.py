@@ -30,7 +30,10 @@ board's RTCM3 (MSM7 at up to 100 Hz, TinkerRocket's message 4001, its
 ephemerides), and the same .rtcm3 comes out. The summary then also gives the
 MSM7 epochs' step and any missing between them, and the 4001 sub-types:
 1 after each epoch, 2 after each fix, 4 its ionosphere, 5 the board IMU's
-mounting (the last report's said in one line; RTKLIB passes 4001 over). The flight
+mounting (the last report's said in one line), 10 its sky, each satellite it
+tracks with the elevation and azimuth its fixes gave it, once a second from
+the first fix (the last message's satellites listed; a board from before the
+message sends none; RTKLIB passes 4001 over). The flight
 computer logs beside them each frame it sent the board, TinkerRocket's message
 4002: a flight image its flight phase (sub-type 3, about one a second and
 three more after each change), its attitude (sub-type 1, ten a second) and its
@@ -351,6 +354,59 @@ def align_line(a) -> str:
             f"in use from {ALIGN_FROM.get(a['from'], '?')}{moved}")
 
 
+TR_SKY = 10                    # 4001's sub-type with each tracked satellite's elevation and azimuth
+TR_SKY_SYS = ("G", "E", "C", "J")             # its 2-bit system: GPS, Galileo, BeiDou, QZSS
+TR_SKY_NAMES = {"G": "GPS", "E": "Galileo", "C": "BeiDou", "J": "QZSS"}
+
+
+def decode_sky(frame: bytes):
+    """A 4001 sub-type 10 (where each satellite the board tracks is in its sky) as a dict, or None.
+
+    The board sends it after the fix message, once a second from its first fix
+    on: week 16, tow_ms 30 (that fix's stamp), n 6, 4 reserved, then for each
+    of n satellites 24 bits: system 2 (0 GPS, 1 Galileo, 2 BeiDou, 3 QZSS), PRN
+    6, elevation 7 (whole deg, 0 to 90), azimuth 9 (whole deg east of north, 0
+    to 359). An elevation code past 90 or an azimuth code past 359 is None
+    (the board sends 127 and 511): it tracks the satellite and no fix has solved
+    with it yet, which is not 0 deg. None too for a frame cut short of its n
+    satellites; bytes after them are a later revision's and are passed over.
+    The flight report reads the elevations (flight_report/gnss_cn0.tr_sky).
+    """
+    if len(frame) < 6 or message_type(frame) != TR_MESSAGE:
+        return None
+    pay = frame[3:-3]
+    nb = 8 * len(pay)
+    v = int.from_bytes(pay, "big")
+
+    def get(pos, n):
+        return (v >> (nb - pos - n)) & ((1 << n) - 1)
+
+    if nb < 72 or get(12, 4) != TR_SKY:
+        return None
+    n = get(62, 6)
+    if nb < 72 + 24 * n:
+        return None
+    sats = []
+    for at in range(72, 72 + 24 * n, 24):
+        el, az = get(at + 8, 7), get(at + 15, 9)
+        sats.append({"sys": TR_SKY_SYS[get(at, 2)], "prn": get(at + 2, 6),
+                     "el_deg": el if el <= 90 else None, "az_deg": az if az <= 359 else None})
+    return {"week": get(16, 16), "tow_ms": get(32, 30), "sats": sats}
+
+
+def sky_lines(s) -> list:
+    """The board's sky as one message has it: a line a system, each satellite's elevation/azimuth in deg."""
+    out = []
+    for sys_ in TR_SKY_SYS:
+        sats = [x for x in s["sats"] if x["sys"] == sys_]
+        if sats:
+            cells = ", ".join(
+                f"{sys_}{x['prn']:02d} " + ("-" if x["el_deg"] is None and x["az_deg"] is None else "/".join(
+                    "-" if a is None else str(a) for a in (x["el_deg"], x["az_deg"]))) for x in sats)
+            out.append(f"{TR_SKY_NAMES[sys_]:<8s}{cells}")
+    return out
+
+
 def imu_watch(frames):
     """The board IMU's watch over a log's epochs: [(time_us, block)] with version 2's, the drops (each: time_us, GPS
     time of week ms, phase, reason, seconds until the IMU aided again or None), the pad check's turns, the loops' own
@@ -513,6 +569,7 @@ def epoch_summary(frames):
     fc = Counter()
     fixes_valid = 0
     align = None
+    sky = None
     for _, f in frames:
         tow = msm_gps_tow(f)
         if tow is not None and (not tows or tows[-1] != tow):
@@ -524,6 +581,8 @@ def epoch_summary(frames):
                 fixes_valid += (f[3 + 10] >> 5) & 1      # bit 82 of the payload
             elif sub == 5:
                 align = decode_align(f) or align
+            elif sub == TR_SKY:
+                sky = decode_sky(f) or sky
         elif message_type(f) == FC_MESSAGE and len(f) > 6:
             fc[f[4] & 0x0F] += 1
     steps = [(b - a) % WEEK_MS for a, b in zip(tows, tows[1:])]
@@ -532,7 +591,8 @@ def epoch_summary(frames):
     missing = sum(-(-d // step) - 1 for d in forward if d > step) if step else 0
     return {"epochs": len(tows), "step_ms": step, "missing": missing,
             "backward": len(steps) - len(forward), "tr_epochs": tr[1], "tr_fixes": tr[2],
-            "tr_fixes_valid": fixes_valid, "fc_sent": dict(fc), "tr_align": tr[5], "align": align}
+            "tr_fixes_valid": fixes_valid, "fc_sent": dict(fc), "tr_align": tr[5], "align": align,
+            "tr_sky": tr[TR_SKY], "sky": sky}
 
 
 def extract(bin_path: Path):
@@ -585,6 +645,14 @@ def main(argv=None) -> int:
               f"{es['tr_fixes']} fixes ({es['tr_fixes_valid']} valid)")
     if es["align"]:
         print(f"  the board's IMU mounting ({es['tr_align']} reports; the last): {align_line(es['align'])}")
+    if es["sky"]:
+        sky, n = es["sky"], es["tr_sky"]
+        placed = sum(1 for x in sky["sats"] if x["el_deg"] is not None)
+        print(f"  the board's sky ({n} message{'s' if n != 1 else ''}; the last, GPS week {sky['week']}, "
+              f"{sky['tow_ms'] / 1e3:.1f} s): {len(sky['sats'])} satellites tracked, {placed} placed by a fix "
+              f"(elevation/azimuth, deg; - until a fix has solved with it)")
+        for line in sky_lines(sky):
+            print(f"    {line}")
     if es["fc_sent"]:
         sent = ", ".join(f"{n} {FC_SUBTYPES.get(sub, f'sub-type {sub}')}" for sub, n in sorted(es["fc_sent"].items()))
         print(f"  TinkerRocket 4002 (this flight computer to the gnss-sdr-dev board): {sent}")

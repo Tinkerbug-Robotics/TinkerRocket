@@ -60,6 +60,9 @@ public:
 
     bool startReceive() override;
     bool readPacket(uint8_t* buf, size_t maxLen, size_t& len) override;
+    // The queue service() fills. Frames still in the UART driver's buffer do not
+    // show, so ask after service(), which empties it.
+    bool rxWaiting() const override { return rxq_used_ > 0; }
 
     bool reconfigure(float freq_mhz, uint8_t sf, float bw_khz, uint8_t cr,
                      int8_t tx_power, bool wait_for_tx = true) override;

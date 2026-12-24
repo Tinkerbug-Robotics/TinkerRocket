@@ -43,7 +43,7 @@ entirely** so it can be tested without hardware.
 
 ## The policy headers
 
-Eight pure-logic headers sit next to `main.cpp`, each extracted so a host-side GoogleTest
+Nine pure-logic headers sit next to `main.cpp`, each extracted so a host-side GoogleTest
 can drive it without a radio, an SD card, or a BLE stack:
 
 | Header | What it decides | Tests |
@@ -52,12 +52,13 @@ can drive it without a radio, an SD card, or a BLE stack:
 | [`bs_cell_current.h`](../../tinkerrocket-idf/projects/base_station/main/bs_cell_current.h) | the Tinker-Base V2's INA230 into cell volts and charge-positive mA | 5 |
 | [`bs_pack_sense_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pack_sense_policy.h) | the flight-pack dividers into pack and per-cell voltages | 8 |
 | [`bs_uplink_txwin.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_txwin.h) | when a transmit window is open | 19 |
-| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO | 14 |
+| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO | 20 |
+| [`bs_pyro_relay.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pyro_relay.h) | a relayed pyro test's place in that queue, and when it is too old | 21 |
 | [`bs_log_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_log_policy.h) | when to open, roll, and close a log | 12 |
 | [`bs_download_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_download_policy.h) | BLE download chunking | 11 |
 | [`bs_uplink_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_policy.h) | whether an uplink may transmit now | 6 |
 
-That is 88 tests over logic that would otherwise only be exercisable by standing in a
+That is 123 tests over logic that would otherwise only be exercisable by standing in a
 field. Anything in these headers must stay free of ESP-IDF and FreeRTOS dependencies —
 `RocketComputerTypes.h` is allowed because it is pure types and host-compiles, which is
 also how the rocket-side and ground-side rules are kept from drifting apart (both ends
@@ -89,6 +90,21 @@ The service chain at the end is sequenced deliberately: the transaction service 
 after the uplink service so it can observe the uplink queue draining, and silence
 recovery runs after the transaction service so a freshly committed reconfiguration is
 not immediately treated as a fault.
+
+`serviceUplink` first drops a pyro test it has held for more than 3 s (`dropOldPyroTests`,
+`PyroTestAgePolicy.h`). The queue stands still during a scan, while a hopping rocket is not
+listening and once the region's hourly airtime is used up, and a relayed test fire must not
+go out after that. The limit runs up to the last of its transmissions, and the app is told
+when none went out.
+
+A pyro test must not lose its 3 s to other commands' repeats either. `buildUplinkPacket` puts
+it ahead of the logging commands (23) and heartbeats right in front of it, whose repeats go on
+afterwards, and continuity tests of several channels take turns after each transmission
+(`bs_pyro_relay.h`). Nothing else changes places: a command that moves the radio has to finish
+first, or the test goes out where the rocket no longer listens. Simulated with the real gate
+rules, no layout refuses a fire at the end of its countdown, the continuity test after it, or a
+continuity test on its own. With a Base V3 and three hopping rockets in slots there is air for
+about three transmissions in 3 s, so of four channels tapped at once some are refused there.
 
 ## Receiving
 

@@ -935,6 +935,7 @@ void TR_BLE_To_APP::onCommandWrite(const uint8_t* data, size_t length)
     // critical section, which now only has to do the ring push.
     tr_ble::PendingCommand entry;   // zero-initialised: empty payload/name/page
     entry.cmd = cmd;
+    entry.arrived_ms = millis();    // the loop may take it out minutes from now
     if (have_payload)
     {
         memcpy(entry.payload, payload_local, payload_len_local);

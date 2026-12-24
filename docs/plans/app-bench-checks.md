@@ -1,6 +1,8 @@
 # App bench checks
 
-App fixes that merged without a check on a phone and a board. They came from #1211, the firmware bench-validation backlog, closed on 2026-12-02. The full procedure for each is in #1211 under the item number given. Run each the next time its setup (two rockets, a base station, a dead network, a fresh install) is at hand.
+App fixes that merged without a check on a phone and a board. Run each the next time its setup (two rockets, a base station, a dead network, a fresh install) is at hand.
+
+The first ten came from #1211, the firmware bench-validation backlog, closed on 2026-12-02. The full procedure for each is in #1211 under the item number given.
 
 - [ ] **Fleet focus survives a bounce, and heals a dead pin** (#1040 #1052 #1042). #1211 item 63.
 - [ ] **The predictor no longer freezes the link** (#1044 #1051 #1056). #1211 item 64.
@@ -12,3 +14,32 @@ App fixes that merged without a check on a phone and a board. They came from #12
 - [ ] **iOS background survival**. #1211 item 70.
 - [ ] **Checkpoint B on the Galaxy A15 5G** (#624). #1211 item 71.
 - [ ] **Shadow-phone field outing** (#624). #1211 item 72.
+
+One that came later, with its own steps:
+
+- [ ] **A pyro test never runs late**: refused by the rocket after a file download, and FIRE grey in the app during one. No live charge. [`pyro_test_never_late.txt`](../../tests/bench/pyro_test_never_late.txt).
+
+## Three rockets, one base station, on Android (#1676)
+
+#1676 closed on 2026-12-23 with its nine pieces merged (#1969, #1970, #1971, #1972, #1973) and this run still owed. Each piece has unit tests, and most were shown on a Pixel 8 in demo mode. None has been checked against real boards.
+
+Setup: one base station and two or three rockets on one network, with rocket IDs 1, 2 and 3, and a Pixel and an iPhone running the apps from the same commit of main. No e-matches or charges on any pyro channel. The phones take turns on the base station. iOS holds a board's link in the background, so force-quit the iOS app before each Android turn. Do each step on the Pixel, then on the iPhone, and compare. `three-rocket-bench.md` covers the firmware side of the same setup.
+
+- [ ] **Item 1: a rocket that flew keeps the screen.** Needs a real flight, because a simulated one does not count as flown in either app. The base station follows a rocket that flies, lands and goes quiet while another sits on the pad. Past the 15 s heal the screen stays on the flown rocket, lost with its last fix. Follow on the pad rocket still moves it. A bench shows only the other half: a followed rocket that never flew and goes quiet hands the screen to one still on the air (the first check above).
+- [ ] **Item 2: setup suggests a free radio ID.** Connect a rocket board the phone has not set up, whose own ID another board on the network holds or another rocket on the air transmits under. The setup dialog opens on the lowest free ID. An ID typed over a taken one shows "Another rocket on this network uses ID N."
+- [ ] **Item 3: "Same ID as …" in My Devices.** Put two set-up boards on one radio ID. Each row names the other in red. IDs 1 and 4, which only ask for the same transmit slot, get no badge. Put the IDs back afterward.
+- [ ] **Item 4: a map pin per rocket.** Needs a fix on each rocket, so a view of the sky. The Map tab shows one named pin for each rocket on the dashboard, the followed one red. Follow on another rocket moves the red pin, and hiding a rocket removes its pin. Android labels every pin; iOS names a pin when it is tapped.
+- [ ] **Item 5: what a relayed board runs.** After a rocket has been on Bluetooth once with the phone, its relayed section header reads like "Board V9 · fw ab12cd34". A rocket the phone has never had on Bluetooth shows no such line. With boards on different commits, one orange "Firmware differs — …" line sits under the base-station strip.
+- [ ] **Item 6: a relayed board's pyro cards show its own settings.** Over Bluetooth, give one rocket trigger settings the others do not have. Followed through the base station, its pyro tiles show those settings. Follow another rocket and the tiles show that one's. A rocket never on Bluetooth with the phone reads "Trigger unknown", with the line that says to connect to it over Bluetooth once.
+- [ ] **Item 7: the Transmit Slots switch.** In base-station Settings on a fixed channel at SF8 (hopping is the default), the switch sits under Link Mode. Off: the rockets log `[SLOT] release`. On again: they lock within about 10 s. The switch holds its position after the base station's readback.
+- [ ] **Item 8: one CSV per rocket.** Download a base-station log that holds two or more rockets. Saved Flights lists a "… · Rocket N" row for each under the log. Deleting one rocket's row keeps the log, and deleting the log takes its rockets' CSVs. The Pixel's CSVs match the iPhone's byte for byte.
+- [ ] **Item 9: "+ Add" in the units bar.** With the base station connected, Add opens Add Device with the base station ticked. Picking a rocket connects it beside the base station, and the dashboard stays on the board it was showing.
+
+## Pyro test-fire video on Android (#1673)
+
+#1673 closed on 2026-12-23 with its camera work merged (#1968), its logging rule shipped earlier (#1674), and this run still owed. The clip's rules have unit tests in `PyroTestFireTest`. The screen was shown on a Pixel 8 in demo mode: camera access refused, a full run at 240 fps, SAFE in the countdown, and closing the screen while it recorded. No clip has been recorded of a real board firing a channel.
+
+Setup: a Pixel running the Android app from main, propped so its back camera sees the load, and one rocket, powered on. The second step adds a base station on the rocket's network. Put a dummy load on the channel under test, never a live charge or an igniter. An LED with a series resistor, as in `v5-board-bring-up.md`, lights at the fire, which gives the clip something to show. A Beetle needs a 2S pack, because its out computer refuses fire tests above 9.0 V. Allow camera access when the screen asks for it.
+
+- [ ] **Direct link.** Connect the Pixel to the rocket over Bluetooth. In Settings, tap Test Pyro Channel for the loaded channel. The camera's picture sits behind the screen, whose top bar reads like "Pyro CH 1", with a line like "Video: 240 fps slow motion" (a Pixel 8; a phone with no high-speed mode shows "Video: 30 fps" or its own best rate). Tap FIRE. At 5 on the countdown REC appears, with LOGGING beside it if the rocket was not logging already. REC stays through FIRE SENT and its 5 s count. The done screen says "Fire command sent" and "Video saved", with the file's name under it. The clip is in `Movies/TinkerRocket`, named `TinkerRocket_pyro_CH<N>_<time>.mp4`. It runs from five seconds before the fire to five after, plays back slowed on a Pixel 8, and shows the load at the fire. If the test started the rocket's logging, the rocket has stopped logging.
+- [ ] **Stand-back over LoRa.** Disconnect from the rocket and connect the Pixel to the base station, with the rocket followed. Tap the loaded channel's pyro tile on the dashboard. The screen opens with "VIA LoRa" beside the channel. Tap FIRE. REC and LOGGING behave as on the direct link. After the 5 s count the done screen shows "Re-testing continuity…", then the verdict. A dummy load survives the fire, so a channel that read as present before it gets "CONTINUITY STILL PRESENT — charge may not have fired. Treat it as LIVE." "Video saved" names a second clip in `Movies/TinkerRocket`, and it shows the load at the fire.

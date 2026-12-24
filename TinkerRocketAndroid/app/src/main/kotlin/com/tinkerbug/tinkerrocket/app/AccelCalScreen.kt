@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,6 +52,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -59,6 +62,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.R
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.AccelCalStatus
 import com.tinkerbug.tinkerrocket.protocol.SdrAlignCommand
@@ -126,7 +130,8 @@ fun AccelCalScreen(
     val status by session.accelCalStatus.collectAsState()
     val simLaunched by session.simLaunched.collectAsState()
     // The GNSS board, where this build shows it (AppFeatures.gnssBoard)
-    val gnssBoard = rememberFeatures(session).gnssBoard
+    val features = rememberFeatures(session)
+    val gnssBoard = features.gnssBoard
     // The gate's telemetry inputs at the rate they change, not at frame rate.
     val gate by remember(session) {
         session.telemetry.map { AccelCalGate(it.pwrPinOn, it.state, it.fcBootStepRaw != null) }
@@ -456,7 +461,6 @@ fun AccelCalScreen(
         // ── Why ─────────────────────────────────────────────────────────
         Section(AccelCalReadout.WHY_TITLE) {
             Caption(AccelCalReadout.WHY_TILT)
-            Caption(AccelCalReadout.WHY_FACES)
         }
 
         // ── Stored Offset ───────────────────────────────────────────────
@@ -507,8 +511,19 @@ fun AccelCalScreen(
 
         // ── Six Faces ───────────────────────────────────────────────────
         Section(AccelCalReadout.FACES_TITLE) {
+            // The Beetle's axes, drawn; any other board's, in a line
+            // (AppFeatures.beetleAxesDiagram).
+            if (features.beetleAxesDiagram) {
+                Image(
+                    painterResource(R.drawable.beetle_board_axes),
+                    contentDescription = AccelCalReadout.BEETLE_AXES_DESCRIPTION,
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
+                )
+            } else {
+                Caption(AccelCalReadout.BOARD_AXES)
+            }
             Caption(AccelCalReadout.FACES_HOW)
-            Caption(AccelCalReadout.FACES_NO_PICK)
             // boardRev: the board's flow changed (its status, its restart)
             val boardFaces = boardRev.let { board.status?.takeIf { s -> gnssBoard && s.boardPresent } }
                 ?.let { s -> if (board.started) BoardAlign.pairsByFace(s) else emptyMap() }

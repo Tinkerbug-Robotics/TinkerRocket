@@ -88,6 +88,16 @@ class AppEditionTest {
     }
 
     @Test
+    fun `the Beetle axes diagram shows where the board is a Beetle`() {
+        for (board in listOf(BoardFamily.BEETLE, BoardFamily.MANTIS, null)) {
+            assertTrue(AppFeatures(AppEdition.STORE, board).beetleAxesDiagram, "$board")
+        }
+        assertTrue(AppFeatures(AppEdition.DEV, BoardFamily.BEETLE).beetleAxesDiagram)
+        assertFalse(AppFeatures(AppEdition.DEV, BoardFamily.MANTIS).beetleAxesDiagram)
+        assertFalse(AppFeatures(AppEdition.DEV, null).beetleAxesDiagram)
+    }
+
+    @Test
     fun `the store edition supports the Beetle only`() {
         assertTrue(AppFeatures(AppEdition.STORE, BoardFamily.BEETLE).boardSupported)
         assertFalse(AppFeatures(AppEdition.STORE, BoardFamily.MANTIS).boardSupported)

@@ -54,6 +54,10 @@ nonisolated enum AccelSixFace {
     static let readBackTolerance = 1e-5
 
     static let axisNames = ["X", "Y", "Z"]
+    /// What the Beetle's axes picture shows, for VoiceOver.
+    static let beetleAxesDescription = "The Beetle's board axes, seen from the front and from the side. +X points toward the SMA end, +Y points left when you look at the front, and +Z points out of the front, the side with the square GNSS antenna."
+    /// The axes of a board the picture is not of.
+    static let boardAxesText = "Board axes: +X forward, +Y left, +Z out of the component side."
 
     // MARK: - Faces
 

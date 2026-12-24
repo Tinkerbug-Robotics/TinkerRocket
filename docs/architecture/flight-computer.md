@@ -111,10 +111,10 @@ M2 image that leaves less than `min_internal_free` (`tools/check_internal_ram.py
 core 0 any of this costs on the S3 is not measured: no Beetle V3 has been built. Its epochs
 are held to 12 rows, the L1 band's first and the L5 band's where those leave room, because the
 S3 is estimated to take about twice the P4's time over a row
-(`ReceiverProfileApply.h` `applyBeetlePx100FlightProfile`). That profile also has two
-rules the V9's and V10 board's PX1105R image does not: an L5-band cell its receiver flags as
-slipped gives no Doppler and no code that epoch, and the L1 band's Dopplers alone decide whether
-an epoch's are averaged in pairs.
+(`ReceiverProfileApply.h` `applyBeetlePx100FlightProfile`). That profile also has a
+rule the V9's and V10 board's PX1105R image does not: the L1 band's Dopplers alone decide
+whether an epoch's are averaged in pairs. On all three, an L5-band cell the receiver flags as
+slipped gives no Doppler and no code that epoch (`applyPx1105rFlightProfile`).
 
 The IMU task reads the chip's FIFO where the board header turns that on
 (`ISM6_FIFO_CAPTURE`: the Tinker-Beetle and V9/V10; #1485), a burst at a time on the FIFO-threshold
@@ -444,7 +444,8 @@ These gates are worth knowing:
   vote's own IMU estimate (`InertialVertical`, the accelerometer and gyro voters) holds the
   same way. Held over the railed samples alone, Monarch's (2026-12-13) took a burst's
   -200 to -800 dps mean: its pitch went from 74° to 21° in 0.3 s, its two voters tripped
-  2.7 and 1.65 s before the top, and with GNSS stale they outvoted the barometer. Since
+  2.7 and 1.65 s before the top, and as two voters of four they carried the call over the
+  barometer and GNSS, which both still read a climb. Since
   they share that one attitude they now count as **one voter, the IMU**, passing when
   either does: it needs the barometer or GNSS to agree, and calls alone only as the last
   sensor left, on the accelerometer's 15 m/s descent. The price is the slower partner:
@@ -690,6 +691,16 @@ sensing, and an arm/fire pair. They are serviced only from the `INFLIGHT` state,
 
 The initialization sequence is deliberately hand-rolled — see Gotchas. This is the one
 part of the FC that can do something irreversible to a person standing nearby.
+
+**A ground test that may be old is refused.** The continuity test and the test fire come with
+the Out Computer's answers to the 250 ms poll. An answer stays staged while this computer
+hangs or the bus fails, so the first one after a pause can hold a test fire from before it. The
+Out Computer takes an old test back, unless its own loop is busy, with a download for one. So
+this computer checks as well: when its good answers paused for more than 2 s, it refuses both
+tests in the answer that ends the pause and in the next three (`PyroTestAgePolicy::AnswerWatch`,
+`[I2C RX] pyro test … REFUSED` on its console). Three is what the Out Computer's I2C driver
+has room for when reads time out. A refused command counts as seen, so that the Out Computer's
+repeats do not run it either. After a boot the first four answers are treated the same way.
 
 ### Pad continuity, once a second (#1716)
 

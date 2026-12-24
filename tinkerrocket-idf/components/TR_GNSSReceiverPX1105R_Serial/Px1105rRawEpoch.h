@@ -23,7 +23,7 @@
 // which the filter fuses only once CodeBridge.h has moved it onto the L1
 // band's (the receiver's own inter-band delay, tens of metres, and the
 // satellite's are in it). With hold_l5_slips (the receiver profile's
-// l5_slip_hold, the Tinker-Beetle's alone) an L5-band cell whose slip flag is
+// l5_slip_hold, on in its flight profile) an L5-band cell whose slip flag is
 // set in this epoch gives neither its Doppler nor its code, only its C/N0 and
 // its lock (the app's GNSS page, the log); without it that cell goes as it
 // came. On the logs of 2026-12-10 to 12-14 such a Doppler sat

@@ -82,21 +82,18 @@ class PyroCardPolicyTest {
     fun relayTestButtonFollowsThePathOnly() {
         assertFalse(PyroCardPolicy.showTestButton(
             isBaseStation = true, armed = false, fired = false,
-            inflight = false, powerPinOn = true))
-        assertFalse(PyroCardPolicy.showTestButton(
-            isBaseStation = true, armed = false, fired = false,
-            inflight = false, powerPinOn = true, relayPathReady = false))
+            inflight = false, powerPinOn = true, pathReady = false))
         assertTrue(PyroCardPolicy.showTestButton(
             isBaseStation = true, armed = false, fired = false,
-            inflight = false, powerPinOn = false, relayPathReady = true))
+            inflight = false, powerPinOn = false, pathReady = true))
     }
 
-    /** The direct-link gate is unchanged, including the rail check. */
+    /** Every gate counts on a direct link, the rail included. */
     @Test
-    fun theDirectLinkTestButtonGateIsUnchanged() {
+    fun theDirectLinkTestButtonNeedsEveryGate() {
         fun gate(armed: Boolean = false, fired: Boolean = false,
-                 inflight: Boolean = false, power: Boolean = true) =
-            PyroCardPolicy.showTestButton(false, armed, fired, inflight, power)
+                 inflight: Boolean = false, power: Boolean = true, path: Boolean = true) =
+            PyroCardPolicy.showTestButton(false, armed, fired, inflight, power, path)
 
         assertTrue(gate())
         assertFalse(gate(armed = true))
@@ -105,6 +102,8 @@ class PyroCardPolicyTest {
         // The OC refuses cmd 35 with the rail off — a queued ARM pulse would
         // deliver at the next power-on.
         assertFalse(gate(power = false))
+        // It sends a file, or nothing: the ARM pulse would come at the end of it.
+        assertFalse(gate(path = false))
     }
 
     /**

@@ -52,11 +52,12 @@ class TR_GNSSReceiverUBloxSerial
         bool pollNewSat(GNSSSatData &out);
 
 #if defined(TR_GNSS_COCOM_DIAG) && TR_GNSS_COCOM_DIAG
-        /// Emit one line of fix state and one of per-satellite C/N0 over the
-        /// console, in the form cocom_fcdiag.py converts into the rig's UBX
-        /// capture format.  Reads the NAV-PVT and NAV-SAT caches; the flight
-        /// path (pollNewSat) owns the freshness flag.  Call about 1 Hz.
-        void logSatDiag();
+        /// Bench console lines, in the form cocom_fcdiag.py converts into the
+        /// rig's UBX capture format: the fix state (P) and the per-satellite
+        /// C/N0 (S).  They read the NAV-PVT and NAV-SAT caches; the flight path
+        /// (pollNewPVT, pollNewSat) owns the freshness flags.
+        void logPvtDiag();   // the [COCOM] P line: call on every new NAV-PVT
+        void logSatDiag();   // the [COCOM] S line: call about 1 Hz
 #endif
 
     private:

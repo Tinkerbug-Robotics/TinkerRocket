@@ -453,6 +453,27 @@ class ActiveRocketSyncerTest {
         assertEquals(setOf(ConfigGroup.CAMERA), rig.owed)
     }
 
+    /**
+     * One that waited too long for its turn on the phone is not written at all.
+     * It has its number, so it is over: what waits behind it is still taken.
+     */
+    @Test
+    fun aPyroTestThePhoneDropped_holdsUpNoSetting(): Unit = runTest {
+        for (test in listOf<(DeviceSession) -> Unit>({ it.sendPyroContTest(1) }, { it.sendPyroFire(1) })) {
+            val rig = Rig(this)
+            rig.connect()
+            rig.takesAll()
+            rig.edit { it.copy(cameraType = 1 - it.cameraType) }
+            rig.firmware.writeIfWaitMs = DeviceSession.PYRO_WRITE_MAX_WAIT_MS + 1
+            test(rig.session)
+            rig.hear(5 * TICK)
+            assertEquals(0, rig.sent(BleCommandId.PYRO_CONT_TEST) + rig.sent(BleCommandId.PYRO_FIRE_TEST))
+            assertEquals(SyncState.Synced, rig.state)
+            assertEquals(rig.link.settings.writes, rig.link.settings.acknowledged)
+            rig.disconnect()
+        }
+    }
+
     /** The same list as on iOS.  Every setting is handed on. */
     @Test
     fun theCommandsThatStayInTheOutComputer() {

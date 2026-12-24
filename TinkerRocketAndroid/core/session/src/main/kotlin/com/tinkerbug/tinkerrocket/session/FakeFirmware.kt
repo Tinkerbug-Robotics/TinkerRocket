@@ -216,6 +216,16 @@ public class FakeFirmware(
         notifying += char
     }
 
+    /** How long each [writeIf] waits for its turn, as behind an op that hangs in the real queue. */
+    public var writeIfWaitMs: Long = 0
+
+    override suspend fun writeIf(
+        char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean, stillWanted: () -> Boolean,
+    ): Boolean {
+        if (writeIfWaitMs > 0) delay(writeIfWaitMs)
+        return super.writeIf(char, bytes, withResponse, stillWanted)
+    }
+
     override suspend fun write(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean) {
         ops += "write:${char.name}:${bytes.firstOrNull()?.toInt()?.and(0xFF) ?: -1}"
         if (char == TrCharacteristic.FILE_TRANSFER) {

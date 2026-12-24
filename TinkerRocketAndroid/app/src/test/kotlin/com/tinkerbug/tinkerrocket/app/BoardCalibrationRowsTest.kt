@@ -67,22 +67,23 @@ class BoardCalibrationRowsTest {
     }
 
     @Test
-    fun eachRowOpensItsCalibration_theHighGOpensTheSixFaces() {
+    fun eachRowOpensItsCalibration_andTheHighGHasNoRowOfItsOwn() {
         show(canCalibrate = true)
-        for (label in listOf("Magnetometer", "Accelerometer", "Gyro", "High-g alignment")) {
+        for (label in listOf("Magnetometer", "Accelerometer", "Gyro")) {
             compose.onNodeWithText(label).performClick()
         }
-        assertEquals(listOf("mag", "accel", "gyro", "accel"), opened)
+        assertEquals(listOf("mag", "accel", "gyro"), opened)
+        compose.onNodeWithText("High-g alignment").assertDoesNotExist()
     }
 
     @Test
     fun unpowered_onlyTheGyroOpens_andEveryRowKeepsItsStatus() {
         show(canCalibrate = false)
-        for (label in listOf("Magnetometer", "Accelerometer", "Gyro", "High-g alignment")) {
+        for (label in listOf("Magnetometer", "Accelerometer", "Gyro")) {
             compose.onNodeWithText(label).performClick()
         }
         assertEquals(listOf("gyro"), opened)
         // Nothing read yet: each row still says so.
-        assertEquals(4, compose.onAllNodes(androidx.compose.ui.test.hasText("Not read yet")).fetchSemanticsNodes().size)
+        assertEquals(3, compose.onAllNodes(androidx.compose.ui.test.hasText("Not read yet")).fetchSemanticsNodes().size)
     }
 }

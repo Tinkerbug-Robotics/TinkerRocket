@@ -170,10 +170,9 @@ TEST(Px1105rRawEpochL5, AnL5BandSlipIsItsOwn)
 
 TEST(Px1105rRawEpochL5, OnlyWithTheHoldDoesASlippedCellGiveNeitherDopplerNorCode)
 {
-    // hold_l5_slips, the Tinker-Beetle's (its profile's l5_slip_hold): an
-    // L5-band cell flagged as slipped is its C/N0 and lock alone, every other
-    // cell as without it. Without it, every other board's, that cell goes as
-    // any other.
+    // hold_l5_slips (the profile's l5_slip_hold, on in the PX1105R's flight
+    // profile): an L5-band cell flagged as slipped is its C/N0 and lock alone,
+    // every other cell as without it. Without it that cell goes as any other.
     skytraq::RawE5 e = fixtureE5();
     int k5 = -1, k1 = -1;
     for (int k = 0; k < e.n; ++k)
@@ -602,6 +601,7 @@ TEST(ReceiverProfileL5, ThePx1105rTakesTheL5BandsDopplersAndNoProfileItsCode)
         EXPECT_NEAR(s.rr_sigma_scale, GNSS_FREQ_L1_HZ / GNSS_FREQ_L5_HZ, 1e-6);
     }
     EXPECT_EQ(p.rr_lag_l5_s, 0.040);
+    EXPECT_EQ(p.rr_l5_hold_ms, 800u);
     // the gnss-sdr-dev board's, for where its epoch reader hands the L5
     // band's Dopplers over (SdrRawEpoch.h l5_rates): the same floors, its own
     // lag (the 2026-12-13 flight), and its code never fused -- no bridge
@@ -621,11 +621,13 @@ TEST(ReceiverProfileL5, ThePx1105rTakesTheL5BandsDopplersAndNoProfileItsCode)
         EXPECT_EQ(sd.sig[k].rr_sigma_scale, 1.0f);   // the L1 band's Doppler model unscaled
     }
     EXPECT_EQ(sd.rr_lag_l5_s, 0.008);
+    EXPECT_EQ(sd.rr_l5_hold_ms, 0u);      // on every one of its L5-band Dopplers
     // every other profile's L5 band: the default, its code never fused, no floors of its own
     for (const gnss_raw::GnssReceiverProfile& q : {gnss_raw::lc86gProfile(), gnss_raw::mosaicG5Profile()})
     {
         SCOPED_TRACE(q.name);
         EXPECT_EQ(q.rr_lag_l5_s, 0.0);
+        EXPECT_EQ(q.rr_l5_hold_ms, 0u);
         for (int k = 0; k < gnss_raw::kProfileSys; ++k)
         {
             EXPECT_EQ(q.sig_l5[k].carrier_hz, GNSS_FREQ_L5_HZ);

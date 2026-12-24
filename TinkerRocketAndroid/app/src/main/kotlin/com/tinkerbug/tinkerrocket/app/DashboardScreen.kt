@@ -849,14 +849,16 @@ private fun DeviceDashboardContent(
                     // this compact tile hides the button until power-on and
                     // the Settings twin carries the explanatory caption.
                     // #1650: on a relay the stand-back LoRa test (cmd 50 →
-                    // inner 35, to the focused rocket), offered only while a
-                    // test would actually go out: a focused rocket heard live
-                    // within 3 s whose ID is not shared (iOS
-                    // pyroCommandPathReady). Read on every frame and on the
-                    // 2 s age tick, so it drops when the rocket goes quiet.
+                    // inner 35, to the focused rocket). On both links offered
+                    // only while a test would actually go out (iOS
+                    // pyroCommandPathReady): on a relay, a focused rocket heard
+                    // live within 3 s whose ID is not shared; on a direct link,
+                    // a rocket heard within 3 s that sends no file. Read on
+                    // every frame and on the 2 s age tick, so it drops when the
+                    // rocket goes quiet.
                     showTestButton = PyroCardPolicy.showTestButton(
                         relay, armed, fired, inflight, telemetry.pwrPinOn,
-                        relayPathReady = relay && session.pyroCommandPathReady(),
+                        pathReady = session.pyroCommandPathReady(),
                     ),
                     onTestContinuity = {
                         session.sendPyroContTest(ch)

@@ -79,9 +79,9 @@ public data class FlightSummary(
     val settings: FlightSettings?,
     /**
      * #1658: the rocket and computer this flight came from. The converter
-     * fills the out computer's part from the log's own record (firmware that
-     * writes one); the app adds the rest at download. null when neither
-     * knows, and for flights downloaded before this existed.
+     * fills the out computer's part and the GNSS receiver from the log's own
+     * records (firmware that writes them); the app adds the rest at download.
+     * null when neither knows, and for flights downloaded before this existed.
      */
     val source: FlightSource? = null,
 ) {
@@ -171,8 +171,19 @@ public data class FlightSource(
     /** Firmware stamps, "<sha>[-dirty]+<build>". */
     val fcFw: String? = null,
     val ocFw: String? = null,
-    /** The GNSS receiver the flight computer found ("u-blox", "mosaic-G5"). */
+    /**
+     * The GNSS receiver the flight flew with ("u-blox", "mosaic-G5"), from the
+     * log's PCX_GNSS record; "none" when that says no receiver was running.
+     * Without the record, the one the flight computer reports at download.
+     */
     val fcGnss: String? = null,
+    /**
+     * #2054: that receiver's own firmware version ("3.6.0 1.7.33 230831" for a
+     * PX1105R/PX100; null for receivers that report none). Log-only — it has no
+     * live fc_identity field. It does NOT distinguish the e5weak image from its
+     * base (a provenance stamp, not image verification).
+     */
+    val fcGnssFw: String? = null,
     /** When this phone downloaded the flight, ISO 8601 UTC. */
     val downloadedAt: String? = null,
 ) {
@@ -189,6 +200,7 @@ public data class FlightSource(
         "fc_fw" to fcFw?.let(::JsonPrimitive),
         "oc_fw" to ocFw?.let(::JsonPrimitive),
         "fc_gnss" to fcGnss?.let(::JsonPrimitive),
+        "fc_gnss_fw" to fcGnssFw?.let(::JsonPrimitive),
         "downloaded_at" to downloadedAt?.let(::JsonPrimitive),
     )
 
@@ -205,7 +217,8 @@ public data class FlightSource(
         /**
          * The log's record wins for what it knows: the computer that wrote the
          * log, its name and IDs as they were at the flight, its board and
-         * firmware. The live identity at download fills the rest (the bound
+         * firmware, and the GNSS receiver that flew (another may be fitted by
+         * the download). The live identity at download fills the rest (the bound
          * profile, the flight computer, when) and anything the log lacks.
          * Same as iOS `FlightSource.merged`.
          */
@@ -221,7 +234,8 @@ public data class FlightSource(
                 ocBoard = log.ocBoard ?: live.ocBoard,
                 fcFw = live.fcFw ?: log.fcFw,
                 ocFw = log.ocFw ?: live.ocFw,
-                fcGnss = live.fcGnss ?: log.fcGnss,
+                fcGnss = log.fcGnss ?: live.fcGnss,
+                fcGnssFw = log.fcGnssFw ?: live.fcGnssFw,
                 downloadedAt = live.downloadedAt ?: log.downloadedAt,
             )
         }
@@ -239,6 +253,7 @@ public data class FlightSource(
                 fcFw = s("fc_fw"),
                 ocFw = s("oc_fw"),
                 fcGnss = s("fc_gnss"),
+                fcGnssFw = s("fc_gnss_fw"),
                 downloadedAt = s("downloaded_at"),
             )
         }

@@ -267,9 +267,8 @@ private fun IntroSection(
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Magnetometer Hard-Iron Calibration", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Removes the board's fixed magnetic offset so the magnetometer reads " +
-                    "Earth's field. Run once per board, and again after hardware changes " +
-                    "near the magnetometer.\n\n" +
+                "Calibrate with the rocket assembled as it will fly. Removes the rocket's " +
+                    "fixed magnetic offset so the magnetometer reads the true heading.\n\n" +
                     "1. Hold the rocket away from laptops, phones, tools, and steel.\n" +
                     "2. Tap Start, then tumble the rocket through every orientation. " +
                     "The grid fills green as you go.\n" +
@@ -310,11 +309,6 @@ private fun IntroSection(
     Button(enabled = canStart, onClick = onStart, modifier = Modifier.fillMaxWidth()) {
         Text(if (status?.subType == MagCalSubType.APPLIED) "Recalibrate" else "Start Calibration")
     }
-    Text(
-        "Calibrate with the rocket assembled as it will fly.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 }
 
 @Composable

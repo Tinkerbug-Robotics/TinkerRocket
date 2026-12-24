@@ -67,6 +67,7 @@
 #include "pwr_hold_release_policy.h" // #1137 item 9: the LANDED hold-release test
 #include "sim_flight_policy.h"   // #1104: sim edge rule + latched dry-fire predicate (TR_Sensor_Collector_Sim)
 #include "oc_cmd_session_gate.h" // #1105: no replay of one-shot commands across an FC boot
+#include <PyroTestAgePolicy.h>   // a pyro test that may have waited too long is refused (host-tested)
 #include "fc_ota_session_policy.h" // #1116: the FC's own exit from an OTA image session nobody ends
 #include "fc_rescue_policy.h"     // rescue mode: an FC that cannot finish booting still takes an update
 #include "roll_control_mode_policy.h" // #1137 item 6: which roll law runs this tick
@@ -132,6 +133,9 @@
 #endif
 #if TR_RAW_NAV_SDR || TR_RAW_NAV_PX1105R
 #include "raw_iono_rule.h"        // the mosaic's rule, for the receiver's ionosphere and the app's
+#endif
+#if TR_RAW_NAV_PX1105R
+#include <PadEphRelay.h>          // its ephemerides as RTCM3, for the pad context (TR_RawGnssShadow, host-tested)
 #endif
 #include "nav_start_policy.h"     // #1762: the start without GNSS on every receiver, and a late fix's take-over (host-tested)
 #include "gnss_fix_policy.h"      // #1763: only a record with a usable fix is new GPS for the apogee and landing votes (host-tested)
@@ -622,6 +626,11 @@ static OcCmdDedup oc_cmd_dedup;
 // observed THIS boot; one already being served when the FC came up belongs
 // to the previous session and is refused (see oc_cmd_session_gate.h).
 static OcCmdSessionGate oc_cmd_gate;
+// How old a command first seen in the OC's latest good answer can be. The OC
+// stages the answer to one poll for the next, and that answer can wait there
+// while this computer hangs or the bus fails, with a test fire in it.
+static PyroTestAgePolicy::AnswerWatch oc_answers;
+static uint32_t oc_answer_age_ms = UINT32_MAX;
 // #1779: the LANDED snapshot clear, retried until queued and then repeated, and
 // END_FLIGHT behind it (landed_sends_policy.h).
 static LandedSends::State landed_sends;
@@ -4368,6 +4377,12 @@ static RawNavDrain::State raw_nav_drain;
 // the receiver for its navigation blocks again (raw_nav_policy.h)
 static volatile bool raw_nav_on_pad = false;
 #endif
+#if TR_RAW_NAV_PX1105R
+// The PX1105R's ephemerides on their way to the pad context (PadEphRelay.h):
+// the GNSS task's. The filter's task reads its two counts for the console,
+// each at most a pass old.
+static gnss_raw::PadEphRelay raw_pad_eph;
+#endif
 // A degraded start (nav_start_policy.h, #1762 on every raw receiver), set by
 // the loop each pass: while it stands the GNSS task hands the filter none of
 // the receiver's epochs (the filter's 0 N 0 E is no place to build them at),
@@ -4642,17 +4657,23 @@ static void rawGnssMeasTask(void*)
         // The PX1105R's ephemerides, decoded by its driver from the GPS,
         // Galileo and BeiDou subframes with their own week (SkyTraqNav.h):
         // into the stage's store as they come. Nothing to hold for a week, and
-        // nothing to ask for again (the subframes repeat every 30 s). None
-        // goes on to the filter's task, as on the mosaic-only image: the
-        // flight log's 0x95 holds the subframes themselves.
+        // nothing to ask for again (the subframes repeat every 30 s). Each
+        // satellite's then goes on to the filter's task for the pad context
+        // as the RTCM3 message of its system, which this receiver does not
+        // send (PadEphRelay.h): the flight log's 0x95 holds the subframes
+        // themselves, but a flight's worth of them completes no satellite's
+        // set (a 64 s log of 2026-12-13: 19 navigation frames), and its
+        // replay had no orbits.
         RAW_NAV_WHEN(RAW_IS_PX)
         {
             gps_eph_t e;
             while (sensor_collector.getGNSSEphemerisDecoded(e))
             {
-                (void)st.addEphemeris(e);
+                if (st.addEphemeris(e)) raw_pad_eph.note(e.sys, e.prn);
                 seen = true;
             }
+            // as the ring has room: a full one is a wait, not a drop
+            (void)raw_pad_eph.pump(st, raw_shadow_link.eph);
         }
 #endif
 #if !(TR_RAW_NAV_MOSAIC || TR_RAW_NAV_PX1105R) || TR_RAW_NAV_AUTO
@@ -5504,6 +5525,16 @@ static void rawShadowTask(void*)
                          (unsigned long)st.dv_latch_releases, (unsigned long)st.dv_held_rr,
                          sh.running() ? (double)sh.filter().hdgObsScale() : 1.0, (double)st.rot_max_sigma_mps,
                          (unsigned)(raw_flight_task ? uxTaskGetStackHighWaterMark(raw_flight_task) : 0));
+                // What a replay of this flight's log will place its satellites
+                // by: the ephemerides held for the pad context, one a
+                // satellite, which the GNSS task encodes from the driver's
+                // (PadEphRelay.h). About as many as "eph ... sats" above once
+                // each satellite's set has come round; none means the log
+                // will need a broadcast file to replay.
+                ESP_LOGI(TAG, "[RAWGNSS] PX1105R pad context: %d ephemerides held for the flight log (%lu handed "
+                              "on, %lu not encodable)",
+                         sh.ephemerisFrames().count(), (unsigned long)raw_pad_eph.sent(),
+                         (unsigned long)raw_pad_eph.refused());
                 }
 #endif
                 if (raw_pairs_on) rawPairsConsole();
@@ -6417,7 +6448,7 @@ static void startRawShadow()
 #endif
 #if TR_RAW_NAV_PX1105R
     // an L5-band cell flagged as slipped gives nothing that epoch, where the
-    // profile says so (the Tinker-Beetle's alone)
+    // profile says so (applyPx1105rFlightProfile)
     RAW_NAV_WHEN(RAW_IS_PX)
     sensor_collector.setGNSSL5SlipHold(rx.l5_slip_hold);
 #endif
@@ -14165,6 +14196,11 @@ static void loop_fc()
                 const uint32_t gor_us = time_us() - gor_start;
                 if (gor_us > i2c_gor_max_us) { i2c_gor_max_us = gor_us; }
                 if (query_ok) { i2c_query_ok++; } else { i2c_query_fail++; }
+                if (query_ok)
+                {
+                    // Not now_ms: the wait for the bus counts too.
+                    oc_answer_age_ms = oc_answers.onAnswer(time_ms());
+                }
 
                 // #399: a run of consecutive unpack failures with the transfer
                 // completing (bytes clocked, framing garbage) is the signature
@@ -14339,6 +14375,19 @@ static void loop_fc()
                               "served when this boot started (previous FC session) — "
                               "not replayed (#1105)",
                          (unsigned)out_pending_command);
+            }
+            else if (PyroTestAgePolicy::refuseOnFlightComputer(out_pending_command, oc_answer_age_ms))
+            {
+                // It may be from before a pause in the OC's answers, and that is
+                // too long ago: the operator's countdown is over, and somebody may
+                // be at the rocket. Consumed into the dedup key above like the one
+                // before, so the OC's repeats don't run it either.
+                ESP_LOGW(TAG, "[I2C RX] pyro test 0x%02X REFUSED: %s, and it may be from before that "
+                              "(%lu ms, limit %lu)",
+                         (unsigned)out_pending_command,
+                         oc_answer_age_ms == UINT32_MAX ? "this computer has just started"
+                                                        : "the OC's answers had paused",
+                         (unsigned long)oc_answer_age_ms, (unsigned long)PyroTestAgePolicy::kMaxAgeMs);
             }
             else if (out_pending_command == CAMERA_START)
             {

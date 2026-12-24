@@ -358,6 +358,11 @@ public:
     const uint8_t* getCommandPayload() const { return consumed_.payload; }
     size_t getCommandPayloadLength() const { return consumed_.payload_len; }
 
+    // How long ago the command getCommand() returned arrived over Bluetooth:
+    // its wait in the ring, plus the time since it was taken out. A handler
+    // that must act now or not at all (the pyro tests) refuses an old one.
+    uint32_t getCommandAgeMs() const { return consumed_.ageMs(millis()); }
+
     // Get pending delete filename (empty if none)
     // Clears the filename after reading
     String getDeleteFilename();
@@ -435,7 +440,9 @@ public:
     //   [0][0xCE marker] [1][refused BLE cmd: 35 cont / 36 fire]
     //   [2][channel 1..4]
     //   [3][reason: 1 = FC power rail off, 2 = rocket INFLIGHT,
-    //       3 = pack overvoltage (fire only)]
+    //       3 = pack overvoltage (fire only),
+    //       4 = the command waited too long to still be run
+    //           (PyroTestAgePolicy.h; from the base station too)]
     // Binary (not a telemetry-char JSON) on purpose: an unknown "type" on
     // the telemetry characteristic falls through to the app's telemetry
     // decoder and lands as a phantom all-defaults frame on pre-refusal

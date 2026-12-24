@@ -59,6 +59,7 @@ inline void applyReceiverProfile(const GnssReceiverProfile& p, RawMeasBuilder::C
     c.relock_gap_s = p.relock_gap_s;
     c.rr_dyn_sigma = p.rr_dyn_sigma;
     c.rr_relock_sigma = p.rr_relock_sigma;
+    c.rr_l5_hold_ms = p.rr_l5_hold_ms;
     c.carrier = p.cr_mode != kCarrierOff;
     c.cr_min_lock_ms = p.cr_min_lock_ms;
     // the epochs it builds: consecutive ones are the fused grid's apart
@@ -451,13 +452,25 @@ inline void applySdrFlightSafeguards(RawGnssShadow::Config& c)
     c.vert_imu_free_release_s = 1.0;
 }
 
-// The PX1105R image's flight profile: the mosaic-only image's exactly (the
-// cheaper build, the shared geometry, the Doppler's float prediction, its
-// pairs, 16 satellites, the cap fixed). Its receiver has the mosaic's 50 ms
-// epochs on the 100 ms grid, so the pairs fit (dopplerPairsFit).
+// The PX1105R image's flight profile: the mosaic-only image's (the cheaper
+// build, the shared geometry, the Doppler's float prediction, its pairs, 16
+// satellites, the cap fixed), and an L5-band cell its receiver flags as
+// slipped gives no Doppler and no code that epoch (l5_slip_hold,
+// Px1105rRawEpoch.h). Its receiver has the mosaic's 50 ms epochs on the 100 ms
+// grid, so the pairs fit (dopplerPairsFit).
+//
+// The slip hold (2026-12-22; the Tinker-Beetle V3's alone before that): enough
+// slipped L5-band Dopplers in an epoch fail the Doppler change check
+// (dv_check), whose latch then keeps every Doppler out, the L1 band's too,
+// until they agree with the filter's velocity again: seconds after a launch.
+// Replayed, the V9's and V10's filter flies the 2026-12-13 flight's coast
+// closer to its reference velocity with the hold, and no part of a flight
+// worse by the limit set beforehand; as many unflagged L5-band Dopplers left
+// out in the flagged ones' place made that flight worse.
 inline void applyPx1105rFlightProfile(GnssReceiverProfile& p)
 {
     applyMosaicFlightProfile(p);
+    p.l5_slip_hold = true;
 }
 
 // The Tinker-Beetle V3's flight profile (its PX100 on an ESP32-S3; main.cpp's
@@ -477,15 +490,12 @@ inline void applyPx1105rFlightProfile(GnssReceiverProfile& p)
 //     without the L5 band would; where it is short (a boost, a coast, an
 //     antenna turned away) the L5 band's rows take the places left, first
 //     from satellites the L1 band has lost.
-// And two rules for the L5 band's cells, which slip more than the L1 band's.
-// The V9's and V10's image has neither: on one of its two flights, replayed,
-// they moved the velocity by up to 0.5 m/s in the burn and 1.4 in the coast,
-// for no clear gain (on the other, by nothing before the descent).
-//   - one flagged as slipped gives no Doppler and no code that epoch
-//     (l5_slip_hold, Px1105rRawEpoch.h);
+// And one rule for the L5 band's cells, which slip more than the L1 band's,
+// beside the slip hold it has with the V9's and V10's image (above):
 //   - the L1 band's Dopplers alone decide whether an epoch goes in pairs, so
 //     its rows are averaged, or not, as with no L5 band (rr_pair_l1_decides,
-//     MosaicRawEpoch.h).
+//     MosaicRawEpoch.h). The V9's and V10's image does not have it: replayed,
+//     it added nothing to the slip hold there.
 // ESTIMATES, not measured on a Beetle V3: its bench measures them
 // (TR_BENCH_RAW_SAT_CAP, TR_BENCH_RAW_ROW_CAP; #1966).
 constexpr int kBeetleSatCap = 12;
@@ -495,7 +505,6 @@ inline void applyBeetlePx100FlightProfile(GnssReceiverProfile& p)
     applyPx1105rFlightProfile(p);
     p.sat_cap = kBeetleSatCap;
     p.row_cap = kBeetleRowCap;
-    p.l5_slip_hold = true;
     p.rr_pair_l1_decides = true;
 }
 

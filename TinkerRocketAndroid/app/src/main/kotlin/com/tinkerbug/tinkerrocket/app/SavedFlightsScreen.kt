@@ -198,7 +198,8 @@ private fun SavedFlightRow(
             val build = listOfNotNull(
                 source?.fcFw?.let { "FC $it" },
                 source?.ocFw?.let { "OC $it" },
-                source?.fcGnss,
+                source?.fcGnss?.let { "GNSS $it" },
+                source?.fcGnssFw?.let { "GNSS fw $it" },   // #2054: the receiver's own firmware version
             )
             if (build.isNotEmpty()) {
                 Text(build.joinToString(" · "), style = MaterialTheme.typography.bodySmall)

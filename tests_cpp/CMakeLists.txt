@@ -180,6 +180,19 @@ target_include_directories(test_uplink_address_policy PRIVATE
 target_link_libraries(test_uplink_address_policy GTest::gtest_main)
 gtest_discover_tests(test_uplink_address_policy)
 
+# ---------- test_pyro_test_age_policy ----------
+# PyroTestAgePolicy.h is header-only and shared by all three boards: a pyro
+# test that waited too long on its way (the out computer's Bluetooth ring
+# during a file download, its LoRa inbox, its queue for the flight computer, the
+# base station's uplink queue) is refused instead of run late.
+add_executable(test_pyro_test_age_policy test_pyro_test_age_policy.cpp)
+target_include_directories(test_pyro_test_age_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_pyro_test_age_policy GTest::gtest_main)
+gtest_discover_tests(test_pyro_test_age_policy)
+
 # ---------- test_roll_tuning_bounds ----------
 # #1727: the bounds the FC takes the roll and guidance tuning values within,
 # from the config frames and the boot's NVS load alike
@@ -1092,6 +1105,19 @@ target_include_directories(test_bs_uplink_queue PRIVATE
 )
 target_link_libraries(test_bs_uplink_queue GTest::gtest_main)
 gtest_discover_tests(test_bs_uplink_queue)
+
+# ---------- test_bs_pyro_relay ----------
+# Host-side test for a relayed pyro test's place in that FIFO (bs_pyro_relay.h):
+# ahead of the repeats of a log command or a heartbeat, continuity tests in turns,
+# and dropped once it has waited for more than 3 s (PyroTestAgePolicy.h).
+add_executable(test_bs_pyro_relay test_bs_pyro_relay.cpp)
+target_include_directories(test_bs_pyro_relay PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_link_libraries(test_bs_pyro_relay GTest::gtest_main)
+gtest_discover_tests(test_bs_pyro_relay)
 
 # ---------- test_bs_uplink_txwin ----------
 # Host-side test for the base-station uplink TX-window policy (#506): the radio is

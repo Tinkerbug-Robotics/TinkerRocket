@@ -229,9 +229,10 @@ struct RawGnssEKFParams
     double rr_lag_s       = 0.0555;
     // An L5-band Doppler (RawMeas band 1) is the range rate this much further
     // back again (the receiver profile's rr_lag_l5_s): the update predicts
-    // each such row at its own instant. The vertical check, the boost screen
-    // and the change check, which take one instant an epoch, judge the L1-band
-    // rows alone. 0: as an L1-band one.
+    // each such row at its own instant -- but one the builder marked settled
+    // (RawMeas::rr_settled), which is taken as an L1-band one. The vertical
+    // check, the boost screen and the change check, which take one instant an
+    // epoch, judge the L1-band rows alone. 0: as an L1-band one.
     double rr_lag_l5_s    = 0.0;
     // An epoch whose Dopplers are pairs' means (the mosaic-G5's Dopplers in
     // pairs: setRrPaired) has them this much further back again: the pair's

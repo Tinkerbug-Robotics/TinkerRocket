@@ -15,7 +15,9 @@ import CoreBluetooth
 struct PyroTestRefusal: Equatable {
     let cmd: UInt8       // refused BLE cmd: 35 continuity / 36 fire
     let channel: UInt8   // 1..4
-    let reason: UInt8    // 1 FC power rail off, 2 INFLIGHT, 3 pack overvoltage (fire only)
+    // 1 FC power rail off, 2 INFLIGHT, 3 pack overvoltage (fire only),
+    // 4 it waited too long on the board (a base station sends this one too)
+    let reason: UInt8
     /// Arrival stamp so consecutive refusals of the same channel still
     /// register as a change for SwiftUI onChange observers.
     let at: Date
@@ -29,7 +31,42 @@ struct PyroTestRefusal: Equatable {
         case 1:  return "Rocket refused the fire — power is off"
         case 2:  return "Rocket refused the fire — it is in flight"
         case 3:  return "Rocket refused the fire — battery voltage too high"
+        // Not "Rocket": the base station refuses a relayed one the same way.
+        case 4:  return "Fire refused — the command waited too long"
         default: return "Rocket refused the fire — reason \(reason)"
+        }
+    }
+}
+
+/// Why no pyro command may go out on a DIRECT rocket link now, although the link
+/// is up. While the out computer streams a file it handles no command and sends
+/// no telemetry, for up to minutes, and nothing stops the stream: a test fire
+/// sent meanwhile waited in its queue and went off at the end of the file.
+/// Newer firmware refuses it then (reason 4 above); it must not be sent at all.
+///
+/// Android twin: `PyroPathBlock`; the same rules and the same texts.
+enum PyroPathBlock: Equatable {
+    /// This app is downloading a file from the rocket.
+    case sendingFile
+    /// No frame for `BLEDevice.telemetryStaleThresholdMs`: the out computer is
+    /// busy, for one with a download the app gave up on.
+    case noTelemetry
+
+    /// The reason, as shown at a disabled pyro button.
+    var text: String {
+        switch self {
+        case .sendingFile: return "Rocket is sending a file"
+        case .noTelemetry: return "No telemetry from the rocket"
+        }
+    }
+
+    /// What the test-fire screen says when this stops the fire at T-0.
+    var noFireText: String { "\(text) — no fire command sent" }
+
+    var symbolName: String {
+        switch self {
+        case .sendingFile: return "arrow.down.doc"
+        case .noTelemetry: return "antenna.radiowaves.left.and.right.slash"
         }
     }
 }

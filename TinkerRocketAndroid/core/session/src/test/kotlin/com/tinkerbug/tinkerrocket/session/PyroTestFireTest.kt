@@ -5,6 +5,7 @@ import com.tinkerbug.tinkerrocket.session.PyroTestFire.FireBlock
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Phase
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Verdict
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Video
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -50,6 +51,18 @@ class PyroTestFireTest {
         return s to fw
     }
 
+    /** Let [ms] pass while the rocket sends its frame every second, as a real one does. */
+    private fun TestScope.reporting(fw: FakeFirmware, ms: Long, fs: Int = RAIL_ON) {
+        var left = ms
+        while (left > 0) {
+            fw.emitTelemetryJson("""{"st":"READY","fs":$fs}""")
+            val step = minOf(1_000L, left)
+            advanceTimeBy(step)
+            left -= step
+        }
+        runCurrent()
+    }
+
     private fun TestScope.baseStation(): Pair<DeviceSession, FakeFirmware> =
         link("""{"type":"config_identity","uid":"b","un":"Base","nid":5,"dt":"B"}""")
 
@@ -87,17 +100,17 @@ class PyroTestFireTest {
         assertEquals(listOf(listOf(35, 2)), fw.framesStartingWith(35), "open tests continuity once")
 
         test.fire()
-        advanceTimeBy(4_500); runCurrent()
+        reporting(fw, 4_500)
         assertTrue(fw.framesStartingWith(23).isEmpty(), "no logging before T-5")
-        advanceTimeBy(600); runCurrent()
+        reporting(fw, 600)
         assertEquals(listOf(listOf(23, 1)), fw.framesStartingWith(23), "desired-state start at T-5")
         assertTrue(fw.framesStartingWith(36).isEmpty())
 
-        advanceTimeBy(5_000); runCurrent()
+        reporting(fw, 5_000)
         assertEquals(listOf(listOf(36, 2)), fw.framesStartingWith(36), "bare cmd 36 at T-0")
         assertEquals(Phase.AFTER_FIRE, test.state.value.phase)
 
-        advanceTimeBy(5_000); runCurrent()
+        reporting(fw, 5_000)
         assertEquals(listOf(listOf(23, 1), listOf(23, 0)), fw.framesStartingWith(23))
         assertEquals(Phase.DONE, test.state.value.phase)
         assertTrue(test.state.value.fired)
@@ -111,7 +124,7 @@ class PyroTestFireTest {
         val test = PyroTestFire(session, 1, backgroundScope)
         test.open()
         test.fire()
-        advanceTimeBy(15_100); runCurrent()
+        reporting(fw, 15_100, fs = RAIL_ON or LOGGING)
         assertEquals(listOf(listOf(36, 1)), fw.framesStartingWith(36))
         assertTrue(fw.framesStartingWith(23).isEmpty(), "never stop a log this test did not start")
     }
@@ -122,11 +135,11 @@ class PyroTestFireTest {
         val test = PyroTestFire(session, 3, backgroundScope)
         test.open()
         test.fire()
-        advanceTimeBy(6_100); runCurrent()
+        reporting(fw, 6_100)
         test.safe()
         runCurrent()
         assertEquals(Phase.IDLE, test.state.value.phase)
-        advanceTimeBy(20_000); runCurrent()
+        reporting(fw, 20_000)
         assertTrue(fw.framesStartingWith(36).isEmpty())
         assertEquals(listOf(listOf(23, 1), listOf(23, 0)), fw.framesStartingWith(23))
     }
@@ -143,9 +156,8 @@ class PyroTestFireTest {
         fw.emitTelemetryJson("""{"st":"READY","fs":$RAIL_ON}""")
         runCurrent()
         test.fire()
-        advanceTimeBy(8_100); runCurrent()
-        fw.emitTelemetryJson("""{"st":"READY","fs":0}""")
-        advanceTimeBy(2_000); runCurrent()
+        reporting(fw, 8_100)
+        reporting(fw, 2_000, fs = 0)
 
         assertTrue(fw.framesStartingWith(36).isEmpty(), "the OC would refuse it; never send it")
         assertEquals(Phase.IDLE, test.state.value.phase)
@@ -158,7 +170,7 @@ class PyroTestFireTest {
         val test = PyroTestFire(session, 1, backgroundScope)
         test.open()
         test.fire()
-        advanceTimeBy(7_100); runCurrent()
+        reporting(fw, 7_100)
         fw.fireDisconnect()
         advanceTimeBy(3_000); runCurrent()
         assertTrue(fw.framesStartingWith(36).isEmpty())
@@ -172,7 +184,7 @@ class PyroTestFireTest {
         val test = PyroTestFire(session, 2, backgroundScope)
         test.open()
         test.fire()
-        advanceTimeBy(10_100); runCurrent()
+        reporting(fw, 10_100)
         assertEquals(Phase.AFTER_FIRE, test.state.value.phase)
 
         fw.emitFileOpsFrame(byteArrayOf(0xCE.toByte(), 36, 2, 1))
@@ -189,7 +201,7 @@ class PyroTestFireTest {
         val test = PyroTestFire(session, 2, backgroundScope)
         test.open()
         test.fire()
-        advanceTimeBy(10_100); runCurrent()
+        reporting(fw, 10_100)
         fw.emitFileOpsFrame(byteArrayOf(0xCE.toByte(), 36, 2, 3))
         runCurrent()
         assertEquals(Phase.IDLE, test.state.value.phase)
@@ -202,12 +214,266 @@ class PyroTestFireTest {
         assertEquals("Rocket refused the fire — power is off", pyroFireRefusalText(1))
         assertEquals("Rocket refused the fire — it is in flight", pyroFireRefusalText(2))
         assertEquals("Rocket refused the fire — battery voltage too high", pyroFireRefusalText(3))
+        // The base station refuses a relayed one with this too, so not "Rocket".
+        assertEquals("Fire refused — the command waited too long", pyroFireRefusalText(4))
         // A code this build does not know: its number, never another reason's text.
         assertEquals("Rocket refused the fire — reason 0", pyroFireRefusalText(0))
         assertEquals("Rocket refused the fire — reason 9", pyroFireRefusalText(9))
     }
 
+    /**
+     * A board that was busy refuses late, when the post-fire window is over.
+     * The run says "Fire command sent": it must also say that no fire came of it.
+     */
+    @Test
+    fun aRefusalAfterTheRun_isShownOnItsResult() = runTest {
+        val (session, fw) = directRocket()
+        val test = PyroTestFire(session, 2, backgroundScope)
+        test.open()
+        test.fire()
+        reporting(fw, 15_100)
+        assertEquals(Phase.DONE, test.state.value.phase)
+        assertNull(test.state.value.error)
+
+        fw.emitFileOpsFrame(byteArrayOf(0xCE.toByte(), 36, 1, 4))
+        runCurrent()
+        assertNull(test.state.value.error, "another channel's")
+        fw.emitFileOpsFrame(byteArrayOf(0xCE.toByte(), 36, 2, 4))
+        runCurrent()
+        assertEquals(Phase.DONE, test.state.value.phase)
+        assertEquals("Fire refused — the command waited too long", test.state.value.error)
+    }
+
+    // ── A rocket that takes no command now ───────────────────────────────
+    //
+    // While the out computer streams a file it handles no command and sends no
+    // telemetry, and nothing stops the stream. The path counted as ready
+    // whenever the link was up, so a test fire sent meanwhile waited in the
+    // board's queue and went off at the end of the file, long after the
+    // countdown.  iOS twin: PyroPathBlockTests.
+
+    /** Start a download that goes on until the test ends. */
+    private fun TestScope.download(session: DeviceSession, fw: FakeFirmware) {
+        fw.deviceFiles += FakeFirmware.FakeFile("flight.bin", ByteArray(4_000))
+        fw.downloadScript = FakeFirmware.DownloadScript(firstChunkDelayMs = 600_000)
+        backgroundScope.launch { session.downloadFile("flight.bin") }
+        runCurrent()
+        assertTrue(session.downloadState.value.active)
+    }
+
+    @Test
+    fun pathBlock_rules() {
+        fun block(age: Long?, connected: Boolean = true, relay: Boolean = false, downloading: Boolean = false) =
+            pyroPathBlockOf(connected, relay, downloading, age)
+
+        assertNull(block(0))
+        assertNull(block(3_000), "3 s old is the last age that still counts")
+        assertEquals(PyroPathBlock.NO_TELEMETRY, block(3_001))
+        assertEquals(PyroPathBlock.NO_TELEMETRY, block(null), "no frame yet")
+        assertEquals(PyroPathBlock.SENDING_FILE, block(0, downloading = true))
+        assertEquals(PyroPathBlock.SENDING_FILE, block(60_000, downloading = true))
+        // A base station handles commands while it sends a file, and has its own check.
+        assertNull(block(60_000, relay = true, downloading = true))
+        // A link that is down has its own reason.
+        assertNull(block(60_000, connected = false))
+    }
+
+    /** iOS twin: PyroPathBlockTests; the same strings. */
+    @Test
+    fun pathBlock_texts() {
+        assertEquals("Rocket is sending a file", PyroPathBlock.SENDING_FILE.text)
+        assertEquals("No telemetry from the rocket", PyroPathBlock.NO_TELEMETRY.text)
+        assertEquals("Rocket is sending a file — no fire command sent", PyroPathBlock.SENDING_FILE.noFireText)
+        assertEquals("No telemetry from the rocket — no fire command sent", PyroPathBlock.NO_TELEMETRY.noFireText)
+    }
+
+    /** The hazard itself: a download runs, and the last frame is still fresh. */
+    @Test
+    fun aDownload_blocksEverythingPyro() = runTest {
+        val (session, fw) = directRocket()
+        assertTrue(session.pyroCommandPathReady())
+        download(session, fw)
+        assertEquals(PyroPathBlock.SENDING_FILE, session.pyroPathBlock())
+        assertEquals(false, session.pyroCommandPathReady())
+
+        session.sendPyroFire(2)
+        session.sendPyroContTest(2)
+        val test = PyroTestFire(session, 2, backgroundScope)
+        test.open()
+        runCurrent()
+        assertEquals(FireBlock.SENDING_FILE, test.fireBlock())
+        test.fire()
+        assertEquals(Phase.IDLE, test.state.value.phase)
+        reporting(fw, 12_000)
+        assertTrue(fw.framesStartingWith(36).isEmpty(), "it would wait on the board until the end of the file")
+        assertTrue(fw.framesStartingWith(35).isEmpty())
+        assertEquals(false, session.contTestPending(2), "no TESTING for a test that did not go out")
+    }
+
+    @Test
+    fun aDownloadAtZero_sendsNoFire_andSaysWhy() = runTest {
+        val (session, fw) = directRocket()
+        val test = PyroTestFire(session, 2, backgroundScope)
+        test.open()
+        test.fire()
+        reporting(fw, 7_100)
+        download(session, fw)
+        reporting(fw, 3_000)
+        assertTrue(fw.framesStartingWith(36).isEmpty())
+        assertEquals(Phase.DONE, test.state.value.phase)
+        assertEquals(false, test.state.value.fired)
+        assertEquals("Rocket is sending a file — no fire command sent", test.state.value.error)
+        assertEquals(listOf(23, 0), fw.framesStartingWith(23).last(), "the T-5 log is stopped")
+    }
+
+    /** A download the app gave up on goes on: only the silence tells. */
+    @Test
+    fun aRocketGoneQuiet_sendsNoFire_andSaysWhy() = runTest {
+        val (session, fw) = directRocket()
+        val test = PyroTestFire(session, 2, backgroundScope)
+        test.open()
+        test.fire()
+        reporting(fw, 6_100)   // its last frame at 6 s
+        advanceTimeBy(4_000); runCurrent()
+        assertTrue(fw.framesStartingWith(36).isEmpty())
+        assertEquals("No telemetry from the rocket — no fire command sent", test.state.value.error)
+
+        assertEquals(FireBlock.NO_TELEMETRY, test.fireBlock())
+        session.sendPyroFire(2)
+        session.sendPyroContTest(2)
+        runCurrent()
+        assertTrue(fw.framesStartingWith(36).isEmpty())
+        assertEquals(1, fw.framesStartingWith(35).size, "only the one from opening the screen")
+        assertEquals(false, session.contTestPending(2))
+
+        reporting(fw, 100)
+        assertNull(test.fireBlock(), "the next frame clears it")
+    }
+
+    @Test
+    fun beforeTheFirstFrame_nothingPyroGoesOut() = runTest {
+        val (session, fw) = link("""{"type":"config_identity","uid":"r","un":"Atlas","nid":5,"rid":1,"dt":"R"}""")
+        assertEquals(PyroPathBlock.NO_TELEMETRY, session.pyroPathBlock())
+        session.sendPyroFire(1)
+        session.sendPyroContTest(1)
+        runCurrent()
+        assertTrue(fw.framesStartingWith(36).isEmpty() && fw.framesStartingWith(35).isEmpty())
+    }
+
+    /**
+     * Every write waits its turn at the link, behind one that hangs for up to
+     * 10 s, and the board would take a late one for fresh.
+     */
+    @Test
+    fun aFireThatWaitedForTheLink_isDropped_andSaysSo() = runTest {
+        val (session, fw) = directRocket()
+        val test = PyroTestFire(session, 2, backgroundScope)
+        test.open()
+        test.fire()
+        reporting(fw, 9_100)
+        fw.writeIfWaitMs = 2_001
+        reporting(fw, 1_000)
+        assertEquals(Phase.AFTER_FIRE, test.state.value.phase)
+        assertNull(test.state.value.error)
+        reporting(fw, 2_100)
+        assertEquals("Fire refused — the command waited too long", test.state.value.error)
+        assertEquals(Phase.IDLE, test.state.value.phase)
+        assertEquals(listOf(23, 0), fw.framesStartingWith(23).last(), "the T-5 log is stopped")
+        reporting(fw, 20_000)
+        assertTrue(fw.framesStartingWith(36).isEmpty())
+    }
+
+    @Test
+    fun aFireWhoseTurnComesInTime_goesOut() = runTest {
+        val (session, fw) = directRocket()
+        val test = PyroTestFire(session, 2, backgroundScope)
+        test.open()
+        test.fire()
+        fw.writeIfWaitMs = 2_000
+        reporting(fw, 12_100)
+        assertEquals(listOf(listOf(36, 2)), fw.framesStartingWith(36))
+        assertNull(test.state.value.error)
+    }
+
+    /** The path is asked again too: here the rocket went quiet meanwhile. */
+    @Test
+    fun aFireWhoseRocketGoesQuietWhileItWaits_isDropped() = runTest {
+        val (session, fw) = directRocket()
+        fw.writeIfWaitMs = 1_500
+        advanceTimeBy(2_000); runCurrent()
+        assertTrue(session.pyroCommandPathReady())
+        session.sendPyroFire(2)
+        advanceTimeBy(1_600); runCurrent()
+        assertTrue(fw.framesStartingWith(36).isEmpty())
+        assertEquals(PyroTestRefusal(36, 2, PYRO_REFUSED_TOO_OLD, currentTime - 100), session.pyroTestRefusal.value)
+    }
+
+    @Test
+    fun aContinuityTestThatWaitedForTheLink_isDropped() = runTest {
+        val (session, fw) = directRocket()
+        fw.writeIfWaitMs = 2_200
+        session.sendPyroContTest(3)
+        runCurrent()
+        assertTrue(session.contTestPending(3))
+        reporting(fw, 2_300)
+        assertTrue(fw.framesStartingWith(35).isEmpty())
+        assertEquals(false, session.contTestPending(3), "no reading is coming")
+        assertEquals(35, session.contTestRefusal.value?.cmd)
+        assertEquals(3, session.contTestRefusal.value?.channel)
+        assertNull(session.pyroTestRefusal.value, "the test-fire screen would show it as a refused fire")
+    }
+
+    /** No frame arrives, so nothing but the 2 s tick can tell the screen. */
+    @Test
+    fun aRocketGoneQuiet_tellsTheScreens() = runTest {
+        val (session, fw) = directRocket()
+        val seen = mutableListOf<PyroPathBlock?>()
+        backgroundScope.launch { session.pyroPathBlockFlow().collect { seen += it } }
+        reporting(fw, 5_000)
+        assertEquals(listOf<PyroPathBlock?>(null), seen)
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(listOf(null, PyroPathBlock.NO_TELEMETRY), seen)
+        reporting(fw, 1_000)
+        assertEquals(listOf(null, PyroPathBlock.NO_TELEMETRY, null), seen)
+    }
+
     // ── Base-station link (LoRa) ─────────────────────────────────────────
+
+    /** Its own check, the followed rocket's last frame, is all that counts there. */
+    @Test
+    fun relay_aDownloadFromTheBaseStation_doesNotBlock() = runTest {
+        val (bs, fw) = baseStation()
+        fw.relay(1)
+        runCurrent()
+        download(bs, fw)
+        assertNull(bs.pyroPathBlock())
+        assertTrue(bs.pyroCommandPathReady())
+        val test = PyroTestFire(bs, 3, backgroundScope)
+        test.open()
+        assertNull(test.fireBlock())
+        bs.sendPyroFire(3)
+        runCurrent()
+        assertEquals(listOf(listOf(50, 1, 35, 3), listOf(50, 1, 36, 3)), fw.framesStartingWith(50))
+    }
+
+    /** The fire's drop is not hidden by the re-test's, dropped right after it. */
+    @Test
+    fun relay_aFireAndItsReTestStuckInTheQueue_areDropped_andSaySo() = runTest {
+        val (bs, fw) = baseStation()
+        fw.relay(1)
+        runCurrent()
+        val test = PyroTestFire(bs, 3, backgroundScope)
+        test.open()
+        test.fire()
+        relaying(fw, 9_100, 1)
+        fw.writeIfWaitMs = 8_000       // the fire's turn, at T+8 s
+        relaying(fw, 5_500, 1)
+        fw.writeIfWaitMs = 3_000       // the re-test's, right behind it
+        relaying(fw, 15_000, 1)
+        assertEquals("Fire refused — the command waited too long", test.state.value.error)
+        assertEquals(listOf(listOf(50, 1, 35, 3)), fw.framesStartingWith(50).filter { it[2] != 23 },
+            "only the test from opening the screen")
+    }
 
     @Test
     fun relay_firesTheFollowedRocket_thenTestsContinuityAgain() = runTest {
@@ -236,6 +502,42 @@ class PyroTestFireTest {
         )
         assertEquals(Phase.DONE, test.state.value.phase)
         assertEquals(Verdict.RETESTING, test.verdict(PyroContinuity.OPEN))
+    }
+
+    /**
+     * The re-test after a fire was refused: the rocket goes on reporting the
+     * reading from before the fire. It said "continuity still present" after a
+     * good fire, and would say "charge fired" for a channel that read open.
+     */
+    @Test
+    fun relay_aRefusedReTest_leavesNoReadingToGoBy() = runTest {
+        val (bs, fw) = baseStation()
+        fw.relay(1)
+        runCurrent()
+        val test = PyroTestFire(bs, 3, backgroundScope)
+        fun refuse(channel: Int) {
+            fw.emitFileOpsFrame(byteArrayOf(0xCE.toByte(), 35, channel.toByte(), 4))
+            runCurrent()
+        }
+        test.open()
+        runCurrent()
+        refuse(3)                             // the one from opening the screen: no fire yet
+        test.fire()
+        relaying(fw, 15_100, 1)
+        assertEquals(Verdict.RETESTING, test.verdict(PyroContinuity.PRESENT))
+        refuse(2)                             // another channel's
+        assertEquals(Verdict.RETESTING, test.verdict(PyroContinuity.PRESENT))
+        refuse(3)
+        assertEquals(Verdict.NO_READING, test.verdict(PyroContinuity.PRESENT))
+        assertEquals(Verdict.NO_READING, test.verdict(PyroContinuity.OPEN))
+        assertNull(test.state.value.error, "the fire itself went out")
+
+        // The next run on this screen starts clean.
+        test.fire()
+        relaying(fw, 15_100, 1)
+        relaying(fw, 8_100, 1)
+        assertEquals(Verdict.FIRED, test.verdict(PyroContinuity.OPEN))
+        assertEquals(Verdict.STILL_PRESENT, test.verdict(PyroContinuity.PRESENT))
     }
 
     @Test
@@ -309,11 +611,20 @@ class PyroTestFireTest {
 
     @Test
     fun fireBlock_rules() {
-        assertEquals(FireBlock.NOT_CONNECTED, PyroTestFire.fireBlockOf(false, false, true, false))
-        assertEquals(FireBlock.RAIL_OFF, PyroTestFire.fireBlockOf(true, false, false, false))
-        assertNull(PyroTestFire.fireBlockOf(true, true, false, false), "a relay has no rail bit")
-        assertEquals(FireBlock.ID_SHARED, PyroTestFire.fireBlockOf(true, true, false, true))
-        assertNull(PyroTestFire.fireBlockOf(true, false, true, false))
+        assertEquals(FireBlock.NOT_CONNECTED, PyroTestFire.fireBlockOf(false, false, true, false, null))
+        assertEquals(FireBlock.RAIL_OFF, PyroTestFire.fireBlockOf(true, false, false, false, null))
+        assertNull(PyroTestFire.fireBlockOf(true, true, false, false, null), "a relay has no rail bit")
+        assertEquals(FireBlock.ID_SHARED, PyroTestFire.fireBlockOf(true, true, false, true, null))
+        assertNull(PyroTestFire.fireBlockOf(true, false, true, false, null))
+        assertEquals(
+            FireBlock.SENDING_FILE,
+            PyroTestFire.fireBlockOf(true, false, true, false, PyroPathBlock.SENDING_FILE),
+        )
+        assertEquals(
+            FireBlock.NO_TELEMETRY,
+            PyroTestFire.fireBlockOf(true, false, false, false, PyroPathBlock.NO_TELEMETRY),
+            "the rail reading is as old as the last frame",
+        )
     }
 
     // ── The clip (#1673) ─────────────────────────────────────────────────
@@ -346,18 +657,18 @@ class PyroTestFireTest {
         val test = PyroTestFire(session, 2, backgroundScope, cam)
         test.open()
         test.fire()
-        advanceTimeBy(4_500); runCurrent()
+        reporting(fw, 4_500)
         assertEquals(0, cam.starts, "no clip before T-5")
         assertEquals(Video.NONE, test.state.value.video)
-        advanceTimeBy(600); runCurrent()
+        reporting(fw, 600)
         assertEquals(1, cam.starts, "the clip starts at T-5, with the logging")
         assertEquals(Video.RECORDING, test.state.value.video)
 
-        advanceTimeBy(5_000); runCurrent()
+        reporting(fw, 5_000)
         assertEquals(listOf(listOf(36, 2)), fw.framesStartingWith(36))
         assertEquals(0, cam.stops, "still recording through the post-fire window")
 
-        advanceTimeBy(5_000); runCurrent()
+        reporting(fw, 5_000)
         assertEquals(1, cam.stops, "stopped at T+5")
         assertEquals(Phase.DONE, test.state.value.phase)
         assertEquals(Video.SAVING, test.state.value.video)
@@ -375,9 +686,9 @@ class PyroTestFireTest {
             val test = PyroTestFire(session, 1, backgroundScope, cam)
             test.open()
             test.fire()
-            advanceTimeBy(5_100); runCurrent()
+            reporting(fw, 5_100)
             assertEquals(Video.NOT_RECORDED, test.state.value.video)
-            advanceTimeBy(10_000); runCurrent()
+            reporting(fw, 10_000)
             assertEquals(listOf(listOf(36, 1)), fw.framesStartingWith(36), "fired with no camera")
             assertEquals(Phase.DONE, test.state.value.phase)
             assertEquals(Video.NOT_RECORDED, test.state.value.video)
@@ -392,7 +703,7 @@ class PyroTestFireTest {
         val test = PyroTestFire(session, 3, backgroundScope, cam)
         test.open()
         test.fire()
-        advanceTimeBy(6_100); runCurrent()
+        reporting(fw, 6_100)
         cam.end(RecordingEnd.Failed("Camera closed"))
         runCurrent()
 
@@ -403,7 +714,7 @@ class PyroTestFireTest {
         assertEquals(Video.FAILED, s.video)
         assertEquals("Camera closed", s.videoError)
         assertEquals(listOf(listOf(23, 1), listOf(23, 0)), fw.framesStartingWith(23))
-        advanceTimeBy(10_000); runCurrent()
+        reporting(fw, 10_000)
         assertTrue(fw.framesStartingWith(36).isEmpty(), "the countdown did not go on to T-0")
     }
 
@@ -441,7 +752,7 @@ class PyroTestFireTest {
         val test = PyroTestFire(session, 1, backgroundScope, cam)
         test.open()
         test.fire()
-        advanceTimeBy(7_100); runCurrent()
+        reporting(fw, 7_100)
         test.safe()
         assertEquals(1, cam.stops)
         assertEquals(Phase.IDLE, test.state.value.phase)
@@ -454,16 +765,16 @@ class PyroTestFireTest {
 
     @Test
     fun aClipFromAnEarlierRun_doesNotReportIntoTheNext() = runTest {
-        val (session, _) = directRocket()
+        val (session, fw) = directRocket()
         val cam = FakeRecorder()
         val test = PyroTestFire(session, 1, backgroundScope, cam)
         test.open()
         test.fire()
-        advanceTimeBy(6_100); runCurrent()
+        reporting(fw, 6_100)
         test.safe()
         val firstEnd = cam.ends.last()
         test.fire()
-        advanceTimeBy(5_100); runCurrent()
+        reporting(fw, 5_100)
         assertEquals(2, cam.starts)
         assertEquals(Video.RECORDING, test.state.value.video)
 

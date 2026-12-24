@@ -205,7 +205,7 @@ class TR_GNSSReceiverPX1105RSerial : private skytraq::FrameSink
         void setL5Carrier(bool on);
         // An L5-band cell flagged as slipped handed over with neither Doppler
         // nor code (Px1105rRawEpoch.h hold_l5_slips; the receiver profile's
-        // l5_slip_hold, the Tinker-Beetle's alone): off unless set.
+        // l5_slip_hold, on in its flight profile): off unless set.
         void setL5SlipHold(bool on);
         // The Dopplers in pairs: each 0xE5 off the grid read for its
         // Dopplers, and each grid epoch's averaged with them by

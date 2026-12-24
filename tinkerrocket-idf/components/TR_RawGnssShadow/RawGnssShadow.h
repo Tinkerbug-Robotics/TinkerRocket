@@ -554,17 +554,18 @@
 // off every Doppler (and carrier rate) before anything judges it -- the
 // change check, the satellite checks, the heading fit, the vertical check,
 // the boost screen, the update: the gyro's rate (less its bias) about the
-// nose at the Doppler's own instant (the epoch's less rr_lag_s, read from the
-// last 0.64 s of steps; an epoch older than that is left as it came and
-// counted), times each system's wavelength (the EKF's cr_carrier_hz). With
-// windup_geom, Wu's in full from each satellite's line of sight in the body
-// (the filter's attitude). No antenna offset is needed: only the boresight's
-// direction, the nose. With windup_monitor (observe), each epoch's Dopplers at
-// the prior are fitted for the roll rate their wind-up differs by between
-// wavelengths (RawGnssWindup.h's interband fit) and set against the gyro's.
-// With dv_lever_mode 1, the change check's lever allowance takes the nose's
-// own turn (a roll does not move an antenna on the nose's axis) and a radial
-// bound (none by default), not the whole rate.
+// nose at the Doppler's own instant (the epoch's less rr_lag_s, an L5-band
+// one's less rr_lag_l5_s too until it is settled, read from the last 0.64 s of
+// steps; an epoch older than that is left as it came and counted), times its
+// wavelength (the EKF's cr_carrier_hz, l5_carrier_hz). With windup_geom, Wu's
+// in full from each satellite's line of sight in the body (the filter's
+// attitude). No antenna offset is needed: only the boresight's direction, the
+// nose. With windup_monitor (observe), each epoch's Dopplers at the prior are
+// fitted for the roll rate their wind-up differs by between wavelengths
+// (RawGnssWindup.h's interband fit) and set against the gyro's. With
+// dv_lever_mode 1, the change check's lever allowance takes the nose's own turn
+// (a roll does not move an antenna on the nose's axis) and a radial bound (none
+// by default), not the whole rate.
 //
 // Stopping. A sensor sim, a hole in the IMU longer than max_gap_s, a state
 // that is not finite, or (on the pad, the shadow) one pad_reset_m from the
@@ -1202,9 +1203,9 @@ public:
         double   lever_roll_hy = 0.0;      //   and g' C^-1 w, 1/rad: their ratio the roll the whole run points to
         // the carrier wind-up (windup_k)
         uint32_t windup_epochs = 0;        // epochs whose Dopplers (and carrier rates) were corrected
-        uint32_t windup_misses = 0;        //   whose Doppler instant the gyro's history no longer held: left as is
+        uint32_t windup_misses = 0;        //   whose L1-band Doppler instant the gyro's history no longer held: left as is
         uint32_t windup_cr_misses = 0;     //   carrier rates whose interval it did not hold: dropped
-        float    windup_last_p_rps = 0.0f; // the last epoch's: the gyro's roll rate at its Doppler instant, rad/s
+        float    windup_last_p_rps = 0.0f; // the last epoch's: the gyro's roll rate at its L1-band Dopplers' instant, rad/s
         float    windup_last_l1_mps = 0.0f;//   the correction an L1/E1 Doppler took, m/s
         float    windup_max_l1_mps = 0.0f; // the largest of those
         // the wind-up monitor (windup_monitor)
@@ -1476,7 +1477,7 @@ private:
         double        hdg_fv[2] = {};     //   the filter's north and east velocity there (the pad's NED)
         uint64_t      fit_rr = 0;         //   heading_fit_latched: the Dopplers the latch holds that the fit
                                           //   takes, a bit a measurement
-        // the carrier wind-up: the gyro's roll rate at the Doppler's instant (rad/s), and whether it had one
+        // the carrier wind-up: the gyro's roll rate at the L1-band Dopplers' instant (rad/s), and whether it had one
         double        wu_p = 0.0;
         bool          wu_ok = false;
     };
@@ -1733,7 +1734,7 @@ private:
         return ekf_.params().share_los ? kJobLos : (dvJobOn() ? kJobDvCheck : kJobChecks);
     }
     // the epoch just built (built_), age s old: its Dopplers less the
-    // wind-up (windup_k), and the gyro's rate at its Doppler instant (job_.wu_p)
+    // wind-up (windup_k), and the gyro's rate at its L1-band Dopplers' instant (job_.wu_p)
     void          applyWindup(double age);
     // windup_monitor: this epoch's Dopplers at the prior (dv_next_), fitted
     void          windupMonitor();

@@ -161,6 +161,9 @@ struct GnssReceiverProfile
     // timing
     double rr_lag_s = 0.0;                // the Doppler is the range rate this long before the epoch's tag
     double rr_lag_l5_s = 0.0;             //   and an L5-band Doppler this much longer before it
+    uint32_t rr_l5_hold_ms = 0;           //   until its channel has held its carrier this long (RawObs::lock_ms,
+                                          //   counted from its last slip): from there on it is taken at the
+                                          //   L1-band one's instant. 0: rr_lag_l5_s on every one
     double epoch_latency_s = 0.0;         // the delay the receiver's time sync leaves in
     double raw_epoch_period_s = 0.0;      // its raw epochs come this often
 
@@ -206,12 +209,13 @@ struct GnssReceiverProfile
     // (applyMosaicFlightProfile), a bench image off again
     // (TR_BENCH_RAW_DOP_AVG=0).
     bool   rr_pair_avg = false;
-    // Two rules for a receiver that gives both bands, set by the
-    // Tinker-Beetle's flight profile alone (applyBeetlePx100FlightProfile):
-    bool   rr_pair_l1_decides = false;    // an epoch goes in pairs as its L1 band alone would (MosaicRawEpoch.h);
-                                          //   false: as all its Dopplers, both bands' together
+    // Two rules for a receiver that gives both bands:
+    bool   rr_pair_l1_decides = false;    // an epoch goes in pairs as its L1 band alone would (MosaicRawEpoch.h; the
+                                          //   Tinker-Beetle's alone, applyBeetlePx100FlightProfile); false: as all
+                                          //   its Dopplers, both bands' together
     bool   l5_slip_hold = false;          // an L5-band cell flagged as slipped gives no Doppler and no code that epoch
-                                          //   (the PX1105R's, Px1105rRawEpoch.h); false: it goes as it came
+                                          //   (every PX1105R image's, applyPx1105rFlightProfile; Px1105rRawEpoch.h);
+                                          //   false: it goes as it came
     double rr_pair_max_diff_mps = 15.0;   // the pair at most this far apart (300 m/s^2 over 50 ms)
     // The troposphere's rate off each Doppler as the receiver climbs
     // (RawMeasBuilder::Config::tropo_rate): the delay thins upward, and a
@@ -670,10 +674,12 @@ inline GnssReceiverProfile px1105rProfile()
     }
 
     // timing
-    p.rr_lag_l5_s = 0.040;          // RF rig, rcv65 C/N0 study (2026-11-24, six runs at three levels): each
-                                    //   satellite's L5-band Doppler is its L1-band one 21-53 ms later (40 ms
-                                    //   typical; the fit to the L1 Doppler's own rate of change), with no
-                                    //   such offset in its code -- the receiver's L5 loop, not the scene
+    p.rr_lag_l5_s = 0.040;          // An L5-band Doppler's delay behind its satellite's L1-band one follows how
+    p.rr_l5_hold_ms = 800;          //   long its channel has held its carrier since its last slip (2026-12-22):
+                                    //   next to none from 0.8 s on (a step of its lock time indicator) at
+                                    //   30 dB-Hz and up -- the few held that long below it were still 48 to
+                                    //   80 ms late -- and before that a spread of delays, for which the
+                                    //   40 ms every one took until then is kept. Its code has no such delay
     p.rr_lag_s = 0.025;             // rig flights: its Doppler is its carrier's change over the 50 ms before
                                     //   the tag, whole hertz (residual 0.047 m/s median = the step's at 25 ms,
                                     //   0.08 at 0 and 50 ms)

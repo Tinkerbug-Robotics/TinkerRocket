@@ -210,6 +210,12 @@ carries no fresh GPS. Those arrive as a `TelemetryData` with `lat`/`lon` nil, wh
 the marker. The latched fix only advances on a usable solution, so the marker stays parked
 on the last known position — which is exactly what you want when you are walking toward it.
 
+**A rocket that sends a file hears nothing.** The Out Computer streams a flight in one pass of
+its loop. It takes no command and sends no telemetry until the file is out, and nothing stops
+the stream, not even an app that gave up on it. On a direct link `pyroCommandPathReady` is
+therefore false while this app downloads and once the last frame is more than 3 s old
+(`BLEDevice.pyroPathBlock`). FIRE and Test Continuity show the reason, and neither is sent.
+
 **`"tr"` means the frame was trimmed, not that a sensor died.** The firmware drops
 low-priority tail fields when a worst-case frame will not fit the BLE MTU (#282). `"tr":2`
 (Tier 1 whole) is routine: a Base Station's relay of a rocket with a fix trims like that

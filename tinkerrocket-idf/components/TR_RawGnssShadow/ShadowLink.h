@@ -183,9 +183,11 @@ struct ShadowIono
                             // 0: the app's set, from a pad calibration or NVS
 };
 
-// A broadcast ephemeris as the receiver sent it (an RTCM3 payload): the GNSS
-// task decodes it, and hands it on to the filter's for the pad context
-// (EphemerisFrames).
+// A broadcast ephemeris as an RTCM3 payload, on its way to the filter's task
+// for the pad context (EphemerisFrames): as the receiver sent it, which the
+// GNSS task decodes too -- or, from a receiver that sends navigation
+// subframes and no RTCM (the PX1105R), the GNSS task's own encoding of the
+// set its driver decoded (PadEphRelay.h).
 struct ShadowEphFrame
 {
     uint16_t len;
@@ -259,6 +261,15 @@ public:
     }
 
     uint32_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
+
+    // The producer's: no room for a push now. For one that can hold what it
+    // has and try again (PadEphRelay.h), so that a full ring is a wait, not a
+    // drop counted. The consumer only ever makes room, so "not full" holds
+    // until the producer's own next push.
+    bool full() const
+    {
+        return head_.load(std::memory_order_relaxed) - tail_.load(std::memory_order_acquire) >= N;
+    }
 
 private:
     std::atomic<uint32_t> head_{0};

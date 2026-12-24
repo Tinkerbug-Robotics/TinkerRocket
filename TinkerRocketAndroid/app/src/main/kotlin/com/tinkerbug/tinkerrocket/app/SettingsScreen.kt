@@ -25,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined._3dRotation
 import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material3.AlertDialog
@@ -96,6 +95,7 @@ import com.tinkerbug.tinkerrocket.session.SettingsExchange
 import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.appliesTo
 import com.tinkerbug.tinkerrocket.session.settingsAccess
+import com.tinkerbug.tinkerrocket.session.pyroPathBlockFlow
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -1826,8 +1826,8 @@ private fun GateNotice(title: String, body: String, detail: String? = null, warn
  * #1629: what this flight computer holds for calibration, one row per sensor,
  * as the board said it (never the copy saved here). Each row is also the way into the
  * screen that calibrates it (a null opener leaves the row plain), as on iOS.
- * The high-g alignment ("hg_cal") is stored only by the six faces, so it opens
- * the accelerometer's screen. A child composable so the Settings screen itself
+ * The high-g alignment ("hg_cal") has no row: the six faces store it with the
+ * accelerometer's offset, so the Accelerometer row is its way in. A child composable so the Settings screen itself
  * still reads no live state (#361).
  */
 @Composable
@@ -1886,15 +1886,6 @@ internal fun BoardCalibrationRows(
     val gyroText = padCal?.takeIf { it.calState == com.tinkerbug.tinkerrocket.protocol.PadCalState.RUNNING }
         ?.let { "${it.calProgress}%" } ?: BoardCalibration.rowText(cal.gyro)
     row("Gyro", Icons.Outlined._3dRotation, cal.gyro, gyroText, onOpenGyroCal)
-    // A refinement, not a need: never orange.
-    row(
-        "High-g alignment",
-        Icons.Outlined.Hub,
-        cal.highGAligned?.takeIf { it },
-        BoardCalibration.highGRowText(cal.highGAligned),
-        onOpenAccelCal,
-        canCalibrate,
-    )
 }
 
 @Composable
@@ -2775,23 +2766,28 @@ private fun PyroTestControls(session: DeviceSession, channel: Int, onTestFire: (
         val railOn by remember(session) {
             session.telemetry.map { it.pwrPinOn }.distinctUntilChanged()
         }.collectAsState(initial = false)
+        // Nor while the rocket sends a file, or nothing at all: a test would
+        // wait there and run later.
+        val pathBlock by remember(session) { session.pyroPathBlockFlow() }
+            .collectAsState(initial = session.pyroPathBlock())
+        val canTest = railOn && pathBlock == null
         TextButton(
-            enabled = railOn,
+            enabled = canTest,
             onClick = {
                 session.sendPyroContTest(channel)
                 contTestActive = true
             },
         ) { Text("Test Continuity") }
-        // Same rail gate: the OC refuses cmd 36 with the rail off, since a
-        // queued fire would go off at the next power-on.
+        // Same gates: the OC refuses cmd 36 with the rail off, since a queued
+        // fire would go off at the next power-on.
         if (onTestFire != null) {
-            TextButton(enabled = railOn, onClick = { onTestFire(channel) }) {
-                Text("Test Pyro Channel", color = if (railOn) tr.statusWarn else Color.Unspecified)
+            TextButton(enabled = canTest, onClick = { onTestFire(channel) }) {
+                Text("Test Pyro Channel", color = if (canTest) tr.statusWarn else Color.Unspecified)
             }
         }
-        if (!railOn) {
+        if (!canTest) {
             Text(
-                "Power on the rocket to test.",
+                pathBlock?.text ?: "Power on the rocket to test.",
                 style = MaterialTheme.typography.bodySmall,
                 color = tr.statusWarn,
             )

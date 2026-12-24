@@ -61,16 +61,17 @@ bool RawGnssEKF<T>::beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGns
     T dp_e[3], dv_e[3];
     historyChange(age_s, dv_e, dp_e);
     // #1626 E3: and back to its Dopplers' instants, as the update takes them
-    // (tau before the epoch; an L5-band row's rr_lag_l5_s further back). The
-    // drift step's median was formed at the epoch's velocity: 15 g at the
-    // LC86G's 55.5 ms spread it by up to 8 m/s, against its 2 m/s spread.
+    // (tau before the epoch; an L5-band row's rr_lag_l5_s further back until
+    // it is settled). The drift step's median was formed at the epoch's
+    // velocity: 15 g at the LC86G's 55.5 ms spread it by up to 8 m/s, against
+    // its 2 m/s spread.
     const double tau = rrLag(), tau5 = tau + p_.rr_lag_l5_s;
     T dp_l[3], dv_l[3], dp_l5[3], dv_l5[3];
     if (tau > 0.0)
         historyChange(age_s + tau, dv_l, dp_l);
     bool have_l5 = false;
     for (int i = 0; i < n && !have_l5; ++i)
-        have_l5 = m[i].band == kBandL5 && m[i].has_rr;
+        have_l5 = m[i].band == kBandL5 && m[i].has_rr && !m[i].rr_settled;
     if (have_l5 && p_.rr_lag_l5_s > 0.0)
         historyChange(age_s + tau5, dv_l5, dp_l5);
 
@@ -128,7 +129,7 @@ bool RawGnssEKF<T>::beginGnssRawAs(const RawMeas* m, int n, double age_s, RawGns
                 // the range rate at the Doppler's instant (the satellite's own
                 // range acceleration over tau left out: about 0.01 m/s at the
                 // profiles' lags)
-                const double* vd = m[i].band == kBandL5 ? v_l5 : v_l;
+                const double* vd = m[i].band == kBandL5 && !m[i].rr_settled ? v_l5 : v_l;
                 const double rate =
                     L.u[0] * (L.vs[0] - vd[0]) + L.u[1] * (L.vs[1] - vd[1]) + L.u[2] * (L.vs[2] - vd[2]);
                 const double y_rr = m[i].rr - (rate + static_cast<double>(clk_d_));
@@ -252,12 +253,16 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
     historyChange(age_s, dv_e, dp_e);
     historyChange(age_s + tau, dv_l, dp_l);
     // an L5-band Doppler's own instant, rr_lag_l5_s further back (only where
-    // the part has such a row with a Doppler: none on an L1-only receiver)
+    // the part has such a row with a Doppler, not settled: none on an L1-only
+    // receiver)
     const double tau5 = tau + p_.rr_lag_l5_s;
     T dp_l5[3], dv_l5[3];
     bool have_l5 = false;
     for (int k = i0; k < i1 && !have_l5; ++k)
-        have_l5 = m[fuseIndex(k)].band == kBandL5 && m[fuseIndex(k)].has_rr;
+    {
+        const RawMeas& mk = m[fuseIndex(k)];
+        have_l5 = mk.band == kBandL5 && mk.has_rr && !mk.rr_settled;
+    }
     if (have_l5 && p_.rr_lag_l5_s > 0.0)
         historyChange(age_s + tau5, dv_l5, dp_l5);
     // lever_on: the antenna, not the IMU, at the epoch and the Doppler's instant
@@ -367,8 +372,9 @@ void RawGnssEKF<T>::updateGnssRawPartAs(const RawMeas* m, int i0, int i1, double
                 for (int a = 0; a < 3; ++a)
                     vr[a] = Tm[0][a] * static_cast<double>(v_[0]) + Tm[1][a] * static_cast<double>(v_[1])
                           + Tm[2][a] * static_cast<double>(v_[2]);
-                // an L5-band row at its own instant, rr_lag_l5_s further back
-                const bool own = l5 && p_.rr_lag_l5_s > 0.0;
+                // an L5-band row at its own instant, rr_lag_l5_s further back,
+                // until it is settled
+                const bool own = l5 && p_.rr_lag_l5_s > 0.0 && !mi.rr_settled;
                 const double tau_i = own ? tau5 : tau;
                 const T* dv = own ? dv_l5 : (tau > 0.0 ? dv_l : dv_e);
                 for (int a = 0; a < 3; ++a)
