@@ -456,8 +456,9 @@ fun PreflightChecklistScreen(
 }
 
 /**
- * The checklist of the rocket [session] speaks for, as the dashboard's
- * "preflight" tool: the section's own rocket, never "the active rocket".
+ * The checklist of the rocket [session] names ([rocketNamed]), as the
+ * dashboard's "preflight" tool: the section's own rocket, never "the active
+ * rocket".
  *
  * The rocket is fixed once the screen has one: a base station that moves on
  * to another rocket must not turn the list under the operator's thumb into
@@ -473,8 +474,9 @@ fun PreflightActiveChecklistScreen(
     fleetScope: CoroutineScope,
     onBack: () -> Unit,
 ) {
-    // The rocket the link names, shared rocket number or not: its list is
-    // still there to tick by hand, and says why its auto steps are paused.
+    // The rocket the link names.  On a shared rocket number that is still
+    // its rocket while one of the person's boards is on the number: the list
+    // is there to tick by hand, and says why its auto steps are paused.
     val now = rememberFlownRocket(session, profiles, links, named = true)?.rocketId
     var opened by remember { mutableStateOf<UUID?>(null) }
     val rocketId = opened ?: now
@@ -816,7 +818,7 @@ private fun PreflightEditBody(
 
 /**
  * One quiet line below the rocket state banner: checklist progress for the
- * rocket this section's link speaks for, tap to open its checklist.
+ * rocket this section's link names, tap to open its checklist.
  * Deliberately compact — it must not add dashboard clutter, and it never
  * recolors the state banner (design decision 2026-08-22: sensor health owns
  * that).
@@ -846,9 +848,10 @@ fun PreflightAdvisoryLine(
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
     // A base station following a rocket number that looks shared still names
-    // its rocket here, so the line stays and the checklist opens (hand ticks,
-    // and the reason its auto steps are paused).  The reading below goes
-    // through rememberLinkFlying, which reads nothing then.
+    // its rocket here while one of the person's boards is on the number, so
+    // the line stays and the checklist opens (hand ticks, and the reason its
+    // auto steps are paused).  The reading below goes through
+    // rememberLinkFlying, which reads nothing then.
     val rocketId = rememberFlownRocket(session, profiles, links, named = true)?.rocketId
     if (rocketId == null) {
         // Names none because it cannot choose between two of the person's

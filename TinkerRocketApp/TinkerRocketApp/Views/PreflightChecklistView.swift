@@ -558,7 +558,7 @@ private struct PreflightChecklistBody: View {
 // MARK: - Dashboard advisory
 
 /// One quiet line below the rocket state banner: checklist progress for
-/// the rocket this section's link speaks for, tap to open its checklist.
+/// the rocket this section's link names, tap to open its checklist.
 /// Deliberately compact — it must not add dashboard clutter, and it never
 /// recolors the state banner (design decision 2026-08-22: sensor-health
 /// owns that).
@@ -571,8 +571,9 @@ private struct PreflightChecklistBody: View {
 /// when the link names no rocket, or its rocket has no checklist.
 ///
 /// A base station following a rocket number that looks shared still names
-/// its rocket here, so the line stays and the checklist opens (hand ticks,
-/// and the reason its auto steps are paused); the reading below goes through
+/// its rocket here while one of the person's boards is on the number, so the
+/// line stays and the checklist opens (hand ticks, and the reason its auto
+/// steps are paused); the reading below goes through
 /// `BLEFleet.link(flying:in:)`, which reads nothing then.  When it names none
 /// because it cannot choose between two of the person's boards, and one of
 /// their rockets has a checklist, the row says why

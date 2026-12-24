@@ -291,7 +291,9 @@ final class PreflightLinkTests: XCTestCase {
             XCTAssertNil(reading(other.id).pause, name)
             XCTAssertTrue(reading(atlas.id).seen.isEmpty, name)
             XCTAssertTrue(reading(zeus.id).seen.isEmpty, name)
-            XCTAssertEqual(cannotTell(bs), why, name)
+            // The slot speaks of the missing line, not of auto steps: the
+            // lists may have none, or be flown already.
+            XCTAssertEqual(cannotTell(bs), PreflightChecklist.sharedNumberNoLine(rocketID: 1), name)
             XCTAssertNil(cannotTell(bs) { _ in false }, name)
         }
     }

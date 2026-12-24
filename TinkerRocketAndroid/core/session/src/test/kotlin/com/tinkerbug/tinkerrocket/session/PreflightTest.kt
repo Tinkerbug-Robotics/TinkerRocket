@@ -1455,16 +1455,28 @@ class PreflightTest {
             PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_WHEN_LAST_SEEN),
             PreflightChecklist.autoState(sync, PreflightAutoContext(), takenOff),
         )
-        // And it goes back on the same way once the send is put right: the
-        // run has seen this step good on the pad before, so it is no new
-        // sighting.  Waiting for a frame left "Not good when last seen"
-        // behind when the link dropped first.
+        // Putting it back needs the frame, like any tick.  The step was off
+        // at liftoff; on the reconnect beside the landed rocket it reads good
+        // before the first frame.  Put back then, the LANDED frame would
+        // freeze the list with it "Verified".
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, gap),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(sync), takenOff, gap).isEmpty)
+        assertEquals(
+            PreflightObservation(launched = true),
+            PreflightChecklist.observe(listOf(sync), takenOff, landed),
+        )
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_AT_LIFTOFF),
+            PreflightChecklist.autoState(sync, landed, takenOff.copy(launchedAtMs = t0 + 1)),
+        )
+        // On the pad it goes back on with the next frame.
         assertEquals(
             PreflightObservation(verified = listOf(sync.id)),
-            PreflightChecklist.observe(listOf(sync), takenOff, gap),
+            PreflightChecklist.observe(listOf(sync), takenOff, pad),
         )
-        // Only a tick the run took off: one it never held still waits.
-        assertTrue(PreflightChecklist.observe(listOf(sync), null, gap).isEmpty)
 
         // A list whose only tick is a settings step is still flown at liftoff.
         assertEquals(

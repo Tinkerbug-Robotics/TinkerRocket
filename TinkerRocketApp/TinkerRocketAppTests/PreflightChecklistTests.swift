@@ -1010,14 +1010,21 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertEqual(PreflightChecklist.autoState(sync, in: PreflightAutoContext(),
                                                     config: takenOff),
                        .lapsed(wasGood: t0, reason: PreflightChecklist.notGoodWhenLastSeen))
-        // And it goes back on the same way once the send is put right: the
-        // run has seen this step good on the pad before, so it is no new
-        // sighting.  Waiting for a frame left "Not good when last seen"
-        // behind when the link dropped first.
-        XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: takenOff, ctx: gap),
+        // Putting it back needs the frame, like any tick.  The step was off
+        // at liftoff; on the reconnect beside the landed rocket it reads good
+        // before the first frame.  Put back then, the LANDED frame would
+        // freeze the list with it "Verified".
+        XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: gap), .satisfied)
+        XCTAssertTrue(PreflightChecklist.observe(items: [sync], config: takenOff, ctx: gap).isEmpty)
+        XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: takenOff, ctx: landed),
+                       PreflightObservation(launched: true))
+        var flown = takenOff
+        flown.launchedAt = t0.addingTimeInterval(1)
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: landed, config: flown),
+                       .lapsed(wasGood: t0, reason: PreflightChecklist.notGoodAtLiftoff))
+        // On the pad it goes back on with the next frame.
+        XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: takenOff, ctx: pad),
                        PreflightObservation(verified: [sync.id]))
-        // Only a tick the run took off: one it never held still waits.
-        XCTAssertTrue(PreflightChecklist.observe(items: [sync], config: nil, ctx: gap).isEmpty)
 
         // A list whose only tick is a settings step is still flown at liftoff.
         XCTAssertEqual(PreflightChecklist.observe(items: items, config: held, ctx: landed),

@@ -261,7 +261,12 @@ class RocketFlownByTest {
                 why, checklistPause(sustainer.id, bs, 1, remotes, store, known, focusShared = true), name,
             )
             assertNull(checklistPause(other.id, bs, 1, remotes, store, known, focusShared = true), name)
-            assertEquals(why, cannotTell(bs, 1, remotes, store, known, shared = true), name)
+            // The slot speaks of the missing line, not of auto steps: the
+            // lists may have none, or be flown already.
+            assertEquals(
+                PreflightChecklist.sharedNumberNoLine(1),
+                cannotTell(bs, 1, remotes, store, known, shared = true), name,
+            )
             assertNull(cannotTell(bs, 1, remotes, store, known, shared = true) { false }, name)
             assertNull(cannotTell(bs, 1, remotes, store, known, shared = true, virtual = true), name)
         }

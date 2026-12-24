@@ -147,6 +147,10 @@ extension BLEFleet {
     /// is where the person learns why the line is missing.  With no
     /// checklist on any of them no line is missing, and the slot stays
     /// empty, as it does for a named rocket without one.
+    ///
+    /// On a shared number it is a sentence of its own about the missing
+    /// line (`sharedNumberNoLine`): "auto steps are paused" would be said of
+    /// lists that may have no auto step, or that are flown already.
     func checklistCannotTell(for device: BLEDevice, in store: RocketProfileStore,
                              hasChecklist: (UUID) -> Bool) -> String? {
         guard let unread = boardsNotRead(by: device), unread.boards.count > 1,
@@ -156,7 +160,8 @@ extension BLEFleet {
                   return hasChecklist(id)
               })
         else { return nil }
-        return unread.why
+        return unread.shared
+            ? PreflightChecklist.sharedNumberNoLine(rocketID: unread.rocketID) : unread.why
     }
 
     /// The boards in My Devices on the rocket number `device` follows and has
@@ -167,7 +172,8 @@ extension BLEFleet {
     ///   name heard yet on this connection (the roster starts empty, and a
     ///   full frame can leave the name out), or a name that none or several
     ///   of them have.
-    private func boardsNotRead(by device: BLEDevice) -> (boards: [KnownDevice], why: String)? {
+    private func boardsNotRead(by device: BLEDevice)
+        -> (rocketID: Int, shared: Bool, boards: [KnownDevice], why: String)? {
         guard device.isConnected, device.isBaseStation, !device.unitID.isEmpty,
               !isVirtualRocket(device),
               let rid = device.focusRocketID,
@@ -175,14 +181,14 @@ extension BLEFleet {
         else { return nil }
         let boards = knownDevices.boards(networkID: device.networkID, rocketID: rid)
         if device.focusedRocketIDShared {
-            return boards.isEmpty
-                ? nil : (boards, PreflightChecklist.pausedSharedNumber(rocketID: Int(rid)))
+            return boards.isEmpty ? nil
+                : (Int(rid), true, boards, PreflightChecklist.pausedSharedNumber(rocketID: Int(rid)))
         }
         guard boards.count > 1,
               knownDevices.rocket(networkID: device.networkID, rocketID: rid,
                                   name: remote.unitName) == nil
         else { return nil }
-        return (boards, remote.unitName.isEmpty
+        return (Int(rid), false, boards, remote.unitName.isEmpty
                 ? PreflightChecklist.nameNotHeard(rocketID: Int(rid))
                 : PreflightChecklist.pausedTwoBoards(rocketID: Int(rid)))
     }

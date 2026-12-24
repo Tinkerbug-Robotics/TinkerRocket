@@ -663,6 +663,17 @@ public object PreflightChecklist {
             "ID or name in My Devices."
 
     /**
+     * For the dashboard's slot under a base station following a shared number
+     * that two or more boards in My Devices are on: there is no one rocket to
+     * show a line for.  It speaks of the missing line, not of auto steps: the
+     * lists may have none, or be flown already.
+     */
+    public fun sharedNumberNoLine(rocketId: Int): String =
+        "Two rockets may be using rocket ID $rocketId, so the base station can\u2019t tell " +
+            "which of your boards this is. Open the checklist from the rocket\u2019s page, " +
+            "or give one a different ID in My Devices."
+
+    /**
      * Two or more boards in My Devices are on the number and the base station
      * has relayed no name for it yet on this connection.
      */
@@ -769,12 +780,18 @@ public object PreflightChecklist {
      * so every tick the run holds was put there with the rocket known not to
      * be flying.
      *
-     * Taking a tick off needs no such frame, and neither does putting back
-     * one the run took off.  Both happen only to a tick the run has held, so
-     * neither adds a sighting of the pad.  A failed settings send that waited
-     * for a frame was lost if the link dropped first (the row went back to
-     * "Verified"), and a send put right that waited for one left "Not good
-     * when last seen" behind the same way.
+     * Taking a tick off needs no such frame.  It can only happen to a tick
+     * the run already holds, so it adds no sighting of the pad, and a failed
+     * settings send that waited for a frame was lost if the link dropped
+     * first: the row went back to "Verified".
+     *
+     * Putting one back does need the frame, like any tick.  A step that was
+     * off at liftoff reads good again on the reconnect beside the landed
+     * rocket (the settings exchange answers first), and put back then, the
+     * LANDED frame that follows would freeze the list with it "Verified".
+     * So a send put right while no frame is in hand shows good at once and
+     * is written with the next pad frame; if the link drops first the row
+     * reads "Not good when last seen" until the rocket is read again.
      */
     private fun mayRecord(ctx: PreflightAutoContext): Boolean {
         val t = ctx.telemetry
@@ -830,11 +847,7 @@ public object PreflightChecklist {
             val hasLapsed = config?.lapsed?.containsKey(key) == true
             val doesNotApply = config?.notApplicable?.get(key)
             when (live) {
-                // A tick the run took off goes back on without a frame, as
-                // it came off without one: the run has seen this step good on
-                // the pad before, so it is no new sighting.
-                is PreflightAutoStatus.Satisfied ->
-                    if (!held && (recording || hasLapsed)) verified += item.id
+                is PreflightAutoStatus.Satisfied -> if (!held && recording) verified += item.id
                 is PreflightAutoStatus.Pending ->
                     if (held) lapsed += item.id
                     else if (doesNotApply != null) applicable += item.id

@@ -137,6 +137,10 @@ public fun checklistPause(
  * (which rocket's?), so this is where the person learns why the line is
  * missing.  With no checklist on any of them no line is missing, and the slot
  * stays empty, as it does for a named rocket without one.
+ *
+ * On a shared number it is a sentence of its own about the missing line
+ * ([PreflightChecklist.sharedNumberNoLine]): "auto steps are paused" would be
+ * said of lists that may have no auto step, or that are flown already.
  */
 public fun checklistCannotTell(
     identity: DeviceIdentity,
@@ -157,11 +161,17 @@ public fun checklistCannotTell(
         val id = map[board.unitID]
         id != null && rockets.any { it.id == id } && hasChecklist(id)
     }
-    return if (missed) unread.why else null
+    if (!missed) return null
+    return if (unread.shared) PreflightChecklist.sharedNumberNoLine(unread.rocketId) else unread.why
 }
 
 /** Boards a base station hears the number of and reads none of, and why. */
-private class Unread(val boards: List<KnownDevice>, val why: String)
+private class Unread(
+    val rocketId: Int,
+    val shared: Boolean,
+    val boards: List<KnownDevice>,
+    val why: String,
+)
 
 /**
  * The boards in My Devices on the rocket number a base station follows and
@@ -187,12 +197,16 @@ private fun boardsNotRead(
     val records = knownDevices?.devices?.value ?: return null
     val boards = KnownDeviceStore.boardsIn(records, identity.networkId, rid)
     if (focusShared) {
-        return if (boards.isEmpty()) null else Unread(boards, PreflightChecklist.pausedSharedNumber(rid))
+        return if (boards.isEmpty()) {
+            null
+        } else {
+            Unread(rid, true, boards, PreflightChecklist.pausedSharedNumber(rid))
+        }
     }
     if (boards.size < 2) return null
     if (KnownDeviceStore.rocketIn(records, identity.networkId, rid, remote.unitName) != null) return null
     return Unread(
-        boards,
+        rid, false, boards,
         if (remote.unitName.isEmpty()) PreflightChecklist.nameNotHeard(rid)
         else PreflightChecklist.pausedTwoBoards(rid),
     )

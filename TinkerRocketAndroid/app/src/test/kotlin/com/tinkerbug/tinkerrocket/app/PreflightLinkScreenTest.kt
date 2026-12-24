@@ -510,7 +510,7 @@ class PreflightLinkScreenTest {
         for (name in listOf("Alpha FC", "Bravo FC", "Alpha FC")) {
             radio.send("""{"rid":1,"run":"$name","st":"READY","fs":64,"h":1,"dup":1}""")
             compose.waitForIdle()
-            compose.onNodeWithText(PreflightChecklist.pausedSharedNumber(1)).assertIsDisplayed()
+            compose.onNodeWithText(PreflightChecklist.sharedNumberNoLine(1)).assertIsDisplayed()
             assertEquals(name, 0, count("Preflight"))
         }
         assertEquals(emptySet<String>(), verified(alpha.id))

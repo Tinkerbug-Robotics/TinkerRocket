@@ -293,12 +293,21 @@ a settings tick in the moment between connecting and the first frame, and the LA
 the new run. So every tick a run holds was put there with the rocket known not to be flying, which is what
 makes it a sighting of the pad.
 
-A tick is **taken off at once**, frame or no frame, and one the run took off **goes back on at once** the same
-way. Both happen only to a tick the run has held, so neither adds a sighting of the pad. A failed settings
-send that waited for a frame was lost if the link dropped first (the row went back to "Verified"), and a send
-put right that waited for one left "Not good when last seen" behind. The cost: a send that fails after a
-flight the app never saw, before the landed rocket's first frame, is written as not good and the list is then
-frozen with it.
+A tick is **taken off at once**, frame or no frame. Only a tick the run already holds can come off, so it adds
+no sighting of the pad, and a failed settings send that waited for a frame was lost if the link dropped first:
+the row went back to "Verified".
+
+**Putting one back needs the frame**, like any tick. A step that was off at liftoff reads good again on the
+reconnect beside the landed rocket (the settings exchange answers before the first frame); put back then, the
+LANDED frame that followed froze the list with it "Verified".
+
+Both rules lean the cautious way, and each has a cost:
+
+- a send that fails after a flight the app never saw, before the landed rocket's first frame, is written as
+  not good, and the list is then frozen with it;
+- a send put right while no frame is in hand (telemetry held back by a file download) shows good at once but
+  is written with the next pad frame; if the link drops first the row reads "Not good when last seen. Was good
+  10:42 AM" until the rocket is read again.
 
 Android only: a session marks telemetry as received a moment before it publishes its first frame, and a screen
 collects the two apart. `preflightFrame` therefore never counts the frame a session starts with as heard.
@@ -355,7 +364,10 @@ number, never by the relayed name alone (iOS `BLEFleet.checklistPause` and `chec
     run holds, and the checklist opens from it.
   - With **two or more** on it (the usual way a person's own number gets flagged: both switched on), the link
     names none: the relayed name alternates between them about once a second, and a line that went by it
-    flipped between two rockets' checklists. The dashboard's slot holds the same sentence instead.
+    flipped between two rockets' checklists. The dashboard's slot then reads "Two rockets may be using rocket
+    ID 1, so the base station can't tell which of your boards this is. Open the checklist from the rocket's
+    page, or give one a different ID in My Devices." It speaks of the missing line, not of auto steps: those
+    lists may have none, or be flown already.
 - **Two boards the base station can't tell apart** (no flag). There is no rocket to show a line for, so the
   dashboard's slot itself reads "The base station can't tell which of your boards on rocket ID 1 this is, so no
   checklist is read. Connect to the rocket directly, or give one a different ID or name in My Devices." Before
@@ -367,9 +379,10 @@ number, never by the relayed name alone (iOS `BLEFleet.checklistPause` and `chec
 The dashboard's slot shows a sentence only where a checklist line is missing: one of the boards is in a rocket
 that has a checklist. A base station that is not connected explains nothing.
 
-A frozen run shows no such line: nothing in it is paused. A change made in My Devices reaches a board the next
-time it connects by Bluetooth, and the checklist goes by what the board last reported, so the sentence can
-outlast the edit until then; connecting to the rocket directly always reads it.
+A frozen run's header shows no such line, and neither does a list with no auto step: nothing in them is
+paused. A change made in My Devices reaches a board the next time it connects by Bluetooth, and the checklist
+goes by what the board last reported, so the sentence can outlast the edit until then; connecting to the rocket
+directly always reads it.
 
 The relayed name is the last one the base station heard for the number. For the first seconds after one of two
 such boards is switched off and the other on, it is still the first board's, so the second rocket's first
@@ -482,8 +495,9 @@ up an auto check. A step made on a rocket joins the menu and that rocket only. C
 and order, not ticks. A file from before the run record reads as nothing recorded.
 
 The rocket's word: for a step read from the frame, a stale, syncing, powered-off or half-heard frame ticks
-nothing, takes nothing off and is no liftoff; a settings step is ticked only with a live pad frame in hand,
-comes off without one and goes back on without one; a cut-short frame is judged key by key (an older base station's frames tick, lapse and show
+nothing, takes nothing off and is no liftoff; the two settings steps are ticked only with a live pad or
+power-off frame in hand, come off without one, and go back on only with one (a step off at liftoff is not put
+back by the reconnect beside the landed rocket); a cut-short frame is judged key by key (an older base station's frames tick, lapse and show
 liftoff; a flag whose key did not fit does neither); a flight state that cannot say "simulated" judges
 nothing; pyro steps over a base station (armed can't be checked, continuity from the health word, untested is
 not open); a step that does not apply is kept, and dropped when it applies after all or a link that can check
@@ -491,8 +505,8 @@ it waits; a lapse stands over a link that can't check. Whose telemetry (iOS `Pre
 `RocketFlownByTest` and `PreflightLinkScreenTest`): a board speaks for the rocket it is in and never for the
 active one; no identity, no rocket, a shared rocket number or the Virtual Rocket speak for none; the relayed
 name picks between two boards on a number, and with none that picks (or none relayed yet) the screens say
-why; a shared number names its rocket only when one board is on it, and holds one sentence whatever name is
-relayed when two are; the dashboard's slot is empty where no checklist is missing; a base
+why; a shared number names its rocket only when one board is on it, and when two are both checklists and the
+dashboard's slot hold their sentence whatever name is relayed; the dashboard's slot is empty where no checklist is missing; a base
 station speaks for the rocket it follows once heard, and its frame is read only when it names that rocket and
 is fresh; the rocket's own board is read before a base station; a quiet direct link's last frame is not live;
 the syncer's state is read only on its own board; a followed Beetle has no camera; the dashboard's checklist

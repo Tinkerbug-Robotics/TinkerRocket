@@ -896,7 +896,7 @@ struct ConnectedDashboardView: View {
                     .opacity(staleOpacity)
 
                 // Pre-flight checklist advisory: one quiet progress line for
-                // the rocket this link speaks for, right under the state
+                // the rocket this link names, right under the state
                 // banner.  Advisory only — it never recolors the banner
                 // (sensor health owns that) and renders nothing when the link
                 // names no rocket or no checklist is configured, apart from
