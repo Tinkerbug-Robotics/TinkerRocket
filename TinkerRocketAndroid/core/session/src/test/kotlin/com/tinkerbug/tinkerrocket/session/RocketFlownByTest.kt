@@ -235,8 +235,9 @@ class RocketFlownByTest {
     /**
      * The usual way a person's own number gets flagged: two of their boards
      * on it, both switched on.  The relayed name then alternates about once
-     * a second, so nothing here may go by it: the link names no rocket, and
-     * both checklists and the dashboard's slot hold one steady sentence.
+     * a second, so nothing here may go by it: the link names no rocket; both
+     * checklists hold the paused sentence and the dashboard's slot its own,
+     * whatever name is relayed.
      */
     @Test
     fun aSharedRocketNumber_twoOfYourBoardsAreOn_namesNeitherWhateverTheRelayedName() {

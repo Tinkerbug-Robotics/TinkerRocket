@@ -1016,6 +1016,9 @@ final class PreflightChecklistTests: XCTestCase {
         // freeze the list with it "Verified".
         XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: gap), .satisfied)
         XCTAssertTrue(PreflightChecklist.observe(items: [sync], config: takenOff, ctx: gap).isEmpty)
+        // Meanwhile the row shows the live answer: good, with no time yet.
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: gap, config: takenOff),
+                       .good(since: nil))
         XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: takenOff, ctx: landed),
                        PreflightObservation(launched: true))
         var flown = takenOff
@@ -1025,6 +1028,18 @@ final class PreflightChecklistTests: XCTestCase {
         // On the pad it goes back on with the next frame.
         XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: takenOff, ctx: pad),
                        PreflightObservation(verified: [sync.id]))
+
+        // The LoRa region step, the other one read from the settings, goes
+        // by the same rules: off without a frame, back on only with one.
+        var noRegion = gap
+        noRegion.loraRegion = LoraRegion.none
+        XCTAssertEqual(PreflightChecklist.observe(items: [region], config: runConfig(verified: [region]),
+                                                  ctx: noRegion),
+                       PreflightObservation(lapsed: [region.id]))
+        let regionOff = runConfig(lapsed: [region])
+        XCTAssertTrue(PreflightChecklist.observe(items: [region], config: regionOff, ctx: gap).isEmpty)
+        XCTAssertEqual(PreflightChecklist.observe(items: [region], config: regionOff, ctx: pad),
+                       PreflightObservation(verified: [region.id]))
 
         // A list whose only tick is a settings step is still flown at liftoff.
         XCTAssertEqual(PreflightChecklist.observe(items: items, config: held, ctx: landed),

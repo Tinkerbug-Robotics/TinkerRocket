@@ -1464,6 +1464,8 @@ class PreflightTest {
             PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, gap),
         )
         assertTrue(PreflightChecklist.observe(listOf(sync), takenOff, gap).isEmpty)
+        // Meanwhile the row shows the live answer: good, with no time yet.
+        assertEquals(PreflightAutoState.Good(null), PreflightChecklist.autoState(sync, gap, takenOff))
         assertEquals(
             PreflightObservation(launched = true),
             PreflightChecklist.observe(listOf(sync), takenOff, landed),
@@ -1476,6 +1478,20 @@ class PreflightTest {
         assertEquals(
             PreflightObservation(verified = listOf(sync.id)),
             PreflightChecklist.observe(listOf(sync), takenOff, pad),
+        )
+
+        // The LoRa region step, the other one read from the settings, goes
+        // by the same rules: off without a frame, back on only with one.
+        val noRegion = gap.copy(loraRegion = LoraRegion.NONE)
+        assertEquals(
+            PreflightObservation(lapsed = listOf(region.id)),
+            PreflightChecklist.observe(listOf(region), runConfig(verified = listOf(region)), noRegion),
+        )
+        val regionOff = runConfig(lapsed = listOf(region))
+        assertTrue(PreflightChecklist.observe(listOf(region), regionOff, gap).isEmpty)
+        assertEquals(
+            PreflightObservation(verified = listOf(region.id)),
+            PreflightChecklist.observe(listOf(region), regionOff, pad),
         )
 
         // A list whose only tick is a settings step is still flown at liftoff.
