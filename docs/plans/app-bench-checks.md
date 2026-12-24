@@ -1,6 +1,8 @@
 # App bench checks
 
-App fixes that merged without a check on a phone and a board. They came from #1211, the firmware bench-validation backlog, closed on 2026-12-02. The full procedure for each is in #1211 under the item number given. Run each the next time its setup (two rockets, a base station, a dead network, a fresh install) is at hand.
+App fixes that merged without a check on a phone and a board. Run each the next time its setup (two rockets, a base station, a dead network, a fresh install) is at hand.
+
+The first ten came from #1211, the firmware bench-validation backlog, closed on 2026-12-02. The full procedure for each is in #1211 under the item number given.
 
 - [ ] **Fleet focus survives a bounce, and heals a dead pin** (#1040 #1052 #1042). #1211 item 63.
 - [ ] **The predictor no longer freezes the link** (#1044 #1051 #1056). #1211 item 64.
@@ -16,3 +18,19 @@ App fixes that merged without a check on a phone and a board. They came from #12
 One that came later, with its own steps:
 
 - [ ] **A pyro test never runs late**: refused by the rocket after a file download, and FIRE grey in the app during one. No live charge. [`pyro_test_never_late.txt`](../../tests/bench/pyro_test_never_late.txt).
+
+## Three rockets, one base station, on Android (#1676)
+
+#1676 closed on 2026-12-23 with its nine pieces merged (#1969, #1970, #1971, #1972, #1973) and this run still owed. Each piece has unit tests, and most were shown on a Pixel 8 in demo mode. None has been checked against real boards.
+
+Setup: one base station and two or three rockets on one network, with rocket IDs 1, 2 and 3, and a Pixel and an iPhone running the apps from the same commit of main. No e-matches or charges on any pyro channel. The phones take turns on the base station. iOS holds a board's link in the background, so force-quit the iOS app before each Android turn. Do each step on the Pixel, then on the iPhone, and compare. `three-rocket-bench.md` covers the firmware side of the same setup.
+
+- [ ] **Item 1: a rocket that flew keeps the screen.** Needs a real flight, because a simulated one does not count as flown in either app. The base station follows a rocket that flies, lands and goes quiet while another sits on the pad. Past the 15 s heal the screen stays on the flown rocket, lost with its last fix. Follow on the pad rocket still moves it. A bench shows only the other half: a followed rocket that never flew and goes quiet hands the screen to one still on the air (the first check above).
+- [ ] **Item 2: setup suggests a free radio ID.** Connect a rocket board the phone has not set up, whose own ID another board on the network holds or another rocket on the air transmits under. The setup dialog opens on the lowest free ID. An ID typed over a taken one shows "Another rocket on this network uses ID N."
+- [ ] **Item 3: "Same ID as …" in My Devices.** Put two set-up boards on one radio ID. Each row names the other in red. IDs 1 and 4, which only ask for the same transmit slot, get no badge. Put the IDs back afterward.
+- [ ] **Item 4: a map pin per rocket.** Needs a fix on each rocket, so a view of the sky. The Map tab shows one named pin for each rocket on the dashboard, the followed one red. Follow on another rocket moves the red pin, and hiding a rocket removes its pin. Android labels every pin; iOS names a pin when it is tapped.
+- [ ] **Item 5: what a relayed board runs.** After a rocket has been on Bluetooth once with the phone, its relayed section header reads like "Board V9 · fw ab12cd34". A rocket the phone has never had on Bluetooth shows no such line. With boards on different commits, one orange "Firmware differs — …" line sits under the base-station strip.
+- [ ] **Item 6: a relayed board's pyro cards show its own settings.** Over Bluetooth, give one rocket trigger settings the others do not have. Followed through the base station, its pyro tiles show those settings. Follow another rocket and the tiles show that one's. A rocket never on Bluetooth with the phone reads "Trigger unknown", with the line that says to connect to it over Bluetooth once.
+- [ ] **Item 7: the Transmit Slots switch.** In base-station Settings on a fixed channel at SF8 (hopping is the default), the switch sits under Link Mode. Off: the rockets log `[SLOT] release`. On again: they lock within about 10 s. The switch holds its position after the base station's readback.
+- [ ] **Item 8: one CSV per rocket.** Download a base-station log that holds two or more rockets. Saved Flights lists a "… · Rocket N" row for each under the log. Deleting one rocket's row keeps the log, and deleting the log takes its rockets' CSVs. The Pixel's CSVs match the iPhone's byte for byte.
+- [ ] **Item 9: "+ Add" in the units bar.** With the base station connected, Add opens Add Device with the base station ticked. Picking a rocket connects it beside the base station, and the dashboard stays on the board it was showing.
