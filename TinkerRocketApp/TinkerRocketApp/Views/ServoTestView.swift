@@ -89,6 +89,14 @@ struct ServoTestView: View {
                     .listRowBackground(unavailableReason == nil ? Color.blue : Color.gray)
                     .disabled(unavailableReason != nil)
                 }
+
+                // Below the sliders: they don't jump when it goes with their next step.
+                if let refusal = device.startRefusal, refusal.test == .servoTest {
+                    Section {
+                        Label(refusal.text, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                    }
+                }
             }
             .navigationTitle("Servo Test")
             .navigationBarTitleDisplayMode(.inline)

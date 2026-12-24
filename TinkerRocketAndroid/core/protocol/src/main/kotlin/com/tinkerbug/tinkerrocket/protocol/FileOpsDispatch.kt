@@ -3,7 +3,7 @@ package com.tinkerbug.tinkerrocket.protocol
 /**
  * Demux for the FILE_OPS characteristic — multiple binary frame kinds plus
  * two JSON shapes share it, disambiguated by the FIRST byte.  JSON always
- * starts with '{' or '[', so the binary discriminators (0xAA/0xCA..0xD3)
+ * starts with '{' or '[', so the binary discriminators (0xAA/0xCA..0xD6)
  * can never collide with it.  A port of the switch in iOS
  * `BLEDevice.peripheral(_:didUpdateValueFor:)` plus each branch's parse
  * helper, including the outer length gates those helpers apply BEFORE
@@ -21,6 +21,7 @@ package com.tinkerbug.tinkerrocket.protocol
  *   0xD3 → each satellite's C/N0   (gate: frame >= 11 → [GnssSatReport.decode])
  *   0xD4 → its L5 band, the same   (gate: frame >= 11 → [GnssSatReport.decode], l5)
  *   0xD5 → GNSS into the raw filter (gate: frame >= 21 → [RawNavStatus.decode])
+ *   0xD6 → a test not started      (gate: frame >= 3, decoded inline)
  *   0x7B '{' → try ota_status JSON, else file-list parse (which fails on '{')
  *   anything else → file-list JSON array
  *
@@ -68,6 +69,13 @@ public object FileOpsDispatch {
                     cmd = frame[1].toInt() and 0xFF,
                     channel = frame[2].toInt() and 0xFF,
                     reason = frame[3].toInt() and 0xFF,
+                )
+            }
+            0xD6 -> {
+                if (frame.size < 3) return null
+                FileOpsMessage.StartRefused(
+                    cmd = frame[1].toInt() and 0xFF,
+                    reason = frame[2].toInt() and 0xFF,
                 )
             }
             0xD0 -> {
@@ -156,6 +164,13 @@ public sealed interface FileOpsMessage {
         val channel: Int,
         val reason: Int,
     ) : FileOpsMessage
+
+    /**
+     * 0xD6 — the rocket did not start a simulation, a ground test or a servo
+     * test ([cmd] 6, 15 or 24, the command that starts it).  [reason] is from
+     * the list of [PyroRefusal]; only 4, it waited too long, is sent.
+     */
+    public data class StartRefused(val cmd: Int, val reason: Int) : FileOpsMessage
 
     /**
      * 0xD0 — pad calibration progress (#1600 phase 5): once a second on the

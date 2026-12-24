@@ -1094,6 +1094,10 @@ struct ConnectedDashboardView: View {
                 }
             }
 
+            if let refusal = device.startRefusal {
+                StartRefusedBannerView(text: refusal.text) { device.clearStartRefusal() }
+            }
+
             // The whole rocket telemetry stack — see RocketTelemetryCards.
             // Rendered from the same definition the BS-relay branch uses, so
             // the two can no longer drift. Orientation on a BS link comes from
@@ -2053,6 +2057,36 @@ struct GroundTestBannerView: View {
         .padding()
         .frame(maxWidth: .infinity)
         .background(Color.blue.opacity(0.1))
+        .cornerRadius(10)
+    }
+}
+
+/// The rocket did not start a test it was asked for. In the place of that test's
+/// banner, until the user closes it or asks for another test. Android twin:
+/// `StartRefusedBanner`.
+struct StartRefusedBannerView: View {
+    let text: String
+    var onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+            Text(text)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .foregroundColor(.secondary)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Close")
+        }
+        .padding(.leading)
+        .padding(.trailing, 4)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.12))
         .cornerRadius(10)
     }
 }
@@ -3997,6 +4031,13 @@ struct TestingControlsView: View {
                     .disabled(!canStartGroundTest)
                 }
 
+                // Its banner is at the top of the page, out of sight from here.
+                if let refusal = device.startRefusal {
+                    Text(refusal.text)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+
                 // #150: Frequency Scan, back on this card (the #390 detail
                 // screen it briefly moved to was cut — the strip is a
                 // passive label now).  BS-only: the scan runs on the base
@@ -4079,6 +4120,7 @@ struct TestingControlsView: View {
         } else {
             device.sendCommand(15)
             device.groundTestActive = true
+            device.clearStartRefusal()
         }
     }
 }

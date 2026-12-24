@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.ExpandMore
@@ -30,6 +31,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -68,6 +70,7 @@ import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import java.util.Locale
 import com.tinkerbug.tinkerrocket.protocol.PyroCardPolicy
@@ -263,6 +266,7 @@ private fun DeviceDashboardContent(
     val simLaunched by session.simLaunched.collectAsState()
     val onPad = telemetry.state == "READY" || telemetry.state == "PRELAUNCH"
     val groundTestActive by session.groundTestActive.collectAsState()
+    val startRefusal by session.startRefusal.collectAsState()
     // What this rocket's board has (AppEdition.kt): a Beetle has no fins to
     // test, and the store edition shows no fin tools at all.
     val features = rememberFeatures(session)
@@ -751,6 +755,8 @@ private fun DeviceDashboardContent(
             }
         }
 
+        startRefusal?.let { StartRefusedBanner(it, onClose = session::clearStartRefusal) }
+
         RocketStatusCards(telemetry, session.isBaseStation, shownStatus, dataAgeMs, features.camera)
 
         // Pyro tiles: iOS PyroChannelsView twin (2x2 grid).  Badge ladder per
@@ -1045,6 +1051,8 @@ private fun DeviceDashboardContent(
                             "Firmware", tr.camera, { onTool("ota") })
                     }
                 }
+                // Its banner is further up the page, out of sight from here.
+                StartRefusedCaption(startRefusal)
             }
         }
 
@@ -2133,6 +2141,41 @@ private fun GnssAbsentBanner() {
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
     }
+}
+
+/**
+ * The rocket did not start a test it was asked for.  In the place of that
+ * test's banner, until the user closes it or asks for another test.  iOS twin:
+ * StartRefusedBannerView.
+ */
+@Composable
+internal fun StartRefusedBanner(refusal: StartRefusal, onClose: () -> Unit) {
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(tr.statusWarn.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+            .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Warning, contentDescription = null, tint = tr.statusWarn)
+        Text(refusal.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        IconButton(onClick = onClose) {
+            Icon(Icons.Filled.Close, "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** The same at the controls that start a test; nothing without a [refusal]. */
+@Composable
+internal fun StartRefusedCaption(refusal: StartRefusal?) {
+    if (refusal == null) return
+    Text(
+        refusal.text,
+        style = MaterialTheme.typography.bodySmall,
+        color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+    )
 }
 
 /**

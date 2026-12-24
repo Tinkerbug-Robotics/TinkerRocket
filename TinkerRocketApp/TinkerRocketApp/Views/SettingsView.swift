@@ -1876,6 +1876,11 @@ private struct SettingsContent: View {
                 onSetReverse: { r in updateProfile { $0.finReverse = r }; applyFinConfig() },
                 onSetRollReverse: { r in updateProfile { $0.finRollReverse = r }; applyFinConfig() }
             )
+            // The jog is a servo test.
+            if let refusal = device.startRefusal, refusal.test == .servoTest {
+                Text(refusal.text)
+                    .font(.caption).foregroundColor(.orange)
+            }
             Text("Map each servo to its fin and set the ring (+ or \u{00D7} at 45\u{00B0}). If the rocket rolls the wrong way in ground test, flip Reverse roll direction. The per-fin toggles fix a single wrong fin. Jog each servo to check its direction.")
                 .font(.caption).foregroundColor(.secondary)
         }

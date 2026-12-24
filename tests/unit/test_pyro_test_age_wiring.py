@@ -69,17 +69,17 @@ def test_the_queue_keeps_the_arrival_time():
 
 def test_an_old_test_is_retired_before_every_answer_and_on_every_pass():
     serve = between(OC, "static void queueOutStatusResponse(bool ready) {", "const uint8_t cmd = pending_out_command;")
-    assert serve.index("retireStalePyroTests();") < serve.index("if (pending_out_command == 0U)")
+    assert serve.index("retireLateCommands();") < serve.index("if (pending_out_command == 0U)")
     loop = OC[OC.index("static void loop_oc() {"):]
-    assert (loop.index("retireStalePyroTests();") < loop.index("takeBackStalePyroTest();")
+    assert (loop.index("retireLateCommands();") < loop.index("takeBackLateCommand();")
             < loop.index("if (pwr_pin_on) {"))
 
 
 def test_a_staged_test_the_flight_computer_did_not_fetch_is_taken_back():
-    back = between(OC, "static void takeBackStalePyroTest() {", "taken back:")
+    back = between(OC, "static void takeBackLateCommand() {", "taken back:")
     # Too old by the staged command's own arrival, whatever is in the serving slot now.
-    assert ("const uint8_t cmd = staged_out_command; if (!PyroTestAgePolicy::refuseInFcQueue(cmd, "
-            "millis() - staged_arrived_ms)) return;") in back
+    assert ("const uint8_t cmd = staged_out_command; const uint32_t now_ms = millis(); "
+            "if (!cmdTooLateForFc(cmd, now_ms - staged_arrived_ms, now_ms - staged_at_ms)) return;") in back
     # The new answer carries no command: it must not hand out the next one, which no query asked for.
     assert ("if (pending_out_command == 0U) cmd_idle_gap_pending = true; queueOutStatusResponse(true);") in back
 
@@ -102,26 +102,27 @@ def test_the_out_computer_knows_what_is_staged():
 
 def test_the_clock_is_read_inside_the_lock():
     # An entry another task queued between the two would be newer than now, and look 49 days old.
-    retire = between(OC, "static void retireStalePyroTests() {", "static bool camera_recording_requested")
+    retire = between(OC, "static void retireLateCommands() {", "static bool camera_recording_requested")
     lock = retire.index("portENTER_CRITICAL(&cmd_queue_mux);")
     clock = retire.index("const uint32_t now_ms = millis();")
     unlock = retire.index("portEXIT_CRITICAL(&cmd_queue_mux);")
-    assert lock < clock < retire.index("PyroTestAgePolicy::refuseInFcQueue(pending_out_command, "
-                                       "now_ms - serving_arrived_ms)") < unlock
-    assert clock < retire.index("cmdQueueRetireStalePyroTests(") < unlock
+    assert lock < clock < retire.index("cmdTooLateForFc(pending_out_command, now_ms - serving_arrived_ms, "
+                                       "now_ms - staged_at_ms)") < unlock
+    assert clock < retire.index("cmdQueueRetireLate(") < unlock
     # Nothing slow, and no Bluetooth, under the lock.
-    assert "ESP_LOG" not in retire[lock:unlock] and "refuseOldPyroTest" not in retire[lock:unlock]
+    assert "ESP_LOG" not in retire[lock:unlock] and "refuseLateCommand" not in retire[lock:unlock]
 
 
 def test_the_app_hears_of_a_test_the_flight_computer_never_got():
-    refuse = between(OC, "static void refuseOldPyroTest(", "static void retireStalePyroTests() {")
-    assert ("ble_app.sendPyroTestRefusal(PyroTestAgePolicy::bleCmdOf(test.cmd), test.sel, "
-            "PyroTestAgePolicy::kRefusalTooOld);") in refuse
+    refuse = between(OC, "static void refuseLateCommand(", "static void retireLateCommands() {")
+    assert ("if (PyroTestAgePolicy::isFcPyroTest(late.cmd)) { "
+            "ble_app.sendPyroTestRefusal(PyroTestAgePolicy::bleCmdOf(late.cmd), late.sel, "
+            "PyroTestAgePolicy::kRefusalTooOld); }") in refuse
     # Not of one that was staged: the flight computer may have run it.
-    retire = between(OC, "static void retireStalePyroTests() {", "static bool camera_recording_requested")
+    retire = between(OC, "static void retireLateCommands() {", "static bool camera_recording_requested")
     staged = between(retire, "if (serving.cmd != 0U && serving_staged > 0U) {", "}")
-    assert "refuseOldPyroTest" not in staged
-    assert "} else if (serving.cmd != 0U) { refuseOldPyroTest(serving); }" in retire
+    assert "refuseLateCommand" not in staged
+    assert "} else if (serving.cmd != 0U) { refuseLateCommand(serving); }" in retire
 
 
 # ---- the out computer: LoRa ----

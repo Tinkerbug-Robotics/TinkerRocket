@@ -3,7 +3,9 @@
 # The out computer's loop takes no Bluetooth command while it streams a file.
 # One sent meanwhile used to run at the end of it: 188 s late for the config
 # command of 1145_dispatch_after_phone_io.txt. A continuity test or a test fire
-# that waited more than 2 s is refused now, with reason 4 to the app.
+# that waited more than 2 s is refused now, with reason 4 to the app (0xCE). So
+# are a servo test, a ground test and a simulation (start_command_age_policy.h),
+# with the same reason (0xD6).
 #
 # STATUS 2026-12-23: NOT RUN on hardware.
 #
@@ -29,24 +31,39 @@ sleep 22
 wait_tlm 30 st!=NONE
 refute_tlm 3 ps.CH2_FIRED==1
 
-note === 1. a test fire and a continuity test, sent into a download ===
-note === >>> WATCH CH2: NO pulse, not now and not when the file ends <<< ===
+note === 1. two pyro tests and the other starts, sent into a download ===
+note === >>> WATCH CH2 AND THE FINS: no pulse and no move, not now and not when the file ends <<< ===
 mark
 send 4 666c696768745f362e62696e   # FILE: flight_6.bin
 sleep 3
 send 36 02
 send 35 01
+# fins to 5 deg, a simulation's config and its start, a ground test
+send 24 f401f401f401f401
+send 5 00c05c4400009a42cdcccc3f0000c841
+send 6
+send 15
 expect_serial 900 Download complete
 sleep 4
-# The board took both while it streamed, so they did wait in its ring ...
+# The board took them while it streamed, so they did wait in its ring ...
 expect_order Received command: 36 || Download complete
 expect_order Received command: 35 || Download complete
-# ... and refused both afterwards, on the console and to the app.
+expect_order Received command: 15 || Download complete
+# ... and refused them afterwards, on the console and to the app: one message for
+# the simulation (6), one for the ground test (15) and one for the servo test (24).
 expect_order Download complete || Pyro test fire CH2 refused: it waited [0-9]+ ms
 expect_serial_since Pyro continuity test CH1 refused: it waited [0-9]+ ms
 expect_fileops ce240204 1
 expect_fileops ce230104 1
+expect_serial_since BLE cmd=24 refused, it waited [0-9]+ ms: too late
+expect_serial_since BLE cmd=5 refused, it waited [0-9]+ ms: too late
+expect_serial_since BLE cmd=6 refused, it waited [0-9]+ ms: too late
+expect_serial_since BLE cmd=15 refused, it waited [0-9]+ ms: too late
+expect_fileops d60604 1
+expect_fileops d60f04 1
+expect_fileops d61804 1
 refute_tlm 10 ps.CH2_FIRED==1
+refute_serial_since (Servo test angles received|(SIM|GROUND TEST) Start queued)
 
 note === 2. four continuity tests in a row: all of them still run ===
 mark
@@ -56,7 +73,7 @@ send 35 03
 send 35 04
 sleep 8
 expect_serial_since Pyro continuity test CH4(?! refused)
-refute_serial_since Pyro test cmd 0x
+refute_serial_since OC: Cmd 0x
 expect_fileops ce 0
 
 note === 3. a test fire with nothing in its way ===
@@ -90,6 +107,15 @@ note === done ===
 #      python3 tools/bench_ble_cmd.py --name "<base station>" --cmd 50 --payload <rid>2402
 #    When the file is over the rocket's console says "UPLINK cmd=36 CH2 refused:
 #    it may have waited", or nothing if it heard no transmission. No pulse.
+# E. Direct link, nothing else going on: in the servo test, move a slider from end
+#    to end for 10 s. The fins follow, and the console says no "BLE cmd=24 refused".
+#    Then a ground test and a simulation: both start and stop as before.
+# F. Direct link: start the download of the same flight, go back to the dashboard
+#    and start a ground test. GROUND TEST shows, but the fins stay still, also when
+#    the file is over. Then the banner goes, and "Ground test not started — the
+#    command waited too long" is in its place and at the test buttons. The cross
+#    closes it. The same with a simulation (SIM MODE) and with a slider of the
+#    servo test, which says so on its own screen.
 #
 # Not covered: a flight computer that hangs with a test fire queued for it. This
 # bench has no way to hold it in reset (1159_silent_fc_hold.txt). The rule has

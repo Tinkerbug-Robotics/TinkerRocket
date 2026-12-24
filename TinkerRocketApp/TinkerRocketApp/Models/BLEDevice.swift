@@ -193,6 +193,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// The same for a continuity test (cmd 35): no reading is coming. Apart,
     /// since one right behind a fire's would hide that from the screen.
     @Published private(set) var contTestRefusal: PyroTestRefusal?
+    /// The simulation, ground test or servo test the rocket did not start (0xD6
+    /// on file_ops), for as long as the screens say so: until the user closes
+    /// it or asks for another test.
+    @Published private(set) var startRefusal: StartRefusal?
 
     /// Set once per connected-session after the first-time-seen base station
     /// has auto-picked and pushed a quiet channel.  Gates the auto-pick so it
@@ -606,6 +610,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         imuOrientationQuat = nil
         pyroTestRefusal = nil
         contTestRefusal = nil
+        startRefusal = nil
         // #435: the guidance-target echo is per-connection live state; the
         // OC re-pushes it in the connect-time config readback, so a stale
         // copy must not bridge sessions (it could "confirm" a send made
@@ -660,11 +665,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     func markSimLaunched() {
         simLaunched = true
         simSawNonReady = false
+        clearStartRefusal()
     }
 
     func clearSimBanner() {
         simLaunched = false
         simSawNonReady = false
+    }
+
+    /// Only a change is published: a servo test slider comes here at every step.
+    func clearStartRefusal() {
+        if startRefusal != nil { startRefusal = nil }
     }
 
     /// Drop the SIM MODE banner once a launched sim's flight completes: arm
@@ -1365,10 +1376,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             payload.append(UInt8(truncatingIfNeeded: cdeg >> 8))
         }
         sendRawCommand(24, payload: payload)
+        clearStartRefusal()
     }
 
     func sendServoTestStop() {
         sendCommand(25)
+        if startRefusal?.test == .servoTest { clearStartRefusal() }
     }
 
     // Wire format matches firmware RollProfileData (packed): 1-byte
@@ -2955,6 +2968,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         case 0xD5: parseRawNavStatus(data)     // how GNSS feeds the raw-GNSS filter, for the GNSS page
         case 0xD3: parseGnssSatReport(data)    // each satellite's C/N0, for the GNSS page
         case 0xD4: parseGnssSatReport(data)    // a raw receiver's L5 band, the same
+        case 0xD6: parseStartRefusal(data)     // a simulation, ground test or servo test not started
         case 0x7B:                              // '{' → JSON object
             if let s = OTAStatusUpdate.parse(data) {
                 otaStatus = s
@@ -3730,6 +3744,26 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             pyroTestRefusal = refusal
         }
         print("[PYRO] cmd \(refusal.cmd) CH\(refusal.channel) refused by OC (reason \(refusal.reason))")
+    }
+
+    /// 0xD6 — a test that was not started (OC sendStartRefusal).
+    /// Frame: [0]=0xD6 [1]=the BLE cmd of its start [2]=reason (see StartRefusal).
+    private func parseStartRefusal(_ data: Data) {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 3, bytes[0] == 0xD6,
+              let test = StartRefusal.Test(rawValue: bytes[1]) else {
+            print("[TEST] unknown start refusal (\(bytes.count) bytes)")
+            return
+        }
+        // Its banner went up with the tap, and nothing is running. A simulation
+        // from before that is still flying keeps SIM MODE up by its telemetry.
+        switch test {
+        case .simulation: clearSimBanner()
+        case .groundTest: groundTestActive = false
+        case .servoTest:  break
+        }
+        startRefusal = StartRefusal(test: test, reason: bytes[2])
+        print("[TEST] cmd \(bytes[1]) refused by OC (reason \(bytes[2]))")
     }
 
     private func parseRocketStorageStats(_ data: Data) {
