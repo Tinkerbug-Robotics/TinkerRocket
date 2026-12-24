@@ -617,7 +617,10 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   `--dv-hdg-unset-deg` (a `RAW_REPLAY_DVHDG` build: after a launch with no magnetometer heading -- the sims'
   `--mag-flags 0` -- the epoch test also allows the IMU's change turned this far about the vertical; 180 any
   heading), `--fit-latched 0|1` (a `RAW_REPLAY_FITLATCH` build: `heading_fit_latched`, 1 by default; its counts in
-  the sidecar's `fit_latched`). `--dv-trace FILE` (offline only, a mosaic build): a CSV row per satellite of each check -- its time, the
+  the sidecar's `fit_latched`), `--stuck-sat-guard 0|1` (a `RAW_REPLAY_STUCKSAT` build: `stuck_sat_guard`, one
+  satellite steadily wrong kept from holding every Doppler out and from moving the filter; the PX1105R's and the
+  Beetle's 1, every other receiver's 0; its counts in the events JSON's `stuck_sat`: satellites held out and let back
+  in as a latch let go, and the epochs it refused a release of the vertical latch). `--dv-trace FILE` (offline only, a mosaic build): a CSV row per satellite of each check -- its time, the
   epoch's time of week, the satellite, its residual off the epoch's fit in its own sigmas and in m/s, that sigma,
   whether the fit took it, whether it failed the satellite test, and its window's leaky sum; no positions (the
   multi-band composition study joins it with `--rr-mb-trace`). The events JSON gets `"dv"`: the counts (checks, satellite and epoch fails, Dopplers and epochs held,

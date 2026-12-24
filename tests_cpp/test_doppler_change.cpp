@@ -16,6 +16,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <utility>
 #include <vector>
 
 #include "DopplerChange.h"
@@ -297,6 +299,176 @@ TEST(DopplerChange, UnderFourRowsOrNoVelocityIsNoFit)
         x.u[2] = -0.8;
     }
     EXPECT_FALSE(dvc::fit(same.data(), 6, 5.0).ok);
+}
+
+// ---- fit's agree_k (RawGnssShadow's stuck_sat_guard)
+
+TEST(DopplerChange, ARowsOwnResidualUndoesWhatTheFitTookOfItsError)
+{
+    // one row off by d and the rest exact: the fit takes (1 - spare) d of it, so the row reads spare d / s and
+    // spare is what its residual varies by; against that it reads sqrt(spare) d / s, the most of any row
+    const double w[3] = {0.4, -0.3, 0.2};
+    for (int b = 0; b < 7; ++b)
+    {
+        auto r = rowsFor(w, 0.5, 7);
+        r[static_cast<size_t>(b)].z += 1.0;                     // 20 of its sigmas
+        double x[4], C[4][4];
+        for (dvc::Row& q : r)
+            q.in = true;
+        ASSERT_TRUE(dvc::solve(r.data(), 7, x, C));
+        dvc::residuals(r.data(), 7, x);
+        double own[7];
+        for (int i = 0; i < 7; ++i)
+        {
+            const dvc::Row& q = r[static_cast<size_t>(i)];
+            const double h[4] = {-q.u[0], -q.u[1], -q.u[2], 1.0};
+            own[i] = dvc::ownResidual(q.e, h, q.s, C);
+        }
+        const double spare = r[static_cast<size_t>(b)].e / 20.0;
+        EXPECT_GT(spare, 0.0);
+        EXPECT_LT(spare, 1.0);
+        EXPECT_NEAR(own[b], 20.0 * std::sqrt(spare), 1e-6) << b;
+        for (int i = 0; i < 7; ++i)
+            if (i != b)
+                EXPECT_LT(own[i], own[b] + 1e-9) << b << " " << i;
+    }
+    // four rows for four unknowns: none checks another, and each reads 0 whatever its error
+    auto r = rowsFor(w, 0.5, 4);
+    r[1].z += 5.0;
+    double x[4], C[4][4];
+    for (dvc::Row& q : r)
+        q.in = true;
+    ASSERT_TRUE(dvc::solve(r.data(), 4, x, C));
+    dvc::residuals(r.data(), 4, x);
+    for (const dvc::Row& q : r)
+    {
+        const double h[4] = {-q.u[0], -q.u[1], -q.u[2], 1.0};
+        EXPECT_EQ(dvc::ownResidual(q.e, h, q.s, C), 0.0);
+    }
+}
+
+TEST(DopplerChange, TheGuardsFitLeavesOutTheSatelliteTheFitLeansOn)
+{
+    // seven satellites, the fourth 9.5 m/s off where the fit leans on it: its own residual is under a good
+    // one's, which goes in its place, and the six kept read 15 m/s of vertical that is not there
+    const double w[3] = {0.0, 0.0, 0.0};
+    auto a = rowsFor(w, 0.0, 7);
+    a[3].z += 9.5;
+    auto b = a;
+    const dvc::Fit fa = dvc::fit(a.data(), 7, 5.0, 6, true);
+    ASSERT_TRUE(fa.ok);
+    EXPECT_TRUE(a[3].in);
+    EXPECT_FALSE(a[4].in);
+    EXPECT_GT(std::fabs(fa.x[2]), 10.0);
+    // the guard's leaves out the bad one and keeps the rest
+    const dvc::Fit fb = dvc::fit(b.data(), 7, 5.0, 6, true, 3.0);
+    ASSERT_TRUE(fb.ok);
+    EXPECT_EQ(fb.nin, 6);
+    EXPECT_EQ(fb.nout, 1);
+    for (int i = 0; i < 7; ++i)
+        EXPECT_EQ(b[static_cast<size_t>(i)].in, i != 3) << i;
+    for (int i = 0; i < 4; ++i)
+        EXPECT_NEAR(fb.x[i], 0.0, 1e-9);
+    EXPECT_NEAR(b[3].e, 9.5 / 0.05, 1e-6);
+}
+
+TEST(DopplerChange, TheGuardsFitTakesOneOfTheLastSixOutOnlyWhereTheFiveAgree)
+{
+    const double w[3] = {0.2, 0.1, -0.3};
+    // whichever of six is off, the five others say which
+    for (int bad = 0; bad < 6; ++bad)
+    {
+        auto r = rowsFor(w, 0.4, 6);
+        r[static_cast<size_t>(bad)].z += 9.5;
+        const dvc::Fit f = dvc::fit(r.data(), 6, 5.0, 6, true, 3.0);
+        ASSERT_TRUE(f.ok);
+        EXPECT_EQ(f.nin, 5) << bad;
+        EXPECT_EQ(f.nout, 1) << bad;
+        for (int i = 0; i < 6; ++i)
+            EXPECT_EQ(r[static_cast<size_t>(i)].in, i != bad) << bad << " " << i;
+        for (int i = 0; i < 3; ++i)
+            EXPECT_NEAR(f.x[i], w[i], 1e-9) << bad;
+        EXPECT_NEAR(f.chi2, 0.0, 1e-9);
+        // agreeing is a chi-square within agree_k^2, 9 here: with one of the five off a little more or less
+        for (const bool agree : {true, false})
+        {
+            auto s = rowsFor(w, 0.4, 6), five = s;
+            const size_t other = bad == 0 ? 1 : 0;
+            for (size_t i = 0; i < 6; ++i)
+                five[i].in = static_cast<int>(i) != bad;
+            five[other].z += 1.0;
+            const double c1 = dvc::fit(five.data(), 6, 5.0, 6, true).chi2;     // it goes with the square
+            const double off = std::sqrt((agree ? 7.0 : 11.0) / c1);
+            s[static_cast<size_t>(bad)].z += 95.0;     // far past what the other's share can look like
+            s[other].z += off;
+            const dvc::Fit h = dvc::fit(s.data(), 6, 5.0, 6, true, 3.0);
+            EXPECT_EQ(h.nin == 5 && !s[static_cast<size_t>(bad)].in, agree) << bad;
+            if (agree)
+                EXPECT_NEAR(h.chi2, 7.0, 1e-6) << bad;
+        }
+        // without agree_k all six stay, the bad one with them, and their chi-square shows it
+        auto q = rowsFor(w, 0.4, 6);
+        q[static_cast<size_t>(bad)].z += 9.5;
+        const dvc::Fit g = dvc::fit(q.data(), 6, 5.0, 6, true);
+        EXPECT_EQ(g.nin, 6);
+        EXPECT_GT(g.chi2, 100.0);
+    }
+    // two off, unlike: no five agree, and all six stay, the fit and the residuals the plain one's to the bit
+    auto r = rowsFor(w, 0.4, 6);
+    r[0].z += 9.5;
+    r[2].z -= 6.0;
+    auto q = r;
+    const dvc::Fit f = dvc::fit(r.data(), 6, 5.0, 6, true, 3.0);
+    const dvc::Fit g = dvc::fit(q.data(), 6, 5.0, 6, true);
+    ASSERT_TRUE(f.ok);
+    EXPECT_EQ(f.nin, 6);
+    EXPECT_EQ(f.nout, 0);
+    EXPECT_EQ(f.chi2, g.chi2);
+    for (int i = 0; i < 6; ++i)
+    {
+        EXPECT_TRUE(r[static_cast<size_t>(i)].in);
+        EXPECT_EQ(r[static_cast<size_t>(i)].e, q[static_cast<size_t>(i)].e);
+    }
+    // five in to start with (one already held): none goes, however far off
+    auto h = rowsFor(w, 0.4, 6);
+    for (dvc::Row& x : h)
+        x.in = true;
+    h[1].in = false;
+    h[4].z += 9.5;
+    const dvc::Fit k = dvc::fit(h.data(), 6, 5.0, 6, true, 3.0);
+    EXPECT_EQ(k.nin, 5);
+    EXPECT_TRUE(h[4].in);
+}
+
+TEST(DopplerChange, TheGuardsFitWithNothingOffIsThePlainOnesBits)
+{
+    const double w[3] = {0.3, -0.2, 1.1};
+    for (int n = 5; n <= 12; ++n)
+    {
+        auto a = rowsFor(w, 0.7, n);
+        for (int i = 0; i < n; ++i)
+            a[static_cast<size_t>(i)].z += 0.03 * std::sin(1.7 * i);   // under a sigma
+        auto b = a;
+        const dvc::Fit fa = dvc::fit(a.data(), n, 5.0, 6, true), fb = dvc::fit(b.data(), n, 5.0, 6, true, 3.0);
+        ASSERT_TRUE(fa.ok && fb.ok);
+        EXPECT_EQ(fa.nin, n);
+        EXPECT_EQ(fb.nin, n);
+        EXPECT_EQ(fa.chi2, fb.chi2);
+        for (int i = 0; i < 4; ++i)
+            EXPECT_EQ(fa.x[i], fb.x[i]);
+    }
+}
+
+TEST(DopplerChange, ARowThatIsNoNumberLeavesNothingAgreed)
+{
+    // no comparison with it is true: nobody is left out for it, and the chi-square, no number either, is under no
+    // limit (RawGnssShadow's latch stays on)
+    const double w[3] = {0.0, 0.0, 0.0};
+    auto r = rowsFor(w, 0.0, 6);
+    r[2].z = std::nan("");
+    const dvc::Fit f = dvc::fit(r.data(), 6, 5.0, 6, true, 3.0);
+    EXPECT_EQ(f.nin, 6);
+    EXPECT_FALSE(f.chi2 <= 1.0e30);
 }
 
 TEST(DopplerChange, TheAttitudeAllowanceLeavesTheChangeAlongTheSpecificForce)
@@ -619,6 +791,14 @@ struct DvFlight
     double burst_s = 0.0;
     double burst_mps = 0.0;
     double burst_back_s = 0.0;            // then back to the truth linearly over this long (0: at once)
+    // the satellites in view (indices; empty: all ten), and one of them off by off_mps from off_from to off_to
+    // s, flight time (off_sat < 0: none)
+    std::vector<int> view;
+    int off_sat = -1;
+    double off_mps = 0.0;
+    double off_from = 0.0;
+    double off_to = 1.0e9;
+    double scatter_mps = 0.0;             // and from off_from every satellite this much off, one up, the next down
     // the span whose largest velocity error v_err_span_max reports (s, flight time; span_to <= span_from: none)
     double span_from = 0.0;
     double span_to = 0.0;
@@ -655,6 +835,9 @@ struct DvRun
     double clk_err_released_max = 0.0;    //   and the clock rate's
     double down_err_end = 0.0;            // |filter - truth| height at the end, m
     double hdg_share_end = 1.0;           // the last epoch's heading share (hdg_obs_mode; 1 with it off)
+    uint32_t releases_at_burn = 0;        // the change check's latches let go by burnout
+    double release_t = -1.0;              //   and the first one's flight time, s (< 0: none)
+    uint32_t held_after_release = 0;      //   and the Dopplers held in the second after it
 };
 
 RawGnssShadow::Config dvCfg(uint8_t mode)
@@ -692,7 +875,7 @@ DvRun flyDv(const DvFlight& o)
     std::vector<gnss_raw::BuiltEpoch> due;
     int next_ms = 100;
     DvRun run;
-    uint32_t held_at_last_s = 0;
+    uint32_t held_at_last_s = 0, held_at_release = 0;
     for (int k = 1; k <= static_cast<int>(t_end / dt); ++k)
     {
         const double t = k * dt;
@@ -737,6 +920,15 @@ DvRun flyDv(const DvFlight& o)
             const uint32_t ef0 = sh.stats().dv_epoch_fails, sf0 = sh.stats().dv_sat_fails;
             const uint32_t le0 = sh.stats().dv_latch_epochs;
             sh.onImu(s, t64);
+            if (t <= t_burn)
+                run.releases_at_burn = sh.stats().dv_latch_releases;
+            if (run.release_t < 0.0 && sh.stats().dv_latch_releases > 0)
+            {
+                run.release_t = t;
+                held_at_release = sh.stats().dv_held_rr;
+            }
+            if (run.release_t >= 0.0 && t < run.release_t + 1.05)
+                run.held_after_release = sh.stats().dv_held_rr - held_at_release;
             // DV_TRACE=1: each check that failed something; 2: every tick
             const char* trace = std::getenv("DV_TRACE");
             if (trace && (sh.stats().dv_epoch_fails != ef0 || sh.stats().dv_sat_fails != sf0 || std::atoi(trace) > 1
@@ -835,6 +1027,17 @@ DvRun flyDv(const DvFlight& o)
                 m[static_cast<size_t>(st.first)].rr += st.second;
             for (size_t i = 0; o.disagree_mps != 0.0 && i < m.size(); ++i)
                 m[i].rr += i % 2 ? -o.disagree_mps : o.disagree_mps;
+            if (o.off_sat >= 0 && t > o.off_from && t <= o.off_to)
+                m[static_cast<size_t>(o.off_sat)].rr += o.off_mps;
+            for (size_t i = 0; i < m.size() && t > o.off_from; ++i)
+                m[i].rr += i % 2 ? o.scatter_mps : -o.scatter_mps;
+            if (!o.view.empty())
+            {
+                std::vector<RawMeas> seen;
+                for (int i : o.view)
+                    seen.push_back(m[static_cast<size_t>(i)]);
+                m = seen;
+            }
             gnss_raw::BuiltEpoch b;
             b.mcu_us = t64;
             b.tow_s = 300000.0 + t;
@@ -1329,6 +1532,214 @@ DvRun flyStep(double amp, double back_s, bool restart)
 
 }  // namespace
 
+// ---- one satellite steadily wrong (stuck_sat_guard) as the latch lets go
+
+// Six satellites, one of them (bad) 9.5 m/s off from from_s to the end, the
+// receiver's velocity 6 m/s off with it for the first 0.3 s: the latch comes
+// on, and what lets it go is a fit with the bad one in it.
+DvFlight stuckFlight(bool guard, int bad, double from_s)
+{
+    DvFlight o;
+    o.cfg = dvCfg(RawGnssShadow::kDvOff);
+    gnss_raw::applyPx1105rFlightSafeguards(o.cfg);
+    o.cfg.ekf.rr_lag_s = 0.0;            // this sky's Dopplers are on time
+    o.cfg.stuck_sat_guard = guard;
+    o.view = {0, 3, 4, 6, 8, 9};
+    o.off_sat = bad;
+    o.off_mps = 9.5;
+    o.off_from = from_s;
+    o.burst_from = from_s;
+    o.burst_s = 0.3;
+    o.burst_mps = 6.0;
+    return o;
+}
+
+TEST(DopplerChange, AStuckSatelliteDoesNotHoldTheOthersOut)
+{
+    // without the guard the fit keeps all six, reads a velocity that is the bad one's, and holds them all out to
+    // the end of the run; with it five agree, the latch lets go in the coast's first second, and the bad one stays
+    // out of the update
+    for (const int bad : {0, 3, 4, 8})
+    {
+        const DvRun b = flyDv(stuckFlight(false, bad, 4.0)), a = flyDv(stuckFlight(true, bad, 4.0));
+        EXPECT_EQ(b.st.dv_latches, 1u) << bad;
+        EXPECT_EQ(b.st.dv_latch_releases, 0u) << bad;
+        EXPECT_EQ(b.held_last, 60u) << bad;
+        EXPECT_EQ(b.st.dv_release_holds + b.st.dv_release_frees, 0u) << bad;
+        EXPECT_EQ(a.st.dv_latches, 1u) << bad;
+        EXPECT_EQ(a.st.dv_latch_releases, 1u) << bad;
+        EXPECT_LT(a.release_t, 5.5) << bad;
+        EXPECT_EQ(a.st.dv_release_holds, 1u) << bad;
+        EXPECT_GE(a.held_after_release, 9u) << bad;       // for dv_hold_s, ten epochs, and no other one
+        EXPECT_LE(a.held_after_release, 10u) << bad;
+        EXPECT_EQ(a.held_last, 0u) << bad;
+        EXPECT_LT(a.v_err_coast_max, 0.6) << bad;
+    }
+}
+
+TEST(DopplerChange, ASatelliteHeldForAnothersFaultIsLetBackAsTheLatchGoes)
+{
+    // the step had the check's own fit put a good one on hold with the bad: it is within the release's fit, and
+    // goes back in with the latch, for good: only the bad one is held after it (its window's sum, still charged
+    // with the step, held the good one again from the next epoch)
+    for (const int bad : {0, 3, 6, 9})
+    {
+        const DvRun a = flyDv(stuckFlight(true, bad, 4.0));
+        EXPECT_EQ(a.st.dv_latch_releases, 1u) << bad;
+        EXPECT_GE(a.st.dv_release_frees, 1u) << bad;
+        EXPECT_GE(a.held_after_release, 9u) << bad;
+        EXPECT_LE(a.held_after_release, 10u) << bad;
+        EXPECT_LT(a.v_err_coast_max, 0.6) << bad;
+    }
+    // where the ones the fit kept do not agree with one another -- each 0.135 m/s off, one up and the next down,
+    // the held one right again just before -- being near their fit clears nobody
+    for (const int bad : {0, 3})
+    {
+        DvFlight o = stuckFlight(true, bad, 4.0);
+        o.off_to = 4.45;
+        o.scatter_mps = 0.135;
+        const DvRun a = flyDv(o);
+        EXPECT_EQ(a.st.dv_latch_releases, 1u) << bad;
+        EXPECT_EQ(a.st.dv_release_frees, 0u) << bad;
+        o.scatter_mps = 0.0;
+        const DvRun b = flyDv(o);
+        EXPECT_EQ(b.st.dv_latch_releases, 1u) << bad;
+        EXPECT_GE(b.st.dv_release_frees, 1u) << bad;
+    }
+}
+
+TEST(DopplerChange, UnderThrustTheLatchLetsGoAsBefore)
+{
+    // the same, over 0.8 s before burnout: the five agree from 3.7 s on, but under thrust the Dopplers' own lag
+    // and stress can look like one satellite's fault, and the guard waits for the motor to end
+    for (const int bad : {0, 3, 4, 6, 8, 9})
+    {
+        const DvRun a = flyDv(stuckFlight(true, bad, 3.4));
+        EXPECT_EQ(a.releases_at_burn, 0u) << bad;
+        EXPECT_EQ(a.st.dv_latch_releases, 1u) << bad;
+        EXPECT_GT(a.release_t, 4.5 + 0.05) << bad;
+        EXPECT_LT(a.release_t, 5.5) << bad;
+    }
+    // with no boost level set there is no telling, and the latch is as without the guard
+    DvFlight o = stuckFlight(true, 0, 4.0);
+    o.cfg.boost_screen_g = 0.0;
+    const DvRun n = flyDv(o);
+    EXPECT_EQ(n.st.dv_latch_releases, 0u);
+    EXPECT_EQ(n.st.dv_release_holds, 0u);
+}
+
+TEST(DopplerChange, TheGuardLeavesAReceiversFaultToTheLatch)
+{
+    // every satellite off together for 0.3 s, and none on its own: the latch and its release are to the bit what
+    // they are without the guard
+    for (const double from : {3.4, 4.0, 5.5})
+    {
+        DvFlight o = stuckFlight(false, -1, from);
+        const DvRun b = flyDv(o);
+        o.cfg.stuck_sat_guard = true;
+        const DvRun a = flyDv(o);
+        EXPECT_EQ(a.st.dv_latches, 1u) << from;
+        EXPECT_EQ(a.st.dv_latch_releases, 1u) << from;
+        EXPECT_EQ(a.st.dv_release_holds, 0u) << from;
+        EXPECT_EQ(a.release_t, b.release_t) << from;
+        EXPECT_EQ(a.st.dv_held_rr, b.st.dv_held_rr) << from;
+        EXPECT_EQ(a.v_err_coast_max, b.v_err_coast_max) << from;
+        EXPECT_EQ(a.v_err_end, b.v_err_end) << from;
+    }
+}
+
+TEST(DopplerChange, WhatTheGuardAsksOfTheVerticalChecksFit)
+{
+    // a filter v_err off the truth's velocity, the screen's fit on this sky's ten Dopplers
+    const auto screened = [](const double v_err[3], const std::vector<int>& view, int bad, double mps) {
+        RawGnssEKFParams p;
+        p.rr_lag_s = 0.0;
+        auto f = std::make_unique<RawGnssEKF<double>>(p);
+        const double q[4] = {1, 0, 0, 0}, still[3] = {0.0, 0.0, -kG}, w0[3] = {0, 0, 0}, v0[3] = {0, 0, 0};
+        f->init(kLla0, v_err, q, 0.0);
+        f->setQuaternion(q);
+        for (int i = 0; i < 40; ++i)
+            f->propagate(still, w0, 0.005);
+        double r0[3];
+        geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r0);
+        const auto all = measure(makeSky(kLla0), r0, v0, 100.0, -3.0);
+        std::vector<RawMeas> m;
+        for (int i : view)
+        {
+            m.push_back(all[static_cast<size_t>(i)]);
+            if (i == bad)
+                m.back().rr += mps;
+        }
+        gnss_raw::RawGnssStats st{};
+        f->screenRangeRates(m.data(), static_cast<int>(m.size()), 0.0, st, true);
+        return std::make_pair(std::move(f), st);
+    };
+    const std::vector<int> ten = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const double right[3] = {0.0, 0.0, 0.0}, off[3] = {40.0, 0.0, 0.0};
+    // the filter right: all ten agree with it, or all but the bad one
+    {
+        const auto r = screened(right, ten, -1, 0.0);
+        EXPECT_EQ(r.second.screen_fit_n, 10);
+        EXPECT_EQ(r.first->dopplersWithFilter(3.0), 10);
+        const auto b = screened(right, ten, 3, 30.0);
+        EXPECT_EQ(b.second.screen_fit_n, 9);
+        EXPECT_EQ(b.second.screen_fit_out, 1);
+        EXPECT_EQ(b.first->dopplersWithFilter(3.0), 9);
+        // counted whether the fit kept it or not: at 31 m/s it is with the rest
+        EXPECT_EQ(b.first->dopplersWithFilter(15.5), 10);
+    }
+    // 40 m/s off to the north: the most within 3 m/s either side of one offset, counted here from the sky
+    {
+        const auto r = screened(off, ten, -1, 0.0);
+        EXPECT_EQ(r.second.screen_fit_n, 10);
+        const double az[10] = {0, 60, 130, 200, 290, 30, 170, 250, 100, 320};
+        const double el[10] = {70, 35, 20, 50, 25, 15, 60, 40, 45, 55};
+        std::vector<double> d;
+        for (int i = 0; i < 10; ++i)
+            d.push_back(40.0 * std::cos(el[i] * kPi / 180.0) * std::cos(az[i] * kPi / 180.0));
+        std::sort(d.begin(), d.end());
+        int most = 0;
+        for (size_t i = 0; i < d.size(); ++i)
+            most = std::max(most, static_cast<int>(std::upper_bound(d.begin(), d.end(), d[i] + 6.0) - d.begin())
+                                      - static_cast<int>(i));
+        EXPECT_LT(most, 6);
+        EXPECT_EQ(r.first->dopplersWithFilter(3.0), most);
+    }
+    // the spread: the velocity's error for each m/s of the Dopplers', whatever their sigmas; five close together
+    // are the worse
+    {
+        const auto r = screened(right, ten, -1, 0.0);
+        const auto five = screened(right, {0, 3, 6, 8, 9}, -1, 0.0);
+        const double wide = r.first->velocityFitSpread(), close = five.first->velocityFitSpread();
+        std::vector<dvc::Row> rows(10);
+        const double az[10] = {0, 60, 130, 200, 290, 30, 170, 250, 100, 320};
+        const double el[10] = {70, 35, 20, 50, 25, 15, 60, 40, 45, 55};
+        for (int i = 0; i < 10; ++i)
+        {
+            dvc::Row& q = rows[static_cast<size_t>(i)];
+            const double e = el[i] * kPi / 180.0, a = az[i] * kPi / 180.0;
+            q.u[0] = std::cos(e) * std::cos(a);
+            q.u[1] = std::cos(e) * std::sin(a);
+            q.u[2] = -std::sin(e);
+            q.z = 0.0;
+            q.s = 1.0;
+            q.in = true;
+        }
+        double x[4], C[4][4];
+        ASSERT_TRUE(dvc::solve(rows.data(), 10, x, C));
+        EXPECT_NEAR(wide, std::sqrt(C[0][0] + C[1][1] + C[2][2]), 0.02 * wide);
+        for (int i : {1, 2, 4, 5, 7})
+            rows[static_cast<size_t>(i)].in = false;
+        ASSERT_TRUE(dvc::solve(rows.data(), 10, x, C));
+        EXPECT_NEAR(close, std::sqrt(C[0][0] + C[1][1] + C[2][2]), 0.02 * close);
+        EXPECT_GT(close, 2.0 * wide);
+    }
+    // with no fit there is no velocity to take
+    RawGnssEKF<double> none{RawGnssEKFParams()};
+    EXPECT_GE(none.velocityFitSpread(), 1.0e9);
+    EXPECT_EQ(none.dopplersWithFilter(3.0), 0);
+}
+
 TEST(DopplerChange, AStepsLatchLetsGoAndTheWindowStartsOver)
 {
     // 15 m/s in one epoch mid-boost, back over 1 s: the epoch's own test catches the step and latches; without
@@ -1474,6 +1885,50 @@ TEST(DopplerChange, RightDopplersHeldForAWrongImuComeBackInTheCoast)
     // opened with it: 21 m off at the end, 30 with it not
     EXPECT_GT(off.down_err_end, 60.0);
     EXPECT_LT(on.down_err_end, 25.0);
+}
+
+TEST(DopplerChange, TheGuardsHoldsGoWithTheCoastReleaseToo)
+{
+    // one of the ten steadily off, all along: the release takes the nine's velocity, and with stuck_sat_guard the
+    // tenth is held out for dv_hold_s from there, ten epochs, as when the latch lets go by itself
+    for (const int bad : {0, 3, 7})
+        for (const double mps : {-6.0, 4.0})
+        {
+            DvFlight o = wrongImu(1.0);
+            o.stuck = {{bad, mps}};
+            const DvRun b = flyDv(o);
+            o.cfg.stuck_sat_guard = true;
+            const DvRun a = flyDv(o);
+            for (const DvRun* r : {&a, &b})
+            {
+                EXPECT_EQ(r->st.dv_coast_releases, 1u) << bad << " " << mps;
+                EXPECT_LT(r->v_err_released_max, 0.3) << bad << " " << mps;
+            }
+            EXPECT_EQ(b.st.dv_release_holds, 0u) << bad << " " << mps;
+            EXPECT_EQ(b.held_after_release, 0u) << bad << " " << mps;
+            EXPECT_EQ(a.st.dv_release_holds, 1u) << bad << " " << mps;
+            EXPECT_EQ(a.st.dv_release_frees, 0u) << bad << " " << mps;
+            EXPECT_GE(a.held_after_release, 9u) << bad << " " << mps;
+            EXPECT_LE(a.held_after_release, 10u) << bad << " " << mps;
+        }
+    // and one held for a step of its own, right again as the release comes, goes back in with the rest
+    for (const int bad : {0, 3, 7})
+    {
+        DvFlight o = wrongImu(1.0);
+        o.off_sat = bad;
+        o.off_mps = 6.0;
+        o.off_from = 7.6;
+        o.off_to = 7.8;
+        const DvRun b = flyDv(o);
+        o.cfg.stuck_sat_guard = true;
+        const DvRun a = flyDv(o);
+        EXPECT_EQ(b.st.dv_coast_releases, 1u) << bad;
+        EXPECT_GE(b.held_after_release, 3u) << bad;
+        EXPECT_EQ(a.st.dv_coast_releases, 1u) << bad;
+        EXPECT_EQ(a.st.dv_release_frees, 1u) << bad;
+        EXPECT_EQ(a.held_after_release, 0u) << bad;
+        EXPECT_LT(a.v_err_released_max, 0.3) << bad;
+    }
 }
 
 TEST(DopplerChange, TheCoastReleasesHoldIsTheDopplersNotTheClocks)

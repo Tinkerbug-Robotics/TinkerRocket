@@ -634,13 +634,14 @@ void RawGnssEKF<T>::endCarrier(RawGnssStats& st)
 // the pad: 82 m/s down at T+1 on the rig's c30, its Dopplers within 0.8 m/s of
 // each other). A satellite on its own far off the fit -- more than
 // kVertOutlier of its own 1-sigmas -- is left out and the rest fitted again,
-// while five stay (verticalFit): one bad satellite among good ones (GTV's
+// while five stay (verticalFit; own_resid: which one, by dvc::ownResidual):
+// one bad satellite among good ones (GTV's
 // E13, 50-63 m/s off for four epochs) is the per-row gate's to refuse, not the
 // epoch's to lose, and one that stays bad would otherwise drop every epoch. A
 // whole receiver gone stale has no such satellite: its Dopplers agree with
 // one another.
 template <typename T>
-void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawGnssStats& st) const
+void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawGnssStats& st, bool own_resid) const
 {
     st.screen_rr = st.screen_refused = 0;
     st.screen_fit_n = 0;
@@ -769,7 +770,7 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
     // the fit: four unknowns, so four Dopplers at least
     int nin = 0, nout = 0;
     double x[4];
-    if (!verticalFit(Hf, yf, sf, vfit_in_, nfit, x, nin, nout))
+    if (!verticalFit(Hf, yf, sf, vfit_in_, nfit, x, nin, nout, own_resid))
         return;                           // under four, or the geometry gives no velocity: unjudged
     st.screen_fit_n = nin;
     st.screen_fit_out = nout;
@@ -833,11 +834,14 @@ void RawGnssEKF<T>::orderRangeRates(int n)
 // more than five stay in, the one most of its own 1-sigmas off the fit, past
 // kVertOutlier, is left out and the rest fitted again. x the last fit; in
 // marks the rows kept (nin) and left out (nout). False under four rows or if
-// the geometry gives no velocity.
+// the geometry gives no velocity. own_resid (RawGnssShadow's
+// stuck_sat_guard): the row left out is the one furthest off by
+// dvc::ownResidual, the limit and the five the same.
 template <typename T>
 bool RawGnssEKF<T>::verticalFit(const double H[][4], const double* y, const double* s, bool* in, int n, double x[4],
-                                int& nin, int& nout)
+                                int& nin, int& nout, bool own_resid)
 {
+    double C[4][4];
     nin = n;
     nout = 0;
     if (n < 4)
@@ -846,7 +850,7 @@ bool RawGnssEKF<T>::verticalFit(const double H[][4], const double* y, const doub
         in[i] = true;
     for (;;)
     {
-        if (!fitVelocityClock(H, y, s, in, n, x))
+        if (!fitVelocityClock(H, y, s, in, n, x, own_resid ? C : nullptr))
             return false;
         if (nin <= 5)
             return true;
@@ -859,7 +863,9 @@ bool RawGnssEKF<T>::verticalFit(const double H[][4], const double* y, const doub
             double r = y[i];
             for (int j = 0; j < 4; ++j)
                 r -= H[i][j] * x[j];
-            const double z = std::fabs(r) / s[i];
+            double z = std::fabs(r) / s[i];
+            if (own_resid)
+                z = dvc::ownResidual(z, H[i], s[i], C);
             if (z > worst_z)
             {
                 worst_z = z;
@@ -876,17 +882,23 @@ bool RawGnssEKF<T>::verticalFit(const double H[][4], const double* y, const doub
 
 // One velocity and clock rate by least squares, each row weighted by 1/s^2, on
 // the rows in (Gauss-Jordan, partial pivoting); false if the geometry gives no
-// velocity.
+// velocity. No s: every row weighted 1. C, where given, is x's covariance:
+// the identity carried through the same elimination, x's own arithmetic
+// untouched by it.
 template <typename T>
 bool RawGnssEKF<T>::fitVelocityClock(const double H[][4], const double* y, const double* s, const bool* in, int n,
-                                     double x[4])
+                                     double x[4], double (*C)[4])
 {
-    double M[4][5] = {};
+    const int cols = C != nullptr ? 9 : 5;
+    double M[4][9] = {};
+    if (C != nullptr)
+        for (int j = 0; j < 4; ++j)
+            M[j][5 + j] = 1.0;
     for (int i = 0; i < n; ++i)
     {
         if (!in[i])
             continue;
-        const double w = 1.0 / (s[i] * s[i]);
+        const double w = s != nullptr ? 1.0 / (s[i] * s[i]) : 1.0;
         for (int j = 0; j < 4; ++j)
         {
             M[j][4] += w * H[i][j] * y[i];
@@ -905,20 +917,52 @@ bool RawGnssEKF<T>::fitVelocityClock(const double H[][4], const double* y, const
                 piv = r2;
         if (!(std::fabs(M[piv][c]) > 1e-12 * scale))
             return false;
-        for (int k = 0; k < 5; ++k)
+        for (int k = 0; k < cols; ++k)
             std::swap(M[c][k], M[piv][k]);
         for (int r2 = 0; r2 < 4; ++r2)
         {
             if (r2 == c)
                 continue;
             const double f = M[r2][c] / M[c][c];
-            for (int k = 0; k < 5; ++k)
+            for (int k = 0; k < cols; ++k)
                 M[r2][k] -= f * M[c][k];
         }
     }
     for (int j = 0; j < 4; ++j)
+    {
         x[j] = M[j][4] / M[j][j];
+        if (C != nullptr)
+            for (int k = 0; k < 4; ++k)
+                C[j][k] = M[j][5 + k] / M[j][j];
+    }
     return true;
+}
+
+template <typename T>
+double RawGnssEKF<T>::velocityFitSpread() const
+{
+    if (!vfit_valid_)
+        return 1.0e9;
+    double x[4], C[4][4];
+    if (!fitVelocityClock(vfit_h_, vfit_y_, nullptr, vfit_in_, vfit_n_, x, C))
+        return 1.0e9;
+    return std::sqrt(C[0][0] + C[1][1] + C[2][2]);
+}
+
+template <typename T>
+int RawGnssEKF<T>::dopplersWithFilter(double tol_mps) const
+{
+    int most = 0;
+    for (int i = 0; i < vfit_n_; ++i)
+    {
+        // the ones from the i-th's innovation up to twice the tolerance over it
+        int k = 0;
+        for (int j = 0; j < vfit_n_; ++j)
+            if (vfit_y_[j] >= vfit_y_[i] && vfit_y_[j] <= vfit_y_[i] + 2.0 * tol_mps)
+                k++;
+        most = std::max(most, k);
+    }
+    return most;
 }
 
 // An epoch in pairs (setRrPaired): the satellite's own range acceleration,
@@ -1908,12 +1952,14 @@ void RawGnssEKF<T>::earthRatesLat(double lat) const
     template bool RawGnssEKF<T>::crFitSolve(double[4]);                                                          \
     template void RawGnssEKF<T>::fuseCarrier(const RawMeas*, RawGnssStats&);                                     \
     template void RawGnssEKF<T>::endCarrier(RawGnssStats&);                                                      \
-    template void RawGnssEKF<T>::screenRangeRates(const RawMeas*, int, double, RawGnssStats&) const;           \
+    template void RawGnssEKF<T>::screenRangeRates(const RawMeas*, int, double, RawGnssStats&, bool) const;     \
+    template double RawGnssEKF<T>::velocityFitSpread() const;                                                    \
+    template int RawGnssEKF<T>::dopplersWithFilter(double) const;                                                \
     template void RawGnssEKF<T>::orderRangeRates(int);                                                           \
     template bool RawGnssEKF<T>::fitVelocityClock(const double[][4], const double*, const double*, const bool*, int, \
-                                                  double[4]);                                                   \
+                                                  double[4], double (*)[4]);                                    \
     template bool RawGnssEKF<T>::verticalFit(const double[][4], const double*, const double*, bool*, int, double[4],  \
-                                             int&, int&);                                                       \
+                                             int&, int&, bool);                                                 \
     template int RawGnssEKF<T>::dopplerChange(const RawMeas*, int, double, const DopplerRef&, DopplerRef&,         \
                                               dvc::Row*, DopplerChangeImu&) const;                              \
     template void RawGnssEKF<T>::dopplerChangeBegin(double, const DopplerRef&, DopplerRef&, DopplerChangeImu&)    \
