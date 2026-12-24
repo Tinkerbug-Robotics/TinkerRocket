@@ -397,11 +397,28 @@
 // receiver whose velocity ramped away and stays there (a coherent bias the
 // window saw while it grew) then never comes back as a step the update would
 // take partly into the attitude, and one that settles back to the truth comes
-// back when it has. dv_deweight grows the failed Doppler's sigma by its excess
-// instead of holding it out. Observe counts and holds nothing. It acts in
-// flight only (dv_ground: on the pad too, where zero velocity holds the
-// velocity anyway); held-out Dopplers count as neither fused nor refused, so
-// the update's refusal persistence (reject_persist_rr) does not see them.
+// back when it has. But where it is the filter's velocity that is wrong (the
+// IMU's, off by a few m/s after a hard boost), right Dopplers never agree with
+// it, and none of them reaches the vertical check for its coast release
+// (vert_coast_release_s) to act on: with no barometer GNSS stayed out of the
+// rest of the climb. With dv_coast_release_s the latch has a coast release of
+// its own (dvCoastRelease): the filter takes the Dopplers' velocity once they
+// have been held kVertCoastReleaseHoldS, the end of the boost counted in, and
+// it is the coast with no barometer, their changes pass, the offset stands
+// still, and the satellites agree so well that no one of them, nor a few, can
+// be what makes it. A receiver wrong on every satellite alike looks the same;
+// what tells the two apart is whether the coast's Dopplers were fused before
+// the latch: if they were, the filter's velocity was right then, and what has
+// moved since is the receiver's, so it stays latched. One that is wrong from
+// the boost on, on every satellite, and still follows every change of the
+// velocity, is taken: the cost of it. If it then comes right, it stands off the
+// filter by what was taken, back where the IMU had it: the receiver and the IMU
+// are then on one side, and the release is undone, once. dv_deweight grows the
+// failed Doppler's sigma by its excess instead of holding it out. Observe
+// counts and holds nothing. It acts in flight only (dv_ground: on the pad too,
+// where zero velocity holds the velocity anyway); held-out Dopplers count as
+// neither fused nor refused, so the update's refusal persistence
+// (reject_persist_rr) does not see them.
 // The level test has no heading allowance: on a launch with no magnetometer
 // heading, one far off keeps a latch the boost began on to the end, unless
 // the fit takes what it holds (heading_fit_latched: the hand-off under the
@@ -844,6 +861,9 @@ public:
         double   dv_latch_k = 0.0;               // a failed epoch holds every Doppler until the epoch's Dopplers
                                                  //   agree with the filter's velocity within this many sigmas
                                                  //   (0: off, dv_epoch_hold_s instead)
+        double   dv_coast_release_s = 0.0;       //   and past the boost, no barometer fused for this long, takes the
+                                                 //   Dopplers' velocity where they stand off it, steady and agreed
+                                                 //   (above; 0: never, the latch waits for the filter's velocity)
         double   dv_hdg_unset_deg = 0.0;         // a launch with no magnetometer heading: the epoch test also
                                                  //   allows the IMU's change turned this far about the vertical
                                                  //   (180: any heading; 0: dv_att_allow_deg alone)
@@ -1176,7 +1196,8 @@ public:
         float    dv_noise_max_mps = 0.0f;  //   and its largest
         uint32_t dv_all_held = 0;          // epochs whose Dopplers were all held for the share held (dv_hold_all_frac)
         uint32_t dv_latches = 0;           // dv_latch_k: latches begun (a failed epoch, none on)
-        uint32_t dv_latch_releases = 0;    //   and let go (the Dopplers back with the filter's velocity)
+        uint32_t dv_latch_releases = 0;    //   and let go (the Dopplers back with the filter's velocity, or by
+        uint32_t dv_coast_releases = 0;    //     the coast release: these, an undone one's too)
         uint32_t dv_latch_epochs = 0;      //   epochs checked while one was on
         uint32_t dv_window_restarts = 0;   // dv_window_restart: windows started over as a step's latch let go
         float    dv_last_level_chi2 = 0.0f;//   the last level test's chi-square (3 dof; -1: no fit)
@@ -1406,6 +1427,7 @@ private:
     void jobScreen(double age);
     void jobScreenDry();
     bool imuFreeLatchRelease(const gnss_raw::RawGnssStats& rs);
+    void dvCoastRelease(bool fitted, bool passed, const dvc::Fit& f, const double off[3]);
     void screenVerdict(bool drop, bool dry);
     void closeJob(double age, double t);
     void relock(int sys, int prn, double tow);
@@ -1662,11 +1684,30 @@ private:
     double        dv_noise_te_ = 0.0;   //   the epoch it was last updated at
     bool          dv_latch_ = false;    // dv_latch_k: a failed epoch's latch, on
     bool          dv_latch_step_ = false; //   begun by the epoch's own test (a step), not the window's alone
+    double        dv_latch_t_ = 0.0;    //   the epoch it began at (the filter's clock)
+    double        dv_held_t_ = 0.0;     //   the epoch since when it has held Dopplers with no gap over kDvCoastGapS,
+    double        dv_held_last_t_ = 0.0;//   and the last of them (dv_coast_release_s)
+    // dv_coast_release_s: the latched epochs in a row whose fitted offset stood within kVertCoastSteadyMps of the
+    // one before, the last one's, and whether the coast's Dopplers have been fused this flight. That last stays
+    // set through a later burn (a second stage's): the latch then waits for the filter's velocity, as without this
+    int           dv_steady_n_ = 0;
+    double        dv_last_off_[3] = {};
+    bool          dv_coast_fused_ = false;
+    double        dv_taken_[3] = {};    //   the offset the release took (0: none this flight, or undone)
+    static constexpr double kDvCoastGapS          = 0.5;   // the hold starts over after this long without Dopplers
+    static constexpr int    kDvCoastMinSats       = 7;     // satellites in the fit,
+    static constexpr double kDvCoastMinShare      = 0.75;  //   of all the epoch's at least this share,
+    static constexpr double kDvCoastChi2PerRow    = 4.0;   //   its chi-square over each row past its four unknowns,
+    static constexpr double kDvCoastPullMps       = 3.0;   //   and the furthest any one of them carries the velocity
+    static constexpr double kDvCoastVelSigmaMps   = 5.0;   // the velocity's 1-sigma as it is taken
+    static constexpr double kDvCoastFusedAfterS   = 0.3;   // the coast's Dopplers: this long after the boost's last
+    static constexpr double kDvCoastUndoMps       = 2.0;   // a release undone: the offset back within this of the one
+    static constexpr double kDvCoastUndoShare     = 0.2;   //   taken, or this share of it if more
     bool          dv_hdg_known_ = false;// dv_hdg_unset_deg: the heading is the magnetometer's (on the ground,
                                         //   each step; in flight, as the launch left it)
     void          dvReset();
     void          leverRoll(double age, const double w[3], const double C[3][3], const DopplerChangeImu& imu);
-    double        dvLevelChi2(double row_var, const float v_lev[3]);
+    double        dvLevelChi2(double row_var, const float v_lev[3], dvc::Fit& f, double off[3]);
     double        att_hold_until_ = -1.0e9;   // att_hold_s: epochs up to this instant are held (filter's clock)
     double        rot_skip_until_ = -1.0e9;   // rot_skip_s: epochs up to this instant fuse nothing (filter's clock)
     bool          rotOn() const

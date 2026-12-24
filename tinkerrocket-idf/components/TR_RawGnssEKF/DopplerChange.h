@@ -401,6 +401,33 @@ inline double levelChi2(const double dv[3], const double Cw[3][3], const double 
     return chi2Sym3(dv, S);
 }
 
+// The furthest any one satellite carries the fitted velocity (m/s): each row
+// in left out in turn, the most w moves. From the fit itself, no fit again: a
+// row's own part of x is C h e s / s^2 over 1 - h' C h / s^2 (h its H row).
+// A row the geometry cannot do without gives a very large one. r and n as fit
+// left them, f its result.
+inline double largestPull(const Row* r, int n, const Fit& f)
+{
+    double most = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        if (!r[i].in)
+            continue;
+        const double h[4] = {-r[i].u[0], -r[i].u[1], -r[i].u[2], 1.0};
+        const double w = 1.0 / (r[i].s * r[i].s);
+        double Ch[4] = {}, hCh = 0.0;
+        for (int a = 0; a < 4; ++a)
+            for (int b = 0; b < 4; ++b)
+                Ch[a] += f.C[a][b] * h[b];
+        for (int a = 0; a < 4; ++a)
+            hCh += h[a] * Ch[a];
+        const double left = 1.0 - w * hCh;
+        const double k = left > 1.0e-6 ? w * r[i].e * r[i].s / left : 1.0e9;
+        most = std::fmax(most, std::fabs(k) * std::sqrt(Ch[0] * Ch[0] + Ch[1] * Ch[1] + Ch[2] * Ch[2]));
+    }
+    return most;
+}
+
 // w's part along the specific force's change (m/s; 0 with none): a loop that
 // lags reports less of the change, so this reads negative
 inline double alongSf(const double w[3], const double sf[3])
