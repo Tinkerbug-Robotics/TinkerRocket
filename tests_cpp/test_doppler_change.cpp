@@ -63,7 +63,8 @@ void nedToEcef(double lat, double lon, const double ned[3], double out[3])
     enuToEcef(lat, lon, enu, out);
 }
 
-std::vector<Sat> makeSky(const double lla[3])
+// east: every line of sight's east part times this (under 1: the sky drawn into the north-south plane)
+std::vector<Sat> makeSky(const double lla[3], double east = 1.0)
 {
     struct AzEl { int sys, prn; double az, el; };
     const AzEl dirs[] = {{GNSS_SYS_GPS, 3, 0, 70},   {GNSS_SYS_GPS, 8, 60, 35},   {GNSS_SYS_GPS, 14, 130, 20},
@@ -76,7 +77,14 @@ std::vector<Sat> makeSky(const double lla[3])
     for (const AzEl& d : dirs)
     {
         const double az = d.az * kPi / 180.0, el = d.el * kPi / 180.0;
-        const double enu[3] = {std::cos(el) * std::sin(az), std::cos(el) * std::cos(az), std::sin(el)};
+        double enu[3] = {std::cos(el) * std::sin(az), std::cos(el) * std::cos(az), std::sin(el)};
+        if (east != 1.0)
+        {
+            enu[0] *= east;
+            const double m = std::sqrt(enu[0] * enu[0] + enu[1] * enu[1] + enu[2] * enu[2]);
+            for (double& e : enu)
+                e /= m;
+        }
         double u[3];
         enuToEcef(lla[0], lla[1], enu, u);
         const double R = 26.56e6, ru = r[0] * u[0] + r[1] * u[1] + r[2] * u[2];
@@ -600,6 +608,8 @@ struct DvFlight
     double coh_from = -1.0;
     double coh_rate = 0.0;
     double coh_max = 0.0;
+    double coh_to = 1.0e9;                //   and right again from here on, s
+    double coh2_from = 1.0e9;             //   and wrong by coh_max once more from here on, s
     // the pad's heading guess this far off the truth, about the vertical (no magnetometer here: the start's)
     double seed_hdg_deg = 0.0;
     // a short common jump (the V10's 11-21 boost: the board's loops pushed off together for 0.3 s): every
@@ -612,6 +622,24 @@ struct DvFlight
     // the span whose largest velocity error v_err_span_max reports (s, flight time; span_to <= span_from: none)
     double span_from = 0.0;
     double span_to = 0.0;
+    // the IMU's vertical this much off (m/s, down) by 1.5 s after the ignition, put on evenly from it
+    double imu_down_mps = 0.0;
+    double t_burn = 4.5;                  // burnout, s
+    double jitter_east_mps = 0.0;         // the receiver's velocity this far east and west, an epoch each, all along
+    int n_sats = 0;                       // only the sky's first this many (0: all)
+    double sky_east = 1.0;                // makeSky's east
+    double disagree_mps = 0.0;            // each satellite's Doppler this much off, + and - in turn, all along
+    double pr_sigma_m = 0.0;              // the pseudoranges' 1-sigma, m (0: the sky's, 1 m)
+    double baro_hz = 0.0;                 // the barometer, this often (0: none), with the height the IMU's vertical
+                                          //   gives: on the filter's side
+    double t_end = 11.0;                  // the flight's length, s
+    double clk_mps = 2.0;                 // the receiver clock's rate, m/s
+    double turn_radps = 0.0;              // a flat turn from burnout on, the antenna arm_m ahead of the IMU
+    double arm_m = 0.0;
+    double baro_from = 0.0;               // baro_hz: none before this, s
+    double gone_from = 0.0;               // no epochs from here to gone_to, s
+    double gone_to = 0.0;
+    std::vector<std::pair<int, double>> stuck;   // these satellites' Dopplers off by this much (m/s), all along
 };
 
 struct DvRun
@@ -622,6 +650,10 @@ struct DvRun
     double v_err_end = 0.0;               //   at the end
     uint32_t held_last = 0;               // Dopplers held in the last second
     double v_err_span_max = 0.0;          // |filter - truth| velocity, the largest over span_from .. span_to
+    double v_err_released_max = 0.0;      // |filter - truth| velocity, the largest from the coast release's own step on
+    double v_err_released_first = 0.0;    //   and at that step
+    double clk_err_released_max = 0.0;    //   and the clock rate's
+    double down_err_end = 0.0;            // |filter - truth| height at the end, m
     double hdg_share_end = 1.0;           // the last epoch's heading share (hdg_obs_mode; 1 with it off)
 };
 
@@ -640,7 +672,9 @@ RawGnssShadow::Config dvCfg(uint8_t mode)
 DvRun flyDv(const DvFlight& o)
 {
     RawGnssShadow sh(o.cfg);
-    const auto sky = makeSky(kLla0);
+    auto sky = makeSky(kLla0, o.sky_east);
+    if (o.n_sats > 0)
+        sky.resize(static_cast<size_t>(o.n_sats));
     double r0[3];
     geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r0);
     const int64_t t0 = 50000000;
@@ -653,7 +687,7 @@ DvRun flyDv(const DvFlight& o)
     seed.quat[3] = static_cast<float>(std::sin(0.5 * o.seed_hdg_deg * kPi / 180.0));
     seed.on_pad = 1;
     sh.onSeed(seed);
-    const double t_ign = 3.0, t_burn = 4.5, t_end = 11.0, dt = 0.001;
+    const double t_ign = 3.0, t_burn = o.t_burn, t_end = o.t_end, dt = 0.001;
     double p[3] = {}, v[3] = {};
     std::vector<gnss_raw::BuiltEpoch> due;
     int next_ms = 100;
@@ -685,7 +719,21 @@ DvRun flyDv(const DvFlight& o)
             s.acc[0] = float(a[0]);
             s.acc[1] = float(a[1]);
             s.acc[2] = float(a[2] - kG);
+            if (t > t_ign && t <= t_ign + 1.5)
+                s.acc[2] += float(o.imu_down_mps / 1.5);
+            if (t > t_burn)
+                s.gyro[2] = float(o.turn_radps);
             s.flags = t < t_ign ? gnss_raw::kShadowLevel : gnss_raw::kShadowInFlight;
+            if (o.baro_hz > 0.0 && t >= o.baro_from && k % static_cast<int>(1.0 / (o.baro_hz * dt)) == 0)
+            {
+                gnss_raw::ShadowBaro bb{};
+                bb.time_us = static_cast<uint32_t>(t64);
+                const double te = t - t_ign;      // the error's own fall: a ramp for 1.5 s, then its whole
+                bb.height_m = static_cast<float>(-p[2] - (te <= 0.0   ? 0.0
+                                                          : te <= 1.5 ? o.imu_down_mps * te * te / 3.0
+                                                                      : o.imu_down_mps * (te - 0.75)));
+                sh.onBaro(bb);
+            }
             const uint32_t ef0 = sh.stats().dv_epoch_fails, sf0 = sh.stats().dv_sat_fails;
             const uint32_t le0 = sh.stats().dv_latch_epochs;
             sh.onImu(s, t64);
@@ -714,6 +762,17 @@ DvRun flyDv(const DvFlight& o)
                 run.v_err_coast_max = std::max(run.v_err_coast_max, e);
                 run.v_err_end = e;
             }
+            if (sh.stats().dv_coast_releases > 0)
+            {
+                run.clk_err_released_max = std::max(
+                    run.clk_err_released_max, std::fabs(static_cast<double>(sh.filter().clockDrift()) - o.clk_mps));
+                const float* fv = sh.filter().velNed();
+                const double e = std::sqrt((fv[0] - v[0]) * (fv[0] - v[0]) + (fv[1] - v[1]) * (fv[1] - v[1])
+                                           + (fv[2] - v[2]) * (fv[2] - v[2]));
+                if (run.v_err_released_max == 0.0)
+                    run.v_err_released_first = e;
+                run.v_err_released_max = std::max(run.v_err_released_max, e);
+            }
             if (t >= o.span_from && t < o.span_to && sh.running())
             {
                 const float* fv = sh.filter().velNed();
@@ -737,7 +796,7 @@ DvRun flyDv(const DvFlight& o)
             nedToEcef(kLla0[0], kLla0[1], vs_n, vs);
             std::vector<const double*> vrr(sky.size(), nullptr);
             double vb[3];
-            const bool coh_on = o.coh_from >= 0.0 && t > o.coh_from;
+            const bool coh_on = o.coh_from >= 0.0 && t > o.coh_from && (t < o.coh_to || t >= o.coh2_from);
             const double burst_end = o.burst_from + o.burst_s;
             const bool burst_on = o.burst_from >= 0.0 && t > o.burst_from && t <= burst_end + o.burst_back_s;
             const double burst_b = !burst_on ? 0.0
@@ -752,11 +811,30 @@ DvRun flyDv(const DvFlight& o)
                 for (size_t i = 0; i < sky.size(); ++i)
                     vrr[i] = vb;
             }
+            if (o.jitter_east_mps != 0.0)
+            {
+                const double vj_n[3] = {v[0], v[1] + (next_ms % 200 ? o.jitter_east_mps : -o.jitter_east_mps), v[2]};
+                nedToEcef(kLla0[0], kLla0[1], vj_n, vb);
+                for (size_t i = 0; i < sky.size(); ++i)
+                    vrr[i] = vb;
+            }
+            if (o.turn_radps != 0.0 && t > t_burn)
+            {
+                const double h = o.turn_radps * (t - t_burn), s = o.arm_m * o.turn_radps;
+                const double vt_n[3] = {v[0] - s * std::sin(h), v[1] + s * std::cos(h), v[2]};
+                nedToEcef(kLla0[0], kLla0[1], vt_n, vb);
+                for (size_t i = 0; i < sky.size(); ++i)
+                    vrr[i] = vb;
+            }
             for (int i : o.stale)
                 vrr[static_cast<size_t>(i)] = vs;
-            auto m = measure(sky, r, ve, 1000.0 + 2.0 * t, 2.0, vrr);
+            auto m = measure(sky, r, ve, 1000.0 + o.clk_mps * t, o.clk_mps, vrr);
             if (o.drift_sat >= 0 && t > t_burn)
                 m[static_cast<size_t>(o.drift_sat)].rr += o.drift_mps2 * (t - t_burn);
+            for (const auto& st : o.stuck)
+                m[static_cast<size_t>(st.first)].rr += st.second;
+            for (size_t i = 0; o.disagree_mps != 0.0 && i < m.size(); ++i)
+                m[i].rr += i % 2 ? -o.disagree_mps : o.disagree_mps;
             gnss_raw::BuiltEpoch b;
             b.mcu_us = t64;
             b.tow_s = 300000.0 + t;
@@ -765,17 +843,21 @@ DvRun flyDv(const DvFlight& o)
             for (int i = 0; i < b.n; ++i)
             {
                 b.meas[i] = m[static_cast<size_t>(i)];
+                if (o.pr_sigma_m > 0.0)
+                    b.meas[i].sigma_pr = static_cast<float>(o.pr_sigma_m);
                 b.lock_age_s[i] = 100.0;
             }
             for (int i = 0; i < 3; ++i)
                 b.r_approx[i] = r[i];
-            due.push_back(b);
+            if (t < o.gone_from || t >= o.gone_to)
+                due.push_back(b);
         }
     }
     run.st = sh.stats();
     run.held_last = run.st.dv_held_rr - held_at_last_s;
     run.hdg_share_end = static_cast<double>(sh.filter().hdgObsScale());
     sh.navState(run.nav);
+    run.down_err_end = std::fabs(sh.filter().lla()[2] - (kLla0[2] - p[2]));
     return run;
 }
 
@@ -791,6 +873,7 @@ TEST(DopplerChange, TheChecksDefaultIsOff)
     EXPECT_FALSE(c.dv_deweight);
     EXPECT_FALSE(c.dv_ground);
     EXPECT_EQ(c.dv_latch_k, 0.0);
+    EXPECT_EQ(c.dv_coast_release_s, 0.0);
 }
 
 TEST(DopplerChange, ObserveLeavesTheFilterAsOff)
@@ -1306,6 +1389,335 @@ TEST(DopplerChange, TheRestartLeavesTheWindowsOwnWorkAlone)
     EXPECT_GE(latch.st.dv_latches, 1u);
     EXPECT_GT(latch.held_last, 50u);
     EXPECT_LT(latch.v_err_end, 1.0);
+}
+
+// -------------------------------------------- the latch's coast release (dv_coast_release_s)
+
+TEST(DopplerChange, TheLargestPullIsEachSatelliteLeftOutInTurn)
+{
+    // largestPull, off the fit alone, against the fit done again without each satellite
+    const double w[3] = {0.3, -0.2, 1.1};
+    auto r = rowsFor(w, 0.7, 10);
+    for (int i = 0; i < 10; ++i)
+    {
+        r[static_cast<size_t>(i)].z += 0.08 * std::sin(3.1 * i + 0.4);
+        r[static_cast<size_t>(i)].in = true;
+    }
+    r[3].in = false;                      // one kept out at the start: no part of it
+    const dvc::Fit f = dvc::fit(r.data(), 10, 5.0, 6, true);
+    ASSERT_TRUE(f.ok);
+    ASSERT_EQ(f.nin, 9);
+    double most = 0.0;
+    for (size_t i = 0; i < 10; ++i)
+    {
+        if (!r[i].in)
+            continue;
+        auto q = r;
+        q[i].in = false;
+        double x[4], C[4][4];
+        ASSERT_TRUE(dvc::solve(q.data(), 10, x, C));
+        most = std::max(most, std::sqrt((x[0] - f.x[0]) * (x[0] - f.x[0]) + (x[1] - f.x[1]) * (x[1] - f.x[1])
+                                        + (x[2] - f.x[2]) * (x[2] - f.x[2])));
+    }
+    EXPECT_GT(most, 0.01);
+    EXPECT_NEAR(dvc::largestPull(r.data(), 10, f), most, 1e-9);
+    // four satellites fit anything: each is the whole of its part, and the pull is past any bound
+    auto r4 = rowsFor(w, 0.7, 4);
+    const dvc::Fit f4 = dvc::fit(r4.data(), 4, 5.0);
+    ASSERT_TRUE(f4.ok);
+    r4[0].e = 1.0e-3;
+    EXPECT_GT(dvc::largestPull(r4.data(), 4, f4), 1.0e3);
+}
+
+namespace
+{
+
+// The IMU's vertical 12 m/s off by burnout (4.5 s), the receiver right throughout, no barometer: the boost's epochs fail
+// (their change is not the IMU's) and latch, and from then on right Dopplers stand 12 m/s off the filter. The
+// pseudoranges once a second and 10 m, as a receiver's are taken: this sky's, exact, 1 m and ten a second, would
+// carry the velocity back on their own
+DvFlight wrongImu(double release_s)
+{
+    DvFlight o;
+    o.imu_down_mps = 12.0;
+    o.t_end = 14.0;
+    o.cfg = dvCfg(RawGnssShadow::kDvAct);
+    o.cfg.dv_window_s = 1.0;
+    o.cfg.dv_window_restart = true;
+    o.cfg.dv_latch_k = 5.0;
+    o.cfg.dv_coast_release_s = release_s;
+    o.cfg.pr_period_s = 1.0;
+    o.pr_sigma_m = 10.0;
+    return o;
+}
+
+}  // namespace
+
+TEST(DopplerChange, RightDopplersHeldForAWrongImuComeBackInTheCoast)
+{
+    const DvRun off = flyDv(wrongImu(0.0));
+    EXPECT_EQ(off.st.dv_latches, 1u);
+    EXPECT_EQ(off.st.dv_latch_releases, 0u);
+    EXPECT_GT(off.held_last, 50u) << "held to the end";
+    EXPECT_GT(off.v_err_end, 5.0);
+    DvFlight o = wrongImu(1.0);
+    o.clk_mps = 150.0;                    // half a part in a million, a receiver's own: the release takes its rate too
+    const DvRun on = flyDv(o);
+    EXPECT_LT(on.v_err_released_max, 0.3) << "right from the release's own step on";
+    EXPECT_LT(on.clk_err_released_max, 0.3);
+    EXPECT_EQ(on.st.dv_latches, 1u) << "and none after the release: the velocity's jump is no change of the IMU's";
+    EXPECT_EQ(on.st.dv_coast_releases, 1u);
+    EXPECT_EQ(on.st.dv_latch_releases, 1u);
+    EXPECT_EQ(on.held_last, 0u);
+    EXPECT_LT(on.v_err_end, 0.3) << "without it " << off.v_err_end;
+    // and the height the wrong velocity had carried off (43 m at the release) comes back with the codes, the position
+    // opened with it: 21 m off at the end, 30 with it not
+    EXPECT_GT(off.down_err_end, 60.0);
+    EXPECT_LT(on.down_err_end, 25.0);
+}
+
+TEST(DopplerChange, TheCoastReleasesHoldIsTheDopplersNotTheClocks)
+{
+    // latched in the boost, no epochs at all from 6 to 9 s: 5.7 s after the latch the Dopplers are back, and have
+    // their own five seconds to wait -- what a loss leaves can be wrong for a while, and none was seen meanwhile
+    DvFlight o = wrongImu(1.0);
+    o.gone_from = 6.0;
+    o.gone_to = 9.0;
+    o.t_end = 13.9;
+    const DvRun waiting = flyDv(o);
+    EXPECT_GE(waiting.st.dv_latches, 1u);
+    EXPECT_EQ(waiting.st.dv_coast_releases, 0u);
+    o.t_end = 14.6;
+    EXPECT_EQ(flyDv(o).st.dv_coast_releases, 1u);
+    // a gap of a few epochs is none
+    o.gone_to = 6.4;
+    o.t_end = 9.0;
+    EXPECT_EQ(flyDv(o).st.dv_coast_releases, 1u);
+}
+
+TEST(DopplerChange, TheCoastReleaseWantsMostOfTheSky)
+{
+    // ten satellites: two stuck and eight that agree is enough; three stuck and seven that agree is not -- with so
+    // much of the sky left out, which part is right is not so sure
+    DvFlight o = wrongImu(1.0);
+    o.stuck = {{0, 20.0}, {1, -30.0}};
+    EXPECT_EQ(flyDv(o).st.dv_coast_releases, 1u);
+    o.stuck = {{0, 20.0}, {1, -30.0}, {3, 40.0}};
+    const DvRun on = flyDv(o);
+    EXPECT_GE(on.st.dv_latches, 1u);
+    EXPECT_EQ(on.st.dv_coast_releases, 0u);
+}
+
+TEST(DopplerChange, TheCoastReleaseWaitsItsFiveSecondsPastTheBoost)
+{
+    // latched in the boost (after 3.0 s): still held a little under 5 s later, let go soon after it
+    DvFlight o = wrongImu(1.0);
+    o.t_end = 7.9;
+    EXPECT_EQ(flyDv(o).st.dv_coast_releases, 0u);
+    o.t_end = 9.0;
+    EXPECT_EQ(flyDv(o).st.dv_coast_releases, 1u);
+    // and never under thrust, however long it has held: a burn to 10 s, let go 1.5 s after it
+    o.t_burn = 10.0;
+    o.t_end = 11.4;
+    EXPECT_EQ(flyDv(o).st.dv_coast_releases, 0u);
+    o.t_end = 12.0;
+    EXPECT_EQ(flyDv(o).st.dv_coast_releases, 1u);
+}
+
+TEST(DopplerChange, TheCoastReleaseLeavesAReceiverThatWentWrongInTheCoastOut)
+{
+    // the filter right, and the whole receiver 6 m/s off from 4.9 s on, steady and agreed (as
+    // TheLatchKeepsOutAReceiverThatRampedAwayAndStays): the coast's Dopplers were fused before it went, so the
+    // fault is the receiver's and it stays out, however long, the filter as it is without the release
+    DvFlight o = wrongImu(1.0);
+    o.imu_down_mps = 0.0;
+    o.coh_from = 4.9;
+    o.coh_rate = 3.0;
+    o.coh_max = 6.0;
+    const DvRun on = flyDv(o);
+    EXPECT_GE(on.st.dv_latches, 1u);
+    EXPECT_EQ(on.st.dv_latch_releases, 0u);
+    EXPECT_GT(on.held_last, 50u);
+    o.cfg.dv_coast_release_s = 0.0;
+    const DvRun off = flyDv(o);
+    EXPECT_EQ(on.v_err_end, off.v_err_end);
+    EXPECT_LT(on.v_err_end, 2.0) << "what it took of the ramp before the latch, not the 6 m/s";
+}
+
+TEST(DopplerChange, ACoastReleaseThatTookAWrongReceiverIsUndone)
+{
+    // the cost of the release and its cure: the IMU right and the whole receiver 12 m/s off from the boost to 11 s,
+    // following every change: taken after the five seconds. Right again, it is latched out for the jump, and comes
+    // back at once: it stands where the IMU alone had the filter
+    DvFlight o = wrongImu(1.0);
+    o.imu_down_mps = 0.0;
+    o.coh_from = 3.5;
+    o.coh_rate = 1.0e3;
+    o.coh_max = 12.0;
+    o.coh_to = 11.0;
+    o.t_end = 10.9;
+    const DvRun taken = flyDv(o);
+    EXPECT_EQ(taken.st.dv_coast_releases, 1u);
+    EXPECT_GT(taken.v_err_end, 10.0);
+    o.t_end = 12.0;
+    const DvRun undone = flyDv(o);
+    EXPECT_EQ(undone.st.dv_coast_releases, 2u);
+    EXPECT_LT(undone.v_err_end, 0.5);
+    // a barometer back by then sees the vertical alone, and does not stand in its way
+    o.baro_hz = 25.0;
+    o.baro_from = 10.5;
+    const DvRun baro = flyDv(o);
+    EXPECT_EQ(baro.st.dv_coast_releases, 2u);
+    EXPECT_LT(baro.v_err_end, 0.5);
+    o.baro_hz = 0.0;
+    // once: wrong by the same again it stays out, and the filter right
+    o.coh2_from = 13.0;
+    o.t_end = 20.0;
+    const DvRun again = flyDv(o);
+    EXPECT_EQ(again.st.dv_coast_releases, 2u);
+    EXPECT_GT(again.held_last, 50u);
+    EXPECT_LT(again.v_err_end, 2.0);
+}
+
+TEST(DopplerChange, ACoastReleaseThatWasRightStays)
+{
+    // the IMU wrong and taken off right; then the receiver goes wrong, by other than what was taken: it stays out
+    DvFlight o = wrongImu(1.0);
+    o.coh_from = 10.0;
+    o.coh_rate = 1.0e3;
+    o.coh_max = 9.0;                      // the release took -12
+    o.t_end = 20.0;
+    const DvRun on = flyDv(o);
+    EXPECT_EQ(on.st.dv_coast_releases, 1u);
+    EXPECT_GT(on.held_last, 50u);
+    EXPECT_LT(on.v_err_end, 2.0);
+}
+
+TEST(DopplerChange, TheCoastReleaseLeavesItToALiveBarometer)
+{
+    // the barometer fused all along and on the filter's side: it judges, and the Dopplers against them both stay out
+    DvFlight o = wrongImu(1.0);
+    o.baro_hz = 50.0;
+    const DvRun on = flyDv(o);
+    EXPECT_GE(on.st.dv_latches, 1u);
+    EXPECT_EQ(on.st.dv_coast_releases, 0u);
+}
+
+TEST(DopplerChange, TheCoastReleaseTakesNoLeverVelocityFromAnUnsetHeading)
+{
+    // the antenna a metre out and a slow turn, 2 m/s at the antenna, the heading unknown and the other way about:
+    // what the filter predicts for the antenna points the wrong way, so it has no part in the velocity taken. After
+    // the step's own update, which has it in, 3.5 m/s off; 3.9 with it in the release as well
+    DvFlight o = wrongImu(1.0);
+    o.seed_hdg_deg = 180.0;
+    o.turn_radps = 2.0;
+    o.arm_m = 1.0;
+    o.cfg.ekf.lever_on = true;
+    o.cfg.ekf.lever_b_m[0] = 1.0;
+    o.cfg.dv_hdg_unset_deg = 180.0;
+    o.t_end = 9.0;
+    const DvRun on = flyDv(o);
+    EXPECT_EQ(on.st.dv_hdg_unset, 1);
+    EXPECT_EQ(on.st.dv_coast_releases, 1u);
+    EXPECT_LT(on.v_err_released_first, 3.7);
+}
+
+TEST(DopplerChange, TheCoastReleaseWantsSevenSatellites)
+{
+    DvFlight o = wrongImu(1.0);
+    o.n_sats = 6;
+    EXPECT_EQ(flyDv(o).st.dv_coast_releases, 0u);
+    o.n_sats = 7;
+    EXPECT_EQ(flyDv(o).st.dv_coast_releases, 1u);
+}
+
+TEST(DopplerChange, TheCoastReleaseWantsTheSatellitesToAgree)
+{
+    // 0.08 m/s apart, about their noise: taken. 0.22: no one of them far enough off to be left out of the fit, but
+    // together four times what their noise allows
+    DvFlight o = wrongImu(1.0);
+    o.disagree_mps = 0.08;
+    EXPECT_EQ(flyDv(o).st.dv_coast_releases, 1u);
+    o.disagree_mps = 0.22;
+    const DvRun on = flyDv(o);
+    EXPECT_GE(on.st.dv_latches, 1u);
+    EXPECT_EQ(on.st.dv_coast_releases, 0u);
+}
+
+TEST(DopplerChange, TheCoastReleaseWantsNoOneSatelliteToCarryTheVelocity)
+{
+    // the same 0.08 m/s under a sky drawn into the north-south plane: they agree as well, but the east velocity
+    // hangs on any one of them
+    DvFlight o = wrongImu(1.0);
+    o.disagree_mps = 0.08;
+    o.sky_east = 0.01;
+    const DvRun on = flyDv(o);
+    EXPECT_GE(on.st.dv_latches, 1u);
+    EXPECT_EQ(on.st.dv_coast_releases, 0u);
+    EXPECT_EQ(on.st.dv_latch_releases, 0u);
+}
+
+TEST(DopplerChange, TheCoastReleaseWantsAnOffsetThatStandsStill)
+{
+    // the receiver running away from the filter's velocity at 1.5 m/s a second: no epoch's own change shows it, the
+    // window's sum does, and while it fails nothing is taken
+    DvFlight o = wrongImu(1.0);
+    o.imu_down_mps = 30.0;                // a step in the boost begins the latch, so it goes on the step test and the level
+    o.coh_from = 5.0;
+    o.coh_rate = 1.5;
+    o.coh_max = 1.0e3;
+    const DvRun ramp = flyDv(o);
+    EXPECT_GE(ramp.st.dv_latches, 1u);
+    EXPECT_EQ(ramp.st.dv_coast_releases, 0u);
+    // and one going 0.7 m/s to and fro where the sky hardly sees it (the north-south plane): the change passes, the
+    // satellites agree, but one epoch's offset is 1.4 m/s from the next's
+    DvFlight j = wrongImu(1.0);
+    j.sky_east = 0.02;
+    EXPECT_EQ(flyDv(j).st.dv_coast_releases, 1u);
+    j.jitter_east_mps = 0.7;
+    const DvRun moving = flyDv(j);
+    EXPECT_GE(moving.st.dv_latches, 1u);
+    EXPECT_EQ(moving.st.dv_coast_releases, 0u);
+}
+
+TEST(DopplerChange, ObservedTheCoastReleaseTouchesNothing)
+{
+    // 40 m/s off, so the vertical check drops every epoch and the filter stays wrong with nothing held: the latch,
+    // only counted, must not take the velocity
+    DvFlight o = wrongImu(1.0);
+    o.imu_down_mps = -40.0;
+    o.cfg.dv_check = RawGnssShadow::kDvOff;
+    const DvRun off = flyDv(o);
+    EXPECT_GT(off.v_err_end, 20.0);
+    o.cfg.dv_check = RawGnssShadow::kDvObserve;
+    const DvRun obs = flyDv(o);
+    EXPECT_EQ(obs.st.dv_coast_releases, 0u);
+    EXPECT_EQ(obs.st.dv_held_rr, 0u);
+    EXPECT_EQ(0, std::memcmp(off.nav.vel_ned, obs.nav.vel_ned, sizeof(off.nav.vel_ned)));
+    EXPECT_EQ(0, std::memcmp(off.nav.quat, obs.nav.quat, sizeof(off.nav.quat)));
+}
+
+TEST(DopplerChange, OnlyThePx1105rsImageHasTheCoastRelease)
+{
+    // the same wrong IMU on each image's safeguards: the mosaic's and the gnss-sdr-dev's fly on as they did
+    void (*const sets[3])(RawGnssShadow::Config&) = {gnss_raw::applyMosaicFlightSafeguards,
+                                                     gnss_raw::applySdrFlightSafeguards,
+                                                     gnss_raw::applyPx1105rFlightSafeguards};
+    for (int i = 0; i < 3; ++i)
+    {
+        DvFlight o = wrongImu(0.0);
+        o.cfg = dvCfg(RawGnssShadow::kDvOff);
+        sets[i](o.cfg);
+        o.cfg.pr_period_s = 1.0;
+        o.cfg.ekf.rr_dyn_lag_s = 0.0;     // this sky's Dopplers are on time
+        const DvRun run = flyDv(o);
+        EXPECT_GE(run.st.dv_latches, 1u) << i;
+        EXPECT_EQ(run.st.dv_coast_releases, i == 2 ? 1u : 0u) << i;
+        if (i == 2)
+            EXPECT_LT(run.v_err_end, 0.5);
+        else
+            EXPECT_GT(run.v_err_end, 5.0) << i;
+    }
 }
 
 // #1626 K3: the change's rows a satellite a unit (dopplerChangeBegin, then

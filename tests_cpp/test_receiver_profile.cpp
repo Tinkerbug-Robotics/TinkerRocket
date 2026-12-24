@@ -291,6 +291,8 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // (2026-12-22: rr_l5_hold_ms, how long an L5-band Doppler keeps its lag: the
 // profile's and the builder's, 8 each with its padding, in expectSameNumbers
 // and expectSameBuilder; the shadow's Config grew by the builder's alone.)
+// (2026-12-23: the change check's coast release, dv_coast_release_s, 8 in the
+// shadow's Config: the PX1105R's and the PX100's alone.)
 static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 712,
@@ -299,7 +301,7 @@ static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 48,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 944,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2728,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2736,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 
@@ -540,6 +542,10 @@ TEST(ReceiverProfile, ThePx1105rIsTheMosaicsDesignWithItsOwnReceiver)
     EXPECT_TRUE(sd.ekf.earth_rate);
     EXPECT_EQ(px.vert_coast_release_s, 1.0);
     EXPECT_EQ(sd.vert_coast_release_s, 1.0);
+    // the change check's latch let go in the coast: the PX1105R's (and the PX100's, the same set) alone
+    EXPECT_EQ(px.dv_coast_release_s, 1.0);
+    EXPECT_EQ(mo.dv_coast_release_s, 0.0);
+    EXPECT_EQ(sd.dv_coast_release_s, 0.0);
 }
 
 // The PX1105R's Doppler sigma as its profile gives it to the builder, on a settled lock with no stress: the
@@ -1675,6 +1681,7 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_EQ(c.dv_noise_tau_s, 0.0);
     EXPECT_EQ(c.dv_hold_all_frac, 0.5);
     EXPECT_EQ(c.dv_latch_k, 0.0);
+    EXPECT_EQ(c.dv_coast_release_s, 0.0);
     EXPECT_EQ(c.dv_hdg_unset_deg, 0.0);
     // a receiver fused faster than 1 Hz, and a restored flight: all off
     EXPECT_EQ(c.pr_period_s, 0.0);

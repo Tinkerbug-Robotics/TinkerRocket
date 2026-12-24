@@ -545,6 +545,12 @@ inline void applyBeetlePx100FlightProfile(GnssReceiverProfile& p)
 // (vert_imu_free_release_s), and gravity is WGS84's with height
 // (gravity_wgs84). Owner's call 2026-11-13; not replayed on a PX1105R flight
 // (its rig captures are on the RF rig's Pi).
+// And one of its own, the PX100's with it: the Doppler change check's latch has
+// a coast release (dv_coast_release_s, 1 s with no barometer, 5 s held;
+// RawGnssShadow.h). An IMU a few m/s off after a hard boost otherwise kept
+// every Doppler out until the barometer was fused again, near apogee, and with
+// none until the apogee call. The mosaic's and the gnss-sdr-dev's images do not take it.
+// Simulated and replayed only: not run on a board yet.
 inline void applyPx1105rFlightSafeguards(RawGnssShadow::Config& c)
 {
     applyMosaicFlightSafeguards(c);
@@ -556,6 +562,7 @@ inline void applyPx1105rFlightSafeguards(RawGnssShadow::Config& c)
     c.ekf.rr_dyn_lag_g1 = 12.5;
     c.meas.rr_dyn_sigma = 0.25;
     c.ekf.a_noise_per_g = 0.005;
+    c.dv_coast_release_s = 1.0;
     c.dv_imu_free_off = true;
     c.vert_imu_free_release_s = 1.0;
     c.ekf.gravity_wgs84 = true;
