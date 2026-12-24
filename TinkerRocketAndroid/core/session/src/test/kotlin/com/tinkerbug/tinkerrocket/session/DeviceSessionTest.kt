@@ -171,6 +171,7 @@ class DeviceSessionTest {
     fun pyroContTest_sendsFrameAndOpensTestingWindow() = runTest {
         val h = startedSession()
         advanceTimeBy(1000)
+        h.fw.emitTelemetry()   // a rocket not heard for 3 s is sent no pyro command
         runCurrent()
 
         h.session.sendPyroContTest(2)
@@ -192,6 +193,8 @@ class DeviceSessionTest {
         assertFalse(h.session.contTestPending(2))
 
         // A re-test reopens (iOS: newer tap extends the deadline).
+        h.fw.emitTelemetry()
+        runCurrent()
         h.session.sendPyroContTest(2)
         runCurrent()
         assertTrue(h.session.contTestPending(2))

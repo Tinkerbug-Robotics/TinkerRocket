@@ -185,12 +185,14 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     @Published var rocketStorage: RocketStorageStats?
     @Published var bsStorage: BaseStationStorageStats?
 
-    /// Latest rail-off pyro-test refusal from the OC (0xCE on file_ops): the
-    /// firmware refused to queue a cmd-35/36 pyro test because the FC power
-    /// rail is off — a held pyro command would deliver its fire/ARM pulse at
-    /// the next power-on. PyroTestView observes this to abort the fire flow;
-    /// the cmd-35 TESTING window is closed at parse time. Reset on disconnect.
+    /// Latest test fire (cmd 36) the board refused (0xCE on file_ops), for
+    /// example because the FC power rail is off — a held pyro command would
+    /// deliver its fire/ARM pulse at the next power-on. PyroTestView observes
+    /// this to abort the fire flow. Reset on disconnect.
     @Published private(set) var pyroTestRefusal: PyroTestRefusal?
+    /// The same for a continuity test (cmd 35): no reading is coming. Apart,
+    /// since one right behind a fire's would hide that from the screen.
+    @Published private(set) var contTestRefusal: PyroTestRefusal?
 
     /// Set once per connected-session after the first-time-seen base station
     /// has auto-picked and pushed a quiet channel.  Gates the auto-pick so it
@@ -603,6 +605,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         imuOrientationCode = nil
         imuOrientationQuat = nil
         pyroTestRefusal = nil
+        contTestRefusal = nil
         // #435: the guidance-target echo is per-connection live state; the
         // OC re-pushes it in the connect-time config readback, so a stale
         // copy must not bridge sessions (it could "confirm" a send made
@@ -639,6 +642,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         rssiTimer?.invalidate()
         rssiTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.peripheral?.readRSSI()
+            self?.refreshPyroPathBlock()
             // #390: piggyback the focused-rocket staleness overlay on the
             // same tick so it advances even when no frames arrive.
             self?.refreshFocusedRelayFreshness()
@@ -1695,8 +1699,31 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         return Date() < until
     }
 
+    /// Why no pyro command may go out on a direct link now, or nil. Never for a
+    /// base station, whose own check is below. Computed when asked, like it.
+    var pyroPathBlock: PyroPathBlock? {
+        guard isConnected, !isBaseStation else { return nil }
+        if isDownloading { return .sendingFile }
+        guard let seen = lastTelemetryAt,
+              nowProvider().timeIntervalSince(seen) * 1000
+                  <= Double(Self.telemetryStaleThresholdMs)
+        else { return .noTelemetry }
+        return nil
+    }
+
+    /// `pyroPathBlock` at the last 2 s tick. A silent link publishes nothing,
+    /// so this is what redraws the pyro buttons once it has gone quiet. Only
+    /// for that: every check asks `pyroPathBlock` itself.
+    @Published private(set) var pyroPathBlockAtTick: PyroPathBlock?
+
+    func refreshPyroPathBlock() {
+        let block = pyroPathBlock
+        if pyroPathBlockAtTick != block { pyroPathBlockAtTick = block }
+    }
+
     /// True when a pyro test command sent right now will actually go out.
-    /// Direct link: connected. BS link: connected AND a focused rocket whose
+    /// Direct link: connected, and nothing in `pyroPathBlock`, or the command
+    /// would wait there. BS link: connected AND a focused rocket whose
     /// relayed stream is fresh — a BS that hasn't heard the rocket recently
     /// would queue a blind uplink into silence (no ACK, #285) while the UI
     /// advances as if the command were delivered. The fire-instant guard in
@@ -1712,7 +1739,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// both rockets would act on it.
     var pyroCommandPathReady: Bool {
         guard isConnected else { return false }
-        guard isBaseStation else { return true }
+        guard isBaseStation else { return pyroPathBlock == nil }
         guard let focus = focusRocketID,
               let remote = remoteRockets.first(where: { $0.rocketID == focus })
         else { return false }
@@ -1838,6 +1865,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             sendRelayCommand(targetRocketID: rid, innerCommand: 35,
                              innerPayload: Data([channel]))
         } else {
+            guard pyroPathBlock == nil else { return }   // no TESTING window either
             sendRawCommand(35, payload: Data([channel]))
         }
         // Open the "TESTING" window; clear it (a published mutation, so the
@@ -1866,6 +1894,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             sendRelayCommand(targetRocketID: rid, innerCommand: 36,
                              innerPayload: Data([channel]))
         } else {
+            guard pyroPathBlock == nil else { return }
             sendRawCommand(36, payload: Data([channel]))
         }
     }
@@ -3726,12 +3755,14 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
         let refusal = PyroTestRefusal(cmd: bytes[1], channel: bytes[2],
                                       reason: bytes[3], at: Date())
-        pyroTestRefusal = refusal
         // A refused continuity test gets no reading back — close the TESTING
         // window now instead of letting the spinner run out its 2.5 s
         // implying a round trip happened.
         if refusal.cmd == 35 {
             contTestPendingUntil.removeValue(forKey: refusal.channel)
+            contTestRefusal = refusal
+        } else {
+            pyroTestRefusal = refusal
         }
         print("[PYRO] cmd \(refusal.cmd) CH\(refusal.channel) refused by OC (reason \(refusal.reason))")
     }

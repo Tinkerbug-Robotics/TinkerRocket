@@ -101,6 +101,12 @@ public:
     // time on air to time each rocket's transmissions (three-rocket slots).
     uint32_t lastRxDoneMs() const { return last_rx_done_ms_; }
 
+    // A packet may be waiting for readPacket(): RxDone is latched, or DIO1 is
+    // high and nothing has claimed it yet (an interrupt that was missed, until
+    // the next pollDio1()). DIO1 is high for a finished transmission too, so
+    // this can say true with no packet there, never false with one.
+    bool rxWaiting() const;
+
     // Poll DIO1 pin directly (fallback if hardware interrupt doesn't fire)
     void pollDio1();
 

@@ -15,6 +15,10 @@ The first ten came from #1211, the firmware bench-validation backlog, closed on 
 - [ ] **Checkpoint B on the Galaxy A15 5G** (#624). #1211 item 71.
 - [ ] **Shadow-phone field outing** (#624). #1211 item 72.
 
+One that came later, with its own steps:
+
+- [ ] **A pyro test never runs late**: refused by the rocket after a file download, and FIRE grey in the app during one. No live charge. [`pyro_test_never_late.txt`](../../tests/bench/pyro_test_never_late.txt).
+
 ## Three rockets, one base station, on Android (#1676)
 
 #1676 closed on 2026-12-23 with its nine pieces merged (#1969, #1970, #1971, #1972, #1973) and this run still owed. Each piece has unit tests, and most were shown on a Pixel 8 in demo mode. None has been checked against real boards.

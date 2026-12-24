@@ -33,8 +33,8 @@ inline constexpr size_t kMaxPacket   = 40;  // cmd 15 channel-set push needs 27 
 inline constexpr size_t kMaxPayload  = kMaxPacket - kHeaderBytes - 1;  // 33
 
 // Depth 8 covers the bursts the app actually sends (config-then-start is 2;
-// a full profile sync is a handful) with room to spare. Each entry is ~44 B,
-// so the whole FIFO is ~350 B of static RAM.
+// a full profile sync is a handful) with room to spare. Each entry is 52 B,
+// so the whole FIFO is ~420 B of static RAM.
 inline constexpr size_t kDepth = 8;
 
 // Byte offset of the command id inside a built packet.
@@ -58,8 +58,17 @@ struct Entry
     // a command's delivery odds. serviceUplink pops the head when this hits
     // UPLINK_MAX_SEND_FAILURES so a wedged radio can't jam the queue forever.
     uint8_t send_failures = 0;
+    // How many of its transmissions went out.
+    uint8_t sent = 0;
+    // millis() when the command reached this board. A command waits here for a
+    // frequency scan, for the ones ahead of it and for the region's hourly
+    // airtime, and a pyro test is dropped once that took too long
+    // (PyroTestAgePolicy.h; main.cpp dropOldPyroTests).
+    uint32_t arrived_ms = 0;
 
     uint8_t cmd() const { return buf[kCmdOffset]; }
+    // First payload byte (the channel of a pyro test), 0 without a payload.
+    uint8_t firstPayloadByte() const { return len > kHeaderBytes ? buf[kHeaderBytes] : 0; }
 };
 
 class Queue
@@ -76,7 +85,8 @@ public:
 
     PushResult push(uint8_t sync_byte, uint8_t network_id, uint8_t target_rid,
                     uint8_t next_channel, uint8_t cmd,
-                    const uint8_t* payload, size_t payload_len, uint8_t retries)
+                    const uint8_t* payload, size_t payload_len, uint8_t retries,
+                    uint32_t arrived_ms = 0)
     {
         // Checked before the full() test so an oversized payload is reported as
         // oversized regardless of queue depth, and never displaces a real entry.
@@ -97,6 +107,8 @@ public:
         e.len           = kHeaderBytes + payload_len;
         e.retries_left  = retries;
         e.send_failures = 0;  // #565: slots are reused — never inherit a stale count
+        e.sent          = 0;
+        e.arrived_ms    = arrived_ms;
         count_++;
         return PushResult::Queued;
     }
@@ -109,6 +121,33 @@ public:
     {
         if (count_ == 0) return;
         head_ = (head_ + 1) % kDepth;
+        count_--;
+    }
+
+    // The i-th queued command, 0 = head. i < size().
+    const Entry& at(size_t i) const { return slots_[(head_ + i) % kDepth]; }
+
+    // Put the command at place `from` at place `to`, nearer to the head; the
+    // ones it passes move back by one and keep their order.
+    void bringForward(size_t from, size_t to)
+    {
+        if (from >= count_ || to >= from) return;
+        const Entry e = at(from);
+        for (size_t k = from; k > to; k--)
+        {
+            slots_[(head_ + k) % kDepth] = slots_[(head_ + k - 1) % kDepth];
+        }
+        slots_[(head_ + to) % kDepth] = e;
+    }
+
+    // Take the i-th command out; the ones behind it move up and keep their order.
+    void removeAt(size_t i)
+    {
+        if (i >= count_) return;
+        for (size_t k = i; k + 1 < count_; k++)
+        {
+            slots_[(head_ + k) % kDepth] = slots_[(head_ + k + 1) % kDepth];
+        }
         count_--;
     }
 

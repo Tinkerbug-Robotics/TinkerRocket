@@ -1,0 +1,62 @@
+package com.tinkerbug.tinkerrocket.session
+
+import com.tinkerbug.tinkerrocket.protocol.TELEMETRY_STALE_THRESHOLD_MS
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+/**
+ * Why no pyro command may go out on a DIRECT rocket link now, although the link
+ * is up.  While the out computer streams a file it handles no command and sends
+ * no telemetry, for up to minutes, and nothing stops the stream: a test fire
+ * sent meanwhile waited in its queue and went off at the end of the file.
+ * Newer firmware refuses it then ([pyroFireRefusalText], reason 4); it must not
+ * be sent at all.
+ *
+ * iOS twin: `PyroPathBlock`; the same rules and the same texts.
+ */
+public enum class PyroPathBlock(
+    /** The reason, as shown at a disabled pyro button. */
+    public val text: String,
+) {
+    /** This app is downloading a file from the rocket. */
+    SENDING_FILE("Rocket is sending a file"),
+
+    /**
+     * No frame for [TELEMETRY_STALE_THRESHOLD_MS]: the out computer is busy,
+     * for one with a download the app gave up on.
+     */
+    NO_TELEMETRY("No telemetry from the rocket"),
+    ;
+
+    /** What the test-fire screen says when this stops the fire at T-0. */
+    public val noFireText: String get() = "$text — no fire command sent"
+}
+
+/**
+ * The rule.  Null on a base-station link, whose own check is in
+ * [DeviceSession.pyroCommandPathReady], and on a link that is down.
+ *
+ * @param telemetryAgeMs since the last frame on this link; null = none yet.
+ */
+public fun pyroPathBlockOf(
+    connected: Boolean,
+    relay: Boolean,
+    downloading: Boolean,
+    telemetryAgeMs: Long?,
+): PyroPathBlock? = when {
+    !connected || relay -> null
+    downloading -> PyroPathBlock.SENDING_FILE
+    telemetryAgeMs == null || telemetryAgeMs > TELEMETRY_STALE_THRESHOLD_MS -> PyroPathBlock.NO_TELEMETRY
+    else -> null
+}
+
+/**
+ * [DeviceSession.pyroPathBlock] for a screen, emitted only when it changes.
+ * The age moves on the session's 2 s tick when no frames arrive, so this can be
+ * that much behind: a check before sending asks the session.
+ */
+public fun DeviceSession.pyroPathBlockFlow(): Flow<PyroPathBlock?> =
+    combine(isConnected, downloadState, telemetryAgeMs) { connected, download, age ->
+        pyroPathBlockOf(connected, isBaseStation, download.active, age)
+    }.distinctUntilChanged()

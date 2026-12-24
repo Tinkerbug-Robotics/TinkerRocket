@@ -82,6 +82,7 @@ import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.FlightComputerNotice
 import com.tinkerbug.tinkerrocket.session.SettingsAccess
 import com.tinkerbug.tinkerrocket.session.settingsAccess
+import com.tinkerbug.tinkerrocket.session.pyroPathBlockFlow
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -2709,23 +2710,28 @@ private fun PyroTestControls(session: DeviceSession, channel: Int, onTestFire: (
         val railOn by remember(session) {
             session.telemetry.map { it.pwrPinOn }.distinctUntilChanged()
         }.collectAsState(initial = false)
+        // Nor while the rocket sends a file, or nothing at all: a test would
+        // wait there and run later.
+        val pathBlock by remember(session) { session.pyroPathBlockFlow() }
+            .collectAsState(initial = session.pyroPathBlock())
+        val canTest = railOn && pathBlock == null
         TextButton(
-            enabled = railOn,
+            enabled = canTest,
             onClick = {
                 session.sendPyroContTest(channel)
                 contTestActive = true
             },
         ) { Text("Test Continuity") }
-        // Same rail gate: the OC refuses cmd 36 with the rail off, since a
-        // queued fire would go off at the next power-on.
+        // Same gates: the OC refuses cmd 36 with the rail off, since a queued
+        // fire would go off at the next power-on.
         if (onTestFire != null) {
-            TextButton(enabled = railOn, onClick = { onTestFire(channel) }) {
-                Text("Test Pyro Channel", color = if (railOn) tr.statusWarn else Color.Unspecified)
+            TextButton(enabled = canTest, onClick = { onTestFire(channel) }) {
+                Text("Test Pyro Channel", color = if (canTest) tr.statusWarn else Color.Unspecified)
             }
         }
-        if (!railOn) {
+        if (!canTest) {
             Text(
-                "Power on the rocket to test.",
+                pathBlock?.text ?: "Power on the rocket to test.",
                 style = MaterialTheme.typography.bodySmall,
                 color = tr.statusWarn,
             )

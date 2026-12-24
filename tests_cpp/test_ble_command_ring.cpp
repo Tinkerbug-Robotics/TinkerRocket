@@ -345,3 +345,60 @@ TEST(BleCommandRing, ClearOnEmptyIsANoOp) {
     ASSERT_TRUE(ring.pop(out));
     EXPECT_EQ(out.cmd, 7u);
 }
+
+// ---- The arrival stamp: how long a command waited while the loop was busy ----
+
+namespace {
+
+PendingCommand arrivedAt(uint8_t cmd, uint32_t ms) {
+    PendingCommand e = plain(cmd);
+    e.arrived_ms = ms;
+    return e;
+}
+
+}  // namespace
+
+// The loop streams a flight file for minutes and takes no command meanwhile. A
+// test fire (36) sent in the middle must come out saying how long it waited.
+TEST(BleCommandRing, ACommandTellsHowLongItWaited) {
+    CommandRing ring;
+    ASSERT_TRUE(ring.push(arrivedAt(36, 10'000)));
+
+    PendingCommand out;
+    ASSERT_TRUE(ring.pop(out));
+    EXPECT_EQ(out.cmd, 36);
+    EXPECT_EQ(out.ageMs(10'020), 20u);
+    EXPECT_EQ(out.ageMs(100'000), 90'000u);
+}
+
+TEST(BleCommandRing, EachCommandKeepsItsOwnArrivalTime) {
+    CommandRing ring;
+    ASSERT_TRUE(ring.push(arrivedAt(CMD_DOWNLOAD, 1'000)));
+    ASSERT_TRUE(ring.push(arrivedAt(36, 5'000)));      // during the download
+    ASSERT_TRUE(ring.push(arrivedAt(36, 60'900)));     // just before it ended
+
+    const uint32_t download_over = 61'000;
+    PendingCommand out;
+    ASSERT_TRUE(ring.pop(out));
+    ASSERT_TRUE(ring.pop(out));
+    EXPECT_EQ(out.ageMs(download_over), 56'000u);
+    ASSERT_TRUE(ring.pop(out));
+    EXPECT_EQ(out.ageMs(download_over), 100u);
+}
+
+TEST(BleCommandRing, AReusedSlotCarriesTheNewCommandsArrivalTime) {
+    CommandRing ring;
+    PendingCommand out;
+    for (size_t i = 0; i < tr_ble::kRingDepth; ++i) {
+        ASSERT_TRUE(ring.push(arrivedAt(CMD_SIM_START, 100)));
+        ASSERT_TRUE(ring.pop(out));
+    }
+    ASSERT_TRUE(ring.push(arrivedAt(36, 7'000)));      // back on the first slot
+    ASSERT_TRUE(ring.pop(out));
+    EXPECT_EQ(out.ageMs(7'001), 1u);
+}
+
+TEST(BleCommandRing, TheAgeSurvivesMillisStartingOver) {
+    PendingCommand e = arrivedAt(36, UINT32_MAX - 499);
+    EXPECT_EQ(e.ageMs(500), 1'000u);
+}

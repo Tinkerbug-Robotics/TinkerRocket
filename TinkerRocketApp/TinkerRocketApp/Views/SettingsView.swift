@@ -2983,6 +2983,10 @@ private struct PyroChannelTestControls: View {
                 // refused. #377: pwr_pin_on reads false until the first
                 // telemetry frame, which fails safe to disabled here.
                 let railOn = device.telemetry.pwr_pin_on
+                // Nor while the rocket sends a file, or nothing at all: a test
+                // would wait there and run later.
+                let pathBlock = device.pyroPathBlock
+                let canTest = railOn && pathBlock == nil
                 Button("Test Continuity") {
                     device.sendPyroContTest(channel: UInt8(channel))
                     contTestActive = true
@@ -2991,11 +2995,14 @@ private struct PyroChannelTestControls: View {
                         contTestActive = false
                     }
                 }
-                .disabled(!railOn)
+                .disabled(!canTest)
                 Button("Test Pyro Channel") { onTestFire(channel) }
-                    .foregroundColor(railOn ? .orange : .secondary)
-                    .disabled(!railOn)
-                if !railOn {
+                    .foregroundColor(canTest ? .orange : .secondary)
+                    .disabled(!canTest)
+                if let pathBlock {
+                    Label(pathBlock.text, systemImage: pathBlock.symbolName)
+                        .font(.caption).foregroundColor(.orange)
+                } else if !railOn {
                     Label("Power on the rocket to test.", systemImage: "bolt.slash")
                         .font(.caption).foregroundColor(.orange)
                 }

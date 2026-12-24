@@ -67,6 +67,7 @@
 #include "pwr_hold_release_policy.h" // #1137 item 9: the LANDED hold-release test
 #include "sim_flight_policy.h"   // #1104: sim edge rule + latched dry-fire predicate (TR_Sensor_Collector_Sim)
 #include "oc_cmd_session_gate.h" // #1105: no replay of one-shot commands across an FC boot
+#include <PyroTestAgePolicy.h>   // a pyro test that may have waited too long is refused (host-tested)
 #include "fc_ota_session_policy.h" // #1116: the FC's own exit from an OTA image session nobody ends
 #include "fc_rescue_policy.h"     // rescue mode: an FC that cannot finish booting still takes an update
 #include "roll_control_mode_policy.h" // #1137 item 6: which roll law runs this tick
@@ -625,6 +626,11 @@ static OcCmdDedup oc_cmd_dedup;
 // observed THIS boot; one already being served when the FC came up belongs
 // to the previous session and is refused (see oc_cmd_session_gate.h).
 static OcCmdSessionGate oc_cmd_gate;
+// How old a command first seen in the OC's latest good answer can be. The OC
+// stages the answer to one poll for the next, and that answer can wait there
+// while this computer hangs or the bus fails, with a test fire in it.
+static PyroTestAgePolicy::AnswerWatch oc_answers;
+static uint32_t oc_answer_age_ms = UINT32_MAX;
 // #1779: the LANDED snapshot clear, retried until queued and then repeated, and
 // END_FLIGHT behind it (landed_sends_policy.h).
 static LandedSends::State landed_sends;
@@ -14190,6 +14196,11 @@ static void loop_fc()
                 const uint32_t gor_us = time_us() - gor_start;
                 if (gor_us > i2c_gor_max_us) { i2c_gor_max_us = gor_us; }
                 if (query_ok) { i2c_query_ok++; } else { i2c_query_fail++; }
+                if (query_ok)
+                {
+                    // Not now_ms: the wait for the bus counts too.
+                    oc_answer_age_ms = oc_answers.onAnswer(time_ms());
+                }
 
                 // #399: a run of consecutive unpack failures with the transfer
                 // completing (bytes clocked, framing garbage) is the signature
@@ -14364,6 +14375,19 @@ static void loop_fc()
                               "served when this boot started (previous FC session) — "
                               "not replayed (#1105)",
                          (unsigned)out_pending_command);
+            }
+            else if (PyroTestAgePolicy::refuseOnFlightComputer(out_pending_command, oc_answer_age_ms))
+            {
+                // It may be from before a pause in the OC's answers, and that is
+                // too long ago: the operator's countdown is over, and somebody may
+                // be at the rocket. Consumed into the dedup key above like the one
+                // before, so the OC's repeats don't run it either.
+                ESP_LOGW(TAG, "[I2C RX] pyro test 0x%02X REFUSED: %s, and it may be from before that "
+                              "(%lu ms, limit %lu)",
+                         (unsigned)out_pending_command,
+                         oc_answer_age_ms == UINT32_MAX ? "this computer has just started"
+                                                        : "the OC's answers had paused",
+                         (unsigned long)oc_answer_age_ms, (unsigned long)PyroTestAgePolicy::kMaxAgeMs);
             }
             else if (out_pending_command == CAMERA_START)
             {

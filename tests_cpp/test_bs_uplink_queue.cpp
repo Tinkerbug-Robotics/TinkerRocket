@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <vector>
+
 #include "bs_uplink_queue.h"
 
 using bs_uplink_queue::Entry;
@@ -280,4 +282,109 @@ TEST(BsUplinkQueue, SendFailureCountStartsAtZeroInAReusedSlot) {
     EXPECT_EQ(q.head()->cmd(), 6);
     EXPECT_EQ(q.head()->send_failures, 0)
         << "reused slot inherited the previous occupant's send-failure count";
+}
+
+// ---- A pyro test keeps its arrival time, and can leave from anywhere ----
+
+// The base station drops a pyro test that waited too long for its turn on the
+// air (PyroTestAgePolicy.h). It needs each entry's arrival time for that, and
+// whether any of its transmissions went out.
+TEST(BsUplinkQueue, AnEntryKnowsWhenItArrivedAndWhatWentOut) {
+    Queue q;
+    const uint8_t ch = 3;
+    ASSERT_EQ(q.push(SYNC, NID, /*target_rid=*/2, NO_HOP, /*cmd=*/36, &ch, 1, RETRIES,
+                     /*arrived_ms=*/123456), PushResult::Queued);
+    EXPECT_EQ(q.at(0).arrived_ms, 123456u);
+    EXPECT_EQ(q.at(0).sent, 0);
+    EXPECT_EQ(q.at(0).firstPayloadByte(), 3);
+
+    ASSERT_EQ(push(q, /*cmd=*/7), PushResult::Queued);
+    EXPECT_EQ(q.at(1).firstPayloadByte(), 0) << "no payload";
+}
+
+// Slots are reused: the count and the stamp of a finished command must not show
+// on the next one.
+TEST(BsUplinkQueue, AReusedSlotStartsFresh) {
+    Queue q;
+    for (size_t i = 0; i < bs_uplink_queue::kDepth; i++) {
+        ASSERT_EQ(q.push(SYNC, NID, BCAST, NO_HOP, 1, nullptr, 0, RETRIES, 1000), PushResult::Queued);
+        q.head()->sent = 5;
+        q.pop();
+    }
+    ASSERT_EQ(q.push(SYNC, NID, BCAST, NO_HOP, 2, nullptr, 0, RETRIES, 2000), PushResult::Queued);
+    EXPECT_EQ(q.head()->sent, 0);
+    EXPECT_EQ(q.head()->arrived_ms, 2000u);
+}
+
+// A fire held behind another command goes as soon as it is too old, not when it
+// reaches the head. The others keep their order, retries and buffers, across
+// the ring's wrap too.
+TEST(BsUplinkQueue, RemoveAtTakesOneOutAndKeepsTheOrder) {
+    for (size_t start = 0; start < bs_uplink_queue::kDepth; start++) {
+        for (size_t victim = 0; victim < 4; victim++) {
+            Queue q;
+            for (size_t i = 0; i < start; i++) { push(q, 99); q.pop(); }   // move the head
+            for (uint8_t cmd = 10; cmd < 14; cmd++) {
+                const uint8_t mark = (uint8_t)(cmd * 2);
+                ASSERT_EQ(push(q, cmd, /*retries=*/cmd, &mark, 1), PushResult::Queued);
+            }
+            q.removeAt(victim);
+            ASSERT_EQ(q.size(), 3u);
+            size_t i = 0;
+            for (uint8_t cmd = 10; cmd < 14; cmd++) {
+                if (cmd == 10 + victim) continue;
+                EXPECT_EQ(q.at(i).cmd(), cmd) << "start " << start << " victim " << victim;
+                EXPECT_EQ(q.at(i).retries_left, cmd);
+                EXPECT_EQ(q.at(i).firstPayloadByte(), cmd * 2);
+                i++;
+            }
+            // And the freed slot takes the next command at the end.
+            ASSERT_EQ(push(q, 50), PushResult::Queued);
+            EXPECT_EQ(q.at(3).cmd(), 50);
+        }
+    }
+}
+
+TEST(BsUplinkQueue, BringForwardPutsOneNearerToTheHeadAndKeepsTheOthersInOrder) {
+    // From and to every place, with the ring starting at every slot.
+    for (size_t first = 0; first < bs_uplink_queue::kDepth; first++) {
+        for (size_t from = 0; from < 5; from++) {
+            for (size_t to = 0; to < 5; to++) {
+                Queue q;
+                for (size_t i = 0; i < first; i++) { push(q, 99); q.pop(); }
+                std::vector<int> want;
+                for (uint8_t c = 1; c <= 5; c++) { push(q, c); want.push_back(c); }
+                q.bringForward(from, to);
+                if (to < from) {
+                    want.erase(want.begin() + from);
+                    want.insert(want.begin() + to, (int)from + 1);
+                }
+                std::vector<int> got;
+                for (size_t i = 0; i < q.size(); i++) got.push_back(q.at(i).cmd());
+                EXPECT_EQ(got, want) << "slot " << first << ", " << from << " to " << to;
+            }
+        }
+    }
+}
+
+TEST(BsUplinkQueue, BringForwardFromPastTheEndDoesNothing) {
+    Queue q;
+    q.bringForward(0, 0);
+    push(q, 1);
+    push(q, 2);
+    q.bringForward(2, 0);
+    q.bringForward(7, 1);
+    EXPECT_EQ(q.size(), 2u);
+    EXPECT_EQ(q.at(0).cmd(), 1);
+    EXPECT_EQ(q.at(1).cmd(), 2);
+}
+
+TEST(BsUplinkQueue, RemoveAtPastTheEndDoesNothing) {
+    Queue q;
+    q.removeAt(0);
+    EXPECT_TRUE(q.empty());
+    push(q, 1);
+    q.removeAt(1);
+    EXPECT_EQ(q.size(), 1u);
+    EXPECT_EQ(q.head()->cmd(), 1);
 }

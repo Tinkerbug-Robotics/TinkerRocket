@@ -40,6 +40,11 @@ inline constexpr size_t kRingDepth = 16;
 struct PendingCommand
 {
     uint8_t cmd            = 0;
+    // millis() when the write arrived. The ring holds a command for as long as
+    // the loop is busy (up to minutes while it streams a file), and for a pyro
+    // test that is the difference between "now" and "with somebody at the
+    // rocket" (PyroTestAgePolicy.h).
+    uint32_t arrived_ms    = 0;
     uint8_t payload[kMaxPayload] = {};
     size_t  payload_len    = 0;
     uint8_t file_list_page = 0;
@@ -49,6 +54,10 @@ struct PendingCommand
     uint8_t file_list_per_page = 0;
     char    delete_name[kMaxFilename]   = {};
     char    download_name[kMaxFilename] = {};
+
+    // How long ago the command arrived. The difference is taken in uint32_t,
+    // so it stays right when millis() starts over (every 49.7 days).
+    uint32_t ageMs(uint32_t now_ms) const { return now_ms - arrived_ms; }
 };
 
 class CommandRing

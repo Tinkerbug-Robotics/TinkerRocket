@@ -1,0 +1,97 @@
+# A pyro test that waited is refused, not run late (PyroTestAgePolicy.h).
+#
+# The out computer's loop takes no Bluetooth command while it streams a file.
+# One sent meanwhile used to run at the end of it: 188 s late for the config
+# command of 1145_dispatch_after_phone_io.txt. A continuity test or a test fire
+# that waited more than 2 s is refused now, with reason 4 to the app.
+#
+# STATUS 2026-12-23: NOT RUN on hardware.
+#
+# !! NO LIVE CHARGE, IGNITER OR E-MATCH ON ANY CHANNEL FOR THE WHOLE RUN. !!
+# What this looks for IS a late fire. Put an e-match simulator, a lamp or a
+# meter on CH2 and leave the other channels open.
+#
+# Rig: rocket pair with this change on BOTH computers, flight pack in, S1 -> O
+# (OUT COMPUTER console), the phone apps closed (one Bluetooth link at a time).
+#
+# BEFORE THE RUN: put a flight that is on this board into the line marked FILE,
+# its name in hex. It has to stream for 10 s or more, so 1 MB or more. `send 2 00`
+# lists the newest five (JSON, in hex, on the fileops lines). The harness does
+# not take the file in; the board streams it all the same.
+#   python3 -c "print(b'flight_6.bin'.hex())"
+#
+#   python3 tools/bench_session.py --name "<unit name>" --port <console>:OC \
+#       --script tests/bench/pyro_test_never_late.txt --out runs/pyro_never_late
+
+note === rail on; CH2 must not have fired since it came on (else cmd 8 off, on) ===
+send 8 01
+sleep 22
+wait_tlm 30 st!=NONE
+refute_tlm 3 ps.CH2_FIRED==1
+
+note === 1. a test fire and a continuity test, sent into a download ===
+note === >>> WATCH CH2: NO pulse, not now and not when the file ends <<< ===
+mark
+send 4 666c696768745f362e62696e   # FILE: flight_6.bin
+sleep 3
+send 36 02
+send 35 01
+expect_serial 900 Download complete
+sleep 4
+# The board took both while it streamed, so they did wait in its ring ...
+expect_order Received command: 36 || Download complete
+expect_order Received command: 35 || Download complete
+# ... and refused both afterwards, on the console and to the app.
+expect_order Download complete || Pyro test fire CH2 refused: it waited [0-9]+ ms
+expect_serial_since Pyro continuity test CH1 refused: it waited [0-9]+ ms
+expect_fileops ce240204 1
+expect_fileops ce230104 1
+refute_tlm 10 ps.CH2_FIRED==1
+
+note === 2. four continuity tests in a row: all of them still run ===
+mark
+send 35 01
+send 35 02
+send 35 03
+send 35 04
+sleep 8
+expect_serial_since Pyro continuity test CH4(?! refused)
+refute_serial_since Pyro test cmd 0x
+expect_fileops ce 0
+
+note === 3. a test fire with nothing in its way ===
+note === >>> WATCH CH2: one pulse, at once <<< ===
+mark
+send 36 02
+expect_tlm 5 ps.CH2_FIRED==1
+expect_serial_since Pyro test fire CH2(?! refused)
+expect_fileops ce 0
+note === done ===
+
+# ---------------------------------------------------------------------------
+# By hand, with the new apps (iOS and Android), CH2 still on the simulator
+# ---------------------------------------------------------------------------
+# A. Direct link: start the download of the same flight, leave the file page and
+#    open the test-fire screen for CH2. FIRE is grey and says "Rocket is sending
+#    a file", and Test Continuity is off with the same words. Both come back
+#    within about 3 s of the end of the file.
+# B. Direct link, nothing else going on: a test fire on each channel with its
+#    countdown. One pulse at T-0, and a log that starts at T-5, as before.
+# C. The same test fire through the base station, once in READY and once in
+#    PRELAUNCH. The rocket hops only in PRELAUNCH, and that takes a GNSS fix
+#    (4 satellites), so do it at a window or outside. Pull the simulator's plug
+#    within 5 s of the pulse, as a charge that fired would leave it: the app
+#    then says "Continuity gone — charge fired". "COULD NOT CONFIRM — no fresh
+#    continuity reading" means that the test after the fire never went out. The
+#    log still stops, a few seconds later than before.
+# D. Base station, the rocket busy: run step 1 again, and within 3 s of its
+#    `send 4` send the fire from a second terminal through the base station
+#    (<rid> = the rocket's id, two hex digits):
+#      python3 tools/bench_ble_cmd.py --name "<base station>" --cmd 50 --payload <rid>2402
+#    When the file is over the rocket's console says "UPLINK cmd=36 CH2 refused:
+#    it may have waited", or nothing if it heard no transmission. No pulse.
+#
+# Not covered: a flight computer that hangs with a test fire queued for it. This
+# bench has no way to hold it in reset (1159_silent_fc_hold.txt). The rule has
+# host tests: test_cmd_queue_session_policy.cpp, test_pyro_test_age_policy.cpp.
+# The base station's order of commands has them, too: test_bs_pyro_relay.cpp.

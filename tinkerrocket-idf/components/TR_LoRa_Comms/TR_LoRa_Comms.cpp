@@ -514,6 +514,12 @@ bool TR_LoRa_Comms::readPacket(uint8_t* buf, size_t maxLen, size_t& len)
     return (st == RADIOLIB_ERR_NONE && len > 0);
 }
 
+bool TR_LoRa_Comms::rxWaiting() const
+{
+    if (!enabled_) return false;
+    return rx_done_ || (dio1_pin_ >= 0 && gpio_get_level((gpio_num_t)dio1_pin_) == 1);
+}
+
 // ============================================================================
 // DIO1 polling fallback (call from main loop if interrupt doesn't fire)
 // ============================================================================
