@@ -277,8 +277,8 @@ struct RocketSectionHeader: View {
         guard let key = subject.key,
               subject.relays.contains(where: { $0.remote.duplicateIDSuspected(now: now) })
         else { return nil }
-        return "Two rockets may be using rocket ID \(key.rocketID), so pyro testing is blocked. "
-            + "Give one a different ID in My Devices."
+        return "Two rockets may be using rocket ID \(key.rocketID), so pyro testing is blocked "
+            + "and the checklist's auto steps are paused. Give one a different ID in My Devices."
     }
 
     /// Whether a section that hides its header when it is the only one on

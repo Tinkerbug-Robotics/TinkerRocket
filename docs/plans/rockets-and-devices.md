@@ -172,7 +172,8 @@ any other set (another rocket's, or with the board away) goes through `updateOff
 
 - Recovery (voice callouts, landing predictor, Drift Cast seed and write-back, settings' recovery section):
   the active rocket.
-- Pre-flight: keyed by rocket id; the master editor lists rockets; the run screen uses the active rocket.
+- Pre-flight: keyed by rocket id; the master editor lists rockets; a rocket's checklist reads the link that
+  speaks for that rocket, never the active rocket ("Whose telemetry" below).
 - Saved flights: `rocket_profile` (JSON key unchanged) now holds the board's current rocket's name.
 - Docs: `docs/design-language.md`'s "one settings screen per connected device" rule is replaced by this page.
 
@@ -215,8 +216,8 @@ the rocket's page, and a run screen that only a connected board's dashboard coul
   in its order; it asks first when this rocket already has steps). Done returns to running. On Android, Back
   leaves Edit before it leaves the screen.
 
-The auto steps are live only while the board on the link is flying this rocket (the active settings set is in
-it). Opened any other way, the screen shows what the run holds.
+The auto steps read **the one connected link that speaks for this rocket**, whichever screen the checklist was
+opened from; with none, the screen shows what the run holds. See "Whose telemetry" below.
 
 **Duplicating a rocket** copies its checklist: steps and order, no ticks.
 
@@ -242,20 +243,137 @@ list."). No timer, liftoff, landing, lost link or app restart takes a tick off.
   "Not good at liftoff".
 - A run reset while the rocket still reports its last flight is not frozen again (only a run that saw the
   rocket on the pad has a liftoff to record). Its auto steps read "The rocket still reports its last flight"
-  until the rocket is back in a pad state.
+  until the rocket is back in a pad state. This holds because a tick is only written with the rocket known not
+  to be flying (see "When a tick is written" below).
 
 A time from another day carries its date ("Dec 19, 10:42 AM"), so last week's ticks never pass for today's.
 
+#### What counts as the rocket's word (2026-12-23)
+
+A step read from the telemetry frame is judged only by **a live frame from this rocket, and only by a value
+that was in it**. None of these is one, and each reads as "can't judge" (`waiting`), which changes nothing:
+
+- a frame a base station replays from memory (`data_status` STALE), or its placeholder before any rocket is
+  heard (SYNCING). A frame with no status is live (older firmware);
+- the out computer's frame while the flight computer is switched off (state `OFF`, every flag clear): the row
+  reads "Rocket power is off". "Powered on & connected" is not met by an out computer alone;
+- on a frame cut short to fit the link (`"tr":1`), a value whose key did not fit: it reads as a clear flag or a
+  zero. **The frame as a whole still counts**, key by key: the flags when `"fs"` came (`flags_received`), the
+  state when `"st"` came, and a set flag or a non-zero value always (a cut frame can lose a value, not invent
+  one). "No fix" is read when `"nsat"` came and is under 4 (a base station sends no position at all while the
+  count is 0, so the count alone must be able to say it), or when it came with both `"lat"` and `"lon"`; with 4
+  or more satellites and a position key missing, the step waits. Firmware from before `"tr":2` (2026-12-17)
+  marks every trim 1, and a base station running it relays a rocket with a fix that way on every frame with
+  all of these keys in it, so judging the whole frame as empty would stop every auto step there;
+- over a base station, the zeros it sends for logging, satellites, "simulated" and the health word until the
+  first full LoRa frame from the rocket is heard (`relayHalfHeard`: health word 0). A set flag in that window
+  still counts; a clear one or a zero does not. This can last a minute or more on the pad where airtime is
+  limited;
+- a frame in a flight state (INFLIGHT, LANDED or the launch flag) that cannot say whether the flight is
+  simulated, because the flags did not fit or the base station has not heard them yet: it is neither a pad to
+  judge nor a liftoff, so every step read from the frame waits for the next one;
+- a direct link that has gone quiet for 3 s (a file download holds telemetry back);
+- a base station's last frame when it names another rocket than the one being followed, and its frame more
+  than 3 s after the rocket's last LoRa frame. The 3 s rule is the pyro gates' rule, not the dashboard's: where
+  pad frames are spaced out to keep within an airtime limit (India, China, Israel: 32 to 81 s apart), the
+  dashboard shows the rocket as live between frames and the checklist judges only for the few seconds after
+  each one.
+
+None of them is a liftoff either (`showsFlight`).
+
+**Two steps are not read from the frame.** "Rocket settings confirmed" reads the settings sync, and on a direct
+link "LoRa region set" reads the settings the rocket sent back. Both answer before the first frame and
+whatever state the rocket is in, so their rows can show good, or a failed send, with no frame at all.
+
+**When a tick is written** (`mayRecord`). A tick is put into the run, or taken off, only while a live frame
+is in hand that is the rocket's word about a pad (none of the cases above), or that says its power is off. The
+steps read from the frame wait without one anyway; the two settings steps show their live answer and are
+written with the next such frame, normally within a second of connecting. Without this, a run reset beside a
+landed rocket picked up a settings tick in the moment between connecting and the first frame, and the LANDED
+frame that followed froze the new run. So every tick a run holds was put there with the rocket known not to
+be flying, which is what makes it a sighting of the pad.
+
+**Pyro continuity** is read the way the pyro cards read it, on either link: the measured bits in the health
+word, which do ride LoRa. A channel nobody has tested is "Ch 2 not tested" (`waiting`), not open; only a
+measured open takes a tick off, and it is read from set bits alone, so a cut frame cannot invent one.
+
+**A step the link can't check** (`cannotCheck`: "Rocket settings confirmed" and "Pyro channels armed" over a
+base station, whose LoRa link carries neither) reads "Can't be checked over a base station". It counts as done
+when the run holds nothing for it, never takes a tick off, and never hides a lapse.
+
+**A step that does not apply or can't be checked** (no pyro channels enabled, no camera on this board, a base
+station that cannot check it) is recorded in the run with its reason (`notApplicable`), so it still counts with
+the link gone and in a list that has flown. The record is dropped as soon as it is out of date: the rocket
+reports the step as not met, or a link that can check the step waits on it (a pyro channel enabled since and
+not tested yet; a direct link where there was a base station). The row then reads what it is waiting for and
+no longer counts. The LoRa region is the exception, since its wait comes before the rocket's settings are
+read. Reset clears the record too, and is offered when it is all the run holds. Not applying beats a lapse: a
+channel turned off is no longer a problem.
+
+**A step that came off** reads what is wrong while the rocket says so ("Not logging. Was good 10:42 AM."). On a
+look that can't judge it (no link, waiting, a base station that can't check it) it reads "Not good when last
+seen. Was good 10:42 AM."
+
+#### Whose telemetry (2026-12-23)
+
+The run is per rocket, so every screen first asks which rocket a link speaks for (iOS
+`RocketProfileStore.flownRocket(by:in:)`, Android `flownRocket`). It is **never "the active rocket"**, which is
+only the last board settings were bound to.
+
+| The link | Speaks for |
+|---|---|
+| A board connected directly | the rocket the board-to-rocket map puts it in |
+| A base station | the rocket of the board it is following, found in My Devices by network and rocket number, once that rocket has been heard on this connection |
+| Identity not read yet, a board in no rocket, a base station following nothing or a board My Devices can't name | none |
+| A base station following a rocket number that two boards in My Devices are on | none. The relayed name does not pick between them here: it is the last name the base station heard for the number, and for the first seconds after one board is switched off and the other on it is still the first's, so the second rocket's first frames would be booked to the first rocket's list. (The dashboard and the calibration line still use the name; only a display is at stake there.) |
+| A base station following a rocket number that two rockets in range seem to share (the frame's `"dup"` flag, or the relayed name alternating) | none: it folds both into one, so a frame may be the other rocket's or a blend. The pyro commands refuse on the same flag |
+| The Virtual Rocket (Android: the demo fleet) | none: its scripted flights carry no "simulated" flag and its numbers can match a real board's |
+
+The map is the only authority: settings a board once flew with do not put it in a rocket.
+
+In the two shared-number rows a base station is connected and following the rocket, yet no link reads it, so
+the rows say "Not connected". The checklist's header then says why, in orange (iOS `BLEFleet.checklistPause`,
+Android `checklistPause`): "Auto steps are paused: two rockets may be using rocket ID 1. Give one a different
+ID in My Devices." or "Auto steps are paused over the base station: two of your boards are on rocket ID 1.
+Give one a different ID in My Devices, or connect to this rocket directly." The dashboard's shared-number
+warning names the checklist as well as pyro testing. A frozen run shows no such line: nothing in it is paused.
+
+**One link per rocket.** Of the connected links that speak for a rocket, the checklist reads and records through
+one (iOS `BLEFleet.link(flying:in:)`, Android `rememberLinkFlying`): the rocket's own board before a base
+station following it, and the first connected of several. So the rocket's page, the Preflight Checklist page
+and every dashboard section show the same reading, and two sections cannot write a run against each other. A
+rocket with several boards is judged by the first one connected.
+
+The dashboard's advisory line shows the checklist of the rocket **its own link** speaks for, and nothing when
+that is none. The checklist it opens is fixed on that rocket: a base station moving on to another rocket does
+not change the list on screen.
+
+"Rocket settings confirmed" reads the syncer's state only on the board the syncer is bound to; on any other
+direct link it waits ("Rocket settings not read yet"). iOS binds the first directly connected rocket; Android
+binds the active device, which a rocket's board becomes when its checklist or any tool is opened from its
+dashboard section.
+
+**What the board has** (a camera port) is the board's own word on its link. Through a base station it is the
+followed board's family as it last reported over Bluetooth (My Devices: `fcBoard`, `ocBoard`, firmware
+suffix), never the base station's own. So a Beetle's "Camera recording" step reads "No camera on this board" on
+both links.
+
+Not covered: a base station following another flyer's rocket that has the same network and rocket number as
+one of this phone's boards, before the base station flags the number as shared, is read as this phone's
+rocket. (A set in normal use has its own network, from the network name.)
+
 What the app can see of an auto step right now is `PreflightAutoStatus`: `satisfied`, `pending` (the rocket
-reports it bad; also a failed sync and a guidance mismatch), `waiting` (the app can't judge) or `notApplicable`.
+reports it bad; also a failed sync and a guidance mismatch), `waiting` (the app can't judge), `notApplicable`
+or `cannotCheck` (this link never carries it).
 `PreflightChecklist.autoState` joins it with the run's record into what the row shows: `good`, `held`, `lapsed`,
 `pending` or `notApplicable`; `good`, `held` and `notApplicable` count as done. `PreflightChecklist.observe`
-returns what one look at the live rocket adds to the record (newly good, newly bad, liftoff) and
-`PreflightStore.record` writes it. It is empty on nearly every frame, so the file is written only when
+returns what one look at the live rocket adds to the record (newly good, newly bad, does not apply, applies
+after all, liftoff) and `PreflightStore.record` writes it. It is empty on nearly every frame, so the file is written only when
 something changed. The checklist screen and the dashboard's advisory line both record, so the record keeps up
 while either is on screen.
 
-Taking a step off a rocket's list, or out of the Step Menu, drops its tick and its `verified`/`lapsed` entry.
+Taking a step off a rocket's list, or out of the Step Menu, drops its tick and its `verified`, `lapsed` or
+`notApplicable` entry.
 
 ### Headings (user, 2026-12-23)
 
@@ -275,10 +393,11 @@ whole menu and an old-shape config the old way.
 
 Removing a step from the Step Menu removes it from every rocket's `assignedIds` and run.
 
-The run is four fields of `PreflightRocketConfig`: `checked` (step id → when ticked by hand), `verified` (auto
-step id → when first seen good), `lapsed` (auto step id → when it had last been good; a step is in at most one
-of the two) and `launchedAt` (absent until liftoff). The JSON keys have the same names, with dates in seconds
-since 2001 as elsewhere in the file. A file from before them reads as nothing recorded.
+`hasRunState` (Reset is offered) is true when any of these holds an entry. The run is five fields of `PreflightRocketConfig`: `checked` (step id → when ticked by hand), `verified` (auto
+step id → when first seen good), `lapsed` (auto step id → when it had last been good), `notApplicable` (auto
+step id → why it does not apply; a step is in at most one of the three) and `launchedAt` (absent until
+liftoff). The JSON keys have the same names, with dates in seconds since 2001 as elsewhere in the file. A file
+from before them reads as nothing recorded, and a malformed `notApplicable` entry is skipped, not fatal.
 
 ### Migration (once, at app start, with every rocket's id: `migrateToStepMenu(rocketIds)`; skipped when
 `stepMenuMigrated` is true)
@@ -309,6 +428,19 @@ while the rocket still says LANDED is not frozen; an empty observation writes no
 rocket drops what the app saw of it. Headings: not counted, not auto, split the list into sections, don't use
 up an auto check. A step made on a rocket joins the menu and that rocket only. Copying a checklist takes steps
 and order, not ticks. A file from before the run record reads as nothing recorded.
+
+The rocket's word: a stale, syncing, powered-off or half-heard frame ticks nothing, takes nothing off and is
+no liftoff; a cut-short frame is judged key by key (an older base station's frames tick, lapse and show
+liftoff; a flag whose key did not fit does neither); a flight state that cannot say "simulated" judges
+nothing; pyro steps over a base station (armed can't be checked, continuity from the health word, untested is
+not open); a step that does not apply is kept, and dropped when it applies after all or a link that can check
+it waits; a lapse stands over a link that can't check. Whose telemetry (iOS `PreflightLinkTests`, Android
+`RocketFlownByTest` and `PreflightLinkScreenTest`): a board speaks for the rocket it is in and never for the
+active one; no identity, no rocket, a shared rocket number or the Virtual Rocket speak for none; a base
+station speaks for the rocket it follows once heard, and its frame is read only when it names that rocket and
+is fresh; the rocket's own board is read before a base station; a quiet direct link's last frame is not live;
+the syncer's state is read only on its own board; a followed Beetle has no camera; the dashboard's checklist
+stays on the rocket it opened on.
 
 ## Drift Prediction (user, 2026-11-27)
 

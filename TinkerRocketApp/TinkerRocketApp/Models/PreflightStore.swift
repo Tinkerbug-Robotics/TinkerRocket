@@ -130,6 +130,7 @@ final class PreflightStore: ObservableObject {
             c.checked = c.checked.filter { kept.contains($0.key) }
             c.verified = c.verified.filter { kept.contains($0.key) }
             c.lapsed = c.lapsed.filter { kept.contains($0.key) }
+            c.notApplicable = c.notApplicable.filter { kept.contains($0.key) }
         }
     }
 
@@ -231,20 +232,31 @@ final class PreflightStore: ObservableObject {
 
     /// Write what one look at the live rocket added to a rocket's run
     /// (`PreflightChecklist.observe`).  A step seen good is held from now; one
-    /// the rocket reports bad keeps the time it had been good; liftoff is
-    /// stamped once.  An empty observation writes nothing, so calling this on
-    /// every telemetry frame costs a file write only when something changed.
+    /// the rocket reports bad keeps the time it had been good; one that does
+    /// not apply is kept with its reason; liftoff is stamped once.  A step is
+    /// left in one of the three at most.  An empty observation writes nothing,
+    /// so calling this on every telemetry frame costs a file write only when
+    /// something changed.
     func record(_ seen: PreflightObservation, for profileId: UUID, at now: Date = Date()) {
         guard !seen.isEmpty else { return }
         mutateConfig(profileId) { c in
             for id in seen.verified {
                 c.verified[id.uuidString] = now
                 c.lapsed.removeValue(forKey: id.uuidString)
+                c.notApplicable.removeValue(forKey: id.uuidString)
             }
             for id in seen.lapsed {
                 if let was = c.verified.removeValue(forKey: id.uuidString) {
                     c.lapsed[id.uuidString] = was
+                    c.notApplicable.removeValue(forKey: id.uuidString)
                 }
+            }
+            for (id, why) in seen.notApplicable where c.verified[id.uuidString] == nil {
+                c.notApplicable[id.uuidString] = why
+                c.lapsed.removeValue(forKey: id.uuidString)
+            }
+            for id in seen.applicable {
+                c.notApplicable.removeValue(forKey: id.uuidString)
             }
             if seen.launched, c.launchedAt == nil { c.launchedAt = now }
         }
@@ -257,6 +269,7 @@ final class PreflightStore: ObservableObject {
             c.checked = [:]
             c.verified = [:]
             c.lapsed = [:]
+            c.notApplicable = [:]
             c.launchedAt = nil
         }
     }

@@ -839,6 +839,41 @@ class TelemetryDataTest {
         assertTrue(future.tier1Trimmed)
     }
 
+    /**
+     * On a frame cut short a clear flag or a count of 0 is the rocket's word
+     * only when its key came, so the decoder says which keys did. A key that
+     * came with the value 0 came. iOS twin: `flags_received`,
+     * `num_sats_received`.
+     */
+    @Test
+    fun `flags and satellite count say whether their keys came`() {
+        val both = decodeOk("""{"st":"READY","fs":64,"nsat":9,"tr":1}""")
+        assertTrue(both.flagsReceived)
+        assertTrue(both.numSatsReceived)
+
+        // Zero is a value: not logging, no satellites, said by the rocket.
+        val zeros = decodeOk("""{"st":"READY","fs":0,"nsat":0,"tr":1}""")
+        assertTrue(zeros.flagsReceived)
+        assertTrue(zeros.numSatsReceived)
+        assertEquals(0, zeros.flightStatusBits)
+        assertEquals(0, zeros.numSats)
+
+        // Neither key fit: the same zeros, and nobody said them.
+        val neither = decodeOk("""{"st":"READY","tr":1}""")
+        assertFalse(neither.flagsReceived)
+        assertFalse(neither.numSatsReceived)
+        assertEquals(0, neither.flightStatusBits)
+        assertEquals(0, neither.numSats)
+
+        // Each key stands for itself.
+        val flagsOnly = decodeOk("""{"st":"READY","fs":64,"tr":1}""")
+        assertTrue(flagsOnly.flagsReceived)
+        assertFalse(flagsOnly.numSatsReceived)
+        val countOnly = decodeOk("""{"st":"READY","nsat":9,"tr":1}""")
+        assertFalse(countOnly.flagsReceived)
+        assertTrue(countOnly.numSatsReceived)
+    }
+
     // ── Logging indicator (#137) ──────────────────────────────────────────
 
     @Test

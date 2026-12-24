@@ -112,7 +112,9 @@ fun RocketsNavigator(
         // screen itself checks that, and shows the list unlinked otherwise.
         PreflightChecklistScreen(
             rocketId = id,
-            session = session,
+            // The rocket's own link, wherever these pages were opened from:
+            // not the board whose dashboard led here, which may be another's.
+            links = rememberPreflightLinks(container.fleet),
             preflight = container.preflightStore,
             profiles = store,
             syncer = container.syncer,

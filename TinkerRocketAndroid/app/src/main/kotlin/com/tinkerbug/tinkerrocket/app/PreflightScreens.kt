@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -53,9 +54,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.protocol.AppFeatures
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FlownRocket
 import com.tinkerbug.tinkerrocket.session.GuidanceStateCheck
+import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.PreflightAutoContext
 import com.tinkerbug.tinkerrocket.session.PreflightAutoState
 import com.tinkerbug.tinkerrocket.session.PreflightChecklist
@@ -68,6 +74,10 @@ import com.tinkerbug.tinkerrocket.session.PreflightStore
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
+import com.tinkerbug.tinkerrocket.session.checklistPause
+import com.tinkerbug.tinkerrocket.session.flownRocket
+import com.tinkerbug.tinkerrocket.session.focusIdShared
+import com.tinkerbug.tinkerrocket.session.preflightFrame
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -104,6 +114,8 @@ fun PreflightMasterScreen(
     profiles: RocketProfileStore,
     fleetScope: CoroutineScope,
     onBack: () -> Unit,
+    links: PreflightLinks = PreflightLinks.None,
+    syncer: ActiveRocketSyncer? = null,
 ) {
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
@@ -112,16 +124,16 @@ fun PreflightMasterScreen(
     val rocketList by profiles.rockets.collectAsState()
 
     // A rocket's checklist is an internal sub-screen (the SavedFlights →
-    // FlightChartScreen pattern) so this page stays one entry point.  No
-    // board is connected on the front page: the list opens with no link.
+    // FlightChartScreen pattern) so this page stays one entry point.  It
+    // reads the rocket's link when one is connected, like every way in.
     var openRocket by remember { mutableStateOf<UUID?>(null) }
     openRocket?.let { id ->
         PreflightChecklistScreen(
             rocketId = id,
-            session = null,
+            links = links,
             preflight = preflight,
             profiles = profiles,
-            syncer = null,
+            syncer = syncer,
             fleetScope = fleetScope,
             onBack = { openRocket = null },
         )
@@ -271,16 +283,16 @@ fun PreflightMasterScreen(
 // ── A rocket's checklist: tick it through, or Edit it ───────────────────
 
 /**
- * [rocketId]'s checklist.  [session] is the link whose readings verify the
- * auto steps; they count only while that board is flying this rocket (the
- * active settings set is in it).  Otherwise, and with no session, the list
- * shows what the run already holds and the manual steps still tick: the
- * prep-table steps are done before the rocket is ever powered.
+ * [rocketId]'s checklist.  The auto steps read the one connected link that
+ * speaks for this rocket ([rememberLinkFlying]), whichever screen it was
+ * opened from.  With none, the list shows what the run already holds and the
+ * manual steps still tick: the prep-table steps are done before the rocket
+ * is ever powered.
  */
 @Composable
 fun PreflightChecklistScreen(
     rocketId: UUID,
-    session: DeviceSession?,
+    links: PreflightLinks,
     preflight: PreflightStore,
     profiles: RocketProfileStore,
     syncer: ActiveRocketSyncer?,
@@ -289,18 +301,10 @@ fun PreflightChecklistScreen(
 ) {
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
-    val profileList by profiles.profiles.collectAsState()
     val rocketList by profiles.rockets.collectAsState()
-    val activeId by profiles.activeId.collectAsState()
-    // The board's settings in THIS rocket; another rocket's would judge the
-    // pyro and camera steps by the wrong channels.
-    val profile = profileList.firstOrNull { it.id == activeId }
-        ?.takeIf { it.rocketId == rocketId }
-    val ctx = if (session != null && profile != null) {
-        preflightContext(session, syncer, profile)
-    } else {
-        PreflightAutoContext()
-    }
+    val ctx = preflightReading(rocketId, profiles, links, syncer)
+    // A context that is connected came through a link: nothing is paused.
+    val pause = rememberChecklistPause(rocketId, profiles, links).takeIf { !ctx.isConnected }
     val name = rocketList.firstOrNull { it.id == rocketId }?.name ?: "Rocket"
     val config = configs[rocketId]
     // Exactly what the run walks, so the order edited here is the order
@@ -372,7 +376,9 @@ fun PreflightChecklistScreen(
                 items = items,
                 config = config,
                 ctx = ctx,
-                profile = profile,
+                // The board's settings in THIS rocket, when its link is up.
+                profile = ctx.profile,
+                pause = pause,
                 onToggle = { item, checked ->
                     fleetScope.launch { preflight.setChecked(item.id, checked, rocketId) }
                 },
@@ -448,28 +454,32 @@ fun PreflightChecklistScreen(
 }
 
 /**
- * The active rocket's checklist, as the dashboard's "preflight" tool.
- * [session] is the board the dashboard is showing.
+ * The checklist of the rocket [session] speaks for, as the dashboard's
+ * "preflight" tool: the section's own rocket, never "the active rocket".
+ *
+ * The rocket is fixed once the screen has one: a base station that moves on
+ * to another rocket must not turn the list under the operator's thumb into
+ * that rocket's.
  */
 @Composable
 fun PreflightActiveChecklistScreen(
     session: DeviceSession,
+    links: PreflightLinks,
     preflight: PreflightStore,
     profiles: RocketProfileStore,
     syncer: ActiveRocketSyncer?,
     fleetScope: CoroutineScope,
     onBack: () -> Unit,
 ) {
-    val profileList by profiles.profiles.collectAsState()
-    val activeId by profiles.activeId.collectAsState()
-    val rocketId = profileList.firstOrNull { it.id == activeId }?.rocketId
+    val now = rememberFlownRocket(session, profiles, links)?.rocketId
+    var opened by remember { mutableStateOf<UUID?>(null) }
+    val rocketId = opened ?: now
     if (rocketId != null) {
-        // A different rocket made active is a different screen: its editor
-        // and open dialogs must not carry over.
+        SideEffect { opened = rocketId }
         key(rocketId) {
             PreflightChecklistScreen(
                 rocketId = rocketId,
-                session = session,
+                links = links,
                 preflight = preflight,
                 profiles = profiles,
                 syncer = syncer,
@@ -490,7 +500,8 @@ fun PreflightActiveChecklistScreen(
             Text("Preflight", style = MaterialTheme.typography.titleMedium)
         }
         Text(
-            "No active rocket. Connect a board that's in a rocket to run its checklist.",
+            "No rocket here yet. Connect a board that is in a rocket, or follow one through " +
+                "the base station, to run its checklist.",
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(top = 16.dp),
         )
@@ -505,6 +516,8 @@ private fun PreflightRunBody(
     config: PreflightRocketConfig?,
     ctx: PreflightAutoContext,
     profile: RocketProfile?,
+    /** Why the auto steps are not being read through a connected base station. */
+    pause: String?,
     onToggle: (PreflightItem, Boolean) -> Unit,
     onAddSteps: () -> Unit,
 ) {
@@ -558,6 +571,14 @@ private fun PreflightRunBody(
                     runLine,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            // A frozen run reads its record alone: nothing is paused.
+            if (pause != null && config?.launchedAtMs == null && items.any { it.kind.isAuto }) {
+                Text(
+                    pause,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tr.statusWarn,
                 )
             }
             // #878: one quiet line, never a block — see
@@ -791,10 +812,17 @@ private fun PreflightEditBody(
 
 /**
  * One quiet line below the rocket state banner: checklist progress for the
- * active rocket, tap to open its checklist.  Deliberately compact — it
- * must not add dashboard clutter, and it never recolors the state banner
- * (design decision 2026-08-22: sensor health owns that).  Renders nothing
- * when the active rocket has no checklist.
+ * rocket this section's link speaks for, tap to open its checklist.
+ * Deliberately compact — it must not add dashboard clutter, and it never
+ * recolors the state banner (design decision 2026-08-22: sensor health owns
+ * that).
+ *
+ * The rocket is the link's own ([flownRocket]), never "the active rocket":
+ * that is the last board settings were bound to, and under another rocket's
+ * board, a board in no rocket, a base station following someone else or the
+ * Virtual Rocket this line used to tick and un-tick the active rocket's list
+ * with their telemetry.  Renders nothing when the link speaks for no rocket,
+ * or its rocket has no checklist.
  *
  * It is on screen whenever a rocket's dashboard is, so it is also what keeps
  * the run's record of the auto steps up to date at the pad.
@@ -802,6 +830,7 @@ private fun PreflightEditBody(
 @Composable
 fun PreflightAdvisoryLine(
     session: DeviceSession,
+    links: PreflightLinks,
     preflight: PreflightStore,
     profiles: RocketProfileStore,
     syncer: ActiveRocketSyncer?,
@@ -810,18 +839,16 @@ fun PreflightAdvisoryLine(
 ) {
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
-    val profileList by profiles.profiles.collectAsState()
-    val activeId by profiles.activeId.collectAsState()
-    val profile = profileList.firstOrNull { it.id == activeId } ?: return
-    // Keyed by the active rocket (docs/plans/rockets-and-devices.md).
-    val rocketId = profile.rocketId ?: return
+    val rocketId = rememberFlownRocket(session, profiles, links)?.rocketId ?: return
 
     val config = configs[rocketId]
     val items = PreflightChecklist.effectiveItems(master, config)
     // Headings alone are no checklist.
     if (items.none { !it.kind.isHeading }) return
 
-    val ctx = preflightContext(session, syncer, profile)
+    // The same reading the checklist screen shows, through the same link:
+    // two sections for one rocket agree, and write the same thing.
+    val ctx = preflightReading(rocketId, profiles, links, syncer)
     PreflightRunRecorder(
         PreflightChecklist.observe(items, config, ctx), rocketId, preflight, fleetScope,
     )
@@ -853,27 +880,177 @@ fun PreflightAdvisoryLine(
 
 // ── Pieces ──────────────────────────────────────────────────────────────
 
-/** The auto evaluation's view of the world, from live session state. */
+/**
+ * Where the checklist screens look for a rocket's link: every session the app
+ * holds, My Devices (which names the board a base station is following), and
+ * whether these are the Virtual Rocket's, which speaks for no rocket.
+ */
+class PreflightLinks(
+    val sessions: List<DeviceSession>,
+    val knownDevices: KnownDeviceStore?,
+    val virtual: Boolean = false,
+) {
+    companion object {
+        /** No link at all: the checklist shows what its run holds. */
+        val None = PreflightLinks(emptyList(), null)
+    }
+}
+
+/** [fleet]'s sessions as the checklist screens take them; [virtual] for the demo fleet. */
+@Composable
+fun rememberPreflightLinks(fleet: FleetManager<DeviceSession>, virtual: Boolean = false): PreflightLinks {
+    val devices by fleet.devices.collectAsState()
+    return remember(fleet, devices, virtual) {
+        PreflightLinks(devices.values.map { it.session }, fleet.knownDevices, virtual)
+    }
+}
+
+/**
+ * The rocket [session] speaks for as it stands now ([flownRocket]), re-read
+ * as its identity, the rocket it follows, the board map or My Devices change.
+ */
+@Composable
+private fun rememberFlownRocket(
+    session: DeviceSession,
+    profiles: RocketProfileStore,
+    links: PreflightLinks,
+): FlownRocket? {
+    val identity by session.identity.collectAsState()
+    val focus by session.focusRocketId.collectAsState()
+    val remotes by session.remoteRockets.collectAsState()
+    // Collected only to re-read when they change.
+    val boardMap by profiles.rocketOfBoardMap.collectAsState()
+    val sets by profiles.profiles.collectAsState()
+    val rockets by profiles.rockets.collectAsState()
+    val registry = links.knownDevices?.devices?.collectAsState()?.value
+    // Re-asked with every relayed frame (`remotes` changes with each).
+    val shared = focusIdShared(session, focus)
+    return remember(links.virtual, identity, focus, remotes, boardMap, sets, rockets, registry, shared) {
+        flownRocket(identity, focus, remotes, profiles, links.knownDevices, shared, links.virtual)
+    }
+}
+
+/**
+ * The one connected link that speaks for [rocketId], with the rocket as that
+ * link names it, or null: its own board before a base station following it
+ * (settings and pyro arming never ride LoRa), and the first of several.
+ * Every screen reads and records through this one, so two links to one
+ * rocket cannot write its run against each other.
+ */
+@Composable
+private fun rememberLinkFlying(
+    rocketId: UUID,
+    profiles: RocketProfileStore,
+    links: PreflightLinks,
+): Pair<DeviceSession, FlownRocket>? {
+    val speaking = ArrayList<Pair<DeviceSession, FlownRocket>>()
+    for (session in links.sessions) {
+        key(session) {
+            val connected by session.isConnected.collectAsState()
+            val flown = rememberFlownRocket(session, profiles, links)
+            if (connected && flown != null && flown.rocketId == rocketId) speaking += session to flown
+        }
+    }
+    return speaking.firstOrNull { !it.first.isBaseStation } ?: speaking.firstOrNull()
+}
+
+/**
+ * Why a connected base station that hears [rocketId]'s number is not read
+ * for its auto steps ([checklistPause]), or null.  For the screen to say
+ * when no link speaks for the rocket.
+ */
+@Composable
+private fun rememberChecklistPause(
+    rocketId: UUID,
+    profiles: RocketProfileStore,
+    links: PreflightLinks,
+): String? {
+    var pause: String? = null
+    for (session in links.sessions) {
+        key(session) {
+            val connected by session.isConnected.collectAsState()
+            val identity by session.identity.collectAsState()
+            val focus by session.focusRocketId.collectAsState()
+            val remotes by session.remoteRockets.collectAsState()
+            // Collected only to re-read when they change.
+            val boardMap by profiles.rocketOfBoardMap.collectAsState()
+            val registry = links.knownDevices?.devices?.collectAsState()?.value
+            val shared = focusIdShared(session, focus)
+            val why = remember(
+                rocketId, links.virtual, identity, focus, remotes, boardMap, registry, shared,
+            ) {
+                checklistPause(
+                    rocketId, identity, focus, remotes, profiles, links.knownDevices,
+                    shared, links.virtual,
+                )
+            }
+            if (connected && pause == null) pause = why
+        }
+    }
+    return pause
+}
+
+/**
+ * What [rocketId]'s auto steps can see now: through the rocket's link, or
+ * nothing at all with no link.  An empty context records nothing.
+ */
+@Composable
+private fun preflightReading(
+    rocketId: UUID,
+    profiles: RocketProfileStore,
+    links: PreflightLinks,
+    syncer: ActiveRocketSyncer?,
+): PreflightAutoContext {
+    val link = rememberLinkFlying(rocketId, profiles, links) ?: return PreflightAutoContext()
+    return key(link.first) { preflightContext(link.first, syncer, link.second, links.knownDevices) }
+}
+
+/** The auto evaluation's view of [flown] through [session], the link that speaks for it. */
 @Composable
 private fun preflightContext(
     session: DeviceSession,
     syncer: ActiveRocketSyncer?,
-    profile: RocketProfile,
+    flown: FlownRocket,
+    knownDevices: KnownDeviceStore?,
 ): PreflightAutoContext {
     val telemetry by session.telemetry.collectAsState()
     val connected by session.isConnected.collectAsState()
     val hasTelemetry by session.hasReceivedTelemetry.collectAsState()
+    val focus by session.focusRocketId.collectAsState()
+    val status by session.effectiveDataStatus.collectAsState()
+    val age by session.telemetryAgeMs.collectAsState()
+    val bound = syncer?.boundSettingsId?.collectAsState()?.value
     val syncState = syncer?.syncState?.collectAsState()?.value
         ?: ActiveRocketSyncer.SyncState.Idle
-    val features = rememberFeatures(session)
     val rocketConfig by session.rocketConfig.collectAsState()
     val direct = !session.isBaseStation
+    // What the rocket's board has (a camera port, fins).  On its own link
+    // the board says; through a base station it is the followed board's
+    // family as it last reported over Bluetooth (My Devices), never the base
+    // station's own, which names no rocket board.  Unknown reads as a board
+    // that has everything, as it does on a direct link.
+    val features = if (direct) {
+        rememberFeatures(session)
+    } else {
+        val registry = knownDevices?.devices?.collectAsState()?.value
+        val rec = registry?.firstOrNull { it.unitID == flown.unitId }
+        AppFeatures(
+            currentEdition,
+            BoardFamily.of(rec?.fcBoard, rec?.ocBoard, rec?.fcFirmware, rec?.ocFirmware),
+        )
+    }
+    // Only a frame that is this rocket's, and current (preflightFrame).
+    val (frame, heard) = preflightFrame(telemetry, hasTelemetry, !direct, focus, status, age)
+    val profile = flown.settings
+    // The syncer follows one board, with the settings it bound for it.  Its
+    // state is this rocket's only when those are this board's settings here.
+    val syncerIsHere = direct && profile != null && bound == profile.id
     return PreflightAutoContext(
         isConnected = connected,
-        hasTelemetry = hasTelemetry,
-        isRelay = session.isBaseStation,
-        telemetry = telemetry,
-        syncState = syncState,
+        hasTelemetry = heard,
+        isRelay = !direct,
+        telemetry = frame,
+        syncState = if (syncerIsHere) syncState else ActiveRocketSyncer.SyncState.Idle,
         profile = profile,
         // Guidance and the camera only where the board has them (AppEdition.kt).
         guidance = if (features.finControl) {

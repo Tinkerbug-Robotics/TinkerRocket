@@ -741,6 +741,14 @@ class BLEFleet: NSObject, ObservableObject {
     /// flips to a hint instead of stacking duplicates).
     var virtualRocketActive: Bool { virtualDriver != nil }
 
+    /// Whether `device` is the virtual base station.  Its scripted flights
+    /// look like any relayed rocket's (no sim flag), and its network and
+    /// rocket numbers can match a real board's, so what it shows must never
+    /// be kept as a real rocket's record (the pre-flight checklist asks).
+    func isVirtualRocket(_ device: BLEDevice) -> Bool {
+        device === virtualDriver?.device
+    }
+
     /// Add the virtual base station + its scripted rocket to the fleet.
     /// Idempotent; runs entirely without CoreBluetooth (works in the
     /// Simulator, on the couch, in a talk).

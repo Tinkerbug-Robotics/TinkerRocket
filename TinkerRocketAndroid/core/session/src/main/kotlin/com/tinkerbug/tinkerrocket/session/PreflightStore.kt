@@ -64,7 +64,8 @@ public class PreflightStore(
         val key = id.toString().uppercase()
         for ((rocketId, c) in _configs.value) {
             val named = c.assignedIds?.contains(id) == true ||
-                key in c.checked || key in c.verified || key in c.lapsed
+                key in c.checked || key in c.verified || key in c.lapsed ||
+                key in c.notApplicable
             if (!named) continue
             mutateConfig(rocketId) { cur ->
                 cur.copy(assignedIds = cur.assignedIds?.filterNot { it == id })
@@ -160,6 +161,7 @@ public class PreflightStore(
                 checked = c.checked.filterKeys { it in kept },
                 verified = c.verified.filterKeys { it in kept },
                 lapsed = c.lapsed.filterKeys { it in kept },
+                notApplicable = c.notApplicable.filterKeys { it in kept },
             )
         }
     }
@@ -234,9 +236,11 @@ public class PreflightStore(
     /**
      * Write what one look at the live rocket added to a rocket's run
      * ([PreflightChecklist.observe]).  A step seen good is held from now; one
-     * the rocket reports bad keeps the time it had been good; liftoff is
-     * stamped once.  An empty observation writes nothing, so calling this on
-     * every telemetry frame costs a file write only when something changed.
+     * the rocket reports bad keeps the time it had been good; one that does
+     * not apply is kept with its reason; liftoff is stamped once.  A step is
+     * left in one of the three at most.  An empty observation writes nothing,
+     * so calling this on every telemetry frame costs a file write only when
+     * something changed.
      */
     public fun record(seen: PreflightObservation, profileId: UUID) {
         if (seen.isEmpty) return
@@ -244,20 +248,33 @@ public class PreflightStore(
         mutateConfig(profileId) { c ->
             var verified = c.verified
             var lapsed = c.lapsed
+            var notApplicable = c.notApplicable
             for (id in seen.verified) {
                 val key = id.toString().uppercase()
                 verified = verified + (key to now)
                 lapsed = lapsed - key
+                notApplicable = notApplicable - key
             }
             for (id in seen.lapsed) {
                 val key = id.toString().uppercase()
                 val was = verified[key] ?: continue
                 verified = verified - key
                 lapsed = lapsed + (key to was)
+                notApplicable = notApplicable - key
+            }
+            for ((id, why) in seen.notApplicable) {
+                val key = id.toString().uppercase()
+                if (key in verified) continue
+                notApplicable = notApplicable + (key to why)
+                lapsed = lapsed - key
+            }
+            for (id in seen.applicable) {
+                notApplicable = notApplicable - id.toString().uppercase()
             }
             c.copy(
                 verified = verified,
                 lapsed = lapsed,
+                notApplicable = notApplicable,
                 launchedAtMs = c.launchedAtMs ?: if (seen.launched) now else null,
             )
         }
@@ -273,6 +290,7 @@ public class PreflightStore(
                 checked = emptyMap(),
                 verified = emptyMap(),
                 lapsed = emptyMap(),
+                notApplicable = emptyMap(),
                 launchedAtMs = null,
             )
         }

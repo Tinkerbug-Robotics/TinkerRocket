@@ -18,43 +18,32 @@
 
 import SwiftUI
 
-// MARK: - Live context
-
-extension PreflightAutoContext {
-    /// What the auto steps can see through `device` while it flies `profile`.
-    static func live(device: BLEDevice, syncer: ActiveRocketSyncer,
-                     profile: RocketProfile?) -> PreflightAutoContext {
-        PreflightAutoContext(isConnected: device.isConnected,
-                             hasTelemetry: device.hasReceivedTelemetry,
-                             isRelay: device.isBaseStation,
-                             telemetry: device.telemetry,
-                             syncState: syncer.syncState,
-                             profile: profile,
-                             guidance: device.features.finControl
-                                 ? GuidanceStateCheck.evaluate(
-                                     profile: profile, config: device.rocketConfig,
-                                     isConnected: device.isConnected,
-                                     isBaseStation: device.isBaseStation)
-                                 : .notApplicable,
-                             cameraAvailable: device.features.camera,
-                             rocketConfigRead: !device.isBaseStation && device.rocketConfig != nil,
-                             loraRegion: device.isBaseStation ? nil : device.rocketConfig?.loraRegion)
-    }
-}
+// MARK: - Recording
 
 /// Writes what the live rocket shows into the rocket's run, as it changes:
 /// auto steps seen good, ones the rocket reports bad on the pad, liftoff.
 /// Every view that evaluates a checklist against a live link carries it, so
-/// the record keeps up whichever of them is on screen.
+/// the record keeps up whichever of them is on screen.  What a link shows,
+/// and for which rocket, is `PreflightReading.now` (Models/PreflightLink.swift).
 private struct PreflightRunRecorder: ViewModifier {
     let rocketId: UUID
     let seen: PreflightObservation
     @EnvironmentObject var preflight: PreflightStore
 
+    /// What to write and where, watched as one value.  Watching the reading
+    /// alone, a change of rocket that left it equal wrote nothing, and one
+    /// that changed it wrote the new rocket's reading into the old rocket's
+    /// run: the closure still held the rocket it was built with.
+    private struct Entry: Equatable {
+        let rocketId: UUID
+        let seen: PreflightObservation
+    }
+
     func body(content: Content) -> some View {
+        let entry = Entry(rocketId: rocketId, seen: seen)
         content
-            .onAppear { preflight.record(seen, for: rocketId) }
-            .onChange(of: seen) { preflight.record($0, for: rocketId) }
+            .onAppear { preflight.record(entry.seen, for: entry.rocketId) }
+            .onChange(of: entry) { preflight.record($0.seen, for: $0.rocketId) }
     }
 }
 
@@ -89,88 +78,49 @@ enum PreflightClock {
 
 // MARK: - Entry points
 
-/// A rocket's checklist.  `device` is the link whose readings verify the auto
-/// steps (the dashboard passes the one its sheet was opened from); without
-/// one, the screen uses the dashboard's device when this rocket is the active
-/// one, and otherwise shows the list with nothing connected.
+/// A rocket's checklist.  The auto steps read the one connected link that
+/// speaks for this rocket (`BLEFleet.link(flying:in:)`), whichever screen it
+/// was opened from; with none, the list shows what the run holds.
 struct PreflightChecklistView: View {
     let rocketId: UUID
-    var device: BLEDevice? = nil
 
     @EnvironmentObject var fleet: BLEFleet
     @EnvironmentObject var profileStore: RocketProfileStore
+    @EnvironmentObject var preflight: PreflightStore
+    @EnvironmentObject var syncer: ActiveRocketSyncer
 
     var body: some View {
-        if let link = device ?? activeLink {
-            PreflightChecklistLive(rocketId: rocketId, device: fleet.liveDevice(for: link))
-        } else {
-            PreflightChecklistBody(rocketId: rocketId, ctx: PreflightAutoContext(),
-                                   profile: nil, seen: PreflightObservation())
-        }
-    }
-
-    private var activeLink: BLEDevice? {
-        guard profileStore.activeProfile?.checklistKey == rocketId else { return nil }
-        return fleet.activeDevice
+        // One view whether or not a link is up.  As two (a live screen and a
+        // not-connected one), a link coming or going swapped them, and Edit
+        // mode, the step being edited and an open confirmation went with the
+        // one that left.  The fleet republishes for every connected device,
+        // so this is re-read as telemetry arrives.
+        let reading = PreflightReading.now(rocketId: rocketId, fleet: fleet,
+                                           profileStore: profileStore,
+                                           preflight: preflight, syncer: syncer)
+        PreflightChecklistBody(rocketId: rocketId, ctx: reading.ctx,
+                               profile: reading.profile, seen: reading.seen,
+                               pause: reading.pause)
     }
 }
 
-/// The active rocket's checklist as the dashboard's sheet.
+/// A rocket's checklist as the dashboard's sheet.  The rocket is fixed when
+/// the sheet opens: a base station that moves on to another rocket must not
+/// turn the list under the operator's thumb into that rocket's.
 struct PreflightChecklistSheet: View {
-    let device: BLEDevice
+    let rocketId: UUID
 
-    @EnvironmentObject var profileStore: RocketProfileStore
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationView {
-            Group {
-                if let profile = profileStore.activeProfile {
-                    PreflightChecklistView(rocketId: profile.checklistKey, device: device)
-                } else {
-                    VStack(spacing: 12) {
-                        Image(systemName: "checklist")
-                            .font(.largeTitle)
-                            .foregroundColor(.secondary)
-                        Text("No active rocket")
-                            .font(.headline)
-                        Text("Pick one with the dashboard's rocket icon to run its checklist.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
+            PreflightChecklistView(rocketId: rocketId)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { dismiss() }
                     }
-                    .padding()
-                    .navigationTitle("Preflight")
-                    .navigationBarTitleDisplayMode(.inline)
                 }
-            }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                }
-            }
         }
-    }
-}
-
-/// The checklist against a live link: re-evaluates as telemetry arrives.
-private struct PreflightChecklistLive: View {
-    let rocketId: UUID
-    @ObservedObject var device: BLEDevice
-
-    @EnvironmentObject var preflight: PreflightStore
-    @EnvironmentObject var profileStore: RocketProfileStore
-    @EnvironmentObject var syncer: ActiveRocketSyncer
-
-    var body: some View {
-        // The board's settings in THIS rocket; another rocket's would judge
-        // the pyro and camera steps by the wrong channels.
-        let profile = profileStore.activeProfile.flatMap { $0.checklistKey == rocketId ? $0 : nil }
-        let ctx = PreflightAutoContext.live(device: device, syncer: syncer, profile: profile)
-        let seen = PreflightChecklist.observe(items: preflight.effectiveItems(for: rocketId),
-                                              config: preflight.config(for: rocketId),
-                                              ctx: ctx)
-        PreflightChecklistBody(rocketId: rocketId, ctx: ctx, profile: profile, seen: seen)
     }
 }
 
@@ -182,6 +132,8 @@ private struct PreflightChecklistBody: View {
     /// The board settings flying in this rocket now, when its link is live.
     let profile: RocketProfile?
     let seen: PreflightObservation
+    /// Why the auto steps are not being read through a connected base station.
+    let pause: String?
 
     @EnvironmentObject var preflight: PreflightStore
     @EnvironmentObject var profileStore: RocketProfileStore
@@ -291,6 +243,13 @@ private struct PreflightChecklistBody: View {
                     Text(line)
                         .font(.caption)
                         .foregroundColor(.secondary)
+                }
+                // A frozen run reads its record alone: nothing is paused.
+                if let pause, config?.launchedAt == nil,
+                   items.contains(where: { $0.kind.isAuto }) {
+                    Text(pause)
+                        .font(.caption)
+                        .foregroundColor(.orange)
                 }
                 // #878: one quiet line, never a block — see
                 // PreflightChecklist.deploymentRedundancyAdvisory.
@@ -599,28 +558,42 @@ private struct PreflightChecklistBody: View {
 // MARK: - Dashboard advisory
 
 /// One quiet line below the rocket state banner: checklist progress for
-/// the active rocket, tap to open its checklist.  Deliberately compact —
-/// it must not add dashboard clutter, and it never recolors the state
-/// banner (design decision 2026-08-22: sensor-health owns that).
-/// Renders nothing when the active rocket has no checklist.
+/// the rocket this section's link speaks for, tap to open its checklist.
+/// Deliberately compact — it must not add dashboard clutter, and it never
+/// recolors the state banner (design decision 2026-08-22: sensor-health
+/// owns that).
+///
+/// The rocket is the link's own (`RocketProfileStore.flownRocket(by:in:)`),
+/// never "the active rocket": that is the last board settings were bound to,
+/// and under another rocket's board, a board in no rocket, a base station
+/// following someone else or the Virtual Rocket this row used to tick and
+/// un-tick the active rocket's list with their telemetry.  Renders nothing
+/// when the link speaks for no rocket, or its rocket has no checklist.
 ///
 /// It is on screen whenever a rocket's dashboard is, so it is also what
 /// keeps the run's record of the auto steps up to date at the pad.
 struct PreflightAdvisoryRow: View {
     @ObservedObject var device: BLEDevice
+    @EnvironmentObject var fleet: BLEFleet
     @EnvironmentObject var preflight: PreflightStore
     @EnvironmentObject var profileStore: RocketProfileStore
     @EnvironmentObject var syncer: ActiveRocketSyncer
-    let onTap: () -> Void
+    /// Opens the checklist of the rocket this row is showing.
+    let onTap: (UUID) -> Void
 
     var body: some View {
-        if let profile = profileStore.activeProfile {
-            let items = preflight.effectiveItems(for: profile.checklistKey)
+        if let rocketId = profileStore.flownRocket(by: device, in: fleet)?.rocketId {
+            let items = preflight.effectiveItems(for: rocketId)
             if items.contains(where: { !$0.kind.isHeading }) {
-                let ctx = PreflightAutoContext.live(device: device, syncer: syncer, profile: profile)
-                let config = preflight.config(for: profile.checklistKey)
-                let progress = PreflightChecklist.progress(items: items, config: config, ctx: ctx)
-                Button(action: onTap) {
+                // The same reading the checklist screen shows, through the
+                // same link: two sections for one rocket agree, and write
+                // the same thing.
+                let reading = PreflightReading.now(rocketId: rocketId, fleet: fleet,
+                                                   profileStore: profileStore,
+                                                   preflight: preflight, syncer: syncer)
+                let progress = PreflightChecklist.progress(
+                    items: items, config: preflight.config(for: rocketId), ctx: reading.ctx)
+                Button(action: { onTap(rocketId) }) {
                     HStack(spacing: 6) {
                         Image(systemName: progress.isComplete
                               ? "checkmark.circle.fill" : "checklist")
@@ -637,9 +610,7 @@ struct PreflightAdvisoryRow: View {
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.plain)
-                .recordingPreflight(
-                    PreflightChecklist.observe(items: items, config: config, ctx: ctx),
-                    for: profile.checklistKey)
+                .recordingPreflight(reading.seen, for: rocketId)
             }
         }
     }

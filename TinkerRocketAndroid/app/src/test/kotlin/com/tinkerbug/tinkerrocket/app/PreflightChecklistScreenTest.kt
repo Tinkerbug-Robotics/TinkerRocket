@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
+import com.tinkerbug.tinkerrocket.session.PreflightChecklist
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
 import com.tinkerbug.tinkerrocket.session.PreflightObservation
@@ -31,7 +32,7 @@ import java.nio.file.Files
  * A rocket's checklist is one screen (docs/plans/rockets-and-devices.md, "One
  * screen per rocket"): built, ordered and ticked in the same place, with no
  * board connected. These drive it the way it is used at the prep table, where
- * there is no link: `session = null`.
+ * there is no link: `PreflightLinks.None`.
  */
 @RunWith(AndroidJUnit4::class)
 class PreflightChecklistScreenTest {
@@ -54,12 +55,14 @@ class PreflightChecklistScreenTest {
     private val atlas = profiles.addRocket("Atlas")
     private val borealis = profiles.addRocket("Borealis")
     private var backs = 0
+    /** No link: the prep table. */
+    private val links = PreflightLinks.None
 
     private fun show() {
         compose.setContent {
             PreflightChecklistScreen(
                 rocketId = atlas.id,
-                session = null,
+                links = links,
                 preflight = preflight,
                 profiles = profiles,
                 syncer = null,
@@ -154,6 +157,56 @@ class PreflightChecklistScreenTest {
         compose.onNodeWithContentDescription("Not verified").assertIsDisplayed()
         compose.onNodeWithText("Not connected").assertIsDisplayed()
         compose.onNodeWithText("1 of 2 steps done").assertIsDisplayed()
+    }
+
+    /**
+     * A step the rocket reported bad, read later with no link.  "Not
+     * connected" is not what was wrong with it, so the row does not say so.
+     */
+    @Test
+    fun aStepThatCameOff_saysNotGoodWhenLastSeenWithNoLink() {
+        val log = preflight.addStep(PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE), atlas.id)
+        preflight.record(PreflightObservation(verified = listOf(log.id)), atlas.id)
+        preflight.record(PreflightObservation(lapsed = listOf(log.id)), atlas.id)
+        show()
+
+        compose.onNodeWithContentDescription("No longer good").assertIsDisplayed()
+        compose.onNodeWithText("${PreflightChecklist.NOT_GOOD_WHEN_LAST_SEEN}. Was good ", substring = true)
+            .assertIsDisplayed()
+        assertEquals(
+            0, compose.onAllNodesWithText("Not connected", substring = true).fetchSemanticsNodes().size,
+        )
+        compose.onNodeWithText("0 of 1 steps done").assertIsDisplayed()
+    }
+
+    /**
+     * A run that holds only a step recorded as not applying counts that step
+     * as done.  Reset is offered for it, and takes the record away.
+     */
+    @Test
+    fun aRunHoldingOnlyAStepThatDoesNotApply_canBeReset() {
+        val armed = preflight.addStep(PreflightItem.auto(PreflightItemKind.PYRO_ARMED), atlas.id)
+        show()
+        compose.onNodeWithText("0 of 1 steps done").assertIsDisplayed()
+        compose.onNodeWithText("Reset").assertIsNotEnabled()
+
+        // Seen at the pad: this rocket has no pyro channel enabled.
+        preflight.record(
+            PreflightObservation(notApplicable = mapOf(armed.id to "No pyro channels enabled")),
+            atlas.id,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Not applicable").assertIsDisplayed()
+        compose.onNodeWithText("No pyro channels enabled").assertIsDisplayed()
+        compose.onNodeWithText("All 1 steps complete").assertIsDisplayed()
+        compose.onNodeWithText("Reset").assertIsEnabled()
+
+        pick("Reset")
+        pick("Untick every step")
+        compose.onNodeWithContentDescription("Not verified").assertIsDisplayed()
+        compose.onNodeWithText("0 of 1 steps done").assertIsDisplayed()
+        compose.onNodeWithText("Reset").assertIsNotEnabled()
+        assertEquals(emptyMap<String, String>(), preflight.config(atlas.id)?.notApplicable)
     }
 
     @Test

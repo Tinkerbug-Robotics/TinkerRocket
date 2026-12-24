@@ -495,6 +495,8 @@ class MainActivity : ComponentActivity() {
                                     profiles = container.profileStore,
                                     fleetScope = container.fleetScope,
                                     onBack = { showPreflight = false },
+                                    links = rememberPreflightLinks(container.fleet),
+                                    syncer = container.syncer,
                                 )
                             } else if (showDriftPrediction) {
                                 // Where a rocket lands from the forecast
