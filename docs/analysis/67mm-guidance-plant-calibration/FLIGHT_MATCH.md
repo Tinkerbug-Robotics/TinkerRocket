@@ -26,7 +26,7 @@ parachute.
 | RMS difference from the flight, 0.3-4 s | Closed loop (median) | Open-loop replay |
 |---|---|---|
 | Tilt toward east / north | 1.3° / 3.3° | 1.1° / 2.8° |
-| Position east / north / up | 0.26 / 0.43 / 0.31 m | 0.24 / 0.37 / 0.14 m |
+| Position east / north / up | 0.26 / 0.42 / 0.31 m | 0.24 / 0.37 / 0.14 m |
 | Velocity east / north / up | 0.32 / 0.49 / 0.16 m/s | 0.31 / 0.33 / 0.09 m/s |
 
 ![Flight against the closed-loop simulation and the open-loop replay](dec6_flight_match.png)
@@ -63,10 +63,10 @@ Taking the fitted parts away one at a time (closed loop, default seed):
 |---|---|---|---|
 | Flight | 125.9 m | 2.31 m | |
 | As calibrated | 125.5 m | 2.03 m | 1.3° / 3.3° |
-| Damping at 1.0 × | 122.6 m | 2.56 m | 1.4° / 4.8° |
-| No thrust offset | 124.5 m | 2.95 m | 1.1° / 2.9° |
-| Parachute wind instead of the fitted wind | 125.2 m | 2.26 m | 2.2° / 4.4° |
-| All three, and Barrowman uncorrected | 120.8 m | 3.99 m | 3.5° / 5.2° |
+| Damping at 1.0 × | 122.6 m | 2.55 m | 1.4° / 4.8° |
+| No thrust offset | 124.5 m | 2.93 m | 1.1° / 2.9° |
+| Parachute wind instead of the fitted wind | 125.2 m | 2.28 m | 2.2° / 4.4° |
+| All three, and Barrowman uncorrected | 120.9 m | 4.02 m | 3.5° / 5.2° |
 
 The last row is what the simulator would have said with only drag and thrust
 taken from the flight: the right behaviour, 4 % low in apogee and 1.7 m more
@@ -87,9 +87,9 @@ the control force held at different values:
 | Control force | East wind needed at 20 / 40 / 62 m | Fit cost |
 |---|---|---|
 | **Measured under the parachute** | **7.1 / 7.7 / 7.4 m/s** | |
-| CFD, whole vehicle (used) | 7.2 / 7.5 / 7.3 m/s | 3207 |
-| Old tab-surface value, 0.46 × | 4.7 / 5.0 / 5.5 m/s | 3607 |
-| Left free: goes to 1.66 × | 10.2 / 10.3 / 9.1 m/s | 3083 |
+| CFD, whole vehicle (used) | 7.2 / 7.5 / 7.2 m/s | 3210 |
+| Old tab-surface value, 0.47 × | 4.7 / 5.0 / 5.5 m/s | 3608 |
+| Left free: goes to 1.68 × | 10.3 / 10.3 / 9.1 m/s | 3083 |
 
 The parachute wind was not given to these fits.
 
@@ -100,18 +100,20 @@ Full stack at 95 m/s and zero angle of attack, one tab at 0° and at +10°
 and 174 of 300 iterations) with the forces still moving, and the 0° run's
 turbulence field had diverged (omega above 1e32), so its forces were not
 usable.  The +10° run was resumed to 800 iterations; the 0° run was repeated
-from the start with limited diffusion schemes and its turbulence field stayed
-bounded.  The original case folders were not changed.
+from the start to 800 with limited diffusion schemes and its turbulence field
+stayed bounded.  The +10° run was then continued to 1100 with the same schemes.
+The original case folders were not changed.
 
-The numbers here average the last 200 iterations of each (0° at 400, +10° at
-800).  Over any window tried the control force is 0.98-1.00 N per degree.  The
-0° run is still going to 800, and the +10° run is being continued with the 0°
-run's schemes to check that the scheme change does not matter.
+The numbers here average the last 300 iterations of each, with matching schemes.
+The 0° forces are flat to 0.04 N over the last 400 iterations.  The +10° run
+keeps a slow oscillation of about ±0.5 N in side force, so the control force is
+an average: 0.97-0.99 N per degree over the last 100, 200 or 300 iterations,
+with either set of schemes for the +10° run.
 
 What the CFD does not cover: there are no angle-of-attack cases, so normal
 force, centre of pressure and damping are still Barrowman's.  Its drag is not
 used either.  It gives a zero-deflection axial coefficient of 0.60 where the
-coast accelerometer gives about 0.35, and 4.8e-4 per deg² for a deflected tab
+coast accelerometer gives about 0.35, and 5.0e-4 per deg² for a deflected tab
 where the flight gives 2.9e-4.
 
 ## What was wrong
@@ -236,13 +238,13 @@ the last metre or two, because the air temperature was not recorded: it gives
   only partly reproduced, and it is most of the north tilt error.  It starts at
   0.29 s, before steering does, so the controller did not cause it.  The likely
   cause is a gust near the ground: freeing the wind at 2 m gives about 6 m/s
-  from the north-east there and cuts the fit cost from 3207 to about 2500, while
+  from the north-east there and cuts the fit cost from 3210 to about 2500, while
   a kick at rail exit does much less.  It is not in the calibration, because
   nothing measured the wind at that height and it does not improve the
   closed-loop match (apogee falls 5 m low).  Reproduce with
   `fit_gtv_blue_20261206.py --free-ground-wind --dry-run`.
 - With that gust allowed, the flight no longer asks for more control force than
-  the CFD: 0.80 ± 0.04 × instead of 1.66 ×.
+  the CFD: 0.80 ± 0.04 × instead of 1.68 ×.
 - **Damping at 2.3 ×** has no independent support.  Inertia errors, unmodelled
   servo behaviour and the missing gust could all hide in it.
 - **The north wind** disagrees with the parachute drift: about 1 m/s toward the

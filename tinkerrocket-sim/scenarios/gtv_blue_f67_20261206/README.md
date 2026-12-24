@@ -70,7 +70,7 @@ Median and spread over eight sensor seeds.
 | RMS difference from the flight, 0.3-4 s | Closed loop (median) | Open-loop replay |
 |---|---|---|
 | Tilt toward east / north | 1.3° / 3.3° | 1.1° / 2.8° |
-| Position east / north / up | 0.26 / 0.43 / 0.31 m | 0.24 / 0.37 / 0.14 m |
+| Position east / north / up | 0.26 / 0.42 / 0.31 m | 0.24 / 0.37 / 0.14 m |
 | Velocity east / north / up | 0.32 / 0.49 / 0.16 m/s | 0.31 / 0.33 / 0.09 m/s |
 
 For scale, the same closed loop with the fins held neutral drifts 11.3 m from
@@ -124,7 +124,7 @@ horizontal velocity and position, and coast axial acceleration.
 | `control_scale`, `control_arm_scale` | 1.0, held | pitch/yaw control force and its arm, against the CFD |
 | `induced_drag_scale` | 0, held | drag from angle of attack |
 | `cna_scale` | 1.04 ± 0.02 | normal-force slope, against Barrowman |
-| `cp_shift_m` | 0.000 ± 0.002 | centre of pressure |
+| `cp_shift_m` | -0.001 ± 0.002 | centre of pressure |
 | `damp_scale` | 2.3 ± 0.1 | pitch/yaw aerodynamic damping, against Barrowman |
 | `cd_scale` | 0.445 ± 0.008 | axial drag, against the component build-up |
 | `tab_drag_per_deg2` | 2.9e-4 | axial coefficient added per tab per degree² |
@@ -137,7 +137,7 @@ other assumptions:
 
 ```bash
 python3 scripts/fit_gtv_blue_20261206.py --free control_scale --dry-run
-python3 scripts/fit_gtv_blue_20261206.py --fix control_scale=0.464 --dry-run   # old tab-surface value
+python3 scripts/fit_gtv_blue_20261206.py --fix control_scale=0.466 --dry-run   # old tab-surface value
 python3 scripts/fit_gtv_blue_20261206.py --airframe profile --dry-run
 python3 scripts/fit_gtv_blue_20261206.py --use-parachute-drift --dry-run       # wind as a fit channel
 python3 scripts/fit_gtv_blue_20261206.py --free-ground-wind --dry-run          # gust at rail exit
@@ -169,7 +169,8 @@ To rebuild them, and to refit:
 python3 scripts/build_gtv_blue_20261206_inputs.py /path/to/flight_20261206_180657__9e28ab5c.bin
 python3 scripts/build_gtv_blue_asflown_airframe.py
 python3 scripts/build_gtv_blue_cfd_summary.py --cases-dir /path/to/cases_resume \
-    --case-0deg V95_full_0deg_fresh --update-profile
+    --case-0deg V95_full_0deg_fresh --case-10deg V95_full_10deg_limited \
+    --window 300 --update-profile
 python3 scripts/fit_gtv_blue_20261206.py          # --dry-run prints without writing
 ```
 

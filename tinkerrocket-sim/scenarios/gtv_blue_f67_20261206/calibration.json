@@ -2,14 +2,14 @@
   "airframe": "asflown",
   "control_scale": 1.0,
   "control_arm_scale": 1.0,
-  "cna_scale": 1.0363777972243537,
-  "cp_shift_m": -0.00024931159903404486,
-  "damp_scale": 2.336613323826882,
-  "cd_scale": 0.4453833318631047,
+  "cna_scale": 1.03855475348735,
+  "cp_shift_m": -0.0008676388001879691,
+  "damp_scale": 2.325159706328127,
+  "cd_scale": 0.44540498486649105,
   "induced_drag_scale": 0.0,
-  "tab_drag_per_deg2": 0.00029212035769419733,
-  "thrust_offset_y_mm": 1.687734052905377,
-  "thrust_offset_z_mm": 2.910086363492696,
+  "tab_drag_per_deg2": 0.00029224596710666185,
+  "thrust_offset_y_mm": 1.6568468302981423,
+  "thrust_offset_z_mm": 2.8936576433742798,
   "wind_alt_m": [
     2.0,
     10.0,
@@ -19,54 +19,54 @@
     125.0
   ],
   "wind_east_mps": [
-    -4.906932784687752,
-    -6.815184423177434,
-    -7.672159337638247,
-    -7.168392648010383,
-    -8.404629332397343,
-    -8.356462377775824
+    -4.888821501903919,
+    -6.790029863755444,
+    -7.64291557463493,
+    -7.150036279855785,
+    -8.401586533749873,
+    -8.360929978596415
   ],
   "wind_north_mps": [
-    0.7608898763935823,
-    1.0567914949910866,
-    -0.5743706351825558,
-    -1.28090982307702,
-    -1.5405029201746774,
-    0.040501571465586
+    0.7660296090658425,
+    1.063930012591448,
+    -0.5784775535672066,
+    -1.2875589934323133,
+    -1.5402222485705268,
+    0.04301231657580406
   ],
   "source": "scripts/fit_gtv_blue_20261206.py (open-loop output-error fit to the flight log)",
   "fit_window_s": [
     0.3,
     4.0
   ],
-  "fit_cost": 3207.2,
+  "fit_cost": 3209.5,
   "open_loop_rms": {
-    "tilt_e_deg_rms": 1.0658,
-    "tilt_n_deg_rms": 2.7911,
-    "e_m_rms": 0.2445,
-    "n_m_rms": 0.3683,
-    "u_m_rms": 0.1389,
-    "e_vel_rms": 0.3146,
-    "n_vel_rms": 0.3339,
-    "u_vel_rms": 0.0869
+    "tilt_e_deg_rms": 1.0671,
+    "tilt_n_deg_rms": 2.7917,
+    "e_m_rms": 0.2447,
+    "n_m_rms": 0.3681,
+    "u_m_rms": 0.1379,
+    "e_vel_rms": 0.3147,
+    "n_vel_rms": 0.3341,
+    "u_vel_rms": 0.0864
   },
   "one_sigma": {
-    "cna_scale": 0.0204,
+    "cna_scale": 0.0205,
     "cp_shift_m": 0.0015,
-    "damp_scale": 0.1116,
-    "cd_scale": 0.0079,
-    "thrust_offset_y_mm": 0.3757,
-    "thrust_offset_z_mm": 0.3613,
+    "damp_scale": 0.1114,
+    "cd_scale": 0.008,
+    "thrust_offset_y_mm": 0.3752,
+    "thrust_offset_z_mm": 0.3608,
     "tab_drag_per_deg2": 0.0,
-    "wind_e_10m": 0.247,
-    "wind_e_30m": 0.1799,
-    "wind_e_60m": 0.1258,
+    "wind_e_10m": 0.2468,
+    "wind_e_30m": 0.1795,
+    "wind_e_60m": 0.1256,
     "wind_e_90m": 0.0828,
     "wind_e_125m": 0.1307,
-    "wind_n_10m": 0.2419,
+    "wind_n_10m": 0.2418,
     "wind_n_30m": 0.1373,
     "wind_n_60m": 0.1059,
-    "wind_n_90m": 0.0748,
+    "wind_n_90m": 0.0749,
     "wind_n_125m": 0.1102
   },
   "held": {
@@ -81,21 +81,21 @@
         "alt_m": 20.0,
         "east_mps": -7.08,
         "north_mps": 1.63,
-        "fitted_east_mps": -7.24,
+        "fitted_east_mps": -7.22,
         "fitted_north_mps": 0.24
       },
       {
         "alt_m": 40.0,
         "east_mps": -7.74,
         "north_mps": 1.77,
-        "fitted_east_mps": -7.5,
+        "fitted_east_mps": -7.48,
         "fitted_north_mps": -0.81
       },
       {
         "alt_m": 62.0,
         "east_mps": -7.41,
         "north_mps": 1.15,
-        "fitted_east_mps": -7.25,
+        "fitted_east_mps": -7.23,
         "fitted_north_mps": -1.3
       }
     ]

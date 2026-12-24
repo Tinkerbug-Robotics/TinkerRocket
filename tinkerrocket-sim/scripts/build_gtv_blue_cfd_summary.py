@@ -2,7 +2,7 @@
 """Turn the 67 mm full-stack CFD force histories into the numbers the sim uses.
 
     python3 scripts/build_gtv_blue_cfd_summary.py --cases-dir <copy of .../67mm-fullstack/cases_resume> \
-        --case-0deg V95_full_0deg_fresh
+        --case-0deg V95_full_0deg_fresh --case-10deg V95_full_10deg_limited --window 300
 
 ``--cases-dir`` holds the OpenFOAM case folders for the tab at 0 and at
 +10 deg (only their ``postProcessing/forces_*`` are read).  Written next to
@@ -204,8 +204,9 @@ NOTE_MARK = " 2026-12-24: "
 PROFILE_NOTE = (
     NOTE_MARK + "the 2026-12-23 full-stack runs had stopped at 134/174 of 300 iterations with "
     "the forces still moving, and the zero-deflection run's turbulence field had diverged. The "
-    "+10 deg run was resumed and the zero-deflection run repeated from the start with limited "
-    "diffusion schemes (cases_resume). The active control aero is now the force and moment on "
+    "zero-deflection run was repeated from the start to 800 iterations with limited diffusion "
+    "schemes, and the +10 deg run resumed to 800 and continued to 1100 with the same schemes "
+    "(cases_resume). The active control aero is now the force and moment on "
     "the WHOLE vehicle per tab (all surfaces, +10 deg minus 0 deg), not the force on the tab "
     "surface: a deflected tab loads the fin ahead of it, which is most of the control force. "
     "The previous active entry (tab-surface force, scaled by a ratio taken between runs at "
