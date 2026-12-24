@@ -3026,6 +3026,238 @@ TEST(RawGnssEKF, TheImuFreeModeKeepsGnssOffTheAttitudeAndTheBiasesAndFollowsTheD
     expectCovarianceHealthy(f);
 }
 
+// ---- the let-in in the IMU-free mode, the other satellites asked first (rr_let_in_vote_s)
+
+namespace
+{
+// A receiver standing still, its filter in the IMU-free mode, an epoch a second
+// of Dopplers alone (a Doppler refused three epochs running is let in), each
+// worked as RawGnssShadow works one: the screen's fit, then the update. No
+// noise anywhere.
+struct LetInScene
+{
+    Clock clk;
+    RawGnssEKF<double> f;
+    double off[20] = {};                 // each Doppler off by this, m/s: the ten satellites' L1 band's, then their L5's
+    std::vector<int> view;               // the rows given (10 and up: the L5 band's)
+    bool own_resid = true;
+    explicit LetInScene(double vote_s, bool imu_free = true)
+        : f(converged<double>(15, clk, with(vote_s))), view{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+    {
+        f.setImuFree(imu_free);
+    }
+    static RawGnssEKFParams with(double vote_s)
+    {
+        RawGnssEKFParams p = quietParams();
+        p.rr_let_in_vote_s = vote_s;
+        return p;
+    }
+    // one second and its epoch; how each row fared (1 fused, 0 refused), in view's order
+    std::vector<int> epoch()
+    {
+        static const double v[3] = {0.0, 0.0, 0.0};
+        double r[3];
+        geo_to_ecef(kLla0[0], kLla0[1], kLla0[2], r);
+        imuSecond(f);
+        clk.tick(1.0);
+        const std::vector<RawMeas> sky = measure(makeSky(kLla0), r, v, clk);
+        std::vector<RawMeas> m;
+        for (int k : view)
+        {
+            RawMeas x = sky[k % 10];
+            x.has_pr = false;
+            x.rr += off[k];
+            if (k >= 10)
+                x.band = gnss_raw::kBandL5;
+            m.push_back(x);
+        }
+        const int n = static_cast<int>(m.size());
+        std::vector<int> fused(m.size(), 0);
+        RawGnssStats st;
+        EXPECT_TRUE(f.beginGnssRaw(m.data(), n, 0.0, st));
+        f.screenRangeRates(m.data(), n, 0.0, st, own_resid);
+        f.orderRangeRates(n);
+        for (int k = 0; k < n; ++k)
+        {
+            RawGnssStats u;
+            f.updateGnssRawPart(m.data(), k, k + 1, 0.0, u);
+            fused[f.fuseIndex(k)] = u.used_rr;
+        }
+        return fused;
+    }
+    double speed() const
+    {
+        const double* v = f.velNed();
+        return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    }
+    // the filter's velocity put off the truth and sure of it: every Doppler refused
+    void putOff(double north, double east, double down)
+    {
+        const double dv[3] = {north, east, down};
+        f.reanchorVelocity(dv, 0.0, 1.0, 1.0);
+    }
+};
+
+int countOf(const std::vector<int>& fused)
+{
+    int n = 0;
+    for (int x : fused)
+        n += x;
+    return n;
+}
+}  // namespace
+
+TEST(RawGnssEKF, InTheImuFreeModeTheOthersKeepAStuckDopplerOut)
+{
+    // one of ten 40 m/s off for 20 s, let in every fourth epoch: asked, the
+    // nine that agree keep it out
+    int let_in[2] = {};
+    for (int on = 0; on < 2; ++on)
+    {
+        LetInScene s(on ? 3.0 : 0.0);
+        s.off[4] = 40.0;
+        for (int e = 0; e < 20; ++e)
+        {
+            const std::vector<int> f = s.epoch();
+            EXPECT_GE(countOf(f), 9) << on << ", " << e;
+            let_in[on] += f[4];
+            EXPECT_LT(s.speed(), 0.05) << on << ", " << e;
+        }
+    }
+    EXPECT_EQ(let_in[0], 5);
+    EXPECT_EQ(let_in[1], 0);
+}
+
+TEST(RawGnssEKF, InTheImuFreeModeAStuckDopplerComesBackOnceItIsRight)
+{
+    LetInScene s(3.0);
+    s.off[4] = 40.0;
+    for (int e = 0; e < 12; ++e)
+        EXPECT_EQ(s.epoch()[4], 0) << e;
+    s.off[4] = 0.0;
+    EXPECT_EQ(s.epoch()[4], 1);
+    EXPECT_LT(s.speed(), 0.05);
+}
+
+TEST(RawGnssEKF, InTheImuFreeModeAWrongFilterStillTakesTheSatellites)
+{
+    // the filter 40 m/s off and sure of it, every satellite right: refused, then
+    // let in as without the vote -- ten, whose fit agrees with itself, one of
+    // them wrong besides, and five, which have no such fit and are all refused
+    for (const std::vector<int>& view : {std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, std::vector<int>{0, 1, 3, 6, 8}})
+        for (double bad : {0.0, 30.0})
+        {
+            if (bad != 0.0 && view.size() < 10)
+                continue;
+            LetInScene s(3.0), b(0.0);
+            for (LetInScene* x : {&s, &b})
+            {
+                x->view = view;
+                x->epoch();
+                x->putOff(25.0, -25.0, 20.0);
+                x->off[4] = bad;
+            }
+            std::vector<int> fs;
+            for (int e = 0; e < 5; ++e)
+            {
+                fs = s.epoch();
+                b.epoch();
+            }
+            EXPECT_GE(countOf(fs), static_cast<int>(view.size()) - 1) << view.size() << ", " << bad;
+            EXPECT_LT(s.speed(), 1.0) << view.size() << ", " << bad;
+            EXPECT_LE(s.speed(), b.speed() + 0.05) << view.size() << ", " << bad;
+            if (bad != 0.0)
+                EXPECT_EQ(fs[4], 0);
+        }
+}
+
+TEST(RawGnssEKF, InTheImuFreeModeAnL5BandDopplerIsAskedOfTheL1BandsFit)
+{
+    // the L5 band's Dopplers are never in the fit: one that is right is let in
+    // by it though the filter refuses it, one that is wrong is not
+    LetInScene s(3.0);
+    s.view.push_back(12);                                    // satellite 2's L5 band, 30 m/s off
+    s.off[12] = 30.0;
+    for (int e = 0; e < 8; ++e)
+        EXPECT_EQ(s.epoch()[10], 0) << e;
+    LetInScene g(3.0);
+    g.view.push_back(12);
+    g.epoch();
+    g.putOff(25.0, -25.0, 20.0);
+    for (int e = 0; e < 3; ++e)
+        g.epoch();
+    EXPECT_EQ(g.epoch()[10], 1);
+    EXPECT_LT(g.speed(), 1.0);
+}
+
+TEST(RawGnssEKF, WithFewSatellitesTheOnesFusedInTheSameSecondsKeepAStuckDopplerOut)
+{
+    // where the let-in does its harm: ten in view, one of them off, then only
+    // it and two good ones. Three cannot hold a velocity and a clock, and the
+    // wrong one let in took the filter hundreds of m/s off. No fit of six to
+    // ask: two fused against one refused
+    for (double bad : {20.0, 40.0, -40.0})
+    {
+        LetInScene s(3.0), b(0.0);
+        for (LetInScene* x : {&s, &b})
+        {
+            x->off[3] = bad;
+            for (int e = 0; e < 3; ++e)
+                x->epoch();
+            x->view = {1, 3, 6};
+            for (int e = 0; e < 14; ++e)
+                x->epoch();
+        }
+        EXPECT_GT(b.speed(), 100.0) << bad;
+        EXPECT_LT(s.speed(), 0.05) << bad;
+    }
+    // the good ones gone: the one left, refused all along, is alone, and one
+    // alone is not let in
+    LetInScene a(3.0);
+    a.off[3] = 40.0;
+    for (int e = 0; e < 5; ++e)
+        a.epoch();
+    a.view = {3};
+    for (int e = 0; e < 3; ++e)
+        EXPECT_EQ(a.epoch()[0], 0) << e;
+    // two wrong of five, and the good three refused for an epoch: fused within
+    // the same seconds, those still outnumber them
+    LetInScene t(3.5);
+    t.view = {0, 1, 3, 6, 8};
+    t.off[3] = 40.0;
+    t.off[8] = -35.0;
+    for (int e = 0; e < 5; ++e)
+        EXPECT_EQ(countOf(t.epoch()), 3) << e;
+    t.off[0] = 60.0;
+    t.off[1] = -60.0;
+    t.off[6] = 90.0;
+    EXPECT_EQ(countOf(t.epoch()), 0);
+    EXPECT_LT(t.speed(), 0.05);
+}
+
+TEST(RawGnssEKF, TheLetInAsksNobodyOutOfTheImuFreeModeNorWithNoVoteSet)
+{
+    // off the mode the vote changes nothing, to the last bit; and in it, 0 is
+    // the let-in as it was
+    LetInScene a(3.0, false), b(0.0, false);
+    for (LetInScene* x : {&a, &b})
+        x->off[4] = 40.0;
+    int let_in = 0;
+    for (int e = 0; e < 12; ++e)
+    {
+        const std::vector<int> fa = a.epoch(), fb = b.epoch();
+        EXPECT_EQ(fa, fb) << e;
+        let_in += fa[4];
+        for (int i = 0; i < 3; ++i)
+            EXPECT_EQ(a.f.velNed()[i], b.f.velNed()[i]) << e;
+        for (int i = 0; i < RawGnssEKF<double>::N; ++i)
+            for (int j = 0; j < RawGnssEKF<double>::N; ++j)
+                ASSERT_EQ(a.f.P(i, j), b.f.P(i, j)) << e << ": " << i << ", " << j;
+    }
+    EXPECT_GE(let_in, 1);
+    EXPECT_EQ(RawGnssEKFParams().rr_let_in_vote_s, 0.0);
+}
+
 // ---- WGS84 normal gravity (RawGnssEKFParams::gravity_wgs84; the gnss-sdr-dev image's) ----
 
 namespace

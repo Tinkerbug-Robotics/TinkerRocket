@@ -647,6 +647,7 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
     st.screen_fit_n = 0;
     vfit_valid_ = false;
     vfit_n_ = 0;
+    li_fit_ = false;
     st.screen_dv_down_mps = 0.0f;
     st.screen_fit_out = 0;
     // the rows in the filter's own scratch, not on the task's stack (1.8 KB free on the rig)
@@ -778,6 +779,91 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
     for (int i = 0; i < 4; ++i)
         vfit_x_[i] = x[i];
     vfit_valid_ = true;
+    // rr_let_in_vote_s: six or more kept by own_resid agree with one another,
+    // each within kVertOutlier (verticalFit goes on while one does not)
+    li_fit_ = own_resid && p_.rr_let_in_vote_s > 0.0 && imu_free_ && nin >= kLetInFitN;
+    if (li_fit_)
+    {
+        for (int a = 0; a < 3; ++a)
+            li_v_[a] = v_[a];
+        li_d_ = clk_d_;
+    }
+}
+
+// rr_let_in_vote_s, as an epoch starts, before any of it is fused: its
+// satellites, each once whatever its bands, fused by their Doppler within
+// rr_let_in_vote_s, against those refused reject_persist_rr epochs running.
+// The same seconds for both: one kept out stays refused that long, so judged
+// against the epochs just gone it would be the majority, and let in, whenever
+// the good ones are refused or lost for a moment. And one alone is never
+// enough: a good one refused alone tells the velocity along one line, a bad
+// one alone takes the filter with it.
+template <typename T>
+void RawGnssEKF<T>::countLetIn(const RawMeas* m, int n)
+{
+    li_fit_ = li_have_c_ = false;         // no fit until the screen's
+    li_few_ = false;
+    if (!(p_.rr_let_in_vote_s > 0.0) || !imu_free_)
+        return;
+    uint64_t in[GNSS_SYS_COUNT] = {}, out[GNSS_SYS_COUNT] = {};
+    for (int i = 0; i < n; ++i)
+    {
+        if (!m[i].has_rr || !rowKept(m[i]))
+            continue;
+        const uint64_t bit = uint64_t(1) << m[i].prn;
+        if (rejectOf(m[i], 1) >= rejectPersist(1))
+            out[m[i].sys] |= bit;
+        else if (t_ - lastUpdOf(m[i], 1) <= p_.rr_let_in_vote_s)
+            in[m[i].sys] |= bit;
+    }
+    int nin = 0, nout = 0;
+    for (int s = 0; s < GNSS_SYS_COUNT; ++s)
+    {
+        nin += __builtin_popcountll(in[s]);
+        nout += __builtin_popcountll(out[s]);
+    }
+    li_few_ = nout < 2 || nin > nout;
+}
+
+// Whether satellite i's Doppler, refused reject_persist_rr epochs running and
+// off the gate still, stays refused (rr_let_in_vote_s). Where the epoch's own
+// fit (screenRangeRates) has six or more satellites that agree, they say who
+// is wrong: it is let in if the fit kept it, or it agrees with the fit -- the
+// L5 band's and GLONASS's Dopplers are never in it -- and refused otherwise.
+// Where there is no such fit, the counts say (countLetIn).
+template <typename T>
+bool RawGnssEKF<T>::letInRefused(const RawMeas* m, int i, const T u_ned[3], double y)
+{
+    if (!(p_.rr_let_in_vote_s > 0.0) || !imu_free_)
+        return false;
+    if (!li_fit_)
+        return li_few_;
+    for (int j = 0; j < vfit_n_; ++j)
+        if (vfit_idx_[j] == i && vfit_in_[j])
+            return false;
+    if (!li_have_c_)
+    {
+        double x[4];
+        if (!fitVelocityClock(vfit_h_, vfit_y_, vfit_s_, vfit_in_, vfit_n_, x, li_c_))
+            return li_few_;
+        li_have_c_ = true;
+    }
+    // the fit is off the state the screen saw, y off the state as it stands
+    const double h[4] = {-static_cast<double>(u_ned[0]), -static_cast<double>(u_ned[1]),
+                         -static_cast<double>(u_ned[2]), 1.0};
+    const double x[4] = {vfit_x_[0] - static_cast<double>(v_[0] - li_v_[0]),
+                         vfit_x_[1] - static_cast<double>(v_[1] - li_v_[1]),
+                         vfit_x_[2] - static_cast<double>(v_[2] - li_v_[2]),
+                         vfit_x_[3] - static_cast<double>(clk_d_ - li_d_)};
+    const double s = static_cast<double>(m[i].sigma_rr);
+    double r = y, var = s * s;
+    for (int a = 0; a < 4; ++a)
+    {
+        r -= h[a] * x[a];
+        for (int b = 0; b < 4; ++b)
+            var += h[a] * li_c_[a][b] * h[b];
+    }
+    return !(r * r <= kVertOutlier * kVertOutlier * var);
 }
 
 // #1626 E2's order (TR_RawGnssEKF.h): the median of the screen's Doppler
@@ -1956,6 +2042,8 @@ void RawGnssEKF<T>::earthRatesLat(double lat) const
     template double RawGnssEKF<T>::velocityFitSpread() const;                                                    \
     template int RawGnssEKF<T>::dopplersWithFilter(double) const;                                                \
     template void RawGnssEKF<T>::orderRangeRates(int);                                                           \
+    template void RawGnssEKF<T>::countLetIn(const RawMeas*, int);                                                \
+    template bool RawGnssEKF<T>::letInRefused(const RawMeas*, int, const T[3], double);                          \
     template bool RawGnssEKF<T>::fitVelocityClock(const double[][4], const double*, const double*, const bool*, int, \
                                                   double[4], double (*)[4]);                                    \
     template bool RawGnssEKF<T>::verticalFit(const double[][4], const double*, const double*, bool*, int, double[4],  \

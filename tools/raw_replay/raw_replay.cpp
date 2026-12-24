@@ -412,6 +412,7 @@ struct Args
     double dv_hdg_unset_deg = -1.0;  // a launch with no magnetometer heading: the heading allowance (a RAW_REPLAY_DVHDG build)
     int dv_deweight = -1, dv_ground = -1;
     int stuck_sat_guard = -1;        // stuck_sat_guard (px1105r, beetle: the image's 1; a RAW_REPLAY_STUCKSAT build)
+    double rr_let_in_vote_s = -1.0;  // rr_let_in_vote_s (px1105r, beetle: the image's 3; a RAW_REPLAY_LETIN build)
     std::string dv_trace;            // offline only: each change check's satellites, their residuals off its fit
                                      //   (no positions)
     // the turning body (RawGnssShadow::Config, a RAW_REPLAY_ROT build; -1: the firmware's, off): the antenna's
@@ -508,6 +509,7 @@ void usage()
                  "  [--dv-ground 0|1] [--dv-noise-tau-s X] [--dv-hold-all-frac X] [--dv-latch-k X]\n"
                  "  [--dv-coast-release-s X] [--dv-hdg-unset-deg X] [--dv-window-restart 0|1] [--dv-trace FILE]\n"
                  "  [--stuck-sat-guard 0|1] (a RAW_REPLAY_STUCKSAT build)\n"
+                 "  [--rr-let-in-vote-s X] (a RAW_REPLAY_LETIN build)\n"
                  "  the heading's gain by its observability (a RAW_REPLAY_HDGOBS build): [--hdg-obs-mode 0|1|2|3]\n"
                  "  [--hdg-obs-fh X] [--hdg-obs-tau X] [--hdg-obs-sigma-v X] [--hdg-obs-window X] [--hdg-obs-open-g X]\n"
                  "  [--hdg-obs-open-hold X] [--hdg-obs-floor X] [--hdg-obs-scope 0|1|2]\n"
@@ -686,6 +688,7 @@ bool parseArgs(int argc, char** argv, Args& a)
         else if (k == "--dv-coast-release-s") a.dv_coast_release_s = std::atof(val());
         else if (k == "--dv-deweight") a.dv_deweight = std::atoi(val());
         else if (k == "--stuck-sat-guard") a.stuck_sat_guard = std::atoi(val());
+        else if (k == "--rr-let-in-vote-s") a.rr_let_in_vote_s = std::atof(val());
         else if (k == "--dv-ground") a.dv_ground = std::atoi(val());
         else if (k == "--dv-noise-tau-s") a.dv_noise_tau_s = std::atof(val());
         else if (k == "--dv-hold-all-frac") a.dv_hold_all_frac = std::atof(val());
@@ -2495,6 +2498,14 @@ int main(int argc, char** argv)
     if (a.stuck_sat_guard >= 0)
         std::fprintf(stderr, "WARNING: this tree has no guard against one satellite's steady Doppler error "
                              "(RAW_REPLAY_STUCKSAT=OFF): --stuck-sat-guard is ignored\n");
+#endif
+#if RAW_REPLAY_LETIN
+    if (a.rr_let_in_vote_s >= 0.0)
+        cfg.ekf.rr_let_in_vote_s = a.rr_let_in_vote_s;
+#else
+    if (a.rr_let_in_vote_s >= 0.0)
+        std::fprintf(stderr, "WARNING: this tree's let-in asks no other satellite (RAW_REPLAY_LETIN=OFF): "
+                             "--rr-let-in-vote-s is ignored\n");
 #endif
     if (a.dv_ground >= 0)
         cfg.dv_ground = a.dv_ground != 0;

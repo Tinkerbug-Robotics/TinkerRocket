@@ -117,6 +117,7 @@ void expectSameEkf(const RawGnssEKFParams& a, const RawGnssEKFParams& b)
     EXPECT_EQ(a.gate_chi2, b.gate_chi2);
     EXPECT_EQ(a.reject_persist, b.reject_persist);
     EXPECT_EQ(a.reject_persist_rr, b.reject_persist_rr);
+    EXPECT_EQ(a.rr_let_in_vote_s, b.rr_let_in_vote_s);
     EXPECT_EQ(a.clock_step_m, b.clock_step_m);
     EXPECT_EQ(a.clock_step_spread_m, b.clock_step_spread_m);
     EXPECT_EQ(a.drift_step_mps, b.drift_step_mps);
@@ -293,7 +294,10 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // and expectSameBuilder; the shadow's Config grew by the builder's alone.)
 // (2026-12-23: the change check's coast release, dv_coast_release_s, 8 in the
 // shadow's Config: the PX1105R's and the PX100's alone.)
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
+// (2026-12-24: the let-in asked of the other satellites, rr_let_in_vote_s, 8 in
+// the EKF's params and so in the shadow's Config: the PX1105R's and the PX100's
+// alone.)
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 616,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 712,
               "RawMeasBuilder::Config changed: add the field to expectSameBuilder, then update this size");
@@ -301,7 +305,7 @@ static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 48,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 944,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2736,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2744,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 
@@ -538,6 +542,10 @@ TEST(ReceiverProfile, ThePx1105rIsTheMosaicsDesignWithItsOwnReceiver)
     EXPECT_TRUE(px.stuck_sat_guard);
     EXPECT_FALSE(mo.stuck_sat_guard);
     EXPECT_FALSE(sd.stuck_sat_guard);
+    // and the let-in in the IMU-free descent asked of the other satellites
+    EXPECT_EQ(px.ekf.rr_let_in_vote_s, 3.0);
+    EXPECT_EQ(mo.ekf.rr_let_in_vote_s, 0.0);
+    EXPECT_EQ(sd.ekf.rr_let_in_vote_s, 0.0);
     // #1767: the coast release is every receiver's, the mosaic's included
     EXPECT_EQ(mo.vert_coast_release_s, 1.0);
     // #1529: and the Earth's rotation
@@ -815,6 +823,9 @@ TEST(ReceiverProfile, TheSdrImagesSafeguardsAreTheMosaicsLessTheWindupAndTheChan
     EXPECT_FALSE(d.stuck_sat_guard);       // the PX1105R's and the PX100's alone (applyPx1105rFlightSafeguards)
     EXPECT_FALSE(m.stuck_sat_guard);
     EXPECT_FALSE(s.stuck_sat_guard);
+    EXPECT_EQ(d.ekf.rr_let_in_vote_s, 0.0);
+    EXPECT_EQ(m.ekf.rr_let_in_vote_s, 0.0);
+    EXPECT_EQ(s.ekf.rr_let_in_vote_s, 0.0);
     EXPECT_EQ(m.windup_k, 0.99);
     EXPECT_EQ(s.windup_k, 0.0);
     // the Earth's rotation, every image's (#1529); off unless an image sets it
@@ -1686,6 +1697,7 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_FALSE(c.dv_ground);
     EXPECT_FALSE(c.dv_imu_free_off);
     EXPECT_FALSE(c.stuck_sat_guard);
+    EXPECT_EQ(c.ekf.rr_let_in_vote_s, 0.0);
     EXPECT_EQ(c.dv_noise_tau_s, 0.0);
     EXPECT_EQ(c.dv_hold_all_frac, 0.5);
     EXPECT_EQ(c.dv_latch_k, 0.0);

@@ -7226,6 +7226,53 @@ TEST(RawGnssShadow, AStuckSatelliteInTheImuFreeDescent)
     EXPECT_LT(ta.err_end, 3.0);
 }
 
+// And past the guard, in the descent: a satellite refused for 3 s was let in,
+// gate off, whatever the others said, and with few in view took the filter with
+// it (the EKF's rr_let_in_vote_s, the PX1105R's and the PX100's 3 s). Steady
+// falls and openings with four to six in view, one of them off since before the
+// others went: 12 to 80 m/s off at the end, and right with the others asked.
+// (Each scene over 300 seeds of the sky's noise, 2026-12-24: 6 m/s off or more
+// at the end without it, at most 2 with it.)
+TEST(RawGnssShadow, AStuckSatelliteIsNotLetInAgainstTheOthersInTheImuFreeDescent)
+{
+    struct Scene
+    {
+        double v0;
+        bool opens;
+        std::vector<int> keep;
+        SkyFault::Off off;
+    };
+    for (const Scene& w : {Scene{51.0, false, {11, 12, 2, 13, 6, 1}, {11, 29.0, 41.0}},
+                           Scene{34.0, false, {1, 6, 10, 14, 7, 11}, {1, -57.0, 37.0}},
+                           Scene{12.0, true, {9, 8, 2, 11, 4}, {9, -12.0, 39.0}},
+                           Scene{19.0, true, {9, 8, 6, 11, 4}, {9, -27.0, 43.0}},
+                           Scene{38.0, true, {5, 1, 14, 11}, {5, 22.0, 41.0}}})
+    {
+        OpeningCase o;
+        o.baro = false;
+        o.v0 = w.v0;
+        o.t_open = 0.8;
+        o.t_end = 60.0;
+        if (!w.opens)
+        {
+            o.t_dep = 1.0e9;
+            o.stale_from_s = 39.0;            // where the errors are counted from (nothing stale: stale_s 0)
+        }
+        o.sky.from_s = 39.0;
+        o.sky.keep = w.keep;
+        o.sky.off = {w.off};
+        RawGnssShadow::Config c = guarded(true);
+        c.ekf.reject_persist = c.ekf.reject_persist_rr = 30;
+        ASSERT_EQ(c.ekf.rr_let_in_vote_s, 3.0);
+        const OpeningRun a = flyOpening(o, c);
+        c.ekf.rr_let_in_vote_s = 0.0;
+        const OpeningRun b = flyOpening(o, c);
+        EXPECT_GT(b.err_end, 5.0) << w.off.mps;
+        EXPECT_LT(a.err_end, 3.0) << w.off.mps;
+        EXPECT_LT(a.err_max_event, b.err_max_event - 3.0) << w.off.mps;
+    }
+}
+
 namespace
 {
 // An opening with no barometer, the guard on and the refusals counted as the

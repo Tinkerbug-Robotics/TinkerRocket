@@ -594,6 +594,9 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   (the antenna on the IMU against 0.3 m up the nose).
 - **`--reject-persist-rr N`** (an experiment on the filter's own parameter, after the profile): the Doppler's refusal
   count before a satellite is let back in (the mosaic profile's 30 epochs, 3 s at 10 Hz).
+- **`--rr-let-in-vote-s X`** (a `RAW_REPLAY_LETIN` build: `rr_let_in_vote_s`): in the IMU-free descent, a satellite
+  refused that many epochs is let back in only where the others do not say it is the wrong one, those fused within X s
+  counted. The PX1105R's and the Beetle's 3, every other receiver's 0 (let in, whatever the others say).
 - **`--rr-median-order 0`**: the epoch's satellites fused in the receiver's order, as before #1626 E2 (on by default:
   the Dopplers nearest the epoch's median innovation first, `RawGnssEKF::orderRangeRates`). For a before-and-after.
 - **`--clock-recenter 0`**: the clock bias re-centered on the pseudoranges only past `clock_step_m` (1000 m), as before
