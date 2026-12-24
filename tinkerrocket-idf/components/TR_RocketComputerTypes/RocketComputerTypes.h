@@ -4027,6 +4027,8 @@ static constexpr uint8_t GNSS_SAT_MSG        = 0x90;  // FC→OC over I2S: GNSSS
 // records: 0x80-0xFD are full (see SUPPLY_STATUS_MSG).
 static constexpr uint8_t RAW_NAV_STATUS_MSG  = 0x75;  // FC→OC over I2S: RawNavStatusData, 1 Hz on the ground; logged, and to the app behind 0xD5
 static constexpr uint8_t GNSS_SAT_L5_MSG     = 0x74;  // FC→OC over I2S: GNSSSatData, a raw receiver's L5 band, 1 Hz on the ground
+static constexpr uint8_t FIN_STATUS_MSG      = 0x76;  // FC→OC over I2S: 22-byte FinStatusData, 5 Hz in flight, log-only
+static constexpr uint8_t FLIGHT_STABILIZATION_ID_MSG     = 0x77;  // FC→OC over I2S: 44-byte FlightStabilizationIdData, 500 Hz while IMU log <= 3840 Hz, log-only
 // OC→FC: end a restored flight on the operator's explicit request (#1176
 // step 6).  Carries no payload — the FC decides whether to honour it, and it
 // is a code rather than a flag only because the pending-command channel is a
@@ -4352,6 +4354,8 @@ static constexpr uint8_t LOG_BUFFER_STATS_MSG = 0xE2;  // OC→self: 52-byte Log
 static constexpr uint8_t FC_BOOT_STATUS_MSG   = 0xFA;  // FC→OC: 4-byte FcBootStatusData, boot progress during setup_fc only
 static constexpr uint8_t CONFIG_REPORT_MSG   = 0xFB;  // FC→OC: 214-byte ConfigReportData, everything the app's config
                                                       // readback cannot otherwise see (#915).  PUSHED, not requested —
+                                                      // the OC also logs one launch snapshot of this payload (the
+                                                      // flight's only record of fin layout + FlightStabilizationConfigData) —
                                                       // see the struct comment.  0xFC/0xFD have since gone to the base
                                                       // station's own log records: 0xA0-0xFD is FULL.  New codes open
                                                       // the 0x90 block — see GNSS_SAT_MSG.
@@ -5931,6 +5935,80 @@ typedef struct __attribute__((packed))
                                  // steering; their command fields are 0.
 } FlightStabilizationTelemData;
 static_assert(sizeof(FlightStabilizationTelemData) == 19, "FlightStabilizationTelemData must be 19 bytes");
+
+// --- Final fin-actuator status (FIN_STATUS_MSG 0x76) ------------------------
+// Log-only, FC→OC over I2S, at FIN_STATUS_RATE_HZ while INFLIGHT.  Per-fin
+// logical command and final servo pulse, after TR_ServoControl's physical
+// fin-calibration clamp and per-servo bias.  The high nibble of flags is the
+// guided mixer's max_fin clamp mask; the low nibble says which path was
+// driving and whether the physical stops were reached.  The full-flight
+// full-rate per-fin commands remain reconstructable from FlightStabilizationTelemData
+// (pre-mix pitch/yaw), NonSensorData.roll_cmd and the launch ConfigReportData
+// snapshot; this 5 Hz frame is the explicit final-actuator record and costs
+// 150 B/s on the I2S link (22-byte payload + framing, budgeted in
+// tests_cpp/test_i2s_link_budget.cpp).
+typedef struct __attribute__((packed))
+{
+    uint32_t time_us;
+    int16_t  fin_cmd_cdeg[4];   // final logical fin command, deg x100
+    uint16_t fin_pulse_us[4];   // final pulse written, us
+    uint8_t  flags;             // FIN_STATUS_* bits
+    uint8_t  version;           // FIN_STATUS_VERSION
+} FinStatusData;
+static_assert(sizeof(FinStatusData) == 22, "FinStatusData must be 22 bytes");
+static constexpr uint8_t FIN_STATUS_VERSION = 1;
+static constexpr uint8_t FIN_STATUS_FLAG_FLIGHT_STABILIZATION_ACTIVE = 1u << 0;
+static constexpr uint8_t FIN_STATUS_FLAG_SERVO_ENABLED   = 1u << 1;
+static constexpr uint8_t FIN_STATUS_FLAG_OUTPUTS_LOCKED  = 1u << 2;
+static constexpr uint8_t FIN_STATUS_FLAG_PHYSICAL_SAT    = 1u << 3;
+static constexpr uint8_t FIN_STATUS_MIXER_SAT_SHIFT      = 4;
+
+// --- High-rate system-ID record (FLIGHT_STABILIZATION_ID_MSG 0x77) ----------------------
+// Log-only, FC→OC, 500 Hz while the configured IMU log rate is <=3840 Hz (the
+// normal 4k-dynamic flight and the Dec 6 configuration).  At 8k-dynamic the
+// flash guard is tighter than the extra 26 kB/s this adds, so the record is
+// skipped there; p/q/r are still in the IMU stream and qbar/VT/alpha/beta can
+// be derived from NonSensor.  It exists to bring the fast roll/pitch loop's
+// states and final actuator commands into one time-aligned ID table:
+//   - qbar/V_T/alpha/beta and body rates from the EKF/IMU attitude and velocity
+//   - final per-servo logical command and commanded pulse (there is no measured
+//     fin-position feedback, so "actual" is the commanded pulse after servo
+//     calibration/bias)
+//   - the same saturation/limit flags as FlightStabilizationTelemData, plus the effective
+//     accel->fin mapping and the aim point/law
+// Rates are p (roll) / q (pitch) / r (yaw) in body FRD, deg/s * 10.
+// alpha/beta are computed from the EKF ground-relative velocity and attitude
+// (no air-data sensor/wind estimate on the vehicle).
+typedef struct __attribute__((packed))
+{
+    uint32_t time_us;
+    uint16_t qbar_pa;            // dynamic pressure, Pa
+    int16_t  v_total_cmps;       // EKF total speed, cm/s
+    int16_t  alpha_cdeg;         // angle of attack, deg x100
+    int16_t  beta_cdeg;          // sideslip, deg x100
+    int16_t  p_ddps;             // body-X roll rate, deg/s x10 (FRD)
+    int16_t  q_ddps;             // body-Y pitch rate, deg/s x10
+    int16_t  r_ddps;             // body-Z yaw rate, deg/s x10
+    int16_t  fin_cmd_cdeg[4];    // final physical fin command, deg x100
+    uint16_t fin_pulse_us[4];    // final commanded servo pulse, us
+    uint16_t accel_to_fin_x1000; // effective accel->fin gain, deg/(m/s2) x1000
+    int16_t  target_e_cm;        // aim point East of pad, cm
+    int16_t  target_n_cm;        // aim point North of pad, cm
+    uint8_t  law;                // GUIDE_LAW_*
+    uint16_t flags;              // FLIGHT_STABILIZATION_ID_FLAG_* bits
+    uint8_t  version;            // FLIGHT_STABILIZATION_ID_VERSION
+} FlightStabilizationIdData;
+static_assert(sizeof(FlightStabilizationIdData) == 44, "FlightStabilizationIdData must be 44 bytes");
+static constexpr uint8_t FLIGHT_STABILIZATION_ID_VERSION = 1;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_ACTIVE        = 1u << 0;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_BURNOUT       = 1u << 1;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_ROLL_ONLY     = 1u << 2;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_OUTPUTS_LOCKED = 1u << 3;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_MIXER_SAT_SHIFT = 4;  // bits 4-7
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_ACCEL_SAT     = 1u << 8;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_PHYS_SAT      = 1u << 9;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_SERVO_ENABLED = 1u << 10;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_EKF_INVALID   = 1u << 11;
 
 // --- Flight snapshot (#104 follow-up) ---
 // Periodic snapshot of FC flight state for crash recovery.  Sent FC→OC

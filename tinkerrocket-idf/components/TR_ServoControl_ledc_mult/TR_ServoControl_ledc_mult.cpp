@@ -297,6 +297,7 @@ void TR_ServoControl::setServoAngles(const float angles[4]) {
         // source out in the first place.
         const float cmd = std::isfinite(angles[i]) ? angles[i] : 0.0f;
         float angle = constrain(cmd, fin_min_deg_, fin_max_deg_);
+        last_cmd_deg_[i] = angle;
         int pulse_us = usFromFinDeg(angle) + servo_bias_us_[i];
         pulse_us = saturateCommand(pulse_us);
         last_pulse_us_[i] = pulse_us;

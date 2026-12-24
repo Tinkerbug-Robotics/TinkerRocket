@@ -688,6 +688,50 @@ TEST(RocketComputerTypes, FlightStabilizationTelemData_Layout) {
     EXPECT_EQ(offsetof(FlightStabilizationTelemData, guid_flags),         18u);
 }
 
+TEST(RocketComputerTypes, FinStatusData_Layout) {
+    // Logged as FIN_STATUS_MSG (0x76): u32 + 4 i16 commands + 4 u16 pulses +
+    // u8 flags + u8 version = 22, packed.
+    EXPECT_EQ(sizeof(FinStatusData), 22u);
+    EXPECT_EQ(offsetof(FinStatusData, time_us),        0u);
+    EXPECT_EQ(offsetof(FinStatusData, fin_cmd_cdeg),   4u);
+    EXPECT_EQ(offsetof(FinStatusData, fin_pulse_us),   12u);
+    EXPECT_EQ(offsetof(FinStatusData, flags),          20u);
+    EXPECT_EQ(offsetof(FinStatusData, version),        21u);
+    EXPECT_EQ(FIN_STATUS_VERSION, 1u);
+    EXPECT_EQ(FIN_STATUS_FLAG_FLIGHT_STABILIZATION_ACTIVE, 1u);
+    EXPECT_EQ(FIN_STATUS_FLAG_SERVO_ENABLED,   2u);
+    EXPECT_EQ(FIN_STATUS_FLAG_OUTPUTS_LOCKED,  4u);
+    EXPECT_EQ(FIN_STATUS_FLAG_PHYSICAL_SAT,    8u);
+    EXPECT_EQ(FIN_STATUS_MIXER_SAT_SHIFT,      4u);
+}
+
+TEST(RocketComputerTypes, FlightStabilizationIdData_Layout) {
+    // FLIGHT_STABILIZATION_ID_MSG (0x77): u32 + u16 + 8 i16 + 4 i16 + 4 u16 + u16 +
+    // 2 i16 + u8 + u16 + u8 = 44, packed.
+    EXPECT_EQ(sizeof(FlightStabilizationIdData), 44u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, time_us),        0u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, qbar_pa),        4u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, v_total_cmps),   6u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, alpha_cdeg),     8u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, beta_cdeg),      10u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, p_ddps),         12u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, q_ddps),         14u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, r_ddps),         16u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, fin_cmd_cdeg),   18u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, fin_pulse_us),   26u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, accel_to_fin_x1000), 34u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, target_e_cm),    36u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, target_n_cm),    38u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, law),            40u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, flags),          41u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, version),        43u);
+    EXPECT_EQ(FLIGHT_STABILIZATION_ID_VERSION, 1u);
+    EXPECT_EQ(FLIGHT_STABILIZATION_ID_FLAG_ACTIVE, 1u);
+    EXPECT_EQ(FLIGHT_STABILIZATION_ID_FLAG_ROLL_ONLY, 4u);
+    EXPECT_EQ(FLIGHT_STABILIZATION_ID_FLAG_PHYS_SAT, 512u);
+    EXPECT_EQ(FLIGHT_STABILIZATION_ID_FLAG_EKF_INVALID, 2048u);
+}
+
 TEST(RocketComputerTypes, FinConfigData_Layout) {
     // Wire struct relayed app→OC→BS→FC; size is hardcoded in the relay paths.
     EXPECT_EQ(sizeof(FinConfigData), 18u);
@@ -2239,7 +2283,9 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         MT(SERVO_REPLAY_MSG),         MT(SERVO_REPLAY_STOP),
         MT(ROLL_CTRL_CONFIG_PENDING), MT(ROLL_CTRL_CONFIG_MSG),
         MT(FLIGHT_STABILIZATION_ENABLE),          MT(FLIGHT_STABILIZATION_DISABLE),
-        MT(FLIGHT_STABILIZATION_TELEM_MSG),       MT(CAMERA_CONFIG_PENDING),
+        MT(FLIGHT_STABILIZATION_TELEM_MSG),       MT(FIN_STATUS_MSG),
+        MT(FLIGHT_STABILIZATION_ID_MSG),
+        MT(CAMERA_CONFIG_PENDING),
         MT(CAMERA_CONFIG_MSG),        MT(PYRO_CONFIG_PENDING),
         MT(PYRO_CONFIG_MSG),          MT(PYRO_CONT_TEST),
         MT(PYRO_FIRE_TEST),           MT(IIS2MDC_MSG),
@@ -2419,7 +2465,9 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
     // 130 = 129 + GNSS_SAT_L5_MSG (0x74), a raw receiver's L5 band.
     // 131 = 130 + RAW_NAV_STATUS_MSG (0x75), how GNSS feeds the raw-GNSS
     //       filter, for the GNSS page.
-    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 131u)
+    // 132 = 131 + FIN_STATUS_MSG (0x76), the 5 Hz final-actuator record.
+    // 133 = 132 + FLIGHT_STABILIZATION_ID_MSG (0x77), the high-rate system-ID record.
+    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 133u)
         << "Message-type count changed: update the registry in this test to "
            "match the '### Message Types from In ESP32 ###' header block.";
 }

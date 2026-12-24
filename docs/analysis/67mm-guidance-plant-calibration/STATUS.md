@@ -17,7 +17,7 @@
 - Added `simulation-only` 3-state inner law in
   `tinkerrocket-sim/src/tinkerrocket_sim/control/pitch_yaw_inner.py` and a
   `pn_inner_mode='3state'` branch in `closed_loop_sim.py`.
-- First run: guidance active 3.47 s, then the 45° latch at t=5.15 s; lateral
+- First run: flight stabilization active 3.47 s, then the 45° latch at t=5.15 s; lateral
   offset ~10.4 m; command output grew (peak pn_yaw_cmd ~462°, achieved
   ~82 m/s²). Fin deflection is clipped at 15°, so this is a divergent inner/
   outer command chain, not a finished result.
@@ -36,10 +36,10 @@
    conversion; enforce the same acceleration/fin limits as the flight code.
 2. Check the body-v/attitude sign conventions against the truth state at the
    low-speed growth point.
-3. Re-run the direct, 2-state, and 3-state cases with the Dec 6 EKF/guidance
+3. Re-run the direct, 2-state, and 3-state cases with the Dec 6 EKF/flight-stabilization
    path; compare to flight after the response is stable.
 
-No flight-computer code changed. Regression tests: 23 passed after the sim-only
+No flight-computer control-law code changed. Regression tests: 23 passed after the sim-only
 addition.
 
 
@@ -49,7 +49,7 @@ The inner LQR gains were extended to 15/20/25 m/s and scheduled with airspeed
 (`pitch_gain_schedule.json`; `gains_at_speed` in the sim-only module). Attitude
 commands were clamped to ±0.5 rad.
 
-- The guidance still runs 3.49 s, then latches at 45° at t=5.13 s.
+- The flight stabilization still runs 3.49 s, then latches at 45° at t=5.13 s.
 - Peak pitch/yaw commands fell from ~387°/462° to ~267°/107°, but they are still
   far beyond the 15° fin limit; lateral offset reaches ~18.4 m.
 - The full 6-DOF 3-state port is therefore still **not validated**. The
@@ -59,22 +59,22 @@ commands were clamped to ±0.5 rad.
   more unstable than the flown vehicle. The direct baseline reaches the same
   45° latch, so this is not specific to the 3-state code.
 
-No FC changes.
+No FC control-law changes.
 
 
 ## Launch-origin fix (found and corrected)
 
-The flight controller uses `guid_pos = imu_pos - guidance_origin`, where the
+The flight controller uses `guid_pos = imu_pos - flight_stabilization_origin`, where the
 origin is the EKF position captured at launch. The simulation was feeding
 absolute EKF position to station-keep.
 
 - Sim turn on at T+0: EKF was at -2.4 m (one run) and -6.8 m (another) from the
-  pad while truth was at the origin. That produced a false guidance offset of
+  pad while truth was at the origin. That produced a false flight-stabilization offset of
   2.25-6.9 m at T+0.4; the flight's offset was 0.23 m.
-- Added `SimConfig.guidance_use_launch_origin` (default off; on for this run):
+- Added `SimConfig.flight_stabilization_use_launch_origin` (default off; on for this run):
   capture the EKF position at the first control tick and subtract it from the
-  guidance E/N position.
-- With the fix, T+0.4 guidance offset is 0.25 m direct / 0.16 m 3-state, matching
+  flight-stabilization E/N position.
+- With the fix, T+0.4 flight-stabilization offset is 0.25 m direct / 0.16 m 3-state, matching
   the flight (0.23 m). This was a real simulation bug.
 
 It is not the only issue. With the origin fixed:
@@ -84,10 +84,10 @@ It is not the only issue. With the origin fixed:
 - 3-state: reaches the 45° latch at 4.83 s; offset peaks ~14.4 m; command peak
   ~246°.
 
-So the early guidance history is now right, but the later divergence remains.
+So the early flight-stabilization history is now right, but the later divergence remains.
 The next step is to isolate whether the later growth comes from the full-stack
 plant model (the model is more unstable than the flown vehicle), the 3-state
-sign/attitude conversion, or the remaining guidance/actuator differences.
+sign/attitude conversion, or the remaining flight-stabilization/actuator differences.
 
 
 ## Yaw-sign confirmation and flip
@@ -139,13 +139,13 @@ fixed sensor seed. It still does not match the Dec 6 flight:
 
 The fixed-fin tests show the pitch/yaw differential pairs and roll common mode
 are mapped correctly, so this is no longer a fin-order/sign problem. The
-remaining mismatch is in the full-stack plant and/or outer guidance.
+remaining mismatch is in the full-stack plant and/or outer flight stabilization.
 
 
 ## Open-loop flight fin-command replay
 
 Applied the Dec 6 flight pitch/yaw fin commands directly to the full-stack plant
-(no outer guidance), with the verified fin map and yaw-consistent plant.
+(no outer flight stabilization), with the verified fin map and yaw-consistent plant.
 
 - The simulated yaw response follows the sign of the flight fin command; the
   opposite yaw commands seen in closed loop are because the sim trajectory
@@ -161,7 +161,7 @@ magnitude/phase, not fin order or command sign.
 ## Shadow run: flight open-loop commands in charge, closed-loop commands logged
 
 Added shadow mode: the flight's open-loop pitch/yaw fin commands drive the
-plant, while the current guidance/EKF runs and logs its would-be commands.
+plant, while the current flight-stabilization/EKF runs and logs its would-be commands.
 
 Comparison over 0.4-4.0 s:
 - pitch: open-loop RMS 5.63 deg, shadow closed-loop RMS 22.9 deg, correlation -0.87;
@@ -169,7 +169,7 @@ Comparison over 0.4-4.0 s:
 
 The shadow closed-loop commands are much larger and largely opposite the
 flight commands. The open-loop plant departs (tilt reaches ~89 deg), so the
-guidance is reacting to a trajectory the flight never had. This is dominated by
+flight stabilization is reacting to a trajectory the flight never had. This is dominated by
 the plant response mismatch established by the open-loop replay, not by a fresh
 command-sign error.
 
@@ -300,3 +300,31 @@ EKF/GNSS velocity path is too filtered for fin/bank timing.
 
 No flight-computer code was changed in this pass.  The simulator-only fields and
 the replay comparison are the reproducible artifacts.
+
+
+## Checked-in runnable scenario (2026-12-24)
+
+The Dec 6 case is now a self-contained scenario under
+`tinkerrocket-sim/scenarios/gtv_blue_f67_20261206/`, with
+`scripts/run_gtv_blue_20261206.py` as the entry point.  It builds the 67 mm
+profile, applies the verified yaw sign, runs the current controller, and also
+replays the logged pre-mixer commands; all needed input data are vendored.  The
+default nominal/no-wind run reproduces the known latch at 3.455 s (30.83 m
+offset).  The report's 0.2x-authority/4 m/s-west-wind case is available with
+`--plant-control-scale 0.2 --wind-speed 4.0 --wind-from-deg 270`.
+
+
+
+## Final instrumentation state
+
+The flight-computer control law is unchanged.  The later instrumentation work
+added:
+
+- `FlightStabilizationTelemData` active-frame saturation flags and status reason
+  bits;
+- 5 Hz `FinStatusData` (0x76) with the final per-fin command and servo pulse;
+- 500 Hz `FlightStabilizationIdData` (0x77) for system identification, gated at
+  IMU log rates <= 3840 Hz.
+
+The flight report reads the launch `ConfigReportData` snapshot and reconstructs
+the post-mix fin commands.  No controller redesign is included.

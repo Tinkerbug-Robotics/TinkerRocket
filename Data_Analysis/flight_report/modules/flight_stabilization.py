@@ -23,8 +23,9 @@ flight stabilization does (its origin is the launch point), because the logged p
 relative to a datum that can be tens of metres away at the prep table.
 
 Limits the log does not record — the fin limit, the tilt limits, the speed
-floor — are app-tunable and absent from the settings frame. Where a number
-depends on one, the firmware default is used and the row says so.
+floor — are app-tunable and absent from the older FlightSettingsData frame.
+Since the launch ConfigReportData snapshot they are in the log; where they are
+absent (older flights), the firmware default is used and the row says so.
 """
 
 from __future__ import annotations
@@ -41,6 +42,8 @@ if str(_PARENT) not in sys.path:
 
 from plot_flight_data_mini import get_array  # noqa: E402
 
+from .. import config_report
+from .. import fin_mixer
 from .. import flight_settings
 from ..charts import COLORS, chart, trace
 from ..events import markers, phase_at
@@ -268,6 +271,7 @@ def analyze(flight: Flight) -> AnalysisResult:
 
     settings, _ = flight_settings.from_flight(flight)
     settings = settings or {}
+    cfg_snapshot, _ = config_report.from_flight(flight)
     station_keep = bool(settings.get("flight_stabilization_station_keep"))
     tgt_src = settings.get("guid_tgt_src")
     aim = (0.0, 0.0)
@@ -363,21 +367,78 @@ def analyze(flight: Flight) -> AnalysisResult:
     a_mag = np.hypot(a_e, a_n)
     pitch = yaw = None
     sat_frac = None
+    fin_limit = (float(cfg_snapshot["flight_stabilization"]["max_fin_deg"])
+                 if cfg_snapshot is not None else DEFAULT_FIN_LIMIT_DEG)
     if has_fin:
         pitch = get_array(steer, "pitch_fin_cmd")
         yaw = get_array(steer, "yaw_fin_cmd")
         fins.append(("Pitch command", f"{pitch.min():+.1f}° to {pitch.max():+.1f}°"))
         fins.append(("Yaw command", f"{yaw.min():+.1f}° to {yaw.max():+.1f}°"))
-        beyond = np.maximum(np.abs(pitch), np.abs(yaw)) > DEFAULT_FIN_LIMIT_DEG
+        beyond = np.maximum(np.abs(pitch), np.abs(yaw)) > fin_limit
         sat_frac = float(beyond.mean())
-        # The label says "default" because the limit is app-tunable and the log
-        # does not record it.
-        fins.append((f"Past the fin limit ({DEFAULT_FIN_LIMIT_DEG:.0f}° default)",
+        # Older logs do not record the limit; the launch config snapshot does.
+        suffix = "" if cfg_snapshot is not None else " default"
+        fins.append((f"Past the fin limit ({fin_limit:.0f}°{suffix})",
                      f"{100 * sat_frac:.0f}% of steering"))
     else:
         fins.append(("Pitch and yaw commands", "not logged (15-byte flight stabilization frames)"))
     fins.append(("Peak acceleration command", q(float(a_mag.max()), "m/s²", 1)))
     fins.append(("Mean acceleration command", q(float(a_mag.mean()), "m/s²", 1)))
+
+    # Post-mix per-fin commands are recoverable only when the launch config
+    # snapshot logged the fin layout and max_fin, and when the roll command is
+    # present.  Older logs keep the pre-mix rows above and no Fin mixer group.
+    mix = fin_mixer.reconstruct(flight) if cfg_snapshot is not None else None
+    post_sat_frac = None
+    fin_mixer_rows: list[tuple[str, str]] = []
+    if mix is not None and mix["active"].any():
+        active = mix["active"]
+        post_sat_frac = float(mix["any_saturated"][active].mean())
+        peaks = np.max(np.abs(mix["clamped_deg"][:, active]), axis=1)
+        layout = ", ".join(
+            f"fin {i + 1}: {az:g}°" for i, az in enumerate(mix["fin_azimuth_deg"]))
+        fin_mixer_rows = [
+            ("Fin layout", layout),
+            ("Max fin limit", q(mix["max_fin_deg"], "°", 1)),
+            ("Any fin at its stop", f"{100 * post_sat_frac:.0f}% of steering"),
+            ("Peak per fin", ", ".join(f"fin {i + 1}: {p:.1f}°"
+                                       for i, p in enumerate(peaks))),
+        ]
+
+    # ── Final actuator output (FIN_STATUS_MSG, 5 Hz) ──
+    # The high-rate per-fin commands are reconstructed above from the pre-mix
+    # commands + roll command + launch config snapshot.  This block shows the
+    # explicit final stage the flight actually wrote: physical-clamped logical
+    # command and servo pulse, plus the logged physical/mixer stop flags.
+    actuator_rows: list[tuple[str, str]] = []
+    fin_status = flight.records.get("FinStatus") or []
+    if fin_status:
+        frames = []
+        for r in fin_status:
+            t_fs = (r.get("time_us", 0) - t0) / 1e6
+            if (t_on - 0.05 <= t_fs <= t_off + 0.05
+                    and r.get("flight_stabilization_active")):
+                frames.append(r)
+        if frames:
+            def _fin_range(i: int) -> str:
+                vals = [r["fin_cmd"][i] for r in frames]
+                return f"{min(vals):+.1f}°…{max(vals):+.1f}°"
+
+            def _pulse_range(i: int) -> str:
+                vals = [r["fin_pulse_us"][i] for r in frames]
+                return f"{min(vals)}–{max(vals)} µs"
+
+            phys = sum(1 for r in frames if r.get("phys_sat"))
+            mixed = sum(1 for r in frames if r.get("mixer_sat_mask"))
+            actuator_rows = [
+                ("Frames", f"{len(frames)} in steering window"),
+                ("Final fin commands",
+                 ", ".join(f"fin {i + 1}: {_fin_range(i)}" for i in range(4))),
+                ("Servo pulses",
+                 ", ".join(f"fin {i + 1}: {_pulse_range(i)}" for i in range(4))),
+                ("Physical stop", f"{100 * phys / len(frames):.0f}% of frames"),
+                ("Mixer clamp (logged)", f"{100 * mixed / len(frames):.0f}% of frames"),
+            ]
 
     # ── Position from the pad ──
     position.append(("At engage", q(_at(t_on, t_ns, dist), "m", 1)))
@@ -418,6 +479,8 @@ def analyze(flight: Flight) -> AnalysisResult:
         {"name": "Steering", "rows": steering},
         {"name": "Tilt from vertical", "rows": attitude},
         {"name": "Fin commands", "rows": fins},
+        {"name": "Fin mixer", "rows": fin_mixer_rows},
+        {"name": "Actuator output", "rows": actuator_rows},
         {"name": "Distance from the pad", "rows": position},
         {"name": "Response", "rows": response},
     ) if g["rows"]]
@@ -432,11 +495,19 @@ def analyze(flight: Flight) -> AnalysisResult:
         result.warnings.append(
             f"Flight stabilization stopped at T+{t_off - launch:.2f} s when the tilt reached about "
             f"{tilt_off:.0f}° and the tilt limit latched it off for the rest of the flight.")
-    if sat_frac is not None and sat_frac >= _SAT_WARN_FRAC and steered_s >= _SAT_WARN_MIN_S:
-        result.warnings.append(
-            f"The pitch or yaw command was past the {DEFAULT_FIN_LIMIT_DEG:.0f}° fin limit for "
-            f"{100 * sat_frac:.0f}% of the steering, so the fins were at their stops and "
-            "flight stabilization got less than it asked for.")
+    warning_frac = post_sat_frac if post_sat_frac is not None else sat_frac
+    if (warning_frac is not None and warning_frac >= _SAT_WARN_FRAC
+            and steered_s >= _SAT_WARN_MIN_S):
+        if post_sat_frac is not None:
+            result.warnings.append(
+                f"At least one fin was at its {fin_limit:.0f}° stop for "
+                f"{100 * post_sat_frac:.0f}% of the steering, so flight stabilization got less than it "
+                "asked for.")
+        else:
+            result.warnings.append(
+                f"The pitch or yaw command was past the {fin_limit:.0f}° fin limit for "
+                f"{100 * sat_frac:.0f}% of the steering, so the fins were at their stops and "
+                "flight stabilization got less than it asked for.")
     if (stop_reason == _PAST_CPA and ev["apogee"] is not None and t_off < ev["apogee"] - 1.0):
         result.warnings.append(
             f"Proportional navigation passed its closest approach at T+{t_off - launch:.2f} s, "

@@ -389,6 +389,28 @@ def _parse_bodytube(el: ET.Element) -> BodyTubeData:
     return bt
 
 
+def _polygon_x_at_y(points: list[tuple[float, float]], y: float) -> list[float]:
+    """X coordinates where a closed polygon outline crosses a span station y.
+
+    Freeform fin points are not guaranteed to put the root and tip on exact
+    horizontal lines: the supplied 4-fin ORK has its trailing root point 11.5 mm
+    below the body surface (a through-wall mounting tab), and its tip leading
+    point 0.37 mm below the tip trailing point.  Picking points that are exactly
+    at y=0/max therefore produced a 0.0 tip chord and the full planform as
+    sweep.  Intersections plus a small tip band recover the actual fin.
+    """
+    out: list[float] = []
+    n = len(points)
+    for i in range(n):
+        x1, y1 = points[i]
+        x2, y2 = points[(i + 1) % n]
+        if abs(y1 - y) < 1e-9:
+            out.append(x1)
+        if (y1 - y) * (y2 - y) < 0:
+            out.append(x1 + (y - y1) / (y2 - y1) * (x2 - x1))
+    return out
+
+
 def _parse_finset(el: ET.Element) -> FinSetData:
     fs = FinSetData()
     fs.name = _get_text(el, "name")
@@ -414,24 +436,34 @@ def _parse_finset(el: ET.Element) -> FinSetData:
         if points:
             xs = [p[0] for p in points]
             ys = [p[1] for p in points]
-            # Root chord = x-extent along body at y=0
-            root_pts = [p[0] for p in points if abs(p[1]) < 1e-6]
+            # Root chord: the fin's exposed junction with the body is y=0.
+            # Use polygon intersections rather than requiring points exactly
+            # there; a freeform fin can have a through-wall root tab below it.
+            root_pts = _polygon_x_at_y(points, 0.0)
             if len(root_pts) >= 2:
-                fs.root_chord = max(root_pts) - min(root_pts)
+                root_le_x = min(root_pts)
+                fs.root_chord = max(root_pts) - root_le_x
             else:
+                root_le_x = min(xs)
                 fs.root_chord = max(xs) - min(xs)
-            # Span = max height
+            # Span = exposed height from the root plane to the tip.
             fs.span = max(ys) if ys else 0.0
-            # Tip chord from points at max span
+            # Tip chord: the top edge is not necessarily horizontal.  Group the
+            # top points within 1% of the span; a single point is a pointed tip.
             max_y = max(ys)
-            tip_pts = [p[0] for p in points if abs(p[1] - max_y) < 1e-6]
+            tip_tol = max(1e-4, 0.01 * fs.span)
+            tip_pts = [p[0] for p in points if p[1] >= max_y - tip_tol]
             if len(tip_pts) >= 2:
                 fs.tip_chord = max(tip_pts) - min(tip_pts)
+                tip_le_x = min(tip_pts)
             elif len(tip_pts) == 1:
                 fs.tip_chord = 0.0  # pointed tip
-            # Sweep = x-offset of leading edge at max span
-            leading_x_at_tip = min(p[0] for p in points if abs(p[1] - max_y) < 1e-6)
-            fs.sweep_length = leading_x_at_tip - min(xs)
+                tip_le_x = tip_pts[0]
+            else:
+                fs.tip_chord = 0.0
+                tip_le_x = min(xs)  # unreachable for a non-empty point list
+            # Sweep = leading-edge x movement from root to tip.
+            fs.sweep_length = tip_le_x - root_le_x
 
     override = _get_float(el, "overridemass")
     if override > 0:

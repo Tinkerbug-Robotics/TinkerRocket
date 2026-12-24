@@ -1007,10 +1007,13 @@ static float  guid_point_alt_m   = 0.0f;
 static float  pn_profile_target_e = config::PN_TARGET_E_M;
 static float  pn_profile_target_n = config::PN_TARGET_N_M;
 // Last commanded pre-mix fin deflections from flight stabilization, carried from the
-// flight stabilization compute block to the ~10 Hz FlightStabilizationTelemData emit. Only meaningful
+// flight stabilization compute block to the FlightStabilizationTelemData emit. Only meaningful
 // while flight_stabilization_active (the only condition under which they are logged).
 static float    pn_last_pitch_fin_deg = 0.0f;
 static float    pn_last_yaw_fin_deg   = 0.0f;
+// Per-fin mixer max_fin clamp mask from the last guided control pass, for the
+// active-frame saturation bits and the 5 Hz final-actuator record.
+static uint8_t  flight_stabilization_mix_sat_mask = 0;
 static bool burnout_detected = false;
 static uint32_t burnout_time_ms = 0;
 // Consecutive-sample hysteresis for burnout detection (#197). Prevents
@@ -1602,6 +1605,23 @@ static TR_ServoControl servo_control(config::SERVO_PIN_1,
                                      config::KD,
                                      config::MIN_CMD,
                                      config::MAX_CMD);
+
+// True when a final actuator command is at the physical end of its calibrated
+// travel (or its pulse has saturated against the servo timing limits).  This
+// is distinct from the guided mixer's own max_fin clamp, which is logged in
+// flight_stabilization_mix_sat_mask.
+static bool servoFinSaturated()
+{
+    for (int i = 0; i < 4; ++i) {
+        const float c = servo_control.getFinCmdDeg(i);
+        if (c <= servo_control.getFinMinDeg() + 1e-3f ||
+            c >= servo_control.getFinMaxDeg() - 1e-3f) return true;
+        const int p = servo_control.getServoPulseUs(i);
+        if (p > 0 && (p <= servo_control.getServoMinUs() ||
+                      p >= servo_control.getServoMaxUs())) return true;
+    }
+    return false;
+}
 
 // #268: the FC runs TWO roll-rate PIDs that must stay in lockstep — servo_control's
 // internal PID (INFLIGHT roll null) and roll_rate_pid_standalone (ground-test +
@@ -18388,7 +18408,7 @@ static void loop_fc()
                             float pitch_fin = accel_to_fin_deg * pitch_accel;
                             float yaw_fin   = accel_to_fin_deg * yaw_accel;
 
-                            // Stash for the ~10 Hz FlightStabilizationTelemData log frame.
+                            // Stash for the FlightStabilizationTelemData log frame.
                             pn_last_pitch_fin_deg = pitch_fin;
                             pn_last_yaw_fin_deg   = yaw_fin;
 
@@ -18413,6 +18433,14 @@ static void loop_fc()
                             float deflections[4];
                             control_mixer.mixToFins(roll_fin_cmd, pitch_fin, yaw_fin, max_fin, deflections);
                             servo_control.setServoAngles(deflections);
+                            uint8_t mix_sat = 0;
+                            if (max_fin > 0.0f) {
+                                for (int fi = 0; fi < 4; ++fi) {
+                                    if (fabsf(deflections[fi]) >= max_fin - 1e-4f)
+                                        mix_sat |= (uint8_t)(1u << fi);
+                                }
+                            }
+                            flight_stabilization_mix_sat_mask = mix_sat;
                             flight_stabilization_active = true;
                         }
                         else
@@ -19362,15 +19390,29 @@ static void loop_fc()
                 {
                     guid_telem_counter = 0;
                     FlightStabilizationTelemData gtd = {};
+                    const float a_n = flight_stabilization.getAccelNorthCmd();
+                    const float a_e = flight_stabilization.getAccelEastCmd();
+                    const float a_u = flight_stabilization.getAccelUpCmd();
                     gtd.time_us            = logic_now_us;
-                    gtd.accel_cmd_n_cmps2  = (int16_t)lroundf(flight_stabilization.getAccelNorthCmd() * 100.0f);
-                    gtd.accel_cmd_e_cmps2  = (int16_t)lroundf(flight_stabilization.getAccelEastCmd() * 100.0f);
+                    gtd.accel_cmd_n_cmps2  = (int16_t)lroundf(a_n * 100.0f);
+                    gtd.accel_cmd_e_cmps2  = (int16_t)lroundf(a_e * 100.0f);
                     gtd.lateral_offset_cm  = (int16_t)lroundf(flight_stabilization.getLateralOffset() * 100.0f);
                     gtd.los_angle_cdeg     = (int16_t)lroundf(flight_stabilization.getLosAngleDeg() * 100.0f);
                     gtd.closing_vel_cmps   = (int16_t)lroundf(flight_stabilization.getClosingVelocity() * 100.0f);
                     gtd.pitch_fin_cmd_cdeg = (int16_t)lroundf(pn_last_pitch_fin_deg * 100.0f);
                     gtd.yaw_fin_cmd_cdeg   = (int16_t)lroundf(pn_last_yaw_fin_deg * 100.0f);
-                    gtd.guid_flags = (flight_stabilization_active ? 1u : 0u) | (burnout_detected ? 2u : 0u);
+                    uint8_t gflags = (uint8_t)(FlightStabilizationGatePolicy::GF_ACTIVE |
+                                               (burnout_detected ? FlightStabilizationGatePolicy::GF_BURNOUT : 0u));
+                    // Context split: while active, bits 2-7 carry saturation
+                    // state, not the reason bits (see flight_stabilization_gate_policy.h).
+                    gflags |= (uint8_t)((flight_stabilization_mix_sat_mask & 0x0Fu)
+                                        << FlightStabilizationGatePolicy::GF_ACTIVE_FIN_SAT_SHIFT);
+                    const float a_mag = sqrtf(a_n * a_n + a_e * a_e + a_u * a_u);
+                    if (pn_max_accel > 0.0f && a_mag >= pn_max_accel - 0.005f)
+                        gflags |= FlightStabilizationGatePolicy::GF_ACTIVE_ACCEL_SAT;
+                    if (servoFinSaturated())
+                        gflags |= FlightStabilizationGatePolicy::GF_ACTIVE_PHYS_SAT;
+                    gtd.guid_flags = gflags;
                     uint8_t gtd_buf[sizeof(FlightStabilizationTelemData)];
                     memcpy(gtd_buf, &gtd, sizeof(FlightStabilizationTelemData));
                     (void)enqueueI2STx(FLIGHT_STABILIZATION_TELEM_MSG, gtd_buf, sizeof(FlightStabilizationTelemData));
@@ -19403,6 +19445,149 @@ static void loop_fc()
                     uint8_t gtd_buf[sizeof(FlightStabilizationTelemData)];
                     memcpy(gtd_buf, &gtd, sizeof(FlightStabilizationTelemData));
                     (void)enqueueI2STx(FLIGHT_STABILIZATION_TELEM_MSG, gtd_buf, sizeof(FlightStabilizationTelemData));
+                }
+            }
+
+            // Final actuator snapshot, 5 Hz while INFLIGHT.  This is the
+            // explicit final stage: the servos' physical-clamped logical
+            // command and the pulse actually written (bias and timing
+            // saturation included).  It is log-only, FC->OC, no LoRa path.
+            {
+                static uint32_t last_fin_status_tx_us = 0;
+                const uint32_t period_us = 1000000UL / config::FIN_STATUS_RATE_HZ;
+                if (rocket_state == INFLIGHT &&
+                    (logic_now_us - last_fin_status_tx_us) >= period_us)
+                {
+                    last_fin_status_tx_us = logic_now_us;
+                    FinStatusData fst = {};
+                    fst.time_us = logic_now_us;
+                    for (int fi = 0; fi < 4; ++fi) {
+                        fst.fin_cmd_cdeg[fi] = (int16_t)lroundf(
+                            servo_control.getFinCmdDeg(fi) * 100.0f);
+                        fst.fin_pulse_us[fi] = (uint16_t)servo_control.getServoPulseUs(fi);
+                    }
+                    uint8_t fflags = 0;
+                    if (flight_stabilization_active) fflags |= FIN_STATUS_FLAG_FLIGHT_STABILIZATION_ACTIVE;
+                    if (servo_enabled) fflags |= FIN_STATUS_FLAG_SERVO_ENABLED;
+                    if (servo_control.outputsLocked())
+                        fflags |= FIN_STATUS_FLAG_OUTPUTS_LOCKED;
+                    if (servoFinSaturated()) fflags |= FIN_STATUS_FLAG_PHYSICAL_SAT;
+                    if (flight_stabilization_active) {
+                        fflags |= (uint8_t)((flight_stabilization_mix_sat_mask & 0x0Fu)
+                                            << FIN_STATUS_MIXER_SAT_SHIFT);
+                    }
+                    fst.flags = fflags;
+                    fst.version = FIN_STATUS_VERSION;
+                    uint8_t fst_buf[sizeof(FinStatusData)];
+                    memcpy(fst_buf, &fst, sizeof(fst_buf));
+                    (void)enqueueI2STx(FIN_STATUS_MSG, fst_buf, (uint8_t)sizeof(fst_buf));
+                }
+            }
+
+            // High-rate system-ID record, 500 Hz while INFLIGHT and the IMU
+            // log rate is the normal 4k-dynamic (<=3840 Hz) setting.  The 8k
+            // setting is skipped because its raw-GNSS flash budget is tighter
+            // than this record; p/q/r remain in the IMU stream and the other
+            // states are derivable from NonSensor.  It is log-only, FC->OC.
+            {
+                const bool id_gate =
+                    imuRatePeakHz(imu_rate_setting) <= config::FLIGHT_STABILIZATION_ID_IMU_MAX_HZ;
+                if (rocket_state == INFLIGHT && id_gate)
+                {
+                    FlightStabilizationIdData gid = {};
+                    gid.time_us = logic_now_us;
+
+                    const float v_total = sqrtf(imu_vel[0] * imu_vel[0] +
+                                                imu_vel[1] * imu_vel[1] +
+                                                imu_vel[2] * imu_vel[2]);
+                    gid.v_total_cmps = (int16_t)lroundf(fminf(v_total * 100.0f, 32767.0f));
+
+                    float qbar = 0.0f;
+                    float alpha_deg = 0.0f;
+                    float beta_deg = 0.0f;
+                    if (ekf_initialized)
+                    {
+                        qbar = GpsInsEKF::dynamicPressurePa(
+                            v_total, (float)(ref_alt_m + pressure_altitude_m));
+                        if (v_total > 1.0f)
+                        {
+                            float quat[4];
+                            ekf.getQuaternion(quat);
+                            const float q0 = quat[0], q1 = quat[1];
+                            const float q2 = quat[2], q3 = quat[3];
+                            const float r00 = 1.0f - 2.0f * (q2 * q2 + q3 * q3);
+                            const float r10 = 2.0f * (q1 * q2 + q0 * q3);
+                            const float r20 = 2.0f * (q1 * q3 - q0 * q2);
+                            const float r01 = 2.0f * (q1 * q2 - q0 * q3);
+                            const float r11 = 1.0f - 2.0f * (q1 * q1 + q3 * q3);
+                            const float r21 = 2.0f * (q2 * q3 + q0 * q1);
+                            const float r02 = 2.0f * (q1 * q3 + q0 * q2);
+                            const float r12 = 2.0f * (q2 * q3 - q0 * q1);
+                            const float r22 = 1.0f - 2.0f * (q1 * q1 + q2 * q2);
+                            // ENU velocity -> NED, then R_b2ned^T into body FRD.
+                            const float vn = imu_vel[1];
+                            const float ve = imu_vel[0];
+                            const float vd = -imu_vel[2];
+                            const float v_fwd = r00 * vn + r10 * ve + r20 * vd;
+                            const float v_right = r01 * vn + r11 * ve + r21 * vd;
+                            const float v_down = r02 * vn + r12 * ve + r22 * vd;
+                            alpha_deg = atan2f(v_down, v_fwd) * (180.0f / (float)M_PI);
+                            beta_deg = atan2f(v_right, sqrtf(v_fwd * v_fwd +
+                                                            v_down * v_down))
+                                     * (180.0f / (float)M_PI);
+                        }
+                    }
+                    gid.qbar_pa = (uint16_t)lroundf(fmaxf(0.0f, fminf(qbar, 65535.0f)));
+                    gid.alpha_cdeg = (int16_t)lroundf(fmaxf(-32767.0f, fminf(alpha_deg * 100.0f, 32767.0f)));
+                    gid.beta_cdeg = (int16_t)lroundf(fmaxf(-32767.0f, fminf(beta_deg * 100.0f, 32767.0f)));
+
+                    // EKF sensor is FLU; the body frame used by the attitude /
+                    // flight-stabilization equations is FRD (Y and Z reversed).
+                    const float p_dps = (float)ism6_latest_si.gyro_x;
+                    const float q_dps = -(float)ism6_latest_si.gyro_y;
+                    const float r_dps = -(float)ism6_latest_si.gyro_z;
+                    gid.p_ddps = (int16_t)lroundf(fmaxf(-32767.0f, fminf(p_dps * 10.0f, 32767.0f)));
+                    gid.q_ddps = (int16_t)lroundf(fmaxf(-32767.0f, fminf(q_dps * 10.0f, 32767.0f)));
+                    gid.r_ddps = (int16_t)lroundf(fmaxf(-32767.0f, fminf(r_dps * 10.0f, 32767.0f)));
+
+                    for (int fi = 0; fi < 4; ++fi) {
+                        gid.fin_cmd_cdeg[fi] = (int16_t)lroundf(
+                            servo_control.getFinCmdDeg(fi) * 100.0f);
+                        gid.fin_pulse_us[fi] = (uint16_t)servo_control.getServoPulseUs(fi);
+                    }
+                    gid.accel_to_fin_x1000 = (uint16_t)lroundf(
+                        fmaxf(0.0f, fminf(pn_accel_to_fin * 1000.0f, 65535.0f)));
+                    gid.target_e_cm = (int16_t)lroundf(
+                        fmaxf(-32767.0f, fminf(pn_target_e * 100.0f, 32767.0f)));
+                    gid.target_n_cm = (int16_t)lroundf(
+                        fmaxf(-32767.0f, fminf(pn_target_n * 100.0f, 32767.0f)));
+                    gid.law = pn_flight_stabilization_law;
+
+                    uint16_t id_flags = 0;
+                    if (flight_stabilization_active) id_flags |= FLIGHT_STABILIZATION_ID_FLAG_ACTIVE;
+                    if (burnout_detected) id_flags |= FLIGHT_STABILIZATION_ID_FLAG_BURNOUT;
+                    if (!flight_stabilization_active && servo_enabled)
+                        id_flags |= FLIGHT_STABILIZATION_ID_FLAG_ROLL_ONLY;
+                    if (servo_control.outputsLocked())
+                        id_flags |= FLIGHT_STABILIZATION_ID_FLAG_OUTPUTS_LOCKED;
+                    if (flight_stabilization_active) {
+                        id_flags |= (uint16_t)((flight_stabilization_mix_sat_mask & 0x0Fu)
+                                               << FLIGHT_STABILIZATION_ID_FLAG_MIXER_SAT_SHIFT);
+                        const float a_n = flight_stabilization.getAccelNorthCmd();
+                        const float a_e = flight_stabilization.getAccelEastCmd();
+                        const float a_u = flight_stabilization.getAccelUpCmd();
+                        const float a_mag = sqrtf(a_n * a_n + a_e * a_e + a_u * a_u);
+                        if (pn_max_accel > 0.0f && a_mag >= pn_max_accel - 0.005f)
+                            id_flags |= FLIGHT_STABILIZATION_ID_FLAG_ACCEL_SAT;
+                    }
+                    if (servoFinSaturated()) id_flags |= FLIGHT_STABILIZATION_ID_FLAG_PHYS_SAT;
+                    if (servo_enabled) id_flags |= FLIGHT_STABILIZATION_ID_FLAG_SERVO_ENABLED;
+                    if (!ekf_initialized) id_flags |= FLIGHT_STABILIZATION_ID_FLAG_EKF_INVALID;
+                    gid.flags = id_flags;
+                    gid.version = FLIGHT_STABILIZATION_ID_VERSION;
+                    uint8_t gid_buf[sizeof(FlightStabilizationIdData)];
+                    memcpy(gid_buf, &gid, sizeof(gid_buf));
+                    (void)enqueueI2STx(FLIGHT_STABILIZATION_ID_MSG, gid_buf, (uint8_t)sizeof(gid_buf));
                 }
             }
         }

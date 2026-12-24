@@ -22,7 +22,7 @@ Start-of-frame bytes from [`TR_I2C_Interface.h`](https://github.com/Tinkerbug-Ro
 
 ## FC ↔ OC message types
 
-129 codes. The dispatch on both ends is a flat first-match chain, so
+131 codes. The dispatch on both ends is a flat first-match chain, so
 two handlers sharing a value means the second is silently dead — which is why
 this list is CI-enforced for uniqueness.
 
@@ -69,6 +69,8 @@ this list is CI-enforced for uniqueness.
 | `0xC8` | `FLIGHT_STABILIZATION_ENABLE` | — |  |
 | `0xC9` | `FLIGHT_STABILIZATION_DISABLE` | — |  |
 | `0xCA` | `FLIGHT_STABILIZATION_TELEM_MSG` | FC → OC |  |
+| `0x76` | `FIN_STATUS_MSG` | FC → OC | FC→OC over I2S: 22-byte FinStatusData, 5 Hz in flight, log-only |
+| `0x77` | `FLIGHT_STABILIZATION_ID_MSG` | FC → OC | FC→OC over I2S: 44-byte FlightStabilizationIdData, 500 Hz while IMU log <= 3840 Hz, log-only |
 | `0xCB` | `CAMERA_CONFIG_PENDING` | OC → FC |  |
 | `0xCC` | `CAMERA_CONFIG_MSG` | FC → OC |  |
 | `0xCD` | `PYRO_CONFIG_PENDING` | OC → FC |  |
@@ -158,7 +160,7 @@ this list is CI-enforced for uniqueness.
 | `0x73` | `PYRO_ASCENT_REPORT_MSG` | FC → OC | FC→OC over I2S: 49-byte PyroAscentReportData, with each config report |
 | `0x74` | `GNSS_SAT_L5_MSG` | FC → OC | FC→OC over I2S: GNSSSatData, a raw receiver's L5 band, 1 Hz on the ground |
 
-> 53 of these 129 codes carry no comment in the header,
+> 53 of these 131 codes carry no comment in the header,
 > so the Notes column is blank for them. Direction is inferred from the
 > `_PENDING` / `_CMD` / `_MSG` suffix in that case, which is a convention,
 > not a guarantee. A trailing `// OC→FC: what it does` on the constant
@@ -198,6 +200,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `PyroAscentTraceData` | 46 |
 | `RawGnssAttData` | 46 |
 | `FlightStabilizationConfigData` | 45 |
+| `FlightStabilizationIdData` | 44 |
 | `GNSSData` | 42 |
 | `GNSSData` | 42 |
 | `OutStatusQueryData` | 42 |
@@ -217,6 +220,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `LoRaSlowData` | 24 |
 | `LoRaSlowData` | 24 |
 | `PyroConfigData` | 24 |
+| `FinStatusData` | 22 |
 | `ISM6HG256Data` | 22 |
 | `ServoConfigData` | 22 |
 | `ServoConfigData` | 22 |

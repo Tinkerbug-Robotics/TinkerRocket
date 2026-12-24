@@ -8,6 +8,7 @@ doesn't render or any required section is missing.
 from __future__ import annotations
 
 import math
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -3336,6 +3337,20 @@ def _rows(result) -> dict[str, dict[str, str]]:
     return {g["name"]: {k: str(v) for k, v in g["rows"]} for g in result.groups}
 
 
+def _config_snapshot_payload(max_fin: float = 15.0) -> bytes:
+    """A v6 ConfigReportData with the default 0/90/180/270 fin layout."""
+    head = struct.pack("<IBBBB", 0, 6, 0xFF, 0, 0)
+    servo = struct.pack("<4h3h2f", 0, 0, 0, 0, 333, 1000, 2000, -90.0, 90.0)
+    fin = struct.pack("<4fBB", 0.0, 90.0, 180.0, 270.0, 0, 0)
+    flight_stabilization = struct.pack(
+        "<8fHBB2fB",
+        5.0, 20.0, 4.0, max_fin, 15.0, 0.0, 0.0, 0.0,
+        0, 0, 0, 0.8, 1.5, 1,
+    )
+    return (head + servo + fin + flight_stabilization + bytes(201 - 93)
+            + struct.pack("<2f", 15.0, 20.0) + bytes(4) + bytes([0x03]))
+
+
 def test_flight_stabilization_stays_out_of_a_flight_flown_without_it(report_html: Path) -> None:
     """Neither enabled nor logged: no section, not a "not a flight stabilization flight" line."""
     from flight_report.flight import Flight
@@ -3366,6 +3381,45 @@ def test_flight_stabilization_reads_its_window_and_stop_reason_from_the_log() ->
     assert {"Tilt from vertical", "Distance from the pad", "Response"} <= set(rows)
     assert [c["id"] for c in result.charts] == [
         "chart-guid-fins", "chart-guid-tilt", "chart-guid-accel", "chart-guid-track"]
+
+
+def test_flight_stabilization_postmix_uses_the_logged_fin_layout() -> None:
+    """The launch config snapshot turns pre-mix commands into per-fin states."""
+    from flight_report.modules import flight_stabilization
+
+    flight, _ = _guided_flight(saturated=1.0)
+    flight.config["config_report_frames"] = [_config_snapshot_payload()]
+    result = flight_stabilization.analyze(flight)
+    rows = _rows(result)
+    assert rows["Fin mixer"]["Fin layout"] == \
+        "fin 1: 0°, fin 2: 90°, fin 3: 180°, fin 4: 270°"
+    assert rows["Fin mixer"]["Any fin at its stop"] == "100% of steering"
+    assert rows["Fin mixer"]["Max fin limit"].startswith("15")
+    assert any("At least one fin was at its 15° stop" in w for w in result.warnings)
+
+
+def test_flight_stabilization_shows_the_logged_final_actuator_output() -> None:
+    from flight_report.modules import flight_stabilization
+
+    flight, launch = _guided_flight()
+    t0 = flight.t0_us
+    flight.records["FinStatus"] = [
+        {"time_us": int(t0 + (launch + 0.6) * 1e6),
+         "fin_cmd": [1.0, 2.0, -1.0, -2.0], "fin_pulse_us": [1501, 1520, 1480, 1460],
+         "flight_stabilization_active": True, "servo_enabled": True, "outputs_locked": False,
+         "phys_sat": True, "mixer_sat_mask": 0, "version": 1},
+        {"time_us": int(t0 + (launch + 0.8) * 1e6),
+         "fin_cmd": [3.0, 4.0, -3.0, -4.0], "fin_pulse_us": [1510, 1530, 1470, 1450],
+         "flight_stabilization_active": True, "servo_enabled": True, "outputs_locked": False,
+         "phys_sat": False, "mixer_sat_mask": 0b0101, "version": 1},
+    ]
+    rows = _rows(flight_stabilization.analyze(flight))
+    act = rows["Actuator output"]
+    assert act["Frames"] == "2 in steering window"
+    assert act["Physical stop"] == "50% of frames"
+    assert act["Mixer clamp (logged)"] == "50% of frames"
+    assert act["Final fin commands"].startswith("fin 1: +1.0°…+3.0°")
+    assert act["Servo pulses"].startswith("fin 1: 1501–1510 µs")
 
 
 def test_flight_stabilization_names_the_tilt_latch_when_it_ends_the_steering() -> None:

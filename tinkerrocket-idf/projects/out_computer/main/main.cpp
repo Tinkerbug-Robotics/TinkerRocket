@@ -2768,6 +2768,45 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
     if (has_roll_ctrl_out) *has_roll_ctrl_out = has_roll_ctrl;
     return snap;
 }
+
+// Log the FC's last config report once, when the flight log opens at launch.
+// It is the only record of the fin layout and the full FlightStabilizationConfigData
+// (nav_gain, max_accel, accel_to_fin, max_fin, kp_pos, kd_vel, tilt limits) in
+// the .bin: FlightSettingsData does not carry those, and the ordinary
+// CONFIG_REPORT_MSG path is deliberately kept out of the log because it is
+// pre-flight readback that repeats every few seconds.  The report's time_us is
+// left as the FC built it (FC clock); this is a configuration record, not a
+// sensor stream.  Call from loop_oc after logger.startLogging(), where the
+// logger has a session and the config report cache is current.
+//
+// Link-budget note: this is a NAND-log record only.  It uses the already-cached
+// report (no new I2S message) and calls logger.enqueueFrame(), not any radio
+// send, so it adds no LoRa airtime and no new BLE traffic at launch.  Cost is
+// one 214-byte payload (222 bytes with the frame header) per flight, plus that
+// many bytes in the post-flight log download.  Keep high-rate or per-servo
+// additions off the air path, or size them explicitly against the LoRa airtime
+// budget.
+static void logFlightConfigSnapshot()
+{
+    bool valid = false;
+    ConfigReportData report = snapshotConfigReport(&valid);
+    if (!valid) {
+        ESP_LOGW("CFG", "flight config snapshot skipped: no valid FC config report");
+        return;
+    }
+    uint8_t frame[MAX_FRAME];
+    size_t frame_len = 0;
+    if (!TR_I2C_Interface::packMessage(CONFIG_REPORT_MSG,
+                                       reinterpret_cast<const uint8_t *>(&report),
+                                       sizeof(report),
+                                       frame, sizeof(frame), frame_len)) {
+        ESP_LOGE("CFG", "flight config snapshot did not pack");
+        return;
+    }
+    if (!logger.enqueueFrame(frame, frame_len)) {
+        ESP_LOGW("CFG", "flight config snapshot dropped: logger not accepting frames");
+    }
+}
 static volatile bool    fc_config_report_dirty = false;
 // The FC's ascent limits, read under the report's lock (the I2S parser task
 // writes them, as it writes the report).
@@ -4497,9 +4536,9 @@ static uint32_t msg_count_end_flight = 0;
 static uint32_t msg_count_unknown = 0;
 // #569: types accepted by isKnownMessageType and written to the flight log by
 // the enqueue path, but with no live handler branch (FLIGHT_STABILIZATION_TELEM_MSG,
-// FLIGHT_SETTINGS_MSG, LORA_MSG, GNSS_SAT_MSG, GNSS_RTCM_MSG, RAW_GNSS_EKF_MSG, GNSS_CHECK_MSG,
-// RAW_GNSS_ATT_MSG, IMU_TEMP_MSG, GNSS_CLOCK_MSG, PAD_CONTEXT_MSG, HEADING_FIT_MSG,
-// PYRO_ASCENT_TRACE_MSG, PYRO_ASCENT_SETTINGS_MSG). They used to
+// FIN_STATUS_MSG, FLIGHT_STABILIZATION_ID_MSG, FLIGHT_SETTINGS_MSG, LORA_MSG, GNSS_SAT_MSG, GNSS_RTCM_MSG,
+// RAW_GNSS_EKF_MSG, GNSS_CHECK_MSG, RAW_GNSS_ATT_MSG, IMU_TEMP_MSG, GNSS_CLOCK_MSG,
+// PAD_CONTEXT_MSG, HEADING_FIT_MSG, PYRO_ASCENT_TRACE_MSG, PYRO_ASCENT_SETTINGS_MSG). They used to
 // fall through to msg_count_unknown++, so a guided flight showed a climbing
 // "unknown" rate that read as I2S corruption and masked genuinely unknown
 // frames.
@@ -6372,6 +6411,8 @@ static bool isKnownMessageType(uint8_t type)
         case FLIGHT_STABILIZATION_ENABLE:
         case FLIGHT_STABILIZATION_DISABLE:
         case FLIGHT_STABILIZATION_TELEM_MSG:
+        case FIN_STATUS_MSG:
+        case FLIGHT_STABILIZATION_ID_MSG:
         case CAMERA_CONFIG_PENDING:
         case CAMERA_CONFIG_MSG:
         case ORIENT_CONFIG_PENDING:
@@ -6562,11 +6603,12 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
     }
 
     // FC full config report (#915).  Handled here, BEFORE the log enqueue
-    // below, so it stays out of the flight log: it is a pre-flight readback,
-    // not flight data, and FlightSettingsData already records what actually
-    // flew.  Keeping it out also spares the Data_Analysis parsers a message
-    // type they hardcode no length for.  Same early-return shape as
-    // FC_IDENTITY above.
+    // below, so the periodic pre-flight readback stays out of the flight log.
+    // That is not the flight's config record: logFlightConfigSnapshot() logs
+    // one copy at the launch-logging edge, carrying the fin layout and the
+    // flight-stabilization settings FlightSettingsData does not.  The type is therefore
+    // in Data_Analysis's expected-length table for that one launch record.
+    // Same early-return shape as FC_IDENTITY above.
     if (type == PYRO_ASCENT_REPORT_MSG)
     {
         // The ascent limits the FC holds, with each config report. Served as
@@ -7925,6 +7967,8 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         }
     }
     else if (type == FLIGHT_STABILIZATION_TELEM_MSG ||
+             type == FIN_STATUS_MSG ||
+             type == FLIGHT_STABILIZATION_ID_MSG ||
              type == FLIGHT_SETTINGS_MSG ||
              type == LORA_MSG ||
              type == GNSS_SAT_MSG ||
@@ -7940,8 +7984,9 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
              type == GNSS_CHECK_MSG)
     {
         // #569: log-only types — no live handler by design (they exist for
-        // the flight log; FLIGHT_STABILIZATION_TELEM streams at up to 500 Hz in guided
-        // flight, GNSS_SAT at every GNSS epoch, GNSS_RTCM ~5 frames a second,
+        // the flight log; FLIGHT_STABILIZATION_TELEM streams at 250 Hz in guided
+        // flight, FIN_STATUS at 5 Hz in flight, FLIGHT_STABILIZATION_ID at 500 Hz,
+        // GNSS_SAT at every GNSS epoch, GNSS_RTCM ~5 frames a second,
         // RAW_GNSS_EKF and GNSS_CHECK 10 a second).
         // Count them separately so "unknown" stays a real corruption signal.
         msg_count_logonly++;
@@ -15084,6 +15129,7 @@ static void loop_oc()
                 logger.prepareLogFile();
                 flightlogBeginFlight();
                 logger.startLogging();
+                logFlightConfigSnapshot();
                 ESP_LOGI("OC", "Launch detected - logging started");
             }
             prev_ns_launch = ns_launch;

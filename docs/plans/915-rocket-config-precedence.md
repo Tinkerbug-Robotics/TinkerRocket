@@ -115,10 +115,15 @@ cost a second message code — and this space now has exactly two values left
 (0xFC, 0xFD) — and it would not have self-healed an OC that rebooted on its own,
 because the OC has no way to know it missed one.
 
-Deliberately **not logged**: the OC handles it before the log enqueue, like
-`FC_IDENTITY`. It is pre-flight state, `FlightSettingsData` already records what
-actually flew, and keeping it out spares the `Data_Analysis` parsers a message
-type they hardcode no length for.
+**Not logged in the ordinary path**: the OC handles the periodic pre-flight
+readback before the log enqueue, like `FC_IDENTITY`. It is pre-flight state, and
+the stream repeats while on the pad. The flight log does need one copy, however:
+`FlightSettingsData` does not carry the fin layout or the full
+`FlightStabilizationConfigData` (nav gain, accel-to-fin, max fin, station-keep gains, tilt
+limits). The OC therefore logs one `CONFIG_REPORT_MSG` snapshot at the
+launch-logging edge (`logFlightConfigSnapshot()`), and the binary parser accepts
+that message type in its expected-length table. The launch snapshot is the
+as-flown record; the live readback remains out of the log.
 
 ### 3. Three readback frames
 

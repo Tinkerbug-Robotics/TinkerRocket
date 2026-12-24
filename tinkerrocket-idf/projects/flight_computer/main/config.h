@@ -865,6 +865,29 @@ struct config : board_pins
                   "FLIGHT_STABILIZATION_STATUS_RATE_HZ must divide NON_SENSOR_UPDATE_RATE");
     static_assert(FLIGHT_STABILIZATION_STATUS_RATE_HZ <= FLIGHT_STABILIZATION_TELEM_RATE_HZ,
                   "the status stream must not cost more link than the steering stream");
+    // Final actuator command snapshot (FIN_STATUS_MSG), 5 Hz while INFLIGHT.
+    // 22-byte payload + 8-byte framing at 5 Hz = 150 B/s; the guided-coast
+    // budget's 95% guard is the binding test (test_i2s_link_budget.cpp).  It
+    // is deliberately not at the 250 Hz flight-stabilization rate: the full-rate per-fin
+    // commands are reconstructable from the flight-stabilization/roll frames + launch
+    // ConfigReportData snapshot, and this frame is the explicit final
+    // servo-control output.  Emitted from the NonSensor tick, so the rate must
+    // divide NON_SENSOR_UPDATE_RATE.
+    static constexpr uint16_t FIN_STATUS_RATE_HZ = 5;
+    static_assert(NON_SENSOR_UPDATE_RATE % FIN_STATUS_RATE_HZ == 0,
+                  "FIN_STATUS_RATE_HZ must divide NON_SENSOR_UPDATE_RATE");
+    // High-rate system-ID record (FLIGHT_STABILIZATION_ID_MSG), 500 Hz while INFLIGHT and
+    // the configured IMU log rate is <=3840 Hz.  The 4k-dynamic (3840 Hz)
+    // configuration is the normal flight and the Dec 6 case; the record is
+    // skipped at 8k-dynamic because the V9-flash budget is already tight there.
+    // 44 B payload + 8 B framing at 500 Hz = 26 kB/s; the u-blox 3840 Hz flash
+    // model has ~126 kB/s of headroom.  It must divide NON_SENSOR_UPDATE_RATE
+    // because it is emitted from the same telemetry pass.
+    static constexpr uint16_t FLIGHT_STABILIZATION_ID_RATE_HZ = 500;
+    static_assert(NON_SENSOR_UPDATE_RATE % FLIGHT_STABILIZATION_ID_RATE_HZ == 0,
+                  "FLIGHT_STABILIZATION_ID_RATE_HZ must divide NON_SENSOR_UPDATE_RATE");
+    // Above this peak IMU log rate the ID record is omitted (flash guard).
+    static constexpr uint16_t FLIGHT_STABILIZATION_ID_IMU_MAX_HZ = 3840;  // 4k-dynamic peak; keep in step with IMU_RATE_DYNAMIC_BOOST_HZ
     // The pad context (PAD_CONTEXT_MSG), written once from 6 s after launch:
     // one record each this often. At most about 70 (the raw-GNSS filter's
     // state, its covariance and pad survey in parts, then each ephemeris it

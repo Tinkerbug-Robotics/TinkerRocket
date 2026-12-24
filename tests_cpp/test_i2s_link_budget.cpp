@@ -168,6 +168,10 @@ std::vector<Flight> flights()
     return px1105rFlights();
 #elif defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO
     std::vector<Flight> v = {{"u-blox", GNSS_TYPE_UBLOX, board, (double)config::GNSS_UPDATE_RATE, GNSS_LOG_DETAILED}};
+    if (board > (double)config::FLIGHT_STABILIZATION_ID_IMU_MAX_HZ)
+        v.push_back({"u-blox, 4k dynamic", GNSS_TYPE_UBLOX,
+                     (double)config::FLIGHT_STABILIZATION_ID_IMU_MAX_HZ,
+                     (double)config::GNSS_UPDATE_RATE, GNSS_LOG_DETAILED});
     for (const Flight& f : mosaicFlights((double)config::GNSS_MOSAIC_UPDATE_RATE)) v.push_back(f);
     for (const Flight& f : sdrFlights()) v.push_back(f);
 #if defined(TR_GNSS_AUTO_RAW) && TR_GNSS_AUTO_RAW
@@ -258,12 +262,27 @@ constexpr double kLinkBytesPerSec = (double)config::I2S_SAMPLE_RATE * 4.0;
 // flies (IMU_RATE_MAX_HZ, or the receiver's lower limit: a fixed rate or a
 // dynamic mode's boost) — the worst case, and the phase flight stabilization telemetry
 // exists for. Built once per board, for each receiver its image flies.
+// High-rate ID record: 500 Hz only when the IMU log rate is the normal
+// 4k-dynamic (<=3840 Hz) setting; the 8k-dynamic/raw case skips it to keep the
+// flash guard. KEEP IN STEP with FLIGHT_STABILIZATION_ID_RATE_HZ/FLIGHT_STABILIZATION_ID_IMU_MAX_HZ.
+double flightStabilizationIdInflow(const Flight& f)
+{
+    if (f.imu_hz > (double)config::FLIGHT_STABILIZATION_ID_IMU_MAX_HZ)
+        return 0.0;
+    return framed(sizeof(FlightStabilizationIdData), (double)config::FLIGHT_STABILIZATION_ID_RATE_HZ);
+}
+
 double guidedCoastInflow(const Flight& f)
 {
     return imuBatched(f.imu_hz)
          + framed(sizeof(NonSensorData),   (double)config::NON_SENSOR_UPDATE_RATE)
          + framed(sizeof(BMP585Data),      (double)config::BMP585_UPDATE_RATE)
          + framed(sizeof(FlightStabilizationTelemData), (double)config::FLIGHT_STABILIZATION_TELEM_RATE_HZ)
+         // Final actuator command/pulse record, 5 Hz in flight.  The 250 Hz
+         // flight stabilization frame cannot grow (that would exceed the 95%
+         // guard); this is the explicit final-actuator record, 22 B payload.
+         + framed(sizeof(FinStatusData), (double)config::FIN_STATUS_RATE_HZ)
+         + flightStabilizationIdInflow(f)
          + framed(sizeof(FlightSnapshotData), 10.0)
          + framed(sizeof(IIS2MDCData),     100.0)
          + framed(sizeof(GNSSData),        f.gnss_hz)
@@ -425,6 +444,8 @@ double guidedCoastRecords(const Flight& f)
     double recs = std::min(f.imu_hz, kLoopPassesPerSec)   // a partial IMU batch every pass
                 + (double)config::NON_SENSOR_UPDATE_RATE + (double)config::BMP585_UPDATE_RATE
                 + (double)config::FLIGHT_STABILIZATION_TELEM_RATE_HZ + 10.0 + 100.0 + f.gnss_hz
+                + (f.imu_hz <= (double)config::FLIGHT_STABILIZATION_ID_IMU_MAX_HZ
+                       ? (double)config::FLIGHT_STABILIZATION_ID_RATE_HZ : 0.0)
                 + (double)config::FC_STATUS_RATE_HZ + 1.0
                 + 1000.0 / (double)PYRO_ASCENT_TRACE_MS   // the tilt forecast's record
                 + 15.0;   // POWERData
@@ -647,7 +668,9 @@ TEST(OcFlashBudget, TheModelGivesTheGoblinsLog) {
     // SBF it carried, 60 kB/s, unguided): within 2 %.
     Flight f = {"mosaic-G5", GNSS_TYPE_MOSAIC, 3840.0, (double)config::GNSS_MOSAIC_UPDATE_RATE, GNSS_LOG_DETAILED};
     const double model = logInflow(f) - gnssRtcmInflow(f) + 60000.0
-                       - framed(sizeof(FlightStabilizationTelemData), (double)config::FLIGHT_STABILIZATION_TELEM_RATE_HZ);
+                       - framed(sizeof(FlightStabilizationTelemData), (double)config::FLIGHT_STABILIZATION_TELEM_RATE_HZ)
+                       - framed(sizeof(FinStatusData), (double)config::FIN_STATUS_RATE_HZ)
+                       - flightStabilizationIdInflow(f);
     EXPECT_NEAR(model, 221000.0, 221000.0 * 0.02) << model;
 }
 #endif

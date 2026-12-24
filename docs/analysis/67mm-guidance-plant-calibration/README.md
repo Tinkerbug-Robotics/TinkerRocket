@@ -1,9 +1,9 @@
-# 67 mm GTV Blue guidance — plant-calibration status
+# 67 mm GTV Blue flight stabilization — plant-calibration status
 
-**Date:** 2026-12-24  
-**Flight:** 2026-12-06 F67, `flight_20261206_180657__9e28ab5c.bin`  
-**Profile:** `vehicles/67mm-guidance-testbed.json` (4 fins, trailing-edge tabs, full-stack camera-pod control aero)  
-**Scope:** simulator/plant identification only. No flight-computer change and no controller redesign in this pass.
+**Date:** 2026-12-24<br>
+**Flight:** 2026-12-06 F67, `flight_20261206_180657__9e28ab5c.bin`<br>
+**Profile:** `vehicles/67mm-guidance-testbed.json` (4 fins, trailing-edge tabs, full-stack camera-pod control aero)<br>
+**Scope:** simulator/plant identification and flight-computer telemetry/logging instrumentation only. No flight-computer control-law change and no controller redesign in this pass.
 
 ## Bottom line
 
@@ -37,9 +37,9 @@ fitting.
 2. **Yaw sign.** Flight `+yaw` is body-right positive.  The simulator's yaw
    plant is inverted relative to that and is corrected in these runs by
    negating `Kf_yaw` and `Kt_yaw`.
-3. **Launch origin and activation.** The flight controller computes guidance
+3. **Launch origin and activation.** The flight controller computes flight stabilization
    from `EKF position - launch origin`; the simulator now does the same.
-   Guidance starts near 0.43 s after launch.
+   Flight stabilization starts near 0.43 s after launch.
 4. **Attitude at nominal tab coefficients.** Replaying the logged pre-mixer
    pitch/yaw commands at nominal `Kt` and `Kf` gives a tilt history of the right
    envelope: max 26.28° vs 27.32° flight, 20.96° vs 21.95° at 3.5 s, RMSE 4.96°,
@@ -110,7 +110,7 @@ to phase/damping or translational dynamics, not the steady fin mapping.
   17.0° and worsens the attitude RMSE; the earlier wind match required reducing
   the control moment to 0.2x as well.  Wind is not the missing term.
 - Closed-loop current direct controller at authority scales 0.1x, 0.2x, 0.4x
-  with 4 m/s west wind: guidance still latches off at 3.4-4.2 s and lateral
+  with 4 m/s west wind: flight stabilization still latches off at 3.4-4.2 s and lateral
   offset reaches 33-36 m.  The controller is not validated by this flight.
 
 ## Flight-data inconsistency
@@ -147,7 +147,7 @@ system-identification flight, but its mapping must be validated first.
   flight validation.
 - Roll: separate 7/5 and G74 checks remain the independent roll constraint; no
   roll changes in this pass.
-- Flight computer: unchanged in this pass.
+- Flight computer: control law unchanged; telemetry/logging instrumentation added for flight-stabilization fin commands, post-mix fin states, and the high-rate identifier (ID) record.
 
 ## Recommended next work
 
@@ -189,6 +189,38 @@ similar; this is the residual to solve.*
 *The two flight measurements of lateral acceleration disagree; the GNSS-derived
 reference cannot be used for pointwise fitting until this is resolved.*
 
+
+## Runnable scenario
+
+The Dec 6 calibration case is now checked in as a self-contained scenario:
+
+- scenario data and notes:
+  `tinkerrocket-sim/scenarios/gtv_blue_f67_20261206/README.md`;
+- runner: `tinkerrocket-sim/scripts/run_gtv_blue_20261206.py`; and
+- reusable builder/summary module:
+  `tinkerrocket-sim/src/tinkerrocket_sim/simulation/gtv_blue_f67_20261206.py`.
+
+From `tinkerrocket-sim/`:
+
+```bash
+python3 scripts/run_gtv_blue_20261206.py
+```
+
+The default is the current nominal plant, no wind, current station-keep/direct
+controller; it runs both the closed loop and the logged-command open-loop replay.
+The report's stress case is:
+
+```bash
+python3 scripts/run_gtv_blue_20261206.py --mode both \
+  --plant-control-scale 0.2 --wind-speed 4.0 --wind-from-deg 270
+```
+
+The scenario vendors the flight commands (`commands.csv`) and the derived flight
+reference (`flight_reference.csv`); it does not need the original `.bin` or any
+path outside the repository. Its default nominal closed-loop run reproduces the
+current failure: flight stabilization latches off at 3.455 s with a 30.83 m lateral offset
+(the reported 45 deg latch limit; sampled tilt at latch 46.7 deg).
+
 ## Artifacts
 
 All in this directory:
@@ -205,6 +237,8 @@ All in this directory:
 - `replay_metrics.csv` — parameter sweep results.
 - `replay_nominal.csv` — nominal open-loop replay time series.
 - `replay_compare.py` — reproducible sweep; rebuilds `replay_metrics.csv`.
+- `tinkerrocket-sim/scenarios/gtv_blue_f67_20261206/` — self-contained commands,
+  flight reference, and runnable scenario (see "Runnable scenario" above).
 - Plots: `openloop_nominal_compare.png`, `attitude_compare.png`,
   `east_translation_compare.png`, `imu_gnss_crosscheck.png`,
   `openloop_replay_compare.png`, `current_controller_flight_compare.png`,

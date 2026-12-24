@@ -38,9 +38,15 @@
 namespace FlightStabilizationGatePolicy {
 
 // FlightStabilizationTelemData::guid_flags.  Bits 0-1 keep their meaning; 2-7 were
-// always written 0, so a decoder that reads only 0-1 reads the new frames as
-// before.  A frame with no bit set but GF_ACTIVE clear is the legacy PN law
-// past its closest point of approach (the only remaining reason, PN-only).
+// always written 0 on active frames before the saturation overlay, so a
+// decoder that reads only 0-1 reads the new frames as before.  A frame with
+// no bit set but GF_ACTIVE clear is the legacy PN law past its closest point
+// of approach (the only remaining reason, PN-only).
+//
+// CONTEXT SPLIT: bits 2-7 are GF_* reasons only when GF_ACTIVE is clear.
+// While GF_ACTIVE is set they carry saturation/limit state instead (the
+// active/status streams are disjoint, never both).  Decoders must branch on
+// GF_ACTIVE before interpreting those bits.
 constexpr uint8_t GF_ACTIVE     = 1u << 0;  // steering this tick
 constexpr uint8_t GF_BURNOUT    = 1u << 1;  // burnout detected
 constexpr uint8_t GF_TILT       = 1u << 2;  // tilt-limit latch tripped (for the flight)
@@ -54,6 +60,12 @@ constexpr uint8_t GF_HELD       = 1u << 7;  // fins held neutral: roll delay, sp
 
 constexpr uint8_t GF_REASONS = GF_TILT | GF_SLOW | GF_EKF | GF_NO_ORIGIN |
                                GF_NO_HEADING | GF_HELD;
+
+// Active-frame overlay in bits 2-7 (only when GF_ACTIVE is set; they alias
+// the reason bits above, which are zero while steering).
+constexpr uint8_t GF_ACTIVE_FIN_SAT_SHIFT = 2;  // bits 2-5: fin 1..4 mixer clamp
+constexpr uint8_t GF_ACTIVE_ACCEL_SAT = 1u << 6;  // accel command at max_accel
+constexpr uint8_t GF_ACTIVE_PHYS_SAT  = 1u << 7;  // final fin/servo at a physical stop
 
 struct Inputs
 {

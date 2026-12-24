@@ -46,6 +46,15 @@ def build_rollypolly_iii(motor="G80T", firmware_roll_sign=True):
     guided path uses the cruciform fins and is sign-agnostic here.
     """
     rd = from_ork(ROLLYPOLLY_ORK)
+    # The 54 mm RollyPolly III scenario was fitted against the pre-freeform-fix
+    # parser (tip chord 0, sweep = full planform).  Keep that validated plant
+    # pinned for its existing regressions while the corrected freeform geometry
+    # is carried into the 67 mm vehicle; retune this vehicle separately before
+    # switching it to the corrected static geometry.
+    rd.fin_root_chord = 0.10189560658899299
+    rd.fin_tip_chord = 0.0
+    rd.fin_sweep = 0.10189560658899299
+    rd._compute_aero()
 
     if motor:
         eng = find_motor(motor)
@@ -80,6 +89,9 @@ def build_rollypolly_iii(motor="G80T", firmware_roll_sign=True):
     Kt_pitch = 47.5e-3 * moment_arm  # Fy≈47.5 mN/deg per tab at 95 m/s × arm
     rd.cruciform_fins.Kt_pitch = Kt_pitch
     rd.cruciform_fins.Kt_yaw = Kt_pitch
+    # Translational counterpart (C3c): 47.5 mN/deg per tab at 95 m/s.
+    rd.cruciform_fins.Kf_pitch = 47.5e-3
+    rd.cruciform_fins.Kf_yaw = 47.5e-3
 
     return rd
 
@@ -297,8 +309,11 @@ def flight_stabilization_coast_config():
         pn_target_alt_m=600.0,
         pn_accel_to_fin_deg=4.0,
         pn_blend_radius_m=200.0,
-        pn_kp_pos=0.8,
-        pn_kd_vel=1.5,
+        # Retuned after the control-fin normal force (C3c) was added to the
+        # inner loop: 0.8/1.5 left the station-keep late accel at 10.9 m/s^2
+        # (the a2 bound is 10); 0.6/1.2 gives 7.7 and still beats PN.
+        pn_kp_pos=0.6,
+        pn_kd_vel=1.2,
         pn_kp_pitch_angle=8.0,
         pn_kp_yaw_angle=8.0,
         pn_pitch_kp=0.06, pn_pitch_ki=0.002, pn_pitch_kd=0.0004,
