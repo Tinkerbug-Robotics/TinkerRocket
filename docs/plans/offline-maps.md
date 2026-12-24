@@ -39,7 +39,7 @@ Trials 0–2 are deliberately throwaway-friendly: each is a few hundred lines be
 | 3 | **Primary tile source: USGS *The National Map*** (`USGSImageryOnly`, `USGSTopo`). Public domain, free, no API key, caching/offline explicitly permitted, US coverage (our default site is Wallops Island, VA). Source is pluggable so Trial 0 can compare alternatives. |
 | 4 | **Cache lives in Application Support, not Caches.** The OS purges `Caches/` under storage pressure, which would silently delete exactly the data the user pre-downloaded for the field. Mark the directory excluded-from-backup. |
 | 5 | **Pre-download by center + radius + max-zoom**, not free-draw rectangles — bounds tile counts and is the natural "the field is here, this big" gesture. Always show a tile-count + MB estimate *before* committing. |
-| 6 | **Annotations/overlays are untouched.** Pins (launch/landing/guidance/rocket) and polylines (descent/boost/predicted) render on top of the tile overlay exactly as today, so existing map features carry over with no change. `mapType` becomes irrelevant for the offline layer and is replaced by a source picker. |
+| 6 | **Annotations/overlays are untouched.** Pins (launch/landing/flight stabilization/rocket) and polylines (descent/boost/predicted) render on top of the tile overlay exactly as today, so existing map features carry over with no change. `mapType` becomes irrelevant for the offline layer and is replaced by a source picker. |
 | 7 | **Out of scope (v1):** vector maps, worldwide coverage, routing/search, automatic background pre-fetch, sharing regions between devices, non-US imagery. |
 
 ---

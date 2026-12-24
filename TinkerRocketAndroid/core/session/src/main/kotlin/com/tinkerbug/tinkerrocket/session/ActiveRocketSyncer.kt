@@ -82,19 +82,29 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
      * One editable settings group = the command frame(s) that carry it.
      * Enum order IS the connect-time wire order — keep it stable.
      */
-    public enum class ConfigGroup {
+    public enum class ConfigGroup(storedAs: String? = null) {
         SERVO, PID, SERVO_ENABLE, GAIN_SCHEDULE, ROLL_CONTROL, ROLL_PROFILE,
         // #1095: orientation and logging rate are separate frames and separate
         // controls; one group sent BOTH on every edit, so changing the mounting
         // orientation also re-pushed the IMU rate (and vice versa). iOS sends
         // per field. Inert today because the two profile fields are only ever
         // written by their own controls — split before that stops being true.
-        GUIDANCE, FIN_LAYOUT, CAMERA, IMU_ORIENT, IMU_RATE,
+        FLIGHT_STABILIZATION("GUIDANCE"), FIN_LAYOUT, CAMERA, IMU_ORIENT, IMU_RATE,
         // cmd 79, after the rate as on iOS: it moves the rate's limit.
         GNSS_LOG,
         // cmd 81, after the GNSS log as on iOS.
         ANTENNA_OFFSET,
         PYRO,
+        ;
+
+        /**
+         * The name a queue of offline edits ([RocketProfile.pendingGroups])
+         * stores this group under, the same on iOS.  The constant's own name,
+         * except flight stabilization: it keeps "GUIDANCE", the name its
+         * queues were first stored under, so a build from either side of the
+         * rename reads the other's queue.
+         */
+        public val storedName: String = storedAs ?: name
     }
 
     /** Cal is board-specific — it can't be blindly pushed. */
@@ -134,7 +144,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
      * Setting groups the CONNECTED rocket does not report back, so the app
      * shows the profile's values for them and cannot verify them against the
      * vehicle.  Empty once the firmware's config report has landed; the full
-     * pre-report list on older firmware, and the servo/fin/guidance groups on
+     * pre-report list on older firmware, and the servo/fin/flight stabilization groups on
      * a mini, which has none of that hardware.
      */
     private val _unreportedGroups = MutableStateFlow<List<String>>(emptyList())
@@ -485,7 +495,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
             _sentOfflineGroups.value = sent
             st.markBoardRead(profile.id)
             if (heldPyroChannel != null) {
-                st.update(profile.id) { it.copy(pendingGroups = listOf(ConfigGroup.PYRO.name)) }
+                st.update(profile.id) { it.copy(pendingGroups = listOf(ConfigGroup.PYRO.storedName)) }
             }
         }
 
@@ -548,7 +558,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
     /**
      * The three #915 config-report frames land after the main config readback,
      * in their own paced slots.  Re-adopt as they arrive so the profile picks
-     * up the fin layout and guidance parameters without a reconnect.  Armed
+     * up the fin layout and flight stabilization parameters without a reconnect.  Armed
      * once per attach, so a later user edit — which also flows back through
      * the report — is not reported as the rocket disagreeing with the phone.
      *
@@ -852,9 +862,9 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                     },
                 ),
             )
-            ConfigGroup.GUIDANCE -> s.sendCommandFrame(
-                Commands.guidanceConfig(
-                    enabled = profile.guidanceEnabled,
+            ConfigGroup.FLIGHT_STABILIZATION -> s.sendCommandFrame(
+                Commands.flightStabilizationConfig(
+                    enabled = profile.flightStabilizationEnabled,
                     navGain = profile.pnNavGain, maxAccel = profile.pnMaxAccel,
                     accelToFin = profile.pnAccelToFin, maxFinDeg = profile.pnMaxFinDeg,
                     minSpeed = profile.pnMinSpeed,
@@ -862,7 +872,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                     targetE = profile.pnTargetE, targetN = profile.pnTargetN,
                     targetAlt = profile.pnTargetAltM,
                     kpPos = profile.pnKpPos, kdVel = profile.pnKdVel,
-                    guidanceLaw = profile.pnGuidanceLaw,
+                    flightStabilizationLaw = profile.pnFlightStabilizationLaw,
                     tiltLimitBoostDeg = profile.pnTiltLimitBoostDeg,
                     tiltLimitCoastDeg = profile.pnTiltLimitCoastDeg,
                 ),
@@ -1181,7 +1191,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         public const val GROUP_SERVO_CONTROL: String = "Servo control"
         public const val GROUP_GAIN_SCHEDULE: String = "Gain schedule"
         public const val GROUP_ROLL_CONTROL: String = "Roll control"
-        public const val GROUP_GUIDANCE_ENABLE: String = "Guidance"
+        public const val GROUP_FLIGHT_STABILIZATION_ENABLE: String = "Flight stabilization"
         public const val GROUP_CAMERA: String = "Camera"
         public const val GROUP_IMU_ORIENTATION: String = "IMU orientation"
         public const val GROUP_IMU_RATE: String = "IMU rate"
@@ -1192,7 +1202,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
         public const val GROUP_SERVO_TRIM_24: String = "Servo trim 2-4"
         public const val GROUP_FIN_TRAVEL: String = "Fin travel"
         public const val GROUP_FIN_LAYOUT: String = "Fin layout"
-        public const val GROUP_GUIDANCE_PARAMS: String = "Guidance parameters"
+        public const val GROUP_FLIGHT_STABILIZATION_PARAMS: String = "Flight stabilization parameters"
         public const val GROUP_ROLL_PROFILE: String = "Roll profile"
 
 
@@ -1312,12 +1322,12 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
             // adopting it let a connect with the rail off write a stale "on"
             // into the profile that nothing ever corrected (GTV Blue,
             // 2026-11-01).  With no FC value the profile is left alone and
-            // GuidanceStateCheck says "unverified"; the extras re-adopt picks
+            // FlightStabilizationStateCheck says "unverified"; the extras re-adopt picks
             // the FC's up when config_guid lands.
-            val fcOn = cfg.guidanceEnabledOnFlightComputer
-            if (fcOn != null && p.guidanceEnabled != fcOn) {
-                p = p.copy(guidanceEnabled = fcOn)
-                changed += GROUP_GUIDANCE_ENABLE
+            val fcOn = cfg.flightStabilizationEnabledOnFlightComputer
+            if (fcOn != null && p.flightStabilizationEnabled != fcOn) {
+                p = p.copy(flightStabilizationEnabled = fcOn)
+                changed += GROUP_FLIGHT_STABILIZATION_ENABLE
             }
 
             // #1472: only the flight computer's own camera type.  Anything else
@@ -1452,7 +1462,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                 }
             }
 
-            cfg.guidanceExtras?.let { g ->
+            cfg.flightStabilizationExtras?.let { g ->
                 if (!same(p.pnNavGain, g.navGain, 2) ||
                     !same(p.pnMaxAccel, g.maxAccel, 1) ||
                     !same(p.pnAccelToFin, g.accelToFin, 2) ||
@@ -1465,7 +1475,7 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                     !same(p.pnTargetAltM, g.targetAltM, 1) ||
                     !same(p.pnKpPos, g.kpPos, 2) ||
                     !same(p.pnKdVel, g.kdVel, 2) ||
-                    p.pnGuidanceLaw != g.guidanceLaw
+                    p.pnFlightStabilizationLaw != g.flightStabilizationLaw
                 ) {
                     p = p.copy(
                         pnNavGain = g.navGain, pnMaxAccel = g.maxAccel,
@@ -1474,20 +1484,20 @@ public class ActiveRocketSyncer(private val scope: CoroutineScope) {
                         pnTargetMode = g.targetMode, pnTargetE = g.targetE,
                         pnTargetN = g.targetN, pnTargetAltM = g.targetAltM,
                         pnKpPos = g.kpPos, pnKdVel = g.kdVel,
-                        pnGuidanceLaw = g.guidanceLaw,
+                        pnFlightStabilizationLaw = g.flightStabilizationLaw,
                     )
-                    changed += GROUP_GUIDANCE_PARAMS
+                    changed += GROUP_FLIGHT_STABILIZATION_PARAMS
                 }
             }
 
             // The tilt limits ride config_tilt, which only a flight computer
             // that holds settable limits sends; null leaves the profile's.
-            cfg.guidanceTilt?.let { t ->
+            cfg.flightStabilizationTilt?.let { t ->
                 if (!same(p.pnTiltLimitBoostDeg, t.boostDeg, 1) ||
                     !same(p.pnTiltLimitCoastDeg, t.coastDeg, 1)
                 ) {
                     p = p.copy(pnTiltLimitBoostDeg = t.boostDeg, pnTiltLimitCoastDeg = t.coastDeg)
-                    if (GROUP_GUIDANCE_PARAMS !in changed) changed += GROUP_GUIDANCE_PARAMS
+                    if (GROUP_FLIGHT_STABILIZATION_PARAMS !in changed) changed += GROUP_FLIGHT_STABILIZATION_PARAMS
                 }
             }
 

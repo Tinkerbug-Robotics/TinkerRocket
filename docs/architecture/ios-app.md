@@ -38,9 +38,9 @@ Three consequences fall out of it:
   Editing a single field still self-applies that field's group immediately (#144).
 - **What the app can verify is firmware-dependent.** *(Corrected 2026-09-12, #1101 —
   this used to read "the app can only verify about half the surface" and name servo
-  biases 2–4, fin travel, fin layout, roll waypoints, the PN guidance parameters and
+  biases 2–4, fin travel, fin layout, roll waypoints, the flight stabilization parameters and
   sounds as permanently unreported.)* Since `dd659b6` the readback carries the servo,
-  guidance and roll groups, so nothing is unverifiable against current firmware.
+  flight stabilization and roll groups, so nothing is unverifiable against current firmware.
   `RocketConfig.unreportedGroups` computes the list from whichever optional groups
   came back nil, so an older rocket still names what its firmware omits and those
   fields are shown from the profile and labelled unverifiable rather than quietly
@@ -173,7 +173,7 @@ heavily tested pieces in the app.
   The algorithm mirrors the Python validation tool in `Data_Analysis/`.
 - **`DriftCastEngine`** is the reverse problem, run before the flight: given where you
   want to land, fetch a wind profile, walk upwind from the target to find the apogee
-  guidance point, check the steering angle is feasible, then forward-verify.
+  flight stabilization point, check the steering angle is feasible, then forward-verify.
 - **Offline maps** (`Maps/Offline/`) cache map tiles for regions you select ahead of time,
   because launch sites tend not to have cell service.
 

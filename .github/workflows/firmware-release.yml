@@ -53,7 +53,7 @@ on:
         default: ''
 
 env:
-  HAS_GUIDANCE_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN != '' }}
+  HAS_FLIGHT_STABILIZATION_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN != '' }}
 
 jobs:
   build:
@@ -91,27 +91,27 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Same force-checkout as firmware-build.yml: guidance is a private
+      # Same force-checkout as firmware-build.yml: flight stabilization is a private
       # submodule marked `update = none`, and a release build must carry the
       # real component rather than silently falling back to the stub (#255).
-      - name: Check out private TR_GuidancePN
-        if: ${{ env.HAS_GUIDANCE_TOKEN == 'true' }}
+      - name: Check out private TR_FlightStabilization
+        if: ${{ env.HAS_FLIGHT_STABILIZATION_TOKEN == 'true' }}
         env:
           TR_GUIDANCEPN_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global url."https://x-access-token:${TR_GUIDANCEPN_TOKEN}@github.com/".insteadOf "https://github.com/"
-          git -c submodule."tinkerrocket-idf/components/TR_GuidancePN".update=checkout \
-            submodule update --init --recursive tinkerrocket-idf/components/TR_GuidancePN
+          git -c submodule."tinkerrocket-idf/components/TR_FlightStabilization".update=checkout \
+            submodule update --init --recursive tinkerrocket-idf/components/TR_FlightStabilization
 
-      # A release image must NOT be built on a guidance stub. firmware-build.yml
+      # A release image must NOT be built on a flight stabilization stub. firmware-build.yml
       # tolerates the stub so forks can build; a release cannot, because the
-      # resulting image would fly with guidance silently absent.
-      - name: Refuse to release a stubbed guidance build
-        if: ${{ matrix.project == 'flight_computer' && env.HAS_GUIDANCE_TOKEN != 'true' }}
+      # resulting image would fly with flight stabilization silently absent.
+      - name: Refuse to release a stubbed flight stabilization build
+        if: ${{ matrix.project == 'flight_computer' && env.HAS_FLIGHT_STABILIZATION_TOKEN != 'true' }}
         run: |
           echo "TR_GUIDANCEPN_TOKEN is not available — a flight_computer release" >&2
-          echo "image would carry the guidance STUB. Refusing." >&2
+          echo "image would carry the flight stabilization STUB. Refusing." >&2
           exit 1
 
       - name: Build ${{ matrix.asset }}

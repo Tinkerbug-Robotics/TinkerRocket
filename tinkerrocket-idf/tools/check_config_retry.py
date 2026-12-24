@@ -21,7 +21,7 @@ That is not hypothetical:
     config-pending handler with no else".
   * It was not. On 2026-09-22 orientation, IMU rate and camera type were found
     with no else either, and six more (both calibration applies, roll control,
-    guidance config, guidance point, fin layout) with an else that only
+    flight stabilization config, flight stabilization point, fin layout) with an else that only
     logged.
 
 No host test can reach these handlers: they are branches of the main loop in a

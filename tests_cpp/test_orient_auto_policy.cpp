@@ -1,11 +1,11 @@
 // #1785: on AUTO, a board mounted along an axis keeps that axis on a rail up
 // to 20 deg from vertical (flight_computer/main/orient_auto_policy.h), and
-// guidance does not steer in the exact rotation a steeper rail or an off-axis
+// flight stabilization does not steer in the exact rotation a steeper rail or an off-axis
 // mount gives.
 //
 // With the snap at 15 deg, a correctly mounted board on a rail of 15-20 deg
 // was taken for an off-axis mount: the FC built a rocket +X straight up on the
-// pad, the rail angle off the airframe, and the guidance tilt latch read low
+// pad, the rail angle off the airframe, and the flight stabilization tilt latch read low
 // by that angle for the flight.
 //
 // These tests run the decision with the real TR_Orientation (the nearest-axis
@@ -18,7 +18,7 @@
 #include <cmath>
 
 #include "TR_Orientation.h"
-#include "guidance_gate_policy.h"
+#include "flight_stabilization_gate_policy.h"
 #include "orient_auto_policy.h"
 
 using OrientAuto::Decision;
@@ -199,21 +199,21 @@ TEST(OrientAuto, theDecisionAtItsEdges)
     EXPECT_EQ(OrientAuto::decide(NAN, NAN, true, false), Decision::Exact) << "as before: no snap on a bad window";
 }
 
-TEST(OrientAuto, guidanceDoesNotSteerInTheExactFrame)
+TEST(OrientAuto, flightStabilizationDoesNotSteerInTheExactFrame)
 {
-    EXPECT_FALSE(OrientAuto::guidanceTrustsFrame(ORIENT_MODE_AUTO_EXACT));
+    EXPECT_FALSE(OrientAuto::flightStabilizationTrustsFrame(ORIENT_MODE_AUTO_EXACT));
     for (uint8_t m : {ORIENT_MODE_DEFAULT, ORIENT_MODE_MANUAL, ORIENT_MODE_AUTO_SNAP})
-        EXPECT_TRUE(OrientAuto::guidanceTrustsFrame(m)) << int(m);
+        EXPECT_TRUE(OrientAuto::flightStabilizationTrustsFrame(m)) << int(m);
 
-    GuidanceGatePolicy::Inputs in;
+    FlightStabilizationGatePolicy::Inputs in;
     in.ekf_initialized = in.ekf_healthy = in.have_ref_pos = in.origin_valid = true;
     in.heading_trusted = true;
     in.tilt_latched = false;
     in.speed_mps = 50.0f;
     in.min_speed_mps = 15.0f;
-    EXPECT_EQ(GuidanceGatePolicy::inhibitFlags(in), 0u) << "the frame trusted by default";
-    in.frame_trusted = OrientAuto::guidanceTrustsFrame(ORIENT_MODE_AUTO_EXACT);
-    EXPECT_EQ(GuidanceGatePolicy::inhibitFlags(in), GuidanceGatePolicy::GF_NO_HEADING);
+    EXPECT_EQ(FlightStabilizationGatePolicy::inhibitFlags(in), 0u) << "the frame trusted by default";
+    in.frame_trusted = OrientAuto::flightStabilizationTrustsFrame(ORIENT_MODE_AUTO_EXACT);
+    EXPECT_EQ(FlightStabilizationGatePolicy::inhibitFlags(in), FlightStabilizationGatePolicy::GF_NO_HEADING);
 }
 
 }  // namespace

@@ -13,7 +13,7 @@ using namespace sim_sensor_model;
 // 180° opposite to what the sim's own gyroscope reported, while the magnetometer
 // agreed with the (wrong-signed) gyro. The sim was emitting a motion no rigid
 // body can perform, so the EKF could never fuse it — and the firmware sim could
-// never validate attitude, heading, or guidance.
+// never validate attitude, heading, or flight stabilization.
 //
 // THE contract of the sensor model is the rigid-body kinematic identity: a
 // world-fixed direction, viewed from the body frame, obeys

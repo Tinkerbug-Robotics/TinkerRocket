@@ -36,7 +36,7 @@ import com.tinkerbug.tinkerrocket.protocol.FlightCsvData
 import com.tinkerbug.tinkerrocket.protocol.Trajectory3D
 import com.tinkerbug.tinkerrocket.protocol.Trajectory3D.V3
 import com.tinkerbug.tinkerrocket.protocol.firstGnssFix
-import com.tinkerbug.tinkerrocket.session.GuidanceResult
+import com.tinkerbug.tinkerrocket.session.FlightStabilizationResult
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
@@ -412,18 +412,18 @@ fun Trajectory3DCanvas(data: FlightCsvData) {
     )
 }
 
-// ── DriftCast wrapper (planned descent from the guidance result) ─────────
+// ── DriftCast wrapper (planned descent from the flight stabilization result) ─────────
 
 /**
  * DriftCast 3D (Phase 9, iOS `Trajectory3DView` port): launch pad, the
- * apogee guidance point with its AGL callout, the wind-driven descent track
+ * apogee flight stabilization point with its AGL callout, the wind-driven descent track
  * (purple, constant color — altitude is not the story here, the wind path
  * is), the straight boost line, and the verified landing.  Coordinates are
  * local ENU meters around the launch pad, same earth model as the planner's
  * own forwardProject.
  */
 @Composable
-fun DriftCast3DCanvas(r: GuidanceResult) {
+fun DriftCast3DCanvas(r: FlightStabilizationResult) {
     val apogeeM = r.apogeeFt * 0.3048
     fun enu(lat: Double, lon: Double, altM: Double): V3 {
         val rad = Math.PI / 180.0
@@ -439,7 +439,7 @@ fun DriftCast3DCanvas(r: GuidanceResult) {
         r.descentTrack.map { enu(it.lat, it.lon, it.altAglFt * 0.3048) }
     }
     val launch = V3(0.0, 0.0, 0.0)
-    val guidance = enu(r.guidanceLat, r.guidanceLon, apogeeM)
+    val flightStabilization = enu(r.flightStabilizationLat, r.flightStabilizationLon, apogeeM)
     val landing = enu(r.forwardLandingLat, r.forwardLandingLon, 0.0)
 
     // #1092 item 1: imagery centred on the pad, which is the ENU origin here.
@@ -455,13 +455,13 @@ fun DriftCast3DCanvas(r: GuidanceResult) {
             SceneMarker(launch, Color(0xFFFF6B6B), "Launch Pad"),
             SceneMarker(landing, Color(0xFF52CF66), "Landing"),
             SceneMarker(
-                guidance, Color(0xFF4DABF7), "Guidance",
+                flightStabilization, Color(0xFF4DABF7), "Flight Stabilization",
                 sublabel = String.format(Locale.ROOT, "%.0f m AGL", apogeeM), radiusDp = 6.0,
             ),
         ),
         extraLines = listOf(
-            SceneLine(launch, guidance, Color(0xFF4DABF7).copy(alpha = 0.5f), widthDp = 2.0),
-            SceneLine(guidance, V3(guidance.e, guidance.n, 0.0),
+            SceneLine(launch, flightStabilization, Color(0xFF4DABF7).copy(alpha = 0.5f), widthDp = 2.0),
+            SceneLine(flightStabilization, V3(flightStabilization.e, flightStabilization.n, 0.0),
                 Color(0xFF4DABF7).copy(alpha = 0.25f), widthDp = 1.0),
         ),
         emptyMessage = "No descent track",

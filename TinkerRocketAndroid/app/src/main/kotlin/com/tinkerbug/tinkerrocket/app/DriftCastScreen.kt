@@ -38,8 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.tinkerbug.tinkerrocket.app.theme.TrColors
 import com.tinkerbug.tinkerrocket.maps.TileSource
-import com.tinkerbug.tinkerrocket.session.GuidanceResult
-import com.tinkerbug.tinkerrocket.session.computeGuidancePoint
+import com.tinkerbug.tinkerrocket.session.FlightStabilizationResult
+import com.tinkerbug.tinkerrocket.session.computeFlightStabilizationPoint
 import com.tinkerbug.tinkerrocket.session.WindFetchResult
 import com.tinkerbug.tinkerrocket.session.fetchOpenMeteoWindsResult
 import kotlinx.coroutines.Dispatchers
@@ -69,11 +69,11 @@ import java.util.Locale
 /**
  * Reverse Drift Cast planner (iOS DriftCastView, 2D scope — the 3D
  * trajectory view trails to Phase 9): pick launch + landing points on the
- * map, enter apogee/rates, fetch winds, and compute the apogee guidance
+ * map, enter apogee/rates, fetch winds, and compute the apogee flight stabilization
  * point with feasibility + forward verification.  The send flow (cmd 28)
  * also trails — guided flight is gated behind FIRST-GUIDED-FLIGHT anyway.
  *
- * A guidance tool: opened from the Guidance section of a board's settings
+ * A flight stabilization tool: opened from the Flight stabilization section of a board's settings
  * (docs/plans/rockets-and-devices.md, "Drift Prediction"), seeded from that
  * board's rocket ([rocketId]; the active rocket when null).  Inputs persist across sessions
  * (iOS @AppStorage); valid apogee and descent-field edits write back into
@@ -114,7 +114,7 @@ fun DriftCastScreen(
     var tapModeLaunch by remember { mutableStateOf(true) }
     var didAutoSeed by remember { mutableStateOf(false) }
 
-    var result by remember { mutableStateOf<GuidanceResult?>(null) }
+    var result by remember { mutableStateOf<FlightStabilizationResult?>(null) }
     var computing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -226,8 +226,8 @@ fun DriftCastScreen(
         }
         val r = result
         if (r != null) {
-            style.getSourceAs<GeoJsonSource>(DC_GUIDANCE_SRC)?.setGeoJson(
-                Feature.fromGeometry(Point.fromLngLat(r.guidanceLon, r.guidanceLat)),
+            style.getSourceAs<GeoJsonSource>(DC_FLIGHT_STABILIZATION_SRC)?.setGeoJson(
+                Feature.fromGeometry(Point.fromLngLat(r.flightStabilizationLon, r.flightStabilizationLat)),
             )
             style.getSourceAs<GeoJsonSource>(DC_TRACK_SRC)?.setGeoJson(
                 Feature.fromGeometry(
@@ -238,7 +238,7 @@ fun DriftCastScreen(
                 style.getSourceAs<GeoJsonSource>(DC_BOOST_SRC)?.setGeoJson(
                     Feature.fromGeometry(
                         LineString.fromLngLats(
-                            listOf(l, Point.fromLngLat(r.guidanceLon, r.guidanceLat)),
+                            listOf(l, Point.fromLngLat(r.flightStabilizationLon, r.flightStabilizationLat)),
                         ),
                     ),
                 )
@@ -368,7 +368,7 @@ fun DriftCastScreen(
                                     )
                                 ) {
                                     is WindFetchResult.Failed -> w.message
-                                    is WindFetchResult.Fetched -> computeGuidancePoint(
+                                    is WindFetchResult.Fetched -> computeFlightStabilizationPoint(
                                         launchLat = launchLat.toDouble(),
                                         launchLon = launchLon.toDouble(),
                                         landingLat = landingLat.toDouble(),
@@ -384,13 +384,13 @@ fun DriftCastScreen(
                             }
                             computing = false
                             when (outcome) {
-                                is GuidanceResult -> result = outcome
+                                is FlightStabilizationResult -> result = outcome
                                 is String -> errorMessage = outcome
                             }
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Calculate guidance point") }
+                ) { Text("Calculate flight stabilization point") }
             }
             errorMessage?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -408,7 +408,7 @@ fun DriftCastScreen(
                             Text(it, style = MaterialTheme.typography.bodySmall, color = tr.statusBad)
                         }
                         MetricRow("Steering", rootFmt("%.1f° @ %.0f°", r.steeringAngleDeg, r.steeringBearingDeg))
-                        MetricRow("Guidance point", rootFmt("%.6f, %.6f", r.guidanceLat, r.guidanceLon))
+                        MetricRow("Flight stabilization point", rootFmt("%.6f, %.6f", r.flightStabilizationLat, r.flightStabilizationLon))
                         MetricRow("Verification error", rootFmt("%.0f m", r.landingErrorM))
                         MetricRow("Total drift", rootFmt("%.0f m", r.totalDriftM))
                         MetricRow("Descent time", rootFmt("%.0f s", r.totalDescentTimeS))
@@ -416,7 +416,7 @@ fun DriftCastScreen(
                     }
                 }
                 // DriftCast 3D (Phase 9): the planned cast as an orbitable
-                // scene — pad, boost line, guidance point, wind-driven
+                // scene — pad, boost line, flight stabilization point, wind-driven
                 // descent, verified landing.  Bounded height inside the
                 // scrolling column; drags on the canvas orbit instead of
                 // scrolling, which is the point of the view.
@@ -478,22 +478,22 @@ private fun rootFmt(fmt: String, vararg args: Any?): String = String.format(Loca
 
 private const val DC_LAUNCH_SRC = "dc-launch-src"
 private const val DC_LANDING_SRC = "dc-landing-src"
-private const val DC_GUIDANCE_SRC = "dc-guidance-src"
+private const val DC_FLIGHT_STABILIZATION_SRC = "dc-flight-stabilization-src"
 private const val DC_TRACK_SRC = "dc-track-src"
 private const val DC_BOOST_SRC = "dc-boost-src"
 
 /**
- * Launch red · landing green · guidance blue · boost dashed blue · descent
+ * Launch red · landing green · flight stabilization blue · boost dashed blue · descent
  * solid purple — matching iOS (DriftCastView.swift:147/150/153 for the pins,
  * :169-174 for the lines).
  *
  * Every element was rotated before 2026-08-12: launch drew blue, landing drew
- * RED (iOS's launch-pad colour), guidance purple, and the two lines had each
+ * RED (iOS's launch-pad colour), flight stabilization purple, and the two lines had each
  * other's dash pattern.  With two phones out at a launch that is a recovery
  * hazard, not a style nit — the same one FlightTrajectoryScreen records fixing.
  */
 private fun installDriftCastLayers(style: Style, c: TrColors) {
-    listOf(DC_BOOST_SRC, DC_TRACK_SRC, DC_LAUNCH_SRC, DC_LANDING_SRC, DC_GUIDANCE_SRC)
+    listOf(DC_BOOST_SRC, DC_TRACK_SRC, DC_LAUNCH_SRC, DC_LANDING_SRC, DC_FLIGHT_STABILIZATION_SRC)
         .forEach { style.addSource(GeoJsonSource(it)) }
     style.addLayer(
         LineLayer("dc-boost", DC_BOOST_SRC)
@@ -514,7 +514,7 @@ private fun installDriftCastLayers(style: Style, c: TrColors) {
     )
     pin("dc-launch", DC_LAUNCH_SRC, c.launchSite.toArgb())
     pin("dc-landing", DC_LANDING_SRC, c.landingSite.toArgb())
-    pin("dc-guidance", DC_GUIDANCE_SRC, c.guidancePoint.toArgb())
+    pin("dc-flight-stabilization", DC_FLIGHT_STABILIZATION_SRC, c.flightStabilizationPoint.toArgb())
 }
 
 private fun driftCastStyleJson(container: AppContainer, source: TileSource): String = """
@@ -536,7 +536,7 @@ private fun driftCastStyleJson(container: AppContainer, source: TileSource): Str
 """
 
 /**
- * The dashboard's Settings tab: [settings] gets the callback its Guidance
+ * The dashboard's Settings tab: [settings] gets the callback its Flight stabilization
  * row uses to open the Reverse Drift Cast, which then takes the tab's place
  * until its back (docs/plans/rockets-and-devices.md, "Drift Prediction").
  */

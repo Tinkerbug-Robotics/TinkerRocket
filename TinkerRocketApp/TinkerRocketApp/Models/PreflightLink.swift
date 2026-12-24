@@ -228,8 +228,8 @@ extension PreflightAutoContext {
             telemetry: frame,
             syncState: syncerIsHere ? syncer.syncState : .idle,
             profile: profile,
-            guidance: features.finControl
-                ? GuidanceStateCheck.evaluate(
+            flightStabilization: features.finControl
+                ? FlightStabilizationStateCheck.evaluate(
                     profile: profile, config: device.rocketConfig,
                     isConnected: device.isConnected,
                     isBaseStation: device.isBaseStation)

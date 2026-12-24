@@ -460,7 +460,7 @@ def roll_series(flight: Flight) -> dict:
     cmd = get_array(ns, "roll_cmd")
 
     if cmd.size == 0 or np.max(np.abs(cmd)) < 0.05:
-        return {"abort": "No active roll command — not a guidance flight."}
+        return {"abort": "No active roll command — not a flight stabilization flight."}
 
     # ── Launch time (NonSensor flag, falls back to first |cmd|>0) ──
     launch_t = None
@@ -830,7 +830,9 @@ def analyze(flight: Flight) -> AnalysisResult:
         metrics["cmd_limit_deg"]  = (f"[{rc_cfg.get('cmd_limit_min_deg', '?')}, "
                                      f"{rc_cfg.get('cmd_limit_max_deg', '?')}]")
         metrics["d_lpf_hz"]       = rc_cfg.get("d_lpf_hz", "—")
-        metrics["guidance_enabled"] = rc_cfg.get("guidance_enabled", "—")
+        # "guidance_enabled" in a sidecar from before the rename to flight stabilization.
+        metrics["flight_stabilization_enabled"] = rc_cfg.get(
+            "flight_stabilization_enabled", rc_cfg.get("guidance_enabled", "—"))
     # Window timing (applies to every active-roll flight's launch→eject figure).
     metrics["eject_time_s"] = round(eject_t, 2)
     if eject_baro is not None:

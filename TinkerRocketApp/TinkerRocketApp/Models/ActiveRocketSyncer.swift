@@ -25,8 +25,8 @@
 //  What the app can't see is FIRMWARE-DEPENDENT, not a fixed list (corrected
 //  #1101 — this used to say the readback echoes "about half the editable
 //  surface" and named servo trim 2-4, fin travel, fin layout, roll waypoints,
-//  the PN guidance parameters as permanently unreported). Since
-//  dd659b6 the readback carries the servo, guidance and roll groups, so
+//  the flight stabilization parameters as permanently unreported). Since
+//  dd659b6 the readback carries the servo, flight stabilization and roll groups, so
 //  `unreportedGroups` is empty against current firmware.
 //
 //  It is computed, not hardcoded: RocketConfig.unreportedGroups derives the
@@ -95,7 +95,7 @@ final class ActiveRocketSyncer: ObservableObject {
     /// Setting groups the CONNECTED rocket does not report back, so the app
     /// shows the profile's values for them and cannot verify them against the
     /// vehicle.  Empty once the firmware's config report has landed; the full
-    /// pre-report list on older firmware, and the servo/fin/guidance groups on
+    /// pre-report list on older firmware, and the servo/fin/flight stabilization groups on
     /// a mini, which has none of that hardware.
     @Published private(set) var unreportedGroups: [String] = []
 
@@ -521,7 +521,7 @@ final class ActiveRocketSyncer: ObservableObject {
 
     /// The three config-report frames land after the main config, in their own
     /// paced readback slots.  Re-adopt as they arrive so the profile picks up
-    /// the fin layout and guidance parameters without a reconnect.  Bounded to
+    /// the fin layout and flight stabilization parameters without a reconnect.  Bounded to
     /// the connect burst by `extrasAdoptArmed`, so a later user edit — which
     /// also flows back through the report — isn't reported as the rocket
     /// disagreeing with the phone.
@@ -817,8 +817,8 @@ final class ActiveRocketSyncer: ObservableObject {
             device.sendRollProfile(waypoints: profile.rollWaypoints.map {
                 (time: $0.timeSeconds, angle: $0.angleDeg, mode: RollSegmentMode.angle.rawValue)
             })
-        case .guidance:
-            device.sendGuidanceConfig(enabled: profile.guidanceEnabled,
+        case .flightStabilization:
+            device.sendFlightStabilizationConfig(enabled: profile.flightStabilizationEnabled,
                                       navGain: profile.pnNavGain, maxAccel: profile.pnMaxAccel,
                                       accelToFin: profile.pnAccelToFin, maxFinDeg: profile.pnMaxFinDeg,
                                       minSpeed: profile.pnMinSpeed, coastDelayMs: profile.pnCoastDelayMs,
@@ -826,7 +826,7 @@ final class ActiveRocketSyncer: ObservableObject {
                                       targetE: profile.pnTargetE, targetN: profile.pnTargetN,
                                       targetAlt: profile.pnTargetAltM,
                                       kpPos: profile.pnKpPos, kdVel: profile.pnKdVel,
-                                      guidanceLaw: profile.pnGuidanceLaw,
+                                      flightStabilizationLaw: profile.pnFlightStabilizationLaw,
                                       tiltLimitBoostDeg: profile.pnTiltLimitBoostDeg,
                                       tiltLimitCoastDeg: profile.pnTiltLimitCoastDeg)
         case .finLayout:
@@ -860,7 +860,7 @@ final class ActiveRocketSyncer: ObservableObject {
         case groupGainSchedule: return .gainSchedule
         case groupRollControl: return .rollControl
         case groupRollProfile: return .rollProfile
-        case groupGuidanceEnable, groupGuidanceParams: return .guidance
+        case groupFlightStabilizationEnable, groupFlightStabilizationParams: return .flightStabilization
         case groupFinLayout: return .finLayout
         case groupCamera: return .camera
         case groupImuOrientation: return .imuOrient
@@ -882,7 +882,7 @@ final class ActiveRocketSyncer: ObservableObject {
     static let groupServoControl   = "Servo control"
     static let groupGainSchedule   = "Gain schedule"
     static let groupRollControl    = "Roll control"
-    static let groupGuidanceEnable = "Guidance"
+    static let groupFlightStabilizationEnable = "Flight stabilization"
     static let groupCamera         = "Camera"
     static let groupImuOrientation = "IMU orientation"
     static let groupImuRate        = "IMU rate"
@@ -892,7 +892,7 @@ final class ActiveRocketSyncer: ObservableObject {
     static let groupServoTrim24    = "Servo trim 2-4"
     static let groupFinTravel      = "Fin travel"
     static let groupFinLayout      = "Fin layout"
-    static let groupGuidanceParams = "Guidance parameters"
+    static let groupFlightStabilizationParams = "Flight stabilization parameters"
     static let groupRollProfile    = "Roll profile"
 
     /// Reconcile a profile against what the rocket reported — rocket wins —
@@ -989,11 +989,11 @@ final class ActiveRocketSyncer: ObservableObject {
         // copy — its NVS until the FC's frames flow — and adopting it let a
         // connect with the rail off write a stale "on" into the profile that
         // nothing ever corrected (GTV Blue, 2026-11-01).  With no FC value the
-        // profile is left alone and GuidanceStateCheck says "unverified"; the
+        // profile is left alone and FlightStabilizationStateCheck says "unverified"; the
         // extras re-adopt picks the FC's up when config_guid lands.
-        if let fcOn = cfg.guidanceEnabledOnFlightComputer, p.guidanceEnabled != fcOn {
-            p.guidanceEnabled = fcOn
-            changed.append(groupGuidanceEnable)
+        if let fcOn = cfg.flightStabilizationEnabledOnFlightComputer, p.flightStabilizationEnabled != fcOn {
+            p.flightStabilizationEnabled = fcOn
+            changed.append(groupFlightStabilizationEnable)
         }
 
         // #1472: only the flight computer's own camera type.  Anything else is
@@ -1138,7 +1138,7 @@ final class ActiveRocketSyncer: ObservableObject {
             }
         }
 
-        if let g = cfg.guidanceExtras {
+        if let g = cfg.flightStabilizationExtras {
             if !same(p.pnNavGain, g.navGain, decimals: 2)
                 || !same(p.pnMaxAccel, g.maxAccel, decimals: 1)
                 || !same(p.pnAccelToFin, g.accelToFin, decimals: 2)
@@ -1151,7 +1151,7 @@ final class ActiveRocketSyncer: ObservableObject {
                 || !same(p.pnTargetAltM, g.targetAltM, decimals: 1)
                 || !same(p.pnKpPos, g.kpPos, decimals: 2)
                 || !same(p.pnKdVel, g.kdVel, decimals: 2)
-                || p.pnGuidanceLaw != g.guidanceLaw {
+                || p.pnFlightStabilizationLaw != g.flightStabilizationLaw {
                 p.pnNavGain = g.navGain
                 p.pnMaxAccel = g.maxAccel
                 p.pnAccelToFin = g.accelToFin
@@ -1164,20 +1164,20 @@ final class ActiveRocketSyncer: ObservableObject {
                 p.pnTargetAltM = g.targetAltM
                 p.pnKpPos = g.kpPos
                 p.pnKdVel = g.kdVel
-                p.pnGuidanceLaw = g.guidanceLaw
-                changed.append(groupGuidanceParams)
+                p.pnFlightStabilizationLaw = g.flightStabilizationLaw
+                changed.append(groupFlightStabilizationParams)
             }
         }
 
         // The tilt limits ride config_tilt, sent only by firmware that has
         // them; it lands before config_roll, so the extras re-adopt sees it.
-        // Same group as the rest of the guidance parameters.
-        if let t = cfg.guidanceTilt,
+        // Same group as the rest of the flight stabilization parameters.
+        if let t = cfg.flightStabilizationTilt,
            !same(p.pnTiltLimitBoostDeg, t.boostDeg, decimals: 1)
             || !same(p.pnTiltLimitCoastDeg, t.coastDeg, decimals: 1) {
             p.pnTiltLimitBoostDeg = t.boostDeg
             p.pnTiltLimitCoastDeg = t.coastDeg
-            if !changed.contains(groupGuidanceParams) { changed.append(groupGuidanceParams) }
+            if !changed.contains(groupFlightStabilizationParams) { changed.append(groupFlightStabilizationParams) }
         }
 
         if let wps = cfg.rollWaypoints {

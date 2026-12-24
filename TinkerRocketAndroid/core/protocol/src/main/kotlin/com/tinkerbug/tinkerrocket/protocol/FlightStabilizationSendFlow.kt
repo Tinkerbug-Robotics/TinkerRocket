@@ -7,18 +7,18 @@ import kotlin.math.abs
 import kotlin.math.floor
 
 /**
- * Drift-Cast guidance-point upload confirmation (#435) — a semantics-exact
- * port of the iOS `GuidanceTargetEcho` / `GuidanceSendFlow` /
- * `GuidancePointRc` block in BLETypes.swift (the behavioral reference).
+ * Drift-Cast flight-stabilization-point upload confirmation (#435) — a semantics-exact
+ * port of the iOS `FlightStabilizationTargetEcho` / `FlightStabilizationSendFlow` /
+ * `FlightStabilizationPointRc` block in BLETypes.swift (the behavioral reference).
  *
  * Pure logic only: the 6 s confirmation timeout is owned by the caller (iOS:
  * DriftCastSendButton; Android: the session/UI layer) — the machine exposes
- * the pure transitions ([GuidanceSendFlow.onEcho] / [GuidanceSendFlow.onTimeout])
+ * the pure transitions ([FlightStabilizationSendFlow.onEcho] / [FlightStabilizationSendFlow.onTimeout])
  * and never touches a clock.
  */
 
 /**
- * FC-authoritative guidance aim-point state, relayed by the OC as a small
+ * FC-authoritative flight stabilization aim-point state, relayed by the OC as a small
  * `{"type":"guid_target",...}` JSON frame (OutStatusQueryData v5 tail).
  * Live state, NOT folded into the rocket config — it changes with every
  * processed cmd 28 / cmd-65 apply, and the Drift-Cast send button gates its
@@ -27,7 +27,7 @@ import kotlin.math.floor
  * rejected upload does not erase the display of a still-active target.
  * Absent entirely (null on the device session) on pre-#435 firmware.
  */
-public data class GuidanceTargetEcho(
+public data class FlightStabilizationTargetEcho(
     /**
      * Bumps on EVERY processed cmd 28 (accept or reject) and on any cmd-65
      * apply that changes the echo content. The send flow captures a baseline
@@ -35,7 +35,7 @@ public data class GuidanceTargetEcho(
      */
     val seq: Int,
     val status: Int,   // GUID_TGT_*
-    val lastRc: Int,   // GUID_RC_* (see GuidancePointRc)
+    val lastRc: Int,   // GUID_RC_* (see FlightStabilizationPointRc)
     /**
      * Receipt-time geodetic point as the FC stored it, f32-rounded on the
      * wire (ulp ~0.4 m at mid-latitudes — verification precision, the FC
@@ -49,9 +49,9 @@ public data class GuidanceTargetEcho(
      * Pure confirmation predicate for a cmd-28 upload (unit-tested).
      * `baselineSeq` is the echo seq captured immediately before sending.
      *
-     * Attribution caveats (the reason [GuidanceSendFlow] exists):
+     * Attribution caveats (the reason [FlightStabilizationSendFlow] exists):
      * - `baselineSeq < 0` means NO baseline — nothing can be attributed to
-     *   the upload, so every frame is [GuidanceSendOutcome.Pending] (the flow
+     *   the upload, so every frame is [FlightStabilizationSendOutcome.Pending] (the flow
      *   adopts the first frame as its baseline instead of misreading it as a
      *   verdict).
      * - `tgt_seq` also bumps on echo-changing cmd-65 applies, which never
@@ -62,18 +62,18 @@ public data class GuidanceTargetEcho(
      *   self-authenticating (fresh ACCEPTED + GEO_ACTIVE + coordinate match);
      *   the flow treats the failures as provisional.
      */
-    public fun outcome(baselineSeq: Int, sentLat: Double, sentLon: Double): GuidanceSendOutcome {
-        if (baselineSeq < 0) return GuidanceSendOutcome.Pending
-        if (seq == baselineSeq) return GuidanceSendOutcome.Pending
-        if (lastRc == GuidancePointRc.NONE.raw) return GuidanceSendOutcome.Pending
-        if (lastRc != GuidancePointRc.ACCEPTED.raw) return GuidanceSendOutcome.Rejected(lastRc)
+    public fun outcome(baselineSeq: Int, sentLat: Double, sentLon: Double): FlightStabilizationSendOutcome {
+        if (baselineSeq < 0) return FlightStabilizationSendOutcome.Pending
+        if (seq == baselineSeq) return FlightStabilizationSendOutcome.Pending
+        if (lastRc == FlightStabilizationPointRc.NONE.raw) return FlightStabilizationSendOutcome.Pending
+        if (lastRc != FlightStabilizationPointRc.ACCEPTED.raw) return FlightStabilizationSendOutcome.Rejected(lastRc)
         if (status != STATUS_GEO_ACTIVE ||
             abs(lat - sentLat) >= LAT_MATCH_TOL_DEG ||
             abs(lon - sentLon) >= LON_MATCH_TOL_DEG
         ) {
-            return GuidanceSendOutcome.Mismatch
+            return FlightStabilizationSendOutcome.Mismatch
         }
-        return GuidanceSendOutcome.Confirmed
+        return FlightStabilizationSendOutcome.Confirmed
     }
 
     public companion object {
@@ -95,9 +95,9 @@ public data class GuidanceTargetEcho(
          * the frame is not a `"type":"guid_target"` object, mirroring the iOS
          * failable `init?(json:)`.
          */
-        public fun fromJson(json: JsonObject): GuidanceTargetEcho? {
+        public fun fromJson(json: JsonObject): FlightStabilizationTargetEcho? {
             if (jsonString(json, "type") != "guid_target") return null
-            return GuidanceTargetEcho(
+            return FlightStabilizationTargetEcho(
                 seq = jsonInt(json, "seq") ?: 0,
                 status = jsonInt(json, "st") ?: 0,
                 lastRc = jsonInt(json, "rc") ?: 0,
@@ -142,19 +142,19 @@ public data class GuidanceTargetEcho(
     }
 }
 
-/** Result of matching a guidance-target echo against a just-sent point. */
-public sealed interface GuidanceSendOutcome {
+/** Result of matching a flight-stabilization-target echo against a just-sent point. */
+public sealed interface FlightStabilizationSendOutcome {
     /** seq hasn't advanced — FC hasn't processed it yet. */
-    public data object Pending : GuidanceSendOutcome
+    public data object Pending : FlightStabilizationSendOutcome
 
     /** Accepted, geodetic-active, coordinates match. */
-    public data object Confirmed : GuidanceSendOutcome
+    public data object Confirmed : FlightStabilizationSendOutcome
 
     /** FC processed and refused (GUID_RC_* reason). */
-    public data class Rejected(val rc: Int) : GuidanceSendOutcome
+    public data class Rejected(val rc: Int) : FlightStabilizationSendOutcome
 
     /** FC accepted SOMETHING, but not our point. */
-    public data object Mismatch : GuidanceSendOutcome
+    public data object Mismatch : FlightStabilizationSendOutcome
 }
 
 /**
@@ -181,7 +181,7 @@ public sealed interface GuidanceSendOutcome {
  * The confirmation timeout itself (6 s on iOS) lives in the caller — this
  * class only exposes [onTimeout] as the pure "timer fired" transition.
  */
-public class GuidanceSendFlow(
+public class FlightStabilizationSendFlow(
     baselineSeq: Int,
     public val sentLat: Double,
     public val sentLon: Double,
@@ -201,7 +201,7 @@ public class GuidanceSendFlow(
     public var verdict: Verdict = Verdict.Waiting
         private set
 
-    public fun onEcho(echo: GuidanceTargetEcho) {
+    public fun onEcho(echo: FlightStabilizationTargetEcho) {
         if (verdict != Verdict.Waiting) return
         if (baselineSeq < 0) {
             // Unattributable — adopt as baseline (see rules above).
@@ -209,11 +209,11 @@ public class GuidanceSendFlow(
             return
         }
         when (val outcome = echo.outcome(baselineSeq, sentLat, sentLon)) {
-            GuidanceSendOutcome.Pending -> Unit
-            GuidanceSendOutcome.Confirmed -> verdict = Verdict.Confirmed
-            is GuidanceSendOutcome.Rejected ->
-                provisionalFailure = GuidancePointRc.messageForRaw(outcome.rc)
-            GuidanceSendOutcome.Mismatch ->
+            FlightStabilizationSendOutcome.Pending -> Unit
+            FlightStabilizationSendOutcome.Confirmed -> verdict = Verdict.Confirmed
+            is FlightStabilizationSendOutcome.Rejected ->
+                provisionalFailure = FlightStabilizationPointRc.messageForRaw(outcome.rc)
+            FlightStabilizationSendOutcome.Mismatch ->
                 provisionalFailure =
                     "The rocket confirmed a different aim point than the one sent — " +
                         "resend, and check nothing else is pushing settings."
@@ -233,10 +233,10 @@ public class GuidanceSendFlow(
 }
 
 /** FC cmd-28 result codes — mirror GUID_RC_* in RocketComputerTypes.h (#435). */
-public enum class GuidancePointRc(public val raw: Int) {
+public enum class FlightStabilizationPointRc(public val raw: Int) {
     NONE(0),               // GUID_RC_NONE — no cmd 28 processed since boot
     ACCEPTED(1),           // GUID_RC_ACCEPTED
-    REJECTED_RADIUS(2),    // GUID_RC_REJ_RADIUS — point > GUIDANCE_MAX_AIM_RADIUS_M
+    REJECTED_RADIUS(2),    // GUID_RC_REJ_RADIUS — point > FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M
     REJECTED_STATE(3),     // GUID_RC_REJ_STATE — not READY/PRELAUNCH, or post-flight lockout
     REJECTED_LAW(4),       // GUID_RC_REJ_LAW — law is PN, a point would be silently inert (#376)
     REJECTED_NO_REF(5),    // GUID_RC_REJ_NOREF — no GNSS launch-site reference yet
@@ -250,13 +250,13 @@ public enum class GuidancePointRc(public val raw: Int) {
                 "Aim point is more than 100 m from the launch reference — recompute closer to the pad."
             REJECTED_STATE -> "Rocket must be in READY or PRELAUNCH (and not post-flight)."
             REJECTED_LAW ->
-                "Rocket guidance law is PN — set the profile's law to Station-Keep and push settings first."
+                "Rocket flight stabilization law is PN — set the profile's law to Station-Keep and push settings first."
             REJECTED_NO_REF -> "Rocket has no GNSS reference yet — wait for pad fix averaging."
             REJECTED_BAD_VALUE -> "Rejected: invalid values."
         }
 
     public companion object {
-        public fun fromRaw(raw: Int): GuidancePointRc? = entries.firstOrNull { it.raw == raw }
+        public fun fromRaw(raw: Int): FlightStabilizationPointRc? = entries.firstOrNull { it.raw == raw }
 
         public fun messageForRaw(rc: Int): String =
             fromRaw(rc)?.message ?: "Rejected (unknown code $rc)."

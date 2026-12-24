@@ -1,1 +1,1 @@
-"""Reverse drift cast — apogee guidance point calculator for model rockets."""
+"""Reverse drift cast — apogee flight stabilization point calculator for model rockets."""

@@ -33,7 +33,7 @@
 // phone's profile and is pushed back out from there.
 //
 // Policy is REJECT, never clamp — the same rule as the roll profile
-// (RollProfileGate.h) and the guidance aim point (GuidancePointGate.h).  A
+// (RollProfileGate.h) and the flight stabilization aim point (FlightStabilizationPointGate.h).  A
 // clamped config runs something the operator never asked for and never sees;
 // a rejected one leaves the previous value in place and says so in the log.
 //

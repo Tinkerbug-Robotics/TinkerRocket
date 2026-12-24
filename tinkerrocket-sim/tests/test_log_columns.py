@@ -25,7 +25,7 @@ INTENTIONALLY_SPARSE = {"roll_target_deg", "current_roll_deg"}
 
 def _flight(**overrides):
     cfg = dict(pad_time=0.0, duration=3.0, physics_dt=1e-3,
-               control_enabled=False, guidance_enabled=False,
+               control_enabled=False, flight_stabilization_enabled=False,
                enable_mag_updates=False, pad_heading_deg=0.0, sensor_seed=0)
     cfg.update(overrides)
     return run_closed_loop(build_rollypolly_iii(), SimConfig(**cfg)).df

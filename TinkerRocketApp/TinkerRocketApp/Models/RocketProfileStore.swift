@@ -595,7 +595,7 @@ final class RocketProfileStore: ObservableObject {
             p.useAngleControl = defaults.bool(forKey: "useAngleControl")
         }
         if defaults.object(forKey: "guidanceEnabled") != nil {
-            p.guidanceEnabled = defaults.bool(forKey: "guidanceEnabled")
+            p.flightStabilizationEnabled = defaults.bool(forKey: "guidanceEnabled")
         }
         if defaults.object(forKey: "rollDelayMs") != nil {
             p.rollDelayMs = UInt16(clamping: Int(defaults.double(forKey: "rollDelayMs")))

@@ -196,7 +196,7 @@ These came from #1211, the firmware bench-validation backlog, closed on 2026-12-
 - [ ] **#1107 — the EKF is fed the last accepted GNSS fix, never a zeroed placeholder** (PR #1201). #1211 item 8.
 - [ ] **#1102 / #1108 — launch detection with a blocked static port or a dead IMU** (PR #1202). #1211 item 9.
 - [ ] **#1115 — roll-profile waypoints range-checked, both degree wraps total** (PR #1213). #1211 item 10.
-- [ ] **#1175 — roll control and guidance gated on airspeed as well as time** (PR #1175). #1211 item 11.
+- [ ] **#1175 — roll control and flight stabilization gated on airspeed as well as time** (PR #1175). #1211 item 11.
 - [ ] **#1191 — the EKF and the roll controller get the mean of the drained IMU samples** (PR #1214). #1211 item 12.
 - [ ] **#1215 — a token boot the FC declined now shows a cue** (merged ee5c10cd; #1176 decision 4, from #1188). #1211 item 13.
 - [ ] **#1190 — the EKF holds its attitude through a saturated gyro or accelerometer axis** (PR #1217, merged 0d46a9f; the raw-GNSS filter's images too since #1626 N9). #1211 item 14.
@@ -225,7 +225,7 @@ These came from #1211, the firmware bench-validation backlog, closed on 2026-12-
 - [ ] **#1137 items 10/12 — the go/no-go scorecard tells the truth about a wedged sensor** (PR #1251, merged). #1211 item 37.
 - [ ] **#1137 item 2 — a degenerate fin calibration can no longer freeze the fins** (PR #1252, merged). #1211 item 38.
 - [ ] **#1147 items 5/7 — cmd 17 is refused in flight, and a mid-flight reboot comes back on the session channel** (PR #1253, merged). #1211 item 39.
-- [ ] **#1137 item 13 — guidance telemetry at 250 Hz** (PR #1254). #1211 item 40.
+- [ ] **#1137 item 13 — flight stabilization telemetry at 250 Hz** (PR #1254). #1211 item 40.
 - [ ] **#1137 items 1/9 — a landed rocket stays audible and visible, and keeps its rail on stale evidence** (PR #1255, merged). #1211 item 41.
 - [ ] **#1147 items 1/2/3 — LoRa radio ownership and a retried hop retune** (PR #1256, merged). #1211 item 42.
 - [ ] **#1137 item 4 + #1147 items 4/6 — command epoch, beacon length, LoRa stats** (PRs #1257, #1258). #1211 item 43.

@@ -1,19 +1,19 @@
 import XCTest
 @testable import TinkerRocketApp
 
-/// #435: Drift-Cast guidance-point upload confirmation.
-/// Covers (a) the "guid_target" JSON frame → GuidanceTargetEcho parse,
+/// #435: Drift-Cast flight-stabilization-point upload confirmation.
+/// Covers (a) the "guid_target" JSON frame → FlightStabilizationTargetEcho parse,
 /// (b) the pure confirm-match predicate the DriftCast send button gates
 /// green on, and (c) the FlightSettingsData v6 flown-target tail.
-final class GuidancePointEchoTests: XCTestCase {
+final class FlightStabilizationPointEchoTests: XCTestCase {
 
     // MARK: - (a) guid_target JSON parse
 
-    private func decode(_ json: String) -> GuidanceTargetEcho? {
+    private func decode(_ json: String) -> FlightStabilizationTargetEcho? {
         guard let data = json.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return nil }
-        return GuidanceTargetEcho(json: dict)
+        return FlightStabilizationTargetEcho(json: dict)
     }
 
     func testGuidTargetFrameParses() {
@@ -22,8 +22,8 @@ final class GuidancePointEchoTests: XCTestCase {
             #"{"type":"guid_target","seq":3,"st":1,"rc":1,"lat":38.123456,"lon":-122.123456,"alt":250}"#)
         XCTAssertNotNil(echo)
         XCTAssertEqual(echo?.seq, 3)
-        XCTAssertEqual(echo?.status, GuidanceTargetEcho.statusGeoActive)
-        XCTAssertEqual(echo?.lastRc, GuidancePointRc.accepted.rawValue)
+        XCTAssertEqual(echo?.status, FlightStabilizationTargetEcho.statusGeoActive)
+        XCTAssertEqual(echo?.lastRc, FlightStabilizationPointRc.accepted.rawValue)
         XCTAssertEqual(echo!.lat, 38.123456, accuracy: 1e-9)
         XCTAssertEqual(echo!.lon, -122.123456, accuracy: 1e-9)
         XCTAssertEqual(echo?.altM, 250)
@@ -38,8 +38,8 @@ final class GuidancePointEchoTests: XCTestCase {
         // MTU-budget rule (#282): parse must survive a trimmed frame.
         let echo = decode(#"{"type":"guid_target","seq":1}"#)
         XCTAssertNotNil(echo)
-        XCTAssertEqual(echo?.status, GuidanceTargetEcho.statusNone)
-        XCTAssertEqual(echo?.lastRc, GuidancePointRc.none.rawValue)
+        XCTAssertEqual(echo?.status, FlightStabilizationTargetEcho.statusNone)
+        XCTAssertEqual(echo?.lastRc, FlightStabilizationPointRc.none.rawValue)
         XCTAssertEqual(echo?.lat, 0)
         XCTAssertEqual(echo?.altM, 0)
     }
@@ -50,8 +50,8 @@ final class GuidancePointEchoTests: XCTestCase {
     private let sentLon = -122.7654321
 
     private func echo(seq: Int = 1, st: Int = 1, rc: Int = 1,
-                      lat: Double? = nil, lon: Double? = nil) -> GuidanceTargetEcho {
-        GuidanceTargetEcho(seq: seq, status: st, lastRc: rc,
+                      lat: Double? = nil, lon: Double? = nil) -> FlightStabilizationTargetEcho {
+        FlightStabilizationTargetEcho(seq: seq, status: st, lastRc: rc,
                            lat: lat ?? sentLat, lon: lon ?? sentLon, altM: 120)
     }
 
@@ -71,7 +71,7 @@ final class GuidancePointEchoTests: XCTestCase {
         // attributable, so even a perfect-looking accepted/GEO/matching
         // frame must stay pending — it is typically the OC's stale
         // connect-time push of a PREVIOUS session's state (the false-green
-        // reconnect path; GuidanceSendFlow adopts it as the baseline).
+        // reconnect path; FlightStabilizationSendFlow adopts it as the baseline).
         let e = echo(seq: 0)
         XCTAssertEqual(e.outcome(baselineSeq: -1, sentLat: sentLat, sentLon: sentLon), .pending)
         // Same for a stale frame with a bigger seq and for the FC boot frame.
@@ -90,10 +90,10 @@ final class GuidancePointEchoTests: XCTestCase {
         // NOT "rejected". Mapping it to .rejected showed a false
         // "No upload has been processed" failure moments before the real
         // accept arrived.
-        let boot = echo(seq: 0, st: 0, rc: GuidancePointRc.none.rawValue)
+        let boot = echo(seq: 0, st: 0, rc: FlightStabilizationPointRc.none.rawValue)
         XCTAssertEqual(boot.outcome(baselineSeq: 5, sentLat: sentLat, sentLon: sentLon), .pending)
-        let wipe = echo(seq: 3, st: GuidanceTargetEcho.statusEnActive,
-                        rc: GuidancePointRc.none.rawValue)
+        let wipe = echo(seq: 3, st: FlightStabilizationTargetEcho.statusEnActive,
+                        rc: FlightStabilizationPointRc.none.rawValue)
         XCTAssertEqual(wipe.outcome(baselineSeq: 2, sentLat: sentLat, sentLon: sentLon), .pending)
     }
 
@@ -119,8 +119,8 @@ final class GuidancePointEchoTests: XCTestCase {
         // ride alongside a still-active previous target: st stays GEO_ACTIVE
         // with the OLD coordinates, rc reports the failure. Rejection must
         // win over the coordinate match.
-        let e = GuidanceTargetEcho(seq: 7, status: GuidanceTargetEcho.statusGeoActive,
-                                   lastRc: GuidancePointRc.rejectedRadius.rawValue,
+        let e = FlightStabilizationTargetEcho(seq: 7, status: FlightStabilizationTargetEcho.statusGeoActive,
+                                   lastRc: FlightStabilizationPointRc.rejectedRadius.rawValue,
                                    lat: 38.0, lon: -122.0, altM: 100)
         XCTAssertEqual(e.outcome(baselineSeq: 6, sentLat: sentLat, sentLon: sentLon),
                        .rejected(rc: 2))
@@ -141,15 +141,15 @@ final class GuidancePointEchoTests: XCTestCase {
     func testOutcomeMismatchWhenStatusNotGeoActive() {
         // rc=ACCEPTED but the active target is not the geodetic point (a
         // cmd-65 apply raced in between) — never green.
-        let e = echo(seq: 2, st: GuidanceTargetEcho.statusEnActive)
+        let e = echo(seq: 2, st: FlightStabilizationTargetEcho.statusEnActive)
         XCTAssertEqual(e.outcome(baselineSeq: 1, sentLat: sentLat, sentLon: sentLon), .mismatch)
     }
 
-    // MARK: - (b2) GuidanceSendFlow — verdict attribution across frames
+    // MARK: - (b2) FlightStabilizationSendFlow — verdict attribution across frames
 
     /// The stale frame the OC re-pushes at connect time: a PREVIOUS upload's
     /// accepted state, coordinates identical to what the user re-sends.
-    private var staleConnectPush: GuidanceTargetEcho { echo(seq: 4) }
+    private var staleConnectPush: FlightStabilizationTargetEcho { echo(seq: 4) }
 
     func testFlowReconnectStaleFrameCannotConfirm_RealVerdictWins() {
         // Finding scenario A: reconnect cleared the echo, user re-sends the
@@ -157,24 +157,24 @@ final class GuidancePointEchoTests: XCTestCase {
         // ACCEPTED, GEO, matching coords) arrives first, then the FC's REAL
         // verdict — a post-flight REJ_STATE. The old machine went green on
         // the stale frame and swallowed the rejection.
-        var flow = GuidanceSendFlow(baselineSeq: -1, sentLat: sentLat, sentLon: sentLon)
+        var flow = FlightStabilizationSendFlow(baselineSeq: -1, sentLat: sentLat, sentLon: sentLon)
         flow.onEcho(staleConnectPush)
         XCTAssertEqual(flow.verdict, .waiting)          // adopted as baseline
         XCTAssertEqual(flow.baselineSeq, 4)
-        flow.onEcho(echo(seq: 5, rc: GuidancePointRc.rejectedState.rawValue))
+        flow.onEcho(echo(seq: 5, rc: FlightStabilizationPointRc.rejectedState.rawValue))
         flow.onTimeout()
         XCTAssertEqual(flow.verdict,
-                       .failed(GuidancePointRc.rejectedState.message))
+                       .failed(FlightStabilizationPointRc.rejectedState.message))
     }
 
     func testFlowNothingSentNothingArrives_TimesOutInsteadOfGreen() {
         // Finding scenario C shape: only the stale connect push ever arrives
         // (e.g. the write never reached the rocket). Must end in the timeout
         // failure, never confirmed.
-        var flow = GuidanceSendFlow(baselineSeq: -1, sentLat: sentLat, sentLon: sentLon)
+        var flow = FlightStabilizationSendFlow(baselineSeq: -1, sentLat: sentLat, sentLon: sentLon)
         flow.onEcho(staleConnectPush)
         flow.onTimeout()
-        XCTAssertEqual(flow.verdict, .failed(GuidanceSendFlow.timeoutMessage))
+        XCTAssertEqual(flow.verdict, .failed(FlightStabilizationSendFlow.timeoutMessage))
     }
 
     func testFlowInterleavedConfigWipeDoesNotSettle_AcceptUpgrades() {
@@ -183,9 +183,9 @@ final class GuidancePointEchoTests: XCTestCase {
         // rc=ACCEPTED, status EN, zeroed coords. The old machine latched a
         // terminal mismatch failure and ignored the genuine accept one poll
         // later.
-        var flow = GuidanceSendFlow(baselineSeq: 7, sentLat: sentLat, sentLon: sentLon)
-        flow.onEcho(GuidanceTargetEcho(seq: 8, status: GuidanceTargetEcho.statusEnActive,
-                                       lastRc: GuidancePointRc.accepted.rawValue,
+        var flow = FlightStabilizationSendFlow(baselineSeq: 7, sentLat: sentLat, sentLon: sentLon)
+        flow.onEcho(FlightStabilizationTargetEcho(seq: 8, status: FlightStabilizationTargetEcho.statusEnActive,
+                                       lastRc: FlightStabilizationPointRc.accepted.rawValue,
                                        lat: 0, lon: 0, altM: 0))
         XCTAssertEqual(flow.verdict, .waiting)          // provisional only
         XCTAssertNotNil(flow.provisionalFailure)
@@ -196,9 +196,9 @@ final class GuidancePointEchoTests: XCTestCase {
     func testFlowInterleavedWipeWithRcNoneStaysPending() {
         // Finding scenario D': no cmd-28 processed this boot, so the wipe
         // frame carries rc = NONE — not even a provisional failure.
-        var flow = GuidanceSendFlow(baselineSeq: 2, sentLat: sentLat, sentLon: sentLon)
-        flow.onEcho(GuidanceTargetEcho(seq: 3, status: GuidanceTargetEcho.statusNone,
-                                       lastRc: GuidancePointRc.none.rawValue,
+        var flow = FlightStabilizationSendFlow(baselineSeq: 2, sentLat: sentLat, sentLon: sentLon)
+        flow.onEcho(FlightStabilizationTargetEcho(seq: 3, status: FlightStabilizationTargetEcho.statusNone,
+                                       lastRc: FlightStabilizationPointRc.none.rawValue,
                                        lat: 0, lon: 0, altM: 0))
         XCTAssertEqual(flow.verdict, .waiting)
         XCTAssertNil(flow.provisionalFailure)
@@ -210,37 +210,37 @@ final class GuidancePointEchoTests: XCTestCase {
         // A real rejection is indistinguishable from an interleaved stale-rc
         // frame at arrival time, so it settles at the timeout — with the
         // rc-mapped reason, not the generic silence message.
-        var flow = GuidanceSendFlow(baselineSeq: 3, sentLat: sentLat, sentLon: sentLon)
-        flow.onEcho(echo(seq: 4, st: 0, rc: GuidancePointRc.rejectedRadius.rawValue))
+        var flow = FlightStabilizationSendFlow(baselineSeq: 3, sentLat: sentLat, sentLon: sentLon)
+        flow.onEcho(echo(seq: 4, st: 0, rc: FlightStabilizationPointRc.rejectedRadius.rawValue))
         XCTAssertEqual(flow.verdict, .waiting)
         flow.onTimeout()
         XCTAssertEqual(flow.verdict,
-                       .failed(GuidancePointRc.rejectedRadius.message))
+                       .failed(FlightStabilizationPointRc.rejectedRadius.message))
     }
 
     func testFlowDuplicateBaselineFrameStaysWaiting_ConfirmIsTerminal() {
-        var flow = GuidanceSendFlow(baselineSeq: 5, sentLat: sentLat, sentLon: sentLon)
+        var flow = FlightStabilizationSendFlow(baselineSeq: 5, sentLat: sentLat, sentLon: sentLon)
         flow.onEcho(echo(seq: 5))                       // re-push of baseline
         XCTAssertEqual(flow.verdict, .waiting)
         flow.onEcho(echo(seq: 6))
         XCTAssertEqual(flow.verdict, .confirmed)
         // Terminal: a later rejection frame or timeout can't un-confirm.
-        flow.onEcho(echo(seq: 7, st: 0, rc: GuidancePointRc.rejectedState.rawValue))
+        flow.onEcho(echo(seq: 7, st: 0, rc: FlightStabilizationPointRc.rejectedState.rawValue))
         flow.onTimeout()
         XCTAssertEqual(flow.verdict, .confirmed)
     }
 
     func testRcMessagesCoverAllCodes() {
         for rc in 0...6 {
-            XCTAssertNotNil(GuidancePointRc(rawValue: rc), "rc=\(rc)")
+            XCTAssertNotNil(FlightStabilizationPointRc(rawValue: rc), "rc=\(rc)")
         }
         // Unknown codes must still produce a readable failure string.
-        XCTAssertTrue(GuidancePointRc.message(forRawValue: 99).contains("99"))
+        XCTAssertTrue(FlightStabilizationPointRc.message(forRawValue: 99).contains("99"))
     }
 
     // MARK: - (c) FlightSettingsData v6 tail
 
-    /// 219-byte v6 frame: version byte at offset 4, guidance-target tail
+    /// 219-byte v6 frame: version byte at offset 4, flight-stabilization-target tail
     /// {f32 e, f32 n, u8 src} at fixed offset 210.
     private func v6Frame(e: Float, n: Float, src: UInt8) -> Data {
         var bytes = [UInt8](repeating: 0, count: 219)

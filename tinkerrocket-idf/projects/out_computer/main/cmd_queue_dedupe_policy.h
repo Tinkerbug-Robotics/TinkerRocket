@@ -59,12 +59,12 @@ inline constexpr bool cmdQueueKeyIncludesSelector(uint8_t cmd)
 // whichever half it was, OUT of its slot, and is appended as the newest
 // command (main.cpp: cmdQueueRemoveAt, then the normal append), so the FC gets
 // the last choice, once, and after everything queued before it. The last part
-// matters for guidance: GUIDANCE_CONFIG (cmd 65) carries an enable byte too,
+// matters for flight stabilization: FLIGHT_STABILIZATION_CONFIG (cmd 65) carries an enable byte too,
 // so a tap left in an earlier slot would run before a config queued after
 // that slot, and the config's older enable would win.
 //
 // Only the settings the FC takes as a state, where the last choice is all
-// that matters: roll control, the gain schedule, guidance, and the camera's
+// that matters: roll control, the gain schedule, flight stabilization, and the camera's
 // desired state. NOT the start/stop of a sequence (the sim, the ground test,
 // a servo test or replay): their start is a one-shot that moves hardware
 // (cmdIsOneShotActuating), and a stop must reach the sequence already running.
@@ -72,7 +72,7 @@ inline constexpr bool cmdQueueIsOnOffSetting(uint8_t cmd)
 {
     return cmd == SERVO_CTRL_ENABLE || cmd == SERVO_CTRL_DISABLE ||
            cmd == GAIN_SCHED_ENABLE || cmd == GAIN_SCHED_DISABLE ||
-           cmd == GUIDANCE_ENABLE   || cmd == GUIDANCE_DISABLE   ||
+           cmd == FLIGHT_STABILIZATION_ENABLE   || cmd == FLIGHT_STABILIZATION_DISABLE   ||
            cmd == CAMERA_START      || cmd == CAMERA_STOP;
 }
 
@@ -82,7 +82,7 @@ inline constexpr uint8_t cmdQueueOperationId(uint8_t cmd)
 {
     return (cmd == SERVO_CTRL_DISABLE) ? SERVO_CTRL_ENABLE
          : (cmd == GAIN_SCHED_DISABLE) ? GAIN_SCHED_ENABLE
-         : (cmd == GUIDANCE_DISABLE)   ? GUIDANCE_ENABLE
+         : (cmd == FLIGHT_STABILIZATION_DISABLE)   ? FLIGHT_STABILIZATION_ENABLE
          : (cmd == CAMERA_STOP)        ? CAMERA_START
          : cmd;
 }

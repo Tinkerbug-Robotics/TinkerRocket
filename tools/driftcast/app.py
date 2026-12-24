@@ -14,7 +14,7 @@ from datetime import datetime, timezone, timedelta
 
 from flask import Flask, request, jsonify, render_template_string
 
-from .driftcast import compute_guidance_point
+from .driftcast import compute_flight_stabilization_point
 
 app = Flask(__name__)
 
@@ -28,7 +28,7 @@ def api_compute():
     try:
         data = request.get_json(force=True)
 
-        result = compute_guidance_point(
+        result = compute_flight_stabilization_point(
             launch_lat=float(data["launch_lat"]),
             launch_lon=float(data["launch_lon"]),
             landing_lat=float(data["landing_lat"]),
@@ -42,8 +42,8 @@ def api_compute():
         )
 
         return jsonify({
-            "guidance_lat": result.guidance_lat,
-            "guidance_lon": result.guidance_lon,
+            "flight_stabilization_lat": result.flight_stabilization_lat,
+            "flight_stabilization_lon": result.flight_stabilization_lon,
             "steering_angle_deg": round(result.steering_angle_deg, 2),
             "steering_bearing_deg": round(result.steering_bearing_deg, 1),
             "feasible": result.feasible,
@@ -183,7 +183,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
 <header>
   <h1>Reverse Drift Cast</h1>
-  <span class="subtitle">Apogee Guidance Point Calculator</span>
+  <span class="subtitle">Apogee Flight Stabilization Point Calculator</span>
   <div style="flex:1"></div>
   <button class="btn-3d" id="btn3d" onclick="toggle3D()">3D View</button>
 </header>
@@ -292,7 +292,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="legend">
       <div class="legend-item"><div class="legend-dot" style="background:#ff6b6b"></div> Launch Pad</div>
       <div class="legend-item"><div class="legend-dot" style="background:#51cf66"></div> Landing Target</div>
-      <div class="legend-item"><div class="legend-dot" style="background:#4dabf7"></div> Guidance Point</div>
+      <div class="legend-item"><div class="legend-dot" style="background:#4dabf7"></div> Flight Stabilization Point</div>
       <div class="legend-item"><div style="width:20px;height:3px;background:#9775fa;border-radius:2px"></div> Descent Track</div>
     </div>
   </div>
@@ -324,7 +324,7 @@ function makeIcon(color, size) {
 
 let launchMarker = null;
 let landingMarker = null;
-let guidanceMarker = null;
+let flightStabilizationMarker = null;
 let descentLine = null;
 let boostLine = null;
 
@@ -392,7 +392,7 @@ async function compute() {
   document.getElementById('windSection').style.display = 'none';
 
   // Clear previous results from map
-  if (guidanceMarker) { map.removeLayer(guidanceMarker); guidanceMarker = null; }
+  if (flightStabilizationMarker) { map.removeLayer(flightStabilizationMarker); flightStabilizationMarker = null; }
   if (descentLine) { map.removeLayer(descentLine); descentLine = null; }
   if (boostLine) { map.removeLayer(boostLine); boostLine = null; }
 
@@ -431,10 +431,10 @@ async function compute() {
 
     // ---- Draw results on map ----
 
-    // Guidance marker
-    guidanceMarker = L.marker([data.guidance_lat, data.guidance_lon], {
+    // Flight stabilization marker
+    flightStabilizationMarker = L.marker([data.flight_stabilization_lat, data.flight_stabilization_lon], {
       icon: makeIcon('#4dabf7', 14),
-    }).addTo(map).bindTooltip('Guidance Point (apogee)', {permanent: false});
+    }).addTo(map).bindTooltip('Flight Stabilization Point (apogee)', {permanent: false});
 
     // Descent track
     if (data.descent_track && data.descent_track.length > 1) {
@@ -442,16 +442,16 @@ async function compute() {
       descentLine = L.polyline(coords, {color: '#9775fa', weight: 3, opacity: 0.8}).addTo(map);
     }
 
-    // Boost line (pad -> guidance)
+    // Boost line (pad -> flight stabilization)
     boostLine = L.polyline([
       [payload.launch_lat, payload.launch_lon],
-      [data.guidance_lat, data.guidance_lon]
+      [data.flight_stabilization_lat, data.flight_stabilization_lon]
     ], {color: '#4dabf7', weight: 2, opacity: 0.5, dashArray: '8 6'}).addTo(map);
 
     // Fit bounds
     const allPts = [
       [payload.launch_lat, payload.launch_lon],
-      [data.guidance_lat, data.guidance_lon],
+      [data.flight_stabilization_lat, data.flight_stabilization_lon],
     ];
     if (landingMarker) allPts.push([payload.landing_lat, payload.landing_lon]);
     if (data.descent_track) data.descent_track.forEach(p => allPts.push([p.lat, p.lon]));
@@ -463,8 +463,8 @@ async function compute() {
 
     let html = `
       <div class="result-row">
-        <span class="result-label">Guidance point</span>
-        <span class="result-value">${data.guidance_lat.toFixed(6)}, ${data.guidance_lon.toFixed(6)}</span>
+        <span class="result-label">Flight stabilization point</span>
+        <span class="result-value">${data.flight_stabilization_lat.toFixed(6)}, ${data.flight_stabilization_lon.toFixed(6)}</span>
       </div>
       <div class="result-row">
         <span class="result-label">Steering angle</span>
@@ -642,12 +642,12 @@ function update3D() {
              verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -14) },
   });
 
-  // ---- Guidance point (blue pin at apogee altitude) ----
+  // ---- Flight stabilization point (blue pin at apogee altitude) ----
   const apogee_m = (d._apogee_ft || 10000) * 0.3048;
   cesiumViewer.entities.add({
-    position: Cesium.Cartesian3.fromDegrees(d.guidance_lon, d.guidance_lat, groundElev_m + apogee_m),
+    position: Cesium.Cartesian3.fromDegrees(d.flight_stabilization_lon, d.flight_stabilization_lat, groundElev_m + apogee_m),
     point: { pixelSize: 14, color: Cesium.Color.fromCssColorString('#4dabf7'), outlineColor: Cesium.Color.WHITE, outlineWidth: 2 },
-    label: { text: 'Guidance Point', font: '12px sans-serif', fillColor: Cesium.Color.fromCssColorString('#4dabf7'),
+    label: { text: 'Flight Stabilization Point', font: '12px sans-serif', fillColor: Cesium.Color.fromCssColorString('#4dabf7'),
              style: Cesium.LabelStyle.FILL_AND_OUTLINE, outlineWidth: 2,
              verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -16) },
   });
@@ -670,12 +670,12 @@ function update3D() {
       },
     });
 
-    // Vertical drop line from guidance point to ground
+    // Vertical drop line from flight stabilization point to ground
     cesiumViewer.entities.add({
       polyline: {
         positions: [
-          Cesium.Cartesian3.fromDegrees(d.guidance_lon, d.guidance_lat, groundElev_m + apogee_m),
-          Cesium.Cartesian3.fromDegrees(d.guidance_lon, d.guidance_lat, groundElev_m),
+          Cesium.Cartesian3.fromDegrees(d.flight_stabilization_lon, d.flight_stabilization_lat, groundElev_m + apogee_m),
+          Cesium.Cartesian3.fromDegrees(d.flight_stabilization_lon, d.flight_stabilization_lat, groundElev_m),
         ],
         width: 1,
         material: new Cesium.PolylineDashMaterialProperty({
@@ -686,12 +686,12 @@ function update3D() {
     });
   }
 
-  // ---- Boost trajectory (dashed blue line from pad to guidance at altitude) ----
+  // ---- Boost trajectory (dashed blue line from pad to flight stabilization at altitude) ----
   cesiumViewer.entities.add({
     polyline: {
       positions: [
         Cesium.Cartesian3.fromDegrees(d._launchLon, d._launchLat, groundElev_m),
-        Cesium.Cartesian3.fromDegrees(d.guidance_lon, d.guidance_lat, groundElev_m + apogee_m),
+        Cesium.Cartesian3.fromDegrees(d.flight_stabilization_lon, d.flight_stabilization_lat, groundElev_m + apogee_m),
       ],
       width: 2,
       material: new Cesium.PolylineDashMaterialProperty({
@@ -706,7 +706,7 @@ function update3D() {
   // with a heading/pitch/range that gives a good 3D perspective.
   const allCartesian = [];
   allCartesian.push(Cesium.Cartesian3.fromDegrees(d._launchLon, d._launchLat, groundElev_m));
-  allCartesian.push(Cesium.Cartesian3.fromDegrees(d.guidance_lon, d.guidance_lat, groundElev_m + apogee_m));
+  allCartesian.push(Cesium.Cartesian3.fromDegrees(d.flight_stabilization_lon, d.flight_stabilization_lat, groundElev_m + apogee_m));
   if (d.forward_landing_lat) {
     allCartesian.push(Cesium.Cartesian3.fromDegrees(d.forward_landing_lon, d.forward_landing_lat, groundElev_m));
   }
@@ -718,8 +718,8 @@ function update3D() {
   const boundingSphere = Cesium.BoundingSphere.fromPoints(allCartesian);
 
   // Compute track bearing for a side-view heading
-  const dLat = d.guidance_lat - d._launchLat;
-  const dLon = d.guidance_lon - d._launchLon;
+  const dLat = d.flight_stabilization_lat - d._launchLat;
+  const dLon = d.flight_stabilization_lon - d._launchLon;
   const trackBearingDeg = Math.atan2(dLon, dLat) * 180 / Math.PI;
   // Look perpendicular to the track (from the south-ish side)
   const viewHeadingDeg = (trackBearingDeg + 90 + 360) % 360;

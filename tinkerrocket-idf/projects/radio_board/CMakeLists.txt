@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../components")
-# The modem is protocol-blind by design: no guidance, no BLE, no sensor stack.
-set(EXCLUDE_COMPONENTS "TR_GuidancePN TR_GuidancePN_Stub TR_BLE_To_APP")
+# The modem is protocol-blind by design: no flight stabilization, no BLE, no sensor stack.
+set(EXCLUDE_COMPONENTS "TR_FlightStabilization TR_FlightStabilization_Stub TR_BLE_To_APP")
 
 # Embed git short-sha + build timestamp into the firmware image header
 # (esp_app_desc.version), same pattern as flight_computer / out_computer.

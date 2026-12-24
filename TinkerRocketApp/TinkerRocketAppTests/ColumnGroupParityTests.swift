@@ -62,7 +62,7 @@ final class ColumnGroupParityTests: XCTestCase {
             "Apogee Flag (Master)",
             "Pyro 1 Continuity", "Pyro 4 Continuity",
             "Pyro 1 Fired", "Pyro 4 Fired",
-            "Reboot Recovery", "FC Guidance Enabled", "EKF Ticks",
+            "Reboot Recovery", "FC Flight Stabilization Enabled", "EKF Ticks",
             "EKF Shock Gate Trips",
         ]
         for name in hidden {

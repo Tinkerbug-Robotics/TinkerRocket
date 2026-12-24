@@ -50,8 +50,8 @@ Nothing here has run on hardware yet. Host tests on the receiver's own captures 
 - **Which V9.** Not the Goblin's "RC V9" (FC 80:F1:B2:D0:94:A7) unless it gets the mosaic flight image back before
   10/24.
 - **Image.** `idf.py -B build_v9_px1105r -DTR_BOARD_V9=1 -DTR_GNSS_PX1105R=1 build`, from a fresh build dir, with
-  the real `TR_GuidancePN` checked out:
-  `git -c submodule.tinkerrocket-idf/components/TR_GuidancePN.update=checkout submodule update --init tinkerrocket-idf/components/TR_GuidancePN`.
+  the real `TR_FlightStabilization` checked out:
+  `git -c submodule.tinkerrocket-idf/components/TR_FlightStabilization.update=checkout submodule update --init tinkerrocket-idf/components/TR_FlightStabilization`.
 - **OC.** No change is needed to fly. An OC names this FC's receiver "none": the PX1105R's name is compiled
   into the PX1105R FC image alone, so every other image (the OC's too) stays code-identical to main. Teaching the
   OC the name is a one-line follow-up.

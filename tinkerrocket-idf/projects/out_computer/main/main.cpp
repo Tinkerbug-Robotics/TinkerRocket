@@ -803,10 +803,10 @@ static void setPendingCommandWithConfig(uint8_t cmd, uint8_t msg_type,
     // channel still collapses, which is what the flood protection is for.
     //
     // #1708: the two halves of an on/off setting (roll control, the gain
-    // schedule, guidance, the camera) are one operation too, and for those
+    // schedule, flight stabilization, the camera) are one operation too, and for those
     // the queued tap is taken out and the new one appended below, as the
     // newest command: the FC gets the last choice, after anything queued
-    // before it (a guidance config's enable byte included). Keyed on the id
+    // before it (a flight stabilization config's enable byte included). Keyed on the id
     // alone, a DISABLE replaced an earlier DISABLE in its slot, ahead of the
     // ENABLE between them, and the FC applied the operator's earlier choice
     // last.
@@ -2207,7 +2207,7 @@ static float   cfg_roll_min_speed = 0.0f;
 static float   cfg_rate_cap_dps  = 0.0f;
 static float   cfg_kp_angle      = 0.0f;
 static float   cfg_iwind_dps     = -1.0f;  // <0 = firmware default (0 means "disabled")
-static bool    cfg_guidance_en  = false;
+static bool    cfg_flight_stabilization_en  = false;
 static uint8_t cfg_camera_type  = CAM_TYPE_RUNCAM;  // default: RunCam
 static inline const char* cameraTypeName(uint8_t t)
 {
@@ -2699,7 +2699,7 @@ static ImuOrientMessage::Published imu_orient_pub;   // last published (code 0xF
 
 // FC's full config report (#915), mirrored from CONFIG_REPORT_MSG.  This is
 // the ONLY source for the settings the app could not otherwise see — servo
-// trim 2-4, fin travel, fin layout, the PN guidance parameters, the roll
+// trim 2-4, fin travel, fin layout, the flight stabilization parameters, the roll
 // waypoints and the orientation SETTING — and, since v2 (#1231), the
 // only FC-sourced copy of the deployment configuration.  Held in RAM only, never
 // NVS: a stale report served after an OC reboot would be a confident lie
@@ -2717,9 +2717,9 @@ static bool             fc_config_report_has_camera = false;
 // False for a v1-v3 report, which has no `antenna` — its zero would
 // otherwise read as "unknown", a real antenna setting.
 static bool             fc_config_report_has_antenna = false;
-// False for a v1-v4 report, which has no `guidance_tilt` — its zeros are not
+// False for a v1-v4 report, which has no `flight_stabilization_tilt` — its zeros are not
 // limits the FC holds, so no config_tilt frame is sent for it.
-static bool             fc_config_report_has_guidance_tilt = false;
+static bool             fc_config_report_has_flight_stabilization_tilt = false;
 // False for a v1-v5 report, which has no `pyro_ascent` — such an FC refuses
 // the ascent modes, so it holds no tilt lockout to show.
 static bool             fc_config_report_has_pyro_ascent = false;
@@ -2745,7 +2745,7 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
                                                     bool* has_pyro_out = nullptr,
                                                     bool* has_camera_out = nullptr,
                                                     bool* has_antenna_out = nullptr,
-                                                    bool* has_guidance_tilt_out = nullptr,
+                                                    bool* has_flight_stabilization_tilt_out = nullptr,
                                                     bool* has_pyro_ascent_out = nullptr,
                                                     bool* has_roll_ctrl_out = nullptr)
 {
@@ -2755,7 +2755,7 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
     const bool has_pyro = fc_config_report_has_pyro;
     const bool has_camera = fc_config_report_has_camera;
     const bool has_antenna = fc_config_report_has_antenna;
-    const bool has_guidance_tilt = fc_config_report_has_guidance_tilt;
+    const bool has_flight_stabilization_tilt = fc_config_report_has_flight_stabilization_tilt;
     const bool has_pyro_ascent = fc_config_report_has_pyro_ascent;
     const bool has_roll_ctrl = fc_config_report_has_roll_ctrl;
     portEXIT_CRITICAL(&fc_config_report_mux);
@@ -2763,7 +2763,7 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
     if (has_pyro_out) *has_pyro_out = has_pyro;
     if (has_camera_out) *has_camera_out = has_camera;
     if (has_antenna_out) *has_antenna_out = has_antenna;
-    if (has_guidance_tilt_out) *has_guidance_tilt_out = has_guidance_tilt;
+    if (has_flight_stabilization_tilt_out) *has_flight_stabilization_tilt_out = has_flight_stabilization_tilt;
     if (has_pyro_ascent_out) *has_pyro_ascent_out = has_pyro_ascent;
     if (has_roll_ctrl_out) *has_roll_ctrl_out = has_roll_ctrl;
     return snap;
@@ -2911,7 +2911,7 @@ static RollReadback rollReadback(RollSettingId id)
     return rb;
 }
 
-// FC's guidance-target echo (#435), mirrored from the v5 status query and
+// FC's flight-stabilization-target echo (#435), mirrored from the v5 status query and
 // re-published as a compact "guid_target" JSON frame whenever it changes —
 // the app's cmd-28 send confirmation is gated on seeing this echo advance.
 // 0xFF sentinels = never published (tgt_seq starts at 0 on the FC, so the
@@ -4496,7 +4496,7 @@ static uint32_t msg_count_start_logging = 0;
 static uint32_t msg_count_end_flight = 0;
 static uint32_t msg_count_unknown = 0;
 // #569: types accepted by isKnownMessageType and written to the flight log by
-// the enqueue path, but with no live handler branch (GUIDANCE_TELEM_MSG,
+// the enqueue path, but with no live handler branch (FLIGHT_STABILIZATION_TELEM_MSG,
 // FLIGHT_SETTINGS_MSG, LORA_MSG, GNSS_SAT_MSG, GNSS_RTCM_MSG, RAW_GNSS_EKF_MSG, GNSS_CHECK_MSG,
 // RAW_GNSS_ATT_MSG, IMU_TEMP_MSG, GNSS_CLOCK_MSG, PAD_CONTEXT_MSG, HEADING_FIT_MSG,
 // PYRO_ASCENT_TRACE_MSG, PYRO_ASCENT_SETTINGS_MSG). They used to
@@ -6363,15 +6363,15 @@ static bool isKnownMessageType(uint8_t type)
         case SERVO_REPLAY_STOP:
         case ROLL_CTRL_CONFIG_PENDING:
         case ROLL_CTRL_CONFIG_MSG:
-        case GUIDANCE_CONFIG_PENDING:
-        case GUIDANCE_CONFIG_MSG:
-        case GUIDANCE_POINT_PENDING:  // Drift-Cast aim point (#435) — OC→FC only,
-        case GUIDANCE_POINT_MSG:      // listed like the guidance-config pair
+        case FLIGHT_STABILIZATION_CONFIG_PENDING:
+        case FLIGHT_STABILIZATION_CONFIG_MSG:
+        case FLIGHT_STABILIZATION_POINT_PENDING:  // Drift-Cast aim point (#435) — OC→FC only,
+        case FLIGHT_STABILIZATION_POINT_MSG:      // listed like the flight-stabilization-config pair
         case FIN_CONFIG_PENDING:
         case FIN_CONFIG_MSG:
-        case GUIDANCE_ENABLE:
-        case GUIDANCE_DISABLE:
-        case GUIDANCE_TELEM_MSG:
+        case FLIGHT_STABILIZATION_ENABLE:
+        case FLIGHT_STABILIZATION_DISABLE:
+        case FLIGHT_STABILIZATION_TELEM_MSG:
         case CAMERA_CONFIG_PENDING:
         case CAMERA_CONFIG_MSG:
         case ORIENT_CONFIG_PENDING:
@@ -6644,7 +6644,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         // + the live deployment configuration), which is a prefix of v3
         // (#1472, 194 bytes: + the camera type), which is a prefix of v4
         // (201 bytes: + the GNSS antenna offset), which is a prefix of v5
-        // (209 bytes: + the guidance tilt limits), which is a prefix of v6
+        // (209 bytes: + the flight stabilization tilt limits), which is a prefix of v6
         // (213 bytes: + the ascent tilt lockouts; 214 since #1708: + roll
         // control and the gain schedule, still version 6 and told apart by
         // the length, see ConfigReportData::VERSION), so an older sender is
@@ -6656,7 +6656,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         constexpr size_t kV1Bytes   = offsetof(ConfigReportData, pyro);
         constexpr size_t kV2Bytes   = offsetof(ConfigReportData, camera_type);
         constexpr size_t kV3Bytes   = offsetof(ConfigReportData, antenna);
-        constexpr size_t kV4Bytes   = offsetof(ConfigReportData, guidance_tilt);
+        constexpr size_t kV4Bytes   = offsetof(ConfigReportData, flight_stabilization_tilt);
         constexpr size_t kV5Bytes   = offsetof(ConfigReportData, pyro_ascent);
         constexpr size_t kV6Bytes   = offsetof(ConfigReportData, roll_ctrl);   // v6 before its roll_ctrl tail
         constexpr size_t kVersionAt = offsetof(ConfigReportData, version);
@@ -6665,7 +6665,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         bool has_pyro = false;
         bool has_camera = false;
         bool has_antenna = false;
-        bool has_guidance_tilt = false;
+        bool has_flight_stabilization_tilt = false;
         bool has_pyro_ascent = false;
         bool has_roll_ctrl = false;
         if (ver == ConfigReportData::VERSION && payload_len >= kV6Bytes)
@@ -6677,7 +6677,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             has_pyro = true;
             has_camera = true;
             has_antenna = true;
-            has_guidance_tilt = true;
+            has_flight_stabilization_tilt = true;
             has_pyro_ascent = true;
         }
         else if (ver == 5U && payload_len >= kV5Bytes)
@@ -6686,11 +6686,11 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             has_pyro = true;
             has_camera = true;
             has_antenna = true;
-            has_guidance_tilt = true;
+            has_flight_stabilization_tilt = true;
         }
         else if (ver == 4U && payload_len >= kV4Bytes)
         {
-            memcpy(&incoming, payload, kV4Bytes);   // guidance_tilt stays zeroed, and is never served
+            memcpy(&incoming, payload, kV4Bytes);   // flight_stabilization_tilt stays zeroed, and is never served
             has_pyro = true;
             has_camera = true;
             has_antenna = true;
@@ -6746,7 +6746,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         fc_config_report_has_pyro = has_pyro;
         fc_config_report_has_camera = has_camera;
         fc_config_report_has_antenna = has_antenna;
-        fc_config_report_has_guidance_tilt = has_guidance_tilt;
+        fc_config_report_has_flight_stabilization_tilt = has_flight_stabilization_tilt;
         fc_config_report_has_pyro_ascent = has_pyro_ascent;
         fc_config_report_has_roll_ctrl = has_roll_ctrl;
         portEXIT_CRITICAL(&fc_config_report_mux);
@@ -6976,7 +6976,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             case GNSS_MSG:            prev = &prev_time_gnss; prev_cb = &prev_cb_gnss; break;
             case NON_SENSOR_MSG:      prev = &prev_time_ns;   prev_cb = &prev_cb_ns;   break;
             case POWER_MSG:           prev = &prev_time_pwr;  prev_cb = &prev_cb_pwr;  break;
-            case GUIDANCE_TELEM_MSG:  prev = &prev_time_guid; prev_cb = &prev_cb_guid; break;
+            case FLIGHT_STABILIZATION_TELEM_MSG:  prev = &prev_time_guid; prev_cb = &prev_cb_guid; break;
             default: break;
         }
         if (prev != nullptr)
@@ -7172,7 +7172,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
                     }
                 }
             }
-            // Guidance-target echo (#435, format v5+): surface changes to the
+            // Flight-stabilization-target echo (#435, format v5+): surface changes to the
             // app.  seq alone would suffice for cmd-28 results (it bumps on
             // every processed upload); status/rc are compared too as belt-and-
             // braces against a missed frame.
@@ -7619,15 +7619,15 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             updateDerivedSpeedFromNonSensor();
             updateChargeCutFromNonSensor();
 
-            // Adopt the FlightComputer's live guidance_enabled state (carried
+            // Adopt the FlightComputer's live flight_stabilization_enabled state (carried
             // in pyro_status bit 5) as the source of truth. FC broadcasts this
             // every non-sensor frame, so OUT just tracks it in RAM — no NVS
             // persistence needed (the next boot's first FC frame repopulates
             // it). This used to write NVS inline here, which blocked flash
             // access during BLE file downloads and tripped the task watchdog
             // on CPU 1 when the I2S Parse backlog got large.
-            cfg_guidance_en =
-                (latest_non_sensor.apogee_flags & NSF2_GUIDANCE_ENABLED) != 0;
+            cfg_flight_stabilization_en =
+                (latest_non_sensor.apogee_flags & NSF2_FLIGHT_STABILIZATION_ENABLED) != 0;
         }
     }
     else if (type == POWER_MSG)
@@ -7924,7 +7924,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             oc_i2c_slave_broken = false;
         }
     }
-    else if (type == GUIDANCE_TELEM_MSG ||
+    else if (type == FLIGHT_STABILIZATION_TELEM_MSG ||
              type == FLIGHT_SETTINGS_MSG ||
              type == LORA_MSG ||
              type == GNSS_SAT_MSG ||
@@ -7940,7 +7940,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
              type == GNSS_CHECK_MSG)
     {
         // #569: log-only types — no live handler by design (they exist for
-        // the flight log; GUIDANCE_TELEM streams at up to 500 Hz in guided
+        // the flight log; FLIGHT_STABILIZATION_TELEM streams at up to 500 Hz in guided
         // flight, GNSS_SAT at every GNSS epoch, GNSS_RTCM ~5 frames a second,
         // RAW_GNSS_EKF and GNSS_CHECK 10 a second).
         // Count them separately so "unknown" stays a real corruption signal.
@@ -8938,7 +8938,7 @@ static void sendImuOrientation()
              (unsigned)q.b2r_mode);
 }
 
-// Publish the FC's guidance-target echo (#435) as its own compact config
+// Publish the FC's flight-stabilization-target echo (#435) as its own compact config
 // message.  This is the app's cmd-28 send confirmation: DriftCast captures
 // the seq baseline before sending and confirms on seq-advance + rc + a
 // lat/lon tolerance match.  Kept tiny per the fc_identity/imu_orient
@@ -8991,9 +8991,9 @@ static void sendConfigExtras()
     // #1149 item 3: a COPY, not a reference to the live global — the parser
     // task can replace it between any two of the reads below.
     bool r_valid = false;
-    bool has_guidance_tilt = false;
+    bool has_flight_stabilization_tilt = false;
     const ConfigReportData r = snapshotConfigReport(&r_valid, nullptr, nullptr, nullptr,
-                                                    &has_guidance_tilt);
+                                                    &has_flight_stabilization_tilt);
     (void)r_valid;
 
     // 1) Servo trim 2-4, fin travel, fin layout.
@@ -9019,45 +9019,45 @@ static void sendConfigExtras()
     enqueueConfigReadback(j);
     ESP_LOGI("CFG", "Queued config_servo readback (%u bytes)", (unsigned)j.length());
 
-    // 2) The PN / station-keep parameters behind the guidance on/off flag.
+    // 2) The PN / station-keep parameters behind the flight stabilization on/off flag.
     String g = "{\"type\":\"config_guid\"";
-    g += ",\"gng\":"; g += fmtf(r.guidance.nav_gain, 2);
-    g += ",\"gma\":"; g += fmtf(r.guidance.max_accel_mps2, 1);
-    g += ",\"gaf\":"; g += fmtf(r.guidance.accel_to_fin_deg, 2);
-    g += ",\"gmf\":"; g += fmtf(r.guidance.max_fin_deg, 1);
-    g += ",\"gms\":"; g += fmtf(r.guidance.min_speed_mps, 1);
-    g += ",\"gcd\":"; g += itos(r.guidance.coast_delay_ms);
-    g += ",\"gtm\":"; g += itos(r.guidance.target_mode);
-    g += ",\"gte\":"; g += fmtf(r.guidance.target_e_m, 1);
-    g += ",\"gtn\":"; g += fmtf(r.guidance.target_n_m, 1);
-    g += ",\"gta\":"; g += fmtf(r.guidance.target_alt_m, 1);
-    g += ",\"gkp\":"; g += fmtf(r.guidance.kp_pos_per_s2, 2);
-    g += ",\"gkd\":"; g += fmtf(r.guidance.kd_vel_per_s, 2);
-    g += ",\"glw\":"; g += itos(r.guidance.guidance_law);
-    // The flight computer's own guidance on/off, while it is up: what it will
+    g += ",\"gng\":"; g += fmtf(r.flight_stabilization.nav_gain, 2);
+    g += ",\"gma\":"; g += fmtf(r.flight_stabilization.max_accel_mps2, 1);
+    g += ",\"gaf\":"; g += fmtf(r.flight_stabilization.accel_to_fin_deg, 2);
+    g += ",\"gmf\":"; g += fmtf(r.flight_stabilization.max_fin_deg, 1);
+    g += ",\"gms\":"; g += fmtf(r.flight_stabilization.min_speed_mps, 1);
+    g += ",\"gcd\":"; g += itos(r.flight_stabilization.coast_delay_ms);
+    g += ",\"gtm\":"; g += itos(r.flight_stabilization.target_mode);
+    g += ",\"gte\":"; g += fmtf(r.flight_stabilization.target_e_m, 1);
+    g += ",\"gtn\":"; g += fmtf(r.flight_stabilization.target_n_m, 1);
+    g += ",\"gta\":"; g += fmtf(r.flight_stabilization.target_alt_m, 1);
+    g += ",\"gkp\":"; g += fmtf(r.flight_stabilization.kp_pos_per_s2, 2);
+    g += ",\"gkd\":"; g += fmtf(r.flight_stabilization.kd_vel_per_s, 2);
+    g += ",\"glw\":"; g += itos(r.flight_stabilization.flight_stabilization_law);
+    // The flight computer's own flight stabilization on/off, while it is up: what it will
     // fly.  The "config" frame's "ge" is this OC's copy -- its NVS from the
     // last cmd 32 until the FC's frames flow -- and the app used to show the
-    // profile over both.  GTV Blue (2026-11-01) flew with guidance off while
+    // profile over both.  GTV Blue (2026-11-01) flew with flight stabilization off while
     // the app said on.  Absent with the rail off and from older OCs, which
     // the apps show as "unverified" (the camera's #1472 rule).
     if (pwr_pin_on) {
-        g += ",\"gen\":"; g += r.guidance.enable ? "true" : "false";
+        g += ",\"gen\":"; g += r.flight_stabilization.enable ? "true" : "false";
     }
     g += "}";
     enqueueConfigReadback(g);
     ESP_LOGI("CFG", "Queued config_guid readback (%u bytes)", (unsigned)g.length());
 
-    // 2b) The guidance tilt-limit latch angles (cmd 65's tail), in a frame of
+    // 2b) The flight stabilization tilt-limit latch angles (cmd 65's tail), in a frame of
     // their own: config_guid is already ~170 bytes against a 182-byte notify
     // at the usual iPhone MTU, and two more keys would have it skipped
     // outright.  Only from a v5 report — an older FC has no limits to show
     // but its compiled ones, and the app keeps the profile's for it.  Keep it
     // BEFORE config_roll: the apps' connect-time adopt runs when config_roll
     // lands, and a later config_tilt would miss it.
-    if (has_guidance_tilt) {
+    if (has_flight_stabilization_tilt) {
         String t = "{\"type\":\"config_tilt\"";
-        t += ",\"gtlb\":"; t += fmtf(r.guidance_tilt.tilt_limit_boost_deg, 1);
-        t += ",\"gtlc\":"; t += fmtf(r.guidance_tilt.tilt_limit_coast_deg, 1);
+        t += ",\"gtlb\":"; t += fmtf(r.flight_stabilization_tilt.tilt_limit_boost_deg, 1);
+        t += ",\"gtlc\":"; t += fmtf(r.flight_stabilization_tilt.tilt_limit_coast_deg, 1);
         t += "}";
         enqueueConfigReadback(t);
         ESP_LOGI("CFG", "Queued config_tilt readback (%u bytes)", (unsigned)t.length());
@@ -9322,7 +9322,7 @@ static void sendCurrentConfig()
     j += ",\"rcap\":";  j += fmtf(cfg_rate_cap_dps, 1);
     j += ",\"kpang\":"; j += fmtf(cfg_kp_angle, 2);
     j += ",\"iwind\":"; j += fmtf(cfg_iwind_dps, 1);
-    j += ",\"ge\":";  j += cfg_guidance_en ? "true" : "false";
+    j += ",\"ge\":";  j += cfg_flight_stabilization_en ? "true" : "false";
     // #1472: the FC's type when it is reporting one, so an app that predates
     // config_pyro's "camsrc" still adopts what the FC will actually drive.
     // Current apps take the camera from config_pyro (which says where it came
@@ -9419,7 +9419,7 @@ static void sendCurrentConfig()
 
     // Also push the relayed FC firmware version as its own small message (#8),
     // then the FC's board→rocket mounting orientation (pre-arm display), then
-    // the guidance-target echo (#435 — covers connect AND cmd 20).  All
+    // the flight-stabilization-target echo (#435 — covers connect AND cmd 20).  All
     // enqueue too, so the whole readback drains from loop_oc without blocking.
     sendFcIdentity();
     sendImuOrientation();
@@ -9799,7 +9799,7 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
     // state change that never happened, and the stale command fired on the
     // ground after landing. Refuse honestly instead (per design decision);
     // the operator re-sends after landing if still wanted.
-    // cmd 28 (#435) joins the list: a guidance point queued mid-flight would
+    // cmd 28 (#435) joins the list: a flight stabilization point queued mid-flight would
     // be delivered after landing and refused by the FC's state gate — but the
     // LoRa path has no echo (#285, blind fire-and-retry), so refusing here is
     // the only honest answer.
@@ -9994,17 +9994,17 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
             ESP_LOGI("LORA", "UPLINK Pyro test fire CH%u", ch);
         }
     }
-    else if (cmd == 28 && payload_len >= sizeof(GuidancePointData))
+    else if (cmd == 28 && payload_len >= sizeof(FlightStabilizationPointData))
     {
-        // Drift-Cast guidance point (#435) relayed via base station (BS cmd
+        // Drift-Cast flight stabilization point (#435) relayed via base station (BS cmd
         // 50 wrap).  Frame math: uplink [0xCA][nid][rid][ch][cmd][len] + 20 B
         // payload = 26 B, exactly inside the 32-byte RX buffer — this is why
-        // cmd 28 is uplink-viable where the 45-byte GuidanceConfigData is not
+        // cmd 28 is uplink-viable where the 45-byte FlightStabilizationConfigData is not
         // (#383 note above).  NO acceptance feedback reaches the BS/app over
         // LoRa; operators must verify by direct connection before flight.
-        setPendingCommandWithConfig(GUIDANCE_POINT_PENDING, GUIDANCE_POINT_MSG,
-                                    payload, sizeof(GuidancePointData));
-        ESP_LOGI("LORA", "UPLINK Guidance point queued");
+        setPendingCommandWithConfig(FLIGHT_STABILIZATION_POINT_PENDING, FLIGHT_STABILIZATION_POINT_MSG,
+                                    payload, sizeof(FlightStabilizationPointData));
+        ESP_LOGI("LORA", "UPLINK Flight Stabilization point queued");
     }
     else if (cmd == 5 && payload_len >= 12)
     {
@@ -10313,16 +10313,16 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
     }
     else if (cmd == 32 && payload_len >= 1)
     {
-        // Guidance enable/disable from BaseStation
+        // Flight stabilization enable/disable from BaseStation
         bool enabled = (payload[0] != 0);
-        cfg_guidance_en = enabled;
-        setPendingCommand(enabled ? GUIDANCE_ENABLE : GUIDANCE_DISABLE);
-        ESP_LOGI("LORA", "UPLINK Guidance: %s", enabled ? "ENABLE" : "DISABLE");
+        cfg_flight_stabilization_en = enabled;
+        setPendingCommand(enabled ? FLIGHT_STABILIZATION_ENABLE : FLIGHT_STABILIZATION_DISABLE);
+        ESP_LOGI("LORA", "UPLINK Flight Stabilization: %s", enabled ? "ENABLE" : "DISABLE");
     }
-    // #383: no cmd-65 (GuidanceConfigData) uplink branch — deliberately.
-    // The LoRa uplink rx_buf is 32 bytes, so a 36-byte GuidanceConfigData
+    // #383: no cmd-65 (FlightStabilizationConfigData) uplink branch — deliberately.
+    // The LoRa uplink rx_buf is 32 bytes, so a 36-byte FlightStabilizationConfigData
     // payload can never arrive here (the old branch was dead code), and the
-    // BS stopped relaying config entirely in #285 — guidance config reaches
+    // BS stopped relaying config entirely in #285 — flight stabilization config reaches
     // the FC over BLE (cmd 65 handler in the BLE dispatch above). If uplink
     // config relay ever returns, the buffer needs resizing first.
     else if (cmd == 66 && payload_len >= sizeof(FinConfigData))
@@ -12312,7 +12312,7 @@ static void printStats()
 //
 // setup_oc() already had an early-load block for exactly this reason ("so
 // config readback on first connect is correct") covering servo/PID/roll/
-// guidance/identity, and the same argument was written down for
+// flight stabilization/identity, and the same argument was written down for
 // lora_tx_disabled. Pyro, camera, orientation and IMU rate were simply never
 // added to it. Now both call sites share this one loader.
 static void loadCachedPeripheralConfigFromNvs()
@@ -13512,11 +13512,11 @@ void initPeripherals(bool restore_boot = false)
             (double)cfg_roll_min_speed,
             (double)cfg_rate_cap_dps, (double)cfg_kp_angle, (double)cfg_iwind_dps);
 
-        // Load cached guidance config from NVS
+        // Load cached flight stabilization config from NVS
         prefs.begin("guid", false);
-        cfg_guidance_en = prefs.getBool("en", cfg_guidance_en);
+        cfg_flight_stabilization_en = prefs.getBool("en", cfg_flight_stabilization_en);
         prefs.end();
-        ESP_LOGI("CFG", "NVS Guidance: %s", cfg_guidance_en ? "ON" : "OFF");
+        ESP_LOGI("CFG", "NVS Flight Stabilization: %s", cfg_flight_stabilization_en ? "ON" : "OFF");
 
         loadCachedPeripheralConfigFromNvs();
     }
@@ -14126,7 +14126,7 @@ static void setup_oc()
         loadPidCache();
 
         prefs.begin("guid", false);
-        cfg_guidance_en = prefs.getBool("en", false);
+        cfg_flight_stabilization_en = prefs.getBool("en", false);
         prefs.end();
 
         prefs.begin("roll", false);
@@ -15420,7 +15420,7 @@ static void loop_oc()
         sendImuOrientation();
     }
 
-    // Same pattern for the guidance-target echo (#435): the FC bumps tgt_seq
+    // Same pattern for the flight-stabilization-target echo (#435): the FC bumps tgt_seq
     // on every processed cmd 28 (and on echo-changing cmd-65 applies), the
     // status-query ingest flags the change, and this pushes the fresh
     // "guid_target" frame the app's send confirmation is waiting on.
@@ -16420,7 +16420,7 @@ static void loop_oc()
                 // #1158: persist it. cfg_servo_enabled was the only one of
                 // three sibling settings handled neither way — cfg_gain_sched
                 // is written to OC NVS by cmd 22 and reloaded at boot,
-                // cfg_guidance_en is adopted from the FC's live bit every
+                // cfg_flight_stabilization_en is adopted from the FC's live bit every
                 // NonSensor frame, and this one was RAM-only, re-initialising
                 // to TRUE on every OC reboot. The FC persists it
                 // (prefs "servo_en"), so after any OC-only reset — a cmd-8
@@ -16567,24 +16567,24 @@ static void loop_oc()
         }
         else if (ble_cmd == 28)
         {
-            // Drift-Cast guidance point (#435): relay the 20-byte
-            // GuidancePointData {lat f64, lon f64, alt f32} LE to the FC.
+            // Drift-Cast flight stabilization point (#435): relay the 20-byte
+            // FlightStabilizationPointData {lat f64, lon f64, alt f32} LE to the FC.
             // No OC-side INFLIGHT gate here: the FC's state gate is
             // authoritative and its rejection is VISIBLE to the app via the
             // guid_target echo (unlike the LoRa path, which refuses INFLIGHT
             // below because it has no echo).
             const uint8_t* payload = ble_app.getCommandPayload();
             const size_t plen = ble_app.getCommandPayloadLength();
-            if (plen >= sizeof(GuidancePointData))
+            if (plen >= sizeof(FlightStabilizationPointData))
             {
-                setPendingCommandWithConfig(GUIDANCE_POINT_PENDING, GUIDANCE_POINT_MSG,
-                                            payload, sizeof(GuidancePointData));
-                ESP_LOGI("BLE", "Guidance point queued for RocketComputer");
+                setPendingCommandWithConfig(FLIGHT_STABILIZATION_POINT_PENDING, FLIGHT_STABILIZATION_POINT_MSG,
+                                            payload, sizeof(FlightStabilizationPointData));
+                ESP_LOGI("BLE", "Flight stabilization point queued for RocketComputer");
             }
             else
             {
-                ESP_LOGW("BLE", "Guidance point payload too short (%u < %u)",
-                              (unsigned)plen, (unsigned)sizeof(GuidancePointData));
+                ESP_LOGW("BLE", "Flight stabilization point payload too short (%u < %u)",
+                              (unsigned)plen, (unsigned)sizeof(FlightStabilizationPointData));
             }
         }
         else if (ble_cmd == 29)
@@ -16640,35 +16640,35 @@ static void loop_oc()
         }
         else if (ble_cmd == 32)
         {
-            // Guidance enable/disable: [enabled:1]
+            // Flight stabilization enable/disable: [enabled:1]
             const uint8_t* payload = ble_app.getCommandPayload();
             const size_t plen = ble_app.getCommandPayloadLength();
             if (plen >= 1) {
                 bool enabled = (payload[0] != 0);
-                cfg_guidance_en = enabled;
-                setPendingCommand(enabled ? GUIDANCE_ENABLE : GUIDANCE_DISABLE);
+                cfg_flight_stabilization_en = enabled;
+                setPendingCommand(enabled ? FLIGHT_STABILIZATION_ENABLE : FLIGHT_STABILIZATION_DISABLE);
                 // Cache in NVS so config readback stays in sync
                 Preferences prefs;
                 prefs.begin("guid", false);
                 prefs.putBool("en", enabled);
                 prefs.end();
-                ESP_LOGI("BLE", "Guidance: %s", enabled ? "ENABLE" : "DISABLE");
+                ESP_LOGI("BLE", "Flight stabilization: %s", enabled ? "ENABLE" : "DISABLE");
             }
         }
         else if (ble_cmd == 65)
         {
-            // Full guidance config (GuidanceConfigFrame): relay the whole frame to the FC.
+            // Full flight stabilization config (FlightStabilizationConfigFrame): relay the whole frame to the FC.
             // A 45-byte frame from an app that predates the tilt limits is
             // relayed with its tail zero-filled; the FC reads that as "keep
-            // the limits you have" (GuidanceConfigFrame).
+            // the limits you have" (FlightStabilizationConfigFrame).
             const uint8_t* payload = ble_app.getCommandPayload();
             const size_t plen = ble_app.getCommandPayloadLength();
-            if (plen >= sizeof(GuidanceConfigData))
+            if (plen >= sizeof(FlightStabilizationConfigData))
             {
-                uint8_t frame[sizeof(GuidanceConfigFrame)] = {};
+                uint8_t frame[sizeof(FlightStabilizationConfigFrame)] = {};
                 memcpy(frame, payload, plen < sizeof(frame) ? plen : sizeof(frame));
-                setPendingCommandWithConfig(GUIDANCE_CONFIG_PENDING, GUIDANCE_CONFIG_MSG, frame, sizeof(frame));
-                ESP_LOGI("BLE", "Guidance config queued for RocketComputer (%u-byte app frame)",
+                setPendingCommandWithConfig(FLIGHT_STABILIZATION_CONFIG_PENDING, FLIGHT_STABILIZATION_CONFIG_MSG, frame, sizeof(frame));
+                ESP_LOGI("BLE", "Flight stabilization config queued for RocketComputer (%u-byte app frame)",
                          (unsigned)plen);
             }
         }

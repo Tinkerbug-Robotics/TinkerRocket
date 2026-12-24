@@ -18,7 +18,7 @@
 // rail and the pulse lines were left live on an open harness for the whole
 // descent.
 //
-// Now roll control and guidance run as before up to the eject -- through
+// Now roll control and flight stabilization run as before up to the eject -- through
 // apogee and any deployment delay -- and the eject ends them for the flight:
 //   - CutBegin, the first pass the eject is seen: the pulse train is cut
 //     (TR_ServoControl::idle: every signal line held low) and the outputs
@@ -73,7 +73,7 @@ inline Fins step(State& s, bool ejected, uint32_t now_ms, uint32_t rail_delay_ms
     return Fins::RailOff;
 }
 
-// Whether the eject has cut the fins this flight: no roll law, no guidance.
+// Whether the eject has cut the fins this flight: no roll law, no flight stabilization.
 inline bool cut(const State& s) { return s.cut; }
 
 // The pass's servo and rail commands. Templated so the host test drives the

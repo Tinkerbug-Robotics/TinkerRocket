@@ -229,7 +229,7 @@ final class MessageParserTests: XCTestCase {
         XCTAssertEqual(raw.version, 1)
         XCTAssertTrue(raw.useAngleControl)
         XCTAssertTrue(raw.gainScheduleEnabled)
-        XCTAssertFalse(raw.guidanceEnabled)
+        XCTAssertFalse(raw.flightStabilizationEnabled)
         XCTAssertTrue(raw.servoEnabled)
         XCTAssertFalse(raw.fwDirty)
         XCTAssertEqual(raw.roll_delay_ms, 500)

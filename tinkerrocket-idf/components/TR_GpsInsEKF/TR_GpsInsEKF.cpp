@@ -1512,7 +1512,7 @@ void GpsInsEKF::measUpdate(double pMeas_D_rrm[3], float vMeas_NED_mps[3]) {
     // (1-DOF): the boost vertical-velocity lag is exactly the inconsistency
     // that must not be allowed to de-weight the GOOD horizontal velocity — else
     // horizontal velocity dead-reckons and snaps to GNSS position each fix (the
-    // sawtooth seen in guidance).  Marginal precision of each block is the
+    // sawtooth seen in flight stabilization).  Marginal precision of each block is the
     // inverse of that block of S.  chi²(0.001): 3-DOF≈16.27, 2≈13.82, 1≈10.83.
     {
         static constexpr float CHI2_GATE_3DOF = 16.27f;  // χ²(3, 0.001) — position

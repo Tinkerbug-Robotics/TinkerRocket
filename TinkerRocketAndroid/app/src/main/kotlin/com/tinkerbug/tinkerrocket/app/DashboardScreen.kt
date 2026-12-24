@@ -443,13 +443,13 @@ private fun DeviceDashboardContent(
 
         // GTV Blue, 2026-11-01: the app showed station-keeping on and the
         // flight computer flew with it off.  This is the flight computer's own
-        // word against the active profile (GuidanceStateCheck).
-        // Guidance flies the fins: no line for a board without them.
+        // word against the active profile (FlightStabilizationStateCheck).
+        // Flight stabilization flies the fins: no line for a board without them.
         if (profileStore != null && features.finControl) {
             val profileList by profileStore.profiles.collectAsState()
             val activeId by profileStore.activeId.collectAsState()
-            GuidanceStateLine(
-                rememberGuidanceStateCheck(session, profileList.firstOrNull { it.id == activeId }),
+            FlightStabilizationStateLine(
+                rememberFlightStabilizationStateCheck(session, profileList.firstOrNull { it.id == activeId }),
             )
         }
 
@@ -2134,7 +2134,7 @@ private fun GnssAbsentBanner() {
             )
         }
         Text(
-            "No position, landing prediction or guidance. " +
+            "No position, landing prediction or flight stabilization. " +
                 "Apogee, deployment and landing detection still work.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

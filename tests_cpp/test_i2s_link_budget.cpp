@@ -2,7 +2,7 @@
 //
 // The budget lived only in a comment in config.h, and it went stale twice
 // without anyone noticing: it still budgeted NonSensorData at 24 B after #529
-// and #1190 had grown it to 52, and it predated GuidanceTelemData entirely.
+// and #1190 had grown it to 52, and it predated FlightStabilizationTelemData entirely.
 // By the time the roundup looked, a guided coast at the shipped IMU boost rate
 // was running at 98.6% of a fixed 176,400 B/s link while the comment claimed
 // 88%.  Frames past the limit are dropped silently by enqueueI2STx, so the
@@ -256,14 +256,14 @@ constexpr double kLinkBytesPerSec = (double)config::I2S_SAMPLE_RATE * 4.0;
 
 // Steady-state inflow during a GUIDED coast at the fastest IMU rate the flight
 // flies (IMU_RATE_MAX_HZ, or the receiver's lower limit: a fixed rate or a
-// dynamic mode's boost) — the worst case, and the phase guidance telemetry
+// dynamic mode's boost) — the worst case, and the phase flight stabilization telemetry
 // exists for. Built once per board, for each receiver its image flies.
 double guidedCoastInflow(const Flight& f)
 {
     return imuBatched(f.imu_hz)
          + framed(sizeof(NonSensorData),   (double)config::NON_SENSOR_UPDATE_RATE)
          + framed(sizeof(BMP585Data),      (double)config::BMP585_UPDATE_RATE)
-         + framed(sizeof(GuidanceTelemData), (double)config::GUIDANCE_TELEM_RATE_HZ)
+         + framed(sizeof(FlightStabilizationTelemData), (double)config::FLIGHT_STABILIZATION_TELEM_RATE_HZ)
          + framed(sizeof(FlightSnapshotData), 10.0)
          + framed(sizeof(IIS2MDCData),     100.0)
          + framed(sizeof(GNSSData),        f.gnss_hz)
@@ -424,7 +424,7 @@ double guidedCoastRecords(const Flight& f)
 {
     double recs = std::min(f.imu_hz, kLoopPassesPerSec)   // a partial IMU batch every pass
                 + (double)config::NON_SENSOR_UPDATE_RATE + (double)config::BMP585_UPDATE_RATE
-                + (double)config::GUIDANCE_TELEM_RATE_HZ + 10.0 + 100.0 + f.gnss_hz
+                + (double)config::FLIGHT_STABILIZATION_TELEM_RATE_HZ + 10.0 + 100.0 + f.gnss_hz
                 + (double)config::FC_STATUS_RATE_HZ + 1.0
                 + 1000.0 / (double)PYRO_ASCENT_TRACE_MS   // the tilt forecast's record
                 + 15.0;   // POWERData
@@ -455,7 +455,7 @@ TEST(I2SLinkBudget, GuidedCoastLeavesRealHeadroom) {
         // 95% is the line. Below it there is room for jitter and for the burst
         // traffic this steady-state sum ignores (config readback, OTA chunks, the
         // snapshot cadence changing); above it, enqueueI2STx starts dropping and
-        // says nothing.  At GUIDANCE_TELEM_RATE_HZ 500 this was 0.986.
+        // says nothing.  At FLIGHT_STABILIZATION_TELEM_RATE_HZ 500 this was 0.986.
         EXPECT_LT(used, 0.95)
             << "with the " << f.receiver << " at " << f.imu_hz << " Hz IMU, "
             << "guided-coast inflow " << inflow << " B/s is " << (used * 100.0)
@@ -496,14 +496,14 @@ TEST(I2SLinkBudget, TheDominantStreamIsTheIMU) {
 }
 
 TEST(I2SLinkBudget, NonGuidedFlightHasMoreRoomStill) {
-    // GuidanceTelem is only emitted while guidance is active, so an unguided
+    // FlightStabilizationTelem is only emitted while flight stabilization is active, so an unguided
     // flight is strictly cheaper.  Stated so the guided case is understood as
     // the binding one rather than the only one.
     for (const Flight& f : flights())
     {
         const double guided   = guidedCoastInflow(f);
-        const double unguided = guided - framed(sizeof(GuidanceTelemData),
-                                                (double)config::GUIDANCE_TELEM_RATE_HZ);
+        const double unguided = guided - framed(sizeof(FlightStabilizationTelemData),
+                                                (double)config::FLIGHT_STABILIZATION_TELEM_RATE_HZ);
         EXPECT_LT(unguided, guided);
         EXPECT_LT(unguided / kLinkBytesPerSec, 0.95) << f.receiver;
     }
@@ -647,7 +647,7 @@ TEST(OcFlashBudget, TheModelGivesTheGoblinsLog) {
     // SBF it carried, 60 kB/s, unguided): within 2 %.
     Flight f = {"mosaic-G5", GNSS_TYPE_MOSAIC, 3840.0, (double)config::GNSS_MOSAIC_UPDATE_RATE, GNSS_LOG_DETAILED};
     const double model = logInflow(f) - gnssRtcmInflow(f) + 60000.0
-                       - framed(sizeof(GuidanceTelemData), (double)config::GUIDANCE_TELEM_RATE_HZ);
+                       - framed(sizeof(FlightStabilizationTelemData), (double)config::FLIGHT_STABILIZATION_TELEM_RATE_HZ);
     EXPECT_NEAR(model, 221000.0, 221000.0 * 0.02) << model;
 }
 #endif
@@ -717,13 +717,13 @@ TEST(I2SLinkBudget, TheSdrRawFilterFitsBothLogSettings) {
 }
 #endif
 
-TEST(I2SLinkBudget, GuidanceRateDividesTheNonSensorRate) {
+TEST(I2SLinkBudget, FlightStabilizationRateDividesTheNonSensorRate) {
     // The emit is a modulo counter inside the NonSensor TX block, so a rate
     // that does not divide it silently emits at the wrong cadence rather than
     // failing.  config.h static_asserts this too; pinned here as well because
     // the consequence is a wrong number in the log, not a build error.
-    EXPECT_EQ(config::NON_SENSOR_UPDATE_RATE % config::GUIDANCE_TELEM_RATE_HZ, 0u);
-    EXPECT_LE(config::GUIDANCE_TELEM_RATE_HZ, config::NON_SENSOR_UPDATE_RATE);
+    EXPECT_EQ(config::NON_SENSOR_UPDATE_RATE % config::FLIGHT_STABILIZATION_TELEM_RATE_HZ, 0u);
+    EXPECT_LE(config::FLIGHT_STABILIZATION_TELEM_RATE_HZ, config::NON_SENSOR_UPDATE_RATE);
 }
 
 TEST(I2SLinkBudget, TheFcRunsTheSharedLinkRate) {

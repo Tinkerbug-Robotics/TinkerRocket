@@ -476,8 +476,8 @@ struct PreflightAutoContext {
     var telemetry: TelemetryData = TelemetryData()
     var syncState: ActiveRocketSyncer.SyncState = .idle
     var profile: RocketProfile? = nil
-    /// The flight computer's guidance on/off against the profile's.
-    var guidance: GuidanceStateCheck = .notApplicable
+    /// The flight computer's flight stabilization on/off against the profile's.
+    var flightStabilization: FlightStabilizationStateCheck = .notApplicable
     /// Whether the rocket's board has a camera port (AppFeatures.camera). A
     /// profile defaults to RunCam, so without this a Beetle, which has no
     /// camera, would wait on "Not recording" forever.
@@ -581,11 +581,11 @@ enum PreflightChecklist {
         case .settingsSynced:
             if ctx.isRelay { return .cannotCheck(needsDirectLink) }
             // Read and adopted is not enough when the rocket will fly
-            // something else: a guidance send can be lost after the adopt,
-            // and the profile then shows a guidance the flight computer does
+            // something else: a flight stabilization send can be lost after the adopt,
+            // and the profile then shows a flight stabilization the flight computer does
             // not hold (GTV Blue, 2026-11-01).  Unverified does not block —
             // older out computers never say — the header carries that line.
-            if ctx.guidance.isMismatch, let line = ctx.guidance.message {
+            if ctx.flightStabilization.isMismatch, let line = ctx.flightStabilization.message {
                 return .pending(line)
             }
             switch ctx.syncState {

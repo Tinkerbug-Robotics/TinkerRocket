@@ -83,7 +83,7 @@ fun RocketsNavigator(
     val store = container.profileStore
     val rockets by store.rockets.collectAsState()
 
-    // The Reverse Drift Cast, from a board's Guidance settings: seeded from
+    // The Reverse Drift Cast, from a board's Flight stabilization settings: seeded from
     // that board's rocket, and reachable offline.
     reverseCastFor?.let { id ->
         DriftCastScreen(container = container, onBack = { reverseCastFor = null }, rocketId = id)

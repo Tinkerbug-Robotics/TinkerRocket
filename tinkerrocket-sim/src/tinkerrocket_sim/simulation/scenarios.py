@@ -1,4 +1,4 @@
-"""Canonical simulation scenarios for roll + guidance regression testing (#170).
+"""Canonical simulation scenarios for roll + flight stabilization regression testing (#170).
 
 Builds the validated RollyPolly III 67 mm plant and a set of canonical
 SimConfigs so the same faithful vehicle is exercised by the checked-in
@@ -205,7 +205,7 @@ def _base_roll_config(**overrides):
         control_enabled=True,
         use_firmware_roll_controller=True,
         roll_gain_schedule_enabled=True,
-        guidance_enabled=False,
+        flight_stabilization_enabled=False,
         enable_mag_updates=False,
         pad_heading_deg=0.0,
         sensor_seed=42,         # deterministic sensor noise for repeatable CI
@@ -273,11 +273,11 @@ def sensor_degradation_config():
     )
 
 
-def guidance_coast_config():
-    """(a) Nominal coast guidance to an overhead aim point — the real
-    TR_GuidancePN cascade steers the vehicle back toward the pad axis during
+def flight_stabilization_coast_config():
+    """(a) Nominal coast flight stabilization to an overhead aim point — the real
+    TR_FlightStabilization cascade steers the vehicle back toward the pad axis during
     coast (CPA convergence). Vertical-ish launch with a small off-vertical
-    angle so guidance has an error to null."""
+    angle so flight stabilization has an error to null."""
     return SimConfig(
         pad_time=2.0,
         duration=16.0,
@@ -285,8 +285,8 @@ def guidance_coast_config():
         launch_angle_deg=85.0,      # 5° off vertical -> lateral drift to correct
         heading_deg=0.0,
         control_enabled=True,
-        guidance_enabled=True,
-        guidance_mode='pn',
+        flight_stabilization_enabled=True,
+        flight_stabilization_mode='pn',
         enable_mag_updates=False,
         pad_heading_deg=0.0,
         sensor_seed=7,
