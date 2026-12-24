@@ -345,9 +345,10 @@ extension KnownDevice {
 
 extension KnownDeviceStore {
     /// A flight computer's name on every screen, also of one it has no record
-    /// of.
+    /// of, or a record that doesn't say what it is (one an older version of the
+    /// app kept).
     func boardName(_ unitID: String) -> String {
-        device(for: unitID)?.listName ?? BoardText.boardName(name: "", hardwareID: unitID)
+        BoardText.boardName(name: device(for: unitID)?.effectiveName ?? "", hardwareID: unitID)
     }
 
     /// What the boards of a rocket are, for the settings it has (AppFeatures).

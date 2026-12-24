@@ -25,7 +25,7 @@ enum DashboardSheet: Identifiable {
     case servoTest(BLEDevice)
     case driftCast
     case frequencyScan(BLEDevice)   // #150: restored (removed in #136)
-    case preflight(BLEDevice)       // run the active rocket's pre-flight checklist
+    case preflight(UUID)            // a rocket's pre-flight checklist, by the rocket's id
 
     var id: String {
         switch self {
@@ -34,15 +34,18 @@ enum DashboardSheet: Identifiable {
         case .servoTest(let d):     return "servoTest-\(d.peripheralID?.uuidString ?? "")"
         case .driftCast:            return "driftCast"
         case .frequencyScan(let d): return "frequencyScan-\(d.peripheralID?.uuidString ?? "")"
-        case .preflight(let d):     return "preflight-\(d.peripheralID?.uuidString ?? "")"
+        case .preflight(let id):    return "preflight-\(id.uuidString)"
         }
     }
 
-    /// The board it is about, nil for the one that is about none.
-    var device: BLEDevice? {
+    /// The link it works on, nil with none: its device's, or for a rocket's
+    /// checklist the one that speaks for the rocket now.
+    func link(in fleet: BLEFleet, store: RocketProfileStore) -> UUID? {
         switch self {
-        case .simulator(let d), .settings(let d), .servoTest(let d), .frequencyScan(let d), .preflight(let d):
-            return d
+        case .simulator(let d), .settings(let d), .servoTest(let d), .frequencyScan(let d):
+            return d.peripheralID
+        case .preflight(let rocketId):
+            return fleet.link(flying: rocketId, in: store)?.peripheralID
         case .driftCast:
             return nil
         }
@@ -68,7 +71,7 @@ enum DashboardSheet: Identifiable {
         case .servoTest(let d):     return .servoTest(fleet.liveDevice(for: d))
         case .driftCast:            return .driftCast
         case .frequencyScan(let d): return .frequencyScan(fleet.liveDevice(for: d))
-        case .preflight(let d):     return .preflight(fleet.liveDevice(for: d))
+        case .preflight:            return self      // a rocket, not a link
         }
     }
 }
@@ -236,10 +239,10 @@ struct DashboardView: View {
                             .cornerRadius(TRShape.radiusButton)
                         }
 
-                        // Master pre-flight checklist: the template every
-                        // rocket's checklist starts from, editable with no
-                        // device connected (build it at home, run it at the
-                        // pad from the dashboard advisory).
+                        // Pre-flight checklists: the Step Menu and every
+                        // rocket's checklist, built and ticked with no device
+                        // connected (prep at the table, finish at the pad
+                        // from the dashboard advisory).
                         NavigationLink(destination: PreflightMasterView()) {
                             HStack {
                                 Image(systemName: "checklist")
@@ -417,8 +420,8 @@ struct DashboardView: View {
                     // hopping, the BS runs it as a coordinated scan and
                     // pushes the resulting skip-mask via cmd 15.
                     NavigationView { FrequencyScanView(device: device) }
-                case .preflight(let device):
-                    PreflightRunView(device: device)
+                case .preflight(let rocketId):
+                    PreflightChecklistSheet(rocketId: rocketId)
                 }
             }
             // SwiftUI sheets get a fresh environment by default — re-inject
@@ -428,8 +431,10 @@ struct DashboardView: View {
             .environmentObject(fleet)
         }
         // Of two flight computers connected directly, the one whose settings or
-        // tools are open is synced.
-        .onChange(of: activeSheet?.id) { _ in fleet.openedLink = activeSheet?.device?.peripheralID }
+        // tools are open is synced, and for an open checklist its rocket's.
+        // Looked up on every render: that one can come up, or come back, while
+        // the checklist is open.
+        .onChange(of: activeSheet?.link(in: fleet, store: profileStore)) { fleet.openedLink = $0 }
         .modifier(BoardPrompts(fleet: fleet))
         .sheet(isPresented: Binding(
             // #394: only present the "Add Device" sheet for an explicit user
@@ -702,6 +707,7 @@ private struct FocusedRelaySection: View {
                                 collapsible: collapsible,
                                 collapsed: $collapsed,
                                 record: record,
+                                knownDevices: fleet.knownDevices,
                                 speaks: fleet.speaksFor(subject, voiceOn: voiceOn))
         }
         if collapsed {
@@ -852,11 +858,14 @@ struct ConnectedDashboardView: View {
                     .opacity(staleOpacity)
 
                 // Pre-flight checklist advisory: one quiet progress line for
-                // the rocket on screen, right under the state banner.  Advisory
-                // only — it never recolors the banner (sensor health owns
-                // that) and renders nothing when no checklist is configured.
-                PreflightAdvisoryRow(device: device) {
-                    activeSheet = .preflight(device)
+                // the rocket this link names, right under the state
+                // banner.  Advisory only — it never recolors the banner
+                // (sensor health owns that) and renders nothing when the link
+                // names no rocket or no checklist is configured, apart from
+                // one sentence when a base station cannot choose between two
+                // of the person's boards.
+                PreflightAdvisoryRow(device: device) { rocketId in
+                    activeSheet = .preflight(rocketId)
                 }
                 .opacity(staleOpacity)
 
@@ -1045,6 +1054,10 @@ struct ConnectedDashboardView: View {
                     device.sendCommand(16)
                     device.groundTestActive = false
                 }
+            }
+
+            if let refusal = device.startRefusal {
+                StartRefusedBannerView(text: refusal.text) { device.clearStartRefusal() }
             }
 
             // The whole rocket telemetry stack — see RocketTelemetryCards.
@@ -2025,6 +2038,36 @@ struct GroundTestBannerView: View {
         .padding()
         .frame(maxWidth: .infinity)
         .background(Color.blue.opacity(0.1))
+        .cornerRadius(10)
+    }
+}
+
+/// The rocket did not start a test it was asked for. In the place of that test's
+/// banner, until the user closes it or asks for another test. Android twin:
+/// `StartRefusedBanner`.
+struct StartRefusedBannerView: View {
+    let text: String
+    var onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+            Text(text)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .foregroundColor(.secondary)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Close")
+        }
+        .padding(.leading)
+        .padding(.trailing, 4)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.12))
         .cornerRadius(10)
     }
 }
@@ -3938,6 +3981,13 @@ struct TestingControlsView: View {
                     .disabled(!canStartServoTest)
                 }
 
+                // Its banner is at the top of the page, out of sight from here.
+                if let refusal = device.startRefusal {
+                    Text(refusal.text)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+
                 // #150: Frequency Scan, back on this card (the #390 detail
                 // screen it briefly moved to was cut — the strip is a
                 // passive label now).  BS-only: the scan runs on the base
@@ -4020,6 +4070,7 @@ struct TestingControlsView: View {
         } else {
             device.sendCommand(15)
             device.groundTestActive = true
+            device.clearStartRefusal()
         }
     }
 }

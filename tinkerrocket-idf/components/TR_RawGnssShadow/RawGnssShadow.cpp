@@ -1663,6 +1663,8 @@ void RawGnssShadow::start(double t)
     vert_latch_ = false;
     vert_steady_n_ = 0;
     dvReset();
+    dv_coast_fused_ = false;
+    dv_taken_[0] = dv_taken_[1] = dv_taken_[2] = 0.0;
     wu_ring_.reset();
     wu_mon_.reset();
     wu_mon_.setTau(cfg_.windup_monitor_tau_s);
@@ -2475,6 +2477,10 @@ void RawGnssShadow::dvReset()
     dv_noise_te_ = 0.0;
     dv_latch_ = false;
     dv_latch_step_ = false;
+    dv_latch_t_ = 0.0;
+    dv_held_t_ = 0.0;
+    dv_held_last_t_ = -1.0e9;
+    dv_steady_n_ = 0;
     dv_hdg_known_ = false;    // a flight restored in the air never knows
     lev_ref_ok_ = false;
     dv_nose_ = dvc::NoseTurn<float>();
@@ -2565,8 +2571,9 @@ void RawGnssShadow::leverRoll(double age, const double w[3], const double C[3][3
 // that attitude's heading can be any, so v_lev goes back on the fitted
 // offset, as on the epoch test's change (knownLeverArm's wu): the antenna's
 // velocity less the filter's, unknown's level. The Dopplers it lets go to
-// the update allow for that heading too (leverUnsetM).
-double RawGnssShadow::dvLevelChi2(double row_var, const float v_lev[3])
+// the update allow for that heading too (leverUnsetM). The fit and that offset
+// go back in f and off, for the coast release (dvCoastRelease).
+double RawGnssShadow::dvLevelChi2(double row_var, const float v_lev[3], dvc::Fit& f, double off[3])
 {
     const double te = job_.te;
     int n = 0;
@@ -2587,11 +2594,11 @@ double RawGnssShadow::dvLevelChi2(double row_var, const float v_lev[3])
     }
     if (n < 5)
         return -1.0;
-    const dvc::Fit f = dvc::fit(dv_rows_, n, cfg_.dv_sat_k, 6, true);
+    f = dvc::fit(dv_rows_, n, cfg_.dv_sat_k, 6, true);
     if (!f.ok)
         return -1.0;
     const bool unlever = cfg_.ekf.lever_on && !dv_hdg_known_;
-    double off[3], Cw[3][3], Pv[3][3];
+    double Cw[3][3], Pv[3][3];
     for (int i = 0; i < 3; ++i)
     {
         off[i] = unlever ? f.x[i] + static_cast<double>(v_lev[i]) : f.x[i];
@@ -2602,6 +2609,77 @@ double RawGnssShadow::dvLevelChi2(double row_var, const float v_lev[3])
         }
     }
     return dvc::levelChi2(off, Cw, Pv, cfg_.dv_floor_mps * cfg_.dv_floor_mps);
+}
+
+// The latch's coast release (dv_coast_release_s, RawGnssShadow.h), a latched
+// epoch's. fitted: its Dopplers were fitted for their offset (dvLevelChi2: f,
+// off, its rows in dv_rows_). passed: its change passed, the window's sum with
+// it. In flight past the boost, outside the IMU-free descent, with no barometer
+// fused for dv_coast_release_s and none of the coast's Dopplers fused before
+// the latch, the latch waits until it has held Dopplers for
+// kVertCoastReleaseHoldS (or the switch's, if longer; the boost's count) with
+// no gap -- time without any is no evidence for them, so after a loss the wait
+// starts over -- the last kVertSteadyFits offsets stand still, and the
+// satellites agree, most of the epoch's among them. Then the filter's velocity
+// and clock rate go to the fit's (RawGnssEKF::reanchorVelocity, as the vertical
+// check's release does it) and both latches let go: this epoch's Dopplers go
+// in.
+//
+// Undone, once: latched again after it, with the offset back at the one taken
+// the other way about, the receiver is where the IMU alone had it. Two that do
+// not know of each other agree, so it was the receiver that had been wrong:
+// taken at once, with no hold, and beside a live barometer too (it sees the
+// vertical alone). Where the epoch's own test began the latch, on that test
+// alone: the window still carries the step back.
+void RawGnssShadow::dvCoastRelease(bool fitted, bool passed, const dvc::Fit& f, const double off[3])
+{
+    if (dv_next_.n >= 5)                  // as many as a level fit takes
+    {
+        if (job_.te - dv_held_last_t_ > kDvCoastGapS)
+            dv_held_t_ = job_.te;
+        dv_held_last_t_ = job_.te;
+    }
+    double taken = 0.0, apart = 0.0;
+    for (int i = 0; i < 3; ++i)
+    {
+        taken += dv_taken_[i] * dv_taken_[i];
+        apart += (off[i] + dv_taken_[i]) * (off[i] + dv_taken_[i]);
+    }
+    taken = std::sqrt(taken);
+    const bool undo = std::sqrt(apart) < std::min(0.5 * taken, std::max(kDvCoastUndoMps, kDvCoastUndoShare * taken));
+    if (!fitted || !(passed || undo) || !(cfg_.dv_coast_release_s > 0.0) || !(flown_ || restored_) || ekf_.imuFree()
+        || (dv_coast_fused_ && !undo) || ekf_.time() - boost_seen_t_ <= cfg_.boost_screen_window_s
+        || (!undo && ekf_.time() - last_baro_fused_t_ <= cfg_.dv_coast_release_s))
+    {
+        dv_steady_n_ = 0;
+        return;
+    }
+    bool still = dv_steady_n_ > 0;
+    for (int i = 0; i < 3; ++i)
+    {
+        still = still && std::fabs(off[i] - dv_last_off_[i]) <= kVertCoastSteadyMps;
+        dv_last_off_[i] = off[i];
+    }
+    dv_steady_n_ = still ? dv_steady_n_ + 1 : 1;
+    if (dv_steady_n_ < kVertSteadyFits
+        || (!undo && job_.te - dv_held_t_ < std::max(cfg_.dv_coast_release_s, kVertCoastReleaseHoldS))
+        || f.nin < kDvCoastMinSats || f.nin < kDvCoastMinShare * dv_next_.n || f.chi2 > kDvCoastChi2PerRow * (f.nin - 4)
+        || dvc::largestPull(dv_rows_, dv_next_.n, f) > kDvCoastPullMps)
+        return;
+    // the fit's clock rate is the receiver's whole one (dv_next_ keeps it in); the position's opened by the drift
+    // the latch let build, and 20 m besides
+    const double mps = std::sqrt(off[0] * off[0] + off[1] * off[1] + off[2] * off[2]);
+    ekf_.reanchorVelocity(off, f.x[3] - static_cast<double>(ekf_.clockDrift()),
+                          static_cast<float>(kDvCoastVelSigmaMps),
+                          static_cast<float>(mps * (job_.te - dv_latch_t_) + 20.0));
+    for (int i = 0; i < 3; ++i)
+        dv_taken_[i] = undo ? 0.0 : off[i];
+    dv_latch_ = false;
+    vert_latch_ = false;
+    dv_steady_n_ = 0;
+    dvWindowReset();
+    st_.dv_latch_releases++;
+    st_.dv_coast_releases++;
 }
 
 // The Doppler change check (RawGnssShadow.h, DopplerChange.h), the epoch's
@@ -2958,6 +3036,9 @@ void RawGnssShadow::jobDvFinish(double age)
     // meanwhile (in flight, or on the ground with dv_ground)
     if (cfg_.dv_latch_k > 0.0)
     {
+        dvc::Fit lf;
+        double loff[3] = {};
+        double c2 = -1.0;                 // this epoch's level: -1, not taken or no fit
         if (!(job_.in_flight || cfg_.dv_ground))
         {
             dv_latch_ = false;
@@ -2966,6 +3047,8 @@ void RawGnssShadow::jobDvFinish(double age)
         {
             dv_latch_ = true;
             dv_latch_step_ = step_fail;
+            dv_latch_t_ = te;
+            dv_held_last_t_ = -1.0e9;
             st_.dv_latches++;
         }
         else if (dv_latch_ && (!epoch_fail || (dv_latch_step_ && cfg_.dv_window_restart && !step_fail)))
@@ -2973,7 +3056,7 @@ void RawGnssShadow::jobDvFinish(double age)
             // each Doppler's noise as the change's model gives it (one Doppler's, not two). With
             // dv_window_restart, a latch the epoch's own test began lets go on that test and the level alone, and
             // the window starts over then: it carried the step the latch was judging (RawGnssShadow.h)
-            const double c2 = dvLevelChi2(cfg_.dv_floor_mps * cfg_.dv_floor_mps + dyn * dyn + nvar, imu.v_lev);
+            c2 = dvLevelChi2(cfg_.dv_floor_mps * cfg_.dv_floor_mps + dyn * dyn + nvar, imu.v_lev, lf, loff);
             st_.dv_last_level_chi2 = static_cast<float>(c2);
             if (c2 >= 0.0 && c2 <= cfg_.dv_latch_k * cfg_.dv_latch_k)
             {
@@ -2986,6 +3069,9 @@ void RawGnssShadow::jobDvFinish(double age)
                 }
             }
         }
+        // still on: the filter's velocity may be the one that is wrong (observing, nothing is touched)
+        if (dv_latch_ && cfg_.dv_check == kDvAct)
+            dvCoastRelease(c2 >= 0.0, !epoch_fail, lf, loff);
         if (dv_latch_)
             st_.dv_latch_epochs++;
     }
@@ -3248,6 +3334,16 @@ void RawGnssShadow::closeJob(double age, double t)
 {
     const int n = built_.n;
     RawGnssStats& rs = job_.rs;
+    // dv_coast_release_s: the coast's Dopplers fused (four or more), so the filter's velocity was right, or, after
+    // a coast release, the receiver's as it was taken
+    if (!job_.in_flight)
+    {
+        dv_coast_fused_ = false;
+        dv_taken_[0] = dv_taken_[1] = dv_taken_[2] = 0.0;
+    }
+    else if ((flown_ || restored_) && !dv_latch_ && !vert_latch_ && rs.used_rr >= 4
+             && ekf_.time() - boost_seen_t_ > kDvCoastFusedAfterS)
+        dv_coast_fused_ = true;
     // the roll through a railed gyro's turn counter: the epoch's
     // geometry-free carrier, whatever becomes of its other measurements
     if (cfg_.roll.on && cfg_.roll.tc_on && built_.n_gf > 0)

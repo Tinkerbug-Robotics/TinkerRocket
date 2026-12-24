@@ -311,6 +311,32 @@ class RocketStoreTest {
         assertNull(store.duplicateRocket(UUID.randomUUID()))
     }
 
+    /** Its checklist too, in the order it has and with no tick on it: the copy's run is its own. */
+    @Test
+    fun aDuplicate_hasTheSameChecklist() {
+        val phone = Phone(preflight = PreflightStore(tempDir("pre")) { 0 })
+        val (store, preflight) = phone.store to phone.preflight!!
+        val source = store.addRocket("Kit").id
+        val (wadding, igniter, buttons) = listOf("Wadding", "Igniter", "Rail buttons")
+            .map { preflight.addMasterItem(PreflightItem(title = it)) }
+        preflight.migrateToStepMenu(emptyList())
+        for (step in listOf(buttons, wadding)) preflight.assign(step.id, source)
+        preflight.setChecked(wadding.id, true, source)
+
+        fun steps(id: UUID) = preflight.effectiveItems(id).map { it.title }
+        val copy = assertNotNull(store.duplicateRocket(source)).id
+        assertEquals(listOf("Rail buttons", "Wadding"), steps(copy))
+        assertFalse(preflight.hasRunState(copy))
+        assertTrue(preflight.isChecked(wadding.id, source))
+        preflight.unassign(wadding.id, copy)
+        preflight.assign(igniter.id, copy)
+        assertEquals(listOf("Rail buttons", "Wadding"), steps(source), "its own from now on")
+
+        // One with no steps makes one with none.
+        val bare = assertNotNull(store.duplicateRocket(store.addRocket("Bare").id)).id
+        assertEquals(emptyList(), steps(bare))
+    }
+
     /** Whether the board was in the rocket before makes no difference: it holds other settings now. */
     @Test
     fun moveBoard_owesEveryGroupTheRocketOwns() {

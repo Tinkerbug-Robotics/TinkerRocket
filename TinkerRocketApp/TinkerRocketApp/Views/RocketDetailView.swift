@@ -226,7 +226,7 @@ struct RocketDetailView: View {
 
                 Section {
                     NavigationLink {
-                        PreflightRocketConfigView(rocket: rocket)
+                        PreflightChecklistView(rocketId: rocket.id)
                     } label: {
                         Label("Pre-flight Checklist", systemImage: "checklist")
                     }

@@ -133,6 +133,8 @@ final class MultiRocketSafetyTests: XCTestCase {
         bs.isConnected = true
         bs.parseTelemetryData(frame(rid: 2, name: "Dart", extra: #""dup":1"#))
         let subject = RocketRoster.build(devices: [bs]).first!
+        // The whole sentence: it names pyro testing and nothing else (the
+        // checklist says its own piece, where it applies).
         XCTAssertEqual(RocketSectionHeader.duplicateIDWarning(for: subject),
                        "Two boards may be using board ID 2, so pyro testing is blocked. "
                            + "Disconnect, then give one a different ID in My Devices.")

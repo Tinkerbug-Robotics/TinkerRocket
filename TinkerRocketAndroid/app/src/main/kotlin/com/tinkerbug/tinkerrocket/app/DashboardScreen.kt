@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.ExpandMore
@@ -31,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -70,6 +72,7 @@ import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.Rocket
+import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import java.util.Locale
 import com.tinkerbug.tinkerrocket.protocol.PyroCardPolicy
@@ -99,6 +102,9 @@ fun DashboardScreen(
     onOpenSettings: () -> Unit = {},
 ) {
     val session = device.session
+    // Every link on this dashboard, for the checklist: it reads a rocket
+    // through that rocket's own link, and the demo fleet's speak for none.
+    val preflightLinks = rememberPreflightLinks(fleet, virtual = demo)
 
     // Tools sub-routes (iOS: sheets from the dashboard).  The route state is
     // owned by MainActivity, not here, so the top bar drawn above this screen
@@ -131,8 +137,9 @@ fun DashboardScreen(
         "accelcal" -> { AccelCalScreen(session, device.deviceId, syncer, onBack = { onTool(null) }); return }
         "preflight" -> {
             if (container != null && profileStore != null) {
-                PreflightRunScreen(
+                PreflightActiveChecklistScreen(
                     session = session,
+                    links = preflightLinks,
                     preflight = container.preflightStore,
                     profiles = profileStore,
                     syncer = syncer,
@@ -203,6 +210,7 @@ fun DashboardScreen(
                 phoneLocation = phoneLocation,
                 profileStore = profileStore,
                 knownDevices = fleet.knownDevices,
+                preflightLinks = preflightLinks,
                 container = container,
                 onTool = { t -> if (t == null) onTool(null) else onToolFor(t, d.deviceId) },
                 onOpenSettings = onOpenSettings,
@@ -229,6 +237,8 @@ private fun DeviceDashboardContent(
     profileStore: com.tinkerbug.tinkerrocket.session.RocketProfileStore?,
     /** My Devices: on a relay, names the followed board whose settings the pyro tiles show (#1676). */
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
+    /** Every link on this dashboard: the checklist line reads its rocket's own. */
+    preflightLinks: PreflightLinks,
     container: AppContainer?,
     onTool: (String?) -> Unit,
     onOpenSettings: () -> Unit,
@@ -263,6 +273,7 @@ private fun DeviceDashboardContent(
     val simLaunched by session.simLaunched.collectAsState()
     val onPad = telemetry.state == "READY" || telemetry.state == "PRELAUNCH"
     val groundTestActive by session.groundTestActive.collectAsState()
+    val startRefusal by session.startRefusal.collectAsState()
     // What this rocket's board has (AppEdition.kt): a Beetle has no fins to
     // test, and the store edition shows no fin tools at all.
     val features = rememberFeatures(session)
@@ -343,15 +354,19 @@ private fun DeviceDashboardContent(
         }
 
         // Pre-flight checklist advisory: one quiet progress line for the
-        // rocket on screen, right under the state banner.  Advisory only — it
+        // rocket this link names, right under the state banner.  Advisory only — it
         // never recolors the banner (sensor health owns that) and renders
-        // nothing when no checklist is configured.
+        // nothing when it names no rocket or no checklist is configured,
+        // apart from one sentence when a base station cannot choose between
+        // two of the person's boards.
         if (container != null && profileStore != null) {
             PreflightAdvisoryLine(
                 session = session,
+                links = preflightLinks,
                 preflight = container.preflightStore,
                 profiles = profileStore,
                 syncer = syncer,
+                fleetScope = container.fleetScope,
                 onOpen = { onTool("preflight") },
             )
         }
@@ -704,6 +719,8 @@ private fun DeviceDashboardContent(
             }
         }
 
+        startRefusal?.let { StartRefusedBanner(it, onClose = session::clearStartRefusal) }
+
         RocketStatusCards(telemetry, session.isBaseStation, shownStatus, dataAgeMs, features.camera)
 
         // Pyro tiles: iOS PyroChannelsView twin (2x2 grid).  Badge ladder per
@@ -990,6 +1007,8 @@ private fun DeviceDashboardContent(
                             "Firmware", tr.camera, { onTool("ota") })
                     }
                 }
+                // Its banner is further up the page, out of sight from here.
+                StartRefusedCaption(startRefusal)
             }
         }
 
@@ -2100,6 +2119,41 @@ private fun GnssAbsentBanner() {
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
     }
+}
+
+/**
+ * The rocket did not start a test it was asked for.  In the place of that
+ * test's banner, until the user closes it or asks for another test.  iOS twin:
+ * StartRefusedBannerView.
+ */
+@Composable
+internal fun StartRefusedBanner(refusal: StartRefusal, onClose: () -> Unit) {
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(tr.statusWarn.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+            .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Warning, contentDescription = null, tint = tr.statusWarn)
+        Text(refusal.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        IconButton(onClick = onClose) {
+            Icon(Icons.Filled.Close, "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** The same at the controls that start a test; nothing without a [refusal]. */
+@Composable
+internal fun StartRefusedCaption(refusal: StartRefusal?) {
+    if (refusal == null) return
+    Text(
+        refusal.text,
+        style = MaterialTheme.typography.bodySmall,
+        color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+    )
 }
 
 /**

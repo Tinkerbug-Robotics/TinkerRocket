@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
@@ -21,6 +22,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -37,8 +39,8 @@ import kotlin.test.fail
  * order, the ascent channels' limits in a frame of their own, an antenna
  * offset that can't be sent, an error in a run, an app killed in the middle of
  * an edit, a phone with no storage left, a board whose family is not known
- * yet, the board's calibrations, the active rocket, two boards connected at
- * once, and the words.
+ * yet, the board's calibrations, the active rocket, the rocket the state is
+ * about, two boards connected at once, and the words.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ActiveRocketSyncerTest {
@@ -1579,6 +1581,56 @@ class ActiveRocketSyncerTest {
         assertEquals(rig.rocket, rig.store.activeId.value)
     }
 
+    /**
+     * A board that is moved is in its next rocket at once, and the sync gets to
+     * it a moment later.  Which rocket the state is about changes with it, and
+     * after it: whoever reads that first never takes the last one's state for
+     * the next one's.
+     */
+    @Test
+    fun theStateSaysWhichRocketItIsAbout(): Unit = runTest {
+        val rig = Rig(this)
+        assertNull(rig.syncer.shownRocketId.value)
+        rig.connect()
+        assertEquals(SyncState.Synced, rig.state)
+        assertEquals(rig.rocket, rig.syncer.shownRocketId.value)
+
+        val bravo = rig.store.addRocket("Bravo").id
+        rig.store.edit(bravo) { it.copy(cameraType = 1) }
+        val said = mutableListOf<Pair<UUID?, SyncState>>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            rig.syncer.shownRocketId.drop(1).collect { said += it to rig.state }
+        }
+        rig.store.moveBoard(BOARD, bravo)
+        assertEquals(rig.rocket to SyncState.Synced, rig.syncer.shownRocketId.value to rig.state)
+        runCurrent()
+        rig.store.unassignBoard(BOARD)
+        runCurrent()
+        assertEquals(
+            listOf(bravo to SyncState.Sending(setOf(ConfigGroup.CAMERA)), null to SyncState.NeedsRocket()),
+            said,
+        )
+
+        rig.store.moveBoard(BOARD, bravo)
+        runCurrent()
+        assertEquals(bravo, rig.syncer.shownRocketId.value)
+        rig.syncer.detach()
+        assertNull(rig.syncer.shownRocketId.value)
+    }
+
+    /** So is an error: it is said of the rocket the board is in, whose settings could not be sent. */
+    @Test
+    fun anErrorInARun_isAboutTheRocketTheBoardIsIn(): Unit = runTest {
+        val rig = Rig(this)
+        rig.connect()
+        val bravo = rig.store.addRocket("Bravo").id
+        rig.store.edit(bravo) { it.copy(servoBias1 = 40_000) }
+        rig.store.moveBoard(BOARD, bravo)
+        runCurrent()
+        assertEquals(SyncState.Failed("The settings sync failed: i16 out of range: 40000"), rig.state)
+        assertEquals(bravo, rig.syncer.shownRocketId.value)
+    }
+
     /** It runs at every telemetry frame, and the screens draw whatever it publishes. */
     @Test
     fun whileNothingChanges_nothingIsPublished(): Unit = runTest {
@@ -1590,7 +1642,7 @@ class ActiveRocketSyncerTest {
         assertEquals(SyncState.Synced, rig.state)
         val published = mutableListOf<Any?>()
         val all: List<Flow<Any?>> = listOf(
-            rig.syncer.canTakeSettings, rig.syncer.syncState, rig.syncer.matchedRocketId,
+            rig.syncer.canTakeSettings, rig.syncer.syncState, rig.syncer.shownRocketId, rig.syncer.matchedRocketId,
             rig.syncer.matchedPyroRocketId, rig.syncer.exchange,
             rig.syncer.unreportedGroups, rig.syncer.magCalAdvisory, rig.syncer.sensorCalAdvisory, rig.session.settingsLink,
             rig.store.boards, rig.store.profiles, rig.store.rockets, rig.store.activeId,

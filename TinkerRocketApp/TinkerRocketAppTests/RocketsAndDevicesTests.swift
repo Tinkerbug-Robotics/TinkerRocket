@@ -197,6 +197,28 @@ final class RocketsAndDevicesTests: XCTestCase {
         XCTAssertEqual(store.settings(of: copy.id)?.pidKd, 0.3)
     }
 
+    /// The first board put in a duplicate is owed its settings, and so is every
+    /// one after it. They are the copy's own from then on.
+    func testADuplicatesSettingsAreOwedToEveryBoardPutInIt() throws {
+        let store = makeStore()
+        let kit = store.addRocket(name: "Kit")
+        store.moveBoard("OLD", to: kit.id)
+        store.edit(kit.id) { $0.pidKp = 0.4; $0.cameraType = 1 }
+        let copy = try XCTUnwrap(store.duplicateRocket(kit.id))
+        store.moveBoard("BOARD1", to: copy.id)
+        store.moveBoard("BOARD2", to: copy.id)
+        for s in [store, makeStore()] {
+            XCTAssertEqual(s.settings(of: copy.id)?.pidKp, 0.4)
+            XCTAssertEqual(s.settings(of: copy.id)?.cameraType, 1)
+            XCTAssertEqual(s.owned(by: copy.id), [.pid, .camera])
+            for board in ["BOARD1", "BOARD2"] { XCTAssertEqual(s.owed(to: board), [.pid, .camera], board) }
+            XCTAssertEqual(s.boards(in: kit.id), ["OLD"])
+        }
+        store.edit(copy.id) { $0.pidKp = 0.1 }
+        XCTAssertEqual(store.settings(of: kit.id)?.pidKp, 0.4)
+        XCTAssertNil(store.duplicateRocket(UUID()))
+    }
+
     func testOfflineEditsQueueOnlyTheGroupsTheyChange() throws {
         let store = makeStore()
         let a = store.addRocket(name: "A")

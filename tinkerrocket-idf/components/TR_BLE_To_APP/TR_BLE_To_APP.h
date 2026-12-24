@@ -448,6 +448,15 @@ public:
     // decoder and lands as a phantom all-defaults frame on pre-refusal
     // apps, while an unknown file-ops discriminator is dropped safely.
     void sendPyroTestRefusal(uint8_t refused_cmd, uint8_t channel, uint8_t reason);
+    // Tell the app that a simulation, a ground test or a servo test it asked
+    // for was not started, on the file-ops characteristic.  Format:
+    //   [0][0xD6 marker] [1][the start: 6 simulation / 15 ground test /
+    //   24 servo test] [2][reason: the list of 0xCE; only 4, waited too long,
+    //   is sent (start_command_age_policy.h)]
+    // Not a 0xCE: the apps before this one take that, with a command they do
+    // not know, for a refused test fire.  True when it is out, or when no app
+    // is connected to hear it.
+    bool sendStartRefusal(uint8_t refused_start, uint8_t reason);
     // #1176 step 6: outcome of an "end the restored flight" request (cmd 69).
     // result: 0 relayed to the FC, 1 no fresh FC telemetry, 2 not a restored
     // flight, 3 the FC ended it, 4 the FC refused or never received it.

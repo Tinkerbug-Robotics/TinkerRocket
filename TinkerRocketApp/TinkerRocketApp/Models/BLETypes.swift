@@ -38,6 +38,35 @@ struct PyroTestRefusal: Equatable {
     }
 }
 
+/// A test the rocket was asked for and did not start (0xD6 on the file_ops
+/// characteristic): the command waited too long, e.g. while the out computer
+/// was sending a file. Run then, it would move the fins, or begin a simulated
+/// flight, minutes after the tap. Android twin: `StartRefusal`; the same texts.
+struct StartRefusal: Equatable {
+    /// By the BLE cmd that starts it. A simulation's config (5) counts as its start.
+    enum Test: UInt8 {
+        case simulation = 6
+        case groundTest = 15
+        case servoTest = 24
+    }
+
+    let test: Test
+    /// The list of `PyroTestRefusal.reason`. The rocket sends only 4 so far; one
+    /// this build has no text for is given as its number.
+    let reason: UInt8
+
+    var text: String {
+        let name: String
+        switch test {
+        case .simulation: name = "Simulation"
+        case .groundTest: name = "Ground test"
+        case .servoTest:  name = "Servo test"
+        }
+        return "\(name) not started — "
+            + (reason == 4 ? "the command waited too long" : "reason \(reason)")
+    }
+}
+
 /// Why no pyro command may go out on a DIRECT rocket link now, although the link
 /// is up. While the out computer streams a file it handles no command and sends
 /// no telemetry, for up to minutes, and nothing stops the stream: a test fire

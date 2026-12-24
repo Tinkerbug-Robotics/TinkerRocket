@@ -696,6 +696,32 @@ public class KnownDeviceStore(
             return "Same Board ID as " + others.joinToString(", ") { it.listName.ifEmpty { it.unitID } }
         }
 
+        /**
+         * Every board record in [devices] on [rocketID] of [networkID], by its
+         * last REPORTED identity: the ones [rocketIn] picks among (iOS
+         * `boards(networkID:rocketID:)`).
+         */
+        public fun boardsIn(devices: List<KnownDevice>, networkID: Int, rocketID: Int): List<KnownDevice> {
+            if (rocketID <= 0) return emptyList()
+            return devices.filter {
+                it.deviceType != BleDeviceType.BASE_STATION && it.networkID == networkID && it.rocketID == rocketID
+            }
+        }
+
+        /**
+         * Whether the name a base station relays for [rocketID] cannot say
+         * which board of [devices] it hears: the ID looks [shared] by two
+         * boards in range, and two or more of these are on it.  They are then
+         * the likely pair, and the name alternates between them about once a
+         * second (iOS `nameAlternates(boardID:heardBy:now:)`).
+         */
+        public fun nameAlternates(
+            devices: List<KnownDevice>,
+            networkID: Int,
+            rocketID: Int,
+            shared: Boolean,
+        ): Boolean = shared && boardsIn(devices, networkID, rocketID).size > 1
+
         /** [rocket] over a list a screen has already collected. */
         public fun rocketIn(
             devices: List<KnownDevice>,
@@ -703,10 +729,7 @@ public class KnownDeviceStore(
             rocketID: Int,
             name: String? = null,
         ): KnownDevice? {
-            if (rocketID <= 0) return null
-            val matches = devices.filter {
-                it.deviceType != BleDeviceType.BASE_STATION && it.networkID == networkID && it.rocketID == rocketID
-            }
+            val matches = boardsIn(devices, networkID, rocketID)
             if (matches.size <= 1) return matches.firstOrNull()
             if (name.isNullOrEmpty()) return null
             return matches.filter { it.name == name }.singleOrNull()

@@ -391,12 +391,6 @@ final class RocketProfileStore: ObservableObject {
         return profile(boundToUnitID: rec.unitID, holding: group)
     }
 
-    /// The settings of the rocket that goes with the link on screen: the one
-    /// its board flies in, or with a base station the active one.
-    func settings(onScreen device: BLEDevice) -> RocketProfile? {
-        device.isBaseStation ? activeProfile : settings(of: rocketOfBoard(device.unitID))
-    }
-
     // MARK: - The active rocket
 
     var activeRocket: Rocket? { rocket(activeId) }

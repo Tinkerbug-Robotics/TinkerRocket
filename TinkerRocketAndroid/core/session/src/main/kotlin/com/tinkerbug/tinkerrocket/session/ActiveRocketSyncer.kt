@@ -149,6 +149,16 @@ public class ActiveRocketSyncer(
     private val _syncState = MutableStateFlow<SyncState>(SyncState.Idle)
     public val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
 
+    private val _shownRocketId = MutableStateFlow<UUID?>(null)
+
+    /**
+     * The rocket that [syncState] is about; null: none.  A board that is moved
+     * is in its next rocket a moment before the sync gets to it, and the state
+     * is about the one it left until then.  It is set after the state, so read
+     * it before: the last rocket's state is then never taken for the next one's.
+     */
+    public val shownRocketId: StateFlow<UUID?> = _shownRocketId.asStateFlow()
+
     private val _writeFailed = MutableStateFlow(false)
 
     /** The state is that the board did not take a write ([writeFailedText]): its text names Send All. */
@@ -273,6 +283,7 @@ public class ActiveRocketSyncer(
         magCalReadPending = false
         sensorCalReadPending = false
         _syncState.value = SyncState.Idle
+        _shownRocketId.value = null
         _writeFailed.value = false
         _matchedRocketId.value = null
         _matchedPyroRocketId.value = null
@@ -303,6 +314,7 @@ public class ActiveRocketSyncer(
             waits.forEach { it.drop() }
             val text = "The settings sync failed: ${e.message ?: e.javaClass.simpleName}"
             _syncState.value = SyncState.Failed(text)
+            _shownRocketId.value = st.rocketOfBoard(s.identity.value.unitId)?.id
             _writeFailed.value = false
             if (logged.add(text)) logError(text, e)
         }
@@ -536,6 +548,7 @@ public class ActiveRocketSyncer(
         val failed = now.owed.filter { link.sent[it]?.failed == true }
         val state = stateOf(link, now, failed)
         _syncState.value = state
+        _shownRocketId.value = now.rocketId
         _writeFailed.value = failed.isNotEmpty() && state == SyncState.Failed(writeFailedText(failed))
     }
 

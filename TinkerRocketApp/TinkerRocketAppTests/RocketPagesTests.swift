@@ -116,6 +116,28 @@ final class RocketPagesTests: XCTestCase {
         XCTAssertTrue(root.labels.isSuperset(of: ["Atlas, Bench 2", "Atlas copy, No boards"]), "\(root.labels)")
     }
 
+    /// Its checklist goes along, with the order it has and none of its ticks:
+    /// the copy's run is its own.
+    func testADuplicatedRocketHasTheSameChecklist() async throws {
+        let steps = ["Wadding", "Igniter", "Rail buttons"].map { preflight.addMasterItem(PreflightItem(title: $0)) }
+        preflight.migrateToStepMenu(rocketIds: [])
+        for step in [steps[2], steps[0]] { preflight.assign(step.id, to: atlas) }
+        preflight.setChecked(steps[0].id, checked: true, for: atlas)
+        let root = await host(RocketProfileView(device: nil))
+        try await root.pick("Duplicate", inTheMenuOf: "Atlas")
+        let copy = try XCTUnwrap(rockets.rockets.first { $0.name == "Atlas copy" }).id
+        XCTAssertEqual(preflight.effectiveItems(for: copy).map(\.title), ["Rail buttons", "Wadding"])
+        XCTAssertFalse(preflight.hasRunState(for: copy))
+        XCTAssertTrue(preflight.isChecked(steps[0].id, for: atlas))
+        preflight.unassign(steps[0].id, from: copy)
+        XCTAssertEqual(preflight.effectiveItems(for: atlas).map(\.title), ["Rail buttons", "Wadding"])
+
+        // One with no steps makes one with none.
+        try await root.pick("Duplicate", inTheMenuOf: "Borealis")
+        let empty = try XCTUnwrap(rockets.rockets.first { $0.name == "Borealis copy" }).id
+        XCTAssertEqual(preflight.effectiveItems(for: empty), [])
+    }
+
     /// It takes its checklist along, and leaves its boards as they are.
     func testDeletingARocketAsksFirst() async throws {
         let step = preflight.addMasterItem(.auto(.settingsSynced))

@@ -127,6 +127,14 @@ dispatch, not across them.
 | 3 | the pack is above a 2S pack's voltage (test fire only) | Out Computer |
 | 4 | the command waited too long to still be run | Out Computer, Base Station |
 
+**The app hears of a simulation, a ground test or a servo test that was not started.** The Out
+Computer sends three bytes on file ops: `[0xD6][start][reason]`
+(`TR_BLE_To_APP::sendStartRefusal`). The start is the command that begins the test: 6, 15 or 24,
+and 6 for a refused simulation config (5), too. The reasons are the list above, and only 4 is
+sent. The apps show a banner from the tap on, so on this message they take SIM MODE or GROUND
+TEST away and say "Simulation not started — the command waited too long". An app that does not
+know the start ignores the message.
+
 **A pyro test is never run late.** Commands 35 and 36 mean "now", but every stop on their way
 can hold one back. The worst was a file download: the Out Computer's loop takes no command
 until the last byte is out, so on the bench a command sent into one ran 188 s later, 33 ms
@@ -157,6 +165,13 @@ take turns (`bs_pyro_relay.h`).
 The clock starts when a board *receives* the command. What a phone's own Bluetooth stack
 holds back is not in it. The Android app therefore drops a pyro command whose turn at the
 link comes more than 2 s late. iOS has no way to withdraw a write.
+
+The Out Computer also refuses a servo test (24), a ground test (15) and a simulation (5, 6)
+that waited more than 2 s for its loop, and sends the app a 0xD6
+([Out Computer](out-computer.md#ble)). The Base Station drops a servo test or a simulation that
+waited more than 2 s for its loop, or more than 3 s in an uplink queue that stands still (2 minutes
+in one that moves), and sends the app nothing ([Base Station](base-station.md#one-loop-in-order)).
+Neither board refuses a stop (7, 16, 25) for its age.
 
 ## Adding to the wire
 

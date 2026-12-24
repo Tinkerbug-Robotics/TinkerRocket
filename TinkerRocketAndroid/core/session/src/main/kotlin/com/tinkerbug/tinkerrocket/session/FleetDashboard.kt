@@ -196,6 +196,17 @@ public object FleetDashboard {
     }
 
     /**
+     * Whether the name relayed for [subject] alternates between two boards of
+     * [records] ([KnownDeviceStore.nameAlternates]).  Its header then says of
+     * neither which rocket it is in.
+     */
+    public fun nameAlternates(subject: RocketSubject, records: List<KnownDevice>, nowMs: Long): Boolean {
+        val key = subject.key ?: return false
+        val shared = subject.relays.any { it.remote.duplicateIdSuspected(nowMs) }
+        return KnownDeviceStore.nameAlternates(records, key.networkId, key.rocketId, shared)
+    }
+
+    /**
      * Whether a section that hides its header when it is the only one on
      * screen must show it anyway, because it says something the base
      * station's strip cannot: the duplicate-ID warning, or (#1676) a rocket

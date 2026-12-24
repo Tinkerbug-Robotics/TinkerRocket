@@ -27,6 +27,14 @@ final class PreflightStoreTests: XCTestCase {
         PreflightStore(directory: tempDir)
     }
 
+    /// A store past the one-time Step Menu migration, as the app runs: a
+    /// rocket with nothing assigned has no steps.
+    private func makeMigratedStore() -> PreflightStore {
+        let store = makeStore()
+        store.migrateToStepMenu(rocketIds: [])
+        return store
+    }
+
     // MARK: - Master
 
     func testMasterAddEditDeletePersists() {
@@ -264,6 +272,346 @@ final class PreflightStoreTests: XCTestCase {
     }
 
     // MARK: - Run state
+
+    // MARK: - The run: only a reset clears it
+
+    func testWhatTheAppSawIsKeptAcrossLaunchesUntilReset() {
+        let store = makeMigratedStore()
+        let log = store.addMasterItem(.auto(.loggingActive))
+        let cam = store.addMasterItem(.auto(.cameraRecording))
+        let hand = store.addMasterItem(PreflightItem(title: "igniter"))
+        let rocket = UUID()
+        for step in [log, cam, hand] { store.assign(step.id, to: rocket) }
+        let seenAt = Date(timeIntervalSinceReferenceDate: 700_000_000)
+
+        store.setChecked(hand.id, checked: true, for: rocket)
+        store.record(PreflightObservation(verified: [log.id, cam.id]), for: rocket, at: seenAt)
+        // The rocket then reports the camera stopped: its tick becomes a
+        // lapse that keeps when it had been good.
+        store.record(PreflightObservation(lapsed: [cam.id]), for: rocket)
+        store.record(PreflightObservation(launched: true), for: rocket, at: seenAt.addingTimeInterval(60))
+
+        let reloaded = makeStore().config(for: rocket)
+        XCTAssertEqual(reloaded?.verified, [log.id.uuidString: seenAt])
+        XCTAssertEqual(reloaded?.lapsed, [cam.id.uuidString: seenAt])
+        XCTAssertEqual(reloaded?.launchedAt, seenAt.addingTimeInterval(60))
+        XCTAssertTrue(makeStore().hasRunState(for: rocket))
+
+        // Liftoff is stamped once; a later sighting does not move it.
+        store.record(PreflightObservation(launched: true), for: rocket, at: seenAt.addingTimeInterval(999))
+        XCTAssertEqual(store.config(for: rocket)?.launchedAt, seenAt.addingTimeInterval(60))
+
+        // Good again clears the lapse and takes the new time.
+        store.record(PreflightObservation(verified: [cam.id]), for: rocket, at: seenAt.addingTimeInterval(120))
+        XCTAssertEqual(store.config(for: rocket)?.lapsed, [:])
+        XCTAssertEqual(store.config(for: rocket)?.verified[cam.id.uuidString],
+                       seenAt.addingTimeInterval(120))
+
+        store.resetRun(for: rocket)
+        let cleared = makeStore().config(for: rocket)
+        XCTAssertEqual(cleared?.checked, [:])
+        XCTAssertEqual(cleared?.verified, [:])
+        XCTAssertEqual(cleared?.lapsed, [:])
+        XCTAssertNil(cleared?.launchedAt)
+        XCTAssertFalse(makeStore().hasRunState(for: rocket))
+        XCTAssertEqual(cleared?.assignedIds, [log.id, cam.id, hand.id], "a reset leaves the list alone")
+    }
+
+    /// What does not apply is part of the run: kept with its reason, never
+    /// beside a tick or a lapse for the same step, and gone at a reset.
+    func testWhatDoesNotApplyIsKeptUntilTheRocketSaysOtherwiseOrAReset() {
+        let store = makeMigratedStore()
+        let armed = store.addMasterItem(.auto(.pyroArmed))
+        let cam = store.addMasterItem(.auto(.cameraRecording))
+        let log = store.addMasterItem(.auto(.loggingActive))
+        let rocket = UUID()
+        for step in [armed, cam, log] { store.assign(step.id, to: rocket) }
+        let seenAt = Date(timeIntervalSinceReferenceDate: 700_000_000)
+
+        store.record(PreflightObservation(notApplicable: [armed.id: "No pyro channels enabled"]),
+                     for: rocket)
+        XCTAssertEqual(makeStore().config(for: rocket)?.notApplicable,
+                       [armed.id.uuidString: "No pyro channels enabled"])
+        // It counts as done, so it is something for Reset to clear.
+        XCTAssertTrue(makeStore().hasRunState(for: rocket))
+
+        // A step that lapsed and then stops applying loses the lapse.
+        store.record(PreflightObservation(verified: [cam.id]), for: rocket, at: seenAt)
+        store.record(PreflightObservation(lapsed: [cam.id]), for: rocket)
+        store.record(PreflightObservation(notApplicable: [cam.id: "No camera on this rocket"]), for: rocket)
+        XCTAssertEqual(store.config(for: rocket)?.lapsed, [:])
+        XCTAssertEqual(store.config(for: rocket)?.notApplicable[cam.id.uuidString],
+                       "No camera on this rocket")
+
+        // One the run holds as good is never also not applicable.
+        store.record(PreflightObservation(verified: [log.id]), for: rocket, at: seenAt)
+        store.record(PreflightObservation(notApplicable: [log.id: "stale"]), for: rocket)
+        XCTAssertNil(store.config(for: rocket)?.notApplicable[log.id.uuidString])
+        XCTAssertEqual(store.config(for: rocket)?.verified[log.id.uuidString], seenAt)
+
+        // The rocket reports on it after all: by a tick, or by saying it is not met.
+        store.record(PreflightObservation(verified: [cam.id]), for: rocket, at: seenAt)
+        XCTAssertNil(store.config(for: rocket)?.notApplicable[cam.id.uuidString])
+        store.record(PreflightObservation(applicable: [armed.id]), for: rocket)
+        XCTAssertEqual(store.config(for: rocket)?.notApplicable, [:])
+
+        store.record(PreflightObservation(notApplicable: [armed.id: "No pyro channels enabled"]),
+                     for: rocket)
+        store.resetRun(for: rocket)
+        XCTAssertEqual(makeStore().config(for: rocket)?.notApplicable, [:])
+        XCTAssertFalse(makeStore().hasRunState(for: rocket))
+    }
+
+    /// A run that holds nothing but a step that does not apply is still a
+    /// run: the step counts as done until Reset clears it, and Reset can.
+    func testAResetClearsARunThatHoldsOnlyWhatDoesNotApply() {
+        let store = makeMigratedStore()
+        let armed = store.addMasterItem(.auto(.pyroArmed))
+        let rocket = UUID()
+        store.assign(armed.id, to: rocket)
+        XCTAssertFalse(store.hasRunState(for: rocket), "a list alone is no run")
+
+        store.record(PreflightObservation(notApplicable: [armed.id: "No pyro channels enabled"]),
+                     for: rocket)
+        XCTAssertTrue(makeStore().hasRunState(for: rocket))
+
+        store.resetRun(for: rocket)
+        let cleared = makeStore()
+        XCTAssertFalse(cleared.hasRunState(for: rocket))
+        XCTAssertEqual(cleared.config(for: rocket)?.notApplicable, [:])
+        XCTAssertEqual(cleared.config(for: rocket)?.assignedIds, [armed.id],
+                       "a reset leaves the list alone")
+    }
+
+    /// A step recorded as not applying, then a look that waits on it (a pyro
+    /// channel enabled since): the record is dropped, so the step is not
+    /// counted as done once the link is gone.
+    func testALookThatWaitsOnAStepDropsTheRecordThatItDoesNotApply() {
+        let store = makeMigratedStore()
+        let cont = store.addMasterItem(.auto(.pyroContinuity))
+        let rocket = UUID()
+        store.assign(cont.id, to: rocket)
+        func look(_ ctx: PreflightAutoContext) {
+            store.record(PreflightChecklist.observe(items: store.effectiveItems(for: rocket),
+                                                    config: store.config(for: rocket), ctx: ctx),
+                         for: rocket)
+        }
+        func isComplete(_ ctx: PreflightAutoContext) -> Bool {
+            PreflightChecklist.progress(items: store.effectiveItems(for: rocket),
+                                        config: store.config(for: rocket), ctx: ctx).isComplete
+        }
+        let gone = PreflightAutoContext()
+
+        // No channel enabled: recorded, and it counts with the link gone.
+        var settings = RocketProfile.makeDefault(name: "r")
+        settings.owned = [.pyro]
+        var pad = PreflightAutoContext(isConnected: true, hasTelemetry: true, profile: settings)
+        look(pad)
+        XCTAssertEqual(makeStore().config(for: rocket)?.notApplicable,
+                       [cont.id.uuidString: "No pyro channels enabled"])
+        XCTAssertTrue(isComplete(gone))
+
+        // With no link the record stays, whatever the phone's settings say.
+        settings.pyro1Enabled = true
+        var away = gone
+        away.profile = settings
+        look(away)
+        XCTAssertEqual(store.config(for: rocket)?.notApplicable.count, 1)
+
+        // Channel 1 enabled and not tested yet: the connected look drops it.
+        pad.profile = settings
+        look(pad)
+        XCTAssertEqual(makeStore().config(for: rocket)?.notApplicable, [:])
+        XCTAssertFalse(makeStore().hasRunState(for: rocket))
+        XCTAssertFalse(isComplete(gone))
+    }
+
+    func testAnEmptyObservationWritesNothing() {
+        let store = makeMigratedStore()
+        let rocket = UUID()
+        store.record(PreflightObservation(), for: rocket)
+        XCTAssertNil(store.config(for: rocket), "no config made, so no file written per telemetry frame")
+    }
+
+    /// Every link, frame, sync state and pyro setting, with and without a
+    /// setting yet to be sent, against every record a run can hold.  A look is
+    /// written once: the same look again has nothing to write, or the file
+    /// would be written with every frame, and no row reads differently for it.
+    /// While a board is yet to be sent something the settings step is not done,
+    /// and with no link nothing but that is written.  A flown list reads its
+    /// record alone.
+    func testEveryLookIsWrittenOnce() throws {
+        let store = makeMigratedStore()
+        let steps = PreflightItemKind.allCases.filter(\.isAuto).map { store.addMasterItem(.auto($0)) }
+        let sync = try XCTUnwrap(steps.first { $0.kind == .settingsSynced })
+        let ids = steps.map(\.id)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // The rocket's pyro channels: not known, all off, the first on.
+        var off = RocketProfile.makeDefault(name: "r")
+        off.owned = [.pyro]
+        var on = off
+        on.pyro1Enabled = true
+        // Everything good on the pad, and everything bad.
+        var good = TelemetryData()
+        good.state = "READY"
+        good.flight_status_bits = 0x60                      // camera, logging
+        good.pyro_status_bits = 0x003                       // armed, channel 1 present
+        good.sensor_health = 0x0100_0001                    // channel 1 measured present
+        (good.num_sats, good.latitude, good.longitude) = (9, 38, -77)
+        var bad = TelemetryData()
+        bad.state = "READY"
+        bad.sensor_health = 0x0300_0001                     // channel 1 measured open
+        var replayed = good, unpowered = good, landed = good
+        replayed.data_status = .stale
+        unpowered.state = "OFF"
+        landed.state = "LANDED"
+
+        var looks: [PreflightAutoContext] = []
+        for settings in [RocketProfile.makeDefault(name: "new"), off, on] {
+            for owed in [nil, "Waiting to send: Pyro."] {
+                looks.append(PreflightAutoContext(owedSettings: owed, profile: settings))
+                for frame in [nil, good, bad, replayed, unpowered, landed] {
+                    let relay = PreflightAutoContext(isConnected: true, hasTelemetry: frame != nil, isRelay: true,
+                                                     telemetry: frame ?? TelemetryData(), owedSettings: owed,
+                                                     profile: settings)
+                    looks.append(relay)
+                    for state in [ActiveRocketSyncer.SyncState.synced, .reading, .sending([.pyro])] {
+                        for guidance in [GuidanceStateCheck.agrees, .rocketOff] {
+                            var direct = relay
+                            direct.isRelay = false
+                            (direct.syncState, direct.guidance) = (state, guidance)
+                            (direct.rocketConfigRead, direct.loraRegion) = (true, 1)
+                            looks.append(direct)
+                        }
+                    }
+                }
+            }
+        }
+        let doesNotApply = Dictionary(uniqueKeysWithValues: ids.map { ($0, "Not on this rocket") })
+        let records: [[PreflightObservation]] = [
+            [], [PreflightObservation(verified: ids)],
+            [PreflightObservation(verified: ids), PreflightObservation(lapsed: ids)],
+            [PreflightObservation(notApplicable: doesNotApply)],
+        ]
+
+        for record in records {
+            for flown in [false, true] {
+                for ctx in looks {
+                    let rocket = UUID()
+                    for seen in record { store.record(seen, for: rocket, at: t0) }
+                    if flown { store.record(PreflightObservation(launched: true), for: rocket, at: t0) }
+                    func look() -> PreflightObservation {
+                        PreflightChecklist.observe(items: steps, config: store.config(for: rocket), ctx: ctx)
+                    }
+                    /// The time a step was seen good first is not in it.
+                    func row(_ step: PreflightItem, in ctx: PreflightAutoContext) -> PreflightAutoState? {
+                        let state = PreflightChecklist.autoState(step, in: ctx, config: store.config(for: rocket))
+                        if case .good = state { return .good(since: nil) }
+                        return state
+                    }
+                    let seen = look(), rows = steps.map { row($0, in: ctx) }
+                    let held = store.config(for: rocket)?.verified[sync.id.uuidString] != nil
+                    store.record(seen, for: rocket, at: t0)
+                    XCTAssertTrue(look().isEmpty, "\(ctx) \(record)")
+
+                    if flown {
+                        XCTAssertTrue(seen.isEmpty, "\(ctx) \(record)")
+                        XCTAssertEqual(rows, steps.map { row($0, in: PreflightAutoContext()) }, "\(ctx) \(record)")
+                        continue
+                    }
+                    if !ctx.isConnected {
+                        XCTAssertEqual(seen, PreflightObservation(lapsed: held && ctx.owedSettings != nil ? [sync.id] : []),
+                                       "\(ctx) \(record)")
+                    }
+                    if PreflightChecklist.showsFlight(ctx) { continue }
+                    XCTAssertEqual(rows, steps.map { row($0, in: ctx) }, "\(ctx) \(record)")
+                    if ctx.owedSettings != nil {
+                        XCTAssertEqual(row(sync, in: ctx)?.countsAsDone, false, "\(ctx) \(record)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testTakingAStepOffARocketDropsWhatTheAppSawOfIt() {
+        let store = makeMigratedStore()
+        let log = store.addMasterItem(.auto(.loggingActive))
+        let cam = store.addMasterItem(.auto(.cameraRecording))
+        let rocket = UUID()
+        store.assign(log.id, to: rocket)
+        store.assign(cam.id, to: rocket)
+        store.record(PreflightObservation(verified: [log.id, cam.id]), for: rocket)
+        store.unassign(log.id, from: rocket)
+        XCTAssertNil(store.config(for: rocket)?.verified[log.id.uuidString])
+        store.deleteMasterItem(cam.id)
+        XCTAssertEqual(store.config(for: rocket)?.verified, [:])
+
+        let armed = store.addMasterItem(.auto(.pyroArmed))
+        store.assign(armed.id, to: rocket)
+        store.record(PreflightObservation(notApplicable: [armed.id: "No pyro channels enabled"]),
+                     for: rocket)
+        store.unassign(armed.id, from: rocket)
+        XCTAssertEqual(store.config(for: rocket)?.notApplicable, [:])
+        // On no list but still recorded: deleting it from the menu clears that
+        // too.
+        let cont = store.addMasterItem(.auto(.pyroContinuity))
+        store.record(PreflightObservation(notApplicable: [cont.id: "No pyro channels enabled"]),
+                     for: rocket)
+        store.deleteMasterItem(cont.id)
+        XCTAssertEqual(store.config(for: rocket)?.notApplicable, [:])
+    }
+
+    // MARK: - Building a rocket's list
+
+    func testAStepMadeOnARocketJoinsTheMenuAndThatRocketOnly() {
+        let store = makeMigratedStore()
+        let a = UUID(), b = UUID()
+        let step = store.addStep(PreflightItem(title: "Retainer on"), to: a)
+        XCTAssertEqual(store.master.items.map(\.id), [step.id])
+        XCTAssertEqual(store.effectiveItems(for: a).map(\.id), [step.id])
+        XCTAssertTrue(store.effectiveItems(for: b).isEmpty)
+        XCTAssertEqual(store.unassignedItems(for: b).map(\.id), [step.id],
+                       "it is there for another rocket to add")
+        XCTAssertEqual(makeStore().effectiveItems(for: a).map(\.id), [step.id])
+    }
+
+    func testCopyingARocketsChecklistTakesStepsAndOrderNotTicks() {
+        let store = makeMigratedStore()
+        let x = store.addMasterItem(PreflightItem(title: "X"))
+        let pad = store.addMasterItem(.heading("Pad"))
+        let y = store.addMasterItem(PreflightItem(title: "Y"))
+        let z = store.addMasterItem(PreflightItem(title: "Z"))
+        let source = UUID(), target = UUID()
+        for id in [y.id, pad.id, x.id] { store.assign(id, to: source) }
+        store.setChecked(y.id, checked: true, for: source)
+
+        // The target had its own list and ticks: X stays ticked (still on
+        // the list), Z's tick goes with Z.
+        store.assign(z.id, to: target)
+        store.assign(x.id, to: target)
+        store.setChecked(z.id, checked: true, for: target)
+        store.setChecked(x.id, checked: true, for: target)
+
+        store.copyChecklist(from: source, to: target)
+        let reloaded = makeStore()
+        XCTAssertEqual(reloaded.effectiveItems(for: target).map(\.id), [y.id, pad.id, x.id])
+        XCTAssertFalse(reloaded.isChecked(y.id, for: target), "the source's ticks do not come along")
+        XCTAssertTrue(reloaded.isChecked(x.id, for: target))
+        XCTAssertFalse(reloaded.isChecked(z.id, for: target))
+        XCTAssertTrue(reloaded.isChecked(y.id, for: source), "the source is untouched")
+
+        // Onto itself: nothing.
+        store.copyChecklist(from: source, to: source)
+        XCTAssertEqual(store.effectiveItems(for: source).map(\.id), [y.id, pad.id, x.id])
+    }
+
+    func testHeadingsDoNotUseUpAnAutoCheck() {
+        let store = makeMigratedStore()
+        store.addMasterItem(.heading("Pad"))
+        store.addMasterItem(.auto(.gnssFix))
+        XCTAssertEqual(store.masterAutoKinds, [.gnssFix])
+    }
 
     func testCheckedRoundTripAndReset() {
         let store = makeStore()

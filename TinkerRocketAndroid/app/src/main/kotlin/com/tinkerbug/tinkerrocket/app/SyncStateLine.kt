@@ -31,6 +31,21 @@ internal fun rememberSyncState(syncer: ActiveRocketSyncer, session: DeviceSessio
 }
 
 /**
+ * The same as [rocketId]'s checklist reads it.  A board that is moved is in its
+ * next rocket a moment before the syncer gets to it.  What the state says until
+ * then, that it is synced or what it was not sent, is about the rocket it left
+ * ([ActiveRocketSyncer.shownRocketId], read before the state).
+ */
+@Composable
+internal fun rememberSyncState(syncer: ActiveRocketSyncer, session: DeviceSession, rocketId: UUID): SyncState {
+    val shownRocketId by syncer.shownRocketId.collectAsState()
+    val attachedTo by syncer.attachedTo.collectAsState()
+    val state = rememberSyncState(syncer, session)
+    val isOfAnother = attachedTo === session && !session.isBaseStation && shownRocketId != rocketId
+    return if (isOfAnother) SyncState.Reading else state
+}
+
+/**
  * The rocket whose settings can be shown as those of the board on [session]
  * ([ActiveRocketSyncer.matchedRocketId]).  Null until then: they may still
  * change to what the board reports.

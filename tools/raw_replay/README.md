@@ -608,7 +608,10 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   sigmas), `--dv-floor`, `--dv-per-g`, `--dv-att-deg`, `--dv-scale`, `--dv-bias`, `--dv-lever-m` (the change's
   floor and the epoch test's allowances), `--dv-hold-s`, `--dv-epoch-hold-s`, `--dv-window-s` (the leaky sum),
   `--dv-latch-k` (a failed epoch holds every Doppler until the Dopplers' level agrees with the filter's velocity
-  within this many sigmas), `--dv-window-restart 0|1` (a latch the epoch's own test began -- a step -- lets go on
+  within this many sigmas), `--dv-coast-release-s X` (past the boost, with no barometer fused for this long and the
+  Dopplers held 5 s, steady and agreeing, at least 7 and three quarters of the epoch's, the filter takes their
+  velocity; undone once if the receiver then comes back to where the IMU had it; the PX1105R's and PX100's 1, 0 off),
+  `--dv-window-restart 0|1` (a latch the epoch's own test began -- a step -- lets go on
   that test and the level alone, and the window starts over then; the flight safeguards' 1 since 2026-11-22, 0 the
   rule flown on 11-21), `--dv-deweight`, `--dv-ground`, `--dv-noise-tau-s`, `--dv-hold-all-frac`,
   `--dv-hdg-unset-deg` (a `RAW_REPLAY_DVHDG` build: after a launch with no magnetometer heading -- the sims'
@@ -618,7 +621,7 @@ The firmware's one navigation filter on E0's 16 simulated drogue flights (gnss-a
   epoch's time of week, the satellite, its residual off the epoch's fit in its own sigmas and in m/s, that sigma,
   whether the fit took it, whether it failed the satellite test, and its window's leaky sum; no positions (the
   multi-band composition study joins it with `--rr-mb-trace`). The events JSON gets `"dv"`: the counts (checks, satellite and epoch fails, Dopplers and epochs held,
-  latches begun and let go, epochs latched, `window_restart` and the windows started over), when each epoch failed, had satellites fail or had Dopplers held, and
+  latches begun, let go and of those by the coast release (`coast_releases`, one undone counted again), epochs latched, `window_restart` and the windows started over), when each epoch failed, had satellites fail or had Dopplers held, and
   the heading allowance's setting and whether the flight took it, as its launch left it (`hdg_unset_deg`,
   `hdg_unset`). `RAW_REPLAY_DVLOG=1`
   prints each check (2: the window's sums and allowances too). `sim_tables.score_run` keeps the block.

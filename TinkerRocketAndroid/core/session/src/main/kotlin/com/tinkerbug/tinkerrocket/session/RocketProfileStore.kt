@@ -156,7 +156,9 @@ public class RocketProfileStore(
 
     /**
      * A copy with a new id named "<name> copy": notes, recovery, settings and
-     * the groups it owns come along; no boards.
+     * the groups it owns come along; no boards.  Its pre-flight checklist
+     * comes along too (steps and order, no ticks): the copy is the same
+     * airframe to prep.
      */
     public fun duplicateRocket(id: UUID): Rocket? {
         val source = rocket(id) ?: return null
@@ -169,6 +171,7 @@ public class RocketProfileStore(
             updatedAtMs = now,
         )
         add(copy, settings.copy(createdAtMs = now, updatedAtMs = now).inStepWith(copy))
+        preflight?.copyChecklist(id, copy.id)
         return copy
     }
 

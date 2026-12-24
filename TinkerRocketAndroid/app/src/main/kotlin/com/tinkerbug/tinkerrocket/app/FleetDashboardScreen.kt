@@ -494,9 +494,12 @@ private fun BaseStationStrip(
                 }
                 // Its section has no header to say it while it is alone.
                 val records by knownDevices.devices.collectAsState()
-                HeardBoardRocketLine(
-                    KnownDeviceStore.rocketIn(records, identity.networkId, focus, unitName), rockets,
-                )
+                val shared = bs.session.isDuplicateIdSuspected(focus, rememberNowMs())
+                if (!KnownDeviceStore.nameAlternates(records, identity.networkId, focus, shared)) {
+                    HeardBoardRocketLine(
+                        KnownDeviceStore.rocketIn(records, identity.networkId, focus, unitName), rockets,
+                    )
+                }
             }
         }
     }
@@ -505,8 +508,10 @@ private fun BaseStationStrip(
 /**
  * The rocket that a board heard through a base station flies in, as this phone
  * has it: the board's name is all that the radio carries.  [board]: its record
- * in My Devices, null when it is not one board's for sure.  iOS twin:
- * `HeardBoardRocketLine`.
+ * in My Devices, null when it is not one board's for sure.  Not shown while that
+ * name alternates between two of this phone's boards, or the line would flip
+ * between their rockets ([KnownDeviceStore.nameAlternates], the rule of the
+ * checklist's line).  iOS twin: `HeardBoardRocketLine`.
  */
 @Composable
 private fun HeardBoardRocketLine(board: KnownDevice?, rockets: RocketProfileStore?) {
@@ -552,6 +557,7 @@ private fun DeviceSection(
             collapsed = isCollapsed,
             onToggle = { collapsed = !collapsed },
             record = record,
+            nameAlternates = rememberNameAlternates(section.subject, knownDevices, now),
             rockets = rockets,
             speaks = speaks,
         )
@@ -586,6 +592,8 @@ private fun RocketSectionHeader(
      * last reported over Bluetooth.  Null for a direct link.
      */
     record: KnownDevice?,
+    /** The relayed name that [record] goes by is now one board's, now another's. */
+    nameAlternates: Boolean,
     rockets: RocketProfileStore?,
     /** The voice callouts follow this rocket. */
     speaks: Boolean = false,
@@ -616,7 +624,7 @@ private fun RocketSectionHeader(
                     )
                 }
             }
-            HeardBoardRocketLine(record, rockets)
+            if (!nameAlternates) HeardBoardRocketLine(record, rockets)
             Text(
                 FleetDashboard.sourceLine(subject, nowMs, record?.lastSeenEpochMillis),
                 style = MaterialTheme.typography.labelSmall,
@@ -704,6 +712,13 @@ private fun registryRecord(subject: RocketSubject, knownDevices: KnownDeviceStor
     return FirmwareStamp.record(subject, records)
 }
 
+/** [FleetDashboard.nameAlternates] for the boards in My Devices. */
+@Composable
+private fun rememberNameAlternates(subject: RocketSubject, knownDevices: KnownDeviceStore, nowMs: Long): Boolean {
+    val records by knownDevices.devices.collectAsState()
+    return FleetDashboard.nameAlternates(subject, records, nowMs)
+}
+
 /**
  * The dashboard's units are on different commits (iOS `FirmwareMismatchRow`):
  * one orange line under the base-station strip.
@@ -781,6 +796,7 @@ private fun RelayRocketSection(
         onToggle = { collapsed = !collapsed },
         onFollow = followTarget?.let { bs -> { bs.session.setFocusRocket(section.remote.rocketId) } },
         record = record,
+        nameAlternates = rememberNameAlternates(subject, fleet.knownDevices, now),
         rockets = rockets,
         speaks = speaks,
     )

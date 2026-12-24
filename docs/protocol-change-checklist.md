@@ -45,8 +45,8 @@ it cannot see are marked ⚠ MANUAL. Finish with `tools/preflight_protocol.sh`.
 | New BLE command | OC or BS dispatch (independent namespaces — never reuse 56–58/61–63 history or 70–72), both apps' senders + `BleCommandId.kt`, checker |
 | Grown log struct | New length gate in ALL decoders (C, Swift, Kotlin, Python), fixture regen, CSV column append (comma-free names! #514), EKF replay |
 | New telemetry JSON key | Ranked insertion in the builder (#282), lenient-optional decode in both apps (ints via flexInt; floats/strings strict — mirror iOS exactly), fixture for the trimmed form |
-| New reason for a refused pyro test (0xCE) | Append-only, both boards: the list in `TR_BLE_To_APP.h`, the table in `docs/architecture/protocols.md`, and the text in both apps (`PyroTestRefusal.fireRefusalText`, `pyroFireRefusalText`) |
-| New file_ops frame | Discriminator must not collide with `{`/`[`/0xAA/0xCA–0xCF; both apps' demux ladders; full-frame fixture (discriminator byte included) |
+| New reason for a refused pyro test (0xCE) or for a test that was not started (0xD6) | Append-only, one list for both messages and both boards: the list in `TR_BLE_To_APP.h`, the table in `docs/architecture/protocols.md`, and the texts in both apps (`PyroTestRefusal.fireRefusalText`, `pyroFireRefusalText`, `StartRefusal.text`) |
+| New file_ops frame | Discriminator must not collide with `{`/`[`/0xAA/0xCA–0xD6; both apps' demux ladders; full-frame fixture (discriminator byte included) |
 | Config field | The six-way lockstep: `config.h` default == RocketProfile default in BOTH apps (it is what a rocket nobody set shows, and how the app tells a set value from an unset one), NVS, readback JSON key + sentinel semantics, gtest. A field in a config group also joins that group's copy, compare and report in both apps (`ConfigGroup`, docs/plans/rockets-and-devices.md); a limit the firmware checks also goes into `tests_cpp/fixtures/app_behavior/settings_limits.json` |
 
 ## C. One-command local gate

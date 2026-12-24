@@ -69,7 +69,6 @@ import com.tinkerbug.tinkerrocket.BuildConfig
 import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
 import com.tinkerbug.tinkerrocket.protocol.AppFeatures
-import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
@@ -94,6 +93,7 @@ import com.tinkerbug.tinkerrocket.session.SettingsAccess
 import com.tinkerbug.tinkerrocket.session.SettingsExchange
 import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.appliesTo
+import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.settingsAccess
 import com.tinkerbug.tinkerrocket.session.pyroPathBlockFlow
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
@@ -868,8 +868,11 @@ fun SettingsScreen(
                     onSetReverse = { v -> edit { it.copy(finReverse = v) } },
                     onSetRollReverse = { v -> edit { it.copy(finRollReverse = v) } },
                     onJogAngles = session?.let { it::sendServoTest },
-                    onJogStop = { session?.sendBareCommand(BleCommandId.SERVO_TEST_STOP) },
+                    onJogStop = { session?.sendServoTestStop() },
                 )
+                // The jog is a servo test.
+                val refusal = session?.startRefusal?.collectAsState()?.value
+                StartRefusedCaption(refusal?.takeIf { it.test == StartRefusal.Test.SERVO_TEST })
             }
 
             // ── Roll profile (cmd 26; Clear sends no waypoints) ──────────────

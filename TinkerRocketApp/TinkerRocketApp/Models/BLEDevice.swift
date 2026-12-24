@@ -232,6 +232,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// The same for a continuity test (cmd 35): no reading is coming. Apart,
     /// since one right behind a fire's would hide that from the screen.
     @Published private(set) var contTestRefusal: PyroTestRefusal?
+    /// The simulation, ground test or servo test the rocket did not start (0xD6
+    /// on file_ops), for as long as the screens say so: until the user closes
+    /// it or asks for another test.
+    @Published private(set) var startRefusal: StartRefusal?
 
     /// Set once per connected-session after the first-time-seen base station
     /// has auto-picked and pushed a quiet channel.  Gates the auto-pick so it
@@ -437,7 +441,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// FC_FRAME_STALE_MS so all three age at the same rate.
     static let telemetryStaleThresholdMs: UInt32 = 3000
 
-    /// No telemetry frame has arrived for that long.
+    /// No telemetry frame has arrived for that long.  Connected is not the same
+    /// as talking: a link that has gone quiet still holds its last frame, marked
+    /// live.
     var isSilent: Bool {
         guard let lastTelemetryAt else { return true }
         return nowProvider().timeIntervalSince(lastTelemetryAt) * 1000 > Double(Self.telemetryStaleThresholdMs)
@@ -678,6 +684,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         imuOrientationQuat = nil
         pyroTestRefusal = nil
         contTestRefusal = nil
+        startRefusal = nil
         // #435: the guidance-target echo is per-connection live state; the
         // OC re-pushes it in the connect-time config readback, so a stale
         // copy must not bridge sessions (it could "confirm" a send made
@@ -733,11 +740,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     func markSimLaunched() {
         simLaunched = true
         simSawNonReady = false
+        clearStartRefusal()
     }
 
     func clearSimBanner() {
         simLaunched = false
         simSawNonReady = false
+    }
+
+    /// Only a change is published: a servo test slider comes here at every step.
+    func clearStartRefusal() {
+        if startRefusal != nil { startRefusal = nil }
     }
 
     /// Drop the SIM MODE banner once a launched sim's flight completes: arm
@@ -1484,10 +1497,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             payload.append(UInt8(truncatingIfNeeded: cdeg >> 8))
         }
         sendRawCommand(24, payload: payload)
+        clearStartRefusal()
     }
 
     func sendServoTestStop() {
         sendCommand(25)
+        if startRefusal?.test == .servoTest { clearStartRefusal() }
     }
 
     // Wire format matches firmware RollProfileData (packed): 1-byte
@@ -1806,11 +1821,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     var pyroPathBlock: PyroPathBlock? {
         guard isConnected, !isBaseStation else { return nil }
         if isDownloading { return .sendingFile }
-        guard let seen = lastTelemetryAt,
-              nowProvider().timeIntervalSince(seen) * 1000
-                  <= Double(Self.telemetryStaleThresholdMs)
-        else { return .noTelemetry }
-        return nil
+        return isSilent ? .noTelemetry : nil
     }
 
     /// `pyroPathBlock` at the last 2 s tick. A silent link publishes nothing,
@@ -1900,51 +1911,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // A connected link that has gone quiet is not a live reading, whatever
         // the last frame said.
         guard !isSilent else { return .noData }
-        if isBaseStation {
-            if let measured = telemetry.pyroMeasuredContinuity(channel: channel) {
-                switch measured {
-                case .ok:  return .present
-                case .bad: return .open
-                default:   return .untested      // .na here = not tested yet
-                }
-            }
-            // Older rocket firmware: only the config-gated bits exist. An
-            // unconfigured channel (.na) is unknowable on this path, and
-            // .degraded means configured-but-untested — both are "untested",
-            // NOT an open circuit.
-            switch telemetry.pyroHealth(channel: channel) {
-            case .ok:  return .present
-            case .bad: return .open
-            default:   return .untested
-            }
-        }
-        // Direct link: prefer the measured scorecard bits when present, since
-        // they distinguish untested from open; the raw cont bit cannot.
-        if let measured = telemetry.pyroMeasuredContinuity(channel: channel) {
-            switch measured {
-            case .ok:  return .present
-            case .bad: return .open
-            default:   return .untested
-            }
-        }
-        // The raw "ps" cont bit can only ever prove PRESENCE, never an open.
-        // The FC sets it as `cont_known[i] && cont_state[i]`
-        // (flight_computer/main.cpp), so a SET bit is unambiguous — measured,
-        // and continuous — while a CLEAR bit conflates "never measured" with
-        // "measured open". Red is reserved for a measurement, so a clear bit
-        // is .untested and a measured open can only come from the scorecard's
-        // SH_PYRO_MEAS = BAD above.
-        //
-        // Found on the bench 2026-08-22, and it is the state every session
-        // STARTS in: before any continuity test, all four SH_PYRO_MEAS fields
-        // read NA, so pyroMeasuredContinuity returns nil for every channel and
-        // execution reaches here. The live board reported
-        // sensor_health = 1092981 with a clear cont bit, and all four channels
-        // rendered a confident red "NO CONT". #828 fixed that at the view
-        // layer and #831 fixed the powered-off case, but both missed this one:
-        // their tests always had at least one channel measured, which is what
-        // makes pyroMeasuredContinuity return non-nil.
-        return telemetry.pyroCont(channel: channel) ? .present : .untested
+        return telemetry.pyroContinuity(channel: channel, viaRelay: isBaseStation)
     }
 
     /// Fail-safe Bool for callers that must reduce to go/no-go: ONLY a
@@ -3124,6 +3091,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         case 0xD5: parseRawNavStatus(data)     // how GNSS feeds the raw-GNSS filter, for the GNSS page
         case 0xD3: parseGnssSatReport(data)    // each satellite's C/N0, for the GNSS page
         case 0xD4: parseGnssSatReport(data)    // a raw receiver's L5 band, the same
+        case 0xD6: parseStartRefusal(data)     // a simulation, ground test or servo test not started
         case 0x7B:                              // '{' → JSON object
             if let s = OTAStatusUpdate.parse(data) {
                 otaStatus = s
@@ -3925,6 +3893,26 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         print("[PYRO] cmd \(refusal.cmd) CH\(refusal.channel) refused by OC (reason \(refusal.reason))")
     }
 
+    /// 0xD6 — a test that was not started (OC sendStartRefusal).
+    /// Frame: [0]=0xD6 [1]=the BLE cmd of its start [2]=reason (see StartRefusal).
+    private func parseStartRefusal(_ data: Data) {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 3, bytes[0] == 0xD6,
+              let test = StartRefusal.Test(rawValue: bytes[1]) else {
+            print("[TEST] unknown start refusal (\(bytes.count) bytes)")
+            return
+        }
+        // Its banner went up with the tap, and nothing is running. A simulation
+        // from before that is still flying keeps SIM MODE up by its telemetry.
+        switch test {
+        case .simulation: clearSimBanner()
+        case .groundTest: groundTestActive = false
+        case .servoTest:  break
+        }
+        startRefusal = StartRefusal(test: test, reason: bytes[2])
+        print("[TEST] cmd \(bytes[1]) refused by OC (reason \(bytes[2]))")
+    }
+
     private func parseRocketStorageStats(_ data: Data) {
         let bytes = [UInt8](data)
         guard bytes.count >= 15, bytes[0] == 0xCC,
@@ -4009,5 +3997,62 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         } catch {
             print("Failed to parse file list: \(error)")
         }
+    }
+}
+
+// MARK: - Pyro continuity as one frame reports it
+
+extension TelemetryData {
+    /// One channel's continuity as THIS frame reports it, on a direct link or
+    /// through a base station.  Whether the frame is current is the caller's
+    /// to decide: `BLEDevice.pyroContinuity(channel:)` adds the link's
+    /// freshness for the pyro cards, and the pre-flight checklist judges only
+    /// live frames (`PreflightChecklist.autoStatus`).  Never `.noData`.
+    func pyroContinuity(channel: Int, viaRelay: Bool) -> BLEDevice.PyroContinuity {
+        if viaRelay {
+            if let measured = pyroMeasuredContinuity(channel: channel) {
+                switch measured {
+                case .ok:  return .present
+                case .bad: return .open
+                default:   return .untested      // .na here = not tested yet
+                }
+            }
+            // Older rocket firmware: only the config-gated bits exist. An
+            // unconfigured channel (.na) is unknowable on this path, and
+            // .degraded means configured-but-untested — both are "untested",
+            // NOT an open circuit.
+            switch pyroHealth(channel: channel) {
+            case .ok:  return .present
+            case .bad: return .open
+            default:   return .untested
+            }
+        }
+        // Direct link: prefer the measured scorecard bits when present, since
+        // they distinguish untested from open; the raw cont bit cannot.
+        if let measured = pyroMeasuredContinuity(channel: channel) {
+            switch measured {
+            case .ok:  return .present
+            case .bad: return .open
+            default:   return .untested
+            }
+        }
+        // The raw "ps" cont bit can only ever prove PRESENCE, never an open.
+        // The FC sets it as `cont_known[i] && cont_state[i]`
+        // (flight_computer/main.cpp), so a SET bit is unambiguous — measured,
+        // and continuous — while a CLEAR bit conflates "never measured" with
+        // "measured open". Red is reserved for a measurement, so a clear bit
+        // is .untested and a measured open can only come from the scorecard's
+        // SH_PYRO_MEAS = BAD above.
+        //
+        // Found on the bench 2026-08-22, and it is the state every session
+        // STARTS in: before any continuity test, all four SH_PYRO_MEAS fields
+        // read NA, so pyroMeasuredContinuity returns nil for every channel and
+        // execution reaches here. The live board reported
+        // sensor_health = 1092981 with a clear cont bit, and all four channels
+        // rendered a confident red "NO CONT". #828 fixed that at the view
+        // layer and #831 fixed the powered-off case, but both missed this one:
+        // their tests always had at least one channel measured, which is what
+        // makes pyroMeasuredContinuity return non-nil.
+        return pyroCont(channel: channel) ? .present : .untested
     }
 }

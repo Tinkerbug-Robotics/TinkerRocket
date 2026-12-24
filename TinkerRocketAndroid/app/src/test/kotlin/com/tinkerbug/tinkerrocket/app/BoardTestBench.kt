@@ -133,15 +133,19 @@ abstract class BoardTestBench {
         fun saysItIsABaseStation(network: Int = 0) =
             link.report("""{"type":"config_identity","uid":"$unitId","dt":"B","nid":$network}""")
 
-        /** A base station that hears the board of [boardId] over the radio. */
-        fun hears(boardId: Int, name: String) =
-            link.report("""{"rid":$boardId,"run":"$name","st":"READY","palt":1.0}""")
+        /** A base station that hears the board of [boardId] over the radio; [shared]: it thinks there are two. */
+        fun hears(boardId: Int, name: String, shared: Boolean = false) =
+            link.report("""{"rid":$boardId,"run":"$name","st":"READY","palt":1.0${if (shared) ""","dup":1""" else ""}}""")
 
         fun refuses(command: Int?) {
             link.refuses = command
         }
 
         fun lists(json: String) = link.send(TrCharacteristic.FILE_OPS, json.encodeToByteArray())
+
+        /** The test that [command] starts was not started: it came too late. */
+        fun didNotStart(command: Int) =
+            link.send(TrCharacteristic.FILE_OPS, byteArrayOf(0xD6.toByte(), command.toByte(), 4))
 
         /** Four bytes of a file from its byte [offset] on, the [last] of it or not. */
         fun sendsPiece(offset: Int, last: Boolean = false) = link.send(
@@ -159,14 +163,15 @@ abstract class BoardTestBench {
     /** The clock the boards' telemetry arrives by. */
     protected var nowMs = 1_800_000_000_000L
     private val folder = java.nio.file.Files.createTempDirectory("boardscreens").toFile()
+    protected val preflight = PreflightStore(File(folder, "preflight")).also { it.migrateToStepMenu(emptyList()) }
     protected val store = RocketProfileStore(
         File(folder, "rockets"),
         object : ActiveProfileStorage {
             override fun loadActiveId(): String? = null
             override fun saveActiveId(id: String?) = Unit
         },
+        preflight = preflight,
     )
-    protected val preflight = PreflightStore(File(folder, "preflight")).also { it.migrateToStepMenu(emptyList()) }
     private val settingsStep = preflight.addMasterItem(PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED))
     protected val syncer = ActiveRocketSyncer(scope)
 
@@ -175,6 +180,9 @@ abstract class BoardTestBench {
 
     /** My Devices, which [knows] fills. */
     protected val known = fleet.knownDevices
+
+    /** Every board there is, for the checklists. */
+    protected val links get() = PreflightLinks(sessions.toList(), known)
 
     /** The board [unitId] was here before, and said what it is called and which board it is. */
     protected fun knows(unitId: String, name: String, fcBoard: String, boardId: Int = 1) {

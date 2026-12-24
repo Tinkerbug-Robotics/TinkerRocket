@@ -193,6 +193,20 @@ target_include_directories(test_pyro_test_age_policy PRIVATE
 target_link_libraries(test_pyro_test_age_policy GTest::gtest_main)
 gtest_discover_tests(test_pyro_test_age_policy)
 
+# ---------- test_start_command_age_policy ----------
+# The same for the commands that move or start something without firing it, on
+# the out computer: a servo test, a ground test or a simulation that waited for
+# its loop during a file download, or stood still in its queue for the flight
+# computer, is not run late. Their stops always are.
+add_executable(test_start_command_age_policy test_start_command_age_policy.cpp)
+target_include_directories(test_start_command_age_policy PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_start_command_age_policy GTest::gtest_main)
+gtest_discover_tests(test_start_command_age_policy)
+
 # ---------- test_roll_tuning_bounds ----------
 # #1727: the bounds the FC takes the roll and guidance tuning values within,
 # from the config frames and the boot's NVS load alike
@@ -1118,6 +1132,21 @@ target_include_directories(test_bs_pyro_relay PRIVATE
 )
 target_link_libraries(test_bs_pyro_relay GTest::gtest_main)
 gtest_discover_tests(test_bs_pyro_relay)
+
+# ---------- test_bs_start_relay ----------
+# Host-side test for a relayed servo test or simulation in that FIFO
+# (bs_start_relay.h): the newest angles only, a stop that always gets in and
+# takes out what it stops, and no start after a standstill or without its config.
+add_executable(test_bs_start_relay test_bs_start_relay.cpp)
+target_include_directories(test_bs_start_relay PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    # the rocket's own rule, which has to name the same starts
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_bs_start_relay GTest::gtest_main)
+gtest_discover_tests(test_bs_start_relay)
 
 # ---------- test_bs_uplink_txwin ----------
 # Host-side test for the base-station uplink TX-window policy (#506): the radio is

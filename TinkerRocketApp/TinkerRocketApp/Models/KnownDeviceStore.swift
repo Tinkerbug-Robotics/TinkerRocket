@@ -224,16 +224,22 @@ final class KnownDeviceStore: ObservableObject {
         return out
     }
 
+    /// Every board record on `rocketID` of `networkID`, by its last REPORTED
+    /// identity: the ones `rocket(networkID:rocketID:name:)` picks among.
+    func boards(networkID: UInt8, rocketID: UInt8) -> [KnownDevice] {
+        guard rocketID > 0 else { return [] }
+        return devices.filter {
+            $0.deviceType != .baseStation && $0.networkID == networkID && $0.rocketID == rocketID
+        }
+    }
+
     /// The registry record for a rocket heard as `rocketID` on `networkID`,
     /// by its last REPORTED identity (a queued change has not happened yet).
     /// Two records claiming the pair is the duplicate-ID case: `name` (the
     /// relayed unit name) picks between them, and with no name to go on the
     /// answer is nil rather than a guess.
     func rocket(networkID: UInt8, rocketID: UInt8, name: String? = nil) -> KnownDevice? {
-        guard rocketID > 0 else { return nil }
-        let matches = devices.filter {
-            $0.deviceType != .baseStation && $0.networkID == networkID && $0.rocketID == rocketID
-        }
+        let matches = boards(networkID: networkID, rocketID: rocketID)
         if matches.count <= 1 { return matches.first }
         guard let name, !name.isEmpty else { return nil }
         let named = matches.filter { $0.name == name }

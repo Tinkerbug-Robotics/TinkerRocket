@@ -421,6 +421,10 @@ class BLEFleet: NSObject, ObservableObject {
     // each device's objectWillChange while it is connected.
     private var deviceObservers: [UUID: AnyCancellable] = [:]
 
+    /// The same for the registry: what a pre-flight checklist says goes by what
+    /// My Devices has of a board (its name, its ID, what kind it is).
+    private var registryObserver: AnyCancellable?
+
     /// Wire a freshly connected device into the fleet: back-reference, what
     /// the board's last connection left open, focus re-seed (sticky across the
     /// BLEDevice recreation on reconnect), and child-change forwarding for
@@ -504,8 +508,9 @@ class BLEFleet: NSObject, ObservableObject {
         activeDeviceID = id
     }
 
-    /// The link of the board whose settings or tools are open, nil with none.
-    /// They stay open while a firmware update restarts the board.
+    /// The link of the board whose settings or tools are open, or that speaks
+    /// for the rocket whose checklist is; nil with none.  Settings and tools
+    /// stay open while a firmware update restarts the board.
     var openedLink: UUID? {
         didSet {
             if let openedLink, let device = device(forLink: openedLink) { makeActive(device) }
@@ -666,6 +671,8 @@ class BLEFleet: NSObject, ObservableObject {
         self.knownDevices = knownDevices
         self.landingLog = landingLog ?? LandingLog(fileURL: nil)
         super.init()
+        registryObserver = knownDevices.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
         // Called inside the predictor's frame handling, so the key is read
         // while its link is still the one it predicted for.
         landingPredictor.onPrediction = { [weak self] p, frame in
@@ -784,6 +791,14 @@ class BLEFleet: NSObject, ObservableObject {
     /// True while the virtual rocket is in the fleet (the picker's button
     /// flips to a hint instead of stacking duplicates).
     var virtualRocketActive: Bool { virtualDriver != nil }
+
+    /// Whether `device` is the virtual base station.  Its scripted flights
+    /// look like any relayed rocket's (no sim flag), and its network and
+    /// board IDs can match a real board's, so what it shows must never be
+    /// kept as a real rocket's record (the pre-flight checklist asks).
+    func isVirtualRocket(_ device: BLEDevice) -> Bool {
+        device === virtualDriver?.device
+    }
 
     /// Add the virtual base station + its scripted rocket to the fleet.
     /// Idempotent; runs entirely without CoreBluetooth (works in the

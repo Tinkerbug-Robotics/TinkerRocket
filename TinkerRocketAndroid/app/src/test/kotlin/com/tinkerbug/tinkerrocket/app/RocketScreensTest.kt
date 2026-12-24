@@ -16,9 +16,11 @@ import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
 import com.tinkerbug.tinkerrocket.protocol.AppEdition
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
 import java.util.UUID
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -98,6 +100,26 @@ class RocketScreensTest : BoardTestBench() {
         compose.waitForIdle()
         assertTrue(store.rockets.value.isEmpty())
         assertNull(store.rocketOfBoard("BOARD1"))
+    }
+
+    /** The settings and the checklist, but no tick on it, and no board. */
+    @Test
+    fun aRocketIsDuplicated_withItsChecklist() {
+        val atlas = pyroRocket("Atlas")
+        store.moveBoard("BOARD1", atlas)
+        val step = preflight.addStep(PreflightItem(title = "Pack the chute"), atlas)
+        preflight.setChecked(step.id, true, atlas)
+        showList()
+        compose.onNodeWithContentDescription("Rocket actions").performClick()
+        compose.onNodeWithText("Duplicate").performClick()
+        compose.waitForIdle()
+
+        val copy = store.rockets.value.single { it.id != atlas }.id
+        assertEquals(store.settingsOf(atlas)?.pyroChannels, store.settingsOf(copy)?.pyroChannels)
+        assertEquals(listOf("Board settings confirmed", "Pack the chute"), preflight.effectiveItems(copy).map { it.title })
+        assertFalse(preflight.hasRunState(copy))
+        assertTrue(preflight.isChecked(step.id, atlas))
+        assertEquals(emptyList<String>(), store.boardsIn(copy))
     }
 
     // ── A rocket's page ──────────────────────────────────────────────────

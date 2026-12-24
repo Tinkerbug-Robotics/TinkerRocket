@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.app
 
+import androidx.compose.runtime.key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -33,9 +34,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * What the screens of a connected board show of its rocket: the pre-flight
- * page and the dashboard's line to it go by the board on screen, whichever one
- * is being synced; the dashboard leads with its rocket, and in none it has only
+ * What the screens of a connected board show of its rocket: the checklist and
+ * the dashboard's line to it go by the board on screen, whichever one is being
+ * synced; the dashboard leads with its rocket, and in none it has only
  * its own settings; the pyro fields wait for the limits of a channel that fires
  * on the way up; a servo bias stays one a board can be sent; the fields have
  * the names a reason gives them; Send All is there with the flight computer
@@ -57,12 +58,15 @@ class BoardScreensTest : BoardTestBench() {
         }
     }
 
+    /** As the dashboard's tool, which keeps the rocket it opened on. */
     private fun showPreflight(board: Board) = show {
-        PreflightRunScreen(board.session, preflight, store, syncer, scope, onBack = {})
+        key(board) {
+            PreflightActiveChecklistScreen(board.session, links, preflight, store, syncer, scope, onBack = {})
+        }
     }
 
     private fun showLine(board: Board) = show {
-        PreflightAdvisoryLine(board.session, preflight, store, syncer, onOpen = {})
+        PreflightAdvisoryLine(board.session, links, preflight, store, syncer, scope, onOpen = {})
     }
 
     /**
@@ -128,24 +132,29 @@ class BoardScreensTest : BoardTestBench() {
         store.setActive(rocket("Atlas"))
         val board = Board("BOARD1")
         showPreflight(board)
-        assertEquals("it has not said which board it is", 1, count(READING))
+        assertEquals("it has not said which board it is", 1, count(NO_ROCKET_HERE))
 
         board.reports()
-        assertEquals(1, count("Not in a rocket. Choose the rocket this board flies in to run its checklist."))
+        assertEquals(1, count(NO_ROCKET_HERE))
         assertEquals(0, count("Atlas"))
         showLine(board)
         assertEquals("no line on the dashboard", 0, count("Preflight", substring = true))
     }
 
+    /** Whichever rocket is active.  Its settings can't be checked over the radio. */
     @Test
-    fun aBaseStationsPreflight_isTheActiveRockets() {
-        val station = Board("STATION", BleDeviceType.BASE_STATION)
-        showPreflight(station)
-        assertEquals(1, count("No active rocket. Connect a board that's in a rocket to run its checklist."))
-
+    fun aBaseStationsPreflight_isOfTheBoardItFollows() {
         store.setActive(rocket("Atlas"))
-        assertEquals(1, count("Atlas"))
-        assertEquals(1, count("Needs a direct connection"))
+        knows("BOARD2", "Bench 2", fcBoard = "V10", boardId = 2)
+        rocket("Borealis", board = "BOARD2")
+        val station = Board("STATION", BleDeviceType.BASE_STATION)
+        station.saysItIsABaseStation(NETWORK)
+        showPreflight(station)
+        assertEquals("it hears none yet", 1, count(NO_ROCKET_HERE))
+
+        station.hears(boardId = 2, name = "Bench 2")
+        assertEquals(listOf(0, 1), listOf(count("Atlas"), count("Borealis")))
+        assertEquals(1, count("Can't be checked over a base station"))
     }
 
     // ── What is asked about a board ──────────────────────────────────────
@@ -824,6 +833,8 @@ class BoardScreensTest : BoardTestBench() {
     }
 
     private companion object {
+        const val NO_ROCKET_HERE = "No rocket here yet. Connect a board that is in a rocket, or follow one through the " +
+            "base station, to run its checklist."
         const val READING = "Reading this board's settings..."
         const val SEND_ALL = "Send All Settings to Board"
         const val SET_UP = "New Flight Computer"

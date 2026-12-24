@@ -126,10 +126,16 @@ fun RocketsNavigator(
         return
     }
     checklistFor?.let { id ->
-        PreflightRocketConfigScreen(
+        // Live against the connected board while it flies this rocket; the
+        // screen itself checks that, and shows the list unlinked otherwise.
+        PreflightChecklistScreen(
             rocketId = id,
-            rocketName = rockets.firstOrNull { it.id == id }?.name ?: "Rocket",
+            // The rocket's own link, wherever these pages were opened from:
+            // not the board whose dashboard led here, which may be another's.
+            links = rememberPreflightLinks(container.fleet),
             preflight = container.preflightStore,
+            profiles = store,
+            syncer = container.syncer,
             fleetScope = container.fleetScope,
             onBack = { checklistFor = null },
         )
@@ -551,11 +557,13 @@ internal fun RocketDetailScreen(
         RocketRecoverySection(rocket) { mutate -> fleetScope.launch { store.updateRocket(rocket.id, mutate) } }
 
         SettingsSectionCard("Pre-flight checklist") {
-            val steps = PreflightChecklist.effectiveItems(master, configs[rocket.id]).size
+            // Headings are not steps.
+            val steps = PreflightChecklist.effectiveItems(master, configs[rocket.id])
+                .count { !it.kind.isHeading }
             SettingsCaption(
                 if (steps == 0) "No steps yet." else if (steps == 1) "1 step." else "$steps steps.",
             )
-            OutlinedButton(onClick = onOpenChecklist) { Text("Edit checklist…") }
+            OutlinedButton(onClick = onOpenChecklist) { Text("Open checklist…") }
         }
 
         SettingsSectionCard("Boards") {
@@ -566,7 +574,7 @@ internal fun RocketDetailScreen(
                     name = boardName(unit, known),
                     label = BoardText.boardLabel(family),
                     connected = unit in links,
-                    owed = board.owed intersect ConfigGroups.applyingTo(family),
+                    owed = waitingGroups(unit, board, known),
                 )
             }
             SettingsCaption(
@@ -938,6 +946,27 @@ internal fun boardFamily(unitId: String, known: List<KnownDevice>): BoardFamily?
 /** The boards that fly in [rocketId], by hardware ID. */
 internal fun boardsIn(rocketId: UUID, boards: Map<String, BoardRecord>): Map<String, BoardRecord> =
     boards.filterValues { it.rocketId == rocketId }.toSortedMap()
+
+/** What the board [unitId] is yet to be sent, of the settings it has. */
+internal fun waitingGroups(unitId: String, board: BoardRecord, known: List<KnownDevice>): Set<ConfigGroup> =
+    board.owed intersect ConfigGroups.applyingTo(boardFamily(unitId, known))
+
+/**
+ * What the boards in [rocketId] are yet to be sent, in words, or null: what
+ * its page lists under them.  For its checklist
+ * ([com.tinkerbug.tinkerrocket.session.PreflightAutoContext.owedSettings]).
+ */
+internal fun owedSettings(rocketId: UUID, boards: Map<String, BoardRecord>, known: List<KnownDevice>): String? {
+    val here = boardsIn(rocketId, boards)
+    return here.mapNotNull { (unit, board) ->
+        val groups = waitingGroups(unit, board, known)
+        when {
+            groups.isEmpty() -> null
+            here.size == 1 -> BoardText.waitingToSend(groups)
+            else -> BoardText.boardWaiting(boardName(unit, known), groups)
+        }
+    }.joinToString(" ").ifEmpty { null }
+}
 
 private fun boardsLine(rocketId: UUID, boards: Map<String, BoardRecord>, known: List<KnownDevice>): String =
     boardsIn(rocketId, boards).keys.joinToString { boardName(it, known) }.ifEmpty { "No boards" }

@@ -48,13 +48,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.FrequencyScanSample
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.LoraApplyRefusal
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
+import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.ScanChannelPick
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import kotlinx.coroutines.delay
@@ -109,7 +109,7 @@ fun ServoTestScreen(
     // stows and arms the pad wake (#1770) -- so sending it when nothing is
     // running is harmless.
     DisposableEffect(session) {
-        onDispose { session.sendBareCommand(BleCommandId.SERVO_TEST_STOP) }
+        onDispose { session.sendServoTestStop() }
     }
     // Without this, the system back gesture fell through to the Activity
     // default and finished the app, racing the teardown above against process
@@ -175,6 +175,9 @@ fun ServoTestScreen(
             enabled = ready,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Center All") }
+        // Below the sliders: they don't jump when it goes with their next step.
+        val refusal by session.startRefusal.collectAsState()
+        StartRefusedCaption(refusal?.takeIf { it.test == StartRefusal.Test.SERVO_TEST })
         if (settings != null) {
             Text(
                 String.format(

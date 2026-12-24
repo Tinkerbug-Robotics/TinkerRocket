@@ -132,7 +132,8 @@ final class ActiveRocketSyncer: ObservableObject {
     private weak var store: RocketProfileStore?
     private var cancellables = Set<AnyCancellable>()
     private var runScheduled = false
-    /// The rocket `readGroups`, `isFirstRead` and `sentGroups` are about.
+    /// The rocket `readGroups`, `isFirstRead` and `sentGroups` are about, and
+    /// the one the board is synced with.
     private var shownRocketId: UUID?
     private var magCalReadPending = false
     private var sensorCalReadPending = false
@@ -179,6 +180,13 @@ final class ActiveRocketSyncer: ObservableObject {
     func state(of device: BLEDevice) -> SyncState {
         if isAttached(device) { return syncState }
         return device.isConnected && !device.isBaseStation ? .reading : .idle
+    }
+
+    /// The state as `rocketId`'s checklist reads it. A board that is moved is in
+    /// its next rocket a moment before `run`. What the state says until then,
+    /// that it is synced or what it was not sent, is about the rocket it left.
+    func state(of device: BLEDevice, in rocketId: UUID) -> SyncState {
+        isAttached(device) && !device.isBaseStation && shownRocketId != rocketId ? .reading : state(of: device)
     }
 
     /// Whether the rocket's settings can be shown as the board's. Until then

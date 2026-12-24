@@ -151,13 +151,20 @@ struct RocketProfileView: View {
             } label: {
                 Label("Rename", systemImage: "pencil")
             }
-            Button { store.duplicateRocket(rocket.id) } label: {
+            Button { duplicateRocket(rocket.id) } label: {
                 Label("Duplicate", systemImage: "plus.square.on.square")
             }
             Button(role: .destructive) { ask(.delete(rocket)) } label: {
                 Label("Delete", systemImage: "trash")
             }
         }
+    }
+
+    /// A copy of a rocket takes its pre-flight checklist too (steps and
+    /// order, no ticks): the copy is the same airframe to prep.
+    private func duplicateRocket(_ id: UUID) {
+        guard let copy = store.duplicateRocket(id) else { return }
+        preflight.copyChecklist(from: id, to: copy.id)
     }
 
     /// Delete a rocket and its pre-flight checklist together — the checklist
