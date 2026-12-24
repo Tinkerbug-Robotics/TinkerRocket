@@ -48,9 +48,9 @@ public data class NonSensorData(
     //   bit 0 PSF_CH1_CONT, bit 1 PSF_CH1_FIRED, ... bit 7 PSF_CH4_FIRED
     val pyroStatus: Int,        // u8
 
-    // Apogee detector outputs + master vote + relocated reboot/guidance bits:
+    // Apogee detector outputs + master vote + relocated reboot/flight stabilization bits:
     //   bit 0 NSF2_GPS_APOGEE, bit 1 NSF2_PITCH_APOGEE, bit 2 NSF2_MASTER_APOGEE,
-    //   bit 3 NSF2_REBOOT_RECOVERY, bit 4 NSF2_GUIDANCE_ENABLED
+    //   bit 3 NSF2_REBOOT_RECOVERY, bit 4 NSF2_FLIGHT_STABILIZATION_ENABLED
     // Older logs (43-byte struct) decode this field as 0.
     val apogeeFlags: Int,       // u8
 

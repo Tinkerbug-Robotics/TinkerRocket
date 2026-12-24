@@ -1,8 +1,8 @@
-// #1786: when guidance comes back after a drop-out, the guided branch's step
-// starts over (flight_computer/main/guided_clock_policy.h), for the guidance
+// #1786: when flight stabilization comes back after a drop-out, the guided branch's step
+// starts over (flight_computer/main/guided_clock_policy.h), for the flight stabilization
 // law and the roll PID alike.
 //
-// The guided branch of the INFLIGHT servo block took the guidance law's step
+// The guided branch of the INFLIGHT servo block took the flight stabilization law's step
 // from the time since its last pass, and its roll PID took its own from the
 // time since its last call. The first guided pass after a drop-out (an
 // unhealthy filter, a stale IMU) stepped by the whole outage, so the roll
@@ -60,10 +60,10 @@ struct Guided
 
     bool     fixed;
     TR_PID   pid;
-    bool     guidance_active = false;
+    bool     flight_stabilization_active = false;
     uint32_t prev_us = 0;
     uint32_t now_us = 1000000;
-    float    last_step_s = 0.0f;   // what guidance.update() got
+    float    last_step_s = 0.0f;   // what flight_stabilization.update() got
     float    last_roll_cmd = 0.0f;
 
     void guidedPass(float roll_rate_dps)
@@ -71,8 +71,8 @@ struct Guided
         now_us += kLoopUs;
         if (fixed)
         {
-            const bool resumed = !guidance_active;
-            last_step_s = GuidedClock::stepS(guidance_active, now_us, prev_us, kLoopS);
+            const bool resumed = !flight_stabilization_active;
+            last_step_s = GuidedClock::stepS(flight_stabilization_active, now_us, prev_us, kLoopS);
             prev_us = now_us;
             if (resumed) pid.restartDerivative(-roll_rate_dps);
             last_roll_cmd = pid.computePID(0.0f, -roll_rate_dps, last_step_s);
@@ -84,14 +84,14 @@ struct Guided
             setMockMicros(now_us);
             last_roll_cmd = pid.computePID(0.0f, -roll_rate_dps);
         }
-        guidance_active = true;
+        flight_stabilization_active = true;
     }
     // the roll-only branch, the stale-IMU branch, the restore hold, servo
-    // control off: no guided pass, and guidance_active cleared
+    // control off: no guided pass, and flight_stabilization_active cleared
     void otherPass()
     {
         now_us += kLoopUs;
-        guidance_active = false;
+        flight_stabilization_active = false;
     }
     void dropOut(double seconds)
     {
@@ -139,7 +139,7 @@ TEST(GuidedClock, theTrimIsKeptAcrossTheDropOut)
     EXPECT_NEAR(g.last_roll_cmd, before, 2e-4f) << "the same rate returns the same command";
 }
 
-TEST(GuidedClock, theGuidanceLawStepsByTheLoopsPeriodOnTheReturn)
+TEST(GuidedClock, theFlightStabilizationLawStepsByTheLoopsPeriodOnTheReturn)
 {
     for (bool fixed : {false, true})
     {
@@ -178,13 +178,13 @@ TEST(GuidedClock, aDerivativeSetFromTheAppDoesNotKickOnTheReturn)
 
 TEST(GuidedClock, aSimEarlierInThePowerCycleLeavesNoStaleStep)
 {
-    // guidance engaged in a sim; the sim's reset and the launch clear
-    // guidance_active and reset the PID; ten minutes on the pad
+    // flight stabilization engaged in a sim; the sim's reset and the launch clear
+    // flight_stabilization_active and reset the PID; ten minutes on the pad
     for (bool fixed : {false, true})
     {
         Guided g(fixed);
         coast(g);
-        g.guidance_active = false;   // resetFlightStateForSim(), enterInflight()
+        g.flight_stabilization_active = false;   // resetFlightStateForSim(), enterInflight()
         g.pid.reset();               // enterInflight()
         g.now_us += 600u * 1000000u;
         g.guidedPass(10.0f);

@@ -1,11 +1,11 @@
 import XCTest
 @testable import TinkerRocketApp
 
-/// The guidance tilt limits: the off-vertical angle above which the flight
-/// computer latches guidance off for the rest of the flight, before and after
+/// The flight stabilization tilt limits: the off-vertical angle above which the flight
+/// computer latches flight stabilization off for the rest of the flight, before and after
 /// burnout.  Once compile-time constants, now cmd 65's tail (offsets 45/49)
 /// and read back in their own config_tilt frame.
-final class GuidanceTiltLimitTests: XCTestCase {
+final class FlightStabilizationTiltLimitTests: XCTestCase {
 
     private var tempDir: URL!
     private var defaults: UserDefaults!
@@ -14,7 +14,7 @@ final class GuidanceTiltLimitTests: XCTestCase {
         super.setUp()
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defaults = UserDefaults(suiteName: "guidance-tilt-tests-\(UUID().uuidString)")
+        defaults = UserDefaults(suiteName: "flight-stabilization-tilt-tests-\(UUID().uuidString)")
     }
 
     private func makeRocket() -> BLEDevice {
@@ -50,14 +50,14 @@ final class GuidanceTiltLimitTests: XCTestCase {
 
     // MARK: - cmd 65 on the wire
 
-    /// Byte-for-byte against the C++ emitter's GuidanceConfigFrame.
+    /// Byte-for-byte against the C++ emitter's FlightStabilizationConfigFrame.
     func testCmd65MatchesTheGoldenFixture() {
-        let rel = "commands/cmd65_guidance_53.bin"
+        let rel = "commands/cmd65_flight_stabilization_53.bin"
         let side = WireFixtures.sidecar(rel)
         let rocket = makeRocket()
         var writes: [Data] = []
         rocket.commandTap = { cmd, payload in writes.append(Data([cmd]) + payload) }
-        rocket.sendGuidanceConfig(
+        rocket.sendFlightStabilizationConfig(
             enabled: side.int("enable") != 0,
             navGain: side.f32("nav_gain"), maxAccel: side.f32("max_accel_mps2"),
             accelToFin: side.f32("accel_to_fin_deg"), maxFinDeg: side.f32("max_fin_deg"),
@@ -67,7 +67,7 @@ final class GuidanceTiltLimitTests: XCTestCase {
             targetE: side.f32("target_e_m"), targetN: side.f32("target_n_m"),
             targetAlt: side.f32("target_alt_m"),
             kpPos: side.f32("kp_pos_per_s2"), kdVel: side.f32("kd_vel_per_s"),
-            guidanceLaw: UInt8(side.int("guidance_law")),
+            flightStabilizationLaw: UInt8(side.int("flight_stabilization_law")),
             tiltLimitBoostDeg: side.f32("tilt_limit_boost_deg"),
             tiltLimitCoastDeg: side.f32("tilt_limit_coast_deg"))
         XCTAssertEqual(writes, [WireFixtures.data(rel)])
@@ -78,16 +78,16 @@ final class GuidanceTiltLimitTests: XCTestCase {
         var sent: Data?
         rocket.commandTap = { _, payload in sent = payload }
         let p = RocketProfile.makeDefault(name: "x")
-        rocket.sendGuidanceConfig(enabled: false, navGain: p.pnNavGain, maxAccel: p.pnMaxAccel,
+        rocket.sendFlightStabilizationConfig(enabled: false, navGain: p.pnNavGain, maxAccel: p.pnMaxAccel,
                                   accelToFin: p.pnAccelToFin, maxFinDeg: p.pnMaxFinDeg,
                                   minSpeed: p.pnMinSpeed, coastDelayMs: p.pnCoastDelayMs,
                                   targetMode: p.pnTargetMode, targetE: p.pnTargetE,
                                   targetN: p.pnTargetN, targetAlt: p.pnTargetAltM,
-                                  kpPos: p.pnKpPos, kdVel: p.pnKdVel, guidanceLaw: 1,
+                                  kpPos: p.pnKpPos, kdVel: p.pnKdVel, flightStabilizationLaw: 1,
                                   tiltLimitBoostDeg: 12.5, tiltLimitCoastDeg: 40)
         guard let bytes = sent.map({ [UInt8]($0) }) else { return XCTFail("nothing sent") }
         XCTAssertEqual(bytes.count, 53)
-        XCTAssertEqual(bytes[44], 1, "guidance_law stays the last byte of the 45-byte block")
+        XCTAssertEqual(bytes[44], 1, "flight_stabilization_law stays the last byte of the 45-byte block")
         func f32(_ at: Int) -> Float {
             bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: at, as: Float.self) }
         }
@@ -100,19 +100,19 @@ final class GuidanceTiltLimitTests: XCTestCase {
     func testConfigTiltIsParsed() {
         let rocket = makeRocket()
         feed(rocket, #"{"type":"config_tilt","gtlb":15.0,"gtlc":20.0}"#)
-        XCTAssertEqual(rocket.rocketConfig?.guidanceTilt,
-                       RocketGuidanceTilt(boostDeg: 15, coastDeg: 20))
+        XCTAssertEqual(rocket.rocketConfig?.flightStabilizationTilt,
+                       RocketFlightStabilizationTilt(boostDeg: 15, coastDeg: 20))
         feed(rocket, #"{"type":"config_tilt","gtlb":25.0,"gtlc":32.5}"#)
-        XCTAssertEqual(rocket.rocketConfig?.guidanceTilt,
-                       RocketGuidanceTilt(boostDeg: 25, coastDeg: 32.5))
+        XCTAssertEqual(rocket.rocketConfig?.flightStabilizationTilt,
+                       RocketFlightStabilizationTilt(boostDeg: 25, coastDeg: 32.5))
     }
 
     func testConfigTiltNeedsBothKeys() {
         let rocket = makeRocket()
         feed(rocket, #"{"type":"config_tilt","gtlb":15.0}"#)
-        XCTAssertNil(rocket.rocketConfig?.guidanceTilt)
+        XCTAssertNil(rocket.rocketConfig?.flightStabilizationTilt)
         feed(rocket, #"{"type":"config_tilt","gtlc":20.0}"#)
-        XCTAssertNil(rocket.rocketConfig?.guidanceTilt)
+        XCTAssertNil(rocket.rocketConfig?.flightStabilizationTilt)
     }
 
     /// Older firmware never sends config_tilt: config_guid still parses and
@@ -120,8 +120,8 @@ final class GuidanceTiltLimitTests: XCTestCase {
     func testConfigGuidWithoutConfigTiltLeavesTheLimitsUnknown() {
         let rocket = makeRocket()
         feed(rocket, Self.guidFrame)
-        XCTAssertNotNil(rocket.rocketConfig?.guidanceExtras)
-        XCTAssertNil(rocket.rocketConfig?.guidanceTilt)
+        XCTAssertNotNil(rocket.rocketConfig?.flightStabilizationExtras)
+        XCTAssertNil(rocket.rocketConfig?.flightStabilizationTilt)
     }
 
     /// A re-sent `config` frame rebuilds RocketConfig; the limits must survive it.
@@ -130,16 +130,16 @@ final class GuidanceTiltLimitTests: XCTestCase {
         feed(rocket, Self.configFrame)
         feed(rocket, #"{"type":"config_tilt","gtlb":25.0,"gtlc":32.5}"#)
         feed(rocket, Self.configFrame)
-        XCTAssertEqual(rocket.rocketConfig?.guidanceTilt,
-                       RocketGuidanceTilt(boostDeg: 25, coastDeg: 32.5))
+        XCTAssertEqual(rocket.rocketConfig?.flightStabilizationTilt,
+                       RocketFlightStabilizationTilt(boostDeg: 25, coastDeg: 32.5))
     }
 
     // MARK: - Profile
 
     func testDefaultsEqualTheFirmwares() {
         let p = RocketProfile.makeDefault(name: "x")
-        XCTAssertEqual(p.pnTiltLimitBoostDeg, 15)   // config::GUIDANCE_TILT_LIMIT_BOOST_DEG
-        XCTAssertEqual(p.pnTiltLimitCoastDeg, 20)   // config::GUIDANCE_TILT_LIMIT_COAST_DEG
+        XCTAssertEqual(p.pnTiltLimitBoostDeg, 15)   // config::FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG
+        XCTAssertEqual(p.pnTiltLimitCoastDeg, 20)   // config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG
     }
 
     func testAProfileFromBeforeTheSettingLoadsWithTheDefaults() throws {
@@ -147,7 +147,7 @@ final class GuidanceTiltLimitTests: XCTestCase {
         let p = try JSONDecoder().decode(RocketProfile.self, from: old)
         XCTAssertEqual(p.pnTiltLimitBoostDeg, 15)
         XCTAssertEqual(p.pnTiltLimitCoastDeg, 20)
-        XCTAssertEqual(p.pnGuidanceLaw, 1)
+        XCTAssertEqual(p.pnFlightStabilizationLaw, 1)
     }
 
     func testTheLimitsRoundTrip() throws {

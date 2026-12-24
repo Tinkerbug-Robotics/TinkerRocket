@@ -1,10 +1,10 @@
 #include <gtest/gtest.h>
-#include "TR_GuidancePN.h"
+#include "TR_FlightStabilization.h"
 #include <cmath>
 
-class GuidancePNTest : public ::testing::Test {
+class FlightStabilizationPNTest : public ::testing::Test {
 protected:
-    TR_GuidancePN guid;
+    TR_FlightStabilization guid;
     static constexpr float TARGET_ALT = 600.0f;
     static constexpr float DT = 0.002f;
 
@@ -13,7 +13,7 @@ protected:
     }
 };
 
-TEST_F(GuidancePNTest, DirectlyBelowTarget_NearZeroLateral) {
+TEST_F(FlightStabilizationPNTest, DirectlyBelowTarget_NearZeroLateral) {
     // Rocket at (0, 0, 300) moving straight up toward target at (0, 0, 600)
     float pos_enu[3] = {0.0f, 0.0f, 300.0f};
     // vel_ned: [vN, vE, vD] - moving up means vD < 0
@@ -28,7 +28,7 @@ TEST_F(GuidancePNTest, DirectlyBelowTarget_NearZeroLateral) {
     EXPECT_NEAR(guid.getLateralOffset(), 0.0f, 0.1f);
 }
 
-TEST_F(GuidancePNTest, OffsetFromPad_LateralCorrection) {
+TEST_F(FlightStabilizationPNTest, OffsetFromPad_LateralCorrection) {
     // Rocket 50m east of pad, moving up
     float pos_enu[3] = {50.0f, 0.0f, 300.0f};
     float vel_ned[3] = {0.0f, 0.0f, -50.0f}; // moving up
@@ -41,7 +41,7 @@ TEST_F(GuidancePNTest, OffsetFromPad_LateralCorrection) {
     EXPECT_NEAR(guid.getLateralOffset(), 50.0f, 0.1f);
 }
 
-TEST_F(GuidancePNTest, AccelClamping) {
+TEST_F(FlightStabilizationPNTest, AccelClamping) {
     // Large offset -> should clamp to max_accel_mps2 (20 m/s^2)
     float pos_enu[3] = {200.0f, 200.0f, 300.0f};
     float vel_ned[3] = {0.0f, 0.0f, -50.0f};
@@ -54,7 +54,7 @@ TEST_F(GuidancePNTest, AccelClamping) {
     EXPECT_LE(a_mag, 20.0f + 0.01f);
 }
 
-TEST_F(GuidancePNTest, CloseRange_Deactivates) {
+TEST_F(FlightStabilizationPNTest, CloseRange_Deactivates) {
     // Rocket very close to target -> should deactivate (range < 1m)
     float pos_enu[3] = {0.0f, 0.0f, TARGET_ALT - 0.5f};
     float vel_ned[3] = {0.0f, 0.0f, -1.0f};
@@ -68,7 +68,7 @@ TEST_F(GuidancePNTest, CloseRange_Deactivates) {
     EXPECT_FLOAT_EQ(guid.getAccelUpCmd(), 0.0f);
 }
 
-TEST_F(GuidancePNTest, ClosingVelocity_Approaching) {
+TEST_F(FlightStabilizationPNTest, ClosingVelocity_Approaching) {
     // Moving toward target -> positive closing velocity
     float pos_enu[3] = {0.0f, 0.0f, 300.0f};
     float vel_ned[3] = {0.0f, 0.0f, -50.0f}; // up toward target
@@ -79,7 +79,7 @@ TEST_F(GuidancePNTest, ClosingVelocity_Approaching) {
     EXPECT_FALSE(guid.isCpaReached());
 }
 
-TEST_F(GuidancePNTest, CPA_FlagsWhenReceding) {
+TEST_F(FlightStabilizationPNTest, CPA_FlagsWhenReceding) {
     // Moving away from target -> negative closing velocity -> CPA reached
     float pos_enu[3] = {0.0f, 0.0f, 300.0f};
     float vel_ned[3] = {0.0f, 0.0f, 50.0f}; // downward, away from target
@@ -90,7 +90,7 @@ TEST_F(GuidancePNTest, CPA_FlagsWhenReceding) {
     EXPECT_TRUE(guid.isCpaReached());
 }
 
-TEST_F(GuidancePNTest, Range_Computed) {
+TEST_F(FlightStabilizationPNTest, Range_Computed) {
     float pos_enu[3] = {30.0f, 40.0f, 100.0f};
     float vel_ned[3] = {0.0f, 0.0f, -10.0f};
 
@@ -101,7 +101,7 @@ TEST_F(GuidancePNTest, Range_Computed) {
     EXPECT_NEAR(guid.getRange(), expected_range, 0.1f);
 }
 
-TEST_F(GuidancePNTest, Reset_ClearsAll) {
+TEST_F(FlightStabilizationPNTest, Reset_ClearsAll) {
     float pos_enu[3] = {50.0f, 50.0f, 300.0f};
     float vel_ned[3] = {0.0f, 0.0f, -50.0f};
     guid.update(pos_enu, vel_ned, DT);
@@ -117,7 +117,7 @@ TEST_F(GuidancePNTest, Reset_ClearsAll) {
     EXPECT_FALSE(guid.isCpaReached());
 }
 
-TEST_F(GuidancePNTest, Configure_UpdatesParams) {
+TEST_F(FlightStabilizationPNTest, Configure_UpdatesParams) {
     guid.configure(5.0f, 30.0f, 800.0f);
 
     // Verify new target altitude is used
@@ -130,13 +130,13 @@ TEST_F(GuidancePNTest, Configure_UpdatesParams) {
 }
 
 // MODE_PN must DELIBERATELY ignore the horizontal aim point: its r < 1 early
-// return latches the sticky cpa_reached_, which the FC uses to kill guidance
+// return latches the sticky cpa_reached_, which the FC uses to kill flight stabilization
 // for the rest of the flight.  An overhead target above apogee is never
 // reached; a REACHABLE offset target would be, turning a rare failure into the
 // nominal case.  Pinned by replaying an identical scenario on two objects that
 // differ only in whether a (large, asymmetric) aim point was pushed.
-TEST_F(GuidancePNTest, ModePN_IgnoresHorizontalTarget) {
-    TR_GuidancePN targeted;
+TEST_F(FlightStabilizationPNTest, ModePN_IgnoresHorizontalTarget) {
+    TR_FlightStabilization targeted;
     targeted.configure(3.0f, 20.0f, TARGET_ALT);
     ASSERT_TRUE(targeted.setHorizontalTarget(500.0f, -350.0f));
 
@@ -157,12 +157,12 @@ TEST_F(GuidancePNTest, ModePN_IgnoresHorizontalTarget) {
 
 // ─────────────────────── MODE_STATION_KEEP (#435 / #534) ───────────────────
 // Station-keep had ZERO coverage before this file's #435 work: the
-// GuidancePNTest fixture above configures MODE_PN, so all 9 tests exercised
+// FlightStabilizationPNTest fixture above configures MODE_PN, so all 9 tests exercised
 // the legacy law only.
 
-class GuidanceStationKeepTest : public ::testing::Test {
+class FlightStabilizationStationKeepTest : public ::testing::Test {
 protected:
-    TR_GuidancePN guid;
+    TR_FlightStabilization guid;
     // Gains chosen so the hand-computed commands below stay UNDER the clamp;
     // the clamp gets its own dedicated test.
     static constexpr float KP  = 0.1f;
@@ -178,7 +178,7 @@ protected:
 // Regression guard: with the aim point at its (0,0) default, the law must
 // reduce algebraically to the pre-#435 form.  Hand-computed with the ORIGINAL
 // gains, so a change to either term shows up as a numeric mismatch.
-TEST_F(GuidanceStationKeepTest, DefaultTarget_ReproducesLegacyLaw) {
+TEST_F(FlightStabilizationStationKeepTest, DefaultTarget_ReproducesLegacyLaw) {
     guid.configureStationKeep(0.5f, 1.5f, 20.0f);
 
     float pos_enu[3] = {60.0f, -25.0f, 300.0f};
@@ -196,7 +196,7 @@ TEST_F(GuidanceStationKeepTest, DefaultTarget_ReproducesLegacyLaw) {
     EXPECT_FALSE(guid.isCpaReached());
 }
 
-TEST_F(GuidanceStationKeepTest, OnTarget_ZeroVelocity_CommandsZero) {
+TEST_F(FlightStabilizationStationKeepTest, OnTarget_ZeroVelocity_CommandsZero) {
     ASSERT_TRUE(guid.setHorizontalTarget(120.0f, -80.0f));
 
     float pos_enu[3] = {120.0f, -80.0f, 300.0f};
@@ -213,7 +213,7 @@ TEST_F(GuidanceStationKeepTest, OnTarget_ZeroVelocity_CommandsZero) {
 // the aim point, so a pad-seeking law and an aim-point-seeking law command
 // OPPOSITE directions.  A test with the vehicle outside the target would pass
 // under both laws and prove nothing.
-TEST_F(GuidanceStationKeepTest, EastOfPad_ShortOfTarget_CommandsEast) {
+TEST_F(FlightStabilizationStationKeepTest, EastOfPad_ShortOfTarget_CommandsEast) {
     ASSERT_TRUE(guid.setHorizontalTarget(80.0f, 0.0f));
 
     float pos_enu[3] = {60.0f, 0.0f, 300.0f};    // between pad and aim point
@@ -230,7 +230,7 @@ TEST_F(GuidanceStationKeepTest, EastOfPad_ShortOfTarget_CommandsEast) {
 
 // Same discrimination on the NORTH axis, independently — a sign error on one
 // axis alone must not hide behind the other.
-TEST_F(GuidanceStationKeepTest, NorthOfPad_ShortOfTarget_CommandsNorth) {
+TEST_F(FlightStabilizationStationKeepTest, NorthOfPad_ShortOfTarget_CommandsNorth) {
     ASSERT_TRUE(guid.setHorizontalTarget(0.0f, 75.0f));
 
     float pos_enu[3] = {0.0f, 45.0f, 300.0f};
@@ -246,7 +246,7 @@ TEST_F(GuidanceStationKeepTest, NorthOfPad_ShortOfTarget_CommandsNorth) {
 
 // Every quantity asymmetric (|E| != |N|, opposite signs, distinct magnitudes)
 // so an E/N swap anywhere in the position path cannot pass by symmetry.
-TEST_F(GuidanceStationKeepTest, AsymmetricTarget_DetectsEastNorthSwap) {
+TEST_F(FlightStabilizationStationKeepTest, AsymmetricTarget_DetectsEastNorthSwap) {
     ASSERT_TRUE(guid.setHorizontalTarget(40.0f, -15.0f));
 
     float pos_enu[3] = {10.0f, 25.0f, 300.0f};
@@ -266,7 +266,7 @@ TEST_F(GuidanceStationKeepTest, AsymmetricTarget_DetectsEastNorthSwap) {
 // The damping term is the only consumer of velocity, and update() takes pos in
 // ENU but vel in NED — a live footgun.  Park the vehicle exactly on the aim
 // point so the position term vanishes and the command IS the velocity term.
-TEST_F(GuidanceStationKeepTest, VelocityTerm_UsesNedToEnuConversion) {
+TEST_F(FlightStabilizationStationKeepTest, VelocityTerm_UsesNedToEnuConversion) {
     ASSERT_TRUE(guid.setHorizontalTarget(30.0f, -60.0f));
 
     float pos_enu[3] = {30.0f, -60.0f, 300.0f};  // on target: position term = 0
@@ -287,7 +287,7 @@ TEST_F(GuidanceStationKeepTest, VelocityTerm_UsesNedToEnuConversion) {
 // There is no integrator anywhere in the law, so an arbitrarily distant FINITE
 // target must simply saturate the fins — no windup, no instability.  This is
 // why the library deliberately does not range-limit the aim point.
-TEST_F(GuidanceStationKeepTest, DistantTarget_ClampsToMaxAccel) {
+TEST_F(FlightStabilizationStationKeepTest, DistantTarget_ClampsToMaxAccel) {
     ASSERT_TRUE(guid.setHorizontalTarget(100000.0f, -70000.0f));
 
     float pos_enu[3] = {5.0f, -2.0f, 300.0f};
@@ -305,10 +305,10 @@ TEST_F(GuidanceStationKeepTest, DistantTarget_ClampsToMaxAccel) {
 }
 
 // LOG-INTEGRITY INVARIANT.  getLateralOffset() feeds the logged, int16-cm,
-// saturating GuidanceTelemData::lateral_offset_cm and is read as pad-relative
+// saturating FlightStabilizationTelemData::lateral_offset_cm and is read as pad-relative
 // by three Data_Analysis decoders — it must stay pad-relative for ALL targets.
 // Aim-point-relative error goes to the NEW getTargetOffset() instead.
-TEST_F(GuidanceStationKeepTest, LateralOffsetStaysPadRelative_TargetOffsetIsError) {
+TEST_F(FlightStabilizationStationKeepTest, LateralOffsetStaysPadRelative_TargetOffsetIsError) {
     ASSERT_TRUE(guid.setHorizontalTarget(90.0f, -120.0f));
 
     float pos_enu[3] = {90.0f, -120.0f, 300.0f};  // exactly ON the aim point
@@ -325,7 +325,7 @@ TEST_F(GuidanceStationKeepTest, LateralOffsetStaysPadRelative_TargetOffsetIsErro
 
 // getRange() is allowed to be aim-point-relative: it is on no wire struct and
 // the FC never calls it.
-TEST_F(GuidanceStationKeepTest, Range_IsAimPointRelative) {
+TEST_F(FlightStabilizationStationKeepTest, Range_IsAimPointRelative) {
     guid.configureStationKeep(KP, KD, AMAX);
     guid.configure(3.0f, AMAX, 600.0f);            // set target_alt via PN cfg
     guid.configureStationKeep(KP, KD, AMAX);       // back to station-keep
@@ -349,7 +349,7 @@ TEST_F(GuidanceStationKeepTest, Range_IsAimPointRelative) {
 // atan2f(lateral_offset_m_, dh) is therefore undetectable after the flight.
 // Both legs are non-zero AND unequal so the pad-relative mutant gives a
 // different number rather than coincidentally matching.
-TEST_F(GuidanceStationKeepTest, LosAngle_IsAimPointRelative) {
+TEST_F(FlightStabilizationStationKeepTest, LosAngle_IsAimPointRelative) {
     ASSERT_TRUE(guid.setHorizontalTarget(30.0f, -40.0f));
 
     float pos_enu[3] = {60.0f, 80.0f, 100.0f};   // pad offset 100 m ...
@@ -372,14 +372,14 @@ TEST_F(GuidanceStationKeepTest, LosAngle_IsAimPointRelative) {
     EXPECT_GT(std::fabs(guid.getLosAngleDeg() - pad_relative), 1.0f);
 }
 
-// #435 CORE CONTRACT.  TR_GuidancePN.h:71-72 keeps the aim point out of
+// #435 CORE CONTRACT.  TR_FlightStabilization.h:71-72 keeps the aim point out of
 // configure*() precisely because Drift-Cast RE-PUSHES it as the wind forecast
 // updates.  Every other test sets a valid target exactly once per object, and
 // NonFiniteTarget_RejectedAndPreviousKept only exercises REJECTED follow-ups —
 // so a write-once-latching setter would fly the stalest forecast for the whole
 // flight with a fully green suite.  This is the only assertion that a second
 // VALID push takes effect.
-TEST_F(GuidanceStationKeepTest, SecondValidTarget_ReplacesFirst) {
+TEST_F(FlightStabilizationStationKeepTest, SecondValidTarget_ReplacesFirst) {
     ASSERT_TRUE(guid.setHorizontalTarget(50.0f, 0.0f));
     ASSERT_FLOAT_EQ(guid.getTargetEast(),  50.0f);
     ASSERT_FLOAT_EQ(guid.getTargetNorth(),  0.0f);
@@ -405,18 +405,18 @@ TEST_F(GuidanceStationKeepTest, SecondValidTarget_ReplacesFirst) {
                 std::sqrt(120.0f*120.0f + 90.0f*90.0f), 1e-2f);
 }
 
-TEST_F(GuidanceStationKeepTest, GetMode_TracksLastConfigureCall) {
-    EXPECT_EQ(guid.getMode(), TR_GuidancePN::MODE_STATION_KEEP);
+TEST_F(FlightStabilizationStationKeepTest, GetMode_TracksLastConfigureCall) {
+    EXPECT_EQ(guid.getMode(), TR_FlightStabilization::MODE_STATION_KEEP);
 
     guid.configure(3.0f, 20.0f, 600.0f);
-    EXPECT_EQ(guid.getMode(), TR_GuidancePN::MODE_PN);
+    EXPECT_EQ(guid.getMode(), TR_FlightStabilization::MODE_PN);
 
     guid.configureStationKeep(KP, KD, AMAX);
-    EXPECT_EQ(guid.getMode(), TR_GuidancePN::MODE_STATION_KEEP);
+    EXPECT_EQ(guid.getMode(), TR_FlightStabilization::MODE_STATION_KEEP);
 
     // A fresh object defaults to the legacy law.
-    TR_GuidancePN fresh;
-    EXPECT_EQ(fresh.getMode(), TR_GuidancePN::MODE_PN);
+    TR_FlightStabilization fresh;
+    EXPECT_EQ(fresh.getMode(), TR_FlightStabilization::MODE_PN);
 }
 
 // MERGE BLOCKER.  The FC calls reset() from enterInflight() — AT LAUNCH, after
@@ -425,7 +425,7 @@ TEST_F(GuidanceStationKeepTest, GetMode_TracksLastConfigureCall) {
 // #435 would fly overhead every time while passing every pre-launch bench
 // check.  The pre-existing Reset_ClearsAll test cannot catch this: it never
 // re-runs update() afterwards.
-TEST_F(GuidanceStationKeepTest, StationKeep_TargetSurvivesReset) {
+TEST_F(FlightStabilizationStationKeepTest, StationKeep_TargetSurvivesReset) {
     ASSERT_TRUE(guid.setHorizontalTarget(50.0f, -35.0f));
 
     guid.reset();
@@ -433,7 +433,7 @@ TEST_F(GuidanceStationKeepTest, StationKeep_TargetSurvivesReset) {
     // Configuration survived...
     EXPECT_FLOAT_EQ(guid.getTargetEast(),   50.0f);
     EXPECT_FLOAT_EQ(guid.getTargetNorth(), -35.0f);
-    EXPECT_EQ(guid.getMode(), TR_GuidancePN::MODE_STATION_KEEP);
+    EXPECT_EQ(guid.getMode(), TR_FlightStabilization::MODE_STATION_KEEP);
     // ...but the per-update output was cleared.
     EXPECT_FLOAT_EQ(guid.getTargetOffset(), 0.0f);
 
@@ -450,8 +450,8 @@ TEST_F(GuidanceStationKeepTest, StationKeep_TargetSurvivesReset) {
 
 // setHorizontalTarget() and configure*() touch disjoint members, so either
 // ordering must work.  Pinned because the FC's #435 wiring is free to pick.
-TEST_F(GuidanceStationKeepTest, TargetBeforeConfigure_EquivalentToAfter) {
-    TR_GuidancePN before, after;
+TEST_F(FlightStabilizationStationKeepTest, TargetBeforeConfigure_EquivalentToAfter) {
+    TR_FlightStabilization before, after;
 
     before.setHorizontalTarget(70.0f, -45.0f);
     before.configureStationKeep(KP, KD, AMAX);
@@ -472,7 +472,7 @@ TEST_F(GuidanceStationKeepTest, TargetBeforeConfigure_EquivalentToAfter) {
 // The finiteness guard is load-bearing: the magnitude clamp tests
 // `a_mag > max_accel_mps2_`, which is FALSE for NaN, so a NaN aim point would
 // flow UNCLAMPED into the fin command.
-TEST_F(GuidanceStationKeepTest, NonFiniteTarget_RejectedAndPreviousKept) {
+TEST_F(FlightStabilizationStationKeepTest, NonFiniteTarget_RejectedAndPreviousKept) {
     ASSERT_TRUE(guid.setHorizontalTarget(25.0f, -18.0f));
 
     EXPECT_FALSE(guid.setHorizontalTarget(NAN, -18.0f));
@@ -494,10 +494,10 @@ TEST_F(GuidanceStationKeepTest, NonFiniteTarget_RejectedAndPreviousKept) {
 }
 
 // Station-keep has no CPA singularity, so it never latches the sticky flag the
-// FC uses to disable guidance.  Flagged in the ruling as a #534 hazard: wiring
+// FC uses to disable flight stabilization.  Flagged in the ruling as a #534 hazard: wiring
 // station-keep leaves that shutdown path permanently open, and #534 owes a
 // replacement deactivation criterion before any flight.
-TEST_F(GuidanceStationKeepTest, NeverLatchesCpa_EvenWhileDescending) {
+TEST_F(FlightStabilizationStationKeepTest, NeverLatchesCpa_EvenWhileDescending) {
     ASSERT_TRUE(guid.setHorizontalTarget(40.0f, -20.0f));
 
     float pos_enu[3] = {10.0f, 5.0f, 300.0f};

@@ -10,7 +10,7 @@ precedence decision, not a persistence one — the retention already works.
 
 **Retention is not the gap.** The flight computer persists nearly its entire
 config to NVS and reloads it at boot: servo biases 1–4, hz, pulse endpoints, fin
-travel, PID, gain schedule, all five roll-control parameters, guidance enable
+travel, PID, gain schedule, all five roll-control parameters, flight stabilization enable
 plus all thirteen PN parameters, fin layout (four azimuths and both reverse
 masks), roll waypoints, pyro, IMU rate, sounds, servo-enable, camera, mag cal and
 sensor cal. The one exception is the IMU mounting orientation, which the FC does
@@ -56,7 +56,7 @@ already satisfies the goal would have been churn.
 ## What the app still cannot see
 
 The readback echoes about half the editable surface. Not reported: servo trim
-2–4, fin travel, fin layout, roll waypoints, the PN guidance parameters, sounds.
+2–4, fin travel, fin layout, roll waypoints, the flight stabilization parameters, sounds.
 Those are shown from the profile and labelled as unverifiable rather than
 presented as confirmed. Two comparison rules keep adoption honest:
 
@@ -102,7 +102,7 @@ indistinguishable from one that has never been told.
 ### 2. `ConfigReportData`, pushed FC→OC
 
 169 bytes on `CONFIG_REPORT_MSG` (0xFB), composed from the very structs the app
-writes — `ServoConfigData`, `FinConfigData`, `GuidanceConfigData`,
+writes — `ServoConfigData`, `FinConfigData`, `FlightStabilizationConfigData`,
 `RollProfileData` — so a field that moves in one moves here with it.
 
 Not an extension of `FlightSettingsData`: that is 219 bytes against a
@@ -132,7 +132,7 @@ This took the connect burst from six frames to nine against an eight-deep
 readback queue — the ninth enqueue evicted the oldest, which is the main
 `config` frame. Cap raised to 12; it has to move with the burst.
 
-The mini needs none of this: it has no servo, fin, guidance or roll hardware, so
+The mini needs none of this: it has no servo, fin, flight stabilization or roll hardware, so
 its `config` frame was already trimmed and those groups are genuinely absent
 rather than merely unreported.
 
@@ -380,7 +380,7 @@ when the FC's type first lands (a phone that connected before power-on).
 `unreportedGroups` can now hold "Camera" indefinitely (an OC that predates
 `camsrc`), so the #915 re-adopt keys on the three report groups
 (`configReportGroupsMissing`) instead of an empty list — otherwise an updated
-app would never re-adopt the fin layout, guidance and roll groups from such a
+app would never re-adopt the fin layout, flight stabilization and roll groups from such a
 rocket.
 
 ### Not done here

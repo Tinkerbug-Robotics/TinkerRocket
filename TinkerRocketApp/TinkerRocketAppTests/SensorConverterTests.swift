@@ -254,7 +254,7 @@ final class SensorConverterTests: XCTestCase {
         d.appendLE(UInt8(0)); d.appendLE(UInt8(0))                                 // b2r code/mode
         d.appendLE(Int16(10000)); d.appendLE(Int16(0)); d.appendLE(Int16(0)); d.appendLE(Int16(0))
         d.appendLE(Int16(stampDeg * 100.0))                                        // v4 iis rotation
-        d.append(contentsOf: [UInt8](repeating: 0, count: 13))                     // v5 guidance echo
+        d.append(contentsOf: [UInt8](repeating: 0, count: 13))                     // v5 flight stabilization echo
         d.appendLE(OutStatusQueryData.magTypeQMC5883P)                              // v6 mag_type
         let q = try OutStatusQueryData(from: d)
         let c = SensorConverter()

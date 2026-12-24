@@ -423,7 +423,7 @@ def check_ekf_version(binary_file):
     print("     To match the firmware, build the WHOLE tool at its commit:")
     print(f"       git worktree add /tmp/replay-{fw_sha} {fw_sha}")
     print(f"       cd /tmp/replay-{fw_sha}/tinkerrocket-sim && "
-          "TR_SKIP_GUIDANCE=1 python3 setup.py build_ext --inplace")
+          "TR_SKIP_FLIGHT_STABILIZATION=1 python3 setup.py build_ext --inplace")
     print(f"       cd /tmp/replay-{fw_sha} && PYTHONPATH=\"$PWD/tinkerrocket-sim/src\" \\")
     print("         python3 Data_Analysis/replay_flight_ekf.py <log> --plot-dir /tmp/replay-plots")
     print("     Checking out only the EKF sources into THIS tree does not work: the")

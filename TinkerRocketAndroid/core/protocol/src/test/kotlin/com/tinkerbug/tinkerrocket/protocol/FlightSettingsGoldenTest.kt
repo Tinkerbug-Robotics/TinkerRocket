@@ -180,7 +180,7 @@ class FlightSettingsGoldenTest {
         assertEquals(79, s.flags)
         assertEquals(true, s.useAngleControl)      // bit 0
         assertEquals(true, s.gainScheduleEnabled)  // bit 1
-        assertEquals(true, s.guidanceEnabled)      // bit 2
+        assertEquals(true, s.flightStabilizationEnabled)      // bit 2
         assertEquals(true, s.servoEnabled)         // bit 3
         assertEquals(false, s.fwDirty)             // bit 4
     }

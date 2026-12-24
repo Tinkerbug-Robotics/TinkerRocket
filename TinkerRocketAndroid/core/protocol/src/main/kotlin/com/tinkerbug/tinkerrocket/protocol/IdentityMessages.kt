@@ -7,7 +7,7 @@ import kotlinx.serialization.json.JsonObject
  * `config_identity`, `fc_identity`, and `imu_orient`.  Behavioral reference:
  * the corresponding ladder branches in iOS BLEDevice.parseTelemetryData.
  * (The fourth small frame, the #435 `guid_target` echo, lives in
- * GuidanceSendFlow.kt with its confirmation state machine.)
+ * FlightStabilizationSendFlow.kt with its confirmation state machine.)
  */
 
 /**

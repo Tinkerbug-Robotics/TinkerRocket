@@ -14,8 +14,8 @@ import com.tinkerbug.tinkerrocket.protocol.FilePageNavigator
 import com.tinkerbug.tinkerrocket.protocol.FileOpsDispatch
 import com.tinkerbug.tinkerrocket.protocol.FileOpsMessage
 import com.tinkerbug.tinkerrocket.protocol.FrequencyScanSample
-import com.tinkerbug.tinkerrocket.protocol.GuidanceSendFlow
-import com.tinkerbug.tinkerrocket.protocol.GuidanceTargetEcho
+import com.tinkerbug.tinkerrocket.protocol.FlightStabilizationSendFlow
+import com.tinkerbug.tinkerrocket.protocol.FlightStabilizationTargetEcho
 import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
 import com.tinkerbug.tinkerrocket.protocol.ImuOrientMsg
 import com.tinkerbug.tinkerrocket.protocol.MagCalStatus
@@ -65,7 +65,7 @@ import java.time.ZoneOffset
  * Concurrency contract (android-port plan §3, single-writer):
  *  - ALL state mutation happens on [scope]'s dispatcher.  Public mutator
  *    methods launch into [scope]; suspend methods ([downloadFile],
- *    [sendGuidancePointConfirming]) must be called from a coroutine on the
+ *    [sendFlightStabilizationPointConfirming]) must be called from a coroutine on the
  *    SAME dispatcher.
  *  - All timing is `delay()`-driven and the clock is injected, so
  *    kotlinx-coroutines-test virtual time drives everything.
@@ -541,13 +541,13 @@ public class DeviceSession(
      *  timeout can't clear a newer scan's spinner. */
     private var scanGeneration = 0
 
-    // ── Guidance echo (#435) ─────────────────────────────────────────────
+    // ── Flight stabilization echo (#435) ─────────────────────────────────────────────
 
-    private val _guidanceEcho = MutableStateFlow<GuidanceTargetEcho?>(null)
-    public val guidanceEcho: StateFlow<GuidanceTargetEcho?> = _guidanceEcho.asStateFlow()
+    private val _flightStabilizationEcho = MutableStateFlow<FlightStabilizationTargetEcho?>(null)
+    public val flightStabilizationEcho: StateFlow<FlightStabilizationTargetEcho?> = _flightStabilizationEcho.asStateFlow()
 
-    /** Per-frame echo stream feeding [sendGuidancePointConfirming]. */
-    private val _echoFrames = MutableSharedFlow<GuidanceTargetEcho>(extraBufferCapacity = 64)
+    /** Per-frame echo stream feeding [sendFlightStabilizationPointConfirming]. */
+    private val _echoFrames = MutableSharedFlow<FlightStabilizationTargetEcho>(extraBufferCapacity = 64)
 
     // ── Sim banner latch ─────────────────────────────────────────────────
 
@@ -817,7 +817,7 @@ public class DeviceSession(
         _imuOrientationQuat.value = null
         // #435: per-connection live state — a stale echo could "confirm" a
         // send made over a new connection to a rebooted FC.
-        _guidanceEcho.value = null
+        _flightStabilizationEcho.value = null
         // Power state unknown again until the next session's first frame (#377).
         _hasReceivedTelemetry.value = false
         // Stop mid-utterance speech + clear one-shot flags (iOS onDisconnect
@@ -883,11 +883,11 @@ public class DeviceSession(
             }
             is TelemetryCharMessage.ConfigGuid -> msg.extras?.let { e ->
                 _rocketConfig.value = (_rocketConfig.value ?: RocketConfig())
-                    .copy(guidanceExtras = e)
+                    .copy(flightStabilizationExtras = e)
             }
             is TelemetryCharMessage.ConfigTilt -> msg.tilt?.let { t ->
                 _rocketConfig.value = (_rocketConfig.value ?: RocketConfig())
-                    .copy(guidanceTilt = t)
+                    .copy(flightStabilizationTilt = t)
             }
             is TelemetryCharMessage.ConfigRoll -> msg.waypoints?.let { w ->
                 _rocketConfig.value = (_rocketConfig.value ?: RocketConfig())
@@ -917,7 +917,7 @@ public class DeviceSession(
             }
             is TelemetryCharMessage.ImuOrient -> onImuOrient(msg.msg)
             is TelemetryCharMessage.GuidTarget -> {
-                _guidanceEcho.value = msg.echo
+                _flightStabilizationEcho.value = msg.echo
                 _echoFrames.tryEmit(msg.echo)
             }
             is TelemetryCharMessage.Telemetry -> onTelemetry(msg.data)
@@ -2439,37 +2439,37 @@ public class DeviceSession(
     /**
      * #435 fire-and-forget Drift-Cast aim point (cmd 28).  Sending proves
      * NOTHING — success is gated on the guid_target echo; use
-     * [sendGuidancePointConfirming] for the confirmed flow.
+     * [sendFlightStabilizationPointConfirming] for the confirmed flow.
      */
-    public fun sendGuidancePoint(lat: Double, lon: Double, altitudeM: Float) {
-        sessionScope.launch { writeCommand(Commands.guidancePoint(lat, lon, altitudeM)) }
+    public fun sendFlightStabilizationPoint(lat: Double, lon: Double, altitudeM: Float) {
+        sessionScope.launch { writeCommand(Commands.flightStabilizationPoint(lat, lon, altitudeM)) }
     }
 
     /**
      * Cmd-28 round-trip with the #435 confirmation state machine
-     * ([GuidanceSendFlow] owns the attribution rules; iOS DriftCastSendButton
+     * ([FlightStabilizationSendFlow] owns the attribution rules; iOS DriftCastSendButton
      * owns this loop).  Captures the echo-seq baseline, sends, then feeds
      * every echo frame to the flow until it settles or [timeoutMs] elapses
      * (6 s on iOS) — a provisional reject settles as Failed only at timeout.
      */
-    public suspend fun sendGuidancePointConfirming(
+    public suspend fun sendFlightStabilizationPointConfirming(
         lat: Double,
         lon: Double,
         altitudeM: Float,
-        timeoutMs: Long = GUIDANCE_CONFIRM_TIMEOUT_MS,
-    ): GuidanceSendFlow.Verdict {
-        val flow = GuidanceSendFlow(
-            baselineSeq = _guidanceEcho.value?.seq ?: -1,
+        timeoutMs: Long = FLIGHT_STABILIZATION_CONFIRM_TIMEOUT_MS,
+    ): FlightStabilizationSendFlow.Verdict {
+        val flow = FlightStabilizationSendFlow(
+            baselineSeq = _flightStabilizationEcho.value?.seq ?: -1,
             sentLat = lat,
             sentLon = lon,
         )
         try {
             withTimeout(timeoutMs) {
                 _echoFrames
-                    .onSubscription { writeCommand(Commands.guidancePoint(lat, lon, altitudeM)) }
+                    .onSubscription { writeCommand(Commands.flightStabilizationPoint(lat, lon, altitudeM)) }
                     .first { echo ->
                         flow.onEcho(echo)
-                        flow.verdict != GuidanceSendFlow.Verdict.Waiting
+                        flow.verdict != FlightStabilizationSendFlow.Verdict.Waiting
                     }
             }
         } catch (_: TimeoutCancellationException) {
@@ -2688,7 +2688,7 @@ public class DeviceSession(
         public const val SCAN_RESULT_TIMEOUT_MS: Long = 75_000
 
         /** iOS 6 s Drift-Cast confirmation window. */
-        public const val GUIDANCE_CONFIRM_TIMEOUT_MS: Long = 6_000
+        public const val FLIGHT_STABILIZATION_CONFIRM_TIMEOUT_MS: Long = 6_000
 
         /** `[offset u32][len u16][flags u8]`. */
         public const val CHUNK_HEADER_SIZE: Int = 7

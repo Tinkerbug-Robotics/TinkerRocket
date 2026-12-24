@@ -81,14 +81,14 @@ public data class RocketProfile(
     val useAngleControl: Boolean = false,
     val rollDelayMs: Int = 0,
     /**
-     * Control-authority speed gate (m/s).  Roll control and guidance wait for
+     * Control-authority speed gate (m/s).  Roll control and flight stabilization wait for
      * BOTH [rollDelayMs] and this airspeed.  0 = no speed gate, matching the
      * firmware default.
      */
     val rollMinSpeedMps: Float = 0f,
     val rateCapDps: Float = 60f,           // config::KP_ANGLE_RATE_CAP_DPS
     val kpAngle: Float = 2.0f,             // config::KP_ANGLE
-    val guidanceEnabled: Boolean = false,
+    val flightStabilizationEnabled: Boolean = false,
     val pnNavGain: Float = 5.0f,           // config::PN_NAV_GAIN
     val pnMaxAccel: Float = 20.0f,         // config::PN_MAX_ACCEL_MPS2
     val pnAccelToFin: Float = 4.0f,        // config::PN_ACCEL_TO_FIN_DEG
@@ -101,11 +101,11 @@ public data class RocketProfile(
     val pnTargetN: Float = 0f,
     val pnKpPos: Float = 0.8f,             // config::PN_KP_POS_PER_S2
     val pnKdVel: Float = 1.5f,             // config::PN_KD_VEL_PER_S
-    val pnGuidanceLaw: Int = 0,            // config::GUIDANCE_LAW_DEFAULT
-    // Guidance latches off for the rest of the flight past this tilt from
+    val pnFlightStabilizationLaw: Int = 0,            // config::FLIGHT_STABILIZATION_LAW_DEFAULT
+    // Flight stabilization latches off for the rest of the flight past this tilt from
     // vertical: boost before burnout, coast after (cmd 65's tail).
-    val pnTiltLimitBoostDeg: Float = 15f,  // config::GUIDANCE_TILT_LIMIT_BOOST_DEG
-    val pnTiltLimitCoastDeg: Float = 20f,  // config::GUIDANCE_TILT_LIMIT_COAST_DEG
+    val pnTiltLimitBoostDeg: Float = 15f,  // config::FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG
+    val pnTiltLimitCoastDeg: Float = 20f,  // config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG
     val cameraType: Int = 2,               // config::CAMERA_TYPE (RunCam)
     // #1095 item 2: pad auto-detect (IMU_ORIENT_AUTO), in lockstep with the
     // iOS RocketProfile default and config::BOARD_TO_ROCKET_ORIENT on both
@@ -113,7 +113,7 @@ public data class RocketProfile(
     // re-tunes the rocket on connect). Pad gravity resolves the NOSE AXIS
     // only; rotation ABOUT the nose is unobservable from a vector parallel to
     // it, so auto leaves the roll clocking to the snap. A manual code 0..23
-    // fixes both and is required when roll control or guidance must know which
+    // fixes both and is required when roll control or flight stabilization must know which
     // way the control surfaces point -- and servoControlEnabled defaults to
     // true, so a rocket flown on defaults IS roll-controlled.
     val imuOrientSetting: Int = 0xFF,      // IMU_ORIENT_AUTO (pad auto-detect)
@@ -261,11 +261,11 @@ public data class RocketProfile(
 
     /** [pendingGroups] this build knows, in wire order. */
     public val pendingConfigGroups: List<ActiveRocketSyncer.ConfigGroup>
-        get() = ActiveRocketSyncer.ConfigGroup.entries.filter { it.name in pendingGroups }
+        get() = ActiveRocketSyncer.ConfigGroup.entries.filter { it.storedName in pendingGroups }
 
     public val controlModeLabel: String
         get() = when {
-            guidanceEnabled -> "Guidance"
+            flightStabilizationEnabled -> "Flight Stabilization"
             useAngleControl -> "Track Profile"
             else -> "Null Roll"
         }
@@ -381,7 +381,7 @@ public object RocketProfileCodec {
         put("rollMinSpeedMps", JsonPrimitive(p.rollMinSpeedMps))
         put("rateCapDps", JsonPrimitive(p.rateCapDps))
         put("kpAngle", JsonPrimitive(p.kpAngle))
-        put("guidanceEnabled", JsonPrimitive(p.guidanceEnabled))
+        put("guidanceEnabled", JsonPrimitive(p.flightStabilizationEnabled))
         put("pnNavGain", JsonPrimitive(p.pnNavGain))
         put("pnMaxAccel", JsonPrimitive(p.pnMaxAccel))
         put("pnAccelToFin", JsonPrimitive(p.pnAccelToFin))
@@ -394,7 +394,7 @@ public object RocketProfileCodec {
         put("pnTargetN", JsonPrimitive(p.pnTargetN))
         put("pnKpPos", JsonPrimitive(p.pnKpPos))
         put("pnKdVel", JsonPrimitive(p.pnKdVel))
-        put("pnGuidanceLaw", JsonPrimitive(p.pnGuidanceLaw))
+        put("pnGuidanceLaw", JsonPrimitive(p.pnFlightStabilizationLaw))
         put("pnTiltLimitBoostDeg", JsonPrimitive(p.pnTiltLimitBoostDeg))
         put("pnTiltLimitCoastDeg", JsonPrimitive(p.pnTiltLimitCoastDeg))
         put("cameraType", JsonPrimitive(p.cameraType))
@@ -568,7 +568,7 @@ public object RocketProfileCodec {
             rollMinSpeedMps = o.float("rollMinSpeedMps") ?: d.rollMinSpeedMps,
             rateCapDps = o.float("rateCapDps") ?: d.rateCapDps,
             kpAngle = o.float("kpAngle") ?: d.kpAngle,
-            guidanceEnabled = o.bool("guidanceEnabled") ?: d.guidanceEnabled,
+            flightStabilizationEnabled = o.bool("guidanceEnabled") ?: d.flightStabilizationEnabled,
             pnNavGain = o.float("pnNavGain") ?: d.pnNavGain,
             pnMaxAccel = o.float("pnMaxAccel") ?: d.pnMaxAccel,
             pnAccelToFin = o.float("pnAccelToFin") ?: d.pnAccelToFin,
@@ -581,7 +581,7 @@ public object RocketProfileCodec {
             pnTargetN = o.float("pnTargetN") ?: d.pnTargetN,
             pnKpPos = o.float("pnKpPos") ?: d.pnKpPos,
             pnKdVel = o.float("pnKdVel") ?: d.pnKdVel,
-            pnGuidanceLaw = o.int("pnGuidanceLaw") ?: d.pnGuidanceLaw,
+            pnFlightStabilizationLaw = o.int("pnGuidanceLaw") ?: d.pnFlightStabilizationLaw,
             pnTiltLimitBoostDeg = o.float("pnTiltLimitBoostDeg") ?: d.pnTiltLimitBoostDeg,
             pnTiltLimitCoastDeg = o.float("pnTiltLimitCoastDeg") ?: d.pnTiltLimitCoastDeg,
             // Normalize enum-ish ints on load.  Older builds edited these as

@@ -40,7 +40,7 @@
 //     an orientation re-snap or setting change, all allowed in PRELAUNCH)
 //     used to start degraded on the next pass between two fixes, and in
 //     PRELAUNCH that stood for the flight: the board's epochs held out, the
-//     datum frozen, guidance off at launch.  The degraded start now waits while a
+//     datum frozen, flight stabilization off at launch.  The degraded start now waits while a
 //     usable fix came in the last kUsableFixMs (the next one starts the
 //     filter normally), and for kReinitGraceMs after such a re-init (a mag
 //     cal tumbles the rocket, whose fixes then fail the init gate's low

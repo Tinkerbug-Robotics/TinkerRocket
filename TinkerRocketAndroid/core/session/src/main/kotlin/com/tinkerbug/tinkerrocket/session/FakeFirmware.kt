@@ -104,7 +104,7 @@ public class FakeFirmware(
     /** OC pushes the guid_target echo in the connect-time readback (#435). */
     public var pushEchoWithConfig: Boolean = true
 
-    // Guidance-echo state (the FC-authoritative aim point).
+    // Flight-stabilization-echo state (the FC-authoritative aim point).
     public var echoSeq: Int = 5
     public var echoStatus: Int = 0        // GUID_TGT_NONE
     public var echoLastRc: Int = 0        // GUID_RC_NONE
@@ -114,10 +114,10 @@ public class FakeFirmware(
     public var echoReplyDelayMs: Long = 0
 
     /** rc for the NEXT processed cmd 28 (1 = ACCEPTED; 2..6 = reject codes). */
-    public var guidanceRc: Int = 1
+    public var flightStabilizationRc: Int = 1
 
     /** false models pre-#435 firmware: cmd 28 is silently ignored. */
-    public var respondToGuidancePoint: Boolean = true
+    public var respondToFlightStabilizationPoint: Boolean = true
 
     // Files.
     public val deviceFiles: MutableList<FakeFile> = mutableListOf()
@@ -496,7 +496,7 @@ public class FakeFirmware(
 
             BleCommandId.FILE_DOWNLOAD -> serveDownload(payload.decodeToString())
 
-            BleCommandId.GUIDANCE_POINT -> handleGuidancePoint(payload)
+            BleCommandId.FLIGHT_STABILIZATION_POINT -> handleFlightStabilizationPoint(payload)
 
             BleCommandId.SET_FOCUS_ROCKET_BS ->
                 focusPins += (payload.firstOrNull()?.toInt()?.and(0xFF) ?: 0)
@@ -598,8 +598,8 @@ public class FakeFirmware(
         scope.launch { emitFileOpsFrame(frame) }
     }
 
-    private fun handleGuidancePoint(payload: ByteArray) {
-        if (!respondToGuidancePoint) return
+    private fun handleFlightStabilizationPoint(payload: ByteArray) {
+        if (!respondToFlightStabilizationPoint) return
         if (payload.size < 20) return
         val b = LeBuffer(payload)
         val lat = b.f64()
@@ -607,10 +607,10 @@ public class FakeFirmware(
         val alt = b.f32()
         // The FC bumps seq on EVERY processed cmd 28, accept or reject.
         echoSeq += 1
-        echoLastRc = guidanceRc
-        if (guidanceRc == 1) {   // GUID_RC_ACCEPTED
+        echoLastRc = flightStabilizationRc
+        if (flightStabilizationRc == 1) {   // GUID_RC_ACCEPTED
             echoStatus = 1       // GUID_TGT_GEO_ACTIVE
-            // The wire echo is f32-rounded (ulp ~0.4 m — see GuidanceTargetEcho).
+            // The wire echo is f32-rounded (ulp ~0.4 m — see FlightStabilizationTargetEcho).
             echoLat = lat.toFloat().toDouble()
             echoLon = lon.toFloat().toDouble()
             echoAltM = alt.toInt()

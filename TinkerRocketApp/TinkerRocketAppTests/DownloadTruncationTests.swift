@@ -230,6 +230,25 @@ final class SummaryDecodeFallbackTests: XCTestCase {
         XCTAssertEqual(s.mode, "angle")
     }
 
+    /// The system was renamed from guidance to flight stabilization, and the
+    /// sidecar's key with it. A sidecar from before holds "guidance_enabled"
+    /// and still reads; what this build writes is the new key alone.
+    func testRollControlSettingsReadTheFlightStabilizationFlagUnderEitherKey() throws {
+        let old = rollWithoutSemantics.replacingOccurrences(
+            of: "\"guidance_enabled\": false", with: "\"guidance_enabled\": true")
+        XCTAssertTrue(try decode(RollControlSettings.self, old).flight_stabilization_enabled)
+
+        let new = rollWithoutSemantics.replacingOccurrences(
+            of: "\"guidance_enabled\": false", with: "\"flight_stabilization_enabled\": true")
+        let s = try decode(RollControlSettings.self, new)
+        XCTAssertTrue(s.flight_stabilization_enabled)
+
+        let written = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as? [String: Any])
+        XCTAssertEqual(written["flight_stabilization_enabled"] as? Bool, true)
+        XCTAssertNil(written["guidance_enabled"])
+    }
+
     func testRollControlSettingsWithProfileSemanticsIsHonoured() throws {
         let json = rollWithoutSemantics.replacingOccurrences(of: "\"profile\": []", with: "\"profile\": [], \"profile_semantics\": \"ramp\"")
         let s = try decode(RollControlSettings.self, json)

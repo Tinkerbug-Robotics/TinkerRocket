@@ -334,7 +334,7 @@ public data class RollControlSettings(
     val minSpeedMps: Double?,
     val rateCapDps: Double,
     val rollRateSetPoint: Double,
-    val guidanceEnabled: Boolean,
+    val flightStabilizationEnabled: Boolean,
     val gainSchedule: GainScheduleSettings,
     /** "ramp" (fw v4+: lerp between waypoints) or "step" (pre-v4). */
     val profileSemantics: String,
@@ -353,7 +353,7 @@ public data class RollControlSettings(
         "min_speed_mps" to minSpeedMps?.let { JsonPrimitive(it) },
         "rate_cap_dps" to JsonPrimitive(rateCapDps),
         "roll_rate_set_point" to JsonPrimitive(rollRateSetPoint),
-        "guidance_enabled" to JsonPrimitive(guidanceEnabled),
+        "flight_stabilization_enabled" to JsonPrimitive(flightStabilizationEnabled),
         "gain_schedule" to gainSchedule.toJsonObject(),
         "profile_semantics" to JsonPrimitive(profileSemantics),
         "profile" to JsonArray(profile.map { it.toJsonObject() }),
@@ -382,7 +382,7 @@ public data class RollControlSettings(
                 minSpeedMps = raw.rollMinSpeedMps?.let { sigFig(it) },
                 rateCapDps = sigFig(raw.kpAngleRateCapDps),
                 rollRateSetPoint = sigFig(raw.rollRateSetPoint),
-                guidanceEnabled = raw.guidanceEnabled,
+                flightStabilizationEnabled = raw.flightStabilizationEnabled,
                 gainSchedule = GainScheduleSettings(
                     enabled = raw.gainScheduleEnabled,
                     vRef = sigFig(raw.gsVRef),

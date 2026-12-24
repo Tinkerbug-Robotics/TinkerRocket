@@ -787,7 +787,7 @@ struct config : board_pins
     // 67), up to IMU_RATE_MAX_HZ below; the FC persists the choice in NVS
     // ("imu"/"rate") and stages it into the collector before begin().  The
     // poll task's handoff queue + the loop's drain-all consumption log EVERY
-    // sample regardless of loop rate; control/EKF/guidance still consume the
+    // sample regardless of loop rate; control/EKF/flight stabilization still consume the
     // freshest sample at loop rate.
     //
     // Link budget: tests_cpp/test_i2s_link_budget.cpp derives it from the
@@ -832,38 +832,38 @@ struct config : board_pins
     // a second, as the Beetle's does its own (#1166). The cap moves ~50 mV/s at
     // most while charging (100 mA into 2 F), so a second is plenty.
     static constexpr uint32_t SCAP_SAMPLE_PERIOD_MS = 1000;
-    // Guidance telemetry (GUIDANCE_TELEM_MSG) log rate while guidance is active.
+    // Flight stabilization telemetry (FLIGHT_STABILIZATION_TELEM_MSG) log rate while flight stabilization is active.
     // Emitted from inside the NonSensor TX block, so it must divide
     // NON_SENSOR_UPDATE_RATE; 250 = every second NonSensor frame.
     //
     // #1137 item 13: was 500 (lockstep with NonSensor/roll_cmd), chosen for
     // 1:1 frame alignment without re-deriving the I2S budget above — which put
     // a guided coast at 98.6% of the link.  250 Hz buys back 6.75 KB/s and
-    // takes it to 94.8%.  Nothing reads this stream at 500 Hz: the guidance
+    // takes it to 94.8%.  Nothing reads this stream at 500 Hz: the flight stabilization
     // law recomputes once per flight-loop iteration (~980 Hz, on the freshest
     // IMU sample), so the values are equally fresh at any rate up to
     // NON_SENSOR_UPDATE_RATE, and 250 Hz is still 4x the 60 Hz the flight
     // report renders.  The 1:1 alignment was a convenience, not a requirement
     // — every consumer keys off the frame's own timestamp.
-    static constexpr uint16_t GUIDANCE_TELEM_RATE_HZ = 250;
-    static_assert(NON_SENSOR_UPDATE_RATE % GUIDANCE_TELEM_RATE_HZ == 0,
-                  "GUIDANCE_TELEM_RATE_HZ must divide NON_SENSOR_UPDATE_RATE — "
+    static constexpr uint16_t FLIGHT_STABILIZATION_TELEM_RATE_HZ = 250;
+    static_assert(NON_SENSOR_UPDATE_RATE % FLIGHT_STABILIZATION_TELEM_RATE_HZ == 0,
+                  "FLIGHT_STABILIZATION_TELEM_RATE_HZ must divide NON_SENSOR_UPDATE_RATE — "
                   "the emit is a modulo counter inside the NonSensor TX block");
-    static_assert(GUIDANCE_TELEM_RATE_HZ >= 1 &&
-                  GUIDANCE_TELEM_RATE_HZ <= NON_SENSOR_UPDATE_RATE,
-                  "GUIDANCE_TELEM_RATE_HZ must be in [1, NON_SENSOR_UPDATE_RATE]");
-    // The same frame while guidance is ENABLED in flight but not steering,
-    // its guid_flags saying why (guidance_gate_policy.h).  Until this the
-    // stream ran only while steering, so a flight where guidance never engaged
-    // logged nothing of it: GTV White (2026-11-01) flew with guidance enabled,
+    static_assert(FLIGHT_STABILIZATION_TELEM_RATE_HZ >= 1 &&
+                  FLIGHT_STABILIZATION_TELEM_RATE_HZ <= NON_SENSOR_UPDATE_RATE,
+                  "FLIGHT_STABILIZATION_TELEM_RATE_HZ must be in [1, NON_SENSOR_UPDATE_RATE]");
+    // The same frame while flight stabilization is ENABLED in flight but not steering,
+    // its guid_flags saying why (flight_stabilization_gate_policy.h).  Until this the
+    // stream ran only while steering, so a flight where flight stabilization never engaged
+    // logged nothing of it: GTV White (2026-11-01) flew with flight stabilization enabled,
     // the tilt latch tripped on the first control tick, and the log could only
     // show that by replaying the gate offline.  Exclusive with the 250 Hz
     // stream (one or the other, never both), so the link budget above is
     // unchanged.
-    static constexpr uint16_t GUIDANCE_STATUS_RATE_HZ = 10;
-    static_assert(NON_SENSOR_UPDATE_RATE % GUIDANCE_STATUS_RATE_HZ == 0,
-                  "GUIDANCE_STATUS_RATE_HZ must divide NON_SENSOR_UPDATE_RATE");
-    static_assert(GUIDANCE_STATUS_RATE_HZ <= GUIDANCE_TELEM_RATE_HZ,
+    static constexpr uint16_t FLIGHT_STABILIZATION_STATUS_RATE_HZ = 10;
+    static_assert(NON_SENSOR_UPDATE_RATE % FLIGHT_STABILIZATION_STATUS_RATE_HZ == 0,
+                  "FLIGHT_STABILIZATION_STATUS_RATE_HZ must divide NON_SENSOR_UPDATE_RATE");
+    static_assert(FLIGHT_STABILIZATION_STATUS_RATE_HZ <= FLIGHT_STABILIZATION_TELEM_RATE_HZ,
                   "the status stream must not cost more link than the steering stream");
     // The pad context (PAD_CONTEXT_MSG), written once from 6 s after launch:
     // one record each this often. At most about 70 (the raw-GNSS filter's
@@ -937,7 +937,7 @@ struct config : board_pins
     // mixer needs in order to know which way the control surfaces point.
     // RocketComputerTypes.h states the rule at IMU_ORIENT_AUTO: auto is "fine
     // for non-controlled flights", and a manual code is "required when roll
-    // control / guidance must know which way the control surfaces point".
+    // control / flight stabilization must know which way the control surfaces point".
     // servoControlEnabled defaults to TRUE in both apps, so a rocket flown on
     // defaults is roll-controlled — SET A MANUAL CODE before flying one.
     //
@@ -1452,7 +1452,7 @@ struct config : board_pins
 
     // Roll control activation SPEED gate (m/s).  Fins stay neutral until the
     // EKF speed first reaches this value, ANDed with ROLL_CONTROL_DELAY_MS —
-    // both gates must open before roll control or guidance engages.  0
+    // both gates must open before roll control or flight stabilization engages.  0
     // disables the gate (time-delay-only behaviour).
     //
     // Why a speed gate and not just a longer delay: fin authority scales with
@@ -1486,10 +1486,10 @@ struct config : board_pins
     static constexpr float GAIN_SCHEDULE_V_REF = 50.0f;
     static constexpr float GAIN_SCHEDULE_V_MIN = 25.0f;
 
-    // ### Guidance (Proportional Navigation — coast only) ###
+    // ### Flight stabilization (Proportional Navigation — coast only) ###
     // Textbook 3D PN (Yanushevsky Ch.2, eq 1.11 / 2.23)
     // Master enable (default off; overridden at runtime via NVS "guid_en")
-    static constexpr bool GUIDANCE_ENABLED = false;
+    static constexpr bool FLIGHT_STABILIZATION_ENABLED = false;
     // PN navigation constant (dimensionless, 3-5 typical)
     static constexpr float PN_NAV_GAIN = 5.0f;
     // Max lateral acceleration command (m/s^2)
@@ -1509,21 +1509,21 @@ struct config : board_pins
     // Max individual fin deflection in guided mode (deg)
     static constexpr float PN_MAX_FIN_DEG = 15.0f;
     // Tilt-limit safety gate: if the off-vertical angle of the nose (from EKF
-    // attitude) exceeds the phase limit, guidance is LATCHED off and the
-    // vehicle falls back to roll-only for the rest of the flight. Guidance has
+    // attitude) exceeds the phase limit, flight stabilization is LATCHED off and the
+    // vehicle falls back to roll-only for the rest of the flight. Flight stabilization has
     // little authority once badly tilted (lateral accel ∝ q ∝ V², collapsing
     // in coast) and a heading-error could push the wrong way, so a hard tilt
     // ceiling is a safety floor. Boost limit is tighter (a vertical boost
     // should stay near-vertical); coast allows more before giving up.
     // These are the factory defaults: the app sets both (cmd 65's
-    // GuidanceTiltLimitData tail, NVS "gtlb"/"gtlc").  The FC refuses
-    // anything outside (0, GUIDANCE_TILT_LIMIT_MAX_DEG] and keeps the limit
+    // FlightStabilizationTiltLimitData tail, NVS "gtlb"/"gtlc").  The FC refuses
+    // anything outside (0, FLIGHT_STABILIZATION_TILT_LIMIT_MAX_DEG] and keeps the limit
     // it had — past 60 deg a lateral command is mostly along the flight path
     // and the latch has stopped being a safety floor.
-    static constexpr float GUIDANCE_TILT_LIMIT_BOOST_DEG = 15.0f;
-    static constexpr float GUIDANCE_TILT_LIMIT_COAST_DEG = 20.0f;
-    static constexpr float GUIDANCE_TILT_LIMIT_MAX_DEG   = 60.0f;
-    // Fin→servo layout (cruciform mix shared by roll / ground-test / guidance).
+    static constexpr float FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG = 15.0f;
+    static constexpr float FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG = 20.0f;
+    static constexpr float FLIGHT_STABILIZATION_TILT_LIMIT_MAX_DEG   = 60.0f;
+    // Fin→servo layout (cruciform mix shared by roll / ground-test / flight stabilization).
     // FIN_AZIMUTH_n_DEG = ring-POSITION azimuth of servo n's fin (0 = top slot,
     // 90 = right, … looking from the rear — what the app's ring GUI shows).
     // The mixer maps position→tangential force (a fin's lift is perpendicular
@@ -1538,9 +1538,9 @@ struct config : board_pins
     static constexpr float   FIN_AZIMUTH_3_DEG = 270.0f;
     static constexpr uint8_t FIN_REVERSE_MASK      = 0;
     static constexpr uint8_t FIN_ROLL_REVERSE_MASK = 0;
-    // Minimum airspeed for guidance (below this, fins have no authority)
+    // Minimum airspeed for flight stabilization (below this, fins have no authority)
     static constexpr float PN_MIN_SPEED_MPS = 15.0f;
-    // Delay after burnout before engaging guidance (ms)
+    // Delay after burnout before engaging flight stabilization (ms)
     static constexpr uint16_t PN_COAST_DELAY_MS = 0;
     // Guided-mode accel(m/s^2) -> fin(deg) scale (coast path; was an inline literal)
     static constexpr float PN_ACCEL_TO_FIN_DEG = 4.0f;
@@ -1549,18 +1549,18 @@ struct config : board_pins
     static constexpr float   PN_TARGET_E_M  = 0.0f;
     static constexpr float   PN_TARGET_N_M  = 0.0f;
 
-    // --- Guidance law selection (#534) ---------------------------------
+    // --- Flight stabilization law selection (#534) ---------------------------------
     // Which law the FC configures at boot.  GUIDE_LAW_PN (0) preserves every
     // flight flown to date; GUIDE_LAW_STATION_KEEP (1) is the PD regulator
     // from #335 (no 1/range singularity, degrades gracefully).  Overridden at
-    // runtime by NVS "glw" and by the app's GuidanceConfigData push, so this
+    // runtime by NVS "glw" and by the app's FlightStabilizationConfigData push, so this
     // is only the factory default.  FLIPPING THIS TO 1 IS A ONE-LINE CHANGE
     // AND IS DELIBERATELY DEFERRED to #534's acceptance sim A/B — do not flip
     // it until the sim run says station-keep beats PN on this airframe.
-    static constexpr uint8_t GUIDANCE_LAW_DEFAULT = 0;  // GUIDE_LAW_PN
+    static constexpr uint8_t FLIGHT_STABILIZATION_LAW_DEFAULT = 0;  // GUIDE_LAW_PN
 
     // Station-keep PD gains: a_lat = -kp*offset - kd*vel (ENU horizontal).
-    // Seeded from the 6-DOF sim's guidance scenario, NOT from the library
+    // Seeded from the 6-DOF sim's flight stabilization scenario, NOT from the library
     // constructor (which is 0.5 / 1.5) and NOT from the closed_loop_sim
     // dataclass defaults (0.5 / 1.0) — the scenario is the only one of the
     // three that has actually been flown in the sim:
@@ -1576,7 +1576,7 @@ struct config : board_pins
     static constexpr float PN_KD_VEL_PER_S  = 1.5f;
 
     // Max horizontal aim-point radius from the pad (m), station-keep only.
-    // The FC owns magnitude policy — TR_GuidancePN.h explicitly refuses to
+    // The FC owns magnitude policy — TR_FlightStabilization.h explicitly refuses to
     // range-limit the aim point because a silent library clamp would make the
     // FLOWN target disagree with the uploaded and logged one.
     //
@@ -1591,7 +1591,7 @@ struct config : board_pins
     // of metres) while making a unit error, a garbage float, or a latitude
     // accidentally sent as metres impossible to fly.
     // REJECT, never clamp — see the handler.
-    static constexpr float GUIDANCE_MAX_AIM_RADIUS_M = 100.0f;
+    static constexpr float FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M = 100.0f;
 
     // ### Burnout Detection ###
     // Consecutive FLIGHT-LOOP TICKS of negative body-X accel required to

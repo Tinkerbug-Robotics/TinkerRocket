@@ -6,7 +6,7 @@
 // host-tested (ServoConfigGate.h and RollProfileGate.h precedent).
 //
 // #1727. The FC loaded these five numbers into both roll PIDs (servo_control's
-// and roll_rate_pid_standalone, the ground test's and the guidance mix's) and
+// and roll_rate_pid_standalone, the ground test's and the flight stabilization mix's) and
 // into its NVS with no check at all, from the config frame and again at every
 // boot; the OC cached them for the readback the same way. Every other value
 // the app can tune is range-checked. Two operator slips then pin the fins for

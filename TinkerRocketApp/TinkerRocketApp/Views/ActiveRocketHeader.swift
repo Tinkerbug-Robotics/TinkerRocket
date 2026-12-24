@@ -47,11 +47,11 @@ struct ActiveRocketHeader: View {
                 Text(keyline(p))
                     .font(.caption).foregroundColor(.secondary)
                 // The keyline is the profile; this is the flight computer's
-                // own word on guidance, when the two disagree or it has not
-                // given one (GuidanceStateCheck).
-                // Guidance flies the fins: no line for a board without them.
+                // own word on flight stabilization, when the two disagree or it has not
+                // given one (FlightStabilizationStateCheck).
+                // Flight stabilization flies the fins: no line for a board without them.
                 if device.features.finControl {
-                    GuidanceStateLine(check: GuidanceStateCheck.evaluate(
+                    FlightStabilizationStateLine(check: FlightStabilizationStateCheck.evaluate(
                         profile: p, config: device.rocketConfig,
                         isConnected: device.isConnected,
                         isBaseStation: device.isBaseStation))
@@ -95,12 +95,12 @@ struct ActiveRocketHeader: View {
     }
 }
 
-/// One line saying whether the flight computer holds the guidance setting the
+/// One line saying whether the flight computer holds the flight stabilization setting the
 /// profile shows: red when it will fly something else, orange when nothing
-/// from it confirms a guidance profile, nothing otherwise.  Shared by this
+/// from it confirms a flight stabilization profile, nothing otherwise.  Shared by this
 /// header and Settings' Control Mode section.
-struct GuidanceStateLine: View {
-    let check: GuidanceStateCheck
+struct FlightStabilizationStateLine: View {
+    let check: FlightStabilizationStateCheck
 
     var body: some View {
         if let line = check.message {

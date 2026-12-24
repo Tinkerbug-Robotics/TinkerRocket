@@ -52,7 +52,7 @@ _MOUNT_MODES = {
     2: "Pad auto-detect (snapped to an axis)",
     3: "Pad auto-detect (exact vector)",
 }
-_GUIDANCE_TARGET = {0: "the pad, overhead", 1: "a geodetic point", 2: "a profile point"}
+_FLIGHT_STABILIZATION_TARGET = {0: "the pad, overhead", 1: "a geodetic point", 2: "a profile point"}
 _OTP_GLOSS = {
     "UNKNOWN": "not evaluated",
     "NOT_M10": "receiver is not an M10, never eligible",
@@ -154,9 +154,9 @@ def _roll_rows(fs: dict[str, Any]) -> Rows:
     return rows
 
 
-def _guidance_rows(fs: dict[str, Any]) -> Rows:
+def _flight_stabilization_rows(fs: dict[str, Any]) -> Rows:
     rows: Rows = [
-        ("Guidance Law", "Station-Keep" if fs["guidance_station_keep"] else "Proportional Nav"),
+        ("Flight Stabilization Law", "Station-Keep" if fs["flight_stabilization_station_keep"] else "Proportional Nav"),
         ("Activation Delay", f"{fs['roll_delay_ms']} ms"),
     ]
     if fs["roll_min_speed_mps"] is not None:
@@ -164,7 +164,7 @@ def _guidance_rows(fs: dict[str, Any]) -> Rows:
     if fs["guid_tgt_src"] is not None:
         rows.append(("Aim Point",
                      f"E {fs['guid_tgt_e_m']:.1f} m, N {fs['guid_tgt_n_m']:.1f} m from the pad "
-                     f"({_GUIDANCE_TARGET.get(fs['guid_tgt_src'], '?')})"))
+                     f"({_FLIGHT_STABILIZATION_TARGET.get(fs['guid_tgt_src'], '?')})"))
     return rows
 
 
@@ -185,7 +185,7 @@ def _pyro_rows(ch: dict[str, Any]) -> Rows:
 
 _SETTINGS_NOTE = (
     "What was set in the app, under its own headings, read from the settings frame the "
-    "flight computer wrote into the log at launch. Guidance gains, the fin layout and the "
+    "flight computer wrote into the log at launch. Flight stabilization gains, the fin layout and the "
     "Recovery descent profile are not in the log: the flight computer does not snapshot "
     "the first two, and the last lives only in the app."
 )
@@ -307,9 +307,9 @@ def analyze(flight: Flight) -> AnalysisResult:
         ("Velocity Gain Scheduling", _on(fs["gain_schedule_enabled"])),
     ])
     _group(g, "Servo", _servo_rows(fs))
-    _group(g, "Control Mode", [("Mode", "Guidance" if fs["guidance_enabled"] else "Roll Control")])
-    if fs["guidance_enabled"]:
-        _group(g, "Guidance", _guidance_rows(fs))
+    _group(g, "Control Mode", [("Mode", "Flight Stabilization" if fs["flight_stabilization_enabled"] else "Roll Control")])
+    if fs["flight_stabilization_enabled"]:
+        _group(g, "Flight Stabilization", _flight_stabilization_rows(fs))
     else:
         _group(g, "Roll Control", _roll_rows(fs))
     # Camera

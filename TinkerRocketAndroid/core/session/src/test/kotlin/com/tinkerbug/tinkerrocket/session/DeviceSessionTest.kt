@@ -3,7 +3,7 @@ package com.tinkerbug.tinkerrocket.session
 import com.tinkerbug.tinkerrocket.protocol.AccelCalStatus
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
-import com.tinkerbug.tinkerrocket.protocol.GuidanceSendFlow
+import com.tinkerbug.tinkerrocket.protocol.FlightStabilizationSendFlow
 import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
 import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.MagCalStatus
@@ -1394,34 +1394,34 @@ class DeviceSessionTest {
         assertTrue(h.fw.commandFrames.none { it[0].toInt() == BleCommandId.LORA_CONFIG })
     }
 
-    // ── #435 guidance echo round-trip ────────────────────────────────────
+    // ── #435 flight stabilization echo round-trip ────────────────────────────────────
 
     @Test
-    fun guidancePoint_confirmedViaEchoRoundTrip() = runTest {
+    fun flightStabilizationPoint_confirmedViaEchoRoundTrip() = runTest {
         val h = startedSession { echoSeq = 5 }
         advanceTimeBy(1000)
         runCurrent()
         // Connect-time echo push seeds the baseline.
-        assertEquals(5, h.session.guidanceEcho.value?.seq)
+        assertEquals(5, h.session.flightStabilizationEcho.value?.seq)
 
         val verdict = async {
-            h.session.sendGuidancePointConfirming(37.123456, -122.654321, 150f)
+            h.session.sendFlightStabilizationPointConfirming(37.123456, -122.654321, 150f)
         }
         runCurrent()
-        assertEquals(GuidanceSendFlow.Verdict.Confirmed, verdict.await())
-        assertEquals(6, h.session.guidanceEcho.value?.seq)
-        assertEquals(1, h.session.guidanceEcho.value?.lastRc)
+        assertEquals(FlightStabilizationSendFlow.Verdict.Confirmed, verdict.await())
+        assertEquals(6, h.session.flightStabilizationEcho.value?.seq)
+        assertEquals(1, h.session.flightStabilizationEcho.value?.lastRc)
     }
 
     @Test
-    fun guidancePoint_rejectIsProvisional_settlesFailedAtTimeout() = runTest {
+    fun flightStabilizationPoint_rejectIsProvisional_settlesFailedAtTimeout() = runTest {
         val h = startedSession { echoSeq = 5 }
         advanceTimeBy(1000)
         runCurrent()
-        h.fw.guidanceRc = 2   // GUID_RC_REJ_RADIUS
+        h.fw.flightStabilizationRc = 2   // GUID_RC_REJ_RADIUS
 
         val verdict = async {
-            h.session.sendGuidancePointConfirming(37.0, -122.0, 150f)
+            h.session.sendFlightStabilizationPointConfirming(37.0, -122.0, 150f)
         }
         runCurrent()
         // The reject frame arrived but is only PROVISIONAL (an interleaved
@@ -1429,7 +1429,7 @@ class DeviceSessionTest {
         assertFalse(verdict.isCompleted)
         advanceTimeBy(6_000)
         runCurrent()
-        val failed = assertIs<GuidanceSendFlow.Verdict.Failed>(verdict.await())
+        val failed = assertIs<FlightStabilizationSendFlow.Verdict.Failed>(verdict.await())
         assertTrue(failed.message.contains("100 m"), failed.message)
     }
 
@@ -1457,7 +1457,7 @@ class DeviceSessionTest {
 
         assertNotNull(h.session.rocketConfig.value)
         assertNotNull(h.session.magCalStatus.value)
-        assertNotNull(h.session.guidanceEcho.value)
+        assertNotNull(h.session.flightStabilizationEcho.value)
         assertEquals(3, h.session.files.value.size)
         assertEquals(-50, h.session.connectedRssi.value)
         assertTrue(h.session.hasReceivedTelemetry.value)
@@ -1476,7 +1476,7 @@ class DeviceSessionTest {
         assertTrue(h.session.contTestPendingUntil.value.isEmpty())
         assertNull(h.session.magCalStatus.value)
         assertNull(h.session.sensorCalStatus.value)
-        assertNull(h.session.guidanceEcho.value)
+        assertNull(h.session.flightStabilizationEcho.value)
         assertFalse(h.session.hasReceivedTelemetry.value)
         assertNull(h.session.connectedRssi.value)
 

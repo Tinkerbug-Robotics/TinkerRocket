@@ -40,7 +40,7 @@ Stored one file per rocket, like profiles: iOS `Application Support/Rockets/<UUI
 
 ### Board settings in a rocket (the existing `RocketProfile`)
 
-`RocketProfile` stays the record that holds everything sent to a board (servo, PID, roll, guidance, fin layout,
+`RocketProfile` stays the record that holds everything sent to a board (servo, PID, roll, flight stabilization, fin layout,
 camera, IMU mounting and rate, GNSS log, antenna offset, pyro) plus the board's calibrations. It gains:
 
 | Field | Type | Notes |
@@ -68,7 +68,7 @@ One group per configuration command, the same names on both platforms (Android's
 | `GAIN_SCHEDULE` | 22 | `gainScheduleEnabled` |
 | `ROLL_CONTROL` | 31 | `useAngleControl`, `rollDelayMs`, `rateCapDps`, `kpAngle`, `integralSepThreshold`, `rollMinSpeedMps` |
 | `ROLL_PROFILE` | 26 | `rollWaypoints` |
-| `GUIDANCE` | 32 + 65 | `guidanceEnabled`, every `pn*` field |
+| `FLIGHT_STABILIZATION` (stored as `GUIDANCE`) | 32 + 65 | `flightStabilizationEnabled`, every `pn*` field |
 | `FIN_LAYOUT` | 66 | `finRingMode`, `finServoAtSlot`, `finReverse`, `finRollReverse` |
 | `CAMERA` | 33 | `cameraType` |
 | `IMU_ORIENT` | 64 | `imuOrientSetting` |
@@ -428,7 +428,7 @@ Not covered, all through a base station, where a rocket is known only by its net
   network is read as the rocket with the same number on the new one.
 
 What the app can see of an auto step right now is `PreflightAutoStatus`: `satisfied`, `pending` (the rocket
-reports it bad; also a failed sync and a guidance mismatch), `waiting` (the app can't judge), `notApplicable`
+reports it bad; also a failed sync and a flight stabilization mismatch), `waiting` (the app can't judge), `notApplicable`
 or `cannotCheck` (this link never carries it).
 `PreflightChecklist.autoState` joins it with the run's record into what the row shows: `good`, `held`, `lapsed`,
 `pending` or `notApplicable`; `good`, `held` and `notApplicable` count as done. `PreflightChecklist.observe`
@@ -516,7 +516,7 @@ stays on the rocket it opened on.
 
 The front page's **Reverse Drift Cast** button becomes **Drift Prediction**: where a rocket lands if it flies at a
 given day and time, from the forecast winds (what the original DriftCast did). Reverse Drift Cast (where to aim
-so the rocket lands on a target) is a guidance tool, so it moves into the **Guidance** section of a board's
+so the rocket lands on a target) is a flight stabilization tool, so it moves into the **Flight stabilization** section of a board's
 Control settings (shown only where the board has fin control): a "Reverse Drift Cast" row with the caption "Aim
 point for a landing target, from forecast winds." It replaces the line "Aim point is currently the pad
 (overhead)…". It opens today's screen, seeded from that board's rocket; Send to Unit works there when the board is

@@ -200,7 +200,7 @@ public:
     // Per-servo roll direction — the app's "Reverse roll" toggle, wire field
     // FinConfigData::roll_reverse_mask.  Bit i negates servo i's roll-only
     // deflection, exactly as TR_ControlMixer::roll_mix_ does for the mixed
-    // (guidance / ground-test) path.  Roll-only control drives all four fins
+    // (flight stabilization / ground-test) path.  Roll-only control drives all four fins
     // from this class's single PID output, so the mask has to be applied HERE
     // too: before this existed the toggle reached only the mixer, and a rocket
     // whose roll came out backwards in roll-only flight could not be corrected

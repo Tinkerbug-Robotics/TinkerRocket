@@ -189,8 +189,8 @@ Do not turn the power off until the tool says that it has finished.
 | `Servo control disabled: no servo pins on this board` | right for this board (#1479) |
 | `#773: board not provisioned` | expected. Nothing writes a revision to the flight computer |
 
-There must be no `GPIO number error` and no `Guidance: NOT COMPILED IN`. The second one means that the
-guidance submodule was not checked out when the image was built.
+There must be no `GPIO number error` and no `Flight stabilization: NOT COMPILED IN`. The second one means that the
+flight stabilization submodule was not checked out when the image was built.
 
 After 40 s, also note the `[RAWGNSS] memory` lines. They are the first real numbers for
 part 2 of [#2138](https://github.com/Tinkerbug-Robotics/TinkerRocket/issues/2138), and for

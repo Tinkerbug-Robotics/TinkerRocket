@@ -22,7 +22,7 @@ public object ConfigGroups {
         ConfigGroup.GAIN_SCHEDULE -> "Gain schedule"
         ConfigGroup.ROLL_CONTROL -> "Roll control"
         ConfigGroup.ROLL_PROFILE -> "Roll profile"
-        ConfigGroup.GUIDANCE -> "Guidance"
+        ConfigGroup.FLIGHT_STABILIZATION -> "Flight stabilization"
         ConfigGroup.FIN_LAYOUT -> "Fin layout"
         ConfigGroup.CAMERA -> "Camera"
         ConfigGroup.IMU_ORIENT -> "IMU orientation"
@@ -53,15 +53,15 @@ public object ConfigGroups {
         ConfigGroup.ROLL_PROFILE ->
             a.rollWaypoints.map { Triple(it.timeSeconds, it.angleDeg, it.mode) } ==
                 b.rollWaypoints.map { Triple(it.timeSeconds, it.angleDeg, it.mode) }
-        ConfigGroup.GUIDANCE ->
-            a.guidanceEnabled == b.guidanceEnabled &&
+        ConfigGroup.FLIGHT_STABILIZATION ->
+            a.flightStabilizationEnabled == b.flightStabilizationEnabled &&
                 a.pnNavGain == b.pnNavGain && a.pnMaxAccel == b.pnMaxAccel &&
                 a.pnAccelToFin == b.pnAccelToFin && a.pnMaxFinDeg == b.pnMaxFinDeg &&
                 a.pnMinSpeed == b.pnMinSpeed && a.pnCoastDelayMs == b.pnCoastDelayMs &&
                 a.pnTargetAltM == b.pnTargetAltM && a.pnTargetMode == b.pnTargetMode &&
                 a.pnTargetE == b.pnTargetE && a.pnTargetN == b.pnTargetN &&
                 a.pnKpPos == b.pnKpPos && a.pnKdVel == b.pnKdVel &&
-                a.pnGuidanceLaw == b.pnGuidanceLaw &&
+                a.pnFlightStabilizationLaw == b.pnFlightStabilizationLaw &&
                 a.pnTiltLimitBoostDeg == b.pnTiltLimitBoostDeg &&
                 a.pnTiltLimitCoastDeg == b.pnTiltLimitCoastDeg
         ConfigGroup.FIN_LAYOUT ->
@@ -120,15 +120,15 @@ public object ConfigGroups {
             rollMinSpeedMps = from.rollMinSpeedMps,
         )
         ConfigGroup.ROLL_PROFILE -> to.copy(rollWaypoints = from.rollWaypoints)
-        ConfigGroup.GUIDANCE -> to.copy(
-            guidanceEnabled = from.guidanceEnabled,
+        ConfigGroup.FLIGHT_STABILIZATION -> to.copy(
+            flightStabilizationEnabled = from.flightStabilizationEnabled,
             pnNavGain = from.pnNavGain, pnMaxAccel = from.pnMaxAccel,
             pnAccelToFin = from.pnAccelToFin, pnMaxFinDeg = from.pnMaxFinDeg,
             pnMinSpeed = from.pnMinSpeed, pnCoastDelayMs = from.pnCoastDelayMs,
             pnTargetAltM = from.pnTargetAltM, pnTargetMode = from.pnTargetMode,
             pnTargetE = from.pnTargetE, pnTargetN = from.pnTargetN,
             pnKpPos = from.pnKpPos, pnKdVel = from.pnKdVel,
-            pnGuidanceLaw = from.pnGuidanceLaw,
+            pnFlightStabilizationLaw = from.pnFlightStabilizationLaw,
             pnTiltLimitBoostDeg = from.pnTiltLimitBoostDeg,
             pnTiltLimitCoastDeg = from.pnTiltLimitCoastDeg,
         )
@@ -176,9 +176,9 @@ public object ConfigGroups {
 
     /** Raw names, in wire order, of [current] plus [more]. */
     public fun union(current: List<String>, more: Collection<ConfigGroup>): List<String> {
-        val known = ConfigGroup.entries.filter { it.name in current || it in more }.map { it.name }
+        val known = ConfigGroup.entries.filter { it.storedName in current || it in more }.map { it.storedName }
         // A name this build does not know is kept, after the known ones.
-        return known + current.filter { name -> ConfigGroup.entries.none { it.name == name } }
+        return known + current.filter { name -> ConfigGroup.entries.none { it.storedName == name } }
     }
 
     /**
@@ -195,8 +195,8 @@ public object ConfigGroups {
         ActiveRocketSyncer.GROUP_GAIN_SCHEDULE -> ConfigGroup.GAIN_SCHEDULE
         ActiveRocketSyncer.GROUP_ROLL_CONTROL -> ConfigGroup.ROLL_CONTROL
         ActiveRocketSyncer.GROUP_ROLL_PROFILE -> ConfigGroup.ROLL_PROFILE
-        ActiveRocketSyncer.GROUP_GUIDANCE_ENABLE,
-        ActiveRocketSyncer.GROUP_GUIDANCE_PARAMS -> ConfigGroup.GUIDANCE
+        ActiveRocketSyncer.GROUP_FLIGHT_STABILIZATION_ENABLE,
+        ActiveRocketSyncer.GROUP_FLIGHT_STABILIZATION_PARAMS -> ConfigGroup.FLIGHT_STABILIZATION
         ActiveRocketSyncer.GROUP_FIN_LAYOUT -> ConfigGroup.FIN_LAYOUT
         ActiveRocketSyncer.GROUP_CAMERA -> ConfigGroup.CAMERA
         ActiveRocketSyncer.GROUP_IMU_ORIENTATION -> ConfigGroup.IMU_ORIENT

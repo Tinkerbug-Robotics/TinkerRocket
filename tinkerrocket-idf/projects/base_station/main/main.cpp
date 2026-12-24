@@ -8597,7 +8597,7 @@ static void loop_bs()
             startLoRaTransaction(new_freq, new_bw, new_sf, new_cr, new_pwr);
         }
     }
-    // #285: ble_cmd 12/13/14/65/66 (servo / PID / servo-enable / guidance /
+    // #285: ble_cmd 12/13/14/65/66 (servo / PID / servo-enable / flight stabilization /
     // fin-layout config relay to the rocket) were removed.  The base station
     // is a read-only display of the active rocket and never configures it: the
     // iOS app gates all config editing to a direct rocket connection
@@ -8843,7 +8843,7 @@ static void loop_bs()
         // Relay command to a specific rocket via LoRa uplink
         // Payload: [target_rid:1][inner_cmd:1][inner_payload:0..33 (bs_uplink_queue::kMaxPayload)]
         // (was documented as 0..18 — stale; the queue accepts 33, and #435's
-        // cmd-28 guidance point needs a 20-byte inner payload.)
+        // cmd-28 flight stabilization point needs a 20-byte inner payload.)
         const uint8_t* payload = ble_app.getCommandPayload();
         const size_t plen = ble_app.getCommandPayloadLength();
         if (plen >= 2)

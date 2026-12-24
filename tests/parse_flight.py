@@ -27,7 +27,7 @@ PSF_CH2_CONT         = 1 << 1
 PSF_CH1_FIRED        = 1 << 2
 PSF_CH2_FIRED        = 1 << 3
 PSF_REBOOT_RECOVERY  = 1 << 4
-PSF_GUIDANCE_ENABLED = 1 << 5  # FC's live guidance_enabled config (bit 5)
+PSF_FLIGHT_STABILIZATION_ENABLED = 1 << 5  # FC's live flight_stabilization_enabled config (bit 5)
 
 def crc16(data):
     """CRC-16 matching RobTillaart CRC library defaults: poly=0x8001, init=0, no reversal."""
@@ -104,7 +104,7 @@ def parse_nonsensor(payload):
         'gps_apogee': bool(apogee_flags & 0x01),
         'pitch_apogee': bool(apogee_flags & 0x02),
         'apogee_voted': bool(apogee_flags & 0x04),
-        'guidance_enabled': bool(pyro_status & PSF_GUIDANCE_ENABLED),
+        'flight_stabilization_enabled': bool(pyro_status & PSF_FLIGHT_STABILIZATION_ENABLED),
     }
 
 def parse_power(payload):
@@ -405,15 +405,15 @@ def parse_file(path):
         print(f"  Roll cmd: {min(roll_cmds):+.2f} to {max(roll_cmds):+.2f} deg "
               f"({nonzero_rc} samples non-zero)")
 
-        # Live guidance_enabled from FC (pyro_status bit 5). Should be stable
+        # Live flight_stabilization_enabled from FC (pyro_status bit 5). Should be stable
         # during a session; a flip mid-run indicates a runtime toggle.
-        ge_vals = [p.get('guidance_enabled', False) for _, p in ns_frames]
+        ge_vals = [p.get('flight_stabilization_enabled', False) for _, p in ns_frames]
         ge_on = sum(1 for v in ge_vals if v)
         ge_off = len(ge_vals) - ge_on
         if ge_on and ge_off:
-            print(f"  FC guidance_enabled: MIXED ({ge_on} ON / {ge_off} OFF) — toggled during run")
+            print(f"  FC flight_stabilization_enabled: MIXED ({ge_on} ON / {ge_off} OFF) — toggled during run")
         else:
-            print(f"  FC guidance_enabled: {'ON' if ge_on else 'OFF'} (entire run)")
+            print(f"  FC flight_stabilization_enabled: {'ON' if ge_on else 'OFF'} (entire run)")
         print()
 
     # === LORA ANALYSIS ===

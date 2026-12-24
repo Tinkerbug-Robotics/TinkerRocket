@@ -49,7 +49,7 @@ did (`-DTR_GNSS_AUTO=0` gives the old u-blox-only image).
    into parts like any frame. Console line every 30 s: frames/s, epochs/s,
    epoch gaps, fixes, CRC fails, UART overflows, ring drops.
 4. **The rest.** `gnssTypeGivesFix()` is false for it: GNSS-absent init,
-   guidance off, the degraded GNSS boot bit. The IMU stops at 3840 Hz
+   flight stabilization off, the degraded GNSS boot bit. The IMU stops at 3840 Hz
    whatever the GNSS log setting (`imuRateMaxForGnss`), like the mosaic's
    detailed log. The FC names it "gnss-sdr-dev" in its identity push; an OC
    built before this reads the name as no receiver (its `irmax` then says

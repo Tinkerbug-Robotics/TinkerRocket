@@ -353,7 +353,7 @@ struct TelemetryData: Codable {
     // #557: GNSS-absent degraded flight (shift 22) — DISTINCT from gnssHealth
     // (fix health, shift 8).  .bad = the FC initialized the EKF on the baro+IMU
     // path because the module failed bring-up (dead/deaf UART), so there is no
-    // absolute position and guidance is off.  Rides sensor_health, so it reaches
+    // absolute position and flight stabilization is off.  Rides sensor_health, so it reaches
     // the app on both the direct-BLE and base-station-relay paths.
     var gnssAbsentMode: Bool { shState(22) == .bad }
 

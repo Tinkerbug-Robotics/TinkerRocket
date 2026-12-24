@@ -14,7 +14,7 @@
 //  tolerate the other being older: its config-report parser accepts every
 //  older version because "an OC updated ahead of its FC is the normal OTA
 //  order". A new flight computer behind an old out computer refuses the pyro
-//  and guidance settings the old one sends. So while the two disagree, the
+//  and flight stabilization settings the old one sends. So while the two disagree, the
 //  out computer must be the newer one: an upgrade flashes it first, a
 //  downgrade flashes the flight computer first.
 //

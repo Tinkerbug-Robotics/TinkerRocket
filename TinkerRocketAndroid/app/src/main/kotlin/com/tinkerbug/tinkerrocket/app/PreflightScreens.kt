@@ -60,7 +60,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FlownRocket
-import com.tinkerbug.tinkerrocket.session.GuidanceStateCheck
+import com.tinkerbug.tinkerrocket.session.FlightStabilizationStateCheck
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.PreflightAutoContext
 import com.tinkerbug.tinkerrocket.session.PreflightAutoState
@@ -1123,11 +1123,11 @@ private fun preflightContext(
         telemetry = frame,
         syncState = if (syncerIsHere) syncState else ActiveRocketSyncer.SyncState.Idle,
         profile = profile,
-        // Guidance and the camera only where the board has them (AppEdition.kt).
-        guidance = if (features.finControl) {
-            rememberGuidanceStateCheck(session, profile)
+        // Flight stabilization and the camera only where the board has them (AppEdition.kt).
+        flightStabilization = if (features.finControl) {
+            rememberFlightStabilizationStateCheck(session, profile)
         } else {
-            GuidanceStateCheck.NotApplicable
+            FlightStabilizationStateCheck.NotApplicable
         },
         cameraAvailable = features.camera,
         rocketConfigRead = direct && rocketConfig != null,

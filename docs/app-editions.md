@@ -46,8 +46,8 @@ A feature follows what the board has, not just the edition. The board files say 
 
 | Feature | Store edition | Dev edition |
 |---|---|---|
-| Servo control, PID gains, servo calibration, control mode, roll control, roll profile, guidance, fin layout | Hidden | Shown, except while a Beetle is connected |
-| Servo Test, Ground Test, Drift Cast's "Send to Unit" (the guidance aim point; iOS only so far) | Hidden | Shown, except while a Beetle is connected |
+| Servo control, PID gains, servo calibration, control mode, roll control, roll profile, flight stabilization, fin layout | Hidden | Shown, except while a Beetle is connected |
+| Servo Test, Ground Test, Drift Cast's "Send to Unit" (the flight stabilization aim point; iOS only so far) | Hidden | Shown, except while a Beetle is connected |
 | Camera settings, the Start Camera control, the Camera status badge, camera in the rocket summary, pre-flight "camera recording" check | Hidden | Shown, except while a Beetle is connected |
 | The GNSS board (gnss-sdr-dev): its IMU mounting and accelerometer calibration on the six-face accelerometer screen | Hidden (the Beetle has its own receiver, the PX100) | Shown while the board reports, except while a Beetle is connected |
 | Firmware catalog: flight and out computer images | Beetle images, plus images built for every board | All |

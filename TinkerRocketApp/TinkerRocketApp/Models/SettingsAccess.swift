@@ -70,7 +70,7 @@ enum SettingsAccess: Equatable {
     }
 
     /// Settings the flight computer stores and answers: calibrations, IMU
-    /// mounting and rate, servo control, PID, roll and guidance, fin layout,
+    /// mounting and rate, servo control, PID, roll and flight stabilization, fin layout,
     /// camera, pyro channels and pyro tests.  Edits made while it is not running
     /// would queue in the out computer and land late, out of order or not at
     /// all (#366), so they stay locked.

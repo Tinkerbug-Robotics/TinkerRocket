@@ -1580,7 +1580,7 @@ void TR_GNSSReceiverUBloxSerial::getGNSSData(GNSSData &gnss_data)
     // outside the configured DOP/accuracy masks) or setting invalidLlh
     // (lat/lon/height not valid). gnssFixOK is ALSO how it signals a COCOM
     // violation (>515 m/s or >18 km) — exactly the transonic / high-altitude
-    // regime the apogee GPS voter and guidance/landing-prediction run in. Zero
+    // regime the apogee GPS voter and flight stabilization/landing-prediction run in. Zero
     // fix_mode so every downstream `fix_mode >= 3` consumer treats it as "no
     // fix". maxWait=0 keeps this non-blocking: both flags come from the
     // NAV-PVT that pollNewPVT already parsed this cycle. See open #491

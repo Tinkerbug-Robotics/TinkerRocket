@@ -4,10 +4,10 @@ import XCTest
 /// GTV Blue, 2026-11-01: the app showed station-keeping ON and the flight
 /// computer flew with it OFF.  Every screen showed the profile; the only
 /// value the out computer reported ("ge") was its own copy; and sending a
-/// guidance config wrote "on" into the app's view of the rocket whether or
+/// flight stabilization config wrote "on" into the app's view of the rocket whether or
 /// not the flight computer ever applied it.  The flight computer's own on/off
 /// now rides config_guid ("gen"), and the app compares against that alone.
-final class GuidanceStateReadbackTests: XCTestCase {
+final class FlightStabilizationStateReadbackTests: XCTestCase {
 
     private var tempDir: URL!
     private var defaults: UserDefaults!
@@ -16,7 +16,7 @@ final class GuidanceStateReadbackTests: XCTestCase {
         super.setUp()
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defaults = UserDefaults(suiteName: "guidance-readback-tests-\(UUID().uuidString)")
+        defaults = UserDefaults(suiteName: "flight-stabilization-readback-tests-\(UUID().uuidString)")
     }
 
     private func makeRocket() -> BLEDevice {
@@ -52,34 +52,34 @@ final class GuidanceStateReadbackTests: XCTestCase {
         #"{"type":"config_servo","sb2":0,"sb3":0,"sb4":0,"fmn":-60.0,"fmx":60.0,"faz":[0.0,90.0,180.0,270.0],"frv":0,"frrv":0}"#
     private static let rollFrame = #"{"type":"config_roll","n":0,"wp":[]}"#
 
-    private func extras(enabled: Bool?, law: UInt8 = 0) -> RocketGuidanceExtras {
+    private func extras(enabled: Bool?, law: UInt8 = 0) -> RocketFlightStabilizationExtras {
         let p = RocketProfile.makeDefault(name: "x")
-        return RocketGuidanceExtras(
+        return RocketFlightStabilizationExtras(
             navGain: p.pnNavGain, maxAccel: p.pnMaxAccel,
             accelToFin: p.pnAccelToFin, maxFinDeg: p.pnMaxFinDeg,
             minSpeed: p.pnMinSpeed, coastDelayMs: p.pnCoastDelayMs,
             targetMode: p.pnTargetMode, targetE: p.pnTargetE, targetN: p.pnTargetN,
             targetAltM: p.pnTargetAltM, kpPos: p.pnKpPos, kdVel: p.pnKdVel,
-            guidanceLaw: law, enabled: enabled)
+            flightStabilizationLaw: law, enabled: enabled)
     }
 
-    private func profile(guidance: Bool, law: UInt8 = 0) -> RocketProfile {
+    private func profile(flightStabilization: Bool, law: UInt8 = 0) -> RocketProfile {
         var p = RocketProfile.makeDefault(name: "GTV")
-        p.guidanceEnabled = guidance
-        p.pnGuidanceLaw = law
+        p.flightStabilizationEnabled = flightStabilization
+        p.pnFlightStabilizationLaw = law
         return p
     }
 
     private func config(fc: Bool?, law: UInt8 = 0, ge: Bool = true) -> RocketConfig {
         var c = RocketConfig()
-        c.guidanceEnabled = ge
-        c.guidanceExtras = extras(enabled: fc, law: law)
+        c.flightStabilizationEnabled = ge
+        c.flightStabilizationExtras = extras(enabled: fc, law: law)
         return c
     }
 
     private func check(_ p: RocketProfile?, _ c: RocketConfig?,
-                       connected: Bool = true, baseStation: Bool = false) -> GuidanceStateCheck {
-        GuidanceStateCheck.evaluate(profile: p, config: c,
+                       connected: Bool = true, baseStation: Bool = false) -> FlightStabilizationStateCheck {
+        FlightStabilizationStateCheck.evaluate(profile: p, config: c,
                                     isConnected: connected, isBaseStation: baseStation)
     }
 
@@ -88,79 +88,79 @@ final class GuidanceStateReadbackTests: XCTestCase {
     func testConfigGuid_GenIsTheFlightComputersOnOff() {
         let rocket = makeRocket()
         feed(rocket, Self.guidFrame(genTail: #","gen":false"#))
-        XCTAssertEqual(rocket.rocketConfig?.guidanceEnabledOnFlightComputer, false)
+        XCTAssertEqual(rocket.rocketConfig?.flightStabilizationEnabledOnFlightComputer, false)
         feed(rocket, Self.guidFrame(genTail: #","gen":true"#))
-        XCTAssertEqual(rocket.rocketConfig?.guidanceEnabledOnFlightComputer, true)
+        XCTAssertEqual(rocket.rocketConfig?.flightStabilizationEnabledOnFlightComputer, true)
     }
 
     func testConfigGuid_WithoutGenIsUnvouched() {
         // Rail off, or an out computer that predates the key.
         let rocket = makeRocket()
         feed(rocket, Self.guidFrame(genTail: ""))
-        XCTAssertNotNil(rocket.rocketConfig?.guidanceExtras)
-        XCTAssertNil(rocket.rocketConfig?.guidanceEnabledOnFlightComputer)
+        XCTAssertNotNil(rocket.rocketConfig?.flightStabilizationExtras)
+        XCTAssertNil(rocket.rocketConfig?.flightStabilizationEnabledOnFlightComputer)
     }
 
     func testTheConfigFramesGeIsNotTheFlightComputers() {
         let rocket = makeRocket()
         feed(rocket, Self.configFrame(ge: true))
-        XCTAssertEqual(rocket.rocketConfig?.guidanceEnabled, true)
-        XCTAssertNil(rocket.rocketConfig?.guidanceEnabledOnFlightComputer)
+        XCTAssertEqual(rocket.rocketConfig?.flightStabilizationEnabled, true)
+        XCTAssertNil(rocket.rocketConfig?.flightStabilizationEnabledOnFlightComputer)
     }
 
     // MARK: - Sending is not applying
 
-    func testSendingAGuidanceConfigDoesNotMarkItApplied() {
+    func testSendingAFlightStabilizationConfigDoesNotMarkItApplied() {
         let rocket = makeRocket()
         feed(rocket, Self.configFrame(ge: false))
         feed(rocket, Self.guidFrame(genTail: #","gen":false"#))
         var sent: UInt8?
         rocket.commandTap = { cmd, _ in sent = cmd }
         let p = RocketProfile.makeDefault(name: "x")
-        rocket.sendGuidanceConfig(enabled: true, navGain: p.pnNavGain, maxAccel: p.pnMaxAccel,
+        rocket.sendFlightStabilizationConfig(enabled: true, navGain: p.pnNavGain, maxAccel: p.pnMaxAccel,
                                   accelToFin: p.pnAccelToFin, maxFinDeg: p.pnMaxFinDeg,
                                   minSpeed: p.pnMinSpeed, coastDelayMs: p.pnCoastDelayMs,
                                   targetMode: p.pnTargetMode, targetE: p.pnTargetE,
                                   targetN: p.pnTargetN, targetAlt: p.pnTargetAltM,
-                                  kpPos: p.pnKpPos, kdVel: p.pnKdVel, guidanceLaw: 1,
+                                  kpPos: p.pnKpPos, kdVel: p.pnKdVel, flightStabilizationLaw: 1,
                                   tiltLimitBoostDeg: p.pnTiltLimitBoostDeg,
                                   tiltLimitCoastDeg: p.pnTiltLimitCoastDeg)
         XCTAssertEqual(sent, 65)
-        XCTAssertEqual(rocket.rocketConfig?.guidanceEnabled, false,
+        XCTAssertEqual(rocket.rocketConfig?.flightStabilizationEnabled, false,
                        "a send that never arrived must not read as applied")
-        XCTAssertEqual(rocket.rocketConfig?.guidanceEnabledOnFlightComputer, false)
+        XCTAssertEqual(rocket.rocketConfig?.flightStabilizationEnabledOnFlightComputer, false)
     }
 
     // MARK: - The check
 
     func testGtvBlue_ProfileOnRocketOff() {
-        let c = check(profile(guidance: true, law: 1), config(fc: false, law: 1))
+        let c = check(profile(flightStabilization: true, law: 1), config(fc: false, law: 1))
         XCTAssertEqual(c, .rocketOff)
         XCTAssertTrue(c.isMismatch)
-        XCTAssertEqual(c.message, "Rocket guidance OFF \u{2014} profile says ON")
+        XCTAssertEqual(c.message, "Rocket flight stabilization OFF \u{2014} profile says ON")
     }
 
     func testProfileOffRocketOn() {
-        let c = check(profile(guidance: false), config(fc: true))
+        let c = check(profile(flightStabilization: false), config(fc: true))
         XCTAssertEqual(c, .rocketOn)
         XCTAssertTrue(c.isMismatch)
     }
 
     func testAgreementSaysNothing() {
-        XCTAssertEqual(check(profile(guidance: true, law: 1), config(fc: true, law: 1)), .agrees)
-        XCTAssertEqual(check(profile(guidance: false), config(fc: false)), .agrees)
-        XCTAssertNil(GuidanceStateCheck.agrees.message)
+        XCTAssertEqual(check(profile(flightStabilization: true, law: 1), config(fc: true, law: 1)), .agrees)
+        XCTAssertEqual(check(profile(flightStabilization: false), config(fc: false)), .agrees)
+        XCTAssertNil(FlightStabilizationStateCheck.agrees.message)
     }
 
     func testBothOnDifferentLaws() {
-        let c = check(profile(guidance: true, law: 1), config(fc: true, law: 0))
+        let c = check(profile(flightStabilization: true, law: 1), config(fc: true, law: 0))
         XCTAssertEqual(c, .lawDiffers(rocket: 0, profile: 1))
         XCTAssertTrue(c.isMismatch)
         XCTAssertEqual(c.message, "Rocket flies PN \u{2014} profile says station-keep")
     }
 
-    func testAGuidanceProfileWithoutTheFlightComputersWordIsUnverified() {
-        let p = profile(guidance: true)
+    func testAFlightStabilizationProfileWithoutTheFlightComputersWordIsUnverified() {
+        let p = profile(flightStabilization: true)
         for (c, why) in [
             (check(p, config(fc: true), connected: false), "not connected"),
             (check(p, config(fc: true), baseStation: true), "connect to the rocket directly to check"),
@@ -175,32 +175,32 @@ final class GuidanceStateReadbackTests: XCTestCase {
 
     func testTheOutComputersGeNeverVouches() {
         // "ge" true with no "gen": the stale-NVS case.  Unverified, not agrees.
-        XCTAssertEqual(check(profile(guidance: true), config(fc: nil, ge: true)),
+        XCTAssertEqual(check(profile(flightStabilization: true), config(fc: nil, ge: true)),
                        .unverified("this rocket's firmware doesn't report it"))
     }
 
     func testARollProfileWithNothingToCompareIsQuiet() {
-        let p = profile(guidance: false)
+        let p = profile(flightStabilization: false)
         XCTAssertEqual(check(p, nil), .notApplicable)
         XCTAssertEqual(check(p, config(fc: nil)), .notApplicable)
         XCTAssertEqual(check(p, config(fc: true), baseStation: true), .notApplicable)
-        XCTAssertNil(GuidanceStateCheck.notApplicable.message)
+        XCTAssertNil(FlightStabilizationStateCheck.notApplicable.message)
         XCTAssertEqual(check(nil, config(fc: true)), .notApplicable)
     }
 
     // MARK: - Adoption
 
     func testAdoptionTakesOnlyTheFlightComputersOnOff() {
-        var p = profile(guidance: false)
+        var p = profile(flightStabilization: false)
         var c = config(fc: nil, ge: true)
         XCTAssertFalse(ActiveRocketSyncer.adopt(&p, from: c)
-                           .contains(ActiveRocketSyncer.groupGuidanceEnable))
-        XCTAssertFalse(p.guidanceEnabled, "the out computer's copy is not adopted")
+                           .contains(ActiveRocketSyncer.groupFlightStabilizationEnable))
+        XCTAssertFalse(p.flightStabilizationEnabled, "the out computer's copy is not adopted")
 
-        c.guidanceExtras?.enabled = true
+        c.flightStabilizationExtras?.enabled = true
         XCTAssertTrue(ActiveRocketSyncer.adopt(&p, from: c)
-                          .contains(ActiveRocketSyncer.groupGuidanceEnable))
-        XCTAssertTrue(p.guidanceEnabled, "the flight computer's own word wins (#915)")
+                          .contains(ActiveRocketSyncer.groupFlightStabilizationEnable))
+        XCTAssertTrue(p.flightStabilizationEnabled, "the flight computer's own word wins (#915)")
     }
 
     // MARK: - Preflight
@@ -208,12 +208,12 @@ final class GuidanceStateReadbackTests: XCTestCase {
     func testSettingsStepBlocksOnAMismatch() {
         var ctx = PreflightAutoContext(isConnected: true, hasTelemetry: true)
         ctx.syncState = .synced
-        ctx.guidance = .rocketOff
+        ctx.flightStabilization = .rocketOff
         XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: ctx),
-                       .pending("Rocket guidance OFF \u{2014} profile says ON"))
-        ctx.guidance = .agrees
+                       .pending("Rocket flight stabilization OFF \u{2014} profile says ON"))
+        ctx.flightStabilization = .agrees
         XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: ctx), .satisfied)
-        ctx.guidance = .unverified("this rocket's firmware doesn't report it")
+        ctx.flightStabilization = .unverified("this rocket's firmware doesn't report it")
         XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: ctx), .satisfied,
                        "older out computers never say; the header carries that line")
     }
@@ -229,7 +229,7 @@ final class GuidanceStateReadbackTests: XCTestCase {
         let store = RocketProfileStore(directory: tempDir, defaults: defaults)
         let mine = store.add(name: "GTV")
         store.update(mine.id) {
-            $0.lastUsedUnitID = "boardA"; $0.guidanceEnabled = true; $0.pnGuidanceLaw = 1
+            $0.lastUsedUnitID = "boardA"; $0.flightStabilizationEnabled = true; $0.pnFlightStabilizationLaw = 1
         }
         store.setActive(mine.id)
 
@@ -238,7 +238,7 @@ final class GuidanceStateReadbackTests: XCTestCase {
         feed(rocket, Self.configFrame(ge: true))
         feed(rocket, Self.identityFrame)
         settleMainQueue()
-        XCTAssertEqual(store.activeProfile?.guidanceEnabled, true,
+        XCTAssertEqual(store.activeProfile?.flightStabilizationEnabled, true,
                        "nothing from the flight computer yet: the profile is left alone")
         XCTAssertEqual(check(store.activeProfile, rocket.rocketConfig),
                        .unverified("flight computer not reporting (power it on)"))
@@ -247,9 +247,9 @@ final class GuidanceStateReadbackTests: XCTestCase {
         feed(rocket, Self.guidFrame(law: 1, genTail: #","gen":false"#))
         feed(rocket, Self.rollFrame)
         settleMainQueue()
-        XCTAssertEqual(store.activeProfile?.guidanceEnabled, false, "the flight computer's off is adopted")
+        XCTAssertEqual(store.activeProfile?.flightStabilizationEnabled, false, "the flight computer's off is adopted")
 
-        store.update(mine.id) { $0.guidanceEnabled = true }   // the user re-enables; the send is lost
+        store.update(mine.id) { $0.flightStabilizationEnabled = true }   // the user re-enables; the send is lost
         XCTAssertEqual(check(store.activeProfile, rocket.rocketConfig), .rocketOff)
     }
 }

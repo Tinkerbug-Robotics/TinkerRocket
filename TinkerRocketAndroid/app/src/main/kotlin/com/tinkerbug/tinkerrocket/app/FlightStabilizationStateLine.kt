@@ -18,18 +18,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.session.DeviceSession
-import com.tinkerbug.tinkerrocket.session.GuidanceStateCheck
+import com.tinkerbug.tinkerrocket.session.FlightStabilizationStateCheck
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 
 /**
- * The flight computer's guidance on/off against [profile]'s, live from the
- * session (iOS: `GuidanceStateCheck.evaluate` at each call site).
+ * The flight computer's flight stabilization on/off against [profile]'s, live from the
+ * session (iOS: `FlightStabilizationStateCheck.evaluate` at each call site).
  */
 @Composable
-fun rememberGuidanceStateCheck(session: DeviceSession, profile: RocketProfile?): GuidanceStateCheck {
+fun rememberFlightStabilizationStateCheck(session: DeviceSession, profile: RocketProfile?): FlightStabilizationStateCheck {
     val connected by session.isConnected.collectAsState()
     val config by session.rocketConfig.collectAsState()
-    return GuidanceStateCheck.evaluate(
+    return FlightStabilizationStateCheck.evaluate(
         profile = profile,
         config = config,
         isConnected = connected,
@@ -38,14 +38,14 @@ fun rememberGuidanceStateCheck(session: DeviceSession, profile: RocketProfile?):
 }
 
 /**
- * One line saying whether the flight computer holds the guidance setting the
+ * One line saying whether the flight computer holds the flight stabilization setting the
  * profile shows: red when it will fly something else, orange when nothing
- * from it confirms a guidance profile, nothing otherwise (iOS
- * `GuidanceStateLine`).  On the dashboard it is one more advisory line, under
+ * from it confirms a flight stabilization profile, nothing otherwise (iOS
+ * `FlightStabilizationStateLine`).  On the dashboard it is one more advisory line, under
  * the same rule as the others: it never recolours the state banner.
  */
 @Composable
-fun GuidanceStateLine(check: GuidanceStateCheck, modifier: Modifier = Modifier) {
+fun FlightStabilizationStateLine(check: FlightStabilizationStateCheck, modifier: Modifier = Modifier) {
     val line = check.message ?: return
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val tint = if (check.isMismatch) tr.statusBad else tr.statusWarn

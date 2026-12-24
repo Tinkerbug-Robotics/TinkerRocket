@@ -11,13 +11,13 @@ Usage:
 import argparse
 import sys
 
-from .driftcast import compute_guidance_point, print_result
+from .driftcast import compute_flight_stabilization_point, print_result
 from .wind_api import print_wind_profile
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Reverse Drift Cast: compute apogee guidance point for a desired landing location.",
+        description="Reverse Drift Cast: compute apogee flight stabilization point for a desired landing location.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
 Example:
@@ -64,7 +64,7 @@ Example:
     print(f"Fetching winds for ({args.landing_lat:.4f}, {args.landing_lon:.4f}) "
           f"at {args.time}...")
 
-    result = compute_guidance_point(
+    result = compute_flight_stabilization_point(
         launch_lat=args.launch_lat,
         launch_lon=args.launch_lon,
         landing_lat=args.landing_lat,
@@ -87,11 +87,11 @@ Example:
 
     if args.plot:
         try:
-            from .viz import plot_guidance, plot_wind_profile as plot_wp
-            plot_guidance(
+            from .viz import plot_flight_stabilization, plot_wind_profile as plot_wp
+            plot_flight_stabilization(
                 launch_pt=(args.launch_lat, args.launch_lon),
                 landing_pt=(args.landing_lat, args.landing_lon),
-                guidance_pt=(result.guidance_lat, result.guidance_lon),
+                flight_stabilization_pt=(result.flight_stabilization_lat, result.flight_stabilization_lon),
                 descent_track=result.descent_track,
             )
             plot_wp(result.wind_profile)
@@ -104,7 +104,7 @@ Example:
             generate_html_map(
                 launch_pt=(args.launch_lat, args.launch_lon),
                 landing_pt=(args.landing_lat, args.landing_lon),
-                guidance_pt=(result.guidance_lat, result.guidance_lon),
+                flight_stabilization_pt=(result.flight_stabilization_lat, result.flight_stabilization_lon),
                 descent_track=result.descent_track,
                 output_path=args.html_map,
             )

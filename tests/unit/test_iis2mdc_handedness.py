@@ -48,7 +48,7 @@ def status_query_v6(iis_rot_cdeg, mag_type):
         0, 0, 10000, 0, 0, 0,    # b2r identity
         iis_rot_cdeg,
     )
-    p += struct.pack("<ffhBBB", 0, 0, 0, 0, 0, 0)  # v5 guidance-target echo
+    p += struct.pack("<ffhBBB", 0, 0, 0, 0, 0, 0)  # v5 flight-stabilization-target echo
     return frame(0xA0, p + bytes([mag_type]))
 
 

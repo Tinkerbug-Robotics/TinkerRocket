@@ -22,7 +22,7 @@ TEST(UplinkAddressPolicy, TheRocketRunsAPyroTestOnlyWhenNamed)
 
 TEST(UplinkAddressPolicy, EveryOtherCommandStillTakesABroadcast)
 {
-    // A camera toggle (1), a hop enable (17), a guidance point (28): the
+    // A camera toggle (1), a hop enable (17), a flight stabilization point (28): the
     // broadcast is how the base station reaches every rocket at once.
     for (uint8_t cmd : {1, 7, 10, 17, 28}) {
         EXPECT_FALSE(refuseOnRocket(cmd, kBroadcastRid, 3)) << (int)cmd;

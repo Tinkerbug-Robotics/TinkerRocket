@@ -1378,7 +1378,7 @@ What `bitident.sh` cannot see:
 
 - Both trees are copied into the scratch directory and configured for the M1 (`idf.py -B ... -DTR_BOARD_M1=1
   reconfigure`; `idf.py` from the PATH, or `IDF_EXPORT`, default `~/esp/esp-idf-v6.0/export.sh`). No tree's
-  `dependencies.lock` or `managed_components` is touched. The private `TR_GuidancePN` submodule is never copied, so
+  `dependencies.lock` or `managed_components` is touched. The private `TR_FlightStabilization` submodule is never copied, so
   both sides build with its stub.
 - The compile commands of `main.cpp`, `TR_Sensor_Collector.cpp` and `TR_Sensor_Collector_Sim.cpp` are re-run with
   `-E` (line markers kept). Kept, file by file: the lines of the file itself and of every file under

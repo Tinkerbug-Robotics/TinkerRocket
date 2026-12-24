@@ -110,16 +110,16 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var gainScheduleEnabled: Bool = true
     var useAngleControl: Bool = false
     var rollDelayMs: UInt16 = 0
-    // Control-authority speed gate (m/s). Roll control and guidance wait for
+    // Control-authority speed gate (m/s). Roll control and flight stabilization wait for
     // BOTH the activation delay and this airspeed. 0 = no speed gate, which is
     // the firmware default (config::ROLL_CONTROL_MIN_SPEED_MPS).
     var rollMinSpeedMps: Float = 0
     var rateCapDps: Float = 60          // outer-loop angle→rate cap (deg/s)
     var kpAngle: Float = 2.0            // outer angle-loop P-gain (cascaded angle control)
-    var guidanceEnabled: Bool = false
-    // PN guidance params. Defaults MUST equal config.h (PN_*). The rocket does
+    var flightStabilizationEnabled: Bool = false
+    // Flight stabilization params. Defaults MUST equal config.h (PN_*). The rocket does
     // not report these back (#915), so the app can't verify them — and on an
-    // explicit push a mismatch here silently re-tunes guidance.
+    // explicit push a mismatch here silently re-tunes flight stabilization.
     var pnNavGain: Float = 5.0          // config::PN_NAV_GAIN
     var pnMaxAccel: Float = 20.0        // config::PN_MAX_ACCEL_MPS2
     var pnAccelToFin: Float = 4.0       // config::PN_ACCEL_TO_FIN_DEG
@@ -131,21 +131,21 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var pnTargetE: Float = 0
     var pnTargetN: Float = 0
     // Station-keep PD gains + law selector (#534). Defaults MUST equal config.h
-    // (PN_KP_POS_PER_S2 / PN_KD_VEL_PER_S / GUIDANCE_LAW_DEFAULT) — unreported by
+    // (PN_KP_POS_PER_S2 / PN_KD_VEL_PER_S / FLIGHT_STABILIZATION_LAW_DEFAULT) — unreported by
     // the rocket (#915), so an explicit push overrides the FC and a mismatch re-tunes
-    // guidance. The gains are PROVISIONAL (seeded from the sim's guidance
+    // flight stabilization. The gains are PROVISIONAL (seeded from the sim's flight stabilization
     // scenario, pending the #534 acceptance A/B); keep them in lockstep with
     // config.h and tinkerrocket-sim scenarios.py.
     var pnKpPos: Float = 0.8            // config::PN_KP_POS_PER_S2
     var pnKdVel: Float = 1.5            // config::PN_KD_VEL_PER_S
-    var pnGuidanceLaw: UInt8 = 0        // config::GUIDANCE_LAW_DEFAULT (0 = PN, 1 = station-keep)
-    // Guidance tilt limits (cmd 65 tail, offsets 45/49): the off-vertical
-    // angle above which the FC latches guidance off for the rest of the
+    var pnFlightStabilizationLaw: UInt8 = 0        // config::FLIGHT_STABILIZATION_LAW_DEFAULT (0 = PN, 1 = station-keep)
+    // Flight stabilization tilt limits (cmd 65 tail, offsets 45/49): the off-vertical
+    // angle above which the FC latches flight stabilization off for the rest of the
     // flight, before and after burnout.  Defaults MUST equal config.h.  The
     // FC accepts (0, 60] deg; reported back in config_tilt by firmware that
     // has them.
-    var pnTiltLimitBoostDeg: Float = 15.0   // config::GUIDANCE_TILT_LIMIT_BOOST_DEG
-    var pnTiltLimitCoastDeg: Float = 20.0   // config::GUIDANCE_TILT_LIMIT_COAST_DEG
+    var pnTiltLimitBoostDeg: Float = 15.0   // config::FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG
+    var pnTiltLimitCoastDeg: Float = 20.0   // config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG
     var cameraType: UInt8 = 2          // 0=None, 1=GoPro, 2=RunCam
     /// IMU mounting orientation: 0xFF = auto (pad-gravity detect), 0..23 =
     /// manual board→rocket code. Manual fixes the roll clocking the control
@@ -159,7 +159,7 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     // Pad gravity resolves the NOSE AXIS only: rotation ABOUT the nose is
     // unobservable from a vector parallel to it, so auto leaves the roll
     // clocking to whatever the snap picks. A manual code 0...23 fixes both,
-    // and RocketComputerTypes.h requires one "when roll control / guidance
+    // and RocketComputerTypes.h requires one "when roll control / flight stabilization
     // must know which way the control surfaces point". servoControlEnabled
     // defaults to true, so a rocket flown on defaults IS roll-controlled.
     var imuOrientSetting: UInt8 = 0xFF   // IMU_ORIENT_AUTO (pad auto-detect)
@@ -399,19 +399,55 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     // MARK: Summary helpers
 
     /// Human label for the active control mode, shown in the dashboard header
-    /// and the settings summary.  Guidance is the *top-level* mode (it
+    /// and the settings summary.  Flight stabilization is the *top-level* mode (it
     /// rate-nulls roll and ignores the roll profile, so the Null Roll /
     /// Track Profile sub-mode is moot); otherwise it's Roll Control, whose
     /// sub-mode is angle-track vs null-rate.  Mirrors `controlModeBinding` /
     /// the Control Mode picker in SettingsView so summaries can't drift from it.
     var controlModeLabel: String {
-        if guidanceEnabled { return "Guidance" }
+        if flightStabilizationEnabled { return "Flight Stabilization" }
         return useAngleControl ? "Track Profile" : "Null Roll"
     }
 
     /// A profile with all firmware factory defaults and the given name.
     static func makeDefault(name: String) -> RocketProfile {
         RocketProfile(name: name)
+    }
+
+    // MARK: Stored key names
+    //
+    // The key each field is saved under. They are listed out because two
+    // fields keep the spelling they were first saved with ("guidanceEnabled",
+    // "pnGuidanceLaw"): a build from either side of the rename to flight
+    // stabilization then reads the other's profiles. Under a new key an older
+    // build would find nothing and fall back to the default, which is flight
+    // stabilization off and the PN law.
+    //
+    // Every stored property needs a case here, or it is never saved
+    // (RocketProfileStoreTests compares the two lists).
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case id, name, notes, createdAt, updatedAt, lastUsedUnitID, rocketId, pendingGroups
+        case boardReadAt, servoControlEnabled, gainScheduleEnabled, useAngleControl, rollDelayMs
+        case rollMinSpeedMps, rateCapDps, kpAngle
+        case flightStabilizationEnabled = "guidanceEnabled"
+        case pnNavGain, pnMaxAccel, pnAccelToFin, pnMaxFinDeg, pnMinSpeed, pnCoastDelayMs
+        case pnTargetAltM, pnTargetMode, pnTargetE, pnTargetN, pnKpPos, pnKdVel
+        case pnFlightStabilizationLaw = "pnGuidanceLaw"
+        case pnTiltLimitBoostDeg, pnTiltLimitCoastDeg, cameraType, imuOrientSetting, imuRateHz
+        case gnssLogSetting, antennaOffsetKnown, antennaXMm, antennaYMm, antennaZMm, servoBias1
+        case servoBias2, servoBias3, servoBias4, servoHz, servoMinUs, servoMaxUs, finTravelDeg
+        case finRingMode, finServoAtSlot, finReverse, finRollReverse, pidKp, pidKi, pidKd
+        case pidMinCmd, pidMaxCmd, integralSepThreshold, rollWaypoints, pyro1Enabled, pyro1TriggerMode
+        case pyro1TriggerValue, pyro2Enabled, pyro2TriggerMode, pyro2TriggerValue, pyro3Enabled
+        case pyro3TriggerMode, pyro3TriggerValue, pyro4Enabled, pyro4TriggerMode, pyro4TriggerValue
+        case pyro1MaxTiltDeg, pyro2MaxTiltDeg, pyro3MaxTiltDeg, pyro4MaxTiltDeg, pyro1MaxTiltEverDeg
+        case pyro2MaxTiltEverDeg, pyro3MaxTiltEverDeg, pyro4MaxTiltEverDeg, pyro1AscentMinHeightM
+        case pyro2AscentMinHeightM, pyro3AscentMinHeightM, pyro4AscentMinHeightM, pyro1AscentMinClimbMps
+        case pyro2AscentMinClimbMps, pyro3AscentMinClimbMps, pyro4AscentMinClimbMps, pyro1UntilOn
+        case pyro2UntilOn, pyro3UntilOn, pyro4UntilOn, pyro1UntilTiltDeg, pyro2UntilTiltDeg
+        case pyro3UntilTiltDeg, pyro4UntilTiltDeg, pyro1UntilMaxDelayS, pyro2UntilMaxDelayS
+        case pyro3UntilMaxDelayS, pyro4UntilMaxDelayS, drogueRateFps, mainRateFps, mainDeployAltAglFt
+        case magCal, sensorCal
     }
 }
 
@@ -487,7 +523,7 @@ extension RocketProfile {
         rollMinSpeedMps = try c.decodeIfPresent(Float.self, forKey: .rollMinSpeedMps) ?? defaults.rollMinSpeedMps
         rateCapDps = try c.decodeIfPresent(Float.self, forKey: .rateCapDps) ?? defaults.rateCapDps
         kpAngle = try c.decodeIfPresent(Float.self, forKey: .kpAngle) ?? defaults.kpAngle
-        guidanceEnabled = try c.decodeIfPresent(Bool.self, forKey: .guidanceEnabled) ?? defaults.guidanceEnabled
+        flightStabilizationEnabled = try c.decodeIfPresent(Bool.self, forKey: .flightStabilizationEnabled) ?? defaults.flightStabilizationEnabled
         pnNavGain = try c.decodeIfPresent(Float.self, forKey: .pnNavGain) ?? defaults.pnNavGain
         pnMaxAccel = try c.decodeIfPresent(Float.self, forKey: .pnMaxAccel) ?? defaults.pnMaxAccel
         pnAccelToFin = try c.decodeIfPresent(Float.self, forKey: .pnAccelToFin) ?? defaults.pnAccelToFin
@@ -500,7 +536,7 @@ extension RocketProfile {
         pnTargetN = try c.decodeIfPresent(Float.self, forKey: .pnTargetN) ?? defaults.pnTargetN
         pnKpPos = try c.decodeIfPresent(Float.self, forKey: .pnKpPos) ?? defaults.pnKpPos
         pnKdVel = try c.decodeIfPresent(Float.self, forKey: .pnKdVel) ?? defaults.pnKdVel
-        pnGuidanceLaw = try c.decodeIfPresent(UInt8.self, forKey: .pnGuidanceLaw) ?? defaults.pnGuidanceLaw
+        pnFlightStabilizationLaw = try c.decodeIfPresent(UInt8.self, forKey: .pnFlightStabilizationLaw) ?? defaults.pnFlightStabilizationLaw
         pnTiltLimitBoostDeg = try c.decodeIfPresent(Float.self, forKey: .pnTiltLimitBoostDeg) ?? defaults.pnTiltLimitBoostDeg
         pnTiltLimitCoastDeg = try c.decodeIfPresent(Float.self, forKey: .pnTiltLimitCoastDeg) ?? defaults.pnTiltLimitCoastDeg
         cameraType = try c.decodeIfPresent(UInt8.self, forKey: .cameraType) ?? defaults.cameraType

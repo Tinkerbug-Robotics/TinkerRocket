@@ -9,7 +9,7 @@ managed_components/
 # components/arduino/  -- tracked as submodule
 
 # Private submodule (separate repo)
-components/TR_GuidancePN/
+components/TR_FlightStabilization/
 
 # OS files
 .DS_Store

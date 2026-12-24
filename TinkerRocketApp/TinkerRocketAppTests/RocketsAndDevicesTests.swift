@@ -239,11 +239,11 @@ final class RocketsAndDevicesTests: XCTestCase {
         let labels = [ActiveRocketSyncer.groupServoTrim, ActiveRocketSyncer.groupServoTiming,
                       ActiveRocketSyncer.groupPidGains, ActiveRocketSyncer.groupServoControl,
                       ActiveRocketSyncer.groupGainSchedule, ActiveRocketSyncer.groupRollControl,
-                      ActiveRocketSyncer.groupGuidanceEnable, ActiveRocketSyncer.groupCamera,
+                      ActiveRocketSyncer.groupFlightStabilizationEnable, ActiveRocketSyncer.groupCamera,
                       ActiveRocketSyncer.groupImuOrientation, ActiveRocketSyncer.groupImuRate,
                       ActiveRocketSyncer.groupGnssLog, ActiveRocketSyncer.groupAntennaOffset,
                       ActiveRocketSyncer.groupServoTrim24, ActiveRocketSyncer.groupFinTravel,
-                      ActiveRocketSyncer.groupFinLayout, ActiveRocketSyncer.groupGuidanceParams,
+                      ActiveRocketSyncer.groupFinLayout, ActiveRocketSyncer.groupFlightStabilizationParams,
                       ActiveRocketSyncer.groupRollProfile, "Pyro 1", "Pyro 4"]
         for l in labels {
             XCTAssertNotNil(ActiveRocketSyncer.configGroup(forAdoptLabel: l), l)
@@ -252,7 +252,7 @@ final class RocketsAndDevicesTests: XCTestCase {
 
     // MARK: - Connecting
 
-    /// The configuration commands, one or two per group (guidance is 32 + 65).
+    /// The configuration commands, one or two per group (flight stabilization is 32 + 65).
     /// Calibration reads on connect use other commands and are not counted.
     private static let configCommands: Set<UInt8> = [12, 13, 14, 22, 31, 26, 32, 65, 66,
                                                      33, 64, 67, 79, 81, 34]

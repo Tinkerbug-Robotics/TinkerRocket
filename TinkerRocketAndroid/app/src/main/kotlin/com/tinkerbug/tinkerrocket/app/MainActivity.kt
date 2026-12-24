@@ -415,7 +415,7 @@ class MainActivity : ComponentActivity() {
                                         fleet = fleet,
                                     )
                                     // The Settings tab opens the Reverse Drift Cast in
-                                    // place, from the Guidance section's row.
+                                    // place, from the Flight stabilization section's row.
                                     else -> DashboardSettingsTab(container) { openReverseDriftCast ->
                                       // A LoRa region override also goes to every
                                       // other connected board.
@@ -502,7 +502,7 @@ class MainActivity : ComponentActivity() {
                                 // Where a rocket lands from the forecast
                                 // winds — runs with no device, like the iOS
                                 // front-page entry.  The Reverse Drift Cast
-                                // moved to a board's Guidance settings
+                                // moved to a board's Flight stabilization settings
                                 // (docs/plans/rockets-and-devices.md).
                                 DriftPredictionScreen(
                                     container = container,

@@ -77,8 +77,10 @@ extension RocketProfile {
 }
 
 /// One configuration command's worth of a board's settings: the unit an edit
-/// made offline is queued and sent in. Raw names are Android's ConfigGroup,
-/// so a queue written on one platform reads on the other.
+/// made offline is queued and sent in. Raw names are the names Android's
+/// ConfigGroup stores, so a queue written on one platform reads on the other.
+/// Flight stabilization keeps "GUIDANCE", the name its queues were first
+/// stored under, so a build from either side of the rename reads them.
 enum ConfigGroup: String, CaseIterable, Codable {
     case servo = "SERVO"                    // cmd 12
     case pid = "PID"                        // cmd 13
@@ -86,7 +88,7 @@ enum ConfigGroup: String, CaseIterable, Codable {
     case gainSchedule = "GAIN_SCHEDULE"     // cmd 22
     case rollControl = "ROLL_CONTROL"       // cmd 31
     case rollProfile = "ROLL_PROFILE"       // cmd 26
-    case guidance = "GUIDANCE"              // cmds 32 + 65
+    case flightStabilization = "GUIDANCE"   // cmds 32 + 65
     case finLayout = "FIN_LAYOUT"           // cmd 66
     case camera = "CAMERA"                  // cmd 33
     case imuOrient = "IMU_ORIENT"           // cmd 64
@@ -104,7 +106,7 @@ enum ConfigGroup: String, CaseIterable, Codable {
         case .gainSchedule: return "Gain schedule"
         case .rollControl: return "Roll control"
         case .rollProfile: return "Roll profile"
-        case .guidance: return "Guidance"
+        case .flightStabilization: return "Flight stabilization"
         case .finLayout: return "Fin layout"
         case .camera: return "Camera"
         case .imuOrient: return "IMU mounting"
@@ -149,8 +151,8 @@ enum ConfigGroup: String, CaseIterable, Codable {
             dst.rollMinSpeedMps = src.rollMinSpeedMps
         case .rollProfile:
             dst.rollWaypoints = src.rollWaypoints
-        case .guidance:
-            dst.guidanceEnabled = src.guidanceEnabled
+        case .flightStabilization:
+            dst.flightStabilizationEnabled = src.flightStabilizationEnabled
             dst.pnNavGain = src.pnNavGain
             dst.pnMaxAccel = src.pnMaxAccel
             dst.pnAccelToFin = src.pnAccelToFin
@@ -163,7 +165,7 @@ enum ConfigGroup: String, CaseIterable, Codable {
             dst.pnTargetN = src.pnTargetN
             dst.pnKpPos = src.pnKpPos
             dst.pnKdVel = src.pnKdVel
-            dst.pnGuidanceLaw = src.pnGuidanceLaw
+            dst.pnFlightStabilizationLaw = src.pnFlightStabilizationLaw
             dst.pnTiltLimitBoostDeg = src.pnTiltLimitBoostDeg
             dst.pnTiltLimitCoastDeg = src.pnTiltLimitCoastDeg
         case .finLayout:

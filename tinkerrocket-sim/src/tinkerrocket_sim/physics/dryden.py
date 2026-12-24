@@ -2,7 +2,7 @@
 
 Generates a time-varying wind vector whose power spectral density matches the
 Dryden form of MIL-F-8785B / MIL-HDBK-1797, so the sim can exercise the
-guidance loop and the EKF against continuous buffeting rather than only the
+flight stabilization loop and the EKF against continuous buffeting rather than only the
 steady wind and the impulsive `roll_kick_dps` perturbation.
 
 WHAT THIS IS AND IS NOT A TEST OF

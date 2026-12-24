@@ -436,7 +436,7 @@ nonisolated class SensorConverter {
             pyro3_fired: false,
             pyro4_fired: false,
             reboot_recovery: false,
-            guidance_enabled: false,
+            flight_stabilization_enabled: false,
             deployed_flag: false,
             ekf_ticks: nil,
             shock_gate_trips: nil
@@ -489,18 +489,18 @@ nonisolated class SensorConverter {
         let launch_flag = (raw.flags & NSF_LAUNCH) != 0
         let burnout_flag = (raw.flags & NSF_BURNOUT) != 0
 
-        // Apogee detector outputs + master vote + relocated reboot/guidance bits.
+        // Apogee detector outputs + master vote + relocated reboot/flight stabilization bits.
         let NSF2_GPS_APOGEE: UInt8       = (1 << 0)
         let NSF2_PITCH_APOGEE: UInt8     = (1 << 1)
         let NSF2_MASTER_APOGEE: UInt8    = (1 << 2)
         let NSF2_REBOOT_RECOVERY: UInt8  = (1 << 3)
-        let NSF2_GUIDANCE_ENABLED: UInt8 = (1 << 4)
+        let NSF2_FLIGHT_STABILIZATION_ENABLED: UInt8 = (1 << 4)
         let NSF2_DEPLOYED: UInt8         = (1 << 7)
         let gps_apogee_flag   = (raw.apogee_flags & NSF2_GPS_APOGEE) != 0
         let pitch_apogee_flag = (raw.apogee_flags & NSF2_PITCH_APOGEE) != 0
         let apogee_flag       = (raw.apogee_flags & NSF2_MASTER_APOGEE) != 0
         let reboot_recovery   = (raw.apogee_flags & NSF2_REBOOT_RECOVERY) != 0
-        let guidance_enabled  = (raw.apogee_flags & NSF2_GUIDANCE_ENABLED) != 0
+        let flight_stabilization_enabled  = (raw.apogee_flags & NSF2_FLIGHT_STABILIZATION_ENABLED) != 0
         let deployed_flag     = (raw.apogee_flags & NSF2_DEPLOYED) != 0
 
         let rocket_state = RocketState(rawValue: raw.rocket_state) ?? .initialization
@@ -550,7 +550,7 @@ nonisolated class SensorConverter {
             pyro3_fired:      (raw.pyro_status & PSF_CH3_FIRED) != 0,
             pyro4_fired:      (raw.pyro_status & PSF_CH4_FIRED) != 0,
             reboot_recovery:  reboot_recovery,
-            guidance_enabled: guidance_enabled,
+            flight_stabilization_enabled: flight_stabilization_enabled,
             deployed_flag:    deployed_flag,
             ekf_ticks:        raw.ekf_ticks,   // #529
             shock_gate_trips: raw.shock_gate_trips   // #1190

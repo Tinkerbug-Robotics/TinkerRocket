@@ -433,7 +433,7 @@ def test_android_never_stores_a_nan_entry_nor_sends_a_refused_config():
     # The offline queue sent at connect holds a refused pyro config back, keeps it owed, and says so.
     queue = syncer[syncer.index("var heldPyroChannel: Int? = null"):]
     assert queue.index("heldPyroChannel = PyroTriggerRule.firstRefused(pyroChannels(sendFrom))") < \
-        queue.index("st.update(profile.id) { it.copy(pendingGroups = listOf(ConfigGroup.PYRO.name)) }") < \
+        queue.index("st.update(profile.id) { it.copy(pendingGroups = listOf(ConfigGroup.PYRO.storedName)) }") < \
         queue.index("heldPyroChannel?.let { _syncState.value = SyncState.Failed(PyroTriggerRule.notSentText(it)) }")
     settings = code(read(KT_SETTINGS))
     # The label is the rule's: "Min time" while delay until is on (owner 2026-12-06).

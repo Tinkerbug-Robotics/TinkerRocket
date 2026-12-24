@@ -15,7 +15,7 @@ on:
 # The `secrets` context isn't available in step-level `if:`, so surface the
 # private-submodule token as a boolean here for the force-checkout step below.
 env:
-  HAS_GUIDANCE_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN != '' }}
+  HAS_FLIGHT_STABILIZATION_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN != '' }}
 
 jobs:
   build:
@@ -222,16 +222,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # TR_GuidancePN is a private submodule marked `update = none` in
+      # TR_FlightStabilization is a private submodule marked `update = none` in
       # .gitmodules so recursive clones (Xcode Cloud, casual
       # `--recurse-submodules`) skip the private repo instead of failing on it
       # (#255). On trusted branches the TR_GUIDANCEPN_TOKEN secret is present
-      # and we DO want real guidance coverage, so force the checkout here,
+      # and we DO want real flight stabilization coverage, so force the checkout here,
       # overriding the `none` update mode. Forks / PRs without the token skip
       # this step and flight_computer's CMakeLists picks up the
-      # TR_GuidancePN_Stub component instead (no-op API).
-      - name: Check out private TR_GuidancePN (trusted branches only)
-        if: ${{ env.HAS_GUIDANCE_TOKEN == 'true' }}
+      # TR_FlightStabilization_Stub component instead (no-op API).
+      - name: Check out private TR_FlightStabilization (trusted branches only)
+        if: ${{ env.HAS_FLIGHT_STABILIZATION_TOKEN == 'true' }}
         env:
           TR_GUIDANCEPN_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN }}
         run: |
@@ -241,8 +241,8 @@ jobs:
           # owner ("detected dubious ownership" otherwise).
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global url."https://x-access-token:${TR_GUIDANCEPN_TOKEN}@github.com/".insteadOf "https://github.com/"
-          git -c submodule."tinkerrocket-idf/components/TR_GuidancePN".update=checkout \
-            submodule update --init --recursive tinkerrocket-idf/components/TR_GuidancePN
+          git -c submodule."tinkerrocket-idf/components/TR_FlightStabilization".update=checkout \
+            submodule update --init --recursive tinkerrocket-idf/components/TR_FlightStabilization
 
       - name: Build ${{ matrix.line }} ${{ matrix.project }} ${{ matrix.board }}
         working-directory: tinkerrocket-idf/projects/${{ matrix.path || matrix.project }}

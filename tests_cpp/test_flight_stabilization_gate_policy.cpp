@@ -1,6 +1,6 @@
-// Coast-guidance gate, launch origin and heading trust (guidance_gate_policy.h).
+// Coast-flight-stabilization gate, launch origin and heading trust (flight_stabilization_gate_policy.h).
 //
-// GTV Blue and GTV White, 2026-11-01: the guidance origin was the power-up
+// GTV Blue and GTV White, 2026-11-01: the flight stabilization origin was the power-up
 // datum 43 m from the rail, Blue's heading was ~90 deg off on an amber
 // magnetometer, and White's tilt latch tripped on the first control tick with
 // nothing in the log to say so.  These pin each of those.
@@ -9,9 +9,9 @@
 
 #include <cmath>
 
-#include "guidance_gate_policy.h"
+#include "flight_stabilization_gate_policy.h"
 
-using namespace GuidanceGatePolicy;
+using namespace FlightStabilizationGatePolicy;
 
 namespace {
 
@@ -33,12 +33,12 @@ constexpr double DEG = 3.14159265358979323846 / 180.0;
 
 }  // namespace
 
-TEST(GuidanceGate, AllClearSteers)
+TEST(FlightStabilizationGate, AllClearSteers)
 {
     EXPECT_EQ(inhibitFlags(clear()), 0u);
 }
 
-TEST(GuidanceGate, EachReasonHasItsOwnBit)
+TEST(FlightStabilizationGate, EachReasonHasItsOwnBit)
 {
     Inputs in = clear(); in.tilt_latched = true;
     EXPECT_EQ(inhibitFlags(in), GF_TILT);
@@ -56,7 +56,7 @@ TEST(GuidanceGate, EachReasonHasItsOwnBit)
     EXPECT_EQ(inhibitFlags(in), GF_NO_HEADING);
 }
 
-TEST(GuidanceGate, WhiteFirstControlTick)
+TEST(FlightStabilizationGate, WhiteFirstControlTick)
 {
     // T+0.600 s: tilt 35.7 deg had latched the 15 deg boost limit, 38.5 m/s.
     Inputs in = clear();
@@ -65,19 +65,19 @@ TEST(GuidanceGate, WhiteFirstControlTick)
     EXPECT_EQ(inhibitFlags(in), GF_TILT);
 }
 
-TEST(GuidanceGate, NanSpeedIsSlow)
+TEST(FlightStabilizationGate, NanSpeedIsSlow)
 {
     Inputs in = clear(); in.speed_mps = NAN;
     EXPECT_EQ(inhibitFlags(in) & GF_SLOW, GF_SLOW);
 }
 
-TEST(GuidanceGate, ReasonBitsLeaveTheLegacyBitsAlone)
+TEST(FlightStabilizationGate, ReasonBitsLeaveTheLegacyBitsAlone)
 {
     EXPECT_EQ(GF_REASONS & (GF_ACTIVE | GF_BURNOUT), 0u);
     EXPECT_EQ(GF_REASONS | GF_ACTIVE | GF_BURNOUT, 0xFFu);
 }
 
-TEST(GuidanceOrigin, PowerUpAwayFromTheRail)
+TEST(FlightStabilizationOrigin, PowerUpAwayFromTheRail)
 {
     // Datum at the prep table; the rail 42.4 m south and 6.7 m east of it,
     // as GTV White's filter read on the rail.
@@ -89,19 +89,19 @@ TEST(GuidanceOrigin, PowerUpAwayFromTheRail)
     ASSERT_TRUE(o.valid);
     EXPECT_NEAR(o.e_m, 6.7f, 1e-3f);
     EXPECT_NEAR(o.n_m, -42.4f, 1e-3f);
-    // On the rail, guidance's position is (0,0) -- not the 43 m it was handed.
+    // On the rail, flight stabilization's position is (0,0) -- not the 43 m it was handed.
     EXPECT_NEAR(6.7f - o.e_m, 0.0f, 1e-3f);
     EXPECT_NEAR(-42.4f - o.n_m, 0.0f, 1e-3f);
 }
 
-TEST(GuidanceOrigin, NoDatumOrNoFilterIsNoOrigin)
+TEST(FlightStabilizationOrigin, NoDatumOrNoFilterIsNoOrigin)
 {
     EXPECT_FALSE(launchOrigin(0.7, -1.3, 0.7, -1.3, 0.0, false, true).valid);
     EXPECT_FALSE(launchOrigin(0.7, -1.3, 0.7, -1.3, 0.0, true, false).valid);
     EXPECT_FALSE(launchOrigin(NAN, -1.3, 0.7, -1.3, 0.0, true, true).valid);
 }
 
-TEST(GuidanceHeading, OnlyAHealthyMagnetometerIsTrusted)
+TEST(FlightStabilizationHeading, OnlyAHealthyMagnetometerIsTrusted)
 {
     constexpr uint8_t NA = 0, OK = 1, DEGRADED = 2, BAD = 3;   // SensorHealthState
     EXPECT_TRUE(launchHeadingTrusted(OK, OK));

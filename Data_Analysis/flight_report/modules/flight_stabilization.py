@@ -1,15 +1,15 @@
-"""Guidance — when coast guidance steered, what it asked for, and why it stopped.
+"""Flight stabilization — when coast flight stabilization steered, what it asked for, and why it stopped.
 
-Only on a flight that flew with guidance enabled (the log's own settings frame,
-or the sidecar's copy of it, says so) or that carries guidance frames. Any other
+Only on a flight that flew with flight stabilization enabled (the log's own settings frame,
+or the sidecar's copy of it, says so) or that carries flight stabilization frames. Any other
 flight gets no section at all: the result comes back empty and the report omits
 it, as Radio Link does on a flight with no ground station.
 
-The flight computer logs GuidanceTelemData (0xCA) two ways. While guidance
+The flight computer logs FlightStabilizationTelemData (0xCA) two ways. While flight stabilization
 steers, a frame every control tick with the acceleration command and the pitch
-and yaw fin commands it became. While guidance is enabled in flight but not
+and yaw fin commands it became. While flight stabilization is enabled in flight but not
 steering, a status frame at ~10 Hz whose flags say why not
-(guidance_gate_policy.h). So the steering window and the reason it ended are
+(flight_stabilization_gate_policy.h). So the steering window and the reason it ended are
 read from the log rather than inferred from speed and timing, which is how the
 offline version of this module labelled a tilt-latch cutoff at 34 m/s as "CPA /
 other".
@@ -19,7 +19,7 @@ number here is the one the latch compared against its limit. Stability measures
 from the pad attitude instead, and the two differ by the rail angle.
 
 Position is from the pad: the filter's position at launch is subtracted, as
-guidance does (its origin is the launch point), because the logged position is
+flight stabilization does (its origin is the launch point), because the logged position is
 relative to a datum that can be tens of metres away at the prep table.
 
 Limits the log does not record — the fin limit, the tilt limits, the speed
@@ -52,7 +52,7 @@ from ..units import q
 # mixer clamps each fin to this, so a command past it is a fin at its stop.
 DEFAULT_FIN_LIMIT_DEG = 15.0
 
-# Why guidance was not steering, from the status frames' flags, in the order a
+# Why flight stabilization was not steering, from the status frames' flags, in the order a
 # flyer should read them when a frame carries several: a latch that holds for
 # the whole flight explains more than a momentary speed dip does.
 _REASONS = (
@@ -60,10 +60,10 @@ _REASONS = (
     ("no_heading", "heading or board frame not trusted at launch"),
     ("no_origin", "no launch origin"),
     ("ekf_not_ok", "navigation filter not healthy"),
-    ("too_slow", "below the guidance speed floor"),
+    ("too_slow", "below the flight stabilization speed floor"),
     ("fins_held", "fins held neutral (roll delay, speed gate, or ejection)"),
 )
-# Before guidance first engages the fins can only be held for the roll delay or
+# Before flight stabilization first engages the fins can only be held for the roll delay or
 # the speed gate; ejection is not yet a possibility, so the row does not say it.
 _BEFORE_ENGAGE = {"fins_held": "fins held neutral (roll delay or speed gate)"}
 # A status frame with no reason set: proportional navigation passed its closest
@@ -71,7 +71,7 @@ _BEFORE_ENGAGE = {"fins_held": "fins held neutral (roll delay or speed gate)"}
 _PAST_CPA = "past closest approach to the aim point"
 
 # Steering frames arrive every control tick (~250 Hz). A gap longer than this
-# is guidance dropping out and coming back, not a late frame.
+# is flight stabilization dropping out and coming back, not a late frame.
 _SEGMENT_GAP_S = 0.1
 
 # Commanded vs achieved acceleration. Fitted over coast only: under thrust a
@@ -90,19 +90,31 @@ _FIT_MIN_R = 0.3
 
 # Worth a warning: the fins at their stops for this share of the steering (when
 # it steered long enough for the share to mean something), or the rocket
-# already this far over before guidance had a chance to act.
+# already this far over before flight stabilization had a chance to act.
 _SAT_WARN_FRAC = 0.25
 _SAT_WARN_MIN_S = 0.5
 _TILT_BEFORE_WARN_DEG = 10.0
 
 
+def sidecar_enabled(roll_control: dict[str, Any]) -> Optional[bool]:
+    """The sidecar's flight stabilization flag; None when it holds none.
+
+    The apps write it as "flight_stabilization_enabled". A sidecar from before
+    the system was renamed from guidance holds it as "guidance_enabled".
+    """
+    for key in ("flight_stabilization_enabled", "guidance_enabled"):
+        if key in roll_control:
+            return roll_control[key]
+    return None
+
+
 def _enabled(flight: Flight) -> Optional[bool]:
-    """Whether the flight flew with guidance enabled; None when nothing says."""
+    """Whether the flight flew with flight stabilization enabled; None when nothing says."""
     settings, _ = flight_settings.from_flight(flight)
     if settings is not None:
-        return bool(settings.get("guidance_enabled"))
+        return bool(settings.get("flight_stabilization_enabled"))
     rc = ((flight.sidecar or {}).get("settings") or {}).get("roll_control") or {}
-    flag = rc.get("guidance_enabled")
+    flag = sidecar_enabled(rc)
     return None if flag is None else bool(flag)
 
 
@@ -110,7 +122,7 @@ def tilt_from_vertical(ns: list[dict[str, Any]]) -> np.ndarray:
     """Nose angle from vertical, degrees, as the firmware's tilt latch computes it.
 
     cos(tilt) is the nose's up component: the attitude frame is NED, so it is
-    minus the third row of the body-X column (main.cpp, the guidance tilt gate).
+    minus the third row of the body-X column (main.cpp, the flight stabilization tilt gate).
     """
     q0, q1, q2, q3 = (get_array(ns, k) for k in ("q0", "q1", "q2", "q3"))
     nose_up = np.clip(-2.0 * (q1 * q3 - q0 * q2), -1.0, 1.0)
@@ -207,28 +219,28 @@ def _when(flight: Flight, t: float, launch: float) -> str:
 
 
 def analyze(flight: Flight) -> AnalysisResult:
-    result = AnalysisResult(name="guidance", title="Guidance")
-    frames = flight.records.get("Guidance") or []
+    result = AnalysisResult(name="flight_stabilization", title="Flight Stabilization")
+    frames = flight.records.get("FlightStabilization") or []
     enabled = _enabled(flight)
     if not frames and not enabled:
-        return result   # not a guidance flight: no section
+        return result   # not a flight stabilization flight: no section
 
     t0 = flight.t0_us
     ns = flight.records.get("NonSensor") or []
     if not frames:
         result.warnings.append(
-            "Guidance was enabled, but the log holds no guidance frames: it never "
+            "Flight stabilization was enabled, but the log holds no flight stabilization frames: it never "
             "steered, and nothing in the log says why. Firmware that streams the "
-            "guidance status frames records the reason.")
+            "flight stabilization status frames records the reason.")
         return result
     if t0 is None or not ns or "q0" not in ns[0]:
-        result.warnings.append("No attitude or position records to align guidance with.")
+        result.warnings.append("No attitude or position records to align flight stabilization with.")
         return result
 
     ev = markers(flight)
     launch = ev["launch"]
     if launch is None:
-        result.warnings.append("No launch in the log, so nothing to measure guidance from.")
+        result.warnings.append("No launch in the log, so nothing to measure flight stabilization from.")
         return result
 
     # ── Series ──
@@ -256,7 +268,7 @@ def analyze(flight: Flight) -> AnalysisResult:
 
     settings, _ = flight_settings.from_flight(flight)
     settings = settings or {}
-    station_keep = bool(settings.get("guidance_station_keep"))
+    station_keep = bool(settings.get("flight_stabilization_station_keep"))
     tgt_src = settings.get("guid_tgt_src")
     aim = (0.0, 0.0)
     if tgt_src not in (None, 0):
@@ -266,7 +278,7 @@ def analyze(flight: Flight) -> AnalysisResult:
     elif aim == (0.0, 0.0):
         mode = "Proportional navigation, aim point over the pad"
     else:
-        src = flight_settings.GUIDANCE_TARGET_SOURCES.get(tgt_src, f"source {tgt_src}")
+        src = flight_settings.FLIGHT_STABILIZATION_TARGET_SOURCES.get(tgt_src, f"source {tgt_src}")
         mode = (f"Proportional navigation, aim point {aim[0]:+.0f} m E, {aim[1]:+.0f} m N "
                 f"of the pad ({src.replace('_', ' ')})")
 
@@ -288,7 +300,7 @@ def analyze(flight: Flight) -> AnalysisResult:
                 if r not in seen:
                     seen.append(r)
         result.warnings.append(
-            "Guidance was enabled but never steered. Reasons the flight computer gave: "
+            "Flight stabilization was enabled but never steered. Reasons the flight computer gave: "
             + (", ".join(seen) if seen else "none flagged") + ".")
         boost_end = ev["burnout"] if ev["burnout"] is not None else launch + 1.0
         boost = (t_ns >= launch) & (t_ns <= boost_end)
@@ -363,7 +375,7 @@ def analyze(flight: Flight) -> AnalysisResult:
         fins.append((f"Past the fin limit ({DEFAULT_FIN_LIMIT_DEG:.0f}° default)",
                      f"{100 * sat_frac:.0f}% of steering"))
     else:
-        fins.append(("Pitch and yaw commands", "not logged (15-byte guidance frames)"))
+        fins.append(("Pitch and yaw commands", "not logged (15-byte flight stabilization frames)"))
     fins.append(("Peak acceleration command", q(float(a_mag.max()), "m/s²", 1)))
     fins.append(("Mean acceleration command", q(float(a_mag.mean()), "m/s²", 1)))
 
@@ -413,31 +425,31 @@ def analyze(flight: Flight) -> AnalysisResult:
     # ── Warnings ──
     if tilt_pre is not None and tilt_pre > _TILT_BEFORE_WARN_DEG:
         result.warnings.append(
-            f"The rocket had tilted {tilt_pre:.0f}° from vertical before guidance engaged "
+            f"The rocket had tilted {tilt_pre:.0f}° from vertical before flight stabilization engaged "
             f"at T+{t_on - launch:.2f} s. Until then the fins are held neutral, so nothing "
             "corrects the turn off the rail.")
     if after is not None and after.get("tilt_latched"):
         result.warnings.append(
-            f"Guidance stopped at T+{t_off - launch:.2f} s when the tilt reached about "
+            f"Flight stabilization stopped at T+{t_off - launch:.2f} s when the tilt reached about "
             f"{tilt_off:.0f}° and the tilt limit latched it off for the rest of the flight.")
     if sat_frac is not None and sat_frac >= _SAT_WARN_FRAC and steered_s >= _SAT_WARN_MIN_S:
         result.warnings.append(
             f"The pitch or yaw command was past the {DEFAULT_FIN_LIMIT_DEG:.0f}° fin limit for "
             f"{100 * sat_frac:.0f}% of the steering, so the fins were at their stops and "
-            "guidance got less than it asked for.")
+            "flight stabilization got less than it asked for.")
     if (stop_reason == _PAST_CPA and ev["apogee"] is not None and t_off < ev["apogee"] - 1.0):
         result.warnings.append(
             f"Proportional navigation passed its closest approach at T+{t_off - launch:.2f} s, "
             f"{ev['apogee'] - t_off:.1f} s before apogee. An aim point below apogee ends "
-            "guidance early, and the command grows sharply as the range closes.")
+            "flight stabilization early, and the command grows sharply as the range closes.")
     rc_cmd = get_array(ns, "roll_cmd")
     if during.any() and np.all(rc_cmd[during] == 0):
         result.warnings.append(
             "The roll command reads 0 for the whole steering window. That is the log, not "
-            "the fins: firmware before #1948 did not record the roll command guidance flies, "
+            "the fins: firmware before #1948 did not record the roll command flight stabilization flies, "
             "so the Roll section's command trace is blank here.")
 
-    result.note = ("From the guidance frames the flight computer logs while guidance is enabled "
+    result.note = ("From the flight stabilization frames the flight computer logs while flight stabilization is enabled "
                    "in flight. The shaded band on each chart is the steering window.")
 
     # ── Charts ──
@@ -451,7 +463,7 @@ def analyze(flight: Flight) -> AnalysisResult:
 
     if has_fin:
         spec = chart(
-            "chart-guid-fins", "Guidance fin commands (before the mixer)",
+            "chart-guid-fins", "Flight stabilization fin commands (before the mixer)",
             [trace(tg - launch, pitch, "Pitch", COLORS[3]),
              trace(tg - launch, yaw, "Yaw", COLORS[0])],
             x_title="Time since launch (s)", y_title="Fin command", y_unit="°",

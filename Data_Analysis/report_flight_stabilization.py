@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Guidance-flight report from a TinkerRocket .bin flight log.
+"""Flight-stabilization-flight report from a TinkerRocket .bin flight log.
 
-Decodes GUIDANCE_TELEM_MSG (0xCA) + NonSensor frames and produces a
-guidance-focused report: control output (pitch/yaw fin commands, roll command)
-and PN guidance parameters (LOS angle, closing velocity, lateral offset, accel
+Decodes FLIGHT_STABILIZATION_TELEM_MSG (0xCA) + NonSensor frames and produces a
+flight-stabilization-focused report: control output (pitch/yaw fin commands, roll command)
+and flight stabilization parameters (LOS angle, closing velocity, lateral offset, accel
 commands), aligned to flight time (T=0 at launch). Loads the matching .json
 sidecar for apogee/burnout/config context when present.
 
 Usage:
-    python3 report_guidance_flight.py <flight.bin> [--out report.png]
+    python3 report_flight_stabilization.py <flight.bin> [--out report.png]
 """
 import argparse
 import json
@@ -28,11 +28,11 @@ def _arr(records, key):
 def load_flight(bin_path):
     recs, stats, _ = P.parse_binary_file(bin_path)
     ns = recs["NonSensor"]
-    # Steering frames vs the ~10 Hz status frames sent while guidance is
+    # Steering frames vs the ~10 Hz status frames sent while flight stabilization is
     # enabled in flight but not steering (their flags say why).
-    recs["GuidanceStatus"] = [r for r in recs["Guidance"] if not r["active"]]
-    recs["Guidance"] = [r for r in recs["Guidance"] if r["active"]]
-    g = recs["Guidance"]
+    recs["FlightStabilizationStatus"] = [r for r in recs["FlightStabilization"] if not r["active"]]
+    recs["FlightStabilization"] = [r for r in recs["FlightStabilization"] if r["active"]]
+    g = recs["FlightStabilization"]
     if not ns:
         raise SystemExit("No NonSensor frames — cannot establish launch time.")
 
@@ -49,9 +49,9 @@ def load_flight(bin_path):
 
 
 def summarize(recs, stats, t_launch, meta):
-    ns, g = recs["NonSensor"], recs["Guidance"]
+    ns, g = recs["NonSensor"], recs["FlightStabilization"]
     print("=" * 64)
-    print("GUIDANCE FLIGHT REPORT")
+    print("FLIGHT STABILIZATION REPORT")
     print("=" * 64)
     print(f"Frames: {stats['good_crc']} good CRC, {stats['bad_crc']} bad")
     if meta:
@@ -59,17 +59,17 @@ def summarize(recs, stats, t_launch, meta):
         rc = settings.get("roll_control", {})
         print(f"FW: {settings.get('fw_git_sha','?')}"
               f"{' (dirty)' if settings.get('fw_dirty') else ''} | "
-              f"guidance_enabled={rc.get('guidance_enabled')} | "
+              f"flight_stabilization_enabled={rc.get('flight_stabilization_enabled')} | "
               f"activation delay_ms={rc.get('delay_ms')}")
         print(f"Apogee: {meta.get('max_altitude_m',0):.1f} m @ T+"
               f"{meta.get('apogee_time_s',0):.2f} s | "
               f"max speed {meta.get('max_speed_mps',0):.1f} m/s | "
               f"burnout T+{meta.get('burnout_time_s',0):.2f} s")
 
-    st = recs.get("GuidanceStatus") or []
+    st = recs.get("FlightStabilizationStatus") or []
     if st:
         ts = _arr(st, "time_us") / 1e6 - t_launch
-        print(f"\nGuidance enabled, NOT steering: {len(st)} status frames, "
+        print(f"\nFlightStabilization enabled, NOT steering: {len(st)} status frames, "
               f"T+{ts.min():.2f} .. T+{ts.max():.2f} s")
         for reason in P.GUID_FLAG_REASONS:
             on = np.array([r[reason] for r in st])
@@ -77,13 +77,13 @@ def summarize(recs, stats, t_launch, meta):
                 print(f"  {reason:13s} T+{ts[on].min():6.2f} .. T+{ts[on].max():6.2f} s "
                       f"({100.0 * on.mean():.0f}% of status frames)")
     if not g:
-        print("\nNO steering guidance frames in this log"
-              + (" (guidance was enabled; see the reasons above)." if st else "."))
+        print("\nNO steering flight stabilization frames in this log"
+              + (" (flight stabilization was enabled; see the reasons above)." if st else "."))
         return
     tg = _arr(g, "time_us") / 1e6 - t_launch
     dt = np.diff(tg)
     rate_hz = (1.0 / np.median(dt)) if len(dt) and np.median(dt) > 0 else float("nan")
-    print(f"\nGuidance active: T+{tg.min():.2f} .. T+{tg.max():.2f} s "
+    print(f"\nFlightStabilization active: T+{tg.min():.2f} .. T+{tg.max():.2f} s "
           f"({tg.max()-tg.min():.2f} s, {len(g)} frames @ ~{rate_hz:.0f} Hz)")
     if meta:
         d = meta.get("settings", {}).get("roll_control", {}).get("delay_ms")
@@ -110,7 +110,7 @@ def make_report(recs, t_launch, meta, out_path):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    ns, g = recs["NonSensor"], recs["Guidance"]
+    ns, g = recs["NonSensor"], recs["FlightStabilization"]
     t_ns = _arr(ns, "time_us") / 1e6 - t_launch
     alt = _arr(ns, "u_pos")
     spd = np.sqrt(_arr(ns, "e_vel")**2 + _arr(ns, "n_vel")**2 + _arr(ns, "u_vel")**2)
@@ -127,7 +127,7 @@ def make_report(recs, t_launch, meta, out_path):
     def shade(ax):
         if has_g:
             ax.axvspan(g0, g1, color="tab:green", alpha=0.10,
-                       label="guidance active")
+                       label="flight stabilization active")
         if t_burn:
             ax.axvline(t_burn, color="gray", ls=":", lw=1)
         if t_apo:
@@ -138,7 +138,7 @@ def make_report(recs, t_launch, meta, out_path):
     m = (t_ns >= -0.5) & (t_ns <= x_hi)
 
     fig, axes = plt.subplots(3, 2, figsize=(15, 12))
-    title = "Guidance Flight Report"
+    title = "Flight Stabilization Report"
     if meta:
         title += (f"  —  apogee {meta.get('max_altitude_m',0):.0f} m, "
                   f"act.delay {meta.get('settings',{}).get('roll_control',{}).get('delay_ms','?')} ms")
@@ -167,7 +167,7 @@ def make_report(recs, t_launch, meta, out_path):
     ax.set_title("Control output — fin commands (pre-mix)")
     ax.legend(loc="upper left", fontsize=8); ax.grid(True, alpha=0.3)
 
-    # (1,0) Guidance geometry: LOS angle + lateral offset
+    # (1,0) Flight stabilization geometry: LOS angle + lateral offset
     ax = axes[1, 0]; shade(ax)
     if has_g:
         ax.plot(tg, _arr(g, "los_angle"), "o-", ms=3, color="tab:blue",
@@ -177,7 +177,7 @@ def make_report(recs, t_launch, meta, out_path):
                  label="lateral offset (m)")
         axb.set_ylabel("Lateral offset (m)", color="tab:purple")
     ax.set_ylabel("LOS angle (deg)", color="tab:blue"); ax.set_xlabel("T+ (s)")
-    ax.set_title("Guidance geometry"); ax.grid(True, alpha=0.3)
+    ax.set_title("Flight stabilization geometry"); ax.grid(True, alpha=0.3)
 
     # (1,1) Closing velocity + PN accel command magnitude (with saturation ref)
     ax = axes[1, 1]; shade(ax)
@@ -201,7 +201,7 @@ def make_report(recs, t_launch, meta, out_path):
     ax.set_title("Attitude (NonSensor quaternion → Euler)")
     ax.legend(loc="upper left", fontsize=8); ax.grid(True, alpha=0.3)
 
-    # (2,1) Fin commands zoomed to the guidance window
+    # (2,1) Fin commands zoomed to the flight stabilization window
     ax = axes[2, 1]
     if has_g:
         if t_burn:
@@ -212,7 +212,7 @@ def make_report(recs, t_launch, meta, out_path):
                 label="yaw fin cmd")
         ax.set_xlim(g0 - 0.1, g1 + 0.1)
     ax.set_ylabel("Commanded deflection (deg)"); ax.set_xlabel("T+ (s)")
-    ax.set_title("Fin commands — guidance window (zoom)")
+    ax.set_title("Fin commands — flight stabilization window (zoom)")
     ax.legend(loc="upper left", fontsize=8); ax.grid(True, alpha=0.3)
 
     fig.tight_layout(rect=[0, 0, 1, 0.97])
@@ -221,11 +221,11 @@ def make_report(recs, t_launch, meta, out_path):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Guidance flight report from a .bin log")
+    ap = argparse.ArgumentParser(description="Flight stabilization report from a .bin log")
     ap.add_argument("bin", help="path to flight .bin")
     ap.add_argument("--out", default=None, help="output PNG path")
     args = ap.parse_args()
-    out = args.out or (os.path.splitext(args.bin)[0] + "_guidance_report.png")
+    out = args.out or (os.path.splitext(args.bin)[0] + "_flight_stabilization_report.png")
 
     recs, stats, t_launch, meta = load_flight(args.bin)
     summarize(recs, stats, t_launch, meta)

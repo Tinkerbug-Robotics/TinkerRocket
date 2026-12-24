@@ -3,14 +3,14 @@
 #include <cmath>
 #include <stdint.h>
 
-// Whether coast guidance may steer this tick, why not, and where it measures
+// Whether coast flight stabilization may steer this tick, why not, and where it measures
 // "the pad" from.
 //
 // GTV Blue and GTV White, 2026-11-01 (fw 41b2ab92), the first two flights to
 // arm station-keeping, showed three things the old one-line predicate in the
 // flight loop could not:
 //
-//   1. THE ORIGIN WAS NOT THE PAD.  Guidance was handed imu_pos, which is
+//   1. THE ORIGIN WAS NOT THE PAD.  Flight stabilization was handed imu_pos, which is
 //      relative to the ENU reference datum -- the average of the first two
 //      minutes of GNSS fixes after power-up, then frozen.  Both boards were
 //      powered at the prep table, so on the rail imu_pos read (6.7, -42.4) and
@@ -25,26 +25,26 @@
 //      the whole pad wait) and its filter heading was ~90 deg off in coast.
 //      Every lateral command is rotated into the body by that heading, so a
 //      90 deg error turns the position loop's restoring push sideways and
-//      anything past 90 deg makes it push outward.  Guidance now needs a
+//      anything past 90 deg makes it push outward.  Flight stabilization now needs a
 //      healthy magnetometer at launch (GF_NO_HEADING).
 //
-//   3. NOTHING SAID WHY IT DID NOT STEER.  White flew with guidance enabled;
+//   3. NOTHING SAID WHY IT DID NOT STEER.  White flew with flight stabilization enabled;
 //      it had weathercocked to 35.7 deg by the first control tick (T+0.6 s)
-//      and the boost tilt latch (15 deg) held guidance off for the flight.
+//      and the boost tilt latch (15 deg) held flight stabilization off for the flight.
 //      The log showed only "enabled, not active".  The reasons are now bits
-//      in GuidanceTelemData::guid_flags, streamed while enabled.
+//      in FlightStabilizationTelemData::guid_flags, streamed while enabled.
 //
 // Pure, so it is host-testable in the style of roll_control_mode_policy.h.
-namespace GuidanceGatePolicy {
+namespace FlightStabilizationGatePolicy {
 
-// GuidanceTelemData::guid_flags.  Bits 0-1 keep their meaning; 2-7 were
+// FlightStabilizationTelemData::guid_flags.  Bits 0-1 keep their meaning; 2-7 were
 // always written 0, so a decoder that reads only 0-1 reads the new frames as
 // before.  A frame with no bit set but GF_ACTIVE clear is the legacy PN law
 // past its closest point of approach (the only remaining reason, PN-only).
 constexpr uint8_t GF_ACTIVE     = 1u << 0;  // steering this tick
 constexpr uint8_t GF_BURNOUT    = 1u << 1;  // burnout detected
 constexpr uint8_t GF_TILT       = 1u << 2;  // tilt-limit latch tripped (for the flight)
-constexpr uint8_t GF_SLOW       = 1u << 3;  // speed at or below the guidance floor
+constexpr uint8_t GF_SLOW       = 1u << 3;  // speed at or below the flight stabilization floor
 constexpr uint8_t GF_EKF        = 1u << 4;  // filter never initialised, or not healthy
 constexpr uint8_t GF_NO_ORIGIN  = 1u << 5;  // no position frame: no datum, or no launch origin
 constexpr uint8_t GF_NO_HEADING = 1u << 6;  // heading, or the frame (#1785), not trusted at launch (for the flight)
@@ -63,16 +63,16 @@ struct Inputs
     bool  origin_valid;     // launch origin captured this flight
     bool  heading_trusted;  // decided once, at launch
     // #1785: the board-to-rocket frame, decided once at launch
-    // (orient_auto_policy.h guidanceTrustsFrame): not AUTO's exact rotation.
+    // (orient_auto_policy.h flightStabilizationTrustsFrame): not AUTO's exact rotation.
     // Its reason is GF_NO_HEADING's bit (guid_flags has none spare): the
-    // attitude guidance rotates its commands by is not the airframe's.
+    // attitude flight stabilization rotates its commands by is not the airframe's.
     bool  frame_trusted = true;
     bool  tilt_latched;
     float speed_mps;
     float min_speed_mps;
 };
 
-// Every reason guidance may not steer, in GF_* bits (0 = clear).  GF_HELD is
+// Every reason flight stabilization may not steer, in GF_* bits (0 = clear).  GF_HELD is
 // the caller's: the fins-held branch never reaches this.
 inline uint8_t inhibitFlags(const Inputs& in)
 {
@@ -86,7 +86,7 @@ inline uint8_t inhibitFlags(const Inputs& in)
 }
 
 // The launch point in the datum's local ENU (m), from the filter's position at
-// launch -- the same small-angle conversion that makes imu_pos, so guidance's
+// launch -- the same small-angle conversion that makes imu_pos, so flight stabilization's
 // pad-relative position is exactly imu_pos minus this.
 struct Origin
 {
@@ -111,10 +111,10 @@ inline Origin launchOrigin(double lat_rad, double lon_rad,
 // Heading trust at launch: the magnetometer's own health verdict (the pad
 // card's amber).  SH_OK only -- DEGRADED is a stale or ill-fitting hard iron
 // (#1304's model check) and N/A is no magnetometer at all; neither gives the
-// filter a heading guidance may rotate commands by.
+// filter a heading flight stabilization may rotate commands by.
 inline bool launchHeadingTrusted(uint8_t mag_health_state, uint8_t sh_ok)
 {
     return mag_health_state == sh_ok;
 }
 
-}  // namespace GuidanceGatePolicy
+}  // namespace FlightStabilizationGatePolicy

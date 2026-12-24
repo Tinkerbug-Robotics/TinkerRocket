@@ -114,7 +114,7 @@ private struct SettingsContent: View {
     @State private var sPnTiltBoost = ""
     @State private var sPnTiltCoast = ""
 
-    /// Guidance's Reverse Drift Cast sheet (docs/plans/rockets-and-devices.md).
+    /// Flight stabilization's Reverse Drift Cast sheet (docs/plans/rockets-and-devices.md).
     @State private var showReverseDriftCast = false
 
     // Roll waypoints edited as strings; committed to the profile on change.
@@ -182,7 +182,7 @@ private struct SettingsContent: View {
     @State private var servoApplied = false
     @State private var pidApplied = false
     @State private var rollControlApplied = false
-    @State private var guidanceApplied = false
+    @State private var flightStabilizationApplied = false
     @State private var finApplied = false
     @State private var pyroApplied = false
 
@@ -342,7 +342,7 @@ private struct SettingsContent: View {
         .font(.subheadline)
     }
 
-    private enum EditGroup { case servo, pid, rollControl, guidance, rollWaypoints, pyro, recovery, antennaOffset }
+    private enum EditGroup { case servo, pid, rollControl, flightStabilization, rollWaypoints, pyro, recovery, antennaOffset }
 
     private func group(of field: EditField?) -> EditGroup? {
         switch field {
@@ -350,7 +350,7 @@ private struct SettingsContent: View {
         case .pidKp, .pidKi, .pidKd, .pidMin, .pidMax: return .pid
         case .rollDelay, .rollMinSpeed, .rateCap, .kpAngle, .integralSep: return .rollControl
         case .guidTargetAlt, .guidNavGain, .guidMaxAccel, .guidAccelToFin, .guidMaxFin, .guidMinSpeed,
-             .guidKpPos, .guidKdVel, .guidTiltBoost, .guidTiltCoast: return .guidance
+             .guidKpPos, .guidKdVel, .guidTiltBoost, .guidTiltCoast: return .flightStabilization
         case .wpTime, .wpAngle: return .rollWaypoints
         case .pyroValue, .pyroTilt, .pyroTiltEver, .pyroMinHeight, .pyroMinClimb,
              .pyroUntilTilt, .pyroUntilMax: return .pyro
@@ -365,7 +365,7 @@ private struct SettingsContent: View {
         case .servo: applyServoConfig()
         case .pid: applyPIDConfig()
         case .rollControl: applyRollControlConfig()
-        case .guidance: applyGuidanceConfig()
+        case .flightStabilization: applyFlightStabilizationConfig()
         case .rollWaypoints: applyRollProfile()
         case .pyro: applyPyroConfig()
         case .recovery: applyRecoveryConfig()
@@ -778,8 +778,8 @@ private struct SettingsContent: View {
             pidGainsSection
             servoSection
             controlModeSection
-            if profile.guidanceEnabled {
-                guidanceSection
+            if profile.flightStabilizationEnabled {
+                flightStabilizationSection
             } else {
                 rollControlSection
             }
@@ -801,7 +801,7 @@ private struct SettingsContent: View {
             })
             Text(profile.servoControlEnabled
                 ? "The flight computer drives the fin servos and uses the settings below."
-                : "The fins never move: no roll control, guidance or bench jog. The settings below are kept but do nothing.")
+                : "The fins never move: no roll control, flight stabilization or bench jog. The settings below are kept but do nothing.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -1760,15 +1760,15 @@ private struct SettingsContent: View {
         Section(header: Text("Control Mode")) {
             Picker("Mode", selection: controlModeBinding) {
                 Text("Roll Control").tag(0)
-                Text("Guidance").tag(1)
+                Text("Flight Stabilization").tag(1)
             }
             .pickerStyle(.segmented)
-            Text(profile.guidanceEnabled
-                ? "Guidance steers pitch and yaw. Roll is held at zero spin; the roll profile is ignored."
-                : "The fins hold zero roll or track a roll profile. No guidance.")
+            Text(profile.flightStabilizationEnabled
+                ? "Flight stabilization steers pitch and yaw. Roll is held at zero spin; the roll profile is ignored."
+                : "The fins hold zero roll or track a roll profile. No flight stabilization.")
                 .font(.caption).foregroundColor(.secondary)
             // The picker is the profile; this is what the flight computer holds.
-            GuidanceStateLine(check: GuidanceStateCheck.evaluate(
+            FlightStabilizationStateLine(check: FlightStabilizationStateCheck.evaluate(
                 profile: profile, config: device.rocketConfig,
                 isConnected: device.isConnected,
                 isBaseStation: device.isBaseStation))
@@ -1889,26 +1889,26 @@ private struct SettingsContent: View {
     // The section body is split into three @ViewBuilder pieces purely to stay
     // under SwiftUI's 10-subview ViewBuilder limit now that the law picker and
     // the per-law field set live here.
-    private var guidanceSection: some View {
+    private var flightStabilizationSection: some View {
         // Activation Delay and Activation Speed below are Roll Control
         // settings (they go out with the roll config), so either apply marks
         // this header — Roll Control's own header is hidden in this mode.
-        Section(header: configHeader("Guidance", applied: guidanceApplied || rollControlApplied)) {
-            guidanceIntroCopy
-            guidanceLawFields
-            guidanceSharedFields
-            guidanceTiltFields
+        Section(header: configHeader("Flight Stabilization", applied: flightStabilizationApplied || rollControlApplied)) {
+            flightStabilizationIntroCopy
+            flightStabilizationLawFields
+            flightStabilizationSharedFields
+            flightStabilizationTiltFields
         }
     }
 
-    @ViewBuilder private var guidanceIntroCopy: some View {
+    @ViewBuilder private var flightStabilizationIntroCopy: some View {
         Group {
-            Text("In Guidance mode, roll is held at zero spin.")
+            Text("In Flight Stabilization mode, roll is held at zero spin.")
                 .font(.caption).foregroundColor(.secondary)
             Text("Starts once the Activation Delay and Activation Speed are both met, not at burnout.")
                 .font(.caption).foregroundColor(.secondary)
 
-            Picker("Guidance Law", selection: guidanceLawBinding) {
+            Picker("Flight Stabilization Law", selection: flightStabilizationLawBinding) {
                 Text("Proportional Nav").tag(UInt8(0))
                 Text("Station-Keep").tag(UInt8(1))
             }
@@ -1928,8 +1928,8 @@ private struct SettingsContent: View {
 
     /// Per-law tuning. The other law's values stay in the profile and keep
     /// going out on the wire, so switching laws never zeroes its tune.
-    @ViewBuilder private var guidanceLawFields: some View {
-        if profile.pnGuidanceLaw == 0 {
+    @ViewBuilder private var flightStabilizationLawFields: some View {
+        if profile.pnFlightStabilizationLaw == 0 {
             HStack {
                 Text("Target Altitude")
                 Spacer()
@@ -1938,7 +1938,7 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .guidTargetAlt)
                 Text("m").foregroundColor(.secondary)
             }
-            Text("Aim-point height above the pad. Set it near or just above expected apogee; much higher weakens guidance.")
+            Text("Aim-point height above the pad. Set it near or just above expected apogee; much higher weakens flight stabilization.")
                 .font(.caption).foregroundColor(.secondary)
 
             HStack {
@@ -1971,7 +1971,7 @@ private struct SettingsContent: View {
     }
 
     /// Shared by both laws.
-    @ViewBuilder private var guidanceSharedFields: some View {
+    @ViewBuilder private var flightStabilizationSharedFields: some View {
         Group {
             HStack {
                 Text("Max Accel")
@@ -2016,7 +2016,7 @@ private struct SettingsContent: View {
                 .font(.caption).foregroundColor(.secondary)
             // The same control-authority gate as Roll Control's field (one
             // setting, sent with the roll config): until the EKF speed first
-            // reaches it every fin stays neutral, guidance included.
+            // reaches it every fin stays neutral, flight stabilization included.
             HStack {
                 Text("Activation Speed")
                 Spacer()
@@ -2027,7 +2027,7 @@ private struct SettingsContent: View {
             }
             Text("Airspeed needed before any fin moves, shared with Roll Control. Once reached, it stays open for the flight. 0 turns it off.")
                 .font(.caption).foregroundColor(.secondary)
-            Text(profile.pnGuidanceLaw == 0
+            Text(profile.pnFlightStabilizationLaw == 0
                  ? "Nav gain sets how hard it steers (3\u{2013}5). Below Min Speed, steering stops but roll is still held."
                  : "Below Min Speed, steering stops but roll is still held.")
                 .font(.caption).foregroundColor(.secondary)
@@ -2035,7 +2035,7 @@ private struct SettingsContent: View {
     }
 
     /// The tilt-limit safety latch, shared by both laws.
-    @ViewBuilder private var guidanceTiltFields: some View {
+    @ViewBuilder private var flightStabilizationTiltFields: some View {
         Group {
             HStack {
                 Text("Tilt limit, boost")
@@ -2053,7 +2053,7 @@ private struct SettingsContent: View {
                     .focused($focusedField, equals: .guidTiltCoast)
                 Text("deg").foregroundColor(.secondary)
             }
-            Text("Guidance shuts off for the rest of the flight if the rocket tilts past this from vertical. Boost is before burnout, coast after. 1\u{2013}60\u{00B0}.")
+            Text("Flight stabilization shuts off for the rest of the flight if the rocket tilts past this from vertical. Boost is before burnout, coast after. 1\u{2013}60\u{00B0}.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -2169,37 +2169,37 @@ private struct SettingsContent: View {
             })
     }
 
-    /// Top-level control mode: 0 = Roll Control, 1 = Guidance.  Derived from
-    /// guidanceEnabled.  Guidance forces useAngleControl=false so roll is rate-nulled
+    /// Top-level control mode: 0 = Roll Control, 1 = Flight Stabilization.  Derived from
+    /// flightStabilizationEnabled.  Flight stabilization forces useAngleControl=false so roll is rate-nulled
     /// in every phase (the profile is never followed); switching back to Roll Control
     /// restores the prior roll sub-mode (Null Roll / Track Profile).
     private var controlModeBinding: Binding<Int> {
         Binding(
-            get: { profile.guidanceEnabled ? 1 : 0 },
+            get: { profile.flightStabilizationEnabled ? 1 : 0 },
             set: { newValue in
                 if newValue == 1 {
                     savedRollUsesAngle = profile.useAngleControl
-                    updateProfile { $0.guidanceEnabled = true; $0.useAngleControl = false }
+                    updateProfile { $0.flightStabilizationEnabled = true; $0.useAngleControl = false }
                 } else {
                     updateProfile {
-                        $0.guidanceEnabled = false
+                        $0.flightStabilizationEnabled = false
                         if let prev = savedRollUsesAngle { $0.useAngleControl = prev }
                     }
                 }
-                applyGuidanceConfig()
+                applyFlightStabilizationConfig()
                 applyRollControlConfig()
             })
     }
 
-    /// Guidance law: 0 = proportional navigation, 1 = station-keep.  Applies on
+    /// Flight stabilization law: 0 = proportional navigation, 1 = station-keep.  Applies on
     /// change (#144) — no Apply button.  Both laws' parameters ride in every
     /// frame, so flipping the picker never drops the other law's tune.
-    private var guidanceLawBinding: Binding<UInt8> {
+    private var flightStabilizationLawBinding: Binding<UInt8> {
         Binding(
-            get: { profile.pnGuidanceLaw },
+            get: { profile.pnFlightStabilizationLaw },
             set: { newValue in
-                updateProfile { $0.pnGuidanceLaw = newValue }
-                applyGuidanceConfig()
+                updateProfile { $0.pnFlightStabilizationLaw = newValue }
+                applyFlightStabilizationConfig()
             })
     }
 
@@ -2603,13 +2603,13 @@ private struct SettingsContent: View {
         showApplied($finApplied)
     }
 
-    private func applyGuidanceConfig() {
+    private func applyFlightStabilizationConfig() {
         let navGain    = max(0, parseFloat(sPnNavGain,    fallback: profile.pnNavGain))
         let maxAccel   = max(0, parseFloat(sPnMaxAccel,   fallback: profile.pnMaxAccel))
         let accelToFin = max(0, parseFloat(sPnAccelToFin, fallback: profile.pnAccelToFin))
         let maxFin     = max(0, parseFloat(sPnMaxFin,     fallback: profile.pnMaxFinDeg))
         let minSpeed   = max(0, parseFloat(sPnMinSpeed,   fallback: profile.pnMinSpeed))
-        let coastDelay = profile.pnCoastDelayMs  // inert in FW; guidance activation = rollDelayMs (Activation Delay)
+        let coastDelay = profile.pnCoastDelayMs  // inert in FW; flight stabilization activation = rollDelayMs (Activation Delay)
         let targetAlt  = max(0, parseFloat(sPnTargetAlt,  fallback: profile.pnTargetAltM))
         // Station-keep gains (#534).  Same floor-of-0 idiom as the rest — note
         // Float("nan") survives it; the FC's (0, 10] gates are the real guard and
@@ -2628,17 +2628,17 @@ private struct SettingsContent: View {
             $0.pnTiltLimitBoostDeg = tiltBoost; $0.pnTiltLimitCoastDeg = tiltCoast
         }
         if device.isConnected {
-            device.sendGuidanceConfig(enabled: profile.guidanceEnabled,
+            device.sendFlightStabilizationConfig(enabled: profile.flightStabilizationEnabled,
                                       navGain: navGain, maxAccel: maxAccel, accelToFin: accelToFin,
                                       maxFinDeg: maxFin, minSpeed: minSpeed, coastDelayMs: coastDelay,
                                       targetMode: profile.pnTargetMode,
                                       targetE: profile.pnTargetE, targetN: profile.pnTargetN,
                                       targetAlt: targetAlt,
                                       kpPos: kpPos, kdVel: kdVel,
-                                      guidanceLaw: profile.pnGuidanceLaw,
+                                      flightStabilizationLaw: profile.pnFlightStabilizationLaw,
                                       tiltLimitBoostDeg: tiltBoost, tiltLimitCoastDeg: tiltCoast)
         }
-        showApplied($guidanceApplied)
+        showApplied($flightStabilizationApplied)
     }
 
     private func applyRollProfile() {
@@ -3169,11 +3169,11 @@ enum MountingCopy {
     static func caption(manual: Bool, finControl: Bool) -> String {
         switch (manual, finControl) {
         case (true, true):
-            return "Set the board axis that points to the nose and the fin clocking. Required for roll control or guidance."
+            return "Set the board axis that points to the nose and the fin clocking. Required for roll control or flight stabilization."
         case (true, false):
             return "Set the board axis that points to the nose."
         case (false, true):
-            return "Finds the nose axis from gravity on the pad. It can\u{2019}t find fin clocking, so don\u{2019}t use it for roll control or guidance."
+            return "Finds the nose axis from gravity on the pad. It can\u{2019}t find fin clocking, so don\u{2019}t use it for roll control or flight stabilization."
         case (false, false):
             return "Finds the nose axis from gravity on the pad."
         }

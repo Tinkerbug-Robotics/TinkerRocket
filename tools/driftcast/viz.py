@@ -2,7 +2,7 @@
 Visualization for drift cast results.
 
 - Wind profile plots (altitude vs speed/direction)
-- Guidance map (matplotlib) showing pad, target, guidance point, descent track
+- Flight stabilization map (matplotlib) showing pad, target, flight stabilization point, descent track
 - Interactive HTML map (folium)
 """
 
@@ -54,14 +54,14 @@ def plot_wind_profile(wind_profile: WindProfile, save_path: str | None = None) -
     plt.close()
 
 
-def plot_guidance(
+def plot_flight_stabilization(
     launch_pt: tuple[float, float],
     landing_pt: tuple[float, float],
-    guidance_pt: tuple[float, float],
+    flight_stabilization_pt: tuple[float, float],
     descent_track: list[TrackPoint],
     save_path: str | None = None,
 ) -> None:
-    """Plot guidance map showing pad, target, guidance point, and descent track."""
+    """Plot flight stabilization map showing pad, target, flight stabilization point, and descent track."""
     fig, ax = plt.subplots(figsize=(10, 8))
 
     # Descent track
@@ -82,16 +82,16 @@ def plot_guidance(
             label="Launch Pad", zorder=5)
     ax.plot(landing_pt[1], landing_pt[0], "*", color="green", ms=16,
             label="Landing Target", zorder=5)
-    ax.plot(guidance_pt[1], guidance_pt[0], "D", color="blue", ms=12,
-            label="Guidance Point (apogee)", zorder=5)
+    ax.plot(flight_stabilization_pt[1], flight_stabilization_pt[0], "D", color="blue", ms=12,
+            label="Flight Stabilization Point (apogee)", zorder=5)
 
     # Connecting lines
-    ax.plot([launch_pt[1], guidance_pt[1]], [launch_pt[0], guidance_pt[0]],
+    ax.plot([launch_pt[1], flight_stabilization_pt[1]], [launch_pt[0], flight_stabilization_pt[0]],
             "--", color="blue", alpha=0.4, lw=1, label="Boost trajectory (horiz)")
 
     ax.set_xlabel("Longitude (°)")
     ax.set_ylabel("Latitude (°)")
-    ax.set_title("Reverse Drift Cast — Guidance Map")
+    ax.set_title("Reverse Drift Cast — Flight Stabilization Map")
     ax.legend(loc="best")
     ax.grid(True, alpha=0.3)
     ax.set_aspect("equal")
@@ -109,16 +109,16 @@ def plot_guidance(
     fig.tight_layout()
 
     if save_path is None:
-        save_path = "guidance_map.png"
+        save_path = "flight_stabilization_map.png"
     plt.savefig(save_path, dpi=150, bbox_inches="tight")
-    print(f"  Guidance map saved: {save_path}")
+    print(f"  Flight stabilization map saved: {save_path}")
     plt.close()
 
 
 def generate_html_map(
     launch_pt: tuple[float, float],
     landing_pt: tuple[float, float],
-    guidance_pt: tuple[float, float],
+    flight_stabilization_pt: tuple[float, float],
     descent_track: list[TrackPoint],
     output_path: str = "driftcast_map.html",
 ) -> None:
@@ -130,8 +130,8 @@ def generate_html_map(
         return
 
     # Center map on the midpoint
-    center_lat = (launch_pt[0] + landing_pt[0] + guidance_pt[0]) / 3
-    center_lon = (launch_pt[1] + landing_pt[1] + guidance_pt[1]) / 3
+    center_lat = (launch_pt[0] + landing_pt[0] + flight_stabilization_pt[0]) / 3
+    center_lon = (launch_pt[1] + landing_pt[1] + flight_stabilization_pt[1]) / 3
 
     m = folium.Map(location=[center_lat, center_lon], zoom_start=14,
                    tiles="OpenStreetMap")
@@ -150,10 +150,10 @@ def generate_html_map(
         icon=folium.Icon(color="green", icon="bullseye", prefix="fa"),
     ).add_to(m)
 
-    # Guidance point
+    # Flight stabilization point
     folium.Marker(
-        [guidance_pt[0], guidance_pt[1]],
-        popup=f"Guidance Point (apogee)",
+        [flight_stabilization_pt[0], flight_stabilization_pt[1]],
+        popup=f"Flight Stabilization Point (apogee)",
         icon=folium.Icon(color="blue", icon="crosshairs", prefix="fa"),
     ).add_to(m)
 
@@ -168,9 +168,9 @@ def generate_html_map(
             popup="Descent track",
         ).add_to(m)
 
-    # Boost line (pad → guidance)
+    # Boost line (pad → flight stabilization)
     folium.PolyLine(
-        [[launch_pt[0], launch_pt[1]], [guidance_pt[0], guidance_pt[1]]],
+        [[launch_pt[0], launch_pt[1]], [flight_stabilization_pt[0], flight_stabilization_pt[1]]],
         color="blue",
         weight=2,
         opacity=0.4,

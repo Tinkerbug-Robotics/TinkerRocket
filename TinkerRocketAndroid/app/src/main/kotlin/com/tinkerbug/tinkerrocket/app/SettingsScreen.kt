@@ -141,7 +141,7 @@ fun SettingsScreen(
     onBack: (() -> Unit)? = null,
     /**
      * Opens the Reverse Drift Cast for a rocket (docs/plans/rockets-and-devices.md,
-     * "Drift Prediction"): the Guidance section's row.  Null leaves it out.
+     * "Drift Prediction"): the Flight stabilization section's row.  Null leaves it out.
      */
     onOpenReverseDriftCast: ((java.util.UUID) -> Unit)? = null,
     /**
@@ -216,7 +216,7 @@ private fun SettingsBody(
     // for a Beetle, and none at all in the store edition.
     val features = rememberFeatures(session)
     // #1072: the roll sub-mode to restore when the control mode comes back
-    // from Guidance (iOS's savedRollUsesAngle). Null until the operator has
+    // from Flight stabilization (iOS's savedRollUsesAngle). Null until the operator has
     // switched at least once this visit — the profile's own value stands then.
     var savedRollUsesAngle by remember { mutableStateOf<Boolean?>(null) }
 
@@ -757,7 +757,7 @@ private fun SettingsBody(
         }
 
         // Boards with fin servos only (AppFeatures.finControl): servo control
-        // through guidance all reach the fins through the servo driver.
+        // through flight stabilization all reach the fins through the servo driver.
         if (features.finControl) {
             // ── Servo control ────────────────────────────────────────────────
             // The master switch for every control setting below it, so it leads
@@ -781,7 +781,7 @@ private fun SettingsBody(
                     if (servoOn) {
                         "The flight computer drives the fin servos and uses the settings below."
                     } else {
-                        "The fins never move: no roll control, guidance or bench jog. The " +
+                        "The fins never move: no roll control, flight stabilization or bench jog. The " +
                             "settings below are kept but do nothing."
                     },
                 )
@@ -825,28 +825,28 @@ private fun SettingsBody(
                 // ── Roll control (iOS Control-tab "Roll Control" section) ────
                 Section("Roll control") {
                     // #1072: iOS makes this a top-level CONTROL MODE — Roll Control
-                    // or Guidance — because the two are exclusive in the firmware:
-                    // guidance rate-nulls roll in every phase, so a profile with
+                    // or Flight stabilization — because the two are exclusive in the firmware:
+                    // flight stabilization rate-nulls roll in every phase, so a profile with
                     // both on describes a flight the rocket will not fly. Android
                     // had two independent toggles, so the operator could ask for
-                    // both and get neither explanation. Switching to Guidance
+                    // both and get neither explanation. Switching to Flight stabilization
                     // stashes the roll sub-mode and restores it on the way back,
                     // exactly as controlModeBinding does.
                     SegmentedPicker(
-                        listOf("Roll control", "Guidance"),
-                        if (active.guidanceEnabled) 1 else 0,
+                        listOf("Roll control", "Flight stabilization"),
+                        if (active.flightStabilizationEnabled) 1 else 0,
                     ) { i ->
                         if (i == 1) {
                             savedRollUsesAngle = active.useAngleControl
-                            edit(ConfigGroup.GUIDANCE) {
-                                it.copy(guidanceEnabled = true, useAngleControl = false)
+                            edit(ConfigGroup.FLIGHT_STABILIZATION) {
+                                it.copy(flightStabilizationEnabled = true, useAngleControl = false)
                             }
                             edit(ConfigGroup.ROLL_CONTROL) { it }
                         } else {
                             val restore = savedRollUsesAngle
-                            edit(ConfigGroup.GUIDANCE) {
+                            edit(ConfigGroup.FLIGHT_STABILIZATION) {
                                 it.copy(
-                                    guidanceEnabled = false,
+                                    flightStabilizationEnabled = false,
                                     useAngleControl = restore ?: it.useAngleControl,
                                 )
                             }
@@ -854,21 +854,21 @@ private fun SettingsBody(
                         }
                     }
                     Caption(
-                        if (active.guidanceEnabled) {
-                            "Guidance steers pitch and yaw. Roll is held at zero spin; the roll " +
+                        if (active.flightStabilizationEnabled) {
+                            "Flight stabilization steers pitch and yaw. Roll is held at zero spin; the roll " +
                                 "profile is ignored."
                         } else {
-                            "The fins hold zero roll or track a roll profile. No guidance."
+                            "The fins hold zero roll or track a roll profile. No flight stabilization."
                         },
                     )
                     // The picker is the profile; this is what the flight computer holds.
                     if (session != null) {
-                        GuidanceStateLine(rememberGuidanceStateCheck(session, active))
+                        FlightStabilizationStateLine(rememberFlightStabilizationStateCheck(session, active))
                     }
                     ToggleRow(
                         "Angle control",
                         active.useAngleControl,
-                        enabled = !active.guidanceEnabled,
+                        enabled = !active.flightStabilizationEnabled,
                     ) { v ->
                         edit(ConfigGroup.ROLL_CONTROL) { it.copy(useAngleControl = v) }
                     }
@@ -1046,20 +1046,20 @@ private fun SettingsBody(
                     }
                 }
 
-                // ── Guidance ─────────────────────────────────────────────────
+                // ── Flight stabilization ─────────────────────────────────────────────────
                 // #1072: the law selector and its per-law tuning were missing
                 // entirely, so station-keeping was reachable on Android only by
                 // adopting a rocket already configured that way — and once
                 // adopted, its two gains could not be edited. The syncer has
                 // always SENT every field from the profile; only the controls
                 // were absent.
-                Section("Guidance") {
-                    if (active.guidanceEnabled) {
+                Section("Flight stabilization") {
+                    if (active.flightStabilizationEnabled) {
                         SegmentedPicker(
                             listOf("Proportional Nav", "Station-Keep"),
-                            active.pnGuidanceLaw.coerceIn(0, 1),
+                            active.pnFlightStabilizationLaw.coerceIn(0, 1),
                         ) { i ->
-                            edit(ConfigGroup.GUIDANCE) { it.copy(pnGuidanceLaw = i) }
+                            edit(ConfigGroup.FLIGHT_STABILIZATION) { it.copy(pnFlightStabilizationLaw = i) }
                         }
                         Caption(
                             "Station-Keep holds the rocket over the aim point. Proportional Nav " +
@@ -1077,44 +1077,44 @@ private fun SettingsBody(
                         }
                         // Per-law tuning. The other law's values stay in the
                         // profile and keep going out on the wire, so switching
-                        // laws never zeroes its tune (iOS guidanceLawFields).
-                        if (active.pnGuidanceLaw == 0) {
+                        // laws never zeroes its tune (iOS flightStabilizationLawFields).
+                        if (active.pnFlightStabilizationLaw == 0) {
                             FieldRow {
                                 NumField("Target alt m", fmt(active.pnTargetAltM), Modifier.weight(1f)) { s ->
-                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnTargetAltM = v) } }
+                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.FLIGHT_STABILIZATION) { it.copy(pnTargetAltM = v) } }
                                 }
                                 NumField("Nav gain (N)", fmt(active.pnNavGain), Modifier.weight(1f)) { s ->
-                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnNavGain = v) } }
+                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.FLIGHT_STABILIZATION) { it.copy(pnNavGain = v) } }
                                 }
                             }
                             Caption(
                                 "Aim-point height above the pad. Set it near or just above " +
-                                    "expected apogee; much higher weakens guidance.",
+                                    "expected apogee; much higher weakens flight stabilization.",
                             )
                         } else {
                             FieldRow {
                                 NumField("Pos gain (kp) 1/s²", fmt(active.pnKpPos), Modifier.weight(1f)) { s ->
-                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnKpPos = v) } }
+                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.FLIGHT_STABILIZATION) { it.copy(pnKpPos = v) } }
                                 }
                                 NumField("Vel gain (kd) 1/s", fmt(active.pnKdVel), Modifier.weight(1f)) { s ->
-                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnKdVel = v) } }
+                                    s.toFloatOrNull()?.let { v -> edit(ConfigGroup.FLIGHT_STABILIZATION) { it.copy(pnKdVel = v) } }
                                 }
                             }
                         }
                         FieldRow {
                             NumField("Max accel", fmt(active.pnMaxAccel), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnMaxAccel = v) } }
+                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.FLIGHT_STABILIZATION) { it.copy(pnMaxAccel = v) } }
                             }
                             NumField("Max fin °", fmt(active.pnMaxFinDeg), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnMaxFinDeg = v) } }
+                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.FLIGHT_STABILIZATION) { it.copy(pnMaxFinDeg = v) } }
                             }
                         }
                         FieldRow {
                             NumField("Min speed", fmt(active.pnMinSpeed), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnMinSpeed = v) } }
+                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.FLIGHT_STABILIZATION) { it.copy(pnMinSpeed = v) } }
                             }
                             NumField("Accel→fin °", fmt(active.pnAccelToFin), Modifier.weight(1f)) { s ->
-                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.GUIDANCE) { it.copy(pnAccelToFin = v) } }
+                                s.toFloatOrNull()?.let { v -> edit(ConfigGroup.FLIGHT_STABILIZATION) { it.copy(pnAccelToFin = v) } }
                             }
                         }
                         Caption(
@@ -1126,21 +1126,21 @@ private fun SettingsBody(
                         FieldRow {
                             NumField("Tilt limit, boost (°)", fmt(active.pnTiltLimitBoostDeg), Modifier.weight(1f)) { s ->
                                 s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
-                                    edit(ConfigGroup.GUIDANCE) { it.copy(pnTiltLimitBoostDeg = v.coerceIn(1f, 60f)) }
+                                    edit(ConfigGroup.FLIGHT_STABILIZATION) { it.copy(pnTiltLimitBoostDeg = v.coerceIn(1f, 60f)) }
                                 }
                             }
                             NumField("Tilt limit, coast (°)", fmt(active.pnTiltLimitCoastDeg), Modifier.weight(1f)) { s ->
                                 s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
-                                    edit(ConfigGroup.GUIDANCE) { it.copy(pnTiltLimitCoastDeg = v.coerceIn(1f, 60f)) }
+                                    edit(ConfigGroup.FLIGHT_STABILIZATION) { it.copy(pnTiltLimitCoastDeg = v.coerceIn(1f, 60f)) }
                                 }
                             }
                         }
                         Caption(
-                            "Guidance shuts off for the rest of the flight if the rocket tilts " +
+                            "Flight stabilization shuts off for the rest of the flight if the rocket tilts " +
                                 "past this from vertical. Boost is before burnout, coast after. 1–60°.",
                         )
                     } else {
-                        Caption("Set the control mode above to Guidance to use this.")
+                        Caption("Set the control mode above to Flight stabilization to use this.")
                     }
                 }
             }
@@ -2838,10 +2838,10 @@ private fun gnssLogCaption(
  */
 internal fun mountingCaption(manual: Boolean, finControl: Boolean): String = when {
     manual && finControl ->
-        "Set the board axis that points to the nose and the fin clocking. Required for roll control or guidance."
+        "Set the board axis that points to the nose and the fin clocking. Required for roll control or flight stabilization."
     manual -> "Set the board axis that points to the nose."
     finControl ->
-        "Finds the nose axis from gravity on the pad. It can’t find fin clocking, so don’t use it for roll control or guidance."
+        "Finds the nose axis from gravity on the pad. It can’t find fin clocking, so don’t use it for roll control or flight stabilization."
     else -> "Finds the nose axis from gravity on the pad."
 }
 

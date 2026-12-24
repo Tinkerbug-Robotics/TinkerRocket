@@ -276,7 +276,7 @@ void TR_ServoControl::setServoAngles(const float angles[4]) {
         // Clamp the commanded fin angle to the physical fin-calibration range
         // (fin_min_deg_..fin_max_deg_), then map via that calibration (#267) so
         // the fin reaches the commanded *physical* angle.  Clamp to the fin
-        // range — NOT the roll/guidance command authority (min_cmd/max_cmd):
+        // range — NOT the roll/flight stabilization command authority (min_cmd/max_cmd):
         // this path drives both the flight mixer (already pre-clamped to its own
         // authority upstream) and the manual servo test, and the test must be
         // able to sweep to the calibrated endpoints so servo_min_us<->fin_min_deg
@@ -291,7 +291,7 @@ void TR_ServoControl::setServoAngles(const float angles[4]) {
         // cast in usFromFinDeg turns it into INT_MAX: the sum wraps negative
         // and saturateCommand puts every servo on its minimum pulse, a full
         // deflection held for as long as the command stays NaN. In the
-        // guidance mix 0 * NaN is a NaN, so one bad input reaches all four.
+        // flight stabilization mix 0 * NaN is a NaN, so one bad input reaches all four.
         // This catches every source, the roll PID's, the mixer's and any
         // future one; the PID config gate (PidConfigGate.h) keeps the known
         // source out in the first place.

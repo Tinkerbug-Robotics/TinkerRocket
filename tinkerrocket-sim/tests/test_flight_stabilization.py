@@ -1,20 +1,20 @@
 """
-Pybind11 GuidancePN tests.
-Mirrors C++ test_guidance_pn.cpp to ensure sim matches flight code.
+Pybind11 FlightStabilization tests.
+Mirrors C++ test_flight_stabilization.cpp to ensure sim matches flight code.
 
-Skipped entirely when the private TR_GuidancePN submodule is not
-initialized (i.e. the _guidance pybind11 extension wasn't built).
+Skipped entirely when the private TR_FlightStabilization submodule is not
+initialized (i.e. the _flight_stabilization pybind11 extension wasn't built).
 """
 import pytest
 import math
 
-_guidance = pytest.importorskip(
-    "tinkerrocket_sim._guidance",
-    reason="TR_GuidancePN submodule not initialized — _guidance extension "
+_flight_stabilization = pytest.importorskip(
+    "tinkerrocket_sim._flight_stabilization",
+    reason="TR_FlightStabilization submodule not initialized — _flight_stabilization extension "
            "not built. To enable: git submodule update --init "
-           "tinkerrocket-idf/components/TR_GuidancePN",
+           "tinkerrocket-idf/components/TR_FlightStabilization",
 )
-GuidancePN = _guidance.GuidancePN
+FlightStabilization = _flight_stabilization.FlightStabilization
 
 
 TARGET_ALT = 600.0
@@ -23,7 +23,7 @@ DT = 0.002
 
 @pytest.fixture
 def guid():
-    g = GuidancePN()
+    g = FlightStabilization()
     g.configure(3.0, 20.0, TARGET_ALT)
     return g
 

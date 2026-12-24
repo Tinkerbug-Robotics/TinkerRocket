@@ -17,10 +17,10 @@ From `tinkerrocket-idf/projects/<project>`, with ESP-IDF v6.0:
 | V8 | `idf.py -B build_v8_rawnav -DTR_BOARD_V8=1 -DTR_GNSS_MOSAIC=1 build` | `idf.py -B build_v8 -DTR_BOARD_V8=1 build` |
 
 - **Use a fresh build directory.** A build directory keeps every `-D` value and its `sdkconfig`, PSRAM included.
-- **Check out the private `TR_GuidancePN` submodule first.** Until releases start, every flight computer build
-  carries the real guidance (owner, 2026-10-18). Without the submodule the build falls back to
-  `TR_GuidancePN_Stub`. The configure log says which: `TR_GuidancePN submodule found — guidance compiled in`.
-  Guidance runs only where the unit's own guidance setting turns it on, as on every image.
+- **Check out the private `TR_FlightStabilization` submodule first.** Until releases start, every flight computer build
+  carries the real flight stabilization (owner, 2026-10-18). Without the submodule the build falls back to
+  `TR_FlightStabilization_Stub`. The configure log says which: `TR_FlightStabilization submodule found — flight stabilization compiled in`.
+  Flight stabilization runs only where the unit's own flight stabilization setting turns it on, as on every image.
 - **The configure log names the configuration:** `raw-GNSS NAVIGATION filter; GpsInsEKF not instantiated
   (ephemeris store 128)`, after the mosaic-G5 driver and its two overlays.
 - **The version** reads `<sha>-v9+<date>` (or `-v8`). Any bench switch adds `-bench` to it; never fly an image
@@ -289,22 +289,22 @@ This is a statement about behavior, not bytes.
     `applyMosaicFlightSafeguards` turns them on;
   - the epoch work's code (the cheaper build, the shared line of sight, the Dopplers in pairs, the cap governor):
     every receiver profile keeps it off, and only the mosaic-only images call `applyMosaicFlightProfile`.
-- **So the other images grow against main** (both built with the same real guidance and managed components):
+- **So the other images grow against main** (both built with the same real flight stabilization and managed components):
   - the V9 and V8 auto images by 1,968 B (flash code and constants, and 184 B of `.bss`);
   - the Beetle by 23,792 B: 21,872 B of flash code, 1,132 B of IRAM code (1,280 B of internal RAM with its
     alignment) and 208 B of `.bss`, so about 1.5 KB less internal RAM.
-  - The antenna offset adds, against the configuration without it (main at 9f813b15, the same real guidance): the
+  - The antenna offset adds, against the configuration without it (main at 9f813b15, the same real flight stabilization): the
     Beetle 5,736 B of flash code, 184 B of flash data and 212 B of IRAM code; the V9 auto image 3,772 B of flash and
     16 B of `.bss`; this image 13,500 B of flash and 96 B of internal RAM. The filter object grows by about 10.5 KB,
     in PSRAM, and the lever's stack frames by under 0.1 KB on every board.
   - The spinning body (fc/v9-highroll) adds, against main at 6276a563 (`idf.py size`, both sides built from a git
-    archive with the guidance stub): this image and the V8's 9,642 B of flash (9,338 B of code, 304 B of constants)
+    archive with the flight stabilization stub): this image and the V8's 9,642 B of flash (9,338 B of code, 304 B of constants)
     and no internal RAM; the Beetle 8,220 B of flash code, 96 B of flash data and 372 B of IRAM code, no `.bss`; the
     V9 auto image nothing. The shadow object grows by about 1.8 KB on every board that builds it (the gyro's history
     for the wind-up, dormant on the Beetle), in PSRAM where the filter is.
   - The epoch work (the four switches and the flight profile) adds the rest. Measured on this branch's tip after
     its merge with main at 0cd24237: `riscv32-esp-elf-size -A` (`xtensa-esp32s3-elf-size -A` for the Beetle) on
-    each ELF, every image built from a git archive with the same real guidance. Each cell is the whole branch
+    each ELF, every image built from a git archive with the same real flight stabilization. Each cell is the whole branch
     against main, with the epoch work's own share in brackets (the tip against fc/v9-highroll ae9096d5 merged onto
     the same main). Bytes:
 

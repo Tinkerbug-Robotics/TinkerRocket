@@ -74,7 +74,7 @@ def test_the_earths_rate_goes_through_the_mounting_rotation():
 
 
 def _pad(**overrides):
-    cfg = dict(pad_time=2.0, duration=0.5, physics_dt=1e-3, control_enabled=False, guidance_enabled=False,
+    cfg = dict(pad_time=2.0, duration=0.5, physics_dt=1e-3, control_enabled=False, flight_stabilization_enabled=False,
                enable_mag_updates=False, pad_heading_deg=0.0, perfect_imu=True, sensor_seed=0)
     cfg.update(overrides)
     df = run_closed_loop(build_rollypolly_iii(), SimConfig(**cfg)).df

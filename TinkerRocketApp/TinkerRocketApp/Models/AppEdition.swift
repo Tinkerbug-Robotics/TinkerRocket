@@ -89,8 +89,8 @@ nonisolated struct AppFeatures: Equatable {
 
     /// The fin servos and everything that only reaches the fins through them:
     /// Settings' Control tab (servo control, PID gains, servo calibration,
-    /// control mode, roll control, guidance, fin layout), Servo Test, Ground
-    /// Test and Drift Cast's "Send to Unit" (an aim point guidance flies).
+    /// control mode, roll control, flight stabilization, fin layout), Servo Test, Ground
+    /// Test and Drift Cast's "Send to Unit" (an aim point flight stabilization flies).
     /// The Beetle has no servo outputs.
     var finControl: Bool {
         switch edition {

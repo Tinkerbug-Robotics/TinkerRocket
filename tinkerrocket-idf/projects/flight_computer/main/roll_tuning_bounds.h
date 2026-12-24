@@ -1,6 +1,6 @@
 #pragma once
-// The bounds the FC takes the app's roll-control and guidance tuning values
-// within, in one place: the config frames (ROLL_CTRL_CONFIG, GUIDANCE_CONFIG)
+// The bounds the FC takes the app's roll-control and flight stabilization tuning values
+// within, in one place: the config frames (ROLL_CTRL_CONFIG, FLIGHT_STABILIZATION_CONFIG)
 // and the boot's NVS load both ask these (pure, host-tested in
 // tests_cpp/test_roll_tuning_bounds.cpp; both callers' use in
 // tests/unit/test_roll_command_wiring.py).
@@ -9,10 +9,10 @@
 // value against these bounds before taking it, and wrote only what passed to
 // NVS; the boot loaded the same keys back with no check. Nothing writes a
 // value past them today, but an NVS record from older firmware, or a corrupt
-// one, went straight into the roll and guidance laws: a NaN angle-loop gain
+// one, went straight into the roll and flight stabilization laws: a NaN angle-loop gain
 // (kpang) or accel-to-fin scale (gaf) becomes a NaN fin command. Now a stored
 // value outside its bounds is refused at boot too, and the compiled default
-// flies, as the guidance tilt limits and the roll speed gate already did.
+// flies, as the flight stabilization tilt limits and the roll speed gate already did.
 //
 // Every test is written so a NaN fails it (a comparison with a NaN is false).
 // The bounds are the frames' own, unchanged: saturation bounds, not stability
@@ -26,7 +26,7 @@ inline bool kpAngleOk(float k)         { return k > 0.0f && k <= 100.0f; }
 // Integral-separation threshold, deg/s; 0 turns separation off.
 inline bool integralSepOk(float dps)   { return dps >= 0.0f && dps <= 2000.0f; }
 
-// Guidance: the PN navigation gain, the accel budget (m/s^2), the accel-to-fin
+// Flight stabilization: the PN navigation gain, the accel budget (m/s^2), the accel-to-fin
 // scale (deg per m/s^2), the fin authority (deg), the speed below which it
 // holds (m/s), and the station-keep PD gains (/s^2, /s; kd 0 refused on
 // purpose: an undamped PD regulator oscillates).

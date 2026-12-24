@@ -216,7 +216,7 @@ def _valid_fix(lat, lon, alt, fix) -> np.ndarray:
 def _enu_to_geodetic(east, north, pad_lat, pad_lon, pad_alt) -> tuple[np.ndarray, np.ndarray]:
     """Invert the firmware's spherical small-angle ENU conversion.
 
-    Matching the firmware's `guidanceLlaToEnu` term for term, including the
+    Matching the firmware's `flightStabilizationLlaToEnu` term for term, including the
     `+ ref_alt_m` on the radius and the fact that the longitude scaling uses the
     *pad* latitude rather than the current one. Both matter only slightly here, but the point of
     inverting the firmware's own formula rather than using a better one is that

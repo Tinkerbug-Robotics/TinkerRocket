@@ -1,7 +1,7 @@
-#ifndef GUIDANCE_POINT_GATE_H
-#define GUIDANCE_POINT_GATE_H
+#ifndef FLIGHT_STABILIZATION_POINT_GATE_H
+#define FLIGHT_STABILIZATION_POINT_GATE_H
 
-// #435: the cmd-28 (Drift-Cast guidance aim point) acceptance policy as a
+// #435: the cmd-28 (Drift-Cast flight stabilization aim point) acceptance policy as a
 // PURE function, extracted from the FC handler so the gate ORDER and its
 // edge cases are host-testable (MramDirtyPolicy precedent).  The FC handler
 // computes the inputs (state, lockout, law, ref availability, the converted
@@ -23,7 +23,7 @@
 // may pass any value (conventionally 0).  Radius policy is REJECT-never-
 // clamp, <= max_r_m accepts (the 100.0 m boundary point is valid).
 //
-// guidance_enabled is deliberately NOT an input: cmd 32 (enable) may
+// flight_stabilization_enabled is deliberately NOT an input: cmd 32 (enable) may
 // legitimately arrive after the point, and "ge" is separately echoed.
 
 #include <cmath>
@@ -31,7 +31,7 @@
 
 #include "RocketComputerTypes.h"
 
-inline uint8_t guidancePointRc(bool ready_or_prelaunch, bool lockout,
+inline uint8_t flightStabilizationPointRc(bool ready_or_prelaunch, bool lockout,
                                uint8_t law, bool have_ref,
                                double lat_deg, double lon_deg, float alt_m,
                                float r_m, float max_r_m)
@@ -71,7 +71,7 @@ inline uint8_t guidancePointRc(bool ready_or_prelaunch, bool lockout,
 // term-for-term with the EKF position path in FC main.cpp (loop_fc imu_pos
 // block) or the flown miss distance silently differs from the commanded one.
 // lat/lon in DEGREES; ref_lat/lon in RADIANS; ref_alt in metres.
-inline void guidanceLlaToEnu(double lat_deg, double lon_deg,
+inline void flightStabilizationLlaToEnu(double lat_deg, double lon_deg,
                              double ref_lat_rad, double ref_lon_rad,
                              double ref_alt_m,
                              float& e_m, float& n_m)
@@ -91,22 +91,22 @@ inline void guidanceLlaToEnu(double lat_deg, double lon_deg,
 // (point_kept=false -> caller clears guid_point_valid so the settings
 // snapshot + echo record what actually flies).  Extracted pure so the
 // keep-vs-wipe decision — a second acceptance policy — gets the same host
-// coverage as guidancePointRc().
-struct GuidanceLaunchTarget
+// coverage as flightStabilizationPointRc().
+struct FlightStabilizationLaunchTarget
 {
     float e_m;
     float n_m;
     bool  point_kept;   // false = fail-safed to (0,0) overhead
 };
 
-inline GuidanceLaunchTarget guidanceLaunchReconvert(double lat_deg, double lon_deg,
+inline FlightStabilizationLaunchTarget flightStabilizationLaunchReconvert(double lat_deg, double lon_deg,
                                                     double ref_lat_rad,
                                                     double ref_lon_rad,
                                                     double ref_alt_m,
                                                     float max_r_m)
 {
     float e = 0.0f, n = 0.0f;
-    guidanceLlaToEnu(lat_deg, lon_deg, ref_lat_rad, ref_lon_rad, ref_alt_m, e, n);
+    flightStabilizationLlaToEnu(lat_deg, lon_deg, ref_lat_rad, ref_lon_rad, ref_alt_m, e, n);
     const float r = sqrtf(e * e + n * n);
     if (std::isfinite(r) && r <= max_r_m)
     {
@@ -116,7 +116,7 @@ inline GuidanceLaunchTarget guidanceLaunchReconvert(double lat_deg, double lon_d
 }
 
 // ---------------------------------------------------------------------------
-// Guidance-target echo transitions (#435), pure over OutStatusQueryData so the
+// Flight-stabilization-target echo transitions (#435), pure over OutStatusQueryData so the
 // handler wiring rules are host-testable: the gate verdict must be honored
 // (a reject NEVER applies the point), seq bumps on EVERY processed cmd 28,
 // and a reject leaves the display fields (status/lat/lon/alt — the still-
@@ -124,7 +124,7 @@ inline GuidanceLaunchTarget guidanceLaunchReconvert(double lat_deg, double lon_d
 
 // Apply a processed cmd-28 result to the echo.  Returns true iff the point
 // was ACCEPTED — the caller applies it to the flight target ONLY then.
-inline bool guidancePointEchoApply(OutStatusQueryData& q, uint8_t rc,
+inline bool flightStabilizationPointEchoApply(OutStatusQueryData& q, uint8_t rc,
                                    double lat_deg, double lon_deg, float alt_m)
 {
     const bool accepted = (rc == GUID_RC_ACCEPTED);
@@ -150,7 +150,7 @@ inline bool guidancePointEchoApply(OutStatusQueryData& q, uint8_t rc,
 // the app's seq baseline.  Deliberately does NOT touch tgt_last_rc: rc is
 // the result of the last processed cmd 28, and this event isn't one.
 // Returns true when the echo changed.
-inline bool guidanceTargetEchoSupersede(OutStatusQueryData& q, uint8_t new_status)
+inline bool flightStabilizationTargetEchoSupersede(OutStatusQueryData& q, uint8_t new_status)
 {
     if (q.tgt_status == new_status &&
         q.tgt_lat_deg == 0.0f && q.tgt_lon_deg == 0.0f && q.tgt_alt_m == 0)
@@ -169,7 +169,7 @@ inline bool guidanceTargetEchoSupersede(OutStatusQueryData& q, uint8_t new_statu
 // geodetic point wins, else the cmd-65 profile point when target_mode is
 // POINT, else overhead.  Shared by the FlightSettings v6 tail (flown src),
 // the boot echo init, and the cmd-65 supersede status.
-inline uint8_t guidanceFlownTargetSrc(bool geo_point_valid, uint8_t target_mode)
+inline uint8_t flightStabilizationFlownTargetSrc(bool geo_point_valid, uint8_t target_mode)
 {
     return geo_point_valid
                ? GUID_TGT_GEO_ACTIVE
@@ -177,4 +177,4 @@ inline uint8_t guidanceFlownTargetSrc(bool geo_point_valid, uint8_t target_mode)
                                                       : GUID_TGT_NONE);
 }
 
-#endif  // GUIDANCE_POINT_GATE_H
+#endif  // FLIGHT_STABILIZATION_POINT_GATE_H

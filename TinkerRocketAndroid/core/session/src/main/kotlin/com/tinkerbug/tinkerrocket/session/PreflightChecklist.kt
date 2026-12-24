@@ -319,8 +319,8 @@ public data class PreflightAutoContext(
     val telemetry: TelemetryData = TelemetryData(),
     val syncState: ActiveRocketSyncer.SyncState = ActiveRocketSyncer.SyncState.Idle,
     val profile: RocketProfile? = null,
-    /** The flight computer's guidance on/off against the profile's. */
-    val guidance: GuidanceStateCheck = GuidanceStateCheck.NotApplicable,
+    /** The flight computer's flight stabilization on/off against the profile's. */
+    val flightStabilization: FlightStabilizationStateCheck = FlightStabilizationStateCheck.NotApplicable,
     /**
      * Whether the rocket's board has a camera port (AppFeatures.camera). A
      * profile defaults to RunCam, so without this a Beetle, which has no
@@ -444,12 +444,12 @@ public object PreflightChecklist {
             PreflightItemKind.SETTINGS_SYNCED -> when {
                 ctx.isRelay -> PreflightAutoStatus.CannotCheck(NEEDS_DIRECT_LINK)
                 // Read and adopted is not enough when the rocket will fly
-                // something else: a guidance send can be lost after the adopt,
-                // and the profile then shows a guidance the flight computer
+                // something else: a flight stabilization send can be lost after the adopt,
+                // and the profile then shows a flight stabilization the flight computer
                 // does not hold (GTV Blue, 2026-11-01).  Unverified does not
                 // block — older out computers never say — the header carries it.
-                ctx.guidance.isMismatch ->
-                    PreflightAutoStatus.Pending(ctx.guidance.message ?: "Rocket guidance differs")
+                ctx.flightStabilization.isMismatch ->
+                    PreflightAutoStatus.Pending(ctx.flightStabilization.message ?: "Rocket flight stabilization differs")
                 // #915: Adopted means the app read the rocket's own settings and
                 // brought the profile into line — app and vehicle agree, which is
                 // exactly what this step asks.  The changed groups are surfaced as

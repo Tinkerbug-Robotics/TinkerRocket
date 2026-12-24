@@ -283,13 +283,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// lx/ly/lz back through this instead. Reset on disconnect, as the code is.
     @Published var imuOrientationQuat: [Double]?
 
-    /// Live guidance-target echo (#435): FC-authoritative state of the
+    /// Live flight-stabilization-target echo (#435): FC-authoritative state of the
     /// station-keep aim point ("guid_target" frames relayed by the OC).
     /// nil until the first frame — which also means "pre-#435 firmware,
     /// echo unsupported" (the OC only emits it for format_version >= 5
     /// FCs). The Drift-Cast send button gates success on this; nothing
     /// else should infer target state from a send having "gone through".
-    @Published var guidanceTargetEcho: GuidanceTargetEcho?
+    @Published var flightStabilizationTargetEcho: FlightStabilizationTargetEcho?
 
     /// Display name: unitName if set, otherwise connectedDeviceName
     var displayName: String {
@@ -611,11 +611,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         pyroTestRefusal = nil
         contTestRefusal = nil
         startRefusal = nil
-        // #435: the guidance-target echo is per-connection live state; the
+        // #435: the flight-stabilization-target echo is per-connection live state; the
         // OC re-pushes it in the connect-time config readback, so a stale
         // copy must not bridge sessions (it could "confirm" a send made
         // over a new connection to a rebooted FC).
-        guidanceTargetEcho = nil
+        flightStabilizationTargetEcho = nil
         // #1271: storage stats are per-connection live state and were never
         // cleared here. That was harmless while every field was a volatile
         // block count, but `blindLaunch` is a latched warning — a stale copy
@@ -1409,14 +1409,14 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         sendCommand(27)
     }
 
-    func sendGuidanceConfig(enabled: Bool) {
+    func sendFlightStabilizationConfig(enabled: Bool) {
         sendRawCommand(32, payload: Data([enabled ? 0x01 : 0x00]))
     }
 
-    /// Full guidance config (GuidanceConfigFrame = 53 bytes, cmd 65).  v1 floats LE
+    /// Full flight stabilization config (FlightStabilizationConfigFrame = 53 bytes, cmd 65).  v1 floats LE
     /// in struct order, then coast_delay(u16), enable(u8), target_mode(u8); #534
-    /// appended kp_pos(f32), kd_vel(f32), guidance_law(u8) — the 45-byte
-    /// GuidanceConfigData; then the tilt limits tilt_limit_boost_deg(f32) and
+    /// appended kp_pos(f32), kd_vel(f32), flight_stabilization_law(u8) — the 45-byte
+    /// FlightStabilizationConfigData; then the tilt limits tilt_limit_boost_deg(f32) and
     /// tilt_limit_coast_deg(f32) at offsets 45/49.  THE FIRST 36 BYTES ARE
     /// FROZEN — the FC parses by offset, so append only, never insert.
     ///
@@ -1429,10 +1429,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Firmware that predates the tilt limits flies the first 45 bytes and its
     /// compiled limits (its OC relays only those); a newer OC in front of an
     /// older FC gets the frame refused and logged, so update both boards.
-    func sendGuidanceConfig(enabled: Bool, navGain: Float, maxAccel: Float, accelToFin: Float,
+    func sendFlightStabilizationConfig(enabled: Bool, navGain: Float, maxAccel: Float, accelToFin: Float,
                             maxFinDeg: Float, minSpeed: Float, coastDelayMs: UInt16,
                             targetMode: UInt8, targetE: Float, targetN: Float, targetAlt: Float,
-                            kpPos: Float, kdVel: Float, guidanceLaw: UInt8,
+                            kpPos: Float, kdVel: Float, flightStabilizationLaw: UInt8,
                             tiltLimitBoostDeg: Float, tiltLimitCoastDeg: Float) {
         var payload = Data()
         var ng = navGain, ma = maxAccel, a2f = accelToFin, mf = maxFinDeg, ms = minSpeed
@@ -1452,15 +1452,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         var kp = kpPos, kd = kdVel
         payload.append(Data(bytes: &kp, count: 4))
         payload.append(Data(bytes: &kd, count: 4))
-        payload.append(guidanceLaw)
+        payload.append(flightStabilizationLaw)
         // --- appended tilt limits (offsets 45/49) ---
         var tlb = tiltLimitBoostDeg, tlc = tiltLimitCoastDeg
         payload.append(Data(bytes: &tlb, count: 4))
         payload.append(Data(bytes: &tlc, count: 4))
         #if DEBUG
-        assert(payload.count == 53, "GuidanceConfigFrame must be 53 bytes, built \(payload.count)")
+        assert(payload.count == 53, "FlightStabilizationConfigFrame must be 53 bytes, built \(payload.count)")
         #endif
-        sendRawCommand(65, payload: payload)   // GuidanceConfigFrame = 53 bytes
+        sendRawCommand(65, payload: payload)   // FlightStabilizationConfigFrame = 53 bytes
         // Nothing is written into rocketConfig here: the flight computer's
         // report says what it applied ("gen" in config_guid), and a send that
         // never arrived must not read as applied.  An optimistic write here
@@ -2140,24 +2140,24 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
     }
 
-    /// #435: Drift-Cast guidance aim point, BLE cmd 28 — handled end-to-end
-    /// since #435. The OC queues the 20-byte GuidancePointData to the FC,
+    /// #435: Drift-Cast flight stabilization aim point, BLE cmd 28 — handled end-to-end
+    /// since #435. The OC queues the 20-byte FlightStabilizationPointData to the FC,
     /// which converts geodetic → pad-relative ENU and (when the state / law /
     /// GNSS-ref / 100 m-radius gates all pass) retargets station-keep.
     /// Sending proves NOTHING by itself: success is gated on the
-    /// "guid_target" readback echo (`guidanceTargetEcho`) — the FC bumps its
+    /// "guid_target" readback echo (`flightStabilizationTargetEcho`) — the FC bumps its
     /// seq on every processed upload, accept or reject. DriftCastSendButton
     /// owns the confirm/timeout state machine; keep any new caller behind
     /// the same echo gate.
-    func sendGuidancePoint(lat: Double, lon: Double, altitudeM: Float) {
-        sendRawCommand(28, payload: Self.guidancePointPayload(
+    func sendFlightStabilizationPoint(lat: Double, lon: Double, altitudeM: Float) {
+        sendRawCommand(28, payload: Self.flightStabilizationPointPayload(
             lat: lat, lon: lon, altitudeM: altitudeM))
     }
 
     /// Wire payload for cmd 28: {lat f64, lon f64, alt f32} little-endian,
-    /// 20 bytes — byte-for-byte the firmware's GuidancePointData. Shared by
+    /// 20 bytes — byte-for-byte the firmware's FlightStabilizationPointData. Shared by
     /// the direct and BS-relay paths.
-    static func guidancePointPayload(lat: Double, lon: Double, altitudeM: Float) -> Data {
+    static func flightStabilizationPointPayload(lat: Double, lon: Double, altitudeM: Float) -> Data {
         var payload = Data()
         var latVal = lat
         var lonVal = lon
@@ -2173,9 +2173,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// (#285) and the guid_target echo only rides the direct OC BLE link,
     /// so a relayed point can NEVER be confirmed — callers must show a
     /// permanent "sent, unconfirmed" state, never success.
-    func sendGuidancePointViaRelay(rid: UInt8, lat: Double, lon: Double, altitudeM: Float) {
+    func sendFlightStabilizationPointViaRelay(rid: UInt8, lat: Double, lon: Double, altitudeM: Float) {
         sendRelayCommand(targetRocketID: rid, innerCommand: 28,
-                         innerPayload: Self.guidancePointPayload(
+                         innerPayload: Self.flightStabilizationPointPayload(
                              lat: lat, lon: lon, altitudeM: altitudeM))
     }
 
@@ -2226,7 +2226,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Command 50: [target_rid:1][inner_cmd:1][inner_payload:0..33]
     /// The base station unpacks this and queues a LoRa uplink. The inner
     /// cap is bs_uplink_queue::kMaxPayload = 33 (#435 widened the stale 18
-    /// so the 20-byte cmd-28 guidance point fits; the OC's uplink RX buffer
+    /// so the 20-byte cmd-28 flight stabilization point fits; the OC's uplink RX buffer
     /// further caps delivered payloads at 26 — keep inner payloads ≤26).
     func sendRelayCommand(targetRocketID: UInt8, innerCommand: UInt8, innerPayload: Data = Data()) {
         var payload = Data([targetRocketID, innerCommand])
@@ -3016,7 +3016,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             }
             if let kpa = parseFloat(dict["kpang"]), kpa > 0 { cfg.kpAngle = kpa }
             if let iw = parseFloat(dict["iwind"]), iw >= 0 { cfg.integralSepThreshold = iw }
-            cfg.guidanceEnabled = dict["ge"] as? Bool ?? cfg.guidanceEnabled
+            cfg.flightStabilizationEnabled = dict["ge"] as? Bool ?? cfg.flightStabilizationEnabled
             // #1472: no provenance on this key — see CameraTypeSource.  Absent
             // (the mini has no camera) leaves the source nil: nothing claimed.
             if let camt = dict["camt"] as? Int {
@@ -3114,8 +3114,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 // to "this rocket reports nothing" and put every group back
                 // on the can't-verify list.
                 cfg.servoExtras = existing.servoExtras
-                cfg.guidanceExtras = existing.guidanceExtras
-                cfg.guidanceTilt = existing.guidanceTilt
+                cfg.flightStabilizationExtras = existing.flightStabilizationExtras
+                cfg.flightStabilizationTilt = existing.flightStabilizationTilt
                 cfg.rollWaypoints = existing.rollWaypoints
             }
             self.rocketConfig = cfg
@@ -3263,19 +3263,19 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                let ta = parseFloat(dict["gta"]),
                let kp = parseFloat(dict["gkp"]), let kd = parseFloat(dict["gkd"]),
                let law = dict["glw"] as? Int {
-                cfg.guidanceExtras = RocketGuidanceExtras(
+                cfg.flightStabilizationExtras = RocketFlightStabilizationExtras(
                     navGain: ng, maxAccel: ma, accelToFin: af, maxFinDeg: mf,
                     minSpeed: ms, coastDelayMs: UInt16(clamping: cd),
                     targetMode: UInt8(clamping: tm),
                     targetE: te, targetN: tn, targetAltM: ta,
-                    kpPos: kp, kdVel: kd, guidanceLaw: UInt8(clamping: law),
+                    kpPos: kp, kdVel: kd, flightStabilizationLaw: UInt8(clamping: law),
                     enabled: dict["gen"] as? Bool)
                 self.rocketConfig = cfg
             }
             return
         }
 
-        // The guidance tilt limits, in a frame of their own (config_guid is
+        // The flight stabilization tilt limits, in a frame of their own (config_guid is
         // already near the notify limit).  Sent only by firmware that has
         // them; both keys are required, and a malformed frame leaves the
         // group nil (= "not reported"), as above.
@@ -3283,7 +3283,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
            dict["type"] as? String == "config_tilt" {
             var cfg = self.rocketConfig ?? RocketConfig()
             if let b = parseFloat(dict["gtlb"]), let c = parseFloat(dict["gtlc"]) {
-                cfg.guidanceTilt = RocketGuidanceTilt(boostDeg: b, coastDeg: c)
+                cfg.flightStabilizationTilt = RocketFlightStabilizationTilt(boostDeg: b, coastDeg: c)
                 self.rocketConfig = cfg
             }
             return
@@ -3394,7 +3394,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             return
         }
 
-        // Guidance-target echo: "type":"guid_target" (#435) — FC-authoritative
+        // Flight-stabilization-target echo: "type":"guid_target" (#435) — FC-authoritative
         // aim-point state (OutStatusQueryData v5 tail), relayed by the OC on
         // connect, on every processed cmd 28, and on any cmd-65 apply that
         // changes it. Live state, not part of rocketConfig: the Drift-Cast
@@ -3402,9 +3402,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // row tracks it (e.g. a connect-time profile push visibly wiping a
         // previously sent Drift-Cast point back to "none / overhead").
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let echo = GuidanceTargetEcho(json: dict) {
-            guidanceTargetEcho = echo
-            print("[CFG] Guidance target: seq=\(echo.seq) st=\(echo.status) rc=\(echo.lastRc) " +
+           let echo = FlightStabilizationTargetEcho(json: dict) {
+            flightStabilizationTargetEcho = echo
+            print("[CFG] Flight Stabilization target: seq=\(echo.seq) st=\(echo.status) rc=\(echo.lastRc) " +
                   String(format: "lat=%.6f lon=%.6f alt=%dm", echo.lat, echo.lon, echo.altM))
             return
         }

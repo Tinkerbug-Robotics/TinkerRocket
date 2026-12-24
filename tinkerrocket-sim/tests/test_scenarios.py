@@ -1,10 +1,10 @@
 """Canonical closed-loop regression scenarios (#170).
 
 Four end-to-end scenarios with pass/fail thresholds, running the real firmware
-controllers (TR_ServoControl / TR_GuidancePN) against the validated RollyPolly
+controllers (TR_ServoControl / TR_FlightStabilization) against the validated RollyPolly
 III plant:
 
-  (a) nominal coast guidance to an overhead aim point — CPA improvement
+  (a) nominal coast flight stabilization to an overhead aim point — CPA improvement
   (b) roll-angle profile tracking, no disturbance
   (c) roll tracking under a boost-roll perturbation (2026-05-17-like regression)
   (d) sensor degradation — gyro full-scale clipping + GNSS dropout
@@ -103,27 +103,27 @@ def test_scenario_d_sensor_degradation():
     assert np.isfinite(df['altitude'].max()) and 300.0 < df['altitude'].max() < 420.0
 
 
-# --- (a) nominal coast guidance to an overhead aim point ----------------------
+# --- (a) nominal coast flight stabilization to an overhead aim point ----------------------
 
-def test_scenario_a_guidance_cpa_improvement():
+def test_scenario_a_flight_stabilization_cpa_improvement():
     pytest.importorskip(
-        "tinkerrocket_sim._guidance",
-        reason="TR_GuidancePN submodule not initialized — _guidance extension "
+        "tinkerrocket_sim._flight_stabilization",
+        reason="TR_FlightStabilization submodule not initialized — _flight_stabilization extension "
                "not built. Enable: git submodule update --init "
-               "tinkerrocket-idf/components/TR_GuidancePN",
+               "tinkerrocket-idf/components/TR_FlightStabilization",
     )
-    cfg = S.guidance_coast_config()
+    cfg = S.flight_stabilization_coast_config()
     df_g = _run_to_apogee(cfg)
-    df_u = _run_to_apogee(dataclasses.replace(cfg, guidance_enabled=False))
+    df_u = _run_to_apogee(dataclasses.replace(cfg, flight_stabilization_enabled=False))
 
     assert 300.0 < df_g['altitude'].max() < 420.0
 
-    # Guidance engaged for the bulk of coast and stayed well within its tilt cap.
-    assert (df_g['guidance_active'] == True).mean() > 0.5
-    guided = df_g[df_g['guidance_active'] == True]
+    # Flight stabilization engaged for the bulk of coast and stayed well within its tilt cap.
+    assert (df_g['flight_stabilization_active'] == True).mean() > 0.5
+    guided = df_g[df_g['flight_stabilization_active'] == True]
     assert guided['pn_los_angle'].abs().max() < 20.0
 
-    # CPA: guidance must materially reduce horizontal drift off the pad axis
+    # CPA: flight stabilization must materially reduce horizontal drift off the pad axis
     # vs. the otherwise-identical ballistic (unguided) coast.
     final_g = float(np.hypot(df_g['x'].iloc[-1], df_g['y'].iloc[-1]))
     final_u = float(np.hypot(df_u['x'].iloc[-1], df_u['y'].iloc[-1]))
@@ -138,20 +138,20 @@ def test_scenario_a2_station_keep_beats_pn_no_cpa():
     the full 144-run study lives in docs/plans/534-station-keep-sim-ab.md and
     scripts/ab534_pn_vs_station_keep.py regenerates it."""
     pytest.importorskip(
-        "tinkerrocket_sim._guidance",
-        reason="TR_GuidancePN submodule not initialized — _guidance extension "
+        "tinkerrocket_sim._flight_stabilization",
+        reason="TR_FlightStabilization submodule not initialized — _flight_stabilization extension "
                "not built. Enable: git submodule update --init "
-               "tinkerrocket-idf/components/TR_GuidancePN",
+               "tinkerrocket-idf/components/TR_FlightStabilization",
     )
-    cfg = S.guidance_coast_config()
+    cfg = S.flight_stabilization_coast_config()
     df_pn = _run_to_apogee(cfg)
-    df_sk = _run_to_apogee(dataclasses.replace(cfg, guidance_mode='station_keep'))
+    df_sk = _run_to_apogee(dataclasses.replace(cfg, flight_stabilization_mode='station_keep'))
 
     assert 300.0 < df_sk['altitude'].max() < 420.0
 
     # Both laws guided for the bulk of coast (neither latched out).
-    assert (df_sk['guidance_active'] == True).mean() > 0.5
-    assert (df_pn['guidance_active'] == True).mean() > 0.5
+    assert (df_sk['flight_stabilization_active'] == True).mean() > 0.5
+    assert (df_pn['flight_stabilization_active'] == True).mean() > 0.5
 
     # Station-keep must not do worse than PN on apogee drift (the #534
     # criterion), and must in fact materially beat it on this scenario
@@ -166,7 +166,7 @@ def test_scenario_a2_station_keep_beats_pn_no_cpa():
     # guided window must run to the low-speed gate near apogee, and its late
     # accel commands stay far from the 20 m/s^2 clamp that a 1/range blow-up
     # pins (study: PN with a reachable target pins 20.0; SK shows ~2.7).
-    guided_sk = df_sk[df_sk['guidance_active'] == True]
+    guided_sk = df_sk[df_sk['flight_stabilization_active'] == True]
     late = guided_sk[guided_sk['time'] > guided_sk['time'].iloc[-1] - 1.5]
     late_a = np.hypot(late['pn_a_e'], late['pn_a_n']).max()
     assert late_a < 10.0
@@ -182,22 +182,22 @@ def test_scenario_a3_station_keep_offset_target():
     that ignores the target and converges on the pad fails the toward-target
     invariants below.  Invariants, not constants."""
     pytest.importorskip(
-        "tinkerrocket_sim._guidance",
-        reason="TR_GuidancePN submodule not initialized — _guidance extension "
+        "tinkerrocket_sim._flight_stabilization",
+        reason="TR_FlightStabilization submodule not initialized — _flight_stabilization extension "
                "not built. Enable: git submodule update --init "
-               "tinkerrocket-idf/components/TR_GuidancePN",
+               "tinkerrocket-idf/components/TR_FlightStabilization",
     )
     # r = 15 m: inside the FC's 100 m aim-radius gate, large vs a2's ~3 m
     # overhead residual, well inside the vehicle's coast authority.
     target_e, target_n = 12.0, -9.0
-    cfg = S.guidance_coast_config()
+    cfg = S.flight_stabilization_coast_config()
     df = _run_to_apogee(dataclasses.replace(
-        cfg, guidance_mode='station_keep',
+        cfg, flight_stabilization_mode='station_keep',
         pn_target_e_m=target_e, pn_target_n_m=target_n))
 
     # Same flight sanity as a2.
     assert 300.0 < df['altitude'].max() < 420.0
-    assert (df['guidance_active'] == True).mean() > 0.5
+    assert (df['flight_stabilization_active'] == True).mean() > 0.5
 
     # Load-bearing pair: it converged toward the POINT, not the pad.
     dist_to_target = float(np.hypot(df['x'].iloc[-1] - target_e,
@@ -214,7 +214,7 @@ def test_scenario_a3_station_keep_offset_target():
     # coast tilt latch at 20 deg fires at ~10 m/s — an offset target demands
     # more tilt as speed drops; that is a low-speed exit, NOT an early
     # CPA/singularity quit, which the speed bound below would catch).
-    guided = df[df['guidance_active'] == True]
+    guided = df[df['flight_stabilization_active'] == True]
     late = guided[guided['time'] > guided['time'].iloc[-1] - 1.5]
     assert np.hypot(late['pn_a_e'], late['pn_a_n']).max() < 10.0
     assert float(guided['speed'].iloc[-1]) < 12.0

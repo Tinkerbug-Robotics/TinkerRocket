@@ -221,7 +221,7 @@ public class RocketProfileStore(
             starting.copy(
                 name = setName(rocket.name, unitId, boardName),
                 lastUsedUnitID = unitId,
-                pendingGroups = ActiveRocketSyncer.ConfigGroup.entries.map { it.name },
+                pendingGroups = ActiveRocketSyncer.ConfigGroup.entries.map { it.storedName },
                 updatedAtMs = nowMs(),
             )
         } else {
@@ -246,7 +246,7 @@ public class RocketProfileStore(
         if (_rocketOfBoard.value[unitId] == rocketId) return set
         val moved = if (set.boardReadAtMs != null) {
             update(set.id) {
-                it.copy(pendingGroups = ActiveRocketSyncer.ConfigGroup.entries.map { g -> g.name })
+                it.copy(pendingGroups = ActiveRocketSyncer.ConfigGroup.entries.map { g -> g.storedName })
             }
             profile(set.id) ?: set
         } else {

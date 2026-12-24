@@ -252,7 +252,7 @@ TEST(CmdQueueDedupePolicy, EveryOnOffSettingFollowsTheLastTapInEveryOrder)
     const uint8_t pairs[4][2] = {
         {SERVO_CTRL_ENABLE, SERVO_CTRL_DISABLE},
         {GAIN_SCHED_ENABLE, GAIN_SCHED_DISABLE},
-        {GUIDANCE_ENABLE, GUIDANCE_DISABLE},
+        {FLIGHT_STABILIZATION_ENABLE, FLIGHT_STABILIZATION_DISABLE},
         {CAMERA_START, CAMERA_STOP},
     };
     for (const auto& pr : pairs)
@@ -283,37 +283,37 @@ TEST(CmdQueueDedupePolicy, EveryOnOffSettingFollowsTheLastTapInEveryOrder)
 
 TEST(CmdQueueDedupePolicy, TheSettingsStayApart)
 {
-    // Roll control and guidance are different settings: one never replaces
+    // Roll control and flight stabilization are different settings: one never replaces
     // the other.
     const std::vector<Entry> q = enqueueAll({
         {SERVO_CTRL_DISABLE, 0},
-        {GUIDANCE_ENABLE, 0},
+        {FLIGHT_STABILIZATION_ENABLE, 0},
         {GAIN_SCHED_DISABLE, 0},
         {CAMERA_START, 0},
         {SERVO_CTRL_ENABLE, 0},
     });
     ASSERT_EQ(q.size(), 4u);
-    EXPECT_EQ(q[0].cmd, GUIDANCE_ENABLE);
+    EXPECT_EQ(q[0].cmd, FLIGHT_STABILIZATION_ENABLE);
     EXPECT_EQ(q[1].cmd, GAIN_SCHED_DISABLE);
     EXPECT_EQ(q[2].cmd, CAMERA_START);
     EXPECT_EQ(q[3].cmd, SERVO_CTRL_ENABLE);   // the last roll tap, as the newest command
 }
 
-TEST(CmdQueueDedupePolicy, AGuidanceTapAfterAGuidanceConfigRunsAfterIt)
+TEST(CmdQueueDedupePolicy, AFlightStabilizationTapAfterAFlightStabilizationConfigRunsAfterIt)
 {
-    // GUIDANCE_CONFIG (cmd 65) carries an enable byte too. Taps OFF, ON, then
-    // the config sent with guidance on, then OFF: left in its first slot the
+    // FLIGHT_STABILIZATION_CONFIG (cmd 65) carries an enable byte too. Taps OFF, ON, then
+    // the config sent with flight stabilization on, then OFF: left in its first slot the
     // last tap would run before the config, and the FC would end with
-    // guidance on.
+    // flight stabilization on.
     const std::vector<Entry> q = enqueueAll({
-        {GUIDANCE_DISABLE, 0},
-        {GUIDANCE_ENABLE, 0},
-        {GUIDANCE_CONFIG_PENDING, 1},
-        {GUIDANCE_DISABLE, 0},
+        {FLIGHT_STABILIZATION_DISABLE, 0},
+        {FLIGHT_STABILIZATION_ENABLE, 0},
+        {FLIGHT_STABILIZATION_CONFIG_PENDING, 1},
+        {FLIGHT_STABILIZATION_DISABLE, 0},
     });
     ASSERT_EQ(q.size(), 2u);
-    EXPECT_EQ(q[0].cmd, GUIDANCE_CONFIG_PENDING);
-    EXPECT_EQ(q[1].cmd, GUIDANCE_DISABLE);
+    EXPECT_EQ(q[0].cmd, FLIGHT_STABILIZATION_CONFIG_PENDING);
+    EXPECT_EQ(q[1].cmd, FLIGHT_STABILIZATION_DISABLE);
 }
 
 TEST(CmdQueueDedupePolicy, RemovingAnEntryKeepsTheRestInOrderAcrossTheWrap)
@@ -338,14 +338,14 @@ TEST(CmdQueueDedupePolicy, OnlyTheFourSettingsArePaired)
 {
     EXPECT_EQ(cmdQueueOperationId(SERVO_CTRL_DISABLE), SERVO_CTRL_ENABLE);
     EXPECT_EQ(cmdQueueOperationId(GAIN_SCHED_DISABLE), GAIN_SCHED_ENABLE);
-    EXPECT_EQ(cmdQueueOperationId(GUIDANCE_DISABLE), GUIDANCE_ENABLE);
+    EXPECT_EQ(cmdQueueOperationId(FLIGHT_STABILIZATION_DISABLE), FLIGHT_STABILIZATION_ENABLE);
     EXPECT_EQ(cmdQueueOperationId(CAMERA_STOP), CAMERA_START);
-    for (uint8_t c : {SERVO_CTRL_ENABLE, GAIN_SCHED_ENABLE, GUIDANCE_ENABLE, CAMERA_START})
+    for (uint8_t c : {SERVO_CTRL_ENABLE, GAIN_SCHED_ENABLE, FLIGHT_STABILIZATION_ENABLE, CAMERA_START})
         EXPECT_EQ(cmdQueueOperationId(c), c);
     for (uint8_t c : {SERVO_CTRL_ENABLE, SERVO_CTRL_DISABLE, GAIN_SCHED_ENABLE, GAIN_SCHED_DISABLE,
-                      GUIDANCE_ENABLE, GUIDANCE_DISABLE, CAMERA_START, CAMERA_STOP})
+                      FLIGHT_STABILIZATION_ENABLE, FLIGHT_STABILIZATION_DISABLE, CAMERA_START, CAMERA_STOP})
         EXPECT_TRUE(cmdQueueIsOnOffSetting(c)) << std::hex << (int)c;
-    for (uint8_t c : {kServoConfig, PID_CONFIG_PENDING, GUIDANCE_CONFIG_PENDING, PYRO_CONT_TEST,
+    for (uint8_t c : {kServoConfig, PID_CONFIG_PENDING, FLIGHT_STABILIZATION_CONFIG_PENDING, PYRO_CONT_TEST,
                       SIM_START_CMD, SIM_STOP_CMD, GROUND_TEST_STOP, SERVO_TEST_STOP})
         EXPECT_FALSE(cmdQueueIsOnOffSetting(c)) << std::hex << (int)c;
     // A sequence's start and stop stay two operations: the start is a
@@ -357,7 +357,7 @@ TEST(CmdQueueDedupePolicy, OnlyTheFourSettingsArePaired)
     EXPECT_FALSE(cmdQueueSameOperation(MAG_CAL_START, 0, MAG_CAL_ABORT, 0));
     // And no pair touches a one-shot or a front-priority command.
     for (uint8_t c : {SERVO_CTRL_ENABLE, SERVO_CTRL_DISABLE, GAIN_SCHED_ENABLE, GAIN_SCHED_DISABLE,
-                      GUIDANCE_ENABLE, GUIDANCE_DISABLE, CAMERA_START, CAMERA_STOP})
+                      FLIGHT_STABILIZATION_ENABLE, FLIGHT_STABILIZATION_DISABLE, CAMERA_START, CAMERA_STOP})
         EXPECT_FALSE(cmdIsOneShotActuating(c)) << std::hex << (int)c;
 }
 
