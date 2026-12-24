@@ -3,8 +3,10 @@
 Some receivers say where each satellite is in the sky (a SkyTraq 0xE8, a
 Septentrio SatVisibility, a u-blox satellite list). RTCM3 measurements do not:
 an MSM frame is pseudoranges, phases and C/N0, and nothing about azimuth or
-elevation. The TinkerRocket GNSS board sends only RTCM3, so it never says where
-its satellites are.
+elevation. The TinkerRocket GNSS board sends only RTCM3. A board with the sky
+message (its own 4001 sub-type 10, gnss_cn0.tr_sky) says there where each
+satellite a fix has solved with is, and what it reports stands over what is
+worked out here; a board from before that message never says.
 
 What such a log does carry is the ephemerides the receiver decoded, as RTCM3
 1019 (GPS), 1042 (BeiDou), 1044 (QZSS) and 1045/1046 (Galileo F/NAV and I/NAV).

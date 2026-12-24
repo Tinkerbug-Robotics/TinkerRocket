@@ -19,8 +19,12 @@ receiver sent the epoch without that satellite.
 
 Elevations. A lane carries its satellite's elevation at the start of the log,
 and the lanes of a system go highest first. Three of the four sources report
-one (SBF SatVisibility, SkyTraq 0xE8, the satellite list); RTCM3 does not, and
-the GNSS board sends nothing else. For a satellite no source reports, the
+one (SBF SatVisibility, SkyTraq 0xE8, the satellite list). RTCM3 has no message
+for it, so the GNSS board says it in one of its own, 4001 sub-type 10 (tr_sky),
+once a second from its first fix: a board whose firmware is older than that
+message sends none, nor does the LC86G. As everywhere here, the first value the
+log gives for a satellite is the one its lane takes. For a satellite no source
+reports (on the board: one no fix has solved with yet), the
 elevation is worked out from its broadcast ephemeris (gnss_ephemeris) where the
 RTCM3 or the pad context (PadContext, 0x9E: the ones the flight computer held at
 launch) holds one of the day, as seen from the log's first fix at its first
@@ -149,6 +153,8 @@ _MSM_SIGNALS = {
           23: ("L5", "B2a P", 0), 24: ("L5", "B2a D+P", 1), 22: ("L5", "B2a D", 2)},
 }
 RTCM_TR_MESSAGE = 4001            # the GNSS board's own frame: present means the board sent the MSM
+RTCM_TR_SKY = 10                  # its sub-type that says where each tracked satellite is in the sky
+_TR_SKY_SYS = "GECJ"              # the sky message's 2-bit system
 
 
 def _rtcm_type(frame: bytes) -> int:
@@ -237,8 +243,38 @@ def msm_cn0(frame: bytes) -> Optional[tuple[str, Optional[int], list[tuple[int, 
     return sys_, tow, out
 
 
+def tr_sky(frame: bytes) -> Optional[list[tuple[str, int, Optional[float]]]]:
+    """[(system, PRN, elevation deg or None)] of the GNSS board's sky message, a
+    whole 4001 sub-type 10 frame (header and CRC still on it, the CRC the
+    caller's to check); None for any other frame and for one cut short of the
+    satellites it counts.
+
+    Every satellite an L1 channel tracks, with where the last fix that solved
+    with it put it. After the message number and sub-type: the fix's GPS week
+    (16 bits) and ms into it (30), the count (6), 4 bits kept back, then 24 bits
+    a satellite: system (2: GPS, Galileo, BeiDou, QZSS), PRN (6), elevation (7,
+    whole degrees) and azimuth (9, not drawn here; extract_gnss_rtcm.decode_sky
+    reads the whole message). An elevation code past 90 is none (the board
+    sends 127): the board tracks the satellite and no fix has solved with it
+    yet, which is not a satellite on the horizon. Bytes after the satellites are
+    a later revision's and are left alone.
+    """
+    body = frame[3:-3]
+    if len(body) < 9 or _rtcm_type(frame) != RTCM_TR_MESSAGE or body[1] & 0x0F != RTCM_TR_SKY:
+        return None
+    n = (body[7] & 0x03) << 4 | body[8] >> 4
+    if len(body) < 9 + 3 * n:
+        return None
+    out = []
+    for k in range(9, 9 + 3 * n, 3):
+        el = body[k + 1] >> 1
+        out.append((_TR_SKY_SYS[body[k] >> 6], body[k] & 0x3F, float(el) if el <= 90 else None))
+    return out
+
+
 def _read_rtcm(frames) -> Optional[tuple]:
     epochs: dict[int, dict] = {}
+    elev: dict[tuple[str, int], float] = {}
     n_frames = 0
     board = False
     not_drawn: set[str] = set()
@@ -249,6 +285,9 @@ def _read_rtcm(frames) -> Optional[tuple]:
         mt = _rtcm_type(f)
         if mt == RTCM_TR_MESSAGE:
             board = True
+            for sys_, prn, el in tr_sky(f) or ():
+                if el is not None:
+                    elev.setdefault((sys_, prn), el)
             continue
         got = msm_cn0(f)
         if got is None:
@@ -273,7 +312,7 @@ def _read_rtcm(frames) -> Optional[tuple]:
     msm = "/".join(f"MSM{k}" for k in sorted(kinds))
     res = 1 / 16 if kinds <= {6, 7} else 1.0
     receiver = GNSS_BOARD if board else "An RTCM3 receiver (the Beetle's LC86G sends this)"
-    return f"RTCM3 {msm}", receiver, list(epochs.values()), n_frames, res, sorted(not_drawn)
+    return (f"RTCM3 {msm}", receiver, list(epochs.values()), n_frames, res, sorted(not_drawn)), elev
 
 
 # SBF MeasEpoch (4027) and SatVisibility (4012), from the SBF reference guide.
@@ -675,8 +714,10 @@ def read(flight) -> Optional[Cn0Log]:
         rtcm3 = raw["rtcm3"]
         got = _read_rtcm(rtcm3) if rtcm3 else None
         if got:
-            raw_epochs |= got[1] == GNSS_BOARD
-            candidates.append((len(got[2]), 0, got, dropped))
+            src, e = got
+            elev.update({k: v for k, v in e.items() if k not in elev})
+            raw_epochs |= src[1] == GNSS_BOARD
+            candidates.append((len(src[2]), 0, src, dropped))
         got = _read_sbf(raw["sbf"]) if raw["sbf"] else None
         if got:
             src, e = got
