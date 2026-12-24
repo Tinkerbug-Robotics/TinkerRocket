@@ -863,7 +863,8 @@ each epoch's own. The board's first valid fix seeds the cold start (ellipsoidal 
 same way at the first record, for a log from before the board sent one (`-`: none, even the board's).
 Since fc/sdr-tropo-rate the image's profile takes the troposphere's rate off each Doppler (`rr_tropo_rate`,
 RawMeasBuilder.h: the filter's climb through the zenith delay's height gradient, over the elevation's sine);
-`--tropo-rate 0` replays the image before it, `--tropo-rate 1` turns it on for `--receiver mosaic` too. On the RF
+`--tropo-rate 0` replays the image before it, `--tropo-rate 1` turns it on for `--receiver mosaic` too. The
+Tinker-Beetle V3's profile has it as well (`--receiver beetle`). On the RF
 rig's scenes it shows an artifact above 10 km: SignalSim's troposphere ends there (its TropoDelay returns 0 above
 10 km) and the firmware's does not, so from the 10 km crossing on (the hotshot's T+14) the filter carries about
 -0.1 m/s of vertical velocity (NED down, against the truth) and ~3 m of height by apogee that a real sky would not
@@ -1265,7 +1266,8 @@ complete a set (a long static log), it encodes it as the firmware does and count
 - `--receiver beetle`: the Tinker-Beetle V3's image (`-DTR_BOARD_M2=1`), the PX1105R's with
   `applyBeetlePx100FlightProfile()`: at most 12 satellites and 12 rows an epoch, the L1 band's first and the L5 band's
   filling what they leave (RawGnssMeasStage.h, the row budget). Its profile alone also has the L1 band's Dopplers
-  alone decide whether an epoch goes in pairs. As that build, it has `--l5 1 --l5-pr 1` on; `--l5 0`
+  alone decide whether an epoch goes in pairs. It takes the troposphere's rate off each Doppler as the gnss-sdr-dev
+  image does (`--tropo-rate 0`: without it). As the Beetle's build, it has `--l5 1 --l5-pr 1` on; `--l5 0`
   after it turns both off. (With a budget the L5 band's own codes are fused only after epochs with four satellites of
   one group -- GPS, or Galileo and BeiDou -- on both bands: seldom.) `--row-cap N` (`TR_BENCH_RAW_ROW_CAP`) sets the
   budget for any receiver with a satellite cap (the profile's or `--sat-cap`), 0 for none; without a cap there is no

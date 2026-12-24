@@ -268,7 +268,7 @@ endforeach()
 # floor, to watch the climb under an open sky), and the filter's slice of an
 # epoch's work a step in us (TR_BENCH_RAW_SLICE_US: the profile's 2500), and
 # the troposphere's rate off each Doppler (TR_BENCH_RAW_TROPO_RATE: 1 on, the
-# gnss-sdr-dev image's flight profile, 0 off). The
+# gnss-sdr-dev image's flight profile and the Tinker-Beetle V3's, 0 off). The
 # mosaic-only image flies the cheaper build, the shared geometry at 2 and the
 # Dopplers in pairs (ReceiverProfileApply.h applyMosaicFlightProfile, the
 # owner's 10/24 set): those three at 0 build the high-roll-only twin. Each
