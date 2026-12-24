@@ -2107,6 +2107,17 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
         if (data.source_dup_rid) {
             addInt("dup", 1);
         }
+        // Which board this rid is, from its name beacon's unit ID. Tier 1
+        // beside the key it qualifies (17 B; 9 B while not known): the apps
+        // find the board in My Devices by it and stop guessing from the
+        // number and the name, and the name ("run") is the first thing a full
+        // frame leaves out. "" says the base station cannot vouch for a board
+        // right now, and the apps then do not go by the name either. Left out
+        // for a rocket whose beacons carry no ID: the apps go by the name, as
+        // before. The value is eight hex digits, so nothing to escape.
+        if (data.source_unit_id) {
+            addString("rui", data.source_unit_id);
+        }
     }
 
     // State

@@ -6357,6 +6357,98 @@ static inline size_t loraBeaconPadBytes(size_t beacon_len)
     }
     return pad;
 }
+
+// ── The name beacon's unit ID (2026-12-24) ──
+// A rocket's name beacon also says which BOARD it is, so a base station can
+// tell the apps (Tier 1 "rui") and they need not guess a board from its
+// rocket number and name: two of one person's boards on one number are both
+// "TinkerRocket" after a skipped setup.
+//
+//   [0xBE][network_id][rocket_id][unit_name...][0x00][0x55][unit ID, 4 bytes]
+//
+// The unit ID is the out computer's own (the last four bytes of its eFuse MAC,
+// "uid" in its identity readback, the key of the apps' My Devices), in that
+// byte order.
+//
+// No air-format break: every base station copies rx_len - 3 bytes and ends the
+// string with a NUL (loraBeaconPadBytes above relies on the same), so a base
+// station from before this reads the name it always read and nothing else. An
+// older rocket's beacon has at most two bytes behind its first NUL (its pad),
+// so it can never look like one that carries an ID.
+//
+// The ID rides the beacon only: the telemetry frames have no room for it
+// without a new protocol version. It is therefore as fresh as the beacon, and
+// a rocket sends none in flight or while its hop schedule runs.
+static constexpr uint8_t LORA_BEACON_UID_TAG   = 0x55;
+static constexpr size_t  LORA_BEACON_UID_BYTES = 4;
+static constexpr size_t  LORA_BEACON_NAME_MAX  = 23;   // = unit_name[24] less its NUL
+// The longest beacon: a 23-character name with its ID. No pad at this length.
+static constexpr size_t  LORA_BEACON_MAX_LEN   = 3 + LORA_BEACON_NAME_MAX + 2 + LORA_BEACON_UID_BYTES;
+
+// Build a name beacon into out (cap bytes; LORA_BEACON_MAX_LEN always takes
+// it). uid: LORA_BEACON_UID_BYTES bytes, or nullptr for a beacon without one.
+// Returns its length, padded off every telemetry length; 0 when cap cannot
+// hold even the name. An ID that does not fit is left out, never the name.
+static inline size_t loraBeaconBuild(uint8_t* out, size_t cap, uint8_t network_id,
+                                     uint8_t rocket_id, const char* name, const uint8_t* uid)
+{
+    if (out == nullptr || cap < 3) return 0;
+    size_t name_len = 0;
+    while (name != nullptr && name[name_len] != '\0' && name_len < LORA_BEACON_NAME_MAX) name_len++;
+    if (3 + name_len > cap) return 0;
+
+    size_t len = 0;
+    out[len++] = LORA_BEACON_SYNC;
+    out[len++] = network_id;
+    out[len++] = rocket_id;
+    for (size_t i = 0; i < name_len; i++) out[len++] = (uint8_t)name[i];
+
+    const size_t tail = 2 + LORA_BEACON_UID_BYTES;
+    if (uid != nullptr && len + tail + loraBeaconPadBytes(len + tail) <= cap)
+    {
+        out[len++] = 0;
+        out[len++] = LORA_BEACON_UID_TAG;
+        for (size_t i = 0; i < LORA_BEACON_UID_BYTES; i++) out[len++] = uid[i];
+    }
+    // The pad goes last: the ID is found from the first NUL, not from the end.
+    for (size_t pad = loraBeaconPadBytes(len); pad > 0 && len < cap; pad--) out[len++] = 0;
+    return len;
+}
+
+struct LoraBeaconFields
+{
+    char    name[LORA_BEACON_NAME_MAX + 1];
+    bool    has_uid;
+    uint8_t uid[LORA_BEACON_UID_BYTES];
+};
+
+// Read a received name beacon (buf[0] is LORA_BEACON_SYNC; the caller has
+// ruled out telemetry). The name ends at its first NUL or at 23 characters,
+// as every base station has read it.
+static inline bool loraBeaconParse(const uint8_t* buf, size_t len, LoraBeaconFields& out)
+{
+    out = LoraBeaconFields{};
+    if (buf == nullptr || len < 3 || buf[0] != LORA_BEACON_SYNC) return false;
+    const size_t body = len - 3;
+    size_t name_len = 0;
+    while (name_len < body && buf[3 + name_len] != 0) name_len++;
+    const size_t keep = name_len < LORA_BEACON_NAME_MAX ? name_len : LORA_BEACON_NAME_MAX;
+    for (size_t i = 0; i < keep; i++) out.name[i] = (char)buf[3 + i];
+    out.name[keep] = '\0';
+
+    // Behind the name's NUL: the tag and the ID. Anything shorter is a pad.
+    if (name_len < body)
+    {
+        const size_t at = 3 + name_len + 1;
+        if (len - at >= 1 + LORA_BEACON_UID_BYTES && buf[at] == LORA_BEACON_UID_TAG)
+        {
+            for (size_t i = 0; i < LORA_BEACON_UID_BYTES; i++) out.uid[i] = buf[at + 1 + i];
+            out.has_uid = true;
+        }
+    }
+    return true;
+}
+
 // Airtime, dwell and the BS's RX reserve must all be budgeted against the
 // LARGER frame, or a schedule sized on the slow one under-counts the fast one
 // and walks into the occupancy limit. There is exactly one right answer here,

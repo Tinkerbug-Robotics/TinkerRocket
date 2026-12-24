@@ -2395,6 +2395,11 @@ static void formatPyroCfg(char* buf, size_t n, const PyroConfigData& c)
 
 // Device identity (loaded from NVS "identity" namespace)
 static char    unit_id_hex[9] = {0};           // last 4 bytes of MAC as "a1b2c3d4"
+// The same four bytes as the name beacon sends them (loraBeaconBuild), so a
+// base station can tell the apps which board it hears. Not set until the
+// identity load: the beacon then goes without an ID, as it always did.
+static uint8_t unit_id_raw[LORA_BEACON_UID_BYTES] = {0};
+static bool    unit_id_raw_set = false;
 static char    unit_name[24]  = "TinkerRocket"; // default until NVS loads
 static uint8_t network_id     = config::DEFAULT_NETWORK_ID;
 static uint8_t rocket_id      = config::DEFAULT_ROCKET_ID;
@@ -8754,29 +8759,23 @@ static void sendLoRaBeacon()
     if (lora_slot.locked && !lora_slot.beacon_owed) return;
     if (!lora_comms.canSend()) return;
 
-    // Beacon format: [0xBE][network_id][rocket_id][unit_name...]
-    uint8_t beacon[32];
-    beacon[0] = LORA_BEACON_SYNC;
-    beacon[1] = network_id;
-    beacon[2] = rocket_id;
-    size_t name_len = strlen(unit_name);
-    if (name_len > sizeof(beacon) - 3) name_len = sizeof(beacon) - 3;
-    memcpy(&beacon[3], unit_name, name_len);
-
+    // Beacon format: [0xBE][network_id][rocket_id][unit_name...], then behind
+    // a NUL this board's unit ID (loraBeaconBuild, RocketComputerTypes.h): the
+    // base station relays it so the apps know which board a rocket number is.
+    //
     // #1147 item 4: the base station tells a beacon from telemetry purely by
     // LENGTH, so a 19-character name made the beacon exactly SIZE_OF_LORA_SLOW
     // (22 B) and it was parsed as a SLOW frame, failed the protocol-version
     // check on unit_name[2], and was logged as a firmware mismatch.  A rocket
-    // named with 19 characters never appeared in the BS's list at all.  Pad
-    // with NUL past any colliding length: the BS copies rx_len - 3 bytes and
-    // NUL-terminates, so the embedded NUL just ends the string early and every
-    // base station already in the field reads the same name it always did.
-    size_t beacon_len = 3 + name_len;
-    const size_t pad = loraBeaconPadBytes(beacon_len);
-    for (size_t i = 0; i < pad && beacon_len < sizeof(beacon); ++i)
-    {
-        beacon[beacon_len++] = 0;
-    }
+    // named with 19 characters never appeared in the BS's list at all.  The
+    // builder pads with NUL past any colliding length: the BS copies
+    // rx_len - 3 bytes and NUL-terminates, so an embedded NUL just ends the
+    // string early and every base station already in the field reads the same
+    // name it always did.  The ID sits behind such a NUL for the same reason.
+    uint8_t beacon[LORA_BEACON_MAX_LEN];
+    const size_t beacon_len = loraBeaconBuild(beacon, sizeof(beacon), network_id, rocket_id,
+                                              unit_name, unit_id_raw_set ? unit_id_raw : nullptr);
+    if (beacon_len == 0) return;
 
     // Transmit slots: while locked, only right after a SLOW frame and only if
     // the beacon ends inside this rocket's slot.  A FAST frame (102 ms at
@@ -14148,6 +14147,8 @@ static void setup_oc()
         esp_efuse_mac_get_default(mac);
         snprintf(unit_id_hex, sizeof(unit_id_hex), "%02x%02x%02x%02x",
                  mac[2], mac[3], mac[4], mac[5]);
+        memcpy(unit_id_raw, &mac[2], sizeof(unit_id_raw));   // the beacon's copy, same order
+        unit_id_raw_set = true;
 
         prefs.begin("identity", false);
 

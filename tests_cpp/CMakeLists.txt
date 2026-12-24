@@ -1156,6 +1156,20 @@ target_include_directories(test_bs_name_cache PRIVATE
 target_link_libraries(test_bs_name_cache GTest::gtest_main)
 gtest_discover_tests(test_bs_name_cache)
 
+# ---------- test_bs_board_id ----------
+# Host-side test for which board a rocket number is: the unit ID a name beacon
+# carries, what the base station relays as "rui" after each beacon and each
+# frame-counter restart, and what the duplicate check compares. bs_board_id.h
+# is pure.
+add_executable(test_bs_board_id test_bs_board_id.cpp)
+target_include_directories(test_bs_board_id PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${LIB_DIR}/TR_RocketComputerTypes   # loraClassifySeqGap, RocketState
+)
+target_link_libraries(test_bs_board_id GTest::gtest_main)
+gtest_discover_tests(test_bs_board_id)
+
 # ---------- test_bs_collision_watch ----------
 # Host-side test for the base station's collision watchdog (three-rocket
 # support): a steady stream of CRC failures (two rockets on one grid point)
