@@ -1,8 +1,8 @@
 # Rockets and devices
 
-**Status:** the 2026-12-22 rework (boards and rockets) is in work on `app/boards-and-rockets`, both apps (iOS and
-Android), same rules. It replaces the 2026-11-27 model, in which every board kept a settings set of its own inside
-each rocket it flew in.
+**Status:** the 2026-12-22 rework (boards and rockets) is built in both apps (iOS and Android), same rules. It has not
+been tried on a board yet: see *Bench checks*. It replaces the 2026-11-27 model, in which every board kept a settings
+set of its own inside each rocket it flew in.
 
 Two things, kept apart everywhere in the apps:
 
@@ -632,6 +632,12 @@ the board directly, as before.
   about the board's own rocket, too. Before the board's identity arrives it says "Identifying board…". It
   still opens the picker. Android puts the same two lines at the top of the direct link's header ("Current Rocket:
   <name> ›", then the board, then "Network <n> · Board ID <n> · fw …").
+- **A board heard through a base station.** Its section's header says, under the name, "Current Rocket: <name>" or
+  "Current Rocket: Unassigned": the rocket of the one board in the registry with its network and Board ID (of two, the
+  one with its name), as the pyro tiles look it up. With no such board there is no line. The base station's strip says
+  the same under the board its radio follows, because the followed one has no header when it is the only one on the
+  screen. It is text only: the rocket is picked on the board's page, or on the card once the board is connected
+  directly.
 - **Sync line:** the texts in *States*. Guidance, when the two differ: "Guidance is OFF on this board, ON in the
   rocket's settings", and the reverse. Calibration: "Save <Kind> Calibration".
 - **Other wording that named the Board ID:** "Two boards may be using board ID <n>, so pyro testing is blocked.
@@ -667,7 +673,9 @@ the board directly, as before.
   reports them at all, keep "Waiting for the flight computer to confirm: Pyro." until they are updated.
 - Two boards assigned to a rocket that owns nothing, before either connects: the first to connect is read, and the
   second is sent what that made the rocket's. The prompt for the second says so.
-- Rockets heard through a base station do not show their rocket's name yet; only a direct link has the card.
+- A board heard through a base station is looked up by its network and Board ID, for its current rocket as for its pyro
+  tiles. One that another phone set up with the same two as a board of this phone's shows that board's rocket, until
+  this phone has connected to it once.
 - From older builds: an edit waiting for a board that becomes Unassigned is lost with its record's place in the
   rocket (the record itself is kept in `Before 2026-12-22`). Servo trims 2 to 4 and fin travel that the older
   build stored without the flight computer running are factory defaults, and may be sent as the rocket's if that
@@ -750,8 +758,9 @@ Syncer (each with the flight computer's answer, telemetry, acknowledgements and 
 
 Screens: board label and family of a registry record (base stations excluded); the My Devices row text; every form of
 the move message; the scan row's label and current-rocket line; the dashboard card for an assigned, an unassigned and an
-unidentified board; Rocket Settings' notes; the relay tiles for a board that is owed `PYRO`; prompts asked again
-after a reconnect.
+unidentified board; Rocket Settings' notes; the relay tiles for a board that is owed `PYRO`; the current-rocket line
+of a board heard through a base station (in a rocket, in none, one this phone never had, two with one Board ID);
+prompts asked again after a reconnect.
 
 Tests that set `lastUsedUnitID`, `pendingGroups`, `boardReadAt` or starting settings are rewritten to the calls above.
 What they assert about frames and texts stays unless this page says otherwise: a test that changes meaning says so
@@ -764,6 +773,35 @@ describes the format. Both apps play it against their real store, syncer and Blu
 apart. The expected results were worked out by the simulation the rules were tested in, not by either app. The same
 harness runs any other file in that format (environment variable `ROCKET_SETTINGS_CASES`), which is how the long random
 runs are done.
+
+`tests_cpp/fixtures/app_behavior/board_and_rocket_texts.json` holds 70 cases of the words both apps put together from a
+board, a rocket and its settings (`BoardText`: the label, the row, the move message, the scan row, the dashboard card, the
+notes on Rocket Settings). Both apps must build each one letter by letter.
+
+### Bench checks (none run yet)
+
+The rules were tested in a simulation and against both apps, never against a board. With a Mantis, a Beetle and a phone
+that still has rockets from an older build, and **no charges on the pyro channels** (LEDs or nothing):
+
+1. **The update.** Note each rocket's pyro channels and which board flies in it, then update the app. The rockets keep
+   their names, settings, recovery numbers and checklists, and each board's row in My Devices names its rocket. A board
+   that held other settings than its rocket is Unassigned, and the front page says so.
+2. **A board that has everything.** Connect it, powered on: "This board has the rocket's settings", and the serial log
+   shows no setting arriving.
+3. **A rocket set up without a board.** On a rocket's page set channel 1 to 1 s after apogee. Put a board in it from My
+   Devices: the question names the settings and the four channels. Connect with the rocket's power off: "Power on the
+   rocket to send: …". Power on: one setting a second, then "Waiting for the flight computer to confirm: Pyro.", then
+   in step. Restart the board: the flight computer still has them.
+4. **A pulled battery.** The same, but pull the battery two seconds after the first setting. Nothing said the board had
+   them; at the next connect the rest is sent.
+5. **A new rocket for the board.** Nothing is sent, and the rocket's page then shows what the board holds.
+6. **Two boards in one rocket.** Change a setting with one connected, then connect the other: it is sent.
+7. **A flight computer that was erased and flashed.** The app asks which rocket the board is in and sends nothing before
+   the answer; put back in its rocket, it is sent everything.
+8. **During a download**, also one that was cancelled, and **in a simulated flight**: a change waits, says why, and goes
+   out when it is over.
+9. **Beside a base station.** With the base station connected first, connect the flight computer too: it is read and sent
+   as usual. Disconnect the flight computer: the base station's strip still says its current rocket.
 
 ## Pre-flight checklists: the Step Menu (user, 2026-11-27; revised the same day)
 
