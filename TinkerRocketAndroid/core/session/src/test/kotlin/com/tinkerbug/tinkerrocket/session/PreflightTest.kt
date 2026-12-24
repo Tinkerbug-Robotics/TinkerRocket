@@ -7,6 +7,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.assertNotNull
@@ -14,10 +15,13 @@ import kotlin.test.assertNotNull
 /**
  * Pre-flight checklist: effective-list composition (the Step Menu + each
  * rocket's assigned steps, and the pre-Step-Menu read the migration uses),
- * auto-step evaluation, progress rollup, the iOS-schema JSON codec, and the
+ * auto-step evaluation, the run (ticks the app holds until the operator
+ * resets), headings, progress rollup, the iOS-schema JSON codec, and the
  * file-per-entity store.  Twin of the iOS PreflightChecklistTests /
  * PreflightStoreTests.
  */
+private const val NO_CHANNELS = "No pyro channels enabled"
+
 class PreflightTest {
 
     // ── #878: deployment-redundancy advisory ─────────────────────────────
@@ -132,6 +136,33 @@ class PreflightTest {
         syncState = syncState,
         profile = profile,
     )
+
+    /**
+     * [ctx]'s frame as one cut short to fit the link ("tr":1).  [state] is
+     * its state key, null when that did not fit; [flags] and [nsat] say
+     * whether "fs" and "nsat" came.  A key that did not fit reads as the
+     * decoder leaves it: the flags clear, the count 0.
+     */
+    private fun cutShort(
+        ctx: PreflightAutoContext,
+        state: String? = "READY",
+        flags: Boolean = false,
+        nsat: Boolean = false,
+    ): PreflightAutoContext {
+        val t = ctx.telemetry
+        return ctx.copy(
+            telemetry = t.copy(
+                fieldsTrimmed = true,
+                tier1Trimmed = true,
+                state = state ?: "UNKNOWN",
+                stateReceived = state != null,
+                flightStatusBits = if (flags) t.flightStatusBits else 0,
+                flagsReceived = flags,
+                numSats = if (nsat) t.numSats else 0,
+                numSatsReceived = nsat,
+            ),
+        )
+    }
 
     // ── Effective list ───────────────────────────────────────────────────
 
@@ -277,12 +308,16 @@ class PreflightTest {
         assertNull(PreflightChecklist.autoStatus(PreflightItemKind.MANUAL, PreflightAutoContext()))
     }
 
+    /**
+     * No link is nothing to judge by, not evidence against a step: it waits,
+     * so a tick the run already holds stays.
+     */
     @Test
-    fun everyAutoKind_pendsWhenDisconnected() {
+    fun everyAutoKind_waitsWhenDisconnected() {
         val ctx = PreflightAutoContext()   // not connected
         for (kind in PreflightItemKind.entries.filter { it.isAuto }) {
             assertEquals(
-                PreflightAutoStatus.Pending("Not connected"),
+                PreflightAutoStatus.Waiting("Not connected"),
                 PreflightChecklist.autoStatus(kind, ctx),
                 kind.name,
             )
@@ -292,7 +327,7 @@ class PreflightTest {
     @Test
     fun connected_needsTelemetry() {
         assertEquals(
-            PreflightAutoStatus.Pending("Waiting for telemetry"),
+            PreflightAutoStatus.Waiting("Waiting for telemetry"),
             PreflightChecklist.autoStatus(
                 PreflightItemKind.CONNECTED, PreflightAutoContext(isConnected = true),
             ),
@@ -313,10 +348,25 @@ class PreflightTest {
             ),
         )
         assertEquals(
-            PreflightAutoStatus.Pending("Rocket settings not read yet"),
+            PreflightAutoStatus.Waiting("Rocket settings not read yet"),
             PreflightChecklist.autoStatus(
                 PreflightItemKind.SETTINGS_SYNCED,
                 connectedCtx(syncState = ActiveRocketSyncer.SyncState.AwaitingSync),
+            ),
+        )
+        assertEquals(
+            PreflightAutoStatus.Waiting("Board is in no rocket"),
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.SETTINGS_SYNCED,
+                connectedCtx(syncState = ActiveRocketSyncer.SyncState.NeedsRocket("u1", "Board")),
+            ),
+        )
+        // A send the rocket did not take is the two disagreeing, not a wait.
+        assertEquals(
+            PreflightAutoStatus.Pending("Pyro 1 not sent"),
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.SETTINGS_SYNCED,
+                connectedCtx(syncState = ActiveRocketSyncer.SyncState.Failed("Pyro 1 not sent")),
             ),
         )
         // #915: the app took the rocket's own settings — the two agree, which
@@ -330,12 +380,490 @@ class PreflightTest {
                 ),
             ),
         )
-        // A relay link can't sync — N/A, not pending-forever.
+        // A relay link can't sync: it cannot check the step, which is not
+        // pending-forever and not evidence against a tick either.
         assertEquals(
-            PreflightAutoStatus.NotApplicable("Needs a direct connection"),
+            PreflightAutoStatus.CannotCheck(PreflightChecklist.NEEDS_DIRECT_LINK),
             PreflightChecklist.autoStatus(
                 PreflightItemKind.SETTINGS_SYNCED, connectedCtx(isRelay = true),
             ),
+        )
+    }
+
+    /**
+     * A base station replays its last frame while the rocket is silent, and
+     * sends a zeroed placeholder before it has heard one.  Neither is the
+     * rocket's word, whatever its bits say.
+     */
+    @Test
+    fun aFrameThatIsNotLive_isNothingToJudgeBy() {
+        val p = RocketProfile.makeDefault("pyro", nowMs = 0).copy(pyro1Enabled = true)
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val wait = PreflightAutoStatus.Waiting("Waiting for telemetry")
+        for (status in listOf(TelemetryData.DataStatus.STALE, TelemetryData.DataStatus.SYNCING)) {
+            // Every bit good: still nothing to tick by.
+            val live = connectedCtx(fs = 0x60, ps = 0x003, sats = 9, lat = 38.0, lon = -77.0, profile = p)
+            val good = live.copy(telemetry = live.telemetry.copy(dataStatus = status))
+            for (kind in listOf(
+                PreflightItemKind.CONNECTED, PreflightItemKind.GNSS_FIX,
+                PreflightItemKind.CAMERA_RECORDING, PreflightItemKind.LOGGING_ACTIVE,
+                PreflightItemKind.PYRO_ARMED, PreflightItemKind.PYRO_CONTINUITY,
+            )) {
+                assertEquals(wait, PreflightChecklist.autoStatus(kind, good), "$kind $status")
+            }
+            assertEquals(
+                wait,
+                PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, good.copy(isRelay = true)),
+                "$status",
+            )
+            assertTrue(PreflightChecklist.observe(listOf(log), null, good).isEmpty, "$status")
+
+            // Every bit bad: a tick the run holds stays, and stays green.
+            val dark = connectedCtx(fs = 0, profile = p)
+            val bad = dark.copy(telemetry = dark.telemetry.copy(dataStatus = status))
+            val held = runConfig(verified = listOf(log))
+            assertTrue(PreflightChecklist.observe(listOf(log), held, bad).isEmpty, "$status")
+            assertEquals(
+                PreflightAutoState.Held(t0, "Waiting for telemetry"),
+                PreflightChecklist.autoState(log, bad, held),
+                "$status",
+            )
+        }
+        // A frame with no status at all is live: older firmware sends none.
+        assertEquals(TelemetryData.DataStatus.LIVE, TelemetryData().dataStatus)
+    }
+
+    /**
+     * A frame cut short to fit the link drops keys, and a flag whose key did
+     * not fit reads as clear.  So the frame is judged key by key: a clear
+     * flag is the rocket's word only when the flags key came, a set one always.
+     */
+    @Test
+    fun aFrameCutShort_isJudgedKeyByKey() {
+        val p = RocketProfile.makeDefault("cam", nowMs = 0)   // cameraType 2 = RunCam
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val cam = PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING)
+        val held = runConfig(verified = listOf(log, cam))
+        val wait = PreflightAutoStatus.Waiting("Waiting for telemetry")
+
+        // The flags key did not fit: not logging and not recording are unheard.
+        val noFlags = cutShort(connectedCtx(fs = 0, profile = p))
+        assertEquals(wait, PreflightChecklist.autoStatus(PreflightItemKind.LOGGING_ACTIVE, noFlags))
+        assertEquals(wait, PreflightChecklist.autoStatus(PreflightItemKind.CAMERA_RECORDING, noFlags))
+        assertTrue(PreflightChecklist.observe(listOf(log, cam), held, noFlags).isEmpty)
+        // The frame itself still counts: its state came.
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(PreflightItemKind.CONNECTED, noFlags),
+        )
+
+        // The flags key came with both clear: that is the rocket's word.
+        val clear = cutShort(connectedCtx(fs = 0, profile = p), flags = true)
+        assertEquals(
+            PreflightAutoStatus.Pending("Not logging"),
+            PreflightChecklist.autoStatus(PreflightItemKind.LOGGING_ACTIVE, clear),
+        )
+        assertEquals(
+            PreflightAutoStatus.Pending("Not recording"),
+            PreflightChecklist.autoStatus(PreflightItemKind.CAMERA_RECORDING, clear),
+        )
+        assertEquals(
+            PreflightObservation(lapsed = listOf(log.id, cam.id)),
+            PreflightChecklist.observe(listOf(log, cam), held, clear),
+        )
+
+        // A set flag is met on a frame cut short as on a whole one.
+        val set = cutShort(connectedCtx(fs = 0x60, profile = p), flags = true)
+        assertEquals(
+            PreflightObservation(verified = listOf(log.id, cam.id)),
+            PreflightChecklist.observe(listOf(log, cam), null, set),
+        )
+    }
+
+    /**
+     * Cut so short that not even the state came: nothing in the frame is
+     * judged, whatever the keys that did come say.
+     */
+    @Test
+    fun aFrameCutShortWithoutItsState_isNothingToJudgeBy() {
+        val p = RocketProfile.makeDefault("pyro", nowMs = 0).copy(pyro1Enabled = true)
+        val wait = PreflightAutoStatus.Waiting("Waiting for telemetry")
+        val direct = listOf(
+            PreflightItemKind.CONNECTED, PreflightItemKind.GNSS_FIX,
+            PreflightItemKind.CAMERA_RECORDING, PreflightItemKind.LOGGING_ACTIVE,
+            PreflightItemKind.PYRO_ARMED, PreflightItemKind.PYRO_CONTINUITY,
+        )
+        // Every key that came reads good.
+        val good = connectedCtx(fs = 0x60, ps = 0x003, sats = 9, lat = 38.0, lon = -77.0, profile = p)
+        val noState = cutShort(good, state = null, flags = true, nsat = true)
+        for (kind in direct) {
+            assertEquals(wait, PreflightChecklist.autoStatus(kind, noState), "$kind")
+        }
+        assertEquals(
+            wait,
+            PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, noState.copy(isRelay = true)),
+        )
+        assertTrue(
+            PreflightChecklist.observe(direct.map { PreflightItem.auto(it) }, null, noState).isEmpty,
+        )
+
+        // The same keys with the state among them: every step is met.
+        val withState = cutShort(good, flags = true, nsat = true)
+        for (kind in direct) {
+            assertEquals(
+                PreflightAutoStatus.Satisfied, PreflightChecklist.autoStatus(kind, withState), "$kind",
+            )
+        }
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, withState.copy(isRelay = true)),
+        )
+    }
+
+    /**
+     * The satellite count and the position are keys of their own.  A fix is
+     * a fix on any frame; on one cut short "no fix" is the rocket's word
+     * when the count came and is too low, or came with both halves of the
+     * position.
+     */
+    @Test
+    fun gnssFix_onAFrameCutShort_saysNoFixOnlyWithItsOwnKeys() {
+        val fix = PreflightItem.auto(PreflightItemKind.GNSS_FIX)
+        val held = runConfig(verified = listOf(fix))
+        val wait = PreflightAutoStatus.Waiting("Waiting for telemetry")
+        fun status(ctx: PreflightAutoContext) =
+            PreflightChecklist.autoStatus(PreflightItemKind.GNSS_FIX, ctx)
+
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            status(cutShort(connectedCtx(sats = 9, lat = 38.0, lon = -77.0), nsat = true)),
+        )
+        // The count came and is too low: the rocket's word, and a held tick comes off.
+        val tooFew = cutShort(connectedCtx(sats = 3, lat = 38.0, lon = -77.0), nsat = true)
+        assertEquals(PreflightAutoStatus.Pending("No fix (3 sats)"), status(tooFew))
+        assertEquals(
+            PreflightObservation(lapsed = listOf(fix.id)),
+            PreflightChecklist.observe(listOf(fix), held, tooFew),
+        )
+        // A base station sends no position at all while the count is zero:
+        // the count alone is "no fix".
+        val none = cutShort(connectedCtx(sats = 0), nsat = true)
+        assertEquals(PreflightAutoStatus.Pending("No fix (0 sats)"), status(none))
+        assertEquals(
+            PreflightObservation(lapsed = listOf(fix.id)),
+            PreflightChecklist.observe(listOf(fix), held, none),
+        )
+        assertEquals(
+            PreflightAutoStatus.Pending("No fix (3 sats)"),
+            status(cutShort(connectedCtx(sats = 3), nsat = true)),
+        )
+        // So is a position of (0, 0) that came whole.
+        assertEquals(
+            PreflightAutoStatus.Pending("No fix (9 sats)"),
+            status(cutShort(connectedCtx(sats = 9, lat = 0.0, lon = 0.0), nsat = true)),
+        )
+
+        // The count did not fit: its 0 is not "no satellites".
+        val noCount = cutShort(connectedCtx(sats = 9, lat = 38.0, lon = -77.0))
+        assertEquals(wait, status(noCount))
+        assertTrue(PreflightChecklist.observe(listOf(fix), held, noCount).isEmpty)
+        // Enough satellites (4 is enough) and no position.
+        assertEquals(wait, status(cutShort(connectedCtx(sats = 4), nsat = true)))
+        // Half the position did not fit.
+        assertEquals(wait, status(cutShort(connectedCtx(sats = 9, lat = 38.0), nsat = true)))
+        assertEquals(wait, status(cutShort(connectedCtx(sats = 9, lon = -77.0), nsat = true)))
+        // Nor any of it.
+        assertEquals(wait, status(cutShort(connectedCtx(sats = 9), nsat = true)))
+    }
+
+    /**
+     * The pyro status key is left out of a frame when every bit is clear, so
+     * on a frame cut short a zero may be a key that did not fit.
+     */
+    @Test
+    fun pyroArmed_onAFrameCutShort_aZeroStatusIsUnheard() {
+        val p = RocketProfile.makeDefault("pyro", nowMs = 0).copy(pyro1Enabled = true)
+        val armed = PreflightItem.auto(PreflightItemKind.PYRO_ARMED)
+        val held = runConfig(verified = listOf(armed))
+
+        val zero = cutShort(connectedCtx(ps = 0, profile = p), flags = true)
+        assertEquals(
+            PreflightAutoStatus.Waiting("Waiting for telemetry"),
+            PreflightChecklist.autoStatus(PreflightItemKind.PYRO_ARMED, zero),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(armed), held, zero).isEmpty)
+
+        // The key came (channel 1 shows continuity) with the armed bit clear.
+        val disarmed = cutShort(connectedCtx(ps = 0x002, profile = p), flags = true)
+        assertEquals(
+            PreflightAutoStatus.Pending("Not armed"),
+            PreflightChecklist.autoStatus(PreflightItemKind.PYRO_ARMED, disarmed),
+        )
+        assertEquals(
+            PreflightObservation(lapsed = listOf(armed.id)),
+            PreflightChecklist.observe(listOf(armed), held, disarmed),
+        )
+
+        // Armed is armed on any frame.
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.PYRO_ARMED, cutShort(connectedCtx(ps = 0x001, profile = p)),
+            ),
+        )
+    }
+
+    /**
+     * "Simulated" is one of the flags.  A frame cut short that says INFLIGHT
+     * is a liftoff when the flags key came with it, and only then.
+     */
+    @Test
+    fun aFrameCutShort_isAFlightOnlyWithItsFlags() {
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val held = runConfig(verified = listOf(log))
+
+        val flying = cutShort(connectedCtx(fs = 0x40), state = "INFLIGHT", flags = true)
+        assertTrue(PreflightChecklist.showsFlight(flying))
+        assertEquals(
+            PreflightObservation(launched = true),
+            PreflightChecklist.observe(listOf(log), held, flying),
+        )
+        // The flags came and say simulated: a bench test.
+        assertFalse(
+            PreflightChecklist.showsFlight(
+                cutShort(connectedCtx(fs = 0x140), state = "INFLIGHT", flags = true),
+            ),
+        )
+        // The flags did not fit: simulated or not is unheard.
+        val unheard = cutShort(connectedCtx(fs = 0x40), state = "INFLIGHT")
+        assertFalse(PreflightChecklist.showsFlight(unheard))
+        assertTrue(PreflightChecklist.observe(listOf(log), held, unheard).isEmpty)
+    }
+
+    /**
+     * A frame in a flight state that cannot say whether the flight is
+     * simulated is neither a liftoff nor a pad to judge.  Every step waits,
+     * nothing is recorded, and a held tick is not taken off.
+     */
+    @Test
+    fun aFlightStateThatCannotSayIfItIsSimulated_isNothingToJudgeBy() {
+        val p = RocketProfile.makeDefault("pyro", nowMs = 0).copy(pyro1Enabled = true)
+        val wait = PreflightAutoStatus.Waiting("Waiting for telemetry")
+        val items = listOf(
+            PreflightItemKind.CONNECTED, PreflightItemKind.GNSS_FIX,
+            PreflightItemKind.CAMERA_RECORDING, PreflightItemKind.LOGGING_ACTIVE,
+            PreflightItemKind.PYRO_ARMED, PreflightItemKind.PYRO_CONTINUITY,
+        ).map { PreflightItem.auto(it) }
+        val fix = items[1]
+        val held = runConfig(verified = items)
+        // The count and the position came and say "no fix"; the pyro status
+        // came with channel 1 good and the armed bit clear; the flags did not.
+        val keys = connectedCtx(fs = 0, ps = 0x002, sats = 2, lat = 38.0, lon = -77.0, profile = p)
+
+        for (state in listOf("INFLIGHT", "LANDED")) {
+            val frame = cutShort(keys, state = state, nsat = true)
+            assertFalse(PreflightChecklist.showsFlight(frame), state)
+            for (item in items) {
+                assertEquals(wait, PreflightChecklist.autoStatus(item.kind, frame), "${item.kind} $state")
+            }
+            // An empty run gets no tick, a full one loses none.
+            assertTrue(PreflightChecklist.observe(items, null, frame).isEmpty, state)
+            assertTrue(PreflightChecklist.observe(items, held, frame).isEmpty, state)
+            assertEquals(
+                PreflightAutoState.Held(t0, "Waiting for telemetry"),
+                PreflightChecklist.autoState(fix, frame, held),
+                state,
+            )
+        }
+
+        // The same keys from a rocket on the pad are judged as they read:
+        // connected and continuity good, no fix and not armed.
+        val pad = cutShort(keys, state = "READY", nsat = true)
+        assertEquals(
+            PreflightObservation(verified = listOf(items[0].id, items[5].id)),
+            PreflightChecklist.observe(items, null, pad),
+        )
+        assertEquals(
+            PreflightObservation(lapsed = listOf(fix.id, items[4].id)),
+            PreflightChecklist.observe(items, held, pad),
+        )
+    }
+
+    /**
+     * A base station on firmware from before 2026-12-17 marks every relayed
+     * frame of a rocket with a fix as cut short, with every vital key in it.
+     * Read as nothing to judge by, no step would tick through it and no
+     * flight would freeze the list.
+     */
+    @Test
+    fun anOlderBaseStation_marksEveryFrameCutShort_andTheListStillRuns() {
+        fun relayed(state: String, fs: Int) = PreflightAutoContext(
+            isConnected = true,
+            hasTelemetry = true,
+            isRelay = true,
+            telemetry = assertNotNull(
+                TelemetryData.decode(
+                    """{"rid":1,"run":"Alpha","st":"$state","fs":$fs,"nsat":9,""" +
+                        """"lat":38.0,"lon":-77.0,"h":1,"tr":1}""",
+                ),
+            ),
+        )
+        val here = PreflightItem.auto(PreflightItemKind.CONNECTED)
+        val fix = PreflightItem.auto(PreflightItemKind.GNSS_FIX)
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val items = listOf(here, fix, log)
+
+        val pad = relayed("READY", fs = 0x40)
+        assertTrue(pad.telemetry.tier1Trimmed)
+        assertEquals(
+            PreflightObservation(verified = items.map { it.id }),
+            PreflightChecklist.observe(items, null, pad),
+        )
+        assertTrue(PreflightChecklist.progress(items, null, pad).isComplete)
+
+        // Logging stops: the flags key came, so its tick comes off, and only its.
+        val held = runConfig(verified = items)
+        val stopped = relayed("READY", fs = 0)
+        assertEquals(
+            PreflightObservation(lapsed = listOf(log.id)),
+            PreflightChecklist.observe(items, held, stopped),
+        )
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, "Not logging"),
+            PreflightChecklist.autoState(log, stopped, held),
+        )
+
+        // And liftoff freezes the list.
+        val flying = relayed("INFLIGHT", fs = 0x41)
+        assertTrue(PreflightChecklist.showsFlight(flying))
+        assertEquals(
+            PreflightObservation(launched = true),
+            PreflightChecklist.observe(items, held, flying),
+        )
+    }
+
+    /**
+     * A base station that has heard only the short kind of LoRa frame sends
+     * zeros for the rest: not logging, no satellites, not simulated.
+     */
+    @Test
+    fun whatABaseStationHasNotHeardYet_isNotTheRocketsWord() {
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val fix = PreflightItem.auto(PreflightItemKind.GNSS_FIX)
+        val held = runConfig(verified = listOf(log, fix))
+        val wait = PreflightAutoStatus.Waiting("Waiting for telemetry")
+        val half = connectedCtx(fs = 0, isRelay = true)       // health word 0
+        assertEquals(wait, PreflightChecklist.autoStatus(PreflightItemKind.LOGGING_ACTIVE, half))
+        assertEquals(wait, PreflightChecklist.autoStatus(PreflightItemKind.GNSS_FIX, half))
+        assertTrue(PreflightChecklist.observe(listOf(log, fix), held, half).isEmpty)
+        // An in-flight state in it is no liftoff: simulated or not is unheard.
+        assertFalse(
+            PreflightChecklist.showsFlight(half.copy(telemetry = half.telemetry.copy(state = "INFLIGHT"))),
+        )
+        // A set flag is the rocket's word even then.
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.LOGGING_ACTIVE, connectedCtx(fs = 0x40, isRelay = true),
+            ),
+        )
+        // The fuller frame in: zeros now mean what they say.
+        val whole = half.copy(telemetry = half.telemetry.copy(sensorHealth = 1))
+        assertEquals(
+            PreflightAutoStatus.Pending("Not logging"),
+            PreflightChecklist.autoStatus(PreflightItemKind.LOGGING_ACTIVE, whole),
+        )
+        assertEquals(
+            PreflightObservation(lapsed = listOf(log.id)),
+            PreflightChecklist.observe(listOf(log), held, whole),
+        )
+        assertTrue(
+            PreflightChecklist.showsFlight(whole.copy(telemetry = whole.telemetry.copy(state = "INFLIGHT"))),
+        )
+        // A direct link has no such window.
+        assertEquals(
+            PreflightAutoStatus.Pending("Not logging"),
+            PreflightChecklist.autoStatus(PreflightItemKind.LOGGING_ACTIVE, connectedCtx(fs = 0)),
+        )
+    }
+
+    /**
+     * The state and the launch flag ride the short LoRa frame, "simulated"
+     * does not.  So a half-heard frame in a flight state is no liftoff, and
+     * no pad to judge either: the camera stops at landing, and its clear
+     * bit there is not the rocket reporting the step bad on the pad.
+     */
+    @Test
+    fun aHalfHeardFlightState_isNeitherALiftoffNorAPadToJudge() {
+        val p = RocketProfile.makeDefault("cam", nowMs = 0)   // cameraType 2 = RunCam
+        val here = PreflightItem.auto(PreflightItemKind.CONNECTED)
+        val region = PreflightItem.auto(PreflightItemKind.LORA_REGION)
+        val cam = PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING)
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val fix = PreflightItem.auto(PreflightItemKind.GNSS_FIX)
+        val items = listOf(here, region, cam, log, fix)
+        val held = runConfig(verified = listOf(cam))
+        val wait = PreflightAutoStatus.Waiting("Waiting for telemetry")
+        // Health word 0, camera bit clear.
+        fun half(state: String, fs: Int = 0): PreflightAutoContext {
+            val ctx = connectedCtx(fs = fs, isRelay = true, profile = p)
+            return ctx.copy(telemetry = ctx.telemetry.copy(state = state))
+        }
+
+        for (flight in listOf(half("INFLIGHT"), half("LANDED"), half("READY", fs = 0x01))) {
+            val what = "${flight.telemetry.state} fs ${flight.telemetry.flightStatusBits}"
+            assertTrue(PreflightChecklist.relayHalfHeard(flight), what)
+            assertFalse(PreflightChecklist.showsFlight(flight), what)
+            for (item in items) {
+                assertEquals(wait, PreflightChecklist.autoStatus(item.kind, flight), "${item.kind} $what")
+            }
+            // An empty run: "connected" and "LoRa region set" are not ticked.
+            assertTrue(PreflightChecklist.observe(items, null, flight).isEmpty, what)
+            // A run holding the camera's tick keeps it.
+            assertTrue(PreflightChecklist.observe(items, held, flight).isEmpty, what)
+            assertEquals(
+                PreflightAutoState.Held(t0, "Waiting for telemetry"),
+                PreflightChecklist.autoState(cam, flight, held),
+                what,
+            )
+        }
+
+        // On the pad the same half-heard frame is judged by what rides it.
+        assertEquals(
+            PreflightObservation(verified = listOf(here.id, region.id), lapsed = listOf(cam.id)),
+            PreflightChecklist.observe(items, held, half("READY")),
+        )
+    }
+
+    /**
+     * Flight computer switched off for the carry to the pad, out computer
+     * still connected: its frame says OFF with every flag clear.  That is the
+     * rocket saying nothing, not saying no.
+     */
+    @Test
+    fun aRocketSwitchedOff_takesNothingOff() {
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val here = PreflightItem.auto(PreflightItemKind.CONNECTED)
+        val on = connectedCtx(fs = 0)
+        val off = on.copy(telemetry = on.telemetry.copy(state = "OFF"))
+        val why = "Rocket power is off"
+        assertEquals(
+            PreflightAutoStatus.Waiting(why),
+            PreflightChecklist.autoStatus(PreflightItemKind.LOGGING_ACTIVE, off),
+        )
+        // "Powered on & connected" is not met by an out computer alone.
+        assertEquals(
+            PreflightAutoStatus.Waiting(why),
+            PreflightChecklist.autoStatus(PreflightItemKind.CONNECTED, off),
+        )
+        val held = runConfig(verified = listOf(log, here))
+        assertTrue(PreflightChecklist.observe(listOf(log, here), held, off).isEmpty)
+        assertEquals(PreflightAutoState.Held(t0, why), PreflightChecklist.autoState(log, off, held))
+        assertTrue(PreflightChecklist.observe(listOf(log, here), null, off).isEmpty)
+        // Switched back on and not logging: that is the rocket's word.
+        assertEquals(
+            PreflightObservation(lapsed = listOf(log.id)),
+            PreflightChecklist.observe(listOf(log), held, on),
         )
     }
 
@@ -405,7 +933,7 @@ class PreflightTest {
     fun loraRegion_waitsWhileTheRocketHasNone() {
         val direct = connectedCtx()
         assertEquals(
-            PreflightAutoStatus.Pending("Rocket settings not read yet"),
+            PreflightAutoStatus.Waiting("Rocket settings not read yet"),
             PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, direct),
         )
         assertEquals(
@@ -528,10 +1056,95 @@ class PreflightTest {
                 connectedCtx(ps = 0x002 or 0x020, profile = p),
             ),
         )
+        // ch3's bit clear: nobody has measured it, which is not an open
+        // circuit.  The pyro cards read it the same way.
         assertEquals(
-            PreflightAutoStatus.Pending("Ch 3 open"),
+            PreflightAutoStatus.Waiting("Ch 3 not tested"),
             PreflightChecklist.autoStatus(
                 PreflightItemKind.PYRO_CONTINUITY, connectedCtx(ps = 0x002, profile = p),
+            ),
+        )
+        // A measured open is the rocket's word, whatever the old bit says:
+        // ch1 good (1 shl 24), ch3 open (3 shl 28).
+        val both = connectedCtx(ps = 0x002 or 0x020, profile = p)
+        val measured = both.copy(
+            telemetry = both.telemetry.copy(sensorHealth = (1 shl 24) or (3 shl 28)),
+        )
+        assertEquals(
+            PreflightAutoStatus.Pending("Ch 3 open"),
+            PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, measured),
+        )
+    }
+
+    /**
+     * The standard flight day: pyro checked at the pad over Bluetooth, then
+     * the walk to the flight line and the base station.  LoRa carries no
+     * armed bit and no continuity bits, so read as they are they say "not
+     * armed" and "open" for a rocket that is neither.
+     */
+    @Test
+    fun pyroSteps_areNotTakenOffByABaseStation() {
+        val p = RocketProfile.makeDefault("pyro", nowMs = 0)
+            .copy(pyro1Enabled = true, pyro2Enabled = true)
+        val armed = PreflightItem.auto(PreflightItemKind.PYRO_ARMED)
+        val cont = PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY)
+        val held = runConfig(verified = listOf(armed, cont))
+        val direct = PreflightChecklist.NEEDS_DIRECT_LINK
+        fun health(ctx: PreflightAutoContext, word: Int) =
+            ctx.copy(telemetry = ctx.telemetry.copy(sensorHealth = word))
+
+        // Half heard: the health word, which carries continuity, has not
+        // come yet.  That is not "not tested".
+        val half = connectedCtx(fs = 0x40, isRelay = true, profile = p)
+        assertEquals(
+            PreflightAutoStatus.CannotCheck(direct),
+            PreflightChecklist.autoStatus(PreflightItemKind.PYRO_ARMED, half),
+        )
+        assertEquals(
+            PreflightAutoStatus.Waiting("Waiting for telemetry"),
+            PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, half),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(armed, cont), held, half).isEmpty)
+        assertEquals(PreflightAutoState.Held(t0, direct), PreflightChecklist.autoState(armed, half, held))
+        assertEquals(
+            PreflightAutoState.Held(t0, "Waiting for telemetry"),
+            PreflightChecklist.autoState(cont, half, held),
+        )
+
+        // The health word in, with nothing about pyro in it: nobody has tested.
+        val bare = health(half, 1)
+        assertEquals(
+            PreflightAutoStatus.Waiting("Ch 1, 2 not tested"),
+            PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, bare),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(armed, cont), held, bare).isEmpty)
+        assertEquals(
+            PreflightAutoState.Held(t0, "Ch 1, 2 not tested"),
+            PreflightChecklist.autoState(cont, bare, held),
+        )
+
+        // Continuity does ride LoRa, in the health word: both measured good.
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.PYRO_CONTINUITY, health(bare, (1 shl 24) or (1 shl 26)),
+            ),
+        )
+        // Channel 2 measured open: that is the rocket's word, and the tick comes off.
+        val open = health(bare, (1 shl 24) or (3 shl 26))
+        assertEquals(
+            PreflightAutoStatus.Pending("Ch 2 open"),
+            PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, open),
+        )
+        assertEquals(
+            PreflightObservation(lapsed = listOf(cont.id)),
+            PreflightChecklist.observe(listOf(armed, cont), held, open),
+        )
+        // Older rocket firmware: only the configured-channel bits (12, 14).
+        assertEquals(
+            PreflightAutoStatus.Pending("Ch 2 open"),
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.PYRO_CONTINUITY, health(bare, (1 shl 12) or (3 shl 14)),
             ),
         )
     }
@@ -583,6 +1196,761 @@ class PreflightTest {
         )
     }
 
+    // ── A run: ticks held until the operator resets ──────────────────────
+
+    private val t0 = 1_700_000_000_000L
+
+    private fun key(item: PreflightItem) = item.id.toString().uppercase()
+
+    private fun runConfig(
+        verified: List<PreflightItem> = emptyList(),
+        lapsed: List<PreflightItem> = emptyList(),
+        launchedAtMs: Long? = null,
+    ) = PreflightRocketConfig(
+        profileId = UUID.randomUUID(),
+        verified = verified.associate { key(it) to t0 },
+        lapsed = lapsed.associate { key(it) to t0 },
+        launchedAtMs = launchedAtMs,
+        updatedAtMs = 0,
+    )
+
+    /** A live frame with the given state, for the liftoff rule. */
+    private fun flightCtx(state: String, fs: Int = 0): PreflightAutoContext {
+        val ctx = connectedCtx(fs = fs)
+        return ctx.copy(telemetry = ctx.telemetry.copy(state = state))
+    }
+
+    @Test
+    fun run_anAutoStepSeenGoodIsRecordedOnce() {
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        assertEquals(
+            PreflightObservation(verified = listOf(log.id)),
+            PreflightChecklist.observe(listOf(log), null, connectedCtx(fs = 0x40)),
+        )
+        // Already held: nothing more to write, frame after frame.
+        val held = runConfig(verified = listOf(log))
+        assertTrue(PreflightChecklist.observe(listOf(log), held, connectedCtx(fs = 0x40)).isEmpty)
+        assertEquals(
+            PreflightAutoState.Good(t0),
+            PreflightChecklist.autoState(log, connectedCtx(fs = 0x40), held),
+        )
+    }
+
+    /** The reported "auto reset": a lost link un-ticked every auto step. */
+    @Test
+    fun run_aLostLinkTakesNothingOff() {
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val config = runConfig(verified = listOf(log))
+        val gone = PreflightAutoContext()   // not connected
+        assertEquals(
+            PreflightAutoState.Held(t0, "Not connected"),
+            PreflightChecklist.autoState(log, gone, config),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(log), config, gone).isEmpty)
+        assertTrue(PreflightChecklist.progress(listOf(log), config, gone).isComplete)
+        // Never seen good, the same lost link is just a step not done yet.
+        assertEquals(
+            PreflightAutoState.Pending("Not connected"),
+            PreflightChecklist.autoState(log, gone, null),
+        )
+    }
+
+    @Test
+    fun run_theRocketReportingAStepBadOnThePadTakesItsTickOff() {
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val held = runConfig(verified = listOf(log))
+        val bad = connectedCtx(fs = 0)   // connected, telemetry says not logging
+        assertEquals(
+            PreflightObservation(lapsed = listOf(log.id)),
+            PreflightChecklist.observe(listOf(log), held, bad),
+        )
+        // The frame before the record is written already shows it.
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, "Not logging"),
+            PreflightChecklist.autoState(log, bad, held),
+        )
+        val lapsed = runConfig(lapsed = listOf(log))
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, "Not logging"),
+            PreflightChecklist.autoState(log, bad, lapsed),
+        )
+        assertFalse(PreflightChecklist.progress(listOf(log), lapsed, bad).isComplete)
+        // A lapse is not forgotten when the link then drops.  "Not connected"
+        // is not what was wrong with the step, so the row does not say it...
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_WHEN_LAST_SEEN),
+            PreflightChecklist.autoState(log, PreflightAutoContext(), lapsed),
+        )
+        // ...and good again is recorded afresh.
+        assertEquals(
+            PreflightObservation(verified = listOf(log.id)),
+            PreflightChecklist.observe(listOf(log), lapsed, connectedCtx(fs = 0x40)),
+        )
+    }
+
+    /**
+     * Camera and logging stop at landing; that is the flight ending, not the
+     * checklist coming undone.
+     */
+    @Test
+    fun run_fromLiftoffTheListStandsAsItStood() {
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val cam = PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING)
+        val fix = PreflightItem.auto(PreflightItemKind.GNSS_FIX)
+        val items = listOf(log, cam, fix)
+        val onPad = runConfig(verified = listOf(log), lapsed = listOf(cam))
+
+        // First sight of flight: liftoff is recorded, and nothing else.
+        val landed = flightCtx("LANDED")
+        assertEquals(
+            PreflightObservation(launched = true),
+            PreflightChecklist.observe(items, onPad, landed),
+        )
+        // Shown frozen at once, before the stamp is written.
+        assertEquals(
+            PreflightAutoState.Held(t0, null),
+            PreflightChecklist.autoState(log, landed, onPad),
+        )
+
+        val flown = onPad.copy(launchedAtMs = t0)
+        assertTrue(PreflightChecklist.observe(items, flown, landed).isEmpty)
+        assertEquals(
+            PreflightAutoState.Held(t0, null),
+            PreflightChecklist.autoState(log, landed, flown),
+        )
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_AT_LIFTOFF),
+            PreflightChecklist.autoState(cam, landed, flown),
+        )
+        assertEquals(
+            PreflightAutoState.Pending(PreflightChecklist.NOT_SEEN_BEFORE_LIFTOFF),
+            PreflightChecklist.autoState(fix, landed, flown),
+        )
+
+        // Restarted on the bench that evening, logging off: still frozen, and
+        // a fix it gets now is not written into the flown run.
+        val later = connectedCtx(fs = 0, sats = 9, lat = 38.0, lon = -77.0)
+        assertTrue(PreflightChecklist.observe(items, flown, later).isEmpty)
+        assertEquals(
+            PreflightAutoState.Held(t0, null),
+            PreflightChecklist.autoState(log, later, flown),
+        )
+        assertEquals(
+            PreflightAutoState.Pending(PreflightChecklist.NOT_SEEN_BEFORE_LIFTOFF),
+            PreflightChecklist.autoState(fix, later, flown),
+        )
+    }
+
+    /**
+     * Reset pressed in the recovery field: the rocket says LANDED until it is
+     * restarted, and that must not freeze the next flight's list.
+     */
+    @Test
+    fun run_aResetRunIsNotFrozenByTheLastFlightStillOnTheAir() {
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val landed = flightCtx("LANDED", fs = 0x40)
+        assertTrue(PreflightChecklist.observe(listOf(log), null, landed).isEmpty)
+        assertTrue(PreflightChecklist.observe(listOf(log), runConfig(), landed).isEmpty)
+        assertEquals(
+            PreflightAutoState.Pending(PreflightChecklist.STILL_REPORTS_LAST_FLIGHT),
+            PreflightChecklist.autoState(log, landed, null),
+        )
+    }
+
+    /**
+     * The same reset, then a direct connection to the landed rocket.  Its
+     * settings answer before its first frame, so "Rocket settings confirmed"
+     * and "LoRa region set" read good with no frame in hand.  Written down
+     * then, the LANDED frame that follows would freeze the new run.  A tick
+     * is written only with a live frame that is no flight.
+     */
+    @Test
+    fun run_aResetRunIsNotFrozenByStepsReadFromTheSettings() {
+        val sync = PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED)
+        val region = PreflightItem.auto(PreflightItemKind.LORA_REGION)
+        val items = listOf(sync, region)
+        fun look(ctx: PreflightAutoContext) = ctx.copy(
+            syncState = ActiveRocketSyncer.SyncState.Synced,
+            rocketConfigRead = true,
+            loraRegion = 1,
+        )
+        // Connected, settings read and synced, no telemetry yet: both show
+        // their live answer, and nothing is written.
+        val gap = look(PreflightAutoContext(isConnected = true, hasTelemetry = false))
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, gap),
+        )
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, gap),
+        )
+        assertTrue(PreflightChecklist.observe(items, null, gap).isEmpty)
+        assertEquals(PreflightAutoState.Good(null), PreflightChecklist.autoState(sync, gap, null))
+
+        // The first frame says LANDED: no liftoff, and the rows wait.
+        val landed = look(flightCtx("LANDED", fs = 0x40))
+        assertTrue(PreflightChecklist.showsFlight(landed))
+        assertTrue(PreflightChecklist.observe(items, runConfig(), landed).isEmpty)
+        assertEquals(
+            PreflightAutoState.Pending(PreflightChecklist.STILL_REPORTS_LAST_FLIGHT),
+            PreflightChecklist.autoState(sync, landed, runConfig()),
+        )
+
+        // Telemetry gone quiet (a file download): that frame is no word either.
+        val quiet = landed.copy(
+            telemetry = landed.telemetry.copy(dataStatus = TelemetryData.DataStatus.STALE),
+        )
+        assertFalse(PreflightChecklist.showsFlight(quiet))
+        assertTrue(PreflightChecklist.observe(items, runConfig(), quiet).isEmpty)
+
+        // On the pad, or with the rocket's power off, both are written down.
+        val pad = look(flightCtx("READY"))
+        assertEquals(
+            PreflightObservation(verified = listOf(sync.id, region.id)),
+            PreflightChecklist.observe(items, null, pad),
+        )
+        assertEquals(
+            PreflightObservation(verified = listOf(sync.id, region.id)),
+            PreflightChecklist.observe(items, null, look(flightCtx("OFF"))),
+        )
+
+        // A live frame that is no pad writes nothing either: a flight state
+        // that cannot say whether it is simulated, a frame cut short without
+        // its state, and a power-off frame gone stale.
+        val unsure = cutShort(look(flightCtx("LANDED")), state = "LANDED")
+        assertFalse(PreflightChecklist.showsFlight(unsure))
+        val off = look(flightCtx("OFF"))
+        val staleOff = off.copy(
+            telemetry = off.telemetry.copy(dataStatus = TelemetryData.DataStatus.STALE),
+        )
+        for (ctx in listOf(unsure, cutShort(look(connectedCtx(fs = 0x40)), state = null, flags = true), staleOff)) {
+            assertEquals(
+                PreflightAutoStatus.Satisfied,
+                PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, ctx),
+            )
+            assertTrue(PreflightChecklist.observe(items, null, ctx).isEmpty)
+        }
+
+        // A tick comes off at once, frame or no frame: it can only happen to
+        // a tick the run holds, and a failed send that waited for a frame was
+        // lost when the link dropped first.
+        val held = runConfig(verified = listOf(sync))
+        val failed = ActiveRocketSyncer.SyncState.Failed("no answer")
+        val failedGap = gap.copy(syncState = failed)
+        val why = assertIs<PreflightAutoStatus.Pending>(
+            PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, failedGap),
+        ).reason
+        assertEquals(
+            PreflightObservation(lapsed = listOf(sync.id)),
+            PreflightChecklist.observe(listOf(sync), held, failedGap),
+        )
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, why),
+            PreflightChecklist.autoState(sync, failedGap, held),
+        )
+        // Written, it stands with the link gone.
+        val takenOff = runConfig(lapsed = listOf(sync))
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_WHEN_LAST_SEEN),
+            PreflightChecklist.autoState(sync, PreflightAutoContext(), takenOff),
+        )
+        // Putting it back needs the frame, like any tick.  The step was off
+        // at liftoff; on the reconnect beside the landed rocket it reads good
+        // before the first frame.  Put back then, the LANDED frame would
+        // freeze the list with it "Verified".
+        assertEquals(
+            PreflightAutoStatus.Satisfied,
+            PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, gap),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(sync), takenOff, gap).isEmpty)
+        // Meanwhile the row shows the live answer: good, with no time yet.
+        assertEquals(PreflightAutoState.Good(null), PreflightChecklist.autoState(sync, gap, takenOff))
+        assertEquals(
+            PreflightObservation(launched = true),
+            PreflightChecklist.observe(listOf(sync), takenOff, landed),
+        )
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_AT_LIFTOFF),
+            PreflightChecklist.autoState(sync, landed, takenOff.copy(launchedAtMs = t0 + 1)),
+        )
+        // On the pad it goes back on with the next frame.
+        assertEquals(
+            PreflightObservation(verified = listOf(sync.id)),
+            PreflightChecklist.observe(listOf(sync), takenOff, pad),
+        )
+
+        // The LoRa region step, the other one read from the settings, goes
+        // by the same rules: off without a frame, back on only with one.
+        val noRegion = gap.copy(loraRegion = LoraRegion.NONE)
+        assertEquals(
+            PreflightObservation(lapsed = listOf(region.id)),
+            PreflightChecklist.observe(listOf(region), runConfig(verified = listOf(region)), noRegion),
+        )
+        val regionOff = runConfig(lapsed = listOf(region))
+        assertTrue(PreflightChecklist.observe(listOf(region), regionOff, gap).isEmpty)
+        assertEquals(
+            PreflightObservation(verified = listOf(region.id)),
+            PreflightChecklist.observe(listOf(region), regionOff, pad),
+        )
+
+        // A list whose only tick is a settings step is still flown at liftoff.
+        assertEquals(
+            PreflightObservation(launched = true),
+            PreflightChecklist.observe(items, held, landed),
+        )
+    }
+
+    /**
+     * The same reset, heard through a base station.  While the rocket is
+     * silent it replays the last LANDED frame: that must not put ticks on the
+     * new run, or the next live LANDED frame would freeze it again.
+     */
+    @Test
+    fun run_aResetRunIsNotFrozenByAReplayOfTheLastFlight() {
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val items = listOf(
+            log,
+            PreflightItem.auto(PreflightItemKind.CONNECTED),
+            PreflightItem.auto(PreflightItemKind.GNSS_FIX),
+            PreflightItem.auto(PreflightItemKind.LORA_REGION),
+        )
+        val heard = connectedCtx(fs = 0x40, sats = 9, lat = 38.0, lon = -77.0, isRelay = true)
+        // A whole relayed frame: the health word is in (relayHalfHeard).
+        val live = heard.copy(telemetry = heard.telemetry.copy(state = "LANDED", sensorHealth = 1))
+        val replay = live.copy(
+            telemetry = live.telemetry.copy(dataStatus = TelemetryData.DataStatus.STALE),
+        )
+        val config = runConfig()
+        val seen = PreflightChecklist.observe(items, config, replay)
+        assertTrue(seen.isEmpty, "$seen")
+
+        // And what a replay cannot add, the live frame after it does not freeze.
+        assertTrue(PreflightChecklist.observe(items, config, live).isEmpty)
+        assertEquals(
+            PreflightAutoState.Pending(PreflightChecklist.STILL_REPORTS_LAST_FLIGHT),
+            PreflightChecklist.autoState(log, live, config),
+        )
+
+        // A step that does not apply is known from the settings, not from the
+        // pad: holding one is no liftoff to record either.
+        val onlyNotApplicable = config.copy(
+            notApplicable = mapOf(UUID.randomUUID().toString().uppercase() to NO_CHANNELS),
+        )
+        assertFalse(PreflightChecklist.observe(items, onlyNotApplicable, live).launched)
+    }
+
+    @Test
+    fun run_flightIsReadOffLiveRealFramesOnly() {
+        assertTrue(PreflightChecklist.showsFlight(flightCtx("INFLIGHT")))
+        assertTrue(PreflightChecklist.showsFlight(flightCtx("LANDED")))
+        assertTrue(PreflightChecklist.showsFlight(flightCtx("READY", fs = 0x01)))
+        assertFalse(PreflightChecklist.showsFlight(flightCtx("READY")))
+        assertFalse(PreflightChecklist.showsFlight(flightCtx("PRELAUNCH")))
+        // A simulated flight is a bench test, not a flight day.
+        assertFalse(PreflightChecklist.showsFlight(flightCtx("INFLIGHT", fs = 0x100)))
+        val landed = flightCtx("LANDED")
+        assertFalse(
+            PreflightChecklist.showsFlight(
+                landed.copy(
+                    telemetry = landed.telemetry.copy(dataStatus = TelemetryData.DataStatus.STALE),
+                ),
+            ),
+        )
+        assertFalse(PreflightChecklist.showsFlight(landed.copy(isConnected = false)))
+    }
+
+    /**
+     * Settings confirmed over the direct link, then heard through a base
+     * station, which cannot check them: the tick stands.
+     */
+    @Test
+    fun run_aStepVerifiedDirectStaysOverARelay() {
+        val sync = PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED)
+        val relay = connectedCtx(isRelay = true)
+        assertEquals(
+            PreflightAutoState.Held(t0, PreflightChecklist.NEEDS_DIRECT_LINK),
+            PreflightChecklist.autoState(sync, relay, runConfig(verified = listOf(sync))),
+        )
+        assertEquals(
+            PreflightAutoState.NotApplicable(PreflightChecklist.NEEDS_DIRECT_LINK),
+            PreflightChecklist.autoState(sync, relay, null),
+        )
+    }
+
+    /**
+     * A send the rocket did not take, then the walk to the flight line and a
+     * base station that cannot check settings: the lapse is not hidden.  On
+     * the pad the row says the step was not good when last seen, which the
+     * base station cannot add to; from liftoff, that it was not good then.
+     */
+    @Test
+    fun run_aLapseStandsOverARelay() {
+        val sync = PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED)
+        val relay = connectedCtx(isRelay = true)
+        val lapsed = runConfig(lapsed = listOf(sync))
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_WHEN_LAST_SEEN),
+            PreflightChecklist.autoState(sync, relay, lapsed),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(sync), lapsed, relay).isEmpty)
+        assertFalse(PreflightChecklist.progress(listOf(sync), lapsed, relay).isComplete)
+        val flying = relay.copy(
+            telemetry = relay.telemetry.copy(state = "INFLIGHT", sensorHealth = 1),
+        )
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_AT_LIFTOFF),
+            PreflightChecklist.autoState(sync, flying, lapsed),
+        )
+    }
+
+    /**
+     * A step that came off says what is wrong while the rocket is saying it.
+     * On a look that cannot judge it, the wait's own reason ("Waiting for
+     * telemetry") would read as the fault, so the row says only that the
+     * step was not good when last seen.
+     */
+    @Test
+    fun run_aLapsedStepOnALookThatCannotJudgeIt_saysNotGoodWhenLastSeen() {
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val lapsed = runConfig(lapsed = listOf(log))
+        val lastSeen = PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_WHEN_LAST_SEEN)
+        val notLogging = connectedCtx(fs = 0)
+
+        // Link up, no frame yet.
+        assertEquals(
+            lastSeen,
+            PreflightChecklist.autoState(log, PreflightAutoContext(isConnected = true), lapsed),
+        )
+        // A frame the base station replays from memory.
+        val replay = notLogging.copy(
+            telemetry = notLogging.telemetry.copy(dataStatus = TelemetryData.DataStatus.STALE),
+        )
+        assertEquals(lastSeen, PreflightChecklist.autoState(log, replay, lapsed))
+        // Flight computer switched off.
+        val off = notLogging.copy(telemetry = notLogging.telemetry.copy(state = "OFF"))
+        assertEquals(lastSeen, PreflightChecklist.autoState(log, off, lapsed))
+        // None of those looks adds to the record.
+        assertTrue(PreflightChecklist.observe(listOf(log), lapsed, replay).isEmpty)
+
+        // The rocket's own word: the row says what is wrong.
+        assertEquals(
+            PreflightAutoState.Lapsed(t0, "Not logging"),
+            PreflightChecklist.autoState(log, notLogging, lapsed),
+        )
+    }
+
+    // ── Steps that do not apply ──────────────────────────────────────────
+
+    private fun noPyro() = RocketProfile.makeDefault("no pyro", nowMs = 0)
+
+    /**
+     * "Pyro channels armed" on a rocket with no channel enabled counted as
+     * done at the pad and dropped out of the count on the walk away.
+     */
+    @Test
+    fun notApplicable_stillCountsWithTheLinkGone() {
+        val armed = PreflightItem.auto(PreflightItemKind.PYRO_ARMED)
+        val pad = connectedCtx(profile = noPyro())
+        assertEquals(
+            PreflightObservation(notApplicable = mapOf(armed.id to NO_CHANNELS)),
+            PreflightChecklist.observe(listOf(armed), null, pad),
+        )
+
+        val config = runConfig().copy(notApplicable = mapOf(key(armed) to NO_CHANNELS))
+        // Recorded once, not on every frame.
+        assertTrue(PreflightChecklist.observe(listOf(armed), config, pad).isEmpty)
+
+        val gone = PreflightAutoContext()
+        assertEquals(
+            PreflightAutoState.NotApplicable(NO_CHANNELS),
+            PreflightChecklist.autoState(armed, gone, config),
+        )
+        assertTrue(PreflightChecklist.progress(listOf(armed), config, gone).isComplete)
+        // Never seen, the app cannot say it does not apply.
+        assertEquals(
+            PreflightAutoState.Pending("Not connected"),
+            PreflightChecklist.autoState(armed, gone, null),
+        )
+    }
+
+    /**
+     * From liftoff a row reads the record alone, so it cannot change with
+     * the link: not applicable at the pad is not applicable in the field.
+     */
+    @Test
+    fun notApplicable_aFlownListKeepsIt() {
+        val armed = PreflightItem.auto(PreflightItemKind.PYRO_ARMED)
+        val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
+        val config = runConfig(verified = listOf(log), launchedAtMs = t0)
+            .copy(notApplicable = mapOf(key(armed) to NO_CHANNELS))
+        for (ctx in listOf(PreflightAutoContext(), flightCtx("LANDED"), connectedCtx(profile = noPyro()))) {
+            assertEquals(
+                PreflightAutoState.NotApplicable(NO_CHANNELS),
+                PreflightChecklist.autoState(armed, ctx, config),
+            )
+            assertTrue(PreflightChecklist.progress(listOf(armed, log), config, ctx).isComplete)
+        }
+        // One the pad never saw as not applicable does not become so later.
+        assertEquals(
+            PreflightAutoState.Pending(PreflightChecklist.NOT_SEEN_BEFORE_LIFTOFF),
+            PreflightChecklist.autoState(
+                armed, connectedCtx(profile = noPyro()), config.copy(notApplicable = emptyMap()),
+            ),
+        )
+    }
+
+    /**
+     * A channel enabled after the step was recorded as not applicable: the
+     * record must go, or the step would read done once the link drops.
+     */
+    @Test
+    fun notApplicable_aStepThatAppliesAfterAllLosesItsRecord() {
+        val armed = PreflightItem.auto(PreflightItemKind.PYRO_ARMED)
+        val config = runConfig().copy(notApplicable = mapOf(key(armed) to NO_CHANNELS))
+        val p = noPyro().copy(pyro1Enabled = true)
+        assertEquals(
+            PreflightObservation(applicable = listOf(armed.id)),
+            PreflightChecklist.observe(listOf(armed), config, connectedCtx(ps = 0, profile = p)),
+        )
+        assertEquals(
+            PreflightAutoState.Pending("Not armed"),
+            PreflightChecklist.autoState(armed, connectedCtx(ps = 0, profile = p), config),
+        )
+        assertEquals(
+            PreflightObservation(verified = listOf(armed.id)),
+            PreflightChecklist.observe(listOf(armed), config, connectedCtx(ps = 0x001, profile = p)),
+        )
+    }
+
+    /**
+     * The camera stops, and the operator takes it off the rocket to fly
+     * without it: the step no longer applies, and that beats the lapse.
+     */
+    @Test
+    fun notApplicable_isNotHeldAgainstTheListAfterALapse() {
+        val cam = PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING)
+        val p = RocketProfile.makeDefault("cam", nowMs = 0).copy(cameraType = 0)
+        val ctx = connectedCtx(fs = 0, profile = p)
+        val lapsed = runConfig(lapsed = listOf(cam))
+        assertEquals(
+            PreflightAutoState.NotApplicable("No camera on this rocket"),
+            PreflightChecklist.autoState(cam, ctx, lapsed),
+        )
+        assertEquals(
+            PreflightObservation(notApplicable = mapOf(cam.id to "No camera on this rocket")),
+            PreflightChecklist.observe(listOf(cam), lapsed, ctx),
+        )
+        // A tick it had earned stays, with the reason beside it.
+        val held = runConfig(verified = listOf(cam))
+        assertEquals(
+            PreflightAutoState.Held(t0, "No camera on this rocket"),
+            PreflightChecklist.autoState(cam, ctx, held),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(cam), held, ctx).isEmpty)
+    }
+
+    /**
+     * Flown through a base station alone: settings cannot be checked, the
+     * step counts, and it keeps counting when the base station is out of reach.
+     */
+    @Test
+    fun notApplicable_aStepTheLinkCannotCheckIsKept() {
+        val sync = PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED)
+        val relay = connectedCtx(isRelay = true)
+        val why = PreflightChecklist.NEEDS_DIRECT_LINK
+        assertEquals(
+            PreflightObservation(notApplicable = mapOf(sync.id to why)),
+            PreflightChecklist.observe(listOf(sync), null, relay),
+        )
+        val config = runConfig().copy(notApplicable = mapOf(key(sync) to why))
+        assertTrue(PreflightChecklist.observe(listOf(sync), config, relay).isEmpty)
+        assertEquals(
+            PreflightAutoState.NotApplicable(why),
+            PreflightChecklist.autoState(sync, PreflightAutoContext(), config),
+        )
+        // A direct link later checks it for real.
+        assertEquals(
+            PreflightObservation(verified = listOf(sync.id)),
+            PreflightChecklist.observe(
+                listOf(sync), config, connectedCtx(syncState = ActiveRocketSyncer.SyncState.Synced),
+            ),
+        )
+        assertEquals(
+            PreflightObservation(applicable = listOf(sync.id)),
+            PreflightChecklist.observe(
+                listOf(sync), config,
+                connectedCtx(syncState = ActiveRocketSyncer.SyncState.Failed("Pyro 1 not sent")),
+            ),
+        )
+    }
+
+    /**
+     * The same record, and then the rocket's own board connects: this link
+     * can check the settings and has not read them yet.  The step is owed,
+     * not done, and the record goes.
+     */
+    @Test
+    fun notApplicable_aStepABaseStationCouldNotCheckIsOwedOnADirectLink() {
+        val sync = PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED)
+        val why = PreflightChecklist.NEEDS_DIRECT_LINK
+        val config = runConfig().copy(notApplicable = mapOf(key(sync) to why))
+        val direct = connectedCtx()   // sync state idle: nothing read yet
+        assertEquals(
+            PreflightAutoState.Pending("Rocket settings not read yet"),
+            PreflightChecklist.autoState(sync, direct, config),
+        )
+        assertEquals(
+            PreflightObservation(applicable = listOf(sync.id)),
+            PreflightChecklist.observe(listOf(sync), config, direct),
+        )
+        assertFalse(PreflightChecklist.progress(listOf(sync), config, direct).isComplete)
+
+        // With no link at all nothing says the step applies: the record stands.
+        val gone = PreflightAutoContext()
+        assertEquals(
+            PreflightAutoState.NotApplicable(why),
+            PreflightChecklist.autoState(sync, gone, config),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(sync), config, gone).isEmpty)
+        assertTrue(PreflightChecklist.progress(listOf(sync), config, gone).isComplete)
+    }
+
+    /**
+     * "Pyro continuity good" was recorded as not applying while no channel
+     * was enabled.  Channel 1 is enabled since and nobody has tested it:
+     * the step waits, and a wait with the link up says it applies now.
+     * Left standing, the record would count an untested channel as done.
+     */
+    @Test
+    fun notApplicable_aChannelEnabledSinceIsOwedWhileItWaitsToBeTested() {
+        val cont = PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY)
+        val config = runConfig().copy(notApplicable = mapOf(key(cont) to NO_CHANNELS))
+
+        // Still no channel: the record stands, written once.
+        val none = connectedCtx(ps = 0, profile = noPyro())
+        assertEquals(
+            PreflightAutoState.NotApplicable(NO_CHANNELS),
+            PreflightChecklist.autoState(cont, none, config),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(cont), config, none).isEmpty)
+
+        val enabled = connectedCtx(ps = 0, profile = noPyro().copy(pyro1Enabled = true))
+        assertEquals(
+            PreflightAutoStatus.Waiting("Ch 1 not tested"),
+            PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, enabled),
+        )
+        assertEquals(
+            PreflightAutoState.Pending("Ch 1 not tested"),
+            PreflightChecklist.autoState(cont, enabled, config),
+        )
+        assertEquals(
+            PreflightObservation(applicable = listOf(cont.id)),
+            PreflightChecklist.observe(listOf(cont), config, enabled),
+        )
+        assertFalse(PreflightChecklist.progress(listOf(cont), config, enabled).isComplete)
+
+        // The link gone, the app cannot see the settings: the record stands.
+        val gone = PreflightAutoContext()
+        assertEquals(
+            PreflightAutoState.NotApplicable(NO_CHANNELS),
+            PreflightChecklist.autoState(cont, gone, config),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(cont), config, gone).isEmpty)
+        assertTrue(PreflightChecklist.progress(listOf(cont), config, gone).isComplete)
+    }
+
+    /**
+     * The LoRa region is the one step whose wait comes before its "does not
+     * apply": while the rocket's settings are still being read, a record
+     * that its firmware reports no region stands.
+     */
+    @Test
+    fun notApplicable_theLoraRegionKeepsItsRecordWhileSettingsAreRead() {
+        val region = PreflightItem.auto(PreflightItemKind.LORA_REGION)
+        val why = "Rocket firmware reports no region"
+        val config = runConfig().copy(notApplicable = mapOf(key(region) to why))
+        val reading = connectedCtx()   // direct link, settings not read yet
+        assertEquals(
+            PreflightAutoStatus.Waiting("Rocket settings not read yet"),
+            PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, reading),
+        )
+        assertEquals(
+            PreflightAutoState.NotApplicable(why),
+            PreflightChecklist.autoState(region, reading, config),
+        )
+        assertTrue(PreflightChecklist.observe(listOf(region), config, reading).isEmpty)
+        assertTrue(PreflightChecklist.progress(listOf(region), config, reading).isComplete)
+
+        // Read, with the transmitter off: that is the rocket saying it applies.
+        val off = reading.copy(rocketConfigRead = true, loraRegion = LoraRegion.NONE)
+        assertEquals(
+            PreflightObservation(applicable = listOf(region.id)),
+            PreflightChecklist.observe(listOf(region), config, off),
+        )
+        assertEquals(
+            PreflightAutoState.Pending(LoraRegionText.TRANSMITTER_OFF),
+            PreflightChecklist.autoState(region, off, config),
+        )
+    }
+
+    // ── Headings ─────────────────────────────────────────────────────────
+
+    @Test
+    fun heading_isNeitherAStepNorAnAutoCheck() {
+        assertFalse(PreflightItemKind.HEADING.isAuto)
+        assertTrue(PreflightItemKind.HEADING.isHeading)
+        assertEquals("heading", PreflightItemKind.HEADING.wire)
+        assertNull(PreflightChecklist.autoStatus(PreflightItemKind.HEADING, connectedCtx()))
+
+        val pad = PreflightItem.heading("At the pad")
+        val m = manual("igniter")
+        // A stray tick on a heading must not count either.
+        var config = PreflightRocketConfig(
+            profileId = UUID.randomUUID(), checked = mapOf(key(pad) to 1L), updatedAtMs = 0,
+        )
+        assertEquals(
+            PreflightProgress(done = 0, total = 1),
+            PreflightChecklist.progress(listOf(pad, m), config, PreflightAutoContext()),
+        )
+        config = config.copy(checked = config.checked + (key(m) to 2L))
+        assertTrue(
+            PreflightChecklist.progress(listOf(pad, m), config, PreflightAutoContext()).isComplete,
+        )
+        // Headings alone are not a checklist.
+        assertFalse(
+            PreflightChecklist.progress(listOf(pad), null, PreflightAutoContext()).isComplete,
+        )
+    }
+
+    @Test
+    fun sections_splitAtHeadings() {
+        val a = manual("a")
+        val b = manual("b")
+        val c = manual("c")
+        val prep = PreflightItem.heading("Prep")
+        val pad = PreflightItem.heading("Pad")
+        val after = PreflightItem.heading("After")
+        assertEquals(
+            listOf(
+                PreflightSection(null, listOf(a)),
+                PreflightSection(prep, listOf(b)),
+                PreflightSection(pad, listOf(c)),
+                PreflightSection(after, emptyList()),
+            ),
+            PreflightChecklist.sections(listOf(a, prep, b, pad, c, after)),
+        )
+        assertEquals(
+            listOf(PreflightSection(null, listOf(a, b))),
+            PreflightChecklist.sections(listOf(a, b)),
+        )
+        assertEquals(
+            listOf(PreflightSection(prep, listOf(a))),
+            PreflightChecklist.sections(listOf(prep, a)),
+        )
+        assertTrue(PreflightChecklist.sections(emptyList()).isEmpty())
+    }
+
     // ── Codec ────────────────────────────────────────────────────────────
 
     @Test
@@ -621,10 +1989,63 @@ class PreflightTest {
             extraItems = listOf(extra),
             orderedIds = listOf(extra.id, UUID.randomUUID()),
             checked = mapOf(extra.id.toString().uppercase() to 1_700_000_000_000),
+            verified = mapOf(UUID.randomUUID().toString().uppercase() to 1_700_000_100_000),
+            lapsed = mapOf(UUID.randomUUID().toString().uppercase() to 1_700_000_200_000),
+            notApplicable = mapOf(UUID.randomUUID().toString().uppercase() to "No camera on this rocket"),
+            launchedAtMs = 1_700_000_300_000,
             updatedAtMs = 1_700_000_123_000,
         )
         val decoded = PreflightCodec.decodeConfig(PreflightCodec.encodeConfig(config), 0)
         assertEquals(config, decoded)
+    }
+
+    /**
+     * A file written before the run kept the auto steps: nothing recorded,
+     * not flown, and the hand ticks intact.  A run not flown writes no
+     * launchedAt key (iOS Codable omits a nil).
+     */
+    @Test
+    fun config_fromBeforeTheRunRecordReadsAsNothingRecorded() {
+        val id = UUID.randomUUID().toString().uppercase()
+        val old = "{\"profileId\":\"$id\",\"assignedIds\":[]," +
+            "\"checked\":{\"11111111-2222-3333-4444-555555555555\":700000000}," +
+            "\"updatedAt\":700000000}"
+        val c = assertNotNull(PreflightCodec.decodeConfig(old, 0))
+        assertEquals(1, c.checked.size)
+        assertTrue(c.verified.isEmpty())
+        assertTrue(c.lapsed.isEmpty())
+        assertTrue(c.notApplicable.isEmpty())
+        assertNull(c.launchedAtMs)
+        assertTrue(c.hasRunState)
+        assertEquals((700_000_000L + 978_307_200L) * 1000, c.runStartedAtMs)
+        assertFalse(PreflightCodec.encodeConfig(c).contains("launchedAt"))
+        // Wrong-typed run keys cost the record, never the file.
+        val odd = "{\"profileId\":\"$id\",\"verified\":7,\"lapsed\":\"x\",\"launchedAt\":\"y\"}"
+        val o = assertNotNull(PreflightCodec.decodeConfig(odd, 0))
+        assertFalse(o.hasRunState)
+    }
+
+    /**
+     * One reason that is not a string costs that step its record, which the
+     * next look at the rocket writes again.  It does not cost the file.
+     */
+    @Test
+    fun config_aMalformedNotApplicableEntryIsSkippedNotFatal() {
+        val id = UUID.randomUUID().toString().uppercase()
+        val json = "{\"profileId\":\"$id\",\"assignedIds\":[]," +
+            "\"checked\":{\"11111111-2222-3333-4444-555555555555\":700000000}," +
+            "\"notApplicable\":{\"AAAAAAAA-2222-3333-4444-555555555555\":\"No camera on this rocket\"," +
+            "\"BBBBBBBB-2222-3333-4444-555555555555\":7}," +
+            "\"updatedAt\":700000000}"
+        val c = assertNotNull(PreflightCodec.decodeConfig(json, 0))
+        assertEquals(
+            mapOf("AAAAAAAA-2222-3333-4444-555555555555" to "No camera on this rocket"),
+            c.notApplicable,
+        )
+        assertEquals(1, c.checked.size)
+
+        val wrong = "{\"profileId\":\"$id\",\"assignedIds\":[],\"notApplicable\":[1,2],\"updatedAt\":700000000}"
+        assertEquals(emptyMap(), assertNotNull(PreflightCodec.decodeConfig(wrong, 0)).notApplicable)
     }
 
     @Test
@@ -1151,6 +2572,217 @@ class PreflightStoreTest {
     }
 
     // ── Run state and files ──────────────────────────────────────────────
+
+    // ── The run: only a reset clears it ──────────────────────────────────
+
+    @Test
+    fun run_whatTheAppSawIsKeptAcrossLaunchesUntilReset() {
+        val store = makeMigratedStore()
+        val log = store.addMasterItem(PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE))
+        val cam = store.addMasterItem(PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING))
+        val hand = store.addMasterItem(manualItem("igniter"))
+        val rocket = UUID.randomUUID()
+        listOf(log, cam, hand).forEach { store.assign(it.id, rocket) }
+        fun k(item: PreflightItem) = item.id.toString().uppercase()
+
+        store.setChecked(hand.id, checked = true, profileId = rocket)
+        store.record(PreflightObservation(verified = listOf(log.id, cam.id)), rocket)
+        val seenAt = assertNotNull(store.config(rocket)).verified.getValue(k(log))
+        // The rocket then reports the camera stopped: its tick becomes a
+        // lapse that keeps when it had been good.
+        store.record(PreflightObservation(lapsed = listOf(cam.id)), rocket)
+        store.record(PreflightObservation(launched = true), rocket)
+
+        val reloaded = assertNotNull(makeStore().config(rocket))
+        assertEquals(mapOf(k(log) to seenAt), reloaded.verified)
+        assertEquals(mapOf(k(cam) to seenAt), reloaded.lapsed)
+        val launchedAt = assertNotNull(reloaded.launchedAtMs)
+        assertTrue(makeStore().hasRunState(rocket))
+
+        // Liftoff is stamped once; a later sighting does not move it.
+        store.record(PreflightObservation(launched = true), rocket)
+        assertEquals(launchedAt, store.config(rocket)?.launchedAtMs)
+
+        // Good again clears the lapse and takes the new time.
+        store.record(PreflightObservation(verified = listOf(cam.id)), rocket)
+        assertEquals(emptyMap(), store.config(rocket)?.lapsed)
+        assertTrue(assertNotNull(store.config(rocket)).verified.getValue(k(cam)) > seenAt)
+
+        store.resetRun(rocket)
+        val cleared = assertNotNull(makeStore().config(rocket))
+        assertFalse(cleared.hasRunState)
+        assertNull(cleared.launchedAtMs)
+        assertFalse(makeStore().hasRunState(rocket))
+        assertEquals(listOf(log.id, cam.id, hand.id), cleared.assignedIds, "a reset leaves the list alone")
+    }
+
+    /**
+     * What does not apply is part of the run: kept with its reason, never
+     * beside a tick or a lapse for the same step, and gone at a reset.
+     */
+    @Test
+    fun run_whatDoesNotApplyIsKeptUntilTheRocketSaysOtherwiseOrAReset() {
+        val store = makeMigratedStore()
+        val armed = store.addMasterItem(PreflightItem.auto(PreflightItemKind.PYRO_ARMED))
+        val cam = store.addMasterItem(PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING))
+        val log = store.addMasterItem(PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE))
+        val rocket = UUID.randomUUID()
+        listOf(armed, cam, log).forEach { store.assign(it.id, rocket) }
+        fun k(item: PreflightItem) = item.id.toString().uppercase()
+        fun config() = assertNotNull(store.config(rocket))
+
+        store.record(PreflightObservation(notApplicable = mapOf(armed.id to NO_CHANNELS)), rocket)
+        assertEquals(mapOf(k(armed) to NO_CHANNELS), makeStore().config(rocket)?.notApplicable)
+        // Not a tick, but it counts as done: Reset has to be able to clear it.
+        assertTrue(store.hasRunState(rocket))
+
+        // A step that lapsed and then stops applying loses the lapse.
+        store.record(PreflightObservation(verified = listOf(cam.id)), rocket)
+        store.record(PreflightObservation(lapsed = listOf(cam.id)), rocket)
+        store.record(
+            PreflightObservation(notApplicable = mapOf(cam.id to "No camera on this rocket")), rocket,
+        )
+        assertEquals(emptyMap(), config().lapsed)
+        assertEquals("No camera on this rocket", config().notApplicable[k(cam)])
+
+        // One the run holds as good is never also not applicable.
+        store.record(PreflightObservation(verified = listOf(log.id)), rocket)
+        val seenAt = config().verified.getValue(k(log))
+        store.record(PreflightObservation(notApplicable = mapOf(log.id to "stale")), rocket)
+        assertFalse(k(log) in config().notApplicable)
+        assertEquals(seenAt, config().verified[k(log)])
+
+        // The rocket reports on it after all: by a tick, or by saying it is not met.
+        store.record(PreflightObservation(verified = listOf(cam.id)), rocket)
+        assertFalse(k(cam) in config().notApplicable)
+        store.record(PreflightObservation(applicable = listOf(armed.id)), rocket)
+        assertEquals(emptyMap(), config().notApplicable)
+
+        store.record(PreflightObservation(notApplicable = mapOf(armed.id to NO_CHANNELS)), rocket)
+        store.resetRun(rocket)
+        assertEquals(emptyMap(), makeStore().config(rocket)?.notApplicable)
+        assertFalse(makeStore().hasRunState(rocket))
+    }
+
+    /**
+     * A run that holds nothing but a step recorded as not applying still
+     * counts that step as done.  So it is run state: Reset is offered, and
+     * clears it.
+     */
+    @Test
+    fun run_aRecordThatAStepDoesNotApplyIsEnoughToReset() {
+        val store = makeMigratedStore()
+        val armed = store.addMasterItem(PreflightItem.auto(PreflightItemKind.PYRO_ARMED))
+        val rocket = UUID.randomUUID()
+        store.assign(armed.id, rocket)
+        fun done() = PreflightChecklist.progress(
+            store.effectiveItems(rocket), store.config(rocket), PreflightAutoContext(),
+        ).isComplete
+        assertFalse(store.hasRunState(rocket), "a list is not a run")
+        assertFalse(done())
+
+        store.record(PreflightObservation(notApplicable = mapOf(armed.id to NO_CHANNELS)), rocket)
+        val recorded = assertNotNull(makeStore().config(rocket))
+        assertTrue(recorded.checked.isEmpty() && recorded.verified.isEmpty() && recorded.lapsed.isEmpty())
+        assertNull(recorded.launchedAtMs)
+        assertTrue(recorded.hasRunState)
+        assertTrue(done(), "it counts with no link")
+
+        store.resetRun(rocket)
+        assertFalse(makeStore().hasRunState(rocket))
+        assertFalse(done())
+        assertEquals(listOf(armed.id), makeStore().config(rocket)?.assignedIds, "the list stays")
+    }
+
+    @Test
+    fun run_anEmptyObservationWritesNothing() {
+        val store = makeMigratedStore()
+        val rocket = UUID.randomUUID()
+        store.record(PreflightObservation(), rocket)
+        assertNull(store.config(rocket), "no config made, so no file written per telemetry frame")
+        assertFalse(configFile(rocket).exists())
+    }
+
+    @Test
+    fun run_takingAStepOffARocketDropsWhatTheAppSawOfIt() {
+        val store = makeMigratedStore()
+        val log = store.addMasterItem(PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE))
+        val cam = store.addMasterItem(PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING))
+        val rocket = UUID.randomUUID()
+        store.assign(log.id, rocket)
+        store.assign(cam.id, rocket)
+        store.record(PreflightObservation(verified = listOf(log.id, cam.id)), rocket)
+        store.unassign(log.id, rocket)
+        assertFalse(log.id.toString().uppercase() in assertNotNull(store.config(rocket)).verified)
+        store.deleteMasterItem(cam.id)
+        assertEquals(emptyMap(), store.config(rocket)?.verified)
+
+        val armed = store.addMasterItem(PreflightItem.auto(PreflightItemKind.PYRO_ARMED))
+        store.assign(armed.id, rocket)
+        store.record(PreflightObservation(notApplicable = mapOf(armed.id to NO_CHANNELS)), rocket)
+        store.unassign(armed.id, rocket)
+        assertEquals(emptyMap(), store.config(rocket)?.notApplicable)
+        // Left on no list but still recorded: deleting it from the menu clears that too.
+        val cont = store.addMasterItem(PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY))
+        store.record(PreflightObservation(notApplicable = mapOf(cont.id to NO_CHANNELS)), rocket)
+        store.deleteMasterItem(cont.id)
+        assertEquals(emptyMap(), store.config(rocket)?.notApplicable)
+    }
+
+    // ── Building a rocket's list ─────────────────────────────────────────
+
+    @Test
+    fun addStep_joinsTheMenuAndThatRocketOnly() {
+        val store = makeMigratedStore()
+        val a = UUID.randomUUID()
+        val b = UUID.randomUUID()
+        val step = store.addStep(manualItem("Retainer on"), a)
+        assertEquals(listOf(step.id), store.master.value.items.map { it.id })
+        assertEquals(listOf("Retainer on"), titles(store, a))
+        assertTrue(titles(store, b).isEmpty())
+        assertEquals(listOf(step.id), store.unassignedItems(b).map { it.id })
+        assertEquals(listOf("Retainer on"), titles(makeStore(), a))
+    }
+
+    @Test
+    fun copyChecklist_takesStepsAndOrderNotTicks() {
+        val store = makeMigratedStore()
+        val x = store.addMasterItem(manualItem("X"))
+        val pad = store.addMasterItem(PreflightItem.heading("Pad"))
+        val y = store.addMasterItem(manualItem("Y"))
+        val z = store.addMasterItem(manualItem("Z"))
+        val source = UUID.randomUUID()
+        val target = UUID.randomUUID()
+        listOf(y, pad, x).forEach { store.assign(it.id, source) }
+        store.setChecked(y.id, checked = true, profileId = source)
+
+        // The target had its own list and ticks: X stays ticked (still on
+        // the list), Z's tick goes with Z.
+        store.assign(z.id, target)
+        store.assign(x.id, target)
+        store.setChecked(z.id, checked = true, profileId = target)
+        store.setChecked(x.id, checked = true, profileId = target)
+
+        store.copyChecklist(source, target)
+        val reloaded = makeStore()
+        assertEquals(listOf("Y", "Pad", "X"), titles(reloaded, target))
+        assertFalse(reloaded.isChecked(y.id, target), "the source's ticks do not come along")
+        assertTrue(reloaded.isChecked(x.id, target))
+        assertFalse(reloaded.isChecked(z.id, target))
+        assertTrue(reloaded.isChecked(y.id, source), "the source is untouched")
+
+        // Onto itself: nothing.
+        store.copyChecklist(source, source)
+        assertEquals(listOf("Y", "Pad", "X"), titles(store, source))
+    }
+
+    @Test
+    fun headings_doNotUseUpAnAutoCheck() {
+        val store = makeMigratedStore()
+        store.addMasterItem(PreflightItem.heading("Pad"))
+        store.addMasterItem(PreflightItem.auto(PreflightItemKind.GNSS_FIX))
+        assertEquals(setOf(PreflightItemKind.GNSS_FIX), store.masterAutoKinds())
+    }
 
     @Test
     fun checkedRoundTripAndReset() {

@@ -25,7 +25,7 @@ enum DashboardSheet: Identifiable {
     case servoTest(BLEDevice)
     case driftCast
     case frequencyScan(BLEDevice)   // #150: restored (removed in #136)
-    case preflight(BLEDevice)       // run the active rocket's pre-flight checklist
+    case preflight(UUID)            // a rocket's pre-flight checklist, by the rocket's id
 
     var id: String {
         switch self {
@@ -34,7 +34,7 @@ enum DashboardSheet: Identifiable {
         case .servoTest(let d):     return "servoTest-\(d.peripheralID?.uuidString ?? "")"
         case .driftCast:            return "driftCast"
         case .frequencyScan(let d): return "frequencyScan-\(d.peripheralID?.uuidString ?? "")"
-        case .preflight(let d):     return "preflight-\(d.peripheralID?.uuidString ?? "")"
+        case .preflight(let id):    return "preflight-\(id.uuidString)"
         }
     }
 
@@ -58,7 +58,7 @@ enum DashboardSheet: Identifiable {
         case .servoTest(let d):     return .servoTest(fleet.liveDevice(for: d))
         case .driftCast:            return .driftCast
         case .frequencyScan(let d): return .frequencyScan(fleet.liveDevice(for: d))
-        case .preflight(let d):     return .preflight(fleet.liveDevice(for: d))
+        case .preflight:            return self      // a rocket, not a link
         }
     }
 }
@@ -227,10 +227,10 @@ struct DashboardView: View {
                             .cornerRadius(TRShape.radiusButton)
                         }
 
-                        // Master pre-flight checklist: the template every
-                        // rocket's checklist starts from, editable with no
-                        // device connected (build it at home, run it at the
-                        // pad from the dashboard advisory).
+                        // Pre-flight checklists: the Step Menu and every
+                        // rocket's checklist, built and ticked with no device
+                        // connected (prep at the table, finish at the pad
+                        // from the dashboard advisory).
                         NavigationLink(destination: PreflightMasterView()) {
                             HStack {
                                 Image(systemName: "checklist")
@@ -452,8 +452,8 @@ struct DashboardView: View {
                     // hopping, the BS runs it as a coordinated scan and
                     // pushes the resulting skip-mask via cmd 15.
                     NavigationView { FrequencyScanView(device: device) }
-                case .preflight(let device):
-                    PreflightRunView(device: device)
+                case .preflight(let rocketId):
+                    PreflightChecklistSheet(rocketId: rocketId)
                 }
             }
             // SwiftUI sheets get a fresh environment by default — re-inject
@@ -896,11 +896,14 @@ struct ConnectedDashboardView: View {
                     .opacity(staleOpacity)
 
                 // Pre-flight checklist advisory: one quiet progress line for
-                // the active rocket, right under the state banner.  Advisory
-                // only — it never recolors the banner (sensor health owns
-                // that) and renders nothing when no checklist is configured.
-                PreflightAdvisoryRow(device: device) {
-                    activeSheet = .preflight(device)
+                // the rocket this link names, right under the state
+                // banner.  Advisory only — it never recolors the banner
+                // (sensor health owns that) and renders nothing when the link
+                // names no rocket or no checklist is configured, apart from
+                // one sentence when a base station cannot choose between two
+                // of the person's boards.
+                PreflightAdvisoryRow(device: device) { rocketId in
+                    activeSheet = .preflight(rocketId)
                 }
                 .opacity(staleOpacity)
 

@@ -98,6 +98,9 @@ fun DashboardScreen(
     onOpenSettings: () -> Unit = {},
 ) {
     val session = device.session
+    // Every link on this dashboard, for the checklist: it reads a rocket
+    // through that rocket's own link, and the demo fleet's speak for none.
+    val preflightLinks = rememberPreflightLinks(fleet, virtual = demo)
 
     // Tools sub-routes (iOS: sheets from the dashboard).  The route state is
     // owned by MainActivity, not here, so the top bar drawn above this screen
@@ -125,8 +128,9 @@ fun DashboardScreen(
         "accelcal" -> { AccelCalScreen(session, device.deviceId, syncer, onBack = { onTool(null) }); return }
         "preflight" -> {
             if (container != null && profileStore != null) {
-                PreflightRunScreen(
+                PreflightActiveChecklistScreen(
                     session = session,
+                    links = preflightLinks,
                     preflight = container.preflightStore,
                     profiles = profileStore,
                     syncer = syncer,
@@ -196,6 +200,7 @@ fun DashboardScreen(
                 phoneLocation = phoneLocation,
                 profileStore = profileStore,
                 knownDevices = fleet.knownDevices,
+                preflightLinks = preflightLinks,
                 container = container,
                 onTool = { t -> if (t == null) onTool(null) else onToolFor(t, d.deviceId) },
                 onOpenSettings = onOpenSettings,
@@ -222,6 +227,8 @@ private fun DeviceDashboardContent(
     profileStore: com.tinkerbug.tinkerrocket.session.RocketProfileStore?,
     /** My Devices: on a relay, names the followed board whose settings the pyro tiles show (#1676). */
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
+    /** Every link on this dashboard: the checklist line reads its rocket's own. */
+    preflightLinks: PreflightLinks,
     container: AppContainer?,
     onTool: (String?) -> Unit,
     onOpenSettings: () -> Unit,
@@ -379,15 +386,19 @@ private fun DeviceDashboardContent(
         }
 
         // Pre-flight checklist advisory: one quiet progress line for the
-        // active rocket, right under the state banner.  Advisory only — it
+        // rocket this link names, right under the state banner.  Advisory only — it
         // never recolors the banner (sensor health owns that) and renders
-        // nothing when no checklist is configured.
+        // nothing when it names no rocket or no checklist is configured,
+        // apart from one sentence when a base station cannot choose between
+        // two of the person's boards.
         if (container != null && profileStore != null) {
             PreflightAdvisoryLine(
                 session = session,
+                links = preflightLinks,
                 preflight = container.preflightStore,
                 profiles = profileStore,
                 syncer = syncer,
+                fleetScope = container.fleetScope,
                 onOpen = { onTool("preflight") },
             )
         }

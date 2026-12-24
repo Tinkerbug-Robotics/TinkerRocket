@@ -296,6 +296,15 @@ struct TelemetryData: Codable {
     // the dashboard's trim advisory (`BLEDevice.showTrimAdvisory`).
     var tier1_trimmed: Bool = false
 
+    /// "fs" and "nsat" were in the frame.  The firmware sends both on every
+    /// frame they fit in, so absent they did not fit: the flags then read
+    /// clear and the count 0, and neither is the rocket's word.  Asked only
+    /// of a frame marked "tr":1, where the pre-flight checklist judges a
+    /// value by whether its own key came (`PreflightChecklist.autoStatus`):
+    /// firmware from before "tr":2 marks every trim 1, with Tier 1 whole.
+    var flags_received: Bool = false
+    var num_sats_received: Bool = false
+
     // Pyro channel status (packed bitfield from "ps" JSON key, decoded in init).
     // New PCB: bit 0 = global armed (single shared ARM FET), then per-channel
     // (cont, fired) pairs for channels 1..4. 9 bits total.
@@ -927,6 +936,7 @@ struct TelemetryData: Codable {
         // BS-relayed stream that made the rocket vanish from the dashboard
         // instead of degrading one field.
         num_sats = flexInt(.num_sats) ?? 0
+        num_sats_received = c.contains(.num_sats)
         // #552: nil when the key is absent — NOT 0, which would read as a
         // perfect fix. flexInt tolerates the firmware sending it as a
         // number or a string, like every other numeric key here.
@@ -977,6 +987,7 @@ struct TelemetryData: Codable {
         bs_log_silence_remaining_s = flexInt(.bs_log_silence_remaining_s).map { UInt16(clamping: $0) }  // #571
         imu_orient_packed = flexInt(.imu_orient_packed)   // #293: tolerant, like fs/ps
         flight_status_bits = flexInt(.flight_status_bits) ?? 0   // #293: tolerant
+        flags_received = c.contains(.flight_status_bits)
         pyro_status_bits = flexInt(.pyro_status_bits) ?? 0       // #293: tolerant
         sensor_health = flexInt(.sensor_health) ?? 0                 // #571
         gnss_imu_state = flexInt(.gnss_imu_state)                    // absent stays nil = N/A
