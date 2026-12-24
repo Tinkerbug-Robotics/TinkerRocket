@@ -4,7 +4,11 @@
 //
 //  Owns the pre-flight Step Menu (`master` in code) and each rocket's
 //  checklist: the steps assigned to it from the menu, in its order, plus the
-//  checked state of the current run (docs/plans/rockets-and-devices.md).
+//  state of the current run (docs/plans/rockets-and-devices.md).
+//
+//  A run's state (hand ticks, the auto steps the app has seen good, liftoff)
+//  is cleared in one place only, `resetRun`, which only the operator calls.
+//  Nothing here clears it on a timer, a disconnect or a landing.
 //
 //  Persistence mirrors RocketProfileStore: JSON files under Application
 //  Support (PreflightChecklist/master.json + one <profile-uuid>.json per
@@ -67,7 +71,7 @@ final class PreflightStore: ObservableObject {
                 c.assignedIds?.removeAll { $0 == id }
                 c.disabledMasterIds.removeAll { $0 == id }
                 c.orderedIds.removeAll { $0 == id }
-                c.checked.removeValue(forKey: id.uuidString)
+                c.dropRunState(of: id)
             }
         }
     }
@@ -99,9 +103,34 @@ final class PreflightStore: ObservableObject {
     }
 
     /// Take a step off a rocket's checklist (it stays in the Step Menu).
+    /// Its tick goes with it: put back later, it comes back unticked.
     func unassign(_ stepId: UUID, from rocketId: UUID) {
         editAssigned(rocketId) { $0.removeAll { $0 == stepId } }
-        mutateConfig(rocketId) { $0.checked.removeValue(forKey: stepId.uuidString) }
+        mutateConfig(rocketId) { $0.dropRunState(of: stepId) }
+    }
+
+    /// Make a new step on a rocket's checklist: it joins the Step Menu (where
+    /// every step lives) and the end of this rocket's list in one go.
+    @discardableResult
+    func addStep(_ item: PreflightItem, to rocketId: UUID) -> PreflightItem {
+        addMasterItem(item)
+        assign(item.id, to: rocketId)
+        return item
+    }
+
+    /// Give `rocketId` the same steps, in the same order, as `sourceId`.
+    /// The run does not come along; a tick `rocketId` already holds stays
+    /// only where its step is still on the list.
+    func copyChecklist(from sourceId: UUID, to rocketId: UUID) {
+        guard sourceId != rocketId else { return }
+        let ids = effectiveItems(for: sourceId).map(\.id)
+        editAssigned(rocketId) { $0 = ids }
+        let kept = Set(ids.map(\.uuidString))
+        mutateConfig(rocketId) { c in
+            c.checked = c.checked.filter { kept.contains($0.key) }
+            c.verified = c.verified.filter { kept.contains($0.key) }
+            c.lapsed = c.lapsed.filter { kept.contains($0.key) }
+        }
     }
 
     /// Move a step one place up (-1) or down (+1) on a rocket's checklist.
@@ -179,7 +208,7 @@ final class PreflightStore: ObservableObject {
         try? FileManager.default.removeItem(at: configURL(profileId))
     }
 
-    // MARK: - Run state (manual checks)
+    // MARK: - Run state (hand ticks, and what the app has seen)
 
     func setChecked(_ itemId: UUID, checked: Bool, for profileId: UUID) {
         mutateConfig(profileId) { c in
@@ -195,9 +224,41 @@ final class PreflightStore: ObservableObject {
         configs[profileId]?.isChecked(itemId) ?? false
     }
 
-    /// Clear every manual check for the next flight.
+    /// Whether a rocket's run holds anything a reset would clear.
+    func hasRunState(for profileId: UUID) -> Bool {
+        configs[profileId]?.hasRunState ?? false
+    }
+
+    /// Write what one look at the live rocket added to a rocket's run
+    /// (`PreflightChecklist.observe`).  A step seen good is held from now; one
+    /// the rocket reports bad keeps the time it had been good; liftoff is
+    /// stamped once.  An empty observation writes nothing, so calling this on
+    /// every telemetry frame costs a file write only when something changed.
+    func record(_ seen: PreflightObservation, for profileId: UUID, at now: Date = Date()) {
+        guard !seen.isEmpty else { return }
+        mutateConfig(profileId) { c in
+            for id in seen.verified {
+                c.verified[id.uuidString] = now
+                c.lapsed.removeValue(forKey: id.uuidString)
+            }
+            for id in seen.lapsed {
+                if let was = c.verified.removeValue(forKey: id.uuidString) {
+                    c.lapsed[id.uuidString] = was
+                }
+            }
+            if seen.launched, c.launchedAt == nil { c.launchedAt = now }
+        }
+    }
+
+    /// Start a new run: every tick, hand-made or auto, and the liftoff stamp.
+    /// The only thing that clears a run, and only the operator calls it.
     func resetRun(for profileId: UUID) {
-        mutateConfig(profileId) { $0.checked = [:] }
+        mutateConfig(profileId) { c in
+            c.checked = [:]
+            c.verified = [:]
+            c.lapsed = [:]
+            c.launchedAt = nil
+        }
     }
 
     // MARK: - Persistence

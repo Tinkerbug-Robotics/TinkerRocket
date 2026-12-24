@@ -4,7 +4,8 @@
 //
 //  Pure-logic tests for the pre-flight checklist: effective-list
 //  composition (live master template + per-rocket diff), auto-step
-//  evaluation against telemetry / sync state, and the progress rollup.
+//  evaluation against telemetry / sync state, the run (ticks the app holds
+//  until the operator resets), headings, and the progress rollup.
 //
 
 import XCTest
@@ -127,18 +128,20 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertNil(PreflightChecklist.autoStatus(.manual, in: PreflightAutoContext()))
     }
 
-    func testEveryAutoKindPendsWhenDisconnected() {
+    /// No link is nothing to judge by, not evidence against a step: it
+    /// waits, so a tick the run already holds stays.
+    func testEveryAutoKindWaitsWhenDisconnected() {
         let ctx = PreflightAutoContext()   // not connected
         for kind in PreflightItemKind.allCases where kind.isAuto {
             XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: ctx),
-                           .pending("Not connected"), "\(kind)")
+                           .waiting("Not connected"), "\(kind)")
         }
     }
 
     func testConnectedNeedsTelemetry() {
         var ctx = PreflightAutoContext(isConnected: true)
         XCTAssertEqual(PreflightChecklist.autoStatus(.connected, in: ctx),
-                       .pending("Waiting for telemetry"))
+                       .waiting("Waiting for telemetry"))
         ctx.hasTelemetry = true
         XCTAssertEqual(PreflightChecklist.autoStatus(.connected, in: ctx), .satisfied)
     }
@@ -148,7 +151,11 @@ final class PreflightChecklistTests: XCTestCase {
             .settingsSynced, in: connectedCtx(syncState: .synced)), .satisfied)
         XCTAssertEqual(PreflightChecklist.autoStatus(
             .settingsSynced, in: connectedCtx(syncState: .awaitingSync)),
-            .pending("Rocket settings not read yet"))
+            .waiting("Rocket settings not read yet"))
+        // A send the rocket did not take is the two disagreeing, not a wait.
+        XCTAssertEqual(PreflightChecklist.autoStatus(
+            .settingsSynced, in: connectedCtx(syncState: .failed("Pyro 1 not sent"))),
+            .pending("Pyro 1 not sent"))
         // #915: the app took the rocket's own settings — the two agree, which
         // is what this step checks.  What changed rides its own status line.
         XCTAssertEqual(PreflightChecklist.autoStatus(
@@ -201,7 +208,7 @@ final class PreflightChecklistTests: XCTestCase {
     func testLoraRegionWaitsWhileTheRocketHasNone() {
         var direct = connectedCtx()
         XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
-                       .pending("Rocket settings not read yet"))
+                       .waiting("Rocket settings not read yet"))
         direct.rocketConfigRead = true
         direct.loraRegion = LoraRegion.none
         XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
@@ -319,6 +326,191 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertFalse(progress.isComplete)
     }
 
+    // MARK: - A run: ticks held until the operator resets
+
+    private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func runConfig(verified: [PreflightItem] = [], lapsed: [PreflightItem] = [],
+                           launchedAt: Date? = nil) -> PreflightRocketConfig {
+        var c = PreflightRocketConfig(profileId: UUID())
+        for i in verified { c.verified[i.id.uuidString] = t0 }
+        for i in lapsed { c.lapsed[i.id.uuidString] = t0 }
+        c.launchedAt = launchedAt
+        return c
+    }
+
+    /// A live pad frame with the given state, for the liftoff rule.
+    private func flightCtx(state: String, fs: Int = 0) -> PreflightAutoContext {
+        var ctx = connectedCtx(fs: fs)
+        ctx.telemetry.state = state
+        return ctx
+    }
+
+    func testAnAutoStepSeenGoodIsRecordedOnce() {
+        let log = PreflightItem.auto(.loggingActive)
+        let seen = PreflightChecklist.observe(items: [log], config: nil,
+                                              ctx: connectedCtx(fs: 0x40))
+        XCTAssertEqual(seen, PreflightObservation(verified: [log.id]))
+        // Already held: nothing more to write, frame after frame.
+        XCTAssertTrue(PreflightChecklist.observe(items: [log], config: runConfig(verified: [log]),
+                                                 ctx: connectedCtx(fs: 0x40)).isEmpty)
+        XCTAssertEqual(PreflightChecklist.autoState(log, in: connectedCtx(fs: 0x40),
+                                                    config: runConfig(verified: [log])),
+                       .good(since: t0))
+    }
+
+    /// The reported "auto reset": a lost link un-ticked every auto step.
+    func testALostLinkTakesNothingOff() {
+        let log = PreflightItem.auto(.loggingActive)
+        let config = runConfig(verified: [log])
+        let gone = PreflightAutoContext()   // not connected
+        XCTAssertEqual(PreflightChecklist.autoState(log, in: gone, config: config),
+                       .held(since: t0, note: "Not connected"))
+        XCTAssertTrue(PreflightChecklist.observe(items: [log], config: config, ctx: gone).isEmpty)
+        XCTAssertTrue(PreflightChecklist.progress(items: [log], config: config, ctx: gone).isComplete)
+        // Never seen good, the same lost link is just a step not done yet.
+        XCTAssertEqual(PreflightChecklist.autoState(log, in: gone, config: nil),
+                       .pending("Not connected"))
+    }
+
+    func testTheRocketReportingAStepBadOnThePadTakesItsTickOff() {
+        let log = PreflightItem.auto(.loggingActive)
+        let held = runConfig(verified: [log])
+        let bad = connectedCtx(fs: 0)   // connected, telemetry says not logging
+        XCTAssertEqual(PreflightChecklist.observe(items: [log], config: held, ctx: bad),
+                       PreflightObservation(lapsed: [log.id]))
+        // The frame before the record is written already shows it.
+        XCTAssertEqual(PreflightChecklist.autoState(log, in: bad, config: held),
+                       .lapsed(wasGood: t0, reason: "Not logging"))
+        let lapsed = runConfig(lapsed: [log])
+        XCTAssertEqual(PreflightChecklist.autoState(log, in: bad, config: lapsed),
+                       .lapsed(wasGood: t0, reason: "Not logging"))
+        XCTAssertFalse(PreflightChecklist.progress(items: [log], config: lapsed, ctx: bad).isComplete)
+        // A lapse is not forgotten when the link then drops...
+        XCTAssertEqual(PreflightChecklist.autoState(log, in: PreflightAutoContext(), config: lapsed),
+                       .lapsed(wasGood: t0, reason: "Not connected"))
+        // ...and good again is recorded afresh.
+        XCTAssertEqual(PreflightChecklist.observe(items: [log], config: lapsed,
+                                                  ctx: connectedCtx(fs: 0x40)),
+                       PreflightObservation(verified: [log.id]))
+    }
+
+    /// Camera and logging stop at landing; that is the flight ending, not
+    /// the checklist coming undone.
+    func testFromLiftoffTheListStandsAsItStood() {
+        let log = PreflightItem.auto(.loggingActive)
+        let cam = PreflightItem.auto(.cameraRecording)
+        let fix = PreflightItem.auto(.gnssFix)
+        let items = [log, cam, fix]
+        var config = runConfig(verified: [log], lapsed: [cam])
+
+        // First sight of flight: liftoff is recorded, and nothing else.
+        let landed = flightCtx(state: "LANDED", fs: 0)
+        XCTAssertEqual(PreflightChecklist.observe(items: items, config: config, ctx: landed),
+                       PreflightObservation(launched: true))
+        // Shown frozen at once, before the stamp is written.
+        XCTAssertEqual(PreflightChecklist.autoState(log, in: landed, config: config),
+                       .held(since: t0, note: nil))
+
+        config.launchedAt = t0
+        XCTAssertTrue(PreflightChecklist.observe(items: items, config: config, ctx: landed).isEmpty)
+        XCTAssertEqual(PreflightChecklist.autoState(log, in: landed, config: config),
+                       .held(since: t0, note: nil))
+        XCTAssertEqual(PreflightChecklist.autoState(cam, in: landed, config: config),
+                       .lapsed(wasGood: t0, reason: PreflightChecklist.notGoodAtLiftoff))
+        XCTAssertEqual(PreflightChecklist.autoState(fix, in: landed, config: config),
+                       .pending(PreflightChecklist.notSeenBeforeLiftoff))
+
+        // Restarted on the bench that evening, logging off: still frozen,
+        // and a fix it gets now is not written into the flown run.
+        let later = connectedCtx(fs: 0, sats: 9, lat: 38, lon: -77)
+        XCTAssertTrue(PreflightChecklist.observe(items: items, config: config, ctx: later).isEmpty)
+        XCTAssertEqual(PreflightChecklist.autoState(log, in: later, config: config),
+                       .held(since: t0, note: nil))
+        XCTAssertEqual(PreflightChecklist.autoState(fix, in: later, config: config),
+                       .pending(PreflightChecklist.notSeenBeforeLiftoff))
+    }
+
+    /// Reset pressed in the recovery field: the rocket says LANDED until it
+    /// is restarted, and that must not freeze the next flight's list.
+    func testAResetRunIsNotFrozenByTheLastFlightStillOnTheAir() {
+        let log = PreflightItem.auto(.loggingActive)
+        let landed = flightCtx(state: "LANDED", fs: 0x40)
+        XCTAssertTrue(PreflightChecklist.observe(items: [log], config: nil, ctx: landed).isEmpty)
+        XCTAssertTrue(PreflightChecklist.observe(items: [log], config: runConfig(), ctx: landed).isEmpty)
+        XCTAssertEqual(PreflightChecklist.autoState(log, in: landed, config: nil),
+                       .pending(PreflightChecklist.stillReportsLastFlight))
+    }
+
+    func testFlightIsReadOffLiveRealFramesOnly() {
+        XCTAssertTrue(PreflightChecklist.showsFlight(flightCtx(state: "INFLIGHT")))
+        XCTAssertTrue(PreflightChecklist.showsFlight(flightCtx(state: "LANDED")))
+        XCTAssertTrue(PreflightChecklist.showsFlight(flightCtx(state: "READY", fs: 0x01)))
+        XCTAssertFalse(PreflightChecklist.showsFlight(flightCtx(state: "READY")))
+        XCTAssertFalse(PreflightChecklist.showsFlight(flightCtx(state: "PRELAUNCH")))
+        // A simulated flight is a bench test, not a flight day.
+        XCTAssertFalse(PreflightChecklist.showsFlight(flightCtx(state: "INFLIGHT", fs: 0x100)))
+        var stale = flightCtx(state: "LANDED")
+        stale.telemetry.data_status = .stale
+        XCTAssertFalse(PreflightChecklist.showsFlight(stale))
+        var gone = flightCtx(state: "LANDED")
+        gone.isConnected = false
+        XCTAssertFalse(PreflightChecklist.showsFlight(gone))
+    }
+
+    /// Settings confirmed over the direct link, then heard through a base
+    /// station, which cannot check them: the tick stands.
+    func testAStepVerifiedDirectStaysOverARelay() {
+        let sync = PreflightItem.auto(.settingsSynced)
+        let relay = connectedCtx(isRelay: true)
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: relay, config: runConfig(verified: [sync])),
+                       .held(since: t0, note: "Needs a direct connection"))
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: relay, config: nil),
+                       .notApplicable("Needs a direct connection"))
+    }
+
+    // MARK: - Headings
+
+    func testAHeadingIsNeitherAStepNorAnAutoCheck() {
+        XCTAssertFalse(PreflightItemKind.heading.isAuto)
+        XCTAssertTrue(PreflightItemKind.heading.isHeading)
+        XCTAssertEqual(PreflightItemKind.heading.rawValue, "heading")
+        XCTAssertNil(PreflightChecklist.autoStatus(.heading, in: connectedCtx()))
+
+        let pad = PreflightItem.heading("At the pad")
+        let m = manual("igniter")
+        var config = PreflightRocketConfig(profileId: UUID())
+        // A stray tick on a heading must not count either.
+        config.checked[pad.id.uuidString] = Date()
+        var progress = PreflightChecklist.progress(items: [pad, m], config: config,
+                                                   ctx: PreflightAutoContext())
+        XCTAssertEqual(progress, PreflightProgress(done: 0, total: 1))
+        config.checked[m.id.uuidString] = Date()
+        progress = PreflightChecklist.progress(items: [pad, m], config: config,
+                                               ctx: PreflightAutoContext())
+        XCTAssertTrue(progress.isComplete)
+        // Headings alone are not a checklist.
+        XCTAssertFalse(PreflightChecklist.progress(items: [pad], config: nil,
+                                                   ctx: PreflightAutoContext()).isComplete)
+    }
+
+    func testSectionsSplitAtHeadings() {
+        let a = manual("a"), b = manual("b"), c = manual("c")
+        let prep = PreflightItem.heading("Prep"), pad = PreflightItem.heading("Pad")
+        let empty = PreflightItem.heading("After")
+        XCTAssertEqual(PreflightChecklist.sections([a, prep, b, pad, c, empty]), [
+            PreflightSection(heading: nil, steps: [a]),
+            PreflightSection(heading: prep, steps: [b]),
+            PreflightSection(heading: pad, steps: [c]),
+            PreflightSection(heading: empty, steps: []),
+        ])
+        XCTAssertEqual(PreflightChecklist.sections([a, b]),
+                       [PreflightSection(heading: nil, steps: [a, b])])
+        XCTAssertEqual(PreflightChecklist.sections([prep, a]),
+                       [PreflightSection(heading: prep, steps: [a])])
+        XCTAssertTrue(PreflightChecklist.sections([]).isEmpty)
+    }
+
     // MARK: - Codable
 
     func testItemDecodeUnknownKindFallsBackToManual() throws {
@@ -338,10 +530,31 @@ final class PreflightChecklistTests: XCTestCase {
                                            extraItems: [extra],
                                            orderedIds: [extra.id, UUID()])
         config.checked[extra.id.uuidString] = Date(timeIntervalSince1970: 1_700_000_000)
+        config.verified[UUID().uuidString] = Date(timeIntervalSince1970: 1_700_000_100)
+        config.lapsed[UUID().uuidString] = Date(timeIntervalSince1970: 1_700_000_200)
+        config.launchedAt = Date(timeIntervalSince1970: 1_700_000_300)
 
         let data = try JSONEncoder().encode(config)
         let decoded = try JSONDecoder().decode(PreflightRocketConfig.self, from: data)
         XCTAssertEqual(decoded, config)
+    }
+
+    /// A file written before the run kept the auto steps: nothing recorded,
+    /// not flown, and the hand ticks intact.
+    func testAConfigFromBeforeTheRunRecordReadsAsNothingRecorded() throws {
+        let id = UUID()
+        let json = """
+        {"profileId":"\(id.uuidString)","assignedIds":[],
+         "checked":{"11111111-2222-3333-4444-555555555555":700000000},
+         "updatedAt":700000000}
+        """.data(using: .utf8)!
+        let c = try JSONDecoder().decode(PreflightRocketConfig.self, from: json)
+        XCTAssertEqual(c.checked.count, 1)
+        XCTAssertTrue(c.verified.isEmpty)
+        XCTAssertTrue(c.lapsed.isEmpty)
+        XCTAssertNil(c.launchedAt)
+        XCTAssertTrue(c.hasRunState)
+        XCTAssertEqual(c.runStartedAt, Date(timeIntervalSinceReferenceDate: 700_000_000))
     }
 
     /// Android-parity leniency: a malformed or non-string entry in a UUID

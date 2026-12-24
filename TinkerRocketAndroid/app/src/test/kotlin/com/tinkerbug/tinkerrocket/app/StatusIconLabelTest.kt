@@ -12,7 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.DiscoveredDevice
-import com.tinkerbug.tinkerrocket.session.PreflightAutoStatus
+import com.tinkerbug.tinkerrocket.session.PreflightAutoState
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import org.junit.Rule
 import org.junit.Test
@@ -97,36 +97,79 @@ class StatusIconLabelTest {
     @Test
     fun auto_step_status_names_each_state_it_can_report() {
         val item = PreflightItem(title = "GNSS fix")
-        var status by mutableStateOf<PreflightAutoStatus>(PreflightAutoStatus.Satisfied)
-        compose.setContent { PreflightAutoRunRow(item, status) }
+        var state by mutableStateOf<PreflightAutoState>(PreflightAutoState.Good(null))
+        compose.setContent { PreflightAutoRunRow(item, state) }
 
-        compose.onNodeWithContentDescription("Satisfied").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Verified").assertIsDisplayed()
 
-        status = PreflightAutoStatus.Pending("waiting for 4 sats")
+        state = PreflightAutoState.Pending("waiting for 4 sats")
         compose.waitForIdle()
-        compose.onNodeWithContentDescription("Pending").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Not verified").assertIsDisplayed()
 
-        status = PreflightAutoStatus.NotApplicable("no camera configured")
+        state = PreflightAutoState.NotApplicable("no camera configured")
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Not applicable").assertIsDisplayed()
     }
 
     @Test
-    fun satisfied_is_the_one_auto_state_with_no_words_on_the_row() {
-        // Pending and NotApplicable both print their `reason` underneath, so a
-        // screen reader gets something either way. Satisfied prints only the
-        // item title, so its label is the sole evidence the step passed. This
-        // is the case that makes the whole auto-status label load-bearing.
+    fun good_and_not_yet_recorded_is_the_one_auto_state_with_no_words_on_the_row() {
+        // Every other state prints something underneath (a reason, or when it
+        // was verified), so a screen reader gets something either way. A step
+        // good right now, in the moment before the run records it, prints
+        // only the item title, so its label is the sole evidence it passed.
+        // This is the case that makes the whole auto-status label
+        // load-bearing.
         val item = PreflightItem(title = "GNSS fix")
-        var status by mutableStateOf<PreflightAutoStatus>(PreflightAutoStatus.Satisfied)
-        compose.setContent { PreflightAutoRunRow(item, status) }
+        var state by mutableStateOf<PreflightAutoState>(PreflightAutoState.Good(null))
+        compose.setContent { PreflightAutoRunRow(item, state) }
 
-        compose.onNodeWithContentDescription("Satisfied").assertIsDisplayed()
-        compose.onAllNodesWithContentDescription("Pending").assertCountEquals(0)
+        compose.onNodeWithContentDescription("Verified").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Not verified").assertCountEquals(0)
 
-        status = PreflightAutoStatus.Pending("waiting for 4 sats")
+        state = PreflightAutoState.Pending("waiting for 4 sats")
         compose.waitForIdle()
         compose.onNodeWithText("waiting for 4 sats").assertIsDisplayed()
+    }
+
+    @Test
+    fun a_held_auto_tick_stays_verified_and_says_why_the_app_cannot_look() {
+        // The link is gone, the tick is not: the row keeps its "Verified"
+        // label and its time, and names what stopped the app looking.
+        val item = PreflightItem(title = "GNSS fix")
+        val seenAt = System.currentTimeMillis()
+        compose.setContent {
+            PreflightAutoRunRow(item, PreflightAutoState.Held(seenAt, "Not connected"))
+        }
+
+        compose.onNodeWithContentDescription("Verified").assertIsDisplayed()
+        compose.onNodeWithText("Not connected", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Verified ", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun a_step_the_rocket_reports_bad_loses_its_tick_and_says_when_it_was_good() {
+        val item = PreflightItem(title = "Pyro continuity")
+        val wasGood = System.currentTimeMillis()
+        compose.setContent {
+            PreflightAutoRunRow(item, PreflightAutoState.Lapsed(wasGood, "CH2 open"))
+        }
+
+        compose.onNodeWithContentDescription("No longer good").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Verified").assertCountEquals(0)
+        compose.onNodeWithText("CH2 open. Was good", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun a_hand_tick_shows_when_it_was_made() {
+        val item = PreflightItem(title = "Igniter continuity")
+        // 10:42 on a day long past, so the row must show the date too.
+        val at = java.time.ZonedDateTime
+            .of(2026, 3, 14, 10, 42, 0, 0, java.time.ZoneId.systemDefault())
+            .toInstant().toEpochMilli()
+        compose.setContent { PreflightManualRunRow(item, checked = true, checkedAtMs = at) {} }
+
+        compose.onNodeWithContentDescription("Checked").assertIsDisplayed()
+        compose.onNodeWithText("Mar 14", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -138,7 +181,7 @@ class StatusIconLabelTest {
         compose.setContent {
             PreflightAutoRunRow(
                 PreflightItem(title = "GNSS fix"),
-                PreflightAutoStatus.Pending("waiting for 4 sats"),
+                PreflightAutoState.Pending("waiting for 4 sats"),
             )
         }
         compose.onNodeWithContentDescription("Auto").assertIsDisplayed()

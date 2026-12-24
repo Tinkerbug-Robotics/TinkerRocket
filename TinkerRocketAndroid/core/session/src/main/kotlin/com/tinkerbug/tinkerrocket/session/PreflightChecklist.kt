@@ -24,7 +24,16 @@ import java.util.UUID
  *
  * MANUAL steps are hand-checked; AUTO steps are verified from telemetry /
  * sync state and can never be hand-checked — the list only completes when
- * the app has observed each condition.
+ * the app has observed each condition.  A HEADING is neither: a line that
+ * groups the steps under it, never ticked and never counted.
+ *
+ * A RUN is one flight day's worth of ticks on one rocket, and it ends only
+ * when the operator resets it.  Hand ticks stay until then.  An auto step the
+ * app has seen good stays ticked too, with its time: a lost link or the end
+ * of the flight changes nothing.  Only the rocket itself reporting the step
+ * bad while it is still on the pad takes the tick off, and from liftoff the
+ * whole list stands as it stood (docs/plans/rockets-and-devices.md, "a
+ * checklist's run").
  *
  * Stored JSON is SCHEMA-IDENTICAL to iOS Codable output (key names,
  * Apple-epoch dates as Double seconds, uppercase UUID strings) so
@@ -42,14 +51,19 @@ public enum class PreflightItemKind(public val wire: String) {
     LOGGING_ACTIVE("loggingActive"),
     PYRO_ARMED("pyroArmed"),
     PYRO_CONTINUITY("pyroContinuity"),
+
+    // Not a step: a line that groups the steps under it.  Never ticked, never
+    // counted.  An app from before headings reads it as a manual step.
+    HEADING("heading"),
     ;
 
-    public val isAuto: Boolean get() = this != MANUAL
+    public val isAuto: Boolean get() = this != MANUAL && this != HEADING
+    public val isHeading: Boolean get() = this == HEADING
 
     /** Default title when added from the auto library (label stays editable). */
     public val defaultTitle: String
         get() = when (this) {
-            MANUAL -> ""
+            MANUAL, HEADING -> ""
             CONNECTED -> "Rocket powered on & connected"
             SETTINGS_SYNCED -> "Rocket settings confirmed"
             GNSS_FIX -> "GNSS fix acquired"
@@ -62,7 +76,7 @@ public enum class PreflightItemKind(public val wire: String) {
 
     public val defaultDetail: String
         get() = when (this) {
-            MANUAL -> ""
+            MANUAL, HEADING -> ""
             CONNECTED -> "Verified from live telemetry."
             SETTINGS_SYNCED -> "The rocket reported its settings and they match the app."
             GNSS_FIX -> "Position fix with enough satellites for a 3D solution."
@@ -96,6 +110,10 @@ public data class PreflightItem(
         /** A step seeded from the auto library. */
         public fun auto(kind: PreflightItemKind): PreflightItem =
             PreflightItem(title = kind.defaultTitle, detail = kind.defaultDetail, kind = kind)
+
+        /** A heading: a line that groups the steps under it. */
+        public fun heading(title: String): PreflightItem =
+            PreflightItem(title = title, kind = PreflightItemKind.HEADING)
     }
 }
 
@@ -115,10 +133,17 @@ public data class PreflightMaster(
 )
 
 /**
- * A rocket's checklist plus the current run's checked state.  `profileId`
- * (the JSON key) holds the ROCKET id.  `checked` maps item id (uppercase
- * UUID string) to when it was checked (epoch ms); only manual steps ever
- * appear in it.
+ * A rocket's checklist plus the state of the current run.  `profileId` (the
+ * JSON key) holds the ROCKET id.  `checked` maps item id (uppercase UUID
+ * string) to when it was checked (epoch ms); only manual steps ever appear
+ * in it.
+ *
+ * The auto steps' side of the run, kept by [PreflightStore.record]:
+ * [verified] maps an auto step's id to when the app saw it good, [lapsed]
+ * maps one the rocket then reported bad on the pad to when it had last been
+ * good (a step is in at most one of the two), and [launchedAtMs] is when the
+ * app saw the rocket leave the pad.  From then the run is frozen.  All four
+ * are cleared together, and only by [PreflightStore.resetRun].
  *
  * [assignedIds] is the rocket's checklist: Step Menu step ids in run order;
  * ids no longer in the menu are skipped.  Null (no steps assigned yet, or
@@ -139,10 +164,28 @@ public data class PreflightRocketConfig(
     val extraItems: List<PreflightItem> = emptyList(),
     val orderedIds: List<UUID> = emptyList(),
     val checked: Map<String, Long> = emptyMap(),
+    val verified: Map<String, Long> = emptyMap(),
+    val lapsed: Map<String, Long> = emptyMap(),
+    val launchedAtMs: Long? = null,
     val updatedAtMs: Long,
 ) {
     public fun isChecked(itemId: UUID): Boolean =
         checked.containsKey(itemId.toString().uppercase())
+
+    /** Whether the run holds anything a reset would clear. */
+    public val hasRunState: Boolean
+        get() = checked.isNotEmpty() || verified.isNotEmpty() || lapsed.isNotEmpty() ||
+            launchedAtMs != null
+
+    /** The earliest tick of the run, hand-made or auto: when it began. */
+    public val runStartedAtMs: Long?
+        get() = (checked.values + verified.values + lapsed.values).minOrNull()
+
+    /** Without one step's part of the run (it left the list, or the menu). */
+    public fun withoutRunStateOf(itemId: UUID): PreflightRocketConfig {
+        val key = itemId.toString().uppercase()
+        return copy(checked = checked - key, verified = verified - key, lapsed = lapsed - key)
+    }
 
     /** True while the pre-Step-Menu fields still hold a customization. */
     public val needsStepMenuMigration: Boolean
@@ -150,12 +193,24 @@ public data class PreflightRocketConfig(
             (disabledMasterIds.isNotEmpty() || extraItems.isNotEmpty() || orderedIds.isNotEmpty())
 }
 
-/** Status of one AUTO step, evaluated from live app state. */
+/**
+ * What the app can see of one AUTO step right now, from live app state
+ * alone.  [PreflightAutoState] joins it with what the run has recorded.
+ */
 public sealed interface PreflightAutoStatus {
     public data object Satisfied : PreflightAutoStatus
 
-    /** Condition not yet observed; [reason] says what's missing. */
+    /**
+     * The rocket (or the settings sync with it) says the condition is not
+     * met; [reason] says what's missing.
+     */
     public data class Pending(val reason: String) : PreflightAutoStatus
+
+    /**
+     * Nothing to judge by right now: no link, no telemetry yet, settings not
+     * read.  [reason] says which.  Not evidence against the step.
+     */
+    public data class Waiting(val reason: String) : PreflightAutoStatus
 
     /**
      * The step doesn't apply to this rocket (e.g. no camera configured).
@@ -163,8 +218,57 @@ public sealed interface PreflightAutoStatus {
      */
     public data class NotApplicable(val reason: String) : PreflightAutoStatus
 
-    public val countsAsDone: Boolean get() = this !is Pending
+    /** Whether this status alone counts toward completion. */
+    public val countsAsDone: Boolean get() = this is Satisfied || this is NotApplicable
 }
+
+/**
+ * How one AUTO step stands in the current run: what the app sees now joined
+ * with what the run has recorded ([PreflightChecklist.autoState]).
+ */
+public sealed interface PreflightAutoState {
+    /** Good right now; [sinceMs] is when the run first saw it good, once recorded. */
+    public data class Good(val sinceMs: Long?) : PreflightAutoState
+
+    /**
+     * Seen good at [sinceMs] and nothing has said otherwise: the tick stands
+     * while the app cannot look (no link, flight over).  [note] says why not.
+     */
+    public data class Held(val sinceMs: Long, val note: String?) : PreflightAutoState
+
+    /** Seen good at [wasGoodMs], then the rocket reported it bad on the pad. */
+    public data class Lapsed(val wasGoodMs: Long, val reason: String) : PreflightAutoState
+
+    /** Not seen good in this run; [reason] says what's missing. */
+    public data class Pending(val reason: String) : PreflightAutoState
+
+    public data class NotApplicable(val reason: String) : PreflightAutoState
+
+    public val countsAsDone: Boolean
+        get() = this is Good || this is Held || this is NotApplicable
+}
+
+/**
+ * What one look at the live rocket adds to a run's record
+ * ([PreflightChecklist.observe], written by [PreflightStore.record]).
+ */
+public data class PreflightObservation(
+    /** Auto steps good now that the run does not hold as good. */
+    val verified: List<UUID> = emptyList(),
+    /** Auto steps the run holds as good that the rocket now reports bad. */
+    val lapsed: List<UUID> = emptyList(),
+    /** The rocket has left the pad: the run freezes. */
+    val launched: Boolean = false,
+) {
+    public val isEmpty: Boolean get() = verified.isEmpty() && lapsed.isEmpty() && !launched
+}
+
+/** A rocket's checklist split at its headings, for the run screen. */
+public data class PreflightSection(
+    /** Null for the steps above the first heading. */
+    val heading: PreflightItem?,
+    val steps: List<PreflightItem>,
+)
 
 /** Everything the auto evaluation can see — pure-testable, no BLE stack. */
 public data class PreflightAutoContext(
@@ -260,7 +364,13 @@ public object PreflightChecklist {
         return listed.sortedBy { position[it.id]!! } + unlisted
     }
 
-    /** Live status of one auto step; null for manual steps. */
+    /**
+     * Live status of one auto step; null for manual steps and headings.
+     *
+     * Pending is the rocket saying the condition is not met; Waiting is the
+     * app having nothing to judge by.  The difference decides whether a tick
+     * the run already holds comes off ([autoState]).
+     */
     public fun autoStatus(
         kind: PreflightItemKind,
         ctx: PreflightAutoContext,
@@ -268,14 +378,14 @@ public object PreflightChecklist {
         if (!kind.isAuto) return null
 
         // Everything below reads telemetry — no link, nothing to verify against.
-        if (!ctx.isConnected) return PreflightAutoStatus.Pending("Not connected")
+        if (!ctx.isConnected) return PreflightAutoStatus.Waiting("Not connected")
 
         return when (kind) {
-            PreflightItemKind.MANUAL -> null
+            PreflightItemKind.MANUAL, PreflightItemKind.HEADING -> null
 
             PreflightItemKind.CONNECTED ->
                 if (ctx.hasTelemetry) PreflightAutoStatus.Satisfied
-                else PreflightAutoStatus.Pending("Waiting for telemetry")
+                else PreflightAutoStatus.Waiting("Waiting for telemetry")
 
             PreflightItemKind.SETTINGS_SYNCED -> when {
                 ctx.isRelay -> PreflightAutoStatus.NotApplicable("Needs a direct connection")
@@ -294,18 +404,19 @@ public object PreflightChecklist {
                     ctx.syncState is ActiveRocketSyncer.SyncState.Adopted ->
                     PreflightAutoStatus.Satisfied
                 ctx.syncState is ActiveRocketSyncer.SyncState.NoProfile ->
-                    PreflightAutoStatus.Pending("No active rocket selected")
+                    PreflightAutoStatus.Waiting("No active rocket selected")
                 ctx.syncState is ActiveRocketSyncer.SyncState.NeedsRocket ->
-                    PreflightAutoStatus.Pending("Board is in no rocket")
+                    PreflightAutoStatus.Waiting("Board is in no rocket")
+                // A send the rocket did not take: the app and it disagree.
                 ctx.syncState is ActiveRocketSyncer.SyncState.Failed ->
                     PreflightAutoStatus.Pending(
                         (ctx.syncState as ActiveRocketSyncer.SyncState.Failed).message,
                     )
-                else -> PreflightAutoStatus.Pending("Rocket settings not read yet")
+                else -> PreflightAutoStatus.Waiting("Rocket settings not read yet")
             }
 
             PreflightItemKind.GNSS_FIX -> {
-                if (!ctx.hasTelemetry) return PreflightAutoStatus.Pending("Waiting for telemetry")
+                if (!ctx.hasTelemetry) return PreflightAutoStatus.Waiting("Waiting for telemetry")
                 val t = ctx.telemetry
                 val lat = t.latitude
                 val lon = t.longitude
@@ -326,8 +437,8 @@ public object PreflightChecklist {
                 // Heard through a base station: it is transmitting, so it has one.
                 ctx.isRelay ->
                     if (ctx.hasTelemetry) PreflightAutoStatus.Satisfied
-                    else PreflightAutoStatus.Pending("Waiting for telemetry")
-                !ctx.rocketConfigRead -> PreflightAutoStatus.Pending("Rocket settings not read yet")
+                    else PreflightAutoStatus.Waiting("Waiting for telemetry")
+                !ctx.rocketConfigRead -> PreflightAutoStatus.Waiting("Rocket settings not read yet")
                 ctx.loraRegion == null -> PreflightAutoStatus.NotApplicable("Rocket firmware reports no region")
                 ctx.loraRegion != LoraRegion.NONE -> PreflightAutoStatus.Satisfied
                 else -> PreflightAutoStatus.Pending(LoraRegionText.TRANSMITTER_OFF)
@@ -341,13 +452,13 @@ public object PreflightChecklist {
                 if (p != null && p.cameraType == 0) {
                     return PreflightAutoStatus.NotApplicable("No camera on this rocket")
                 }
-                if (!ctx.hasTelemetry) return PreflightAutoStatus.Pending("Waiting for telemetry")
+                if (!ctx.hasTelemetry) return PreflightAutoStatus.Waiting("Waiting for telemetry")
                 if (ctx.telemetry.cameraRecording) PreflightAutoStatus.Satisfied
                 else PreflightAutoStatus.Pending("Not recording")
             }
 
             PreflightItemKind.LOGGING_ACTIVE -> {
-                if (!ctx.hasTelemetry) return PreflightAutoStatus.Pending("Waiting for telemetry")
+                if (!ctx.hasTelemetry) return PreflightAutoStatus.Waiting("Waiting for telemetry")
                 if (ctx.telemetry.loggingActive) PreflightAutoStatus.Satisfied
                 else PreflightAutoStatus.Pending("Not logging")
             }
@@ -357,7 +468,7 @@ public object PreflightChecklist {
                 if (channels.isEmpty()) {
                     return PreflightAutoStatus.NotApplicable("No pyro channels enabled")
                 }
-                if (!ctx.hasTelemetry) return PreflightAutoStatus.Pending("Waiting for telemetry")
+                if (!ctx.hasTelemetry) return PreflightAutoStatus.Waiting("Waiting for telemetry")
                 if (ctx.telemetry.pyroArmed) PreflightAutoStatus.Satisfied
                 else PreflightAutoStatus.Pending("Not armed")
             }
@@ -367,7 +478,7 @@ public object PreflightChecklist {
                 if (channels.isEmpty()) {
                     return PreflightAutoStatus.NotApplicable("No pyro channels enabled")
                 }
-                if (!ctx.hasTelemetry) return PreflightAutoStatus.Pending("Waiting for telemetry")
+                if (!ctx.hasTelemetry) return PreflightAutoStatus.Waiting("Waiting for telemetry")
                 val open = channels.filterNot { ctx.telemetry.pyroCont(it) }
                 if (open.isEmpty()) PreflightAutoStatus.Satisfied
                 else PreflightAutoStatus.Pending("Ch ${open.joinToString(", ")} open")
@@ -375,9 +486,134 @@ public object PreflightChecklist {
         }
     }
 
+    // ── A run: what the app has seen, held until the operator resets ─────
+
     /**
-     * Rollup: manual steps count when checked, auto steps when satisfied or
-     * N/A.  An empty list is never "complete" — no checklist, no badge.
+     * Whether the live frame says the rocket has left the pad: the same rule
+     * as LandingLog (a simulated flight does not count, nor does a frame the
+     * base station is replaying from memory).
+     */
+    public fun showsFlight(ctx: PreflightAutoContext): Boolean {
+        if (!ctx.isConnected || !ctx.hasTelemetry) return false
+        val t = ctx.telemetry
+        if (t.dataStatus != TelemetryData.DataStatus.LIVE || t.simActive) return false
+        return t.state == "INFLIGHT" || t.state == "LANDED" || t.launchFlag
+    }
+
+    public const val NOT_GOOD_AT_LIFTOFF: String = "Not good at liftoff"
+    public const val NOT_SEEN_BEFORE_LIFTOFF: String = "Not seen good before liftoff"
+    public const val STILL_REPORTS_LAST_FLIGHT: String = "The rocket still reports its last flight"
+
+    /**
+     * How one auto step stands in the run; null for manual steps and headings.
+     *
+     * On the pad a step is live, and a tick the run holds stays unless the
+     * rocket itself says otherwise: no link, or nothing read yet, is not
+     * evidence against it.  From liftoff the list stands as recorded, so a
+     * camera that stops at landing, or a link lost on the walk out, takes
+     * nothing off.
+     */
+    public fun autoState(
+        item: PreflightItem,
+        ctx: PreflightAutoContext,
+        config: PreflightRocketConfig?,
+    ): PreflightAutoState? {
+        val live = autoStatus(item.kind, ctx) ?: return null
+        val key = item.id.toString().uppercase()
+        val goodSince = config?.verified?.get(key)
+        val wasGood = config?.lapsed?.get(key)
+
+        val frozen = config?.launchedAtMs != null
+        if (frozen || showsFlight(ctx)) {
+            if (goodSince != null) return PreflightAutoState.Held(goodSince, null)
+            if (wasGood != null) return PreflightAutoState.Lapsed(wasGood, NOT_GOOD_AT_LIFTOFF)
+            if (live is PreflightAutoStatus.NotApplicable) {
+                return PreflightAutoState.NotApplicable(live.reason)
+            }
+            // Reset with the rocket still on the ground from its flight: the
+            // run is new, but that rocket has nothing to say about a pad.
+            return PreflightAutoState.Pending(
+                if (frozen) NOT_SEEN_BEFORE_LIFTOFF else STILL_REPORTS_LAST_FLIGHT,
+            )
+        }
+
+        return when (live) {
+            is PreflightAutoStatus.Satisfied -> PreflightAutoState.Good(goodSince)
+            // Verified over the direct link, now heard through a base station
+            // that cannot check it: the tick stands.
+            is PreflightAutoStatus.NotApplicable ->
+                if (goodSince != null) PreflightAutoState.Held(goodSince, live.reason)
+                else PreflightAutoState.NotApplicable(live.reason)
+            is PreflightAutoStatus.Waiting -> when {
+                goodSince != null -> PreflightAutoState.Held(goodSince, live.reason)
+                wasGood != null -> PreflightAutoState.Lapsed(wasGood, live.reason)
+                else -> PreflightAutoState.Pending(live.reason)
+            }
+            // goodSince here is the frame before record() moves it to lapsed.
+            is PreflightAutoStatus.Pending -> (goodSince ?: wasGood)
+                ?.let { PreflightAutoState.Lapsed(it, live.reason) }
+                ?: PreflightAutoState.Pending(live.reason)
+        }
+    }
+
+    /**
+     * What this look at the live rocket adds to the run's record: auto steps
+     * newly good, ones held good that the rocket now reports bad, and liftoff.
+     * Empty once the run is frozen, and most of the time before.
+     */
+    public fun observe(
+        items: List<PreflightItem>,
+        config: PreflightRocketConfig?,
+        ctx: PreflightAutoContext,
+    ): PreflightObservation {
+        if (config?.launchedAtMs != null) return PreflightObservation()
+        if (showsFlight(ctx)) {
+            // Only a run that saw this rocket on the pad has a liftoff to
+            // record.  One reset while the rocket still says LANDED has none,
+            // and freezing it would lock the next flight's list.
+            val sawThePad = config != null &&
+                (config.verified.isNotEmpty() || config.lapsed.isNotEmpty())
+            return PreflightObservation(launched = sawThePad)
+        }
+        val verified = ArrayList<UUID>()
+        val lapsed = ArrayList<UUID>()
+        for (item in items) {
+            val live = autoStatus(item.kind, ctx) ?: continue
+            val held = config?.verified?.containsKey(item.id.toString().uppercase()) == true
+            when (live) {
+                is PreflightAutoStatus.Satisfied -> if (!held) verified += item.id
+                is PreflightAutoStatus.Pending -> if (held) lapsed += item.id
+                is PreflightAutoStatus.Waiting, is PreflightAutoStatus.NotApplicable -> {}
+            }
+        }
+        return PreflightObservation(verified = verified, lapsed = lapsed)
+    }
+
+    /**
+     * The checklist split at its headings, in run order.  Steps above the
+     * first heading come first, under no heading.
+     */
+    public fun sections(items: List<PreflightItem>): List<PreflightSection> {
+        val out = ArrayList<PreflightSection>()
+        var heading: PreflightItem? = null
+        var steps = ArrayList<PreflightItem>()
+        for (item in items) {
+            if (item.kind.isHeading) {
+                if (heading != null || steps.isNotEmpty()) out += PreflightSection(heading, steps)
+                heading = item
+                steps = ArrayList()
+            } else {
+                steps += item
+            }
+        }
+        if (heading != null || steps.isNotEmpty()) out += PreflightSection(heading, steps)
+        return out
+    }
+
+    /**
+     * Rollup: manual steps count when checked, auto steps when good, held or
+     * N/A ([autoState]).  Headings are not steps.  An empty list is never
+     * "complete" — no checklist, no badge.
      */
     public fun progress(
         items: List<PreflightItem>,
@@ -385,15 +621,18 @@ public object PreflightChecklist {
         ctx: PreflightAutoContext,
     ): PreflightProgress {
         var done = 0
+        var total = 0
         for (item in items) {
-            val status = autoStatus(item.kind, ctx)
-            if (status != null) {
-                if (status.countsAsDone) done++
+            if (item.kind.isHeading) continue
+            total++
+            val state = autoState(item, ctx, config)
+            if (state != null) {
+                if (state.countsAsDone) done++
             } else if (config?.isChecked(item.id) == true) {
                 done++
             }
         }
-        return PreflightProgress(done = done, total = items.size)
+        return PreflightProgress(done = done, total = total)
     }
 
     /** Pyro channels (1–4) enabled in the profile. */
@@ -458,9 +697,16 @@ public object PreflightCodec {
     private fun appleDate(ms: Long): JsonPrimitive =
         JsonPrimitive(ms / 1000.0 - APPLE_EPOCH_OFFSET_S)
 
+    /**
+     * Rounded, not truncated: a millisecond written as Apple-epoch seconds
+     * comes back a hair under itself as often as not, and truncating took a
+     * millisecond off the timestamp on every load.
+     */
+    private fun appleMs(seconds: Double): Long =
+        Math.round((seconds + APPLE_EPOCH_OFFSET_S) * 1000.0)
+
     private fun JsonObject.dateMs(key: String, default: Long): Long =
-        (this[key] as? JsonPrimitive)?.doubleOrNull
-            ?.let { ((it + APPLE_EPOCH_OFFSET_S) * 1000.0).toLong() } ?: default
+        (this[key] as? JsonPrimitive)?.doubleOrNull?.let(::appleMs) ?: default
 
     private fun JsonObject.str(k: String) =
         (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -541,12 +787,26 @@ public object PreflightCodec {
             "orderedIds",
             buildJsonArray { config.orderedIds.forEach { add(uuidJson(it)) } },
         )
-        put(
-            "checked",
-            buildJsonObject { config.checked.forEach { (k, ms) -> put(k, appleDate(ms)) } },
-        )
+        put("checked", dateMap(config.checked))
+        put("verified", dateMap(config.verified))
+        put("lapsed", dateMap(config.lapsed))
+        // Omitted when null (not flown), as iOS Codable omits a nil.
+        config.launchedAtMs?.let { put("launchedAt", appleDate(it)) }
         put("updatedAt", appleDate(config.updatedAtMs))
     }.toString()
+
+    private fun dateMap(map: Map<String, Long>): JsonObject =
+        buildJsonObject { map.forEach { (k, ms) -> put(k, appleDate(ms)) } }
+
+    /** A wrong-typed value for the whole key yields an empty map, never a failure. */
+    private fun JsonObject.dateMapMs(key: String, nowMs: Long): Map<String, Long> =
+        (this[key] as? JsonObject)?.let { obj ->
+            obj.keys.associateWith { k -> obj.dateMs(k, nowMs) }
+        }.orEmpty()
+
+    /** Null when absent or not a number: the run has not flown. */
+    private fun JsonObject.dateMsOrNull(key: String): Long? =
+        (this[key] as? JsonPrimitive)?.doubleOrNull?.let(::appleMs)
 
     /** Returns null on unparseable JSON or a missing `profileId` (iOS parity). */
     public fun decodeConfig(text: String, nowMs: Long): PreflightRocketConfig? {
@@ -560,9 +820,12 @@ public object PreflightCodec {
             disabledMasterIds = decodeUuidList(o["disabledMasterIds"] as? JsonArray),
             extraItems = decodeItems(o["extraItems"] as? JsonArray),
             orderedIds = decodeUuidList(o["orderedIds"] as? JsonArray),
-            checked = (o["checked"] as? JsonObject)?.let { obj ->
-                obj.keys.associateWith { k -> obj.dateMs(k, nowMs) }
-            }.orEmpty(),
+            checked = o.dateMapMs("checked", nowMs),
+            // A file from before the run kept the auto steps has none of
+            // these: nothing recorded, not flown.
+            verified = o.dateMapMs("verified", nowMs),
+            lapsed = o.dateMapMs("lapsed", nowMs),
+            launchedAtMs = o.dateMsOrNull("launchedAt"),
             updatedAtMs = o.dateMs("updatedAt", nowMs),
         )
     }

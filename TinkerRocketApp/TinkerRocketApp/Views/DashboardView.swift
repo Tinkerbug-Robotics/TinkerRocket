@@ -25,7 +25,7 @@ enum DashboardSheet: Identifiable {
     case servoTest(BLEDevice)
     case driftCast
     case frequencyScan(BLEDevice)   // #150: restored (removed in #136)
-    case preflight(BLEDevice)       // run the active rocket's pre-flight checklist
+    case preflight(BLEDevice)       // the active rocket's pre-flight checklist
 
     var id: String {
         switch self {
@@ -227,10 +227,10 @@ struct DashboardView: View {
                             .cornerRadius(TRShape.radiusButton)
                         }
 
-                        // Master pre-flight checklist: the template every
-                        // rocket's checklist starts from, editable with no
-                        // device connected (build it at home, run it at the
-                        // pad from the dashboard advisory).
+                        // Pre-flight checklists: the Step Menu and every
+                        // rocket's checklist, built and ticked with no device
+                        // connected (prep at the table, finish at the pad
+                        // from the dashboard advisory).
                         NavigationLink(destination: PreflightMasterView()) {
                             HStack {
                                 Image(systemName: "checklist")
@@ -453,7 +453,7 @@ struct DashboardView: View {
                     // pushes the resulting skip-mask via cmd 15.
                     NavigationView { FrequencyScanView(device: device) }
                 case .preflight(let device):
-                    PreflightRunView(device: device)
+                    PreflightChecklistSheet(device: device)
                 }
             }
             // SwiftUI sheets get a fresh environment by default — re-inject

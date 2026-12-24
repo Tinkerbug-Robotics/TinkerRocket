@@ -125,7 +125,7 @@ fun DashboardScreen(
         "accelcal" -> { AccelCalScreen(session, device.deviceId, syncer, onBack = { onTool(null) }); return }
         "preflight" -> {
             if (container != null && profileStore != null) {
-                PreflightRunScreen(
+                PreflightActiveChecklistScreen(
                     session = session,
                     preflight = container.preflightStore,
                     profiles = profileStore,
@@ -388,6 +388,7 @@ private fun DeviceDashboardContent(
                 preflight = container.preflightStore,
                 profiles = profileStore,
                 syncer = syncer,
+                fleetScope = container.fleetScope,
                 onOpen = { onTool("preflight") },
             )
         }

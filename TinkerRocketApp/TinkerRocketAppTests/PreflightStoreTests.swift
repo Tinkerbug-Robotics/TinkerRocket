@@ -27,6 +27,14 @@ final class PreflightStoreTests: XCTestCase {
         PreflightStore(directory: tempDir)
     }
 
+    /// A store past the one-time Step Menu migration, as the app runs: a
+    /// rocket with nothing assigned has no steps.
+    private func makeMigratedStore() -> PreflightStore {
+        let store = makeStore()
+        store.migrateToStepMenu(rocketIds: [])
+        return store
+    }
+
     // MARK: - Master
 
     func testMasterAddEditDeletePersists() {
@@ -264,6 +272,122 @@ final class PreflightStoreTests: XCTestCase {
     }
 
     // MARK: - Run state
+
+    // MARK: - The run: only a reset clears it
+
+    func testWhatTheAppSawIsKeptAcrossLaunchesUntilReset() {
+        let store = makeMigratedStore()
+        let log = store.addMasterItem(.auto(.loggingActive))
+        let cam = store.addMasterItem(.auto(.cameraRecording))
+        let hand = store.addMasterItem(PreflightItem(title: "igniter"))
+        let rocket = UUID()
+        for step in [log, cam, hand] { store.assign(step.id, to: rocket) }
+        let seenAt = Date(timeIntervalSinceReferenceDate: 700_000_000)
+
+        store.setChecked(hand.id, checked: true, for: rocket)
+        store.record(PreflightObservation(verified: [log.id, cam.id]), for: rocket, at: seenAt)
+        // The rocket then reports the camera stopped: its tick becomes a
+        // lapse that keeps when it had been good.
+        store.record(PreflightObservation(lapsed: [cam.id]), for: rocket)
+        store.record(PreflightObservation(launched: true), for: rocket, at: seenAt.addingTimeInterval(60))
+
+        let reloaded = makeStore().config(for: rocket)
+        XCTAssertEqual(reloaded?.verified, [log.id.uuidString: seenAt])
+        XCTAssertEqual(reloaded?.lapsed, [cam.id.uuidString: seenAt])
+        XCTAssertEqual(reloaded?.launchedAt, seenAt.addingTimeInterval(60))
+        XCTAssertTrue(makeStore().hasRunState(for: rocket))
+
+        // Liftoff is stamped once; a later sighting does not move it.
+        store.record(PreflightObservation(launched: true), for: rocket, at: seenAt.addingTimeInterval(999))
+        XCTAssertEqual(store.config(for: rocket)?.launchedAt, seenAt.addingTimeInterval(60))
+
+        // Good again clears the lapse and takes the new time.
+        store.record(PreflightObservation(verified: [cam.id]), for: rocket, at: seenAt.addingTimeInterval(120))
+        XCTAssertEqual(store.config(for: rocket)?.lapsed, [:])
+        XCTAssertEqual(store.config(for: rocket)?.verified[cam.id.uuidString],
+                       seenAt.addingTimeInterval(120))
+
+        store.resetRun(for: rocket)
+        let cleared = makeStore().config(for: rocket)
+        XCTAssertEqual(cleared?.checked, [:])
+        XCTAssertEqual(cleared?.verified, [:])
+        XCTAssertEqual(cleared?.lapsed, [:])
+        XCTAssertNil(cleared?.launchedAt)
+        XCTAssertFalse(makeStore().hasRunState(for: rocket))
+        XCTAssertEqual(cleared?.assignedIds, [log.id, cam.id, hand.id], "a reset leaves the list alone")
+    }
+
+    func testAnEmptyObservationWritesNothing() {
+        let store = makeMigratedStore()
+        let rocket = UUID()
+        store.record(PreflightObservation(), for: rocket)
+        XCTAssertNil(store.config(for: rocket), "no config made, so no file written per telemetry frame")
+    }
+
+    func testTakingAStepOffARocketDropsWhatTheAppSawOfIt() {
+        let store = makeMigratedStore()
+        let log = store.addMasterItem(.auto(.loggingActive))
+        let cam = store.addMasterItem(.auto(.cameraRecording))
+        let rocket = UUID()
+        store.assign(log.id, to: rocket)
+        store.assign(cam.id, to: rocket)
+        store.record(PreflightObservation(verified: [log.id, cam.id]), for: rocket)
+        store.unassign(log.id, from: rocket)
+        XCTAssertNil(store.config(for: rocket)?.verified[log.id.uuidString])
+        store.deleteMasterItem(cam.id)
+        XCTAssertEqual(store.config(for: rocket)?.verified, [:])
+    }
+
+    // MARK: - Building a rocket's list
+
+    func testAStepMadeOnARocketJoinsTheMenuAndThatRocketOnly() {
+        let store = makeMigratedStore()
+        let a = UUID(), b = UUID()
+        let step = store.addStep(PreflightItem(title: "Retainer on"), to: a)
+        XCTAssertEqual(store.master.items.map(\.id), [step.id])
+        XCTAssertEqual(store.effectiveItems(for: a).map(\.id), [step.id])
+        XCTAssertTrue(store.effectiveItems(for: b).isEmpty)
+        XCTAssertEqual(store.unassignedItems(for: b).map(\.id), [step.id],
+                       "it is there for another rocket to add")
+        XCTAssertEqual(makeStore().effectiveItems(for: a).map(\.id), [step.id])
+    }
+
+    func testCopyingARocketsChecklistTakesStepsAndOrderNotTicks() {
+        let store = makeMigratedStore()
+        let x = store.addMasterItem(PreflightItem(title: "X"))
+        let pad = store.addMasterItem(.heading("Pad"))
+        let y = store.addMasterItem(PreflightItem(title: "Y"))
+        let z = store.addMasterItem(PreflightItem(title: "Z"))
+        let source = UUID(), target = UUID()
+        for id in [y.id, pad.id, x.id] { store.assign(id, to: source) }
+        store.setChecked(y.id, checked: true, for: source)
+
+        // The target had its own list and ticks: X stays ticked (still on
+        // the list), Z's tick goes with Z.
+        store.assign(z.id, to: target)
+        store.assign(x.id, to: target)
+        store.setChecked(z.id, checked: true, for: target)
+        store.setChecked(x.id, checked: true, for: target)
+
+        store.copyChecklist(from: source, to: target)
+        let reloaded = makeStore()
+        XCTAssertEqual(reloaded.effectiveItems(for: target).map(\.id), [y.id, pad.id, x.id])
+        XCTAssertFalse(reloaded.isChecked(y.id, for: target), "the source's ticks do not come along")
+        XCTAssertTrue(reloaded.isChecked(x.id, for: target))
+        XCTAssertFalse(reloaded.isChecked(z.id, for: target))
+        XCTAssertTrue(reloaded.isChecked(y.id, for: source), "the source is untouched")
+
+        // Onto itself: nothing.
+        store.copyChecklist(from: source, to: source)
+        XCTAssertEqual(store.effectiveItems(for: source).map(\.id), [y.id, pad.id, x.id])
+    }
+
+    func testHeadingsDoNotUseUpAnAutoCheck() {
+        let store = makeMigratedStore()
+        store.addMasterItem(.heading("Pad"))
+        store.addMasterItem(.auto(.gnssFix))
+        XCTAssertEqual(store.masterAutoKinds, [.gnssFix])
+    }
 
     func testCheckedRoundTripAndReset() {
         let store = makeStore()

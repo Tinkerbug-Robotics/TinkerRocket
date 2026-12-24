@@ -108,10 +108,14 @@ fun RocketsNavigator(
         return
     }
     checklistFor?.let { id ->
-        PreflightRocketConfigScreen(
+        // Live against the connected board while it flies this rocket; the
+        // screen itself checks that, and shows the list unlinked otherwise.
+        PreflightChecklistScreen(
             rocketId = id,
-            rocketName = rockets.firstOrNull { it.id == id }?.name ?: "Rocket",
+            session = session,
             preflight = container.preflightStore,
+            profiles = store,
+            syncer = container.syncer,
             fleetScope = container.fleetScope,
             onBack = { checklistFor = null },
         )
@@ -511,11 +515,13 @@ private fun RocketDetailScreen(
         RocketRecoverySection(rocket) { mutate -> fleetScope.launch { store.updateRocket(rocket.id, mutate) } }
 
         SettingsSectionCard("Pre-flight checklist") {
-            val steps = PreflightChecklist.effectiveItems(master, configs[rocket.id]).size
+            // Headings are not steps.
+            val steps = PreflightChecklist.effectiveItems(master, configs[rocket.id])
+                .count { !it.kind.isHeading }
             SettingsCaption(
                 if (steps == 0) "No steps yet." else if (steps == 1) "1 step." else "$steps steps.",
             )
-            OutlinedButton(onClick = onOpenChecklist) { Text("Edit checklist…") }
+            OutlinedButton(onClick = onOpenChecklist) { Text("Open checklist…") }
         }
 
         // ── Boards ───────────────────────────────────────────────────────

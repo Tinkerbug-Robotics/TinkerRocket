@@ -154,7 +154,7 @@ any other set (another rocket's, or with the board away) goes through `updateOff
   needed?"): connect reads the board, edits send as made, offline edits send on connect and a move sends the
   rocket's set, so a setting the app can't check is all that is left for it.
 - **Rocket:** name and notes; Recovery (apogee, descent rates, main deploy altitude; see Drift Prediction); Pre-flight checklist (opens
-  the rocket's checklist editor); **Boards:** each board in the rocket with its type, "Flying in this rocket" or
+  the rocket's checklist); **Boards:** each board in the rocket with its type, "Flying in this rocket" or
   "Now in <other rocket>", queued-change count; tap opens that board's settings; "Move here" for a board whose
   current rocket is another one (confirm when connected: its settings are sent now); swipe to remove; **Add
   board** picks from My Devices' flight computers not in this rocket. Starting settings, when present, show as a
@@ -183,22 +183,87 @@ once, delete cascades, `updateOffline` marks only changed groups, group compare/
 board with no rocket waits; first connect reads; pending groups sent and kept against the readback; protected
 groups survive late adopts; moving while attached re-binds.
 
-## Pre-flight checklists: the Step Menu (user, 2026-11-27; revised the same day)
+## Pre-flight checklists: the Step Menu (user, 2026-11-27; revised the same day; one screen, runs and headings 2026-12-23)
 
 The front page's **Preflight Checklist** page has two parts:
 
 - **Step Menu** (was "Master Checklist"). Under its header, in small type: "Steps available for use on any
   checklist. Add and reorganize steps here for inclusion on rocket specific checklists. Steps marked “auto” are
-  verified by the app." The user adds (custom step, or one of the auto checks, each auto kind once), edits
-  (tap), removes (with a confirm: it leaves every rocket's checklist too) and reorders steps by **holding and
-  dragging** a step (no arrows).
-- **Rockets**, with "Assign and order steps for each rocket." in small type under the header: each rocket's
-  checklist, also reachable from the rocket's own page.
+  verified by the app. A heading groups the steps under it." The user adds (custom step, heading, or one of the
+  auto checks, each auto kind once), edits (tap), removes (with a confirm: it leaves every rocket's checklist
+  too) and reorders steps by **holding and dragging** a step (no arrows).
+- **Rockets**, with "Each rocket’s checklist: tick it through, or tap Edit to assign and order its steps." in
+  small type under the header: each rocket's checklist, also reachable from the rocket's own page.
 
-A **rocket's checklist** is an ordered list of steps **assigned from the Step Menu**. Its editor lists the
-assigned steps in run order (hold and drag to reorder, remove to take one off), and below them the Step Menu
-steps not assigned to this rocket, each with an add button (appends to the end). Steps are edited only in the
-Step Menu, so an edit shows on every rocket using the step.
+A **rocket's checklist** is an ordered list of steps **assigned from the Step Menu**. A step's text is the same
+on every rocket using it: an edit, made in the Step Menu or from a rocket's checklist, shows on all of them.
+
+### One screen per rocket (user, 2026-12-23)
+
+A rocket's checklist is one screen (iOS `PreflightChecklistView`, Android `PreflightChecklistScreen`), opened
+from the rocket's page, the Preflight Checklist page's Rockets list and the dashboard's advisory line, **with or
+without a board connected**: the prep-table steps are ticked before the rocket is powered. (Before: an editor on
+the rocket's page, and a run screen that only a connected board's dashboard could open.)
+
+- **Running** (how it opens): the rocket's name, progress ("3 of 12 steps done"), when the run started or flew,
+  then the steps under their headings. A manual step is ticked by tapping it and shows the time it was ticked.
+  An auto step can't be tapped. **Reset** and **Edit** are in the top bar.
+- **Edit**: the same list in run order (drag to reorder, remove to take a step off this rocket only, tap a step
+  to change its text); **New Step** (custom step, heading, or an auto check the Step Menu doesn't have yet: made
+  here, it joins the Step Menu and the end of this rocket's list); **Add from Step Menu** (the steps not on this
+  rocket, each with an add button); and **Copy Another Rocket's Checklist** (this rocket gets the other's steps
+  in its order; it asks first when this rocket already has steps). Done returns to running. On Android, Back
+  leaves Edit before it leaves the screen.
+
+The auto steps are live only while the board on the link is flying this rocket (the active settings set is in
+it). Opened any other way, the screen shows what the run holds.
+
+**Duplicating a rocket** copies its checklist: steps and order, no ticks.
+
+### A checklist's run (user, 2026-12-23)
+
+A rocket's ticks are its **run**. **Only Reset clears a run, and only the user resets** (the confirm: "Starts a
+new flight: every tick comes off, the ones you made and the ones the app verified. Nothing else resets this
+list."). No timer, liftoff, landing, lost link or app restart takes a tick off.
+
+- **Manual steps** hold their tick and its time (`checked`).
+- **Auto steps are held too** (user: "Hold, flag real problems"). The first time the app sees one good, the run
+  records it with the time (`verified`), and from then it stays ticked. Not being able to look takes nothing
+  off: no link, no telemetry yet, settings not read back, a base-station link that can't check it. The row then
+  reads "Verified 10:42 AM · Not connected".
+- **The rocket reporting a held step bad while it is on the pad** takes its tick off and says so: the entry
+  moves from `verified` to `lapsed`, keeping the time it had been good, and the row reads in red "<what is
+  wrong>. Was good 10:42 AM." When the rocket reports it good again it is ticked again, with the new time.
+- **From liftoff the list stands as it was.** The first look that shows a flight (`showsFlight`: connected,
+  live telemetry, not a simulation, and state INFLIGHT or LANDED or the launch flag) stamps `launchedAt`, and
+  until Reset no live reading changes a row: the camera stopping at landing, or continuity gone once the
+  charges have fired, takes nothing off. The header reads "Flown 10:57 AM. The list stands as it was at liftoff.
+  Reset to start the next flight." A step never seen good reads "Not seen good before liftoff"; a lapsed one,
+  "Not good at liftoff".
+- A run reset while the rocket still reports its last flight is not frozen again (only a run that saw the
+  rocket on the pad has a liftoff to record). Its auto steps read "The rocket still reports its last flight"
+  until the rocket is back in a pad state.
+
+A time from another day carries its date ("Dec 19, 10:42 AM"), so last week's ticks never pass for today's.
+
+What the app can see of an auto step right now is `PreflightAutoStatus`: `satisfied`, `pending` (the rocket
+reports it bad; also a failed sync and a guidance mismatch), `waiting` (the app can't judge) or `notApplicable`.
+`PreflightChecklist.autoState` joins it with the run's record into what the row shows: `good`, `held`, `lapsed`,
+`pending` or `notApplicable`; `good`, `held` and `notApplicable` count as done. `PreflightChecklist.observe`
+returns what one look at the live rocket adds to the record (newly good, newly bad, liftoff) and
+`PreflightStore.record` writes it. It is empty on nearly every frame, so the file is written only when
+something changed. The checklist screen and the dashboard's advisory line both record, so the record keeps up
+while either is on screen.
+
+Taking a step off a rocket's list, or out of the Step Menu, drops its tick and its `verified`/`lapsed` entry.
+
+### Headings (user, 2026-12-23)
+
+A **heading** (`PreflightItemKind.heading`, JSON `"heading"`) is made in the Step Menu, or with a rocket's New
+Step, and dragged into place like a step. On a rocket's checklist it titles the steps under it, up to the next
+heading, with their count ("Prep table 2/5"). It can't be ticked and doesn't count toward progress; a rocket
+with only headings has no checklist as far as the dashboard's line goes. Steps above the first heading come
+first, under none. An app from before headings reads one as a manual step.
 
 ### Model
 
@@ -208,8 +273,12 @@ only) has no steps**: a new rocket starts empty. `PreflightMaster.stepMenuMigrat
 false) records that the one-time migration below ran; before it has, an untouched rocket still reads as the
 whole menu and an old-shape config the old way.
 
-Removing a step from the Step Menu removes it from every rocket's `assignedIds` and checked state. `checked`
-(the run state) is unchanged.
+Removing a step from the Step Menu removes it from every rocket's `assignedIds` and run.
+
+The run is four fields of `PreflightRocketConfig`: `checked` (step id → when ticked by hand), `verified` (auto
+step id → when first seen good), `lapsed` (auto step id → when it had last been good; a step is in at most one
+of the two) and `launchedAt` (absent until liftoff). The JSON keys have the same names, with dates in seconds
+since 2001 as elsewhere in the file. A file from before them reads as nothing recorded.
 
 ### Migration (once, at app start, with every rocket's id: `migrateToStepMenu(rocketIds)`; skipped when
 `stepMenuMigrated` is true)
@@ -233,6 +302,13 @@ A new rocket has no steps; assign appends; reorder (drag: move from offsets to o
 delete from the menu cascades; migration keeps a customized rocket's order and ticks, gives untouched rockets
 (no config, checked-only) exactly the menu they showed, never gives one rocket another's extras, sets the marker,
 and a rocket created after it (no config) stays empty on the next launch.
+
+The run: a step seen good is recorded once and kept across launches of the app until Reset; a lost link takes
+nothing off; the rocket reporting it bad on the pad moves it to lapsed; from liftoff nothing changes; a reset
+while the rocket still says LANDED is not frozen; an empty observation writes nothing; taking a step off a
+rocket drops what the app saw of it. Headings: not counted, not auto, split the list into sections, don't use
+up an auto check. A step made on a rocket joins the menu and that rocket only. Copying a checklist takes steps
+and order, not ticks. A file from before the run record reads as nothing recorded.
 
 ## Drift Prediction (user, 2026-11-27)
 

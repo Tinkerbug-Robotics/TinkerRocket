@@ -5,9 +5,10 @@
 //  The pre-flight Step Menu, reached from the front page: every step a
 //  rocket's checklist can use (docs/plans/rockets-and-devices.md, "the Step
 //  Menu"). Edits here show on every rocket using the step; hold and drag to
-//  reorder. Each rocket's
-//  checklist (steps assigned from this menu, in its own order) is one tap
-//  away in the Rockets section below. (In code the menu is still `master`.)
+//  reorder. Each rocket's checklist (steps assigned from this menu, in its
+//  own order) is one tap away in the Rockets section below, where it is both
+//  run and edited (PreflightChecklistView). (In code the menu is still
+//  `master`.)
 //
 
 import SwiftUI
@@ -50,7 +51,7 @@ struct PreflightMasterView: View {
             } header: {
                 SectionHeaderWithNote(
                     title: "Step Menu",
-                    note: "Steps available for use on any checklist. Add and reorganize steps here for inclusion on rocket specific checklists. Steps marked \u{201C}auto\u{201D} are verified by the app.")
+                    note: "Steps available for use on any checklist. Add and reorganize steps here for inclusion on rocket specific checklists. Steps marked \u{201C}auto\u{201D} are verified by the app. A heading groups the steps under it.")
             }
 
             Section {
@@ -61,7 +62,7 @@ struct PreflightMasterView: View {
                 }
                 ForEach(profileStore.rockets) { rocket in
                     NavigationLink {
-                        PreflightRocketConfigView(rocket: rocket)
+                        PreflightChecklistView(rocketId: rocket.id)
                     } label: {
                         HStack {
                             Image("RocketIcon")
@@ -79,7 +80,7 @@ struct PreflightMasterView: View {
                 }
             } header: {
                 SectionHeaderWithNote(title: "Rockets",
-                                      note: "Assign and order steps for each rocket.")
+                                      note: "Each rocket\u{2019}s checklist: tick it through, or tap Edit to assign and order its steps.")
             }
         }
         .navigationTitle("Preflight Checklist")
@@ -98,11 +99,12 @@ struct PreflightMasterView: View {
             Text("It leaves every rocket's checklist too.")
         }
         .sheet(item: $editingItem) { item in
-            PreflightItemEditSheet(item: item) { edited in
-                if preflight.master.items.contains(where: { $0.id == edited.id }) {
-                    preflight.updateMasterItem(edited.id) { $0 = edited }
-                } else {
+            let isNew = !preflight.master.items.contains { $0.id == item.id }
+            PreflightItemEditSheet(item: item, isNew: isNew) { edited in
+                if isNew {
                     preflight.addMasterItem(edited)
+                } else {
+                    preflight.updateMasterItem(edited.id) { $0 = edited }
                 }
             }
         }
@@ -115,6 +117,11 @@ struct PreflightMasterView: View {
             } label: {
                 Label("Custom Step…", systemImage: "square.and.pencil")
             }
+            Button {
+                editingItem = .heading("")
+            } label: {
+                Label("Heading…", systemImage: "text.alignleft")
+            }
             Divider()
             ForEach(PreflightItemKind.allCases.filter(\.isAuto), id: \.self) { kind in
                 Button {
@@ -126,11 +133,13 @@ struct PreflightMasterView: View {
             }
         } label: {
             Label("Add Step", systemImage: "plus")
+                .preflightWholeRowTap()
         }
     }
 
+    /// Steps, not lines: a heading is not something to do.
     private func rocketSummary(_ rocket: Rocket) -> String {
-        let count = preflight.effectiveItems(for: rocket.id).count
+        let count = preflight.effectiveItems(for: rocket.id).filter { !$0.kind.isHeading }.count
         return count == 1 ? "1 step" : "\(count) steps"
     }
 }
@@ -153,18 +162,30 @@ struct SectionHeaderWithNote: View {
 }
 
 /// One checklist step as it renders in the editors: kind badge + title +
-/// detail caption.
+/// detail caption.  A heading reads as one: bold, with no detail.
 struct PreflightItemRow: View {
     let item: PreflightItem
 
+    private var icon: String {
+        if item.kind.isHeading { return "text.alignleft" }
+        return item.kind.isAuto ? "bolt.badge.checkmark" : "square.and.pencil"
+    }
+
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: item.kind.isAuto ? "bolt.badge.checkmark" : "square.and.pencil")
+            Image(systemName: icon)
                 .foregroundColor(item.kind.isAuto ? .teal : .secondary)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.title.isEmpty ? "Untitled step" : item.title)
-                if !item.detail.isEmpty {
+                Text(item.title.isEmpty
+                     ? (item.kind.isHeading ? "Untitled heading" : "Untitled step")
+                     : item.title)
+                    .fontWeight(item.kind.isHeading ? .semibold : .regular)
+                if item.kind.isHeading {
+                    Text("Heading")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                } else if !item.detail.isEmpty {
                     Text(item.detail)
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -180,28 +201,43 @@ struct PreflightItemRow: View {
     }
 }
 
-/// Add/edit sheet for a single step.  The kind is fixed at creation (a
-/// manual step can't become an auto one — the id would carry stale checked
-/// state); title and detail stay editable for both.
+/// Add/edit sheet for a single step or heading.  The kind is fixed at
+/// creation (a manual step can't become an auto one — the id would carry
+/// stale checked state); title and detail stay editable, and a heading has
+/// only its title.  `isNew` comes from the caller: read off the title, the
+/// sheet renamed itself "Edit Step" at the first letter typed.
 struct PreflightItemEditSheet: View {
     @State var item: PreflightItem
+    var isNew: Bool = false
     let onSave: (PreflightItem) -> Void
     @Environment(\.dismiss) private var dismiss
+
+    private var noun: String { item.kind.isHeading ? "Heading" : "Step" }
 
     var body: some View {
         NavigationView {
             Form {
                 Section {
                     TextField("Title", text: $item.title)
-                    TextField("Detail (optional)", text: $item.detail, axis: .vertical)
-                        .lineLimit(1...4)
+                    if !item.kind.isHeading {
+                        TextField("Detail (optional)", text: $item.detail, axis: .vertical)
+                            .lineLimit(1...4)
+                    }
                 } footer: {
-                    if item.kind.isAuto {
-                        Text("Verified automatically. You can edit the label, not the check.")
+                    VStack(alignment: .leading, spacing: 4) {
+                        if item.kind.isAuto {
+                            Text("Verified automatically. You can edit the label, not the check.")
+                        }
+                        if item.kind.isHeading {
+                            Text("A heading groups the steps under it. It is not ticked.")
+                        }
+                        if !isNew {
+                            Text("The change shows on every rocket that uses this \(noun.lowercased()).")
+                        }
                     }
                 }
             }
-            .navigationTitle(item.title.isEmpty ? "New Step" : "Edit Step")
+            .navigationTitle(isNew ? "New \(noun)" : "Edit \(noun)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

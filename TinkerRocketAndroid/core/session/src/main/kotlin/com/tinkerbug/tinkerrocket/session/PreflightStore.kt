@@ -21,6 +21,10 @@ import java.util.UUID
  * are migrated by [migrateToStepMenu], called once at app start when every
  * rocket is known; until then they read the old way.
  *
+ * A run's state (hand ticks, the auto steps the app has seen good, liftoff)
+ * is cleared in one place only, [resetRun], which only the operator calls.
+ * Nothing here clears it on a timer, a disconnect or a landing.
+ *
  * Single-writer: call mutators from the fleet dispatcher.
  */
 public class PreflightStore(
@@ -59,12 +63,12 @@ public class PreflightStore(
         mutateMaster { m -> m.copy(items = m.items.filterNot { it.id == id }) }
         val key = id.toString().uppercase()
         for ((rocketId, c) in _configs.value) {
-            if (c.assignedIds?.contains(id) != true && key !in c.checked) continue
+            val named = c.assignedIds?.contains(id) == true ||
+                key in c.checked || key in c.verified || key in c.lapsed
+            if (!named) continue
             mutateConfig(rocketId) { cur ->
-                cur.copy(
-                    assignedIds = cur.assignedIds?.filterNot { it == id },
-                    checked = cur.checked - key,
-                )
+                cur.copy(assignedIds = cur.assignedIds?.filterNot { it == id })
+                    .withoutRunStateOf(id)
             }
         }
     }
@@ -123,6 +127,44 @@ public class PreflightStore(
     }
 
     /**
+     * Make a new step on a rocket's checklist: it joins the Step Menu (where
+     * every step lives) and the end of this rocket's list in one go.
+     */
+    public fun addStep(item: PreflightItem, rocketId: UUID): PreflightItem {
+        addMasterItem(item)
+        assign(item.id, rocketId)
+        return item
+    }
+
+    /**
+     * Give [rocketId] the same steps, in the same order, as [sourceId].  The
+     * run does not come along; a tick [rocketId] already holds stays only
+     * where its step is still on the list.  Copying a rocket onto itself, or
+     * from one with the same list already, is a no-op.
+     */
+    public fun copyChecklist(sourceId: UUID, rocketId: UUID) {
+        if (sourceId == rocketId) return
+        val ids = effectiveItems(sourceId).map { it.id }
+        if (ids == effectiveItems(rocketId).map { it.id } &&
+            _configs.value[rocketId]?.assignedIds != null
+        ) {
+            return
+        }
+        val kept = ids.mapTo(HashSet()) { it.toString().uppercase() }
+        mutateConfig(rocketId) { c ->
+            c.copy(
+                assignedIds = ids,
+                disabledMasterIds = emptyList(),
+                extraItems = emptyList(),
+                orderedIds = emptyList(),
+                checked = c.checked.filterKeys { it in kept },
+                verified = c.verified.filterKeys { it in kept },
+                lapsed = c.lapsed.filterKeys { it in kept },
+            )
+        }
+    }
+
+    /**
      * Move [stepId] by [delta] slots (a drag's drop index minus its pickup
      * index) on a rocket's checklist.  Id-addressed for the same stale-index
      * reason as [moveMasterItem]; unknown id or out-of-range is a no-op.
@@ -152,13 +194,13 @@ public class PreflightStore(
         val current = effectiveItems(rocketId).map { it.id }
         val next = edit(current) ?: return
         mutateConfig(rocketId) { c ->
-            c.copy(
+            val edited = c.copy(
                 assignedIds = next,
                 disabledMasterIds = emptyList(),
                 extraItems = emptyList(),
                 orderedIds = emptyList(),
-                checked = dropCheckOf?.let { c.checked - it.toString().uppercase() } ?: c.checked,
             )
+            dropCheckOf?.let(edited::withoutRunStateOf) ?: edited
         }
     }
 
@@ -169,7 +211,7 @@ public class PreflightStore(
         fileFor(profileId).delete()
     }
 
-    // ── Run state (manual checks) ────────────────────────────────────────
+    // ── Run state (hand ticks, and what the app has seen) ────────────────
 
     public fun setChecked(itemId: UUID, checked: Boolean, profileId: UUID) {
         val key = itemId.toString().uppercase()
@@ -185,9 +227,55 @@ public class PreflightStore(
     public fun isChecked(itemId: UUID, profileId: UUID): Boolean =
         _configs.value[profileId]?.isChecked(itemId) ?: false
 
-    /** Clear every manual check for the next flight. */
+    /** Whether a rocket's run holds anything a reset would clear. */
+    public fun hasRunState(profileId: UUID): Boolean =
+        _configs.value[profileId]?.hasRunState ?: false
+
+    /**
+     * Write what one look at the live rocket added to a rocket's run
+     * ([PreflightChecklist.observe]).  A step seen good is held from now; one
+     * the rocket reports bad keeps the time it had been good; liftoff is
+     * stamped once.  An empty observation writes nothing, so calling this on
+     * every telemetry frame costs a file write only when something changed.
+     */
+    public fun record(seen: PreflightObservation, profileId: UUID) {
+        if (seen.isEmpty) return
+        val now = nowMs()
+        mutateConfig(profileId) { c ->
+            var verified = c.verified
+            var lapsed = c.lapsed
+            for (id in seen.verified) {
+                val key = id.toString().uppercase()
+                verified = verified + (key to now)
+                lapsed = lapsed - key
+            }
+            for (id in seen.lapsed) {
+                val key = id.toString().uppercase()
+                val was = verified[key] ?: continue
+                verified = verified - key
+                lapsed = lapsed + (key to was)
+            }
+            c.copy(
+                verified = verified,
+                lapsed = lapsed,
+                launchedAtMs = c.launchedAtMs ?: if (seen.launched) now else null,
+            )
+        }
+    }
+
+    /**
+     * Start a new run: every tick, hand-made or auto, and the liftoff stamp.
+     * The only thing that clears a run, and only the operator calls it.
+     */
     public fun resetRun(profileId: UUID) {
-        mutateConfig(profileId) { it.copy(checked = emptyMap()) }
+        mutateConfig(profileId) {
+            it.copy(
+                checked = emptyMap(),
+                verified = emptyMap(),
+                lapsed = emptyMap(),
+                launchedAtMs = null,
+            )
+        }
     }
 
     private fun moved(

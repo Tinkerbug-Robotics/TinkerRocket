@@ -143,6 +143,8 @@ public class RocketProfileStore(
      * the source's starting settings, or else its first board's settings,
      * become the copy's starting settings, with the board and the
      * calibrations dropped (#1058: those are board-specific).  No boards.
+     * Its pre-flight checklist comes along too (steps and order, no ticks):
+     * the copy is the same airframe to prep.
      */
     public fun duplicateRocket(id: UUID): Rocket? {
         val source = rocket(id) ?: return null
@@ -172,6 +174,7 @@ public class RocketProfileStore(
             _profiles.value = _profiles.value + starting
             save(starting)
         }
+        preflight?.copyChecklist(id, copy.id)
         return copy
     }
 
