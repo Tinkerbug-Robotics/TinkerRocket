@@ -3969,6 +3969,55 @@ struct SynthSky
     }
 };
 
+// What a scene does to the synthetic sky's epochs (stuck_sat_guard's tests):
+// from from_s on only the satellites in keep (their places in the
+// epoch; empty: all of them), and each of off's off by its own rate, m/s, from
+// its own time if later; with l5, each one's L5-band Doppler beside it, off as
+// its L1-band one is. late: one of keep that comes into view only then, s.
+struct SkyFault
+{
+    struct Off
+    {
+        int sat;
+        double mps, since_s = 0.0;
+    };
+    double from_s = 0.0;
+    std::vector<int> keep;
+    std::vector<Off> off;
+    bool l5 = false;
+    std::vector<std::pair<int, double>> late;
+    bool inView(int i, double t) const
+    {
+        for (const std::pair<int, double>& l : late)
+            if (l.first == i && t < l.second)
+                return false;
+        return true;
+    }
+    void apply(double t, gnss_raw::RawEpoch& e) const
+    {
+        if (t < from_s)
+            return;
+        for (const Off& f : off)
+            if (f.sat < e.n && t >= f.since_s)
+                e.obs[f.sat].rate_mps += f.mps;
+        if (!keep.empty())
+        {
+            gnss_raw::RawEpoch k = e;
+            k.n = 0;
+            for (int i : keep)
+                if (i < e.n && inView(i, t))
+                    k.obs[k.n++] = e.obs[i];
+            e = k;
+        }
+        const int n = l5 ? e.n : 0;
+        for (int i = 0; i < n; ++i)
+        {
+            e.obs[e.n] = e.obs[i];
+            e.obs[e.n++].band = gnss_raw::kBandL5;      // its code times its Doppler and is not fused
+        }
+    }
+};
+
 struct BoostRun
 {
     std::vector<HeadingFitData> recs;
@@ -6288,12 +6337,15 @@ struct OpeningCase
     double stale_from_s = -1.0;
     double stale_s = 0.0;
     double stale_dv_down = 0.0;
+    SkyFault sky;               // and what becomes of its satellites
 };
 
 // The pad to 6 s, then a fall at g to v0 down, held there; at t_dep the
 // opening; steady to t_end. The apogee call at 6.1 s (the descent IMU-free
 // from there). Ten epochs a second from the synthetic sky, as the V10's.
-OpeningRun flyOpening(const OpeningCase& o, RawGnssShadow::Config cfg)
+// again: flown by this shadow, t0 s after its first flight's start (it stops
+// at the gap, and starts over on the pad).
+OpeningRun flyOpening(const OpeningCase& o, RawGnssShadow::Config cfg, RawGnssShadow* again = nullptr, double t0 = 0.0)
 {
     double lat, lon, h;
     ecef_to_geo(kGoldenRmRx, &lat, &lon, &h);
@@ -6308,12 +6360,16 @@ OpeningRun flyOpening(const OpeningCase& o, RawGnssShadow::Config cfg)
     };
     cfg.descent_imu_free = true;
     cfg.meas.troposphere = false;
-    RawGnssShadow sh(cfg);
+    std::unique_ptr<RawGnssShadow> own;
+    if (!again)
+        own = std::make_unique<RawGnssShadow>(cfg);
+    RawGnssShadow& sh = again ? *again : *own;
+    const int64_t t0_us = kT0 + static_cast<int64_t>(std::llround(t0 * 1e6));
     for (int i = 0; i < kGoldenRmEphN; ++i)
         sh.onEphemeris(kGoldenRmEph[i].bytes, static_cast<size_t>(kGoldenRmEph[i].len));
     SynthSky sky(cfg.meas);
-    sh.onSeed(padSeed(kT0, lat, lon, h));
-    const double tow0 = goldenEpochs()[0].epoch.tow_s;
+    sh.onSeed(padSeed(t0_us, lat, lon, h));
+    const double tow0 = goldenEpochs()[0].epoch.tow_s + t0;
     const double t_fall = 6.0, t_call = 6.1, dt = 0.002;
     double p_ned[3] = {}, v_ned[3] = {};
     std::vector<TimedRawEpoch> due;
@@ -6334,7 +6390,7 @@ OpeningRun flyOpening(const OpeningCase& o, RawGnssShadow::Config cfg)
             p_ned[i] += v_ned[i] * dt + 0.5 * a_n[i] * dt * dt;
             v_ned[i] += a_n[i] * dt;
         }
-        const int64_t t64 = kT0 + static_cast<int64_t>(std::llround(t * 1e6));
+        const int64_t t64 = t0_us + static_cast<int64_t>(std::llround(t * 1e6));
         ShadowImu s{};
         s.time_us = static_cast<uint32_t>(t64);
         s.acc[0] = static_cast<float>(a_n[0]);   // body = NED (level): f = a - g
@@ -6359,6 +6415,7 @@ OpeningRun flyOpening(const OpeningCase& o, RawGnssShadow::Config cfg)
                 r[i] = r0[i] + dr[i];
             TimedRawEpoch e;
             e.epoch = sky.epoch(tow0 + next_epoch * 0.1, r, v_e);
+            o.sky.apply(t, e.epoch);
             e.mcu_us = t64;
             e.gps_week = kGoldenWeek;
             due.push_back(e);
@@ -6467,6 +6524,7 @@ struct CoastCase
     double pad_dv_from_s = 2.0;
     double t_launch = 6.0;
     double t_end = -1.0;        // the run's end (s), if not t_end_after_bo past burnout
+    double call_after_bo = 1.0e9;   // the apogee call, this long after burnout: from there a steady fall
     bool baro = false;          // a barometer at the true height, ten a second (below its range's floor)
     // a stale receiver: from stale_from_s for stale_s, each epoch's vertical stale_dv_mps off (coherent)
     double stale_from_s = -1.0;
@@ -6476,6 +6534,7 @@ struct CoastCase
     // alternately jitter_mps off either way, for jitter_s after it is back
     double jitter_mps = 0.0;
     double jitter_s = 0.0;
+    SkyFault sky;               // what becomes of the sky's satellites
 };
 
 struct CoastRun
@@ -6489,11 +6548,15 @@ struct CoastRun
     bool release_seen = false;
     double err_max_pad = 0.0;   // the largest vertical velocity error on the pad
     double err_max_stale = 0.0; // the largest from stale_from_s to the end
+    double verr_max_back = 0.0; // the whole velocity's largest error from GNSS being back to the end
+    double verr_end = 0.0;      //   and at the end
+    int rr_at_release = 0;      // the Dopplers the epoch of the coast's first release gave the update
 };
 
 // The pad to 6 s; a boost of boost_mps2 for burn_s with the IMU reading
 // accel_scale high and no GNSS from ignition; then a coast at g, still
-// climbing at the end (no apogee: never the IMU-free mode), with no barometer
+// climbing at the end (no apogee, so never the IMU-free mode, unless
+// call_after_bo gives the call: a steady fall from there), with no barometer
 // (above its range). GNSS back gnss_back_s after burnout, ten epochs a second.
 CoastRun flyCoast(const CoastCase& o, RawGnssShadow::Config cfg)
 {
@@ -6538,7 +6601,7 @@ CoastRun flyCoast(const CoastCase& o, RawGnssShadow::Config cfg)
             scale = o.accel_scale;
         }
         else if (t > t_bo)
-            a_n[2] = kG;   // the coast: free fall
+            a_n[2] = t < t_bo + o.call_after_bo ? kG : 0.0;   // the coast: free fall
         for (int i = 0; i < 3; ++i)
         {
             p_ned[i] += v_ned[i] * dt + 0.5 * a_n[i] * dt * dt;
@@ -6574,6 +6637,8 @@ CoastRun flyCoast(const CoastCase& o, RawGnssShadow::Config cfg)
         s.time_us = static_cast<uint32_t>(t64);
         s.acc[2] = static_cast<float>((a_n[2] - kG) * scale);   // body = NED (level): f = a - g
         s.flags = t < t_launch ? gnss_raw::kShadowLevel : gnss_raw::kShadowInFlight;
+        if (t >= t_bo + o.call_after_bo)
+            s.flags |= gnss_raw::kShadowApogee;
         sh.onImu(s, t64);
         if (t + 1e-9 >= next_epoch * 0.1)
         {
@@ -6594,6 +6659,7 @@ CoastRun flyCoast(const CoastCase& o, RawGnssShadow::Config cfg)
                     r[i] = r0[i] + dr[i];
                 TimedRawEpoch e;
                 e.epoch = sky.epoch(tow0 + next_epoch * 0.1, r, v_e);
+                o.sky.apply(t, e.epoch);
                 e.mcu_us = t64;
                 e.gps_week = kGoldenWeek;
                 due.push_back(e);
@@ -6609,6 +6675,7 @@ CoastRun flyCoast(const CoastCase& o, RawGnssShadow::Config cfg)
         {
             run.release_seen = true;
             run.release_after_bo = t - t_bo;
+            run.rr_at_release = sh.stats().last.used_rr + sh.stats().last.rejected_rr;
         }
         if (sh.running() && t < t_launch)
             run.err_max_pad = std::max(run.err_max_pad, static_cast<double>(std::fabs(sh.filter().velNed()[2] - v_ned[2])));
@@ -6617,6 +6684,9 @@ CoastRun flyCoast(const CoastCase& o, RawGnssShadow::Config cfg)
         if (sh.running() && t >= t_back + 0.25)
         {
             const double err = std::fabs(sh.filter().velNed()[2] - v_ned[2]);
+            const double en = sh.filter().velNed()[0] - v_ned[0], ee = sh.filter().velNed()[1] - v_ned[1];
+            run.verr_end = std::sqrt(en * en + ee * ee + err * err);
+            run.verr_max_back = std::max(run.verr_max_back, run.verr_end);
             if (!noted_back)
             {
                 run.err_at_back = err;
@@ -6895,6 +6965,576 @@ TEST(RawGnssShadow, AStaleReceiverInTheImuFreeDescentIsStillKeptOut)
                 EXPECT_LT(a.err_end, 0.5);
             }
         }
+}
+
+// ── One satellite steadily wrong, at the vertical check (stuck_sat_guard) ──
+
+namespace
+{
+// the PX1105R's safeguards, the guard on or off
+RawGnssShadow::Config guarded(bool on)
+{
+    RawGnssShadow::Config c = safeguarded(2);
+    c.stuck_sat_guard = on;
+    return c;
+}
+
+// a coast (CoastCase: the IMU's vertical accel_scale high in the boost, GNSS
+// lost from ignition to 2.5 s after burnout) with only keep in view, and one
+// of them off by mps (sat < 0: none)
+CoastCase coastWith(double accel_scale, const std::vector<int>& keep, int sat, double mps)
+{
+    CoastCase o;
+    o.accel_scale = accel_scale;
+    o.sky.from_s = o.t_launch;
+    o.sky.keep = keep;
+    if (sat >= 0)
+        o.sky.off = {{sat, mps}};
+    return o;
+}
+}  // namespace
+
+// The filter right and one of five satellites 49 m/s off: with five in, the
+// fit leaves none out, and its velocity is far from the filter's. The latch's
+// release took it after its hold; four of the five agree with the filter, and
+// the guard refuses it for as long as they do.
+TEST(RawGnssShadow, AStuckSatellitesFitDoesNotMoveARightFilter)
+{
+    const CoastCase o = coastWith(1.0, {0, 7, 9, 12, 14}, 7, 49.0);
+    const CoastRun b = flyCoast(o, guarded(false)), a = flyCoast(o, guarded(true));
+    EXPECT_GE(b.st.vert_coast_releases, 1u);
+    EXPECT_GT(b.verr_max_back, 20.0);
+    EXPECT_EQ(b.st.vert_release_refused, 0u);
+    EXPECT_GT(a.st.vert_latched, 0u);
+    EXPECT_EQ(a.st.vert_coast_releases, 0u);
+    EXPECT_GT(a.st.vert_release_refused, 5u);
+    EXPECT_LT(a.verr_max_back, 2.0);
+}
+
+// The filter 30 m/s off after the boost, one of seven satellites off, then one
+// of six: the fit chose which to leave out by the residual alone, dropped a
+// good one for it and either took a wrong velocity (the first) or never
+// settled and held GNSS out (the second). By each residual's own 1-sigma the
+// bad one goes and the filter takes the others' velocity.
+TEST(RawGnssShadow, AStuckSatelliteIsTheOneTheVerticalFitLeavesOut)
+{
+    const CoastCase wrong = coastWith(1.12, {0, 2, 4, 5, 9, 11, 12}, 9, 54.0);
+    const CoastCase never = coastWith(1.12, {3, 4, 5, 7, 10, 13}, 4, -31.0);
+    EXPECT_GE(flyCoast(wrong, guarded(false)).st.vert_coast_releases, 1u);
+    EXPECT_EQ(flyCoast(never, guarded(false)).st.vert_coast_releases, 0u);
+    for (const CoastCase& o : {wrong, never})
+    {
+        const CoastRun b = flyCoast(o, guarded(false)), a = flyCoast(o, guarded(true));
+        EXPECT_GT(b.verr_end, 20.0);
+        EXPECT_EQ(a.st.vert_coast_releases, 1u);
+        EXPECT_EQ(a.st.vert_release_refused, 0u);
+        EXPECT_EQ(a.st.last.screen_fit_out, 1);
+        EXPECT_LT(a.verr_end, 3.0);
+    }
+    // the filter 75 m/s off and one of six: three agree with it within 3 m/s (kVertVoteMps), and the five kept
+    // are two more than that; within 5 m/s four would, and the release be refused
+    const CoastRun far = flyCoast(coastWith(1.3, {0, 1, 6, 7, 10, 12}, 6, -31.0), guarded(true));
+    EXPECT_EQ(far.st.vert_coast_releases, 1u);
+    EXPECT_LT(far.verr_end, 3.0);
+}
+
+// What the guard costs: seven good satellites, none under 25 deg, and the
+// filter 30 m/s off straight up. The clock takes up most of that, six of them
+// still agree with the filter within 3 m/s, and seven are not two more than
+// that -- the same numbers one bad satellite can make. It keeps the filter's
+// velocity where the release took the right one.
+TEST(RawGnssShadow, TheGuardKeepsTheFilterWhereItsVelocityHasNearlyAsManyBehindIt)
+{
+    const CoastCase o = coastWith(1.12, {4, 5, 6, 7, 10, 11, 12}, -1, 0.0);
+    const CoastRun b = flyCoast(o, guarded(false)), a = flyCoast(o, guarded(true));
+    EXPECT_EQ(b.st.vert_coast_releases, 1u);
+    EXPECT_LT(b.verr_end, 3.0);
+    EXPECT_EQ(a.st.vert_coast_releases, 0u);
+    EXPECT_GT(a.st.vert_release_refused, 5u);
+    EXPECT_GT(a.verr_end, 20.0);
+}
+
+// The same after a parachute's opening with no barometer, five good satellites
+// in view and the filter left with the fall's 97 m/s: to the end of the run.
+TEST(RawGnssShadow, TheGuardsCostInTheImuFreeDescentWithFiveSatellites)
+{
+    OpeningCase o;
+    o.baro = false;
+    o.v0 = 97.0;
+    o.t_open = 0.96;
+    o.sky.from_s = 39.0;
+    o.sky.keep = {0, 2, 6, 7, 10};
+    const OpeningRun b = flyOpening(o, guarded(false)), a = flyOpening(o, guarded(true));
+    EXPECT_GE(b.st.vert_imu_free_releases, 1u);
+    EXPECT_LT(b.err_end, 3.0);
+    EXPECT_EQ(a.st.vert_imu_free_releases, 0u);
+    EXPECT_GT(a.st.vert_release_refused, 5u);
+    EXPECT_EQ(a.st.last.screen_fit_n, 5);
+    EXPECT_GT(a.err_end, 50.0);
+}
+
+// The filter only 5-12 m/s off and every satellite good, the latch brought on
+// by a second of stale epochs as GNSS comes back: every satellite can agree
+// with the filter's velocity as well as with the fit's, and a vote kept GNSS
+// out to the end with fifteen in view. A fit this near is taken without one
+// (kVertNoVoteMps), as it is with no guard; in the IMU-free descent too.
+TEST(RawGnssShadow, AFilterALittleOffIsNotKeptFromGoodSatellites)
+{
+    const std::vector<int> ten{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, eight{0, 2, 4, 6, 8, 10, 12, 14},
+        high{4, 5, 6, 7, 10, 11, 12};
+    for (const double scale : {1.025, 1.030, 1.040})
+        for (const std::vector<int>& keep : {std::vector<int>{}, ten, eight, high})
+        {
+            CoastCase o = coastWith(scale, keep, -1, 0.0);
+            o.stale_from_s = o.t_launch + o.burn_s + o.gnss_back_s;
+            o.stale_s = 1.0;
+            o.stale_dv_mps = 40.0;
+            const CoastRun b = flyCoast(o, guarded(false)), a = flyCoast(o, guarded(true));
+            EXPECT_GT(a.err_at_back, 5.0);
+            EXPECT_LT(a.err_at_back, 12.0);
+            EXPECT_GE(b.st.vert_coast_releases, 1u) << scale << " " << keep.size();
+            EXPECT_EQ(a.st.vert_coast_releases, b.st.vert_coast_releases) << scale << " " << keep.size();
+            EXPECT_EQ(a.st.vert_release_refused, 0u) << scale << " " << keep.size();
+            EXPECT_LT(a.verr_end, 2.0) << scale << " " << keep.size();
+        }
+    for (const double v0 : {12.5, 14.5})
+    {
+        OpeningCase o;
+        o.baro = false;
+        o.v0 = v0;
+        o.t_open = 0.4;
+        o.t_end = 70.0;
+        o.stale_from_s = 39.95;
+        o.stale_s = 0.6;
+        o.stale_dv_down = 40.0;
+        o.sky.from_s = 39.0;
+        o.sky.keep = eight;
+        const OpeningRun a = flyOpening(o, guarded(true));
+        EXPECT_GE(a.st.vert_imu_free_releases, 1u) << v0;
+        EXPECT_EQ(a.st.vert_release_refused, 0u) << v0;
+        EXPECT_LT(a.err_end, 1.0) << v0;
+    }
+}
+
+// The filter 30 m/s off and one satellite 19-21 m/s off: the fit leaves it out
+// and is right, and the re-anchor opens the velocity to 5 m/s. The satellite
+// left out was then fused in the same epoch, passed its test and took the
+// filter 16-22 m/s away with it. It gives that epoch no Doppler, and the next
+// refuses it. So with its L5-band Doppler, which no fit of the screen's has.
+TEST(RawGnssShadow, TheSatelliteAReleasesFitLeftOutIsNotFusedWithIt)
+{
+    const CoastCase of_ten = coastWith(1.12, {1, 2, 5, 6, 7, 8, 10, 11, 12, 14}, 8, 21.0);
+    const CoastCase of_seven = coastWith(1.12, {0, 4, 8, 9, 12, 13, 14}, 14, -19.0);
+    CoastCase both_bands = of_ten;
+    both_bands.sky.l5 = true;
+    EXPECT_EQ(flyCoast(both_bands, guarded(false)).rr_at_release, 20);
+    EXPECT_EQ(flyCoast(both_bands, guarded(true)).rr_at_release, 18);
+    for (const CoastCase& o : {of_ten, of_seven, both_bands})
+    {
+        const CoastRun b = flyCoast(o, guarded(false)), a = flyCoast(o, guarded(true));
+        EXPECT_EQ(a.st.last_meas, static_cast<int>(o.sky.keep.size()) * (o.sky.l5 ? 2 : 1));
+        EXPECT_GT(b.verr_end, 10.0);
+        EXPECT_EQ(a.st.vert_coast_releases, 1u);
+        EXPECT_LT(a.verr_end, 3.0);
+    }
+}
+
+// A fit further off than kVertNoVoteMps is voted on (one nearer is not:
+// AFilterALittleOffIsNotKeptFromGoodSatellites). The filter right, one of five
+// satellites off, and the fit 21 m/s along the ground from the filter but 11 in
+// the vertical (the first), or 19 in all (the second): both are refused.
+TEST(RawGnssShadow, AFitFurtherOffThanThatIsVotedOn)
+{
+    CoastCase along = coastWith(1.0, {0, 2, 3, 8, 10}, 2, -17.0), twenty = coastWith(1.0, {4, 7, 8, 12, 13}, 13, 18.0);
+    for (CoastCase* o : {&along, &twenty})
+    {
+        o->stale_from_s = o->t_launch + o->burn_s + o->gnss_back_s;
+        o->stale_s = 1.0;
+        o->stale_dv_mps = 60.0;
+        const CoastRun b = flyCoast(*o, guarded(false)), a = flyCoast(*o, guarded(true));
+        EXPECT_GE(b.st.vert_coast_releases, 1u);
+        EXPECT_GT(b.verr_end, 15.0);
+        EXPECT_EQ(a.st.vert_coast_releases, 0u);
+        EXPECT_GT(a.st.vert_release_refused, 5u);
+        EXPECT_LT(a.verr_end, 2.0);
+    }
+}
+
+// The satellites' geometry (kVertSpreadMax), the filter so far off that few
+// agree with it. Seven satellites close together and none left out: taken, as
+// before. One of six left out and the five kept close together: refused in the
+// coast, where a small error of theirs is a large one of the fit's.
+TEST(RawGnssShadow, AThinFitThatLeftASatelliteOutIsNotTakenInTheCoast)
+{
+    const CoastRun all = flyCoast(coastWith(1.6, {4, 6, 7, 10, 11, 12, 13}, -1, 0.0), guarded(true));
+    EXPECT_GT(all.err_at_back, 100.0);
+    EXPECT_EQ(all.st.vert_coast_releases, 1u);
+    EXPECT_EQ(all.st.vert_release_refused, 0u);
+    EXPECT_LT(all.verr_end, 3.0);
+
+    for (const CoastCase& one : {coastWith(1.3, {5, 7, 9, 10, 11, 14}, 11, -69.0),
+                                 coastWith(1.12, {0, 1, 2, 7, 8, 10}, 0, 56.0)})
+    {
+        const CoastRun a = flyCoast(one, guarded(true));
+        EXPECT_EQ(a.st.last.screen_fit_out, 1);
+        EXPECT_EQ(a.st.vert_coast_releases, 0u);
+        EXPECT_GT(a.st.vert_release_refused, 5u);
+    }
+}
+
+// The IMU-free descent's release, with no barometer. A steady fall and one of
+// five satellites off: the release took its fit; the guard keeps the filter. A
+// hard opening with one off: GNSS is taken without that one -- also where the
+// ones kept lie close together (the second), which is asked only until the
+// apogee call: here the filter has nothing else to go by.
+TEST(RawGnssShadow, AStuckSatelliteInTheImuFreeDescent)
+{
+    const auto fly = [](OpeningCase o, const std::vector<int>& keep, int sat, double mps, bool guard) {
+        o.baro = false;
+        o.sky.from_s = 39.0;
+        o.sky.keep = keep;
+        o.sky.off = {{sat, mps}};
+        RawGnssShadow::Config c = guarded(guard);
+        c.dv_check = RawGnssShadow::kDvOff;   // the vertical check and its release are what this pins
+        return flyOpening(o, c);
+    };
+    OpeningCase steady;
+    steady.t_dep = 1.0e9;
+    steady.stale_from_s = 39.0;               // where the errors are counted from (nothing stale: stale_s 0)
+    const OpeningRun sb = fly(steady, {0, 4, 7, 12, 13}, 13, -56.0, false);
+    const OpeningRun sa = fly(steady, {0, 4, 7, 12, 13}, 13, -56.0, true);
+    EXPECT_GE(sb.st.vert_imu_free_releases, 1u);
+    EXPECT_GT(sb.err_max_event, 20.0);
+    EXPECT_EQ(sa.st.vert_imu_free_releases, 0u);
+    EXPECT_GT(sa.st.vert_release_refused, 5u);
+    EXPECT_LT(sa.err_max_event, 2.0);
+
+    OpeningCase open;
+    open.v0 = 60.0;
+    open.t_open = 0.8;
+    const OpeningRun ob = fly(open, {2, 4, 5, 7, 9, 10, 12, 14}, 9, 45.0, false);
+    const OpeningRun oa = fly(open, {2, 4, 5, 7, 9, 10, 12, 14}, 9, 45.0, true);
+    EXPECT_GT(ob.err_end, 20.0);
+    EXPECT_EQ(oa.st.vert_imu_free_releases, 1u);
+    EXPECT_LT(oa.err_end, 3.0);
+
+    OpeningCase thin;
+    thin.v0 = 100.0;
+    thin.t_open = 0.8;
+    const OpeningRun ta = fly(thin, {4, 6, 9, 10, 11, 12}, 6, 63.0, true);
+    EXPECT_EQ(ta.st.vert_imu_free_releases, 1u);
+    EXPECT_LT(ta.err_end, 3.0);
+}
+
+// And past the guard, in the descent: a satellite refused for 3 s was let in,
+// gate off, whatever the others said, and with few in view took the filter with
+// it (the EKF's rr_let_in_vote_s, the PX1105R's and the PX100's 3 s). Steady
+// falls and openings with four to six in view, one of them off since before the
+// others went: 12 to 80 m/s off at the end, and right with the others asked.
+// (Each scene over 300 seeds of the sky's noise, 2026-12-24: 6 m/s off or more
+// at the end without it, at most 2 with it.)
+TEST(RawGnssShadow, AStuckSatelliteIsNotLetInAgainstTheOthersInTheImuFreeDescent)
+{
+    struct Scene
+    {
+        double v0;
+        bool opens;
+        std::vector<int> keep;
+        SkyFault::Off off;
+    };
+    for (const Scene& w : {Scene{51.0, false, {11, 12, 2, 13, 6, 1}, {11, 29.0, 41.0}},
+                           Scene{34.0, false, {1, 6, 10, 14, 7, 11}, {1, -57.0, 37.0}},
+                           Scene{12.0, true, {9, 8, 2, 11, 4}, {9, -12.0, 39.0}},
+                           Scene{19.0, true, {9, 8, 6, 11, 4}, {9, -27.0, 43.0}},
+                           Scene{38.0, true, {5, 1, 14, 11}, {5, 22.0, 41.0}}})
+    {
+        OpeningCase o;
+        o.baro = false;
+        o.v0 = w.v0;
+        o.t_open = 0.8;
+        o.t_end = 60.0;
+        if (!w.opens)
+        {
+            o.t_dep = 1.0e9;
+            o.stale_from_s = 39.0;            // where the errors are counted from (nothing stale: stale_s 0)
+        }
+        o.sky.from_s = 39.0;
+        o.sky.keep = w.keep;
+        o.sky.off = {w.off};
+        RawGnssShadow::Config c = guarded(true);
+        c.ekf.reject_persist = c.ekf.reject_persist_rr = 30;
+        ASSERT_EQ(c.ekf.rr_let_in_vote_s, 3.0);
+        const OpeningRun a = flyOpening(o, c);
+        c.ekf.rr_let_in_vote_s = 0.0;
+        const OpeningRun b = flyOpening(o, c);
+        EXPECT_GT(b.err_end, 5.0) << w.off.mps;
+        EXPECT_LT(a.err_end, 3.0) << w.off.mps;
+        EXPECT_LT(a.err_max_event, b.err_max_event - 3.0) << w.off.mps;
+    }
+}
+
+namespace
+{
+// An opening with no barometer, the guard on and the refusals counted as the
+// receivers fly them; and what is in view from a second before it, wrong and late.
+OpeningRun openingWith(double v0, double t_open, const std::vector<int>& keep, const std::vector<SkyFault::Off>& off,
+                       const std::vector<std::pair<int, double>>& late = {}, double t_end = 62.0)
+{
+    OpeningCase o;
+    o.baro = false;
+    o.v0 = v0;
+    o.t_open = t_open;
+    o.t_end = t_end;
+    o.sky.from_s = 39.0;
+    o.sky.keep = keep;
+    o.sky.off = off;
+    o.sky.late = late;
+    RawGnssShadow::Config c = guarded(true);
+    c.ekf.reject_persist = c.ekf.reject_persist_rr = 30;
+    return flyOpening(o, c);
+}
+}  // namespace
+
+// A release can take a fit with the wrong satellite in it: a parachute's opening
+// with four satellites or five, then more. The filter is then tens or hundreds of
+// m/s off, the next epochs' fits leave the wrong one out and are right, and the
+// ones it was wrong with still agree with it. The right fit holds one more than
+// that, which is enough: soon after the release, and however long after one of
+// four (the third to the fifth of these) or five (the seventh to the ninth), which
+// nothing had checked. It is still in doubt where six agree with it by chance: the
+// fit keeps five (the tenth), or is far off the filter's vertical, as where three
+// come back at once (the last three).
+TEST(RawGnssShadow, AWrongReleaseIsNotKeptAgainstTheNextFit)
+{
+    for (const OpeningRun& a :
+         {openingWith(62.9, 0.7, {1, 5, 7, 8, 10, 12}, {{10, -26.6}}, {{5, 47.1}, {8, 46.9}}),
+          openingWith(57.5, 0.41, {1, 2, 3, 5, 10, 13}, {{2, 44.8}}, {{10, 44.1}, {3, 46.9}}),
+          openingWith(67.9, 0.40, {2, 8, 9, 10, 12, 13}, {{2, -56.8}}, {{9, 50.2}, {8, 52.4}}),
+          openingWith(83.8, 0.65, {2, 4, 8, 9, 10, 13}, {{2, -35.2}}, {{8, 51.1}, {4, 52.8}}),
+          openingWith(30.7, 0.48, {1, 5, 7, 8, 13, 14}, {{1, 43.4}}, {{7, 52.8}, {14, 50.3}}),
+          openingWith(56.7, 0.72, {0, 1, 3, 4, 8, 13, 14}, {{8, 58.1}}, {{1, 45.7}, {13, 46.2}}),
+          openingWith(53.3, 0.64, {3, 6, 7, 9, 10, 11, 13}, {{3, -48.6}}, {{11, 53.6}, {9, 53.7}}, 70.0),
+          openingWith(79.1, 0.95, {0, 1, 3, 4, 8, 10, 11}, {{8, 47.2}}, {{0, 54.7}, {11, 52.5}}, 70.0),
+          openingWith(62.9, 0.98, {0, 2, 3, 6, 8, 10, 13}, {{6, 56.3}}, {{2, 52.0}, {3, 56.9}}, 70.0),
+          openingWith(83.5, 0.59, {0, 2, 4, 5, 7, 8, 11, 14}, {{7, 30.1}}, {{5, 52.7}, {4, 43.6}, {2, 52.5}}, 70.0),
+          openingWith(54.2, 0.96, {2, 4, 5, 6, 7, 12, 13, 14}, {{7, -41.1}}, {{13, 45.9}, {4, 45.9}, {6, 45.9}}),
+          openingWith(34.8, 0.70, {2, 3, 7, 8, 9, 10, 11, 13}, {{11, 25.2}}, {{2, 48.0}, {9, 48.0}, {3, 48.0}}),
+          openingWith(51.9, 0.66, {0, 3, 4, 5, 6, 9, 11, 14}, {{6, 26.9}}, {{0, 43.6}, {11, 43.6}, {3, 43.6}})})
+    {
+        EXPECT_GT(a.err_max_event, 40.0);
+        EXPECT_EQ(a.st.vert_imu_free_releases + a.st.vert_coast_releases, 2u);
+        EXPECT_LT(a.err_end, 3.0);
+    }
+    // the release's own fit had left one out, or was of six, and was wrong all the
+    // same (two wrong, or a good one left out for the wrong one): in doubt for
+    // kVertDoubtS, whatever agrees with the filter by then (the last two: six do)
+    for (const OpeningRun& a :
+         {openingWith(72.0, 0.93, {2, 3, 4, 6, 8, 9, 10, 11}, {{3, -59.4}}, {{8, 46.3}, {10, 45.9}}),
+          openingWith(59.4, 0.83, {1, 7, 8, 10, 11, 12, 13, 14}, {{14, 55.9}, {11, 56.3}}, {{1, 45.8}}),
+          openingWith(80.2, 0.41, {0, 2, 3, 4, 5, 8, 11, 13}, {{2, 21.8}, {0, -35.5}}, {{8, 46.5}}),
+          openingWith(85.5, 0.75, {0, 1, 2, 4, 6, 7, 11, 13, 14}, {{14, -11.1}, {2, -14.6}}, {{1, 45.9}, {6, 45.9}}),
+          openingWith(82.9, 0.85, {0, 2, 5, 6, 8, 9, 10, 11, 12, 13, 14}, {{12, -34.1}, {5, -34.9}, {0, -33.4}, {14, -33.8}},
+                      {{10, 48.0}, {8, 49.7}, {13, 48.0}}),
+          openingWith(79.6, 0.46, {1, 2, 3, 7, 9, 10, 12, 13, 14}, {{9, 46.3}, {2, 33.6}}, {{3, 50.1}, {10, 46.3}})})
+    {
+        EXPECT_GT(a.err_max_event, 40.0);
+        EXPECT_EQ(a.st.vert_imu_free_releases + a.st.vert_coast_releases, 2u);
+        EXPECT_LT(a.err_end, 3.0);
+    }
+}
+
+// Nor is a right release doubted for good. Two satellites wrong 11-16 s after it
+// bring the latch on over a right filter, and a fit with one of them left out and
+// the other in it holds one more than agree with the filter:
+//   - the release took four, all right, and two more came and agreed with it;
+//   - or it took five of six and left the first wrong one out.
+TEST(RawGnssShadow, ARightReleaseIsNotDoubtedForGood)
+{
+    for (const OpeningRun& a :
+         {openingWith(74.9, 0.53, {2, 3, 4, 7, 10, 13}, {{7, -47.9, 54.9}, {2, -57.7, 55.7}}, {{10, 45.7}, {4, 43.9}}, 70.0),
+          openingWith(77.5, 0.84, {0, 1, 7, 8, 13, 14}, {{14, 37.4, 54.6}, {0, -37.3, 56.3}}, {{14, 43.4}, {13, 45.5}}, 70.0),
+          openingWith(79.6, 0.48, {2, 3, 6, 7, 10, 13}, {{13, -37.7, 56.4}, {10, -43.9, 56.9}}, {{10, 45.8}, {2, 43.6}}, 70.0),
+          openingWith(87.8, 0.96, {0, 4, 5, 6, 11, 14}, {{0, -52.5}, {4, 31.2, 52.9}}, {}, 70.0),
+          openingWith(65.2, 0.94, {0, 2, 6, 8, 10, 13}, {{8, 38.0}, {2, 59.2, 54.8}}, {}, 70.0),
+          openingWith(89.4, 0.84, {0, 2, 6, 9, 12, 14}, {{2, 14.5}, {6, -40.8, 55.0}}, {}, 70.0)})
+    {
+        EXPECT_EQ(a.st.vert_imu_free_releases + a.st.vert_coast_releases, 1u);
+        EXPECT_GE(a.st.vert_release_refused, 1u);
+        EXPECT_LT(a.err_end, 3.0);
+    }
+}
+
+// Nor does the doubt outlast the flight. The first ends in it, on four that
+// nothing had checked; the shadow then starts over on the pad, and two wrong
+// ones bring the latch on over a right filter: no release before, so one more is
+// not enough (OneMoreIsEnoughOnlyInDoubt). Five in view until then: six that
+// agree would end a doubt.
+TEST(RawGnssShadow, TheDoubtDoesNotOutlastTheFlight)
+{
+    OpeningCase one;
+    one.baro = false;
+    one.v0 = 67.9;
+    one.t_open = 0.40;
+    one.t_end = 48.0;
+    one.sky.from_s = 39.0;
+    one.sky.keep = {2, 8, 9, 10, 12, 13};
+    one.sky.off = {{2, -56.8}};
+    one.sky.late = {{9, 1.0e9}, {8, 1.0e9}};
+    for (const auto& scene :
+         {std::make_pair(std::vector<int>{0, 1, 6, 8, 13, 14}, std::vector<SkyFault::Off>{{8, -15.6, 39.0}, {0, 59.2, 39.0}}),
+          std::make_pair(std::vector<int>{2, 3, 6, 7, 11, 12}, std::vector<SkyFault::Off>{{12, -53.1, 39.0}, {7, 59.9, 39.0}})})
+    {
+        OpeningCase two;
+        two.baro = false;
+        two.t_dep = 1.0e9;                    // no opening: a steady descent
+        two.t_end = 62.0;
+        two.sky.keep = scene.first;
+        two.sky.late = {{6, 39.0}};
+        two.sky.off = scene.second;
+        RawGnssShadow::Config c = guarded(true);
+        c.ekf.reject_persist = c.ekf.reject_persist_rr = 30;
+        c.descent_imu_free = true;
+        c.meas.troposphere = false;
+        RawGnssShadow sh(c);
+        const RawGnssShadow::Stats a = flyOpening(one, c, &sh).st;
+        const OpeningRun b = flyOpening(two, c, &sh, one.t_end + 5.0);
+        EXPECT_EQ(a.vert_imu_free_releases + a.vert_coast_releases, 1u);
+        EXPECT_EQ(b.st.stops, a.stops + 1);
+        EXPECT_GT(b.st.vert_release_refused, a.vert_release_refused + 5);
+        EXPECT_EQ(b.st.vert_imu_free_releases + b.st.vert_coast_releases, 1u);
+        EXPECT_LT(b.err_end, 3.0);
+    }
+}
+
+// The same in the coast, by its own release.
+TEST(RawGnssShadow, AWrongReleaseInTheCoastIsNotKeptEither)
+{
+    const auto fly = [](double scale, const std::vector<int>& keep, int sat, double mps,
+                        const std::vector<std::pair<int, double>>& late) {
+        CoastCase o = coastWith(scale, keep, sat, mps);
+        o.sky.late = late;
+        o.t_end_after_bo = 20.5;
+        RawGnssShadow::Config c = guarded(true);
+        c.ekf.reject_persist = c.ekf.reject_persist_rr = 30;
+        return flyCoast(o, c);
+    };
+    for (const CoastRun& a : {fly(0.783, {1, 2, 5, 6, 12, 13}, 13, 18.6, {{6, 20.5}, {5, 20.7}}),
+                              fly(1.194, {1, 3, 5, 6, 10, 11}, 10, -58.6, {{6, 22.3}, {5, 19.7}})})
+    {
+        EXPECT_GT(a.verr_max_back, 30.0);
+        EXPECT_EQ(a.st.vert_coast_releases, 2u);
+        EXPECT_LT(a.verr_end, 3.0);
+    }
+}
+
+// One more is enough only in doubt, and as many is not enough then either. The
+// wrong satellites bring the latch on over a right filter:
+//   - two wrong and no release before: a fit with one of the two left out and the
+//     other in it can hold one more than agree with the filter, and taking it
+//     moved the filter hundreds of m/s;
+//   - the same over kVertDoubtS after a release that took the whole sky's fit;
+//   - one wrong within kVertDoubtS of such a release: a fit round it that left a
+//     good one out holds as many as agree with the filter.
+TEST(RawGnssShadow, OneMoreIsEnoughOnlyInDoubt)
+{
+    const auto fly = [](double from_s, const std::vector<int>& keep, const std::vector<SkyFault::Off>& off, double v0 = 25.0,
+                        double t_open = 0.0) {
+        OpeningCase o;
+        o.baro = false;
+        o.v0 = v0;
+        o.t_open = t_open;
+        if (!(t_open > 0.0))
+            o.t_dep = 1.0e9;                  // no opening: a steady descent
+        o.t_end = 62.0;
+        o.sky.from_s = from_s;                // the whole sky, all right, until then
+        o.sky.keep = keep;
+        o.sky.off = off;
+        RawGnssShadow::Config c = guarded(true);
+        c.ekf.reject_persist = c.ekf.reject_persist_rr = 30;
+        return flyOpening(o, c);
+    };
+    for (const OpeningRun& a : {fly(39.0, {0, 1, 6, 8, 13, 14}, {{8, -15.6}, {0, 59.2}}),
+                                fly(39.0, {1, 2, 5, 8, 12, 13}, {{13, 53.2}, {8, -26.1}}),
+                                fly(39.0, {2, 3, 6, 7, 11, 12}, {{12, -53.1}, {7, 59.9}})})
+    {
+        EXPECT_GT(a.st.vert_release_refused, 5u);
+        EXPECT_EQ(a.st.vert_imu_free_releases + a.st.vert_coast_releases, 0u);
+        EXPECT_LT(a.err_end, 3.0);
+    }
+    for (const OpeningRun& a : {fly(51.3, {0, 2, 4, 5, 11, 14}, {{0, -31.4}, {11, -55.1}}, 74.6, 0.48),
+                                fly(52.1, {0, 2, 4, 7, 10, 13}, {{10, 45.0}, {13, -34.1}}, 69.2, 0.75),
+                                fly(45.1, {2, 3, 7, 10, 11, 13}, {{11, 55.8}}, 70.3, 0.50),
+                                fly(43.7, {4, 5, 9, 11, 12, 14}, {{14, 53.1}}, 73.6, 0.51)})
+    {
+        EXPECT_GE(a.st.vert_release_refused, 1u);
+        EXPECT_EQ(a.st.vert_imu_free_releases + a.st.vert_coast_releases, 1u);
+        EXPECT_LT(a.err_end, 3.0);
+    }
+}
+
+// Four satellites after an opening are too few and the release is refused; the
+// IMU-free mode runs out with nothing fused. Two more come, one of them wrong,
+// and the five kept lie close together: it is still the descent, and the fit is
+// taken, as in the mode.
+TEST(RawGnssShadow, OutOfTheImuFreeModeTheDescentIsNoCoast)
+{
+    OpeningCase o;
+    o.baro = false;
+    o.v0 = 62.91;
+    o.t_open = 0.73;
+    o.sky.from_s = 39.0;
+    o.sky.keep = {0, 1, 6, 8, 10, 12};
+    o.sky.off = {{10, 41.7}};
+    o.sky.late = {{8, 45.1}, {10, 45.1}};
+    const OpeningRun a = flyOpening(o, guarded(true));
+    EXPECT_GE(a.st.imu_free_exits, 1u);
+    EXPECT_GT(a.st.vert_release_refused, 5u);
+    EXPECT_EQ(a.st.vert_coast_releases, 1u);
+    EXPECT_LT(a.err_end, 3.0);
+}
+
+// GNSS lost from ignition to after the apogee call, and the boost left the filter
+// over 20 m/s off: the first epoch back brings the latch on, so none is fused and
+// the IMU-free mode has not begun when the release is due. It is the descent all
+// the same, and the kept ones, close together, are taken.
+TEST(RawGnssShadow, ADescentThatBeginsLatchedIsNoCoastEither)
+{
+    const auto fly = [](double scale, double back_s, const std::vector<int>& keep, int sat, double mps) {
+        CoastCase o = coastWith(scale, keep, sat, mps);
+        o.gnss_back_s = back_s;
+        o.call_after_bo = 20.8;
+        o.t_end_after_bo = back_s + 18.0;
+        RawGnssShadow::Config c = guarded(true);
+        c.descent_imu_free = true;
+        c.ekf.reject_persist = c.ekf.reject_persist_rr = 30;
+        return flyCoast(o, c);
+    };
+    for (const CoastRun& a : {fly(0.825, 22.71, {4, 5, 9, 10, 11, 12}, 4, -39.8),
+                              fly(1.170, 21.74, {4, 5, 9, 10, 11, 12}, 11, 30.8),
+                              fly(1.165, 23.82, {0, 2, 3, 4, 10, 11, 12, 14}, 2, 53.3)})
+    {
+        EXPECT_GT(a.verr_max_back, 20.0);
+        EXPECT_EQ(a.st.vert_coast_releases, 1u);
+        EXPECT_LT(a.verr_end, 3.0);
+    }
+}
+
+// With no satellite wrong and the sky whole, the guard changes nothing.
+TEST(RawGnssShadow, TheGuardChangesNothingWithNoSatelliteWrong)
+{
+    CoastCase restore;
+    restore.accel_scale = 1.0;
+    restore.restore_after_bo = 3.0;
+    for (const CoastCase& o : {CoastCase{}, restore})
+    {
+        const CoastRun b = flyCoast(o, guarded(false)), a = flyCoast(o, guarded(true));
+        EXPECT_EQ(a.st.vert_coast_releases, 1u);
+        EXPECT_EQ(a.st.vert_release_refused, 0u);
+        EXPECT_EQ(a.st.vert_dropped, b.st.vert_dropped);
+        EXPECT_EQ(a.st.epochs_applied, b.st.epochs_applied);
+        EXPECT_EQ(a.back_s, b.back_s);
+        EXPECT_EQ(a.verr_end, b.verr_end);
+    }
 }
 
 

@@ -18,7 +18,7 @@ The first ten came from #1211, the firmware bench-validation backlog, closed on 
 Later ones, with their own steps:
 
 - [ ] **Boards and rockets**: what a board is sent when it is put in a rocket, the update from an older build, a pulled battery, an erased flight computer. Nine steps, no live charge. [`rockets-and-devices.md`, Bench checks](rockets-and-devices.md#bench-checks-none-run-yet).
-- [ ] **A pyro test never runs late**: refused by the rocket after a file download, and FIRE grey in the app during one. The same run checks that a servo test, a ground test and a simulation are refused then, too, and that the app says so. No live charge. [`pyro_test_never_late.txt`](../../tests/bench/pyro_test_never_late.txt).
+- [ ] **A pyro test never runs late**: refused by the rocket after a file download, and FIRE grey in the app during one. The same run checks that a servo test, a ground test and a simulation are refused then, too, and that the app says so. By hand after that: through the base station, a channel with nothing plugged in is never called "charge fired". No live charge. [`pyro_test_never_late.txt`](../../tests/bench/pyro_test_never_late.txt).
 - [ ] **A servo test through a base station follows the slider**. Drag a slider quickly to 10°: the fins end at 10°, and closing the page ends the test within a second or two. Then start a frequency scan, move a slider once right away and wait: the fins do not move, also not after the scan, and the base station's console says `cmd=24 ... dropped: it waited too long`. The app does not say so. Do the same with Launch Simulation: no simulated flight starts. No live charge. [Base Station](../architecture/base-station.md#one-loop-in-order).
 
 ## Three rockets, one base station, on Android (#1676)

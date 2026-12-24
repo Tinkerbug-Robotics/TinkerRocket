@@ -4978,6 +4978,7 @@ static void rawShadowTask(void*)
     uint32_t roll_exits = 0;       //   and at each end
     uint32_t vert_dropped = 0;     // epochs the vertical check dropped, said so
     uint32_t vert_latched = 0;     //   and after a drop, not yet back within vert_release_mps, said so
+    uint32_t vert_refused = 0;     //   of them, with a release due that stuck_sat_guard refused
     uint32_t act_launches = 0;     // act's launch priors, said so
 #if TR_RAW_NAV_P4
     uint32_t ant_seq = 0;          // the antenna offset last taken (raw_antenna)
@@ -5193,10 +5194,13 @@ static void rawShadowTask(void*)
         {
             vert_latched = sh.stats().vert_latched;
             const gnss_raw::RawGnssStats& ls = sh.stats().last;
+            const bool refused = sh.stats().vert_release_refused != vert_refused;
+            vert_refused = sh.stats().vert_release_refused;
             if (ls.screen_fit_n >= 4)
                 ESP_LOGW(TAG, "[RAWGNSS] vertical check: epoch held out after a drop -- its Dopplers put the vertical "
-                              "velocity %+.1f m/s off (back within %.0f lets the next in)",
-                         (double)ls.screen_dv_down_mps, sh.config().vert_release_mps);
+                              "velocity %+.1f m/s off (back within %.0f lets the next in)%s",
+                         (double)ls.screen_dv_down_mps, sh.config().vert_release_mps,
+                         refused ? "; not taken: too few satellites behind it, or too close together" : "");
             else
                 ESP_LOGW(TAG, "[RAWGNSS] vertical check: epoch held out after a drop -- too few Dopplers to fit");
         }
@@ -5492,7 +5496,8 @@ static void rawShadowTask(void*)
                               "%.2f ms, late90 %.2f ms, %lu restarts) | fixes %lu (%lu queue drops) | "
                               "imu ring drops %lu, gaps bridged %lu | iono %s (%u sets) | pad datum %s, %lu fixes | "
                               "GNSS log %s | in flight: restarts %u of %u, raw votes %s, transonic lockout %s | "
-                              "dv check: %lu epochs checked%s, %lu failed, latches %lu let go %lu, %lu Dopplers held | "
+                              "dv check: %lu epochs checked%s, %lu failed, latches %lu let go %lu (without %lu "
+                              "satellites), %lu Dopplers held | "
                               "heading share %.2f | rotation allowance max %.2f m/s | flight task stack free %u B",
                          (unsigned)(sh.running() ? nv.gnss_aided : 0), (unsigned)(sh.running() ? nv.baro_aided : 0),
                          rs.period_ms ? 1000.0 / (double)rs.period_ms : 0.0, (unsigned long)rs.period_ms,
@@ -5522,7 +5527,8 @@ static void rawShadowTask(void*)
                          mach_locked_out ? "ON" : "off", (unsigned long)st.dv_checks,
                          st.dv_hdg_unset ? " (no magnetometer heading: any heading)" : "",
                          (unsigned long)st.dv_epoch_fails, (unsigned long)st.dv_latches,
-                         (unsigned long)st.dv_latch_releases, (unsigned long)st.dv_held_rr,
+                         (unsigned long)st.dv_latch_releases, (unsigned long)st.dv_release_holds,
+                         (unsigned long)st.dv_held_rr,
                          sh.running() ? (double)sh.filter().hdgObsScale() : 1.0, (double)st.rot_max_sigma_mps,
                          (unsigned)(raw_flight_task ? uxTaskGetStackHighWaterMark(raw_flight_task) : 0));
                 // What a replay of this flight's log will place its satellites
@@ -6192,6 +6198,9 @@ static void startRawShadow()
              cfg.ekf.rr_float ? "FLOAT" : "double",
              cfg.ekf.rr_pair_lag_s > 0.0 ? "ON" : (raw_pairs_asked ? "OFF (could not start: see above)" : "off"),
              cfg.ekf.rr_pair_lag_s * 1000.0, cap_txt);
+    ESP_LOGI(TAG, "[RAWGNSS] one satellite steadily wrong: %s",
+             cfg.stuck_sat_guard ? "kept from holding every Doppler out and from moving the filter (stuck_sat_guard)"
+                                 : "no guard of its own");
     // The GNSS antenna's offset where the owner measured it (BLE cmd 81), in
     // the filter's frame by the mounting as it stands (rawAntennaPublish
     // brings a later change): every Doppler and pseudorange predicted at the

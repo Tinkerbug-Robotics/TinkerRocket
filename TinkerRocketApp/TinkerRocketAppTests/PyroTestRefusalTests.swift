@@ -52,7 +52,7 @@ final class PyroTestRefusalTests: XCTestCase {
 
     /// The re-test after a fire was refused: the rocket goes on reporting the
     /// reading from before the fire. It said "continuity still present" after a
-    /// good fire, and would say "charge fired" for a channel that read open.
+    /// good fire, and "charge fired" for a channel that read open.
     ///
     /// Android twin: PyroTestFireTest, relay_aRefusedReTest_leavesNoReadingToGoBy.
     func testTheVerdictDoesNotUseAReadingFromBeforeTheFire() {

@@ -634,18 +634,20 @@ void RawGnssEKF<T>::endCarrier(RawGnssStats& st)
 // the pad: 82 m/s down at T+1 on the rig's c30, its Dopplers within 0.8 m/s of
 // each other). A satellite on its own far off the fit -- more than
 // kVertOutlier of its own 1-sigmas -- is left out and the rest fitted again,
-// while five stay (verticalFit): one bad satellite among good ones (GTV's
+// while five stay (verticalFit; own_resid: which one, by dvc::ownResidual):
+// one bad satellite among good ones (GTV's
 // E13, 50-63 m/s off for four epochs) is the per-row gate's to refuse, not the
 // epoch's to lose, and one that stays bad would otherwise drop every epoch. A
 // whole receiver gone stale has no such satellite: its Dopplers agree with
 // one another.
 template <typename T>
-void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawGnssStats& st) const
+void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawGnssStats& st, bool own_resid) const
 {
     st.screen_rr = st.screen_refused = 0;
     st.screen_fit_n = 0;
     vfit_valid_ = false;
     vfit_n_ = 0;
+    li_fit_ = false;
     st.screen_dv_down_mps = 0.0f;
     st.screen_fit_out = 0;
     // the rows in the filter's own scratch, not on the task's stack (1.8 KB free on the rig)
@@ -769,7 +771,7 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
     // the fit: four unknowns, so four Dopplers at least
     int nin = 0, nout = 0;
     double x[4];
-    if (!verticalFit(Hf, yf, sf, vfit_in_, nfit, x, nin, nout))
+    if (!verticalFit(Hf, yf, sf, vfit_in_, nfit, x, nin, nout, own_resid))
         return;                           // under four, or the geometry gives no velocity: unjudged
     st.screen_fit_n = nin;
     st.screen_fit_out = nout;
@@ -777,6 +779,91 @@ void RawGnssEKF<T>::screenRangeRates(const RawMeas* m, int n, double age_s, RawG
     for (int i = 0; i < 4; ++i)
         vfit_x_[i] = x[i];
     vfit_valid_ = true;
+    // rr_let_in_vote_s: six or more kept by own_resid agree with one another,
+    // each within kVertOutlier (verticalFit goes on while one does not)
+    li_fit_ = own_resid && p_.rr_let_in_vote_s > 0.0 && imu_free_ && nin >= kLetInFitN;
+    if (li_fit_)
+    {
+        for (int a = 0; a < 3; ++a)
+            li_v_[a] = v_[a];
+        li_d_ = clk_d_;
+    }
+}
+
+// rr_let_in_vote_s, as an epoch starts, before any of it is fused: its
+// satellites, each once whatever its bands, fused by their Doppler within
+// rr_let_in_vote_s, against those refused reject_persist_rr epochs running.
+// The same seconds for both: one kept out stays refused that long, so judged
+// against the epochs just gone it would be the majority, and let in, whenever
+// the good ones are refused or lost for a moment. And one alone is never
+// enough: a good one refused alone tells the velocity along one line, a bad
+// one alone takes the filter with it.
+template <typename T>
+void RawGnssEKF<T>::countLetIn(const RawMeas* m, int n)
+{
+    li_fit_ = li_have_c_ = false;         // no fit until the screen's
+    li_few_ = false;
+    if (!(p_.rr_let_in_vote_s > 0.0) || !imu_free_)
+        return;
+    uint64_t in[GNSS_SYS_COUNT] = {}, out[GNSS_SYS_COUNT] = {};
+    for (int i = 0; i < n; ++i)
+    {
+        if (!m[i].has_rr || !rowKept(m[i]))
+            continue;
+        const uint64_t bit = uint64_t(1) << m[i].prn;
+        if (rejectOf(m[i], 1) >= rejectPersist(1))
+            out[m[i].sys] |= bit;
+        else if (t_ - lastUpdOf(m[i], 1) <= p_.rr_let_in_vote_s)
+            in[m[i].sys] |= bit;
+    }
+    int nin = 0, nout = 0;
+    for (int s = 0; s < GNSS_SYS_COUNT; ++s)
+    {
+        nin += __builtin_popcountll(in[s]);
+        nout += __builtin_popcountll(out[s]);
+    }
+    li_few_ = nout < 2 || nin > nout;
+}
+
+// Whether satellite i's Doppler, refused reject_persist_rr epochs running and
+// off the gate still, stays refused (rr_let_in_vote_s). Where the epoch's own
+// fit (screenRangeRates) has six or more satellites that agree, they say who
+// is wrong: it is let in if the fit kept it, or it agrees with the fit -- the
+// L5 band's and GLONASS's Dopplers are never in it -- and refused otherwise.
+// Where there is no such fit, the counts say (countLetIn).
+template <typename T>
+bool RawGnssEKF<T>::letInRefused(const RawMeas* m, int i, const T u_ned[3], double y)
+{
+    if (!(p_.rr_let_in_vote_s > 0.0) || !imu_free_)
+        return false;
+    if (!li_fit_)
+        return li_few_;
+    for (int j = 0; j < vfit_n_; ++j)
+        if (vfit_idx_[j] == i && vfit_in_[j])
+            return false;
+    if (!li_have_c_)
+    {
+        double x[4];
+        if (!fitVelocityClock(vfit_h_, vfit_y_, vfit_s_, vfit_in_, vfit_n_, x, li_c_))
+            return li_few_;
+        li_have_c_ = true;
+    }
+    // the fit is off the state the screen saw, y off the state as it stands
+    const double h[4] = {-static_cast<double>(u_ned[0]), -static_cast<double>(u_ned[1]),
+                         -static_cast<double>(u_ned[2]), 1.0};
+    const double x[4] = {vfit_x_[0] - static_cast<double>(v_[0] - li_v_[0]),
+                         vfit_x_[1] - static_cast<double>(v_[1] - li_v_[1]),
+                         vfit_x_[2] - static_cast<double>(v_[2] - li_v_[2]),
+                         vfit_x_[3] - static_cast<double>(clk_d_ - li_d_)};
+    const double s = static_cast<double>(m[i].sigma_rr);
+    double r = y, var = s * s;
+    for (int a = 0; a < 4; ++a)
+    {
+        r -= h[a] * x[a];
+        for (int b = 0; b < 4; ++b)
+            var += h[a] * li_c_[a][b] * h[b];
+    }
+    return !(r * r <= kVertOutlier * kVertOutlier * var);
 }
 
 // #1626 E2's order (TR_RawGnssEKF.h): the median of the screen's Doppler
@@ -833,11 +920,14 @@ void RawGnssEKF<T>::orderRangeRates(int n)
 // more than five stay in, the one most of its own 1-sigmas off the fit, past
 // kVertOutlier, is left out and the rest fitted again. x the last fit; in
 // marks the rows kept (nin) and left out (nout). False under four rows or if
-// the geometry gives no velocity.
+// the geometry gives no velocity. own_resid (RawGnssShadow's
+// stuck_sat_guard): the row left out is the one furthest off by
+// dvc::ownResidual, the limit and the five the same.
 template <typename T>
 bool RawGnssEKF<T>::verticalFit(const double H[][4], const double* y, const double* s, bool* in, int n, double x[4],
-                                int& nin, int& nout)
+                                int& nin, int& nout, bool own_resid)
 {
+    double C[4][4];
     nin = n;
     nout = 0;
     if (n < 4)
@@ -846,7 +936,7 @@ bool RawGnssEKF<T>::verticalFit(const double H[][4], const double* y, const doub
         in[i] = true;
     for (;;)
     {
-        if (!fitVelocityClock(H, y, s, in, n, x))
+        if (!fitVelocityClock(H, y, s, in, n, x, own_resid ? C : nullptr))
             return false;
         if (nin <= 5)
             return true;
@@ -859,7 +949,9 @@ bool RawGnssEKF<T>::verticalFit(const double H[][4], const double* y, const doub
             double r = y[i];
             for (int j = 0; j < 4; ++j)
                 r -= H[i][j] * x[j];
-            const double z = std::fabs(r) / s[i];
+            double z = std::fabs(r) / s[i];
+            if (own_resid)
+                z = dvc::ownResidual(z, H[i], s[i], C);
             if (z > worst_z)
             {
                 worst_z = z;
@@ -876,17 +968,23 @@ bool RawGnssEKF<T>::verticalFit(const double H[][4], const double* y, const doub
 
 // One velocity and clock rate by least squares, each row weighted by 1/s^2, on
 // the rows in (Gauss-Jordan, partial pivoting); false if the geometry gives no
-// velocity.
+// velocity. No s: every row weighted 1. C, where given, is x's covariance:
+// the identity carried through the same elimination, x's own arithmetic
+// untouched by it.
 template <typename T>
 bool RawGnssEKF<T>::fitVelocityClock(const double H[][4], const double* y, const double* s, const bool* in, int n,
-                                     double x[4])
+                                     double x[4], double (*C)[4])
 {
-    double M[4][5] = {};
+    const int cols = C != nullptr ? 9 : 5;
+    double M[4][9] = {};
+    if (C != nullptr)
+        for (int j = 0; j < 4; ++j)
+            M[j][5 + j] = 1.0;
     for (int i = 0; i < n; ++i)
     {
         if (!in[i])
             continue;
-        const double w = 1.0 / (s[i] * s[i]);
+        const double w = s != nullptr ? 1.0 / (s[i] * s[i]) : 1.0;
         for (int j = 0; j < 4; ++j)
         {
             M[j][4] += w * H[i][j] * y[i];
@@ -905,20 +1003,52 @@ bool RawGnssEKF<T>::fitVelocityClock(const double H[][4], const double* y, const
                 piv = r2;
         if (!(std::fabs(M[piv][c]) > 1e-12 * scale))
             return false;
-        for (int k = 0; k < 5; ++k)
+        for (int k = 0; k < cols; ++k)
             std::swap(M[c][k], M[piv][k]);
         for (int r2 = 0; r2 < 4; ++r2)
         {
             if (r2 == c)
                 continue;
             const double f = M[r2][c] / M[c][c];
-            for (int k = 0; k < 5; ++k)
+            for (int k = 0; k < cols; ++k)
                 M[r2][k] -= f * M[c][k];
         }
     }
     for (int j = 0; j < 4; ++j)
+    {
         x[j] = M[j][4] / M[j][j];
+        if (C != nullptr)
+            for (int k = 0; k < 4; ++k)
+                C[j][k] = M[j][5 + k] / M[j][j];
+    }
     return true;
+}
+
+template <typename T>
+double RawGnssEKF<T>::velocityFitSpread() const
+{
+    if (!vfit_valid_)
+        return 1.0e9;
+    double x[4], C[4][4];
+    if (!fitVelocityClock(vfit_h_, vfit_y_, nullptr, vfit_in_, vfit_n_, x, C))
+        return 1.0e9;
+    return std::sqrt(C[0][0] + C[1][1] + C[2][2]);
+}
+
+template <typename T>
+int RawGnssEKF<T>::dopplersWithFilter(double tol_mps) const
+{
+    int most = 0;
+    for (int i = 0; i < vfit_n_; ++i)
+    {
+        // the ones from the i-th's innovation up to twice the tolerance over it
+        int k = 0;
+        for (int j = 0; j < vfit_n_; ++j)
+            if (vfit_y_[j] >= vfit_y_[i] && vfit_y_[j] <= vfit_y_[i] + 2.0 * tol_mps)
+                k++;
+        most = std::max(most, k);
+    }
+    return most;
 }
 
 // An epoch in pairs (setRrPaired): the satellite's own range acceleration,
@@ -1908,12 +2038,16 @@ void RawGnssEKF<T>::earthRatesLat(double lat) const
     template bool RawGnssEKF<T>::crFitSolve(double[4]);                                                          \
     template void RawGnssEKF<T>::fuseCarrier(const RawMeas*, RawGnssStats&);                                     \
     template void RawGnssEKF<T>::endCarrier(RawGnssStats&);                                                      \
-    template void RawGnssEKF<T>::screenRangeRates(const RawMeas*, int, double, RawGnssStats&) const;           \
+    template void RawGnssEKF<T>::screenRangeRates(const RawMeas*, int, double, RawGnssStats&, bool) const;     \
+    template double RawGnssEKF<T>::velocityFitSpread() const;                                                    \
+    template int RawGnssEKF<T>::dopplersWithFilter(double) const;                                                \
     template void RawGnssEKF<T>::orderRangeRates(int);                                                           \
+    template void RawGnssEKF<T>::countLetIn(const RawMeas*, int);                                                \
+    template bool RawGnssEKF<T>::letInRefused(const RawMeas*, int, const T[3], double);                          \
     template bool RawGnssEKF<T>::fitVelocityClock(const double[][4], const double*, const double*, const bool*, int, \
-                                                  double[4]);                                                   \
+                                                  double[4], double (*)[4]);                                    \
     template bool RawGnssEKF<T>::verticalFit(const double[][4], const double*, const double*, bool*, int, double[4],  \
-                                             int&, int&);                                                       \
+                                             int&, int&, bool);                                                 \
     template int RawGnssEKF<T>::dopplerChange(const RawMeas*, int, double, const DopplerRef&, DopplerRef&,         \
                                               dvc::Row*, DopplerChangeImu&) const;                              \
     template void RawGnssEKF<T>::dopplerChangeBegin(double, const DopplerRef&, DopplerRef&, DopplerChangeImu&)    \

@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.protocol.pyroContinuityOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -35,8 +36,8 @@ import kotlinx.coroutines.launch
  * Five seconds after the fire, the clip and the logging this test started
  * are stopped, and on a base-station link continuity is tested again.  A
  * fired charge burns the match open, and the LoRa downlink has no fired bit,
- * so that re-test is what tells the operator whether it is safe to walk up
- * ([verdictOf]).
+ * so continuity going from present to open with the fire is what tells the
+ * operator whether it is safe to walk up ([verdictOf]).
  *
  * The clip, as on iOS: SAFE, a T-0 abort and [close] stop it too, and the
  * part recorded is still saved; [State.video] says what became of this run's
@@ -80,6 +81,11 @@ public class PyroTestFire(
          * the fire, and what the rocket still reports is from before it.
          */
         val retestRefused: Boolean = false,
+        /**
+         * What the channel read right before this run's fire.  Open after it
+         * means that the charge fired only if this is [PyroContinuity.PRESENT].
+         */
+        val continuityAtFire: PyroContinuity = PyroContinuity.NO_DATA,
         /** Rocket logging is on because this test turned it on. */
         val startedLogging: Boolean = false,
         /** This run's clip. */
@@ -117,8 +123,14 @@ public class PyroTestFire(
         /** Continuity is being tested again. */
         RETESTING,
 
-        /** A measured open on a live link to the same rocket: it fired. */
+        /** Present right before the fire, open after it: it fired. */
         FIRED,
+
+        /**
+         * Open, but not seen present right before the fire: it may have been
+         * open all along, with a loose igniter lead for example.
+         */
+        MAYBE_OPEN_BEFORE,
 
         /** Continuity is still measured: the charge may not have fired. */
         STILL_PRESENT,
@@ -234,7 +246,8 @@ public class PyroTestFire(
             focusRocketId == latchedTargetRid
         // After a refused re-test the rocket still reports the reading from
         // before the fire, which says nothing about the charge now.
-        return verdictOf(liveAndSameRocket, if (s.retestRefused) PyroContinuity.NO_DATA else continuity)
+        val after = if (s.retestRefused) PyroContinuity.NO_DATA else continuity
+        return verdictOf(liveAndSameRocket, before = s.continuityAtFire, after = after)
     }
 
     /** One second of the run; false ends the clock. */
@@ -285,12 +298,32 @@ public class PyroTestFire(
             _state.update { it.copy(error = "Rocket power is off — no fire command sent") }
             return false
         }
+        val before = lastReading()
         session.sendPyroFire(channel)
         _state.update {
-            it.copy(phase = Phase.AFTER_FIRE, fired = true, afterFireRemaining = AFTER_FIRE_S)
+            it.copy(
+                phase = Phase.AFTER_FIRE, fired = true, afterFireRemaining = AFTER_FIRE_S,
+                continuityAtFire = before,
+            )
         }
         return true
     }
+
+    /**
+     * What the last frame says of the channel.  At T-0 that frame is recent:
+     * [DeviceSession.pyroCommandPathReady] just said so.  Not
+     * [DeviceSession.pyroContinuity], whose freshness is renewed only every
+     * 2 s: right after a gap in the frames it still says NO_DATA, and a good
+     * fire could then never be confirmed.
+     */
+    private fun lastReading(): PyroContinuity = pyroContinuityOf(
+        telemetry = session.telemetry.value,
+        channel = channel,
+        isConnected = true,
+        dataStatus = TelemetryData.DataStatus.LIVE,
+        isBaseStation = session.isBaseStation,
+        telemetryAgeMs = 0,
+    )
 
     /**
      * Why no fire went out at T-0 when [DeviceSession.pyroCommandPathReady]
@@ -313,7 +346,8 @@ public class PyroTestFire(
      * too high for the board), so abort through SAFE and say why.
      *
      * A board that was busy says so late, after the post-fire window: that run
-     * is over, but its fire never happened, so it gets the reason too.
+     * is over, but its fire never happened, so it gets the reason too, and an
+     * open channel is no sign of a fire.
      */
     private fun onRefusal(refusal: PyroTestRefusal) {
         if (refusal.cmd != 36 || refusal.channel != channel) return
@@ -323,7 +357,9 @@ public class PyroTestFire(
             Phase.DONE -> if (!s.fired) return
             Phase.IDLE -> return
         }
-        _state.update { it.copy(error = pyroFireRefusalText(refusal.reason)) }
+        _state.update {
+            it.copy(error = pyroFireRefusalText(refusal.reason), continuityAtFire = PyroContinuity.NO_DATA)
+        }
     }
 
     private fun onRetestRefusal(refusal: PyroTestRefusal) {
@@ -412,15 +448,23 @@ public class PyroTestFire(
         }
 
         /**
-         * The stand-back verdict (iOS `pyroFireVerdict`).  Only a measured
-         * open on a live stream from the same rocket says "fired"; every
-         * absence of data says "treat it as live", never green.
+         * The stand-back verdict (iOS `PyroFireVerdict.of`), from what the
+         * channel read right before the fire and what it reads now.  "Fired"
+         * takes present, then open, on a live stream from the same rocket.
+         * The change is the proof: a channel can be open all along, and a
+         * re-test lost on the air leaves the reading from before the fire.
+         * Everything else says "treat it as live", never green.
          */
-        public fun verdictOf(liveAndSameRocket: Boolean, continuity: PyroContinuity): Verdict = when {
+        public fun verdictOf(
+            liveAndSameRocket: Boolean,
+            before: PyroContinuity,
+            after: PyroContinuity,
+        ): Verdict = when {
             !liveAndSameRocket -> Verdict.LINK_LOST
-            continuity == PyroContinuity.OPEN -> Verdict.FIRED
-            continuity == PyroContinuity.PRESENT -> Verdict.STILL_PRESENT
-            else -> Verdict.NO_READING
+            after == PyroContinuity.PRESENT -> Verdict.STILL_PRESENT
+            after != PyroContinuity.OPEN -> Verdict.NO_READING
+            before == PyroContinuity.PRESENT -> Verdict.FIRED
+            else -> Verdict.MAYBE_OPEN_BEFORE
         }
     }
 }

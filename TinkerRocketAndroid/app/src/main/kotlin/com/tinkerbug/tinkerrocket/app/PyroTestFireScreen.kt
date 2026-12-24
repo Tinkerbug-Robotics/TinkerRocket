@@ -300,8 +300,9 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
                 VideoLine(state)
                 // The stand-back answer, LoRa path only: an operator on a
                 // direct link is in Bluetooth range and re-tests from
-                // Settings. Green needs positive evidence; every absence of
-                // data says to treat the charge as live.
+                // Settings. Green needs positive evidence: present before the
+                // fire, open after it. Everything else says to treat the
+                // charge as live.
                 if (relay && state.fired) {
                     when (verdict) {
                         Verdict.RETESTING -> Row(
@@ -318,6 +319,11 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
                             )
                         }
                         Verdict.FIRED -> VerdictLine("Continuity gone — charge fired", tr.statusOk, bold = false)
+                        Verdict.MAYBE_OPEN_BEFORE -> VerdictLine(
+                            "COULD NOT CONFIRM — the channel may have been open before the fire. " +
+                                "Treat the charge as LIVE; do not approach.",
+                            tr.statusWarn,
+                        )
                         Verdict.STILL_PRESENT -> VerdictLine(
                             "CONTINUITY STILL PRESENT — charge may not have fired. Treat it as LIVE.",
                             tr.statusWarn,

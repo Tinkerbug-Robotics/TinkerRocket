@@ -33,7 +33,8 @@
 // Each pseudorange and range rate is a scalar update, gated on its own
 // innovation (chi-square, 1 dof), so one bad satellite is dropped without
 // losing the rest; a satellite refused reject_persist epochs running is let
-// back in with its variance inflated to the gate. A time-correlated
+// back in with its variance inflated to the gate (rr_let_in_vote_s: in the
+// IMU-free mode, a Doppler only if the others agree). A time-correlated
 // pseudorange error is fused with its variance scaled by (1+rho)/(1-rho),
 // rho = exp(-dt/tau) since that satellite's last update. Before the
 // updates, a step every satellite agrees on is taken by the clock: whole
@@ -209,6 +210,16 @@ struct RawGnssEKFParams
     // once a second there (RawGnssShadow's pr_period_s), keeps reject_persist.
     // The boost screen's let-in (screenRangeRates) takes the same count.
     int    reject_persist_rr = -1;
+    // Above 0: in the IMU-free mode (setImuFree), a Doppler refused that long
+    // is let in only if the other satellites do not say it is the wrong one
+    // (letInRefused): the epoch's fit where six or more agree in it (asked for
+    // with own_resid, as RawGnssShadow's stuck_sat_guard does), else the count
+    // of those fused within this many seconds, which is meant to be the time
+    // reject_persist_rr epochs take. There nothing but the Dopplers holds the
+    // velocity, and a satellite steadily wrong, let in every reject_persist_rr
+    // epochs at the gate's edge, takes the filter with it when few are in view.
+    // 0: let in, whatever the others say. Out of that mode, always so.
+    double rr_let_in_vote_s  = 0.0;
     // A step in every pseudorange (or range rate) at once is the receiver's clock
     double clock_step_m          = 1000.0;
     double clock_step_spread_m   = 200.0;
@@ -729,6 +740,24 @@ public:
             x[i] = vfit_x_[i];
         return vfit_valid_;
     }
+    // What RawGnssShadow's stuck_sat_guard asks of that fit before the filter
+    // takes its velocity (reanchorVelocity). How the satellites it kept lie:
+    // the velocity's error for each m/s of theirs (1e9 with no fit).
+    double velocityFitSpread() const;
+    // And how many of the epoch's fitted satellites, kept or not, agree with
+    // the filter's own velocity: the most whose innovations lie within
+    // tol_mps either side of one common offset, the clock's.
+    int dopplersWithFilter(double tol_mps) const;
+    // Whether that fit left out measurement i of the epoch it was given. False
+    // for one it never took in: no Doppler (or one held out before the fit), an
+    // L5-band or GLONASS one, or an innovation that is no number.
+    bool velocityFitLeftOut(int i) const
+    {
+        for (int j = 0; j < vfit_n_; ++j)
+            if (vfit_idx_[j] == i)
+                return !vfit_in_[j];
+        return false;
+    }
     // The epoch about to be worked has its Dopplers in pairs (rr_pair_lag_s;
     // RawGnssShadow sets it at each epoch's start where the params have a
     // pair lag, from the epoch's BuiltEpoch::rr_paired): its Dopplers are
@@ -935,7 +964,9 @@ public:
     // running -- reject_persist_rr where set -- passes: the update lets it
     // in). How many were gated and
     // refused, in st.screen_rr and st.screen_refused; nothing else changes.
-    void screenRangeRates(const RawMeas* m, int n, double age_s, RawGnssStats& st) const;
+    // own_resid: the vertical check's fit chooses the satellite it leaves out
+    // by dvc::ownResidual (verticalFit).
+    void screenRangeRates(const RawMeas* m, int n, double age_s, RawGnssStats& st, bool own_resid = false) const;
     // #1626 E2: the order updateGnssRawPart fuses the epoch's n satellites
     // in, from screenRangeRates' rows (call it after the screen, before any
     // update): the screened Dopplers first, nearest the median of their
@@ -961,10 +992,14 @@ public:
     int fuseIndex(int k) const { return k < ord_n_ ? static_cast<int>(ord_[k]) : k; }
     // the vertical check's fit leaves out a Doppler this many of its own 1-sigmas off the rest's fit
     static constexpr double kVertOutlier = 4.0;
+    // rr_let_in_vote_s: satellites in that fit, all agreeing, for it to speak for the epoch
+    static constexpr int kLetInFitN = 6;
+    // s null: every row's weight 1. C, where given: x's covariance,
+    // (H'WH)^-1, from the same elimination
     static bool fitVelocityClock(const double H[][4], const double* y, const double* s, const bool* in, int n,
-                                 double x[4]);
+                                 double x[4], double (*C)[4] = nullptr);
     static bool verticalFit(const double H[][4], const double* y, const double* s, bool* in, int n, double x[4],
-                            int& nin, int& nout);
+                            int& nin, int& nout, bool own_resid = false);
     // The Doppler change check's rows (DopplerChange.h; RawGnssShadow's
     // dv_check), an epoch age_s ago, before any of it is fused: each Doppler
     // (has_rr) whose satellite ref also has, its change since ref less the
@@ -1178,6 +1213,12 @@ private:
     {
         return kind == 1 && p_.reject_persist_rr >= 0 ? p_.reject_persist_rr : p_.reject_persist;
     }
+    // rr_let_in_vote_s, for the epoch's Dopplers: who was fused and who has been
+    // refused (beginGnssRaw), and whether one refused reject_persist_rr epochs
+    // running stays refused -- satellite i's row, its innovation y at the state
+    // as it stands (updateGnssRawPart)
+    void countLetIn(const RawMeas* m, int n);
+    bool letInRefused(const RawMeas* m, int i, const T u_ned[3], double y);
     // One carrier rate with the epoch's common rate c: x and c jointly (its
     // H 1; P_xc, P_cc beside P), Joseph form, the gain gated as above. dc:
     // c's correction.
@@ -1284,6 +1325,16 @@ private:
     mutable bool   vfit_valid_ = false;
     mutable uint8_t vfit_idx_[RawEpoch::kMaxObs] = {};   // each row's satellite, its index in the epoch
     mutable int    vfit_n_ = 0;           //   and the rows (orderRangeRates)
+    // rr_let_in_vote_s: the epoch's fit has enough satellites that agree to be
+    // asked, and the velocity and clock rate it is a correction to; its
+    // covariance, once one has asked; and, where there is no such fit, whether
+    // the refused are too few (countLetIn)
+    mutable bool li_fit_ = false;
+    mutable T    li_v_[3] = {};
+    mutable T    li_d_ = T(0);
+    bool   li_have_c_ = false;
+    double li_c_[4][4] = {};
+    bool   li_few_ = false;
     // orderRangeRates: the satellite fused k-th, over the first ord_n_ (0: the receiver's order)
     uint8_t ord_[RawEpoch::kMaxObs] = {};
     int     ord_n_ = 0;
