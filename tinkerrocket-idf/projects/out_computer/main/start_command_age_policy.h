@@ -14,8 +14,9 @@
 // ignite anything, because a simulated flight keeps the ARM rail and the fire
 // lines low. The pyro tests have a rule of their own (PyroTestAgePolicy.h).
 //
-// A refused start is gone: the operator sends it again. A stop is never refused
-// for its age, because it still stops what is running.
+// A refused start is gone: the operator sends it again, and the app says so
+// (Refusals, below). A stop is never refused for its age, because it still stops
+// what is running.
 //
 // Pure, so tests_cpp/test_start_command_age_policy.cpp pins it.
 namespace StartCommandAgePolicy {
@@ -26,13 +27,16 @@ namespace StartCommandAgePolicy {
 // test slider, which sends a command at every step, is never refused.
 inline constexpr uint32_t kMaxAgeMs = PyroTestAgePolicy::kMaxAgeMs;
 
-inline constexpr uint8_t kSimConfig   = 5;
-inline constexpr uint8_t kSimStart    = 6;
-inline constexpr uint8_t kGroundTest  = 15;
-inline constexpr uint8_t kServoTest   = 24;
-inline constexpr uint8_t kServoReplay = 29;   // no app sends it
+inline constexpr uint8_t kSimConfig      = 5;
+inline constexpr uint8_t kSimStart       = 6;
+inline constexpr uint8_t kSimStop        = 7;
+inline constexpr uint8_t kGroundTest     = 15;
+inline constexpr uint8_t kGroundTestStop = 16;
+inline constexpr uint8_t kServoTest      = 24;
+inline constexpr uint8_t kServoTestStop  = 25;
+inline constexpr uint8_t kServoReplay    = 29;   // no app sends it; its stop is 30
 
-// The starts by their number on Bluetooth. Their stops are 7, 16, 25 and 30.
+// The starts by their number on Bluetooth.
 inline constexpr bool isBleStart(uint8_t cmd)
 {
     return cmd == kSimConfig || cmd == kSimStart || cmd == kGroundTest ||
@@ -97,5 +101,55 @@ inline constexpr bool refuseInFcQueue(uint8_t fc_cmd, uint32_t waited_ms, uint32
     return cmdIsOneShotActuating(fc_cmd) && !PyroTestAgePolicy::isFcPyroTest(fc_cmd) &&
            waited_ms > kMaxAgeMs && since_answer_ms > kMaxAgeMs;
 }
+
+// The start a Bluetooth command belongs to: 6, 15 or 24. 0 for all others, and
+// for the servo replay, because no app waits for one.
+inline constexpr uint8_t startOf(uint8_t cmd)
+{
+    return (cmd == kSimConfig || cmd == kSimStart || cmd == kSimStop) ? kSimStart
+         : (cmd == kGroundTest || cmd == kGroundTestStop)             ? kGroundTest
+         : (cmd == kServoTest || cmd == kServoTestStop)               ? kServoTest
+         : 0;
+}
+
+// The same for the number the out computer gives a start for the flight computer.
+inline constexpr uint8_t startOfFcCommand(uint8_t fc_cmd)
+{
+    return (fc_cmd == SIM_START_CMD)      ? kSimStart
+         : (fc_cmd == GROUND_TEST_START)  ? kGroundTest
+         : (fc_cmd == SERVO_TEST_PENDING) ? kServoTest
+         : 0;
+}
+
+// The refused starts the app has yet to hear of (TR_BLE_To_APP
+// sendStartRefusal). Without that it goes on showing the simulation or the
+// ground test it asked for.
+//
+// It hears of them once the Bluetooth ring is empty, not at each refusal. So a
+// ring full of late slider steps gives one message, and a start gives none when
+// its stop or a newer start was behind it in the ring: the app would take the
+// message for the test that is running.
+class Refusals
+{
+public:
+    void refused(uint8_t cmd) { waiting_ |= bit(startOf(cmd)); }
+
+    // A start or a stop that was not refused, or the app has been told.
+    void settled(uint8_t cmd) { waiting_ &= ~bit(startOf(cmd)); }
+
+    // The next one to tell: 6, 15 or 24. 0: none.
+    uint8_t next() const
+    {
+        return (waiting_ & bit(kSimStart))   ? kSimStart
+             : (waiting_ & bit(kGroundTest)) ? kGroundTest
+             : (waiting_ & bit(kServoTest))  ? kServoTest
+             : 0;
+    }
+
+private:
+    static constexpr uint32_t bit(uint8_t start) { return (start == 0) ? 0U : (1UL << start); }
+
+    uint32_t waiting_ = 0;
+};
 
 }  // namespace StartCommandAgePolicy

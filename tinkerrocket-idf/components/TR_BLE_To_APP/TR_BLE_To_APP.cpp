@@ -1904,6 +1904,13 @@ void TR_BLE_To_APP::sendPyroTestRefusal(uint8_t refused_cmd, uint8_t channel, ui
     }
 }
 
+bool TR_BLE_To_APP::sendStartRefusal(uint8_t refused_start, uint8_t reason)
+{
+    if (!device_connected_) return true;
+    uint8_t buf[3] = { 0xD6, refused_start, reason };
+    return notify_data(conn_handle_, file_ops_val_handle_, buf, sizeof(buf)) == 0;
+}
+
 bool TR_BLE_To_APP::sendFileChunk(uint32_t offset, const uint8_t* data,
                                    size_t len, bool eof, bool abort)
 {

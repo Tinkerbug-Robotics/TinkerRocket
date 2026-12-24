@@ -265,7 +265,8 @@ FC is off or hung, or because this board's loop went off to stream a file
 to serve, so a servo test opened right after connecting waits up to 15 s behind the app's
 settings with nothing wrong, and 20 s behind a full queue. An age limit would have to let that
 pass, and a start could then still run 25 s late after a short download. Settings, stops and
-the simulation's config stay in the queue. The app is told nothing.
+the simulation's config stay in the queue. The app is told of a dropped start as of a late one
+from the Bluetooth ring ([BLE](#ble)), but not once it was staged: the FC may have run it.
 
 The config readback's roll control and gain schedule ("sen", "gs") are the FC's own once
 nothing the OC sent for them is still on its way (#1708), and "sensrc" / "gssrc" say
@@ -533,7 +534,11 @@ for the ones that a Base Station relays. Every other command still runs late.
   come. A start alone would fly the config of the simulation before.
 - A healthy loop takes a command within milliseconds, so the servo test's sliders, which send
   one at every step, never meet the limit.
-- The app hears only of a refused pyro test. For the others there is a line on the console.
+- The app hears of a refusal ([Protocols](protocols.md#device--app--ble-gatt)): of a pyro test
+  at once, of the others when the ring is empty. So a ring full of late slider steps gives one
+  message, and a start gives none when its stop or a newer start was behind it in the ring: the
+  app would take the message for the test that is running. For a command that came over LoRa
+  there is only a line on the console.
 
 The authoritative list is the dispatch chain itself. A few worth knowing:
 
@@ -542,11 +547,11 @@ The authoritative list is the dispatch chain itself. A few worth knowing:
 | 1 | Toggle camera recording | off ok |
 | 2 | File list (paginated, 5/page) — answers `[]` with the rail off (log not initialised; logged, #1145) | on |
 | 3 | Delete file — refused while `INFLIGHT`; refused with the rail off (log not initialised) | on |
-| 5, 6 | Simulation config, simulation start. Refused: waited more than 2 s, `INFLIGHT`, and a start whose config was too old | on |
+| 5, 6 | Simulation config, simulation start. Refused, and the app told: waited more than 2 s, and a start whose config did. Refused with a line on the console: `INFLIGHT` | on |
 | 7, 16, 25 | Stop the simulation, the ground test, the servo test. Never refused for their age | on |
 | 8 | Set the FC power rail (payload byte 1/0; a bare cmd 8 is the legacy **toggle**). An OFF is refused while `INFLIGHT`, and since #1162 the refusal holds through a *silent* FC until the FC's own 10-minute flight timeout could have elapsed since the OC first saw `INFLIGHT` (`inflight_refusal_policy.h`) — the 3 s telemetry-freshness term that used to be the escape hatch opened the gate during an FC reboot | either |
 | 9 | Phone time sync (for log filenames) | off ok |
-| 15, 24 | Ground test start, servo test angles. Refused: waited more than 2 s | on |
+| 15, 24 | Ground test start, servo test angles. Refused, and the app told: waited more than 2 s | on |
 | 23 | Toggle logging | on |
 | 35, 36 | Pyro continuity test, pyro test fire. Refused, with the reason to the app ([Protocols](protocols.md#device--app--ble-gatt)): waited more than 2 s, `INFLIGHT`, rail off, and for a fire a pack above 2S voltage | on |
 | 40–42 | Set unit name / network id / rocket id | either |

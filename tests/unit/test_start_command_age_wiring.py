@@ -22,6 +22,7 @@ def code(*path):
 OC = code("projects", "out_computer", "main", "main.cpp")
 RULE = code("projects", "out_computer", "main", "start_command_age_policy.h")
 TYPES = code("components", "TR_RocketComputerTypes", "RocketComputerTypes.h")
+BLE = code("components", "TR_BLE_To_APP", "TR_BLE_To_APP.cpp")
 
 
 def between(text, start, end):
@@ -44,7 +45,8 @@ def test_no_bluetooth_command_gets_past_the_gate():
         "if (start_command_gate.refuseBle(ble_cmd, ble_cmd_age_ms)) {")
     # The two chains below go by ble_cmd, so 0 keeps a refused command from both.
     assert gate.rstrip().endswith("ble_cmd = 0;")
-    assert rest.lstrip().startswith("if (ble_cmd != 0) {")
+    assert rest.lstrip().startswith("else if (ble_cmd != 0) { start_refusals.settled(ble_cmd); } "
+                                    "else { tellRefusedStart(); } if (ble_cmd != 0) {")
 
 
 def test_no_relayed_command_gets_past_the_gate():
@@ -116,9 +118,33 @@ def test_it_goes_before_the_next_answer_and_on_every_pass():
             < loop.index("if (pwr_pin_on) {"))
 
 
-def test_the_app_is_not_told_that_a_pyro_test_was_refused():
-    # The only refusal frame there is. Both apps take one with a command other than 35 for a refused test fire.
-    refuse = between(OC, "static void refuseLateCommand(", "static void retireLateCommands() {")
-    assert refuse.index("if (PyroTestAgePolicy::isFcPyroTest(late.cmd)) {") < refuse.index("ble_app.")
+# ---- what the app hears ----
+
+
+def test_the_app_is_told_on_a_pass_that_finds_the_ring_empty():
+    # Not at the refusal: its stop, or a newer start that runs, may be next in the ring.
     gate = BLE_DISPATCH.split("}", 1)[0]
+    assert "start_refusals.refused(ble_cmd); ble_cmd = 0;" in gate
     assert "ble_app." not in gate[gate.index("{"):]
+    assert OC.count("tellRefusedStart();") == 1   # the one pinned above
+
+
+def test_a_start_the_flight_computer_never_got_is_told_the_same_way():
+    # And not as a pyro test: both apps take a 0xCE with any command but 35 for a refused test fire.
+    refuse = between(OC, "static void refuseLateCommand(", "static void retireLateCommands() {")
+    pyro, start = refuse.split("} else {")
+    assert "if (PyroTestAgePolicy::isFcPyroTest(late.cmd)) { ble_app.sendPyroTestRefusal(" in pyro
+    assert start.startswith(" start_refusals.refused(StartCommandAgePolicy::startOfFcCommand(late.cmd)); }")
+
+
+def test_a_message_that_did_not_go_out_is_tried_again():
+    tell = between(OC, "static void tellRefusedStart() {", "static void refuseLateCommand(")
+    assert ("if (ble_app.sendStartRefusal(start, PyroTestAgePolicy::kRefusalTooOld)) "
+            "{ start_refusals.settled(start); }") in tell
+    # Right behind a file it can fail on every pass, and each try waits and logs.
+    assert "if (start == 0 || millis() - last_try_ms < 100) return; last_try_ms = millis();" in tell
+    send = between(BLE, "bool TR_BLE_To_APP::sendStartRefusal(", "bool TR_BLE_To_APP::sendFileChunk(")
+    assert "uint8_t buf[3] = { 0xD6, refused_start, reason };" in send
+    assert "return notify_data(conn_handle_, file_ops_val_handle_, buf, sizeof(buf)) == 0;" in send
+    # Without a phone there is nobody to tell, and the next one did not ask.
+    assert "if (!device_connected_) return true;" in send

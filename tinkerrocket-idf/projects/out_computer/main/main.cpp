@@ -986,8 +986,26 @@ static void retireOneShotCommandsForFcBoot()
     }
 }
 
-// The FC never saw this one: log it, and tell the app that a pyro test did not
-// run. The apps have no such message for the others.
+// The servo test, the ground test or the simulation the app asked for in vain
+// and has not been told of yet.
+static StartCommandAgePolicy::Refusals start_refusals;
+
+// loop_oc, on a pass that finds the Bluetooth ring empty.
+static void tellRefusedStart()
+{
+    static uint32_t last_try_ms = 0;
+    const uint8_t start = start_refusals.next();
+    if (start == 0 || millis() - last_try_ms < 100) return;
+    last_try_ms = millis();
+    // It can fail right behind a file, while the Bluetooth stack still has the
+    // file's last pieces to send. Then again on a later pass.
+    if (ble_app.sendStartRefusal(start, PyroTestAgePolicy::kRefusalTooOld))
+    {
+        start_refusals.settled(start);
+    }
+}
+
+// The FC never saw this one: log it, and tell the app that it did not run.
 static void refuseLateCommand(const CmdQueueRetired& late)
 {
     ESP_LOGW("OC", "Cmd 0x%02X (sel=%u) refused: the FC did not take it in time, and it is not "
@@ -996,6 +1014,10 @@ static void refuseLateCommand(const CmdQueueRetired& late)
     {
         ble_app.sendPyroTestRefusal(PyroTestAgePolicy::bleCmdOf(late.cmd), late.sel,
                                     PyroTestAgePolicy::kRefusalTooOld);
+    }
+    else
+    {
+        start_refusals.refused(StartCommandAgePolicy::startOfFcCommand(late.cmd));
     }
 }
 
@@ -15510,7 +15532,16 @@ static void loop_oc()
     {
         ESP_LOGW("OC_CMD", "BLE cmd=%u refused, it waited %lu ms: %s", (unsigned)ble_cmd,
                  (unsigned long)ble_cmd_age_ms, refusedStartReason(ble_cmd_age_ms));
+        start_refusals.refused(ble_cmd);
         ble_cmd = 0;   // no branch below may see it
+    }
+    else if (ble_cmd != 0)
+    {
+        start_refusals.settled(ble_cmd);
+    }
+    else
+    {
+        tellRefusedStart();   // the ring is empty
     }
     if (ble_cmd != 0)
     {

@@ -9,6 +9,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 #include "start_command_age_policy.h"
 
@@ -185,6 +187,96 @@ TEST(StartCommandAgePolicy, SettingsAndStopsStayInTheQueue)
     }
     for (uint8_t cmd : {SIM_CONFIG_PENDING, SIM_STOP_CMD, GROUND_TEST_STOP, SERVO_TEST_STOP, SERVO_REPLAY_STOP})
         EXPECT_FALSE(refuseInFcQueue(cmd, UINT32_MAX, UINT32_MAX)) << (int)cmd;
+}
+
+// ---- what the app hears of it ----
+
+// The loop comes back to these in its Bluetooth ring, as (command, age), and
+// takes one a pass. Once the ring is empty it tells the app.
+std::vector<int> told(const std::vector<std::pair<int, uint32_t>>& ring)
+{
+    Gate gate;
+    Refusals refusals;
+    for (const auto& [cmd, age_ms] : ring) {
+        if (gate.refuseBle((uint8_t)cmd, age_ms)) refusals.refused((uint8_t)cmd);
+        else                                      refusals.settled((uint8_t)cmd);
+    }
+    std::vector<int> starts;
+    while (const uint8_t start = refusals.next()) {
+        starts.push_back(start);
+        refusals.settled(start);
+    }
+    return starts;
+}
+
+using Starts = std::vector<int>;
+
+TEST(StartCommandAgePolicy, TheAppHearsWhichTestWasNotStarted)
+{
+    EXPECT_EQ(told({{6, kDownloadMs}}), Starts{6});
+    EXPECT_EQ(told({{15, kDownloadMs}}), Starts{15});
+    EXPECT_EQ(told({{24, kDownloadMs}}), Starts{24});
+    EXPECT_EQ(told({{24, kDownloadMs}, {15, kDownloadMs}, {5, kDownloadMs}}), (Starts{6, 15, 24}));
+}
+
+TEST(StartCommandAgePolicy, ASimulationIsOneMessageForItsConfigAndItsStart)
+{
+    EXPECT_EQ(told({{5, kDownloadMs}, {6, kDownloadMs - 300}}), Starts{6});
+    EXPECT_EQ(told({{5, 2100}, {6, 1800}}), Starts{6}) << "only the config was too old";
+}
+
+TEST(StartCommandAgePolicy, ARingFullOfLateSliderStepsIsOneMessage)
+{
+    EXPECT_EQ(told(std::vector<std::pair<int, uint32_t>>(16, {24, kDownloadMs})), Starts{24});
+}
+
+TEST(StartCommandAgePolicy, TheAppHearsNothingWhenItsStopWasBehindTheStart)
+{
+    // The operator has given up on it, and the app shows nothing any more.
+    EXPECT_EQ(told({{5, kDownloadMs}, {6, kDownloadMs}, {7, kDownloadMs}}), Starts{});
+    EXPECT_EQ(told({{15, kDownloadMs}, {16, kDownloadMs}}), Starts{});
+    EXPECT_EQ(told({{24, kDownloadMs}, {25, kDownloadMs}}), Starts{});
+    EXPECT_EQ(told({{15, kDownloadMs}, {25, kDownloadMs}}), Starts{15}) << "the stop of another test";
+}
+
+TEST(StartCommandAgePolicy, TheAppHearsNothingWhenANewerStartRuns)
+{
+    // It would take the banner away from the test that is running.
+    EXPECT_EQ(told({{15, kDownloadMs}, {16, kDownloadMs}, {15, 100}}), Starts{});
+    EXPECT_EQ(told({{5, kDownloadMs}, {6, kDownloadMs}, {5, 1400}, {6, 1100}}), Starts{});
+    EXPECT_EQ(told({{24, kDownloadMs}, {24, 100}}), Starts{});
+}
+
+TEST(StartCommandAgePolicy, AMessageThatDidNotGoOutIsStillToTell)
+{
+    Refusals refusals;
+    EXPECT_EQ(refusals.next(), 0);
+    refusals.refused(24);
+    EXPECT_EQ(refusals.next(), 24);
+    EXPECT_EQ(refusals.next(), 24);
+    refusals.settled(24);
+    EXPECT_EQ(refusals.next(), 0);
+}
+
+TEST(StartCommandAgePolicy, EveryStartTheAppsSendHasItsMessage)
+{
+    // Not the servo replay: no app sends it.
+    for (int cmd = 0; cmd < 256; ++cmd) {
+        Refusals refusals;
+        refusals.refused((uint8_t)cmd);
+        if (isBleStart((uint8_t)cmd) && cmd != 29)
+            EXPECT_EQ(refusals.next(), cmd == 5 ? 6 : cmd) << cmd;
+        if (startOf((uint8_t)cmd) == 0)
+            EXPECT_EQ(refusals.next(), 0) << cmd;
+    }
+    // The same for those that were dropped on their way to the flight computer.
+    EXPECT_EQ(startOfFcCommand(SIM_START_CMD), 6);
+    EXPECT_EQ(startOfFcCommand(GROUND_TEST_START), 15);
+    EXPECT_EQ(startOfFcCommand(SERVO_TEST_PENDING), 24);
+    for (int cmd = 0; cmd < 256; ++cmd) {
+        const bool told = refuseInFcQueue((uint8_t)cmd, UINT32_MAX, UINT32_MAX) && cmd != SERVO_REPLAY_PENDING;
+        EXPECT_EQ(startOfFcCommand((uint8_t)cmd) != 0, told) << cmd;
+    }
 }
 
 }  // namespace
