@@ -115,8 +115,8 @@ jobs:
             flags: -B build_m2 -DTR_BOARD_M2=1
           # Tinker-Base (hardware/tinker-base) runs base_station with its own map,
           # board_v4.h (-DTR_BS_BOARD=4): the on-board radio over SPI, no I2C, no
-          # pack charger. Netlist-verified, not yet run on hardware — so until a
-          # first article proves it, the release's Tinker-Base slot still carries
+          # pack charger. It has run on hardware since 2026-11-12, but the
+          # release's Tinker-Base slot has not been swapped and still carries
           # V3, the full base station it forked from (PCB V5/V6, now
           # hardware/legacy/base-station), which is built here too. Both need
           # the 16 MB overlay: sdkconfig.defaults.v3 plus the partitions_v3.csv
@@ -127,7 +127,7 @@ jobs:
             flags: -B build_v4 -DTR_BS_BOARD=4
           # The Tinker-Base V2 (board_v5.h): the INA230 on the cell over I2C,
           # and the 4 MB in-package boot flash, so sdkconfig.defaults.flash4mb
-          # and partitions_4mb.csv. Not ordered or built yet.
+          # and partitions_4mb.csv. First run on hardware on 2026-12-24.
           - line: Tinker-Base
             project: base_station
             board: V5
