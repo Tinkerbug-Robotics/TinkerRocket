@@ -95,7 +95,7 @@ display only. The flight computer is what flies.
 | Where | What |
 |---|---|
 | NVS `hg_cal` (new) | `ver` = `HG_CAL_NVS_SCHEMA_VERSION` (1), `done`, `m` (9 floats, row-major). Without it, `M` = identity. |
-| NVS `cal` (as before) | `hgbx/hgby/hgbz` = `b`, `gx/gy/gz`; new `hgsrc` (1 = the pad calibration or a profile push, 2 = the six faces) |
+| NVS `cal` (as before) | `hgbx/hgby/hgbz` = `b`, `gx/gy/gz`; new `hgsrc` (1 = the pad calibration or the app's saved copy of it, 2 = the six faces) |
 | NVS `acc_cal` | untouched (ver 1): an older image still reads the low-g offset |
 
 **Migration:** today's `hgb*` bias is the `M` = identity case of the model, so
@@ -121,11 +121,12 @@ The FC's config read needs an exact payload length (`readConfigFrame`). So
 the high-g has its own command and does not lengthen 76's payload, which an
 older FC would never find.
 
-**Profile push:** a rocket profile that holds this board's sensor cal pushes
-its gyro and `b` on connect (cmd 62). After a confirmed high-g save, the app
-writes the new `b` into that profile, so the push does not restore the older
-pad-cal bias under the new `M`. A second phone with an older profile can still
-push an older `b`. The next pad calibration replaces it, as it does today.
+**The app's saved copy:** the app keeps the board's sensor cal in the board's own
+record, whatever rocket it flies in, and pushes its gyro and `b` on connect
+(cmd 62). After a confirmed high-g save, the app writes the new `b` into that
+record, so the push does not restore the older pad-cal bias under the new `M`. A
+second phone with an older copy can still push an older `b`. The next pad
+calibration replaces it, as it does today.
 
 ## How to calibrate
 

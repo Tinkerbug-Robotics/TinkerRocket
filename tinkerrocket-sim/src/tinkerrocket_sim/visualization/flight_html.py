@@ -131,10 +131,10 @@ def _prepare_telemetry(df: pd.DataFrame, fps: int = 60) -> dict:
     data['fin_tab_cmd'] = interp_round('fin_tab_cmd', 2)
     data['fin_tab_actual'] = interp_round('fin_tab_actual', 2)
 
-    # 4-fin data (guidance mode)
-    has_guidance = 'fin_0_cmd' in df.columns
-    data['has_guidance'] = has_guidance
-    if has_guidance:
+    # 4-fin data (flight stabilization mode)
+    has_flight_stabilization = 'fin_0_cmd' in df.columns
+    data['has_flight_stabilization'] = has_flight_stabilization
+    if has_flight_stabilization:
         for i in range(4):
             data[f'fin_{i}_cmd'] = interp_round(f'fin_{i}_cmd', 2)
             data[f'fin_{i}_actual'] = interp_round(f'fin_{i}_actual', 2)
@@ -236,7 +236,7 @@ const nFrames = T.time.length;
 const tMax = T.time[nFrames - 1];
 const tMin = T.time[0];
 const hasQuat = T.true_q0_ned !== null;
-const hasGuidance = T.has_guidance === true;
+const hasFlightStabilization = T.has_flight_stabilization === true;
 
 // ── State ──
 let playing = false;
@@ -367,7 +367,7 @@ const apogeeSphere = new THREE.Mesh(apogeeSphereGeom, apogeeSphereMat);
 apogeeSphere.position.set(T.x[apogeeIdx], T.y[apogeeIdx], T.z[apogeeIdx]);
 scene.add(apogeeSphere);
 
-// ── Guidance target marker (0, 0, target_alt) ──
+// ── Flight stabilization target marker (0, 0, target_alt) ──
 let guidTarget = null;
 let guidTargetLine = null;
 let guidCmdArrow = null;
@@ -378,7 +378,7 @@ if (T.guid_target_alt) {{
         if (T.guid_target_alt[i] > 0) {{ tgtAlt = T.guid_target_alt[i]; break; }}
     }}
     if (tgtAlt > 0) {{
-        // Diamond/octahedron marker at guidance target point
+        // Diamond/octahedron marker at flight stabilization target point
         const tgtGeom = new THREE.OctahedronGeometry(5);
         const tgtMat = new THREE.MeshPhongMaterial({{
             color: 0x00ff88, transparent: true, opacity: 0.7,
@@ -449,7 +449,7 @@ chartConfigs.push({{
 }});
 
 // 4. Fin deflections
-if (hasGuidance) {{
+if (hasFlightStabilization) {{
     chartConfigs.push({{
         title: 'Fin Deflections (deg)',
         datasets: [
@@ -462,7 +462,7 @@ if (hasGuidance) {{
     }});
 
     chartConfigs.push({{
-        title: 'Guidance Commands (deg)',
+        title: 'Flight Stabilization Commands (deg)',
         datasets: [
             {{ label: 'Pitch', data: T.guid_pitch_cmd, color: '#ff6b6b', yAxis: 'left' }},
             {{ label: 'Yaw', data: T.guid_yaw_cmd, color: '#51cf66', yAxis: 'left' }},
@@ -714,7 +714,7 @@ function updateRocket() {{
     // Trail
     trailGeom.setDrawRange(0, i + 1);
 
-    // Update guidance target marker position (target alt changes during flight)
+    // Update flight stabilization target marker position (target alt changes during flight)
     if (guidTarget && T.guid_target_alt) {{
         const tAlt = T.guid_target_alt[i];
         if (tAlt > 0) {{
@@ -727,14 +727,14 @@ function updateRocket() {{
         }}
     }}
 
-    // Update guidance command arrow (shows direction rocket is being steered)
+    // Update flight stabilization command arrow (shows direction rocket is being steered)
     if (guidCmdArrow && T.guid_pitch_cmd && T.guid_yaw_cmd) {{
         const pc = T.guid_pitch_cmd[i] || 0;
         const yc = T.guid_yaw_cmd[i] || 0;
         if (Math.abs(pc) > 0.1 || Math.abs(yc) > 0.1) {{
             // Pitch cmd > 0 = tilt forward (nose up in FRD = toward +Z in ENU)
             // Yaw cmd > 0 = tilt right
-            // Show as arrow from rocket toward guidance target
+            // Show as arrow from rocket toward flight stabilization target
             const tAlt = T.guid_target_alt ? T.guid_target_alt[i] : T.z[apogeeIdx];
             const toTarget = new THREE.Vector3(
                 0 - T.x[i], 0 - T.y[i], (tAlt || T.z[apogeeIdx]) - T.z[i]

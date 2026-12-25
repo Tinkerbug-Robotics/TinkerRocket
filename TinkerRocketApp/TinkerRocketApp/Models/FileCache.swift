@@ -57,7 +57,7 @@ struct CachedFlight: Identifiable {
 
     var id: String { name }
 
-    /// The name the list shows beside the date: the rocket profile, else the
+    /// The name the list shows beside the date: the rocket, else the
     /// computer's unit name.
     var rocketLabel: String? {
         source?.rocket_profile ?? source?.unit_name

@@ -39,11 +39,11 @@ entirely** so it can be tested without hardware.
 | **Listens** | LoRa 915 MHz, up to 3 rockets tracked simultaneously, one per transmit slot |
 | **Stores** | CSV per flight — on SPIFFS (9.94 MB of the 16 MB boot NOR) on the current board; the earlier boards mount an external NAND as FAT |
 | **Talks to your phone** | BLE GATT, 20 commands |
-| **Board** | **Tinker-Base** — built as `TR_BS_BOARD=4`, not yet run on hardware. The full base station it forked from (V6 hardware) is `TR_BS_BOARD=3`; earlier revisions still build (1, 2) |
+| **Board** | **Tinker-Base** — V1 is built as `TR_BS_BOARD=4` and V2 as `TR_BS_BOARD=5`; both have run on hardware. The full base station they forked from (V6 hardware) is `TR_BS_BOARD=3`; earlier revisions still build (1, 2) |
 
 ## The policy headers
 
-Nine pure-logic headers sit next to `main.cpp`, each extracted so a host-side GoogleTest
+Ten pure-logic headers sit next to `main.cpp`, each extracted so a host-side GoogleTest
 can drive it without a radio, an SD card, or a BLE stack:
 
 | Header | What it decides | Tests |
@@ -52,13 +52,14 @@ can drive it without a radio, an SD card, or a BLE stack:
 | [`bs_cell_current.h`](../../tinkerrocket-idf/projects/base_station/main/bs_cell_current.h) | the Tinker-Base V2's INA230 into cell volts and charge-positive mA | 5 |
 | [`bs_pack_sense_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pack_sense_policy.h) | the flight-pack dividers into pack and per-cell voltages | 8 |
 | [`bs_uplink_txwin.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_txwin.h) | when a transmit window is open | 19 |
-| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO | 20 |
+| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO | 21 |
 | [`bs_pyro_relay.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pyro_relay.h) | a relayed pyro test's place in that queue, and when it is too old | 21 |
+| [`bs_start_relay.h`](../../tinkerrocket-idf/projects/base_station/main/bs_start_relay.h) | what a relayed servo test or simulation, or its stop, takes out of that queue, and when it is too late | 23 |
 | [`bs_log_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_log_policy.h) | when to open, roll, and close a log | 12 |
 | [`bs_download_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_download_policy.h) | BLE download chunking | 11 |
 | [`bs_uplink_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_policy.h) | whether an uplink may transmit now | 6 |
 
-That is 123 tests over logic that would otherwise only be exercisable by standing in a
+That is 147 tests over logic that would otherwise only be exercisable by standing in a
 field. Anything in these headers must stay free of ESP-IDF and FreeRTOS dependencies —
 `RocketComputerTypes.h` is allowed because it is pure types and host-compiles, which is
 also how the rocket-side and ground-side rules are kept from drifting apart (both ends
@@ -106,6 +107,24 @@ rules, no layout refuses a fire at the end of its countdown, the continuity test
 continuity test on its own. With a Base V3 and three hopping rockets in slots there is air for
 about three transmissions in 3 s, so of four channels tapped at once some are refused there.
 
+A relayed servo test (24, its stop 25) or simulation (config 5, start 6, stop 7) must not go out
+late either, nor lose its stop (`bs_start_relay.h`). Newer servo angles take out the ones that
+still wait for the same rocket. Both apps send them at every half degree, and each command goes
+out 8 times, so without that the fins followed a quick drag for up to 14 s and stopped short of
+the slider. A newer simulation takes out the older one, and a stop takes out what it stops. Stops
+have eight places of their own in the queue, so a full one turns none away, and no stop is ever
+too old.
+
+A servo test or a simulation is dropped (`dropLateStarts`) after 2 s in the Bluetooth ring, or
+after 3 s in a queue that cannot move: a scan, the region's airtime, or a radio that fails to
+send. Its age alone says nothing. With nothing wrong, the last repeat of a start goes out up to
+5 s after it came on one channel, 8 s with a hopping rocket, and 24 s with three of them in slots
+on a Base V3, while a scan holds the queue for only 9 s. So waiting for a gap between the rockets'
+frames does not count (`uplink_moved_ms`). After 2 minutes a start is dropped in any case. A
+simulation whose config did not go out in full does not start: it would fly the config of the one
+before. The app hears of none of this, there is only a line on the console. The times are
+simulated with the real gate rules at SF8/BW250.
+
 ## Receiving
 
 An incoming packet is one of two shapes, and telling them apart is not as simple as it
@@ -115,11 +134,11 @@ looks.
 announces itself so the tracker can show a name rather than a number. **Telemetry** is a
 fixed-size frame whose first byte is the network id.
 
-Since 2026-12-24 the beacon also says which board is sending it:
-`[0xBE][network_id][rocket_id][unit_name][0x00][0x55][unit ID, 4 bytes][NUL pad]`, at most
-32 bytes (`loraBeaconBuild` and `loraBeaconParse` in `RocketComputerTypes.h`). The unit ID
-is the last four bytes of the out computer's MAC, the same value the apps key My Devices
-by. It sits behind a NUL because every Base Station build since the tracker was added
+Since 2026-12-25 the beacon also says which board is sending it:
+`[0xBE][network_id][rocket_id][unit_name][0x00][0x55][hardware ID, 4 bytes][NUL pad]`, at most
+32 bytes (`loraBeaconBuild` and `loraBeaconParse` in `RocketComputerTypes.h`). The hardware
+ID is the last four bytes of the out computer's MAC, the same value the apps key My Devices
+by (`unit_id`). It sits behind a NUL because every Base Station build since the tracker was added
 copies the bytes after the header and reads them as a C string: an older Base Station sees
 the name it always did. An older rocket's beacon has at most two bytes after its first NUL
 (the length pad), so it is never read as carrying an ID. If the ID does not fit it is left
@@ -153,21 +172,21 @@ schedule. A remembered name never counts as a beacon for the duplicate-ID check,
 next beacon replaces it. NVS is written only when a beacon brings a name the table does
 not hold.
 
-Each slot also holds which **board** the rocket number is (`bs_board_id.h`), and the Base
+Each slot also holds which **board** is on that rocket id (`bs_board_id.h`), and the Base
 Station relays it to the app with every frame of that rocket as `"rui"`, in Tier 1 after
-`"rid"` and `"dup"`. It is one of three things. The eight hex digits of the unit ID: a
-beacon with an ID was heard on this contact, and nothing since says the board changed. An
+`"rid"` and `"dup"`. It is one of three things. The eight hex digits of the hardware ID:
+a beacon with an ID was heard on this contact, and nothing since says the board changed. An
 empty string: no beacon yet since the slot was taken (a remembered name brings no ID), or
 the rocket's frame counter started over since the last one (`loraClassifySeqGap`), which
 is a board that restarted or another switched on in its place. No key at all: the last
-beacon carried no ID (rocket firmware from before 2026-12-24). The apps find the board in
-My Devices by it and fall back to the number and the name only when the key is absent
+beacon carried no ID (board firmware from before 2026-12-25). The apps find the board in
+My Devices by it and fall back to the rocket id and the name only when the key is absent
 (docs/plans/rockets-and-devices.md, "The board the base station names"). The ID comes from
 beacons only, so a rocket first heard in flight or while it hops stays at the empty string
 until it beacons again.
 
-The duplicate-ID check compares beacons by the same identity: the unit ID when the beacon
-carries one, else the name. Two boards with one name on one rocket number are flagged
+The duplicate-ID check compares beacons by the same identity: the hardware ID when the
+beacon carries one, else the name. Two boards with one name on one rocket id are flagged
 where their names never differed, and a board that is renamed is still one board.
 
 The transmit-slot controller moves a rocket only once its rocket ID looks like one rocket
@@ -400,12 +419,13 @@ Build the full base station with:
 idf.py -B build_v3 -DTR_BS_BOARD=3 build
 ```
 
-and the Tinker-Base with `-B build_v4 -DTR_BS_BOARD=4`. Its map is netlist-verified
-but has not run on hardware; it drives the on-board E220 over SPI (the direct path
+and the Tinker-Base V1 with `-B build_v4 -DTR_BS_BOARD=4`. Its map has run on
+hardware since 2026-11-12; it drives the on-board E220 over SPI (the direct path
 below), has no I²C bus, and reads its cell on V3's divider.
 
-The Tinker-Base V2 builds with `-B build_v5 -DTR_BS_BOARD=5`, also netlist-verified
-and not yet built. Its ESP32-S3FH4R2 boots from the 4 MB in its package, so the
+The Tinker-Base V2 builds with `-B build_v5 -DTR_BS_BOARD=5`, and first ran on
+hardware on 2026-12-24 ([results](../../hardware/tinker-base/README.md#status)).
+Its ESP32-S3FH4R2 boots from the 4 MB in its package, so the
 build takes `sdkconfig.defaults.flash4mb` and `partitions_4mb.csv` (two 1 MB app
 slots, 1.94 MB spiffs). It adds an I²C bus (SDA GPIO12, SCL GPIO10) whose only
 device is an INA230 on the cell (see *Power*), and a 16 MB NOR log flash on

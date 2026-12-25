@@ -168,8 +168,10 @@ link comes more than 2 s late. iOS has no way to withdraw a write.
 
 The Out Computer also refuses a servo test (24), a ground test (15) and a simulation (5, 6)
 that waited more than 2 s for its loop, and sends the app a 0xD6
-([Out Computer](out-computer.md#ble)). The Base Station has no such limit: it relays one that
-waited there, and the rocket takes it for a new one.
+([Out Computer](out-computer.md#ble)). The Base Station drops a servo test or a simulation that
+waited more than 2 s for its loop, or more than 3 s in an uplink queue that stands still (2 minutes
+in one that moves), and sends the app nothing ([Base Station](base-station.md#one-loop-in-order)).
+Neither board refuses a stop (7, 16, 25) for its age.
 
 ## Adding to the wire
 

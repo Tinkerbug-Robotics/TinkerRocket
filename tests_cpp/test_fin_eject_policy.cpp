@@ -5,7 +5,7 @@
 // driving the fins, at the gain schedule's 3x cap under the chute, and the
 // servo rail stayed up, from the eject to LANDED -- on a nominal flight with
 // the servos already disconnected at the drogue's eject. Now roll control and
-// guidance run as before until the eject, and the eject cuts the pulse train,
+// flight stabilization run as before until the eject, and the eject cuts the pulse train,
 // then the rail, for the rest of the flight.
 //
 // Two parts:
@@ -220,7 +220,7 @@ protected:
 
             if (FinEjectPolicy::cut(fins))
             {
-                // guidance held; nothing commands the fins
+                // flight stabilization held; nothing commands the fins
             }
             else if (reboot_recovery)
             {

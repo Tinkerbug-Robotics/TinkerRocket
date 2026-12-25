@@ -3,6 +3,7 @@ import XCTest
 
 /// #1775: the app's copy of the rocket's pyro trigger check (firmware
 /// PyroConfigGate.h), the pyro editors' value parse, and the send hold-back.
+@MainActor
 final class PyroTriggerRuleTests: XCTestCase {
 
     // MARK: - The rule
@@ -40,7 +41,7 @@ final class PyroTriggerRuleTests: XCTestCase {
              (true, 1, 10, 20, 60, 15, 15, false, 10, 10), (true, 4, 1, 20, 60, 15, 15, false, 10, 10)]), 3)
         XCTAssertEqual(PyroTriggerRule.notSentText(channel: 3),
                        "Pyro settings not sent: channel 3's trigger is outside what the rocket "
-                       + "accepts, so it kept its own. Everything else was sent.")
+                       + "accepts. Change it in the rocket's settings.")
     }
 
     func testAnyRefused_ChecksOnlyEnabledChannels() {
@@ -75,6 +76,14 @@ final class PyroTriggerRuleTests: XCTestCase {
         XCTAssertFalse(PyroTriggerRule.accepts(
             mode: 1, value: Float(UnitFormatter.displayToMeters(98, system: .imperial))))
         XCTAssertEqual(PyroTriggerRule.rangeText(mode: 4, unitSystem: .metric), "Choose a trigger.")
+    }
+
+    /// A second decimal only where the delay has one.
+    func testDelayText() {
+        for (value, text) in [(0, "0.0"), (0.1, "0.1"), (0.25, "0.25"), (0.5, "0.5"), (1, "1.0"), (1.75, "1.75"),
+                              (10, "10.0"), (12.05, "12.05"), (120, "120.0")] as [(Float, String)] {
+            XCTAssertEqual(PyroTriggerRule.delayText(value), text)
+        }
     }
 
     // MARK: - The editors' parse
@@ -148,62 +157,37 @@ final class PyroTriggerRuleTests: XCTestCase {
         XCTAssertEqual(rocket.rocketConfig?.pyro2TriggerValue, 200)
     }
 
-    // MARK: - The whole-profile push
+    // MARK: - The sync
 
-    private func settleMainQueue(_ turns: Int = 5) {
-        for _ in 0..<turns {
-            let exp = expectation(description: "main-queue turn")
-            DispatchQueue.main.async { exp.fulfill() }
-            wait(for: [exp], timeout: 1)
-        }
-    }
-
-    /// The pattern match keeps SyncState's main-actor Equatable out of this
-    /// nonisolated test (as AntennaOffsetSettingTests' adoptedGroups does).
-    private func failedText(_ syncer: ActiveRocketSyncer) -> String? {
-        if case .failed(let text) = syncer.syncState { return text }
-        return nil
-    }
-
-    /// A profile holding a trigger the rocket refuses (a channel left mid-edit,
-    /// or one adopted from a record saved before the check): the push sends
-    /// everything but the pyro config and says so, rather than "Profile matches
-    /// this rocket".
-    func testPushProfile_HoldsBackARefusedPyroConfigAndSaysSo() {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let defaults = UserDefaults(suiteName: "pyro-trigger-tests-\(UUID().uuidString)")!
-        let syncer = ActiveRocketSyncer()
-        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        let mine = store.add(name: "Atlas")
-        store.update(mine.id) {
-            $0.lastUsedUnitID = "boardA"
+    /// A rocket holding a trigger the board refuses (a channel left mid-edit,
+    /// or one from settings saved before the check): everything but the pyro
+    /// config is sent and the app says so, rather than "This board has the
+    /// rocket's settings". Send All holds it back, too. The board stays owed
+    /// it: once corrected it goes by itself, and the board has the rocket's
+    /// settings when its flight computer reports it.
+    func testSendAll_HoldsBackARefusedPyroConfigAndSaysSo() {
+        let rig = BoardRig(unitID: "boardA")
+        rig.rocket("Atlas", own: [.camera]) {
             $0.pyro2Enabled = true; $0.pyro2TriggerMode = 1; $0.pyro2TriggerValue = 0
         }
-        store.setActive(mine.id)
-        let rocket = BLEDevice(peripheral: nil, name: "TR-R-Test")
-        rocket.isConnected = true
-        syncer.attach(device: rocket, store: store)
-        feed(rocket, #"{"type":"config_identity","uid":"boardA","un":"Atlas","nid":5,"rid":1,"dt":"R","fw":"test"}"#)
-        settleMainQueue()
-        // The connect adopted the rocket's (empty) pyro report; put the edit back.
-        store.update(mine.id) { $0.pyro2Enabled = true; $0.pyro2TriggerMode = 1; $0.pyro2TriggerValue = 0 }
+        rig.connectAndReport()
+        XCTAssertEqual(rig.sent, [.camera], "everything else still goes")
+        XCTAssertEqual(rig.syncer.syncState, .failed(PyroTriggerRule.notSentText(channel: 2)))
+        rig.takeWrites()
+        XCTAssertEqual(rig.owed, [.pyro])
 
-        var sent: [UInt8] = []
-        rocket.commandTap = { cmd, _ in sent.append(cmd) }
-        syncer.pushProfileToRocket()
+        rig.syncer.sendAllSettings()
         settleMainQueue()
-        XCTAssertFalse(sent.contains(34), "no pyro config the rocket would refuse")
-        XCTAssertFalse(sent.isEmpty, "everything else still goes")
-        XCTAssertEqual(failedText(syncer), PyroTriggerRule.notSentText(channel: 2))
+        XCTAssertEqual(rig.payloads(of: 34), [], "no pyro config the rocket would refuse")
+        XCTAssertEqual(rig.sent.count, 1 + ConfigGroup.allCases.count - 1)
+        XCTAssertEqual(rig.syncer.syncState, .failed(PyroTriggerRule.notSentText(channel: 2)))
 
-        store.update(mine.id) { $0.pyro2TriggerValue = 150 }
-        sent = []
-        syncer.pushProfileToRocket()
-        let badge = expectation(description: "the synced badge's 0.8 s hold")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { badge.fulfill() }
-        wait(for: [badge], timeout: 5)
-        XCTAssertTrue(sent.contains(34))
-        if case .synced = syncer.syncState {} else { XCTFail("not synced: \(syncer.syncState)") }
+        rig.edit { $0.pyro2TriggerValue = 150 }
+        XCTAssertEqual(rig.payloads(of: 34).count, 1)
+        rig.takeWrites()
+        XCTAssertEqual(rig.syncer.syncState, .confirmingPyro)
+        rig.report("config_pyro", ["p2e": true, "p2m": 1, "p2v": 150.0])
+        XCTAssertEqual(rig.syncer.syncState, .synced)
+        XCTAssertEqual(rig.owed, [])
     }
 }

@@ -686,8 +686,13 @@ fun rememberRocketMapPins(
     session: DeviceSession?,
 ): List<RocketMapPin> {
     val devices by fleet.devices.collectAsState()
-    val roster by remember(devices) { com.tinkerbug.tinkerrocket.session.FleetDashboard.rosterFlow(devices.values) }
-        .collectAsState(initial = com.tinkerbug.tinkerrocket.session.RocketRoster.build(devices.values))
+    val roster by remember(devices) {
+        com.tinkerbug.tinkerrocket.session.FleetDashboard.rosterFlow(devices.values, fleet.knownDevices)
+    }.collectAsState(
+        initial = remember(devices) {
+            com.tinkerbug.tinkerrocket.session.RocketRoster.build(devices.values, fleet.knownDevices.devices.value)
+        },
+    )
     val foregroundId by fleet.foregroundBSID.collectAsState()
     val hidden by fleet.hiddenRocketKeys.collectAsState()
     val fixes by fleet.lastValidRocketFixes.collectAsState()

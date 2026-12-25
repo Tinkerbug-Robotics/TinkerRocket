@@ -11,7 +11,7 @@
 #include <vector>
 #include "RocketComputerTypes.h"
 #include "LoraHopSchedule.h"
-#include "GuidancePointGate.h"
+#include "FlightStabilizationPointGate.h"
 #include "RollProfileGate.h"
 
 // Verify packed struct sizes match the SIZE_OF_* constants.
@@ -509,7 +509,7 @@ TEST(RocketComputerTypes, GnssAbsent_BitPosition) {
 TEST(RocketComputerTypes, NSF_FlagBits_NoOverlap) {
     // bits 0-6 used; bit 7 reserved post per-fire-arming refactor.
     uint8_t all = NSF_ALT_LANDED | NSF_ALT_APOGEE | NSF_VEL_APOGEE |
-                  NSF_LAUNCH | NSF_BURNOUT | NSF_GUIDANCE |
+                  NSF_LAUNCH | NSF_BURNOUT | NSF_FLIGHT_STABILIZATION |
                   NSF_PYRO_ARMED;
     EXPECT_EQ(all, 0x7F);
     EXPECT_EQ(__builtin_popcount(NSF_PYRO_ARMED), 1);
@@ -518,12 +518,12 @@ TEST(RocketComputerTypes, NSF_FlagBits_NoOverlap) {
 
 TEST(RocketComputerTypes, NSF2_ApogeeFlagBits_NoOverlap) {
     // apogee_flags byte: 3 apogee detector bits + 2 relocated signals
-    // (reboot_recovery, guidance_enabled) that used to live in pyro_status,
+    // (reboot_recovery, flight_stabilization_enabled) that used to live in pyro_status,
     // plus the orientation-mismatch flag (bit 5), the #474 FC IMU-drop
     // witness (bit 6), and the deployment latch (bit 7).  The byte is now
     // FULL — a new signal needs a new field, not a bit.
     uint8_t all = NSF2_GPS_APOGEE | NSF2_PITCH_APOGEE | NSF2_MASTER_APOGEE |
-                  NSF2_REBOOT_RECOVERY | NSF2_GUIDANCE_ENABLED |
+                  NSF2_REBOOT_RECOVERY | NSF2_FLIGHT_STABILIZATION_ENABLED |
                   NSF2_ORIENT_THRUST_MISMATCH | NSF2_FC_IMU_DROP |
                   NSF2_DEPLOYED;
     EXPECT_EQ(all, 0xFF);  // bits 0-7 used, none overlapping
@@ -531,7 +531,7 @@ TEST(RocketComputerTypes, NSF2_ApogeeFlagBits_NoOverlap) {
     EXPECT_EQ(__builtin_popcount(NSF2_PITCH_APOGEE),          1);
     EXPECT_EQ(__builtin_popcount(NSF2_MASTER_APOGEE),         1);
     EXPECT_EQ(__builtin_popcount(NSF2_REBOOT_RECOVERY),       1);
-    EXPECT_EQ(__builtin_popcount(NSF2_GUIDANCE_ENABLED),      1);
+    EXPECT_EQ(__builtin_popcount(NSF2_FLIGHT_STABILIZATION_ENABLED),      1);
     EXPECT_EQ(__builtin_popcount(NSF2_ORIENT_THRUST_MISMATCH), 1);
     EXPECT_EQ(__builtin_popcount(NSF2_FC_IMU_DROP),           1);
     EXPECT_EQ(__builtin_popcount(NSF2_DEPLOYED),              1);
@@ -567,58 +567,58 @@ TEST(RocketComputerTypes, PyroConfigData_FourChannelLayout) {
     EXPECT_EQ(offsetof(PyroConfigData, ch4_trigger_value), 20u);
 }
 
-TEST(RocketComputerTypes, GuidanceConfigData_Layout) {
+TEST(RocketComputerTypes, FlightStabilizationConfigData_Layout) {
     // v1 prefix: 8 floats (32) + u16 coast_delay (2) + 2 u8 (2) = 36.
-    // #534 appended: 2 floats (8) + u8 guidance_law (1) = 45.
+    // #534 appended: 2 floats (8) + u8 flight_stabilization_law (1) = 45.
     // The append deliberately breaks the "floats first" ordering so that the
     // offsets 0..35 below stay FROZEN — that is what lets a 36-byte-era peer
     // parse a 45-byte frame's prefix instead of misparsing it.  Do not
     // "tidy" this by moving kp/kd up with the other floats.
-    EXPECT_EQ(sizeof(GuidanceConfigData), 45u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, nav_gain),         0u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, max_accel_mps2),   4u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, accel_to_fin_deg), 8u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, max_fin_deg),      12u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, min_speed_mps),    16u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, target_e_m),       20u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, target_n_m),       24u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, target_alt_m),     28u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, coast_delay_ms),   32u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, enable),           34u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, target_mode),      35u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, kp_pos_per_s2),    36u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, kd_vel_per_s),     40u);
-    EXPECT_EQ(offsetof(GuidanceConfigData, guidance_law),     44u);
+    EXPECT_EQ(sizeof(FlightStabilizationConfigData), 45u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, nav_gain),         0u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, max_accel_mps2),   4u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, accel_to_fin_deg), 8u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, max_fin_deg),      12u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, min_speed_mps),    16u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, target_e_m),       20u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, target_n_m),       24u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, target_alt_m),     28u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, coast_delay_ms),   32u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, enable),           34u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, target_mode),      35u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, kp_pos_per_s2),    36u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, kd_vel_per_s),     40u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigData, flight_stabilization_law),     44u);
     // The 45-byte frame must still fit the OC->FC combined-read window:
     // framed = 4 (sync/hdr) + 1 (type) + 1 (len) + 45 + 2 (crc) = 53, staged
     // after a 10-byte status response inside FC_COMBINED_READ_SIZE (96).
-    EXPECT_LE(10u + 4u + 1u + 1u + sizeof(GuidanceConfigData) + 2u, 96u);
+    EXPECT_LE(10u + 4u + 1u + 1u + sizeof(FlightStabilizationConfigData) + 2u, 96u);
 }
 
-TEST(RocketComputerTypes, GuidanceConfigFrame_Layout) {
-    // cmd 65 v3: the 45-byte GuidanceConfigData, then the tilt limits
+TEST(RocketComputerTypes, FlightStabilizationConfigFrame_Layout) {
+    // cmd 65 v3: the 45-byte FlightStabilizationConfigData, then the tilt limits
     // appended at 45 — unaligned, and that is the point: the v2 frame stays
     // a byte-exact prefix.
-    EXPECT_EQ(sizeof(GuidanceTiltLimitData), 8u);
-    EXPECT_EQ(offsetof(GuidanceTiltLimitData, tilt_limit_boost_deg), 0u);
-    EXPECT_EQ(offsetof(GuidanceTiltLimitData, tilt_limit_coast_deg), 4u);
-    EXPECT_EQ(sizeof(GuidanceConfigFrame), 53u);
-    EXPECT_EQ(offsetof(GuidanceConfigFrame, config), 0u);
-    EXPECT_EQ(offsetof(GuidanceConfigFrame, tilt),   45u);
+    EXPECT_EQ(sizeof(FlightStabilizationTiltLimitData), 8u);
+    EXPECT_EQ(offsetof(FlightStabilizationTiltLimitData, tilt_limit_boost_deg), 0u);
+    EXPECT_EQ(offsetof(FlightStabilizationTiltLimitData, tilt_limit_coast_deg), 4u);
+    EXPECT_EQ(sizeof(FlightStabilizationConfigFrame), 53u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigFrame, config), 0u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigFrame, tilt),   45u);
     // Still fits the OC->FC combined-read window: 10 + 4 + 1 + 1 + 53 + 2 = 71.
-    EXPECT_LE(10u + 4u + 1u + 1u + sizeof(GuidanceConfigFrame) + 2u, 96u);
+    EXPECT_LE(10u + 4u + 1u + 1u + sizeof(FlightStabilizationConfigFrame) + 2u, 96u);
 
     // A 45-byte frame from an older app, as the OC relays it: copied into a
     // zeroed frame, the config intact and both limits 0 ("keep yours").
-    GuidanceConfigData g{};
-    g.nav_gain = 4.0f; g.kd_vel_per_s = 1.5f; g.guidance_law = GUIDE_LAW_STATION_KEEP;
-    uint8_t frame[sizeof(GuidanceConfigFrame)] = {};
+    FlightStabilizationConfigData g{};
+    g.nav_gain = 4.0f; g.kd_vel_per_s = 1.5f; g.flight_stabilization_law = GUIDE_LAW_STATION_KEEP;
+    uint8_t frame[sizeof(FlightStabilizationConfigFrame)] = {};
     memcpy(frame, &g, sizeof(g));
-    GuidanceConfigFrame f;
+    FlightStabilizationConfigFrame f;
     memcpy(&f, frame, sizeof(f));
     EXPECT_FLOAT_EQ(f.config.nav_gain, 4.0f);
     EXPECT_FLOAT_EQ(f.config.kd_vel_per_s, 1.5f);
-    EXPECT_EQ((unsigned)f.config.guidance_law, (unsigned)GUIDE_LAW_STATION_KEEP);
+    EXPECT_EQ((unsigned)f.config.flight_stabilization_law, (unsigned)GUIDE_LAW_STATION_KEEP);
     EXPECT_EQ(f.tilt.tilt_limit_boost_deg, 0.0f);
     EXPECT_EQ(f.tilt.tilt_limit_coast_deg, 0.0f);
 }
@@ -665,8 +665,8 @@ TEST(RocketComputerTypes, PyroConfigFrame_Layout) {
     EXPECT_EQ(PYRO_TRIGGER_TIME_AFTER_BURNOUT, 3u);
 }
 
-TEST(RocketComputerTypes, GuidanceLawCodes_MatchGuidanceLibrary) {
-    // Wire codes mirror TR_GuidancePN::Mode by value.  The library is not
+TEST(RocketComputerTypes, FlightStabilizationLawCodes_MatchFlightStabilizationLibrary) {
+    // Wire codes mirror TR_FlightStabilization::Mode by value.  The library is not
     // linked into the host test build, so this pins the wire side only; the
     // FC pins the pair with a static_assert at each configure site.
     EXPECT_EQ(GUIDE_LAW_PN,           0u);
@@ -674,18 +674,62 @@ TEST(RocketComputerTypes, GuidanceLawCodes_MatchGuidanceLibrary) {
     EXPECT_EQ(GUIDE_LAW_MAX,          GUIDE_LAW_STATION_KEEP);
 }
 
-TEST(RocketComputerTypes, GuidanceTelemData_Layout) {
-    // Logged as GUIDANCE_TELEM_MSG (0xCA): u32 + 7 i16 + u8 = 19, packed.
-    EXPECT_EQ(sizeof(GuidanceTelemData), 19u);
-    EXPECT_EQ(offsetof(GuidanceTelemData, time_us),            0u);
-    EXPECT_EQ(offsetof(GuidanceTelemData, accel_cmd_n_cmps2),  4u);
-    EXPECT_EQ(offsetof(GuidanceTelemData, accel_cmd_e_cmps2),  6u);
-    EXPECT_EQ(offsetof(GuidanceTelemData, lateral_offset_cm),  8u);
-    EXPECT_EQ(offsetof(GuidanceTelemData, los_angle_cdeg),     10u);
-    EXPECT_EQ(offsetof(GuidanceTelemData, closing_vel_cmps),   12u);
-    EXPECT_EQ(offsetof(GuidanceTelemData, pitch_fin_cmd_cdeg), 14u);
-    EXPECT_EQ(offsetof(GuidanceTelemData, yaw_fin_cmd_cdeg),   16u);
-    EXPECT_EQ(offsetof(GuidanceTelemData, guid_flags),         18u);
+TEST(RocketComputerTypes, FlightStabilizationTelemData_Layout) {
+    // Logged as FLIGHT_STABILIZATION_TELEM_MSG (0xCA): u32 + 7 i16 + u8 = 19, packed.
+    EXPECT_EQ(sizeof(FlightStabilizationTelemData), 19u);
+    EXPECT_EQ(offsetof(FlightStabilizationTelemData, time_us),            0u);
+    EXPECT_EQ(offsetof(FlightStabilizationTelemData, accel_cmd_n_cmps2),  4u);
+    EXPECT_EQ(offsetof(FlightStabilizationTelemData, accel_cmd_e_cmps2),  6u);
+    EXPECT_EQ(offsetof(FlightStabilizationTelemData, lateral_offset_cm),  8u);
+    EXPECT_EQ(offsetof(FlightStabilizationTelemData, los_angle_cdeg),     10u);
+    EXPECT_EQ(offsetof(FlightStabilizationTelemData, closing_vel_cmps),   12u);
+    EXPECT_EQ(offsetof(FlightStabilizationTelemData, pitch_fin_cmd_cdeg), 14u);
+    EXPECT_EQ(offsetof(FlightStabilizationTelemData, yaw_fin_cmd_cdeg),   16u);
+    EXPECT_EQ(offsetof(FlightStabilizationTelemData, guid_flags),         18u);
+}
+
+TEST(RocketComputerTypes, FinStatusData_Layout) {
+    // Logged as FIN_STATUS_MSG (0x76): u32 + 4 i16 commands + 4 u16 pulses +
+    // u8 flags + u8 version = 22, packed.
+    EXPECT_EQ(sizeof(FinStatusData), 22u);
+    EXPECT_EQ(offsetof(FinStatusData, time_us),        0u);
+    EXPECT_EQ(offsetof(FinStatusData, fin_cmd_cdeg),   4u);
+    EXPECT_EQ(offsetof(FinStatusData, fin_pulse_us),   12u);
+    EXPECT_EQ(offsetof(FinStatusData, flags),          20u);
+    EXPECT_EQ(offsetof(FinStatusData, version),        21u);
+    EXPECT_EQ(FIN_STATUS_VERSION, 1u);
+    EXPECT_EQ(FIN_STATUS_FLAG_FLIGHT_STABILIZATION_ACTIVE, 1u);
+    EXPECT_EQ(FIN_STATUS_FLAG_SERVO_ENABLED,   2u);
+    EXPECT_EQ(FIN_STATUS_FLAG_OUTPUTS_LOCKED,  4u);
+    EXPECT_EQ(FIN_STATUS_FLAG_PHYSICAL_SAT,    8u);
+    EXPECT_EQ(FIN_STATUS_MIXER_SAT_SHIFT,      4u);
+}
+
+TEST(RocketComputerTypes, FlightStabilizationIdData_Layout) {
+    // FLIGHT_STABILIZATION_ID_MSG (0x77): u32 + u16 + 8 i16 + 4 i16 + 4 u16 + u16 +
+    // 2 i16 + u8 + u16 + u8 = 44, packed.
+    EXPECT_EQ(sizeof(FlightStabilizationIdData), 44u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, time_us),        0u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, qbar_pa),        4u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, v_total_cmps),   6u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, alpha_cdeg),     8u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, beta_cdeg),      10u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, p_ddps),         12u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, q_ddps),         14u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, r_ddps),         16u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, fin_cmd_cdeg),   18u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, fin_pulse_us),   26u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, accel_to_fin_x1000), 34u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, target_e_cm),    36u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, target_n_cm),    38u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, law),            40u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, flags),          41u);
+    EXPECT_EQ(offsetof(FlightStabilizationIdData, version),        43u);
+    EXPECT_EQ(FLIGHT_STABILIZATION_ID_VERSION, 1u);
+    EXPECT_EQ(FLIGHT_STABILIZATION_ID_FLAG_ACTIVE, 1u);
+    EXPECT_EQ(FLIGHT_STABILIZATION_ID_FLAG_ROLL_ONLY, 4u);
+    EXPECT_EQ(FLIGHT_STABILIZATION_ID_FLAG_PHYS_SAT, 512u);
+    EXPECT_EQ(FLIGHT_STABILIZATION_ID_FLAG_EKF_INVALID, 2048u);
 }
 
 TEST(RocketComputerTypes, FinConfigData_Layout) {
@@ -1397,7 +1441,7 @@ TEST(LoraMinValidSnrDb, AcceptsGenuineBorderlinePackets) {
 // field after it — and the app would then display the result as VERIFIED,
 // which is worse than the "cannot verify" state this frame exists to remove.
 TEST(RocketComputerTypes, ConfigReportData_Layout) {
-    // v6: v5's 209 bytes (v4's 201 + the 8-byte guidance tilt limits) + the
+    // v6: v5's 209 bytes (v4's 201 + the 8-byte flight stabilization tilt limits) + the
     // 4-byte ascent tilt lockouts = 213, + #1708's 1-byte roll-control flags
     // = 214, still version 6 (told apart by length).
     EXPECT_EQ(ConfigReportData::VERSION, 6u);
@@ -1416,7 +1460,7 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     // the internals, these pin where each one starts.
     EXPECT_EQ(offsetof(ConfigReportData, servo),              8u);
     EXPECT_EQ(offsetof(ConfigReportData, fin),               30u);
-    EXPECT_EQ(offsetof(ConfigReportData, guidance),          48u);
+    EXPECT_EQ(offsetof(ConfigReportData, flight_stabilization),          48u);
     EXPECT_EQ(offsetof(ConfigReportData, roll),              93u);
     // #1231: appended AFTER roll, so a v1 report is a byte-exact prefix of
     // v2 — the OC copies a v1 frame by exactly this many bytes and serves
@@ -1437,14 +1481,14 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     EXPECT_EQ(offsetof(ConfigReportData, camera_type) + sizeof(uint8_t),
               offsetof(ConfigReportData, antenna));
     EXPECT_EQ(offsetof(ConfigReportData, antenna) + sizeof(AntennaOffsetConfigData),
-              offsetof(ConfigReportData, guidance_tilt));
+              offsetof(ConfigReportData, flight_stabilization_tilt));
     // v5: appended AFTER antenna, so a v4 report is a byte-exact prefix of
     // v5 — the OC copies a v4 frame by exactly this many bytes and serves no
     // config_tilt for it.
-    EXPECT_EQ(offsetof(ConfigReportData, guidance_tilt),    201u);
-    EXPECT_EQ(offsetof(ConfigReportData, guidance_tilt) + sizeof(GuidanceTiltLimitData),
+    EXPECT_EQ(offsetof(ConfigReportData, flight_stabilization_tilt),    201u);
+    EXPECT_EQ(offsetof(ConfigReportData, flight_stabilization_tilt) + sizeof(FlightStabilizationTiltLimitData),
               offsetof(ConfigReportData, pyro_ascent));
-    // v6: appended AFTER guidance_tilt, so a v5 report is a byte-exact prefix
+    // v6: appended AFTER flight_stabilization_tilt, so a v5 report is a byte-exact prefix
     // of v6 — the OC copies a v5 frame by exactly this many bytes and serves
     // no tilt lockouts for it (such an FC refuses the ascent modes).
     EXPECT_EQ(offsetof(ConfigReportData, pyro_ascent),      209u);
@@ -1463,11 +1507,11 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     // tripping the total-size check above.
     EXPECT_EQ(sizeof(ServoConfigData),    22u);
     EXPECT_EQ(sizeof(FinConfigData),      18u);
-    EXPECT_EQ(sizeof(GuidanceConfigData), 45u);
+    EXPECT_EQ(sizeof(FlightStabilizationConfigData), 45u);
     EXPECT_EQ(sizeof(RollProfileData),    76u);
     EXPECT_EQ(sizeof(PyroConfigData),     24u);
     EXPECT_EQ(sizeof(AntennaOffsetConfigData), 7u);
-    EXPECT_EQ(sizeof(GuidanceTiltLimitData), 8u);
+    EXPECT_EQ(sizeof(FlightStabilizationTiltLimitData), 8u);
     EXPECT_EQ(sizeof(PyroAscentConfigData), 4u);
 
     // Flag bits are wire ABI: the OC reads F_ORIENT_FROM_NVS to decide
@@ -1505,8 +1549,8 @@ TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     r.antenna.x_mm  = -12;
     r.antenna.y_mm  = 34;
     r.antenna.z_mm  = 2000;
-    r.guidance_tilt.tilt_limit_boost_deg = 25.0f;
-    r.guidance_tilt.tilt_limit_coast_deg = 32.5f;
+    r.flight_stabilization_tilt.tilt_limit_boost_deg = 25.0f;
+    r.flight_stabilization_tilt.tilt_limit_coast_deg = 32.5f;
     r.pyro_ascent.max_tilt_deg[2] = 25;
     r.pyro_ascent.max_tilt_deg[3] = 15;
     r.roll_ctrl = (uint8_t)(1U << ConfigReportData::RC_GAIN_SCHED);   // roll control off, gain schedule on
@@ -1529,20 +1573,20 @@ TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     EXPECT_EQ(v6only.pyro_ascent.max_tilt_deg[3], 15u);
     EXPECT_EQ((unsigned)v6only.roll_ctrl, 0u);
 
-    // a v5 sender's frame, copied by v5's length: the guidance tilt limits
+    // a v5 sender's frame, copied by v5's length: the flight stabilization tilt limits
     // arrive, the ascent tilt lockouts stay the zeros the OC never serves
     ConfigReportData v5 = {};
     memcpy(&v5, wire, offsetof(ConfigReportData, pyro_ascent));
-    EXPECT_FLOAT_EQ(v5.guidance_tilt.tilt_limit_boost_deg, 25.0f);
-    EXPECT_FLOAT_EQ(v5.guidance_tilt.tilt_limit_coast_deg, 32.5f);
+    EXPECT_FLOAT_EQ(v5.flight_stabilization_tilt.tilt_limit_boost_deg, 25.0f);
+    EXPECT_FLOAT_EQ(v5.flight_stabilization_tilt.tilt_limit_coast_deg, 32.5f);
     for (int i = 0; i < 4; ++i) EXPECT_EQ(v5.pyro_ascent.max_tilt_deg[i], 0u) << i;
 
     // a v4 sender's frame, copied by v4's length: the antenna arrives, the
     // tilt limits stay the zeros the OC never serves
     ConfigReportData v4 = {};
-    memcpy(&v4, wire, offsetof(ConfigReportData, guidance_tilt));
-    EXPECT_EQ(v4.guidance_tilt.tilt_limit_boost_deg, 0.0f);
-    EXPECT_EQ(v4.guidance_tilt.tilt_limit_coast_deg, 0.0f);
+    memcpy(&v4, wire, offsetof(ConfigReportData, flight_stabilization_tilt));
+    EXPECT_EQ(v4.flight_stabilization_tilt.tilt_limit_boost_deg, 0.0f);
+    EXPECT_EQ(v4.flight_stabilization_tilt.tilt_limit_coast_deg, 0.0f);
     EXPECT_EQ((unsigned)v4.antenna.known, 1u);
     EXPECT_EQ((int)v4.antenna.x_mm, -12);
     EXPECT_EQ((int)v4.antenna.y_mm, 34);
@@ -1565,7 +1609,7 @@ TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
 // here so a struct edit can't silently desync the cross-language decode.
 TEST(RocketComputerTypes, FlightSettingsData_Layout) {
     // v2: +12 b2r orientation; v3: +8 fin cal; v5: +2 imu rate;
-    // v6: +9 flown guidance target (#435).
+    // v6: +9 flown flight stabilization target (#435).
     EXPECT_EQ(sizeof(FlightSettingsData), 223u);
     // 219 <= MAX_PAYLOAD (224, FlightSnapshotData-bound) — the v6 tail was
     // deliberately E/N+src, not lat/lon+E/N, to stay under this ceiling
@@ -1624,7 +1668,7 @@ TEST(RocketComputerTypes, FlightSettingsData_Layout) {
     EXPECT_EQ(offsetof(FlightSettingsData, fin_max_deg),       204u);
     EXPECT_EQ(offsetof(FlightSettingsData, ism6_update_rate_hz), 208u);
 
-    // v6 flown-guidance-target tail (#435) — appended after
+    // v6 flown-flight-stabilization-target tail (#435) — appended after
     // ism6_update_rate_hz (208 + 2 = 210) so v1-v5 parsers decode their
     // prefix unchanged.
     EXPECT_EQ(offsetof(FlightSettingsData, guid_tgt_e_m),      210u);
@@ -1699,11 +1743,11 @@ TEST(RocketComputerTypes, FlightSnapshotData_Layout) {
 TEST(RocketComputerTypes, FlightSettings_FlagBits_NoOverlap) {
     uint8_t all = (uint8_t)((1u << FlightSettingsData::F_USE_ANGLE_CONTROL) |
                             (1u << FlightSettingsData::F_GAIN_SCHEDULE) |
-                            (1u << FlightSettingsData::F_GUIDANCE) |
+                            (1u << FlightSettingsData::F_FLIGHT_STABILIZATION) |
                             (1u << FlightSettingsData::F_SERVO_ENABLED) |
                             (1u << FlightSettingsData::F_FW_DIRTY) |
                             (1u << 5) |   // retired F_SOUNDS, still reserved
-                            (1u << FlightSettingsData::F_GUIDANCE_STATION_KEEP) |
+                            (1u << FlightSettingsData::F_FLIGHT_STABILIZATION_STATION_KEEP) |
                             (1u << FlightSettingsData::F_IMU_RATE_DYNAMIC));
     EXPECT_EQ(all, 0xFFu);  // bits 0-7, no overlap — the flags byte is now FULL
 }
@@ -1788,16 +1832,16 @@ TEST(RocketComputerTypes, ImuRate_BoardLimitGatesTheEightKSettings) {
 }
 
 // ============================================================================
-// #435: Drift-Cast guidance point (BLE cmd 28)
+// #435: Drift-Cast flight stabilization point (BLE cmd 28)
 // ============================================================================
-// The 20-byte GuidancePointData must be byte-for-byte the payload the iOS app
-// builds in BLEDevice.sendGuidancePoint ({lat f64, lon f64, alt f32} LE) —
+// The 20-byte FlightStabilizationPointData must be byte-for-byte the payload the iOS app
+// builds in BLEDevice.sendFlightStabilizationPoint ({lat f64, lon f64, alt f32} LE) —
 // there is no version field, so the layout IS the contract.
-TEST(RocketComputerTypes, GuidancePointData_Layout) {
-    EXPECT_EQ(sizeof(GuidancePointData), 20u);
-    EXPECT_EQ(offsetof(GuidancePointData, lat_deg), 0u);
-    EXPECT_EQ(offsetof(GuidancePointData, lon_deg), 8u);
-    EXPECT_EQ(offsetof(GuidancePointData, alt_m),   16u);
+TEST(RocketComputerTypes, FlightStabilizationPointData_Layout) {
+    EXPECT_EQ(sizeof(FlightStabilizationPointData), 20u);
+    EXPECT_EQ(offsetof(FlightStabilizationPointData, lat_deg), 0u);
+    EXPECT_EQ(offsetof(FlightStabilizationPointData, lon_deg), 8u);
+    EXPECT_EQ(offsetof(FlightStabilizationPointData, alt_m),   16u);
 }
 
 // OutStatusQueryData current tail: the authoritative sizeof/offsetof
@@ -1898,34 +1942,34 @@ TEST(RocketComputerTypes, MagTypeScales) {
                   "usable in constant expressions (the collector static_asserts on it)");
 }
 
-// The FC's cmd-28 acceptance gate (GuidancePointGate.h) as a pure function —
+// The FC's cmd-28 acceptance gate (FlightStabilizationPointGate.h) as a pure function —
 // each reject path, the gate ORDER, and the radius boundary are pinned here
 // (MramDirtyPolicy precedent: policy-as-pure-function, host-tested).
 namespace {
-constexpr float kMaxR = 100.0f;  // config::GUIDANCE_MAX_AIM_RADIUS_M
+constexpr float kMaxR = 100.0f;  // config::FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M
 
 // All-pass baseline; individual tests break one input at a time.
 uint8_t gateWith(bool ready_or_prelaunch = true, bool lockout = false,
                  uint8_t law = GUIDE_LAW_STATION_KEEP, bool have_ref = true,
                  double lat = 38.0, double lon = -122.0, float alt = 250.0f,
                  float r = 15.0f, float max_r = kMaxR) {
-    return guidancePointRc(ready_or_prelaunch, lockout, law, have_ref,
+    return flightStabilizationPointRc(ready_or_prelaunch, lockout, law, have_ref,
                            lat, lon, alt, r, max_r);
 }
 }  // namespace
 
-TEST(GuidancePointGate, AcceptsBaseline) {
+TEST(FlightStabilizationPointGate, AcceptsBaseline) {
     EXPECT_EQ(gateWith(), GUID_RC_ACCEPTED);
 }
 
-TEST(GuidancePointGate, RejectsWrongStateAndLockout) {
+TEST(FlightStabilizationPointGate, RejectsWrongStateAndLockout) {
     EXPECT_EQ(gateWith(/*ready_or_prelaunch=*/false), GUID_RC_REJ_STATE);
     EXPECT_EQ(gateWith(true, /*lockout=*/true),       GUID_RC_REJ_STATE);
     // Both wrong: still STATE (single code for the whole class).
     EXPECT_EQ(gateWith(false, true),                  GUID_RC_REJ_STATE);
 }
 
-TEST(GuidancePointGate, RejectsBadValues) {
+TEST(FlightStabilizationPointGate, RejectsBadValues) {
     EXPECT_EQ(gateWith(true, false, GUIDE_LAW_STATION_KEEP, true,
                        NAN, -122.0),                     GUID_RC_REJ_BADVAL);
     EXPECT_EQ(gateWith(true, false, GUIDE_LAW_STATION_KEEP, true,
@@ -1954,17 +1998,17 @@ TEST(GuidancePointGate, RejectsBadValues) {
                        -90.0, -180.0),                   GUID_RC_ACCEPTED);
 }
 
-TEST(GuidancePointGate, RejectsPnLaw) {
+TEST(FlightStabilizationPointGate, RejectsPnLaw) {
     // Accepting a point PN silently ignores would recreate the #376 lie.
     EXPECT_EQ(gateWith(true, false, GUIDE_LAW_PN), GUID_RC_REJ_LAW);
 }
 
-TEST(GuidancePointGate, RejectsNoReference) {
+TEST(FlightStabilizationPointGate, RejectsNoReference) {
     EXPECT_EQ(gateWith(true, false, GUIDE_LAW_STATION_KEEP,
                        /*have_ref=*/false),        GUID_RC_REJ_NOREF);
 }
 
-TEST(GuidancePointGate, RadiusBoundary_RejectNeverClamp) {
+TEST(FlightStabilizationPointGate, RadiusBoundary_RejectNeverClamp) {
     // <= max accepts: the 100.0 m boundary point is valid.
     EXPECT_EQ(gateWith(true, false, GUIDE_LAW_STATION_KEEP, true,
                        38.0, -122.0, 250.0f, 100.0f),  GUID_RC_ACCEPTED);
@@ -1977,7 +2021,7 @@ TEST(GuidancePointGate, RadiusBoundary_RejectNeverClamp) {
                        38.0, -122.0, 250.0f, INFINITY), GUID_RC_REJ_RADIUS);
 }
 
-TEST(GuidancePointGate, GateOrder_StateBeatsBadvalBeatsLawBeatsNorefBeatsRadius) {
+TEST(FlightStabilizationPointGate, GateOrder_StateBeatsBadvalBeatsLawBeatsNorefBeatsRadius) {
     // Everything wrong at once: STATE wins.
     EXPECT_EQ(gateWith(false, true, GUIDE_LAW_PN, false,
                        NAN, 999.0, NAN, 1e9f),            GUID_RC_REJ_STATE);
@@ -1996,7 +2040,7 @@ TEST(GuidancePointGate, GateOrder_StateBeatsBadvalBeatsLawBeatsNorefBeatsRadius)
 }
 
 // ============================================================================
-// guidanceLlaToEnu (GuidancePointGate.h) — the ONLY conversion on the cmd-28
+// flightStabilizationLlaToEnu (FlightStabilizationPointGate.h) — the ONLY conversion on the cmd-28
 // flight path (receipt + launch re-convert).  An E/N transpose is exactly
 // radius-invariant (r is symmetric in e/n) so no runtime gate can see it, and
 // a degrees-as-radians slip only fails at runtime via the 100 m gate — both
@@ -2015,103 +2059,103 @@ constexpr double kArcPerLatTick = 11.131949;   // m per 1e-4 deg, ref_alt = 0
 constexpr double kArcPerLonTick = 8.772097;    // m per 1e-4 deg at 38N
 }  // namespace
 
-TEST(GuidanceLlaToEnu, NorthOffsetMapsToNOnly) {
+TEST(FlightStabilizationLlaToEnu, NorthOffsetMapsToNOnly) {
     float e = -1.0f, n = -1.0f;
-    guidanceLlaToEnu(kRefLatDeg + 1e-4, kRefLonDeg,
+    flightStabilizationLlaToEnu(kRefLatDeg + 1e-4, kRefLonDeg,
                      kRefLatRad, kRefLonRad, 0.0, e, n);
     EXPECT_NEAR(n, kArcPerLatTick, 2e-3);
     EXPECT_NEAR(e, 0.0, 1e-6);
 }
 
-TEST(GuidanceLlaToEnu, EastOffsetMapsToEOnly_CosLatScaled) {
+TEST(FlightStabilizationLlaToEnu, EastOffsetMapsToEOnly_CosLatScaled) {
     float e = -1.0f, n = -1.0f;
-    guidanceLlaToEnu(kRefLatDeg, kRefLonDeg + 1e-4,
+    flightStabilizationLlaToEnu(kRefLatDeg, kRefLonDeg + 1e-4,
                      kRefLatRad, kRefLonRad, 0.0, e, n);
     EXPECT_NEAR(e, kArcPerLonTick, 2e-3);   // cos(lat)-scaled — kills E/N swap
     EXPECT_NEAR(n, 0.0, 1e-6);
 }
 
-TEST(GuidanceLlaToEnu, SignsFollowSouthAndWest) {
+TEST(FlightStabilizationLlaToEnu, SignsFollowSouthAndWest) {
     float e = 0.0f, n = 0.0f;
-    guidanceLlaToEnu(kRefLatDeg - 1e-4, kRefLonDeg - 1e-4,
+    flightStabilizationLlaToEnu(kRefLatDeg - 1e-4, kRefLonDeg - 1e-4,
                      kRefLatRad, kRefLonRad, 0.0, e, n);
     EXPECT_NEAR(n, -kArcPerLatTick, 2e-3);
     EXPECT_NEAR(e, -kArcPerLonTick, 2e-3);
 }
 
-TEST(GuidanceLlaToEnu, RefPointIsOrigin) {
+TEST(FlightStabilizationLlaToEnu, RefPointIsOrigin) {
     float e = 99.0f, n = 99.0f;
-    guidanceLlaToEnu(kRefLatDeg, kRefLonDeg, kRefLatRad, kRefLonRad, 250.0, e, n);
+    flightStabilizationLlaToEnu(kRefLatDeg, kRefLonDeg, kRefLatRad, kRefLonRad, 250.0, e, n);
     EXPECT_EQ(e, 0.0f);
     EXPECT_EQ(n, 0.0f);
 }
 
-TEST(GuidanceLlaToEnu, RefAltitudeGrowsTheSphere) {
+TEST(FlightStabilizationLlaToEnu, RefAltitudeGrowsTheSphere) {
     // The EKF formula scales by (R_EARTH + ref_alt): 1000 m of pad altitude
     // stretches the arc by 1 + 1000/6378137 = 1.5678e-4.
     float e = 0.0f, n = 0.0f;
-    guidanceLlaToEnu(kRefLatDeg + 1e-4, kRefLonDeg,
+    flightStabilizationLlaToEnu(kRefLatDeg + 1e-4, kRefLonDeg,
                      kRefLatRad, kRefLonRad, 1000.0, e, n);
     EXPECT_NEAR(n, kArcPerLatTick * (1.0 + 1000.0 / 6378137.0), 2e-3);
 }
 
-TEST(GuidanceLlaToEnu, RadiansContract_DegreesInputWouldExplode) {
+TEST(FlightStabilizationLlaToEnu, RadiansContract_DegreesInputWouldExplode) {
     // Passing DEGREES where the formula multiplies by the earth radius gives
     // km-scale garbage; the pinned metre-scale values above already kill that
     // mutant, but pin the magnitude bound explicitly too.
     float e = 0.0f, n = 0.0f;
-    guidanceLlaToEnu(kRefLatDeg + 1e-4, kRefLonDeg + 1e-4,
+    flightStabilizationLlaToEnu(kRefLatDeg + 1e-4, kRefLonDeg + 1e-4,
                      kRefLatRad, kRefLonRad, 0.0, e, n);
     EXPECT_LT(std::hypot(e, n), 20.0f);
 }
 
 // ============================================================================
-// guidanceLaunchReconvert (GuidancePointGate.h) — the launch-time keep-vs-wipe
+// flightStabilizationLaunchReconvert (FlightStabilizationPointGate.h) — the launch-time keep-vs-wipe
 // policy.  A comparison flip here silently flies overhead on every Drift-Cast
 // flight while the pre-flight echo stays green, so keep/wipe/boundary are
 // host-pinned like the receipt gate.
-TEST(GuidanceLaunchReconvert, KeepsInRangePoint) {
-    const auto lt = guidanceLaunchReconvert(kRefLatDeg + 1e-4, kRefLonDeg,
+TEST(FlightStabilizationLaunchReconvert, KeepsInRangePoint) {
+    const auto lt = flightStabilizationLaunchReconvert(kRefLatDeg + 1e-4, kRefLonDeg,
                                             kRefLatRad, kRefLonRad, 0.0, 100.0f);
     EXPECT_TRUE(lt.point_kept);
     EXPECT_NEAR(lt.n_m, kArcPerLatTick, 2e-3);
     EXPECT_NEAR(lt.e_m, 0.0, 1e-6);
 }
 
-TEST(GuidanceLaunchReconvert, WipesOutOfRangePointToOverhead) {
+TEST(FlightStabilizationLaunchReconvert, WipesOutOfRangePointToOverhead) {
     // ~1113 m north — e.g. a point accepted against a REAL pad reference,
     // re-converted after a sim reset rebuilt a synthetic one.
-    const auto lt = guidanceLaunchReconvert(kRefLatDeg + 1e-2, kRefLonDeg,
+    const auto lt = flightStabilizationLaunchReconvert(kRefLatDeg + 1e-2, kRefLonDeg,
                                             kRefLatRad, kRefLonRad, 0.0, 100.0f);
     EXPECT_FALSE(lt.point_kept);
     EXPECT_EQ(lt.e_m, 0.0f);
     EXPECT_EQ(lt.n_m, 0.0f);
 }
 
-TEST(GuidanceLaunchReconvert, BoundaryRadiusKeeps_RejectNeverClamp) {
+TEST(FlightStabilizationLaunchReconvert, BoundaryRadiusKeeps_RejectNeverClamp) {
     // <= accepts: compute the exact converted radius, then use it as max_r.
     float e = 0.0f, n = 0.0f;
-    guidanceLlaToEnu(kRefLatDeg + 1e-4, kRefLonDeg + 1e-4,
+    flightStabilizationLlaToEnu(kRefLatDeg + 1e-4, kRefLonDeg + 1e-4,
                      kRefLatRad, kRefLonRad, 0.0, e, n);
     const float r = std::sqrt(e * e + n * n);
-    EXPECT_TRUE(guidanceLaunchReconvert(kRefLatDeg + 1e-4, kRefLonDeg + 1e-4,
+    EXPECT_TRUE(flightStabilizationLaunchReconvert(kRefLatDeg + 1e-4, kRefLonDeg + 1e-4,
                                         kRefLatRad, kRefLonRad, 0.0, r)
                     .point_kept);
-    EXPECT_FALSE(guidanceLaunchReconvert(kRefLatDeg + 1e-4, kRefLonDeg + 1e-4,
+    EXPECT_FALSE(flightStabilizationLaunchReconvert(kRefLatDeg + 1e-4, kRefLonDeg + 1e-4,
                                          kRefLatRad, kRefLonRad, 0.0,
                                          r * 0.999f)
                      .point_kept);
 }
 
 // ============================================================================
-// Guidance-target echo transitions (GuidancePointGate.h) — the cmd-28 handler
+// Flight-stabilization-target echo transitions (FlightStabilizationPointGate.h) — the cmd-28 handler
 // wiring rules: honor the gate verdict (a reject NEVER applies the point),
 // bump seq on rejects too, leave the still-active display unchanged on
 // reject, and supersede-bumps only on real content changes.
 namespace {
 OutStatusQueryData echoWithAcceptedPoint() {
     OutStatusQueryData q{};
-    EXPECT_TRUE(guidancePointEchoApply(q, GUID_RC_ACCEPTED, 38.1, -122.2, 249.6f));
+    EXPECT_TRUE(flightStabilizationPointEchoApply(q, GUID_RC_ACCEPTED, 38.1, -122.2, 249.6f));
     return q;
 }
 }  // namespace
@@ -2132,7 +2176,7 @@ TEST(GuidTargetEchoApply, RejectBumpsSeqButNeverAppliesOrTouchesDisplay) {
         OutStatusQueryData q = echoWithAcceptedPoint();
         // Returns false -> the caller must NOT move the flight target (the
         // inverted-#376 lie: app shows "rejected" while the target moved).
-        EXPECT_FALSE(guidancePointEchoApply(q, rc, 40.0, -100.0, 10.0f))
+        EXPECT_FALSE(flightStabilizationPointEchoApply(q, rc, 40.0, -100.0, 10.0f))
             << "rc=" << (int)rc;
         // Display = the still-active PREVIOUS point, seq/rc = the verdict.
         EXPECT_EQ(q.tgt_status, GUID_TGT_GEO_ACTIVE);
@@ -2146,7 +2190,7 @@ TEST(GuidTargetEchoApply, RejectBumpsSeqButNeverAppliesOrTouchesDisplay) {
 
 TEST(GuidTargetEchoSupersede, WipesDisplayBumpsSeqKeepsRc) {
     OutStatusQueryData q = echoWithAcceptedPoint();
-    EXPECT_TRUE(guidanceTargetEchoSupersede(q, GUID_TGT_EN_ACTIVE));
+    EXPECT_TRUE(flightStabilizationTargetEchoSupersede(q, GUID_TGT_EN_ACTIVE));
     EXPECT_EQ(q.tgt_status, GUID_TGT_EN_ACTIVE);
     EXPECT_EQ(q.tgt_lat_deg, 0.0f);
     EXPECT_EQ(q.tgt_lon_deg, 0.0f);
@@ -2161,12 +2205,12 @@ TEST(GuidTargetEchoSupersede, NoOpDoesNotChurnSeq) {
     // move, or every reconnect would shift the app's send baseline.
     OutStatusQueryData q{};
     q.tgt_status = GUID_TGT_NONE;
-    EXPECT_FALSE(guidanceTargetEchoSupersede(q, GUID_TGT_NONE));
+    EXPECT_FALSE(flightStabilizationTargetEchoSupersede(q, GUID_TGT_NONE));
     EXPECT_EQ(q.tgt_seq, 0);
     // Same status twice in a row after a real wipe: second one is a no-op.
     OutStatusQueryData g = echoWithAcceptedPoint();
-    EXPECT_TRUE(guidanceTargetEchoSupersede(g, GUID_TGT_NONE));
-    EXPECT_FALSE(guidanceTargetEchoSupersede(g, GUID_TGT_NONE));
+    EXPECT_TRUE(flightStabilizationTargetEchoSupersede(g, GUID_TGT_NONE));
+    EXPECT_FALSE(flightStabilizationTargetEchoSupersede(g, GUID_TGT_NONE));
     EXPECT_EQ(g.tgt_seq, 2);
 }
 
@@ -2175,15 +2219,15 @@ TEST(GuidTargetEchoSupersede, StatusChangeAloneBumps) {
     // clear): the app still needs to SEE the transition.
     OutStatusQueryData q{};
     q.tgt_status = GUID_TGT_EN_ACTIVE;
-    EXPECT_TRUE(guidanceTargetEchoSupersede(q, GUID_TGT_NONE));
+    EXPECT_TRUE(flightStabilizationTargetEchoSupersede(q, GUID_TGT_NONE));
     EXPECT_EQ(q.tgt_seq, 1);
 }
 
 TEST(GuidFlownTargetSrc, GeoWinsThenModeDecides) {
-    EXPECT_EQ(guidanceFlownTargetSrc(true,  GUIDE_TARGET_OVERHEAD), GUID_TGT_GEO_ACTIVE);
-    EXPECT_EQ(guidanceFlownTargetSrc(true,  GUIDE_TARGET_POINT),    GUID_TGT_GEO_ACTIVE);
-    EXPECT_EQ(guidanceFlownTargetSrc(false, GUIDE_TARGET_POINT),    GUID_TGT_EN_ACTIVE);
-    EXPECT_EQ(guidanceFlownTargetSrc(false, GUIDE_TARGET_OVERHEAD), GUID_TGT_NONE);
+    EXPECT_EQ(flightStabilizationFlownTargetSrc(true,  GUIDE_TARGET_OVERHEAD), GUID_TGT_GEO_ACTIVE);
+    EXPECT_EQ(flightStabilizationFlownTargetSrc(true,  GUIDE_TARGET_POINT),    GUID_TGT_GEO_ACTIVE);
+    EXPECT_EQ(flightStabilizationFlownTargetSrc(false, GUIDE_TARGET_POINT),    GUID_TGT_EN_ACTIVE);
+    EXPECT_EQ(flightStabilizationFlownTargetSrc(false, GUIDE_TARGET_OVERHEAD), GUID_TGT_NONE);
 }
 
 // ============================================================================
@@ -2238,8 +2282,10 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         MT(ROLL_PROFILE_CLEAR),       MT(SERVO_REPLAY_PENDING),
         MT(SERVO_REPLAY_MSG),         MT(SERVO_REPLAY_STOP),
         MT(ROLL_CTRL_CONFIG_PENDING), MT(ROLL_CTRL_CONFIG_MSG),
-        MT(GUIDANCE_ENABLE),          MT(GUIDANCE_DISABLE),
-        MT(GUIDANCE_TELEM_MSG),       MT(CAMERA_CONFIG_PENDING),
+        MT(FLIGHT_STABILIZATION_ENABLE),          MT(FLIGHT_STABILIZATION_DISABLE),
+        MT(FLIGHT_STABILIZATION_TELEM_MSG),       MT(FIN_STATUS_MSG),
+        MT(FLIGHT_STABILIZATION_ID_MSG),
+        MT(CAMERA_CONFIG_PENDING),
         MT(CAMERA_CONFIG_MSG),        MT(PYRO_CONFIG_PENDING),
         MT(PYRO_CONFIG_MSG),          MT(PYRO_CONT_TEST),
         MT(PYRO_FIRE_TEST),           MT(IIS2MDC_MSG),
@@ -2266,15 +2312,15 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
         // Board->rocket mounting orientation setting (app->OC->FC).
         MT(ORIENT_CONFIG_PENDING),    MT(ORIENT_CONFIG_MSG),
         MT(LORA_MSG),
-        // Guidance + fin-layout config (were missing from this registry —
+        // Flight stabilization + fin-layout config (were missing from this registry —
         // the pre-flight review's #386 gap; a colliding new code would have
         // passed the guard silently).
-        MT(GUIDANCE_CONFIG_PENDING),  MT(GUIDANCE_CONFIG_MSG),
+        MT(FLIGHT_STABILIZATION_CONFIG_PENDING),  MT(FLIGHT_STABILIZATION_CONFIG_MSG),
         MT(FIN_CONFIG_PENDING),       MT(FIN_CONFIG_MSG),
         // IMU logging rate config (BLE cmd 67).
         MT(IMU_RATE_CONFIG_PENDING),  MT(IMU_RATE_CONFIG_MSG),
-        // #435 Drift-Cast guidance point (BLE cmd 28).
-        MT(GUIDANCE_POINT_PENDING),   MT(GUIDANCE_POINT_MSG),
+        // #435 Drift-Cast flight stabilization point (BLE cmd 28).
+        MT(FLIGHT_STABILIZATION_POINT_PENDING),   MT(FLIGHT_STABILIZATION_POINT_MSG),
         // #402: FC->OC slave TX-ring desync recovery trigger.
         MT(I2C_TX_RESYNC),
         // OC-self-emitted uplink RX record — the rocket's only RF measurement.
@@ -2367,9 +2413,9 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
     // Tripwire: keep the registry above exhaustive.  If you add or remove a
     // message type in RocketComputerTypes.h, update this list AND this count
     // -- the uniqueness check is only as strong as the list it walks.
-    // 87 = 80 prior + guidance/fin config pair codes (were missing, #386 gap)
+    // 87 = 80 prior + flight stabilization/fin config pair codes (were missing, #386 gap)
     //    + I2C_TX_RESYNC (#402) + IMU rate config pair (BLE cmd 67).
-    // 89 = 87 + Drift-Cast guidance point pair (#435, BLE cmd 28).
+    // 89 = 87 + Drift-Cast flight stabilization point pair (#435, BLE cmd 28).
     // 90 = 89 + LORA_UPLINK_MSG (OC-self-emitted uplink RSSI/SNR record).
     // 91 = 90 + FC_BOOT_STATUS_MSG (FC->OC boot progress during setup_fc).
     // 92 = 91 + CONFIG_REPORT_MSG (#915 full config report).  This left
@@ -2419,7 +2465,9 @@ TEST(RocketComputerTypes, MessageTypeCodes_AllUnique) {
     // 130 = 129 + GNSS_SAT_L5_MSG (0x74), a raw receiver's L5 band.
     // 131 = 130 + RAW_NAV_STATUS_MSG (0x75), how GNSS feeds the raw-GNSS
     //       filter, for the GNSS page.
-    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 131u)
+    // 132 = 131 + FIN_STATUS_MSG (0x76), the 5 Hz final-actuator record.
+    // 133 = 132 + FLIGHT_STABILIZATION_ID_MSG (0x77), the high-rate system-ID record.
+    EXPECT_EQ(sizeof(codes) / sizeof(codes[0]), 133u)
         << "Message-type count changed: update the registry in this test to "
            "match the '### Message Types from In ESP32 ###' header block.";
 }

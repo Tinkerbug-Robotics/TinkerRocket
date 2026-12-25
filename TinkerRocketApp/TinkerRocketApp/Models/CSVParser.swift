@@ -65,7 +65,8 @@ struct FlightCSVData {
         // latched or when a pyro fired (#838 item 5).
         ("Flags", [
             "Launch Flag", "Landed Flag", "Deployed Flag",
-            "Reboot Recovery", "FC Guidance Enabled"
+            "Reboot Recovery", "FC Flight Stabilization Enabled",
+            "FC Guidance Enabled"                               // before the rename to flight stabilization
         ]),
         // Its own group because apogee is not one thing: four independent
         // detectors vote and the master latches on that vote, and telling a
@@ -98,7 +99,10 @@ struct FlightCSVData {
         // Pre-#514 attitude names.  #514 renamed these to spell out that Roll
         // is a body-Z azimuth while Pitch/Yaw are ZYX-Euler, so the three are
         // not a valid Euler triple.
-        "Roll (deg)", "Pitch (deg)", "Yaw (deg)"
+        "Roll (deg)", "Pitch (deg)", "Yaw (deg)",
+        // The name "FC Flight Stabilization Enabled" was written under before
+        // the system was renamed from guidance to flight stabilization.
+        "FC Guidance Enabled"
     ]
 
     /// Header columns deliberately absent from `columnGroups` — not plottable

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.BoardText.ScanRow
 import com.tinkerbug.tinkerrocket.session.DiscoveredDevice
 import com.tinkerbug.tinkerrocket.session.PreflightAutoState
 import com.tinkerbug.tinkerrocket.session.PreflightItem
@@ -38,24 +39,24 @@ class StatusIconLabelTest {
 
     @get:Rule val compose = createComposeRule()
 
-    private fun device(name: String, type: BleDeviceType?) =
-        DiscoveredDevice(deviceId = "AA:BB:CC:DD:EE:FF", name = name, rssi = -55, knownType = type)
+    private val bench = DiscoveredDevice(deviceId = "AA:BB:CC:DD:EE:FF", name = "TR-Bench", rssi = -55, knownType = null)
 
     // ---- silent: the row already says it ----
 
     @Test
     fun scanner_row_states_the_device_kind_in_words_and_the_glyph_stays_silent() {
         // The failure this guards against is the one #1442 shipped: the icon
-        // labelled "Rocket" immediately before a text line reading "Rocket".
-        var type by mutableStateOf(BleDeviceType.ROCKET)
-        compose.setContent { DeviceRow(device("TR-Bench", type)) {} }
+        // labelled "Base Station" immediately before a text line reading
+        // "Base Station".
+        var row by mutableStateOf(ScanRow(BleDeviceType.ROCKET, "Beetle"))
+        compose.setContent { DeviceRow(bench, row) {} }
 
-        for ((t, word) in listOf(
-            BleDeviceType.ROCKET to "Rocket",
+        for ((type, word) in listOf(
+            BleDeviceType.ROCKET to "Beetle",
             BleDeviceType.BASE_STATION to "Base Station",
             BleDeviceType.UNKNOWN to "TinkerRocket device",
         )) {
-            type = t
+            row = ScanRow(type, word)
             compose.waitForIdle()
             // Said once, in words, by the subtitle.
             compose.onNodeWithText(word).assertIsDisplayed()
@@ -67,13 +68,35 @@ class StatusIconLabelTest {
     @Test
     fun scanner_row_still_reads_out_the_device_name() {
         // Silencing the icon must not silence the row: the name and the kind
-        // are both still reachable as text.
-        compose.setContent { DeviceRow(device("TR-Bench", BleDeviceType.BASE_STATION)) {} }
-        compose.onNodeWithText("TR-Bench").assertIsDisplayed()
-        compose.onNodeWithText("Base Station").assertIsDisplayed()
+        // are both still reachable as text, and so is a board's rocket.
+        compose.setContent {
+            DeviceRow(bench, ScanRow(BleDeviceType.ROCKET, "Mantis", "Current Rocket: Atlas")) {}
+        }
+        for (words in listOf("TR-Bench", "Mantis", "Current Rocket: Atlas")) {
+            compose.onNodeWithText(words).assertIsDisplayed()
+        }
     }
 
     // ---- labelled: the glyph is the only signal ----
+
+    @Test
+    fun scanner_row_says_how_strong_the_signal_is() {
+        // No words on the row say it. A connected board has the tick there.
+        var device by mutableStateOf(bench)
+        var connected by mutableStateOf(false)
+        compose.setContent { DeviceRow(device, ScanRow(BleDeviceType.ROCKET, "Beetle"), connected) {} }
+
+        for ((rssi, bars) in listOf(-40 to 4, -55 to 3, -70 to 2, -90 to 1)) {
+            device = bench.copy(rssi = rssi)
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Signal $bars of 4").assertIsDisplayed()
+        }
+
+        connected = true
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Connected").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Signal", substring = true).assertCountEquals(0)
+    }
 
     @Test
     fun manual_checklist_tick_says_whether_the_step_is_done() {
@@ -157,6 +180,22 @@ class StatusIconLabelTest {
         compose.onNodeWithContentDescription("No longer good").assertIsDisplayed()
         compose.onAllNodesWithContentDescription("Verified").assertCountEquals(0)
         compose.onNodeWithText("CH2 open. Was good", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun a_reason_that_is_a_sentence_already_gets_no_second_full_stop() {
+        var reason by mutableStateOf("Waiting to send: Pyro.")
+        compose.setContent {
+            PreflightAutoRunRow(
+                PreflightItem(title = "Board settings confirmed"),
+                PreflightAutoState.Lapsed(System.currentTimeMillis(), reason),
+            )
+        }
+        compose.onNodeWithText("Waiting to send: Pyro. Was good", substring = true).assertIsDisplayed()
+
+        reason = "Sending the rocket's settings to this board: Pyro..."
+        compose.waitForIdle()
+        compose.onNodeWithText("$reason Was good", substring = true).assertIsDisplayed()
     }
 
     @Test

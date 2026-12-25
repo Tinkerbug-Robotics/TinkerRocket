@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "TR_OTA_Receiver.h"
@@ -710,6 +711,31 @@ TEST(TrOtaIdentity, V9AndV10RefuseEachOthersImages)
             << c.expect << " accepted " << c.version;
         EXPECT_FALSE(be.boot_set) << c.version;
         EXPECT_TRUE(be.bytes.empty()) << c.version;
+    }
+}
+
+// The Tinker-Base V1 (board 4) and V2 (board 5) and the full base station
+// (board 3) run one project. V4 declares 16 MB of boot flash and the V2 has
+// 4 MB, so each board refuses the other two's images whatever an app offers.
+TEST(TrOtaIdentity, EachBaseStationTakesOnlyItsOwnImage)
+{
+    const char* boards[] = {"-v3", "-v4", "-v5"};
+    for (const char* own : boards)
+    {
+        for (const char* built : boards)
+        {
+            FakeOTABackend be;
+            R rx(be);
+            rx.setExpectedIdentity("base_station", own);
+            const std::string version = std::string("48b9c730") + built + "+20261224-1200";
+            auto img = make_image_with_desc(1024, "base_station", version.c_str());
+            auto hash = sha256_of(img);
+            ASSERT_EQ(E::Ok, rx.begin((uint32_t)img.size(), hash.data()));
+            const bool same = std::strcmp(own, built) == 0;
+            EXPECT_EQ(same ? E::Ok : E::ImageIdentityMismatch, push_all(rx, img))
+                << own << " offered " << version;
+            EXPECT_EQ(same, !be.bytes.empty()) << own << " offered " << version;
+        }
     }
 }
 

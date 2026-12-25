@@ -208,10 +208,10 @@ commands snapshot their config payload at enqueue time (so a later push cannot c
 an in-flight one), a repeated command id replaces the queued payload in place rather
 than flooding the queue (self-applying settings sliders stay bounded), and pyro test
 commands jump to the front so a manual test keeps its immediacy instead of waiting
-behind a profile sync. The two halves of an on/off setting (roll control, the gain
-schedule, guidance and the camera) count as one command there (#1708): a tap takes the
+behind a settings sync. The two halves of an on/off setting (roll control, the gain
+schedule, flight stabilization and the camera) count as one command there (#1708): a tap takes the
 queued tap of that setting out, whichever half it was, and goes to the tail, so the FC
-gets the last choice after everything queued before it (a guidance config carries an
+gets the last choice after everything queued before it (a flight stabilization config carries an
 enable byte too). Keyed on the id alone, the 11-18 review's host model of this queue
 showed taps off, on, off with the rail off leaving the FC on, saved to its NVS, while
 the readback said off (not run on a board). The start and stop of a sequence (the sim,
@@ -221,11 +221,13 @@ their stop. One idle poll is served between commands so the FC's dedup
 filter sees a reset edge between back-to-back identical ids. A fourth quirk is from
 #1116: the two commands that end an FC OTA image session (finish, abort) have two slots
 held in reserve, because they are the FC's only way out of its flipped, slave-RX image
-mode and a queue full of a profile sync used to drop them. (The FC also times such a
+mode and a queue full of a settings sync used to drop them. (The FC also times such a
 session out on its own now, so a drop is no longer permanent — but still a failed update.)
 
-With the rail off the queue simply holds. Connecting and configuring before power-on
-works by design — the whole sync drains in order once the FC boots.
+With the rail off the queue simply holds, and drains in order once the FC boots. The
+apps do not count on that for a setting: a pulled battery empties the queue. They send
+one only while the FC runs, and go on owing it to the board until the FC has had the time
+to take it ([Rockets and devices](../plans/rockets-and-devices.md#when-a-board-connects-activerocketsyncer)).
 
 Two configs are checked here before they are queued, so a bad one never reaches the
 FC's NVS: the roll profile (#1115, `RollProfileGate.h`) and the pyro channel config
@@ -272,7 +274,7 @@ The config readback's roll control and gain schedule ("sen", "gs") are the FC's 
 nothing the OC sent for them is still on its way (#1708), and "sensrc" / "gssrc" say
 which copy it is ("fc" or "oc"). They used to be the OC's copy of the last command 14 /
 22 it relayed, so an FC that never got one, or applied a different one, read as the
-operator's choice, and both apps took it into the rocket's profile on connect. The FC's
+operator's choice, and both apps took it into the rocket's settings on connect. The FC's
 config report now ends with a byte carrying both as it flies them; it is still version
 6, told apart by its length (214 bytes), so an OC from before it, which reads the first
 213, still takes the rest of the report from an FC flashed on its own. A command the OC
@@ -282,7 +284,7 @@ arrives: confirmed if the report holds its value, given up if not (the FC refuse
 as a board with no servo pins does, never got it, or a later command undid it). Until
 then, and with the rail off or no report carrying the byte, the OC's copy answers
 (`roll_readback_policy.h`, after the antenna offset's rule). The apps take only "fc" into
-the profile. Nothing is sent back to an FC that has lost its setting: its default is
+the rocket's settings. Nothing is sent back to an FC that has lost its setting: its default is
 what it will fly, and the readback shows it, with a log line naming the difference.
 
 ## The flight log
@@ -461,8 +463,8 @@ two-byte `[network_id][rocket_id]` routing header. Between transmits the radio s
 receive mode for uplink commands from the base station, which are addressed and
 filtered by network and rocket id. While in `READY` or `PRELAUNCH` the OC also emits a
 name beacon so the base station can label it in the tracker. The beacon carries the
-board's unit ID behind the name, so the base station can tell the apps which board a
-rocket number is (see [Base Station](base-station.md), "Receiving").
+board's hardware ID behind the name, so the base station can tell the apps which board is
+on a rocket id (see [Base Station](base-station.md), "Receiving").
 
 Most of the LoRa code is not the happy path — it is recovery. Two mechanisms handle the
 case where the two ends disagree about what channel they are on:

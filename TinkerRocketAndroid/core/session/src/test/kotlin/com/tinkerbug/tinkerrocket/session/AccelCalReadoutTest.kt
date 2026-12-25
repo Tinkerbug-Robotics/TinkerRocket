@@ -170,7 +170,7 @@ class AccelCalReadoutTest {
             AccelCalReadout.live(LiveFace.OnNoTilt(Face.Z_UP)),
         )
         assertEquals(Line("Hold it still", Tone.WARN), AccelCalReadout.live(LiveFace.Moving))
-        assertEquals(Line("Waiting for the rocket's reading…"), AccelCalReadout.live(LiveFace.Waiting))
+        assertEquals(Line("Waiting for the board's reading…"), AccelCalReadout.live(LiveFace.Waiting))
         assertEquals(
             "Set the board on each face in any order. The board must be still for 3 seconds " +
                 "while it measures each face.",
@@ -248,8 +248,8 @@ class AccelCalReadoutTest {
         assertNull(AccelCalReadout.blocked(Access.READY))
         assertEquals(
             mapOf(
-                Access.BASE_STATION to "Connect to the rocket itself to calibrate it.",
-                Access.OFF to "Connect to the rocket and power it on to calibrate it.",
+                Access.BASE_STATION to "Connect to the board itself to calibrate it.",
+                Access.OFF to "Connect to the board and power it on to calibrate it.",
                 Access.STARTING to "Wait for the flight computer to finish starting.",
                 Access.FLYING to "Not while the rocket is flying.",
                 Access.LANDED to "Locked after a flight. Power the rocket off and on to calibrate.",

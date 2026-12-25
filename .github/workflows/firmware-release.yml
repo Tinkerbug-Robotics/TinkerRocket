@@ -4,18 +4,26 @@ name: Firmware Release
 # (#773 step 3).  Tag scheme: fw-v<semver>, e.g. fw-v1.0.0.
 #
 # PRODUCT LINE ONLY (2026-09-24): Tinker-Mantis, Tinker-Beetle, Tinker-Base and
-# the LoRa daughterboard. Firmware for retired boards (V7/V8, the V1/V2 base
-# station) is built by firmware-release-legacy.yml on its own fw-legacy-v*
+# the LoRa daughterboard. Firmware for retired boards (V7/V8, the V2 and V3 base
+# stations) is built by firmware-release-legacy.yml on its own fw-legacy-v*
 # tags, which neither app ever offers — both look for a tag starting fw-v, and
 # fw-legacy-v does not. Keep the two workflows' build, manifest and publish
 # steps in step; only the matrix and the release wording differ. The matrix
 # here must equal the product-line group of firmware-build.yml, less the boards
-# that group builds before any has passed bring-up: the Tinker-Base's V4 (V3
-# fills its slot), the Tinker-Mantis V10 (#1593; the V9 pair stays the
-# Tinker-Mantis release until a V10 first article is proven, and a V10 is
-# flashed over USB until then) and the Tinker-Beetle V3 (the V1, the only
-# Beetle that was released, is retired, and no V2 exists; a V3 is flashed over
-# USB until one passes bring-up).
+# that group builds before any has passed bring-up: the Tinker-Mantis V10
+# (#1593; the V9 pair stays the Tinker-Mantis release until a V10 first article
+# is proven, and a V10 is flashed over USB until then) and the Tinker-Beetle V3
+# (the V1, the only Beetle that was released, is retired, and no V2 exists; a V3
+# is flashed over USB until one passes bring-up).
+# tests/unit/test_firmware_release_matrix.py checks both matrices against it.
+#
+# TWO BASE STATION IMAGES (2026-12-24): the Tinker-Base V1's (board 4) and V2's
+# (board 5), one project, `base_station`, and not interchangeable: V4 declares
+# 16 MB of boot flash and a V2 board has 4 MB. The board suffix in each image's
+# version tells them apart. Both apps offer a base station only the image for
+# its own board (FirmwareCatalog.forUnit), and the board refuses any other
+# (TR_OTA_Receiver). Before then this slot held the full base station's image
+# (V3), which does not run on a Tinker-Base; it is a legacy release now.
 #
 # Why this exists: `firmware-build.yml` compiles every configuration and
 # uploads NOTHING — it ends at `idf.py build`.  So there has never been an
@@ -53,7 +61,7 @@ on:
         default: ''
 
 env:
-  HAS_GUIDANCE_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN != '' }}
+  HAS_FLIGHT_STABILIZATION_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN != '' }}
 
 jobs:
   build:
@@ -74,14 +82,17 @@ jobs:
             asset: tinker-mantis-out_computer-V9
             project: out_computer
             flags: -B build_v9 -DTR_BOARD_V9=1
-          # Tinker-Base: base_station's V3 build, the full base station's, until
-          # the Tinker-Base's own map (board_v4.h, -DTR_BS_BOARD=4) has run on a
-          # first article. Swap this entry to V4 then, and move V3 to the legacy
-          # release.
+          # Tinker-Base: one image per board. The V in the asset name is the
+          # board code, as in the image's version suffix, not the Tinker-Base's
+          # own revision: V4 is the Tinker-Base V1, V5 the Tinker-Base V2.
           - line: Tinker-Base
-            asset: tinker-base-base_station-V3
+            asset: tinker-base-base_station-V4
             project: base_station
-            flags: -B build_v3 -DTR_BS_BOARD=3
+            flags: -B build_v4 -DTR_BS_BOARD=4
+          - line: Tinker-Base
+            asset: tinker-base-base_station-V5
+            project: base_station
+            flags: -B build_v5 -DTR_BS_BOARD=5
           # The LoRa daughterboard that pairs with Tinker-Mantis.
           - line: LoRa
             asset: lora-daughterboard-radio_board
@@ -91,27 +102,27 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Same force-checkout as firmware-build.yml: guidance is a private
+      # Same force-checkout as firmware-build.yml: flight stabilization is a private
       # submodule marked `update = none`, and a release build must carry the
       # real component rather than silently falling back to the stub (#255).
-      - name: Check out private TR_GuidancePN
-        if: ${{ env.HAS_GUIDANCE_TOKEN == 'true' }}
+      - name: Check out private TR_FlightStabilization
+        if: ${{ env.HAS_FLIGHT_STABILIZATION_TOKEN == 'true' }}
         env:
           TR_GUIDANCEPN_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global url."https://x-access-token:${TR_GUIDANCEPN_TOKEN}@github.com/".insteadOf "https://github.com/"
-          git -c submodule."tinkerrocket-idf/components/TR_GuidancePN".update=checkout \
-            submodule update --init --recursive tinkerrocket-idf/components/TR_GuidancePN
+          git -c submodule."tinkerrocket-idf/components/TR_FlightStabilization".update=checkout \
+            submodule update --init --recursive tinkerrocket-idf/components/TR_FlightStabilization
 
-      # A release image must NOT be built on a guidance stub. firmware-build.yml
+      # A release image must NOT be built on a flight stabilization stub. firmware-build.yml
       # tolerates the stub so forks can build; a release cannot, because the
-      # resulting image would fly with guidance silently absent.
-      - name: Refuse to release a stubbed guidance build
-        if: ${{ matrix.project == 'flight_computer' && env.HAS_GUIDANCE_TOKEN != 'true' }}
+      # resulting image would fly with flight stabilization silently absent.
+      - name: Refuse to release a stubbed flight stabilization build
+        if: ${{ matrix.project == 'flight_computer' && env.HAS_FLIGHT_STABILIZATION_TOKEN != 'true' }}
         run: |
           echo "TR_GUIDANCEPN_TOKEN is not available — a flight_computer release" >&2
-          echo "image would carry the guidance STUB. Refusing." >&2
+          echo "image would carry the flight stabilization STUB. Refusing." >&2
           exit 1
 
       - name: Build ${{ matrix.asset }}
@@ -186,8 +197,8 @@ jobs:
           # release is worse than none: the app would offer a catalog with
           # holes and no way to know they are holes.
           COUNT=$(python3 -c "import json,sys; print(len(json.load(open('artifacts/manifest.json'))['images']))")
-          if [ "$COUNT" -ne 4 ]; then
-            echo "manifest has $COUNT images, expected 4 — refusing to publish" >&2
+          if [ "$COUNT" -ne 5 ]; then
+            echo "manifest has $COUNT images, expected 5 — refusing to publish" >&2
             exit 1
           fi
           # One rocket pair per rocket board in the matrix: the Tinker-Mantis V9.
@@ -225,8 +236,9 @@ jobs:
               '| Tinker-Mantis V10 | not released yet: build from source with `-DTR_BOARD_V10=1` (a V9 image cannot arm a V10) |' \
               '| Tinker-Mantis V11 | not released yet: out computer from source with `-DTR_BOARD_V10=1 -DTR_MANTIS_V11=1`, flight computer the V10 build (a V10 out computer image does not boot on a V11) |' \
               '| Tinker-Beetle V3 | not released yet: build both computers from source with `-DTR_BOARD_M2=1` |' \
-              '| Tinker-Base | `tinker-base-base_station-V3.bin` |' \
+              '| Tinker-Base V1 | `tinker-base-base_station-V4.bin` (board code V4) |' \
+              '| Tinker-Base V2 | `tinker-base-base_station-V5.bin` (board code V5; the V4 image is not for this board) |' \
               '| LoRa daughterboard | `lora-daughterboard-radio_board.bin` |' \
               '' \
-              'Firmware for retired boards is published separately on `fw-legacy-v*` tags.')" \
+              'Firmware for retired boards, and for the full base station (V3) the Tinker-Base replaced, is published separately on `fw-legacy-v*` tags.')" \
             --generate-notes $PRERELEASE

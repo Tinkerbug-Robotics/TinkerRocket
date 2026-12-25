@@ -3,7 +3,7 @@
 
 // #1115: the roll-profile (cmd 26 / RollProfileData) acceptance policy and the
 // degree wrap it protects, as PURE functions shared by both computers and
-// host-tested (GuidancePointGate.h precedent).
+// host-tested (FlightStabilizationPointGate.h precedent).
 //
 // Two independent defects lived here, and this header closes both:
 //
@@ -23,7 +23,7 @@
 // 2. THE INPUT WAS NEVER RANGE-CHECKED.  RollProfileData arrived from BLE as
 //    76 raw bytes, was memcpy'd in with only num_waypoints clamped, and was
 //    persisted to NVS verbatim -- so a typo in the app's free-text angle
-//    field ("9999999999", a pasted "1e30" or "inf"; neither app clamps) was
+//    field ("9999999999", a pasted "1e30" or "inf"; neither app checked) was
 //    stored, logged back to the operator as if accepted, and flown.
 //    rollProfileSane() is the missing check.
 //
@@ -32,12 +32,13 @@
 // rather than from the profile; (2) alone stops the garbage at the door and
 // keeps the FLOWN profile equal to the uploaded one.
 //
-// Policy is REJECT, never clamp -- the same rule as the guidance aim point
-// (GuidancePointGate.h): a clamped profile flies something the operator never
+// Policy is REJECT, never clamp -- the same rule as the flight stabilization aim point
+// (FlightStabilizationPointGate.h): a clamped profile flies something the operator never
 // asked for and never sees, whereas a rejected one leaves the previous profile
 // in place and says so in the log.  The config report keeps carrying what the
-// rocket actually holds, so both apps replace the refused waypoint with the
-// real one -- on their next ATTACH, since that is when they adopt.
+// rocket actually holds.  Both apps hold a profile against the same bounds
+// first (tests_cpp/fixtures/app_behavior/settings_limits.json): one that
+// fails here is kept in the app with the reason beside it, and not sent.
 
 #include <cmath>
 #include <stdint.h>

@@ -77,7 +77,8 @@ public class FlightCsvData(
             // when a pyro fired (#838 item 5).
             ColumnGroup("Flags", listOf(
                 "Launch Flag", "Landed Flag", "Deployed Flag",
-                "Reboot Recovery", "FC Guidance Enabled",
+                "Reboot Recovery", "FC Flight Stabilization Enabled",
+                "FC Guidance Enabled",      // before the rename to flight stabilization
             )),
             // Its own group because apogee is not one thing: four independent
             // detectors vote and the master latches on that vote, and telling
@@ -113,6 +114,10 @@ public class FlightCsvData(
             // Roll is a body-Z azimuth while Pitch/Yaw are ZYX-Euler, so the
             // three are not a valid Euler triple.
             "Roll (deg)", "Pitch (deg)", "Yaw (deg)",
+            // The name "FC Flight Stabilization Enabled" was written under
+            // before the system was renamed from guidance to flight
+            // stabilization.
+            "FC Guidance Enabled",
         )
 
         /**

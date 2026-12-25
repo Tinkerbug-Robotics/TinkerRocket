@@ -40,6 +40,9 @@ struct RegionPickerMap: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     class Coordinator: NSObject, MKMapViewDelegate {
+        // The swiftlang/swift#87316 workaround, see BLEFleet.
+        nonisolated deinit {}
+
         var parent: RegionPickerMap
         let basemap = BasemapOverlayController()
         init(_ parent: RegionPickerMap) { self.parent = parent }

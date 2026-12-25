@@ -36,6 +36,7 @@ if str(_PARENT) not in sys.path:
 
 from plot_flight_data_mini import MAG_TYPE_NAMES, PCX_GNSS_TYPES, mag_rot_z_deg  # noqa: E402
 
+from .. import config_report as crd
 from .. import flight_settings as fsd
 from ..flight import Flight
 from ..registry import AnalysisResult
@@ -52,7 +53,7 @@ _MOUNT_MODES = {
     2: "Pad auto-detect (snapped to an axis)",
     3: "Pad auto-detect (exact vector)",
 }
-_GUIDANCE_TARGET = {0: "the pad, overhead", 1: "a geodetic point", 2: "a profile point"}
+_FLIGHT_STABILIZATION_TARGET = {0: "the pad, overhead", 1: "a geodetic point", 2: "a profile point"}
 _OTP_GLOSS = {
     "UNKNOWN": "not evaluated",
     "NOT_M10": "receiver is not an M10, never eligible",
@@ -154,18 +155,52 @@ def _roll_rows(fs: dict[str, Any]) -> Rows:
     return rows
 
 
-def _guidance_rows(fs: dict[str, Any]) -> Rows:
+def _flight_stabilization_rows(fs: dict[str, Any], cfg: Optional[dict[str, Any]] = None) -> Rows:
     rows: Rows = [
-        ("Guidance Law", "Station-Keep" if fs["guidance_station_keep"] else "Proportional Nav"),
+        ("Flight Stabilization Law", "Station-Keep" if fs["flight_stabilization_station_keep"] else "Proportional Nav"),
         ("Activation Delay", f"{fs['roll_delay_ms']} ms"),
     ]
-    if fs["roll_min_speed_mps"] is not None:
-        rows.append(("Min Speed", _num(fs["roll_min_speed_mps"], "m/s")))
+    if cfg is None:
+        # Pre-config-snapshot firmware did not log the flight stabilization min speed.
+        # The roll speed gate is reported under Roll Control; showing it here
+        # made the Flight Stabilization row read 25 m/s while flight stabilization actually stopped at
+        # 15 m/s on the 2026-12-06 flight.
+        rows.append(("Min Speed", "not logged by this firmware"))
+    else:
+        g = cfg["flight_stabilization"]
+        rows += [
+            ("Min Speed", _num(g["min_speed_mps"], "m/s")),
+            ("Navigation Constant N", _num(g["nav_gain"])),
+            ("Max Acceleration", _num(g["max_accel_mps2"], "m/s²")),
+            ("Accel → Fin", _num(g["accel_to_fin_deg"], "deg per m/s²")),
+            ("Max Fin Deflection", _num(g["max_fin_deg"], "deg")),
+            ("Position Gain Kp", _num(g["kp_pos_per_s2"], "1/s²")),
+            ("Velocity Gain Kd", _num(g["kd_vel_per_s"], "1/s")),
+            ("Coast Delay", f"{g['coast_delay_ms']} ms (inert)"),
+            ("Target Mode", g["target_mode_name"]),
+        ]
+        tilt = cfg.get("flight_stabilization_tilt")
+        if tilt is not None:
+            rows += [
+                ("Tilt Limit (boost)", _num(tilt["tilt_limit_boost_deg"], "deg")),
+                ("Tilt Limit (coast)", _num(tilt["tilt_limit_coast_deg"], "deg")),
+            ]
     if fs["guid_tgt_src"] is not None:
         rows.append(("Aim Point",
                      f"E {fs['guid_tgt_e_m']:.1f} m, N {fs['guid_tgt_n_m']:.1f} m from the pad "
-                     f"({_GUIDANCE_TARGET.get(fs['guid_tgt_src'], '?')})"))
+                     f"({_FLIGHT_STABILIZATION_TARGET.get(fs['guid_tgt_src'], '?')})"))
     return rows
+
+
+def _fin_layout_rows(cfg: dict[str, Any]) -> Rows:
+    f = cfg["fin"]
+    reverse = [str(i + 1) for i, on in enumerate(f["reverse"]) if on]
+    roll_reverse = [str(i + 1) for i, on in enumerate(f["roll_reverse"]) if on]
+    return [
+        ("Fin azimuths", ", ".join(f"fin {i + 1}: {a:g}°" for i, a in enumerate(f["azimuth_deg"]))),
+        ("Tilt reverse", ", ".join(reverse) if reverse else "none"),
+        ("Roll reverse", ", ".join(roll_reverse) if roll_reverse else "none"),
+    ]
 
 
 def _pyro_rows(ch: dict[str, Any]) -> Rows:
@@ -185,9 +220,15 @@ def _pyro_rows(ch: dict[str, Any]) -> Rows:
 
 _SETTINGS_NOTE = (
     "What was set in the app, under its own headings, read from the settings frame the "
-    "flight computer wrote into the log at launch. Guidance gains, the fin layout and the "
-    "Recovery descent profile are not in the log: the flight computer does not snapshot "
-    "the first two, and the last lives only in the app."
+    "flight computer wrote into the log at launch. Flight stabilization gains and the fin "
+    "layout are not in this older log: the flight computer did not snapshot them, and the "
+    "Recovery descent profile lives only in the app."
+)
+_SETTINGS_NOTE_WITH_CONFIG = (
+    "What was set in the app, under its own headings, read from the settings frame the "
+    "flight computer wrote into the log at launch. Flight stabilization gains, fin layout "
+    "and tilt limits come from the launch ConfigReportData snapshot, which this log carries. "
+    "The Recovery descent profile lives only in the app."
 )
 
 
@@ -291,7 +332,9 @@ def analyze(flight: Flight) -> AnalysisResult:
         )
         return result
 
-    result.note = _SETTINGS_NOTE
+    cfg_report, cfg_warnings = crd.from_flight(flight)
+    result.warnings.extend(cfg_warnings)
+    result.note = _SETTINGS_NOTE_WITH_CONFIG if cfg_report is not None else _SETTINGS_NOTE
     g: list[dict[str, Any]] = []
     # General
     _group(g, "IMU Mounting", _mounting_rows(fs))
@@ -307,9 +350,11 @@ def analyze(flight: Flight) -> AnalysisResult:
         ("Velocity Gain Scheduling", _on(fs["gain_schedule_enabled"])),
     ])
     _group(g, "Servo", _servo_rows(fs))
-    _group(g, "Control Mode", [("Mode", "Guidance" if fs["guidance_enabled"] else "Roll Control")])
-    if fs["guidance_enabled"]:
-        _group(g, "Guidance", _guidance_rows(fs))
+    if cfg_report is not None:
+        _group(g, "Fin Layout", _fin_layout_rows(cfg_report))
+    _group(g, "Control Mode", [("Mode", "Flight Stabilization" if fs["flight_stabilization_enabled"] else "Roll Control")])
+    if fs["flight_stabilization_enabled"]:
+        _group(g, "Flight Stabilization", _flight_stabilization_rows(fs, cfg_report))
     else:
         _group(g, "Roll Control", _roll_rows(fs))
     # Camera

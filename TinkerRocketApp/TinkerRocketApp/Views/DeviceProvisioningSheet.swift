@@ -3,8 +3,8 @@
 //  TinkerRocketApp
 //
 //  Shown on first connect to a new device. Lets the user
-//  name the device, set its rocket ID, push the network ID, and — for a
-//  flight computer — pick the rocket it flies in (an existing one or a new
+//  name the device, push the network ID, and — for a flight computer — set
+//  its board ID and pick the rocket it flies in (an existing one or a new
 //  one; docs/plans/rockets-and-devices.md).
 //
 
@@ -40,8 +40,12 @@ struct DeviceProvisioningSheet: View {
                         Label("New Base Station", systemImage: "antenna.radiowaves.left.and.right")
                             .font(.headline)
                     } else {
-                        Label("New Rocket", systemImage: "airplane")
-                            .font(.headline)
+                        Label {
+                            Text(BoardText.setupTitle(family: device.boardFamily))
+                        } icon: {
+                            DeviceTypeIcon(kind: .board, symbolFont: .headline)
+                        }
+                        .font(.headline)
                     }
 
                     Text("Hardware ID: \(device.unitID)")
@@ -61,11 +65,11 @@ struct DeviceProvisioningSheet: View {
                 }
 
                 if !device.isBaseStation {
-                    Section(header: Text("Rocket ID"),
-                            footer: Text(rocketIDFooter)) {
+                    Section(header: Text("Board ID"),
+                            footer: Text(boardIDFooter)) {
                         Stepper("ID: \(rocketIDInput)", value: $rocketIDInput, in: 1...254)
                         if takenRocketIDs.contains(UInt8(clamping: rocketIDInput)) {
-                            Label("Another rocket on this network uses ID \(rocketIDInput)",
+                            Label("Another board on this network uses ID \(rocketIDInput)",
                                   systemImage: "exclamationmark.triangle.fill")
                                 .font(.caption)
                                 .foregroundColor(.orange)
@@ -74,7 +78,8 @@ struct DeviceProvisioningSheet: View {
                 }
 
                 if !device.isBaseStation {
-                    RocketChoiceSection(choice: $rocketChoice, newName: $newRocketName)
+                    RocketChoiceSection(choice: $rocketChoice, newName: $newRocketName,
+                                        board: BoardToMove(device))
                 }
 
                 // #150: Network section restored — the firmware persists
@@ -105,7 +110,10 @@ struct DeviceProvisioningSheet: View {
                         }
                     }
                     .disabled(nameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                              || (!device.isBaseStation && !rocketChosen))
+                              || (!device.isBaseStation
+                                  && !rocketChoice.isMade(newName: newRocketName, store: rockets)))
+                    // Not from where the centered text starts.
+                    .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
 
                     Button {
                         skipAndDismiss()
@@ -125,8 +133,8 @@ struct DeviceProvisioningSheet: View {
                 if !initialized {
                     // Pre-fill from device's current values
                     nameInput = device.unitName.isEmpty ? device.connectedDeviceName : device.unitName
-                    // Keep the rocket's own ID only while nobody else holds
-                    // it; two rockets under one ID interleave on the base
+                    // Keep the board's own ID only while nobody else holds
+                    // it; two boards under one ID interleave on the base
                     // station and block each other's pyro commands.
                     rocketIDInput = Int(KnownDeviceStore.provisioningRocketID(
                         reported: device.rocketID, taken: takenRocketIDs))
@@ -145,16 +153,8 @@ struct DeviceProvisioningSheet: View {
         }
     }
 
-    /// The network this rocket will be on once saved: the app's, which Save
-    /// pushes, else whatever the rocket already has.
-    private var rocketChosen: Bool {
-        switch rocketChoice {
-        case .unchosen: return false
-        case .new: return !newRocketName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .existing: return true
-        }
-    }
-
+    /// The network this board will be on once saved: the app's, which Save
+    /// pushes, else whatever the board already has.
     private var targetNetworkID: UInt8 {
         networkID > 0 ? UInt8(clamping: networkID) : device.networkID
     }
@@ -164,8 +164,8 @@ struct DeviceProvisioningSheet: View {
             ?? store.rocketIDsInUse(networkID: targetNetworkID, excluding: device.unitID)
     }
 
-    private var rocketIDFooter: String {
-        "1–254, unique within your network. With transmit slots on, each rocket gets its own slot."
+    private var boardIDFooter: String {
+        "1–254, unique within your network. With transmit slots on, each board gets its own slot."
     }
 
     private func saveAndDismiss() {
@@ -201,8 +201,7 @@ struct DeviceProvisioningSheet: View {
     private func skipAndDismiss() {
         store.markProvisioned(device.unitID)
         if !device.isBaseStation, rockets.rocketOfBoard(device.unitID) == nil {
-            let name = device.unitName.isEmpty ? "Rocket \(device.unitID.suffix(4))" : device.unitName
-            RocketChoice.new.apply(unitID: device.unitID, newName: name, store: rockets)
+            RocketChoice.new.apply(unitID: device.unitID, newName: BoardToMove(device).rocketName, store: rockets)
         }
         dismiss()
     }

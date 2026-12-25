@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -157,6 +158,28 @@ public data class KnownDevice(
     public val effectiveNetworkID: Int get() = pendingNetworkID ?: networkID
     public val effectiveRocketID: Int get() = pendingRocketID ?: rocketID
 
+    /**
+     * Whether it is on another network than [id].  A record that was never
+     * read ([KnownDeviceStore.keep]) does not say on which one the device is.
+     */
+    public fun isOffNetwork(id: Int): Boolean =
+        effectiveNetworkID != id && (effectiveNetworkID != 0 || lastSeenRefSeconds != null)
+
+    /**
+     * Its name where it is listed: a board without one goes by its hardware ID
+     * ([BoardText.boardName]).  Empty for another device that has none.
+     */
+    public val listName: String
+        get() = if (deviceType == BleDeviceType.ROCKET) BoardText.boardName(effectiveName, unitID) else effectiveName
+
+    /**
+     * The flight computer's family, from what it last reported.  Null when it
+     * has not been read since those fields existed, and for a base station:
+     * its firmware carries a board suffix too, which names no flight computer.
+     */
+    public val boardFamily: BoardFamily?
+        get() = if (deviceType == BleDeviceType.ROCKET) BoardFamily.of(fcBoard, ocBoard, fcFirmware, ocFirmware) else null
+
     /** [firmwareSeenRefSeconds] as Unix epoch milliseconds. */
     public val firmwareSeenEpochMillis: Long?
         get() = firmwareSeenRefSeconds?.let {
@@ -190,6 +213,9 @@ public class KnownDeviceStore(
     private val _devices = MutableStateFlow<List<KnownDevice>>(emptyList())
     public val devices: StateFlow<List<KnownDevice>> = _devices.asStateFlow()
 
+    /** The stored registry could be read.  Without one, a missing record says nothing of the device. */
+    private var wasRead = false
+
     init {
         load()
         migrateLegacyIfNeeded()
@@ -200,33 +226,42 @@ public class KnownDeviceStore(
     public fun device(unitID: String): KnownDevice? =
         _devices.value.firstOrNull { it.unitID == unitID }
 
+    /** The registry could be read, and has no record of the device: it was forgotten, or never met. */
+    public fun isForgotten(unitID: String): Boolean = wasRead && device(unitID) == null
+
     /**
-     * The registry record for a rocket a base station relays as [rocketID] on
-     * [networkID] (iOS `rocket(networkID:rocketID:name:relayedID:)`).
+     * The registry record for a board a base station relays as [rocketID] on
+     * [networkID] (iOS `rocket(networkID:rocketID:name:relayedID:shared:)`).
      *
      * [relayedId] is the base station's word on which board that is
-     * ([RelayedRocket.relayedUnitId], the unit ID from the rocket's name
+     * ([RelayedRocket.relayedUnitId], the hardware ID from the board's name
      * beacon), and it comes first:
      *
-     * - **an ID**: the board with that unit ID, whatever network, number or
-     *   name My Devices last read from it (a board renumbered from another
+     * - **an ID**: the board with that hardware ID, whatever network, board ID
+     *   or name My Devices last read from it (a board renumbered from another
      *   phone is still that board).  A board My Devices does not have is
-     *   nobody's here: null, never the board that happens to be on the
-     *   number.
-     * - **""** (it cannot say right now): the one board on the number, by its
+     *   nobody's here: null, never the board that happens to be on the ID.
+     * - **""** (it cannot say right now): the one board on the board ID, by its
      *   last REPORTED identity; with two, null.  The name is not asked: after
      *   a swap it is still the last board's.
-     * - **null** (no ID sent: a base station or a rocket from before it): the
-     *   number as above, and with two boards on it [name] (the relayed unit
+     * - **null** (none sent: a base station or a board from before it): the
+     *   board ID as above, and with two boards on it [name] (the relayed unit
      *   name) picks between them; with no name to go on, null rather than a
      *   guess.
+     *
+     * While the board ID looks [shared] by two boards in range, name and
+     * hardware ID alternate between them about once a second, and what is
+     * shown by them would flip.  Then neither is asked: the one board on the
+     * board ID (the other in range is then somebody else's), and with two or
+     * more, the likely pair, null.
      */
     public fun rocket(
         networkID: Int,
         rocketID: Int,
         name: String? = null,
         relayedId: String? = null,
-    ): KnownDevice? = rocketIn(_devices.value, networkID, rocketID, name, relayedId)
+        shared: Boolean = false,
+    ): KnownDevice? = rocketIn(_devices.value, networkID, rocketID, name, relayedId, shared)
 
     /**
      * Gates the first-connect provisioning sheet.  Empty unitID reads as
@@ -403,6 +438,24 @@ public class KnownDeviceStore(
         withRecord(unitID) { it.copy(provisioned = true) }
     }
 
+    /**
+     * A record for each of these flight computers, which are in rockets, when no
+     * registry could be read.  The one that is written next would otherwise say
+     * of all but the first that connects that they were forgotten ([isForgotten]).
+     */
+    public fun keep(unitIDs: Collection<String>) {
+        if (wasRead) return
+        for (id in unitIDs) withRecord(id) { it.copy(deviceType = BleDeviceType.ROCKET, provisioned = true) }
+    }
+
+    /**
+     * Write the registry again: the phone may have had no room for it.  Not an
+     * empty one over one that could not be read: every board would be forgotten.
+     */
+    public fun saveAgain() {
+        if (wasRead || _devices.value.isNotEmpty()) persist()
+    }
+
     // MARK: - Edits (push now when connected, queue when offline)
 
     /**
@@ -527,6 +580,7 @@ public class KnownDeviceStore(
             return
         }
         _devices.value = sorted(decoded)
+        wasRead = true
     }
 
     private class MalformedRecord : RuntimeException(null, null, false, false)
@@ -691,11 +745,11 @@ public class KnownDeviceStore(
 
         /**
          * The My Devices badge (iOS `DeviceManagerView.conflictBadges`):
-         * "Same ID as <name>", naming every board involved; null when none.
+         * "Same Board ID as <name>", naming every board involved; null when none.
          */
         public fun sameIDBadge(others: List<KnownDevice>): String? {
             if (others.isEmpty()) return null
-            return "Same ID as " + others.joinToString(", ") { it.effectiveName.ifEmpty { it.unitID } }
+            return "Same Board ID as " + others.joinToString(", ") { it.listName.ifEmpty { it.unitID } }
         }
 
         /**
@@ -717,7 +771,9 @@ public class KnownDeviceStore(
             rocketID: Int,
             name: String? = null,
             relayedId: String? = null,
+            shared: Boolean = false,
         ): KnownDevice? {
+            if (shared) return boardsIn(devices, networkID, rocketID).singleOrNull()
             if (!relayedId.isNullOrEmpty()) {
                 return devices.firstOrNull {
                     it.unitID == relayedId && it.deviceType != BleDeviceType.BASE_STATION
@@ -730,9 +786,36 @@ public class KnownDeviceStore(
             return matches.filter { it.name == name }.singleOrNull()
         }
 
-        /** [rocketIn] for the rocket [remote], heard through a base station on [networkID]. */
-        public fun rocketIn(devices: List<KnownDevice>, networkID: Int, remote: RelayedRocket): KnownDevice? =
-            rocketIn(devices, networkID, remote.rocketId, remote.unitName, remote.relayedUnitId)
+        /**
+         * Which board of [devices] a base station on [networkID] hears as
+         * [boardID]: [rocketIn] for [remote], what it relays of that ID, null
+         * before it has heard it on this connection.  Every screen that shows
+         * something of a relayed board asks this, so they all mean the same
+         * one (iOS `heardBoard(boardID:by:now:)`).
+         */
+        public fun heardBoard(
+            devices: List<KnownDevice>,
+            networkID: Int,
+            boardID: Int,
+            remote: RelayedRocket?,
+            shared: Boolean,
+        ): KnownDevice? = rocketIn(devices, networkID, boardID, remote?.unitName, remote?.relayedUnitId, shared)
+
+        /**
+         * What every screen calls the board that is heard as [boardID] on
+         * [networkID]: the relayed [name] as it comes, and until there is one
+         * the name its record has in My Devices, the record its rocket is
+         * looked up by ([rocketIn]).
+         */
+        public fun heardName(
+            devices: List<KnownDevice>,
+            networkID: Int,
+            boardID: Int,
+            name: String?,
+            relayedId: String? = null,
+        ): String = BoardText.heardName(
+            name.orEmpty(), rocketIn(devices, networkID, boardID, name, relayedId)?.listName, boardID,
+        )
     }
 
     private fun tolerantDeviceType(obj: JsonObject): BleDeviceType {

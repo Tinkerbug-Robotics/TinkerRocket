@@ -688,6 +688,66 @@ class FleetManagerTest {
         )
     }
 
+    // ── the status line when the front page opens ────────────────────────
+
+    /** "Bluetooth is off" is not true any more, and "Not connected" says less. */
+    @Test
+    fun bluetoothAvailable_isSaidAtTheStart_andAfterAScanThatFailed() = runTest {
+        val h = fleetHarness()
+        h.fleet.onBluetoothAvailable()
+        assertEquals("Bluetooth ready", h.fleet.statusMessage.value)
+
+        h.scanner.failWith = IllegalStateException("Bluetooth is off")
+        h.fleet.scan()
+        runCurrent()
+        assertEquals("Bluetooth is off", h.fleet.statusMessage.value)
+        h.fleet.onBluetoothAvailable()
+        assertEquals("Bluetooth ready", h.fleet.statusMessage.value)
+    }
+
+    /** After a pick in My Devices the front page opens, and says how the connection is getting on. */
+    @Test
+    fun bluetoothAvailable_leavesWhatIsSaidOfAScanOrAConnection() = runTest {
+        val h = fleetHarness()
+        fun line(): String {
+            h.fleet.onBluetoothAvailable()
+            return h.fleet.statusMessage.value
+        }
+        h.fleet.scan()
+        runCurrent()
+        assertEquals("Scanning...", line())
+        h.scanner.emissions.emit(BleAdvertisement("aa:01", "TR-R-Atlas", -40))
+        runCurrent()
+        assertEquals("Found 1 device", line())
+
+        h.transports.failNextConnects = 1
+        h.fleet.connect("aa:01")
+        assertEquals("Connecting to TR-R-Atlas...", line())
+        runCurrent()
+        assertEquals("Connection failed", line())
+
+        discoverAndConnect(h, "aa:01", "TR-R-Atlas")
+        h.transports.lastFor("aa:01").dropUnexpectedly()
+        runCurrent()
+        assertEquals("Disconnected from TR-R-Atlas", line())
+    }
+
+    @Test
+    fun aScanStoppedBeforeItFoundAnything_isNoLongerSaidToRun() = runTest {
+        val h = fleetHarness()
+        h.fleet.scan()
+        runCurrent()
+        h.fleet.stopScanning()
+        assertEquals("Not connected", h.fleet.statusMessage.value)
+
+        h.fleet.scan()
+        runCurrent()
+        h.scanner.emissions.emit(BleAdvertisement("aa:01", "TR-R-Atlas", -40))
+        runCurrent()
+        h.fleet.stopScanning()
+        assertEquals("Found 1 device", h.fleet.statusMessage.value)
+    }
+
     // ------------------------------------------------- flown latch (#1676)
 
     private fun frame(

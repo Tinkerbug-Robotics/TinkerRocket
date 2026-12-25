@@ -14,7 +14,7 @@
 
 import Foundation
 
-enum UnitSystem: String, CaseIterable, Identifiable {
+nonisolated enum UnitSystem: String, CaseIterable, Identifiable {
     case metric
     case imperial
 
@@ -37,11 +37,11 @@ enum UnitSystem: String, CaseIterable, Identifiable {
 }
 
 // Exact conversion factors.
-private let feetPerMeter = 1.0 / 0.3048
-private let feetPerMile = 5280.0
-private let standardGravity = 9.80665   // m/s² per g
+private nonisolated let feetPerMeter = 1.0 / 0.3048
+private nonisolated let feetPerMile = 5280.0
+private nonisolated let standardGravity = 9.80665   // m/s² per g
 
-enum UnitFormatter {
+nonisolated enum UnitFormatter {
 
     // MARK: - Altitude
     //

@@ -3,8 +3,8 @@
 //  TinkerRocketAppTests
 //
 //  Three rockets, one base station — the registry side: next free rocket ID,
-//  the "Same ID" badge, the board and firmware a
-//  record keeps for a rocket later heard only over LoRa, and the profile a
+//  the "Same Board ID" badge, the board and firmware a
+//  record keeps for a rocket later heard only over LoRa, and the settings a
 //  relayed rocket's pyro cards and servo limits read.
 //
 
@@ -114,7 +114,7 @@ final class MultiRocketRegistryTests: XCTestCase {
         XCTAssertTrue(store.rocketIDConflicts(for: "ddd").sameID.isEmpty)
 
         let badges = DeviceManagerView.conflictBadges(c)
-        XCTAssertEqual(badges.map(\.text), ["Same ID as Twin"])
+        XCTAssertEqual(badges.map(\.text), ["Same Board ID as Twin"])
         XCTAssertEqual(badges.map(\.severe), [true])
     }
 
@@ -156,6 +156,34 @@ final class MultiRocketRegistryTests: XCTestCase {
         XCTAssertEqual(fleet.knownDevices.device(for: "aaa")?.fcFirmware, "ab12cd34-v9+20261019-1200")
     }
 
+    /// Which settings a board has goes by its family: what it says itself, else
+    /// what its record says. A store from an older build is converted by the
+    /// stored records alone.
+    func testBoardFamily_ofARecord_neverOfABaseStation() {
+        let fleet = makeFleet()
+        let store = fleet.knownDevices
+        addRocket(store, "aaa", name: "Dart", rid: 1)
+        store.deviceDidReportFlightComputer(unitID: "aaa", fcFirmware: "f204e64-m2+20261201-1000",
+                                            fcBoard: nil, ocBoard: nil)
+        addRocket(store, "bbb", name: "Never read", rid: 2)
+        store.deviceDidReportIdentity(unitID: "bs1", name: "Base", deviceType: .baseStation, networkID: 7,
+                                      rocketID: 0, firmware: "d7017c0-v10+20260827-1919", pusher: nil)
+        let families: [(String, BoardFamily?)] = [("aaa", .beetle), ("bbb", nil), ("bs1", nil), ("unknown", nil)]
+        for (unitID, family) in families {
+            XCTAssertEqual(store.device(for: unitID)?.boardFamily, family, unitID)
+            XCTAssertEqual(KnownDeviceStore.storedFamily(of: unitID, defaults: defaults), family, unitID)
+        }
+
+        // Connected, with firmware that names no board.
+        let board = BLEDevice(peripheral: nil, name: "TR-R-Dart")
+        board.fleet = fleet
+        XCTAssertNil(board.boardFamily)
+        board.parseTelemetryData(#"""
+            {"type":"config_identity","uid":"aaa","un":"Dart","nid":7,"rid":1,"dt":"R","fw":"test"}
+            """#.data(using: .utf8))
+        XCTAssertEqual(board.boardFamily, .beetle)
+    }
+
     func testKnownDevice_decodesARecordWrittenBeforeTheFirmwareFields() throws {
         let old = #"[{"unitID":"aaa","name":"Booster","deviceType":"R","networkID":7,"rocketID":1,"provisioned":true}]"#
         defaults.set(old.data(using: .utf8), forKey: "knownDevices.v1")
@@ -179,11 +207,11 @@ final class MultiRocketRegistryTests: XCTestCase {
         XCTAssertNil(store.rocket(networkID: 9, rocketID: 3))
     }
 
-    /// 2026-12-24: a base station that relays the board's unit ID ("rui") is
-    /// believed before the number and the name.
-    func testRocketLookup_theRelayedBoardIDComesBeforeNumberAndName() {
+    /// A base station that relays the board's hardware ID ("rui") is believed
+    /// before the board ID and the name.
+    func testRocketLookup_theRelayedHardwareIDComesFirst() {
         let store = makeStore()
-        // Two boards set up with Skip: one name, one number.
+        // Two boards set up with Skip: one name, one board ID.
         addRocket(store, "aaaa1111", name: "TinkerRocket", rid: 1)
         addRocket(store, "bbbb2222", name: "TinkerRocket", rid: 1)
         addRocket(store, "cccc3333", name: "Dart", rid: 3)
@@ -196,18 +224,18 @@ final class MultiRocketRegistryTests: XCTestCase {
                                     relayedID: "bbbb2222")?.unitID, "bbbb2222")
         XCTAssertEqual(store.rocket(networkID: 7, rocketID: 1, name: "TinkerRocket",
                                     relayedID: "aaaa1111")?.unitID, "aaaa1111")
-        // Whatever number, network or name My Devices last read from it: a
+        // Whatever board ID, network or name My Devices last read from it: a
         // board renumbered from another phone is still that board.
         XCTAssertEqual(store.rocket(networkID: 7, rocketID: 5, name: "Renamed",
                                     relayedID: "cccc3333")?.unitID, "cccc3333")
         XCTAssertEqual(store.rocket(networkID: 9, rocketID: 3, relayedID: "cccc3333")?.unitID,
                        "cccc3333")
         // A board My Devices does not have is nobody's here: never the board
-        // that happens to be on the number, and never a base station.
+        // that happens to be on the ID, and never a base station.
         XCTAssertNil(store.rocket(networkID: 7, rocketID: 3, name: "Dart", relayedID: "dddd4444"))
         XCTAssertNil(store.rocket(networkID: 7, rocketID: 3, name: "Dart", relayedID: "base0001"))
 
-        // "": it cannot say right now.  The one board on the number is still
+        // "": it cannot say right now.  The one board on the ID is still
         // it; with two, nothing is, and the name is not asked.
         XCTAssertEqual(store.rocket(networkID: 7, rocketID: 3, name: "Other",
                                     relayedID: "")?.unitID, "cccc3333")
@@ -215,36 +243,96 @@ final class MultiRocketRegistryTests: XCTestCase {
         addRocket(store, "bbbb2222", name: "Zeus FC", rid: 1)
         XCTAssertNil(store.rocket(networkID: 7, rocketID: 1, name: "Zeus FC", relayedID: ""),
                      "after a swap the relayed name is still the last board's")
-        // No ID sent (an older base station or rocket): the name, as before.
+        // None sent (an older base station or board): the name, as before.
         XCTAssertEqual(store.rocket(networkID: 7, rocketID: 1, name: "Zeus FC")?.unitID, "bbbb2222")
         XCTAssertEqual(store.rocket(networkID: 7, rocketID: 1, name: "Zeus FC",
                                     relayedID: nil)?.unitID, "bbbb2222")
+
+        // While two boards in range seem to share the ID both take turns in
+        // it: neither of two, and always the one, whoever is named.
+        for relayed in [nil, "", "aaaa1111", "bbbb2222", "dddd4444"] {
+            XCTAssertNil(store.rocket(networkID: 7, rocketID: 1, name: "Zeus FC", relayedID: relayed, shared: true))
+            XCTAssertEqual(store.rocket(networkID: 7, rocketID: 3, name: "Zeus FC", relayedID: relayed,
+                                        shared: true)?.unitID, "cccc3333")
+        }
     }
 
-    /// The profile a relayed rocket is drawn with follows the same word.
-    func testProfileLookup_followsTheRelayedBoardID() {
+    /// What the screens call a board heard through a base station.
+    func testHeardName_isTheRecordsUntilTheBoardHasSentOne() {
+        let store = makeStore()
+        func name(_ id: UInt8, _ sent: String?, nid: UInt8 = 7) -> String {
+            store.heardName(networkID: nid, boardID: id, name: sent)
+        }
+        XCTAssertEqual(name(3, nil), "Board ID 3", "not in My Devices")
+        addRocket(store, "aaaa0001", name: "Dart", rid: 3)
+        XCTAssertEqual(name(3, nil), "Dart")
+        XCTAssertEqual(name(3, ""), "Dart", "a frame without a name")
+        XCTAssertEqual(name(3, "Booster"), "Booster", "renamed on another phone")
+        XCTAssertEqual(name(3, nil, nid: 9), "Board ID 3", "that is another board")
+        store.setName("Dart II", for: "aaaa0001", pusher: nil)
+        XCTAssertEqual(name(3, nil), "Dart II", "as My Devices shows it")
+        addRocket(store, "bbbb0002", name: "", rid: 4)
+        XCTAssertEqual(name(4, nil), "Board 0002", "it has none")
+        // Old firmware does not say what it runs on, so nothing calls it a board.
+        store.deviceDidReportIdentity(unitID: "dddd0004", name: "", deviceType: .unknown, networkID: 7, rocketID: 5,
+                                      pusher: nil)
+        XCTAssertEqual(name(5, nil), "Board ID 5", "nor has its record one")
+
+        // Two on one Board ID: without a name nobody knows which one it is.
+        addRocket(store, "cccc0003", name: "Twin", rid: 3)
+        XCTAssertEqual(name(3, nil), "Board ID 3")
+        XCTAssertEqual(name(3, "Twin"), "Twin")
+        XCTAssertEqual(name(3, "Dart"), "Dart")
+        XCTAssertEqual(name(3, "Third"), "Third")
+        // Its hardware ID says which, or that it is none of them.
+        func relayed(_ id: String) -> String { store.heardName(networkID: 7, boardID: 3, name: nil, relayedID: id) }
+        XCTAssertEqual(relayed("cccc0003"), "Twin")
+        XCTAssertEqual(relayed("ffff9999"), "Board ID 3")
+        XCTAssertEqual(relayed(""), "Board ID 3")
+    }
+
+    // MARK: - Settings per relayed rocket
+
+    /// What a base station that follows board ID `rid` of network 7 has
+    /// `profiles` say of its board's settings, once it has relayed a frame.
+    private func settings(_ profiles: RocketProfileStore, _ known: KnownDeviceStore, rid: UInt8,
+                          relaying keys: String = "", holding group: ConfigGroup? = nil) -> UUID? {
+        let bs = BLEDevice(peripheral: nil, name: "TR-B-Test")
+        bs.isConnected = true
+        bs.networkID = 7
+        bs.parseTelemetryData(Data(#"{"rid":\#(rid),"st":"READY"\#(keys)}"#.utf8))
+        XCTAssertEqual(bs.focusRocketID, rid)
+        return profiles.profile(ofBoardFollowedBy: bs, knownDevices: known, holding: group)?.id
+    }
+
+    /// What a relayed board's tiles and limits are drawn from follows the
+    /// hardware ID the base station relays, and does not flip while two boards
+    /// in range share the board ID.
+    func testProfileLookup_followsTheRelayedHardwareID() {
         let known = makeStore()
         addRocket(known, "aaaa1111", name: "TinkerRocket", rid: 1)
         addRocket(known, "bbbb2222", name: "TinkerRocket", rid: 1)
         let profiles = RocketProfileStore(directory: tempDir, defaults: defaults)
-        let atlas = profiles.add(name: "Atlas")
-        let zeus = profiles.add(name: "Zeus")
-        profiles.bind(atlas.id, toUnitID: "aaaa1111")
-        profiles.bind(zeus.id, toUnitID: "bbbb2222")
+        let atlas = profiles.addRocket(name: "Atlas").id, zeus = profiles.addRocket(name: "Zeus").id
+        profiles.moveBoard("aaaa1111", to: atlas)
+        profiles.moveBoard("bbbb2222", to: zeus)
+        func shown(_ keys: String) -> UUID? {
+            settings(profiles, known, rid: 1, relaying: #","run":"TinkerRocket""# + keys)
+        }
+        XCTAssertNil(shown(""), "one name on both: no guess")
+        XCTAssertEqual(shown(#","rui":"aaaa1111""#), atlas)
+        XCTAssertEqual(shown(#","rui":"bbbb2222""#), zeus)
+        XCTAssertNil(shown(#","rui":"""#), "it cannot say right now")
+        XCTAssertNil(shown(#","rui":"dddd4444""#), "not one of this phone's")
 
-        XCTAssertNil(profiles.profile(networkID: 7, rocketID: 1, name: "TinkerRocket",
-                                      knownDevices: known))
-        XCTAssertEqual(profiles.profile(networkID: 7, rocketID: 1, name: "TinkerRocket",
-                                        relayedID: "bbbb2222", knownDevices: known)?.id, zeus.id)
-        XCTAssertEqual(profiles.profile(networkID: 7, rocketID: 1, name: "TinkerRocket",
-                                        relayedID: "aaaa1111", knownDevices: known)?.id, atlas.id)
-        XCTAssertNil(profiles.profile(networkID: 7, rocketID: 1, name: "TinkerRocket",
-                                      relayedID: "", knownDevices: known))
-        XCTAssertNil(profiles.profile(networkID: 7, rocketID: 1, name: "TinkerRocket",
-                                      relayedID: "dddd4444", knownDevices: known))
+        // Shared: of two of this phone's boards neither, of one always that one.
+        let shared = ["", #","rui":"""#, #","rui":"aaaa1111""#, #","rui":"bbbb2222""#, #","rui":"dddd4444""#]
+            .map { $0 + #","dup":1"# }
+        for keys in shared { XCTAssertNil(shown(keys), keys) }
+        addRocket(known, "bbbb2222", name: "TinkerRocket", rid: 2)
+        for keys in shared { XCTAssertEqual(shown(keys), atlas, keys) }
     }
 
-    // MARK: - Profile per rocket
 
     func testProfileLookup_relayedRocketGetsItsOwnBoundProfile_neverTheActiveOne() {
         let known = makeStore()
@@ -253,36 +341,63 @@ final class MultiRocketRegistryTests: XCTestCase {
         addRocket(known, "ccc", name: "Unbound", rid: 3)
 
         let profiles = RocketProfileStore(directory: tempDir, defaults: defaults)
-        let booster = profiles.add(name: "Booster")
-        let dart = profiles.add(name: "Dart")
-        let other = profiles.add(name: "Last direct link")
-        profiles.bind(booster.id, toUnitID: "aaa")
-        profiles.bind(dart.id, toUnitID: "bbb")
+        let booster = profiles.addRocket(name: "Booster")
+        let dart = profiles.addRocket(name: "Dart")
+        let other = profiles.addRocket(name: "Last direct link")
+        profiles.moveBoard("aaa", to: booster.id)
+        profiles.moveBoard("bbb", to: dart.id)
         profiles.setActive(other.id)
 
-        XCTAssertEqual(profiles.profile(networkID: 7, rocketID: 2, knownDevices: known)?.id, dart.id)
-        XCTAssertEqual(profiles.profile(networkID: 7, rocketID: 1, knownDevices: known)?.id, booster.id)
-        XCTAssertNil(profiles.profile(networkID: 7, rocketID: 3, knownDevices: known),
-                     "a board with no profile has none — not the active one")
-        XCTAssertNil(profiles.profile(networkID: 7, rocketID: 4, knownDevices: known),
-                     "a rocket never on a direct link has no record, so no profile")
+        XCTAssertEqual(settings(profiles, known, rid: 2), dart.id)
+        XCTAssertEqual(settings(profiles, known, rid: 1), booster.id)
+        XCTAssertNil(settings(profiles, known, rid: 3),
+                     "a board in no rocket has none — not the active one")
+        XCTAssertNil(settings(profiles, known, rid: 4),
+                     "a rocket never on a direct link has no record, so no settings")
     }
 
-    func testProfileLookup_twoClaimantsResolveToTheMostRecentlyUpdated() {
-        var older = RocketProfile.makeDefault(name: "Older")
-        older.lastUsedUnitID = "aaa"
-        older.updatedAt = Date(timeIntervalSince1970: 1_000)
-        var newer = RocketProfile.makeDefault(name: "Newer")
-        newer.lastUsedUnitID = "aaa"
-        newer.updatedAt = Date(timeIntervalSince1970: 2_000)
+    /// The pyro cards and servo limits of a relayed rocket are the board's:
+    /// they show the rocket's settings only when the rocket owns that group
+    /// and the board is owed nothing of it.
+    func testProfileLookup_forAGroupTheBoardIsKnownToHold() {
+        let known = makeStore()
+        addRocket(known, "aaa", name: "Booster", rid: 1)
+        let profiles = RocketProfileStore(directory: tempDir, defaults: defaults)
+        let booster = profiles.addRocket(name: "Booster").id
+        profiles.edit(booster, own: [.pyro]) { _ in }
+        profiles.moveBoard("aaa", to: booster)
+        func shown(_ group: ConfigGroup) -> UUID? {
+            settings(profiles, known, rid: 1, holding: group)
+        }
 
-        XCTAssertEqual(RocketProfileStore.profile(boundToUnitID: "aaa", in: [newer, older])?.name, "Newer")
-        XCTAssertEqual(RocketProfileStore.profile(boundToUnitID: "aaa", in: [older, newer])?.name, "Newer")
-        XCTAssertNil(RocketProfileStore.profile(boundToUnitID: "", in: [older, newer]))
+        XCTAssertNil(shown(.pyro), "the board has yet to be sent it")
+        XCTAssertNil(shown(.servo), "nobody chose the rocket's")
+        profiles.delivered([.pyro], to: "aaa")
+        XCTAssertEqual(shown(.pyro), booster)
+        profiles.edit(booster) { $0.pyro1Enabled = true }
+        XCTAssertNil(shown(.pyro), "changed while the board was away")
+    }
+
+    /// (Two records could name one board while each rocket kept its own
+    /// settings for it; the newer won. A board is in one rocket now: the one
+    /// chosen last.)
+    func testProfileLookup_aBoardIsInTheRocketChosenLast() {
+        let profiles = RocketProfileStore(directory: tempDir, defaults: defaults)
+        let older = profiles.addRocket(name: "Older").id
+        let newer = profiles.addRocket(name: "Newer").id
+        profiles.moveBoard("aaa", to: older)
+        profiles.moveBoard("aaa", to: newer)
+
+        XCTAssertEqual(profiles.profile(boundToUnitID: "aaa")?.name, "Newer")
+        profiles.moveBoard("aaa", to: older)
+        XCTAssertEqual(profiles.profile(boundToUnitID: "aaa")?.name, "Older")
+        profiles.moveBoard("", to: newer)
+        XCTAssertNil(profiles.profile(boundToUnitID: ""), "a board is not known before its hardware ID")
+        XCTAssertEqual(profiles.boards(in: newer), [])
     }
 
     func testUnboundRelayServoReason_isTheOperatorFacingCopy() {
         XCTAssertEqual(ServoTestView.unboundRelayReason,
-                       "Connect to this rocket over Bluetooth once to bind its profile")
+                       "Connect to this rocket over Bluetooth once to load its fin limits")
     }
 }

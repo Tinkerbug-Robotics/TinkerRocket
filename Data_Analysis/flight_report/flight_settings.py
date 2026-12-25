@@ -31,11 +31,11 @@ from plot_flight_data_mini import GNSS_OTP_STATES  # noqa: E402
 # Flag bit positions (FlightSettingsData::F_*).
 F_USE_ANGLE_CONTROL = 0
 F_GAIN_SCHEDULE = 1
-F_GUIDANCE = 2
+F_FLIGHT_STABILIZATION = 2
 F_SERVO_ENABLED = 3
 F_FW_DIRTY = 4
 # bit 5: retired (was F_SOUNDS, piezo sounds); older logs may carry it.
-F_GUIDANCE_STATION_KEEP = 6
+F_FLIGHT_STABILIZATION_STATION_KEEP = 6
 F_IMU_RATE_DYNAMIC = 7
 
 # TR_Orientation's 24 codes: six nose axes, each at four fin clockings.
@@ -48,7 +48,7 @@ ORIENT_MODES = {0: "default", 1: "manual", 2: "auto_snap", 3: "auto_exact"}
 CAMERA_TYPES = {0: "none", 1: "gopro", 2: "runcam"}
 PYRO_MODES = {0: "time_after_apogee", 1: "altitude_on_descent",
               2: "time_after_launch", 3: "time_after_burnout"}   # 2/3: staging, air start
-GUIDANCE_TARGET_SOURCES = {0: "overhead", 1: "geodetic_point", 2: "profile_point"}
+FLIGHT_STABILIZATION_TARGET_SOURCES = {0: "overhead", 1: "geodetic_point", 2: "profile_point"}
 
 # The dynamic logging rate steps down to this after deployment
 # (IMU_RATE_DYNAMIC_POST_HZ in the firmware).
@@ -98,10 +98,10 @@ def decode(payload: bytes) -> dict[str, Any]:
         "flags": flags,
         "use_angle_control": flag(F_USE_ANGLE_CONTROL),
         "gain_schedule_enabled": flag(F_GAIN_SCHEDULE),
-        "guidance_enabled": flag(F_GUIDANCE),
+        "flight_stabilization_enabled": flag(F_FLIGHT_STABILIZATION),
         "servo_enabled": flag(F_SERVO_ENABLED),
         "fw_dirty": flag(F_FW_DIRTY),
-        "guidance_station_keep": flag(F_GUIDANCE_STATION_KEEP),
+        "flight_stabilization_station_keep": flag(F_FLIGHT_STABILIZATION_STATION_KEEP),
         "imu_rate_dynamic": flag(F_IMU_RATE_DYNAMIC),
         "roll_delay_ms": h[3],
         "kp": h[4], "ki": h[5], "kd": h[6],

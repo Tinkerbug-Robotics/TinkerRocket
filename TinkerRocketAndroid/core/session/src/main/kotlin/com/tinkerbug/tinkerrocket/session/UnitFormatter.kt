@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import java.util.Locale
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.formatFixed
 
 /**
@@ -54,6 +55,12 @@ public object UnitFormatter {
      *  entry in the display unit back to canonical meters. */
     public fun altitudeToMeters(display: Double, system: UnitSystem): Double =
         if (system == UnitSystem.METRIC) display else display / FEET_PER_METER
+
+    /** When a pyro channel fires, short: "1.0s after apogee", "150m on descent" ("492ft on descent"). */
+    public fun pyroTrigger(mode: Int, value: Float, system: UnitSystem): String =
+        PyroTriggerRule.triggerText(mode, value) { m ->
+            f("%.0f", altitudeValue(m.toDouble(), system)) + altitudeUnit(system)
+        }
 
     // ── Horizontal distance (promotes to km / mi when large) ─────────────
 

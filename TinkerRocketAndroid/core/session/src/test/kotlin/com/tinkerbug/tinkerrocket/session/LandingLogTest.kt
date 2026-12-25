@@ -252,7 +252,8 @@ class LandingLogTest {
                 override fun saveActiveId(id: String?) { this.id = id }
             }) { 1_000 }
             val rocket = store.addRocket("Log")
-            store.setActive(assertNotNull(store.moveBoard("u", rocket.id)).id)
+            store.moveBoard("u", rocket.id)
+            store.setActive(rocket.id)
             val predictor = LandingPredictor(backgroundScope, windFetcher = { _, _ -> null }, clock = { nowMs })
             val fw = FakeFirmware(backgroundScope)
             val session = DeviceSession(scope = backgroundScope, transport = fw, connectedDeviceName = "TR-R-Log", clock = { nowMs })

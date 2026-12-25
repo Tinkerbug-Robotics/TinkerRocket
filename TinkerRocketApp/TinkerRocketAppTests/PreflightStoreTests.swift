@@ -404,6 +404,7 @@ final class PreflightStoreTests: XCTestCase {
 
         // No channel enabled: recorded, and it counts with the link gone.
         var settings = RocketProfile.makeDefault(name: "r")
+        settings.owned = [.pyro]
         var pad = PreflightAutoContext(isConnected: true, hasTelemetry: true, profile: settings)
         look(pad)
         XCTAssertEqual(makeStore().config(for: rocket)?.notApplicable,
@@ -432,6 +433,107 @@ final class PreflightStoreTests: XCTestCase {
         XCTAssertNil(store.config(for: rocket), "no config made, so no file written per telemetry frame")
     }
 
+    /// Every link, frame, sync state and pyro setting, with and without a
+    /// setting yet to be sent, against every record a run can hold.  A look is
+    /// written once: the same look again has nothing to write, or the file
+    /// would be written with every frame, and no row reads differently for it.
+    /// While a board is yet to be sent something the settings step is not done,
+    /// and with no link nothing but that is written.  A flown list reads its
+    /// record alone.
+    func testEveryLookIsWrittenOnce() throws {
+        let store = makeMigratedStore()
+        let steps = PreflightItemKind.allCases.filter(\.isAuto).map { store.addMasterItem(.auto($0)) }
+        let sync = try XCTUnwrap(steps.first { $0.kind == .settingsSynced })
+        let ids = steps.map(\.id)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // The rocket's pyro channels: not known, all off, the first on.
+        var off = RocketProfile.makeDefault(name: "r")
+        off.owned = [.pyro]
+        var on = off
+        on.pyro1Enabled = true
+        // Everything good on the pad, and everything bad.
+        var good = TelemetryData()
+        good.state = "READY"
+        good.flight_status_bits = 0x60                      // camera, logging
+        good.pyro_status_bits = 0x003                       // armed, channel 1 present
+        good.sensor_health = 0x0100_0001                    // channel 1 measured present
+        (good.num_sats, good.latitude, good.longitude) = (9, 38, -77)
+        var bad = TelemetryData()
+        bad.state = "READY"
+        bad.sensor_health = 0x0300_0001                     // channel 1 measured open
+        var replayed = good, unpowered = good, landed = good
+        replayed.data_status = .stale
+        unpowered.state = "OFF"
+        landed.state = "LANDED"
+
+        var looks: [PreflightAutoContext] = []
+        for settings in [RocketProfile.makeDefault(name: "new"), off, on] {
+            for owed in [nil, "Waiting to send: Pyro."] {
+                looks.append(PreflightAutoContext(owedSettings: owed, profile: settings))
+                for frame in [nil, good, bad, replayed, unpowered, landed] {
+                    let relay = PreflightAutoContext(isConnected: true, hasTelemetry: frame != nil, isRelay: true,
+                                                     telemetry: frame ?? TelemetryData(), owedSettings: owed,
+                                                     profile: settings)
+                    looks.append(relay)
+                    for state in [ActiveRocketSyncer.SyncState.synced, .reading, .sending([.pyro])] {
+                        for flightStabilization in [FlightStabilizationStateCheck.agrees, .rocketOff] {
+                            var direct = relay
+                            direct.isRelay = false
+                            (direct.syncState, direct.flightStabilization) = (state, flightStabilization)
+                            (direct.rocketConfigRead, direct.loraRegion) = (true, 1)
+                            looks.append(direct)
+                        }
+                    }
+                }
+            }
+        }
+        let doesNotApply = Dictionary(uniqueKeysWithValues: ids.map { ($0, "Not on this rocket") })
+        let records: [[PreflightObservation]] = [
+            [], [PreflightObservation(verified: ids)],
+            [PreflightObservation(verified: ids), PreflightObservation(lapsed: ids)],
+            [PreflightObservation(notApplicable: doesNotApply)],
+        ]
+
+        for record in records {
+            for flown in [false, true] {
+                for ctx in looks {
+                    let rocket = UUID()
+                    for seen in record { store.record(seen, for: rocket, at: t0) }
+                    if flown { store.record(PreflightObservation(launched: true), for: rocket, at: t0) }
+                    func look() -> PreflightObservation {
+                        PreflightChecklist.observe(items: steps, config: store.config(for: rocket), ctx: ctx)
+                    }
+                    /// The time a step was seen good first is not in it.
+                    func row(_ step: PreflightItem, in ctx: PreflightAutoContext) -> PreflightAutoState? {
+                        let state = PreflightChecklist.autoState(step, in: ctx, config: store.config(for: rocket))
+                        if case .good = state { return .good(since: nil) }
+                        return state
+                    }
+                    let seen = look(), rows = steps.map { row($0, in: ctx) }
+                    let held = store.config(for: rocket)?.verified[sync.id.uuidString] != nil
+                    store.record(seen, for: rocket, at: t0)
+                    XCTAssertTrue(look().isEmpty, "\(ctx) \(record)")
+
+                    if flown {
+                        XCTAssertTrue(seen.isEmpty, "\(ctx) \(record)")
+                        XCTAssertEqual(rows, steps.map { row($0, in: PreflightAutoContext()) }, "\(ctx) \(record)")
+                        continue
+                    }
+                    if !ctx.isConnected {
+                        XCTAssertEqual(seen, PreflightObservation(lapsed: held && ctx.owedSettings != nil ? [sync.id] : []),
+                                       "\(ctx) \(record)")
+                    }
+                    if PreflightChecklist.showsFlight(ctx) { continue }
+                    XCTAssertEqual(rows, steps.map { row($0, in: ctx) }, "\(ctx) \(record)")
+                    if ctx.owedSettings != nil {
+                        XCTAssertEqual(row(sync, in: ctx)?.countsAsDone, false, "\(ctx) \(record)")
+                    }
+                }
+            }
+        }
+    }
+
     func testTakingAStepOffARocketDropsWhatTheAppSawOfIt() {
         let store = makeMigratedStore()
         let log = store.addMasterItem(.auto(.loggingActive))
@@ -450,6 +552,13 @@ final class PreflightStoreTests: XCTestCase {
         store.record(PreflightObservation(notApplicable: [armed.id: "No pyro channels enabled"]),
                      for: rocket)
         store.unassign(armed.id, from: rocket)
+        XCTAssertEqual(store.config(for: rocket)?.notApplicable, [:])
+        // On no list but still recorded: deleting it from the menu clears that
+        // too.
+        let cont = store.addMasterItem(.auto(.pyroContinuity))
+        store.record(PreflightObservation(notApplicable: [cont.id: "No pyro channels enabled"]),
+                     for: rocket)
+        store.deleteMasterItem(cont.id)
         XCTAssertEqual(store.config(for: rocket)?.notApplicable, [:])
     }
 
@@ -552,6 +661,47 @@ final class PreflightStoreTests: XCTestCase {
         let reloaded = makeStore()
         XCTAssertTrue(reloaded.master.items.isEmpty)
         XCTAssertEqual(reloaded.config(for: rocket)?.assignedIds, [a.id])
+    }
+
+    // MARK: - Steps from an older app
+
+    /// A step keeps the words it was added with. Where those are an older app's
+    /// own, it gets today's: the steps about the board said "rocket". What a
+    /// person typed stays, and so do the ids the ticks go by.
+    func testTheStepsOfAnOlderAppGetTodaysWords() throws {
+        let older: [(PreflightItemKind, String, String)] = [
+            (.connected, "Rocket powered on & connected", "Verified from the live telemetry link."),
+            (.settingsSynced, "Rocket settings confirmed", "The rocket reported its settings and they match the app."),
+            (.settingsSynced, "Settings applied to rocket", "The active rocket profile has been pushed and confirmed."),
+            (.settingsSynced, "Rocket settings confirmed",
+             "The rocket has reported its settings and the active profile matches them."),
+            (.pyroArmed, "Pyro channels armed", "The shared ARM FET is on."),
+            (.pyroContinuity, "Pyro continuity good",
+             "Every channel enabled in this rocket's profile shows continuity. Requires the flight battery — "
+                 + "USB power alone fakes continuity on all channels."),
+        ]
+        let typed = PreflightItem(title: "Rocket on", detail: "Verified from the live telemetry link.", kind: .connected)
+        let byHand = PreflightItem(title: "Rocket settings confirmed", detail: "Ask twice.")
+        let items = older.map { PreflightItem(title: $0.1, detail: $0.2, kind: $0.0) } + [typed, byHand]
+        let rid = UUID()
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try JSONEncoder().encode(PreflightMaster(items: items, stepMenuMigrated: true))
+            .write(to: tempDir.appendingPathComponent("master.json"))
+        var config = PreflightRocketConfig(profileId: rid)
+        config.assignedIds = items.map(\.id)
+        config.verified = [items[0].id.uuidString: Date(timeIntervalSinceReferenceDate: 800_000_000)]
+        try JSONEncoder().encode(config).write(to: tempDir.appendingPathComponent("\(rid.uuidString).json"))
+
+        let store = makeStore()
+        XCTAssertEqual(store.master.items.map(\.id), items.map(\.id))
+        for (item, (kind, _, _)) in zip(store.master.items, older) {
+            XCTAssertEqual(item.title, kind.defaultTitle)
+            XCTAssertEqual(item.detail, kind.defaultDetail)
+        }
+        XCTAssertEqual(store.master.items[6].title, "Rocket on", "typed")
+        XCTAssertEqual(store.master.items[6].detail, PreflightItemKind.connected.defaultDetail)
+        XCTAssertEqual(store.master.items[7], byHand)
+        XCTAssertEqual(store.config(for: rid)?.verified, config.verified)
     }
 
     // MARK: - Lenient dates (Android PreflightCodec.dateMs parity)

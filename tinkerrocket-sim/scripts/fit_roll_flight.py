@@ -221,7 +221,7 @@ def closed_loop_fit(tr, args, gains, misalign, kick_info, out_dir):
             pad_time=10.0, duration=WIN[-1][1] + 1.0, physics_dt=1e-3,
             launch_angle_deg=args.launch_angle, control_enabled=True,
             use_firmware_roll_controller=True, roll_gain_schedule_enabled=True,
-            guidance_enabled=False, enable_mag_updates=False, pad_heading_deg=0.0,
+            flight_stabilization_enabled=False, enable_mag_updates=False, pad_heading_deg=0.0,
             sensor_seed=seed, pid_kp=gains["kp"], pid_ki=gains["ki"], pid_kd=0.0,
             kp_angle=2.0, rate_cap_dps=60.0, integral_sep_threshold=INTEGRAL_SEP_DPS,
             gain_V_ref=V_REF, gain_V_min=V_MIN, roll_delay_s=0.0, roll_min_speed_mps=0.0,

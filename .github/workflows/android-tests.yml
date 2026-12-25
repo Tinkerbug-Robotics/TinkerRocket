@@ -12,6 +12,8 @@ on:
     paths:
       - 'TinkerRocketAndroid/**'
       - 'tests_cpp/fixtures/wire/**'
+      # Cases both apps' suites run, so a change to one must run both.
+      - 'tests_cpp/fixtures/app_behavior/**'
       - 'tools/check_android_tests_ran.py'
       - 'tools/check_android_api_level.py'
       - '.github/workflows/android-tests.yml'
@@ -19,6 +21,8 @@ on:
     paths:
       - 'TinkerRocketAndroid/**'
       - 'tests_cpp/fixtures/wire/**'
+      # Cases both apps' suites run, so a change to one must run both.
+      - 'tests_cpp/fixtures/app_behavior/**'
       - 'tools/check_android_tests_ran.py'
       - 'tools/check_android_api_level.py'
       - '.github/workflows/android-tests.yml'
@@ -28,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # No submodules: protocol/session code never touches TR_GuidancePN.
+      # No submodules: protocol/session code never touches TR_FlightStabilization.
       - uses: actions/checkout@v5
 
       - uses: actions/setup-java@v5

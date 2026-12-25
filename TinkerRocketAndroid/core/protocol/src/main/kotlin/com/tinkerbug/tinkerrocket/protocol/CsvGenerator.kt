@@ -550,7 +550,7 @@ public class CsvGenerator {
         columns.add("Pyro 3 Fired")
         columns.add("Pyro 4 Fired")
         columns.add("Reboot Recovery")
-        columns.add("FC Guidance Enabled")
+        columns.add("FC Flight Stabilization Enabled")
         // #529: free-running EKF update-tick counter (uint16 wrap).  Blank on
         // logs predating the 50-byte NonSensorData.
         columns.add("EKF Ticks")
@@ -664,7 +664,7 @@ public class CsvGenerator {
         values.add(nonSensor?.let { if (it.pyro3Fired) "1" else "0" } ?: "")
         values.add(nonSensor?.let { if (it.pyro4Fired) "1" else "0" } ?: "")
         values.add(nonSensor?.let { if (it.rebootRecovery) "1" else "0" } ?: "")
-        values.add(nonSensor?.let { if (it.guidanceEnabled) "1" else "0" } ?: "")
+        values.add(nonSensor?.let { if (it.flightStabilizationEnabled) "1" else "0" } ?: "")
         // #529: bare int or blank (blank when no NonSensor OR pre-50-B log)
         values.add(nonSensor?.ekfTicks?.toString() ?: "")
         values.add(nonSensor?.shockGateTrips?.toString() ?: "")

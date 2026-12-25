@@ -2,36 +2,52 @@
 //  DeviceTypeIcon.swift
 //  TinkerRocketApp
 //
-//  Shared vocabulary for device-list UI: the rocket / base-station glyph
-//  every device row renders, and the network-ID copy that Settings and
-//  My Devices must state identically.  Extracted from four near-identical
-//  view-local copies so the screens can't drift apart.
+//  Shared vocabulary for device-list UI: the glyph every device or rocket row
+//  renders, and the network-ID copy that Settings and My Devices must state
+//  identically.  Extracted from four near-identical view-local copies so the
+//  screens can't drift apart.
 //
 
 import SwiftUI
 
-/// Rocket / base-station / unknown glyph for a device row.
+/// Rocket / board / base-station / unknown glyph for a row.
 ///
 /// Sites differ on three axes, so each is a parameter with the common-case
 /// default: `size` bounds the rocket asset (square, aspect-fit), `symbolFont`
-/// sizes the SF-symbol types (semantic fonts so Dynamic Type keeps working),
-/// and `tint` picks fixed standard colors (blue rocket / orange antenna /
-/// secondary unknown), the environment color (DeviceChipBar chips flip
-/// white/primary with selection), or an explicit color.
+/// sizes the SF-symbol kinds (semantic fonts so Dynamic Type keeps working),
+/// and `tint` picks fixed standard colors (blue rocket and board / orange
+/// antenna / secondary unknown) or an explicit color.
 struct DeviceTypeIcon: View {
+    enum Kind {
+        /// An airframe, and what it flew.
+        case rocket
+        /// A flight computer, whatever rocket it flies in.
+        case board
+        case baseStation
+        case unknown
+
+        /// A physical device's.
+        init(_ type: BLEDeviceType) {
+            switch type {
+            case .rocket: self = .board
+            case .baseStation: self = .baseStation
+            case .unknown: self = .unknown
+            }
+        }
+    }
+
     enum Tint {
         case standard
-        case inherit
         case custom(Color)
     }
 
-    let type: BLEDeviceType
+    let kind: Kind
     var size: CGFloat = 24
     var symbolFont: Font = .title3
     var tint: Tint = .standard
 
     var body: some View {
-        switch type {
+        switch kind {
         case .rocket:
             tinted(standard: .blue) {
                 Image("RocketIcon")
@@ -39,6 +55,11 @@ struct DeviceTypeIcon: View {
                     .renderingMode(.template)
                     .aspectRatio(contentMode: .fit)
                     .frame(width: size, height: size)
+            }
+        case .board:
+            tinted(standard: .blue) {
+                Image(systemName: "cpu")
+                    .font(symbolFont)
             }
         case .baseStation:
             tinted(standard: .orange) {
@@ -57,7 +78,6 @@ struct DeviceTypeIcon: View {
     private func tinted<V: View>(standard: Color, _ content: () -> V) -> some View {
         switch tint {
         case .standard: content().foregroundColor(standard)
-        case .inherit: content()
         case .custom(let color): content().foregroundColor(color)
         }
     }
@@ -122,7 +142,7 @@ enum NetworkCopy {
             text += " To move this base station to ID \(appID), tap \"Set device to …\" in Settings ▸ Network, or " + moveAll
         } else {
             text += " Connect to " + (heard == nil ? "the" : "that")
-                + " rocket and tap \"Set device to …\" in its Settings ▸ Network, or " + moveAll
+                + " board and tap \"Set device to …\" in its Settings ▸ Network, or " + moveAll
         }
         return (text, true)
     }

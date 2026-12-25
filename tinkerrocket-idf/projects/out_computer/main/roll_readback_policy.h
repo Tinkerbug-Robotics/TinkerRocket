@@ -8,14 +8,14 @@
 // #1708. The readback used to be the cache alone, so an FC that never got a
 // command, applied one other than the operator's last (the queue's
 // reordering, #1708), or lost its setting to an NVS erase, still read as the
-// operator's choice, and both apps took it into the rocket's profile when
+// operator's choice, and both apps took it into the rocket's settings when
 // they connected. The FC's copy is what it flies, so it is served whenever it
 // can be trusted to be current, and the apps take only that one.
 //
 // It cannot be while a command the OC staged for that setting is still on its
 // way: the FC sends a report before it takes a command queued with its rail
 // off, so that report still holds the old value, and a connect then would
-// take the old value into the profile. A staged command is settled only once
+// take the old value into the settings. A staged command is settled only once
 // no command for that setting is left with the OC (none queued, none being
 // served, and the last one served not still on its way: the FC reads each
 // response one poll late) and a report arrives. Its value then either is the

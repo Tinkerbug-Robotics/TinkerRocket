@@ -12,8 +12,8 @@
 //  Manual steps are ticked by hand.  Auto steps are verified by the app and
 //  can't be tapped; once seen good they stay ticked, with their time, until
 //  the operator resets the run, and only the rocket itself reporting one bad
-//  on the pad takes its tick off (PreflightChecklist.autoState).  Nothing
-//  but Reset clears a run.
+//  on the pad, or a setting one of its boards is yet to be sent, takes its
+//  tick off (PreflightChecklist.autoState).  Nothing but Reset clears a run.
 //
 
 import SwiftUI
@@ -21,7 +21,7 @@ import SwiftUI
 // MARK: - Recording
 
 /// Writes what the live rocket shows into the rocket's run, as it changes:
-/// auto steps seen good, ones the rocket reports bad on the pad, liftoff.
+/// auto steps seen good, ones found not met on the pad, liftoff.
 /// Every view that evaluates a checklist against a live link carries it, so
 /// the record keeps up whichever of them is on screen.  What a link shows,
 /// and for which rocket, is `PreflightReading.now` (Models/PreflightLink.swift).
@@ -93,8 +93,9 @@ struct PreflightChecklistView: View {
         // One view whether or not a link is up.  As two (a live screen and a
         // not-connected one), a link coming or going swapped them, and Edit
         // mode, the step being edited and an open confirmation went with the
-        // one that left.  The fleet republishes for every connected device,
-        // so this is re-read as telemetry arrives.
+        // one that left.  The fleet republishes for every connected device and
+        // for My Devices, so this is re-read as telemetry arrives and as a
+        // board gets another name, ID or kind.
         let reading = PreflightReading.now(rocketId: rocketId, fleet: fleet,
                                            profileStore: profileStore,
                                            preflight: preflight, syncer: syncer)
@@ -105,8 +106,8 @@ struct PreflightChecklistView: View {
 }
 
 /// A rocket's checklist as the dashboard's sheet.  The rocket is fixed when
-/// the sheet opens: a base station that moves on to another rocket must not
-/// turn the list under the operator's thumb into that rocket's.
+/// the sheet opens: a base station that moves on to another board must not
+/// turn the list under the operator's thumb into that board's rocket's.
 struct PreflightChecklistSheet: View {
     let rocketId: UUID
 
@@ -129,7 +130,7 @@ struct PreflightChecklistSheet: View {
 private struct PreflightChecklistBody: View {
     let rocketId: UUID
     let ctx: PreflightAutoContext
-    /// The board settings flying in this rocket now, when its link is live.
+    /// The rocket's settings, while a link speaks for it.
     let profile: RocketProfile?
     let seen: PreflightObservation
     /// Why the auto steps are not being read through a connected base station.
@@ -294,7 +295,7 @@ private struct PreflightChecklistBody: View {
         }
 
         if items.contains(where: { $0.kind.isAuto }) {
-            Text("Steps marked \u{201C}auto\u{201D} are verified by the app, not by hand. Once seen good they stay ticked until you reset. If the rocket reports one bad while it is on the pad, its tick comes off.")
+            Text("Steps marked \u{201C}auto\u{201D} are verified by the app, not by hand. Once seen good they stay ticked until you reset. If the rocket reports one bad while it is on the pad, its tick comes off. \u{201C}Board settings confirmed\u{201D} also comes off when a board still has to be sent a setting.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .listRowBackground(Color.clear)
@@ -405,7 +406,8 @@ private struct PreflightChecklistBody: View {
             Text("Verified \(PreflightClock.text(since))" + (note.map { " \u{00B7} \($0)" } ?? ""))
                 .foregroundColor(.secondary)
         case .lapsed(let wasGood, let reason):
-            Text("\(reason). Was good \(PreflightClock.text(wasGood)).")
+            // Some of the settings step's reasons are sentences already.
+            Text("\(reason)\(reason.hasSuffix(".") ? "" : ".") Was good \(PreflightClock.text(wasGood)).")
                 .foregroundColor(.red)
         case .pending(let reason):
             Text(reason).foregroundColor(.orange)
@@ -564,14 +566,14 @@ private struct PreflightChecklistBody: View {
 /// owns that).
 ///
 /// The rocket is the link's own (`RocketProfileStore.rocketNamed(by:in:)`),
-/// never "the active rocket": that is the last board settings were bound to,
-/// and under another rocket's board, a board in no rocket, a base station
-/// following someone else or the Virtual Rocket this row used to tick and
-/// un-tick the active rocket's list with their telemetry.  Renders nothing
+/// never "the active rocket": that is the one of the board whose settings are
+/// synced, and under another rocket's board, a board in no rocket, a base
+/// station following someone else or the Virtual Rocket this row used to tick
+/// and un-tick the active rocket's list with their telemetry.  Renders nothing
 /// when the link names no rocket, or its rocket has no checklist.
 ///
-/// A base station following a rocket number that looks shared still names
-/// its rocket here while one of the person's boards is on the number, so the
+/// A base station following a board ID that looks shared still names its
+/// board's rocket here while one of the person's boards is on the ID, so the
 /// line stays and the checklist opens (hand ticks, and the reason its auto
 /// steps are paused); the reading below goes through
 /// `BLEFleet.link(flying:in:)`, which reads nothing then.  When it names none

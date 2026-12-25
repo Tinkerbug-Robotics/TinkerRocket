@@ -14,7 +14,7 @@
 //  tolerate the other being older: its config-report parser accepts every
 //  older version because "an OC updated ahead of its FC is the normal OTA
 //  order". A new flight computer behind an old out computer refuses the pyro
-//  and guidance settings the old one sends. So while the two disagree, the
+//  and flight stabilization settings the old one sends. So while the two disagree, the
 //  out computer must be the newer one: an upgrade flashes it first, a
 //  downgrade flashes the flight computer first.
 //
@@ -57,9 +57,9 @@ nonisolated enum RocketUpdateRefusal: String, Equatable {
     /// Written for the person at the rocket.
     func message(soc: Float?) -> String {
         switch self {
-        case .notConnected: return "Connect to the rocket first."
+        case .notConnected: return "Connect to the board first."
         case .baseStation:  return "A base station has no flight computer to update with it."
-        case .noTelemetry:  return "Waiting for the rocket's first telemetry."
+        case .noTelemetry:  return "Waiting for the board's first telemetry."
         case .inFlight:     return "The rocket reports that it is in flight."
         case .pyroArmed:    return "The pyro channels are armed. Disarm them first."
         case .lowBattery:

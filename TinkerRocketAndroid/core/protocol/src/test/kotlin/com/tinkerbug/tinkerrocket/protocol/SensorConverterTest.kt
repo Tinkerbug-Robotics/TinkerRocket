@@ -508,7 +508,7 @@ class SensorConverterTest {
         assertEquals((af and (1 shl 1)) != 0, si.pitchApogeeFlag)
         assertEquals((af and (1 shl 2)) != 0, si.apogeeFlag)
         assertEquals((af and (1 shl 3)) != 0, si.rebootRecovery)
-        assertEquals((af and (1 shl 4)) != 0, si.guidanceEnabled)
+        assertEquals((af and (1 shl 4)) != 0, si.flightStabilizationEnabled)
 
         val ps = side["pyro_status"]!!.jsonPrimitive.int
         assertEquals((ps and (1 shl 0)) != 0, si.pyro1Continuity)

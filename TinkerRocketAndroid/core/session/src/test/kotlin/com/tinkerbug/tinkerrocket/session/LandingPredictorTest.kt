@@ -215,15 +215,15 @@ class LandingCastTest {
         )
     }
 
-    // ── Reverse drift-cast guidance point ────────────────────────────────
+    // ── Reverse drift-cast flight stabilization point ────────────────────────────────
 
     @Test
-    fun guidancePoint_roundTripsThroughForwardVerification() {
+    fun flightStabilizationPoint_roundTripsThroughForwardVerification() {
         // Reverse (upwind walk) then forward (downwind drift) through the
         // SAME layered wind must land back near the target — the layer
         // discretization is identical in both directions, so the error is
         // meters, not the drift scale (~km).
-        val r = computeGuidancePoint(
+        val r = computeFlightStabilizationPoint(
             launchLat = launchLat, launchLon = launchLon,
             landingLat = launchLat, landingLon = launchLon,
             apogeeAglFt = 10_000.0,
@@ -232,18 +232,18 @@ class LandingCastTest {
         )
         assertTrue(r.landingErrorM < 20.0, "round-trip error ${r.landingErrorM} m")
         assertTrue(r.totalDriftM > 100.0, "10k ft under 6-10 kts must drift far")
-        // FROM 250° → guidance point must sit upwind (west) of the target.
-        assertTrue(r.guidanceLon < launchLon)
+        // FROM 250° → flight stabilization point must sit upwind (west) of the target.
+        assertTrue(r.flightStabilizationLon < launchLon)
         assertTrue(r.totalDescentTimeS > 100.0)
     }
 
     @Test
-    fun guidancePoint_feasibilityGate() {
-        // Strong wind + low apogee → guidance point far off-pad → infeasible.
+    fun flightStabilizationPoint_feasibilityGate() {
+        // Strong wind + low apogee → flight stabilization point far off-pad → infeasible.
         val gale = WindProfile(
             listOf(WindLayer(0.0, 40.0, 250.0)), 0.0, "", launchLat, launchLon,
         )
-        val r = computeGuidancePoint(
+        val r = computeFlightStabilizationPoint(
             launchLat, launchLon, launchLat, launchLon,
             apogeeAglFt = 1000.0,
             drogueRateFps = 30.0, mainRateFps = 15.0, mainDeployAglFt = 500.0,
@@ -253,17 +253,17 @@ class LandingCastTest {
         assertNotNull(r.infeasibleReason)
         assertTrue(r.steeringAngleDeg > 25.0)
 
-        // Zero wind: guidance point IS the landing point, trivially feasible.
+        // Zero wind: flight stabilization point IS the landing point, trivially feasible.
         val calm = WindProfile(listOf(WindLayer(0.0, 0.0, 0.0)), 0.0, "", launchLat, launchLon)
-        val r0 = computeGuidancePoint(
+        val r0 = computeFlightStabilizationPoint(
             launchLat, launchLon, launchLat, launchLon,
             apogeeAglFt = 1000.0,
             drogueRateFps = 30.0, mainRateFps = 15.0, mainDeployAglFt = 500.0,
             windProfile = calm,
         )
         assertTrue(r0.feasible)
-        assertEquals(launchLat, r0.guidanceLat, 1e-9)
-        assertEquals(launchLon, r0.guidanceLon, 1e-9)
+        assertEquals(launchLat, r0.flightStabilizationLat, 1e-9)
+        assertEquals(launchLon, r0.flightStabilizationLon, 1e-9)
         assertEquals(0.0, r0.steeringAngleDeg, 1e-9)
     }
 

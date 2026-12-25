@@ -496,7 +496,16 @@ inline void applyPx1105rFlightProfile(GnssReceiverProfile& p)
 //     its rows are averaged, or not, as with no L5 band (rr_pair_l1_decides,
 //     MosaicRawEpoch.h). The V9's and V10's image does not have it: replayed,
 //     it added nothing to the slip hold there.
-// ESTIMATES, not measured on a Beetle V3: its bench measures them
+// And the troposphere's rate off each Doppler as the rocket climbs
+// (rr_tropo_rate, RawMeasBuilder.h), as the gnss-sdr-dev image has it
+// (applySdrFlightProfile, above). Replayed 2026-12-24, never flown; the
+// vertical velocity's RMS error over T+1.1-4.0 s, the mean of twelve wrong
+// starts: the 2026-12-13 flight 0.38 to 0.35 m/s against its reference (0.36
+// to 0.34 against a second one), better from every start. That flight stayed
+// under 100 m/s, and the rate grows with the climb: in simulated climbs to
+// 290-656 m/s, 0.12-0.58 m/s without it and 0.001-0.04 with it. The V9's and
+// V10's PX1105R image is left as it is.
+// The caps are ESTIMATES, not measured on a Beetle V3: its bench measures them
 // (TR_BENCH_RAW_SAT_CAP, TR_BENCH_RAW_ROW_CAP; #1966).
 constexpr int kBeetleSatCap = 12;
 constexpr int kBeetleRowCap = 12;
@@ -506,6 +515,7 @@ inline void applyBeetlePx100FlightProfile(GnssReceiverProfile& p)
     p.sat_cap = kBeetleSatCap;
     p.row_cap = kBeetleRowCap;
     p.rr_pair_l1_decides = true;
+    p.rr_tropo_rate = true;
 }
 
 // The PX1105R image's flight safeguards: the mosaic-only image's (none needs
@@ -545,6 +555,23 @@ inline void applyBeetlePx100FlightProfile(GnssReceiverProfile& p)
 // (vert_imu_free_release_s), and gravity is WGS84's with height
 // (gravity_wgs84). Owner's call 2026-11-13; not replayed on a PX1105R flight
 // (its rig captures are on the RF rig's Pi).
+// And, this receiver's and the PX100's alone, one satellite steadily wrong kept
+// from holding every Doppler out and from moving the filter (stuck_sat_guard,
+// RawGnssShadow.h; 2026-12-23): it can lock a channel on a false frequency in
+// a boost and report it, a steady few m/s off, as good. Replayed with one
+// satellite made wrong, the velocity's RMS error from then on went from 0.80
+// to 0.61 m/s (1,338 replays: 405 better by over 0.1 m/s, 18 worse, the most by
+// 1.9); with none, 27 of 518 were better by over 0.1 m/s and none worse. Not
+// flown.
+// With it, from the apogee call on, such a satellite is not let back in against
+// the others (the EKF's rr_let_in_vote_s; 2026-12-24): there it used to be, every
+// 3 s, and with few in view it could take the filter with it. The velocity's
+// RMS error after the call, better / worse by over 1 m/s than letting it in:
+// 738 / 173 of 32,400 simulated descents, 66 / 28 of 5,040 replays with a fault
+// put in; simulated with no fault, none. The cost is where the filter itself was
+// pushed 5-100 m/s off by the IMU (24 of the 28, 13 of them with every satellite
+// right): few in view, it can be later taking the good ones back. Not run on a
+// board, nor flown.
 // And one of its own, the PX100's with it: the Doppler change check's latch has
 // a coast release (dv_coast_release_s, 1 s with no barometer, 5 s held;
 // RawGnssShadow.h). An IMU a few m/s off after a hard boost otherwise kept
@@ -566,6 +593,8 @@ inline void applyPx1105rFlightSafeguards(RawGnssShadow::Config& c)
     c.dv_imu_free_off = true;
     c.vert_imu_free_release_s = 1.0;
     c.ekf.gravity_wgs84 = true;
+    c.stuck_sat_guard = true;
+    c.ekf.rr_let_in_vote_s = 3.0;
 }
 
 // The antenna's offset from the IMU, where the rocket's owner measured it: an

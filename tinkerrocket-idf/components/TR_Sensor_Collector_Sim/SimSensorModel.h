@@ -8,7 +8,7 @@
 //  up-vector rotated exactly 180° opposite to what the gyroscope reported, while
 //  the magnetometer agreed with the (wrong-signed) gyro. The estimator was being
 //  handed contradictory data, so the firmware sim could never validate the EKF,
-//  attitude, heading or guidance.
+//  attitude, heading or flight stabilization.
 //
 //  ── Frame convention ────────────────────────────────────────────────────────
 //  Rocket body frame is FLU:  X = nose (forward),  Y = left,  Z = up.

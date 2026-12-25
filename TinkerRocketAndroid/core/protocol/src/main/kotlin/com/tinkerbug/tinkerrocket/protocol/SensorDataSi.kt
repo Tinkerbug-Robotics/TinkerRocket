@@ -129,7 +129,7 @@ public data class NonSensorDataSi(
     val rocketState: RocketState,
 
     // Derived from NonSensorData.pyro_status (4 channels, new PCB).
-    // reboot_recovery and guidance_enabled were relocated to apogee_flags.
+    // reboot_recovery and flight_stabilization_enabled were relocated to apogee_flags.
     val pyro1Continuity: Boolean,
     val pyro2Continuity: Boolean,
     val pyro3Continuity: Boolean,
@@ -139,7 +139,7 @@ public data class NonSensorDataSi(
     val pyro3Fired: Boolean,
     val pyro4Fired: Boolean,
     val rebootRecovery: Boolean,
-    val guidanceEnabled: Boolean,
+    val flightStabilizationEnabled: Boolean,
     /**
      * Recovery deployment detected (NSF2_DEPLOYED, bit 7 of apogee_flags).
      * Sticky once the deployment detector latches; in dynamic logging mode

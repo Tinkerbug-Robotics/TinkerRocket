@@ -1,0 +1,1172 @@
+{
+  "schema_version": 1,
+  "id": "67mm-guidance-testbed",
+  "name": "67mm Guidance Testbed",
+  "revision": 1,
+  "status": "draft",
+  "notes": "Generated from the provided 67mm Guidance Testbed.ork (4 full fins, 0.835 m). Mass/CG/inertia are taken from the loaded OpenRocket simulations for each motor; the component sum is ~35 g lower, consistent with fin fillet/subcomponent mass not parsed from the ORK. The F67W motor data was added from ThrustCurve. OpenRocket reference simulation: F67W apogee 147.6 m / 52.0 m/s vertical, versus the 2026-12-06 flight's 130.7 m / 47.7 m/s at ~7.8 deg pre-guidance tilt. CFD/CAD are recorded as optional sources and were not used in the computed coefficients. User clarified there are 4 fins and the trailing-edge tab on the back edge of the Fusion model is the actuated fin surface. The Fusion OGS display mesh has a separate tab body measured at 56.0 x 47.4 x 13.0 mm; it is modeled as tail.tab (4 tabs, fin_tab) under the stabilizing full fin tail. Tab placement is trailing-edge aligned pending the assembly transform. The provided 3-fin CFD is out of date for this 4-fin/tab geometry and is not applied; rerun CFD or identify from flight. Replace actuator/control/identification data after that. Control defaults and the 2026-12-06 flight record are curated; guidance tilt limits and any other unlogged app/NVS overrides remain marked unknown. Tab radial station corrected to the whole-can value (58.681 mm from body center) after the 2026-12-23 Fusion confirmation; the earlier 33.68 mm value was the single-fin local coordinate. Hinge axis confirmed spanwise at station 0.7820 m. Additional GTV 67 mm validation flights recorded from Flight Log.xlsx: 2026-05-09 (V5, recovered), 2026-06-23/24 (roll-only), 2026-06-25 (LoRa-only), 2026-06-26 (guidance test). Their roll fits are not identifiable; use as time-domain validation only. The 2026-07-05 67 mm Large Fin flight is included as the large-fin roll reference (roll-only, 0->90->0 angle profile, 175 m/55 m/s). Single-fin CFD at 95 m/s (0/\u00b110 deg, 1200-iteration averages) gives C3c 43.80 N/rad, C1c 10.40 Nm/rad and C1z 7.57 Nm/rad (4 tabs); the isolated-talk geometry estimate was 2.8x high. Tab radial station and hinge station were confirmed from the whole-can Fusion model. 2026-12-23 model retune: with new CFD tab coefficients, station-keep outer 0.8/1.5 -> 0.6/1.2 and qbar v_ref=35 improve the 67mm apogee model (125.2 -> 130.8 m); qbar v_ref=50/95 degrade it. Model-only, pending exact Dec 6 tilt/gain overrides; FC unchanged. 2026-12-23 corrected pitch/yaw mapping: C1c/C3c pair values are halved for the d1-d3 differential; with that correction fixed and qbar35 both model ~132 m and the earlier qbar gain was a doubled-mapping artifact. Model remains under the Dec 6 flight (162 m, 0.7 m drift); missing config/4-fin interference. FC unchanged. 2026-12-23 4-fin whole-can CFD (target +X tab 10 deg, 2.64M cells, stopped at iter 130) gives -4.07 N vs single-fin -3.94 N; fin-to-fin interference is only ~+3% force / +6% slope, so it does not explain the ~29% pitch/yaw shortfall. Whole-stack CFD with the camera pod is the next test. CORRECTION 2026-12-23: the 4-fin can target-tab comparison must be same-iteration: at t=100 the 4-fin can is -3.369 N vs single-fin -2.691 N (4-fin +25% force / +30% slope), not the +3%/+6% from comparing 4-fin at 130 with single-fin at 1200. The 4-fin can interference can explain the ~29% authority shortfall. Full-stack 100-iteration target is -1.589 N, but Full Stack.stl is missing the 67mm body tube: fin can, camera pod and forward body are separate pieces, so that whole-stack result is not a valid whole-rocket run. The body tube is required before the camera-pod effect can be isolated. 2026-12-23: active control aero switched to the complete 4-fin can result (C3c 57.07 N/rad, C1c 13.55 Nm/rad, C1z 9.55 Nm/rad); the single-fin values are retained as tail.tab_single. This restores roughly +30% pitch/yaw authority, matching the Dec 6 under-drive. Camera-pod whole-body geometry is still unresolved; no FC change. 2026-12-23: complete 4-fin can response ~0.99 mean vs flight 0.81 and single-fin 0.51; 4-fin can is active control aero, single-fin retained. Camera-pod whole-stack CFD paused pending geometry confirmation. 2026-12-23 corrected full-stack with user re-export (continuous tube + external camera pod): target +10 at t=100 -1.434 N vs 4-fin can -3.369 N and single -2.691 N; 0 deg baseline +0.049 N. The pod wake is a large effect. 0/10 still running at 75/118 iterations; 4-fin can remains active control aero. Convergence update: whole stack with camera pod at t=168 target -3.10 N (+15% vs single) vs 4-fin can -3.37 N (+25%); t=100 -1.43 N was transient. 0/10 still running. 2026-12-23: active control aero set to the full-stack with camera pod (pitch/yaw slope +19.2% over single fin, C1z kept at single-fin roll value). 4-fin can and single retained as tail.tab_4fin_can/tail.tab_single. 2026-12-23: full-stack camera-pod coefficients set active; fixed response 0.64 vs flight 0.81 (4-fin can 0.99, single 0.51). qbar no meaningful gain.",
+  "sources": {
+    "openrocket": {
+      "path": "vehicles/models/67mm Guidance Testbed.ork",
+      "label": "67mm Guidance Testbed.ork",
+      "sha256": "3876c9b091883af2a347603ff10321c17e9842196ca675b0fc9d28963d000520"
+    },
+    "cad": {
+      "path": null,
+      "label": "67mm Guided Test Bed.f3z",
+      "sha256": "6f25e8fecff0ec687ae0d45df5e42bbbffada8c9443fc6bcb938c056282af79c",
+      "note": "optional; not parsed by this tool"
+    },
+    "cfd": {
+      "path": null,
+      "label": "CFD_Report_67mm_Fin_Tab.html",
+      "sha256": "e56726c548654477686c4e382abc41d05d0f43936e9fba114f378eaae35e045b",
+      "note": "CFD is for a 3-fin 67mm fin can with a trailing-edge control tab; the provided OpenRocket has 4 full freeform fins; the Fusion OGS mesh has a 4-fin body and a separate tab body measured 56.0 x 47.4 x 13.0 mm. Not applied automatically; the user confirmed the 4-fin rear-edge tab is the actuated surface and this 3-fin CFD needs rerunning for the 4-fin/tab geometry."
+    },
+    "control_cfd": {
+      "label": "Fin Can Large Fin / Airfoil 4-fin tab single-fin CFD",
+      "cases": "V95 0/\u00b110 deg, 1200 iterations, OpenFOAM 2412 simpleFoam k-omega SST",
+      "files": "analysis/airfoil_tab_hinge/new_cfd/",
+      "note": "Used to replace the isolated-talk tab estimate. Tab root/hinge confirmed from the whole-can Fusion model."
+    },
+    "control_cfd_4fin_can": {
+      "label": "4-fin whole-can CFD, same-iteration t=100",
+      "files": "analysis/airfoil_tab_hinge/new_cfd/ and remote 67mm-fin-tab-4fin",
+      "note": "Complete-can correction for the single-fin under-prediction; camera pod/whole-body still pending."
+    }
+  },
+  "airframe": {
+    "body": {
+      "diameter_m": 0.066802,
+      "length_m": 0.8350000000000001,
+      "nose": {
+        "shape": "parabolic",
+        "length_m": 0.17999999999999997
+      },
+      "transitions": [
+        {
+          "name": "Transition",
+          "position_from_nose_m": 0.77,
+          "length_m": 0.06500000000000002,
+          "fore_diameter_m": 0.066802,
+          "aft_diameter_m": 0.04
+        }
+      ]
+    },
+    "fin_sets": [
+      {
+        "id": "tail",
+        "role": "stabilizing",
+        "surface_kind": "full_fin",
+        "count": 4,
+        "root_chord_m": 0.10585143345999719,
+        "tip_chord_m": 0.06480969712426163,
+        "semi_span_m": 0.09533188663110763,
+        "sweep_m": 0.04488726831427319,
+        "thickness_m": 0.008,
+        "cant_deg": 0.0,
+        "root_le_from_nose_m": 0.7201344267633906,
+        "root_radius_m": 0.033401,
+        "fin_area_m2": 0.008134723776597607,
+        "aspect_ratio": 4.468827145571517,
+        "actuated": false
+      },
+      {
+        "id": "tail.tab",
+        "parent_fin_id": "tail",
+        "role": "control",
+        "surface_kind": "fin_tab",
+        "count": 4,
+        "root_chord_m": 0.04744,
+        "tip_chord_m": 0.04744,
+        "semi_span_m": 0.056,
+        "sweep_m": 0.0,
+        "thickness_m": 0.01299,
+        "cant_deg": 0.0,
+        "root_le_from_nose_m": 0.7785458602233877,
+        "root_radius_m": 0.05868136597,
+        "fin_area_m2": 0.00265664,
+        "aspect_ratio": 4.7217537942664425,
+        "actuated": true,
+        "geometry_source": "Fusion 360 OGS display mesh, Fin Can Large Fin tab body (56 x 47 x 13 mm bbox)",
+        "placement_note": "tab confirmed as separate trailing-edge body on the whole-can Fusion model; hinge axis runs spanwise from the servo (x=58.681 mm) to the fin tip (x=130 mm) at station 0.781986 m",
+        "hinge_radius_m": 0.003125,
+        "hinge_station_from_nose_m": 0.78198586,
+        "hinge_span_start_m": 0.05868136597,
+        "hinge_span_end_m": 0.13,
+        "hinge_source": "Airfoil.step cylindrical surface r=3.125 mm at single-fin z=49 mm; whole-can +X fin maps to z=74 mm / station 0.781986 m; confirmed by user 2026-12-23"
+      }
+    ]
+  },
+  "mass_cases": [
+    {
+      "motor": "G74W",
+      "component_airframe_dry_mass_kg": 0.91501,
+      "airframe_dry_mass_kg": 0.95,
+      "launch": {
+        "total_mass_kg": 1.037,
+        "cg_from_nose_m": 0.555,
+        "I_roll_kg_m2": 0.002,
+        "I_transverse_kg_m2": 0.054
+      },
+      "burnout": {
+        "total_mass_kg": 0.998,
+        "cg_from_nose_m": 0.546,
+        "I_roll_kg_m2": 0.002,
+        "I_transverse_kg_m2": 0.052
+      },
+      "motor_data": {
+        "designation": "G74W",
+        "total_mass_kg": 0.087,
+        "propellant_mass_kg": 0.0393,
+        "burn_time_s": 1.192,
+        "thrust_curve_ref": "tinkerrocket-sim/motors/AeroTech_G74W.eng"
+      },
+      "simulation": "Simulation 7",
+      "source": "OpenRocket stored simulation (loaded) + simulator motor DB; mass/CG/inertia from its launch/burnout datapoints; component sum omits subcomponent/fillet mass"
+    },
+    {
+      "motor": "F52C",
+      "component_airframe_dry_mass_kg": 0.91501,
+      "airframe_dry_mass_kg": 0.9495999999999999,
+      "launch": {
+        "total_mass_kg": 1.031,
+        "cg_from_nose_m": 0.554,
+        "I_roll_kg_m2": 0.002,
+        "I_transverse_kg_m2": 0.053
+      },
+      "burnout": {
+        "total_mass_kg": 1.001,
+        "cg_from_nose_m": 0.547,
+        "I_roll_kg_m2": 0.002,
+        "I_transverse_kg_m2": 0.052
+      },
+      "motor_data": {
+        "designation": "F52C",
+        "total_mass_kg": 0.0814,
+        "propellant_mass_kg": 0.03,
+        "burn_time_s": 1.329,
+        "thrust_curve_ref": "tinkerrocket-sim/motors/AeroTech_F52C.eng"
+      },
+      "simulation": "Simulation 8",
+      "source": "OpenRocket stored simulation (loaded) + simulator motor DB; mass/CG/inertia from its launch/burnout datapoints; component sum omits subcomponent/fillet mass"
+    },
+    {
+      "motor": "G80T",
+      "component_airframe_dry_mass_kg": 0.91501,
+      "airframe_dry_mass_kg": 0.9501000000000001,
+      "launch": {
+        "total_mass_kg": 1.078,
+        "cg_from_nose_m": 0.563,
+        "I_roll_kg_m2": 0.002,
+        "I_transverse_kg_m2": 0.055
+      },
+      "burnout": {
+        "total_mass_kg": 1.016,
+        "cg_from_nose_m": 0.55,
+        "I_roll_kg_m2": 0.002,
+        "I_transverse_kg_m2": 0.052
+      },
+      "motor_data": {
+        "designation": "G80T",
+        "total_mass_kg": 0.1279,
+        "propellant_mass_kg": 0.0625,
+        "burn_time_s": 1.701,
+        "thrust_curve_ref": "tinkerrocket-sim/motors/AeroTech_G80T.eng"
+      },
+      "simulation": "Simulation 11",
+      "source": "OpenRocket stored simulation (loaded) + simulator motor DB; mass/CG/inertia from its launch/burnout datapoints; component sum omits subcomponent/fillet mass"
+    },
+    {
+      "motor": "F67W",
+      "component_airframe_dry_mass_kg": 0.91501,
+      "airframe_dry_mass_kg": 0.9490000000000001,
+      "launch": {
+        "total_mass_kg": 1.03,
+        "cg_from_nose_m": 0.555,
+        "I_roll_kg_m2": 0.002,
+        "I_transverse_kg_m2": 0.054
+      },
+      "burnout": {
+        "total_mass_kg": 1.0,
+        "cg_from_nose_m": 0.548,
+        "I_roll_kg_m2": 0.002,
+        "I_transverse_kg_m2": 0.052
+      },
+      "motor_data": {
+        "designation": "F67W",
+        "total_mass_kg": 0.081,
+        "propellant_mass_kg": 0.03,
+        "burn_time_s": 0.9,
+        "thrust_curve_ref": "tinkerrocket-sim/motors/AeroTech_F67W.eng"
+      },
+      "simulation": "Simulation 9",
+      "source": "OpenRocket stored simulation (loaded) + simulator motor DB; mass/CG/inertia from its launch/burnout datapoints; component sum omits subcomponent/fillet mass"
+    }
+  ],
+  "aerodynamics": {
+    "reference": {
+      "rho_kg_m3": 1.225,
+      "velocity_mps": 95.0,
+      "mach": 0.2791654422568322,
+      "area_m2": 0.003504844962169482,
+      "linearization_mass_case": "G74W",
+      "linearization_cg_from_nose_m": 0.555
+    },
+    "computed": {
+      "model": "talk_control_fin_barrowman_v1",
+      "fin_sets": {
+        "tail": {
+          "fin_area_m2": 0.008134723776597607,
+          "aspect_ratio_full_span": 4.468827145571517,
+          "root_radius_m": 0.033401,
+          "cant_deg": 0.0,
+          "C_Naf1_per_rad": 9.450455539307445,
+          "C_NaTf_per_rad": 18.90091107861489,
+          "C_NaRf_per_rad": 37.80182215722978,
+          "K_TBf": 1.2594597299423007,
+          "k_TBf": 1.0,
+          "L_CPf_m": 0.7625228199181607,
+          "C_ARf_m": 0.07724593445225125,
+          "C_MRf_m": 0.0819126465493694,
+          "C_MRf_sq_m2": 0.00670968166472192,
+          "barrowman_CNa_fins_per_rad": 16.244680334042304,
+          "barrowman_cp_from_nose_m": 0.7625228199181607
+        }
+      },
+      "barrowman": {
+        "CNa_total_per_rad": 16.96176601115486,
+        "cp_from_nose_m": 0.6798816126303238,
+        "C_pitch_damp_m2": 1.1928903831527493
+      },
+      "linearized": {
+        "tail": {
+          "rho_kg_m3": 1.225,
+          "velocity_mps": 95.0,
+          "cg_from_nose_m": 0.555,
+          "moment_arm_m": 0.20752281991816068,
+          "C1_Nm_per_rad": 95.70948959375389,
+          "C2_Nm_s_per_rad": 0.1660018657309393,
+          "C3_N": 461.1998315727309,
+          "C1c_Nm_per_rad": 75.99249687652863,
+          "C3c_N_per_rad": 366.1886288288548,
+          "C1z_Nm_per_rad": 56.57316563934696,
+          "C2z_Nm_s_per_rad": 0.05172650797226584
+        },
+        "tail.tab": {
+          "rho_kg_m3": 1.225,
+          "velocity_mps": 95.0,
+          "cg_from_nose_m": 0.555,
+          "moment_arm_m": 0.2374947802,
+          "C1c_Nm_per_rad": 12.399855077881599,
+          "C3c_N_per_rad": 52.211063624616,
+          "C1z_Nm_per_rad": 7.5652746926,
+          "C1_Nm_per_rad": null,
+          "C2_Nm_s_per_rad": null,
+          "C3_N_per_rad": null,
+          "C1p_Nm_per_rad": null,
+          "C2z_Nm_s_per_rad": null,
+          "source": "full-stack CFD with camera pod (corrected re-export) at t=174/134; pitch/yaw slope +19.2% over single fin; roll authority kept at single-fin value because full-stack roll was not isolated",
+          "provenance": {
+            "full_stack_target_t174_N": -3.11019786,
+            "full_stack_0deg_t134_N": -0.03321532,
+            "single_target_t174_proxy_N": -2.69129167,
+            "slope_factor": 1.192,
+            "four_fin_can_slope_factor": 1.303,
+            "note": "Camera pod reduces the full-stack pitch/yaw slope versus the 4-fin can. The 4-fin can remains retained as tail.tab_4fin_can; the single fin as tail.tab_single."
+          }
+        },
+        "tail.tab_single": {
+          "rho_kg_m3": 1.225,
+          "velocity_mps": 95.0,
+          "cg_from_nose_m": 0.555,
+          "moment_arm_m": 0.2374947802,
+          "C1c_Nm_per_rad": 10.4025629848,
+          "C3c_N_per_rad": 43.801227873,
+          "C1z_Nm_per_rad": 7.5652746926,
+          "C1p_Nm_per_rad": null,
+          "C3_N_per_rad": null,
+          "C1_Nm_per_rad": null,
+          "C2_Nm_s_per_rad": null,
+          "C2z_Nm_s_per_rad": null,
+          "source": "single-fin CFD at V=95 m/s; retained as the single-fin reference",
+          "provenance": {
+            "case_dir": "~/cfd/67mm-fin-tab-fusion/cases/V95_{0,10,n10}deg",
+            "files": "analysis/airfoil_tab_hinge/new_cfd/V95_*_force.dat, *_moment.dat",
+            "tab_force_slope_N_per_deg": -0.3822378214,
+            "tab_force_slope_N_per_rad": -21.9006139365,
+            "tab_cp_station_m": 0.79249478,
+            "tab_cp_radius_m": 0.0863591623,
+            "tab_force_per_fin_N_per_deg": 0.0330097381,
+            "per_fin_roll_Kt_Nm_per_deg": 0.0330097381,
+            "total_roll_Kt_Nm_per_deg": 0.1320389522,
+            "pitch_pair_Kt_Nm_per_deg": 0.1815589747,
+            "note": "Geometry-only estimate was C3c 122.25 N/rad, C1c 28.78 Nm/rad, C1z 21.19 Nm/rad; CFD is about 2.8x lower. Baseline 0deg force is nonzero (-0.11 N) and is included in the slope fit."
+          }
+        },
+        "tail.tab_4fin_can": {
+          "rho_kg_m3": 1.225,
+          "velocity_mps": 95.0,
+          "cg_from_nose_m": 0.555,
+          "moment_arm_m": 0.2374947802,
+          "C1c_Nm_per_rad": 13.554539569194398,
+          "C3c_N_per_rad": 57.072999918519,
+          "C1z_Nm_per_rad": 9.5473766620612,
+          "C1_Nm_per_rad": null,
+          "C2_Nm_s_per_rad": null,
+          "C3_N_per_rad": null,
+          "C1p_Nm_per_rad": null,
+          "C2z_Nm_s_per_rad": null,
+          "source": "4-fin whole-can CFD (Fin Can Large Fin, all four tabs, +X tab 10 deg) at t=100; target force -3.369 N vs single -2.691 N (+25% force), slope +30%, roll moment -0.2927 vs -0.2319 Nm (+26%); scaled onto the single-fin C1c/C3c/C1z",
+          "provenance": {
+            "force_at_t100_4fin_N": -3.36919482,
+            "force_at_t100_single_N": -2.69129167,
+            "roll_moment_at_t100_4fin_Nm": -0.292673895,
+            "roll_moment_at_t100_single_Nm": -0.23187,
+            "pitch_yaw_slope_ratio": 1.303,
+            "roll_ratio": 1.262,
+            "note": "The 4-fin can is a complete 4-tab can; the single-fin coefficients were low for pitch/yaw. A whole-stack camera-pod correction is pending and not applied here."
+          }
+        }
+      },
+      "control_surface_geometry_estimate": {
+        "tail.tab": {
+          "fin_area_m2": 0.00265664,
+          "aspect_ratio_full_span": 4.7217537942664425,
+          "root_radius_m": 0.05868136597,
+          "cant_deg": 0.0,
+          "C_Naf1_per_rad": 3.1549165581722614,
+          "C_NaTf_per_rad": 6.309833116344523,
+          "C_NaRf_per_rad": 12.619666232689045,
+          "K_TBf": 1.5116905041517443,
+          "k_TBf": 1.0,
+          "L_CPf_m": 0.7904058602233877,
+          "C_ARf_m": 0.08668136597000001,
+          "C_MRf_m": 0.08817591813958281,
+          "C_MRf_sq_m2": 0.007774992539758409,
+          "barrowman_CNa_fins_per_rad": 2.162007047599223,
+          "barrowman_cp_from_nose_m": 0.7904058602233877,
+          "source": "isolated full-fin talk estimate; parent-fin interference and hinge moment not applied",
+          "rho_kg_m3": 1.225,
+          "velocity_mps": 95.0,
+          "cg_from_nose_m": 0.555,
+          "moment_arm_m": 0.2354058602233876,
+          "C1_Nm_per_rad": 43.50309376543994,
+          "C2_Nm_s_per_rad": 0.07131007989926552,
+          "C3_N": 184.80038570049965,
+          "C1c_Nm_per_rad": 28.777778021335692,
+          "C3c_N_per_rad": 122.24750052537823,
+          "C1z_Nm_per_rad": 21.193160663916156,
+          "C2z_Nm_s_per_rad": 0.020009966412398477,
+          "note": "Geometry-only estimate retained for comparison; CFD control aero is in linearized.tail.tab. Geometry estimate overpredicts by about 2.8x."
+        }
+      },
+      "full_stack_camera_pod_20261223": {
+        "geometry": "re-exported Full Stack.stl: continuous 67 mm body tube, external camera pod z=419-599 mm, +X target tab 10 deg",
+        "target_force_t100_N": -1.43378165,
+        "target_force_0deg_t74_N": 0.04882818,
+        "four_fin_can_t100_N": -3.36919482,
+        "single_fin_t100_N": -2.69129167,
+        "note": "Converged corrected full stack with continuous tube + external camera pod: target +10 t=174 -3.110 N (+15.6% over single -2.691 N) vs 4-fin can -3.369 N (+25.2%); camera pod reduces the 4-fin can effect by ~8%. 0 deg baseline t=134 -0.033 N. Runs stopped at 174/134 after the target force stabilized. 4-fin can remains active control aero pending final model decision.",
+        "target_force_t168_N": -3.1028687,
+        "target_force_0deg_t127_N": -0.03201062,
+        "target_force_t170_N": -3.10593795,
+        "target_force_0deg_t130_N": -0.03200032,
+        "target_force_t171_N": -3.10937104,
+        "target_force_0deg_t131_N": -0.03242497,
+        "target_force_t174_N": -3.11019786,
+        "target_force_0deg_t134_N": -0.03321532
+      }
+    },
+    "overrides": {},
+    "canard_downwash": null
+  },
+  "actuators": [
+    {
+      "servo": 0,
+      "surface_id": "tail.tab.surface_0",
+      "mechanical": {
+        "min_deg": null,
+        "max_deg": null
+      },
+      "dynamics": {
+        "tau_s": null,
+        "delay_s": null,
+        "slew_deg_s": null,
+        "backlash_deg": null,
+        "deadband_deg": null,
+        "bandwidth_hz": null
+      },
+      "source": null
+    },
+    {
+      "servo": 1,
+      "surface_id": "tail.tab.surface_1",
+      "mechanical": {
+        "min_deg": null,
+        "max_deg": null
+      },
+      "dynamics": {
+        "tau_s": null,
+        "delay_s": null,
+        "slew_deg_s": null,
+        "backlash_deg": null,
+        "deadband_deg": null,
+        "bandwidth_hz": null
+      },
+      "source": null
+    },
+    {
+      "servo": 2,
+      "surface_id": "tail.tab.surface_2",
+      "mechanical": {
+        "min_deg": null,
+        "max_deg": null
+      },
+      "dynamics": {
+        "tau_s": null,
+        "delay_s": null,
+        "slew_deg_s": null,
+        "backlash_deg": null,
+        "deadband_deg": null,
+        "bandwidth_hz": null
+      },
+      "source": null
+    },
+    {
+      "servo": 3,
+      "surface_id": "tail.tab.surface_3",
+      "mechanical": {
+        "min_deg": null,
+        "max_deg": null
+      },
+      "dynamics": {
+        "tau_s": null,
+        "delay_s": null,
+        "slew_deg_s": null,
+        "backlash_deg": null,
+        "deadband_deg": null,
+        "bandwidth_hz": null
+      },
+      "source": null
+    }
+  ],
+  "control_defaults": {
+    "source": "guidance law station_keep and roll/servo values are from the 2026-12-06 flight; the remaining guidance/pitch-yaw values are firmware e3f4b094 factory defaults. App/NVS overrides, including the flight's tilt limits and any gain changes, were not logged.",
+    "guidance": {
+      "law": "station_keep",
+      "kp_pos_per_s2": 0.8,
+      "kd_vel_per_s": 1.5,
+      "nav_gain": 5.0,
+      "max_accel_mps2": 20.0,
+      "max_fin_deg": 15.0,
+      "min_speed_mps": 15.0,
+      "activation_delay_ms": 250,
+      "tilt_limit_boost_deg": null,
+      "tilt_limit_coast_deg": null,
+      "tilt_limit_note": "2026-12-06 steered through 27.19 deg off vertical, so the app/NVS coast limit was above 27.19 deg; exact limits were not logged",
+      "target_mode": "overhead",
+      "target_alt_m": 600.0,
+      "target_e_m": 0.0,
+      "target_n_m": 0.0
+    },
+    "accel_to_fin": {
+      "mode": "fixed",
+      "fixed_deg_per_mps2": 4.0,
+      "qbar_schedule": {
+        "enabled": false,
+        "v_ref_mps": 35.0,
+        "v_min_mps": 15.0,
+        "max_scale": 4.0,
+        "source": "simulator option physics/qbar_schedule.py; not flown"
+      }
+    },
+    "roll": {
+      "source": "2026-12-06 flight settings",
+      "enabled": true,
+      "mode": "rate",
+      "kp": 0.02,
+      "ki": 0.002,
+      "kd": 0,
+      "kp_angle": 2,
+      "rate_cap_dps": 60,
+      "rate_setpoint_dps": 0,
+      "min_speed_mps": 25,
+      "delay_ms": 250,
+      "cmd_limit_min_deg": -20,
+      "cmd_limit_max_deg": 20,
+      "d_lpf_hz": 10,
+      "gain_schedule": {
+        "enabled": true,
+        "scale_cap": 3,
+        "v_min": 25,
+        "v_ref": 50
+      }
+    },
+    "pitch_yaw": {
+      "source": "firmware e3f4b094 compile-time defaults; not active in the direct accel->fin law",
+      "angle_kp_pitch": 4.0,
+      "angle_kp_yaw": 4.0,
+      "rate_kp_pitch": 0.04,
+      "rate_ki_pitch": 0.001,
+      "rate_kd_pitch": 0.0003,
+      "rate_kp_yaw": 0.04,
+      "rate_ki_yaw": 0.001,
+      "rate_kd_yaw": 0.0003,
+      "use_angle_control": false,
+      "rate_cap_dps": 60.0
+    },
+    "limits": {
+      "max_fin_deg": 15.0,
+      "max_accel_mps2": 20.0,
+      "max_tilt_deg": 60.0,
+      "servo_fin_min_deg": -60,
+      "servo_fin_max_deg": 60
+    },
+    "simulation_retune_20261223": {
+      "model": "67mm profile with active full-stack-with-camera-pod coefficients: C3c 52.21 N/rad, C1c 12.40 Nm/rad, C1z 7.57 Nm/rad (roll kept single-fin); single and 4-fin can retained",
+      "configuration": "station-keep, overhead target, launch 85 deg, duration 16 s; F67W; roll kp 0.02 ki 0.002 delay 0.25 s min speed 25; max fin 15 deg; max accel 20 m/s^2; fixed map 4.0 unless qbar",
+      "fixed_map": {
+        "outer_kp_pos": 0.8,
+        "outer_kd_vel": 1.5,
+        "apogee_m": 132.0,
+        "max_tilt_before_apogee_deg": 15.5,
+        "drift_m": 15.4
+      },
+      "qbar_map": {
+        "outer_kp_pos": 0.6,
+        "outer_kd_vel": 1.2,
+        "v_ref_mps": 35.0,
+        "accel_limit_qbar": true,
+        "apogee_m": 132.3,
+        "max_tilt_before_apogee_deg": 14.5,
+        "drift_m": 16.45
+      },
+      "qbar_other_refs": {
+        "v_ref_50_apogee_m": 132.0,
+        "v_ref_95_apogee_m": 126.7
+      },
+      "fixed_map_achieved_over_commanded": {
+        "full_stack_camera_pod": 0.64,
+        "single_fin": 0.51,
+        "four_fin_can": 0.99,
+        "flight_mean_ratio": 0.81,
+        "flight_centered_slope": 0.657
+      },
+      "notes": "Full-stack camera-pod coefficient set is active; fixed-map response 0.64 vs flight 0.81, slightly closer than the 4-fin can (0.99); single fin 0.51. qbar v_ref=35 gives no meaningful apogee gain and v_ref=95 degrades. No FC change."
+    }
+  },
+  "identification": {
+    "bench": {},
+    "flights": [
+      {
+        "id": "20261206-180635-gtv-blue-f67",
+        "date": "2026-12-06",
+        "motor": "F67W",
+        "firmware": "e3f4b094",
+        "source": "analysis/gtv-blue-f67-20261206 + flight_20261206_180657__9e28ab5c.json",
+        "guidance_law": "station_keep",
+        "guidance_settings_known": {
+          "activation_delay_ms": 250,
+          "accel_to_fin_deg": 4.0,
+          "max_fin_deg": 15.0,
+          "min_speed_mps": 15.0,
+          "target_mode": "overhead"
+        },
+        "guidance_settings_missing": [
+          "tilt_limit_boost_deg",
+          "tilt_limit_coast_deg",
+          "app/NVS station-keep gain overrides (factory defaults recorded in control_defaults)"
+        ],
+        "tilt_max_steering_deg": 27.1919833910285,
+        "speed_at_engage_mps": 25.200652769323256,
+        "speed_at_stop_mps": 15.005069143459489,
+        "fitted_response": {
+          "gain": 0.6574049098492277,
+          "lag_s": 0.14,
+          "r": 0.9324214380752134,
+          "window_s": 2.625483
+        },
+        "role": "closed-loop validation datum, not a plant identification",
+        "notes": "Steered through 27.19 deg off vertical, so the coast tilt latch was set above 27.19 deg by an app/NVS override not present in the old log. The next launch config snapshot will record it."
+      },
+      {
+        "id": "20260705-191300-rollypolly-large-fin",
+        "date": "2026-07-05",
+        "motor": "F67W",
+        "firmware": "bbd2630",
+        "hardware": "V6",
+        "source": "Flight Log.xlsx row 40 + 2026_07_05 CENJARS/Rolly Polly 67mm Large Fin/flight_20260705_191300.{json,bin}",
+        "guidance_law": "none (roll-only; guidance disabled)",
+        "guidance_settings_known": {
+          "guidance_enabled": false,
+          "roll_mode": "angle_profile",
+          "roll_kp": 0.05,
+          "roll_ki": 0.002,
+          "roll_kd": 0.0,
+          "roll_delay_ms": 250,
+          "roll_rate_cap_dps": 100,
+          "roll_cmd_limit_deg": 20,
+          "roll_d_lpf_hz": 10,
+          "roll_kp_angle": 2,
+          "roll_gain_schedule_enabled": true,
+          "roll_gain_schedule": {
+            "scale_cap": 3,
+            "v_min": 25,
+            "v_ref": 50
+          },
+          "roll_profile": [
+            {
+              "time_s": 0.0,
+              "angle_deg": 0,
+              "mode": "null_rate"
+            },
+            {
+              "time_s": 1.5,
+              "angle_deg": 0,
+              "mode": "angle"
+            },
+            {
+              "time_s": 3.5,
+              "angle_deg": 90,
+              "mode": "angle"
+            },
+            {
+              "time_s": 5.0,
+              "angle_deg": 0,
+              "mode": "null_rate"
+            }
+          ]
+        },
+        "guidance_settings_missing": [
+          "IMU update rate",
+          "fin layout confirmation",
+          "guidance/tilt configuration (guidance disabled)"
+        ],
+        "data_status": "full flight data",
+        "roll_fit": {
+          "r2": 0.0016631749068037882,
+          "cmd_std_deg": 13.072452586910266,
+          "n": 7751,
+          "identifiable": false
+        },
+        "role": "roll-only validation; large-fin roll reference; closed-loop angle-profile 0->90->0; not plant identification",
+        "roll_baseline": true,
+        "notes": "Flight Log.xlsx row 40: Rolly Polly (67 mm - Large Fin), F67-4, 175 m, 55 m/s, good flight and data; guidance disabled; roll-only. Added as the large-fin roll reference."
+      },
+      {
+        "id": "20261101-185116-gtv-blue-f67",
+        "date": "2026-11-01",
+        "motor": "F67W",
+        "firmware": "41b2ab92",
+        "source": "flight_20261101_185116.json + Flight Log.xlsx",
+        "guidance_law": "none (guidance did not enable)",
+        "guidance_settings_known": {
+          "imu_rate_hz": 7680,
+          "guidance_enabled": false,
+          "roll_kp": 0.12,
+          "roll_ki": 0.01,
+          "roll_kd": 0.0,
+          "roll_min_speed_mps": 50.0,
+          "roll_delay_ms": 600,
+          "roll_mode": "rate"
+        },
+        "guidance_settings_missing": [
+          "guidance/tilt configuration (never enabled)",
+          "fin layout"
+        ],
+        "role": "roll-only validation; guidance did not enable; roll control reported too aggressive and oscillating",
+        "notes": "Flight Log.xlsx row 53: F67-6, guidance did not enable, roll control too aggressive and oscillated.",
+        "roll_failure_boundary": true
+      },
+      {
+        "id": "20261101-193822-gtv-white-g74",
+        "date": "2026-11-01",
+        "motor": "G74W",
+        "firmware": "41b2ab92",
+        "source": "flight_20261101_193822.json + Flight Log.xlsx",
+        "guidance_law": "none (flight log: guidance did not enable)",
+        "guidance_settings_known": {
+          "imu_rate_hz": 7680,
+          "guidance_enabled": false,
+          "roll_kp": 0.12,
+          "roll_ki": 0.01,
+          "roll_kd": 0.0,
+          "roll_min_speed_mps": 0.0,
+          "roll_delay_ms": 600,
+          "roll_mode": "rate"
+        },
+        "guidance_settings_missing": [
+          "guidance/tilt configuration (never enabled)",
+          "fin layout"
+        ],
+        "role": "roll-only validation; guidance did not enable; roll control reported too aggressive and oscillating",
+        "notes": "Flight Log.xlsx row 54: G74-6, guidance did not enable, roll control too aggressive and oscillated. The JSON settings frame says guidance_enabled=true; the flight log is authoritative for what happened.",
+        "roll_failure_boundary": true
+      },
+      {
+        "id": "20261206-185922-gtv-blue-g74",
+        "date": "2026-12-06",
+        "motor": "G74W",
+        "firmware": "e3f4b094",
+        "source": "flight_20261206_185922__9e28ab5c.json + Flight Log.xlsx",
+        "guidance_law": "station_keep (inferred; flight log reports guidance shutoff at the tilt limit)",
+        "guidance_settings_known": {
+          "imu_rate_hz": 3840,
+          "roll_kp": 0.02,
+          "roll_ki": 0.002,
+          "roll_kd": 0.0,
+          "roll_min_speed_mps": 25.0,
+          "roll_delay_ms": 250,
+          "roll_mode": "rate"
+        },
+        "guidance_settings_missing": [
+          "tilt_limit_boost_deg",
+          "tilt_limit_coast_deg",
+          "app/NVS gain overrides",
+          "exact guidance law/config"
+        ],
+        "tilt_limit_reported_deg": 25.0,
+        "role": "guided validation; guidance shut off at the reported 25 deg tilt limit",
+        "notes": "Flight Log.xlsx row 59: G74-6, guidance shutoff due to a 25 degree tilt limit.",
+        "roll_baseline": true
+      },
+      {
+        "id": "20260509-gtv-67mm-g80",
+        "date": "2026-05-09",
+        "motor": "G80T",
+        "firmware": null,
+        "hardware": "V5",
+        "source": "Flight Log.xlsx + 2026_05_09/Roly Poly GTV 67mm/flight_recovered_9.{json,bin}; settings frame absent",
+        "guidance_law": "unknown (legacy V5; settings not logged)",
+        "guidance_settings_known": {},
+        "guidance_settings_missing": [
+          "firmware/revision",
+          "IMU rate",
+          "guidance/roll configuration",
+          "fin layout"
+        ],
+        "data_status": "full recovered flight data (41 MB .bin, 303k samples in roll fit)",
+        "roll_fit": {
+          "r2": 0.0346,
+          "cmd_std_deg": 4.37,
+          "n": 303812,
+          "identifiable": false
+        },
+        "role": "legacy high-speed validation only; not plant identification",
+        "notes": "Flight Log.xlsx row 24: G80-7, 412 m, 113 m/s, no LoRa; settings frame not present. Flight data recovered."
+      },
+      {
+        "id": "20260623-gtv-67mm-f67",
+        "date": "2026-06-23",
+        "motor": "F67W",
+        "firmware": "8367c15",
+        "hardware": "V6",
+        "source": "Flight Log.xlsx + 2026_06_23 67mm RP/flight_20260623_104312.{json,bin}",
+        "guidance_law": "none (roll-only; guidance disabled)",
+        "guidance_settings_known": {
+          "guidance_enabled": false,
+          "roll_mode": "angle_profile",
+          "roll_kp": 0.12,
+          "roll_ki": 0.01,
+          "roll_kd": 0.0,
+          "roll_delay_ms": 500,
+          "roll_gain_schedule_enabled": false
+        },
+        "guidance_settings_missing": [
+          "IMU update rate",
+          "fin layout",
+          "roll profile waypoints",
+          "guidance/tilt configuration"
+        ],
+        "data_status": "full flight data",
+        "roll_fit": {
+          "r2": 0.000387,
+          "cmd_std_deg": 14.81,
+          "n": 9764,
+          "identifiable": false
+        },
+        "role": "roll-only validation; not plant identification",
+        "notes": "Flight Log.xlsx row 33: F67-4, 130 m, 55 m/s; roll control and following reported working well.",
+        "roll_reference_0deg": true
+      },
+      {
+        "id": "20260624-gtv-67mm-f67",
+        "date": "2026-06-24",
+        "motor": "F67W",
+        "firmware": "6dabfb2",
+        "hardware": "V6",
+        "source": "Flight Log.xlsx + 2026_06_24 67mm RP/flight_20260624_212531.{json,bin}",
+        "guidance_law": "none (roll-only; guidance disabled)",
+        "guidance_settings_known": {
+          "guidance_enabled": false,
+          "roll_mode": "angle_profile",
+          "roll_kp": 0.12,
+          "roll_ki": 0.01,
+          "roll_kd": 0.0,
+          "roll_delay_ms": 500,
+          "roll_gain_schedule_enabled": false
+        },
+        "guidance_settings_missing": [
+          "IMU update rate",
+          "fin layout",
+          "roll profile waypoints",
+          "guidance/tilt configuration"
+        ],
+        "data_status": "full flight data",
+        "roll_fit": {
+          "r2": 0.001625,
+          "cmd_std_deg": 12.77,
+          "n": 8102,
+          "identifiable": false
+        },
+        "role": "roll-only validation; not plant identification",
+        "notes": "Flight Log.xlsx row 35: F67-4, 159 m, 59 m/s; roll control and following reported working well; tube connector damage, fins intact.",
+        "roll_baseline": true
+      },
+      {
+        "id": "20260625-gtv-67mm-g80",
+        "date": "2026-06-25",
+        "motor": "G80T",
+        "firmware": null,
+        "hardware": "V6",
+        "source": "Flight Log.xlsx + 2026_06_25 67mm RP B/lora_20260625_141926.csv",
+        "guidance_law": "unknown (Roll/guidance test per flight log; no flight-computer log)",
+        "guidance_settings_known": {},
+        "guidance_settings_missing": [
+          "flight-computer log",
+          "guidance/roll configuration",
+          "fin layout"
+        ],
+        "data_status": "LoRa telemetry only; no flight-computer .bin",
+        "role": "not usable for high-rate control validation",
+        "notes": "Flight Log.xlsx row 36: G80-4, 255 m, 78 m/s; computer did not record flight data; LoRa only."
+      },
+      {
+        "id": "20260626-gtv-67mm-f67",
+        "date": "2026-06-26",
+        "motor": "F67W",
+        "firmware": "6dabfb2",
+        "hardware": "V6",
+        "source": "Flight Log.xlsx + 2026_06_26 67mm RP B/flight_20260626_112708.{json,bin}",
+        "guidance_law": "guidance test (law/config not logged)",
+        "guidance_settings_known": {
+          "guidance_enabled": true,
+          "roll_mode": "angle_profile",
+          "roll_kp": 0.12,
+          "roll_ki": 0.01,
+          "roll_kd": 0.0,
+          "roll_delay_ms": 500,
+          "roll_gain_schedule_enabled": true
+        },
+        "guidance_settings_missing": [
+          "IMU update rate",
+          "fin layout",
+          "guidance law and gains",
+          "tilt limits",
+          "roll profile waypoints"
+        ],
+        "data_status": "full flight data",
+        "roll_fit": {
+          "r2": 0.000154,
+          "cmd_std_deg": 12.67,
+          "n": 6319,
+          "identifiable": false
+        },
+        "role": "guidance/roll validation; not plant identification",
+        "notes": "Flight Log.xlsx row 37: F67-6, 110 m, 48 m/s; guidance test with minimal control; data uncovered software issues since fixed."
+      }
+    ]
+  },
+  "openrocket_reference": [
+    {
+      "simulation": "Simulation 7",
+      "status": "loaded",
+      "motor": "G74W",
+      "config_id": "047b1f8a-1d5b-463d-b61c-8b8a990bde52",
+      "flightdata": {
+        "maxaltitude": 249.82,
+        "maxvelocity": 70.978,
+        "maxacceleration": 78.812,
+        "maxmach": 0.209,
+        "timetoapogee": 7.423,
+        "flighttime": 47.908,
+        "groundhitvelocity": 6.477,
+        "launchrodvelocity": 16.693,
+        "deploymentvelocity": 4.209,
+        "optimumdelay": 6.323
+      },
+      "conditions": {
+        "launchrodlength": 1.8287999999999998,
+        "launchrodangle": 0.0,
+        "launchroddirection": 90.0,
+        "windaverage": 2.0,
+        "windturbulence": 0.1,
+        "winddirection": 1.5707963267948966,
+        "launchaltitude": 0.0,
+        "launchlatitude": 40.0,
+        "launchlongitude": -75.0,
+        "timestep": 0.05,
+        "maxtime": 1200.0,
+        "atmosphere": "isa",
+        "windmodeltype": "Average"
+      },
+      "events_s": {
+        "launch": 0.0,
+        "ignition": 0.0,
+        "liftoff": 0.098,
+        "launchrod": 0.328,
+        "burnout": 1.192,
+        "ejectioncharge": 7.192,
+        "recoverydevicedeployment": 7.193,
+        "apogee": 7.434,
+        "groundhit": 47.908,
+        "simulationend": 47.908
+      },
+      "launch": {
+        "time_s": 0.0,
+        "mass_kg": 1.037,
+        "motor_mass_kg": 0.087,
+        "longitudinal_inertia_kg_m2": 0.054,
+        "rotational_inertia_kg_m2": 0.002,
+        "cg_from_nose_m": 0.555,
+        "cp_from_nose_m": null,
+        "stability_margin_cal": null,
+        "thrust_n": 0.0
+      },
+      "burnout": {
+        "time_s": 1.192,
+        "mass_kg": 0.998,
+        "motor_mass_kg": 0.048,
+        "longitudinal_inertia_kg_m2": 0.052,
+        "rotational_inertia_kg_m2": 0.002,
+        "cg_from_nose_m": 0.546,
+        "cp_from_nose_m": 0.69,
+        "stability_margin_cal": 2.145,
+        "thrust_n": 0.0
+      },
+      "component_launch_mass_kg": 1.00201,
+      "simulation_launch_mass_kg": 1.037,
+      "mass_delta_kg": 0.034989999999999855
+    },
+    {
+      "simulation": "Simulation 8",
+      "status": "loaded",
+      "motor": "F52C",
+      "config_id": "3e9e3536-1c4e-4114-8b60-d811800ed79d",
+      "flightdata": {
+        "maxaltitude": 156.157,
+        "maxvelocity": 51.838,
+        "maxacceleration": 49.918,
+        "maxmach": 0.153,
+        "timetoapogee": 6.169,
+        "flighttime": 31.692,
+        "groundhitvelocity": 6.567,
+        "launchrodvelocity": 13.502,
+        "deploymentvelocity": 3.693,
+        "optimumdelay": 4.89
+      },
+      "conditions": {
+        "launchrodlength": 1.8287999999999998,
+        "launchrodangle": 0.0,
+        "launchroddirection": 90.0,
+        "windaverage": 2.0,
+        "windturbulence": 0.1,
+        "winddirection": 1.5707963267948966,
+        "launchaltitude": 0.0,
+        "launchlatitude": 40.0,
+        "launchlongitude": -75.0,
+        "timestep": 0.05,
+        "maxtime": 1200.0,
+        "atmosphere": "isa",
+        "windmodeltype": "Average"
+      },
+      "events_s": {
+        "launch": 0.0,
+        "ignition": 0.0,
+        "liftoff": 0.073,
+        "launchrod": 0.333,
+        "burnout": 1.329,
+        "apogee": 6.219,
+        "ejectioncharge": 6.329,
+        "recoverydevicedeployment": 6.33,
+        "groundhit": 31.692,
+        "simulationend": 31.692
+      },
+      "launch": {
+        "time_s": 0.0,
+        "mass_kg": 1.031,
+        "motor_mass_kg": 0.081,
+        "longitudinal_inertia_kg_m2": 0.053,
+        "rotational_inertia_kg_m2": 0.002,
+        "cg_from_nose_m": 0.554,
+        "cp_from_nose_m": null,
+        "stability_margin_cal": null,
+        "thrust_n": 0.0
+      },
+      "burnout": {
+        "time_s": 1.329,
+        "mass_kg": 1.001,
+        "motor_mass_kg": 0.051,
+        "longitudinal_inertia_kg_m2": 0.052,
+        "rotational_inertia_kg_m2": 0.002,
+        "cg_from_nose_m": 0.547,
+        "cp_from_nose_m": 0.687,
+        "stability_margin_cal": 2.101,
+        "thrust_n": 0.0
+      },
+      "component_launch_mass_kg": 0.99641,
+      "simulation_launch_mass_kg": 1.031,
+      "mass_delta_kg": 0.0345899999999999
+    },
+    {
+      "simulation": "Simulation 9",
+      "status": "loaded",
+      "motor": "F67W",
+      "config_id": "4be211fa-3313-4c1f-943e-25978a40d0de",
+      "flightdata": {
+        "maxaltitude": 147.587,
+        "maxvelocity": 52.002,
+        "maxacceleration": 74.383,
+        "maxmach": 0.153,
+        "timetoapogee": 5.766,
+        "flighttime": 29.522,
+        "groundhitvelocity": 6.472,
+        "launchrodvelocity": 16.899,
+        "deploymentvelocity": 10.165,
+        "optimumdelay": 4.896
+      },
+      "conditions": {
+        "launchrodlength": 1.8287999999999998,
+        "launchrodangle": 0.0,
+        "launchroddirection": 90.0,
+        "windaverage": 2.0,
+        "windturbulence": 0.1,
+        "winddirection": 1.5707963267948966,
+        "launchaltitude": 0.0,
+        "launchlatitude": 40.0,
+        "launchlongitude": -75.0,
+        "timestep": 0.05,
+        "maxtime": 1200.0,
+        "atmosphere": "isa",
+        "windmodeltype": "Average"
+      },
+      "events_s": {
+        "launch": 0.0,
+        "ignition": 0.0,
+        "liftoff": 0.036,
+        "launchrod": 0.242,
+        "burnout": 0.92,
+        "apogee": 5.816,
+        "ejectioncharge": 6.92,
+        "recoverydevicedeployment": 6.921,
+        "groundhit": 29.522,
+        "simulationend": 29.522
+      },
+      "launch": {
+        "time_s": 0.0,
+        "mass_kg": 1.03,
+        "motor_mass_kg": 0.08,
+        "longitudinal_inertia_kg_m2": 0.054,
+        "rotational_inertia_kg_m2": 0.002,
+        "cg_from_nose_m": 0.555,
+        "cp_from_nose_m": null,
+        "stability_margin_cal": null,
+        "thrust_n": 0.0
+      },
+      "burnout": {
+        "time_s": 0.92,
+        "mass_kg": 1.0,
+        "motor_mass_kg": 0.05,
+        "longitudinal_inertia_kg_m2": 0.052,
+        "rotational_inertia_kg_m2": 0.002,
+        "cg_from_nose_m": 0.548,
+        "cp_from_nose_m": 0.687,
+        "stability_margin_cal": 2.093,
+        "thrust_n": 0.0
+      },
+      "component_launch_mass_kg": 0.99601,
+      "simulation_launch_mass_kg": 1.03,
+      "mass_delta_kg": 0.033990000000000076
+    },
+    {
+      "simulation": "Simulation 11",
+      "status": "loaded",
+      "motor": "G80T",
+      "config_id": "0f23454e-8dd6-45a0-88fe-2f28579c75f1",
+      "flightdata": {
+        "maxaltitude": 465.571,
+        "maxvelocity": 102.359,
+        "maxacceleration": 85.086,
+        "maxmach": 0.303,
+        "timetoapogee": 9.295,
+        "flighttime": 83.393,
+        "groundhitvelocity": 7.355,
+        "launchrodvelocity": 20.145,
+        "deploymentvelocity": 14.136,
+        "optimumdelay": 8.023
+      },
+      "conditions": {
+        "launchrodlength": 2.4383999999999997,
+        "launchrodangle": 0.0,
+        "launchroddirection": 90.0,
+        "windaverage": 4.235200000000001,
+        "windturbulence": 0.09999999999999999,
+        "winddirection": 1.5707963267948966,
+        "launchaltitude": 0.0,
+        "launchlatitude": 40.0,
+        "launchlongitude": -75.0,
+        "timestep": 0.05,
+        "maxtime": 1200.0,
+        "atmosphere": "isa",
+        "windmodeltype": "Average"
+      },
+      "events_s": {
+        "launch": 0.0,
+        "ignition": 0.0,
+        "liftoff": 0.038,
+        "launchrod": 0.264,
+        "burnout": 1.808,
+        "ejectioncharge": 8.808,
+        "recoverydevicedeployment": 8.809,
+        "apogee": 9.295,
+        "groundhit": 83.393,
+        "simulationend": 83.393
+      },
+      "launch": {
+        "time_s": 0.0,
+        "mass_kg": 1.078,
+        "motor_mass_kg": 0.128,
+        "longitudinal_inertia_kg_m2": 0.055,
+        "rotational_inertia_kg_m2": 0.002,
+        "cg_from_nose_m": 0.563,
+        "cp_from_nose_m": null,
+        "stability_margin_cal": null,
+        "thrust_n": 0.0
+      },
+      "burnout": {
+        "time_s": 1.808,
+        "mass_kg": 1.016,
+        "motor_mass_kg": 0.066,
+        "longitudinal_inertia_kg_m2": 0.052,
+        "rotational_inertia_kg_m2": 0.002,
+        "cg_from_nose_m": 0.55,
+        "cp_from_nose_m": 0.69,
+        "stability_margin_cal": 2.097,
+        "thrust_n": 0.0
+      },
+      "component_launch_mass_kg": 1.04291,
+      "simulation_launch_mass_kg": 1.078,
+      "mass_delta_kg": 0.035090000000000066
+    }
+  ],
+  "warnings": [
+    "OpenRocket Simulation 7 (G74W) launch mass 1.037 kg differs from the component-model launch mass 1.002 kg by +0.035 kg; the mass cases use the simulation values. The delta is consistent with unparsed subcomponent/fillet mass; inspect before flight.",
+    "OpenRocket Simulation 8 (F52C) launch mass 1.031 kg differs from the component-model launch mass 0.996 kg by +0.035 kg; the mass cases use the simulation values. The delta is consistent with unparsed subcomponent/fillet mass; inspect before flight.",
+    "OpenRocket Simulation 9 (F67W) launch mass 1.030 kg differs from the component-model launch mass 0.996 kg by +0.034 kg; the mass cases use the simulation values. The delta is consistent with unparsed subcomponent/fillet mass; inspect before flight.",
+    "OpenRocket Simulation 11 (G80T) launch mass 1.078 kg differs from the component-model launch mass 1.043 kg by +0.035 kg; the mass cases use the simulation values. The delta is consistent with unparsed subcomponent/fillet mass; inspect before flight.",
+    "Control surface is the trailing-edge tab, not the full stabilizing fin: 4 tabs, 56.0 mm span x 47.4 mm chord x 13.0 mm thick from the whole-can Fusion model. The 3-fin CFD is not applied. The new single-fin 4-fin-tab CFD at V=95 m/s, 0/\u00b110 deg (1200-iteration averages) gives C3c 43.80 N/rad, C1c 10.40 Nm/rad and C1z 7.57 Nm/rad; these are recorded in linearized.tail.tab. The isolated-talk geometry estimate is retained only under control_surface_geometry_estimate for comparison (about 2.8x high)."
+  ],
+  "unresolved_motors": [],
+  "profile_sha256": "0eb4cd41ff00fa0e6d118b4147df50cb09b089da0eb875c89f328e289c2cc057"
+}

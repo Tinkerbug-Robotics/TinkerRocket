@@ -26,6 +26,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.nio.file.Files
 
 /**
@@ -207,6 +209,32 @@ class PreflightChecklistScreenTest {
         compose.onNodeWithText("0 of 1 steps done").assertIsDisplayed()
         compose.onNodeWithText("Reset").assertIsNotEnabled()
         assertEquals(emptyMap<String, String>(), preflight.config(atlas.id)?.notApplicable)
+    }
+
+    /** When a tick that the app made comes off by itself. */
+    @Test
+    fun theListSaysWhatBecomesOfTheStepsTheAppVerifies() {
+        step("Wadding")
+        val note = "Steps marked ⚡ are verified by the app, not by hand. Once seen good they stay ticked until you " +
+            "reset. If the rocket reports one bad while it is on the pad, its tick comes off. “Board settings " +
+            "confirmed” also comes off when a board still has to be sent a setting."
+        show()
+        assertEquals("it has none", 0, count(note))
+        preflight.addStep(PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED), atlas.id)
+        compose.waitForIdle()
+        assertEquals(1, count(note))
+    }
+
+    /** On a narrow phone, Reset and Edit go under the title. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)   // text as wide as it is
+    @Config(qualifiers = "w320dp-h640dp", fontScale = 2f)
+    fun theLargestTextLeavesEditInReach() {
+        step("Wadding")
+        show()
+        assertEquals(emptyList<String>(), compose.cut() + compose.broken())
+        tap("Edit")
+        compose.onNodeWithText("Edit checklist").assertIsDisplayed()
     }
 
     @Test

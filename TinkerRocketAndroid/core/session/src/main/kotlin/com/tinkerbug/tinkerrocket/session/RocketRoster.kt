@@ -22,8 +22,14 @@ public object RocketRoster {
      * respect to its inputs; keys derive from the LIVE networkId so an entry
      * migrates from (0, rid) to (nid, rid) when the identity readback lands —
      * the roster never splits one rocket in two.
+     *
+     * @param known My Devices, for the name of a board that no link has given
+     *   one yet.
      */
-    public fun build(devices: Collection<FleetDevice<DeviceSession>>): List<RocketSubject> {
+    public fun build(
+        devices: Collection<FleetDevice<DeviceSession>>,
+        known: List<KnownDevice>,
+    ): List<RocketSubject> {
         val direct = mutableMapOf<RocketKey, FleetDevice<DeviceSession>>()
         val identifying = mutableListOf<Pair<String, FleetDevice<DeviceSession>>>()
         val relays = mutableMapOf<RocketKey, MutableList<RelayPath>>()
@@ -62,7 +68,10 @@ public object RocketRoster {
             val paths = relays[key].orEmpty()
             subjects += RocketSubject(
                 id = RocketSubject.Identity.Known(key),
-                name = resolveName(key, dev, paths),
+                name = KnownDeviceStore.heardName(
+                    known, key.networkId, key.rocketId, givenName(dev, paths),
+                    paths.maxByOrNull { it.remote.lastSeenMs }?.remote?.relayedUnitId,
+                ),
                 direct = dev,
                 relays = paths,
             )
@@ -97,15 +106,10 @@ public object RocketRoster {
         key.rocketId
     }.toSet()
 
-    private fun resolveName(
-        key: RocketKey,
-        direct: FleetDevice<DeviceSession>?,
-        relays: List<RelayPath>,
-    ): String {
-        direct?.session?.displayName?.takeIf { it.isNotEmpty() }?.let { return it }
-        relays.firstOrNull { it.remote.unitName.isNotEmpty() }?.let { return it.remote.unitName }
-        return "Rocket ${key.rocketId}"
-    }
+    /** A direct link's own name for a rocket, else the one its board sends over the radio. */
+    internal fun givenName(direct: FleetDevice<DeviceSession>?, relays: List<RelayPath>): String? =
+        direct?.session?.displayName?.ifEmpty { null }
+            ?: relays.firstOrNull { it.remote.unitName.isNotEmpty() }?.remote?.unitName
 }
 
 /**
@@ -116,7 +120,19 @@ public object RocketRoster {
  */
 public fun FleetManager<DeviceSession>.rocketIdsInUse(networkId: Int, excludingUnitId: String): Set<Int> =
     knownDevices.rocketIDsInUse(networkId, excludingUnitId) +
-        RocketRoster.rocketIdsHeard(RocketRoster.build(devices.value.values), networkId, excludingUnitId)
+        RocketRoster.rocketIdsHeard(
+            RocketRoster.build(devices.value.values, knownDevices.devices.value), networkId, excludingUnitId,
+        )
+
+/**
+ * What a link calls the rocket of [key]; null until one does.  For a saved
+ * landing ([LandingLog.nameFor]), which outlives what My Devices has on a board
+ * ID.
+ */
+public fun FleetManager<DeviceSession>.givenNameOf(key: RocketKey): String? =
+    RocketRoster.build(devices.value.values, knownDevices.devices.value)
+        .firstOrNull { subject -> subject.key?.let { LandingLog.sameRocket(it, key) } == true }
+        ?.givenName
 
 /** One base station currently relaying a rocket. */
 public data class RelayPath(
@@ -199,6 +215,7 @@ public sealed interface RocketFreshness {
 /** One logical rocket as the app sees it right now. */
 public data class RocketSubject(
     val id: Identity,
+    /** What the screens call it ([KnownDeviceStore.heardName]). */
     val name: String,
     val direct: FleetDevice<DeviceSession>?,
     val relays: List<RelayPath>,
@@ -215,6 +232,9 @@ public data class RocketSubject(
     }
 
     public val key: RocketKey? get() = (id as? Identity.Known)?.key
+
+    /** The name that one of its links gives it; null until one does. */
+    public val givenName: String? get() = RocketRoster.givenName(direct, relays)
 
     /** True while only reachable through a base station. */
     public val isRelayOnly: Boolean get() = direct == null && relays.isNotEmpty()

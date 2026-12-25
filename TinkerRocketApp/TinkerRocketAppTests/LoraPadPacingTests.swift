@@ -13,6 +13,9 @@ final class LoraPadPacingTests: XCTestCase {
 
     private func duty(_ code: UInt8) -> Int { LoraRegion.profile(code)!.dutyPermille }
 
+    /// My Devices with nothing in it.
+    private let noDevices = KnownDeviceStore(defaults: UserDefaults(suiteName: "LoraPadPacingTests")!)
+
     // MARK: - The firmware's numbers
 
     /// Printed from the firmware's own loraTimeOnAirMs / loraRegionPadGapMs
@@ -217,7 +220,7 @@ final class LoraPadPacingTests: XCTestCase {
         bs.parseTelemetryData(relayed(rid: 1))
         let remote = bs.remoteRockets.first { $0.rocketID == 1 }!
         remote.lastSeen = Date().addingTimeInterval(-30)
-        let subject = RocketRoster.build(devices: [bs]).first { $0.key?.rocketID == 1 }!
+        let subject = RocketRoster.build(devices: [bs], knownDevices: noDevices).first { $0.key?.rocketID == 1 }!
         guard case .paced(let age, let every) = subject.freshness() else {
             return XCTFail("expected paced, got \(subject.freshness())")
         }
@@ -231,7 +234,7 @@ final class LoraPadPacingTests: XCTestCase {
         bs.parseTelemetryData(relayed(rid: 1, state: "INFLIGHT"))
         let remote = bs.remoteRockets.first { $0.rocketID == 1 }!
         remote.lastSeen = Date().addingTimeInterval(-5)
-        let subject = RocketRoster.build(devices: [bs]).first { $0.key?.rocketID == 1 }!
+        let subject = RocketRoster.build(devices: [bs], knownDevices: noDevices).first { $0.key?.rocketID == 1 }!
         guard case .stale = subject.freshness() else {
             return XCTFail("a flight dropout must show after 3 s, got \(subject.freshness())")
         }

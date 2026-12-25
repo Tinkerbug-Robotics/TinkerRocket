@@ -2,7 +2,7 @@
 //  RocketUpdateSection.swift
 //  TinkerRocketApp
 //
-//  "Update the rocket" on the firmware screen: pick the out computer's and the
+//  "Update the board" on the firmware screen: pick the out computer's and the
 //  flight computer's images together and update both in one run
 //  (docs/plans/rocket-firmware-bundle.md). Android twin: the rocket update
 //  card in FirmwareUpdateScreen.kt.
@@ -126,15 +126,16 @@ struct RocketUpdateSection: View {
     @ObservedObject var pick: RocketUpdatePick
     /// Opens the firmware screen's file importer for two files.
     let choosePair: () -> Void
+    /// The published release, once it is asked for.
+    @StateObject var release = RocketReleaseSession()
     @ObservedObject private var store = RocketUpdateStore.shared
     @ObservedObject private var inbox = RocketPackageInbox.shared
-    @StateObject private var release = RocketReleaseSession()
 
     @State private var confirmingStart = false
     @State private var confirmingDiscard = false
 
     var body: some View {
-        GroupBox("Update the rocket") {
+        GroupBox("Update the board") {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Updates the out computer and the flight computer together, in the right "
                      + "order, and checks both at the end. About 3 to 5 minutes; keep the phone "
@@ -153,7 +154,7 @@ struct RocketUpdateSection: View {
         // A .trfw opened from another app waits in the inbox for this screen.
         .onAppear { takeFromInbox() }
         .onChange(of: inbox.pending) { _ in takeFromInbox() }
-        .alert("Update the rocket?", isPresented: $confirmingStart) {
+        .alert("Update the board?", isPresented: $confirmingStart) {
             Button("Update") { startFull() }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -166,7 +167,7 @@ struct RocketUpdateSection: View {
                 session.discard(unitID: device.unitID)
             }
         } message: {
-            Text("Settings are sent to the rocket again. Its two computers may still be on "
+            Text("Settings are sent to the board again. Its two computers may still be on "
                  + "different firmware: don't fly it until they match.")
         }
     }
@@ -266,7 +267,7 @@ struct RocketUpdateSection: View {
 
         case .done(let target):
             VStack(alignment: .leading, spacing: 6) {
-                Label("Rocket updated", systemImage: "checkmark.seal.fill")
+                Label("Board updated", systemImage: "checkmark.seal.fill")
                     .font(.headline).foregroundColor(.green)
                 row("Out computer", target.ocVersion)
                 row("Flight computer", target.fcVersion)
@@ -323,7 +324,7 @@ struct RocketUpdateSection: View {
                 Button {
                     confirmingStart = true
                 } label: {
-                    Label("Update rocket", systemImage: "arrow.up.circle.fill")
+                    Label("Update board", systemImage: "arrow.up.circle.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -338,7 +339,7 @@ struct RocketUpdateSection: View {
             row(title, img.version)
             switch verdict {
             case .ok:
-                Label("Matches this rocket", systemImage: "checkmark.seal")
+                Label("Matches this board", systemImage: "checkmark.seal")
                     .font(.footnote).foregroundColor(.green)
             case .warn(_, let why):
                 Label(why, systemImage: "exclamationmark.triangle")
@@ -388,7 +389,7 @@ struct RocketUpdateSection: View {
                             .foregroundColor(.secondary)
                     }
                     if alreadyRunning {
-                        Text("This rocket already runs this pair, so this is a re-flash, not an update.")
+                        Text("This board already runs this pair, so this is a re-flash, not an update.")
                             .font(.caption).foregroundColor(.secondary)
                     }
                     HStack {
@@ -399,9 +400,9 @@ struct RocketUpdateSection: View {
                     }
                 } else {
                     Text(boardKnown
-                         ? "This release has no firmware for this rocket's board. Use files instead."
-                         : "This rocket hasn't reported its board revision, so the release's pair "
-                            + "can't be chosen. Use files instead.")
+                         ? "This release has no firmware for this board. Use files instead."
+                         : "This board hasn't reported its revision, so the release's pair can't be "
+                            + "chosen. Use files instead.")
                         .font(.caption).foregroundColor(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }

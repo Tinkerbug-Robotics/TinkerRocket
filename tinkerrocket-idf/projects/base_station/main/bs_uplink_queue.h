@@ -34,8 +34,17 @@ inline constexpr size_t kMaxPayload  = kMaxPacket - kHeaderBytes - 1;  // 33
 
 // Depth 8 covers the bursts the app actually sends (config-then-start is 2;
 // a full profile sync is a handful) with room to spare. Each entry is 52 B,
-// so the whole FIFO is ~420 B of static RAM.
+// so the whole FIFO is ~830 B of static RAM with the stops' places below.
 inline constexpr size_t kDepth = 8;
+
+// The stop of a simulation (7) and of a servo test (25) have places of their
+// own, so a full queue turns neither away. Enough for both, to each of the three
+// rockets a base station follows and to everyone (0xFF): the same stop never
+// waits twice (bs_start_relay.h, renewStop).
+inline constexpr size_t kStopDepth = 8;
+inline constexpr bool isStop(uint8_t cmd) { return cmd == 7 || cmd == 25; }
+
+inline constexpr size_t kSlots = kDepth + kStopDepth;   // of the ring
 
 // Byte offset of the command id inside a built packet.
 inline constexpr size_t kCmdOffset = 4;
@@ -62,8 +71,9 @@ struct Entry
     uint8_t sent = 0;
     // millis() when the command reached this board. A command waits here for a
     // frequency scan, for the ones ahead of it and for the region's hourly
-    // airtime, and a pyro test is dropped once that took too long
-    // (PyroTestAgePolicy.h; main.cpp dropOldPyroTests).
+    // airtime. A pyro test is dropped once that took too long
+    // (PyroTestAgePolicy.h; main.cpp dropOldPyroTests), and so are a servo test
+    // and a simulation (bs_start_relay.h; main.cpp dropLateStarts).
     uint32_t arrived_ms = 0;
 
     uint8_t cmd() const { return buf[kCmdOffset]; }
@@ -75,7 +85,8 @@ class Queue
 {
 public:
     bool   empty() const { return count_ == 0; }
-    bool   full()  const { return count_ == kDepth; }
+    // No place left for a command that is not a stop.
+    bool   full()  const { return countOf(false) == kDepth; }
     size_t size()  const { return count_; }
 
     // True while any command is queued or mid-retry. This is the successor to
@@ -91,9 +102,10 @@ public:
         // Checked before the full() test so an oversized payload is reported as
         // oversized regardless of queue depth, and never displaces a real entry.
         if (payload_len > kMaxPayload) return PushResult::RejectedOversized;
-        if (full())                    return PushResult::RejectedFull;
+        const bool stop = isStop(cmd);
+        if (countOf(stop) == (stop ? kStopDepth : kDepth)) return PushResult::RejectedFull;
 
-        Entry& e = slots_[(head_ + count_) % kDepth];
+        Entry& e = slots_[(head_ + count_) % kSlots];
         e.buf[0] = sync_byte;
         e.buf[1] = network_id;
         e.buf[2] = target_rid;
@@ -120,12 +132,12 @@ public:
     void pop()
     {
         if (count_ == 0) return;
-        head_ = (head_ + 1) % kDepth;
+        head_ = (head_ + 1) % kSlots;
         count_--;
     }
 
     // The i-th queued command, 0 = head. i < size().
-    const Entry& at(size_t i) const { return slots_[(head_ + i) % kDepth]; }
+    const Entry& at(size_t i) const { return slots_[(head_ + i) % kSlots]; }
 
     // Put the command at place `from` at place `to`, nearer to the head; the
     // ones it passes move back by one and keep their order.
@@ -135,9 +147,9 @@ public:
         const Entry e = at(from);
         for (size_t k = from; k > to; k--)
         {
-            slots_[(head_ + k) % kDepth] = slots_[(head_ + k - 1) % kDepth];
+            slots_[(head_ + k) % kSlots] = slots_[(head_ + k - 1) % kSlots];
         }
-        slots_[(head_ + to) % kDepth] = e;
+        slots_[(head_ + to) % kSlots] = e;
     }
 
     // Take the i-th command out; the ones behind it move up and keep their order.
@@ -146,13 +158,24 @@ public:
         if (i >= count_) return;
         for (size_t k = i; k + 1 < count_; k++)
         {
-            slots_[(head_ + k) % kDepth] = slots_[(head_ + k + 1) % kDepth];
+            slots_[(head_ + k) % kSlots] = slots_[(head_ + k + 1) % kSlots];
         }
         count_--;
     }
 
 private:
-    Entry  slots_[kDepth];
+    // How many of the queued commands are stops, or are not.
+    size_t countOf(bool stops) const
+    {
+        size_t n = 0;
+        for (size_t i = 0; i < count_; i++)
+        {
+            if (isStop(at(i).cmd()) == stops) n++;
+        }
+        return n;
+    }
+
+    Entry  slots_[kSlots];
     size_t head_  = 0;
     size_t count_ = 0;
 };

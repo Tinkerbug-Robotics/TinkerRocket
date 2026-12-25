@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -160,6 +161,35 @@ class FleetSessionCompositionTest {
         fw.emitTelemetryJson("""{"st":"LANDED","rid":1}""")
         runCurrent()
         assertEquals(33.7, assertNotNull(session.lastValidRocketFix.value).latitude, 1e-9)
+    }
+
+    /** What this phone has on the board ID may be another board's by the time the record is looked at. */
+    @Test
+    fun aSavedLanding_isNamedOnlyByWhatTheBoardSends() = runTest {
+        val c = composed()
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"b1","un":"Ground","nid":1,"dt":"B"}"""
+        connectBs(c)
+        advanceTimeBy(1000)
+        runCurrent()
+        val known = c.fleet.knownDevices
+        known.deviceDidReportIdentity("A1", "Bench 1", BleDeviceType.ROCKET, networkID = 1, rocketID = 1, pusher = null)
+        val log = LandingLog(file = null, backgroundScope, clock = { currentTime })
+        log.nameFor = { key -> c.fleet.givenNameOf(key) }
+        fun hears(name: String) {
+            val frame = """{"rid":1,$name"st":"INFLIGHT","fs":1,"lat":39.0,"lon":-76.1,"nsat":8,"palt":50.0}"""
+            c.transports.created.last().emitTelemetryJson(frame)
+            runCurrent()
+            // As it is keyed until the base station has said its network.
+            log.noteFrame(assertNotNull(TelemetryData.decode(frame)), RocketKey(0, 1))
+            log.flush()
+            advanceTimeBy(2_000)
+        }
+        hears(name = "")
+        assertEquals("Bench 1", RocketRoster.build(c.fleet.devices.value.values, known.devices.value).single().name)
+        assertEquals("Rocket 1", log.landings.value.single().rocketName)
+        hears(name = """"run":"Booster",""")
+        assertEquals("Booster", log.landings.value.single().rocketName)
     }
 
     // ── #1676: the flown latch across a reconnect (the recovery walk) ──────
@@ -371,13 +401,13 @@ class FleetSessionCompositionTest {
         val devices = c.fleet.devices.value.values
         val bs = assertNotNull(devices.singleOrNull { it.deviceId == "bs:01" })
         val subjects = FleetDashboard.displayed(
-            FleetDashboard.scoped(RocketRoster.build(devices), bs), hidden = emptySet(),
+            FleetDashboard.scoped(RocketRoster.build(devices, known = emptyList()), bs), hidden = emptySet(),
         )
         assertEquals(listOf("Booster", "Dart"), subjects.map { it.name })
         assertTrue(subjects.all { it.isRelayOnly })
 
         val records = c.fleet.knownDevices.devices.value
-        val units = FirmwareStamp.units(bs, subjects, records)
+        val units = FirmwareStamp.units(bs, subjects, records, currentTime)
         assertEquals(
             listOf(bs.session.displayName, "Booster"), units.map { it.label },
             "Dart has no record, so nothing to compare",
@@ -386,8 +416,8 @@ class FleetSessionCompositionTest {
             "Firmware differs — ee4fe786: ${bs.session.displayName} · ab12cd34: Booster",
             FirmwareStamp.mismatchLine(units),
         )
-        val booster = assertNotNull(FirmwareStamp.record(subjects[0], records))
+        val booster = assertNotNull(FirmwareStamp.record(subjects[0], records, currentTime))
         assertEquals("Board V9 · fw ab12cd34", FirmwareStamp.identityLine(booster))
-        assertNull(FirmwareStamp.record(subjects[1], records))
+        assertNull(FirmwareStamp.record(subjects[1], records, currentTime))
     }
 }

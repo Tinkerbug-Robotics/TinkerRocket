@@ -1,10 +1,10 @@
-"""#1785: on AUTO, a board mounted along an axis keeps it on a rail up to 20 deg, and guidance refuses the exact frame.
+"""#1785: on AUTO, a board mounted along an axis keeps it on a rail up to 20 deg, and flight stabilization refuses the exact frame.
 
 With the snap at 15 deg, a correctly mounted board on a rail of 15-20 deg was taken for an off-axis mount: the FC built a
-rocket +X straight up on the pad, the rail angle off the airframe, and the guidance tilt latch read low by that angle. The
+rocket +X straight up on the pad, the rail angle off the airframe, and the flight stabilization tilt latch read low by that angle. The
 decision and the frame check are orient_auto_policy.h's (host-tested in tests_cpp/test_orient_auto_policy.cpp, with the
 real TR_Orientation). These tests check that main.cpp's handleOrientationEstimate decides through it, that the MANUAL
-warning uses the same angle, and that guidance's gate takes the frame's trust, latched at launch and cleared by a sim's
+warning uses the same angle, and that flight stabilization's gate takes the frame's trust, latched at launch and cleared by a sim's
 reset. main.cpp is not host-built, so they read the source.
 """
 import os
@@ -56,16 +56,16 @@ def test_the_window_decides_through_the_policy():
     assert body.index("orientNearestNoseCode(n_board, &residual_deg)") < body.index(decide)
 
 
-def test_guidance_takes_the_frames_trust_latched_at_launch():
+def test_flight_stabilization_takes_the_frames_trust_latched_at_launch():
     src = code()
-    assert "static bool guidance_frame_trusted = false;" in src
+    assert "static bool flight_stabilization_frame_trusted = false;" in src
     launch = block_after(src, "static void enterInflight(uint32_t now_ms, const char* from_state) {")
-    latch = "guidance_frame_trusted = OrientAuto::guidanceTrustsFrame(b2r_active_mode);"
+    latch = "flight_stabilization_frame_trusted = OrientAuto::flightStabilizationTrustsFrame(b2r_active_mode);"
     assert launch.count(latch) == 1
-    assert launch.index("guidance_heading_trusted = GuidanceGatePolicy::launchHeadingTrusted(") < launch.index(latch)
-    assert src.count("gate_in.frame_trusted = guidance_frame_trusted;") == 1
-    gate = src.index("gate_in.frame_trusted = guidance_frame_trusted;")
-    assert gate < src.index("guidance_inhibit_flags = GuidanceGatePolicy::inhibitFlags(gate_in);", gate)
+    assert launch.index("flight_stabilization_heading_trusted = FlightStabilizationGatePolicy::launchHeadingTrusted(") < launch.index(latch)
+    assert src.count("gate_in.frame_trusted = flight_stabilization_frame_trusted;") == 1
+    gate = src.index("gate_in.frame_trusted = flight_stabilization_frame_trusted;")
+    assert gate < src.index("flight_stabilization_inhibit_flags = FlightStabilizationGatePolicy::inhibitFlags(gate_in);", gate)
     reset = block_after(src, "static void resetFlightStateForSim(const char* edge) {")
-    assert "guidance_heading_trusted = false; guidance_frame_trusted = false;" in reset
-    assert src.count("guidance_frame_trusted =") == 3, "the declaration, the launch, a sim's reset"
+    assert "flight_stabilization_heading_trusted = false; flight_stabilization_frame_trusted = false;" in reset
+    assert src.count("flight_stabilization_frame_trusted =") == 3, "the declaration, the launch, a sim's reset"

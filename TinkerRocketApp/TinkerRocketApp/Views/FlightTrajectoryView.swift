@@ -170,6 +170,9 @@ struct FlightMapView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     class Coordinator: NSObject, MKMapViewDelegate {
+        // The swiftlang/swift#87316 workaround, see BLEFleet.
+        nonisolated deinit {}
+
         var lastHash = ""
         var trackPoints: [TrackPoint] = []
 
@@ -265,7 +268,12 @@ struct FlightScene3DView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    class Coordinator { var lastHash = "" }
+    class Coordinator {
+        // The swiftlang/swift#87316 workaround, see BLEFleet.
+        nonisolated deinit {}
+
+        var lastHash = ""
+    }
 
     // MARK: - Geo Conversion
 

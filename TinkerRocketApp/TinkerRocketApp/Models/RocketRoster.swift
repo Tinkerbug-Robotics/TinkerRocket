@@ -121,9 +121,13 @@ struct RocketSubject: Identifiable {
     }
 
     let id: Identity
+    /// What the screens call it (`KnownDeviceStore.heardName`).
     let name: String
     let direct: BLEDevice?
     let relays: [RelayPath]
+
+    /// The name one of its links gives it, or nil until one does.
+    var givenName: String? { RocketRoster.givenName(direct: direct, relays: relays) }
 
     var key: RocketKey? {
         if case .known(let k) = id { return k }
@@ -194,7 +198,10 @@ enum RocketRoster {
     /// Keys are derived from the LIVE networkID on each device, so an
     /// entry migrates from (0, rid) to (nid, rid) when the identity
     /// readback lands — the roster never splits one rocket in two.
-    static func build(devices: [BLEDevice]) -> [RocketSubject] {
+    ///
+    /// `knownDevices`: My Devices, for the name of a board that no link has
+    /// given one yet.
+    static func build(devices: [BLEDevice], knownDevices: KnownDeviceStore) -> [RocketSubject] {
         var direct: [RocketKey: BLEDevice] = [:]
         var identifying: [(UUID, BLEDevice)] = []
         var relays: [RocketKey: [RelayPath]] = [:]
@@ -230,7 +237,10 @@ enum RocketRoster {
         }) {
             let dev = direct[key]
             let paths = relays[key] ?? []
-            let name = resolveName(key: key, direct: dev, relays: paths)
+            let name = knownDevices.heardName(networkID: key.networkID, boardID: key.rocketID,
+                                              name: givenName(direct: dev, relays: paths),
+                                              relayedID: paths.max { $0.remote.lastSeen < $1.remote.lastSeen }?
+                                                  .remote.relayedUnitID)
             subjects.append(RocketSubject(id: .known(key),
                                           name: name,
                                           direct: dev,
@@ -245,13 +255,10 @@ enum RocketRoster {
         return subjects
     }
 
-    private static func resolveName(key: RocketKey,
-                                    direct: BLEDevice?,
-                                    relays: [RelayPath]) -> String {
-        if let d = direct, !d.displayName.isEmpty { return d.displayName }
-        if let named = relays.first(where: { !$0.remote.unitName.isEmpty }) {
-            return named.remote.unitName
-        }
-        return "Rocket \(key.rocketID)"
+    /// A direct link's own name for a rocket, else the one its board sends over
+    /// the radio.
+    static func givenName(direct: BLEDevice?, relays: [RelayPath]) -> String? {
+        if let direct, !direct.displayName.isEmpty { return direct.displayName }
+        return relays.first { !$0.remote.unitName.isEmpty }?.remote.unitName
     }
 }

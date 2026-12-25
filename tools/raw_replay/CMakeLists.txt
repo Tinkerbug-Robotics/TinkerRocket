@@ -145,6 +145,33 @@ if(RAW_REPLAY_FITLATCH)
         set(RAW_REPLAY_FITLATCH OFF)
     endif()
 endif()
+# one satellite steadily wrong kept from holding the rest out (stuck_sat_guard, --stuck-sat-guard): a tree that has it
+# (off by itself elsewhere), with the change check
+option(RAW_REPLAY_STUCKSAT "the firmware tree has the guard against one satellite's steady Doppler error (stuck_sat_guard)" ON)
+if(RAW_REPLAY_STUCKSAT)
+    set(_tr_ss "")
+    if(EXISTS "${LIB_DIR}/TR_RawGnssShadow/RawGnssShadow.h")
+        file(STRINGS "${LIB_DIR}/TR_RawGnssShadow/RawGnssShadow.h" _tr_ss REGEX "bool +stuck_sat_guard")
+    endif()
+    if(NOT _tr_ss)
+        message(STATUS "raw_replay: ${SRC_ROOT} has no stuck_sat_guard: RAW_REPLAY_STUCKSAT off")
+        set(RAW_REPLAY_STUCKSAT OFF)
+    elseif(NOT RAW_REPLAY_DVCHECK)
+        set(RAW_REPLAY_STUCKSAT OFF)
+    endif()
+endif()
+# the IMU-free descent's let-in asked of the other satellites (rr_let_in_vote_s, --rr-let-in-vote-s): a tree that has it
+option(RAW_REPLAY_LETIN "the firmware tree's Doppler let-in can ask the other satellites (rr_let_in_vote_s)" ON)
+if(RAW_REPLAY_LETIN)
+    set(_tr_li "")
+    if(EXISTS "${LIB_DIR}/TR_RawGnssEKF/TR_RawGnssEKF.h")
+        file(STRINGS "${LIB_DIR}/TR_RawGnssEKF/TR_RawGnssEKF.h" _tr_li REGEX "double +rr_let_in_vote_s")
+    endif()
+    if(NOT _tr_li)
+        message(STATUS "raw_replay: ${SRC_ROOT} has no rr_let_in_vote_s: RAW_REPLAY_LETIN off")
+        set(RAW_REPLAY_LETIN OFF)
+    endif()
+endif()
 # the SkyTraq PX1105R's path (--receiver px1105r, skytraq_feed.h): its driver's pure code (SkyTraqBinary, SkyTraqNav,
 # Px1105rRawEpoch.h), the LC86G driver's GnssTimeSync it places epochs with, and the PX1105R image's flight profile and
 # safeguards (applyPx1105rFlightProfile / applyPx1105rFlightSafeguards) on the mosaic's design: a tree that has them
@@ -290,6 +317,8 @@ function(raw_replay_target name)
         RAW_REPLAY_ROT=$<BOOL:${RAW_REPLAY_ROT}>
         RAW_REPLAY_DVHDG=$<BOOL:${RAW_REPLAY_DVHDG}>
         RAW_REPLAY_FITLATCH=$<BOOL:${RAW_REPLAY_FITLATCH}>
+        RAW_REPLAY_STUCKSAT=$<BOOL:${RAW_REPLAY_STUCKSAT}>
+        RAW_REPLAY_LETIN=$<BOOL:${RAW_REPLAY_LETIN}>
         RAW_REPLAY_ANTENNA=$<BOOL:${RAW_REPLAY_ANTENNA}>
         RAW_REPLAY_BUILD_LITE=$<BOOL:${RAW_REPLAY_BUILD_LITE}>
         RAW_REPLAY_DOPAVG=$<BOOL:${RAW_REPLAY_DOPAVG}>

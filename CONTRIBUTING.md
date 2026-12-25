@@ -30,9 +30,9 @@ designs — that is genuinely useful and needs no agreement.
 | Host tests | CMake 3.16+ |
 | Hardware | KiCad 10.0.3 |
 
-A plain, non-recursive clone is enough. The proportional-navigation guidance law is a
+A plain, non-recursive clone is enough. The flight stabilization library is a
 private submodule; everything else builds and runs without it, against a header-only
-no-op stub. If you see `PN Guidance: NOT COMPILED IN (stub active)` at boot, that is
+no-op stub. If you see `Flight stabilization: NOT COMPILED IN` at boot, that is
 expected and not a problem.
 
 ## Making a change

@@ -46,7 +46,7 @@
 // selection is the type alone. Projects opt in with
 // add_compile_definitions(TR_GNSS_DRIVER_MOSAIC=1) or
 // TR_GNSS_DRIVER_PX1105R=1 at project level (same pattern as
-// TR_GUIDANCE_AVAILABLE); default is u-blox, unchanged. (The Beetle V1's
+// TR_FLIGHT_STABILIZATION_AVAILABLE); default is u-blox, unchanged. (The Beetle V1's
 // Quectel LC86G driver was retired with that board.)
 //
 // TR_GNSS_DRIVER_AUTO=1 puts TR_GNSSAuto in the slot instead: the V9 and V10
@@ -497,7 +497,7 @@ public:
     // #557: true iff GNSS is enabled in the build AND the module came up at
     // boot.  False after a dead/deaf-UART bring-up failure — the flight
     // computer reads this to enter GNSS-absent mode (baro+IMU EKF init,
-    // guidance forced off).  Always false when use_gnss is compiled out.
+    // flight stabilization forced off).  Always false when use_gnss is compiled out.
     bool isGnssOnline() const { return use_gnss && gnss_online_; }
     // False when the barometer never completed bring-up or configuration, so
     // begin() continued in a baro-absent degraded mode rather than hanging.

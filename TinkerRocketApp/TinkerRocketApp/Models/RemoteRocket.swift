@@ -22,22 +22,20 @@ class RemoteRocket: ObservableObject, Identifiable {
     let baseStationDeviceID: UUID   // Which base station sees this rocket
     let rocketID: UInt8             // rocket_id from LoRa header
 
-    @Published var unitName: String // Learned from LoRa name beacon
+    /// Learned from the LoRa name beacon; empty until then. A screen shows
+    /// `KnownDeviceStore.heardName`.
+    @Published var unitName: String
     @Published var telemetry = TelemetryData()
     @Published var lastSeen: Date = Date()
 
     var id: String { "\(baseStationDeviceID):\(rocketID)" }
 
-    /// Which board the base station says this rocket number is, from the
-    /// LAST frame ("rui": the board's unit ID, "" for not known now, nil for
-    /// not sent). Never held over from an earlier frame: "not known now" is
-    /// the base station taking its word back, after the board restarted or
-    /// another was switched on in its place.
+    /// Which board the base station says is on this board ID, from the LAST
+    /// frame ("rui": its hardware ID, "" for not known now, nil for not sent).
+    /// Never held over from an earlier frame: "not known now" is the base
+    /// station taking its word back, after the board restarted or another was
+    /// switched on in its place.
     var relayedUnitID: String? { telemetry.source_unit_id }
-
-    var displayName: String {
-        unitName.isEmpty ? "Rocket \(rocketID)" : unitName
-    }
 
     init(baseStationDeviceID: UUID, rocketID: UInt8, unitName: String = "") {
         self.baseStationDeviceID = baseStationDeviceID

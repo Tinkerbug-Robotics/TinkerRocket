@@ -101,7 +101,7 @@ inline bool refuseAwaitingFc(bool restore_boot, bool fc_frame_seen, uint32_t ms_
 //   6  sim start            — #1130: resets the flight state the #317 terminal
 //                             LANDED lockout exists to protect
 //   23 logging toggle       — #1159
-//   28 guidance target      — DELIBERATELY EXEMPT on the BLE side, see below
+//   28 flight stabilization target      — DELIBERATELY EXEMPT on the BLE side, see below
 //   35 pyro continuity test — #1147 item 9
 //   36 pyro test fire       — #1147 item 9
 //

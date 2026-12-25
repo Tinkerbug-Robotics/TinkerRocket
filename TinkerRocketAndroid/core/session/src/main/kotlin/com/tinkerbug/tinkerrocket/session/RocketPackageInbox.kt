@@ -70,7 +70,7 @@ public class RocketPackageInbox {
                 // dashboard (its Firmware button); iOS says "Settings >
                 // Firmware update", which is where it lives there.
                 _notice.value = "Firmware for a ${productName(c.bundle.product)} " +
-                    "${c.bundle.board.uppercase()} (${c.tag}) is ready. Connect to the rocket " +
+                    "${c.bundle.board.uppercase()} (${c.tag}) is ready. Connect to the board " +
                     "and tap Firmware on its dashboard to install it."
             }
         }

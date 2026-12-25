@@ -1,0 +1,233 @@
+//
+//  HostedScreens.swift
+//  TinkerRocketAppTests
+//
+//  Reading and working a hosted SwiftUI screen the way VoiceOver does: a test
+//  can't tap a SwiftUI button, it activates the button's accessibility element.
+//  SwiftUI builds those only for an accessibility client, so a test class that
+//  uses this turns AccessibilityAutomation on.
+//
+
+import UIKit
+import XCTest
+
+@MainActor
+extension UIViewController {
+    /// What the screen says. Not what is presented over it.
+    var labels: Set<String> { Set(Self.elements(in: view!).compactMap(\.accessibilityLabel)) }
+
+    /// What on it can be tapped.
+    var buttons: Set<String> {
+        Set(Self.elements(in: view!).filter { $0.accessibilityTraits.contains(.button) }.compactMap(\.accessibilityLabel))
+    }
+
+    /// The button or row with this label, with `last` the lowest one on the
+    /// screen. A row's starts with its name: "Atlas, No boards".
+    func element(_ label: String, last: Bool = false) throws -> NSObject {
+        let all = Self.elements(in: view!).filter {
+            let has = $0.accessibilityLabel ?? ""
+            return has == label || has.hasPrefix(label + ",")
+        }
+        return try XCTUnwrap(last ? all.max { $0.accessibilityFrame.minY < $1.accessibilityFrame.minY } : all.first,
+                             "no \(label) in \(labels)")
+    }
+
+    /// A disabled one takes no tap.
+    func tap(_ label: String, last: Bool = false, disabled: Bool = false) async throws {
+        let element = try element(label, last: last)
+        XCTAssertEqual(element.accessibilityTraits.contains(.notEnabled), disabled, label)
+        let taken = element.accessibilityActivate()
+        if !disabled { XCTAssertTrue(taken, "\(label) takes no tap") }
+        await Self.wait(0.25)
+    }
+
+    /// Leaves a page for the one before it. The Back button takes no tap here.
+    func goBack() async throws {
+        func navigation(in controller: UIViewController) -> UINavigationController? {
+            controller as? UINavigationController ?? controller.children.lazy.compactMap(navigation).first
+        }
+        let left = try XCTUnwrap(navigation(in: self), "no pages").popViewController(animated: false)
+        XCTAssertNotNil(left, "no page before this one")
+        await Self.wait(0.25)
+    }
+
+    /// The alert over the screen, once it is up.
+    func alert() async throws -> UIAlertController {
+        for _ in 0..<30 where alertNow == nil { await Self.wait(0.1) }
+        return try XCTUnwrap(alertNow, "no alert")
+    }
+
+    /// After the time one would take to come up, or to go.
+    func hasAlert() async -> Bool {
+        await Self.wait(0.5)
+        return alertNow != nil
+    }
+
+    private var alertNow: UIAlertController? {
+        var top = presentedViewController
+        while let next = top?.presentedViewController { top = next }
+        return top as? UIAlertController
+    }
+
+    /// The items of the screen's one menu, in order, and which are checked.
+    func menuItems() async throws -> (titles: [String], checked: [String]) {
+        let (_, items) = try await openMenu()
+        return (items.map(\.title), items.filter { $0.state == .on }.map(\.title))
+    }
+
+    /// Picks an item of that menu.
+    func pick(_ title: String) async throws {
+        let (button, items) = try await openMenu()
+        let item = try XCTUnwrap(items.first { $0.title == title }, "no \(title) in \(items.map(\.title))")
+        item.performWithSender(nil, target: nil)
+        button.contextMenuInteraction?.dismissMenu()
+        await Self.wait(0.5)
+    }
+
+    /// SwiftUI fills a menu when it opens.
+    private func openMenu() async throws -> (UIButton, [UIAction]) {
+        guard #available(iOS 17.4, *) else { throw XCTSkip("a test can't open a menu before iOS 17.4") }
+        let button = try XCTUnwrap(Self.views(UIButton.self, in: view!).first { $0.menu != nil }, "no menu")
+        button.performPrimaryAction()
+        await Self.wait(0.25)
+        return (button, button.menu.map(Self.actions) ?? [])
+    }
+
+    /// Picks an item of the menu that a long press on a list's row opens. The
+    /// list makes it when it is asked for one, and keeps that to itself; this
+    /// asks as UIKit does.
+    func pick(_ title: String, inTheMenuOf row: String) async throws {
+        let (list, path, point) = try place(of: row)
+        let configuration = try XCTUnwrap(
+            list.delegate?.collectionView?(list, contextMenuConfigurationForItemsAt: [path], point: point), "no menu")
+        typealias Provider = @convention(block) ([UIMenuElement]) -> UIMenu?
+        let block = try XCTUnwrap(configuration.value(forKey: "actionProvider") as AnyObject?, "no menu")
+        let items = unsafeBitCast(block, to: Provider.self)([]).map(Self.actions) ?? []
+        try XCTUnwrap(items.first { $0.title == title }, "no \(title) in \(items.map(\.title))")
+            .performWithSender(nil, target: nil)
+        await Self.wait(0.25)
+    }
+
+    /// Taps a button that a swipe to the left on a list's row brings up. The
+    /// list's layout has them; this asks it as UIKit does.
+    func pick(_ title: String, bySwiping row: String) async throws {
+        let (list, path, _) = try place(of: row)
+        let ask = Selector(("_trailingSwipeActionsConfigurationForIndexPath:")), layout = list.collectionViewLayout
+        let answer = layout.responds(to: ask) ? layout.perform(ask, with: path)?.takeUnretainedValue() : nil
+        let buttons = (answer as? UISwipeActionsConfiguration)?.actions ?? []
+        let button = try XCTUnwrap(buttons.first { $0.title == title }, "no \(title) in \(buttons.map(\.title))")
+        button.handler(button, list) { _ in }
+        await Self.wait(0.25)
+    }
+
+    /// Where a row is in the screen's list.
+    private func place(of row: String) throws -> (UICollectionView, IndexPath, CGPoint) {
+        let list = try XCTUnwrap(Self.views(UICollectionView.self, in: view!).first, "no list")
+        let frame = list.convert(try element(row).accessibilityFrame, from: nil)
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        return (list, try XCTUnwrap(list.indexPathForItem(at: point), "\(row) is not on the screen"), point)
+    }
+
+    private static func actions(_ element: UIMenuElement) -> [UIAction] {
+        (element as? UIMenu)?.children.flatMap(actions) ?? [element].compactMap { $0 as? UIAction }
+    }
+
+    /// The titles of the tabs at the top of the screen.
+    var tabs: [String] {
+        guard let tabs = Self.views(UISegmentedControl.self, in: view!).first else { return [] }
+        return (0..<tabs.numberOfSegments).map { tabs.titleForSegment(at: $0) ?? "" }
+    }
+
+    /// Once it is there: a new screen may take a moment, and a list that moved
+    /// under the keyboard has the tabs only at its top.
+    func openTab(_ title: String) async throws {
+        for _ in 0..<30 where !tabs.contains(title) {
+            if let list = Self.views(UICollectionView.self, in: view!).first {
+                list.setContentOffset(CGPoint(x: 0, y: -list.adjustedContentInset.top), animated: false)
+            }
+            await Self.wait(0.1)
+        }
+        let index = try XCTUnwrap(tabs.firstIndex(of: title), "no \(title) in \(tabs)")
+        let control = Self.views(UISegmentedControl.self, in: view!).first
+        control?.selectedSegmentIndex = index
+        control?.sendActions(for: .valueChanged)
+        await Self.wait(0.25)
+    }
+
+    /// What the text fields hold.
+    var fields: [String] { Self.views(UITextField.self, in: view!).map { $0.text ?? "" } }
+
+    /// What those hold that can be typed in.
+    var openFields: [String] { Self.views(UITextField.self, in: view!).filter(\.isEnabled).map { $0.text ?? "" } }
+
+    /// What the one that is typed in holds.
+    var focusedField: String? {
+        Self.views(UITextField.self, in: view!).first(where: \.isFirstResponder)?.text
+            ?? Self.views(UITextView.self, in: view!).first(where: \.isFirstResponder)?.text
+    }
+
+    /// Types over what the field that shows `text` holds, and leaves it. One
+    /// with more than one line is a text view.
+    func type(_ new: String, over text: String, leave: Bool = true) async throws {
+        let line: (UIView & UITextInput)? = Self.views(UITextField.self, in: view!).first { $0.text == text }
+        let lines: (UIView & UITextInput)? = Self.views(UITextView.self, in: view!).first { $0.text == text }
+        let field = try XCTUnwrap(line ?? lines, "no \(text) in \(fields)")
+        field.becomeFirstResponder()
+        await Self.wait(0.15)
+        field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
+        field.insertText(new)
+        await Self.wait(0.15)
+        guard leave else { return }
+        field.resignFirstResponder()
+        await Self.wait(0.15)
+    }
+
+    /// Presses Return in the field that is typed in.
+    func submit() async throws {
+        let field = try XCTUnwrap(Self.views(UITextField.self, in: view!).first(where: \.isFirstResponder), "no field")
+        XCTAssertEqual(field.delegate?.textFieldShouldReturn?(field), true)
+        field.sendActions(for: .editingDidEndOnExit)
+        await Self.wait(0.15)
+    }
+
+    /// Turns the switch in the row with this label.
+    func turn(_ label: String, on: Bool) async throws {
+        let toggle = try element(label)
+        XCTAssertEqual(toggle.accessibilityValue, on ? "0" : "1", label)
+        try await tap(label)
+    }
+
+    // A list keeps the rows it took off the screen, hidden: they are left out.
+
+    private static func elements(in element: Any) -> [NSObject] {
+        guard let o = element as? NSObject, (o as? UIView)?.isHidden != true else { return [] }
+        let children = (o.accessibilityElements ?? []) + ((o as? UIView)?.subviews ?? [])
+        return (o.isAccessibilityElement ? [o] : []) + children.flatMap(elements)
+    }
+
+    private static func views<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {
+        if view.isHidden { return [] }
+        return ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { views(type, in: $0) }
+    }
+
+    private static func wait(_ seconds: TimeInterval) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+}
+
+@MainActor
+extension UIAlertController {
+    /// Runs a button's action as a tap does. UIAlertAction keeps its handler
+    /// private; this reads it the way UI test helpers commonly do.
+    func press(_ title: String) async throws {
+        let action = try XCTUnwrap(actions.first { $0.title == title },
+                                   "no \(title) in \(actions.compactMap(\.title))")
+        XCTAssertTrue(action.isEnabled, title)
+        typealias Handler = @convention(block) (UIAlertAction) -> Void
+        let block = try XCTUnwrap(action.value(forKey: "handler") as AnyObject?, "\(title) has no handler")
+        let handler = unsafeBitCast(block, to: Handler.self)
+        dismiss(animated: false)
+        handler(action)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+    }
+}

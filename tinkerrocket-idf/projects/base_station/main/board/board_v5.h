@@ -27,8 +27,9 @@
 // Unchanged from V1, pad for pad: every radio net, USB on GPIO19/20, the
 // crystals, GPIO0/GPIO46 straps.
 //
-// NOT YET RUN ON HARDWARE: no V2 board has been ordered or built. Every
-// constant below is a netlist fact; none is bench-proven.
+// First ran on hardware on 2026-12-24 (the first V2 board): the radio both ways,
+// U23, the INA230 and the 4 MB image all work on these pins. The results, and
+// what is still untested, are in hardware/tinker-base/README.md, Status.
 struct board_pins
 {
     static constexpr const char* BOARD_NAME = "V5 Tinker-Base V2 (on-board E220 LoRa, INA230 on the cell)";

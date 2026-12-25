@@ -86,7 +86,7 @@ final class LandingPredictorSessionTests: XCTestCase {
         let store = RocketProfileStore(directory: tempDir, defaults: defaults)
         let rocketProfile = store.addRocket(name: "Follow")
         store.moveBoard("U1", to: rocketProfile.id)
-        store.setActive(store.settings(rocketId: rocketProfile.id, unitID: "U1")?.id)
+        store.setActive(rocketProfile.id)
         XCTAssertNotNil(store.activeProfile)
 
         let fetches = Counter()

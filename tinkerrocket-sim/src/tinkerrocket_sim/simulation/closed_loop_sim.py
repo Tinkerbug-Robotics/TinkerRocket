@@ -25,6 +25,8 @@ from typing import Optional
 from ..physics.sixdof import (SixDOF, SimState, quat_to_dcm, quat_to_euler,
                                quat_normalize, quat_enu_flu_to_ned_frd)
 from ..physics import atmosphere as atm
+from ..physics.qbar_schedule import (effective_accel_limit_mps2,
+                                     qbar_accel_to_fin_scale)
 from ..sensors.imu_model import IMUModel
 from ..sensors.baro_model import BaroModel
 from ..sensors.mag_model import MagModel
@@ -73,13 +75,13 @@ class SimConfig:
     roll_setpoint_dps: float = 0.0  # desired roll rate in deg/s (constant mode)
     control_enabled: bool = True
     # Activation delay (s after launch) before fin control engages. SHARED by
-    # roll control AND guidance, mirroring the firmware: both live in the same
+    # roll control AND flight stabilization, mirroring the firmware: both live in the same
     # post-delay branch gated by `t_since_launch_ms >= roll_delay_ms` (FC
     # main.cpp). This is the app's "Activation Delay" (BLE roll_delay_ms);
-    # guidance engages at launch+delay, NOT at burnout.
+    # flight stabilization engages at launch+delay, NOT at burnout.
     roll_delay_s: float = 0.25
     # Control-authority speed gate (m/s, firmware roll_min_speed_mps / the app's
-    # "Min Speed"). Fin control and guidance wait for the airspeed as well as
+    # "Min Speed"). Fin control and flight stabilization wait for the airspeed as well as
     # roll_delay_s — the firmware ANDs the two. 0 disables the gate.
     #
     # Fin authority scales with V^2, so a loop that engages on the rail commands
@@ -208,12 +210,13 @@ class SimConfig:
     # Perfect IMU: zero noise and bias (feeds truth sensor data to filter)
     perfect_imu: bool = False
 
-    # --- Guidance (PN + 3-axis control) ---
-    guidance_enabled: bool = False  # False = roll-only (default), True = guided coast
-    guidance_mode: str = 'pn'       # 'pn' = proportional navigation, 'attitude' = point-at-target
-    guidance_debug: bool = False    # print the first 20 PN steps (interactive use)
+    # --- Flight stabilization (PN + 3-axis control) ---
+    flight_stabilization_enabled: bool = False  # False = roll-only (default), True = guided coast
+    flight_stabilization_use_launch_origin: bool = False  # mirror FC: guid_pos = EKF pos - launch origin (E/N)
+    flight_stabilization_mode: str = 'pn'       # 'pn' = proportional navigation, 'attitude' = point-at-target
+    flight_stabilization_debug: bool = False    # print the first 20 PN steps (interactive use)
 
-    # PN guidance parameters
+    # Flight stabilization parameters
     pn_nav_gain: float = 3.0
     pn_max_tilt_deg: float = 10.0
     pn_max_accel_mps2: float = 5.0
@@ -221,7 +224,7 @@ class SimConfig:
     pn_kp_pos: float = 0.5
     pn_kd_vel: float = 1.0
     # Station-keep horizontal aim point, ENU meters relative to the pad (#435;
-    # mirrors the FC's cmd-28 GuidancePointData after its LLA->ENU conversion).
+    # mirrors the FC's cmd-28 FlightStabilizationPointData after its LLA->ENU conversion).
     # (0,0) = overhead.  Consumed only in STATION_KEEP; inert in MODE_PN,
     # exactly like the firmware.
     pn_target_e_m: float = 0.0
@@ -242,21 +245,44 @@ class SimConfig:
     # Guided mode limits
     pn_max_fin_deg: float = 15.0
     pn_min_speed_mps: float = 15.0
-    # Tilt-limit safety gate (mirrors FC config::GUIDANCE_TILT_LIMIT_*): if the
-    # off-vertical tilt from EKF attitude exceeds the phase limit, guidance is
+    # Tilt-limit safety gate (mirrors FC config::FLIGHT_STABILIZATION_TILT_LIMIT_*): if the
+    # off-vertical tilt from EKF attitude exceeds the phase limit, flight stabilization is
     # LATCHED off (roll-only) for the rest of the flight.
-    guidance_tilt_limit_boost_deg: float = 15.0
-    guidance_tilt_limit_coast_deg: float = 20.0
-    # LEGACY — no longer a guidance gate. The firmware dropped the post-burnout
+    flight_stabilization_tilt_limit_boost_deg: float = 15.0
+    flight_stabilization_tilt_limit_coast_deg: float = 20.0
+    # LEGACY — no longer a flight stabilization gate. The firmware dropped the post-burnout
     # "coast delay" in favour of the shared activation delay (roll_delay_s); kept
     # only so callers passing it don't break. See roll_delay_s above.
     pn_coast_delay_s: float = 0.0
     pn_target_alt_m: float = 600.0      # OVERHEAD aim-point altitude above pad (matches FC config::PN_TARGET_ALT_M)
     pn_accel_to_fin_deg: float = 4.0    # accel->fin scale; reconciled to the FC's config::PN_ACCEL_TO_FIN_DEG (was 5.0)
+    # Optional qbar/V^2 schedule for the direct accel->fin map. Off by default
+    # (the flown firmware uses the fixed 4.0); when on, pn_accel_to_fin_deg is
+    # the reference mapping at pn_accel_to_fin_v_ref and the effective map is
+    # scaled by q_ref/q using local air density.
+    pn_accel_to_fin_qbar: bool = False
+    # Also cap the acceleration command by the qbar-scaled fin authority:
+    # min(pn_max_accel, pn_max_fin / accel_to_fin_effective).  Applies only when
+    # pn_accel_to_fin_qbar is on; the physical fin travel is still fixed.
+    pn_accel_limit_qbar: bool = True
+    pn_accel_to_fin_v_ref: float = 35.0
+    pn_accel_to_fin_v_min: float = 15.0
+    pn_accel_to_fin_max_scale: float = 4.0
 
     # Gain scheduling for pitch/yaw (separate from roll)
     pn_gain_V_ref: float = 50.0
     pn_gain_V_min: float = 25.0
+    # Simulation-only 3-state pitch/yaw inner loop (design validation).
+    pn_inner_mode: str = 'direct'          # 'direct' or '3state'
+    pn_inner_schedule: bool = True
+    pn_inner_k_v: float = -8.62136151
+    pn_inner_k_theta: float = 34.45930819
+    pn_inner_k_q: float = 9.67812018
+    pn_inner_trim_gain: float = 197.0233483561054  # deg/rad at the design point
+    # Shadow replay: flight pitch/yaw fin commands drive the plant while the
+    # current flight stabilization/EKF runs in parallel and logs what it would command.
+    shadow_flight_stabilization: bool = False
+    open_loop_pitch_yaw: Optional[np.ndarray] = None  # (N,3): t_s, pitch_deg, yaw_deg
 
     # Logging
     log_interval: float = 0.001     # 1 kHz log rate
@@ -397,26 +423,26 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
 
     ekf = GpsInsEKF()
 
-    # Initialize guidance and mixer (only used when guidance_enabled)
-    guidance = None
+    # Initialize flight stabilization and mixer (only used when flight_stabilization_enabled)
+    flight_stabilization = None
     control_mixer = None
     roll_controller_standalone = None  # separate roll PID for guided mode
-    if config.guidance_enabled:
-        from tinkerrocket_sim._guidance import GuidancePN
+    if config.flight_stabilization_enabled:
+        from tinkerrocket_sim._flight_stabilization import FlightStabilization
         from tinkerrocket_sim._mixer import ControlMixer
 
-        guidance = GuidancePN()
-        if config.guidance_mode == 'station_keep':
-            guidance.configure_station_keep(
+        flight_stabilization = FlightStabilization()
+        if config.flight_stabilization_mode == 'station_keep':
+            flight_stabilization.configure_station_keep(
                 config.pn_kp_pos, config.pn_kd_vel, config.pn_max_accel_mps2)
         else:
-            guidance.configure(
+            flight_stabilization.configure(
                 config.pn_nav_gain, config.pn_max_accel_mps2,
                 config.pn_target_alt_m)  # OVERHEAD: aim straight up over the pad
         # Horizontal aim point AFTER the law config, mirroring the FC's
-        # applyGuidanceConfig() ordering (law first — configure* resets the
+        # applyFlightStabilizationConfig() ordering (law first — configure* resets the
         # target; #435).  Inert in MODE_PN, exactly like the firmware.
-        guidance.set_horizontal_target(config.pn_target_e_m, config.pn_target_n_m)
+        flight_stabilization.set_horizontal_target(config.pn_target_e_m, config.pn_target_n_m)
 
         control_mixer = ControlMixer()
         control_mixer.configure(
@@ -480,14 +506,19 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
     fin_cmds = np.zeros(4)
     fin_actuals = np.zeros(4)
     fin_horns = np.zeros(4)
-    guidance_active = False
-    guidance_tilt_inhibited = False  # tilt-limit safety latch (FC: guidance_tilt_inhibited)
+    flight_stabilization_active = False
+    shadow_active = False
+    flight_stabilization_origin_e = None
+    flight_stabilization_origin_n = None
+    guid_accel_to_fin_deg = None    # effective direct map, logged when guided
+    guid_accel_limit_mps2 = None    # qbar-scaled acceleration ceiling, logged when guided
+    flight_stabilization_tilt_inhibited = False  # tilt-limit safety latch (FC: flight_stabilization_tilt_inhibited)
     roll_speed_gate_open = config.roll_min_speed_mps <= 0.0  # FC: roll_speed_gate_open
     roll_speed_gate_t = None  # time the speed gate opened, for the run summary
-    guidance_tilt_trip_t = None      # time the latch tripped (for reporting/plots)
+    flight_stabilization_tilt_trip_t = None      # time the latch tripped (for reporting/plots)
     burnout_detected = False
     burnout_time = None
-    guidance_cpa_reached = False  # closest point of approach — stop guidance
+    flight_stabilization_cpa_reached = False  # closest point of approach — stop flight stabilization
 
     # EKF initialization flag
     ekf_initialized = False
@@ -844,8 +875,8 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                         baro_d.altitude_m = baro_alt
                         ekf.baro_meas_update(baro_d)
 
-                # --- Burnout detection (for guidance activation) ---
-                if (config.guidance_enabled and not burnout_detected and
+                # --- Burnout detection (for flight stabilization activation) ---
+                if (config.flight_stabilization_enabled and not burnout_detected and
                         t > 0.2 and flight_phase == 'COAST'):
                     burnout_detected = True
                     burnout_time = t
@@ -862,39 +893,52 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                           f"(>= {config.roll_min_speed_mps:.1f}) @t={t:.3f}s")
 
                 # --- Determine if guided coast is active ---
-                # Mirrors the firmware: guidance engages once past the shared
+                # Mirrors the firmware: flight stabilization engages once past the shared
                 # activation delay (launch+roll_delay_s), gated only by airspeed
                 # and not-yet-CPA — NOT by burnout (FC main.cpp comment: "burnout
                 # are no longer gates here").
                 # Tilt-limit safety gate (mirrors FC main.cpp): off-vertical tilt
-                # of the nose from EKF attitude. Latched — once tripped, guidance
+                # of the nose from EKF attitude. Latched — once tripped, flight stabilization
                 # stays roll-only for the rest of the flight. Only checked after
                 # launch+activation delay (the FC checks it inside the post-launch
                 # control block), so a pad-init attitude transient can't trip it.
-                if (config.guidance_enabled and not guidance_tilt_inhibited
+                if (config.flight_stabilization_enabled and not flight_stabilization_tilt_inhibited
                         and t >= config.roll_delay_s and roll_speed_gate_open):
                     eq = ekf.get_quaternion()  # (q0,q1,q2,q3) body->NED
                     nose_up = -2.0 * (eq[1]*eq[3] - eq[0]*eq[2])
                     nose_up = max(-1.0, min(1.0, nose_up))
                     tilt_deg = math.degrees(math.acos(nose_up))
-                    tilt_limit = (config.guidance_tilt_limit_coast_deg if burnout_detected
-                                  else config.guidance_tilt_limit_boost_deg)
+                    tilt_limit = (config.flight_stabilization_tilt_limit_coast_deg if burnout_detected
+                                  else config.flight_stabilization_tilt_limit_boost_deg)
                     if tilt_deg > tilt_limit:
-                        guidance_tilt_inhibited = True
-                        guidance_tilt_trip_t = t
+                        flight_stabilization_tilt_inhibited = True
+                        flight_stabilization_tilt_trip_t = t
                         print(f"  [GUID] tilt {tilt_deg:.1f} deg > {tilt_limit:.0f} "
                               f"limit ({'coast' if burnout_detected else 'boost'}) "
-                              f"@t={t:.2f}s — guidance LATCHED off, roll-only")
+                              f"@t={t:.2f}s — flight stabilization LATCHED off, roll-only")
 
-                guidance_active = False
-                if (config.guidance_enabled and guidance is not None and
+                flight_stabilization_active = False
+                shadow_active = bool(config.shadow_flight_stabilization and config.open_loop_pitch_yaw is not None)
+                guid_accel_to_fin_deg = None
+                guid_accel_limit_mps2 = None
+                if (config.flight_stabilization_use_launch_origin and ekf_initialized
+                        and flight_stabilization_origin_e is None):
+                    # FC captures the EKF launch position and subtracts it
+                    # from the position fed to station-keep (main.cpp
+                    # guid_pos = imu_pos - flight_stabilization_origin). Capture
+                    # at the first control tick after EKF init, approximating launch.
+                    _ep = ekf.get_position()
+                    flight_stabilization_origin_e = ((_ep[1] - ref_lon_rad) * 6378137.0
+                                         * math.cos(ref_lat_rad))
+                    flight_stabilization_origin_n = (_ep[0] - ref_lat_rad) * 6378137.0
+                if (config.flight_stabilization_enabled and flight_stabilization is not None and
                         t >= config.roll_delay_s and roll_speed_gate_open and
-                        not guidance_tilt_inhibited and
-                        not guidance_cpa_reached and
+                        not flight_stabilization_tilt_inhibited and
+                        not flight_stabilization_cpa_reached and
                         speed > config.pn_min_speed_mps):
-                    guidance_active = True
+                    flight_stabilization_active = True
 
-                # Fin control (roll + guidance) engages after the shared
+                # Fin control (roll + flight stabilization) engages after the shared
                 # activation delay AND the control-authority speed gate,
                 # matching the firmware neutral-hold gate
                 # `t_since_launch_ms >= roll_delay_ms || !roll_speed_gate_open`.
@@ -905,7 +949,7 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                     rot_rate = ekf.get_rot_rate_est()
                     roll_rate_dps = math.degrees(rot_rate[0])
 
-                    if guidance_active:
+                    if flight_stabilization_active:
                         # ============================================
                         # GUIDED COAST MODE — 3D PN to target point
                         # ============================================
@@ -915,6 +959,9 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                         R_earth = 6378137.0
                         pos_e = (ekf_pos_lla[1] - ref_lon_rad) * R_earth * math.cos(ref_lat_rad)
                         pos_n = (ekf_pos_lla[0] - ref_lat_rad) * R_earth
+                        if flight_stabilization_origin_e is not None:
+                            pos_e -= flight_stabilization_origin_e
+                            pos_n -= flight_stabilization_origin_n
                         pos_u = ekf_pos_lla[2] - config.ref_alt_m
                         pos_enu = [float(pos_e), float(pos_n), float(pos_u)]
 
@@ -927,33 +974,60 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                         quat_ned = [float(ekf_quat[0]), float(ekf_quat[1]),
                                     float(ekf_quat[2]), float(ekf_quat[3])]
 
-                        # 4. PN guidance via C++ library (TR_GuidancePN)
+                        # 4. Flight stabilization via C++ library (TR_FlightStabilization)
                         #    Same textbook 3D PN (Yanushevsky Ch.2, eq 1.11/2.23)
                         #    Library outputs ENU acceleration commands.
                         target_alt = config.pn_target_alt_m
 
-                        guid_active = guidance.update(
+                        guid_active = flight_stabilization.update(
                             [float(pos_e), float(pos_n), float(pos_u)],
                             [float(vel_ned[0]), float(vel_ned[1]), float(vel_ned[2])],
                             imu_dt)
 
                         if guid_active:
-                            a_cmd_e = guidance.get_accel_east_cmd()
-                            a_cmd_n = guidance.get_accel_north_cmd()
-                            a_cmd_u = guidance.get_accel_up_cmd()
-                            los_angle_deg = guidance.get_los_angle_deg()
-                            v_cl = guidance.get_closing_velocity()
+                            a_cmd_e = flight_stabilization.get_accel_east_cmd()
+                            a_cmd_n = flight_stabilization.get_accel_north_cmd()
+                            a_cmd_u = flight_stabilization.get_accel_up_cmd()
+                            los_angle_deg = flight_stabilization.get_los_angle_deg()
+                            v_cl = flight_stabilization.get_closing_velocity()
 
-                            if guidance.is_cpa_reached():
-                                guidance_cpa_reached = True
+                            # Effective accel->fin map and <= the same qbar
+                            # ceiling the fins can support.  The library has
+                            # already applied its fixed max; this is the lower,
+                            # qbar-dependent bound.  Physical fin travel stays
+                            # at pn_max_fin_deg.
+                            accel_to_fin_deg = config.pn_accel_to_fin_deg
+                            if config.pn_accel_to_fin_qbar:
+                                accel_to_fin_deg *= qbar_accel_to_fin_scale(
+                                    speed,
+                                    atm.air_density(alt + config.ref_alt_m),
+                                    config.pn_accel_to_fin_v_ref,
+                                    v_min_mps=config.pn_accel_to_fin_v_min,
+                                    max_scale=config.pn_accel_to_fin_max_scale,
+                                )
+                            if config.pn_accel_to_fin_qbar and config.pn_accel_limit_qbar:
+                                guid_accel_limit_mps2 = effective_accel_limit_mps2(
+                                    config.pn_max_accel_mps2,
+                                    config.pn_max_fin_deg,
+                                    accel_to_fin_deg,
+                                )
+                                a_now = math.hypot(a_cmd_e, a_cmd_n)
+                                if a_now > guid_accel_limit_mps2 and a_now > 0.0:
+                                    s = guid_accel_limit_mps2 / a_now
+                                    a_cmd_e *= s
+                                    a_cmd_n *= s
+                            guid_accel_to_fin_deg = accel_to_fin_deg
+
+                            if flight_stabilization.is_cpa_reached():
+                                flight_stabilization_cpa_reached = True
 
                             a_cmd_mag = math.sqrt(a_cmd_e**2 + a_cmd_n**2 + a_cmd_u**2)
 
-                            # Debug: print selected guidance steps
+                            # Debug: print selected flight stabilization steps
                             if not hasattr(config, '_guid_dbg_count'):
                                 config._guid_dbg_count = 0
                                 config._guid_dbg_t_next = 0.0
-                            if (config.guidance_debug
+                            if (config.flight_stabilization_debug
                                     and t >= config._guid_dbg_t_next
                                     and config._guid_dbg_count < 20):
                                 config._guid_dbg_count += 1
@@ -992,7 +1066,7 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                             a_cmd_body = R_b2ned.T @ a_cmd_ned
                             # FRD body: X=fwd, Y=right, Z=down.  Both channels
                             # take the body accel component directly, matching
-                            # the FC coast-guidance path verbatim
+                            # the FC coast-flight-stabilization path verbatim
                             # (pitch_accel = a_body_down, yaw_accel =
                             # a_body_right).  The yaw term used to carry an
                             # extra negation here, which silently cancelled the
@@ -1003,11 +1077,43 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                             pitch_accel = a_cmd_body[2]
                             yaw_accel = a_cmd_body[1]
 
-                            # Direct accel → fin deflection (bypass PID)
-                            # Scale: deg of fin per m/s² of accel command
-                            accel_to_fin_deg = config.pn_accel_to_fin_deg  # reconciled to FC (was 5.0)
+                            # Direct accel → fin deflection (bypass PID).
+                            # accel_to_fin_deg already carries the qbar/V^2 map.
                             pitch_fin = accel_to_fin_deg * pitch_accel
                             yaw_fin = accel_to_fin_deg * yaw_accel
+
+                            if config.pn_inner_mode == '3state':
+                                from ..control.pitch_yaw_inner import inner_3state, gains_at_speed, yaw_gains_at_speed
+                                # Use the EKF states in the same way as the
+                                # flight controller would.
+                                qbar_ctrl = 0.5 * atm.air_density(
+                                    alt + config.ref_alt_m) * speed * speed
+                                (pitch_fin, yaw_fin, inner_dbg) = inner_3state(
+                                    a_cmd_body, quat_ned, vel_ned,
+                                    np.array(rot_rate, float),
+                                    sim.rocket.motor.thrust_at(t),
+                                    sim.rocket.mass_at(t),
+                                    qbar_ctrl,
+                                    sim.rocket.CNa_total,
+                                    sim.rocket.reference_area,
+                                    sim.rocket.cruciform_fins.Kf_pitch,
+                                    sim.rocket.cruciform_fins.V_ref,
+                                    config.pn_inner_trim_gain,
+                                    (gains_at_speed(speed)[0] if config.pn_inner_schedule else config.pn_inner_k_v),
+                                    (gains_at_speed(speed)[1] if config.pn_inner_schedule else config.pn_inner_k_theta),
+                                    (gains_at_speed(speed)[2] if config.pn_inner_schedule else config.pn_inner_k_q),
+                                    (yaw_gains_at_speed(speed)[0] if config.pn_inner_schedule else config.pn_inner_k_v),
+                                    (yaw_gains_at_speed(speed)[1] if config.pn_inner_schedule else config.pn_inner_k_theta),
+                                    (yaw_gains_at_speed(speed)[2] if config.pn_inner_schedule else config.pn_inner_k_q))
+                                if config.flight_stabilization_debug:
+                                    config._guid_dbg_inner = inner_dbg
+                                    if not hasattr(config, '_guid_dbg_inner_count'):
+                                        config._guid_dbg_inner_count = 0
+                                    if config._guid_dbg_inner_count < 12:
+                                        config._guid_dbg_inner_count += 1
+                                        print('    inner3:', {k: round(v, 4) if isinstance(v, float) else v for k, v in inner_dbg.items()},
+                                              'a_cmd_body', [round(float(x), 3) for x in a_cmd_body],
+                                              'pitch_fin', round(float(pitch_fin), 3), 'yaw_fin', round(float(yaw_fin), 3))
 
                             # Roll control (maintain zero roll, no gain sched)
                             roll_fin_cmd = roll_controller_standalone.compute(
@@ -1025,7 +1131,7 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                             #        a positive yaw_fin yaw the nose toward -Y
                             #        as this block's header documents.
                             # Roll: all fins same direction (common mode)
-                            max_fin_deg = 20.0
+                            max_fin_deg = config.pn_max_fin_deg
                             fin_cmds = np.clip(np.array([
                                 -yaw_fin   + roll_fin_cmd,    # fin 0 (top)
                                 +pitch_fin + roll_fin_cmd,    # fin 1 (right)
@@ -1217,9 +1323,20 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                         )
                         roll_target_deg = None
 
+            # Shadow/open-loop replay: the flight's pitch/yaw commands drive the
+            # plant; the computed flight-stabilization commands above are logged but ignored.
+            if shadow_active:
+                _ol = config.open_loop_pitch_yaw
+                _op = float(np.interp(t, _ol[:, 0], _ol[:, 1], left=0.0, right=_ol[-1, 1]))
+                _oy = float(np.interp(t, _ol[:, 0], _ol[:, 2], left=0.0, right=_ol[-1, 2]))
+                _roll = 0.25 * float(np.sum(fin_cmds)) if flight_stabilization_active else 0.0
+                fin_cmds = np.clip(np.array([
+                    -_oy + _roll, _op + _roll, _oy + _roll, -_op + _roll
+                ]), -config.pn_max_fin_deg, config.pn_max_fin_deg)
+
             # Actuator model: rate-limit the command
             max_delta = config.servo_rate_limit * imu_dt
-            if guidance_active:
+            if flight_stabilization_active or shadow_active:
                 # 4-fin servo rate-limit model; each fin follows its horn
                 # through the linkage lash.
                 for i in range(4):
@@ -1395,15 +1512,15 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                 row['ekf_att_sigma_y_deg'] = math.degrees(math.sqrt(max(0.0, cov_orient[1])))
                 row['ekf_att_sigma_z_deg'] = math.degrees(math.sqrt(max(0.0, cov_orient[2])))
 
-            # Guidance telemetry
-            row['guidance_active'] = guidance_active
+            # Flight stabilization telemetry
+            row['flight_stabilization_active'] = flight_stabilization_active
             row['burnout_detected'] = burnout_detected
-            if guidance_active and guidance is not None:
+            if flight_stabilization_active and flight_stabilization is not None:
                 row['guid_pitch_cmd_deg'] = guid_pitch_cmd
                 row['guid_yaw_cmd_deg'] = guid_yaw_cmd
-                row['guid_lateral_offset_m'] = guidance.get_lateral_offset()
-                row['guid_accel_n'] = guidance.get_accel_north_cmd()
-                row['guid_accel_e'] = guidance.get_accel_east_cmd()
+                row['guid_lateral_offset_m'] = flight_stabilization.get_lateral_offset()
+                row['guid_accel_n'] = flight_stabilization.get_accel_north_cmd()
+                row['guid_accel_e'] = flight_stabilization.get_accel_east_cmd()
                 row['guid_target_alt'] = target_alt
                 row['pn_a_e'] = guid_pn_a_e
                 row['pn_a_n'] = guid_pn_a_n
@@ -1415,6 +1532,10 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                 row['pn_a_body_fwd'] = float(a_cmd_body[0])
                 row['pn_a_body_right'] = float(a_cmd_body[1])
                 row['pn_a_body_down'] = float(a_cmd_body[2])
+                if guid_accel_to_fin_deg is not None:
+                    row['guid_accel_to_fin_deg'] = float(guid_accel_to_fin_deg)
+                if guid_accel_limit_mps2 is not None:
+                    row['guid_accel_limit_mps2'] = float(guid_accel_limit_mps2)
                 # Fin deflections (1-indexed: 1=top, 2=right, 3=bottom, 4=left)
                 for i in range(4):
                     row[f'fin{i+1}_cmd'] = float(fin_cmds[i])
@@ -1424,7 +1545,7 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
 
         # --- Physics step (skip during pad phase — rocket is stationary) ---
         if not in_pad_phase:
-            if guidance_active:
+            if flight_stabilization_active or shadow_active:
                 state = sim.step_rk4(state, t, config.physics_dt,
                                      fin_tab_actual, wind_enu,
                                      fin_deflections=fin_actuals)

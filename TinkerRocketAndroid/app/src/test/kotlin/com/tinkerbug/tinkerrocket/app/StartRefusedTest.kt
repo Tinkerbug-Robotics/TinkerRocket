@@ -4,22 +4,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.tinkerbug.tinkerrocket.session.BleTransport
-import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.protocol.AppEdition
+import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.session.StartRefusal
-import com.tinkerbug.tinkerrocket.session.TrCharacteristic
-import com.tinkerbug.tinkerrocket.session.TransportEvent
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import org.junit.Rule
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -28,9 +21,7 @@ import org.junit.runner.RunWith
  * the words, are tested in :core:session (StartRefusalTest).
  */
 @RunWith(AndroidJUnit4::class)
-class StartRefusedTest {
-
-    @get:Rule val compose = createComposeRule()
+class StartRefusedTest : BoardTestBench() {
 
     @Test
     fun theBannerStaysUntilItIsClosed() {
@@ -41,43 +32,54 @@ class StartRefusedTest {
         compose.onNodeWithText(GROUND_TEST_TEXT).assertDoesNotExist()
     }
 
-    private class Link : BleTransport {
-        private val fromRocket = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 64)
-        override val events: Flow<TransportEvent> = fromRocket
-        override suspend fun connect() = Unit
-        override suspend fun requestMtu(target: Int): Int = 185
-        override suspend fun enableNotifications(char: TrCharacteristic) = Unit
-        override suspend fun write(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean) = Unit
-        override suspend fun read(char: TrCharacteristic): ByteArray = ByteArray(0)
-        override suspend fun readRssi(): Int = -60
-        override fun disconnect() = Unit
+    /** The dashboard says it at the top and at the Testing buttons. */
+    @Test
+    fun theDashboardSaysIt_untilItIsClosed() {
+        val board = boardInARocket()
+        showDashboard(board)
+        assertEquals(0, count(GROUND_TEST_TEXT))
+        board.didNotStart(BleCommandId.GROUND_TEST_START)
+        assertEquals(2, count(GROUND_TEST_TEXT))
+        board.telemetry()
+        assertEquals(2, count(GROUND_TEST_TEXT))
+        compose.onNodeWithContentDescription("Close").performScrollTo().performClick()
+        assertEquals(0, count(GROUND_TEST_TEXT))
+    }
 
-        fun refuses(startCmd: Int) {
-            val frame = byteArrayOf(0xD6.toByte(), startCmd.toByte(), 4)
-            fromRocket.tryEmit(TransportEvent.Notification(TrCharacteristic.FILE_OPS, frame))
-        }
+    /** A board in a rocket, whose settings the sliders wait for. */
+    private fun boardInARocket(): Board {
+        rocket("Atlas", board = "BOARD1")
+        return connect("BOARD1")
+    }
+
+    /** The servo test's text shows on screen, below what [step] taps, and goes with that step. */
+    private fun assertItIsSaidUntil(board: Board, step: String) {
+        // Another test's refusal belongs on the dashboard.
+        board.didNotStart(BleCommandId.GROUND_TEST_START)
+        compose.waitForIdle()
+        compose.onNodeWithText(GROUND_TEST_TEXT).assertDoesNotExist()
+        board.didNotStart(BleCommandId.SERVO_TEST)
+        compose.waitForIdle()
+        compose.onNodeWithText(SERVO_TEST_TEXT).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(step).performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(SERVO_TEST_TEXT).assertDoesNotExist()
     }
 
     @Test
     fun theServoTestSaysIt_untilTheNextStep() {
-        val link = Link()
-        val session = DeviceSession(
-            scope = CoroutineScope(Dispatchers.Unconfined),
-            transport = link,
-            connectedDeviceName = "TR-R-Test",
-        ).also { it.start() }
-        try {
-            compose.setContent { ServoTestScreen(session, profiles = null, onBack = {}) }
-            // Another test's refusal belongs on the dashboard.
-            compose.runOnIdle { link.refuses(15) }
-            compose.onNodeWithText(GROUND_TEST_TEXT).assertDoesNotExist()
-            compose.runOnIdle { link.refuses(24) }
-            compose.onNodeWithText(SERVO_TEST_TEXT).performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("Center All").performScrollTo().performClick()
-            compose.onNodeWithText(SERVO_TEST_TEXT).assertDoesNotExist()
-        } finally {
-            session.close()
-        }
+        val board = boardInARocket()
+        show { ServoTestScreen(board.session, syncer, store, onBack = {}) }
+        assertItIsSaidUntil(board, step = "Center All")
+    }
+
+    /** The jog under the fin layout is a servo test, too.  The store edition shows no fins. */
+    @Test
+    fun theFinLayoutSaysIt_untilTheNextStep() {
+        if (currentEdition == AppEdition.STORE) return
+        val board = boardInARocket()
+        showSettings(board)
+        assertItIsSaidUntil(board, step = "+10°")
     }
 
     private companion object {

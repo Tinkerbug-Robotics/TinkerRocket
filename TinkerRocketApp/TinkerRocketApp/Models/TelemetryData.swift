@@ -262,13 +262,13 @@ struct TelemetryData: Codable {
     // Source rocket identity (base station relay only, nil for direct BLE)
     var source_rocket_id: Int?        // rocket_id from LoRa header
     var source_unit_name: String?     // rocket unit name from LoRa beacon
-    /// Base station: which BOARD this rocket number is ("rui"), the unit ID
-    /// its name beacon carries, as My Devices keys the board. Three cases,
-    /// read by `KnownDeviceStore.rocket(networkID:rocketID:name:relayedID:)`:
-    /// the ID; "" = the base station cannot say right now (no beacon yet on
-    /// this contact, or the board's frame counter restarted since); nil = the
-    /// key was not sent (a base station or a rocket from before it), and the
-    /// number and the name are all there is.
+    /// Base station: which BOARD is on this board ID ("rui"): the hardware ID
+    /// its name beacon carries, as My Devices keys the board. Three cases, read
+    /// by `KnownDeviceStore.rocket(networkID:rocketID:…)`: the ID; "" = the base
+    /// station cannot say right now (no beacon yet on this contact, or the
+    /// board's frame counter restarted since); nil = the key was not sent (a
+    /// base station or a board from before it), and the board ID and the name
+    /// are all there is.
     var source_unit_id: String?
     /// Base station: two rockets appear to share this rocket ID ("dup", 1 =
     /// suspected; omitted when clear). Any nonzero value counts — it gates
@@ -361,7 +361,7 @@ struct TelemetryData: Codable {
     // #557: GNSS-absent degraded flight (shift 22) — DISTINCT from gnssHealth
     // (fix health, shift 8).  .bad = the FC initialized the EKF on the baro+IMU
     // path because the module failed bring-up (dead/deaf UART), so there is no
-    // absolute position and guidance is off.  Rides sensor_health, so it reaches
+    // absolute position and flight stabilization is off.  Rides sensor_health, so it reaches
     // the app on both the direct-BLE and base-station-relay paths.
     var gnssAbsentMode: Bool { shState(22) == .bad }
 

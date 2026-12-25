@@ -151,8 +151,13 @@ final class AppEditionTests: XCTestCase {
                                           provisionedBoard: "v10", edition: .store))
     }
 
-    func testStoreCatalogOffersEveryBaseStation() {
-        XCTAssertEqual(Set(boards("base_station", .store)), Set(["v3", "v4", "v5"]))
+    func testBothCatalogsOfferABaseStationItsOwnImage() {
+        for edition in [AppEdition.store, .dev] {
+            for board in ["v3", "v4", "v5"] {
+                XCTAssertEqual(boards("base_station", edition, provisioned: board), [board])
+            }
+            XCTAssertEqual(boards("base_station", edition), [])
+        }
     }
 
     func testDevCatalogIsUnchanged() {

@@ -19,14 +19,14 @@ public enum class PyroPathBlock(
     /** The reason, as shown at a disabled pyro button. */
     public val text: String,
 ) {
-    /** This app is downloading a file from the rocket. */
-    SENDING_FILE("Rocket is sending a file"),
-
     /**
-     * No frame for [TELEMETRY_STALE_THRESHOLD_MS]: the out computer is busy,
-     * for one with a download the app gave up on.
+     * This app is downloading a file from the board, or gave a download up that
+     * the board has not ended ([DeviceSession.isBusyWithFile]).
      */
-    NO_TELEMETRY("No telemetry from the rocket"),
+    SENDING_FILE("The board is sending a file"),
+
+    /** No frame for [TELEMETRY_STALE_THRESHOLD_MS]: the out computer is busy. */
+    NO_TELEMETRY("No telemetry from the board"),
     ;
 
     /** What the test-fire screen says when this stops the fire at T-0. */
@@ -37,16 +37,17 @@ public enum class PyroPathBlock(
  * The rule.  Null on a base-station link, whose own check is in
  * [DeviceSession.pyroCommandPathReady], and on a link that is down.
  *
+ * @param busyWithFile [DeviceSession.isBusyWithFile].
  * @param telemetryAgeMs since the last frame on this link; null = none yet.
  */
 public fun pyroPathBlockOf(
     connected: Boolean,
     relay: Boolean,
-    downloading: Boolean,
+    busyWithFile: Boolean,
     telemetryAgeMs: Long?,
 ): PyroPathBlock? = when {
     !connected || relay -> null
-    downloading -> PyroPathBlock.SENDING_FILE
+    busyWithFile -> PyroPathBlock.SENDING_FILE
     telemetryAgeMs == null || telemetryAgeMs > TELEMETRY_STALE_THRESHOLD_MS -> PyroPathBlock.NO_TELEMETRY
     else -> null
 }
@@ -57,6 +58,6 @@ public fun pyroPathBlockOf(
  * that much behind: a check before sending asks the session.
  */
 public fun DeviceSession.pyroPathBlockFlow(): Flow<PyroPathBlock?> =
-    combine(isConnected, downloadState, telemetryAgeMs) { connected, download, age ->
-        pyroPathBlockOf(connected, isBaseStation, download.active, age)
+    combine(isConnected, downloadState, sendsFile, telemetryAgeMs) { connected, download, sendsFile, age ->
+        pyroPathBlockOf(connected, isBaseStation, download.active || sendsFile, age)
     }.distinctUntilChanged()

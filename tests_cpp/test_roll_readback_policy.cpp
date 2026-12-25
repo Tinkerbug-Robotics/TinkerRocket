@@ -100,7 +100,7 @@ TEST(RollReadbackPolicy, ACommandIsStillQueuedInTheRingTheSlotOrOnTheWire)
 {
     Queue q;
     q.push(PID_CONFIG_PENDING);
-    q.push(GUIDANCE_ENABLE);
+    q.push(FLIGHT_STABILIZATION_ENABLE);
     q.push(SERVO_CTRL_DISABLE);   // slot 0, past the wrap
     EXPECT_TRUE(settingStillQueued(q.ring, q.head, q.count, 0, 0, SERVO_CTRL_ENABLE, SERVO_CTRL_DISABLE));
     EXPECT_FALSE(settingStillQueued(q.ring, q.head, q.count, 0, 0, GAIN_SCHED_ENABLE, GAIN_SCHED_DISABLE));
@@ -109,7 +109,7 @@ TEST(RollReadbackPolicy, ACommandIsStillQueuedInTheRingTheSlotOrOnTheWire)
     EXPECT_TRUE(settingStillQueued(q.ring, q.head, 0, GAIN_SCHED_ENABLE, 0, GAIN_SCHED_ENABLE, GAIN_SCHED_DISABLE));
     EXPECT_TRUE(settingStillQueued(q.ring, q.head, 0, 0, SERVO_CTRL_ENABLE, SERVO_CTRL_ENABLE, SERVO_CTRL_DISABLE));
     EXPECT_TRUE(settingStillQueued(q.ring, q.head, 0, 0, SERVO_CTRL_DISABLE, SERVO_CTRL_ENABLE, SERVO_CTRL_DISABLE));
-    EXPECT_FALSE(settingStillQueued(q.ring, q.head, 0, GUIDANCE_DISABLE, GUIDANCE_ENABLE,
+    EXPECT_FALSE(settingStillQueued(q.ring, q.head, 0, FLIGHT_STABILIZATION_DISABLE, FLIGHT_STABILIZATION_ENABLE,
                                     SERVO_CTRL_ENABLE, SERVO_CTRL_DISABLE));
 }
 

@@ -15,7 +15,7 @@
 // gives a usable fix -- a blocked sky, an antenna lead off, a carrier that
 // tracks nothing, a 3-D fix held at 4 satellites (PRELAUNCH takes 4, the start
 // 5), a fix lost before a pad re-init -- left the filter unstarted for the
-// flight: no attitude, velocity or position, guidance off, and no transonic
+// flight: no attitude, velocity or position, flight stabilization off, and no transonic
 // barometer lockout (it is computed only in the filter's update), so the
 // barometer stayed an apogee voter and its backstop armed through Mach 1.
 // The gnss-sdr-dev board's image had already met this (sdr_nav_start_policy.h,

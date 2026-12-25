@@ -380,12 +380,12 @@ public data class TelemetryData(
     val sourceRocketId: Int? = null,          // "rid"
     val sourceUnitName: String? = null,       // "run"
     /**
-     * Base station: which BOARD this rocket number is ("rui"), the unit ID
+     * Base station: which BOARD is on this board ID ("rui"): the hardware ID
      * its name beacon carries, as My Devices keys the board. Three cases,
      * read by `KnownDeviceStore.rocketIn`: the ID; "" = the base station
      * cannot say right now (no beacon yet on this contact, or the board's
      * frame counter restarted since); null = the key was not sent (a base
-     * station or a rocket from before it), and the number and the name are
+     * station or a board from before it), and the board ID and the name are
      * all there is. iOS `source_unit_id`.
      */
     val sourceUnitId: String? = null,         // "rui"
@@ -666,7 +666,7 @@ public data class TelemetryData(
 
     // #557: GNSS-absent degraded flight (shift 22) — DISTINCT from gnssHealth
     // (fix health, shift 8).  BAD (0b11) = FC initialized the EKF on the
-    // baro+IMU path (dead/deaf module): no absolute position, guidance off.
+    // baro+IMU path (dead/deaf module): no absolute position, flight stabilization off.
     public val gnssAbsentMode: Boolean get() = shState(22) == SensorHealth.BAD
 
     /** The GNSS board's IMU ([gnssImuState]); absent or unknown values read NA. */

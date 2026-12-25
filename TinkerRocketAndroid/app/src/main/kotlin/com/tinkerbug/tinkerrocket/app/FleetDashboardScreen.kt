@@ -8,11 +8,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -54,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
@@ -63,6 +67,7 @@ import com.tinkerbug.tinkerrocket.session.FirmwareStamp
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
+import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
 import com.tinkerbug.tinkerrocket.session.RocketSubject
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
@@ -85,6 +90,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun FleetDashboardContent(
     fleet: FleetManager<DeviceSession>,
+    rockets: RocketProfileStore?,
     activeDevice: FleetDevice<DeviceSession>,
     phoneLocation: PhoneLocationManager?,
     deviceContent: @Composable (FleetDevice<DeviceSession>, DashboardSection?) -> Unit,
@@ -94,8 +100,9 @@ internal fun FleetDashboardContent(
     val devices by fleet.devices.collectAsState()
     // Rebuilt on every connect, drop, identity readback and relayed-roster
     // change, which are also everything the base-station picks below read.
-    val roster by remember(devices) { FleetDashboard.rosterFlow(devices.values) }
-        .collectAsState(initial = RocketRoster.build(devices.values))
+    val roster by remember(devices) { FleetDashboard.rosterFlow(devices.values, fleet.knownDevices) }.collectAsState(
+        initial = remember(devices) { RocketRoster.build(devices.values, fleet.knownDevices.devices.value) },
+    )
     val foregroundId by fleet.foregroundBSID.collectAsState()
     val hidden by fleet.hiddenRocketKeys.collectAsState()
     val flown by fleet.flownRockets.collectAsState()
@@ -105,19 +112,7 @@ internal fun FleetDashboardContent(
     // (#394).
     var adding by remember { mutableStateOf(false) }
     val bluetooth = rememberBluetoothAvailability()
-    if (adding) {
-        val discovered by fleet.discoveredDevices.collectAsState()
-        val scanning by fleet.isScanning.collectAsState()
-        AddDeviceDialog(
-            discovered = discovered,
-            connectedIds = devices.keys,
-            scanning = scanning,
-            bluetooth = bluetooth,
-            onScan = { fleet.scan(userInitiated = true) },
-            onConnect = { id -> fleet.connect(id); adding = false },
-            onDone = { fleet.stopScanning(); adding = false },
-        )
-    }
+    if (adding && rockets != null) AddDevice(fleet, rockets, bluetooth, onClose = { adding = false })
     val foreground = FleetDashboard.foregroundBaseStation(devices.values, foregroundId)
     val focus = foreground?.session?.focusRocketId?.collectAsState()?.value
     val layout = FleetDashboard.layout(roster, foreground, focus, hidden)
@@ -163,7 +158,7 @@ internal fun FleetDashboardContent(
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (stations.size > 1) {
@@ -176,12 +171,14 @@ internal fun FleetDashboardContent(
             canAdd = bluetooth.canScan,
             onAdd = { fleet.scan(userInitiated = true); adding = true },
         )
-        foreground?.let { BaseStationStrip(it, focus) }
+        foreground?.let { BaseStationStrip(it, focus, fleet.knownDevices, rockets) }
         // #1676 item 5: the units on the dashboard run different commits.
         // Relayed rockets' versions are from their last Bluetooth link.
         val records by fleet.knownDevices.devices.collectAsState()
         FirmwareStamp.mismatchLine(
-            FirmwareStamp.units(foreground, FleetDashboard.displayed(layout.scoped, hidden), records),
+            FirmwareStamp.units(
+                foreground, FleetDashboard.displayed(layout.scoped, hidden), records, System.currentTimeMillis(),
+            ),
         )?.let { FirmwareMismatchRow(it) }
 
         for (section in layout.sections) {
@@ -195,6 +192,7 @@ internal fun FleetDashboardContent(
                         showHeaderWhenSolo = { false },
                         deviceContent = deviceContent,
                         knownDevices = fleet.knownDevices,
+                        rockets = rockets,
                         speaks = section.subject.key == voiceKey,
                     )
                     is DashboardSection.FocusedRelay -> DeviceSection(
@@ -213,6 +211,7 @@ internal fun FleetDashboardContent(
                         },
                         deviceContent = deviceContent,
                         knownDevices = fleet.knownDevices,
+                        rockets = rockets,
                         speaks = section.subject.key == voiceKey,
                     )
                     is DashboardSection.Relay -> RelayRocketSection(
@@ -220,6 +219,7 @@ internal fun FleetDashboardContent(
                         collapsible = layout.collapsible,
                         followTarget = FleetDashboard.followTarget(section.subject, foreground, focus),
                         fleet = fleet,
+                        rockets = rockets,
                         phoneLocation = phoneLocation,
                         speaks = section.subject.key == voiceKey,
                     )
@@ -451,7 +451,12 @@ private fun RocketChip(
  * menu move the focus.
  */
 @Composable
-private fun BaseStationStrip(bs: FleetDevice<DeviceSession>, focus: Int?) {
+private fun BaseStationStrip(
+    bs: FleetDevice<DeviceSession>,
+    focus: Int?,
+    knownDevices: KnownDeviceStore,
+    rockets: RocketProfileStore?,
+) {
     val tr = TrTheme.colors
     val identity by bs.session.identity.collectAsState()
     val remotes by bs.session.remoteRockets.collectAsState()
@@ -476,8 +481,8 @@ private fun BaseStationStrip(bs: FleetDevice<DeviceSession>, focus: Int?) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (focus != null) {
-                val name = remotes.firstOrNull { it.rocketId == focus }?.unitName
-                    ?.takeIf { it.isNotEmpty() } ?: "Rocket $focus"
+                val records by knownDevices.devices.collectAsState()
+                val remote = remotes.firstOrNull { it.rocketId == focus }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -488,14 +493,51 @@ private fun BaseStationStrip(bs: FleetDevice<DeviceSession>, focus: Int?) {
                         modifier = Modifier.size(12.dp),
                     )
                     Text(
-                        name,
+                        KnownDeviceStore.heardName(
+                            records, identity.networkId, focus, remote?.unitName, remote?.relayedUnitId,
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                // Its section has no header to say it while it is alone.
+                HeardBoardRocketLine(rememberFollowedBoard(bs.session, knownDevices)?.unitID, rockets)
             }
         }
     }
+}
+
+/**
+ * The record in My Devices of the board the base station on [session] follows
+ * ([KnownDeviceStore.heardBoard]): its rocket is said on the strip and in the
+ * base station's settings.  Null when it is not one board's for sure.
+ */
+@Composable
+internal fun rememberFollowedBoard(session: DeviceSession, knownDevices: KnownDeviceStore): KnownDevice? {
+    val focus = session.focusRocketId.collectAsState().value ?: return null
+    val identity by session.identity.collectAsState()
+    val remotes by session.remoteRockets.collectAsState()
+    val records by knownDevices.devices.collectAsState()
+    return KnownDeviceStore.heardBoard(
+        records, identity.networkId, focus, remotes.firstOrNull { it.rocketId == focus },
+        shared = session.isDuplicateIdSuspected(focus, rememberNowMs()),
+    )
+}
+
+/**
+ * The rocket the board [unitId] flies in, as this phone has it: the radio does
+ * not say which rocket a board is in, so [unitId] is that of its record in My
+ * Devices, and null, with no line, while there is none for sure.
+ * iOS twin: `HeardBoardRocketLine`.
+ */
+@Composable
+private fun HeardBoardRocketLine(unitId: String?, rockets: RocketProfileStore?) {
+    if (unitId.isNullOrEmpty() || rockets == null) return
+    Text(
+        BoardText.currentRocket(rememberRocketOfBoard(rockets, unitId)?.name),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 // ── Sections ──────────────────────────────────────────────────────────────
@@ -513,7 +555,8 @@ private fun DeviceSection(
     collapsible: Boolean,
     showHeaderWhenSolo: (nowMs: Long) -> Boolean,
     deviceContent: @Composable (FleetDevice<DeviceSession>, DashboardSection?) -> Unit,
-    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore,
+    knownDevices: KnownDeviceStore,
+    rockets: RocketProfileStore?,
     speaks: Boolean,
 ) {
     var collapsed by remember { mutableStateOf(false) }
@@ -521,8 +564,14 @@ private fun DeviceSection(
     // with its header (and so its chevron) gone.
     val isCollapsed = collapsed && collapsible
     val now = rememberNowMs()
-    // A direct link's board and firmware are on its own cards.
-    val record = if (section is DashboardSection.FocusedRelay) registryRecord(section.subject, knownDevices) else null
+    // A direct link's board, firmware and rocket are on its own cards: only the
+    // rocket is said here, while they are away.
+    val record = if (section is DashboardSection.FocusedRelay) registryRecord(section.subject, knownDevices, now) else null
+    val identity by device.session.identity.collectAsState()
+    val board = when {
+        section is DashboardSection.Direct -> identity.unitId.takeIf { isCollapsed }
+        else -> record?.unitID
+    }
     if (collapsible || showHeaderWhenSolo(now)) {
         RocketSectionHeader(
             subject = section.subject,
@@ -530,14 +579,15 @@ private fun DeviceSection(
             collapsible = collapsible,
             collapsed = isCollapsed,
             onToggle = { collapsed = !collapsed },
-            identityLine = record?.let { FirmwareStamp.identityLine(it) },
-            bluetoothSeenMs = record?.lastSeenEpochMillis,
+            record = record,
+            board = board,
+            rockets = rockets,
             speaks = speaks,
         )
     }
     // A direct link reads its board live (the device content's own line);
     // the followed relay's board is only known from its last Bluetooth link.
-    if (section is DashboardSection.FocusedRelay && !isCollapsed) RegistryCalibrationLine(section.subject, knownDevices)
+    if (section is DashboardSection.FocusedRelay && !isCollapsed) RegistryCalibrationLine(record)
     if (isCollapsed) {
         val telemetry by device.session.telemetry.collectAsState()
         CollapsedRocketSummary(telemetry)
@@ -547,9 +597,10 @@ private fun DeviceSection(
 }
 
 /**
- * Header above a rocket's cards (iOS `RocketSectionHeader`): name, transport
- * and age, the red shared-ID line, Follow on a relayed rocket the base
- * station is not following, and the collapse chevron.
+ * Header above a rocket's cards (iOS `RocketSectionHeader`): name, the rocket
+ * the board flies in where the cards don't say it, transport and age, the red
+ * shared-ID line, Follow on a relayed rocket the base station is not following,
+ * and the collapse chevron.
  */
 @Composable
 private fun RocketSectionHeader(
@@ -559,10 +610,14 @@ private fun RocketSectionHeader(
     collapsed: Boolean,
     onToggle: () -> Unit,
     onFollow: (() -> Unit)? = null,
-    /** Board + firmware from the registry (relayed rockets, #1676 item 5). */
-    identityLine: String? = null,
-    /** When the rocket last reported over Bluetooth (its registry record), for the lost line. */
-    bluetoothSeenMs: Long? = null,
+    /**
+     * A relayed rocket's record in My Devices: what its board is, and when it
+     * last reported over Bluetooth.  Null for a direct link.
+     */
+    record: KnownDevice?,
+    /** The board whose rocket stands under the name ([HeardBoardRocketLine]), by its hardware ID. */
+    board: String?,
+    rockets: RocketProfileStore?,
     /** The voice callouts follow this rocket. */
     speaks: Boolean = false,
 ) {
@@ -583,7 +638,7 @@ private fun RocketSectionHeader(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(subject.name, style = MaterialTheme.typography.titleMedium)
+                Text(subject.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
                 if (speaks) {
                     Icon(
                         Icons.AutoMirrored.Filled.VolumeUp, "Voice callouts follow this rocket",
@@ -592,12 +647,13 @@ private fun RocketSectionHeader(
                     )
                 }
             }
+            HeardBoardRocketLine(board, rockets)
             Text(
-                FleetDashboard.sourceLine(subject, nowMs, bluetoothSeenMs),
+                FleetDashboard.sourceLine(subject, nowMs, record?.lastSeenEpochMillis),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            identityLine?.let {
+            record?.let { FirmwareStamp.identityLine(it) }?.let {
                 Text(
                     it,
                     style = MaterialTheme.typography.labelSmall,
@@ -646,16 +702,8 @@ private fun RocketSectionHeader(
  * Nothing when that board was never read or lacks nothing.
  */
 @Composable
-private fun RegistryCalibrationLine(
-    subject: RocketSubject,
-    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore,
-) {
-    val records by knownDevices.devices.collectAsState()
-    val key = subject.key ?: return
-    val remote = subject.freshestRelay?.remote
-    val line = com.tinkerbug.tinkerrocket.session.KnownDeviceStore
-        .rocketIn(records, key.networkId, key.rocketId, remote?.unitName, remote?.relayedUnitId)
-        ?.calibration?.notCalibratedLine ?: return
+private fun RegistryCalibrationLine(record: KnownDevice?) {
+    val line = record?.calibration?.notCalibratedLine ?: return
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -675,9 +723,9 @@ private fun RegistryCalibrationLine(
  * it said over Bluetooth last time (the LoRa link carries neither), and when.
  */
 @Composable
-private fun registryRecord(subject: RocketSubject, knownDevices: KnownDeviceStore): KnownDevice? {
+private fun registryRecord(subject: RocketSubject, knownDevices: KnownDeviceStore, nowMs: Long): KnownDevice? {
     val records by knownDevices.devices.collectAsState()
-    return FirmwareStamp.record(subject, records)
+    return FirmwareStamp.record(subject, records, nowMs)
 }
 
 /**
@@ -697,19 +745,20 @@ private fun FirmwareMismatchRow(text: String) {
     }
 }
 
-/** One line while a section is collapsed: state · altitude · rate · battery. */
+/** One line while a section is collapsed, more where it is not wide enough: state · altitude · rate · battery. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CollapsedRocketSummary(telemetry: TelemetryData, modifier: Modifier = Modifier) {
     val tr = TrTheme.colors
     val units = com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem.current
     val mono = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
-    Row(
+    FlowRow(
         modifier
             .fillMaxWidth()
             .background(tr.cardSecondary, RoundedCornerShape(8.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             stateDisplayLabel(telemetry.state),
@@ -736,6 +785,7 @@ private fun RelayRocketSection(
     collapsible: Boolean,
     followTarget: FleetDevice<DeviceSession>?,
     fleet: FleetManager<DeviceSession>,
+    rockets: RocketProfileStore?,
     phoneLocation: PhoneLocationManager?,
     speaks: Boolean,
 ) {
@@ -746,7 +796,7 @@ private fun RelayRocketSection(
     val telemetry = section.remote.telemetry
     val freshness = subject.freshness(now)
     val opacity = freshness.cardOpacity
-    val record = registryRecord(subject, fleet.knownDevices)
+    val record = registryRecord(subject, fleet.knownDevices, now)
 
     RocketSectionHeader(
         subject = subject,
@@ -755,8 +805,9 @@ private fun RelayRocketSection(
         collapsed = isCollapsed,
         onToggle = { collapsed = !collapsed },
         onFollow = followTarget?.let { bs -> { bs.session.setFocusRocket(section.remote.rocketId) } },
-        identityLine = record?.let { FirmwareStamp.identityLine(it) },
-        bluetoothSeenMs = record?.lastSeenEpochMillis,
+        record = record,
+        board = record?.unitID,
+        rockets = rockets,
         speaks = speaks,
     )
     if (isCollapsed) {
@@ -765,7 +816,7 @@ private fun RelayRocketSection(
     }
 
     RocketStateBanner(telemetry, Modifier.alpha(opacity))
-    RegistryCalibrationLine(subject, fleet.knownDevices)
+    RegistryCalibrationLine(record)
     FleetDashboard.staleAdvisory(freshness, now)?.let { line ->
         Text(
             line,

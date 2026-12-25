@@ -142,7 +142,7 @@ class TelemetryDataTest {
         assertTrue(decodeOk("""{"rid":2,"dup":3}""").duplicateIdSuspected)
     }
 
-    // ── The board a relayed rocket number is ("rui", 2026-12-24) ──────────
+    // ── Which board is on a relayed board ID ("rui") ─────────────────────
 
     @Test
     fun `rui keeps an ID, an empty string and an absent key apart`() {

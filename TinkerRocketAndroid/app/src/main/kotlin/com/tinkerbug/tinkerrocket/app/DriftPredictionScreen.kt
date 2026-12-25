@@ -105,7 +105,7 @@ import java.util.UUID
  * Drift Prediction (docs/plans/rockets-and-devices.md, "Drift Prediction"):
  * where a rocket lands if it flies at a given day and time, from the
  * forecast winds at the pad.  The front page's tool; the Reverse Drift Cast
- * (where to aim for a target) lives in a board's Guidance settings.
+ * (where to aim for a target) lives in a rocket's Flight stabilization settings.
  *
  * Map: the pad (red; a tap moves it), the predicted landing (green flag) and
  * the descent track.  Rocket: a picker and the rocket's descent figures,
