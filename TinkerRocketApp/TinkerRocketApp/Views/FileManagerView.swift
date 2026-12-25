@@ -639,6 +639,9 @@ struct ShareHelper {
 /// declare a UTType up front and suppress the Quick Look thumbnail that
 /// otherwise blocks first-share latency while iOS renders the full CSV.
 final class FlightFileItemSource: NSObject, UIActivityItemSource {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+
     let fileURL: URL
     let declaredUTType: UTType
 

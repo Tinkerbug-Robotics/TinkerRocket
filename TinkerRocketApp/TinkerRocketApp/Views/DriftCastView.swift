@@ -100,6 +100,9 @@ struct DriftCastMapView: UIViewRepresentable {
     }
 
     class Coordinator: NSObject, MKMapViewDelegate {
+        // The swiftlang/swift#87316 workaround, see BLEFleet.
+        nonisolated deinit {}
+
         var parent: DriftCastMapView
         var userIsInteracting = false
         /// Shared basemap overlay controller (aligns Drift Cast with Rocket Map).
@@ -227,7 +230,12 @@ struct Trajectory3DView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    class Coordinator { var lastHash = "" }
+    class Coordinator {
+        // The swiftlang/swift#87316 workaround, see BLEFleet.
+        nonisolated deinit {}
+
+        var lastHash = ""
+    }
 
     // MARK: - Geo Conversion
 

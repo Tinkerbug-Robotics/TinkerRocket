@@ -98,6 +98,9 @@ enum PyroFireVerdict: Equatable {
 
 @MainActor
 class TickCounter: ObservableObject {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+
     @Published var tick: UInt = 0
     private var timer: Timer?
 
@@ -846,6 +849,9 @@ struct PyroContinuityBadge: View {
 // MARK: - Slow-Mo Camera Manager
 
 class SlowMoCameraManager: NSObject, AVCaptureFileOutputRecordingDelegate {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+
     let session = AVCaptureSession()
     private let movieOutput = AVCaptureMovieFileOutput()
     private var completion: ((URL?, Error?) -> Void)?
@@ -994,6 +1000,9 @@ struct CameraPreviewView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     class Coordinator {
+        // The swiftlang/swift#87316 workaround, see BLEFleet.
+        nonisolated deinit {}
+
         var previewLayer: AVCaptureVideoPreviewLayer?
     }
 }

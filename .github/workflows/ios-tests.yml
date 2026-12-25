@@ -17,6 +17,7 @@ on:
       - 'tests_cpp/fixtures/wire/**'
       # Cases both apps' suites run, so a change to one must run both.
       - 'tests_cpp/fixtures/app_behavior/**'
+      - 'tools/check_ios_deinit_guard.py'
       - '.github/workflows/ios-tests.yml'
   pull_request:
     paths:
@@ -27,6 +28,7 @@ on:
       - 'tests_cpp/fixtures/wire/**'
       # Cases both apps' suites run, so a change to one must run both.
       - 'tests_cpp/fixtures/app_behavior/**'
+      - 'tools/check_ios_deinit_guard.py'
       - '.github/workflows/ios-tests.yml'
 
 # A newer commit on a PR cancels the run of the one it replaced, which nobody
@@ -102,6 +104,18 @@ jobs:
             -parallel-testing-enabled NO \
             -resultBundlePath TestResults \
             | xcpretty
+
+      - name: Every class that can be released has its deinit guard
+        # The app's classes are main-actor by default, so one without
+        # `nonisolated deinit {}` aborts the test process on iOS 26.2 when a
+        # hosted test releases it (swiftlang/swift#87316), and the step above
+        # does not say which class it was. This reads the app that step built
+        # and names every class without the guard. It runs after a failed test
+        # run too: that is when the name is needed.
+        if: '!cancelled()'
+        run: |
+          python3 tools/check_ios_deinit_guard.py \
+            ~/Library/Developer/Xcode/DerivedData/TinkerRocketApp-*/Build/Products/Debug-iphonesimulator/"Tinker Rocket.app"
 
       - name: Build the store edition
         # The tests run the dev edition (Debug). The store edition is the
