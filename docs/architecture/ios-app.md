@@ -243,7 +243,12 @@ was not allocated" when a task-local value is bound on the main thread, and XCTe
 one around every test (swiftlang/swift#87316). None of these classes have deinit-time
 logic, so skipping the executor hop is free. Deleting it looks harmless and breaks the
 test suite. An `NSObject` subclass is released without the shim, so there it is only a
-precaution.
+precaution. CI checks every class, `NSObject` subclasses included: after the tests,
+`ios-tests.yml` runs
+[`tools/check_ios_deinit_guard.py`](../../tools/check_ios_deinit_guard.py) on the app it
+built, and the job fails with the name of each class that has neither the guard nor a
+`deinit` of its own. The script lists the few that may go without, because nothing
+releases them while the app runs.
 
 ---
 
