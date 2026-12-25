@@ -237,13 +237,13 @@ class PreflightLinkScreenTest {
     private fun key(item: PreflightItem) = item.id.toString().uppercase()
 
     private fun verified(rocket: UUID): Set<String> =
-        preflight.configs.value[rocket]?.verified?.keys.orEmpty()
+        preflight.config(rocket)?.verified?.keys.orEmpty()
 
     private fun lapsed(rocket: UUID): Set<String> =
-        preflight.configs.value[rocket]?.lapsed?.keys.orEmpty()
+        preflight.config(rocket)?.lapsed?.keys.orEmpty()
 
     private fun notApplicable(rocket: UUID): Map<String, String> =
-        preflight.configs.value[rocket]?.notApplicable.orEmpty()
+        preflight.config(rocket)?.notApplicable.orEmpty()
 
     private val loggingKey = logging.id.toString().uppercase()
 
@@ -350,7 +350,7 @@ class PreflightLinkScreenTest {
         compose.onNodeWithText("Alpha", substring = true).assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("Bravo", substring = true).fetchSemanticsNodes().size)
         assertEquals(setOf(loggingKey), verified(alpha.id))
-        assertEquals(emptySet<String>(), preflight.configs.value[alpha.id]?.lapsed?.keys.orEmpty())
+        assertEquals(emptySet<String>(), preflight.config(alpha.id)?.lapsed?.keys.orEmpty())
     }
 
     // ── What changes with no new frame ───────────────────────────────────
@@ -760,7 +760,7 @@ class PreflightLinkScreenTest {
         assertEquals(setOf(loggingKey), verified(alpha.id))
         shows("· Not connected", substring = true)
         assertEquals(emptyMap<String, String>(), notApplicable(alpha.id))
-        assertNull(preflight.configs.value[alpha.id]?.launchedAtMs)
+        assertNull(preflight.config(alpha.id)?.launchedAtMs)
 
         // The board has them, as far as the phone knows.  Nobody has seen the
         // step good since: the tick does not come back by that.
@@ -1024,7 +1024,7 @@ class PreflightLinkScreenTest {
 
         compose.onNodeWithText("Remove the pin").performScrollTo().performClick()
         compose.waitForIdle()
-        assertEquals(setOf(key(pin)), preflight.configs.value[alpha.id]?.checked?.keys)
+        assertEquals(setOf(key(pin)), preflight.config(alpha.id)?.checked?.keys)
         compose.onNodeWithText("Preflight complete", substring = true).assertIsDisplayed()
 
         // The flag gone, the frame is the rocket's word again: not logging.
@@ -1305,12 +1305,12 @@ class PreflightLinkScreenTest {
         compose.waitForIdle()
         assertEquals(setOf(loggingKey), lapsed(alpha.id))
         assertEquals(setOf(key(fix)), verified(alpha.id))
-        assertNull(preflight.configs.value[alpha.id]?.launchedAtMs)
+        assertNull(preflight.config(alpha.id)?.launchedAtMs)
 
         // INFLIGHT is a liftoff.
         radio.send(frame("INFLIGHT", fs = 1))
         compose.waitForIdle()
-        assertNotNull(preflight.configs.value[alpha.id]?.launchedAtMs)
+        assertNotNull(preflight.config(alpha.id)?.launchedAtMs)
         shows("The list stands as it was at liftoff", substring = true)
     }
 

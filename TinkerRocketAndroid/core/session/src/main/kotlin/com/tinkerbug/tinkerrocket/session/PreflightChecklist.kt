@@ -166,6 +166,21 @@ public data class PreflightMaster(
 )
 
 /**
+ * Whose checklist.  Each board has its own, for the rocket it is in: two
+ * boards in one rocket have two lists, and a board that is moved to another
+ * rocket leaves its list behind, where it waits for it to come back.
+ *
+ * No [unitId] is the rocket's own list, which it has while no board is in it.
+ * The first board put in it takes that list over
+ * ([PreflightStore.giveListsToBoards]).
+ */
+public data class ChecklistId(
+    val rocketId: UUID,
+    /** The board, by its hardware ID. */
+    val unitId: String? = null,
+)
+
+/**
  * A rocket's checklist plus the state of the current run.  `profileId` (the
  * JSON key) holds the ROCKET id.  `checked` maps item id (uppercase UUID
  * string) to when it was checked (epoch ms); only manual steps ever appear
@@ -195,7 +210,10 @@ public data class PreflightMaster(
  * and clears them.
  */
 public data class PreflightRocketConfig(
+    /** The rocket's id. */
     val profileId: UUID,
+    /** The hardware ID of the board whose list this is; null = the rocket's own ([ChecklistId]). */
+    val unitId: String? = null,
     val assignedIds: List<UUID>? = null,
     val disabledMasterIds: List<UUID> = emptyList(),
     val extraItems: List<PreflightItem> = emptyList(),
@@ -207,6 +225,8 @@ public data class PreflightRocketConfig(
     val launchedAtMs: Long? = null,
     val updatedAtMs: Long,
 ) {
+    public val list: ChecklistId get() = ChecklistId(profileId, unitId)
+
     public fun isChecked(itemId: UUID): Boolean =
         checked.containsKey(itemId.toString().uppercase())
 
@@ -1173,6 +1193,8 @@ public object PreflightCodec {
 
     public fun encodeConfig(config: PreflightRocketConfig): String = buildJsonObject {
         put("profileId", uuidJson(config.profileId))
+        // Omitted when null (the rocket's own list), as iOS Codable omits a nil.
+        config.unitId?.let { put("unitID", JsonPrimitive(it)) }
         // Omitted when null (nothing assigned), as iOS Codable omits a nil.
         config.assignedIds?.let { ids ->
             put("assignedIds", buildJsonArray { ids.forEach { add(uuidJson(it)) } })
@@ -1227,6 +1249,8 @@ public object PreflightCodec {
         val profileId = o.uuid("profileId") ?: return null
         return PreflightRocketConfig(
             profileId = profileId,
+            // A list from before each board had its own names none.
+            unitId = o.str("unitID")?.ifEmpty { null },
             // Absent (or not an array) = nothing assigned; present decodes
             // leniently per element like the other id lists.
             assignedIds = (o["assignedIds"] as? JsonArray)?.let(::decodeUuidList),

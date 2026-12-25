@@ -57,6 +57,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
+import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FlownRocket
@@ -222,7 +223,7 @@ fun PreflightMasterScreen(
                 rocketList.forEach { rocket ->
                     // Headings are not steps.
                     val count = PreflightChecklist
-                        .effectiveItems(master, configs[rocket.id])
+                        .effectiveItems(master, configs[ChecklistId(rocket.id)])
                         .count { !it.kind.isHeading }
                     Row(
                         Modifier
@@ -308,7 +309,7 @@ fun PreflightChecklistScreen(
     // A context that is connected came through a link: nothing is paused.
     val pause = rememberChecklistPause(rocketId, profiles, links).takeIf { !ctx.isConnected }
     val name = rocketList.firstOrNull { it.id == rocketId }?.name ?: "Rocket"
-    val config = configs[rocketId]
+    val config = configs[ChecklistId(rocketId)]
     // Exactly what the run walks, so the order edited here is the order
     // flown.  The store materializes the rocket's list on its first edit.
     val items = PreflightChecklist.effectiveItems(master, config)
@@ -361,7 +362,7 @@ fun PreflightChecklistScreen(
                 // Only a rocket with a list has one to give.
                 others = rocketList.filter {
                     it.id != rocketId &&
-                        PreflightChecklist.effectiveItems(master, configs[it.id]).isNotEmpty()
+                        PreflightChecklist.effectiveItems(master, configs[ChecklistId(it.id)]).isNotEmpty()
                 },
                 preflight = preflight,
                 fleetScope = fleetScope,
@@ -871,7 +872,7 @@ fun PreflightAdvisoryLine(
         return
     }
 
-    val config = configs[rocketId]
+    val config = configs[ChecklistId(rocketId)]
     val items = PreflightChecklist.effectiveItems(master, config)
     // Headings alone are no checklist.
     if (items.none { !it.kind.isHeading }) return
@@ -1047,7 +1048,7 @@ private fun rememberCannotTell(
             identity, focus, remotes, profiles, links.knownDevices, shared, links.virtual,
         ) { id ->
             // Headings alone are no checklist.
-            PreflightChecklist.effectiveItems(master, configs[id]).any { !it.kind.isHeading }
+            PreflightChecklist.effectiveItems(master, configs[ChecklistId(id)]).any { !it.kind.isHeading }
         }
     }
     return why.takeIf { connected }

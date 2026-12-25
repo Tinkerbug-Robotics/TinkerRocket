@@ -211,7 +211,21 @@ struct PreflightMaster: Codable, Equatable {
     }
 }
 
-/// A rocket's diff against the master, plus the state of the current run.
+/// Whose checklist.  Each board has its own, for the rocket it is in: two
+/// boards in one rocket have two lists, and a board that is moved to another
+/// rocket leaves its list behind, where it waits for it to come back.
+///
+/// No `unitID` is the rocket's own list, which it has while no board is in
+/// it.  The first board put in it takes that list over
+/// (`PreflightStore.giveListsToBoards`).
+struct ChecklistID: Hashable {
+    let rocketId: UUID
+    /// The board, by its hardware ID.
+    var unitID: String? = nil
+}
+
+/// One checklist (`list` says whose): its steps, plus the state of the
+/// current run.
 /// `checked` maps item id (uppercase UUID string — JSON dictionary keys must
 /// be strings) to when the operator checked it; only manual steps ever
 /// appear in it.
@@ -227,14 +241,18 @@ struct PreflightMaster: Codable, Equatable {
 /// `verified` or `lapsed`.  All five are cleared together, and only by
 /// `PreflightStore.resetRun`.
 ///
-/// `orderedIds` is this rocket's step order, set the first time the
-/// operator reorders its list.  Empty = the default order (master order,
+/// `orderedIds` is the step order from before the Step Menu, set the first
+/// time the operator reordered the list.  Empty = the default order (master order,
 /// extras appended).  Ids of later-added steps won't be in it — they
 /// append after the custom-ordered block — and stale ids (deleted or
 /// excluded steps) are simply skipped, so the order survives master
 /// edits without maintenance.
 struct PreflightRocketConfig: Codable, Equatable {
+    /// The rocket's id.
     var profileId: UUID
+    /// The hardware ID of the board whose list this is.  nil = the rocket's
+    /// own, which it has while no board is in it.
+    var unitID: String? = nil
     /// The rocket's checklist: Step Menu step ids in run order
     /// (docs/plans/rockets-and-devices.md, "the Step Menu"). nil = never
     /// customized: the whole Step Menu, in menu order, later additions
@@ -254,7 +272,7 @@ struct PreflightRocketConfig: Codable, Equatable {
     // Explicit so lenientUUIDs can name the type in its signature — the
     // synthesized CodingKeys isn't referable from other members' signatures.
     enum CodingKeys: String, CodingKey {
-        case profileId, assignedIds, disabledMasterIds, extraItems, orderedIds, checked
+        case profileId, unitID, assignedIds, disabledMasterIds, extraItems, orderedIds, checked
         case verified, lapsed, notApplicable, launchedAt, updatedAt
     }
 
@@ -277,12 +295,16 @@ struct PreflightRocketConfig: Codable, Equatable {
             && !(disabledMasterIds.isEmpty && extraItems.isEmpty && orderedIds.isEmpty)
     }
 
-    init(profileId: UUID, assignedIds: [UUID]? = nil, disabledMasterIds: [UUID] = [],
+    var list: ChecklistID { ChecklistID(rocketId: profileId, unitID: unitID) }
+
+    init(profileId: UUID, unitID: String? = nil,
+         assignedIds: [UUID]? = nil, disabledMasterIds: [UUID] = [],
          extraItems: [PreflightItem] = [], orderedIds: [UUID] = [],
          checked: [String: Date] = [:], verified: [String: Date] = [:],
          lapsed: [String: Date] = [:], notApplicable: [String: String] = [:],
          launchedAt: Date? = nil, updatedAt: Date = Date()) {
         self.profileId = profileId
+        self.unitID = unitID
         self.assignedIds = assignedIds
         self.disabledMasterIds = disabledMasterIds
         self.extraItems = extraItems
@@ -298,6 +320,9 @@ struct PreflightRocketConfig: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         profileId = try c.decode(UUID.self, forKey: .profileId)
+        // A list from before each board had its own names none.
+        let board = (try? c.decodeIfPresent(String.self, forKey: .unitID)) ?? nil
+        unitID = board?.isEmpty == false ? board : nil
         // Absent = never customized; present decodes leniently like the rest.
         assignedIds = c.contains(.assignedIds) ? Self.lenientUUIDs(c, .assignedIds) : nil
         // Id arrays decode LENIENTLY, per entry (Android decodeUuidList

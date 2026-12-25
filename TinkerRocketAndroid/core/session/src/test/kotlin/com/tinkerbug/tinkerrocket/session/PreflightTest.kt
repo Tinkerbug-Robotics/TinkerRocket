@@ -3235,6 +3235,218 @@ class PreflightStoreTest {
         assertTrue(makeStore().configs.value.isEmpty())
     }
 
+    // ── A list per board ─────────────────────────────────────────────────
+
+    private fun inRocket(rocketId: UUID?) = BoardRecord(rocketId = rocketId)
+
+    /**
+     * Two boards in one rocket: each has its own steps, order and ticks, and
+     * each list is still its board's after a restart.
+     */
+    @Test
+    fun eachBoardInARocket_hasItsOwnList() {
+        val store = makeMigratedStore()
+        val rocket = UUID.randomUUID()
+        val a = ChecklistId(rocket, "a1b2")
+        val b = ChecklistId(rocket, "c3d4")
+        val igniter = store.addStep(manualItem("Igniter in"), a)
+        val battery = store.addStep(manualItem("Battery taped"), a)
+        store.assign(battery.id, b)
+        store.moveAssigned(battery.id, -1, a)
+        store.setChecked(battery.id, checked = true, list = a)
+
+        for (s in listOf(store, makeStore())) {
+            assertEquals(listOf(battery, igniter), s.effectiveItems(a))
+            assertEquals(listOf(battery), s.effectiveItems(b))
+            assertEquals(listOf(igniter), s.unassignedItems(b))
+            assertTrue(s.isChecked(battery.id, a))
+            assertFalse(s.isChecked(battery.id, b))
+            assertTrue(s.effectiveItems(ChecklistId(rocket)).isEmpty())
+        }
+        store.setChecked(battery.id, checked = true, list = b)
+        store.resetRun(a)
+        assertFalse(makeStore().hasRunState(a))
+        assertTrue(makeStore().hasRunState(b))
+        // A step taken out of the menu leaves both.
+        store.deleteMasterItem(battery.id)
+        assertEquals(listOf(igniter), makeStore().effectiveItems(a))
+        assertTrue(makeStore().effectiveItems(b).isEmpty())
+        assertFalse(makeStore().hasRunState(b))
+        // And the rocket takes every list with it.
+        store.deleteChecklists(rocket)
+        assertTrue(makeStore().configs.value.isEmpty())
+    }
+
+    /**
+     * A rocket's own list with a hand tick, a step seen good, one that lapsed
+     * and one that does not apply: the hand step and the one seen good.
+     */
+    private fun listWithARun(store: PreflightStore, own: ChecklistId): Pair<PreflightItem, PreflightItem> {
+        val hand = store.addStep(manualItem("Igniter in"), own)
+        val seen = store.addStep(PreflightItem.auto(PreflightItemKind.CONNECTED), own)
+        val fix = store.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), own)
+        val camera = store.addStep(PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING), own)
+        store.setChecked(hand.id, checked = true, list = own)
+        store.record(PreflightObservation(verified = listOf(seen.id, fix.id)), own)
+        store.record(
+            PreflightObservation(lapsed = listOf(fix.id), notApplicable = mapOf(camera.id to "No camera")), own,
+        )
+        return hand to seen
+    }
+
+    /**
+     * The lists of an app from before each board had one, and that of a
+     * rocket with no board yet: the one board takes it as it stands.
+     */
+    @Test
+    fun theOnlyBoardInARocket_takesItsListAndRun() {
+        val store = makeMigratedStore()
+        val own = ChecklistId(UUID.randomUUID())
+        val board = own.copy(unitId = "a1b2")
+        listWithARun(store, own)
+        val elsewhere = ChecklistId(UUID.randomUUID())
+        store.addStep(manualItem("Other"), elsewhere)
+        val before = assertNotNull(store.config(own))
+        val other = assertNotNull(store.config(elsewhere))
+
+        // A board in no rocket takes nothing, and neither does another rocket's.
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(null), "ffff" to inRocket(UUID.randomUUID())))
+        assertEquals(before, store.config(own))
+
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(own.rocketId)))
+        for (s in listOf(store, makeStore())) {
+            assertEquals(mapOf(board to before.copy(unitId = "a1b2"), elsewhere to other), s.configs.value)
+        }
+    }
+
+    /**
+     * With two boards in the rocket nobody knows which one the app saw good:
+     * a tick for the wrong board would say it was checked.  Hand ticks stay.
+     */
+    @Test
+    fun twoBoards_eachTakeTheListWithoutWhatTheAppSaw() {
+        val store = makeMigratedStore()
+        val own = ChecklistId(UUID.randomUUID())
+        listWithARun(store, own)
+        val before = assertNotNull(store.config(own))
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(own.rocketId), "c3d4" to inRocket(own.rocketId)))
+        val kept = before.copy(verified = emptyMap(), lapsed = emptyMap(), notApplicable = emptyMap())
+        for (s in listOf(store, makeStore())) {
+            assertEquals(
+                listOf("a1b2", "c3d4").associate { own.copy(unitId = it) to kept.copy(unitId = it) },
+                s.configs.value,
+            )
+        }
+    }
+
+    /**
+     * A flown list is a record, and frozen: without its ticks every auto step
+     * would read as not seen before liftoff.
+     */
+    @Test
+    fun aFlownList_goesWholeToEachBoard() {
+        val store = makeMigratedStore()
+        val own = ChecklistId(UUID.randomUUID())
+        val (_, seen) = listWithARun(store, own)
+        store.record(PreflightObservation(launched = true), own)
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(own.rocketId), "c3d4" to inRocket(own.rocketId)))
+        for (unitId in listOf("a1b2", "c3d4")) {
+            val config = assertNotNull(makeStore().config(own.copy(unitId = unitId)))
+            assertNotNull(config.launchedAtMs)
+            assertTrue(seen.id.toString().uppercase() in config.verified)
+        }
+    }
+
+    /**
+     * A board that leaves finds its list as it was when it comes back.  What
+     * the rocket was given while it was empty waits for a board with none.
+     */
+    @Test
+    fun aBoardsList_waitsForItInTheRocket() {
+        val store = makeMigratedStore()
+        val rocket = UUID.randomUUID()
+        val own = ChecklistId(rocket)
+        val a = ChecklistId(rocket, "a1b2")
+        val b = ChecklistId(rocket, "c3d4")
+        val mine = store.addStep(manualItem("A's step"), a)
+        store.setChecked(mine.id, checked = true, list = a)
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(null)))
+        assertEquals(listOf(mine), store.effectiveItems(a))
+        val loose = store.addStep(manualItem("Rocket's step"), own)
+
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(rocket)))
+        assertEquals(listOf(mine), store.effectiveItems(a))
+        assertTrue(store.isChecked(mine.id, a))
+        assertEquals(listOf(loose), store.effectiveItems(own))
+
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(rocket), "c3d4" to inRocket(rocket)))
+        assertEquals(listOf(mine), store.effectiveItems(a))
+        assertEquals(listOf(loose), store.effectiveItems(b))
+        assertNull(store.config(own))
+    }
+
+    /**
+     * Before the move to the Step Menu a list without steps shows the whole
+     * menu: nothing is handed over until every rocket's list is explicit.
+     */
+    @Test
+    fun noListIsGiven_beforeTheStepMenuMove() {
+        val store = makeStore()
+        val step = store.addMasterItem(manualItem("Wadding"))
+        val own = ChecklistId(UUID.randomUUID())
+        store.setChecked(step.id, checked = true, list = own)
+        val boards = mapOf("a1b2" to inRocket(own.rocketId))
+        store.giveListsToBoards(boards)
+        assertNotNull(store.config(own))
+
+        store.migrateToStepMenu(listOf(own.rocketId))
+        store.giveListsToBoards(boards)
+        val list = own.copy(unitId = "a1b2")
+        assertEquals(listOf(step), makeStore().effectiveItems(list))
+        assertTrue(makeStore().isChecked(step.id, list))
+        assertNull(makeStore().config(own))
+    }
+
+    /**
+     * The disk will not take the second board's file: the rocket's own stays,
+     * and the next start gives the list to the board that went without.
+     */
+    @Test
+    fun aListThatCouldNotBeWritten_isNotLost() {
+        val store = makeMigratedStore()
+        val own = ChecklistId(UUID.randomUUID())
+        val step = store.addStep(manualItem("Igniter in"), own)
+        val boards = mapOf("a1b2" to inRocket(own.rocketId), "c3d4" to inRocket(own.rocketId))
+        // A folder with something in it, where the temporary file would go.
+        val inTheWay = File(dir, "${own.rocketId.toString().uppercase()}_c3d4.json.tmp")
+        File(inTheWay, "x").mkdirs()
+        store.giveListsToBoards(boards)
+        assertEquals(listOf(step), store.effectiveItems(own.copy(unitId = "c3d4")))
+
+        inTheWay.deleteRecursively()
+        val next = makeStore()
+        assertEquals(listOf(step), next.effectiveItems(own))
+        next.giveListsToBoards(boards)
+        for (unitId in listOf("a1b2", "c3d4")) {
+            assertEquals(listOf(step), makeStore().effectiveItems(own.copy(unitId = unitId)))
+        }
+        assertNull(makeStore().config(own))
+    }
+
+    /** Which list a copy of a rocket starts from: it has no board, so it gets one. */
+    @Test
+    fun theListACopyOfARocketStartsFrom() {
+        val store = makeMigratedStore()
+        val rocket = UUID.randomUUID()
+        fun list(unitId: String?) = ChecklistId(rocket, unitId)
+        val boards = listOf("a1b2", "c3d4")
+        assertNull(store.listToDuplicate(rocket, boards))
+        for (unitId in listOf("0000", "c3d4", "a1b2", null)) {
+            store.addStep(manualItem("$unitId"), list(unitId))
+            assertEquals(list(unitId), store.listToDuplicate(rocket, boards))
+        }
+    }
+
     /**
      * "Pyro channels armed" could never be met on the pad and is gone.  A
      * saved one goes with it, from the menu and from every checklist, record

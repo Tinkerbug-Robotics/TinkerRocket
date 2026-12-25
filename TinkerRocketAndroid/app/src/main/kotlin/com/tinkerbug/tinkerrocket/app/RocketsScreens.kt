@@ -57,6 +57,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BoardRecord
 import com.tinkerbug.tinkerrocket.session.BoardText
+import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.ConfigGroups
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
@@ -566,7 +567,7 @@ internal fun RocketDetailScreen(
 
         SettingsSectionCard("Pre-flight checklist") {
             // Headings are not steps.
-            val steps = PreflightChecklist.effectiveItems(master, configs[rocket.id])
+            val steps = PreflightChecklist.effectiveItems(master, configs[ChecklistId(rocket.id)])
                 .count { !it.kind.isHeading }
             SettingsCaption(
                 if (steps == 0) "No steps yet." else if (steps == 1) "1 step." else "$steps steps.",
