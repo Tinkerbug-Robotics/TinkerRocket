@@ -61,7 +61,7 @@ Kept from 2026-11-27:
 
 | Field | Type | Notes |
 |---|---|---|
-| `id` | UUID | Migrated rockets reuse the old profile's id, so pre-flight checklists keyed by it carry over. |
+| `id` | UUID | Migrated rockets reuse the old profile's id, so pre-flight checklists kept under it carry over. |
 | `name`, `notes` | String | |
 | `createdAt`, `updatedAt` | Date | Apple reference-date seconds in JSON on both platforms, as for profiles. |
 | `drogueRateFps`, `mainRateFps`, `mainDeployAltAglFt` | Float | Recovery. App-only, never sent to a board. (`ballisticDragK` was dropped 2026-11-27; see Drift Prediction.) |
@@ -221,7 +221,7 @@ iOS names; Android's in the same style. Group sets are `Set<ConfigGroup>`.
   picked),
   `deleteRocket(id)` (its boards become Unassigned first, in one write; then the rocket's file, then its settings: the
   other way round, an app killed in between would find a rocket without settings and take it for an older build's.
-  Android also deletes its pre-flight config, on iOS the caller does).
+  Android also deletes its checklists, on iOS the caller does).
 - **Settings:** `settings(of: rocketId)` (never nil for a rocket that exists), `owned(by: rocketId)`,
   `profiles` (all of them, for observers).
 - **Boards:** `boards` (the records), `rocketOfBoard(unitID)` (nil = Unassigned), `boards(in: rocketId)` (sorted
@@ -555,7 +555,7 @@ rocket owned nothing in `A` before, one line instead, "Read this board's setting
 and confirmed ("Sent the rocket's settings to this board: <groups>.", without a group the rocket would refuse now: the
 state says of it that it is not sent), and the settings the board does not report ("This board doesn't report them:
 <names>", with "Send All Settings to Board"). That button also stands beside a failed write, and only once the board is
-matched. Pre-flight's settings step goes by the state of the board whose link the checklist reads (*Board settings
+matched. Pre-flight's settings step goes by the state of the checklist's own board (*Board settings
 confirmed*, below). The old names `noProfile`, `adopted`, `awaitingSync` and `syncing` go.
 
 A board is **matched** once it is in a rocket and has answered or used up the wait for the answer. Until then its live
@@ -649,14 +649,14 @@ that can't take settings in every text below that says when they are sent, and i
   connection:** Skip, Not Now or closing it holds until that board disconnects, or until it is put in a rocket: a
   board that was given a rocket and loses it again (the rocket is deleted) is asked about again.
 - **Rockets:** list of rockets (name; the boards flying in it now, or "No boards"). Add, rename, duplicate, delete.
-  Footer: "Each rocket keeps its settings, recovery numbers and checklist." Delete asks with: "Deletes its settings and
-  its checklist. Its boards become unassigned; nothing on them changes. This can't be undone." With a board connected
+  Footer: "Each rocket keeps its settings, recovery numbers and checklists." Delete asks with: "Deletes its settings and
+  its checklists. Its boards become unassigned; nothing on them changes. This can't be undone." With a board connected
   directly it is the picker ("Choose Rocket": the rockets with a check on the board's, New Rocket, Edit Rockets),
   unchanged except that its confirm uses the move message and its footer says "Its settings are in Settings once it is
   in a rocket."
 - **Rocket page:** name and notes; **Rocket Settings**, one row that opens them (caption: "What a board in this rocket
   is sent." plus "Not set yet: <groups>." when there are any; when it owns nothing: "Not set yet. They are read from
-  the next board that connects in this rocket."); Recovery; Pre-flight checklist; **Boards**: the boards flying in
+  the next board that connects in this rocket."); Recovery; the pre-flight checklists, a row for each board in it; **Boards**: the boards flying in
   this rocket now, each with the board icon, its name and label, "Connected" when it is, and "Waiting to send:
   <groups>" (with the reasons, as on the board's page) when it is owed something in `A`, and with that, when it is
   connected and not the synced one, the text of `otherBoard`. The rows open nothing. Footer: "A board's rocket is
@@ -782,7 +782,8 @@ that can't take settings in every text below that says when they are sent, and i
 - Three of the checklist's, as they were before this change. A ticked "Board settings confirmed" stays "Verified" in a
   flown list when a setting was changed after the tick with nothing connected, neither the list nor the dashboard was
   opened again, and the first thing the app then hears is the flight. A board that is put in another rocket while it
-  still says LANDED marks that rocket's begun list as flown; Reset ends it. With nothing connected, a pyro step that was
+  still says LANDED marks the list it takes over there, or has there from before, as flown when that one was begun;
+  Reset ends it. With nothing connected, a pyro step that was
   recorded as "No pyro channels enabled" says so until the next connect, though a channel was switched on since.
 - From older builds: an edit that an older build kept waiting is lost with its record's place in the rocket, when the
   board becomes Unassigned and when that build was run in between (the record itself is kept in `Before 2026-12-22`).
@@ -794,8 +795,8 @@ that can't take settings in every text below that says when they are sent, and i
 - Recovery (voice callouts, landing predictor, Drift Cast seed and write-back): the active rocket. With an Unassigned
   board connected there is none; the saved one is back when it disconnects. The recovery section of a settings screen,
   and a Reverse Drift Cast opened from its Flight stabilization section, are about the rocket whose settings are open.
-- Pre-flight: keyed by rocket id; the master editor lists rockets; a rocket's checklist reads the link that speaks for
-  that rocket, never the active rocket (*Whose telemetry*, below).
+- Pre-flight: a list per board in a rocket, kept under both ids; the Preflight Checklist page lists them by rocket; a
+  checklist reads the link that hears its board, never the active rocket's (*Whose telemetry*, below).
 - A board heard through a base station: its pyro tiles use its rocket's settings only when the rocket owns `PYRO` and
   the board is not owed it. Otherwise they say "Trigger unknown", and the line under them what helps: when the board is
   owed it and the rocket would refuse it, the reason (*States*), else "Trigger settings unknown. Connect to this rocket
@@ -925,53 +926,81 @@ that still has rockets from an older build, and **no charges on the pyro channel
 9. **Beside a base station.** With the base station connected first, connect the flight computer too: it is read and
    sent as usual. Disconnect the flight computer: the base station's strip still says its current rocket.
 
-## Pre-flight checklists: the Step Menu (user, 2026-11-27; revised the same day; one screen, runs and headings 2026-12-23)
+## Pre-flight checklists: the Step Menu (user, 2026-11-27; one screen, runs and headings 2026-12-23; a list per board 2026-12-25)
 
 The front page's **Preflight Checklist** page has two parts:
 
 - **Step Menu** (was "Master Checklist"). Under its header, in small type: "Steps available for use on any
-  checklist. Add and reorganize steps here for inclusion on rocket specific checklists. Steps marked “auto” are
+  checklist. Add and reorganize steps here for inclusion on the checklists below. Steps marked “auto” are
   verified by the app. A heading groups the steps under it." The user adds (custom step, heading, or one of the
-  auto checks, each auto kind once), edits (tap), removes (with a confirm: it leaves every rocket's checklist
-  too) and reorders steps by **holding and dragging** a step (no arrows).
-- **Rockets**, with "Each rocket’s checklist: tick it through, or tap Edit to assign and order its steps." in
-  small type under the header: each rocket's checklist, also reachable from the rocket's own page.
+  auto checks, each auto kind once), edits (tap), removes (with a confirm: "It leaves every checklist
+  too.") and reorders steps by **holding and dragging** a step (no arrows).
+- **Rockets**, with "Each board in a rocket has its own checklist: tick it through, or tap Edit to assign and order its
+  steps." in small type under the header: a row for each checklist with its rocket, its board and how many steps it
+  has. The rocket's own page has the same rows.
 
-A **rocket's checklist** is an ordered list of steps **assigned from the Step Menu**. A step's text is the same
-on every rocket using it: an edit, made in the Step Menu or from a rocket's checklist, shows on all of them.
+A **checklist** is an ordered list of steps **assigned from the Step Menu**. A step's text is the same on every
+checklist using it: an edit, made in the Step Menu or from a checklist, shows on all of them.
 
-### One screen per rocket (user, 2026-12-23)
+### A list per board (user, 2026-12-25)
 
-A rocket's checklist is one screen (iOS `PreflightChecklistView`, Android `PreflightChecklistScreen`), opened
-from the rocket's page, the Preflight Checklist page's Rockets list and the dashboard's advisory line, **with or
+Two boards in one physical rocket each have a checklist: own steps, own order, own ticks, built and edited separately.
+(Before, the rocket had one list, and of two boards in it only one was read.)
+
+- **A list belongs to a board in a particular rocket** (iOS `ChecklistID`, Android `ChecklistId`: rocket id and
+  hardware ID). A board moved to another rocket has its list there; the one it left waits in the first rocket and is
+  back when the board is. Deleting the rocket deletes them all.
+- **A rocket with no board in it has a list of its own**, so that one can be prepared before its board is in it. It goes
+  to every board in the rocket that has no steps yet, and is then gone (`giveListsToBoards`, at app start and whenever
+  a board's record changes). That is also how the lists from before 2026-12-25 reached the boards. A board alone in the
+  rocket takes the ticks along. With two or more, nobody knows which one the app had seen good, so each gets the hand
+  ticks and none of the app's; a list that has flown goes whole.
+- **A second board put in a rocket later starts with no steps.** It says so on the dashboard and on the rocket's page,
+  and *Copy Another Checklist* fills it from the first one's.
+- **On screen a list is named** by its rocket, with its board under it. In a sentence or a menu the board is added only
+  where the rocket has another list: "Atlas · Main FC", and "Atlas (no board)" for a rocket's own list beside a board's
+  (`BoardText.checklistName`; the shared cases are in `tests_cpp/fixtures/app_behavior/board_and_rocket_texts.json`).
+
+**The dashboard shows a line for every board it hears**, connected directly or heard by the base station on screen,
+followed or not. With one line it stands in that board's section, under the state banner ("Preflight 3/12"). With more
+than one they stand together in a card at the top, above the sections, which then leave theirs out: each section is
+several screens tall, and the second board's line would be far below the first. In the card a line is the rocket and the
+board, and "3/12", "Complete" or "No steps yet". The app records what it sees for every line shown, so both lists tick
+while the dashboard is open.
+
+### One screen per checklist (user, 2026-12-23)
+
+A checklist is one screen (iOS `PreflightChecklistView`, Android `PreflightChecklistScreen`), opened
+from the rocket's page, the Preflight Checklist page's Rockets list and the dashboard's line, **with or
 without a board connected**: the prep-table steps are ticked before the rocket is powered. (Before: an editor on
 the rocket's page, and a run screen that only a connected board's dashboard could open.)
 
-Opened from the dashboard it is still **the rocket's, not the link's**: the "Preflight n/m" line hands up its
-rocket's id (iOS `DashboardSheet.preflight` carries it; Android `DashboardChecklist`, held above the active
-device). The checklist stays on that rocket when a base station moves on to another, and stays open when the
+Opened from the dashboard it is still **the board's, not the link's**: the line hands up its
+list (iOS `DashboardSheet.preflight` carries it; Android `DashboardChecklist`, held above the active
+device). It stays that list when a base station follows another board, and stays open when the
 link it was opened on drops, until the person goes back; its rows then read from what the run holds, and hand
 ticks still work. The dashboard's tools (servo test, pyro test, the calibrations) talk to one board and close
 with its link.
 
-- **Running** (how it opens): the rocket's name, progress ("3 of 12 steps done"), when the run started or flew,
+- **Running** (how it opens): the rocket's name and the board's, progress ("3 of 12 steps done"), when the run started or flew,
   then the steps under their headings. A manual step is ticked by tapping it and shows the time it was ticked.
   An auto step can't be tapped. **Reset** and **Edit** are in the top bar.
-- **Edit**: the same list in run order (drag to reorder, remove to take a step off this rocket only, tap a step
+- **Edit**: the same list in run order (drag to reorder, remove to take a step off this checklist only, tap a step
   to change its text); **New Step** (custom step, heading, or an auto check the Step Menu doesn't have yet: made
-  here, it joins the Step Menu and the end of this rocket's list); **Add from Step Menu** (the steps not on this
-  rocket, each with an add button); and **Copy Another Rocket's Checklist** (this rocket gets the other's steps
-  in its order; it asks first when this rocket already has steps). Done returns to running. On Android, Back
+  here, it joins the Step Menu and the end of this list); **Add from Step Menu** (the steps not on this
+  list, each with an add button); and **Copy Another Checklist** (any other list with steps, the rocket's other
+  board's too: this one gets its steps in its order; it asks first when this one already has steps). Done returns to running. On Android, Back
   leaves Edit before it leaves the screen.
 
-The auto steps read **the one connected link that speaks for this rocket**, whichever screen the checklist was
+The auto steps read **the one connected link that hears this list's board**, whichever screen the checklist was
 opened from; with none, the screen shows what the run holds. See "Whose telemetry" below.
 
-**Duplicating a rocket** copies its checklist: steps and order, no ticks.
+**Duplicating a rocket** copies one checklist, steps and order and no ticks, as the copy's own: it has no board yet. It
+is the first with steps of the rocket's own, its boards' (by hardware ID) and those of boards that have left it.
 
 ### A checklist's run (user, 2026-12-23)
 
-A rocket's ticks are its **run**. **Only Reset clears a run, and only the user resets** (the confirm: "Starts a
+A checklist's ticks are its **run**. **Only Reset clears a run, and only the user resets** (the confirm: "Starts a
 new flight: every tick comes off, the ones you made and the ones the app verified. Nothing else resets this
 list."). No timer, liftoff, landing, lost link or app restart takes a tick off.
 
@@ -1021,8 +1050,8 @@ that was in it**. None of these is one, and each reads as "can't judge" (`waitin
   simulated, because the flags did not fit or the base station has not heard them yet: it is neither a pad to
   judge nor a liftoff, so every step read from the frame waits for the next one;
 - a direct link that has gone quiet for 3 s (a file download holds telemetry back);
-- a base station's last frame when it names another rocket than the one being followed, and its frame more
-  than 3 s after the rocket's last LoRa frame. The 3 s rule is the pyro gates' rule, not the dashboard's: where
+- what a base station holds of a board more than 3 s after that board's last LoRa frame (each board it hears is read
+  from its own frames, whichever one it follows). The 3 s rule is the pyro gates' rule, not the dashboard's: where
   pad frames are spaced out to keep within an airtime limit (India, China, Israel: 32 to 81 s apart), the
   dashboard shows the rocket as live between frames and the checklist judges only for the few seconds after
   each one.
@@ -1064,8 +1093,18 @@ collects the two apart. `preflightFrame` therefore never counts the frame a sess
 word, which do ride LoRa. A channel nobody has tested is "Ch 2 not tested" (`waiting`), not open; only a
 measured open takes a tick off, and it is read from set bits alone, so a cut frame cannot invent one.
 
-**A step the link can't check** (`cannotCheck`: "Board settings confirmed" and "Pyro channels armed" over a
-base station, whose LoRa link carries neither) reads "Can't be checked over a base station". It counts as done
+**It is ticked only on the flight battery** (user, 2026-12-25). With USB power alone the hardware shows continuity on
+every channel, wired or not. Below 7.0 V, or with no battery reading, a good reading is "Needs the flight battery (7.0 V
+or more)" (`waiting`). It goes by the voltage and not by the health word's battery state, which reads the same with no
+battery at all. A tick made on the battery stays when the board goes back on USB, and an open channel takes it off on
+either supply.
+
+**There is no "Pyro channels armed" step** (user, 2026-12-25). Current boards raise the arm only during a fire pulse, so
+it could never be met. It leaves the Step Menu and every list when the app starts (`pyroArmed` in
+`PreflightItemKind.retired`, Android `RETIRED`).
+
+**A step the link can't check** (`cannotCheck`: "Board settings confirmed" over a
+base station, whose LoRa link does not carry them) reads "Can't be checked over a base station". It counts as done
 when the run holds nothing for it, never takes a tick off, and never hides a lapse.
 
 **A step that does not apply or can't be checked** (no pyro channels enabled, no camera on this board, a base station
@@ -1092,17 +1131,15 @@ seen. Was good 10:42 AM."
 #### Board settings confirmed
 
 The rocket has one set of settings, and it can be changed with nothing connected, so this step also goes by what the
-app still has to send. Decided in this order; the state is the sync state (*States*) of the board whose link the
-checklist reads:
+app still has to send. Decided in this order; the state is the sync state (*States*) of the checklist's board:
 
 1. Over a direct link, the flight computer has another flight stabilization setting than the rocket: not met, with
    that line.
 2. Over a direct link, the state says the board lacks something (`waiting` with groups, `sending`, `confirming`,
    `failed`): not met, with the state's text.
-3. **A board in this rocket is still owed something that applies to it: not met,** "Waiting to send: Pyro.", or with
-   several boards in the rocket "<board>: waiting to send Pyro." for each such board. This holds for the connected
-   board too (its state may still be `reading`, and of two boards connected directly only one is synced), through a
-   base station and with no link at all.
+3. **The board is still owed something that applies to it: not met,** "Waiting to send: Pyro." This holds while it is
+   connected too (its state may still be `reading`, and of two boards connected directly only one is synced), through a
+   base station and with no link at all. What the rocket's other board is owed is on that one's list.
 4. No link: it can't be judged. A base station: it can't be checked.
 5. Over a direct link: met in `synced`. In any other state it can't be judged, and the row has the state's text, or
    "Board settings not read yet".
@@ -1113,44 +1150,44 @@ the rocket it left, so the next one's row reads "Reading this board's settings..
 
 "Not met" takes a tick off, as everywhere. Without rule 3 the row went on saying "Verified 10:42 AM" after an edit on
 the rocket's page that no board had got. Taking this tick off is the one thing a look with no link writes down; the
-tick comes back like any other, with a live frame in hand, once the board has the settings. A board that is in the
-rocket but not flown (a spare) keeps the step open until it is connected or taken out of the rocket in My Devices. The
-note under a checklist's steps says it: "“Board settings confirmed” also comes off when a board still has to be sent a
-setting."
+tick comes back like any other, with a live frame in hand, once the board has the settings. The
+note under a checklist's steps says it: "“Board settings confirmed” also comes off when the board still has to be sent a
+setting." A board that has left the rocket is owed nothing of it, and neither is a rocket's own list.
 
 #### Whose telemetry (2026-12-23)
 
-The run is per rocket, so every screen first asks which rocket a link speaks for (iOS
-`RocketProfileStore.flownRocket(by:in:)`, Android `flownRocket`). It is **never "the active rocket"**, which is
+The run is per board, so every screen first asks which board in which rocket is heard (iOS
+`RocketProfileStore.flownRocket(by:in:)`, Android `flownRocket`, for a link and, through a base station, a Board ID on
+it: `BoardLink`). It is **never "the active rocket"**, which is
 only the one of the board whose settings are synced, or were last.
 
 | The link | Speaks for |
 |---|---|
-| A board connected directly | its current rocket |
-| A base station | the current rocket of the board it is following, once that board has been heard on this connection. The board is found in My Devices by the hardware ID the base station relays for it (`"rui"`, *The board the base station names*); without one, by network and Board ID (and the relayed name when two boards share an ID) |
-| Identity not read yet, a board in no rocket, a base station following nothing or a board My Devices can't name | none |
+| A board connected directly | itself, in its current rocket |
+| A base station, for each Board ID it hears | that board in its current rocket, once it has been heard on this connection, followed or not. The board is found in My Devices by the hardware ID the base station relays for it (`"rui"`, *The board the base station names*); without one, by network and Board ID (and the relayed name when two boards share an ID) |
+| Identity not read yet, a board in no rocket, a base station that has heard nothing on the Board ID or a board My Devices can't name | none |
 | A base station that names a board My Devices does not have (the relayed hardware ID is none of its boards': another flyer's board on the same network and Board ID, or one this phone has never connected to) | none, whatever board My Devices has on that Board ID |
-| A base station following a Board ID that two boards in My Devices have, when nothing picks one: it relays hardware IDs and has none for the Board ID right now; or it relays none and the relayed name picks neither (neither has it, or both do: two boards set up with Skip are both "TinkerRocket" on network 0, Board ID 1; or none has been relayed yet on this connection) | none |
-| A base station following a Board ID that two boards in range seem to share (the frame's `"dup"` flag, or the relayed name alternating) | none: it folds both into one, so a frame may be the other board's or a blend. The pyro commands refuse on the same flag |
+| A base station hearing a Board ID that two boards in My Devices have, when nothing picks one: it relays hardware IDs and has none for the Board ID right now; or it relays none and the relayed name picks neither (neither has it, or both do: two boards set up with Skip are both "TinkerRocket" on network 0, Board ID 1; or none has been relayed yet on this connection) | none |
+| A base station hearing a Board ID that two boards in range seem to share (the frame's `"dup"` flag, or the relayed name alternating) | none: it folds both into one, so a frame may be the other board's or a blend. The pyro commands refuse on the same flag |
 | The Virtual Rocket (Android: the demo fleet) | none: its scripted flights carry no "simulated" flag and its numbers can match a real board's |
 
 The board's record is the only authority: a rocket the board was in before does not count.
 
-In the three rows before the Virtual Rocket's a base station is connected and following the board, yet no link reads it,
-so the rows of the checklist say "Not connected". The screens say why. All go by the boards My Devices has on the followed
+In the three rows before the Virtual Rocket's a base station is connected and hears the board, yet no link reads it,
+so the rows of the checklist say "Not connected". The screens say why. All go by the boards My Devices has on that
 ID, never by the relayed name or hardware ID alone (iOS `BLEFleet.checklistPause` and `checklistCannotTell`, Android
 `checklistPause` and `checklistCannotTell`):
 
-- **A Board ID that looks shared.** The rocket of every board on the ID reads in its checklist's header, in orange,
+- **A Board ID that looks shared.** The checklist of every board on the ID reads in its header, in orange,
   "Auto steps are paused over the base station: two boards may be using board ID 1. Connect to this rocket’s board
   directly, or give one a different ID in My Devices." Nothing is read or recorded meanwhile; hand ticks work.
-  - With **one** of this phone's boards on the ID, the link still names its rocket (iOS
+  - With **one** of this phone's boards on the ID, the link still names it and its rocket (iOS
     `rocketNamed(by:in:)`, Android `rocketNamed`), so the dashboard keeps the "Preflight n/m" line, on what the
     run holds, and the checklist opens from it. It goes by the Board ID alone there: the relayed hardware ID
     alternates with the two boards' beacons, and the line would come and go.
   - With **two or more** on it (the usual way a person's own ID gets flagged: both switched on), the link
     names none: the relayed name alternates between them about once a second, and a line that went by it
-    flipped between two rockets' checklists. The dashboard's slot then reads "Two boards may be using board
+    flipped between two boards' checklists. The dashboard's slot then reads "Two boards may be using board
     ID 1, so the base station can’t tell which of your boards this is. Open the checklist from the rocket’s
     page, or give one a different ID in My Devices." It speaks of the missing line, not of auto steps: those
     lists may have none, or be flown already. The "Current Rocket" line of that board goes for the same reason
@@ -1162,15 +1199,15 @@ ID, never by the relayed name or hardware ID alone (iOS `BLEFleet.checklistPause
   the name out) it reads "The base station hasn’t said yet which of your boards with board ID 1 this is, so no
   checklist is read. Connect to the board directly to read it now." A base station that relays hardware IDs gets
   that second sentence while it has none for the Board ID (`"rui":""`), whatever name it relays. Each of those
-  rockets' checklists shows the same sentence in its header when opened another way.
+  boards' checklists shows the same sentence in its header when opened another way.
 - **A board that is not in My Devices** (the relayed hardware ID is none of this phone's boards'). The slot, and
-  the header of the checklist of every rocket with a board on that Board ID, read "The base station is hearing a board
+  the header of the checklist of every board on that Board ID, read "The base station is hearing a board
   with board ID 1 that is not in My Devices, so no checklist is read. Connect to your board directly, or give it a
   different ID in My Devices." One board on the Board ID is enough for it. With none of this phone's boards on it nothing
   is said: nobody's checklist is missing a line.
 
-The dashboard's slot shows a sentence only where a checklist line is missing: one of the boards is in a rocket
-that has a checklist. A base station that is not connected explains nothing.
+The dashboard's slot shows a sentence only where a checklist line is missing: one of the boards has a checklist in the
+rocket it is in. A base station that is not connected explains nothing.
 
 A frozen run's header shows no such line, and neither does a list with no auto step: nothing in them is
 paused. A change made in My Devices reaches a board the next time it connects by Bluetooth, and the checklist
@@ -1223,24 +1260,23 @@ already cut Tier 1, and now cuts it one or two fields earlier (`"vu"` on the pad
 without a fix just fitted there (about 175 of 182 bytes) and no longer does: it loses the battery voltage (`"vol"`) and
 says `"tr":1`, which the apps report as a cut frame. MTU 185 is what an older iPhone gets.
 
-**One link per rocket.** Of the connected links that speak for a rocket, the checklist reads and records through
-one (iOS `BLEFleet.link(flying:in:)`, Android `rememberLinkFlying`): a board of the rocket before a base
-station following one, and of several boards the one whose settings are synced, if it is one of them, else the first
-connected. So the rocket's page, the Preflight Checklist page and every dashboard section show the same reading, and
-two sections cannot write a run against each other.
+**One link per board.** Of the connected links that hear a board, its checklist reads and records through
+one (iOS `BLEFleet.link(to:in:)`, Android `rememberLinkTo`): its own direct link before a base station, and of several
+base stations the one that heard it last. So the rocket's page, the Preflight Checklist page and every dashboard section
+show the same reading, and two sections cannot write a run against each other. Nothing another board says is read for
+it, the rocket's other board's least of all.
 
-The dashboard's advisory line shows the checklist of the rocket **its own link** names, and nothing when that
-is none (apart from the sentence above). The checklist it opens is fixed on that rocket: a base station moving
-on to another board does not change the list on screen.
+A line on the dashboard is the checklist of the board **its own section** names (iOS `BLEFleet.checklistLine`, Android
+`checklistLine`). There is none when no board in a rocket is named (apart from the sentence above), nor when no board
+of that rocket has any step.
 
 Of two boards connected directly, only one is synced (*When a board connects*). Opening a checklist from the dashboard
-makes its rocket's board the one, as opening its settings or a tool does, so that "Board settings confirmed" can be
-read. With two boards of one rocket it is the board whose section it was opened from. Opened from the rocket's page or
-from the Preflight Checklist page it changes nothing, and the row of a board that is not the synced one says so
-(`otherBoard`).
+makes its board the one, as opening its settings or a tool does, so that "Board settings confirmed" can be
+read. Opened from the rocket's page or from the Preflight Checklist page it changes nothing, and the row of a board that
+is not the synced one says so (`otherBoard`).
 
 **What the board has** (a camera port) is the board's own word on its link. Through a base station it is the
-followed board's family as it last reported over Bluetooth (My Devices: `fcBoard`, `ocBoard`, firmware
+heard board's family as it last reported over Bluetooth (My Devices: `fcBoard`, `ocBoard`, firmware
 suffix), never the base station's own. So a Beetle's "Camera recording" step reads "No camera on this board" on
 both links.
 
@@ -1294,25 +1330,28 @@ link never carries it). `PreflightChecklist.autoState` joins it with the run's r
 `held`, `lapsed`, `pending` or `notApplicable`; `good`, `held` and `notApplicable` count as done.
 `PreflightChecklist.observe` returns what one look at the live rocket adds to the record (newly good, newly bad, does
 not apply, applies after all, liftoff) and `PreflightStore.record` writes it. It is empty on nearly every frame, so
-the file is written only when something changed. The checklist screen and the dashboard's advisory line both record,
+the file is written only when something changed. The checklist screen and the dashboard's lines both record,
 so the record keeps up while either is on screen.
 
-Taking a step off a rocket's list, or out of the Step Menu, drops its tick and its `verified`, `lapsed` or
+Taking a step off a list, or out of the Step Menu, drops its tick and its `verified`, `lapsed` or
 `notApplicable` entry.
 
 ### Headings (user, 2026-12-23)
 
-A **heading** (`PreflightItemKind.heading`, JSON `"heading"`) is made in the Step Menu, or with a rocket's New
-Step, and dragged into place like a step. On a rocket's checklist it titles the steps under it, up to the next
-heading, with their count ("Prep table 2/5"). It can't be ticked and doesn't count toward progress; a rocket
-with only headings has no checklist as far as the dashboard's line goes. Steps above the first heading come
+A **heading** (`PreflightItemKind.heading`, JSON `"heading"`) is made in the Step Menu, or with a checklist's New
+Step, and dragged into place like a step. On a checklist it titles the steps under it, up to the next
+heading, with their count ("Prep table 2/5"). It can't be ticked and doesn't count toward progress; a list
+with only headings is none as far as the dashboard's line goes. Steps above the first heading come
 first, under none. An app from before headings reads one as a manual step.
 
 ### Model
 
-`PreflightRocketConfig.assignedIds` (ordered UUIDs of Step Menu steps; JSON key `assignedIds`) is the rocket's
-checklist. Ids no longer in the menu are skipped. **A rocket with no `assignedIds` (no config, or checked state
-only) has no steps**: a new rocket starts empty. `PreflightMaster.stepMenuMigrated` (JSON key, bool, default
+A `PreflightRocketConfig` is one checklist: `profileId` is its rocket's id and `unitID` its board's hardware ID, absent
+for a rocket's own list. A board's is in the file `<rocket id>_<hardware ID>.json`, a rocket's own in `<rocket id>.json`
+as before, so files from before 2026-12-25 load as the rockets' own lists.
+
+`assignedIds` (ordered UUIDs of Step Menu steps) is the checklist. Ids no longer in the menu are skipped. **A list with
+no `assignedIds` (no config, or checked state only) has no steps**: a new rocket's starts empty. `PreflightMaster.stepMenuMigrated` (JSON key, bool, default
 false) records that the one-time migration below ran; before it has, an untouched rocket still reads as the
 whole menu and an old-shape config the old way.
 
@@ -1320,7 +1359,7 @@ A step keeps the words it was added with. An auto step whose title or detail is 
 said of it is read in today's words (the steps about the board used to say "rocket"; iOS `PreflightItem.init(from:)`,
 Android `PreflightCodec`). What a person typed stays, and so do ids and ticks.
 
-Removing a step from the Step Menu removes it from every rocket's `assignedIds` and run.
+Removing a step from the Step Menu removes it from every list's `assignedIds` and run.
 
 `hasRunState` (Reset is offered) is true when any of these holds an entry. The run is five fields of
 `PreflightRocketConfig`: `checked` (step id → when ticked by hand), `verified` (auto step id → when first seen good),
@@ -1345,7 +1384,19 @@ A config is *pending* when `assignedIds` is absent and any old field (`disabledM
 
 A second run does nothing.
 
+The hand-over to the boards (`giveListsToBoards`) runs right after it, and does nothing before `stepMenuMigrated`. An app
+from before 2026-12-25 put back on the phone reads a board's file as the rocket's: of two boards' it shows one, and what
+it changes goes into the rocket's own file, which the newer app then hands to the boards only where they have no
+steps.
+
 ### Tests (both platforms)
+
+A list per board: two boards of one rocket have own steps, order and ticks; a list waits in the rocket its board left;
+a rocket's own list goes to the boards with no steps, with its ticks to a board alone, with the hand ticks to two, whole
+when flown, and stays while no board takes it; deleting a rocket takes all of them; the card on the dashboard has the
+lines of all the boards heard and one line alone stays in its section; a rocket's page and the checklist page have a row
+each (iOS `PreflightStoreTests`, `BoardScreensTests`; Android `PreflightStoreTest`, `RocketsAndDevicesTest`,
+`PreflightLinkScreenTest`, `PreflightChecklistScreenTest`, `RocketScreensTest`).
 
 A new rocket has no steps; assign appends; reorder (drag: move from offsets to offset); remove from a rocket;
 delete from the menu cascades; migration keeps a customized rocket's order and ticks, gives untouched rockets
@@ -1356,7 +1407,7 @@ The run: a step seen good is recorded once and kept across launches of the app u
 nothing off; the rocket reporting it bad on the pad moves it to lapsed; from liftoff nothing changes; a reset
 while the rocket still says LANDED is not frozen; an empty observation writes nothing; taking a step off a
 rocket drops what the app saw of it. Headings: not counted, not auto, split the list into sections, don't use
-up an auto check. A step made on a rocket joins the menu and that rocket only. Copying a checklist takes steps
+up an auto check. A step made on a list joins the menu and that list only. Copying a checklist takes steps
 and order, not ticks. A file from before the run record reads as nothing recorded. An older app's own words for a step
 are read in today's, typed ones as they are.
 
@@ -1365,7 +1416,8 @@ takes nothing off and is no liftoff; the two settings steps are ticked only with
 hand, come off without one, and go back on only with one (a step off at liftoff is not put back by the reconnect
 beside the landed rocket); a cut-short frame is judged key by key (an older base station's frames tick, lapse and show
 liftoff; a flag whose key did not fit does neither); a flight state that cannot say "simulated" judges nothing; pyro
-steps over a base station (armed can't be checked, continuity from the health word, untested is not open); a step that
+continuity over a base station (from the health word, untested is not open) and on USB power (waits for the battery,
+and a tick made on it stays); a step that
 does not apply is kept, and dropped when it applies after all or a link that can check it waits; a lapse stands over a
 link that can't check. Whose telemetry (iOS `PreflightLinkTests`, Android `RocketFlownByTest` and
 `PreflightLinkScreenTest`): a board speaks for the rocket it is in and never for the active one; no identity, no
@@ -1375,21 +1427,22 @@ with one name are told apart, a board renumbered elsewhere is found, a board My 
 and the screens say so, `""` reads one board on the ID and neither of two, a frame without it falls back to the name, and
 a shared ID reads none whatever is relayed; also iOS `MultiRocketRegistryTests`, `TelemetryDataTests`, Android
 `BoardCalibrationTest`, `RocketsAndDevicesTest`, `FleetDashboardTest`, `TelemetryDataTest`, `DeviceSessionTest`; host
-`test_bs_board_id`, `test_rocket_computer_types` `LoraBeaconUid.*`, `test_telemetry_json_packer`); a shared ID names its rocket only when one board
+`test_bs_board_id`, `test_rocket_computer_types` `LoraBeaconUid.*`, `test_telemetry_json_packer`); a shared ID names its board only when one
 is on it, and when two are both checklists and the dashboard's slot hold their sentence whatever name is relayed; the
-dashboard's slot is empty where no checklist is missing; a base station speaks for the rocket of the board it follows
-once heard, and its frame is read only when it names that board and is fresh; the rocket's own board is read before a
-base station; a quiet direct link's last frame is not live; the sync state is that of the board whose link is read,
-and of two boards of one rocket the synced one is read; a followed Beetle has no camera; the dashboard's checklist
-stays on the rocket it opened on, has the board it was opened from synced, and stays open when its link drops or the
+dashboard's slot is empty where no checklist is missing; a base station speaks for each board it hears,
+followed or not, each is read from its own frames and only a fresh one; a board's own link is read before a
+base station; a quiet direct link's last frame is not live; the sync state is that of the list's board,
+and of two boards of one rocket each is read for its own list, whichever is synced; a Beetle heard has no camera; the
+dashboard's checklist stays the one it opened, has its board synced, and stays open when its link drops or the
 dashboard moves to another board, where a tool closes (iOS `DashboardSheetLiveDeviceTests`, Android
 `PreflightLinkScreenTest` and `TinkerRocketAppTest`).
 
 Board settings confirmed: every sync state, and the order of the five rules; a board that is owed something, with no
-link, through a base station, beside another board of the rocket and while another board is the synced one; the tick
+link, through a base station and while another board is the synced one, and nothing of what the rocket's other board is
+owed; the tick
 comes off with no link, nothing else is written then, a flown list keeps it, and it comes back once the board has the
 settings. A rocket whose pyro settings are not known: the pyro steps wait and drop no record, and say what to do once
-the board has said that it has none. A duplicated rocket has the checklist and no ticks. The "Current Rocket" line of
+the board has said that it has none. A duplicated rocket has a checklist and no ticks. The "Current Rocket" line of
 a board heard through a base station goes while its Board ID looks shared and two boards of this phone are on it.
 
 ## Drift Prediction (user, 2026-11-27)

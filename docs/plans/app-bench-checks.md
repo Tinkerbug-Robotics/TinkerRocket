@@ -51,6 +51,17 @@ Setup: one base station and two flight computers with this firmware, and a Pixel
 - [ ] **A board renumbered from the other phone.** From the second phone, give one board Board ID 4 over Bluetooth. On the first phone, through the base station and without connecting to that board, follow Board ID 4: the "Current Rocket" line and the checklist are still that board's rocket's.
 - [ ] **A slot-locked board still beacons.** Fixed channel at SF8 with Transmit Slots on: after a restart of the base station the `is board` line appears again within a few seconds (the beacon is 6 bytes longer and must still end inside the board's slot).
 
+## A checklist for each board in a rocket (2026-12-25)
+
+Each board has its own list, and the dashboard shows a line for every board it hears (`rockets-and-devices.md`, "A list per board"). The rules and the screens have tests in both apps. Nothing has been checked on a board or a phone.
+
+Setup: one base station and two flight computers on its network with different Board IDs, both in one rocket in My Devices, with at least "Logging active" and one hand step on each list. Use an iPhone and a Pixel that had the app from before this change, with a checklist on that rocket. Do the steps on each phone, the other app force-quit.
+
+- [ ] **Today's list is handed over.** Open the new app with nothing connected. The rocket's page has a row for each board, both with the steps the rocket's list had, and the hand ticks are on both.
+- [ ] **Both lines through the base station.** Connect the phone to the base station alone, both boards on. The card at the top of the dashboard has a line for each board. Start logging on one: only that board's line goes up, also while the base station follows the other one.
+- [ ] **One board off.** Switch one board off. Within a few seconds its open list says that it is waiting for telemetry or not connected, its ticks stay, and the other list goes on ticking.
+- [ ] **Continuity waits for the battery.** A direct link to a board on USB alone, one pyro channel enabled, nothing wired to it: "Pyro continuity good" reads "Needs the flight battery (7.0 V or more)" and has no tick. On the flight battery with a dummy load on the channel it ticks. Back on USB the tick stays.
+
 ## Pyro test-fire video on Android (#1673)
 
 #1673 closed on 2026-12-23 with its camera work merged (#1968), its logging rule shipped earlier (#1674), and this run still owed. The clip's rules have unit tests in `PyroTestFireTest`. The screen was shown on a Pixel 8 in demo mode: camera access refused, a full run at 240 fps, SAFE in the countdown, and closing the screen while it recorded. No clip has been recorded of a real board firing a channel.
