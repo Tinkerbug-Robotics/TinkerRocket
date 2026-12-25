@@ -12,11 +12,17 @@ import MapKit
 
 /// Annotation subclass so the renderer can tell rocket vs predicted-landing
 /// pins apart by type, without smuggling a flag through the subtitle.
-private final class PredictedLandingAnnotation: MKPointAnnotation {}
+private final class PredictedLandingAnnotation: MKPointAnnotation {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+}
 
 /// A saved landing's pin (`LandingLog`): purple, so it never reads as the
 /// live rocket (red/orange) or the live prediction (green).
 fileprivate final class SavedLandingAnnotation: MKPointAnnotation {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+
     var predicted = false
 }
 
@@ -27,6 +33,9 @@ private let savedLandingCircleTitle = "saved-landing"
 /// One rocket's pin. `focused` (the base station's followed rocket, or the
 /// direct link) draws red and on top; the others draw orange.
 fileprivate final class RocketPinAnnotation: MKPointAnnotation {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+
     var focused = false
 }
 
