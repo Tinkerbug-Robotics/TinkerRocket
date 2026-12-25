@@ -4,8 +4,8 @@
 // copy it serves, the FC's own from its config report ("antsrc" "fc") or the
 // OC's cache of what the phone last sent ("oc").
 //
-// The apps take a readback into the rocket's profile only when it is the
-// FC's, and a later Send all pushes the profile back to the rocket. So "fc"
+// The apps take a readback into the rocket's settings only when it is the
+// FC's, and send those to every board of that rocket. So "fc"
 // must never carry a value the FC is about to be told to replace: the apps
 // would write it over the owner's setting and send it back. Two moments do
 // exactly that, and the cache is served through both:

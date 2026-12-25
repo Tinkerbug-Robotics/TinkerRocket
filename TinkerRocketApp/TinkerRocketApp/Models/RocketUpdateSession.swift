@@ -126,7 +126,7 @@ final class RocketUpdateSession: ObservableObject {
     var timeScale: Double = 1.0
 
     /// Called with the hardware id once a run has finished and the settings
-    /// hold is lifted, so the profile syncer can send what it held back.
+    /// hold is lifted, so the settings syncer can send what it held back.
     var onFinished: ((String) -> Void)?
 
     private let linkLookup: () -> (any RocketUpdateLink)?
@@ -165,7 +165,7 @@ final class RocketUpdateSession: ObservableObject {
     /// Continue the run this phone recorded for the connected rocket.
     func finish() {
         guard let unit = link?.unitID, let rec = store.record(for: unit) else {
-            phase = .failed("There is no unfinished update for this rocket on this phone.")
+            phase = .failed("There is no unfinished update for this board on this phone.")
             return
         }
         guard let images = store.images(for: unit) else {
@@ -182,7 +182,7 @@ final class RocketUpdateSession: ObservableObject {
         if ota.state != .idle && !otaTerminal { ota.cancel() }
         if let unit = runUnit { store.setRunning(unit, false) }
         runUnit = nil
-        phase = .failed("Cancelled. The rocket may now run a mix of old and new firmware: "
+        phase = .failed("Cancelled. The board may now run a mix of old and new firmware: "
             + "finish the update before flying.")
     }
 
@@ -206,12 +206,12 @@ final class RocketUpdateSession: ObservableObject {
     private func run(oc: Data, fc: Data, target: RocketUpdateTarget,
                      mode: RocketUpdatePlan.Mode) async {
         guard let first = link, first.isConnected else {
-            phase = .failed("The rocket is not connected.")
+            phase = .failed("The board is not connected.")
             return
         }
         let unit = first.unitID
         guard !unit.isEmpty else {
-            phase = .failed("The rocket has not reported its hardware ID yet. Try again in a moment.")
+            phase = .failed("The board has not reported its hardware ID yet. Try again in a moment.")
             return
         }
         let railWasOn = first.hasReceivedTelemetry && first.pwrPinOn
@@ -300,7 +300,7 @@ final class RocketUpdateSession: ObservableObject {
 
     private func wentBack(_ computer: RocketComputer, to version: String) -> RunError {
         RunError(message: "The \(computer.name) went back to \(version): it did not "
-            + "keep the new image. The rocket now runs a mix of firmware; finish the update "
+            + "keep the new image. The board now runs a mix of firmware; finish the update "
             + "or flash the previous pair before flying.")
     }
 
@@ -346,7 +346,7 @@ final class RocketUpdateSession: ObservableObject {
                     + "confirm it within \(Int(limit)) s, so it goes back to its previous firmware "
                     + "when it restarts. Turn the rocket off and on, then tap Finish update to send "
                     + "it again. If this happens again, the new firmware does not work on this "
-                    + "rocket: flash the previous pair.")
+                    + "board: flash the previous pair.")
             }
             try await sleep(Self.pollSeconds)
         }
@@ -403,7 +403,7 @@ final class RocketUpdateSession: ObservableObject {
     /// Both computers on the versions sent.
     private func check(_ target: RocketUpdateTarget) throws {
         guard let l = link, l.isConnected else {
-            throw RunError(message: "The rocket disconnected before both versions could be read.")
+            throw RunError(message: "The board disconnected before both versions could be read.")
         }
         guard l.firmwareVersion == target.ocVersion, l.fcFirmwareVersion == target.fcVersion else {
             throw RunError(message: "After the update the out computer reports "

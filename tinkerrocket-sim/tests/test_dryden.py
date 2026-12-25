@@ -353,7 +353,7 @@ def test_airspeed_enters_only_as_distance_travelled():
 def _short_flight(**overrides):
     cfg = dict(pad_time=0.0, duration=6.0, physics_dt=1e-3,
                launch_angle_deg=85.0, control_enabled=False,
-               guidance_enabled=False, enable_mag_updates=False,
+               flight_stabilization_enabled=False, enable_mag_updates=False,
                pad_heading_deg=0.0, sensor_seed=0)
     cfg.update(overrides)
     return run_closed_loop(build_rollypolly_iii(), SimConfig(**cfg))

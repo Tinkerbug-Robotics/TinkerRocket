@@ -13,9 +13,8 @@ import Foundation
 /// then cancelled every connection in a loop, but the FIRST callback consumed
 /// it — so with a base station and a rocket both up (an explicitly supported
 /// pairing), the second device fell through to the reconnect ladder and came
-/// back about a second later. On the resulting `didConnect` the syncer
-/// re-attached and re-pushed the whole active profile, `sendPyroConfig`
-/// included, to a rocket the user had just disconnected from.
+/// back about a second later, to a board the user had just disconnected from:
+/// the syncer would attach to it and send what it is owed, pyro included.
 ///
 /// A value type on purpose: it has no deinit, so it cannot join the
 /// main-actor isolated-deinit trap that classes in this target keep hitting.

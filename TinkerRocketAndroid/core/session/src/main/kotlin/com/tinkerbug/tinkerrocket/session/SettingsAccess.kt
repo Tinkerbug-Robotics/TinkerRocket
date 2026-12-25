@@ -42,7 +42,7 @@ public enum class SettingsAccess {
 
     /**
      * Settings the flight computer stores and answers: calibrations, IMU
-     * mounting and rate, camera, servo control, PID, roll and guidance, fin
+     * mounting and rate, camera, servo control, PID, roll and flight stabilization, fin
      * layout, pyro channels and pyro tests.
      */
     public val allowsFlightComputerSettings: Boolean get() = this == FULL
@@ -70,7 +70,7 @@ public fun settingsAccess(
     bootStepReported: Boolean,
     firmwareUpdateHeld: Boolean = false,
 ): SettingsAccess {
-    // Offline, profile edits are saved and pushed on a later connect.  A base
+    // Offline, edits are saved and sent on a later connect.  A base
     // station has its own read-only layout, and its relayed telemetry never
     // carries pwrPinOn (the LoRa packet has no room), so a gate scoped to it
     // would lock its Settings for good.

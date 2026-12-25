@@ -10,6 +10,7 @@ import Combine
 /// and went off at the end of the file, long after the countdown.
 ///
 /// Android twin: PyroTestFireTest, the pathBlock tests; the same rules and texts.
+@MainActor
 final class PyroPathBlockTests: XCTestCase {
 
     private var now = Date()
@@ -31,6 +32,12 @@ final class PyroPathBlockTests: XCTestCase {
     }
 
     private func pass(_ seconds: TimeInterval) { now += seconds }
+
+    /// A piece of a file: its offset, length and flags, and what is in it.
+    private func piece(_ piece: Data, of d: BLEDevice) {
+        d.handleFileChunkForTesting(piece)
+        settleMainQueue()
+    }
 
     func testAFreshLinkIsReady() {
         let (d, sent) = rocket()
@@ -55,7 +62,40 @@ final class PyroPathBlockTests: XCTestCase {
         XCTAssertFalse(d.contTestPending(channel: 3), "no TESTING for a test that did not go out")
     }
 
-    /// A download the app gave up on goes on: only the silence tells.
+    /// A download the app gave up on goes on just the same, and the last frame
+    /// can still be a fresh one. Two frames in a row say that it is over: one
+    /// gets out between two files.
+    func testNothingGoesOutWhileTheBoardSendsAFileTheAppGaveUp() {
+        let (d, sent) = rocket()
+        d.beginDownloadForTesting(filename: "flight.bin") { _ in }
+        // Its first piece is lost.
+        piece(Data([100, 0, 0, 0, 1, 0, 0, 0xAA]), of: d)
+        XCTAssertFalse(d.isDownloading)
+        XCTAssertTrue(d.sendsFile)
+        XCTAssertEqual(d.pyroPathBlock, .sendingFile)
+        XCTAssertFalse(d.pyroCommandPathReady)
+        d.sendPyroContTest(channel: 3)
+        d.sendPyroFire(channel: 2)
+        XCTAssertTrue(sent().isEmpty, "it would go off at the end of the file")
+        XCTAssertFalse(d.contTestPending(channel: 3))
+        XCTAssertEqual(PyroTestView.pathNotReadyText(d),
+                       "The board is sending a file — no fire command sent")
+
+        frame(d)
+        XCTAssertEqual(d.pyroPathBlock, .sendingFile)
+        frame(d)
+        XCTAssertTrue(d.pyroCommandPathReady)
+        d.sendPyroFire(channel: 2)
+        XCTAssertEqual(sent().map { $0.0 }, [36])
+
+        // A file that comes without having been asked for, to its last piece.
+        piece(Data([0, 0, 0, 0, 1, 0, 0, 0xAA]), of: d)
+        XCTAssertEqual(d.pyroPathBlock, .sendingFile)
+        piece(Data([1, 0, 0, 0, 0, 0, 1]), of: d)
+        XCTAssertNil(d.pyroPathBlock)
+    }
+
+    /// Whatever else the board is busy with, only the silence tells.
     func testNothingGoesOutOnASilentLink() {
         let (d, sent) = rocket()
         pass(Double(BLEDevice.telemetryStaleThresholdMs) / 1000)
@@ -109,11 +149,11 @@ final class PyroPathBlockTests: XCTestCase {
         let (d, _) = rocket()
         d.beginDownloadForTesting(filename: "flight.bin") { _ in }
         XCTAssertEqual(PyroTestView.pathNotReadyText(d),
-                       "Rocket is sending a file — no fire command sent")
-        d.isDownloading = false
+                       "The board is sending a file — no fire command sent")
+        piece(Data([0, 0, 0, 0, 0, 0, 1]), of: d)   // its end
         pass(3.1)
         XCTAssertEqual(PyroTestView.pathNotReadyText(d),
-                       "No telemetry from the rocket — no fire command sent")
+                       "No telemetry from the board — no fire command sent")
         // "Link lost" is for a link that is down.
         d.isConnected = false
         XCTAssertNil(d.pyroPathBlock)
@@ -127,8 +167,8 @@ final class PyroPathBlockTests: XCTestCase {
     }
 
     func testTheTextAtADisabledButton() {
-        XCTAssertEqual(PyroPathBlock.sendingFile.text, "Rocket is sending a file")
-        XCTAssertEqual(PyroPathBlock.noTelemetry.text, "No telemetry from the rocket")
+        XCTAssertEqual(PyroPathBlock.sendingFile.text, "The board is sending a file")
+        XCTAssertEqual(PyroPathBlock.noTelemetry.text, "No telemetry from the board")
     }
 
     /// Nothing is published while a link is silent, so FIRE stayed red until

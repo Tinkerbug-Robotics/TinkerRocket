@@ -208,7 +208,7 @@ target_link_libraries(test_start_command_age_policy GTest::gtest_main)
 gtest_discover_tests(test_start_command_age_policy)
 
 # ---------- test_roll_tuning_bounds ----------
-# #1727: the bounds the FC takes the roll and guidance tuning values within,
+# #1727: the bounds the FC takes the roll and flight stabilization tuning values within,
 # from the config frames and the boot's NVS load alike
 # (flight_computer/main/roll_tuning_bounds.h, pure).
 add_executable(test_roll_tuning_bounds test_roll_tuning_bounds.cpp)
@@ -217,6 +217,23 @@ target_include_directories(test_roll_tuning_bounds PRIVATE
 )
 target_link_libraries(test_roll_tuning_bounds GTest::gtest_main)
 gtest_discover_tests(test_roll_tuning_bounds)
+
+# ---------- test_settings_limits ----------
+# The apps' copy of what the flight computer refuses
+# (fixtures/app_behavior/settings_limits.json), asked of the firmware's own
+# checks. config.h needs a board; the limits are the same for every one.
+add_executable(test_settings_limits test_settings_limits.cpp)
+target_include_directories(test_settings_limits PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/flight_computer/main
+)
+target_compile_definitions(test_settings_limits PRIVATE
+    TR_BOARD_V5=1
+    TR_SETTINGS_LIMITS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/app_behavior/settings_limits.json"
+)
+target_link_libraries(test_settings_limits GTest::gtest_main)
+gtest_discover_tests(test_settings_limits)
 
 # ---------- test_rocket_computer_types ----------
 add_executable(test_rocket_computer_types test_rocket_computer_types.cpp)
@@ -517,23 +534,23 @@ target_include_directories(test_control_mixer PRIVATE
 target_link_libraries(test_control_mixer GTest::gtest_main)
 gtest_discover_tests(test_control_mixer)
 
-# ---------- test_guidance_pn ----------
-# TR_GuidancePN is a private submodule (optional). Only build the test if
+# ---------- test_flight_stabilization ----------
+# TR_FlightStabilization is a private submodule (optional). Only build the test if
 # the submodule is initialized. Contributors without access to the private
-# upstream can work on every other feature; guidance tests are skipped.
-if(EXISTS "${LIB_DIR}/TR_GuidancePN/TR_GuidancePN.cpp")
-    add_executable(test_guidance_pn test_guidance_pn.cpp
-        ${LIB_DIR}/TR_GuidancePN/TR_GuidancePN.cpp
+# upstream can work on every other feature; flight stabilization tests are skipped.
+if(EXISTS "${LIB_DIR}/TR_FlightStabilization/TR_FlightStabilization.cpp")
+    add_executable(test_flight_stabilization test_flight_stabilization.cpp
+        ${LIB_DIR}/TR_FlightStabilization/TR_FlightStabilization.cpp
     )
-    target_include_directories(test_guidance_pn PRIVATE
+    target_include_directories(test_flight_stabilization PRIVATE
         ${SHIM_DIR}
-        ${LIB_DIR}/TR_GuidancePN
+        ${LIB_DIR}/TR_FlightStabilization
     )
-    target_link_libraries(test_guidance_pn GTest::gtest_main)
-    gtest_discover_tests(test_guidance_pn)
+    target_link_libraries(test_flight_stabilization GTest::gtest_main)
+    gtest_discover_tests(test_flight_stabilization)
 else()
-    message(STATUS "TR_GuidancePN submodule not initialized — skipping test_guidance_pn")
-    message(STATUS "  (to enable: git submodule update --init tinkerrocket-idf/components/TR_GuidancePN)")
+    message(STATUS "TR_FlightStabilization submodule not initialized — skipping test_flight_stabilization")
+    message(STATUS "  (to enable: git submodule update --init tinkerrocket-idf/components/TR_FlightStabilization)")
 endif()
 
 # ============================================================
@@ -746,15 +763,15 @@ gtest_discover_tests(test_orientation)
 # ---------- test_orient_auto_policy ----------
 # #1785: on AUTO, a board mounted along an axis keeps it on a rail up to 20 deg
 # (flight_computer/main/orient_auto_policy.h), run with the real TR_Orientation
-# at the rails the issue names; and guidance refuses the exact frame
-# (guidance_gate_policy.h).
+# at the rails the issue names; and flight stabilization refuses the exact frame
+# (flight_stabilization_gate_policy.h).
 add_executable(test_orient_auto_policy test_orient_auto_policy.cpp
     ${LIB_DIR}/TR_Orientation/TR_Orientation.cpp
 )
 target_include_directories(test_orient_auto_policy PRIVATE
     ${SHIM_DIR}
     ${LIB_DIR}/TR_Orientation
-    ${LIB_DIR}/../projects/flight_computer/main   # orient_auto_policy.h, guidance_gate_policy.h
+    ${LIB_DIR}/../projects/flight_computer/main   # orient_auto_policy.h, flight_stabilization_gate_policy.h
 )
 target_link_libraries(test_orient_auto_policy GTest::gtest_main)
 gtest_discover_tests(test_orient_auto_policy)
@@ -788,8 +805,8 @@ target_link_libraries(test_auto_pad_cal_policy GTest::gtest_main)
 gtest_discover_tests(test_auto_pad_cal_policy)
 
 # ---------- test_guided_clock_policy ----------
-# #1786: when guidance comes back after a drop-out, the guided branch's step
-# starts over (flight_computer/main/guided_clock_policy.h) for the guidance law
+# #1786: when flight stabilization comes back after a drop-out, the guided branch's step
+# starts over (flight_computer/main/guided_clock_policy.h) for the flight stabilization law
 # and the roll PID; a model of the branch on the real TR_PID.
 add_executable(test_guided_clock_policy test_guided_clock_policy.cpp
     ${LIB_DIR}/TR_PID/TR_PID.cpp
@@ -1115,6 +1132,21 @@ target_include_directories(test_bs_pyro_relay PRIVATE
 )
 target_link_libraries(test_bs_pyro_relay GTest::gtest_main)
 gtest_discover_tests(test_bs_pyro_relay)
+
+# ---------- test_bs_start_relay ----------
+# Host-side test for a relayed servo test or simulation in that FIFO
+# (bs_start_relay.h): the newest angles only, a stop that always gets in and
+# takes out what it stops, and no start after a standstill or without its config.
+add_executable(test_bs_start_relay test_bs_start_relay.cpp)
+target_include_directories(test_bs_start_relay PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    # the rocket's own rule, which has to name the same starts
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_bs_start_relay GTest::gtest_main)
+gtest_discover_tests(test_bs_start_relay)
 
 # ---------- test_bs_uplink_txwin ----------
 # Host-side test for the base-station uplink TX-window policy (#506): the radio is
@@ -1516,18 +1548,18 @@ target_include_directories(test_baro_gate_policy PRIVATE
 target_link_libraries(test_baro_gate_policy GTest::gtest_main)
 gtest_discover_tests(test_baro_gate_policy)
 
-# ---------- test_guidance_gate_policy ----------
-# Coast guidance's gate, launch origin and heading trust (GTV Blue/White,
+# ---------- test_flight_stabilization_gate_policy ----------
+# Coast flight stabilization's gate, launch origin and heading trust (GTV Blue/White,
 # 2026-11-01): the origin was the power-up datum 43 m from the rail, Blue's
 # heading was ~90 deg off on an amber magnetometer, and nothing logged why
-# White's guidance never steered.  guidance_gate_policy.h is pure.
-add_executable(test_guidance_gate_policy test_guidance_gate_policy.cpp)
-target_include_directories(test_guidance_gate_policy PRIVATE
+# White's flight stabilization never steered.  flight_stabilization_gate_policy.h is pure.
+add_executable(test_flight_stabilization_gate_policy test_flight_stabilization_gate_policy.cpp)
+target_include_directories(test_flight_stabilization_gate_policy PRIVATE
     ${SHIM_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/flight_computer/main
 )
-target_link_libraries(test_guidance_gate_policy GTest::gtest_main)
-gtest_discover_tests(test_guidance_gate_policy)
+target_link_libraries(test_flight_stabilization_gate_policy GTest::gtest_main)
+gtest_discover_tests(test_flight_stabilization_gate_policy)
 
 # ---------- test_blind_window_policy ----------
 # #1271/#917: a launch during a BLE-download pause. The OC's launch edge is
@@ -1577,7 +1609,7 @@ gtest_discover_tests(test_dedup_reboot_policy)
 # flood it; that is wrong for PYRO_CONT_TEST / PYRO_FIRE_TEST, whose payload is
 # a channel byte, so two channels merged and the earlier test was lost with no
 # ack to report it. #1708: the two halves of an on/off setting (roll control,
-# gain schedule, guidance, camera) are one operation, so the FC gets the last
+# gain schedule, flight stabilization, camera) are one operation, so the FC gets the last
 # tap. cmd_queue_dedupe_policy.h is pure apart from the shared command-id
 # constants.
 add_executable(test_cmd_queue_dedupe_policy test_cmd_queue_dedupe_policy.cpp)

@@ -8,7 +8,7 @@
 // ref_lon_rad, ref_alt_m) is the filter's own position once it is GNSS-aided
 // (ref_from_nav): an average that starts then, freezes 2 minutes later, and
 // holds until launch. The filter's height above the pad (imu_pos's up:
-// telemetry's u_pos, the log, guidance, and the apogee velocity vote's 15 m
+// telemetry's u_pos, the log, flight stabilization, and the apogee velocity vote's 15 m
 // floor; the GNSS ascent gate does not take it where this filter navigates)
 // is the filter's height less that datum.
 //
@@ -50,7 +50,7 @@
 //     the GNSS ascent gate's). The receiver's fix does not move with the raw
 //     filter's ionosphere, and the backstop's fix count and margin stay what
 //     they were;
-//   - east and north, so guidance's origin and the Drift-Cast point are in
+//   - east and north, so flight stabilization's origin and the Drift-Cast point are in
 //     the frame they were;
 //   - the reboot snapshot. A flight restored after an in-flight reboot has
 //     no height datum: its height above the pad is the pad datum's again. A

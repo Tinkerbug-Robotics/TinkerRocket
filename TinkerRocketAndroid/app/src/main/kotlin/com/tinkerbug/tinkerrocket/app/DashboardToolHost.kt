@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetDevice
+import com.tinkerbug.tinkerrocket.session.FleetManager
 import java.util.UUID
 
 /*
@@ -36,7 +37,17 @@ class DashboardChecklist {
     var rocketId: UUID? by mutableStateOf(null)
         private set
 
-    fun open(rocketId: UUID) {
+    /**
+     * Opens [rocketId]'s checklist from the section of [deviceId], which
+     * [fleet] makes the active device, as opening its settings or a tool does
+     * (iOS `makeActive`, then the sheet).  Only one of the boards connected
+     * directly is synced, and of a rocket's boards the list reads that one:
+     * "Board settings confirmed" is then about the board whose line was
+     * tapped.  Only on opening: the list does not go with the active device
+     * from then on, nor that device with the list.
+     */
+    fun open(rocketId: UUID, deviceId: String, fleet: FleetManager<*>) {
+        fleet.setActiveDevice(deviceId)
         this.rocketId = rocketId
     }
 

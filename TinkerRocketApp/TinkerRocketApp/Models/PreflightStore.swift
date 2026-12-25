@@ -11,12 +11,12 @@
 //  Nothing here clears it on a timer, a disconnect or a landing.
 //
 //  Persistence mirrors RocketProfileStore: JSON files under Application
-//  Support (PreflightChecklist/master.json + one <profile-uuid>.json per
+//  Support (PreflightChecklist/master.json + one <rocket-uuid>.json per
 //  configured rocket), so a corrupt file loses one rocket's diff, never
 //  the master or the set.  The directory is injectable for unit tests.
 //
-//  A config file whose profile was since deleted is inert (nothing lists
-//  it) — deleteConfig(_:) is called from the profile-delete UI, and any
+//  A config file whose rocket was since deleted is inert (nothing lists
+//  it) — deleteConfig(_:) is called from the rocket-delete UI, and any
 //  orphan that slips through is a few hundred bytes of harmless JSON.
 //
 
@@ -202,7 +202,7 @@ final class PreflightStore: ObservableObject {
         items.insert(contentsOf: moving, at: dest)
     }
 
-    /// Drop a rocket's whole config (called when its profile is deleted).
+    /// Drop a rocket's whole config (called when the rocket is deleted).
     func deleteConfig(for profileId: UUID) {
         guard configs[profileId] != nil else { return }
         configs.removeValue(forKey: profileId)
@@ -232,8 +232,8 @@ final class PreflightStore: ObservableObject {
 
     /// Write what one look at the live rocket added to a rocket's run
     /// (`PreflightChecklist.observe`).  A step seen good is held from now; one
-    /// the rocket reports bad keeps the time it had been good; one that does
-    /// not apply is kept with its reason; liftoff is stamped once.  A step is
+    /// found not met keeps the time it had been good; one that does not
+    /// apply is kept with its reason; liftoff is stamped once.  A step is
     /// left in one of the three at most.  An empty observation writes nothing,
     /// so calling this on every telemetry frame costs a file write only when
     /// something changed.

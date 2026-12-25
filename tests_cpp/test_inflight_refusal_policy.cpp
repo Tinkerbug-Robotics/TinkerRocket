@@ -134,7 +134,7 @@ TEST(InflightRefusedSet, PyroTestsAreOnTheRule) {
 }
 
 TEST(InflightRefusedSet, TwentyEightIsMembershipNotAnInstruction) {
-    // 28 (guidance target) IS on the rule and the LoRa path refuses it. The BLE
+    // 28 (flight stabilization target) IS on the rule and the LoRa path refuses it. The BLE
     // path deliberately does not: its rejection is echoed to the app via
     // guid_target, which is feedback the LoRa path cannot give. This test pins
     // that 28 is a member, so a future sweep reading the predicate does not

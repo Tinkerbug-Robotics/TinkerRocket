@@ -138,8 +138,8 @@ def summarize_roll(df, deflection_min=-20.0, deflection_max=20.0,
     return out
 
 
-def summarize_guidance(df):
-    """Guidance metrics from a run_closed_loop result DataFrame.
+def summarize_flight_stabilization(df):
+    """Flight stabilization metrics from a run_closed_loop result DataFrame.
 
     Reports the minimum horizontal offset from the pad axis achieved during the
     guided window (a proxy for closest approach to an overhead aim point) and
@@ -151,8 +151,8 @@ def summarize_guidance(df):
         horiz = np.hypot(df['x'].to_numpy(), df['y'].to_numpy())
     else:
         horiz = np.array([])
-    if 'guidance_active' in df:
-        guided = df[df['guidance_active'] == True]
+    if 'flight_stabilization_active' in df:
+        guided = df[df['flight_stabilization_active'] == True]
     else:
         guided = df.iloc[0:0]
 

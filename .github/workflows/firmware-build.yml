@@ -15,7 +15,7 @@ on:
 # The `secrets` context isn't available in step-level `if:`, so surface the
 # private-submodule token as a boolean here for the force-checkout step below.
 env:
-  HAS_GUIDANCE_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN != '' }}
+  HAS_FLIGHT_STABILIZATION_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN != '' }}
 
 jobs:
   build:
@@ -115,27 +115,21 @@ jobs:
             flags: -B build_m2 -DTR_BOARD_M2=1
           # Tinker-Base (hardware/tinker-base) runs base_station with its own map,
           # board_v4.h (-DTR_BS_BOARD=4): the on-board radio over SPI, no I2C, no
-          # pack charger. Netlist-verified, not yet run on hardware — so until a
-          # first article proves it, the release's Tinker-Base slot still carries
-          # V3, the full base station it forked from (PCB V5/V6, now
-          # hardware/legacy/base-station), which is built here too. Both need
-          # the 16 MB overlay: sdkconfig.defaults.v3 plus the partitions_v3.csv
-          # whose 9.94 MB spiffs does not fit an 8 MB part at all.
+          # pack charger. It has run on hardware since 2026-11-12. It needs the
+          # 16 MB overlay, as V3 does (the legacy group, below):
+          # sdkconfig.defaults.v3 plus the partitions_v3.csv whose 9.94 MB
+          # spiffs does not fit an 8 MB part at all.
           - line: Tinker-Base
             project: base_station
             board: V4
             flags: -B build_v4 -DTR_BS_BOARD=4
           # The Tinker-Base V2 (board_v5.h): the INA230 on the cell over I2C,
           # and the 4 MB in-package boot flash, so sdkconfig.defaults.flash4mb
-          # and partitions_4mb.csv. Not ordered or built yet.
+          # and partitions_4mb.csv. First run on hardware on 2026-12-24.
           - line: Tinker-Base
             project: base_station
             board: V5
             flags: -B build_v5 -DTR_BS_BOARD=5
-          - line: Tinker-Base
-            project: base_station
-            board: V3
-            flags: -B build_v3 -DTR_BS_BOARD=3
           # The LoRa daughterboard that pairs with Tinker-Mantis.
           - line: LoRa
             project: radio_board
@@ -195,6 +189,13 @@ jobs:
           - line: legacy
             project: base_station
             board: V2-default
+          # V3 is the full base station the Tinker-Base forked from (PCB V5/V6,
+          # hardware/legacy/base-station). Its image held the product release's
+          # Tinker-Base slot until 2026-12-24.
+          - line: legacy
+            project: base_station
+            board: V3
+            flags: -B build_v3 -DTR_BS_BOARD=3
           #
           # ---- Bench tools: never released -----------------------------------
           #
@@ -222,16 +223,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # TR_GuidancePN is a private submodule marked `update = none` in
+      # TR_FlightStabilization is a private submodule marked `update = none` in
       # .gitmodules so recursive clones (Xcode Cloud, casual
       # `--recurse-submodules`) skip the private repo instead of failing on it
       # (#255). On trusted branches the TR_GUIDANCEPN_TOKEN secret is present
-      # and we DO want real guidance coverage, so force the checkout here,
+      # and we DO want real flight stabilization coverage, so force the checkout here,
       # overriding the `none` update mode. Forks / PRs without the token skip
       # this step and flight_computer's CMakeLists picks up the
-      # TR_GuidancePN_Stub component instead (no-op API).
-      - name: Check out private TR_GuidancePN (trusted branches only)
-        if: ${{ env.HAS_GUIDANCE_TOKEN == 'true' }}
+      # TR_FlightStabilization_Stub component instead (no-op API).
+      - name: Check out private TR_FlightStabilization (trusted branches only)
+        if: ${{ env.HAS_FLIGHT_STABILIZATION_TOKEN == 'true' }}
         env:
           TR_GUIDANCEPN_TOKEN: ${{ secrets.TR_GUIDANCEPN_TOKEN }}
         run: |
@@ -241,8 +242,8 @@ jobs:
           # owner ("detected dubious ownership" otherwise).
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global url."https://x-access-token:${TR_GUIDANCEPN_TOKEN}@github.com/".insteadOf "https://github.com/"
-          git -c submodule."tinkerrocket-idf/components/TR_GuidancePN".update=checkout \
-            submodule update --init --recursive tinkerrocket-idf/components/TR_GuidancePN
+          git -c submodule."tinkerrocket-idf/components/TR_FlightStabilization".update=checkout \
+            submodule update --init --recursive tinkerrocket-idf/components/TR_FlightStabilization
 
       - name: Build ${{ matrix.line }} ${{ matrix.project }} ${{ matrix.board }}
         working-directory: tinkerrocket-idf/projects/${{ matrix.path || matrix.project }}

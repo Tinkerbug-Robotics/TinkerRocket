@@ -48,6 +48,14 @@ nonisolated enum BoardFamily: Equatable {
     /// The V family: the Mantis (V10, V11) and the V boards before it (V9).
     case mantis
 
+    /// What the app calls such a board, in both editions.
+    var displayName: String {
+        switch self {
+        case .beetle: return "Beetle"
+        case .mantis: return "Mantis"
+        }
+    }
+
     /// nil when the text names no family this app knows: empty, unprovisioned,
     /// or a letter without a revision number after it.
     init?(revision: String?) {
@@ -87,10 +95,18 @@ nonisolated struct AppFeatures: Equatable {
         self.board = board
     }
 
+    /// For a rocket's settings, opened from its page: the Beetle's when it has
+    /// boards and all are Beetles, by what they last reported, otherwise an
+    /// unknown board's.
+    init(edition: AppEdition = .current, families: [BoardFamily?]) {
+        let allBeetles = !families.isEmpty && families.allSatisfy { $0 == .beetle }
+        self.init(edition: edition, board: allBeetles ? .beetle : nil)
+    }
+
     /// The fin servos and everything that only reaches the fins through them:
     /// Settings' Control tab (servo control, PID gains, servo calibration,
-    /// control mode, roll control, guidance, fin layout), Servo Test, Ground
-    /// Test and Drift Cast's "Send to Unit" (an aim point guidance flies).
+    /// control mode, roll control, flight stabilization, fin layout), Servo Test, Ground
+    /// Test and Drift Cast's "Send to Unit" (an aim point flight stabilization flies).
     /// The Beetle has no servo outputs.
     var finControl: Bool {
         switch edition {
@@ -136,6 +152,19 @@ nonisolated struct AppFeatures: Equatable {
         }
     }
 
+    /// The groups the settings screen shows.
+    var shownGroups: Set<ConfigGroup> {
+        Set(ConfigGroup.allCases.filter { group in
+            switch group {
+            case .servo, .pid, .servoEnable, .gainSchedule, .rollControl, .rollProfile, .flightStabilization, .finLayout:
+                return finControl
+            case .camera: return camera
+            case .antennaOffset: return antennaOffsetSetting
+            case .imuOrient, .imuRate, .gnssLog, .pyro: return true
+            }
+        })
+    }
+
     /// The six-face screen's picture of the board's axes. It is a picture of
     /// the Beetle, so it shows where the board is one: always in the store
     /// edition, and in the dev edition while a Beetle is connected. Any other
@@ -157,8 +186,8 @@ nonisolated struct AppFeatures: Equatable {
 
     /// Whether to offer a release image in the firmware catalog. The store
     /// edition offers rocket images for the Beetle only (plus images built
-    /// for every board, which carry no board suffix); base-station images are
-    /// all offered, in both editions.
+    /// for every board, which carry no board suffix). Neither edition leaves
+    /// out a base station's; FirmwareCatalog.forUnit picks those by board.
     static func offersFirmware(_ image: FirmwareImage,
                                edition: AppEdition = .current) -> Bool {
         guard edition == .store, image.project != EspImage.projectBS,
@@ -169,13 +198,15 @@ nonisolated struct AppFeatures: Equatable {
 }
 
 extension BLEDevice {
-    /// The rocket's board family, from what this link has heard. nil on a
-    /// base station: its own firmware carries a board suffix too ("-v5" on a
-    /// Tinker-Base V2), which names a base-station board, not a rocket's.
+    /// The rocket's board family, from what this link has heard, else from the
+    /// board's record in My Devices. nil on a base station: its own firmware
+    /// carries a board suffix too ("-v5" on a Tinker-Base V2), which names a
+    /// base-station board, not a rocket's.
     var boardFamily: BoardFamily? {
         guard !isBaseStation else { return nil }
         return BoardFamily.of(fcBoard: fcBoardRev, ocBoard: ocBoardRev,
                               fcFirmware: fcFirmwareVersion, ocFirmware: firmwareVersion)
+            ?? fleet?.knownDevices.device(for: unitID)?.boardFamily
     }
 
     /// What this build shows for this rocket.

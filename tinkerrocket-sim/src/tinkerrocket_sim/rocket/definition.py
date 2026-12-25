@@ -49,6 +49,12 @@ class CruciformFinConfig:
     Kt_roll: float = 5.34e-3   # N-m/deg at V_ref (total, all 4 fins)
     Kt_pitch: float = 0.02     # N-m/deg differential at V_ref
     Kt_yaw: float = 0.02       # N-m/deg differential at V_ref
+    # Direct control-fin normal force, not just the moment.  Kf is N per
+    # degree at V_ref for the differential pair (the talk's C3c); it is the
+    # translational counterpart of Kt_pitch/yaw and is what couples the fin
+    # force back into alpha and raises pitch damping.
+    Kf_pitch: float = 47.5e-3  # N/deg at V_ref, differential pair
+    Kf_yaw: float = 47.5e-3
     V_ref: float = 95.0        # reference airspeed (m/s)
     max_deflection: float = 20.0  # per-fin max deflection (deg)
 
@@ -133,6 +139,8 @@ class RocketDefinition:
     # Disturbances
     roll_disturbance_torque: float = 0.0  # N-m constant roll torque (e.g. motor spin)
     roll_damping_K: float = 0.0  # N-m/(m/s*rad) roll damping: tau_damp = -K*V*wx (Cl_p)
+    roll_damping_K_geom: float = 0.0  # from C_MRf^2: 0.5*rho*S*C_MRf^2*C_NaRf
+    roll_damping_source: str = "fitted"  # fitted | geometry
     roll_misalign_deg: float = 0.0  # fin-tab misalignment (deg) -> V^2 roll disturbance
 
     # Motor

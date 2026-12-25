@@ -66,9 +66,8 @@ import java.util.Locale
  * older one ([IonosphereOffer]), which is firmware from before command 84.
  *
  * The logic lives elsewhere: [ActiveRocketSyncer.runPadCalibration] sends
- * command 75 — or 21 to a
- * rocket that predates it — and snapshots the 0xCB answer into the active
- * profile; [PadCalReadout] words the 0xD0 status.  This screen is the
+ * command 75 — or 21 to a rocket that predates it — and saves the 0xCB answer
+ * for this board; [PadCalReadout] words the 0xD0 status.  This screen is the
  * button, the live status and the report.
  *
  * Two shapes, by firmware.  A rocket sending 0xD0 frames gets the live
@@ -192,11 +191,11 @@ fun SensorCalScreen(
                 when {
                     !connected -> Text("Not connected.", style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
                     !telemetry.pwrPinOn -> Text(
-                        "Power on the rocket to calibrate it.",
+                        "Power on the board to calibrate it.",
                         style = MaterialTheme.typography.bodySmall, color = tr.statusWarn,
                     )
                     refusedState -> Text(
-                        "Refused after launch (${telemetry.state}). The rocket keeps its current calibration.",
+                        "Refused after launch (${telemetry.state}). The board keeps its current calibration.",
                         style = MaterialTheme.typography.bodySmall, color = tr.statusWarn,
                     )
                 }
@@ -278,14 +277,14 @@ private fun GyroAccelCard(s: PadCalStatus, starting: Boolean, answer: SensorCalR
                         SavedCal(answer.status, answer.saved)
                     } else {
                         Text(
-                            "The rocket holds no gyro calibration.",
+                            "The board holds no gyro calibration.",
                             style = MaterialTheme.typography.bodySmall,
                             color = tr.statusWarn,
                         )
                     }
                 SensorCalRun.NoAnswer -> Text(
                     "No answer in ${ActiveRocketSyncer.SENSOR_CAL_RUN_TIMEOUT_MS / 1000} s. " +
-                        "The rocket keeps its previous calibration.",
+                        "The board keeps its previous calibration.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tr.statusWarn,
                 )
@@ -318,9 +317,9 @@ private fun SavedCal(status: SensorCalStatus, saved: Boolean) {
     val tr = TrTheme.colors
     val units = LocalUnitSystem.current
     Text(
-        if (saved) "Saved to the active profile."
-        else "Not saved: no active profile, or the board ID hasn't arrived yet. " +
-            "Settings offers Import once it has.",
+        if (saved) "Saved in the app for this board."
+        else "Not saved: the board's hardware ID hasn't arrived yet. " +
+            "Settings offers to save it once it has.",
         style = MaterialTheme.typography.bodySmall,
         color = if (saved) MaterialTheme.colorScheme.onSurfaceVariant else tr.statusWarn,
     )
@@ -346,7 +345,7 @@ private fun ResultCard(r: SensorCalRun) {
                     if (!r.ranWindow) {
                         Text("Refused", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
                         Text(
-                            "The rocket answered in $secs s without calibrating. It refuses after " +
+                            "The board answered in $secs s without calibrating. It refuses after " +
                                 "launch, after landing, or while a calibration is already running, " +
                                 "and keeps its previous calibration.",
                             style = MaterialTheme.typography.bodySmall,
@@ -367,7 +366,7 @@ private fun ResultCard(r: SensorCalRun) {
                     Text("No answer", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
                     Text(
                         "No answer in ${ActiveRocketSyncer.SENSOR_CAL_RUN_TIMEOUT_MS / 1000} s. " +
-                            "The rocket keeps its previous calibration. Connect to the rocket directly; " +
+                            "The board keeps its previous calibration. Connect to it directly; " +
                             "the base station doesn't relay this.",
                         style = MaterialTheme.typography.bodySmall,
                     )

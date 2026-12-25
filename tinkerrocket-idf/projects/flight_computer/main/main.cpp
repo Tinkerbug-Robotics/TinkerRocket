@@ -40,10 +40,10 @@
 #include <TR_MagCalibrator.h>
 #include <mag_cal_mmc.h>
 #include <TR_ServoControl_ledc_mult.h>
-#include <TR_GuidancePN.h>
+#include <TR_FlightStabilization.h>
 #include <TR_ControlMixer.h>
 #include <RocketComputerTypes.h>
-#include <GuidancePointGate.h>    // #435: pure cmd-28 acceptance gate (host-tested)
+#include <FlightStabilizationPointGate.h>    // #435: pure cmd-28 acceptance gate (host-tested)
 #include <RollProfileGate.h>      // #1115: total wrap180f + roll-profile acceptance gate (host-tested)
 #include <PyroConfigGate.h>       // #1775: pyro trigger acceptance check (host-tested)
 #include <PyroAscentPolicy.h>     // staging / air start: when an ascent channel fires (host-tested)
@@ -71,12 +71,12 @@
 #include "fc_ota_session_policy.h" // #1116: the FC's own exit from an OTA image session nobody ends
 #include "fc_rescue_policy.h"     // rescue mode: an FC that cannot finish booting still takes an update
 #include "roll_control_mode_policy.h" // #1137 item 6: which roll law runs this tick
-#include "roll_tuning_bounds.h"   // #1727: the roll/guidance tuning bounds, frame and NVS alike (host-tested)
-#include "guidance_gate_policy.h"   // GTV 2026-11-01: guidance origin, heading trust, why it is not steering
-#include "orient_auto_policy.h"     // #1785: AUTO keeps a board's axis on a rail up to 20 deg; guidance refuses the exact frame (host-tested)
+#include "roll_tuning_bounds.h"   // #1727: the roll/flight stabilization tuning bounds, frame and NVS alike (host-tested)
+#include "flight_stabilization_gate_policy.h"   // GTV 2026-11-01: flight stabilization origin, heading trust, why it is not steering
+#include "orient_auto_policy.h"     // #1785: AUTO keeps a board's axis on a rail up to 20 deg; flight stabilization refuses the exact frame (host-tested)
 #include "frame_restart_policy.h"   // #1784: after a frame change on the pad the filter starts again at once (host-tested)
 #include "auto_pad_cal_policy.h"    // the pad calibration opened by the FC itself, still and near vertical in PRELAUNCH (host-tested)
-#include "guided_clock_policy.h"    // #1786: the guided branch's step starts over when guidance comes back (host-tested)
+#include "guided_clock_policy.h"    // #1786: the guided branch's step starts over when flight stabilization comes back (host-tested)
 #include "mag_reference_policy.h"   // #1788: the magnetometer's reference at the pad datum, or none (host-tested)
 #include "test_mode_gate_policy.h"   // #1137 item 5: the #363 failsafe and the test-command gates
 #include "flight_timeout_policy.h"  // #1753: the INFLIGHT timeout holds for an owed or just-fired channel
@@ -583,7 +583,7 @@ static bool gnss_started = false;
 //                        ELIGIBLE (no fix will ever arrive).
 //   gnss_absent_flight — set true when the EKF was actually initialized on the
 //                        degraded path this session.  Drives the SH_GNSS_ABSENT
-//                        telemetry flag and the launch-time guidance force-off.
+//                        telemetry flag and the launch-time flight stabilization force-off.
 //                        Reset per sim run so a sim re-evaluates on the normal path.
 //   gnss_absent_dwell_ms — earliest millis() a degraded init may fire.  A short
 //                        settle after boot / sim-reset so an injected sim GNSS
@@ -930,7 +930,7 @@ static float roll_min_speed_mps = config::ROLL_CONTROL_MIN_SPEED_MPS;
 // fin_eject below does, at the eject.
 static bool roll_speed_gate_open = false;
 // #1768: the fins once the eject has occurred -- the pulse train cut and the
-// servo rail off for the rest of the flight, no roll law, no guidance
+// servo rail off for the rest of the flight, no roll law, no flight stabilization
 // (fin_eject_policy.h).  Reset at launch, at a sim's reset and at a restore.
 static FinEjectPolicy::State fin_eject;
 // #1768: the snapshot said the eject had cut the fins before a reboot (the
@@ -958,14 +958,14 @@ static float kp_angle_rate_cap_dps = config::KP_ANGLE_RATE_CAP_DPS;
 // ==========================================================================
 static float kp_angle_outer = config::KP_ANGLE;  // outer angle-loop P-gain (runtime/app-overridable)
 static float integral_sep_threshold_dps = config::INTEGRAL_SEP_THRESHOLD_DPS;  // PID anti-windup threshold
-// --- Guidance (PN) state ---
-static TR_GuidancePN guidance;
+// --- Flight stabilization (PN) state ---
+static TR_FlightStabilization flight_stabilization;
 static TR_ControlMixer control_mixer;
 static TR_PID roll_rate_pid_standalone(config::KP, config::KI, config::KD,
                                        config::MAX_CMD, config::MIN_CMD);
-static bool guidance_enabled = config::GUIDANCE_ENABLED;
-// Runtime-tunable guidance params (seeded from config::, overridden by NVS /
-// the app's GuidanceConfigData push).  pn_target_e/n are the station-keep aim
+static bool flight_stabilization_enabled = config::FLIGHT_STABILIZATION_ENABLED;
+// Runtime-tunable flight stabilization params (seeded from config::, overridden by NVS /
+// the app's FlightStabilizationConfigData push).  pn_target_e/n are the station-keep aim
 // point; MODE_PN ignores them by library contract.
 static float    pn_nav_gain       = config::PN_NAV_GAIN;
 static float    pn_max_accel      = config::PN_MAX_ACCEL_MPS2;
@@ -979,14 +979,14 @@ static float    pn_target_n       = config::PN_TARGET_N_M;
 static float    pn_target_alt     = config::PN_TARGET_ALT_M;
 static float    pn_kp_pos         = config::PN_KP_POS_PER_S2;
 static float    pn_kd_vel         = config::PN_KD_VEL_PER_S;
-static uint8_t  pn_guidance_law   = config::GUIDANCE_LAW_DEFAULT;  // GUIDE_LAW_*
+static uint8_t  pn_flight_stabilization_law   = config::FLIGHT_STABILIZATION_LAW_DEFAULT;  // GUIDE_LAW_*
 // Tilt-limit latch angles (deg), seeded from config:: and overridden by NVS
-// "gtlb"/"gtlc" and cmd 65's tail (GuidanceTiltLimitData).
-static float    pn_tilt_limit_boost = config::GUIDANCE_TILT_LIMIT_BOOST_DEG;
-static float    pn_tilt_limit_coast = config::GUIDANCE_TILT_LIMIT_COAST_DEG;
-static inline bool guidanceTiltLimitValid(float deg)
+// "gtlb"/"gtlc" and cmd 65's tail (FlightStabilizationTiltLimitData).
+static float    pn_tilt_limit_boost = config::FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG;
+static float    pn_tilt_limit_coast = config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG;
+static inline bool flightStabilizationTiltLimitValid(float deg)
 {
-    return deg > 0.0f && deg <= config::GUIDANCE_TILT_LIMIT_MAX_DEG;  // false for NaN
+    return deg > 0.0f && deg <= config::FLIGHT_STABILIZATION_TILT_LIMIT_MAX_DEG;  // false for NaN
 }
 // Drift-Cast geodetic aim point (#435, BLE cmd 28).  RAM ONLY — deliberately
 // never persisted to NVS: a stale wind-compensated target self-applying on a
@@ -1006,11 +1006,14 @@ static float  guid_point_alt_m   = 0.0f;
 // cmd-65 NVS persist (or a sim run) could adopt it as a profile point.
 static float  pn_profile_target_e = config::PN_TARGET_E_M;
 static float  pn_profile_target_n = config::PN_TARGET_N_M;
-// Last commanded pre-mix fin deflections from guidance, carried from the
-// guidance compute block to the ~10 Hz GuidanceTelemData emit. Only meaningful
-// while guidance_active (the only condition under which they are logged).
+// Last commanded pre-mix fin deflections from flight stabilization, carried from the
+// flight stabilization compute block to the FlightStabilizationTelemData emit. Only meaningful
+// while flight_stabilization_active (the only condition under which they are logged).
 static float    pn_last_pitch_fin_deg = 0.0f;
 static float    pn_last_yaw_fin_deg   = 0.0f;
+// Per-fin mixer max_fin clamp mask from the last guided control pass, for the
+// active-frame saturation bits and the 5 Hz final-actuator record.
+static uint8_t  flight_stabilization_mix_sat_mask = 0;
 static bool burnout_detected = false;
 static uint32_t burnout_time_ms = 0;
 // Consecutive-sample hysteresis for burnout detection (#197). Prevents
@@ -1138,28 +1141,28 @@ static void refreshImuRateLimit()
 
 static bool mach_locked_out = false;    // promoted from baro block for apogee voting
 static bool gps_new_for_kc = false;     // the latest GNSS record is a new usable fix for kinematic checks (#1763)
-static bool guidance_active = false;
+static bool flight_stabilization_active = false;
 // Tilt-limit safety latch: set true once the off-vertical tilt exceeds the
-// phase limit (pn_tilt_limit_boost/coast); guidance then stays roll-only
-// for the rest of the flight. Reset at re-arm alongside guidance.reset().
-static bool guidance_tilt_inhibited = false;
-// Guidance's own origin: the launch point, in the datum's local ENU (m), set
+// phase limit (pn_tilt_limit_boost/coast); flight stabilization then stays roll-only
+// for the rest of the flight. Reset at re-arm alongside flight_stabilization.reset().
+static bool flight_stabilization_tilt_inhibited = false;
+// Flight stabilization's own origin: the launch point, in the datum's local ENU (m), set
 // in enterInflight().  imu_pos is relative to the datum -- the first two
-// minutes of fixes after power-up, wherever that was -- so guidance flies
+// minutes of fixes after power-up, wherever that was -- so flight stabilization flies
 // (imu_pos - origin).  Not in the reboot snapshot (FlightSnapshotData is at
-// the frame ceiling), so a reboot in flight leaves it invalid and guidance
-// does not steer again that flight.  guidance_gate_policy.h has why.
-static GuidanceGatePolicy::Origin guidance_origin = { 0.0f, 0.0f, false };
-// Heading trust for guidance, decided once at launch from the magnetometer's
+// the frame ceiling), so a reboot in flight leaves it invalid and flight stabilization
+// does not steer again that flight.  flight_stabilization_gate_policy.h has why.
+static FlightStabilizationGatePolicy::Origin flight_stabilization_origin = { 0.0f, 0.0f, false };
+// Heading trust for flight stabilization, decided once at launch from the magnetometer's
 // health; false after a reboot in flight, like the origin.
-static bool guidance_heading_trusted = false;
+static bool flight_stabilization_heading_trusted = false;
 // #1785: and the frame's, from the board-to-rocket mode launch latched: not
 // AUTO's exact rotation (orient_auto_policy.h). False after a reboot in flight.
-static bool guidance_frame_trusted = false;
+static bool flight_stabilization_frame_trusted = false;
 // This tick's guid_flags reasons (GF_*), for the status frames.
-static uint8_t guidance_inhibit_flags = 0;
+static uint8_t flight_stabilization_inhibit_flags = 0;
 static bool ground_test_active = false;
-// Last roll fin command (deg) produced by the ground-test / guidance paths
+// Last roll fin command (deg) produced by the ground-test / flight stabilization paths
 // that bypass servo_control's internal PID. Used to populate
 // NonSensorData.roll_cmd when those paths are active so telemetry reflects
 // what was actually sent to the servos.
@@ -1476,7 +1479,7 @@ static void buildFlightSnapshot(FlightSnapshotData& snap, uint32_t now_ms, uint8
 
     // #1762: and whether on a degraded start, which a reboot keeps
     snap.ekf_initialized = nav_start::snapshotFilterByte(ekf_initialized, gnss_absent_flight);
-    snap.guidance_enabled = guidance_enabled ? 1 : 0;
+    snap.flight_stabilization_enabled = flight_stabilization_enabled ? 1 : 0;
     snap.burnout_detected = burnout_detected ? 1 : 0;
     // #1768: bit 1, the eject has cut the fins (SNAP_SERVO_FINS_CUT)
     snap.servo_enabled    = (uint8_t)((servo_enabled ? SNAP_SERVO_ENABLED : 0u) |
@@ -1603,9 +1606,26 @@ static TR_ServoControl servo_control(config::SERVO_PIN_1,
                                      config::MIN_CMD,
                                      config::MAX_CMD);
 
+// True when a final actuator command is at the physical end of its calibrated
+// travel (or its pulse has saturated against the servo timing limits).  This
+// is distinct from the guided mixer's own max_fin clamp, which is logged in
+// flight_stabilization_mix_sat_mask.
+static bool servoFinSaturated()
+{
+    for (int i = 0; i < 4; ++i) {
+        const float c = servo_control.getFinCmdDeg(i);
+        if (c <= servo_control.getFinMinDeg() + 1e-3f ||
+            c >= servo_control.getFinMaxDeg() - 1e-3f) return true;
+        const int p = servo_control.getServoPulseUs(i);
+        if (p > 0 && (p <= servo_control.getServoMinUs() ||
+                      p >= servo_control.getServoMaxUs())) return true;
+    }
+    return false;
+}
+
 // #268: the FC runs TWO roll-rate PIDs that must stay in lockstep — servo_control's
 // internal PID (INFLIGHT roll null) and roll_rate_pid_standalone (ground-test +
-// coast-guidance roll null, whose output is mixed with the PN pitch/yaw fins).
+// coast-flight-stabilization roll null, whose output is mixed with the PN pitch/yaw fins).
 // Route every gain / limit / anti-windup change through these helpers so the
 // standalone can't silently run stale gains or with integral-separation disabled
 // (the original bug: the threshold + runtime gains were wired to servo_control only).
@@ -3558,7 +3578,7 @@ static bool handleOrientationEstimate(const float up_rocket[3])
     {
         // Off-orthogonal mounting, or a rail steeper than 20 deg: the two are
         // indistinguishable from gravity alone. Use the exact rotation;
-        // guidance does not steer in it (#1785).
+        // flight stabilization does not steer in it (#1785).
         if (!orientMatrixFromNoseVector(n_board, R)) return false;
         mode = ORIENT_MODE_AUTO_EXACT;
         ESP_LOGW(TAG, "[ORIENT] nose %.1f° from nearest board axis — using "
@@ -3582,57 +3602,57 @@ static bool handleOrientationEstimate(const float up_rocket[3])
 }
 
 // ==========================================================================
-// SECTION: Guidance configuration and flight settings
+// SECTION: Flight stabilization configuration and flight settings
 // ==========================================================================
-// Push the guidance law, its gains and the horizontal aim point into the
-// guidance object.  ORDER IS LOAD-BEARING: configure()/configureStationKeep()
-// set mode_, and TR_GuidancePN consumes the aim point in MODE_STATION_KEEP
+// Push the flight stabilization law, its gains and the horizontal aim point into the
+// flight stabilization object.  ORDER IS LOAD-BEARING: configure()/configureStationKeep()
+// set mode_, and TR_FlightStabilization consumes the aim point in MODE_STATION_KEEP
 // ONLY — setting the aim point before the law would leave it inert on a
 // PN->station-keep switch.  Law first, aim point second, always.
-static void applyGuidanceConfig()
+static void applyFlightStabilizationConfig()
 {
-    static_assert((uint8_t)TR_GuidancePN::MODE_PN           == GUIDE_LAW_PN,
-                  "GUIDE_LAW_PN must mirror TR_GuidancePN::MODE_PN");
-    static_assert((uint8_t)TR_GuidancePN::MODE_STATION_KEEP == GUIDE_LAW_STATION_KEEP,
-                  "GUIDE_LAW_STATION_KEEP must mirror TR_GuidancePN::MODE_STATION_KEEP");
+    static_assert((uint8_t)TR_FlightStabilization::MODE_PN           == GUIDE_LAW_PN,
+                  "GUIDE_LAW_PN must mirror TR_FlightStabilization::MODE_PN");
+    static_assert((uint8_t)TR_FlightStabilization::MODE_STATION_KEEP == GUIDE_LAW_STATION_KEEP,
+                  "GUIDE_LAW_STATION_KEEP must mirror TR_FlightStabilization::MODE_STATION_KEEP");
 
-    if (pn_guidance_law == GUIDE_LAW_STATION_KEEP) {
-        guidance.configureStationKeep(pn_kp_pos, pn_kd_vel, pn_max_accel);
+    if (pn_flight_stabilization_law == GUIDE_LAW_STATION_KEEP) {
+        flight_stabilization.configureStationKeep(pn_kp_pos, pn_kd_vel, pn_max_accel);
     } else {
         // OVERHEAD PN: target = (0,0,pn_target_alt); the 3-arg form pins
         // horizontal at (0,0) and ignores the aim point set below.
-        guidance.configure(pn_nav_gain, pn_max_accel, pn_target_alt);
+        flight_stabilization.configure(pn_nav_gain, pn_max_accel, pn_target_alt);
     }
 
     // Belt-and-braces magnitude gate.  The wire handler already rejects an
     // over-radius aim point, so the only way to arrive here out of range is a
     // corrupt / stale NVS record; fail SAFE to the pad rather than fly it.
     const float r = sqrtf(pn_target_e * pn_target_e + pn_target_n * pn_target_n);
-    if (!std::isfinite(r) || r > config::GUIDANCE_MAX_AIM_RADIUS_M) {
+    if (!std::isfinite(r) || r > config::FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M) {
         ESP_LOGW(TAG, "[GUID CFG] stored aim point (%.1f,%.1f) r=%.1f m exceeds %.0f m "
                       "limit — forcing (0,0) overhead",
                       (double)pn_target_e, (double)pn_target_n, (double)r,
-                      (double)config::GUIDANCE_MAX_AIM_RADIUS_M);
+                      (double)config::FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M);
         pn_target_e = 0.0f;
         pn_target_n = 0.0f;
     }
-    guidance.setHorizontalTarget(pn_target_e, pn_target_n);   // inert in MODE_PN
+    flight_stabilization.setHorizontalTarget(pn_target_e, pn_target_n);   // inert in MODE_PN
 }
 
 // #435: convert a WGS84 geodetic point to pad-relative ENU.  The math is the
-// pure host-tested guidanceLlaToEnu() in GuidancePointGate.h (pinned against
+// pure host-tested flightStabilizationLlaToEnu() in FlightStabilizationPointGate.h (pinned against
 // known geodesy values — it must agree with the EKF position path in
 // loop_fc's imu_pos block or the flown miss distance silently differs from
 // the commanded one); this wrapper only binds the launch-site reference
 // statics.  Inputs in degrees; ref_* are radians.  Returns false (and leaves
 // e/n untouched) when no launch-site reference exists yet.
-static bool guidanceLlaToEnu(double lat_deg, double lon_deg, float& e, float& n)
+static bool flightStabilizationLlaToEnu(double lat_deg, double lon_deg, float& e, float& n)
 {
     if (!have_ref_pos)
     {
         return false;
     }
-    guidanceLlaToEnu(lat_deg, lon_deg, ref_lat_rad, ref_lon_rad, ref_alt_m, e, n);
+    flightStabilizationLlaToEnu(lat_deg, lon_deg, ref_lat_rad, ref_lon_rad, ref_alt_m, e, n);
     return true;
 }
 
@@ -3650,11 +3670,11 @@ static void buildFlightSettings(FlightSettingsData& s)
     uint8_t flags = 0;
     if (use_angle_control)  flags |= (uint8_t)(1u << FlightSettingsData::F_USE_ANGLE_CONTROL);
     if (gain_sched_enabled) flags |= (uint8_t)(1u << FlightSettingsData::F_GAIN_SCHEDULE);
-    if (guidance_enabled)   flags |= (uint8_t)(1u << FlightSettingsData::F_GUIDANCE);
+    if (flight_stabilization_enabled)   flags |= (uint8_t)(1u << FlightSettingsData::F_FLIGHT_STABILIZATION);
     if (servo_enabled)      flags |= (uint8_t)(1u << FlightSettingsData::F_SERVO_ENABLED);
     if (FW_GIT_DIRTY)       flags |= (uint8_t)(1u << FlightSettingsData::F_FW_DIRTY);
-    if (pn_guidance_law == GUIDE_LAW_STATION_KEEP)
-                            flags |= (uint8_t)(1u << FlightSettingsData::F_GUIDANCE_STATION_KEEP);
+    if (pn_flight_stabilization_law == GUIDE_LAW_STATION_KEEP)
+                            flags |= (uint8_t)(1u << FlightSettingsData::F_FLIGHT_STABILIZATION_STATION_KEEP);
     s.flags = flags;
     s.roll_delay_ms = roll_delay_ms;
     // v8: the speed gate that flew, in 0.1 m/s units.  Clamped rather than
@@ -3738,12 +3758,12 @@ static void buildFlightSettings(FlightSettingsData& s)
         s.b2r_q[i] = (int16_t)lroundf(b2r_active_quat[i] * ORIENT_QUAT_WIRE_SCALE);
     }
 
-    // Flown guidance target (v6+, #435).  Emitted at launch+0/100/200 ms —
+    // Flown flight stabilization target (v6+, #435).  Emitted at launch+0/100/200 ms —
     // AFTER enterInflight()'s re-conversion — so a cmd-28 point lands here
     // with the flown E/N values.  src records where the point came from.
     s.guid_tgt_e_m = pn_target_e;
     s.guid_tgt_n_m = pn_target_n;
-    s.guid_tgt_src = guidanceFlownTargetSrc(guid_point_valid, pn_target_mode);
+    s.guid_tgt_src = flightStabilizationFlownTargetSrc(guid_point_valid, pn_target_mode);
     // v7 (#837 item 6): whether the GNSS receiver was running the
     // high-performance clock on THIS flight.  The driver has always
     // determined this at boot and logged it only to serial, which is why
@@ -3958,26 +3978,26 @@ static void buildConfigReport(ConfigReportData &r)
     r.fin.reverse_mask      = control_mixer.getFinReverseMask();
     r.fin.roll_reverse_mask = control_mixer.getFinRollReverseMask();
 
-    r.guidance.nav_gain         = pn_nav_gain;
-    r.guidance.max_accel_mps2   = pn_max_accel;
-    r.guidance.accel_to_fin_deg = pn_accel_to_fin;
-    r.guidance.max_fin_deg      = pn_max_fin_deg;
-    r.guidance.min_speed_mps    = pn_min_speed;
+    r.flight_stabilization.nav_gain         = pn_nav_gain;
+    r.flight_stabilization.max_accel_mps2   = pn_max_accel;
+    r.flight_stabilization.accel_to_fin_deg = pn_accel_to_fin;
+    r.flight_stabilization.max_fin_deg      = pn_max_fin_deg;
+    r.flight_stabilization.min_speed_mps    = pn_min_speed;
     // The PROFILE-owned aim point, not the live one: a Drift-Cast cmd-28
     // point is RAM-only and deliberately never persisted, so reporting it
     // here would invite the app to save a wind-compensated target into a
     // profile and re-push it on a different day.
-    r.guidance.target_e_m       = pn_profile_target_e;
-    r.guidance.target_n_m       = pn_profile_target_n;
-    r.guidance.target_alt_m     = pn_target_alt;
-    r.guidance.coast_delay_ms   = pn_coast_delay_ms;
-    r.guidance.enable           = guidance_enabled ? 1U : 0U;
-    r.guidance.target_mode      = pn_target_mode;
-    r.guidance.kp_pos_per_s2    = pn_kp_pos;
-    r.guidance.kd_vel_per_s     = pn_kd_vel;
-    r.guidance.guidance_law     = pn_guidance_law;
-    r.guidance_tilt.tilt_limit_boost_deg = pn_tilt_limit_boost;
-    r.guidance_tilt.tilt_limit_coast_deg = pn_tilt_limit_coast;
+    r.flight_stabilization.target_e_m       = pn_profile_target_e;
+    r.flight_stabilization.target_n_m       = pn_profile_target_n;
+    r.flight_stabilization.target_alt_m     = pn_target_alt;
+    r.flight_stabilization.coast_delay_ms   = pn_coast_delay_ms;
+    r.flight_stabilization.enable           = flight_stabilization_enabled ? 1U : 0U;
+    r.flight_stabilization.target_mode      = pn_target_mode;
+    r.flight_stabilization.kp_pos_per_s2    = pn_kp_pos;
+    r.flight_stabilization.kd_vel_per_s     = pn_kd_vel;
+    r.flight_stabilization.flight_stabilization_law     = pn_flight_stabilization_law;
+    r.flight_stabilization_tilt.tilt_limit_boost_deg = pn_tilt_limit_boost;
+    r.flight_stabilization_tilt.tilt_limit_coast_deg = pn_tilt_limit_coast;
 
     r.roll = roll_profile;
 
@@ -4049,7 +4069,7 @@ static void sendConfigReport()
                  (double)r.fin.azimuth_deg[0], (double)r.fin.azimuth_deg[1],
                  (double)r.fin.azimuth_deg[2], (double)r.fin.azimuth_deg[3],
                  (unsigned)r.fin.reverse_mask, (unsigned)r.fin.roll_reverse_mask,
-                 r.guidance.enable ? "on" : "off",
+                 r.flight_stabilization.enable ? "on" : "off",
                  (unsigned)r.roll.num_waypoints,
                  pyro_config_from_nvs ? "nvs" : "dflt",
                  r.pyro.ch1_enabled, r.pyro.ch1_trigger_mode, (double)r.pyro.ch1_trigger_value,
@@ -4978,6 +4998,7 @@ static void rawShadowTask(void*)
     uint32_t roll_exits = 0;       //   and at each end
     uint32_t vert_dropped = 0;     // epochs the vertical check dropped, said so
     uint32_t vert_latched = 0;     //   and after a drop, not yet back within vert_release_mps, said so
+    uint32_t vert_refused = 0;     //   of them, with a release due that stuck_sat_guard refused
     uint32_t act_launches = 0;     // act's launch priors, said so
 #if TR_RAW_NAV_P4
     uint32_t ant_seq = 0;          // the antenna offset last taken (raw_antenna)
@@ -5193,10 +5214,13 @@ static void rawShadowTask(void*)
         {
             vert_latched = sh.stats().vert_latched;
             const gnss_raw::RawGnssStats& ls = sh.stats().last;
+            const bool refused = sh.stats().vert_release_refused != vert_refused;
+            vert_refused = sh.stats().vert_release_refused;
             if (ls.screen_fit_n >= 4)
                 ESP_LOGW(TAG, "[RAWGNSS] vertical check: epoch held out after a drop -- its Dopplers put the vertical "
-                              "velocity %+.1f m/s off (back within %.0f lets the next in)",
-                         (double)ls.screen_dv_down_mps, sh.config().vert_release_mps);
+                              "velocity %+.1f m/s off (back within %.0f lets the next in)%s",
+                         (double)ls.screen_dv_down_mps, sh.config().vert_release_mps,
+                         refused ? "; not taken: too few satellites behind it, or too close together" : "");
             else
                 ESP_LOGW(TAG, "[RAWGNSS] vertical check: epoch held out after a drop -- too few Dopplers to fit");
         }
@@ -5492,7 +5516,8 @@ static void rawShadowTask(void*)
                               "%.2f ms, late90 %.2f ms, %lu restarts) | fixes %lu (%lu queue drops) | "
                               "imu ring drops %lu, gaps bridged %lu | iono %s (%u sets) | pad datum %s, %lu fixes | "
                               "GNSS log %s | in flight: restarts %u of %u, raw votes %s, transonic lockout %s | "
-                              "dv check: %lu epochs checked%s, %lu failed, latches %lu let go %lu, %lu Dopplers held | "
+                              "dv check: %lu epochs checked%s, %lu failed, latches %lu let go %lu (without %lu "
+                              "satellites), %lu Dopplers held | "
                               "heading share %.2f | rotation allowance max %.2f m/s | flight task stack free %u B",
                          (unsigned)(sh.running() ? nv.gnss_aided : 0), (unsigned)(sh.running() ? nv.baro_aided : 0),
                          rs.period_ms ? 1000.0 / (double)rs.period_ms : 0.0, (unsigned long)rs.period_ms,
@@ -5522,7 +5547,8 @@ static void rawShadowTask(void*)
                          mach_locked_out ? "ON" : "off", (unsigned long)st.dv_checks,
                          st.dv_hdg_unset ? " (no magnetometer heading: any heading)" : "",
                          (unsigned long)st.dv_epoch_fails, (unsigned long)st.dv_latches,
-                         (unsigned long)st.dv_latch_releases, (unsigned long)st.dv_held_rr,
+                         (unsigned long)st.dv_latch_releases, (unsigned long)st.dv_release_holds,
+                         (unsigned long)st.dv_held_rr,
                          sh.running() ? (double)sh.filter().hdgObsScale() : 1.0, (double)st.rot_max_sigma_mps,
                          (unsigned)(raw_flight_task ? uxTaskGetStackHighWaterMark(raw_flight_task) : 0));
                 // What a replay of this flight's log will place its satellites
@@ -5827,8 +5853,8 @@ static void startRawShadow()
     // overrides below
     RAW_NAV_WHEN(RAW_IS_PX)
 #if defined(TR_BOARD_M2) && TR_BOARD_M2
-    // the Tinker-Beetle V3's: the same with an epoch's rows held to what its
-    // ESP32-S3 has time for, the L1 band's first
+    // the Tinker-Beetle V3's: the same, its epochs' rows held to what its
+    // ESP32-S3 has time for, and two Doppler rules more (ReceiverProfileApply.h)
     gnss_raw::applyBeetlePx100FlightProfile(rx);
 #else
     gnss_raw::applyPx1105rFlightProfile(rx);
@@ -5944,7 +5970,7 @@ static void startRawShadow()
 #ifdef TR_BENCH_RAW_TROPO_RATE
     // bench: the troposphere's rate off each Doppler as the receiver climbs
     // (RawMeasBuilder.h tropo_rate): on (1, the gnss-sdr-dev flight
-    // profile's) or off (0, the image before it)
+    // profile's and the Tinker-Beetle V3's) or off (0, those images before it)
     static_assert(TR_BENCH_RAW_TROPO_RATE == 0 || TR_BENCH_RAW_TROPO_RATE == 1, "TR_BENCH_RAW_TROPO_RATE is 0 or 1");
     rx.rr_tropo_rate = (TR_BENCH_RAW_TROPO_RATE) != 0;
     ESP_LOGW(TAG, "[RAWGNSS] BENCH: the troposphere's rate off the Doppler %s (TR_BENCH_RAW_TROPO_RATE)",
@@ -6192,6 +6218,9 @@ static void startRawShadow()
              cfg.ekf.rr_float ? "FLOAT" : "double",
              cfg.ekf.rr_pair_lag_s > 0.0 ? "ON" : (raw_pairs_asked ? "OFF (could not start: see above)" : "off"),
              cfg.ekf.rr_pair_lag_s * 1000.0, cap_txt);
+    ESP_LOGI(TAG, "[RAWGNSS] one satellite steadily wrong: %s",
+             cfg.stuck_sat_guard ? "kept from holding every Doppler out and from moving the filter (stuck_sat_guard)"
+                                 : "no guard of its own");
     // The GNSS antenna's offset where the owner measured it (BLE cmd 81), in
     // the filter's frame by the mounting as it stands (rawAntennaPublish
     // brings a later change): every Doppler and pseudorange predicted at the
@@ -9400,7 +9429,7 @@ static void setup_fc()
     // Board→rocket orientation SETTING (#915).  Absent record = never set from
     // the app, so fall back to the compile-time board default (which is what
     // this code did unconditionally before).  Whitelisted on read, like the
-    // guidance law and target mode, so a corrupt or forward-version record
+    // flight stabilization law and target mode, so a corrupt or forward-version record
     // cannot put the vehicle in an unplanned frame.
     prefs.begin("orient", false);
     if (prefs.isKey("set"))
@@ -9506,7 +9535,7 @@ static void setup_fc()
     integral_sep_threshold_dps = nvsTuning(prefs, "iwind", config::INTEGRAL_SEP_THRESHOLD_DPS,
                                            roll_tuning::integralSepOk);
     applyRollPidSepThreshold(integral_sep_threshold_dps);  // #268: both roll PIDs
-    guidance_enabled        = prefs.getBool("guid_en", config::GUIDANCE_ENABLED);
+    flight_stabilization_enabled        = prefs.getBool("guid_en", config::FLIGHT_STABILIZATION_ENABLED);
     pn_nav_gain       = nvsTuning(prefs, "gng", config::PN_NAV_GAIN, roll_tuning::navGainOk);
     pn_max_accel      = nvsTuning(prefs, "gma", config::PN_MAX_ACCEL_MPS2, roll_tuning::maxAccelOk);
     pn_accel_to_fin   = nvsTuning(prefs, "gaf", config::PN_ACCEL_TO_FIN_DEG, roll_tuning::accelToFinOk);
@@ -9515,8 +9544,8 @@ static void setup_fc()
     pn_coast_delay_ms = prefs.getUShort("gcd", config::PN_COAST_DELAY_MS);
     pn_target_mode    = prefs.getUChar("gtm", config::PN_TARGET_MODE);
     // #568: whitelist the NVS-loaded mode exactly like the command path does
-    // (and like pn_guidance_law below) — a corrupt / forward-version record
-    // must not flow into guidance unchecked.
+    // (and like pn_flight_stabilization_law below) — a corrupt / forward-version record
+    // must not flow into flight stabilization unchecked.
     if (pn_target_mode != GUIDE_TARGET_OVERHEAD &&
         pn_target_mode != GUIDE_TARGET_POINT) {
         ESP_LOGW(TAG, "[GUID CFG] stored target mode %u unknown — falling back "
@@ -9532,23 +9561,23 @@ static void setup_fc()
     pn_profile_target_n = pn_target_n;
     pn_kp_pos       = nvsTuning(prefs, "gkp", config::PN_KP_POS_PER_S2, roll_tuning::kpPosOk);
     pn_kd_vel       = nvsTuning(prefs, "gkd", config::PN_KD_VEL_PER_S, roll_tuning::kdVelOk);
-    pn_guidance_law = prefs.getUChar("glw", config::GUIDANCE_LAW_DEFAULT);
-    if (pn_guidance_law > GUIDE_LAW_MAX) {          // corrupt/forward NVS record
+    pn_flight_stabilization_law = prefs.getUChar("glw", config::FLIGHT_STABILIZATION_LAW_DEFAULT);
+    if (pn_flight_stabilization_law > GUIDE_LAW_MAX) {          // corrupt/forward NVS record
         ESP_LOGW(TAG, "[GUID CFG] stored law %u unknown — falling back to PN",
-                      (unsigned)pn_guidance_law);
-        pn_guidance_law = GUIDE_LAW_PN;
+                      (unsigned)pn_flight_stabilization_law);
+        pn_flight_stabilization_law = GUIDE_LAW_PN;
     }
-    pn_tilt_limit_boost = prefs.getFloat("gtlb", config::GUIDANCE_TILT_LIMIT_BOOST_DEG);
-    pn_tilt_limit_coast = prefs.getFloat("gtlc", config::GUIDANCE_TILT_LIMIT_COAST_DEG);
-    if (!guidanceTiltLimitValid(pn_tilt_limit_boost)) {     // corrupt NVS record
+    pn_tilt_limit_boost = prefs.getFloat("gtlb", config::FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG);
+    pn_tilt_limit_coast = prefs.getFloat("gtlc", config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG);
+    if (!flightStabilizationTiltLimitValid(pn_tilt_limit_boost)) {     // corrupt NVS record
         ESP_LOGW(TAG, "[GUID CFG] stored boost tilt limit %.1f out of range — using %.1f",
-                      (double)pn_tilt_limit_boost, (double)config::GUIDANCE_TILT_LIMIT_BOOST_DEG);
-        pn_tilt_limit_boost = config::GUIDANCE_TILT_LIMIT_BOOST_DEG;
+                      (double)pn_tilt_limit_boost, (double)config::FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG);
+        pn_tilt_limit_boost = config::FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG;
     }
-    if (!guidanceTiltLimitValid(pn_tilt_limit_coast)) {
+    if (!flightStabilizationTiltLimitValid(pn_tilt_limit_coast)) {
         ESP_LOGW(TAG, "[GUID CFG] stored coast tilt limit %.1f out of range — using %.1f",
-                      (double)pn_tilt_limit_coast, (double)config::GUIDANCE_TILT_LIMIT_COAST_DEG);
-        pn_tilt_limit_coast = config::GUIDANCE_TILT_LIMIT_COAST_DEG;
+                      (double)pn_tilt_limit_coast, (double)config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG);
+        pn_tilt_limit_coast = config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG;
     }
     // Fin→servo layout (servo azimuth + reverse), shared by every mix site.
     float fin_az[4] = {
@@ -9573,11 +9602,11 @@ static void setup_fc()
     } else {
         ESP_LOGI(TAG, "Roll speed gate: OFF (time delay only)");
     }
-#if TR_GUIDANCE_AVAILABLE
-    ESP_LOGI(TAG, "Guidance: %s  law=%s (compiled in)",
-                  guidance_enabled ? "ON" : "OFF",
-                  pn_guidance_law == GUIDE_LAW_STATION_KEEP ? "STATION_KEEP" : "PN");
-    if (pn_guidance_law == GUIDE_LAW_STATION_KEEP) {
+#if TR_FLIGHT_STABILIZATION_AVAILABLE
+    ESP_LOGI(TAG, "Flight stabilization: %s  law=%s (compiled in)",
+                  flight_stabilization_enabled ? "ON" : "OFF",
+                  pn_flight_stabilization_law == GUIDE_LAW_STATION_KEEP ? "STATION_KEEP" : "PN");
+    if (pn_flight_stabilization_law == GUIDE_LAW_STATION_KEEP) {
         ESP_LOGI(TAG, "  station-keep: kp=%.2f /s^2 kd=%.2f /s maxA=%.0f m/s^2 aim=(%.1f,%.1f) m",
                       (double)pn_kp_pos, (double)pn_kd_vel, (double)pn_max_accel,
                       (double)pn_target_e, (double)pn_target_n);
@@ -9588,11 +9617,11 @@ static void setup_fc()
     ESP_LOGI(TAG, "  tilt latch: boost %.1f deg, coast %.1f deg",
                   (double)pn_tilt_limit_boost, (double)pn_tilt_limit_coast);
 #else
-    ESP_LOGW(TAG, "Guidance: NOT COMPILED IN (TR_GuidancePN submodule not initialized — stub active)");
+    ESP_LOGW(TAG, "Flight stabilization: NOT COMPILED IN (TR_FlightStabilization submodule not initialized — stub active)");
 #endif
 
-    // Configure guidance and control mixer (law + gains + aim point).
-    applyGuidanceConfig();
+    // Configure flight stabilization and control mixer (law + gains + aim point).
+    applyFlightStabilizationConfig();
     control_mixer.configure(config::PN_PITCH_KP, config::PN_PITCH_KI, config::PN_PITCH_KD,
                             config::PN_YAW_KP,   config::PN_YAW_KI,   config::PN_YAW_KD,
                             config::PN_MAX_FIN_DEG,
@@ -9605,7 +9634,7 @@ static void setup_fc()
     control_mixer.setFinLayout(fin_az, fin_rev, fin_rrev);
     // The roll-reverse mask has to reach BOTH mixers: control_mixer serves the
     // guided / ground-test path, servo_control the roll-only path (powered
-    // flight and guidance-off flight).  Pushing it to only one is what made
+    // flight and flight-stabilization-off flight).  Pushing it to only one is what made
     // "Reverse roll" look inert — it flipped the ground test but not the flight.
     servo_control.setRollReverseMask(fin_rrev);
     ESP_LOGI(TAG, "[FIN CFG] az=[%.0f %.0f %.0f %.0f] rev=0x%X rollrev=0x%X",
@@ -9845,8 +9874,8 @@ static void setup_fc()
             // out-of-range profile, so the only way to arrive here out of range
             // is a corrupt / stale NVS record (or one written by firmware from
             // before that handler existed); fail SAFE to rate-only rather than
-            // fly it.  Same rationale as the guidance aim point in
-            // applyGuidanceConfig().  num_waypoints = 0 is the documented empty
+            // fly it.  Same rationale as the flight stabilization aim point in
+            // applyFlightStabilizationConfig().  num_waypoints = 0 is the documented empty
             // profile: the fins null roll rate for the whole flight, which is
             // the behaviour of an unconfigured vehicle.  The record is left in
             // NVS rather than erased so the operator can still read back what
@@ -10176,13 +10205,13 @@ static void setup_fc()
     if (gnss_log_only)
     {
         ESP_LOGW(TAG, "[GNSS] the %s's stream is logged, not navigated on — GNSS-absent "
-                      "degraded mode: baro+IMU EKF init, guidance forced off",
+                      "degraded mode: baro+IMU EKF init, flight stabilization forced off",
                  gnssTypeName(sensor_collector_hw.gnssType()));
     }
     else if (gnss_absent_mode)
     {
         ESP_LOGW(TAG, "[GNSS] Module absent (bring-up failed) — GNSS-absent "
-                      "degraded mode: baro+IMU EKF init, guidance forced off");
+                      "degraded mode: baro+IMU EKF init, flight stabilization forced off");
     }
     // Boot CONTINUES either way — the degraded bit is how the operator learns
     // the receiver never came up, rather than only finding out from a missing
@@ -10299,18 +10328,18 @@ static void setup_fc()
     // v3: adds board→rocket orientation (b2r_* fields, filled by
     // applyBoardToRocketOrientation above and on any runtime change).
     // v4: adds per-chip iis2mdc_rot_z_cdeg (#204).
-    // v5: adds the guidance-target echo (#435).
+    // v5: adds the flight-stabilization-target echo (#435).
     // v6: adds mag_type — which chip is behind the 0xD1 mag stream, so log
     // analysis picks the right count scale per board.
     out_status_query_data.format_version = 6;
     // #1312: stamped from the collector's seam, not from a local #ifdef, so
     // the log can never say one chip while the driver talks to another.
     out_status_query_data.mag_type = mag_type;
-    // Guidance-target echo boot state (#435): no cmd 28 processed yet; the
+    // Flight-stabilization-target echo boot state (#435): no cmd 28 processed yet; the
     // current target is whatever cmd 65 left in NVS (restored above).
     out_status_query_data.tgt_seq     = 0;
     out_status_query_data.tgt_last_rc = GUID_RC_NONE;
-    out_status_query_data.tgt_status  = guidanceFlownTargetSrc(false, pn_target_mode);
+    out_status_query_data.tgt_status  = flightStabilizationFlownTargetSrc(false, pn_target_mode);
     out_status_query_data.tgt_lat_deg = 0.0f;
     out_status_query_data.tgt_lon_deg = 0.0f;
     out_status_query_data.tgt_alt_m   = 0;
@@ -10423,7 +10452,7 @@ static void setup_fc()
     // backward-difference derivative) into visible servo flutter.
     //   - roll_rate_pid_standalone: roll null (ground test & boost)
     //   - servo_control's internal pid: INFLIGHT roll null
-    //   - control_mixer's pitch/yaw rate PIDs: guidance
+    //   - control_mixer's pitch/yaw rate PIDs: flight stabilization
     roll_rate_pid_standalone.setDerivativeFilterCutoffHz(config::D_FILTER_CUTOFF_HZ);
     servo_control.setPIDDerivativeFilterCutoffHz(config::D_FILTER_CUTOFF_HZ);
     control_mixer.setDerivativeFilterCutoffHz(config::D_FILTER_CUTOFF_HZ);
@@ -10774,10 +10803,10 @@ static void setup_fc()
             if (gnss_absent_flight)
                 ESP_LOGW(TAG, "[RECOVERY] the navigation filter's degraded start stands: GNSS stays out of it "
                               "for the flight");
-            guidance_enabled = snap.guidance_enabled;
+            flight_stabilization_enabled = snap.flight_stabilization_enabled;
             // The launch origin and heading and frame trust are not in the
-            // snapshot (it is at the frame ceiling), so guidance_origin,
-            // guidance_heading_trusted and guidance_frame_trusted keep their
+            // snapshot (it is at the frame ceiling), so flight_stabilization_origin,
+            // flight_stabilization_heading_trusted and flight_stabilization_frame_trusted keep their
             // boot values -- invalid, untrusted -- and a guided flight that
             // reboots finishes roll-only, its status frames saying GF_NO_ORIGIN.
             servo_enabled    = (snap.servo_enabled & SNAP_SERVO_ENABLED) != 0;
@@ -11169,7 +11198,7 @@ static void resetFlightStateForSim(const char* edge)
     nav_last_usable_fix_ms = 0;
     nav_filter_on_fixes    = false;
     nav_reinit_ms          = 0;
-    guidance.reset();
+    flight_stabilization.reset();
     control_mixer.reset();
     roll_rate_pid_standalone.reset();
     servo_control.resetPID();   // the sim flew it: see enterInflight
@@ -11184,11 +11213,11 @@ static void resetFlightStateForSim(const char* edge)
     deployment_detected = false;
     deployment_time_ms  = 0;
     applyImuRateForFlightPhase();
-    guidance_active = false;
-    guidance_origin = { 0.0f, 0.0f, false };   // the next launch sets its own
-    guidance_heading_trusted = false;
-    guidance_frame_trusted = false;
-    guidance_inhibit_flags = 0;
+    flight_stabilization_active = false;
+    flight_stabilization_origin = { 0.0f, 0.0f, false };   // the next launch sets its own
+    flight_stabilization_heading_trusted = false;
+    flight_stabilization_frame_trusted = false;
+    flight_stabilization_inhibit_flags = 0;
     roll_speed_gate_open = false;      // re-arm the control-authority speed gate
     roll_speed_gate_warned = false;
     FinEjectPolicy::reset(fin_eject);  // #1768: a sim's eject cut the rail; up again,
@@ -11215,13 +11244,13 @@ static void resetFlightStateForSim(const char* edge)
         guid_point_valid = false;
         pn_target_e = pn_profile_target_e;
         pn_target_n = pn_profile_target_n;
-        applyGuidanceConfig();   // re-runs the radius gate + setHorizontalTarget
+        applyFlightStabilizationConfig();   // re-runs the radius gate + setHorizontalTarget
         ESP_LOGW(TAG, "[GUID PT] sim %s dropped the Drift-Cast point — "
                       "target reverted to profile (%.1f,%.1f)",
                  edge, (double)pn_target_e, (double)pn_target_n);
     }
-    (void)guidanceTargetEchoSupersede(
-        out_status_query_data, guidanceFlownTargetSrc(false, pn_target_mode));
+    (void)flightStabilizationTargetEchoSupersede(
+        out_status_query_data, flightStabilizationFlownTargetSrc(false, pn_target_mode));
     ESP_LOGI(TAG, "[STATE] Sim %s -> READY", edge);
 }
 
@@ -11230,7 +11259,7 @@ static void resetFlightStateForSim(const char* edge)
 // ==========================================================================
 // Loop is responsible for reading sensor data
 // INFLIGHT entry — everything that must happen exactly once at launch
-// (state flip, per-flight resets, EKF/guidance degraded-mode handling).
+// (state flip, per-flight resets, EKF/flight stabilization degraded-mode handling).
 // Factored out of the PRELAUNCH case so the #382 READY-launch fallback
 // promotes through the IDENTICAL path and the two can never drift.
 // #1118: end a mag-cal session and roll the chip back to the prior offsets.
@@ -11366,21 +11395,21 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
                      orientCodeName(b2r_active_code), (unsigned)b2r_active_mode,
                      (double)(now_ms - orient_last_window_ms) / 1000.0);
     }
-    // Safety: warn and disable guidance if EKF never initialized
+    // Safety: warn and disable flight stabilization if EKF never initialized
     if (!ekf_initialized) {
         ESP_LOGW(TAG, "[EKF] WARNING: Launching without EKF initialization!");
-        if (guidance_enabled) {
-            ESP_LOGW(TAG, "[GUIDANCE] Auto-disabled — EKF not initialized");
-            guidance_enabled = false;
+        if (flight_stabilization_enabled) {
+            ESP_LOGW(TAG, "[FLIGHT STABILIZATION] Auto-disabled — EKF not initialized");
+            flight_stabilization_enabled = false;
         }
     }
     // #557: in a GNSS-absent degraded flight the EKF *is* initialized (baro+IMU),
     // so the gate above does not fire — but there is no absolute position frame,
-    // so PN/station-keep guidance must not steer.  Force it off here (roll
-    // control is untouched; coast_guidance_active also self-gates on have_ref_pos).
-    if (gnss_absent_flight && guidance_enabled) {
-        ESP_LOGW(TAG, "[GUIDANCE] Auto-disabled — GNSS-absent degraded flight");
-        guidance_enabled = false;
+    // so PN/station-keep flight stabilization must not steer.  Force it off here (roll
+    // control is untouched; coast_flight_stabilization_active also self-gates on have_ref_pos).
+    if (gnss_absent_flight && flight_stabilization_enabled) {
+        ESP_LOGW(TAG, "[FLIGHT STABILIZATION] Auto-disabled — GNSS-absent degraded flight");
+        flight_stabilization_enabled = false;
     }
     // The pad average and the raw-GNSS filter's survey against it stop here.
     // #1783: the freeze records whose launch it is, for the next sim reset
@@ -11394,35 +11423,35 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
         ESP_LOGI(TAG, "[EKF] Ref pos frozen (launch): n=%lu",
                       (unsigned long)ref_pos_count);
     }
-    // Guidance's origin is where the rocket left from, not the datum: the
+    // Flight stabilization's origin is where the rocket left from, not the datum: the
     // datum is wherever the board spent its first two minutes of fixes (both
     // GTVs on 2026-11-01: the prep table, 43 m north of the rail).  The
     // filter's position now is the rail to within the launch-detect lag.
     double launch_lla[3] = { ref_lat_rad, ref_lon_rad, ref_alt_m };
     if (ekf_initialized) ekf.getPosEst(launch_lla);
-    guidance_origin = GuidanceGatePolicy::launchOrigin(
+    flight_stabilization_origin = FlightStabilizationGatePolicy::launchOrigin(
         launch_lla[0], launch_lla[1], ref_lat_rad, ref_lon_rad, ref_alt_m,
         have_ref_pos, ekf_initialized);
     // Heading trust is decided here, once, from the pad's last verdict on the
     // magnetometer -- what the pre-launch card showed.  GTV Blue launched
     // with it amber (86 uT against the model's 52) and flew its coast ~90 deg
     // off in heading.
-    guidance_heading_trusted = GuidanceGatePolicy::launchHeadingTrusted(
+    flight_stabilization_heading_trusted = FlightStabilizationGatePolicy::launchHeadingTrusted(
         shGet(non_sensor_data.sensor_health, SH_MAG_SHIFT), SH_OK);
     // #1785: and the frame, as launch latches it: AUTO's exact rotation (an
     // off-axis mount, or a rail steeper than 20 deg) is not the airframe's,
     // and the tilt latch would read the airframe's tilt wrong in it
-    guidance_frame_trusted = OrientAuto::guidanceTrustsFrame(b2r_active_mode);
-    if (guidance_enabled) {
+    flight_stabilization_frame_trusted = OrientAuto::flightStabilizationTrustsFrame(b2r_active_mode);
+    if (flight_stabilization_enabled) {
         ESP_LOGI(TAG, "[GUID] origin = launch point E=%.1f N=%.1f m from the datum%s; "
                       "heading %s; frame %s",
-                 (double)guidance_origin.e_m, (double)guidance_origin.n_m,
-                 guidance_origin.valid ? "" : " (NONE: guidance will not steer)",
-                 guidance_heading_trusted ? "trusted"
-                                          : "NOT trusted (magnetometer not OK): guidance will not steer",
-                 guidance_frame_trusted ? "trusted"
+                 (double)flight_stabilization_origin.e_m, (double)flight_stabilization_origin.n_m,
+                 flight_stabilization_origin.valid ? "" : " (NONE: flight stabilization will not steer)",
+                 flight_stabilization_heading_trusted ? "trusted"
+                                          : "NOT trusted (magnetometer not OK): flight stabilization will not steer",
+                 flight_stabilization_frame_trusted ? "trusted"
                                         : "NOT trusted (AUTO's exact rotation: a mount off its axis or a rail "
-                                          "steeper than 20 deg): guidance will not steer");
+                                          "steeper than 20 deg): flight stabilization will not steer");
     }
     // #435: re-convert the Drift-Cast geodetic aim point against the launch
     // point — the receipt-time conversion used the then-current running pad
@@ -11435,16 +11464,16 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     // resetFlightStateForSim() clears the point whenever it discards the
     // reference — so guid_point_valid is false and the guard is consistent.
     if (guid_point_valid && have_ref_pos) {
-        // Keep-vs-wipe policy is the pure host-tested guidanceLaunchReconvert()
-        // (GuidancePointGate.h) — same conversion + REJECT-never-clamp radius
+        // Keep-vs-wipe policy is the pure host-tested flightStabilizationLaunchReconvert()
+        // (FlightStabilizationPointGate.h) — same conversion + REJECT-never-clamp radius
         // rule as the receipt gate.  With no launch origin it falls back to
-        // the datum, and guidance will not steer anyway (GF_NO_ORIGIN).
-        const double base_lat = guidance_origin.valid ? launch_lla[0] : ref_lat_rad;
-        const double base_lon = guidance_origin.valid ? launch_lla[1] : ref_lon_rad;
-        const GuidanceLaunchTarget lt = guidanceLaunchReconvert(
+        // the datum, and flight stabilization will not steer anyway (GF_NO_ORIGIN).
+        const double base_lat = flight_stabilization_origin.valid ? launch_lla[0] : ref_lat_rad;
+        const double base_lon = flight_stabilization_origin.valid ? launch_lla[1] : ref_lon_rad;
+        const FlightStabilizationLaunchTarget lt = flightStabilizationLaunchReconvert(
             guid_point_lat_deg, guid_point_lon_deg,
             base_lat, base_lon, ref_alt_m,
-            config::GUIDANCE_MAX_AIM_RADIUS_M);
+            config::FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M);
         if (lt.point_kept) {
             ESP_LOGI(TAG, "[GUID PT] launch re-convert: E=%.2f N=%.2f (was %.2f,%.2f)",
                      (double)lt.e_m, (double)lt.n_m,
@@ -11462,14 +11491,14 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
             // but the post-flight state must not lie).
             ESP_LOGW(TAG, "[GUID PT] launch re-convert exceeds %.0f m — "
                           "forcing (0,0) overhead",
-                     (double)config::GUIDANCE_MAX_AIM_RADIUS_M);
+                     (double)config::FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M);
             pn_target_e = 0.0f;
             pn_target_n = 0.0f;
             guid_point_valid = false;
-            (void)guidanceTargetEchoSupersede(out_status_query_data,
+            (void)flightStabilizationTargetEchoSupersede(out_status_query_data,
                                               GUID_TGT_NONE);
         }
-        guidance.setHorizontalTarget(pn_target_e, pn_target_n);
+        flight_stabilization.setHorizontalTarget(pn_target_e, pn_target_n);
     }
     // #297: do NOT re-capture ground pressure here.  launch_flag
     // lags real liftoff, so bmp_latest_si is already a few m up and
@@ -11500,8 +11529,8 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     kinematics.apogee_single_sensor_flag = false;
     kinematics.alt_landed_flag = false;
     kinematics.max_speed = 0.0f;
-    // Reset guidance state for new flight
-    guidance.reset();
+    // Reset flight stabilization state for new flight
+    flight_stabilization.reset();
     control_mixer.reset();
     roll_rate_pid_standalone.reset();
     // And the roll-only flight PID (V10 pre-flight review, 2026-11-18). TR_PID
@@ -11520,9 +11549,9 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     deployment_detected = false;
     deployment_time_ms  = 0;
     applyImuRateForFlightPhase();
-    guidance_active = false;
-    guidance_tilt_inhibited = false;   // clear tilt-limit latch
-    guidance_inhibit_flags = 0;
+    flight_stabilization_active = false;
+    flight_stabilization_tilt_inhibited = false;   // clear tilt-limit latch
+    flight_stabilization_inhibit_flags = 0;
     roll_speed_gate_open = false;      // re-arm the control-authority speed gate
     roll_speed_gate_warned = false;
     FinEjectPolicy::reset(fin_eject);  // #1768: no eject yet; the rail up for the flight,
@@ -12349,7 +12378,7 @@ static void loop_fc()
     // step, which handed the 2026-08-29 boost's ~800 Hz motor tone to the EKF
     // and the roll P-term folded to ~192 Hz at full amplitude.  The mean is an
     // N-tap boxcar at the ODR — about -15 dB at 800 Hz, under 1 % at 30 Hz,
-    // under a millisecond of delay (imu_drain_window.h).  Guidance, kinematics
+    // under a millisecond of delay (imu_drain_window.h).  Flight stabilization, kinematics
     // and the EKF keep running at loop rate exactly as before, and the logged
     // stream is untouched.
     {
@@ -13029,7 +13058,7 @@ static void loop_fc()
                         // Burnout reads the measured thrust axis; what needs a
                         // true rocket +X stands down for the flight: the
                         // IMU's pitch voter and roll control (fins neutral,
-                        // guidance held).
+                        // flight stabilization held).
                         orient_frame_disproved = true;
                         orient_burnout_axis[0] = u[0];
                         orient_burnout_axis[1] = u[1];
@@ -13682,7 +13711,7 @@ static void loop_fc()
                     // for the receiver
                     nav_filter_on_fixes = !degraded_init;
                     // #557: mark the session degraded so the SH_GNSS_ABSENT
-                    // telemetry flag and the launch-time guidance force-off
+                    // telemetry flag and the launch-time flight stabilization force-off
                     // (enterInflight) fire.  Roll control is unaffected
                     // (raw-gyro rate-null path).  #1762: set on every start,
                     // so a normal start clears it: a degraded start's filter
@@ -13697,7 +13726,7 @@ static void loop_fc()
 #endif
                     if (degraded_init) {
                         ESP_LOGW(TAG, "[EKF] GNSS-absent degraded init: baro+IMU "
-                                      "only, position pad-relative, guidance off "
+                                      "only, position pad-relative, flight stabilization off "
                                       "(roll control unaffected)");
                         // #1762: the receiver answers but gave no usable fix
                         if (!gnss_absent_mode)
@@ -13789,7 +13818,7 @@ static void loop_fc()
                 // The apogee call is pyro_apogee_detected: the flight
                 // computer's one latched decision -- the time the drogue's
                 // delay counts from, logged once ("[PYRO] Apogee detected"),
-                // the main-deploy gate's and guidance's apogee, and what the
+                // the main-deploy gate's and flight stabilization's apogee, and what the
                 // snapshot carries through a reboot (both it and the
                 // kinematics vote are restored from it). It latches from
                 // kinematics.apogee_flag in the same pass, after this, so
@@ -14754,10 +14783,10 @@ static void loop_fc()
                     // iOS app shows is obvious in the logs. Also report the
                     // roll-rate deadband so its effect on test behavior is
                     // obvious from the serial log.
-                    ESP_LOGI(TAG, "[GROUND TEST] Started - mode=%s (guidance_enabled=%s) "
+                    ESP_LOGI(TAG, "[GROUND TEST] Started - mode=%s (flight_stabilization_enabled=%s) "
                                   "roll_rate_deadband=%.2f dps",
-                                  guidance_enabled ? "ATTITUDE_HOLD+ROLL" : "ROLL_ONLY",
-                                  guidance_enabled ? "true" : "false",
+                                  flight_stabilization_enabled ? "ATTITUDE_HOLD+ROLL" : "ROLL_ONLY",
+                                  flight_stabilization_enabled ? "true" : "false",
                                   (double)config::GROUND_TEST_ROLL_RATE_DEADBAND_DPS);
                 }
             }
@@ -15147,14 +15176,14 @@ static void loop_fc()
                     ESP_LOGI(TAG, "[MAGCAL] verify_reset: accumulators cleared, timer restarted");
                 }
             }
-            // Issue #132 — app pushes a saved cal from the active rocket profile
+            // Issue #132 — app pushes the cal it has saved for this board
             // back into FC NVS.  Bypasses the sampling / sphere-fit flow entirely
             // but writes the same NVS keys as MAG_CAL_ACCEPT so the boot-time
             // load path is identical.  #1138 item 4: refused only where the
             // stated hazard actually is — mid-flight or mid-cal, i.e.
             // isCommandLockoutState — plus post-flight.  It used to require
             // READY, which was NOT "same as MAG_CAL_START" (that admits READY,
-            // PRELAUNCH and MAG_CALIBRATION) and refused the profile push in
+            // PRELAUNCH and MAG_CALIBRATION) and refused the app's push in
             // PRELAUNCH, the state a field cal is actually done in.
             else if (out_pending_command == MAG_CAL_APPLY_PENDING)
             {
@@ -15203,8 +15232,8 @@ static void loop_fc()
                 }
             }
             // Issue #132 — pure NVS query.  No state side-effect; publishes one
-            // status frame so the app can diff against the active profile and
-            // decide push / pull / re-cal.
+            // status frame so the app can offer to save a cal it does not have
+            // for this board.
             else if (out_pending_command == MAG_CAL_READ)
             {
                 ESP_LOGI(TAG, "[MAGCAL] READ -> publish status from NVS");
@@ -15513,35 +15542,35 @@ static void loop_fc()
                 config_report_dirty = true; log_next_report_send = true;   // #1708: the report carries it
                 ESP_LOGI(TAG, "[CFG] Gain scheduling DISABLED");
             }
-            else if (out_pending_command == GUIDANCE_ENABLE)
+            else if (out_pending_command == FLIGHT_STABILIZATION_ENABLE)
             {
-                guidance_enabled = true;
+                flight_stabilization_enabled = true;
                 prefs.begin("servo", false);
                 prefs.putBool("guid_en", true);
                 config_report_dirty = true; log_next_report_send = true;   // #915
                 prefs.end();
-                ESP_LOGI(TAG, "[CFG] PN Guidance ENABLED");
+                ESP_LOGI(TAG, "[CFG] Flight Stabilization ENABLED");
             }
-            else if (out_pending_command == GUIDANCE_DISABLE)
+            else if (out_pending_command == FLIGHT_STABILIZATION_DISABLE)
             {
-                guidance_enabled = false;
+                flight_stabilization_enabled = false;
                 // #1786: #568's falling-edge reset, which the roll-only branch
-                // would skip with guidance_active cleared here (in a sim, or a
+                // would skip with flight_stabilization_active cleared here (in a sim, or a
                 // restored flight's command window)
-                if (guidance_active)
+                if (flight_stabilization_active)
                 {
                     servo_control.resetPID();
                 }
-                guidance_active = false;
-                guidance_tilt_inhibited = false;   // clear tilt-limit latch
-                guidance.reset();
+                flight_stabilization_active = false;
+                flight_stabilization_tilt_inhibited = false;   // clear tilt-limit latch
+                flight_stabilization.reset();
                 control_mixer.reset();
                 roll_rate_pid_standalone.reset();
                 prefs.begin("servo", false);
                 prefs.putBool("guid_en", false);
                 config_report_dirty = true; log_next_report_send = true;   // #915
                 prefs.end();
-                ESP_LOGI(TAG, "[CFG] PN Guidance DISABLED");
+                ESP_LOGI(TAG, "[CFG] Flight Stabilization DISABLED");
             }
             else if (out_pending_command == CAMERA_CONFIG_PENDING)
             {
@@ -16181,13 +16210,10 @@ static void loop_fc()
                     //
                     // The config report is re-sent below so it carries what the
                     // rocket actually holds rather than what was just offered.
-                    // Both apps' syncers ADOPT that report (rocket wins) rather
-                    // than re-pushing on a mismatch, so the refused waypoint is
-                    // replaced by the real one in the editor — but note they
-                    // adopt on ATTACH, not on every report, so an operator who
-                    // stays connected sees the correction on the next attach.
-                    // Adopt-not-repush is also why a rejection cannot turn into
-                    // a push loop between app and rocket.
+                    // The apps know this gate's limits and do not send a profile
+                    // it refuses (settings_limits.json); one that gets here
+                    // anyway is written once, not again and again, so a rejection
+                    // cannot turn into a push loop between app and rocket.
                     RollProfileData incoming;
                     memcpy(&incoming, cfg_payload, sizeof(RollProfileData));
                     const RollProfileRc prof_rc = rollProfileRc(incoming);
@@ -16304,20 +16330,20 @@ static void loop_fc()
                     cfgRetryOnNextPoll("ROLL CFG");   // #1112
                 }
             }
-            else if (out_pending_command == GUIDANCE_CONFIG_PENDING)
+            else if (out_pending_command == FLIGHT_STABILIZATION_CONFIG_PENDING)
             {
                 delay_ms(1);
-                uint8_t cfg_payload[sizeof(GuidanceConfigFrame)];
+                uint8_t cfg_payload[sizeof(FlightStabilizationConfigFrame)];
                 size_t  cfg_len = 0;
-                if (readConfigFrame(GUIDANCE_CONFIG_MSG, sizeof(GuidanceConfigFrame),
+                if (readConfigFrame(FLIGHT_STABILIZATION_CONFIG_MSG, sizeof(FlightStabilizationConfigFrame),
                                     cfg_payload, sizeof(cfg_payload), cfg_len)
-                    && cfg_len >= sizeof(GuidanceConfigFrame))
+                    && cfg_len >= sizeof(FlightStabilizationConfigFrame))
                 {
-                    GuidanceConfigData g;
-                    memcpy(&g, cfg_payload + offsetof(GuidanceConfigFrame, config), sizeof(g));
-                    GuidanceTiltLimitData tilt;
-                    memcpy(&tilt, cfg_payload + offsetof(GuidanceConfigFrame, tilt), sizeof(tilt));
-                    guidance_enabled = (g.enable != 0);
+                    FlightStabilizationConfigData g;
+                    memcpy(&g, cfg_payload + offsetof(FlightStabilizationConfigFrame, config), sizeof(g));
+                    FlightStabilizationTiltLimitData tilt;
+                    memcpy(&tilt, cfg_payload + offsetof(FlightStabilizationConfigFrame, tilt), sizeof(tilt));
+                    flight_stabilization_enabled = (g.enable != 0);
                     // Positive/sane values override; out-of-range leaves the default.
                     // #1727: the bounds live in roll_tuning_bounds.h, which the
                     // boot's NVS load asks too.
@@ -16344,9 +16370,9 @@ static void loop_fc()
                                        (double)g.kd_vel_per_s, (double)pn_kd_vel);
                     // Law: an UNKNOWN value must never select an undefined law.
                     // Whitelist, keep the previous law on anything else.
-                    if (g.guidance_law <= GUIDE_LAW_MAX) pn_guidance_law = g.guidance_law;
+                    if (g.flight_stabilization_law <= GUIDE_LAW_MAX) pn_flight_stabilization_law = g.flight_stabilization_law;
                     else ESP_LOGW(TAG, "[GUID CFG] law %u unknown — keeping %u",
-                                       (unsigned)g.guidance_law, (unsigned)pn_guidance_law);
+                                       (unsigned)g.flight_stabilization_law, (unsigned)pn_flight_stabilization_law);
                     // Target mode is now branched on, so whitelist it too
                     // (previously stored raw).
                     if (g.target_mode == GUIDE_TARGET_OVERHEAD ||
@@ -16354,32 +16380,32 @@ static void loop_fc()
                     else ESP_LOGW(TAG, "[GUID CFG] target_mode %u unknown — keeping %u",
                                        (unsigned)g.target_mode, (unsigned)pn_target_mode);
                     // Tilt latch angles.  Both 0 is a 45-byte app frame the OC
-                    // zero-filled (GuidanceConfigFrame): an app that predates
+                    // zero-filled (FlightStabilizationConfigFrame): an app that predates
                     // the setting, so keep the limits quietly.  Any other
                     // out-of-range value keeps the prior limit, loudly.
                     if (tilt.tilt_limit_boost_deg == 0.0f && tilt.tilt_limit_coast_deg == 0.0f) {
                         ESP_LOGI(TAG, "[GUID CFG] no tilt limits in frame (older app) — keeping %.1f/%.1f",
                                       (double)pn_tilt_limit_boost, (double)pn_tilt_limit_coast);
                     } else {
-                        if (guidanceTiltLimitValid(tilt.tilt_limit_boost_deg)) pn_tilt_limit_boost = tilt.tilt_limit_boost_deg;
+                        if (flightStabilizationTiltLimitValid(tilt.tilt_limit_boost_deg)) pn_tilt_limit_boost = tilt.tilt_limit_boost_deg;
                         else ESP_LOGW(TAG, "[GUID CFG] boost tilt limit %.1f out of (0,%.0f] — keeping %.1f",
                                            (double)tilt.tilt_limit_boost_deg,
-                                           (double)config::GUIDANCE_TILT_LIMIT_MAX_DEG,
+                                           (double)config::FLIGHT_STABILIZATION_TILT_LIMIT_MAX_DEG,
                                            (double)pn_tilt_limit_boost);
-                        if (guidanceTiltLimitValid(tilt.tilt_limit_coast_deg)) pn_tilt_limit_coast = tilt.tilt_limit_coast_deg;
+                        if (flightStabilizationTiltLimitValid(tilt.tilt_limit_coast_deg)) pn_tilt_limit_coast = tilt.tilt_limit_coast_deg;
                         else ESP_LOGW(TAG, "[GUID CFG] coast tilt limit %.1f out of (0,%.0f] — keeping %.1f",
                                            (double)tilt.tilt_limit_coast_deg,
-                                           (double)config::GUIDANCE_TILT_LIMIT_MAX_DEG,
+                                           (double)config::FLIGHT_STABILIZATION_TILT_LIMIT_MAX_DEG,
                                            (double)pn_tilt_limit_coast);
                     }
                     // Aim point.  The FC — not the library — owns magnitude
-                    // policy (TR_GuidancePN.h).  REJECT and keep the previous
+                    // policy (TR_FlightStabilization.h).  REJECT and keep the previous
                     // point; do NOT clamp, so the flown aim point always equals
                     // the uploaded and logged one.
                     if (pn_target_mode == GUIDE_TARGET_POINT) {
                         const float r = sqrtf(g.target_e_m * g.target_e_m +
                                               g.target_n_m * g.target_n_m);
-                        if (std::isfinite(r) && r <= config::GUIDANCE_MAX_AIM_RADIUS_M) {
+                        if (std::isfinite(r) && r <= config::FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M) {
                             pn_target_e = g.target_e_m;
                             pn_target_n = g.target_n_m;
                         } else {
@@ -16396,7 +16422,7 @@ static void loop_fc()
                             ESP_LOGW(TAG, "[GUID CFG] aim point (%.1f,%.1f) r=%.1f m REJECTED "
                                           "(limit %.0f m) — keeping profile (%.1f,%.1f)",
                                           (double)g.target_e_m, (double)g.target_n_m, (double)r,
-                                          (double)config::GUIDANCE_MAX_AIM_RADIUS_M,
+                                          (double)config::FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M,
                                           (double)pn_target_e, (double)pn_target_n);
                         }
                     } else {
@@ -16409,25 +16435,25 @@ static void loop_fc()
                     // branch — refresh the shadows in lockstep.
                     pn_profile_target_e = pn_target_e;
                     pn_profile_target_n = pn_target_n;
-                    // Law first, aim point second — see applyGuidanceConfig().
-                    applyGuidanceConfig();
-                    // #435: every applied cmd-65 guidance config supersedes a
+                    // Law first, aim point second — see applyFlightStabilizationConfig().
+                    applyFlightStabilizationConfig();
+                    // #435: every applied cmd-65 flight stabilization config supersedes a
                     // Drift-Cast geodetic point (pn_target_e/n were just
                     // overwritten above).  Refresh the echo so the app SEES
-                    // the wipe — e.g. the connect-time profile push asserting
+                    // the wipe — e.g. the app's flight stabilization settings asserting
                     // OVERHEAD over a previously-sent Drift-Cast point.  Bump
                     // tgt_seq ONLY when the echo content actually changed,
                     // so a no-op connect-time push (no cmd-28 point in play)
                     // doesn't churn the app's seq baseline.
                     guid_point_valid = false;
-                    (void)guidanceTargetEchoSupersede(
+                    (void)flightStabilizationTargetEchoSupersede(
                         out_status_query_data,
-                        guidanceFlownTargetSrc(false, pn_target_mode));
+                        flightStabilizationFlownTargetSrc(false, pn_target_mode));
                     ESP_LOGI(TAG, "[GUID CFG] en=%s law=%s N=%.1f maxA=%.0f a2f=%.1f maxFin=%.0f "
                                   "minV=%.0f mode=%u alt=%.0f kp=%.2f kd=%.2f aim=(%.1f,%.1f) "
                                   "tilt=%.1f/%.1f",
-                                  guidance_enabled ? "ON" : "OFF",
-                                  pn_guidance_law == GUIDE_LAW_STATION_KEEP ? "STATION_KEEP" : "PN",
+                                  flight_stabilization_enabled ? "ON" : "OFF",
+                                  pn_flight_stabilization_law == GUIDE_LAW_STATION_KEEP ? "STATION_KEEP" : "PN",
                                   (double)pn_nav_gain, (double)pn_max_accel, (double)pn_accel_to_fin,
                                   (double)pn_max_fin_deg, (double)pn_min_speed,
                                   (unsigned)pn_target_mode, (double)pn_target_alt,
@@ -16435,7 +16461,7 @@ static void loop_fc()
                                   (double)pn_target_e, (double)pn_target_n,
                                   (double)pn_tilt_limit_boost, (double)pn_tilt_limit_coast);
                     prefs.begin("servo", false);
-                    prefs.putBool("guid_en", guidance_enabled);
+                    prefs.putBool("guid_en", flight_stabilization_enabled);
                     prefs.putFloat("gng", pn_nav_gain);
                     prefs.putFloat("gma", pn_max_accel);
                     prefs.putFloat("gaf", pn_accel_to_fin);
@@ -16448,7 +16474,7 @@ static void loop_fc()
                     prefs.putFloat("gta", pn_target_alt);
                     prefs.putFloat("gkp", pn_kp_pos);
                     prefs.putFloat("gkd", pn_kd_vel);
-                    prefs.putUChar("glw", pn_guidance_law);
+                    prefs.putUChar("glw", pn_flight_stabilization_law);
                     prefs.putFloat("gtlb", pn_tilt_limit_boost);
                     prefs.putFloat("gtlc", pn_tilt_limit_coast);
                     config_report_dirty = true; log_next_report_send = true;   // #915
@@ -16458,9 +16484,9 @@ static void loop_fc()
                 else
                 {
                     // #534: this is now ALSO the "OC is older than the
-                    // firmware" path — an OC that predates GuidanceConfigFrame
-                    // relays only the 45-byte GuidanceConfigData, which fails
-                    // the cfg_len >= sizeof(GuidanceConfigFrame) gate.  (An
+                    // firmware" path — an OC that predates FlightStabilizationConfigFrame
+                    // relays only the 45-byte FlightStabilizationConfigData, which fails
+                    // the cfg_len >= sizeof(FlightStabilizationConfigFrame) gate.  (An
                     // older APP no longer lands here: the OC zero-fills its
                     // 45-byte frame's tilt tail.)  Echo the lengths so a
                     // version skew is diagnosable from the log instead of
@@ -16468,49 +16494,49 @@ static void loop_fc()
                     // matches, so its retries end with the OC's repeat
                     // window — bounded, like any other miss.
                     ESP_LOGW(TAG, "[GUID CFG] readConfigFrame FAILED — got %u bytes, need %u. "
-                                  "If the FC is healthy this is an OUT-OF-DATE OC: guidance "
+                                  "If the FC is healthy this is an OUT-OF-DATE OC: flight stabilization "
                                   "config was NOT applied and the previous config still flies.",
-                                  (unsigned)cfg_len, (unsigned)sizeof(GuidanceConfigFrame));
+                                  (unsigned)cfg_len, (unsigned)sizeof(FlightStabilizationConfigFrame));
                     cfgRetryOnNextPoll("GUID CFG");   // #1112
                 }
             }
-            else if (out_pending_command == GUIDANCE_POINT_PENDING)
+            else if (out_pending_command == FLIGHT_STABILIZATION_POINT_PENDING)
             {
-                // Drift-Cast guidance aim point (#435, BLE cmd 28): 20-byte
-                // geodetic GuidancePointData.  Accept/reject policy is the
-                // pure guidancePointRc() gate (host-tested, GuidancePointGate.h);
+                // Drift-Cast flight stabilization aim point (#435, BLE cmd 28): 20-byte
+                // geodetic FlightStabilizationPointData.  Accept/reject policy is the
+                // pure flightStabilizationPointRc() gate (host-tested, FlightStabilizationPointGate.h);
                 // the result rides back to the app in the OUT_STATUS_QUERY
                 // echo (tgt_* fields) every poll.  RAM only — never NVS.
                 delay_ms(1);
-                uint8_t cfg_payload[sizeof(GuidancePointData)];
+                uint8_t cfg_payload[sizeof(FlightStabilizationPointData)];
                 size_t  cfg_len = 0;
-                if (readConfigFrame(GUIDANCE_POINT_MSG, sizeof(GuidancePointData),
+                if (readConfigFrame(FLIGHT_STABILIZATION_POINT_MSG, sizeof(FlightStabilizationPointData),
                                     cfg_payload, sizeof(cfg_payload), cfg_len)
-                    && cfg_len >= sizeof(GuidancePointData))
+                    && cfg_len >= sizeof(FlightStabilizationPointData))
                 {
-                    GuidancePointData gp;
+                    FlightStabilizationPointData gp;
                     memcpy(&gp, cfg_payload, sizeof(gp));
                     // Convert at receipt (running pad average; re-converted at
                     // the launch freeze in enterInflight()).  With no reference
                     // the gate rejects NOREF before ever consulting r.
                     float e = 0.0f, n = 0.0f;
-                    const bool converted = guidanceLlaToEnu(gp.lat_deg, gp.lon_deg, e, n);
+                    const bool converted = flightStabilizationLlaToEnu(gp.lat_deg, gp.lon_deg, e, n);
                     const float r = converted ? sqrtf(e * e + n * n) : 0.0f;
                     const bool ready_or_prelaunch =
                         (rocket_state == READY || rocket_state == PRELAUNCH);
                     // State gate note: the FC skips I2C polls during INFLIGHT,
                     // so a cmd 28 queued just before launch is delivered after
                     // landing — LANDED (+ post_flight_lockout) refuses it here.
-                    const uint8_t rc = guidancePointRc(
-                        ready_or_prelaunch, post_flight_lockout, pn_guidance_law,
+                    const uint8_t rc = flightStabilizationPointRc(
+                        ready_or_prelaunch, post_flight_lockout, pn_flight_stabilization_law,
                         have_ref_pos, gp.lat_deg, gp.lon_deg, gp.alt_m, r,
-                        config::GUIDANCE_MAX_AIM_RADIUS_M);
+                        config::FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M);
                     // Echo transition + "apply iff ACCEPTED" are the pure
-                    // host-tested guidancePointEchoApply() (GuidancePointGate.h):
+                    // host-tested flightStabilizationPointEchoApply() (FlightStabilizationPointGate.h):
                     // seq bumps on EVERY processed cmd 28, a reject leaves the
                     // display fields (still-active previous target) unchanged,
                     // and the flight target updates ONLY on its true return.
-                    if (guidancePointEchoApply(out_status_query_data, rc,
+                    if (flightStabilizationPointEchoApply(out_status_query_data, rc,
                                                gp.lat_deg, gp.lon_deg, gp.alt_m))
                     {
                         guid_point_valid   = true;
@@ -16528,7 +16554,7 @@ static void loop_fc()
                         pn_target_n = n;
                         // Law-first ordering + belt-and-braces radius gate both
                         // re-run inside; idempotent.
-                        applyGuidanceConfig();
+                        applyFlightStabilizationConfig();
                     }
                     ESP_LOGI(TAG, "[GUID PT] RX lat=%.7f lon=%.7f alt=%.1f -> "
                                   "E=%.2f N=%.2f r=%.2f (ref n=%lu frozen=%d) "
@@ -16544,8 +16570,8 @@ static void loop_fc()
                     // Mirror the #534 skew diagnostic: echo the lengths so a
                     // short frame is diagnosable from the log.
                     ESP_LOGW(TAG, "[GUID PT] readConfigFrame FAILED — got %u bytes, "
-                                  "need %u. Guidance point NOT applied.",
-                                  (unsigned)cfg_len, (unsigned)sizeof(GuidancePointData));
+                                  "need %u. Flight stabilization point NOT applied.",
+                                  (unsigned)cfg_len, (unsigned)sizeof(FlightStabilizationPointData));
                     cfgRetryOnNextPoll("GUID PT");   // #1112
                 }
             }
@@ -17607,13 +17633,13 @@ static void loop_fc()
         {
             // Ground test behavior depends on control mode:
             //   Roll Only:      roll rate nulling only (same as boost phase)
-            //   Roll+Guidance:  full attitude-hold + roll null (tests guidance pipeline)
+            //   Roll+Flight Stabilization:  full attitude-hold + roll null (tests flight stabilization pipeline)
             if (servo_enabled && have_ism6_si && ekf_initialized)
             {
                 float pitch_fin = 0.0f;
                 float yaw_fin   = 0.0f;
 
-                if (guidance_enabled)
+                if (flight_stabilization_enabled)
                 {
                     // Full attitude-hold: tilt correction + roll null
                     float quat[4];
@@ -17672,7 +17698,7 @@ static void loop_fc()
                 //
                 // #1154 item 7: WHICH runtime clamp depends on the mode, because
                 // the two ground-test modes shadow two different flight paths.
-                // Roll+Guidance mirrors the in-flight guidance path, which mixes
+                // Roll+Flight Stabilization mirrors the in-flight flight stabilization path, which mixes
                 // through pn_max_fin_deg (15 deg default). Roll Only mirrors the
                 // in-flight roll-only path, which is servo_control.control() —
                 // that never reaches mixToFins, so its only clamp is the roll
@@ -17682,7 +17708,7 @@ static void loop_fc()
                 // exactly the case the bench exists to rehearse. Both PIDs carry
                 // identical limits (applyRollPidGains sets them together), so
                 // reading servo_control's is reading the flight roll-only clamp.
-                float max_fin = guidance_enabled ? pn_max_fin_deg
+                float max_fin = flight_stabilization_enabled ? pn_max_fin_deg
                                                  : servo_control.getMaxCmd();
                 float deflections[4];
                 control_mixer.mixToFins(roll_fin_cmd, pitch_fin, yaw_fin, max_fin, deflections);
@@ -17696,7 +17722,7 @@ static void loop_fc()
                     // mode-dependent — this line is how the bench confirms a
                     // Roll Only test is saturating where the flight path does.
                     ESP_LOGI(TAG, "[GT] mode=%s pitch_fin=%.1f yaw_fin=%.1f roll_fin=%.1f max_fin=%.1f",
-                                  guidance_enabled ? "GUIDANCE" : "ROLL_ONLY",
+                                  flight_stabilization_enabled ? "FLIGHT_STABILIZATION" : "ROLL_ONLY",
                                   (double)pitch_fin, (double)yaw_fin, (double)roll_fin_cmd,
                                   (double)max_fin);
                 }
@@ -17908,7 +17934,7 @@ static void loop_fc()
                     // no control, no LANDED, no snapshots — only OC logging
                     // survived (NSF_LAUNCH latches from any state). Promote
                     // straight to INFLIGHT through the same entry path;
-                    // degraded modes are already handled there (guidance
+                    // degraded modes are already handled there (flight stabilization
                     // auto-off without EKF init, ref-pos freeze skipped
                     // without a fix, ground pressure frozen from the pad).
                     ESP_LOGW(TAG, "[STATE] LAUNCH FROM READY — gates unmet "
@@ -18079,7 +18105,7 @@ static void loop_fc()
                 // cut and their outputs locked, then, SERVO_RAIL_CUT_DELAY_MS
                 // later, the servo rail switched off, for the rest of the
                 // flight; the servos disconnect at the drogue's eject on a
-                // nominal flight.  Roll control and guidance run as before
+                // nominal flight.  Roll control and flight stabilization run as before
                 // until then.  The eject:
                 //   - the deployment detected, once the FC has called apogee: a
                 //     false detection in the boost or coast (a transonic
@@ -18098,7 +18124,7 @@ static void loop_fc()
                 if (fins == FinEjectPolicy::Fins::CutBegin)
                 {
                     ESP_LOGI(TAG, "[CTRL] Eject (%s) at T+%lu ms - fins' pulses cut, roll "
-                                  "control and guidance off for the flight",
+                                  "control and flight stabilization off for the flight",
                              pyro_charge_fired ? "a deployment charge"
                              : fin_cut_restored ? "restored from the snapshot"
                                                 : "deployment detected",
@@ -18125,7 +18151,7 @@ static void loop_fc()
                     // the vehicle is actually fast enough to steer.
                     //
                     // Speed source is the EKF velocity — the same `speed` the
-                    // gain schedule and guidance already use, so one number
+                    // gain schedule and flight stabilization already use, so one number
                     // decides "is there authority" everywhere.  It is only
                     // meaningful once the filter has initialised; before that
                     // imu_vel is a stale zero and the gate stays shut, which is
@@ -18181,14 +18207,14 @@ static void loop_fc()
                     // delay has elapsed AND the vehicle has enough authority.
                     // #1755: an AUTO frame the thrust axis disproved has no
                     // roll axis to control (gyro_x is a pitch or yaw rate):
-                    // fins neutral and guidance held for the rest of it.
+                    // fins neutral and flight stabilization held for the rest of it.
                     //
                     // #1768: past the eject the fins have no power: no roll law,
-                    // guidance held (fin_eject's drive above keeps the pulses cut).
+                    // flight stabilization held (fin_eject's drive above keeps the pulses cut).
                     if (FinEjectPolicy::cut(fin_eject))
                     {
-                        guidance_active = false;
-                        guidance_inhibit_flags = GuidanceGatePolicy::GF_HELD;
+                        flight_stabilization_active = false;
+                        flight_stabilization_inhibit_flags = FlightStabilizationGatePolicy::GF_HELD;
                     }
                     else if (reboot_recovery || t_since_launch_ms < roll_delay_ms ||
                         !roll_speed_gate_open || orient_frame_disproved)
@@ -18204,10 +18230,10 @@ static void loop_fc()
                         servo_control.stowControl();
                         servo_control.resetPID();
                         // #568: defensive — can't be true here on a normal flight
-                        // (guidance only sets it after roll_delay elapses), but a
-                        // stowed vehicle must never report guidance active.
-                        guidance_active = false;
-                        guidance_inhibit_flags = GuidanceGatePolicy::GF_HELD;
+                        // (flight stabilization only sets it after roll_delay elapses), but a
+                        // stowed vehicle must never report flight stabilization active.
+                        flight_stabilization_active = false;
+                        flight_stabilization_inhibit_flags = FlightStabilizationGatePolicy::GF_HELD;
                     }
                     else if (ism6_fresh)   // #259: stale IMU -> neutral-hold branch below
                     {
@@ -18216,7 +18242,7 @@ static void loop_fc()
                                             imu_vel[2]*imu_vel[2]);
 
                         // #265: EKF health gates the attitude/velocity-based
-                        // control modes below (coast guidance, angle mode, and
+                        // control modes below (coast flight stabilization, angle mode, and
                         // the speed-scaled gain schedule).  When the filter is
                         // unhealthy — non-finite or freshly diverged per
                         // GpsInsEKF::isHealthy() — they are all skipped and
@@ -18241,24 +18267,24 @@ static void loop_fc()
                         if (ekf_ctrl_healthy != ekf_ctrl_healthy_prev) {
                             ESP_LOGW(TAG, "[CTRL] EKF health %s — roll control %s",
                                      ekf_ctrl_healthy ? "RECOVERED" : "LOST",
-                                     ekf_ctrl_healthy ? "resumed attitude/guidance"
+                                     ekf_ctrl_healthy ? "resumed attitude/flight stabilization"
                                                       : "fell back to gyro rate-null");
                             ekf_ctrl_healthy_prev = ekf_ctrl_healthy;
                         }
 
-                        // --- Guided mode (PN guidance) ---
+                        // --- Guided mode (flight stabilization) ---
                         // Shares roll-control initiation timing: this whole branch is
                         // gated by t_since_launch_ms >= roll_delay_ms AND the
-                        // control-authority speed gate above, so guidance engages WITH
+                        // control-authority speed gate above, so flight stabilization engages WITH
                         // roll control, NOT after burnout.  Set roll_delay_ms to ~burn
-                        // time to keep guidance post-boost.  Still needs a healthy EKF + airspeed
+                        // time to keep flight stabilization post-boost.  Still needs a healthy EKF + airspeed
                         // (pn_min_speed) and stops at closest point of approach (CPA).
                         // (pn_coast_delay_ms / burnout are no longer gates here.)
                         // Tilt-limit safety gate: off-vertical angle of the nose
                         // (body-X) from EKF attitude. Tilt is well-observed even
                         // when heading is degraded (it's the gravity-aligned part
                         // of the attitude), so the FC can trust its own estimate.
-                        // Latched: once tripped, guidance stays off for the flight.
+                        // Latched: once tripped, flight stabilization stays off for the flight.
                         {
                             float gq[4];
                             ekf.getQuaternion(gq);
@@ -18270,81 +18296,81 @@ static void loop_fc()
                             float tilt_limit = burnout_detected
                                 ? pn_tilt_limit_coast
                                 : pn_tilt_limit_boost;
-                            if (guidance_enabled && !guidance_tilt_inhibited &&
+                            if (flight_stabilization_enabled && !flight_stabilization_tilt_inhibited &&
                                 tilt_deg > tilt_limit) {
-                                guidance_tilt_inhibited = true;
+                                flight_stabilization_tilt_inhibited = true;
                                 ESP_LOGW(TAG, "[GUID] tilt %.1f deg > %.1f limit (%s) "
-                                         "— guidance LATCHED off, roll-only for flight",
+                                         "— flight stabilization LATCHED off, roll-only for flight",
                                          (double)tilt_deg, (double)tilt_limit,
                                          burnout_detected ? "coast" : "boost");
                             }
                         }
 
                         // Every reason not to steer, as guid_flags bits
-                        // (guidance_gate_policy.h): #557 no GNSS-anchored
+                        // (flight_stabilization_gate_policy.h): #557 no GNSS-anchored
                         // frame or no launch origin, #265 a diverged EKF, the
                         // tilt latch, the speed floor, and a heading not
                         // trusted at launch.
-                        GuidanceGatePolicy::Inputs gate_in;
+                        FlightStabilizationGatePolicy::Inputs gate_in;
                         gate_in.ekf_initialized = ekf_initialized;
                         gate_in.ekf_healthy     = ekf_ctrl_healthy;
                         gate_in.have_ref_pos    = have_ref_pos;
-                        gate_in.origin_valid    = guidance_origin.valid;
-                        gate_in.heading_trusted = guidance_heading_trusted;
-                        gate_in.frame_trusted   = guidance_frame_trusted;   // #1785
-                        gate_in.tilt_latched    = guidance_tilt_inhibited;
+                        gate_in.origin_valid    = flight_stabilization_origin.valid;
+                        gate_in.heading_trusted = flight_stabilization_heading_trusted;
+                        gate_in.frame_trusted   = flight_stabilization_frame_trusted;   // #1785
+                        gate_in.tilt_latched    = flight_stabilization_tilt_inhibited;
                         gate_in.speed_mps       = speed;
                         gate_in.min_speed_mps   = pn_min_speed;
-                        guidance_inhibit_flags  = GuidanceGatePolicy::inhibitFlags(gate_in);
+                        flight_stabilization_inhibit_flags  = FlightStabilizationGatePolicy::inhibitFlags(gate_in);
 
-                        const bool coast_guidance_active =
-                            guidance_enabled &&
-                            guidance_inhibit_flags == 0 &&
-                            !guidance.isCpaReached();
+                        const bool coast_flight_stabilization_active =
+                            flight_stabilization_enabled &&
+                            flight_stabilization_inhibit_flags == 0 &&
+                            !flight_stabilization.isCpaReached();
 
-                        if (coast_guidance_active)
+                        if (coast_flight_stabilization_active)
                         {
                             // Launch-point-relative position: the station-keep
                             // PD regulates this to the aim point.  Up stays
                             // datum-relative (the pad-ground altitude PN's
                             // target_alt is measured from).
                             const float guid_pos[3] = {
-                                imu_pos[0] - guidance_origin.e_m,
-                                imu_pos[1] - guidance_origin.n_m,
+                                imu_pos[0] - flight_stabilization_origin.e_m,
+                                imu_pos[1] - flight_stabilization_origin.n_m,
                                 imu_pos[2] };
 
-                            // Get NED velocity for guidance (convert ENU back to NED)
+                            // Get NED velocity for flight stabilization (convert ENU back to NED)
                             float vel_ned_guid[3];
                             vel_ned_guid[0] = imu_vel[1];   // ENU North → NED North
                             vel_ned_guid[1] = imu_vel[0];   // ENU East  → NED East
                             vel_ned_guid[2] = -imu_vel[2];  // ENU Up    → NED Down
 
-                            // Quaternion for guidance
+                            // Quaternion for flight stabilization
                             float quat[4];
                             ekf.getQuaternion(quat);
 
-                            // Guidance dt.  #1786: one clock for the guidance
+                            // Flight stabilization dt.  #1786: one clock for the flight stabilization
                             // law and the roll PID below, started over when
-                            // guidance comes back (guidance_active still holds
+                            // flight stabilization comes back (flight_stabilization_active still holds
                             // the last pass's value, and every pass without
-                            // guidance clears it): the first guided pass after
+                            // flight stabilization clears it): the first guided pass after
                             // a drop-out steps by the loop's period, not by the
                             // whole outage (guided_clock_policy.h).
-                            static uint32_t prev_guidance_us = 0;
-                            const bool guid_resumed = !guidance_active;
+                            static uint32_t prev_flight_stabilization_us = 0;
+                            const bool guid_resumed = !flight_stabilization_active;
                             uint32_t now_us_guid = (uint32_t)esp_timer_get_time();
                             const float guid_dt = GuidedClock::stepS(
-                                guidance_active, now_us_guid, prev_guidance_us,
+                                flight_stabilization_active, now_us_guid, prev_flight_stabilization_us,
                                 (float)flight_loop_period * 1e-6f);
-                            prev_guidance_us = now_us_guid;
+                            prev_flight_stabilization_us = now_us_guid;
 
-                            // Run PN guidance → ENU acceleration commands
-                            guidance.update(guid_pos, vel_ned_guid, guid_dt);
+                            // Run flight stabilization → ENU acceleration commands
+                            flight_stabilization.update(guid_pos, vel_ned_guid, guid_dt);
 
                             // Get ENU accel commands
-                            float a_cmd_e = guidance.getAccelEastCmd();
-                            float a_cmd_n = guidance.getAccelNorthCmd();
-                            float a_cmd_u = guidance.getAccelUpCmd();
+                            float a_cmd_e = flight_stabilization.getAccelEastCmd();
+                            float a_cmd_n = flight_stabilization.getAccelNorthCmd();
+                            float a_cmd_u = flight_stabilization.getAccelUpCmd();
 
                             // Convert ENU accel → NED
                             float a_cmd_ned[3] = { a_cmd_n, a_cmd_e, -a_cmd_u };
@@ -18379,12 +18405,12 @@ static void loop_fc()
                             float pitch_fin = accel_to_fin_deg * pitch_accel;
                             float yaw_fin   = accel_to_fin_deg * yaw_accel;
 
-                            // Stash for the ~10 Hz GuidanceTelemData log frame.
+                            // Stash for the FlightStabilizationTelemData log frame.
                             pn_last_pitch_fin_deg = pitch_fin;
                             pn_last_yaw_fin_deg   = yaw_fin;
 
-                            // Roll control: standalone PID, on the guidance
-                            // clock.  #1786: when guidance comes back its
+                            // Roll control: standalone PID, on the flight stabilization
+                            // clock.  #1786: when flight stabilization comes back its
                             // derivative starts over from this rate; its I
                             // term, the fin trim, is kept.
                             if (guid_resumed)
@@ -18404,25 +18430,33 @@ static void loop_fc()
                             float deflections[4];
                             control_mixer.mixToFins(roll_fin_cmd, pitch_fin, yaw_fin, max_fin, deflections);
                             servo_control.setServoAngles(deflections);
-                            guidance_active = true;
+                            uint8_t mix_sat = 0;
+                            if (max_fin > 0.0f) {
+                                for (int fi = 0; fi < 4; ++fi) {
+                                    if (fabsf(deflections[fi]) >= max_fin - 1e-4f)
+                                        mix_sat |= (uint8_t)(1u << fi);
+                                }
+                            }
+                            flight_stabilization_mix_sat_mask = mix_sat;
+                            flight_stabilization_active = true;
                         }
                         else
                         {
-                            // --- Roll-only mode (powered flight or guidance disabled) ---
-                            // #568: guidance→roll-only handback. While guiding,
+                            // --- Roll-only mode (powered flight or flight stabilization disabled) ---
+                            // #568: flight stabilization→roll-only handback. While guiding,
                             // roll was nulled by roll_rate_pid_standalone +
                             // setServoAngles, so servo_control's INTERNAL PID
                             // never ran and its integrator froze at its
-                            // pre-guidance value (#268 syncs gains, not state).
-                            // Reset it once on the falling edge — guidance_active
+                            // pre-flight-stabilization value (#268 syncs gains, not state).
+                            // Reset it once on the falling edge — flight_stabilization_active
                             // still holds last tick's value here — so the
                             // resuming controller doesn't apply the stale
                             // integral as a step on the fins.
-                            if (guidance_active)
+                            if (flight_stabilization_active)
                             {
                                 servo_control.resetPID();
                             }
-                            guidance_active = false;
+                            flight_stabilization_active = false;
 
                             // Decide per-segment whether to track angle or null rate.
                             // Profile-mode lookup is only meaningful when angle
@@ -18488,13 +18522,13 @@ static void loop_fc()
                         // resumes clean if the IMU recovers.
                         servo_control.stowControl();
                         servo_control.resetPID();
-                        // #568: without this, guidance_active latched true across
-                        // an IMU dropout during guided coast — NSF_GUIDANCE kept
-                        // asserting and GuidanceTelemData kept streaming stale
+                        // #568: without this, flight_stabilization_active latched true across
+                        // an IMU dropout during guided coast — NSF_FLIGHT_STABILIZATION kept
+                        // asserting and FlightStabilizationTelemData kept streaming stale
                         // accel commands while the fins were actually stowed.
                         // Telemetry/log fidelity only; mirrors the roll-only path.
-                        guidance_active = false;
-                        guidance_inhibit_flags = GuidanceGatePolicy::GF_HELD;
+                        flight_stabilization_active = false;
+                        flight_stabilization_inhibit_flags = FlightStabilizationGatePolicy::GF_HELD;
                     }
                 }
                 else
@@ -18502,13 +18536,13 @@ static void loop_fc()
                     // #1786: servo control turned off from the app while
                     // INFLIGHT (in a sim, or a restored flight's command window:
                     // a real flight does not poll for commands) drives no fins
-                    // and runs no guidance.  Guidance is not active, so its
+                    // and runs no flight stabilization.  Flight stabilization is not active, so its
                     // clock and the roll PID's derivative start over if servo
                     // control comes back on; and, as on a stale IMU, the
                     // roll-only controller starts clean, not with a step since
                     // its last call (this clear also skips #568's reset).
                     servo_control.resetPID();
-                    guidance_active = false;
+                    flight_stabilization_active = false;
                 }
                 // #1137 item 8.  ism6_fresh is the live-IMU test; roll_rate_dps
                 // itself is frozen at its last value once the sensor stops
@@ -18668,11 +18702,11 @@ static void loop_fc()
                         servo_control.idle();
                     else
                         servo_control.stowControl();
-                    // Reset guidance state
-                    guidance.reset();
+                    // Reset flight stabilization state
+                    flight_stabilization.reset();
                     control_mixer.reset();
                     roll_rate_pid_standalone.reset();
-                    guidance_active = false;
+                    flight_stabilization_active = false;
                     reboot_recovery = false;
                     reboot_recovery_telem = false;
                     cameraStop(now_ms, (uint32_t)config::CAMERA_STOP_DELAY_MS);
@@ -18948,13 +18982,13 @@ static void loop_fc()
         // During ground test and guided flight the servo_control internal
         // PID is bypassed — fins are driven via setServoAngles() — so publish
         // the standalone roll PID output instead. Otherwise fall back to
-        // servo_control's cached command. guidance_active is this pass's:
+        // servo_control's cached command. flight_stabilization_active is this pass's:
         // the control block above runs first in loop_fc().
         {
             float rc_deg = 0.0f;
             if (servo_enabled)
             {
-                rc_deg = (ground_test_active || guidance_active)
+                rc_deg = (ground_test_active || flight_stabilization_active)
                        ? last_external_roll_cmd_deg
                        : servo_control.getRollCmdDeg();
             }
@@ -18967,16 +19001,16 @@ static void loop_fc()
         if (kinematics.vel_u_apogee_flag) non_sensor_data.flags |= NSF_VEL_APOGEE;
         if (nsfLaunchReported()) non_sensor_data.flags |= NSF_LAUNCH;
         if (burnout_detected) non_sensor_data.flags |= NSF_BURNOUT;
-        if (guidance_active)  non_sensor_data.flags |= NSF_GUIDANCE;
+        if (flight_stabilization_active)  non_sensor_data.flags |= NSF_FLIGHT_STABILIZATION;
         // Apogee detector outputs + master vote (#142/#143) plus relocated
-        // reboot-recovery and guidance-enabled bits (formerly in pyro_status,
+        // reboot-recovery and flight-stabilization-enabled bits (formerly in pyro_status,
         // moved when pyro_status was reclaimed for 4-channel state).
         non_sensor_data.apogee_flags = 0;
         if (kinematics.gps_apogee_flag)   non_sensor_data.apogee_flags |= NSF2_GPS_APOGEE;
         if (kinematics.pitch_apogee_flag) non_sensor_data.apogee_flags |= NSF2_PITCH_APOGEE;
         if (kinematics.apogee_flag)       non_sensor_data.apogee_flags |= NSF2_MASTER_APOGEE;
         if (reboot_recovery_telem)        non_sensor_data.apogee_flags |= NSF2_REBOOT_RECOVERY;
-        if (guidance_enabled)             non_sensor_data.apogee_flags |= NSF2_GUIDANCE_ENABLED;
+        if (flight_stabilization_enabled)             non_sensor_data.apogee_flags |= NSF2_FLIGHT_STABILIZATION_ENABLED;
         if (orient_thrust_mismatch)       non_sensor_data.apogee_flags |= NSF2_ORIENT_THRUST_MISMATCH;
         if (deployment_detected)          non_sensor_data.apogee_flags |= NSF2_DEPLOYED;
         // #474: sticky witness for a stalled sensor loop.  Nonzero drops mean
@@ -19094,7 +19128,7 @@ static void loop_fc()
                 // are gated off for the whole flight, so whatever it holds when we
                 // leave the pad integrates into attitude at that rate for the
                 // entire ascent (5 dps → 5°/s → ~50° by apogee on a 10 s climb),
-                // and guidance keys off attitude.  Two independent no-go signals:
+                // and flight stabilization keys off attitude.  Two independent no-go signals:
                 //
                 //   1. the estimate itself is out of spec / the bound had to bite
                 //      (gyroBiasHealthy: |bias| ≤ 3 dps, sigma sane, 0 clips), or
@@ -19104,7 +19138,7 @@ static void loop_fc()
                 //      hard-iron cal).  The bias may have survived intact, but the
                 //      setup is wrong and you want to know BEFORE it gets frozen.
                 //
-                // Amber rather than red: it degrades attitude/guidance, it does not
+                // Amber rather than red: it degrades attitude/flight stabilization, it does not
                 // by itself endanger recovery.
                 static uint32_t last_gbias_trips   = 0;
                 static uint32_t gbias_trip_seen_ms = 0;
@@ -19236,7 +19270,7 @@ static void loop_fc()
 
             // #557: GNSS-absent degraded-flight verdict (distinct from the fix
             // health at SH_GNSS above).  SH_BAD = the FC initialized the EKF on
-            // the baro+IMU-only path because the module failed bring-up; guidance
+            // the baro+IMU-only path because the module failed bring-up; flight stabilization
             // is off and there is no absolute position.  Rides sensor_health to
             // the app on BOTH the direct-BLE and LoRa/BS-relay paths so the
             // degraded banner shows regardless of transport.
@@ -19257,7 +19291,7 @@ static void loop_fc()
 
             // #1154 item 4: the FC's own camera truth, at 5 Hz.  Sub-rated off
             // this block rather than given its own timer, for the reason the
-            // guidance-telemetry send below is: this is the FC's one periodic
+            // flight-stabilization-telemetry send below is: this is the FC's one periodic
             // I2S tick, so a signal that rides it cannot drift away from the
             // frame accounting the link budget is built on.  Sent in EVERY
             // state, not just INFLIGHT — the camera is started and stopped on
@@ -19342,58 +19376,215 @@ static void loop_fc()
                                    (uint8_t)sizeof(fc_status_buf));
             }
 
-            // Send guidance telemetry during guided coast, at
-            // config::GUIDANCE_TELEM_RATE_HZ (250 = every second NonSensor
+            // Send flight stabilization telemetry during guided coast, at
+            // config::FLIGHT_STABILIZATION_TELEM_RATE_HZ (250 = every second NonSensor
             // frame since #1137 item 13 — see the I2S link budget in config.h).
-            if (guidance_active)
+            if (flight_stabilization_active)
             {
                 static uint32_t guid_telem_counter = 0;
                 if (++guid_telem_counter >=
-                    (config::NON_SENSOR_UPDATE_RATE / config::GUIDANCE_TELEM_RATE_HZ))
+                    (config::NON_SENSOR_UPDATE_RATE / config::FLIGHT_STABILIZATION_TELEM_RATE_HZ))
                 {
                     guid_telem_counter = 0;
-                    GuidanceTelemData gtd = {};
+                    FlightStabilizationTelemData gtd = {};
+                    const float a_n = flight_stabilization.getAccelNorthCmd();
+                    const float a_e = flight_stabilization.getAccelEastCmd();
+                    const float a_u = flight_stabilization.getAccelUpCmd();
                     gtd.time_us            = logic_now_us;
-                    gtd.accel_cmd_n_cmps2  = (int16_t)lroundf(guidance.getAccelNorthCmd() * 100.0f);
-                    gtd.accel_cmd_e_cmps2  = (int16_t)lroundf(guidance.getAccelEastCmd() * 100.0f);
-                    gtd.lateral_offset_cm  = (int16_t)lroundf(guidance.getLateralOffset() * 100.0f);
-                    gtd.los_angle_cdeg     = (int16_t)lroundf(guidance.getLosAngleDeg() * 100.0f);
-                    gtd.closing_vel_cmps   = (int16_t)lroundf(guidance.getClosingVelocity() * 100.0f);
+                    gtd.accel_cmd_n_cmps2  = (int16_t)lroundf(a_n * 100.0f);
+                    gtd.accel_cmd_e_cmps2  = (int16_t)lroundf(a_e * 100.0f);
+                    gtd.lateral_offset_cm  = (int16_t)lroundf(flight_stabilization.getLateralOffset() * 100.0f);
+                    gtd.los_angle_cdeg     = (int16_t)lroundf(flight_stabilization.getLosAngleDeg() * 100.0f);
+                    gtd.closing_vel_cmps   = (int16_t)lroundf(flight_stabilization.getClosingVelocity() * 100.0f);
                     gtd.pitch_fin_cmd_cdeg = (int16_t)lroundf(pn_last_pitch_fin_deg * 100.0f);
                     gtd.yaw_fin_cmd_cdeg   = (int16_t)lroundf(pn_last_yaw_fin_deg * 100.0f);
-                    gtd.guid_flags = (guidance_active ? 1u : 0u) | (burnout_detected ? 2u : 0u);
-                    uint8_t gtd_buf[sizeof(GuidanceTelemData)];
-                    memcpy(gtd_buf, &gtd, sizeof(GuidanceTelemData));
-                    (void)enqueueI2STx(GUIDANCE_TELEM_MSG, gtd_buf, sizeof(GuidanceTelemData));
+                    uint8_t gflags = (uint8_t)(FlightStabilizationGatePolicy::GF_ACTIVE |
+                                               (burnout_detected ? FlightStabilizationGatePolicy::GF_BURNOUT : 0u));
+                    // Context split: while active, bits 2-7 carry saturation
+                    // state, not the reason bits (see flight_stabilization_gate_policy.h).
+                    gflags |= (uint8_t)((flight_stabilization_mix_sat_mask & 0x0Fu)
+                                        << FlightStabilizationGatePolicy::GF_ACTIVE_FIN_SAT_SHIFT);
+                    const float a_mag = sqrtf(a_n * a_n + a_e * a_e + a_u * a_u);
+                    if (pn_max_accel > 0.0f && a_mag >= pn_max_accel - 0.005f)
+                        gflags |= FlightStabilizationGatePolicy::GF_ACTIVE_ACCEL_SAT;
+                    if (servoFinSaturated())
+                        gflags |= FlightStabilizationGatePolicy::GF_ACTIVE_PHYS_SAT;
+                    gtd.guid_flags = gflags;
+                    uint8_t gtd_buf[sizeof(FlightStabilizationTelemData)];
+                    memcpy(gtd_buf, &gtd, sizeof(FlightStabilizationTelemData));
+                    (void)enqueueI2STx(FLIGHT_STABILIZATION_TELEM_MSG, gtd_buf, sizeof(FlightStabilizationTelemData));
                 }
             }
             // Enabled in flight but not steering: the same frame at
-            // config::GUIDANCE_STATUS_RATE_HZ, its guid_flags saying why
-            // (guidance_gate_policy.h).  No commands are computed, so those
+            // config::FLIGHT_STABILIZATION_STATUS_RATE_HZ, its guid_flags saying why
+            // (flight_stabilization_gate_policy.h).  No commands are computed, so those
             // fields are 0; the offset is from the launch origin, so a
-            // tracking problem shows before guidance ever engages.
-            else if (guidance_enabled && servo_enabled && rocket_state == INFLIGHT)
+            // tracking problem shows before flight stabilization ever engages.
+            else if (flight_stabilization_enabled && servo_enabled && rocket_state == INFLIGHT)
             {
                 static uint32_t guid_status_counter = 0;
                 if (++guid_status_counter >=
-                    (config::NON_SENSOR_UPDATE_RATE / config::GUIDANCE_STATUS_RATE_HZ))
+                    (config::NON_SENSOR_UPDATE_RATE / config::FLIGHT_STABILIZATION_STATUS_RATE_HZ))
                 {
                     guid_status_counter = 0;
-                    GuidanceTelemData gtd = {};
+                    FlightStabilizationTelemData gtd = {};
                     gtd.time_us = logic_now_us;
-                    if (guidance_origin.valid) {
+                    if (flight_stabilization_origin.valid) {
                         // Clamped: this stream runs through the descent, where
                         // drift passes the int16's 327 m.
-                        const float off_cm = 100.0f * hypotf(imu_pos[0] - guidance_origin.e_m,
-                                                             imu_pos[1] - guidance_origin.n_m);
+                        const float off_cm = 100.0f * hypotf(imu_pos[0] - flight_stabilization_origin.e_m,
+                                                             imu_pos[1] - flight_stabilization_origin.n_m);
                         gtd.lateral_offset_cm = (int16_t)lroundf(fminf(off_cm, 32767.0f));
                     }
                     gtd.closing_vel_cmps = (int16_t)lroundf(imu_vel[2] * 100.0f);  // station-keep's v_cl: climb rate
-                    gtd.guid_flags = (uint8_t)((burnout_detected ? GuidanceGatePolicy::GF_BURNOUT : 0u) |
-                                               (guidance_inhibit_flags & GuidanceGatePolicy::GF_REASONS));
-                    uint8_t gtd_buf[sizeof(GuidanceTelemData)];
-                    memcpy(gtd_buf, &gtd, sizeof(GuidanceTelemData));
-                    (void)enqueueI2STx(GUIDANCE_TELEM_MSG, gtd_buf, sizeof(GuidanceTelemData));
+                    gtd.guid_flags = (uint8_t)((burnout_detected ? FlightStabilizationGatePolicy::GF_BURNOUT : 0u) |
+                                               (flight_stabilization_inhibit_flags & FlightStabilizationGatePolicy::GF_REASONS));
+                    uint8_t gtd_buf[sizeof(FlightStabilizationTelemData)];
+                    memcpy(gtd_buf, &gtd, sizeof(FlightStabilizationTelemData));
+                    (void)enqueueI2STx(FLIGHT_STABILIZATION_TELEM_MSG, gtd_buf, sizeof(FlightStabilizationTelemData));
+                }
+            }
+
+            // Final actuator snapshot, 5 Hz while INFLIGHT.  This is the
+            // explicit final stage: the servos' physical-clamped logical
+            // command and the pulse actually written (bias and timing
+            // saturation included).  It is log-only, FC->OC, no LoRa path.
+            {
+                static uint32_t last_fin_status_tx_us = 0;
+                const uint32_t period_us = 1000000UL / config::FIN_STATUS_RATE_HZ;
+                if (rocket_state == INFLIGHT &&
+                    (logic_now_us - last_fin_status_tx_us) >= period_us)
+                {
+                    last_fin_status_tx_us = logic_now_us;
+                    FinStatusData fst = {};
+                    fst.time_us = logic_now_us;
+                    for (int fi = 0; fi < 4; ++fi) {
+                        fst.fin_cmd_cdeg[fi] = (int16_t)lroundf(
+                            servo_control.getFinCmdDeg(fi) * 100.0f);
+                        fst.fin_pulse_us[fi] = (uint16_t)servo_control.getServoPulseUs(fi);
+                    }
+                    uint8_t fflags = 0;
+                    if (flight_stabilization_active) fflags |= FIN_STATUS_FLAG_FLIGHT_STABILIZATION_ACTIVE;
+                    if (servo_enabled) fflags |= FIN_STATUS_FLAG_SERVO_ENABLED;
+                    if (servo_control.outputsLocked())
+                        fflags |= FIN_STATUS_FLAG_OUTPUTS_LOCKED;
+                    if (servoFinSaturated()) fflags |= FIN_STATUS_FLAG_PHYSICAL_SAT;
+                    if (flight_stabilization_active) {
+                        fflags |= (uint8_t)((flight_stabilization_mix_sat_mask & 0x0Fu)
+                                            << FIN_STATUS_MIXER_SAT_SHIFT);
+                    }
+                    fst.flags = fflags;
+                    fst.version = FIN_STATUS_VERSION;
+                    uint8_t fst_buf[sizeof(FinStatusData)];
+                    memcpy(fst_buf, &fst, sizeof(fst_buf));
+                    (void)enqueueI2STx(FIN_STATUS_MSG, fst_buf, (uint8_t)sizeof(fst_buf));
+                }
+            }
+
+            // High-rate system-ID record, 500 Hz while INFLIGHT and the IMU
+            // log rate is the normal 4k-dynamic (<=3840 Hz) setting.  The 8k
+            // setting is skipped because its raw-GNSS flash budget is tighter
+            // than this record; p/q/r remain in the IMU stream and the other
+            // states are derivable from NonSensor.  It is log-only, FC->OC.
+            {
+                const bool id_gate =
+                    imuRatePeakHz(imu_rate_setting) <= config::FLIGHT_STABILIZATION_ID_IMU_MAX_HZ;
+                if (rocket_state == INFLIGHT && id_gate)
+                {
+                    FlightStabilizationIdData gid = {};
+                    gid.time_us = logic_now_us;
+
+                    const float v_total = sqrtf(imu_vel[0] * imu_vel[0] +
+                                                imu_vel[1] * imu_vel[1] +
+                                                imu_vel[2] * imu_vel[2]);
+                    gid.v_total_cmps = (int16_t)lroundf(fminf(v_total * 100.0f, 32767.0f));
+
+                    float qbar = 0.0f;
+                    float alpha_deg = 0.0f;
+                    float beta_deg = 0.0f;
+                    if (ekf_initialized)
+                    {
+                        qbar = GpsInsEKF::dynamicPressurePa(
+                            v_total, (float)(ref_alt_m + pressure_altitude_m));
+                        if (v_total > 1.0f)
+                        {
+                            float quat[4];
+                            ekf.getQuaternion(quat);
+                            const float q0 = quat[0], q1 = quat[1];
+                            const float q2 = quat[2], q3 = quat[3];
+                            const float r00 = 1.0f - 2.0f * (q2 * q2 + q3 * q3);
+                            const float r10 = 2.0f * (q1 * q2 + q0 * q3);
+                            const float r20 = 2.0f * (q1 * q3 - q0 * q2);
+                            const float r01 = 2.0f * (q1 * q2 - q0 * q3);
+                            const float r11 = 1.0f - 2.0f * (q1 * q1 + q3 * q3);
+                            const float r21 = 2.0f * (q2 * q3 + q0 * q1);
+                            const float r02 = 2.0f * (q1 * q3 + q0 * q2);
+                            const float r12 = 2.0f * (q2 * q3 - q0 * q1);
+                            const float r22 = 1.0f - 2.0f * (q1 * q1 + q2 * q2);
+                            // ENU velocity -> NED, then R_b2ned^T into body FRD.
+                            const float vn = imu_vel[1];
+                            const float ve = imu_vel[0];
+                            const float vd = -imu_vel[2];
+                            const float v_fwd = r00 * vn + r10 * ve + r20 * vd;
+                            const float v_right = r01 * vn + r11 * ve + r21 * vd;
+                            const float v_down = r02 * vn + r12 * ve + r22 * vd;
+                            alpha_deg = atan2f(v_down, v_fwd) * (180.0f / (float)M_PI);
+                            beta_deg = atan2f(v_right, sqrtf(v_fwd * v_fwd +
+                                                            v_down * v_down))
+                                     * (180.0f / (float)M_PI);
+                        }
+                    }
+                    gid.qbar_pa = (uint16_t)lroundf(fmaxf(0.0f, fminf(qbar, 65535.0f)));
+                    gid.alpha_cdeg = (int16_t)lroundf(fmaxf(-32767.0f, fminf(alpha_deg * 100.0f, 32767.0f)));
+                    gid.beta_cdeg = (int16_t)lroundf(fmaxf(-32767.0f, fminf(beta_deg * 100.0f, 32767.0f)));
+
+                    // EKF sensor is FLU; the body frame used by the attitude /
+                    // flight-stabilization equations is FRD (Y and Z reversed).
+                    const float p_dps = (float)ism6_latest_si.gyro_x;
+                    const float q_dps = -(float)ism6_latest_si.gyro_y;
+                    const float r_dps = -(float)ism6_latest_si.gyro_z;
+                    gid.p_ddps = (int16_t)lroundf(fmaxf(-32767.0f, fminf(p_dps * 10.0f, 32767.0f)));
+                    gid.q_ddps = (int16_t)lroundf(fmaxf(-32767.0f, fminf(q_dps * 10.0f, 32767.0f)));
+                    gid.r_ddps = (int16_t)lroundf(fmaxf(-32767.0f, fminf(r_dps * 10.0f, 32767.0f)));
+
+                    for (int fi = 0; fi < 4; ++fi) {
+                        gid.fin_cmd_cdeg[fi] = (int16_t)lroundf(
+                            servo_control.getFinCmdDeg(fi) * 100.0f);
+                        gid.fin_pulse_us[fi] = (uint16_t)servo_control.getServoPulseUs(fi);
+                    }
+                    gid.accel_to_fin_x1000 = (uint16_t)lroundf(
+                        fmaxf(0.0f, fminf(pn_accel_to_fin * 1000.0f, 65535.0f)));
+                    gid.target_e_cm = (int16_t)lroundf(
+                        fmaxf(-32767.0f, fminf(pn_target_e * 100.0f, 32767.0f)));
+                    gid.target_n_cm = (int16_t)lroundf(
+                        fmaxf(-32767.0f, fminf(pn_target_n * 100.0f, 32767.0f)));
+                    gid.law = pn_flight_stabilization_law;
+
+                    uint16_t id_flags = 0;
+                    if (flight_stabilization_active) id_flags |= FLIGHT_STABILIZATION_ID_FLAG_ACTIVE;
+                    if (burnout_detected) id_flags |= FLIGHT_STABILIZATION_ID_FLAG_BURNOUT;
+                    if (!flight_stabilization_active && servo_enabled)
+                        id_flags |= FLIGHT_STABILIZATION_ID_FLAG_ROLL_ONLY;
+                    if (servo_control.outputsLocked())
+                        id_flags |= FLIGHT_STABILIZATION_ID_FLAG_OUTPUTS_LOCKED;
+                    if (flight_stabilization_active) {
+                        id_flags |= (uint16_t)((flight_stabilization_mix_sat_mask & 0x0Fu)
+                                               << FLIGHT_STABILIZATION_ID_FLAG_MIXER_SAT_SHIFT);
+                        const float a_n = flight_stabilization.getAccelNorthCmd();
+                        const float a_e = flight_stabilization.getAccelEastCmd();
+                        const float a_u = flight_stabilization.getAccelUpCmd();
+                        const float a_mag = sqrtf(a_n * a_n + a_e * a_e + a_u * a_u);
+                        if (pn_max_accel > 0.0f && a_mag >= pn_max_accel - 0.005f)
+                            id_flags |= FLIGHT_STABILIZATION_ID_FLAG_ACCEL_SAT;
+                    }
+                    if (servoFinSaturated()) id_flags |= FLIGHT_STABILIZATION_ID_FLAG_PHYS_SAT;
+                    if (servo_enabled) id_flags |= FLIGHT_STABILIZATION_ID_FLAG_SERVO_ENABLED;
+                    if (!ekf_initialized) id_flags |= FLIGHT_STABILIZATION_ID_FLAG_EKF_INVALID;
+                    gid.flags = id_flags;
+                    gid.version = FLIGHT_STABILIZATION_ID_VERSION;
+                    uint8_t gid_buf[sizeof(FlightStabilizationIdData)];
+                    memcpy(gid_buf, &gid, sizeof(gid_buf));
+                    (void)enqueueI2STx(FLIGHT_STABILIZATION_ID_MSG, gid_buf, (uint8_t)sizeof(gid_buf));
                 }
             }
         }

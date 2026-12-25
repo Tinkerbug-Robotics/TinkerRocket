@@ -5,8 +5,8 @@ tests_cpp/test_fin_eject_policy.cpp. main.cpp is not host-built, so these tests 
 - the INFLIGHT case steps the policy once a pass, on the deployment detected after the apogee call, a deployment
   charge fired or a cut restored from the snapshot, after the pass's pyro service and before the servo block,
   unconditionally, and drives its cut with the servo controller and the rail switch;
-- the servo block's branch chain puts the cut first, ahead of the hold and of every roll law and guidance: it holds
-  guidance and commands no fin; nothing else in the INFLIGHT case commands the fins;
+- the servo block's branch chain puts the cut first, ahead of the hold and of every roll law and flight stabilization: it holds
+  flight stabilization and commands no fin; nothing else in the INFLIGHT case commands the fins;
 - roll control past apogee is untouched: nothing in the servo block reads the apogee call;
 - the charge flag is set where a charge starts its fire, restored from the spent channels, cleared only at launch;
 - the rail switch writes SERVO_ACT only, cuts it only where the board switches the supply, is cut only through the
@@ -186,9 +186,9 @@ def test_the_cut_comes_first_in_the_servo_block_and_commands_no_fin():
     conds = [c for c, _ in chain]
     assert conds == ["FinEjectPolicy::cut(fin_eject)", HOLD_IF, "ism6_fresh", None], conds
     cut, hold, fresh, stale = (body for _, body in chain)
-    assert "guidance_active = false;" in cut
-    assert "guidance_inhibit_flags = GuidanceGatePolicy::GF_HELD;" in cut
-    for d in FIN_DRIVES + ("guidance.", "guidance_active = true", "control_mixer."):
+    assert "flight_stabilization_active = false;" in cut
+    assert "flight_stabilization_inhibit_flags = FlightStabilizationGatePolicy::GF_HELD;" in cut
+    for d in FIN_DRIVES + ("flight_stabilization.", "flight_stabilization_active = true", "control_mixer."):
         assert d not in cut, d
     assert "servo_control.stowControl();" in hold and "servo_control.resetPID();" in hold
     assert "servo_control.controlWithGainSchedule(" in fresh
@@ -205,7 +205,7 @@ def test_the_cut_comes_first_in_the_servo_block_and_commands_no_fin():
 
 
 def test_control_past_apogee_is_untouched():
-    """Roll control and guidance run to the eject: the servo block does not read the apogee call."""
+    """Roll control and flight stabilization run to the eject: the servo block does not read the apogee call."""
     src = code(read())
     sb, sb_end = servo_block(src)
     block = src[sb:sb_end]

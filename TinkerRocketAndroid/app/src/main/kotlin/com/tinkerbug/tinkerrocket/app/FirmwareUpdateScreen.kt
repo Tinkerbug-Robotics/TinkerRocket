@@ -893,7 +893,7 @@ internal fun displayName(context: android.content.Context, uri: Uri): String =
         }
     }.getOrNull() ?: uri.lastPathSegment.orEmpty()
 
-// ── Update the rocket (docs/plans/rocket-firmware-bundle.md) ─────────────
+// ── Update the board (docs/plans/rocket-firmware-bundle.md) ──────────────
 // iOS twin: RocketUpdateSection.swift, worded the same.
 
 /**
@@ -998,12 +998,12 @@ internal fun pickRocketPair(datas: List<ByteArray>, identity: DeviceIdentity, so
 private data class RocketStartGate(val state: String, val pyroArmed: Boolean, val soc: Float?)
 
 /**
- * "Update the rocket": pick the out computer's and the flight computer's images
+ * "Update the board": pick the out computer's and the flight computer's images
  * together and update both in one run. Every control goes through the fleet
  * dispatcher, where the run lives.
  */
 @Composable
-private fun RocketUpdateCard(
+internal fun RocketUpdateCard(
     session: DeviceSession,
     rocket: RocketUpdateSession,
     ota: OtaSession,
@@ -1072,7 +1072,7 @@ private fun RocketUpdateCard(
 
     Card {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Update the rocket", style = MaterialTheme.typography.titleMedium)
+            Text("Update the board", style = MaterialTheme.typography.titleMedium)
             Text(
                 "Updates the out computer and the flight computer together, in the right " +
                     "order, and checks both at the end. About 3 to 5 minutes; keep the phone " +
@@ -1168,7 +1168,7 @@ private fun RocketUpdateCard(
                 }
 
                 is RocketUpdateSession.Phase.Done -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("✅ Rocket updated", style = MaterialTheme.typography.titleMedium, color = tr.statusOk)
+                    Text("✅ Board updated", style = MaterialTheme.typography.titleMedium, color = tr.statusOk)
                     OtaRow("Out computer", p.target.ocVersion)
                     OtaRow("Flight computer", p.target.fcVersion)
                     OutlinedButton(onClick = {
@@ -1196,7 +1196,7 @@ private fun RocketUpdateCard(
     if (confirmingStart) {
         AlertDialog(
             onDismissRequest = { confirmingStart = false },
-            title = { Text("Update the rocket?") },
+            title = { Text("Update the board?") },
             text = {
                 Text(
                     "Keep the rocket on, keep the phone next to the rocket, and don't connect " +
@@ -1224,7 +1224,7 @@ private fun RocketUpdateCard(
             title = { Text("Discard the unfinished update?") },
             text = {
                 Text(
-                    "Settings are sent to the rocket again. Its two computers may still be on " +
+                    "Settings are sent to the board again. Its two computers may still be on " +
                         "different firmware: don't fly it until they match.",
                 )
             },
@@ -1289,7 +1289,7 @@ private fun RocketPickBlock(
             enabled = !pair.refused && refusal == null,
             onClick = onUpdate,
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("Update rocket") }
+        ) { Text("Update board") }
     }
 }
 
@@ -1334,7 +1334,7 @@ private fun RocketReleaseBlock(
                 }
                 if (state.alreadyRunning) {
                     Text(
-                        "This rocket already runs this pair, so this is a re-flash, not an update.",
+                        "This board already runs this pair, so this is a re-flash, not an update.",
                         style = caption,
                         color = secondary,
                     )
@@ -1351,10 +1351,10 @@ private fun RocketReleaseBlock(
             } else {
                 Text(
                     if (state.boardKnown) {
-                        "This release has no firmware for this rocket's board. Use files instead."
+                        "This release has no firmware for this board. Use files instead."
                     } else {
-                        "This rocket hasn't reported its board revision, so the release's pair " +
-                            "can't be chosen. Use files instead."
+                        "This board hasn't reported its revision, so the release's pair can't be " +
+                            "chosen. Use files instead."
                     },
                     style = caption,
                     color = tr.statusWarn,
@@ -1393,7 +1393,7 @@ private fun RocketImageRows(title: String, img: EspAppImage, verdict: EspImageVe
         OtaRow(title, img.version)
         when (verdict) {
             is EspImageVerdict.Ok -> Text(
-                "Matches this rocket",
+                "Matches this board",
                 style = MaterialTheme.typography.bodySmall,
                 color = tr.statusOk,
             )

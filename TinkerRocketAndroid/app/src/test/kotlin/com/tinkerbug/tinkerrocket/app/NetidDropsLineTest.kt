@@ -54,7 +54,7 @@ class NetidDropsLineTest {
         assertTrue(warn)
         assertEquals(
             "Network ID mismatch: this base station is on ID 240 and dropped 37 packets from ID 153. " +
-                "Connect to that rocket and tap \"Set device to …\" in its Settings ▸ Network, " +
+                "Connect to that board and tap \"Set device to …\" in its Settings ▸ Network, " +
                 "or tap \"Move all devices to ID 240\" in My Devices.",
             text,
         )
@@ -80,7 +80,7 @@ class NetidDropsLineTest {
         assertTrue(warn)
         assertEquals(
             "Network ID mismatch: 4 packets dropped. " +
-                "Connect to the rocket and tap \"Set device to …\" in its Settings ▸ Network, " +
+                "Connect to the board and tap \"Set device to …\" in its Settings ▸ Network, " +
                 "or tap \"Move all devices to ID 240\" in My Devices.",
             text,
         )
@@ -92,7 +92,7 @@ class NetidDropsLineTest {
         val (text, _) = line(2, heard = 0, baseId = 0, appId = 240)!!
         assertEquals(
             "Network ID mismatch: this base station dropped 2 packets from ID 0. " +
-                "Connect to that rocket and tap \"Set device to …\" in its Settings ▸ Network, " +
+                "Connect to that board and tap \"Set device to …\" in its Settings ▸ Network, " +
                 "or tap \"Move all devices to ID 240\" in My Devices.",
             text,
         )

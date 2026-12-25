@@ -83,7 +83,7 @@ nonisolated struct OutStatusQueryData {
             iis2mdc_rot_z_cdeg = nil
         }
 
-        // v6: mag_type byte at fixed offset 41 (after the v5 guidance-target
+        // v6: mag_type byte at fixed offset 41 (after the v5 flight-stabilization-target
         // echo, undecoded here).  Same dual gate shape as the v4 field.
         if format_version >= 6 && data.count >= 42 {
             var magOffset = 41
@@ -166,7 +166,7 @@ nonisolated struct FlightSettingsData {
     // flags bit positions (match FlightSettingsData::F_* in firmware)
     static let fUseAngleControl: UInt8 = 0
     static let fGainSchedule: UInt8    = 1
-    static let fGuidance: UInt8        = 2
+    static let fFlightStabilization: UInt8        = 2
     static let fServoEnabled: UInt8    = 3
     static let fFwDirty: UInt8         = 4
     // bit 5 was F_SOUNDS (piezo sounds): retired with the buzzer. Never set
@@ -225,13 +225,13 @@ nonisolated struct FlightSettingsData {
     let ism6_update_rate_hz: UInt16?
 
     /// v8+: the roll-control speed gate that flew, in m/s. The vehicle had to
-    /// reach this airspeed before roll control and guidance engaged, on top of
+    /// reach this airspeed before roll control and flight stabilization engaged, on top of
     /// the activation delay. 0 means no speed gate, which is how every pre-v8
     /// log decodes and exactly what those flights did. Stored on the wire as
     /// deci-m/s (`roll_min_speed_dmps`) and scaled here.
     let roll_min_speed_mps: Float?
 
-    /// v6+ (#435): the horizontal guidance aim point that actually FLEW —
+    /// v6+ (#435): the horizontal flight stabilization aim point that actually FLEW —
     /// pad-relative ENU meters, re-converted from the frozen GNSS reference
     /// at launch (so it can differ slightly from the receipt-time echo).
     /// `guid_tgt_src` is the GUID_TGT_* code: 0 none/overhead, 1 cmd-28
@@ -271,7 +271,7 @@ nonisolated struct FlightSettingsData {
 
     var useAngleControl: Bool { flags & (1 << FlightSettingsData.fUseAngleControl) != 0 }
     var gainScheduleEnabled: Bool { flags & (1 << FlightSettingsData.fGainSchedule) != 0 }
-    var guidanceEnabled: Bool { flags & (1 << FlightSettingsData.fGuidance) != 0 }
+    var flightStabilizationEnabled: Bool { flags & (1 << FlightSettingsData.fFlightStabilization) != 0 }
     var servoEnabled: Bool { flags & (1 << FlightSettingsData.fServoEnabled) != 0 }
     var fwDirty: Bool { flags & (1 << FlightSettingsData.fFwDirty) != 0 }
     /// The flight ran the dynamic logging rate, so `ism6_update_rate_hz` is
@@ -391,7 +391,7 @@ nonisolated struct FlightSettingsData {
             ism6_update_rate_hz = nil
         }
 
-        // v6 flown-guidance-target tail at fixed offset 210 (#435).
+        // v6 flown-flight-stabilization-target tail at fixed offset 210 (#435).
         if version >= 6 && data.count >= 219 {
             var o = 210
             guid_tgt_e_m = data.readFloat32LE(at: &o)
@@ -809,12 +809,12 @@ nonisolated struct NonSensorData {
     //   bit 7 PSF_CH4_FIRED
     let pyro_status: UInt8
 
-    // Apogee detector outputs + master vote + relocated reboot/guidance bits:
+    // Apogee detector outputs + master vote + relocated reboot/flight stabilization bits:
     //   bit 0 NSF2_GPS_APOGEE
     //   bit 1 NSF2_PITCH_APOGEE
     //   bit 2 NSF2_MASTER_APOGEE  — voted result driving pyro logic
     //   bit 3 NSF2_REBOOT_RECOVERY  — moved from pyro_status bit 4
-    //   bit 4 NSF2_GUIDANCE_ENABLED — moved from pyro_status bit 5
+    //   bit 4 NSF2_FLIGHT_STABILIZATION_ENABLED — moved from pyro_status bit 5
     //   bit 7 NSF2_DEPLOYED         — recovery deployment detected (sticky)
     // Older logs (43-byte struct) decode this field as 0.
     let apogee_flags: UInt8
@@ -1151,7 +1151,7 @@ nonisolated struct NonSensorDataSI {
     let rocket_state: RocketState
 
     // Derived from NonSensorData.pyro_status (4 channels, new PCB).
-    // reboot_recovery and guidance_enabled were relocated to apogee_flags.
+    // reboot_recovery and flight_stabilization_enabled were relocated to apogee_flags.
     let pyro1_continuity: Bool
     let pyro2_continuity: Bool
     let pyro3_continuity: Bool
@@ -1161,7 +1161,7 @@ nonisolated struct NonSensorDataSI {
     let pyro3_fired: Bool
     let pyro4_fired: Bool
     let reboot_recovery: Bool
-    let guidance_enabled: Bool
+    let flight_stabilization_enabled: Bool
 
     /// Recovery deployment detected (NSF2_DEPLOYED, bit 7 of apogee_flags).
     /// Sticky once the rocket's deployment detector latches, so the first

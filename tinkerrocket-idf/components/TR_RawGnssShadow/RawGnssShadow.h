@@ -423,6 +423,75 @@
 // heading, one far off keeps a latch the boost began on to the end, unless
 // the fit takes what it holds (heading_fit_latched: the hand-off under the
 // change check's latch, above).
+// With stuck_sat_guard, one satellite whose Doppler stays wrong is kept from
+// deciding for the rest. The latch lets go by a fit of every Doppler, less the
+// satellite with the largest residual while more than six stay, so with six in
+// it one satellite steadily off held all of them out (one 9.5 m/s off and five
+// right to 0.1 m/s: no Doppler for 7 s after burnout, until a seventh came),
+// and with more, one the fit leans on kept its place while a good one was left
+// out for it. So:
+//   - the latch's fit leaves out the satellite furthest off by its own
+//     residual's 1-sigma (dvc::ownResidual), and one of the last six too where
+//     the other five agree with one another (within kDvAgreeK). As the latch
+//     lets go, by its coast release too, a satellite the fit left out is held
+//     out dv_hold_s from there, like one that failed, and one still held that
+//     agrees with a fit that agrees with itself is let back in. Only once the
+//     IMU has read under boost_screen_g for kDvThrustClearS: under thrust the
+//     loops lag together, and there the check is as without it (with
+//     boost_screen_g 0, always);
+//   - the vertical check's fit (below) leaves out by the same measure,
+//     everywhere;
+//   - the vertical latch's two releases (vert_coast_release_s,
+//     vert_imu_free_release_s) take the fit's velocity only if it holds at
+//     least kVertVoteMargin more satellites than agree with the filter's own
+//     velocity (RawGnssEKF::dopplersWithFilter, within kVertVoteMps either
+//     side of one clock rate) -- a fit of four or five round a wrong satellite
+//     otherwise moved a right filter tens of m/s. One more is enough where the
+//     fit left one out and the filter's velocity may itself be a wrong
+//     satellite's: the latch came on within kVertDoubtS of a release, or at any
+//     time after one that took four or five satellites with none left out (the
+//     fit leaves one out only of six or more, so nothing had checked it), until
+//     an epoch's fit keeps six, its vertical within vert_release_mps of the
+//     filter's, and six agree with the filter. And until the apogee call, where
+//     the fit left one out, only if the kept ones' velocityFitSpread is within
+//     kVertSpreadMax. Refused, the latch holds and the next epoch is asked again
+//     (the latch's hold is long over by then: a receiver stale for three steady
+//     fits can then be taken). A fit within kVertNoVoteMps of the filter's
+//     velocity is taken without either: that near, every satellite can agree with
+//     both. A satellite the fit taken left out gives that epoch no Doppler.
+// What it costs: with few satellites back, all of them right, and the filter's
+// velocity off by more than kVertNoVoteMps, nearly as many can agree with it as
+// with the fit, and GNSS is refused until more come: to the landing if none do,
+// with the error whatever it was (87 m/s after a parachute's opening in the
+// host test, TheGuardsCostInTheImuFreeDescentWithFiveSatellites). Host
+// simulation, none wrong and the filter 12-60 m/s off, the right releases
+// refused to the end with 4, 5, 6, 7 and 8 satellites: 31, 14, 7, 1 and 1 % in a
+// coast, about 40, 22, 11, 4 and 2 % after an opening with no barometer; more
+// with it 12-20 m/s off (47 and 45 % with four), and once in 640 with ten.
+// The same with one wrong at the opening that later comes right: a release may
+// have taken the wrong fit; then all are right, the fit leaves none out, and all
+// but one agree with the filter. Such a flight ended worse than without the
+// guard in about two of three with four satellites, one of four with five, and
+// 2-9 % where three more came. And with one steadily wrong (5-60 m/s) and six or
+// more in view, the fit leaves it out and is right, but where it keeps only one
+// more than agree with the filter it is refused: with 6, 7, 8 and 9 in view, 9, 4,
+// 1 and 0.3 % of coasts ended over 3 m/s worse than without the guard (31, 22, 14
+// and 8 % better), and 6, 2, 1 and 0.2 % after an opening with no barometer (40,
+// 31, 21 and 16 % better). And it can last though more do come, in a descent
+// with no barometer: a satellite that steps, or comes right, once a refusal has
+// run the IMU-free mode out (imu_free_gnss_s) brings on the change check's
+// latch, which waits for the filter's velocity, the wrong one.
+// What it does not do: of four or five satellites with one wrong a fit cannot
+// tell which, and a release can still take it. Of six, the five with the wrong
+// one in them can agree as well as the right five, and with the IMU wrong too
+// stand by chance within the level test of the filter: the change check's latch
+// lets go by them, and has no coast release left to put the filter right. Of
+// 16,000 host flights made for that, 36 that were right without the guard ended
+// wrong and 868 the other way. (Waiting there for the coast release, which takes
+// seven, was tried: on recorded flights and on others not made for it, it cost
+// as much as it saved.) Nor is it for two wrong that agree with each other: with
+// six in view and the two a few m/s off, more flights ended wrong with it than
+// without (50 and 47 % of them over 1 m/s off at the apogee call).
 // With dv_hdg_unset_deg, a flight whose launch had no magnetometer heading
 // (none fused within heading_mag_recent_s of leaving the ground, as act's
 // launch prior judges it; a shadow that is not the navigation filter, and a
@@ -459,7 +528,9 @@
 //     the next one rather than skipping the second. gnss_aided still means a
 //     pseudorange fused within 2 s;
 //   - a Doppler refused the EKF's reject_persist_rr epochs running is let in
-//     (30 at 10 Hz: the Beetle V1's 3 s);
+//     (30 at 10 Hz: the Beetle V1's 3 s); with the PX1105R or the PX100, in the
+//     IMU-free descent, only where the other satellites do not say it is the
+//     wrong one (the EKF's rr_let_in_vote_s);
 //   - the Doppler's stress takes the IMU's peak over rr_dyn_window_s (1 s,
 //     the LC86G's epoch), not the 0.1 s since the epoch before: the largest
 //     any epoch within the window carried, so a loop still settling after
@@ -854,6 +925,8 @@ public:
                                                  //   its history holds no acceleration, so a free fall's g reads
                                                  //   as a failure on every epoch, and GNSS reaches no attitude or
                                                  //   bias there for the check to protect (false: as before)
+        bool     stuck_sat_guard = false;        // one satellite steadily wrong kept from holding the rest out, and
+                                                 //   from moving the filter (above; false: as before)
         double   dv_noise_tau_s = 0.0;           // the Dopplers' measured excess noise on their variance, let fall
                                                  //   with this time constant (0: not measured)
         double   dv_hold_all_frac = 0.5;         // more than this share of an epoch's Dopplers held: all of them
@@ -1179,6 +1252,7 @@ public:
         uint32_t vert_latched = 0;         // epochs dropped after a vertical drop, not yet back (vert_release_mps)
         uint32_t vert_imu_free_releases = 0;   // latches the IMU-free mode let go (vert_imu_free_release_s)
         uint32_t vert_coast_releases = 0;      // latches the coast release let go (vert_coast_release_s, #1767)
+        uint32_t vert_release_refused = 0;     //   epochs either release was due and stuck_sat_guard refused it
         // the Doppler change check
         uint32_t dv_checks = 0;            // epochs checked: a reference, the IMU's history across, five changes
         uint32_t dv_sat_fails = 0;         //   satellites that failed (epoch by epoch, or summed)
@@ -1201,6 +1275,8 @@ public:
         uint32_t dv_latch_epochs = 0;      //   epochs checked while one was on
         uint32_t dv_window_restarts = 0;   // dv_window_restart: windows started over as a step's latch let go
         float    dv_last_level_chi2 = 0.0f;//   the last level test's chi-square (3 dof; -1: no fit)
+        uint32_t dv_release_holds = 0;     // stuck_sat_guard: satellites held out as a latch let go without them
+        uint32_t dv_release_frees = 0;     //   and let back in as one let go with them
         uint8_t  dv_hdg_unset = 0;         // the check takes dv_hdg_unset_deg now: no magnetometer heading (on
                                            //   the pad, now; in flight and landed, at the launch)
         // the turning body (rot_lever_*, att_hold_*, rot_skip_*)
@@ -1654,6 +1730,17 @@ private:
     // descent's 5 m/s steadiness would take (V10 pre-flight review).
     static constexpr double kVertCoastReleaseHoldS = 5.0;
     static constexpr double kVertCoastSteadyMps    = 1.0;
+    // stuck_sat_guard, at either release
+    static constexpr double kVertVoteMps    = 3.0;   // a satellite agrees with the filter's velocity within this
+    static constexpr int    kVertVoteMargin = 2;     // the fit must hold this many more than agree with the filter
+    static constexpr double kVertSpreadMax  = 5.0;   // the coast's: m/s of velocity for each m/s of the Dopplers'
+    static constexpr double kVertNoVoteMps  = 12.0;  // a fit this near the filter's velocity is taken without a vote
+    static constexpr double kVertDoubtS     = 8.0;   // a latch this soon after a release doubts what it took: one more is enough
+    static constexpr int    kVertUncheckedN = 5;     //   a fit of this many or fewer, none left out, had nothing to check it:
+    static constexpr double kVertDoubtOpen  = 1.0e9; //   in doubt until more of an epoch's agree with the filter (jobScreen)
+    double        vert_doubt_until_ = -1.0e9;        //   latches before this filter time are in that doubt
+    bool          releaseOutvoted(const gnss_raw::RawGnssStats& rs, const double x[4]) const;
+    void          dropFitLeftOut();
     // the Doppler change check (dv_check)
     DopplerRef    dv_ref_;              // the last epoch's Dopplers, the next change's start
     DopplerRef    dv_next_;             //   this epoch's, taken by the check
@@ -1665,6 +1752,13 @@ private:
         float         excess;           // m/s: dv_deweight's
     };
     static constexpr int kDvHold = 24;
+    // stuck_sat_guard, at the latch's fit
+    static constexpr double kDvAgreeK       = 3.0;   // satellites agree: their chi-square within this squared for
+                                                     //   each past the four the fit takes
+    static constexpr double kDvThrustClearS = 0.05;  // this long after the IMU last read past boost_screen_g
+    int           dvHeld(uint8_t sys, uint8_t prn) const;   // its place in dv_hold_, or n_dv_hold_
+    void          dvHoldOut(uint8_t sys, uint8_t prn, double until, double excess);
+    void          dvReleaseHolds(double te, bool agree);
     DvHold        dv_hold_[kDvHold] = {};
     int           n_dv_hold_ = 0;
     double        dv_epoch_until_ = -1.0e9;   // every Doppler held out to this epoch time
@@ -1707,7 +1801,7 @@ private:
                                         //   each step; in flight, as the launch left it)
     void          dvReset();
     void          leverRoll(double age, const double w[3], const double C[3][3], const DopplerChangeImu& imu);
-    double        dvLevelChi2(double row_var, const float v_lev[3], dvc::Fit& f, double off[3]);
+    double        dvLevelChi2(double row_var, const float v_lev[3], bool guard, bool& agree, dvc::Fit& f, double off[3]);
     double        att_hold_until_ = -1.0e9;   // att_hold_s: epochs up to this instant are held (filter's clock)
     double        rot_skip_until_ = -1.0e9;   // rot_skip_s: epochs up to this instant fuse nothing (filter's clock)
     bool          rotOn() const

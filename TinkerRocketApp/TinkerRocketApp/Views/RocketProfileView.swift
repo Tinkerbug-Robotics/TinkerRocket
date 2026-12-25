@@ -2,10 +2,9 @@
 //  RocketProfileView.swift
 //  TinkerRocketApp
 //
-//  The Rockets list (docs/plans/rockets-and-devices.md; was the profile list,
-//  issue #132). Each rocket opens its page (RocketDetailView): its own
-//  settings and the boards flown in it. Reached from the front page and from
-//  the dashboard's rocket button.
+//  The Rockets list (docs/plans/rockets-and-devices.md, issue #132). Each
+//  rocket opens its page (RocketDetailView): its settings and the boards in
+//  it. Reached from the front page and from the dashboard's rocket button.
 //
 //  With a board connected directly it is only a picker (user, 2026-12-05):
 //  the rockets, a check on the one the board flies in, tap one to fly it
@@ -24,18 +23,17 @@ struct RocketProfileView: View {
     @EnvironmentObject var store: RocketProfileStore
     @EnvironmentObject var preflight: PreflightStore
     @EnvironmentObject var fleet: BLEFleet
-    @Environment(\.dismiss) private var dismiss
 
-    @State private var showingAdd = false
-    @State private var newName = ""
-    @State private var renamingId: UUID?
-    @State private var renameText = ""
-    // #1043: deleting asks first.
-    @State private var pendingDeleteId: UUID?
-    /// The picker: the rocket tapped, waiting for the confirm.
-    @State private var pendingPickId: UUID?
-    /// The picker: naming a new rocket to fly the board in.
-    @State private var showingNewForBoard = false
+    /// What the list's one alert is for.
+    private enum Prompt {
+        case add
+        case rename(Rocket)
+        /// #1043: deleting asks first.
+        case delete(Rocket)
+    }
+    @State private var prompt: Prompt = .add
+    @State private var prompting = false
+    @State private var nameText = ""
 
     private var isConnectedRocket: Bool {
         guard let device else { return false }
@@ -45,123 +43,14 @@ struct RocketProfileView: View {
     var body: some View {
         Group {
             if isConnectedRocket, let device {
-                pickerList(device)
+                // By board: what is asked about one is not answered for the
+                // next.
+                RocketPicker(device: device).id(device.id)
             } else {
                 rocketsList
             }
         }
         .navigationTitle(isConnectedRocket ? "Choose Rocket" : "Rockets")
-        .alert("New Rocket", isPresented: $showingNewForBoard) {
-            TextField("Name", text: $newName)
-            Button("Cancel", role: .cancel) {}
-            Button("Fly Here") {
-                guard let device, !trimmedNewName.isEmpty else { return }
-                RocketChoice.new.apply(unitID: device.unitID, newName: trimmedNewName, store: store)
-                dismiss()
-            }
-        } message: {
-            Text("Name the rocket \(boardName) flies in. Its settings are read from the board.")
-        }
-        .confirmationDialog(
-            pickTitle,
-            isPresented: Binding(get: { pendingPickId != nil },
-                                 set: { if !$0 { pendingPickId = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let id = pendingPickId, let device {
-                Button("Fly Here") {
-                    store.moveBoard(device.unitID, to: id)
-                    pendingPickId = nil
-                    dismiss()
-                }
-            }
-            Button("Cancel", role: .cancel) { pendingPickId = nil }
-        } message: {
-            Text(pickMessage)
-        }
-    }
-
-    // MARK: - The picker (a board connected directly)
-
-    private func pickerList(_ device: BLEDevice) -> some View {
-        let current = store.rocketOfBoard(device.unitID)
-        return List {
-            Section(header: Text("Fly \(boardName) in"),
-                    footer: Text("Calibration and its other settings are in Settings once it is in a rocket.")) {
-                ForEach(store.rockets) { rocket in
-                    Button {
-                        if rocket.id == current { dismiss() } else { pendingPickId = rocket.id }
-                    } label: {
-                        pickRow(rocket, isCurrent: rocket.id == current)
-                    }
-                }
-                Button {
-                    newName = boardName
-                    showingNewForBoard = true
-                } label: {
-                    Label("New Rocket", systemImage: "plus")
-                }
-            }
-            Section {
-                NavigationLink {
-                    RocketProfileView(device: nil)
-                } label: {
-                    Label("Edit Rockets", systemImage: "pencil")
-                }
-            }
-        }
-    }
-
-    private func pickRow(_ rocket: Rocket, isCurrent: Bool) -> some View {
-        HStack(spacing: 12) {
-            Image("RocketIcon")
-                .resizable().renderingMode(.template)
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 26, height: 26)
-                .foregroundColor(isCurrent ? .blue : .secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(rocket.name).foregroundColor(.primary)
-                Text(boardsLine(store.boardSettings(in: rocket.id).compactMap(\.lastUsedUnitID)))
-                    .font(.caption).foregroundColor(.secondary).lineLimit(1)
-            }
-            Spacer()
-            if isCurrent {
-                Image(systemName: "checkmark")
-                    .font(.body.weight(.semibold))
-                    .foregroundColor(.accentColor)
-                    .accessibilityLabel("Flies in this rocket now")
-            }
-        }
-        .contentShape(Rectangle())
-    }
-
-    private var boardName: String {
-        guard let device, !device.unitName.isEmpty else { return "this board" }
-        return device.unitName
-    }
-
-    private var trimmedNewName: String {
-        newName.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var pickTitle: String {
-        guard let id = pendingPickId else { return "" }
-        return "Fly \(boardName) in \(store.rocket(id)?.name ?? "this rocket")?"
-    }
-
-    private var pickMessage: String {
-        guard let id = pendingPickId, let device else { return "" }
-        return Self.pickMessage(
-            readBefore: store.settings(rocketId: id, unitID: device.unitID)?.boardReadAt != nil)
-    }
-
-    /// The same words as the rocket page's Move Here for a connected board: a
-    /// set read before is sent to the board, pyro channels included; a new
-    /// one is read from it.
-    static func pickMessage(readBefore: Bool) -> String {
-        readBefore
-            ? "Its settings in this rocket, pyro channels included, are sent to the board now."
-            : "Its settings in this rocket are read from the board now."
     }
 
     // MARK: - The list (nothing connected directly)
@@ -171,64 +60,64 @@ struct RocketProfileView: View {
             Section(header: Text("Rockets"),
                     footer: Text(store.rockets.isEmpty
                                  ? "No rockets yet. Add one, or pick \u{201C}New rocket\u{201D} when setting up a new board."
-                                 : "Each rocket keeps its recovery settings, checklist, and settings for each board flown in it.")) {
+                                 : "Each rocket keeps its settings, recovery numbers and checklist.")) {
                 ForEach(store.rockets) { rocket in
                     rocketRow(rocket)
                 }
                 Button {
-                    newName = ""
-                    showingAdd = true
+                    nameText = ""
+                    ask(.add)
                 } label: {
                     Label("Add Rocket", systemImage: "plus")
                 }
             }
         }
-        .alert("New Rocket", isPresented: $showingAdd) {
-            TextField("Name", text: $newName)
-            Button("Cancel", role: .cancel) {}
-            Button("Add") { store.addRocket(name: newName) }
-        } message: {
-            Text("Name this airframe (e.g. \u{201C}Big Bertha\u{201D}).")
-        }
-        .alert("Rename Rocket", isPresented: Binding(
-            get: { renamingId != nil },
-            set: { if !$0 { renamingId = nil } })) {
-            TextField("Name", text: $renameText)
-            Button("Cancel", role: .cancel) { renamingId = nil }
-            Button("Save") {
-                if let id = renamingId { store.renameRocket(id, to: renameText) }
-                renamingId = nil
-            }
-        }
         // #1262: this MUST hang off the List, not off a row: a presentation on
         // a row dies when the swipe closes and re-renders it.
-        .confirmationDialog(
-            "Delete this rocket?",
-            isPresented: Binding(get: { pendingDeleteId != nil },
-                                 set: { if !$0 { pendingDeleteId = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let id = pendingDeleteId, let doomed = store.rocket(id) {
-                Button("Delete \(doomed.name)", role: .destructive) {
-                    deleteRocket(id)
-                    pendingDeleteId = nil
-                }
+        .alert(title, isPresented: $prompting) {
+            Button("Cancel", role: .cancel) {}
+            switch prompt {
+            case .add:
+                TextField("Name", text: $nameText)
+                Button("Add") { store.addRocket(name: nameText) }
+            case .rename(let rocket):
+                TextField("Name", text: $nameText)
+                Button("Save") { store.renameRocket(rocket.id, to: nameText) }
+            case .delete(let rocket):
+                Button("Delete", role: .destructive) { deleteRocket(rocket.id) }
             }
-            Button("Cancel", role: .cancel) { pendingDeleteId = nil }
         } message: {
-            Text("Deletes its settings for every board, calibrations included, and its checklist. "
-                 + "The boards themselves are unchanged. This can't be undone.")
+            switch prompt {
+            case .add:
+                Text("Name this airframe (e.g. \u{201C}Big Bertha\u{201D}).")
+            case .rename:
+                EmptyView()
+            case .delete:
+                Text("Deletes its settings and its checklist. Its boards become unassigned; "
+                     + "nothing on them changes. This can't be undone.")
+            }
+        }
+    }
+
+    private func ask(_ what: Prompt) {
+        prompt = what
+        prompting = true
+    }
+
+    private var title: String {
+        switch prompt {
+        case .add: return "New Rocket"
+        case .rename: return "Rename Rocket"
+        case .delete(let rocket): return "Delete \u{201C}\(rocket.name)\u{201D}?"
         }
     }
 
     // MARK: - Rows
 
     private func rocketRow(_ rocket: Rocket) -> some View {
-        // Edit Rockets opens this list with no device, so the board flying
-        // now is the fleet's direct link.
-        let flying = store.activeRocket?.id == rocket.id
-            && (fleet.directRocket?.isConnected ?? false)
-        let boards = store.boardSettings(in: rocket.id).compactMap(\.lastUsedUnitID)
+        let boards = store.boards(in: rocket.id)
+        // Edit Rockets opens this list while a board is connected.
+        let flying = boards.contains { fleet.connectedDevice(unitID: $0) != nil }
         return NavigationLink {
             RocketDetailView(rocketId: rocket.id)
         } label: {
@@ -238,39 +127,37 @@ struct RocketProfileView: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 26, height: 26)
                     .foregroundColor(flying ? .blue : .secondary)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rocket.name)
-                        .foregroundColor(flying ? .blue : .primary)
-                    Text(boardsLine(boards))
-                        .font(.caption).foregroundColor(.secondary).lineLimit(1)
+                    Text(fleet.knownDevices.boardNames(boards))
+                        .font(.caption).foregroundColor(.secondary)
+                    if flying {
+                        Text("The connected board flies in this rocket")
+                            .font(.caption).foregroundColor(.blue)
+                    }
                 }
             }
         }
         .swipeActions(edge: .trailing) {
-            Button(role: .destructive) { pendingDeleteId = rocket.id } label: {
+            Button(role: .destructive) { ask(.delete(rocket)) } label: {
                 Label("Delete", systemImage: "trash")
             }
         }
         .contextMenu {
-            Button { renamingId = rocket.id; renameText = rocket.name } label: {
+            Button {
+                nameText = rocket.name
+                ask(.rename(rocket))
+            } label: {
                 Label("Rename", systemImage: "pencil")
             }
             Button { duplicateRocket(rocket.id) } label: {
                 Label("Duplicate", systemImage: "plus.square.on.square")
             }
-            Button(role: .destructive) { pendingDeleteId = rocket.id } label: {
+            Button(role: .destructive) { ask(.delete(rocket)) } label: {
                 Label("Delete", systemImage: "trash")
             }
         }
-    }
-
-    private func boardsLine(_ units: [String]) -> String {
-        guard !units.isEmpty else { return "No boards" }
-        let names = units.map { unit in
-            fleet.knownDevices.devices.first { $0.unitID == unit }?.effectiveName
-                ?? "Board \(unit.suffix(4))"
-        }
-        return names.joined(separator: ", ")
     }
 
     /// A copy of a rocket takes its pre-flight checklist too (steps and
@@ -286,51 +173,204 @@ struct RocketProfileView: View {
         store.deleteRocket(id)
         preflight.deleteConfig(for: id)
     }
-
 }
 
-/// The connect-time sync section for a board connected directly: its sync
-/// status, the rocket it flies in, what was read or sent, the calibration
-/// prompts, and the settings the app can't verify with Send All beside them
-/// (UnverifiedSettingsRow: only then, and only with the flight computer up).
+/// The picker, with a board connected directly: tap a rocket to fly the board
+/// in it. It lives as long as the connection.
+private struct RocketPicker: View {
+    let device: BLEDevice
+
+    @EnvironmentObject private var store: RocketProfileStore
+    @EnvironmentObject private var fleet: BLEFleet
+    @EnvironmentObject private var syncer: ActiveRocketSyncer
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+
+    /// What the picker's one alert asks before the board is moved.
+    private enum Prompt {
+        /// `text`: the move message it shows.
+        case fly(Rocket, text: String)
+        case newRocket
+    }
+    @State private var prompt: Prompt = .newRocket
+    @State private var prompting = false
+    @State private var newName = ""
+
+    private var board: BoardToMove { BoardToMove(device) }
+
+    var body: some View {
+        let current = store.rocketOfBoard(device.unitID)
+        // Which board it is comes about a second after it connects. Until then
+        // there is none to put anywhere.
+        let identified = !device.unitID.isEmpty
+        List {
+            Section(header: Text(identified ? "Fly \(board.name) in" : BoardText.identifying),
+                    footer: Text("Its settings are in Settings once it is in a rocket.")) {
+                Group {
+                    ForEach(store.rockets) { rocket in
+                        Button {
+                            if rocket.id == current {
+                                dismiss()
+                            } else {
+                                ask(.fly(rocket, text: moveText(.existing(rocket.id))))
+                            }
+                        } label: {
+                            row(rocket, isCurrent: rocket.id == current)
+                        }
+                    }
+                    Button {
+                        newName = board.rocketName
+                        ask(.newRocket)
+                    } label: {
+                        Label("New Rocket", systemImage: "plus")
+                    }
+                }
+                .disabled(!identified)
+                .opacity(identified ? 1 : 0.4)
+            }
+            Section {
+                NavigationLink {
+                    RocketProfileView(device: nil)
+                } label: {
+                    Label("Edit Rockets", systemImage: "pencil")
+                }
+            }
+        }
+        // The board it is moved with is the one that is synced.
+        .onAppear { fleet.makeActive(device) }
+        .alert(title, isPresented: $prompting) {
+            switch prompt {
+            case .fly(let rocket, _):
+                Button("Cancel", role: .cancel) {}
+                Button("Fly Here") {
+                    guard holds else { return }
+                    store.moveBoard(device.unitID, to: rocket.id)
+                    dismiss()
+                }
+            case .newRocket:
+                TextField("Name", text: $newName)
+                Button("Cancel", role: .cancel) {}
+                Button("Fly Here") {
+                    RocketChoice.new.apply(unitID: device.unitID, newName: newName, store: store)
+                    dismiss()
+                }
+                .disabled(!RocketChoice.new.isMade(newName: newName, store: store))
+            }
+        } message: {
+            switch prompt {
+            case .fly(_, let text): Text(text)
+            case .newRocket: Text("Name the rocket \(board.name) flies in. \(moveText(.new))")
+            }
+        }
+        // An alert on screen keeps its words. When they no longer hold (the
+        // battery was pulled: not "now") it closes, to be asked again.
+        .onChange(of: holds) { if !$0 { prompting = false } }
+    }
+
+    private func ask(_ what: Prompt) {
+        prompt = what
+        prompting = true
+    }
+
+    private var title: String {
+        switch prompt {
+        case .fly(let rocket, _): return BoardText.moveTitle(board: board.name, rocket: rocket.name)
+        case .newRocket: return "New Rocket"
+        }
+    }
+
+    private func moveText(_ choice: RocketChoice) -> String {
+        choice.text(for: board, store: store, syncer: syncer, units: unitSystem) ?? ""
+    }
+
+    /// Whether the move would still do what the confirm says. A new rocket
+    /// only reads, whenever that is.
+    private var holds: Bool {
+        guard case .fly(let rocket, let text) = prompt else { return true }
+        return moveText(.existing(rocket.id)) == text
+    }
+
+    private func row(_ rocket: Rocket, isCurrent: Bool) -> some View {
+        HStack(spacing: 12) {
+            Image("RocketIcon")
+                .resizable().renderingMode(.template)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 26, height: 26)
+                .foregroundColor(isCurrent ? .blue : .secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(rocket.name).foregroundColor(.primary)
+                Text(fleet.knownDevices.boardNames(store.boards(in: rocket.id)))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            Spacer()
+            if isCurrent {
+                Image(systemName: "checkmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.accentColor)
+                    .accessibilityLabel("Flies in this rocket now")
+            }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+private extension KnownDeviceStore {
+    /// The boards of a rocket, under its name.
+    func boardNames(_ units: [String]) -> String {
+        units.isEmpty ? "No boards" : units.map(boardName).joined(separator: ", ")
+    }
+}
+
+/// The sync section for a board connected directly: its sync status, what was
+/// read or sent, the calibration prompts, and the settings the app can't verify
+/// with Send All beside them (UnverifiedSettingsRow: only then, and once the
+/// board is matched). Send All is there after a write that failed, too.
 /// At the top of the board's Settings screen (it used to sit on the Rockets
 /// screen, which is now only the picker; Android's twin is RocketSyncSection
 /// in SettingsScreen.kt).
 struct RocketSyncSection: View {
+    @ObservedObject var device: BLEDevice
     @EnvironmentObject var store: RocketProfileStore
     @EnvironmentObject var syncer: ActiveRocketSyncer
-    /// False while the flight computer is off or not running: every group
-    /// Send All writes is the flight computer's, so there is nothing to send.
-    var flightComputerUp = true
 
     var body: some View {
+        // Without a link there is nothing to say.
+        if device.isConnected { section }
+    }
+
+    private var section: some View {
         Section {
-            SyncStatusRow(state: syncer.syncState)
-
-            if let rocket = store.activeRocket {
-                Label("Flying in \(rocket.name)", systemImage: "airplane")
+            SyncStatusRow(state: syncer.state(of: device))
+            // The line above says that Send All writes the settings again.
+            if syncer.isAttached(device), syncer.writeFailed, syncer.unreportedGroups.isEmpty {
+                SendAllButton(send: syncer.sendAllSettings)
             }
 
-            if let created = syncer.createdProfileName {
-                advisory("Read this board\u{2019}s settings into \u{201C}\(created)\u{201D}.",
-                         systemImage: "arrow.down.circle", color: .blue)
-            }
-            if !syncer.sentOfflineGroups.isEmpty {
-                advisory("Sent changes made offline: \(syncer.sentOfflineGroups.joined(separator: ", ")).",
-                         systemImage: "arrow.up.circle", color: .blue)
-            }
+            // The rest is about the board the syncer is attached to.
+            if syncer.isAttached(device) {
+                if !syncer.readGroups.isEmpty {
+                    let rocket = store.rocket(store.rocketOfBoard(device.unitID))
+                    advisory(ActiveRocketSyncer.readText(syncer.readGroups, first: syncer.isFirstRead,
+                                                         rocket: rocket?.name ?? "the rocket"),
+                             systemImage: "arrow.down.circle", color: .blue)
+                }
+                if !syncer.sentGroups.isEmpty {
+                    advisory(ActiveRocketSyncer.sentText(syncer.sentGroups),
+                             systemImage: "arrow.up.circle", color: .blue)
+                }
 
-            calAdvisoryView("magnetometer", advisory: syncer.magCalAdvisory) {
-                syncer.importRocketCalIntoActiveProfile()
-            }
-            calAdvisoryView("sensor", advisory: syncer.sensorCalAdvisory) {
-                syncer.importRocketSensorCalIntoActiveProfile()
-            }
+                calAdvisoryView("magnetometer", advisory: syncer.magCalAdvisory) {
+                    syncer.saveMagCalFromBoard()
+                }
+                calAdvisoryView("sensor", advisory: syncer.sensorCalAdvisory) {
+                    syncer.saveSensorCalFromBoard()
+                }
 
-            if !syncer.unreportedGroups.isEmpty {
-                UnverifiedSettingsRow(groups: syncer.unreportedGroups,
-                                      canSend: flightComputerUp && store.activeProfile != nil,
-                                      send: syncer.pushProfileToRocket)
+                if !syncer.unreportedGroups.isEmpty {
+                    UnverifiedSettingsRow(groups: syncer.unreportedGroups,
+                                          canSend: syncer.isMatched(device),
+                                          send: syncer.sendAllSettings)
+                }
             }
         }
     }
@@ -345,14 +385,11 @@ struct RocketSyncSection: View {
         case .missing:
             advisory("No \(kind) calibration saved. Run calibration in Settings.",
                      systemImage: "exclamationmark.triangle", color: .orange)
-        case .boardMismatch(let savedOn, let current):
-            advisory("The saved \(kind) calibration is from board \(short(savedOn)), not this board (\(short(current))). Re-run calibration.",
-                     systemImage: "exclamationmark.triangle.fill", color: .orange)
         case .rocketHasUnsavedCal:
             VStack(alignment: .leading, spacing: 6) {
                 advisory("This board has an unsaved \(kind) calibration. Save it?",
                          systemImage: "square.and.arrow.down", color: .blue)
-                Button("Save \(kind.capitalized) Cal to Profile", action: onImport)
+                Button("Save \(kind.capitalized) Calibration", action: onImport)
                     .buttonStyle(.bordered)
             }
         }
@@ -362,21 +399,16 @@ struct RocketSyncSection: View {
         Label(text, systemImage: systemImage)
             .font(.caption).foregroundColor(color)
     }
-
-    /// Shorten a long hardware id for display.
-    private func short(_ id: String) -> String {
-        id.count > 8 ? "\u{2026}" + id.suffix(6) : id
-    }
 }
 
-/// The settings the connected rocket doesn't report back, and Send All Settings
+/// The settings the connected board doesn't report back, and Send All Settings
 /// beside them: it appears only when it has a job (user, 2026-12-05: "can we
 /// only have it appear when needed?"). Everywhere else the app and the board
-/// already agree without it: the board's own settings are read on connect
-/// (#915), an edit goes to the board as it is made (#144), edits made offline
-/// go on connect, and a board moved into a rocket takes that rocket's settings.
-/// What is left is a setting the app can't check, which only a deliberate push
-/// makes true, and only with the flight computer up to take it (`canSend`).
+/// already agree without it: the board is sent what its rocket owns and read
+/// for the rest. What is left is a setting the app can't check, which only a
+/// deliberate push makes true. Not before the board is matched (`canSend`): it
+/// may still report them, and its own settings would be overwritten unread.
+/// What it can't take at the moment is sent when it can.
 struct UnverifiedSettingsRow: View {
     let groups: [String]
     let canSend: Bool
@@ -384,14 +416,19 @@ struct UnverifiedSettingsRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Can't verify: \(groups.joined(separator: ", ")). This rocket doesn't report them, so saved values are shown.",
-                  systemImage: "eye.slash")
+            Label(ActiveRocketSyncer.unreportedText(groups), systemImage: "eye.slash")
                 .font(.caption).foregroundColor(.secondary)
-            if canSend {
-                Button("Send All Settings to Rocket", action: send)
-                    .buttonStyle(.bordered)
-            }
+            if canSend { SendAllButton(send: send) }
         }
+    }
+}
+
+private struct SendAllButton: View {
+    let send: () -> Void
+
+    var body: some View {
+        Button("Send All Settings to Board", action: send)
+            .buttonStyle(.bordered)
     }
 }
 
@@ -400,39 +437,28 @@ struct SyncStatusRow: View {
     let state: ActiveRocketSyncer.SyncState
 
     var body: some View {
+        if let text = state.text {
+            Label(text, systemImage: look.icon)
+                .font(.caption).foregroundColor(look.color)
+        }
+    }
+
+    var look: (icon: String, color: Color) {
         switch state {
-        case .idle:
-            EmptyView()
-        case .awaitingSync:
-            // #375: a connected-but-not-reconciled rocket used to render as
-            // silent .idle/EmptyView — invisible, so a rocket whose settings
-            // the app had never seen could reach the pad unnoticed.
-            Label("Reading this rocket's settings…", systemImage: "arrow.down.circle")
-                .font(.caption).foregroundColor(.orange)
-        case .noProfile:
-            Label("No active rocket. Pick one for this board's settings",
-                  systemImage: "questionmark.circle")
-                .font(.caption).foregroundColor(.secondary)
+        case .idle, .reading, .otherBoard:
+            return ("arrow.down.circle", .orange)
         case .needsRocket:
-            Label("Not in a rocket yet. Pick one to read its settings",
-                  systemImage: "questionmark.circle")
-                .font(.caption).foregroundColor(.orange)
-        case .syncing:
-            Label("Sending settings to rocket…", systemImage: "arrow.triangle.2.circlepath")
-                .font(.caption).foregroundColor(.secondary)
+            return ("questionmark.circle", .orange)
+        case .waitingForPower(let groups):
+            return ("power.circle", groups.isEmpty ? .secondary : .orange)
+        case .waitingInFlight, .waitingForDownload:
+            return ("clock", .orange)
+        case .sending, .confirmingPyro:
+            return ("arrow.triangle.2.circlepath", .secondary)
         case .synced:
-            Label("Settings match this board", systemImage: "checkmark.circle.fill")
-                .font(.caption).foregroundColor(.green)
-        case .adopted(let groups):
-            // #915: informational, not a fault — the rocket kept flying what
-            // it had and the profile was brought into line with it.  Stays a
-            // quiet line; the rocket-state banner is not recoloured for this.
-            Label("Updated from this board: \(groups.joined(separator: ", "))",
-                  systemImage: "arrow.down.circle.fill")
-                .font(.caption).foregroundColor(.blue)
-        case .failed(let reason):
-            Label(reason, systemImage: "xmark.circle.fill")
-                .font(.caption).foregroundColor(.red)
+            return ("checkmark.circle.fill", .green)
+        case .failed:
+            return ("xmark.circle.fill", .red)
         }
     }
 }

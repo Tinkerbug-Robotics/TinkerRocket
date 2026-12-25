@@ -3,15 +3,15 @@
 //  TinkerRocketApp
 //
 //  Drift Prediction (forward: where a rocket lands, from the forecast winds)
-//  and the Reverse Drift Cast guidance point calculator.
+//  and the Reverse Drift Cast flight stabilization point calculator.
 //  Ports the Python driftcast tool to native Swift for offline field use.
 //  Design: docs/plans/rockets-and-devices.md ("Drift Prediction").
 //
 //  Reverse algorithm:
 //    1. Fetch wind profile from Open-Meteo pressure-level API
-//    2. Reverse descent sim: from landing target, walk upwind to find apogee guidance point
+//    2. Reverse descent sim: from landing target, walk upwind to find apogee flight stabilization point
 //    3. Feasibility check: is steering angle within limits?
-//    4. Forward verification: simulate descent from guidance point to confirm landing accuracy
+//    4. Forward verification: simulate descent from flight stabilization point to confirm landing accuracy
 //
 
 import Foundation
@@ -72,20 +72,20 @@ struct TrackPoint {
     let timeS: Double
 }
 
-struct GuidanceResult {
-    // Guidance point at apogee
-    let guidanceLat: Double
-    let guidanceLon: Double
+struct FlightStabilizationResult {
+    // Flight stabilization point at apogee
+    let flightStabilizationLat: Double
+    let flightStabilizationLon: Double
 
     // Steering requirements
-    let steeringAngleDeg: Double   // off-vertical angle from pad to guidance point
-    let steeringBearingDeg: Double // compass heading from pad toward guidance point
+    let steeringAngleDeg: Double   // off-vertical angle from pad to flight stabilization point
+    let steeringBearingDeg: Double // compass heading from pad toward flight stabilization point
 
     // Feasibility
     let feasible: Bool
     let infeasibleReason: String?
 
-    // Descent track (forward verification: guidance → ground)
+    // Descent track (forward verification: flight stabilization → ground)
     let descentTrack: [TrackPoint]
 
     // Forward verification landing
@@ -482,8 +482,8 @@ enum DriftCastError: LocalizedError {
     }
 }
 
-/// Compute the apogee guidance point for a desired landing location.
-func computeGuidancePoint(
+/// Compute the apogee flight stabilization point for a desired landing location.
+func computeFlightStabilizationPoint(
     launchLat: Double,
     launchLon: Double,
     landingLat: Double,
@@ -494,12 +494,12 @@ func computeGuidancePoint(
     mainDeployAglFt: Double,
     launchTimeUTC: Date,
     maxSteeringDeg: Double = 25.0
-) async throws -> GuidanceResult {
+) async throws -> FlightStabilizationResult {
 
     // Step 0: Fetch winds
     let windProfile = try await fetchWinds(lat: landingLat, lon: landingLon, timeUTC: launchTimeUTC)
 
-    // Step 1: Reverse descent — landing → apogee guidance point
+    // Step 1: Reverse descent — landing → apogee flight stabilization point
     let reverseTrack = simulateDescent(
         startLat: landingLat,
         startLon: landingLon,
@@ -511,20 +511,20 @@ func computeGuidancePoint(
         direction: "reverse"
     )
 
-    let guidancePt = reverseTrack.last!
-    let guidanceLat = guidancePt.lat
-    let guidanceLon = guidancePt.lon
+    let flightStabilizationPt = reverseTrack.last!
+    let flightStabilizationLat = flightStabilizationPt.lat
+    let flightStabilizationLon = flightStabilizationPt.lon
 
     // Step 2: Feasibility check
     let horizDistM = LocationManager.haversineDistance(
         lat1: launchLat, lon1: launchLon,
-        lat2: guidanceLat, lon2: guidanceLon
+        lat2: flightStabilizationLat, lon2: flightStabilizationLon
     )
     let apogeeM = ftToM(apogeeAglFt)
     let steeringAngle = atan2(horizDistM, apogeeM) * 180.0 / .pi
     let steeringBrg = LocationManager.bearing(
         lat1: launchLat, lon1: launchLon,
-        lat2: guidanceLat, lon2: guidanceLon
+        lat2: flightStabilizationLat, lon2: flightStabilizationLon
     )
     // Normalize bearing to [0, 360)
     let steeringBrgNorm = ((steeringBrg.truncatingRemainder(dividingBy: 360)) + 360)
@@ -535,15 +535,15 @@ func computeGuidancePoint(
     if !feasible {
         infeasibleReason = String(format:
             "Steering angle %.1f° exceeds maximum %.1f°. " +
-            "The guidance point is %.0f m from the pad at bearing %.0f°. " +
+            "The flight stabilization point is %.0f m from the pad at bearing %.0f°. " +
             "Try a closer landing point, higher apogee, or increase max steering.",
             steeringAngle, maxSteeringDeg, horizDistM, steeringBrgNorm)
     }
 
-    // Step 3: Forward verification — guidance point → ground
+    // Step 3: Forward verification — flight stabilization point → ground
     let forwardTrack = simulateDescent(
-        startLat: guidanceLat,
-        startLon: guidanceLon,
+        startLat: flightStabilizationLat,
+        startLon: flightStabilizationLon,
         apogeeAglFt: apogeeAglFt,
         drogueRateFps: drogueRateFps,
         mainRateFps: mainRateFps,
@@ -559,15 +559,15 @@ func computeGuidancePoint(
     )
 
     let totalDriftM = LocationManager.haversineDistance(
-        lat1: guidanceLat, lon1: guidanceLon,
+        lat1: flightStabilizationLat, lon1: flightStabilizationLon,
         lat2: fwdLanding.lat, lon2: fwdLanding.lon
     )
 
     let totalTime = forwardTrack.last?.timeS ?? 0
 
-    return GuidanceResult(
-        guidanceLat: guidanceLat,
-        guidanceLon: guidanceLon,
+    return FlightStabilizationResult(
+        flightStabilizationLat: flightStabilizationLat,
+        flightStabilizationLon: flightStabilizationLon,
         steeringAngleDeg: steeringAngle,
         steeringBearingDeg: steeringBrgNorm,
         feasible: feasible,

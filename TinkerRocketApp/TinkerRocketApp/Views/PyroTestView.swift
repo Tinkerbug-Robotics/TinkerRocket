@@ -49,10 +49,58 @@ enum RecordingFailureStep: Equatable {
     }
 }
 
+/// The stand-back answer after a fire over LoRa: whether it is safe to walk up.
+/// Only `fired` is green. Android twin: `PyroTestFire.Verdict` / `verdictOf`;
+/// the same rules and the same texts.
+enum PyroFireVerdict: Equatable {
+    /// Present right before the fire, open after it: it fired.
+    case fired
+    /// Open, but not seen present right before the fire: it may have been open
+    /// all along, with a loose igniter lead for example.
+    case maybeOpenBefore
+    case stillPresent
+    case noReading
+    case linkLost
+
+    /// `before` is what the channel read right before the fire, `after` what it
+    /// reads now. The change from present to open is the proof: a channel can
+    /// be open all along, and a re-test lost on the air leaves the reading from
+    /// before the fire.
+    static func of(liveAndSameRocket: Bool,
+                   before: BLEDevice.PyroContinuity,
+                   after: BLEDevice.PyroContinuity) -> PyroFireVerdict {
+        guard liveAndSameRocket else { return .linkLost }
+        switch after {
+        case .open:              return before == .present ? .fired : .maybeOpenBefore
+        case .present:           return .stillPresent
+        case .untested, .noData: return .noReading
+        }
+    }
+
+    var text: String {
+        switch self {
+        case .fired:
+            return "Continuity gone — charge fired"
+        case .maybeOpenBefore:
+            return "COULD NOT CONFIRM — the channel may have been open before the fire. "
+                + "Treat the charge as LIVE; do not approach."
+        case .stillPresent:
+            return "CONTINUITY STILL PRESENT — charge may not have fired. Treat it as LIVE."
+        case .noReading:
+            return "COULD NOT CONFIRM — no fresh continuity reading. Treat the charge as LIVE; do not approach."
+        case .linkLost:
+            return "COULD NOT CONFIRM — rocket link lost. Treat the charge as LIVE; do not approach."
+        }
+    }
+}
+
 // MARK: - Tick Counter (ObservableObject so SwiftUI can observe it)
 
 @MainActor
 class TickCounter: ObservableObject {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+
     @Published var tick: UInt = 0
     private var timer: Timer?
 
@@ -112,6 +160,9 @@ struct PyroTestView: View {
     // The re-test after this run's fire was refused. No reading came after the
     // fire, and what the rocket still reports is from before it.
     @State private var retestRefused = false
+    // What the channel read right before this run's fire. Open after it means
+    // that the charge fired only if this is .present.
+    @State private var continuityAtFire: BLEDevice.PyroContinuity = .noData
     // BS path: the rocket this test was opened FOR, latched on appear. The
     // #390 focus self-heal can re-pin a stale focus to a DIFFERENT rocket
     // that is still on the air — without the latch, a fire tapped for rocket
@@ -261,6 +312,13 @@ struct PyroTestView: View {
                         errorMessage = "Rocket power is off — no fire command sent"
                         return
                     }
+                    // From the last frame itself: `pyroCommandPathReady` just
+                    // said that it is recent. Not `continuity`, whose freshness
+                    // is renewed only every 2 s: right after a gap in the
+                    // frames it still says .noData, and a good fire could then
+                    // never be confirmed.
+                    continuityAtFire = device.telemetry.pyroContinuity(
+                        channel: channel, viaRelay: device.isBaseStation)
                     device.sendPyroFire(channel: UInt8(channel))
                     firedThisTest = true
                     state = .recording
@@ -314,8 +372,9 @@ struct PyroTestView: View {
                 safeRocket()
             case .done where firedThisTest:
                 // A board that was busy says so late, after the post-fire
-                // window: this run is over, but its fire never happened.
-                break
+                // window: this run is over, but its fire never happened, and
+                // an open channel is no sign of one.
+                continuityAtFire = .noData
             default:
                 return
             }
@@ -471,7 +530,8 @@ struct PyroTestView: View {
                 //
                 // The green "charge fired" line requires POSITIVE evidence:
                 // a live stream, the same focused rocket the test was opened
-                // for, and a measured no-continuity reading (SH_BAD). Absence
+                // for, and a measured no-continuity reading (SH_BAD) on a
+                // channel that read present right before the fire. Absence
                 // of data must never read as success — a stale relay, an
                 // undelivered re-test (health still DEGRADED/NA), a dropped
                 // BLE link, or a swapped focus all collapse `continuity` to
@@ -502,43 +562,24 @@ struct PyroTestView: View {
         retestRefused ? .noData : reported
     }
 
-    /// Post-fire verdict, BS/LoRa path. Only a measured SH_BAD from a live
-    /// stream of the latched rocket earns green; every no-data state renders
-    /// the explicit treat-as-live warning instead.
-    @ViewBuilder
+    /// Post-fire verdict, BS/LoRa path: see `PyroFireVerdict`.
+    ///
+    /// Reads the MEASURED continuity (via pyroContinuity), not the config-gated
+    /// go/no-go bits: a ground test is routinely run on a channel that isn't
+    /// armed for this flight, and those bits report NA for it forever — which
+    /// used to make every such test end in "could not confirm" no matter what
+    /// the wire actually measured.
     private var pyroFireVerdict: some View {
-        let liveAndSameRocket = device.isConnected
-            && device.effectiveDataStatus == .live
-            && device.focusRocketID == latchedTargetRID
-        if !liveAndSameRocket {
-            Text("COULD NOT CONFIRM — rocket link lost. Treat the charge as LIVE; do not approach.")
-                .font(.subheadline.weight(.bold))
-                .foregroundColor(.orange)
-                .multilineTextAlignment(.center)
-        } else {
-            // Reads the MEASURED continuity (via pyroContinuity), not the
-            // config-gated go/no-go bits: a ground test is routinely run on a
-            // channel that isn't armed for this flight, and those bits report
-            // NA for it forever — which used to make every such test end in
-            // "could not confirm" no matter what the wire actually measured.
-            switch Self.readingAfterFire(continuity, retestRefused: retestRefused) {
-            case .open:
-                Text("Continuity gone — charge fired")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.green)
-                    .multilineTextAlignment(.center)
-            case .present:
-                Text("CONTINUITY STILL PRESENT — charge may not have fired. Treat it as LIVE.")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(.orange)
-                    .multilineTextAlignment(.center)
-            case .untested, .noData:
-                Text("COULD NOT CONFIRM — no fresh continuity reading. Treat the charge as LIVE; do not approach.")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(.orange)
-                    .multilineTextAlignment(.center)
-            }
-        }
+        let verdict = PyroFireVerdict.of(
+            liveAndSameRocket: device.isConnected
+                && device.effectiveDataStatus == .live
+                && device.focusRocketID == latchedTargetRID,
+            before: continuityAtFire,
+            after: Self.readingAfterFire(continuity, retestRefused: retestRefused))
+        return Text(verdict.text)
+            .font(.subheadline.weight(verdict == .fired ? .semibold : .bold))
+            .foregroundColor(verdict == .fired ? .green : .orange)
+            .multilineTextAlignment(.center)
     }
 
     // MARK: - Bottom Controls
@@ -583,7 +624,7 @@ struct PyroTestView: View {
                         .foregroundColor(.orange)
                 }
                 if idShared {
-                    Label("Two rockets may be using this rocket ID — pyro testing is blocked",
+                    Label("Two boards may be using this board ID — pyro testing is blocked",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.headline)
                         .foregroundColor(.red)
@@ -628,6 +669,7 @@ struct PyroTestView: View {
         errorMessage = nil
         firedThisTest = false
         retestRefused = false
+        continuityAtFire = .noData
         // Per-run, like errorMessage and firedThisTest.  Leaving this set was
         // the whole of #838 item 2: a second test that aborted still wore the
         // first one's green checkmark.
@@ -807,6 +849,9 @@ struct PyroContinuityBadge: View {
 // MARK: - Slow-Mo Camera Manager
 
 class SlowMoCameraManager: NSObject, AVCaptureFileOutputRecordingDelegate {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+
     let session = AVCaptureSession()
     private let movieOutput = AVCaptureMovieFileOutput()
     private var completion: ((URL?, Error?) -> Void)?
@@ -955,6 +1000,9 @@ struct CameraPreviewView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     class Coordinator {
+        // The swiftlang/swift#87316 workaround, see BLEFleet.
+        nonisolated deinit {}
+
         var previewLayer: AVCaptureVideoPreviewLayer?
     }
 }

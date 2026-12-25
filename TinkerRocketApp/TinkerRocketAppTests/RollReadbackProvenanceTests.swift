@@ -1,12 +1,13 @@
 import XCTest
 @testable import TinkerRocketApp
 
-/// #1708: roll control ("sen") and the gain schedule ("gs") are adopted into
-/// the profile only when they are the flight computer's own ("sensrc" /
+/// #1708: roll control ("sen") and the gain schedule ("gs") are read into the
+/// rocket only when they are the flight computer's own ("sensrc" /
 /// "gssrc":"fc"). The out computer's copy is the last cmd 14 / cmd 22 it
 /// relayed, which the flight computer may never have taken; adopting it let a
-/// connect write that into the profile while the flight computer flew
-/// something else, and let rail-off and rail-on connects flip the profile.
+/// connect write that into the settings while the flight computer flew
+/// something else, and let rail-off and rail-on connects flip them.
+@MainActor
 final class RollReadbackProvenanceTests: XCTestCase {
 
     private func makeRocket() -> BLEDevice {
@@ -74,18 +75,18 @@ final class RollReadbackProvenanceTests: XCTestCase {
         var p = RocketProfile.makeDefault(name: "x")
         p.servoControlEnabled = true
         p.gainScheduleEnabled = true
-        var changed = ActiveRocketSyncer.adopt(&p, from: cfg)
-        XCTAssertFalse(changed.contains(ActiveRocketSyncer.groupServoControl),
+        var changed = BoardRig.read(&p, from: cfg)
+        XCTAssertFalse(changed.contains(.servoEnable),
                        "the out computer's copy is not the rocket's roll control")
-        XCTAssertFalse(changed.contains(ActiveRocketSyncer.groupGainSchedule))
+        XCTAssertFalse(changed.contains(.gainSchedule))
         XCTAssertTrue(p.servoControlEnabled)
         XCTAssertTrue(p.gainScheduleEnabled)
 
         cfg.servoEnabledFromFlightComputer = true
         cfg.gainScheduleFromFlightComputer = true
-        changed = ActiveRocketSyncer.adopt(&p, from: cfg)
-        XCTAssertTrue(changed.contains(ActiveRocketSyncer.groupServoControl))
-        XCTAssertTrue(changed.contains(ActiveRocketSyncer.groupGainSchedule))
+        changed = BoardRig.read(&p, from: cfg)
+        XCTAssertTrue(changed.contains(.servoEnable))
+        XCTAssertTrue(changed.contains(.gainSchedule))
         XCTAssertFalse(p.servoControlEnabled, "the flight computer's own setting wins")
         XCTAssertFalse(p.gainScheduleEnabled)
     }
@@ -98,9 +99,9 @@ final class RollReadbackProvenanceTests: XCTestCase {
         var p = RocketProfile.makeDefault(name: "x")
         p.servoControlEnabled = true
         p.gainScheduleEnabled = true
-        let changed = ActiveRocketSyncer.adopt(&p, from: cfg)
-        XCTAssertTrue(changed.contains(ActiveRocketSyncer.groupServoControl))
-        XCTAssertFalse(changed.contains(ActiveRocketSyncer.groupGainSchedule))
+        let changed = BoardRig.read(&p, from: cfg)
+        XCTAssertTrue(changed.contains(.servoEnable))
+        XCTAssertFalse(changed.contains(.gainSchedule))
         XCTAssertFalse(p.servoControlEnabled)
         XCTAssertTrue(p.gainScheduleEnabled)
     }

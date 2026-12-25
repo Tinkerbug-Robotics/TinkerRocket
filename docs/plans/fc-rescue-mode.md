@@ -31,7 +31,7 @@ out computer's own radio and network settings with everything else.
 | Rail on, FC not running (booting, stuck, silent, rescue mode) | locked | yes |
 
 - *FC settings*: calibrations, IMU mounting and rate, camera, servo control,
-  PID, roll and guidance, fin layout, pyro channels and tests. Edits made while
+  PID, roll and flight stabilization, fin layout, pyro channels and tests. Edits made while
   the FC is not running queue in the OC (#366) and land late, out of order or
   not at all, so these stay locked.
 - *OC settings*: LoRa telemetry on/off (cmd 68) and the network ID (cmd 41)

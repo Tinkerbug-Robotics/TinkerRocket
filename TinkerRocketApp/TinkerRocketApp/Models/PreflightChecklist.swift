@@ -21,9 +21,9 @@
 //  when the operator resets it.  Hand ticks stay until then.  An auto step
 //  the app has seen good stays ticked too, with its time: a lost link or the
 //  end of the flight changes nothing.  Only the rocket itself reporting the
-//  step bad while it is still on the pad takes the tick off, and from liftoff
-//  the whole list stands as it stood (docs/plans/rockets-and-devices.md,
-//  "a checklist's run").
+//  step bad while it is still on the pad takes the tick off, or a setting one
+//  of its boards is yet to be sent.  From liftoff the whole list stands as it
+//  stood (docs/plans/rockets-and-devices.md, "a checklist's run").
 //
 //  Storage schema is shared with the Android app (same JSON key names,
 //  Apple-epoch dates, uppercase UUID strings) so checklists could
@@ -40,8 +40,8 @@ enum PreflightItemKind: String, Codable, CaseIterable {
     case manual                       // operator checks it off by hand
 
     // Auto steps — verified from telemetry / app state, never hand-checked.
-    case connected                    // rocket powered on & telemetry flowing
-    case settingsSynced               // profile reconciled with the rocket (#915)
+    case connected                    // the board is on and its telemetry flows
+    case settingsSynced               // the board has the rocket's settings (#915)
     case gnssFix                      // usable GNSS solution
     case loraRegion                   // a LoRa region in force, so the radio transmits (#2019)
     case cameraRecording              // camera reports recording
@@ -62,8 +62,8 @@ enum PreflightItemKind: String, Codable, CaseIterable {
     var defaultTitle: String {
         switch self {
         case .manual, .heading: return ""
-        case .connected:       return "Rocket powered on & connected"
-        case .settingsSynced:  return "Rocket settings confirmed"
+        case .connected:       return "Board powered on & connected"
+        case .settingsSynced:  return "Board settings confirmed"
         case .gnssFix:         return "GNSS fix acquired"
         case .loraRegion:      return "LoRa region set"
         case .cameraRecording: return "Camera recording"
@@ -77,13 +77,33 @@ enum PreflightItemKind: String, Codable, CaseIterable {
         switch self {
         case .manual, .heading: return ""
         case .connected:       return "Verified from live telemetry."
-        case .settingsSynced:  return "The rocket reported its settings and they match the app."
+        case .settingsSynced:  return "The board reported its settings and they match the rocket's."
         case .gnssFix:         return "Position fix with enough satellites for a 3D solution."
         case .loraRegion:      return "The rocket has a LoRa region, so its radio transmits."
         case .cameraRecording: return "The flight computer reports the camera is recording."
         case .loggingActive:   return "The flight computer is writing the flight log."
         case .pyroArmed:       return "The shared pyro arming switch is on."
         case .pyroContinuity:  return "Every enabled channel shows continuity. Needs the flight battery: on USB power alone, every channel falsely shows continuity."
+        }
+    }
+
+    /// What older apps called the step, and said of it. A step keeps the words
+    /// it was added with (`PreflightItem.init(from:)`).
+    fileprivate var olderWords: (titles: [String], details: [String]) {
+        switch self {
+        case .connected:
+            return (["Rocket powered on & connected"], ["Verified from the live telemetry link."])
+        case .settingsSynced:
+            return (["Rocket settings confirmed", "Settings applied to rocket"],
+                    ["The rocket reported its settings and they match the app.",
+                     "The rocket has reported its settings and the active profile matches them.",
+                     "The active rocket profile has been pushed and confirmed."])
+        case .pyroArmed:
+            return ([], ["The shared ARM FET is on."])
+        case .pyroContinuity:
+            return ([], ["Every channel enabled in this rocket's profile shows continuity. Requires the flight battery — USB power alone fakes continuity on all channels."])
+        case .manual, .heading, .gnssFix, .loraRegion, .cameraRecording, .loggingActive:
+            return ([], [])
         }
     }
 }
@@ -119,6 +139,11 @@ struct PreflightItem: Codable, Equatable, Identifiable {
         detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
         let raw = try c.decodeIfPresent(String.self, forKey: .kind) ?? "manual"
         kind = PreflightItemKind(rawValue: raw) ?? .manual
+        // An auto step with an older app's own words gets today's. What a
+        // person typed stays.
+        let older = kind.olderWords
+        if older.titles.contains(title) { title = kind.defaultTitle }
+        if older.details.contains(detail) { detail = kind.defaultDetail }
     }
 
     init(id: UUID = UUID(), title: String, detail: String = "",
@@ -168,9 +193,9 @@ struct PreflightMaster: Codable, Equatable {
 ///
 /// The auto steps' side of the run, kept by `PreflightStore.record`:
 /// `verified` maps an auto step's id to when the app saw it good, `lapsed`
-/// maps one the rocket then reported bad on the pad to when it had last been
-/// good (a step is in at most one of the two), and `launchedAt` is when the
-/// app saw the rocket leave the pad.  From then the run is frozen.
+/// maps one whose tick came off since to when it had last been good (a step is
+/// in at most one of the two), and `launchedAt` is when the app saw the rocket
+/// leave the pad.  From then the run is frozen.
 /// `notApplicable` maps an auto step the app saw not to apply (no camera, no
 /// pyro channel, a base station that cannot check it) to the reason, so the
 /// step still counts once the link is gone; a step is never in it and in
@@ -387,8 +412,8 @@ private struct FailableUUID: Decodable {
 /// alone.  `PreflightAutoState` joins it with what the run has recorded.
 enum PreflightAutoStatus: Equatable {
     case satisfied
-    /// The rocket (or the settings sync with it) says the condition is not
-    /// met; the string says what's missing.
+    /// The rocket, or the settings sync with its boards, says the condition is
+    /// not met; the string says what's missing.
     case pending(String)
     /// Nothing to judge by right now: no link, no telemetry yet, settings not
     /// read.  The string says which.  Not evidence against the step.
@@ -418,7 +443,8 @@ enum PreflightAutoState: Equatable {
     /// Seen good at `since` and nothing has said otherwise: the tick stands
     /// while the app cannot look (no link, flight over).  `note` says why not.
     case held(since: Date, note: String?)
-    /// Seen good at `wasGood`, then the rocket reported it bad on the pad.
+    /// Seen good at `wasGood`, then found not met before liftoff; `reason` says
+    /// why.
     case lapsed(wasGood: Date, reason: String)
     /// Not seen good in this run; the string says what's missing.
     case pending(String)
@@ -437,7 +463,7 @@ enum PreflightAutoState: Equatable {
 struct PreflightObservation: Equatable {
     /// Auto steps good now that the run does not hold as good.
     var verified: [UUID] = []
-    /// Auto steps the run holds as good that the rocket now reports bad.
+    /// Auto steps the run holds as good that are now found not met.
     var lapsed: [UUID] = []
     /// Auto steps that do not apply, with the reason, where the run does not
     /// hold that yet.
@@ -475,14 +501,22 @@ struct PreflightAutoContext {
     var isRelay: Bool = false
     var telemetry: TelemetryData = TelemetryData()
     var syncState: ActiveRocketSyncer.SyncState = .idle
+    /// What the boards in the rocket are yet to be sent, in words
+    /// (`KnownDeviceStore.owedSettings`); nil: nothing.  The one thing here
+    /// that is known without a link.
+    var owedSettings: String? = nil
+    /// The settings of the rocket whose checklist this is.
     var profile: RocketProfile? = nil
-    /// The flight computer's guidance on/off against the profile's.
-    var guidance: GuidanceStateCheck = .notApplicable
+    /// The board's flight computer has said that it has no pyro settings
+    /// stored: none will be read from it.
+    var pyroNotStored: Bool = false
+    /// The flight computer's flight stabilization on/off against those settings'.
+    var flightStabilization: FlightStabilizationStateCheck = .notApplicable
     /// Whether the rocket's board has a camera port (AppFeatures.camera). A
-    /// profile defaults to RunCam, so without this a Beetle, which has no
-    /// camera, would wait on "Not recording" forever.
+    /// rocket's settings default to RunCam, so without this a Beetle, which has
+    /// no camera, would wait on "Not recording" forever.
     var cameraAvailable: Bool = true
-    /// The rocket's own settings have been read over the direct link.
+    /// The board's own settings have been read over the direct link.
     var rocketConfigRead: Bool = false
     /// "lrg" in those settings: the LoRa region in force, 0 = none (its
     /// transmitter is off). nil once read: firmware from before regions.
@@ -543,16 +577,21 @@ enum PreflightChecklist {
 
     /// Live status of one auto step; nil for manual steps and headings.
     ///
-    /// `.pending` is the rocket saying the condition is not met; `.waiting`
-    /// is the app having nothing to judge by.  The difference decides whether
-    /// a tick the run already holds comes off (`autoState`).
+    /// `.pending` says that the condition is not met: the rocket says so, or a
+    /// board is yet to be sent a setting; `.waiting` is the app having nothing
+    /// to judge by.  The difference decides whether a tick the run already
+    /// holds comes off (`autoState`).
     static func autoStatus(_ kind: PreflightItemKind,
                            in ctx: PreflightAutoContext) -> PreflightAutoStatus? {
         guard kind.isAuto else { return nil }
 
         // Everything below reads telemetry — without a link there is
-        // nothing to verify against.
-        guard ctx.isConnected else { return .waiting("Not connected") }
+        // nothing to verify against.  What a board is yet to be sent is known
+        // all the same.
+        guard ctx.isConnected else {
+            if kind == .settingsSynced, let owed = ctx.owedSettings { return .pending(owed) }
+            return .waiting("Not connected")
+        }
 
         // Only a live frame is the rocket's word, and on one cut short only
         // the values whose keys came (`flagsUnheard`).  Not one a base
@@ -579,26 +618,29 @@ enum PreflightChecklist {
             return .satisfied
 
         case .settingsSynced:
+            if !ctx.isRelay {
+                // Synced is not enough when the rocket will fly something
+                // else: a flight stabilization send can be acknowledged and still not
+                // reach the flight computer (GTV Blue, 2026-11-01).
+                // Unverified does not block — older out computers never say —
+                // the header carries that line.
+                if ctx.flightStabilization.isMismatch, let line = ctx.flightStabilization.message {
+                    return .pending(line)
+                }
+                if lacksSettings(ctx.syncState), let text = ctx.syncState.text {
+                    return .pending(text)
+                }
+            }
+            // On any link: the rocket's other boards count too, and of two
+            // connected directly only one has its settings synced.
+            if let owed = ctx.owedSettings { return .pending(owed) }
             if ctx.isRelay { return .cannotCheck(needsDirectLink) }
-            // Read and adopted is not enough when the rocket will fly
-            // something else: a guidance send can be lost after the adopt,
-            // and the profile then shows a guidance the flight computer does
-            // not hold (GTV Blue, 2026-11-01).  Unverified does not block —
-            // older out computers never say — the header carries that line.
-            if ctx.guidance.isMismatch, let line = ctx.guidance.message {
-                return .pending(line)
-            }
-            switch ctx.syncState {
-            // #915: adopted means the app read the rocket's own settings and
-            // brought the profile into line — app and vehicle agree, which is
-            // exactly what this step asks.  The changed groups are surfaced
-            // as their own line, not as a blocked checklist item.
-            case .synced, .adopted:   return .satisfied
-            case .noProfile: return .waiting("No active rocket selected")
-            // A send the rocket did not take: the app and it disagree.
-            case .failed(let reason): return .pending(reason)
-            default:         return .waiting("Rocket settings not read yet")
-            }
+            // #915: synced means the app read the board's own settings and
+            // the two agree, which is exactly what this step asks.  What was
+            // read into the rocket on the way is a line of its own, not a
+            // blocked checklist item.
+            if ctx.syncState == .synced { return .satisfied }
+            return .waiting(ctx.syncState.text ?? settingsNotRead)
 
         case .gnssFix:
             if let noFrame { return .waiting(noFrame) }
@@ -621,8 +663,8 @@ enum PreflightChecklist {
                 if let noFrame { return .waiting(noFrame) }
                 return .satisfied
             }
-            guard ctx.rocketConfigRead else { return .waiting("Rocket settings not read yet") }
-            guard let r = ctx.loraRegion else { return .notApplicable("Rocket firmware reports no region") }
+            guard ctx.rocketConfigRead else { return .waiting(settingsNotRead) }
+            guard let r = ctx.loraRegion else { return .notApplicable("This board's firmware reports no region") }
             return r != LoraRegion.none ? .satisfied : .pending(LoraRegionText.transmitterOff)
 
         case .cameraRecording:
@@ -643,7 +685,8 @@ enum PreflightChecklist {
             return .pending("Not logging")
 
         case .pyroArmed:
-            guard let p = ctx.profile, !enabledPyroChannels(p).isEmpty else {
+            guard let p = pyroSettings(ctx) else { return .waiting(pyroWait(ctx)) }
+            guard !enabledPyroChannels(p).isEmpty else {
                 return .notApplicable("No pyro channels enabled")
             }
             // The armed bit does not ride LoRa: through a base station it
@@ -657,9 +700,7 @@ enum PreflightChecklist {
             return .pending("Not armed")
 
         case .pyroContinuity:
-            guard let p = ctx.profile else {
-                return .notApplicable("No pyro channels enabled")
-            }
+            guard let p = pyroSettings(ctx) else { return .waiting(pyroWait(ctx)) }
             let channels = enabledPyroChannels(p)
             guard !channels.isEmpty else {
                 return .notApplicable("No pyro channels enabled")
@@ -683,6 +724,34 @@ enum PreflightChecklist {
             if untested.isEmpty { return .satisfied }
             return .waiting("Ch \(untested.map(String.init).joined(separator: ", ")) not tested")
         }
+    }
+
+    /// Whether the settings sync says the board lacks some of the rocket's
+    /// settings.  The other states say only that nobody knows yet, which is no
+    /// evidence against a tick.
+    private static func lacksSettings(_ state: ActiveRocketSyncer.SyncState) -> Bool {
+        switch state {
+        case .waitingForPower(let groups):
+            return !groups.isEmpty
+        case .waitingInFlight, .waitingForDownload, .sending, .confirmingPyro, .failed:
+            return true
+        case .idle, .reading, .otherBoard, .needsRocket, .synced:
+            return false
+        }
+    }
+
+    /// The rocket's settings once its pyro channels are in them.  Before, they
+    /// read as four channels off that nobody chose, which would tick the pyro
+    /// steps of a rocket whose board has charges on it.
+    private static func pyroSettings(_ ctx: PreflightAutoContext) -> RocketProfile? {
+        ctx.profile.flatMap { $0.owned.contains(.pyro) ? $0 : nil }
+    }
+
+    /// Why the pyro steps wait until then. The channels may still come from the
+    /// board, until that has said that it has none: from then on only the person
+    /// can set them.
+    private static func pyroWait(_ ctx: PreflightAutoContext) -> String {
+        ctx.pyroNotStored ? pyroNotSet : pyroNotKnown
     }
 
     // MARK: - A run: what the app has seen, held until the operator resets
@@ -742,39 +811,43 @@ enum PreflightChecklist {
         ctx.isRelay && ctx.telemetry.sensor_health == 0
     }
 
+    static let settingsNotRead = "Board settings not read yet"
+    static let pyroNotKnown = "Pyro settings not known yet"
+    static let pyroNotSet = "Pyro channels not set. Set them in the rocket's settings."
     /// A step this link never carries (`cannotCheck`).
     static let needsDirectLink = "Can't be checked over a base station"
     static let notGoodAtLiftoff = "Not good at liftoff"
     /// A step that came off, on a look that cannot say what is wrong now.
     static let notGoodWhenLastSeen = "Not good when last seen"
 
-    /// Why a base station that hears this rocket's number is not read for
-    /// its auto steps (`BLEFleet.checklistPause`).
+    /// Why a base station that hears the board ID of this rocket's board is not
+    /// read for its auto steps (`BLEFleet.checklistPause`).
     static func pausedSharedNumber(rocketID: Int) -> String {
-        "Auto steps are paused over the base station: two rockets may be using rocket ID "
-            + "\(rocketID). Connect to this rocket directly, or give one a different ID in My Devices."
+        "Auto steps are paused over the base station: two boards may be using board ID "
+            + "\(rocketID). Connect to this rocket\u{2019}s board directly, or give one a different ID "
+            + "in My Devices."
     }
-    /// Two boards in My Devices are on the number and the name the base
+    /// Two boards in My Devices are on the board ID and the name the base
     /// station relays picks neither (both have one name, or neither has it).
     static func pausedTwoBoards(rocketID: Int) -> String {
-        "The base station can\u{2019}t tell which of your boards on rocket ID \(rocketID) this is, "
-            + "so no checklist is read. Connect to the rocket directly, or give one a different "
+        "The base station can\u{2019}t tell which of your boards with board ID \(rocketID) this is, "
+            + "so no checklist is read. Connect to the board directly, or give one a different "
             + "ID or name in My Devices."
     }
-    /// For the dashboard's slot under a base station following a shared
-    /// number that two or more boards in My Devices are on: there is no one
-    /// rocket to show a line for.  It speaks of the missing line, not of
-    /// auto steps: the lists may have none, or be flown already.
+    /// For the dashboard's slot under a base station following a shared board
+    /// ID that two or more boards in My Devices are on: there is no one rocket
+    /// to show a line for.  It speaks of the missing line, not of auto steps:
+    /// the lists may have none, or be flown already.
     static func sharedNumberNoLine(rocketID: Int) -> String {
-        "Two rockets may be using rocket ID \(rocketID), so the base station can\u{2019}t tell "
+        "Two boards may be using board ID \(rocketID), so the base station can\u{2019}t tell "
             + "which of your boards this is. Open the checklist from the rocket\u{2019}s page, "
             + "or give one a different ID in My Devices."
     }
-    /// Two or more boards in My Devices are on the number and the base
+    /// Two or more boards in My Devices are on the board ID and the base
     /// station has relayed no name for it yet on this connection.
     static func nameNotHeard(rocketID: Int) -> String {
-        "The base station hasn\u{2019}t said yet which of your boards on rocket ID \(rocketID) "
-            + "this is, so no checklist is read. Connect to the rocket directly to read it now."
+        "The base station hasn\u{2019}t said yet which of your boards with board ID \(rocketID) "
+            + "this is, so no checklist is read. Connect to the board directly to read it now."
     }
     static let notSeenBeforeLiftoff = "Not seen good before liftoff"
     static let stillReportsLastFlight = "The rocket still reports its last flight"
@@ -782,10 +855,10 @@ enum PreflightChecklist {
     /// How one auto step stands in the run; nil for manual steps and headings.
     ///
     /// On the pad a step is live, and a tick the run holds stays unless the
-    /// rocket itself says otherwise: no link, or nothing read yet, is not
-    /// evidence against it.  From liftoff the list stands as recorded, so a
-    /// camera that stops at landing, or a link lost on the walk out, takes
-    /// nothing off.
+    /// rocket itself says otherwise, or one of its boards is yet to be sent a
+    /// setting: no link, or nothing read yet, is not evidence against it.  From
+    /// liftoff the list stands as recorded, so a camera that stops at landing,
+    /// or a link lost on the walk out, takes nothing off.
     static func autoState(_ item: PreflightItem,
                           in ctx: PreflightAutoContext,
                           config: PreflightRocketConfig?) -> PreflightAutoState? {
@@ -857,7 +930,7 @@ enum PreflightChecklist {
     /// Whether this look may put a tick into the run: only with a live frame
     /// in hand that is the rocket's word about a pad, or that says its power
     /// is off.  The steps read from the frame wait without one anyway.
-    /// "Rocket settings confirmed" and, on a direct link, "LoRa region set"
+    /// "Board settings confirmed" and, on a direct link, "LoRa region set"
     /// are read from the settings exchange, which answers before the first
     /// frame and whatever state the rocket is in.  Written down then, a run
     /// reset beside a landed rocket would hold a tick by the time its LANDED
@@ -889,17 +962,24 @@ enum PreflightChecklist {
     /// apply" and "this link cannot check it" before any wait.  So a record
     /// that the step did not apply is out of date (a pyro channel enabled
     /// since, a direct link where there was a base station), and `observe`
-    /// drops it.  The LoRa region is the exception: its wait comes first,
-    /// while the rocket's settings are still being read.
+    /// drops it.  Two waits come first and say nothing about it: the LoRa
+    /// region's, while the board's settings are still being read, and a pyro
+    /// step's, while the rocket's pyro settings are not known.
     private static func waitingMeansItApplies(_ kind: PreflightItemKind,
                                               _ ctx: PreflightAutoContext) -> Bool {
-        ctx.isConnected && kind != .loraRegion
+        guard ctx.isConnected else { return false }
+        switch kind {
+        case .loraRegion:                 return false
+        case .pyroArmed, .pyroContinuity: return pyroSettings(ctx) != nil
+        default:                          return true
+        }
     }
 
     /// What this look at the live rocket adds to the run's record: auto steps
-    /// newly good, ones held good that the rocket now reports bad, ones that
-    /// do not apply, and liftoff.  Empty once the run is frozen, and most of
-    /// the time before.
+    /// newly good, ones held good that are now found not met, ones that do
+    /// not apply, and liftoff.  Empty once the run is frozen, and most of
+    /// the time before.  Without a link it holds one thing at most: the
+    /// settings step coming off for a setting a board is yet to be sent.
     static func observe(items: [PreflightItem],
                         config: PreflightRocketConfig?,
                         ctx: PreflightAutoContext) -> PreflightObservation {
@@ -927,7 +1007,7 @@ enum PreflightChecklist {
                 if !held, recording { seen.verified.append(item.id) }
             case .pending:
                 if held { seen.lapsed.append(item.id) }
-                else if doesNotApply != nil { seen.applicable.append(item.id) }
+                else if doesNotApply != nil, ctx.isConnected { seen.applicable.append(item.id) }
             case .notApplicable(let why):
                 if !held, doesNotApply != why { seen.notApplicable[item.id] = why }
             case .cannotCheck(let why):
@@ -977,8 +1057,8 @@ enum PreflightChecklist {
         return PreflightProgress(done: done, total: total)
     }
 
-    /// Pyro channels (1–4) enabled in the profile — the set continuity and
-    /// arming are judged against.
+    /// Pyro channels (1–4) enabled in the rocket's settings — the set
+    /// continuity and arming are judged against.
     /// `PyroTriggerMode` — 0 = time after apogee, 1 = altitude on descent,
     /// 2/3 = time after launch/burnout (staging, air start: not deployments).
     private static let triggerAltitudeOnDescent: UInt8 = 1

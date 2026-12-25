@@ -8,6 +8,7 @@ doesn't render or any required section is missing.
 from __future__ import annotations
 
 import math
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -29,9 +30,9 @@ if str(REPO_ROOT / "Data_Analysis") not in sys.path:
 
 # Sections that must not appear. Most of the second report's modules were
 # deleted outright; this one remains on disk and must stay out of the report,
-# because overview now draws those series itself. Guidance used to be listed
-# here too; it is a flight section now, shown only on a guidance flight (see
-# test_guidance_stays_out_of_a_flight_flown_without_it).
+# because overview now draws those series itself. Flight stabilization used to be listed
+# here too; it is a flight section now, shown only on a flight stabilization flight (see
+# test_flight_stabilization_stays_out_of_a_flight_flown_without_it).
 DETAILED_SECTIONS = [
     'id="sensor_charts"',
 ]
@@ -1609,7 +1610,7 @@ def test_flight_settings_frame_decodes_every_version() -> None:
     d = fs.decode(frame)
     assert d["version"] == 9 and d["servo_enabled"] and d["gain_schedule_enabled"]
     # Bit 5 (retired F_SOUNDS) is set above: an old log must still decode.
-    assert d["imu_rate_dynamic"] and not d["guidance_enabled"]
+    assert d["imu_rate_dynamic"] and not d["flight_stabilization_enabled"]
     assert "sounds_enabled" not in d
     assert d["roll_delay_ms"] == 500 and abs(d["kp"] - 0.12) < 1e-6
     assert d["servo_bias_us"] == [5, -5, 0, 0] and d["servo_hz"] == 333
@@ -1673,10 +1674,10 @@ CATALOG_EMPTY_ON_EVERY_FIXTURE = {
     # flight in the repo is a new-PCB capture, so the stream parses to zero
     # records. The rows stay because a V7 log will produce them.
     "MMC5983MA.mag_x", "MMC5983MA.mag_y", "MMC5983MA.mag_z",
-    # Guidance telemetry: no real flight in the repo was flown guided.
-    "Guidance.accel_cmd_n", "Guidance.accel_cmd_e", "Guidance.lateral_offset",
-    "Guidance.los_angle", "Guidance.closing_vel", "Guidance.pitch_fin_cmd",
-    "Guidance.yaw_fin_cmd", "Guidance.active", "Guidance.burnout",
+    # Flight stabilization telemetry: no real flight in the repo was flown guided.
+    "FlightStabilization.accel_cmd_n", "FlightStabilization.accel_cmd_e", "FlightStabilization.lateral_offset",
+    "FlightStabilization.los_angle", "FlightStabilization.closing_vel", "FlightStabilization.pitch_fin_cmd",
+    "FlightStabilization.yaw_fin_cmd", "FlightStabilization.active", "FlightStabilization.burnout",
     # #1154 item 4: FC_STATUS_MSG (0x92) is newer than every fixture in the
     # repo, so no committed log carries one. The row stays because the next
     # flight recorded on current firmware will produce it.
@@ -3286,15 +3287,15 @@ def test_a_fixed_rate_or_no_deployment_is_one_part(monkeypatch) -> None:
     assert len(parts) == 1 and switch is None and "no deployment flag" in parts[0]["label"]
 
 
-# ── Guidance ──────────────────────────────────────────────────────────────────
-# No committed log flew guidance, so these put guidance frames into the sample
+# ── Flight stabilization ──────────────────────────────────────────────────────────────────
+# No committed log flew flight stabilization, so these put flight stabilization frames into the sample
 # flight, which did not: its attitude, position and events are real, and the
-# frames say when guidance steered and why it stopped.
+# frames say when flight stabilization steered and why it stopped.
 
 def _guided_flight(steer: tuple[float, float] | None = (0.5, 2.5),
                    before: str = "fins_held", after: str = "too_slow",
                    saturated: float = 0.3):
-    """The sample flight with guidance frames from launch on.
+    """The sample flight with flight stabilization frames from launch on.
 
     Status frames at 10 Hz flagged `before` until `steer` starts, steering
     frames at 250 Hz through it — the pitch command past the 15° limit for the
@@ -3328,7 +3329,7 @@ def _guided_flight(steer: tuple[float, float] | None = (0.5, 2.5),
                          accel_cmd_e=2.0 * np.sin(2 * np.pi * 0.5 * t))
                    for i, t in enumerate(ts)]
         frames += [frame(t, False, after) for t in np.arange(off + 0.05, 6.0, 0.1)]
-    flight.records["Guidance"] = frames
+    flight.records["FlightStabilization"] = frames
     return flight, launch
 
 
@@ -3336,22 +3337,36 @@ def _rows(result) -> dict[str, dict[str, str]]:
     return {g["name"]: {k: str(v) for k, v in g["rows"]} for g in result.groups}
 
 
-def test_guidance_stays_out_of_a_flight_flown_without_it(report_html: Path) -> None:
-    """Neither enabled nor logged: no section, not a "not a guidance flight" line."""
-    from flight_report.flight import Flight
-    from flight_report.modules import guidance
+def _config_snapshot_payload(max_fin: float = 15.0) -> bytes:
+    """A v6 ConfigReportData with the default 0/90/180/270 fin layout."""
+    head = struct.pack("<IBBBB", 0, 6, 0xFF, 0, 0)
+    servo = struct.pack("<4h3h2f", 0, 0, 0, 0, 333, 1000, 2000, -90.0, 90.0)
+    fin = struct.pack("<4fBB", 0.0, 90.0, 180.0, 270.0, 0, 0)
+    flight_stabilization = struct.pack(
+        "<8fHBB2fB",
+        5.0, 20.0, 4.0, max_fin, 15.0, 0.0, 0.0, 0.0,
+        0, 0, 0, 0.8, 1.5, 1,
+    )
+    return (head + servo + fin + flight_stabilization + bytes(201 - 93)
+            + struct.pack("<2f", 15.0, 20.0) + bytes(4) + bytes([0x03]))
 
-    result = guidance.analyze(Flight.from_bin(SAMPLE_BIN))
+
+def test_flight_stabilization_stays_out_of_a_flight_flown_without_it(report_html: Path) -> None:
+    """Neither enabled nor logged: no section, not a "not a flight stabilization flight" line."""
+    from flight_report.flight import Flight
+    from flight_report.modules import flight_stabilization
+
+    result = flight_stabilization.analyze(Flight.from_bin(SAMPLE_BIN))
     assert not (result.charts or result.metrics or result.groups or result.warnings
                 or result.note or result.error)
-    assert 'id="guidance"' not in report_html.read_text(encoding="utf-8")
+    assert 'id="flight_stabilization"' not in report_html.read_text(encoding="utf-8")
 
 
-def test_guidance_reads_its_window_and_stop_reason_from_the_log() -> None:
-    from flight_report.modules import guidance
+def test_flight_stabilization_reads_its_window_and_stop_reason_from_the_log() -> None:
+    from flight_report.modules import flight_stabilization
 
     flight, _ = _guided_flight()
-    result = guidance.analyze(flight)
+    result = flight_stabilization.analyze(flight)
     assert result.error is None
     rows = _rows(result)
     steering = rows["Steering"]
@@ -3359,8 +3374,8 @@ def test_guidance_reads_its_window_and_stop_reason_from_the_log() -> None:
     assert steering["Stopped"].startswith("T+2.50 s")
     assert steering["Steered for"] == "2.00 s"
     assert steering["Waiting on"] == "fins held neutral (roll delay or speed gate)", \
-        "ejection cannot be what holds the fins before guidance first engages"
-    assert steering["Stopped by"] == "below the guidance speed floor"
+        "ejection cannot be what holds the fins before flight stabilization first engages"
+    assert steering["Stopped by"] == "below the flight stabilization speed floor"
     assert rows["Fin commands"]["Past the fin limit (15° default)"] == "30% of steering"
     assert any("past the 15° fin limit for 30%" in w for w in result.warnings)
     assert {"Tilt from vertical", "Distance from the pad", "Response"} <= set(rows)
@@ -3368,41 +3383,102 @@ def test_guidance_reads_its_window_and_stop_reason_from_the_log() -> None:
         "chart-guid-fins", "chart-guid-tilt", "chart-guid-accel", "chart-guid-track"]
 
 
-def test_guidance_names_the_tilt_latch_when_it_ends_the_steering() -> None:
-    from flight_report.modules import guidance
+def test_flight_stabilization_postmix_uses_the_logged_fin_layout() -> None:
+    """The launch config snapshot turns pre-mix commands into per-fin states."""
+    from flight_report.modules import flight_stabilization
+
+    flight, _ = _guided_flight(saturated=1.0)
+    flight.config["config_report_frames"] = [_config_snapshot_payload()]
+    result = flight_stabilization.analyze(flight)
+    rows = _rows(result)
+    assert rows["Fin mixer"]["Fin layout"] == \
+        "fin 1: 0°, fin 2: 90°, fin 3: 180°, fin 4: 270°"
+    assert rows["Fin mixer"]["Any fin at its stop"] == "100% of steering"
+    assert rows["Fin mixer"]["Max fin limit"].startswith("15")
+    assert any("At least one fin was at its 15° stop" in w for w in result.warnings)
+
+
+def test_flight_stabilization_shows_the_logged_final_actuator_output() -> None:
+    from flight_report.modules import flight_stabilization
+
+    flight, launch = _guided_flight()
+    t0 = flight.t0_us
+    flight.records["FinStatus"] = [
+        {"time_us": int(t0 + (launch + 0.6) * 1e6),
+         "fin_cmd": [1.0, 2.0, -1.0, -2.0], "fin_pulse_us": [1501, 1520, 1480, 1460],
+         "flight_stabilization_active": True, "servo_enabled": True, "outputs_locked": False,
+         "phys_sat": True, "mixer_sat_mask": 0, "version": 1},
+        {"time_us": int(t0 + (launch + 0.8) * 1e6),
+         "fin_cmd": [3.0, 4.0, -3.0, -4.0], "fin_pulse_us": [1510, 1530, 1470, 1450],
+         "flight_stabilization_active": True, "servo_enabled": True, "outputs_locked": False,
+         "phys_sat": False, "mixer_sat_mask": 0b0101, "version": 1},
+    ]
+    rows = _rows(flight_stabilization.analyze(flight))
+    act = rows["Actuator output"]
+    assert act["Frames"] == "2 in steering window"
+    assert act["Physical stop"] == "50% of frames"
+    assert act["Mixer clamp (logged)"] == "50% of frames"
+    assert act["Final fin commands"].startswith("fin 1: +1.0°…+3.0°")
+    assert act["Servo pulses"].startswith("fin 1: 1501–1510 µs")
+
+
+def test_flight_stabilization_names_the_tilt_latch_when_it_ends_the_steering() -> None:
+    from flight_report.modules import flight_stabilization
 
     flight, _ = _guided_flight(steer=(0.5, 0.8), after="tilt_latched")
-    result = guidance.analyze(flight)
+    result = flight_stabilization.analyze(flight)
     assert _rows(result)["Steering"]["Stopped by"].startswith("tilt limit")
     assert any("tilt limit latched it off" in w for w in result.warnings)
     assert not any("fin limit" in w for w in result.warnings), \
         "0.3 s of steering is too short for a saturation share to mean anything"
 
 
-def test_guidance_that_never_steered_says_why() -> None:
-    from flight_report.modules import guidance
+def test_flight_stabilization_that_never_steered_says_why() -> None:
+    from flight_report.modules import flight_stabilization
 
     flight, _ = _guided_flight(steer=None, after="tilt_latched")
-    result = guidance.analyze(flight)
+    result = flight_stabilization.analyze(flight)
     assert any("never steered" in w and "tilt limit" in w for w in result.warnings)
     rows = _rows(result)
     assert "Tilt when the latch tripped" in rows["Tilt from vertical"]
     assert [c["id"] for c in result.charts] == ["chart-guid-tilt"]
 
 
-def test_guidance_enabled_with_no_frames_is_still_a_section(monkeypatch) -> None:
+def test_flight_stabilization_enabled_with_no_frames_is_still_a_section(monkeypatch) -> None:
     from flight_report.flight import Flight
-    from flight_report.modules import guidance
+    from flight_report.modules import flight_stabilization
 
-    monkeypatch.setattr(guidance, "_enabled", lambda flight: True)
-    result = guidance.analyze(Flight.from_bin(SAMPLE_BIN))
-    assert any("no guidance frames" in w for w in result.warnings)
+    monkeypatch.setattr(flight_stabilization, "_enabled", lambda flight: True)
+    result = flight_stabilization.analyze(Flight.from_bin(SAMPLE_BIN))
+    assert any("no flight stabilization frames" in w for w in result.warnings)
 
 
-def test_guidance_segments_split_on_a_dropout() -> None:
+def test_the_sidecars_flight_stabilization_flag_reads_under_either_name() -> None:
+    """The apps wrote the flag as "guidance_enabled" before the system was renamed."""
+    from flight_report.modules.flight_stabilization import sidecar_enabled
+
+    assert sidecar_enabled({"flight_stabilization_enabled": True}) is True
+    assert sidecar_enabled({"guidance_enabled": True}) is True
+    assert sidecar_enabled({"guidance_enabled": False}) is False
+    assert sidecar_enabled({"flight_stabilization_enabled": False, "guidance_enabled": True}) is False
+    assert sidecar_enabled({"kp": 0.04}) is None
+
+
+def test_a_committed_sidecar_from_before_the_rename_still_says_it_was_off() -> None:
+    import json
+
+    from flight_report.modules.flight_stabilization import sidecar_enabled
+
+    sidecar = json.loads((REPO_ROOT / "examples" / "flights" / "flight_20260705_174532.json").read_text())
+    roll_control = sidecar["settings"]["roll_control"]
+    assert "guidance_enabled" in roll_control          # the recorded file is as it was written
+    assert sidecar_enabled(roll_control) is False
+
+
+def test_flight_stabilization_segments_split_on_a_dropout() -> None:
     import numpy as np
 
-    from flight_report.modules.guidance import segments
+    from flight_report.modules.flight_stabilization import segments
 
     t = np.r_[np.arange(1.0, 2.0, 0.004), np.arange(2.5, 3.0, 0.004)]
     (a0, a1), (b0, b1) = segments(t)
@@ -3410,11 +3486,11 @@ def test_guidance_segments_split_on_a_dropout() -> None:
     assert segments(np.array([])) == []
 
 
-def test_guidance_response_fit_recovers_a_known_gain_and_lag() -> None:
+def test_flight_stabilization_response_fit_recovers_a_known_gain_and_lag() -> None:
     """Velocity built from 0.6 × the command 0.2 s late must read back as that."""
     import numpy as np
 
-    from flight_report.modules.guidance import response_fit
+    from flight_report.modules.flight_stabilization import response_fit
 
     t = np.arange(0.0, 6.0, 0.002)
     a_e = 3.0 * np.sin(2 * np.pi * 0.4 * t)
@@ -3430,10 +3506,10 @@ def test_guidance_response_fit_recovers_a_known_gain_and_lag() -> None:
     assert response_fit(t, e_vel, n_vel, t, a_e, a_n, 1.0, 2.0) is None, "too short to fit"
 
 
-def test_guidance_tilt_is_from_vertical_as_the_latch_measures_it() -> None:
+def test_flight_stabilization_tilt_is_from_vertical_as_the_latch_measures_it() -> None:
     import math
 
-    from flight_report.modules.guidance import tilt_from_vertical
+    from flight_report.modules.flight_stabilization import tilt_from_vertical
 
     c = math.cos(math.pi / 4)
     nose_up = {"q0": c, "q1": 0.0, "q2": c, "q3": 0.0}       # body X along -D

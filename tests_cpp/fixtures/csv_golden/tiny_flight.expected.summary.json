@@ -49,13 +49,13 @@
       "cmd_limit_min_deg" : -15,
       "d_lpf_hz" : 25,
       "delay_ms" : 1500,
+      "flight_stabilization_enabled" : true,
       "gain_schedule" : {
         "enabled" : true,
         "scale_cap" : 3,
         "v_min" : 15,
         "v_ref" : 50
       },
-      "guidance_enabled" : true,
       "kd" : 0.05,
       "ki" : 0.15,
       "kp" : 0.8,

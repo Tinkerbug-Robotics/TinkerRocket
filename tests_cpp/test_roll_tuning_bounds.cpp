@@ -1,5 +1,5 @@
 // roll_tuning_bounds.h — the bounds the FC takes the app's roll-control and
-// guidance tuning values within, asked by the config frames and (#1727) by
+// flight stabilization tuning values within, asked by the config frames and (#1727) by
 // the boot's NVS load alike. The values are the frames' bounds as they were;
 // what is new is that a stored value outside them is refused at boot too.
 
@@ -35,7 +35,7 @@ TEST(RollTuningBounds, TheAngleLoopBounds)
     expectBounds(roll_tuning::integralSepOk, 0.0f, true, 2000.0f, "integral separation");   // 0 turns it off
 }
 
-TEST(RollTuningBounds, TheGuidanceBounds)
+TEST(RollTuningBounds, TheFlightStabilizationBounds)
 {
     expectBounds(roll_tuning::navGainOk, 0.0f, false, 20.0f, "nav gain");
     expectBounds(roll_tuning::maxAccelOk, 0.0f, false, 200.0f, "max accel");

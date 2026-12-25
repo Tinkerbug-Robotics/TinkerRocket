@@ -4,7 +4,7 @@
 //
 //  Three rockets, one base station — the parts that decide what a pyro
 //  command reaches and which rocket the screen follows: two rockets under one
-//  rocket ID (the base station's "dup", and the app's own name-alternation
+//  Board ID (the base station's "dup", and the app's own name-alternation
 //  check), the pyro refusal that follows from it, and the flown latch that
 //  keeps the focus heal off a rocket that has flown.
 //
@@ -128,16 +128,16 @@ final class MultiRocketSafetyTests: XCTestCase {
         XCTAssertEqual(bs.remoteRockets.count, 1, "one rid, one roster entry — that is the problem")
     }
 
-    func testSectionHeaderWarning_namesTheRocketID() {
+    func testSectionHeaderWarning_namesTheBoardID() {
         let bs = makeBaseStation()
         bs.isConnected = true
         bs.parseTelemetryData(frame(rid: 2, name: "Dart", extra: #""dup":1"#))
-        let subject = RocketRoster.build(devices: [bs]).first!
-        let warning = RocketSectionHeader.duplicateIDWarning(for: subject)
+        let subject = RocketRoster.build(devices: [bs], knownDevices: KnownDeviceStore(defaults: defaults)).first!
         // The whole sentence: it names pyro testing and nothing else (the
         // checklist says its own piece, where it applies).
-        XCTAssertEqual(warning, "Two rockets may be using rocket ID 2, so pyro testing is blocked. "
-                       + "Give one a different ID in My Devices.")
+        XCTAssertEqual(RocketSectionHeader.duplicateIDWarning(for: subject),
+                       "Two boards may be using board ID 2, so pyro testing is blocked. "
+                           + "Disconnect, then give one a different ID in My Devices.")
         XCTAssertTrue(RocketSectionHeader.needsHeaderWhenSolo(subject, flown: false),
                       "the warning must show even when this is the only section")
     }
@@ -276,7 +276,7 @@ final class MultiRocketSafetyTests: XCTestCase {
         bs.isConnected = true
         let remote = bs.remoteRockets.first { $0.rocketID == 1 }!
         remote.lastSeen = Date().addingTimeInterval(-(RocketFreshness.lostAfter + 5))
-        let subject = RocketRoster.build(devices: [bs]).first { $0.key?.rocketID == 1 }!
+        let subject = RocketRoster.build(devices: [bs], knownDevices: KnownDeviceStore(defaults: defaults)).first { $0.key?.rocketID == 1 }!
         guard case .lost = subject.freshness() else { return XCTFail("expected lost") }
         XCTAssertTrue(RocketSectionHeader.needsHeaderWhenSolo(subject, flown: true))
 

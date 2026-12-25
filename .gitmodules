@@ -1,13 +1,13 @@
-[submodule "tinkerrocket-idf/components/TR_GuidancePN"]
-	path = tinkerrocket-idf/components/TR_GuidancePN
-	url = https://github.com/Tinkerbug-Robotics/TR_GuidancePN.git
+[submodule "tinkerrocket-idf/components/TR_FlightStabilization"]
+	path = tinkerrocket-idf/components/TR_FlightStabilization
+	url = https://github.com/Tinkerbug-Robotics/TR_FlightStabilization.git
 	# Private firmware submodule — not used by the iOS app and not needed by a
 	# recursive clone of the monorepo. `update = none` makes recursive clones
 	# (Xcode Cloud's "Archive - iOS", `git clone --recurse-submodules`, and
 	# `git submodule update --init --recursive`) SKIP it, instead of failing on
 	# the private-repo access (#255). GitHub Actions is unaffected — it sets
 	# `submodules:` explicitly per-workflow (gated on TR_GUIDANCEPN_TOKEN).
-	# Firmware devs who need it: `git submodule update --init tinkerrocket-idf/components/TR_GuidancePN`.
+	# Firmware devs who need it: `git submodule update --init tinkerrocket-idf/components/TR_FlightStabilization`.
 	update = none
 [submodule "gnss"]
 	path = gnss
@@ -16,7 +16,7 @@
 	# receiver test rig and the raw-measurement filters), kept out of the public
 	# tree as a precaution: detailed receiver design may be export-controlled.
 	# Nothing in the public tree builds or tests against it. `update = none`
-	# makes recursive clones and the public CI skip it, as for TR_GuidancePN.
+	# makes recursive clones and the public CI skip it, as for TR_FlightStabilization.
 	# With access: `git submodule update --init --checkout gnss` (--checkout is
 	# needed; plain --init skips an `update = none` submodule).
 	update = none

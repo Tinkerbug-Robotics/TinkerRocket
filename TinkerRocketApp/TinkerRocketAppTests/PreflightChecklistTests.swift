@@ -43,6 +43,13 @@ final class PreflightChecklistTests: XCTestCase {
                              syncState: syncState, profile: profile)
     }
 
+    /// The settings of a rocket that has its pyro channels set, all four off.
+    private func pyroSettings() -> RocketProfile {
+        var p = RocketProfile.makeDefault(name: "pyro")
+        p.owned = [.pyro]
+        return p
+    }
+
     /// A connected link whose frame is decoded from its JSON keys, so a key
     /// that did not fit is absent the way the firmware leaves it out.
     private func wire(_ keys: String, isRelay: Bool = false,
@@ -155,37 +162,143 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertEqual(PreflightChecklist.autoStatus(.connected, in: ctx), .satisfied)
     }
 
+    /// The steps that are about the board say so.
+    func testTheStepsOfTheBoardNameIt() {
+        XCTAssertEqual(PreflightItemKind.connected.defaultTitle, "Board powered on & connected")
+        XCTAssertEqual(PreflightItemKind.settingsSynced.defaultTitle, "Board settings confirmed")
+        XCTAssertEqual(PreflightItemKind.settingsSynced.defaultDetail,
+                       "The board reported its settings and they match the rocket's.")
+    }
+
+    /// Done only while the board is known to have every setting of its rocket;
+    /// in any other state the step says what the sync line says.  A state that
+    /// says the board lacks something is the step not being met; one that only
+    /// says nobody knows yet is a wait.  (#915: settings taken from the board
+    /// leave it `synced` too, with the groups on a line of their own.  They had
+    /// a state, `adopted`.)
     func testSettingsSyncedFollowsSyncerState() {
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .settingsSynced, in: connectedCtx(syncState: .synced)), .satisfied)
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .settingsSynced, in: connectedCtx(syncState: .awaitingSync)),
-            .waiting("Rocket settings not read yet"))
-        // A send the rocket did not take is the two disagreeing, not a wait.
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .settingsSynced, in: connectedCtx(syncState: .failed("Pyro 1 not sent"))),
-            .pending("Pyro 1 not sent"))
-        // #915: the app took the rocket's own settings — the two agree, which
-        // is what this step checks.  What changed rides its own status line.
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .settingsSynced, in: connectedCtx(syncState: .adopted(["PID gains"]))),
-            .satisfied)
+        func status(_ state: ActiveRocketSyncer.SyncState, isRelay: Bool = false) -> PreflightAutoStatus? {
+            PreflightChecklist.autoStatus(.settingsSynced, in: connectedCtx(isRelay: isRelay, syncState: state))
+        }
+        XCTAssertEqual(status(.synced), .satisfied)
+        for (state, text) in lacking { XCTAssertEqual(status(state), .pending(text)) }
+        for (state, text) in unknown { XCTAssertEqual(status(state), .waiting(text)) }
         // A relay link can't sync: it cannot check the step, which is not
-        // pending-forever and not evidence against a tick either.
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .settingsSynced, in: connectedCtx(isRelay: true, syncState: .idle)),
-            .cannotCheck(PreflightChecklist.needsDirectLink))
-        // Whatever the syncer says of another board: this link carries no sync.
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .settingsSynced, in: connectedCtx(isRelay: true, syncState: .synced)),
-            .cannotCheck(PreflightChecklist.needsDirectLink))
+        // pending-forever and not evidence against a tick either.  Whatever
+        // the syncer says of another board.
+        for state in [.synced] + (lacking + unknown).map(\.0) {
+            XCTAssertEqual(status(state, isRelay: true), .cannotCheck(PreflightChecklist.needsDirectLink))
+        }
+    }
+
+    /// The board lacks some of the rocket's settings.
+    private let lacking: [(ActiveRocketSyncer.SyncState, String)] = [
+        (.waitingForPower([.pyro]), "Power on the rocket to send: Pyro."),
+        (.waitingInFlight([.pyro]), "Not sent in flight: Pyro."),
+        (.waitingForDownload([.pyro]), "Not sent during a file download: Pyro."),
+        (.sending([.pid, .pyro]), "Sending the rocket's settings to this board: PID gains, Pyro..."),
+        (.confirmingPyro, "Waiting for the flight computer to confirm: Pyro."),
+        // A send the board did not take is the two disagreeing, not a wait.
+        (.failed("The reason."), "The reason."),
+    ]
+    /// Nobody knows what the board has.
+    private let unknown: [(ActiveRocketSyncer.SyncState, String)] = [
+        (.idle, "Board settings not read yet"),
+        (.reading, "Reading this board's settings..."),
+        (.otherBoard("Bench 2"), "Not synced while Bench 2 is. Tap this board's rocket on the dashboard to sync it."),
+        (.needsRocket(nil), "Not in a rocket. Choose the rocket this board flies in"),
+        (.needsRocket(.erased), "Not in a rocket. Choose the rocket this board flies in"),
+        (.waitingForPower([]), "Power on the rocket to check its settings."),
+    ]
+
+    /// What the settings step goes by, the first that says something: the
+    /// flight computer's flight stabilization and the sync state of the link it is read
+    /// over, both on a direct link only, then what a board of the rocket is yet
+    /// to be sent, on any link and on none.
+    func testWhatTheSettingsStepGoesByInOrder() {
+        let owed = "Waiting to send: Pyro."
+        let flightStabilization = "Flight stabilization is OFF on this board, ON in the rocket's settings"
+        func ctx(connected: Bool = true, isRelay: Bool = false, _ state: ActiveRocketSyncer.SyncState,
+                 differs: Bool = false, owed: String? = nil) -> PreflightAutoContext {
+            PreflightAutoContext(isConnected: connected, hasTelemetry: connected, isRelay: isRelay,
+                                 syncState: state, owedSettings: owed,
+                                 flightStabilization: differs ? .rocketOff : .agrees)
+        }
+        func status(_ ctx: PreflightAutoContext) -> PreflightAutoStatus? {
+            PreflightChecklist.autoStatus(.settingsSynced, in: ctx)
+        }
+        let states = [.synced] + (lacking + unknown).map(\.0)
+        for state in states {
+            // 1. The flight stabilization, whatever else there is.
+            XCTAssertEqual(status(ctx(state, differs: true)), .pending(flightStabilization), "\(state)")
+            XCTAssertEqual(status(ctx(state, differs: true, owed: owed)), .pending(flightStabilization), "\(state)")
+            // One that nothing confirms does not count against the step.
+            var unverified = ctx(state)
+            unverified.flightStabilization = .unverified("not reporting")
+            XCTAssertEqual(status(unverified), status(ctx(state)), "\(state)")
+        }
+        // 2. What the state says the board lacks, before what it is owed.
+        for (state, text) in lacking {
+            XCTAssertEqual(status(ctx(state, owed: owed)), .pending(text), "\(state)")
+        }
+        // 3. What is owed: also where the state is synced (it is another
+        // board that is owed it), or says nothing yet.
+        for state in [.synced] + unknown.map(\.0) {
+            XCTAssertEqual(status(ctx(state, owed: owed)), .pending(owed), "\(state)")
+        }
+        for state in states {
+            // Through a base station and with no link nothing else counts.
+            for differs in [false, true] {
+                XCTAssertEqual(status(ctx(isRelay: true, state, differs: differs, owed: owed)),
+                               .pending(owed), "\(state)")
+                XCTAssertEqual(status(ctx(connected: false, state, differs: differs, owed: owed)),
+                               .pending(owed), "\(state)")
+                // 4. Nothing is owed: it can't be checked there.
+                XCTAssertEqual(status(ctx(isRelay: true, state, differs: differs)),
+                               .cannotCheck(PreflightChecklist.needsDirectLink), "\(state)")
+                XCTAssertEqual(status(ctx(connected: false, state, differs: differs)),
+                               .waiting("Not connected"), "\(state)")
+            }
+        }
+        // 5. Only then is synced enough (testSettingsSyncedFollowsSyncerState).
+        XCTAssertEqual(status(ctx(.synced)), .satisfied)
+    }
+
+    /// What is owed is about the settings step alone.
+    func testWhatIsOwedChangesNoOtherStep() {
+        var armed = pyroSettings()
+        armed.pyro1Enabled = true
+        let looks = [PreflightAutoContext()] + [false, true].map {
+            connectedCtx(fs: 0x60, ps: 0x003, sats: 9, lat: 38, lon: -77, isRelay: $0, profile: armed)
+        }
+        for ctx in looks {
+            var owed = ctx
+            owed.owedSettings = "Waiting to send: Pyro."
+            for kind in PreflightItemKind.allCases where kind != .settingsSynced {
+                XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: owed),
+                               PreflightChecklist.autoStatus(kind, in: ctx), "\(kind)")
+            }
+        }
+    }
+
+    /// The sentences where a base station can't say which board it hears, the
+    /// same in the Android app.
+    func testTheWordsAboutASharedBoardID() {
+        XCTAssertEqual(PreflightChecklist.pausedSharedNumber(rocketID: 2),
+                       "Auto steps are paused over the base station: two boards may be using board ID 2. Connect to this rocket\u{2019}s board directly, or give one a different ID in My Devices.")
+        XCTAssertEqual(PreflightChecklist.pausedTwoBoards(rocketID: 2),
+                       "The base station can\u{2019}t tell which of your boards with board ID 2 this is, so no checklist is read. Connect to the board directly, or give one a different ID or name in My Devices.")
+        XCTAssertEqual(PreflightChecklist.sharedNumberNoLine(rocketID: 2),
+                       "Two boards may be using board ID 2, so the base station can\u{2019}t tell which of your boards this is. Open the checklist from the rocket\u{2019}s page, or give one a different ID in My Devices.")
+        XCTAssertEqual(PreflightChecklist.nameNotHeard(rocketID: 2),
+                       "The base station hasn\u{2019}t said yet which of your boards with board ID 2 this is, so no checklist is read. Connect to the board directly to read it now.")
     }
 
     /// A base station replays its last frame while the rocket is silent, and
     /// sends a zeroed placeholder before it has heard one.  Neither is the
     /// rocket's word, whatever its bits say.
     func testAFrameThatIsNotLiveIsNothingToJudgeBy() throws {
-        var p = RocketProfile.makeDefault(name: "pyro")
+        var p = pyroSettings()
         p.pyro1Enabled = true
         let log = PreflightItem.auto(.loggingActive)
         let wait = PreflightAutoStatus.waiting("Waiting for telemetry")
@@ -264,7 +377,7 @@ final class PreflightChecklistTests: XCTestCase {
     /// Cut so short that not even the state came: the frame says nothing at
     /// all, whatever bits it carries.
     func testAFrameCutShortWithoutItsStateIsNothingToJudgeBy() throws {
-        var p = RocketProfile.makeDefault(name: "pyro")
+        var p = pyroSettings()
         p.pyro1Enabled = true
         let kinds: [PreflightItemKind] = [.connected, .gnssFix, .cameraRecording,
                                           .loggingActive, .pyroArmed, .pyroContinuity]
@@ -338,7 +451,7 @@ final class PreflightChecklistTests: XCTestCase {
     /// short a zero may be a key that did not fit: armed waits.  A word with
     /// any bit set and the armed bit clear is the rocket saying not armed.
     func testPyroArmedOnAFrameCutShortWaitsWhileItsBitsAreAllZero() throws {
-        var p = RocketProfile.makeDefault(name: "pyro")
+        var p = pyroSettings()
         p.pyro1Enabled = true
         let armed = PreflightItem.auto(.pyroArmed)
         let held = runConfig(verified: [armed])
@@ -389,7 +502,7 @@ final class PreflightChecklistTests: XCTestCase {
     /// flight is simulated: it is neither a pad to judge nor a liftoff.
     /// Every step waits and nothing is recorded, so a held tick stays.
     func testAFlightStateThatCannotSayWhetherItIsSimulatedIsNothingToJudgeBy() throws {
-        var p = RocketProfile.makeDefault(name: "pyro")
+        var p = pyroSettings()
         p.pyro1Enabled = true
         let kinds: [PreflightItemKind] = [.connected, .gnssFix, .cameraRecording,
                                           .loggingActive, .pyroArmed, .pyroContinuity]
@@ -493,7 +606,7 @@ final class PreflightChecklistTests: XCTestCase {
     /// neither a pad to judge nor a liftoff: every step waits, nothing is
     /// recorded, and a held tick stays whatever its bit reads.
     func testAHalfHeardFrameInAFlightStateIsNothingToJudgeBy() {
-        var p = RocketProfile.makeDefault(name: "pyro")
+        var p = pyroSettings()
         p.pyro1Enabled = true
         let cam = PreflightItem.auto(.cameraRecording)
         let kinds: [PreflightItemKind] = [.connected, .loraRegion, .gnssFix,
@@ -569,7 +682,7 @@ final class PreflightChecklistTests: XCTestCase {
     /// armed bit and no continuity bits, so read as they are they say "not
     /// armed" and "open" for a rocket that is neither.
     func testPyroStepsAreNotTakenOffByABaseStation() {
-        var p = RocketProfile.makeDefault(name: "pyro")
+        var p = pyroSettings()
         p.pyro1Enabled = true
         p.pyro2Enabled = true
         let armed = PreflightItem.auto(.pyroArmed)
@@ -655,7 +768,7 @@ final class PreflightChecklistTests: XCTestCase {
     func testLoraRegionWaitsWhileTheRocketHasNone() {
         var direct = connectedCtx()
         XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
-                       .waiting("Rocket settings not read yet"))
+                       .waiting("Board settings not read yet"))
         direct.rocketConfigRead = true
         direct.loraRegion = LoraRegion.none
         XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
@@ -665,7 +778,7 @@ final class PreflightChecklistTests: XCTestCase {
         // Firmware from before regions reports none: the step does not apply.
         direct.loraRegion = nil
         XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
-                       .notApplicable("Rocket firmware reports no region"))
+                       .notApplicable("This board's firmware reports no region"))
         // Heard through a base station: it transmits, so it has a region.
         XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: connectedCtx(isRelay: true)),
                        .satisfied)
@@ -703,8 +816,8 @@ final class PreflightChecklistTests: XCTestCase {
     }
 
     func testPyroArmedGatedOnEnabledChannels() {
-        var p = RocketProfile.makeDefault(name: "pyro")
-        // No channels enabled (factory default) — N/A even when armed.
+        var p = pyroSettings()
+        // No channels enabled — N/A even when armed.
         XCTAssertEqual(PreflightChecklist.autoStatus(
             .pyroArmed, in: connectedCtx(ps: 0x001, profile: p)),
             .notApplicable("No pyro channels enabled"))
@@ -716,7 +829,7 @@ final class PreflightChecklistTests: XCTestCase {
     }
 
     func testPyroContinuityChecksOnlyEnabledChannels() {
-        var p = RocketProfile.makeDefault(name: "pyro")
+        var p = pyroSettings()
         p.pyro1Enabled = true
         p.pyro3Enabled = true
         // ch1 cont (0x002) + ch3 cont (0x020); ch2/4 open but disabled.
@@ -735,8 +848,62 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: measured),
                        .pending("Ch 3 open"))
         XCTAssertEqual(PreflightChecklist.autoStatus(
-            .pyroContinuity, in: connectedCtx(ps: 0, profile: RocketProfile.makeDefault(name: "x"))),
+            .pyroContinuity, in: connectedCtx(ps: 0, profile: pyroSettings())),
             .notApplicable("No pyro channels enabled"))
+    }
+
+    /// A rocket that nobody has set the pyro channels of, and no board that has
+    /// any was read into: its settings hold four channels off that say nothing.
+    /// "No pyro channels enabled" would tick both steps beside a board with
+    /// charges on it.
+    func testThePyroStepsWaitWhileThePyroSettingsAreNotKnown() {
+        let wait = PreflightAutoStatus.waiting("Pyro settings not known yet")
+        var notSet = RocketProfile.makeDefault(name: "new")
+        notSet.owned = Set(ConfigGroup.allCases).subtracting([.pyro])
+        for kind in [PreflightItemKind.pyroArmed, .pyroContinuity] {
+            for profile in [RocketProfile.makeDefault(name: "new"), notSet, nil] {
+                for isRelay in [false, true] {
+                    // Whatever the frame's bits say, and with no frame at all.
+                    var ctx = connectedCtx(ps: 0x003, isRelay: isRelay, profile: profile)
+                    XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: ctx), wait, "\(kind)")
+                    ctx.hasTelemetry = false
+                    XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: ctx), wait, "\(kind)")
+                }
+            }
+            // Set, and every channel off: that is the rocket's word.
+            for isRelay in [false, true] {
+                XCTAssertEqual(PreflightChecklist.autoStatus(
+                    kind, in: connectedCtx(isRelay: isRelay, profile: pyroSettings())),
+                    .notApplicable("No pyro channels enabled"), "\(kind)")
+            }
+            XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: PreflightAutoContext(profile: notSet)),
+                           .waiting("Not connected"), "\(kind)")
+        }
+        // Neither counts as done meanwhile.
+        for isRelay in [false, true] {
+            XCTAssertEqual(PreflightChecklist.progress(
+                items: [.auto(.pyroArmed), .auto(.pyroContinuity)], config: nil,
+                ctx: connectedCtx(ps: 0x003, isRelay: isRelay, profile: notSet)),
+                PreflightProgress(done: 0, total: 2))
+        }
+    }
+
+    /// Once the board has said that it has none stored, nothing comes by itself,
+    /// and the rows say what to do. It is still a wait: four channels off that
+    /// nobody chose are not "no pyro channels".
+    func testThePyroStepsSayWhatToDoOnceTheBoardHasNone() {
+        let notSet = PreflightAutoStatus.waiting("Pyro channels not set. Set them in the rocket's settings.")
+        for kind in [PreflightItemKind.pyroArmed, .pyroContinuity] {
+            var ctx = connectedCtx(syncState: .synced, profile: RocketProfile.makeDefault(name: "new"))
+            XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: ctx), .waiting("Pyro settings not known yet"),
+                           "\(kind): in step, and it has not answered")
+            ctx.pyroNotStored = true
+            XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: ctx), notSet, "\(kind)")
+            // The rocket's own settings have the say once they are set.
+            ctx.profile = pyroSettings()
+            XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: ctx),
+                           .notApplicable("No pyro channels enabled"), "\(kind)")
+        }
     }
 
     // MARK: - Progress rollup
@@ -936,7 +1103,7 @@ final class PreflightChecklistTests: XCTestCase {
     }
 
     /// The same reset, then a direct connection to the landed rocket.  Its
-    /// settings answer before its first frame, so "Rocket settings confirmed"
+    /// settings answer before its first frame, so "Board settings confirmed"
     /// and "LoRa region set" read good with no frame in hand.  Written down
     /// then, the LANDED frame that follows would freeze the new run.  A tick
     /// is written only with a live frame that is no flight.
@@ -1125,7 +1292,8 @@ final class PreflightChecklistTests: XCTestCase {
 
     // MARK: - Steps that do not apply
 
-    private func noPyro() -> RocketProfile { RocketProfile.makeDefault(name: "no pyro") }
+    /// The rocket's settings say that no channel is enabled.
+    private func noPyro() -> RocketProfile { pyroSettings() }
     private let noChannels = "No pyro channels enabled"
 
     /// "Pyro channels armed" on a rocket with no channel enabled counted as
@@ -1231,15 +1399,14 @@ final class PreflightChecklistTests: XCTestCase {
                        PreflightObservation(applicable: [sync.id]))
     }
 
-    /// The same record, and then the rocket's own board connects.  Its
+    /// The same record, and then the rocket's board connects directly.  Its
     /// settings are not read yet, which is a wait on a link that can check
     /// them: the step applies, so it is back on the list and the record goes.
     func testADirectLinkPutsAStepABaseStationCouldNotCheckBackOnTheList() {
         let sync = PreflightItem.auto(.settingsSynced)
         var config = runConfig()
         config.notApplicable[sync.id.uuidString] = PreflightChecklist.needsDirectLink
-        let wait = "Rocket settings not read yet"
-        for state in [ActiveRocketSyncer.SyncState.idle, .awaitingSync] {
+        for (state, wait) in unknown {
             let direct = connectedCtx(syncState: state)
             XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: direct), .waiting(wait))
             XCTAssertEqual(PreflightChecklist.autoState(sync, in: direct, config: config),
@@ -1292,17 +1459,17 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertTrue(PreflightChecklist.observe(items: [cont], config: config, ctx: gone).isEmpty)
     }
 
-    /// The LoRa region waits first, while the rocket's settings are still
+    /// The LoRa region waits first, while the board's settings are still
     /// being read, so its wait says nothing about whether the step applies:
     /// a record that the firmware reports no region stands through it.
     func testALoraRegionRecordStandsWhileTheSettingsAreBeingRead() {
         let region = PreflightItem.auto(.loraRegion)
-        let why = "Rocket firmware reports no region"
+        let why = "This board's firmware reports no region"
         var config = runConfig()
         config.notApplicable[region.id.uuidString] = why
         var direct = connectedCtx()                 // settings not read yet
         XCTAssertEqual(PreflightChecklist.autoStatus(.loraRegion, in: direct),
-                       .waiting("Rocket settings not read yet"))
+                       .waiting("Board settings not read yet"))
         XCTAssertEqual(PreflightChecklist.autoState(region, in: direct, config: config),
                        .notApplicable(why))
         XCTAssertTrue(PreflightChecklist.observe(items: [region], config: config, ctx: direct).isEmpty)
@@ -1312,6 +1479,164 @@ final class PreflightChecklistTests: XCTestCase {
         direct.loraRegion = LoraRegion.none
         XCTAssertEqual(PreflightChecklist.observe(items: [region], config: config, ctx: direct),
                        PreflightObservation(applicable: [region.id]))
+    }
+
+    /// The same for the pyro steps while the rocket's pyro settings are not
+    /// known: a record that no channel was enabled stands through that wait,
+    /// and so does a tick.
+    func testAPyroRecordStandsWhileThePyroSettingsAreNotKnown() {
+        let armed = PreflightItem.auto(.pyroArmed), cont = PreflightItem.auto(.pyroContinuity)
+        let items = [armed, cont]
+        let why = "Pyro settings not known yet"
+        var config = runConfig()
+        for item in items { config.notApplicable[item.id.uuidString] = noChannels }
+        for isRelay in [false, true] {
+            let ctx = connectedCtx(isRelay: isRelay, profile: RocketProfile.makeDefault(name: "new"))
+            for item in items {
+                XCTAssertEqual(PreflightChecklist.autoState(item, in: ctx, config: config),
+                               .notApplicable(noChannels))
+                XCTAssertEqual(PreflightChecklist.autoState(item, in: ctx, config: runConfig(verified: items)),
+                               .held(since: t0, note: why))
+                XCTAssertEqual(PreflightChecklist.autoState(item, in: ctx, config: nil), .pending(why))
+            }
+            for run in [config, runConfig(verified: items), runConfig()] {
+                XCTAssertTrue(PreflightChecklist.observe(items: items, config: run, ctx: ctx).isEmpty)
+            }
+        }
+        // Known, with a channel on that nobody has tested or armed: the wait
+        // and the "not armed" are about the step now, so the record goes.
+        var p = pyroSettings()
+        p.pyro1Enabled = true
+        XCTAssertEqual(PreflightChecklist.observe(items: items, config: config,
+                                                  ctx: connectedCtx(ps: 0, profile: p)),
+                       PreflightObservation(applicable: [armed.id, cont.id]))
+    }
+
+    // MARK: - Settings a board is yet to be sent
+
+    private let owed = "Waiting to send: Pyro."
+
+    /// The rocket's settings were changed with nothing connected.  The tick of
+    /// the settings step comes off at once and that is written down, though
+    /// without a link nothing else is.
+    func testASettingYetToBeSentTakesTheTickOffWithNoLink() {
+        let sync = PreflightItem.auto(.settingsSynced)
+        let others = PreflightItemKind.allCases.filter { $0.isAuto && $0 != .settingsSynced }
+            .map(PreflightItem.auto)
+        let items = [sync] + others
+        let ctx = PreflightAutoContext(owedSettings: owed)
+
+        let held = runConfig(verified: items)
+        XCTAssertEqual(PreflightChecklist.observe(items: items, config: held, ctx: ctx),
+                       PreflightObservation(lapsed: [sync.id]))
+        // The look before the record is written shows it already.
+        for config in [held, runConfig(verified: others, lapsed: [sync])] {
+            XCTAssertEqual(PreflightChecklist.autoState(sync, in: ctx, config: config),
+                           .lapsed(wasGood: t0, reason: owed))
+            for item in others {
+                XCTAssertEqual(PreflightChecklist.autoState(item, in: ctx, config: config),
+                               .held(since: t0, note: "Not connected"), item.title)
+            }
+            XCTAssertEqual(PreflightChecklist.progress(items: items, config: config, ctx: ctx),
+                           PreflightProgress(done: others.count, total: items.count))
+        }
+        XCTAssertTrue(PreflightChecklist.observe(items: items, config: runConfig(verified: others, lapsed: [sync]),
+                                                 ctx: ctx).isEmpty)
+
+        // A step never seen good reads what it waits for, and nothing is
+        // written: not of this one, not of the ones that did not apply.
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: ctx, config: nil), .pending(owed))
+        var config = runConfig()
+        for item in items { config.notApplicable[item.id.uuidString] = "Not this rocket" }
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: ctx, config: config), .pending(owed))
+        XCTAssertEqual(PreflightChecklist.autoState(others[0], in: ctx, config: config),
+                       .notApplicable("Not this rocket"))
+        for run in [nil, runConfig(), config] {
+            XCTAssertTrue(PreflightChecklist.observe(items: items, config: run, ctx: ctx).isEmpty)
+        }
+        // Sent, that record is what the row goes by again.
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: PreflightAutoContext(), config: config),
+                       .notApplicable("Not this rocket"))
+    }
+
+    /// Through a base station it is the one thing the step can be judged by.
+    func testASettingYetToBeSentTakesTheTickOffThroughABaseStation() {
+        let sync = PreflightItem.auto(.settingsSynced)
+        var relay = connectedCtx(isRelay: true)
+        relay.owedSettings = owed
+        XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: runConfig(verified: [sync]), ctx: relay),
+                       PreflightObservation(lapsed: [sync.id]))
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: relay, config: runConfig(verified: [sync])),
+                       .lapsed(wasGood: t0, reason: owed))
+        // It counted as one a base station can't check: that no longer holds.
+        var config = runConfig()
+        config.notApplicable[sync.id.uuidString] = PreflightChecklist.needsDirectLink
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: relay, config: config), .pending(owed))
+        XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: config, ctx: relay),
+                       PreflightObservation(applicable: [sync.id]))
+    }
+
+    /// On a direct link, too: the board on it may still be read, or be the one
+    /// that has every setting while the rocket's other board waits for it.
+    func testASettingYetToBeSentTakesTheTickOffOnADirectLink() {
+        let sync = PreflightItem.auto(.settingsSynced)
+        let held = runConfig(verified: [sync]), lapsed = runConfig(lapsed: [sync])
+        for state in [ActiveRocketSyncer.SyncState.reading, .otherBoard("Bench 2"), .synced] {
+            var direct = connectedCtx(syncState: state)
+            direct.owedSettings = owed
+            XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: held, ctx: direct),
+                           PreflightObservation(lapsed: [sync.id]), "\(state)")
+            for config in [held, lapsed] {
+                XCTAssertEqual(PreflightChecklist.autoState(sync, in: direct, config: config),
+                               .lapsed(wasGood: t0, reason: owed), "\(state)")
+                XCTAssertFalse(PreflightChecklist.progress(items: [sync], config: config, ctx: direct).isComplete)
+            }
+            // Written down, it is written once.
+            XCTAssertTrue(PreflightChecklist.observe(items: [sync], config: lapsed, ctx: direct).isEmpty, "\(state)")
+        }
+    }
+
+    /// Sent, the tick comes back like any other: with a live pad frame in
+    /// hand, never by the setting no longer being owed.
+    func testTheTickComesBackOnceTheBoardHasTheSetting() {
+        let sync = PreflightItem.auto(.settingsSynced)
+        let lapsed = runConfig(lapsed: [sync])
+        let late = PreflightAutoState.lapsed(wasGood: t0, reason: PreflightChecklist.notGoodWhenLastSeen)
+        for ctx in [PreflightAutoContext(), connectedCtx(isRelay: true)] {
+            XCTAssertEqual(PreflightChecklist.autoState(sync, in: ctx, config: lapsed), late)
+            XCTAssertTrue(PreflightChecklist.observe(items: [sync], config: lapsed, ctx: ctx).isEmpty)
+        }
+        var gap = PreflightAutoContext(isConnected: true, syncState: .synced)
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: gap, config: lapsed), .good(since: nil))
+        XCTAssertTrue(PreflightChecklist.observe(items: [sync], config: lapsed, ctx: gap).isEmpty)
+        gap.hasTelemetry = true
+        XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: lapsed, ctx: gap),
+                       PreflightObservation(verified: [sync.id]))
+    }
+
+    /// An edit for the next flight, made while the list of the last one still
+    /// stands: that list keeps what it was at liftoff.
+    func testASettingYetToBeSentChangesNoFlownList() {
+        let sync = PreflightItem.auto(.settingsSynced)
+        let sending = connectedCtx(syncState: .sending([.pyro])), synced = connectedCtx(syncState: .synced)
+        for var ctx in [PreflightAutoContext(), connectedCtx(isRelay: true), sending, synced,
+                        flightCtx(state: "LANDED")] {
+            ctx.owedSettings = owed
+            let flown = runConfig(verified: [sync], launchedAt: t0)
+            XCTAssertEqual(PreflightChecklist.autoState(sync, in: ctx, config: flown),
+                           .held(since: t0, note: nil))
+            XCTAssertTrue(PreflightChecklist.observe(items: [sync], config: flown, ctx: ctx).isEmpty)
+            XCTAssertTrue(PreflightChecklist.progress(items: [sync], config: flown, ctx: ctx).isComplete)
+            XCTAssertEqual(PreflightChecklist.autoState(sync, in: ctx, config: runConfig(launchedAt: t0)),
+                           .pending(PreflightChecklist.notSeenBeforeLiftoff))
+        }
+        // Nor one that is flying, before the liftoff is written.
+        var flying = flightCtx(state: "INFLIGHT")
+        flying.owedSettings = owed
+        XCTAssertEqual(PreflightChecklist.autoState(sync, in: flying, config: runConfig(verified: [sync])),
+                       .held(since: t0, note: nil))
+        XCTAssertEqual(PreflightChecklist.observe(items: [sync], config: runConfig(verified: [sync]), ctx: flying),
+                       PreflightObservation(launched: true))
     }
 
     /// A step recorded as not applying counts as done, so Reset has to be

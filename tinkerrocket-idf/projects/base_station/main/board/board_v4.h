@@ -25,8 +25,8 @@
 //    radio's MISO/BUSY instead.
 //  - No daughterboard power gate: the radio runs straight off +3V3.
 //
-// NOT YET RUN ON HARDWARE — no Tinker-Base has been built. Every constant
-// below is a netlist fact; none is bench-proven.
+// Runs on hardware since 2026-11-12 (the second V1 board): the radio, the cell
+// divider and the spiffs logs all work on these pins.
 struct board_pins
 {
     static constexpr const char* BOARD_NAME = "V4 Tinker-Base (on-board E220 LoRa, no gauge)";

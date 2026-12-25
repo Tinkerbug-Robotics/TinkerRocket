@@ -192,15 +192,15 @@ def test_wind_drift_direction():
 # ------------------------------------------------------------------
 # Integration test (requires network)
 # ------------------------------------------------------------------
-def test_full_guidance_with_api():
+def test_full_flight_stabilization_with_api():
     """Full integration test with real wind data (requires internet)."""
-    from driftcast.driftcast import compute_guidance_point
+    from driftcast.driftcast import compute_flight_stabilization_point
 
     try:
-        result = compute_guidance_point(
+        result = compute_flight_stabilization_point(
             launch_lat=32.9430,
             launch_lon=-106.9200,
-            landing_lat=32.9430,  # same as launch → guidance near launch
+            landing_lat=32.9430,  # same as launch → flight stabilization near launch
             landing_lon=-106.9200,
             apogee_agl_ft=5000,
             drogue_rate_fps=60,
@@ -214,7 +214,7 @@ def test_full_guidance_with_api():
             f"Forward verification error too large: {result.landing_error_m:.1f} m"
 
         print(f"\n  API test passed:")
-        print(f"  Guidance: ({result.guidance_lat:.6f}, {result.guidance_lon:.6f})")
+        print(f"  Flight stabilization: ({result.flight_stabilization_lat:.6f}, {result.flight_stabilization_lon:.6f})")
         print(f"  Steering: {result.steering_angle_deg:.1f}° off vertical")
         print(f"  Landing error: {result.landing_error_m:.1f} m")
 
@@ -260,7 +260,7 @@ def run_all():
 
     # Optional API test
     print("\n  Running API integration test (requires internet)...")
-    test_full_guidance_with_api()
+    test_full_flight_stabilization_with_api()
 
     return failed == 0
 

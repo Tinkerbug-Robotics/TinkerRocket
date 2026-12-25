@@ -153,7 +153,7 @@ public data class FlightSummary(
 /**
  * #1658: where a flight came from. Filled from the live identity of the
  * computer the app was downloading from (config_identity, fc_identity) and the
- * rocket profile bound to it. Every field is optional and omitted when
+ * rocket its board flies in. Every field is optional and omitted when
  * unknown, so "not reported" never reads as a value. Keys match iOS
  * `FlightSource` in CSVGenerator.swift.
  */
@@ -162,7 +162,7 @@ public data class FlightSource(
     val unitId: String? = null,
     /** The out computer's unit name ("TR-R-e150" until renamed). */
     val unitName: String? = null,
-    /** The phone's rocket profile bound to that unit at download. */
+    /** The name of the rocket that board was in at download, else of its last. */
     val rocketProfile: String? = null,
     val rocketId: Int? = null,
     /** Provisioned board revisions (#773), e.g. "V9" or "M1 (asserted)". */
@@ -187,7 +187,7 @@ public data class FlightSource(
     /** When this phone downloaded the flight, ISO 8601 UTC. */
     val downloadedAt: String? = null,
 ) {
-    /** The name a list shows beside the date: the rocket profile, else the unit name. */
+    /** The name a list shows beside the date: the rocket, else the computer's unit name. */
     val rocketLabel: String? get() = rocketProfile ?: unitName
 
     public fun toJsonObject(): JsonObject = jsonObj(
@@ -218,8 +218,8 @@ public data class FlightSource(
          * The log's record wins for what it knows: the computer that wrote the
          * log, its name and IDs as they were at the flight, its board and
          * firmware, and the GNSS receiver that flew (another may be fitted by
-         * the download). The live identity at download fills the rest (the bound
-         * profile, the flight computer, when) and anything the log lacks.
+         * the download). The live identity at download fills the rest (the
+         * rocket, the flight computer, when) and anything the log lacks.
          * Same as iOS `FlightSource.merged`.
          */
         public fun merged(log: FlightSource?, live: FlightSource?): FlightSource? {
@@ -334,7 +334,7 @@ public data class RollControlSettings(
     val minSpeedMps: Double?,
     val rateCapDps: Double,
     val rollRateSetPoint: Double,
-    val guidanceEnabled: Boolean,
+    val flightStabilizationEnabled: Boolean,
     val gainSchedule: GainScheduleSettings,
     /** "ramp" (fw v4+: lerp between waypoints) or "step" (pre-v4). */
     val profileSemantics: String,
@@ -353,7 +353,7 @@ public data class RollControlSettings(
         "min_speed_mps" to minSpeedMps?.let { JsonPrimitive(it) },
         "rate_cap_dps" to JsonPrimitive(rateCapDps),
         "roll_rate_set_point" to JsonPrimitive(rollRateSetPoint),
-        "guidance_enabled" to JsonPrimitive(guidanceEnabled),
+        "flight_stabilization_enabled" to JsonPrimitive(flightStabilizationEnabled),
         "gain_schedule" to gainSchedule.toJsonObject(),
         "profile_semantics" to JsonPrimitive(profileSemantics),
         "profile" to JsonArray(profile.map { it.toJsonObject() }),
@@ -382,7 +382,7 @@ public data class RollControlSettings(
                 minSpeedMps = raw.rollMinSpeedMps?.let { sigFig(it) },
                 rateCapDps = sigFig(raw.kpAngleRateCapDps),
                 rollRateSetPoint = sigFig(raw.rollRateSetPoint),
-                guidanceEnabled = raw.guidanceEnabled,
+                flightStabilizationEnabled = raw.flightStabilizationEnabled,
                 gainSchedule = GainScheduleSettings(
                     enabled = raw.gainScheduleEnabled,
                     vRef = sigFig(raw.gsVRef),

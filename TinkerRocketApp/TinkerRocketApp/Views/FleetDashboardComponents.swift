@@ -214,13 +214,7 @@ private struct RocketChip: View {
 /// impersonating a rocket — this is its home on the main dashboard.
 struct BaseStationStripView: View {
     @ObservedObject var bs: BLEDevice
-
-    /// Name of the rocket the BS radio follows, from its remote roster.
-    private var focusName: String {
-        guard let focus = bs.focusRocketID else { return "—" }
-        let remote = bs.remoteRockets.first { $0.rocketID == focus }
-        return remote?.displayName ?? "Rocket \(focus)"
-    }
+    @ObservedObject var knownDevices: KnownDeviceStore
 
     var body: some View {
         HStack(spacing: 10) {
@@ -232,10 +226,14 @@ struct BaseStationStripView: View {
                 // Just the followed rocket — battery lives in the Battery
                 // card's "Base Stn" row and logging state on the Status
                 // card (phone-tested: the strip is a label, not a control).
-                if bs.focusRocketID != nil {
-                    Label(focusName, systemImage: "scope")
+                if let focus = bs.focusRocketID {
+                    let remote = bs.remoteRockets.first { $0.rocketID == focus }
+                    Label(knownDevices.heardName(networkID: bs.networkID, boardID: focus, name: remote?.unitName),
+                          systemImage: "scope")
                         .font(.caption2)
                         .foregroundColor(.secondary)
+                    // Its section has no header to say it while it is alone.
+                    HeardBoardRocketLine(unitID: knownDevices.followedBoard(of: bs)?.unitID)
                 }
             }
             Spacer()
@@ -247,38 +245,59 @@ struct BaseStationStripView: View {
     }
 }
 
+/// The rocket that a board flies in, as this phone has it: of a board heard
+/// through a base station the radio carries only the name. `unitID`: the board
+/// itself, or its record in My Devices; no line while there is none for sure.
+/// Android twin: FleetDashboardScreen's HeardBoardRocketLine.
+private struct HeardBoardRocketLine: View {
+    let unitID: String?
+    @EnvironmentObject private var store: RocketProfileStore
+
+    var body: some View {
+        if let unitID, !unitID.isEmpty {
+            Text(BoardText.currentRocket(rocket: store.rocket(store.rocketOfBoard(unitID))?.name))
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+    }
+}
+
 // MARK: - Rocket section header
 
 /// Header above each displayed rocket's cards: name, transport ("Direct
 /// BLE" / "via <BS> · age"), freshness, and a collapse chevron when the
-/// dashboard is showing more than one rocket. A relayed rocket also gets its
+/// dashboard is showing more than one rocket. The rocket that the board flies in
+/// stands under the name where no card says it: for a relayed board, and for a
+/// direct one while its section is collapsed. A relayed rocket also gets its
 /// board and firmware from its last Bluetooth link, a Follow button when the
-/// base station is following another rocket, and a red line while its
-/// rocket ID looks shared by two rockets. Once nothing hears the rocket, the
-/// transport line says which link saw it last and how long ago.
+/// base station is following another rocket, and a red line while its Board ID
+/// looks shared by two boards. Once nothing hears the rocket, the transport line
+/// says which link saw it last and how long ago.
 struct RocketSectionHeader: View {
     let subject: RocketSubject
     let collapsible: Bool
     @Binding var collapsed: Bool
-    /// Board + firmware line (FirmwareStamp.identityLine), relayed rockets.
-    var identityLine: String? = nil
-    /// When the rocket last reported over Bluetooth (its registry record's
-    /// lastSeen), for the lost line.  nil for a direct link.
-    var bluetoothSeen: Date? = nil
+    /// A relayed rocket's record in My Devices: what its board is, and when it
+    /// last reported over Bluetooth.  nil for a direct link.
+    var record: KnownDevice? = nil
+    /// My Devices, for a relayed rocket.
+    var knownDevices: KnownDeviceStore? = nil
+    /// The hardware ID of a direct link's board, while its card is not shown.
+    var collapsedBoard: String? = nil
     /// Point the base station's radio at this rocket. nil hides the button
     /// (direct link, or already the followed rocket).
     var onFollow: (() -> Void)? = nil
     /// The voice callouts follow this rocket (`BLEFleet.speaksFor`).
     var speaks: Bool = false
 
-    /// The warning for a rocket ID that looks like two rockets — the base
+    /// The warning for a Board ID that looks like two boards — the base
     /// station's "dup", or the relayed name alternating — or nil.
     static func duplicateIDWarning(for subject: RocketSubject, now: Date = Date()) -> String? {
         guard let key = subject.key,
               subject.relays.contains(where: { $0.remote.duplicateIDSuspected(now: now) })
         else { return nil }
-        return "Two rockets may be using rocket ID \(key.rocketID), so pyro testing is blocked. "
-            + "Give one a different ID in My Devices."
+        return "Two boards may be using board ID \(key.rocketID), so pyro testing is blocked. "
+            + "Disconnect, then give one a different ID in My Devices."
     }
 
     /// Whether a section that hides its header when it is the only one on
@@ -334,6 +353,13 @@ struct RocketSectionHeader: View {
         return "last seen over \(link) \(FirmwareStamp.relative(seen, now: now))"
     }
 
+    private func nameAlternates(now: Date) -> Bool {
+        guard let key = subject.key, let knownDevices else { return false }
+        return subject.relays.contains {
+            knownDevices.nameAlternates(boardID: key.rocketID, heardBy: $0.baseStation, now: now)
+        }
+    }
+
     private var freshnessColor: Color {
         switch subject.freshness() {
         case .live, .paced: return .green
@@ -358,11 +384,17 @@ struct RocketSectionHeader: View {
                                 .accessibilityLabel("Voice callouts follow this rocket")
                         }
                     }
-                    Text(Self.sourceLine(for: subject, bluetoothSeen: bluetoothSeen,
+                    // Not while the relayed name alternates between two of this
+                    // phone's boards, or the line would flip between their
+                    // rockets (the rule of the checklist's line).
+                    if !nameAlternates(now: context.date) {
+                        HeardBoardRocketLine(unitID: record?.unitID ?? collapsedBoard)
+                    }
+                    Text(Self.sourceLine(for: subject, bluetoothSeen: record?.lastSeen,
                                          now: context.date))
                         .font(.caption2)
                         .foregroundColor(.secondary)
-                    if let identityLine {
+                    if let identityLine = record.flatMap({ FirmwareStamp.identityLine(for: $0) }) {
                         Text(identityLine)
                             .font(.caption2)
                             .foregroundColor(.secondary)
@@ -428,7 +460,8 @@ struct RelayRocketSectionView: View {
     /// when it carries this rocket (that is the focus the dashboard renders),
     /// nil to hide Follow.
     var followTarget: BLEDevice? = nil
-    @State private var collapsed = false
+    /// Not private: a test shows the section collapsed.
+    @State var collapsed = false
     @Environment(\.voiceCalloutsOn) private var voiceOn
 
     private var follow: (() -> Void)? {
@@ -465,8 +498,8 @@ struct RelayRocketSectionView: View {
             RocketSectionHeader(subject: subject,
                                 collapsible: collapsible,
                                 collapsed: $collapsed,
-                                identityLine: record.flatMap { FirmwareStamp.identityLine(for: $0) },
-                                bluetoothSeen: record?.lastSeen,
+                                record: record,
+                                knownDevices: fleet?.knownDevices,
                                 onFollow: follow,
                                 speaks: fleet?.speaksFor(subject, voiceOn: voiceOn) ?? false)
             // 1 Hz clock.  remote.lastSeen is @Published, so a NEW frame
@@ -484,7 +517,7 @@ struct RelayRocketSectionView: View {
     @ViewBuilder
     private func staleAwareBody(freshness: RocketFreshness, now: Date) -> some View {
         VStack(spacing: 12) {
-            if collapsed {
+            if collapsed && collapsible {   // as in DirectRocketSection
                 CollapsedRocketSummary(telemetry: remote.telemetry)
                     .opacity(freshness.cardOpacity)
             } else {

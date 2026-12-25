@@ -139,7 +139,7 @@ public object AccelCalReadout {
     // ── The Settings entry (iOS SettingsView's Calibration section) ───────
 
     public const val ENTRY: String = "Accelerometer Calibration"
-    public const val ENTRY_POWER: String = "Power on the rocket to run calibrations."
+    public const val ENTRY_POWER: String = "Power on the board to run calibrations."
 
     // ── Lines from the numbers ────────────────────────────────────────────
 
@@ -186,7 +186,7 @@ public object AccelCalReadout {
             Tone.WARN,
         )
         LiveFace.Moving -> Line("Hold it still", Tone.WARN)
-        LiveFace.Waiting -> Line("Waiting for the rocket's reading…")
+        LiveFace.Waiting -> Line("Waiting for the board's reading…")
     }
 
     /**
@@ -204,7 +204,7 @@ public object AccelCalReadout {
         is LiveFace.OnNoTilt -> Line("On ${l.face.label}: tip it about 45°, halfway toward another face", Tone.WARN)
         is LiveFace.Askew -> Line("On ${l.face.label}: tip it about 45°, halfway toward another face", Tone.WARN)
         LiveFace.Moving -> Line("Hold it still")
-        LiveFace.Waiting -> Line("Waiting for the rocket's reading…")
+        LiveFace.Waiting -> Line("Waiting for the board's reading…")
     }
 
     /** A gauge bar's value: "49° up", or the level axis's "3° off level". */
@@ -512,8 +512,8 @@ public object AccelCalReadout {
     /** Why the screen cannot calibrate now; null when it can. */
     public fun blocked(a: Access): String? = when (a) {
         Access.READY -> null
-        Access.BASE_STATION -> "Connect to the rocket itself to calibrate it."
-        Access.OFF -> "Connect to the rocket and power it on to calibrate it."
+        Access.BASE_STATION -> "Connect to the board itself to calibrate it."
+        Access.OFF -> "Connect to the board and power it on to calibrate it."
         Access.STARTING -> "Wait for the flight computer to finish starting."
         Access.FLYING -> "Not while the rocket is flying."
         Access.LANDED -> "Locked after a flight. Power the rocket off and on to calibrate."

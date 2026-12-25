@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -42,6 +43,12 @@ class StartRefusalTest {
 
     private fun TestScope.refuse(fw: FakeFirmware, vararg frame: Int) {
         fw.emitFileOpsFrame(byteArrayOf(0xD6.toByte(), *frame.map { it.toByte() }.toByteArray()))
+        runCurrent()
+    }
+
+    /** Telemetry: the board is there to take the servo test's angles. */
+    private fun TestScope.heard(fw: FakeFirmware) {
+        fw.emitTelemetryJson("""{"st":"READY"}""")
         runCurrent()
     }
 
@@ -91,10 +98,33 @@ class StartRefusalTest {
         runCurrent()
         assertNull(session.startRefusal.value)
         refuse(fw, SIMULATION.cmd, 4)
+        heard(fw)
         session.sendServoTest(listOf(10.0, 0.0, 0.0, 0.0))
         assertNull(session.startRefusal.value)
         runCurrent()
         assertContentEquals(Commands.servoTestAngles(listOf(10.0, 0.0, 0.0, 0.0)), fw.commandFrames.last())
+    }
+
+    /**
+     * The servo test's angles wait while the board is silent or sends a file
+     * ([DeviceSession.servoTestHold]).  Nothing was asked for then, so what the
+     * last test came to still stands.
+     */
+    @Test
+    fun aServoTestThatHasToWaitLeavesTheText() = runTest {
+        val (session, fw) = rocket()
+        refuse(fw, SERVO_TEST.cmd, 4)
+        assertNotNull(session.servoTestHold.value)
+        val sent = fw.commandFrames.size
+        session.sendServoTest(listOf(10.0, 0.0, 0.0, 0.0))
+        runCurrent()
+        assertEquals(sent, fw.commandFrames.size)
+        assertEquals(StartRefusal(SERVO_TEST, 4), session.startRefusal.value)
+
+        heard(fw)
+        assertNull(session.servoTestHold.value)
+        session.sendServoTest(listOf(10.0, 0.0, 0.0, 0.0))
+        assertNull(session.startRefusal.value)
     }
 
     @Test

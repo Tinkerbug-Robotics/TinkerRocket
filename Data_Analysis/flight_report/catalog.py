@@ -8,7 +8,7 @@ The catalog answers three questions the report has never been able to answer:
 
 It is built by walking `flight.records` — never from a static schema. That
 matters: the flight computer has shipped five NonSensor wire formats (42/43/44/
-48/50, `plot_flight_data_mini.NONSENSOR_KNOWN_LENS`) and two Guidance formats,
+48/50, `plot_flight_data_mini.NONSENSOR_KNOWN_LENS`) and two Flight stabilization formats,
 so a hard-coded field list would confidently advertise channels a given
 firmware version never logged. Both mobile apps drive their chart pickers from
 exactly such a table and, between them, hide sixteen columns they themselves
@@ -798,14 +798,14 @@ _P(
     shown_in=()
 )
 
-# Flight-computer proportional-navigation telemetry (GUIDANCE_TELEM_MSG 0xCA), emitted
-# while guidance is engaged and at the NonSensor update rate — read the rate from the log,
+# Flight-computer proportional-navigation telemetry (FLIGHT_STABILIZATION_TELEM_MSG 0xCA), emitted
+# while flight stabilization is engaged and at the NonSensor update rate — read the rate from the log,
 # since the parser comments saying ~10 Hz are stale — on the same monotonic FC clock as
-# NonSensor, so rows align 1:1 with no interpolation.  While guidance is enabled in flight
-# but not steering the same frame comes at ~10 Hz with Guidance.active false, its command
+# NonSensor, so rows align 1:1 with no interpolation.  While flight stabilization is enabled in flight
+# but not steering the same frame comes at ~10 Hz with FlightStabilization.active false, its command
 # fields 0 and its flags saying why.
 _P(
-    "Guidance.accel_cmd_n", "PN accel command (North)",
+    "FlightStabilization.accel_cmd_n", "PN accel command (North)",
     unit="m/s²",
     note=
         "Horizontal North component of the PN acceleration command. There is no vertical component in "
@@ -814,19 +814,19 @@ _P(
         "A command, not achieved acceleration — do not overlay it on accelerometer data. Past ±327.67 "
         "m/s² it wraps sign instead of clipping, which is what the range→0 terminal singularity "
         "drives it into.",
-    shown_in=("guidance",)
+    shown_in=("flight_stabilization",)
 )
 _P(
-    "Guidance.accel_cmd_e", "PN accel command (East)",
+    "FlightStabilization.accel_cmd_e", "PN accel command (East)",
     unit="m/s²",
     note="Horizontal East component of the PN acceleration command, the partner of accel_cmd_n.",
     caution=
         "Commanded, not measured, acceleration, and it wraps sign past ±327.67 m/s² rather than "
         "clipping — the same overflow the range→0 singularity produces.",
-    shown_in=("guidance",)
+    shown_in=("flight_stabilization",)
 )
 _P(
-    "Guidance.lateral_offset", "Lateral offset from pad",
+    "FlightStabilization.lateral_offset", "Lateral offset from pad",
     unit="m",
     note=
         "Horizontal distance from the vertical line above the pad. Logged in centimetres; the parser "
@@ -834,66 +834,66 @@ _P(
     caution=
         "Magnitude caps at ±327.67 m and wraps sign rather than clipping, so a trace that flips "
         "negative near peak drift is an overflow, not a course reversal.",
-    shown_in=("guidance",)
+    shown_in=("flight_stabilization",)
 )
 _P(
-    "Guidance.los_angle", "LOS angle to target",
+    "FlightStabilization.los_angle", "LOS angle to target",
     unit="°",
-    note="Line-of-sight angle from the vehicle to the guidance aim point.",
+    note="Line-of-sight angle from the vehicle to the flight stabilization aim point.",
     caution=
         "Packed as degrees×100 in an int16, so it saturates and sign-wraps past ±327.67°. Being an "
         "angle it has no documented branch cut either, so a full-turn jump in the trace is not "
         "necessarily an error.",
-    shown_in=("guidance",)
+    shown_in=("flight_stabilization",)
 )
 _P(
-    "Guidance.closing_vel", "Closing velocity",
+    "FlightStabilization.closing_vel", "Closing velocity",
     unit="m/s",
     note=
-        "Closure rate against the guidance aim point — the overhead point above the pad unless a "
+        "Closure rate against the flight stabilization aim point — the overhead point above the pad unless a "
         "target was uplinked in flight.",
     caution=
         "Saturates at ±327.67 m/s and wraps sign; a fast flight closing on a near aim point can run "
         "past it.",
-    shown_in=("guidance",)
+    shown_in=("flight_stabilization",)
 )
 _P(
-    "Guidance.pitch_fin_cmd", "Pitch fin command",
+    "FlightStabilization.pitch_fin_cmd", "Pitch fin command",
     unit="°",
     note=
-        "The guidance law's pitch deflection demand, the guidance analogue of the NonSensor roll "
+        "The flight stabilization law's pitch deflection demand, the flight stabilization analogue of the NonSensor roll "
         "command.",
     caution=
         "Pre-mix and pre-clamp: this is the demand before the mixer and the ±fin_max limit, so it is "
         "not a servo angle and can exceed one. It is None on every row of a 15-byte legacy log.",
-    shown_in=("guidance",)
+    shown_in=("flight_stabilization",)
 )
 _P(
-    "Guidance.yaw_fin_cmd", "Yaw fin command",
+    "FlightStabilization.yaw_fin_cmd", "Yaw fin command",
     unit="°",
     note=
-        "The guidance law's yaw deflection demand; the actual four fin deflections are never logged.",
+        "The flight stabilization law's yaw deflection demand; the actual four fin deflections are never logged.",
     caution=
         "Same two traps as the pitch demand: pre-mix and pre-clamp rather than a servo angle, and "
         "None on every row of a 15-byte legacy log.",
-    shown_in=("guidance",)
+    shown_in=("flight_stabilization",)
 )
 _P(
-    "Guidance.active", "Guidance active",
+    "FlightStabilization.active", "Flight stabilization active",
     kind=KIND_BOOL,
-    note="Guidance-flags bit 0, set from the firmware's guidance_active state.",
+    note="Flight-stabilization-flags bit 0, set from the firmware's flight_stabilization_active state.",
     caution=
-        "Constant true — the frame is only emitted while guidance runs, so disengagement shows up as "
+        "Constant true — the frame is only emitted while flight stabilization runs, so disengagement shows up as "
         "an absence of frames, never as a false sample.",
 )
 _P(
-    "Guidance.burnout", "Burnout detected",
+    "FlightStabilization.burnout", "Burnout detected",
     kind=KIND_BOOL,
     note=
         "The flight computer's latched burnout detection, the same source as the NonSensor burnout "
         "flag.",
     caution=
-        "Latched, and sampled only inside the guided window, so it cannot date burnout — if guidance "
+        "Latched, and sampled only inside the guided window, so it cannot date burnout — if flight stabilization "
         "engaged post-burnout it already reads true on the first frame and never transitions.",
 )
 
@@ -963,7 +963,7 @@ _P(
     caution=
         "A fin deflection, not a commanded roll angle — the target angle exists only in the .json "
         "sidecar. Identically 0.0 when roll control is inactive.",
-    shown_in=("roll", "roll_pid", "guidance"),
+    shown_in=("roll", "roll_pid", "flight_stabilization"),
 )
 _P(
     "NonSensor.e_pos", "EKF position East",
@@ -972,7 +972,7 @@ _P(
     caution=
         "The ENU origin is NOT in the log — globe re-derives it from the GNSS pad fixes and publishes "
         "originResidualM. Any lat/lon computed from e/n is only as good as that reconstruction.",
-    shown_in=("globe", "guidance"),
+    shown_in=("globe", "flight_stabilization"),
 )
 _P(
     "NonSensor.n_pos", "EKF position North",
@@ -983,7 +983,7 @@ _P(
         "The frame's origin is absent from the log; globe reconstructs it from the pad fixes and "
         "reports the fit as originResidualM, so northings are relative to an estimate, not a surveyed "
         "point.",
-    shown_in=("globe", "guidance"),
+    shown_in=("globe", "flight_stabilization"),
 )
 _P(
     "NonSensor.u_pos", "EKF altitude (Up)",
@@ -1098,12 +1098,12 @@ _P(
     shown_in=("overview", "roll", "stability"),
 )
 _P(
-    "NonSensor.guidance", "Guidance active",
+    "NonSensor.flight_stabilization", "Flight stabilization active",
     kind=KIND_BOOL,
-    note="True while proportional-navigation guidance is actively steering.",
+    note="True while flight stabilization is actively steering.",
     caution=
-        "Not guidance_enabled (the configured setting). The guidance module's shaded span comes from "
-        "the Guidance telemetry stream's own flag, so a disagreement between them is real "
+        "Not flight_stabilization_enabled (the configured setting). The flight stabilization module's shaded span comes from "
+        "the FlightStabilization telemetry stream's own flag, so a disagreement between them is real "
         "information.",
 )
 _P(
@@ -1213,7 +1213,7 @@ _P(
         "Parser flag: true when the frame was long enough to carry the apogee-flags byte. Constant "
         "for a whole log.",
     caution=
-        "When false, gps_apogee, pitch_apogee, apogee_flag, reboot_recovery, guidance_enabled, "
+        "When false, gps_apogee, pitch_apogee, apogee_flag, reboot_recovery, flight_stabilization_enabled, "
         "fc_imu_drop and deployed are all forced False and mean \"not recorded\", not \"no\".",
 )
 _P(
@@ -1251,12 +1251,12 @@ _P(
         "nearby timing with suspicion.",
 )
 _P(
-    "NonSensor.guidance_enabled", "Guidance enabled",
+    "NonSensor.flight_stabilization_enabled", "Flight stabilization enabled",
     kind=KIND_BOOL,
-    note="The flight computer's live guidance-enabled configuration setting.",
+    note="The flight computer's live flight-stabilization-enabled configuration setting.",
     caution=
-        "Not the `guidance` flag (steering right now), and not the guidance_enabled row printed by "
-        "roll_pid and guidance — those read the .json sidecar, so a sidecar/vehicle mismatch only "
+        "Not the `flight_stabilization` flag (steering right now), and not the flight_stabilization_enabled row printed by "
+        "roll_pid and flight stabilization — those read the .json sidecar, so a sidecar/vehicle mismatch only "
         "shows up here.",
 )
 _P(
@@ -1950,9 +1950,9 @@ _P(
             "on (older snapshots read false).",
 )
 _P(
-    "Snapshot.snap_guidance_enabled", "Guidance enabled (snapshot)",
+    "Snapshot.snap_flight_stabilization_enabled", "Flight stabilization enabled (snapshot)",
     kind=KIND_BOOL,
-    note="Guidance armed at snapshot time; the 10 Hz twin of NonSensor.guidance_enabled.",
+    note="Flight stabilization armed at snapshot time; the 10 Hz twin of NonSensor.flight_stabilization_enabled.",
 )
 _P(
     "Snapshot.snap_burnout_detected", "Burnout detected (snapshot)",
@@ -2338,7 +2338,7 @@ def build(flight: "Flight") -> Catalog:
     for stream, rows in records.items():
         if not rows:
             # An empty stream has no channels *in this log*. Saying so is the
-            # whole point — MMC5983MA and Guidance parse empty on every flight
+            # whole point — MMC5983MA and Flight stabilization parse empty on every flight
             # in the repo, and a static field list would offer them anyway.
             continue
         t_start, t_end, rate = _timespan(rows, t0_us)

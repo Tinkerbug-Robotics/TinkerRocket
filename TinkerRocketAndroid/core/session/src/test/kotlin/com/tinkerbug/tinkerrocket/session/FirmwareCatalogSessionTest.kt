@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.EspImage
 import com.tinkerbug.tinkerrocket.protocol.FirmwareImage
+import com.tinkerbug.tinkerrocket.protocol.FirmwareManifest
 import com.tinkerbug.tinkerrocket.protocol.FirmwareReleaseLocator
 import com.tinkerbug.tinkerrocket.protocol.FirmwareRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -268,6 +269,58 @@ class FirmwareCatalogSessionTest {
         assertIs<FirmwareCatalogSession.State.Failed>(st)
         assertTrue("fw-v1.0.0" in st.reason, st.reason)
         assertTrue("out_computer" in st.reason, st.reason)
+    }
+
+    @Test
+    fun `an older base station is told where its image is`() = runTest {
+        // A full base station (v3) against a release holding only the two
+        // Tinker-Base images: neither is shown.
+        val (s, scope) = rig(ok(manifest(
+            imageJson("base_station", "v4", 64, "abc-v4+1"),
+            imageJson("base_station", "v5", 64, "abc-v5+1"),
+        )))
+        s.check(EspImage.PROJECT_BS, provisionedBoard = null, runningVersion = "f204e64-v3+20260910-1230")
+        scope.runCurrent()
+
+        val st = s.state.value
+        assertIs<FirmwareCatalogSession.State.Failed>(st)
+        assertTrue("board v3" in st.reason, st.reason)
+        assertTrue("fw-legacy" in st.reason, st.reason)
+    }
+
+    @Test
+    fun `keeping one base station's image keeps the other's`() = runTest {
+        // Both Tinker-Bases fetched at home, one after the other. Each list
+        // shows one image, and neither download may drop the other's.
+        val store = FirmwareCache(java.nio.file.Files.createTempDirectory("fwsess").toFile()) { realSha(it) }
+        val other = ByteArray(64) { (200 - it).toByte() }
+        val old = ByteArray(64) { 3 }
+        val body = manifest(
+            imageJson("base_station", "v2", 64, "abc-v2+1", imageSha = realSha(imageBytes)),
+            imageJson("base_station", "v5", 64, "abc-v5+1", imageSha = realSha(other)),
+        )
+        store.putImage(FirmwareManifest.parse(body)!!.images.last(), other)
+        store.putImage(
+            FirmwareImage("old.bin", "base_station", "old-v2+1", 9, "ESP32-S3", 64, realSha(old), "v2"),
+            old,
+        )
+
+        val (s, scope) = rig(
+            ok(body, mapOf("https://x.test/fw-v1.0.0/bs.bin" to imageBytes)),
+            sha256 = { realSha(it) }, cache = store,
+        )
+        s.check(EspImage.PROJECT_BS, provisionedBoard = null, runningVersion = "abc-v2+0")
+        scope.runCurrent()
+        val ready = s.state.value
+        assertIs<FirmwareCatalogSession.State.Ready>(ready)
+        assertEquals(listOf<String?>("v2"), ready.images.map { it.board })
+        s.prefetch(ready.images); scope.runCurrent()
+
+        assertIs<FirmwareCatalogSession.State.Prefetched>(s.state.value)
+        assertEquals(
+            setOf(realSha(imageBytes), realSha(other)), store.heldShas(),
+            "this release's images stay; the superseded one goes",
+        )
     }
 
     @Test

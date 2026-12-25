@@ -54,7 +54,7 @@ enum SettingsAccess: Equatable {
                          state: String,
                          bootStepReported: Bool,
                          firmwareUpdateHeld: Bool = false) -> SettingsAccess {
-        // Offline, profile edits are saved and pushed on a later connect. A base
+        // Offline, edits are saved and sent on a later connect. A base
         // station has its own read-only layout, and its relayed telemetry never
         // carries pwr_pin_on (the LoRa packet has no room), so a gate scoped
         // to it would lock its Settings for good.
@@ -70,7 +70,7 @@ enum SettingsAccess: Equatable {
     }
 
     /// Settings the flight computer stores and answers: calibrations, IMU
-    /// mounting and rate, servo control, PID, roll and guidance, fin layout,
+    /// mounting and rate, servo control, PID, roll and flight stabilization, fin layout,
     /// camera, pyro channels and pyro tests.  Edits made while it is not running
     /// would queue in the out computer and land late, out of order or not at
     /// all (#366), so they stay locked.

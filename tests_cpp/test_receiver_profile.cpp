@@ -117,6 +117,7 @@ void expectSameEkf(const RawGnssEKFParams& a, const RawGnssEKFParams& b)
     EXPECT_EQ(a.gate_chi2, b.gate_chi2);
     EXPECT_EQ(a.reject_persist, b.reject_persist);
     EXPECT_EQ(a.reject_persist_rr, b.reject_persist_rr);
+    EXPECT_EQ(a.rr_let_in_vote_s, b.rr_let_in_vote_s);
     EXPECT_EQ(a.clock_step_m, b.clock_step_m);
     EXPECT_EQ(a.clock_step_spread_m, b.clock_step_spread_m);
     EXPECT_EQ(a.drift_step_mps, b.drift_step_mps);
@@ -293,7 +294,10 @@ void expectSameNumbers(const GnssReceiverProfile& a, const GnssReceiverProfile& 
 // and expectSameBuilder; the shadow's Config grew by the builder's alone.)
 // (2026-12-23: the change check's coast release, dv_coast_release_s, 8 in the
 // shadow's Config: the PX1105R's and the PX100's alone.)
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 608,
+// (2026-12-24: the let-in asked of the other satellites, rr_let_in_vote_s, 8 in
+// the EKF's params and so in the shadow's Config: the PX1105R's and the PX100's
+// alone.)
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssEKFParams) == 616,
               "RawGnssEKFParams changed: add the field to expectSameEkf, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(RawMeasBuilder::Config) == 712,
               "RawMeasBuilder::Config changed: add the field to expectSameBuilder, then update this size");
@@ -301,7 +305,7 @@ static_assert(sizeof(void*) != 8 || sizeof(GnssSignalProfile) == 48,
               "GnssSignalProfile changed: add the field to expectSameSignal, then update this size");
 static_assert(sizeof(void*) != 8 || sizeof(GnssReceiverProfile) == 944,
               "GnssReceiverProfile changed: add the field to expectSameNumbers, then update this size");
-static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2736,
+static_assert(sizeof(void*) != 8 || sizeof(RawGnssShadow::Config) == 2744,
               "RawGnssShadow::Config changed: pin the field in TheShadowSafeguardDefaultsAreTheBeetles, then update "
               "this size");
 
@@ -534,6 +538,14 @@ TEST(ReceiverProfile, ThePx1105rIsTheMosaicsDesignWithItsOwnReceiver)
     EXPECT_FALSE(mo.dv_imu_free_off);
     EXPECT_EQ(mo.vert_imu_free_release_s, 0.0);
     EXPECT_FALSE(mo.ekf.gravity_wgs84);
+    // one satellite steadily wrong: this receiver's and the PX100's alone
+    EXPECT_TRUE(px.stuck_sat_guard);
+    EXPECT_FALSE(mo.stuck_sat_guard);
+    EXPECT_FALSE(sd.stuck_sat_guard);
+    // and the let-in in the IMU-free descent asked of the other satellites
+    EXPECT_EQ(px.ekf.rr_let_in_vote_s, 3.0);
+    EXPECT_EQ(mo.ekf.rr_let_in_vote_s, 0.0);
+    EXPECT_EQ(sd.ekf.rr_let_in_vote_s, 0.0);
     // #1767: the coast release is every receiver's, the mosaic's included
     EXPECT_EQ(mo.vert_coast_release_s, 1.0);
     // #1529: and the Earth's rotation
@@ -768,7 +780,7 @@ TEST(ReceiverProfile, TheSdrImagesFlightProfileAndItsDopplerMeans)
     }
     {
         RawMeasBuilder::Config bc;
-        EXPECT_FALSE(bc.tropo_rate);                      // the Beetle's default
+        EXPECT_FALSE(bc.tropo_rate);                      // the builder's default
         gnss_raw::applyReceiverProfile(p, bc);
         EXPECT_TRUE(bc.tropo_rate);
         RawMeasBuilder::Config mbc;
@@ -808,6 +820,12 @@ TEST(ReceiverProfile, TheSdrImagesSafeguardsAreTheMosaicsLessTheWindupAndTheChan
     EXPECT_FALSE(d.dv_imu_free_off);       // off unless an image sets it
     EXPECT_FALSE(m.dv_imu_free_off);       // the mosaic image: as before
     EXPECT_TRUE(s.dv_imu_free_off);
+    EXPECT_FALSE(d.stuck_sat_guard);       // the PX1105R's and the PX100's alone (applyPx1105rFlightSafeguards)
+    EXPECT_FALSE(m.stuck_sat_guard);
+    EXPECT_FALSE(s.stuck_sat_guard);
+    EXPECT_EQ(d.ekf.rr_let_in_vote_s, 0.0);
+    EXPECT_EQ(m.ekf.rr_let_in_vote_s, 0.0);
+    EXPECT_EQ(s.ekf.rr_let_in_vote_s, 0.0);
     EXPECT_EQ(m.windup_k, 0.99);
     EXPECT_EQ(s.windup_k, 0.0);
     // the Earth's rotation, every image's (#1529); off unless an image sets it
@@ -1469,9 +1487,10 @@ TEST(ReceiverProfile, OnlyThePx1105rsL5BandDopplersSettle)
 TEST(ReceiverProfile, TheBeetleV3sIsThePx1105rImagesWithItsRowsHeld)
 {
     // applyBeetlePx100FlightProfile: the PX1105R image's flight profile in
-    // every field but the two caps and the pairs' rule, and no other image has
-    // any of the three. The slip hold is the PX1105R image's own, the V9's and
-    // V10's as the Beetle's, and no other receiver's
+    // every field but the two caps, the pairs' rule and the troposphere's
+    // rate, and no other image has any of the first three. The rate is the
+    // gnss-sdr-dev image's too. The slip hold is the PX1105R image's own, the
+    // V9's and V10's as the Beetle's, and no other receiver's
     GnssReceiverProfile px = gnss_raw::px1105rProfile(), b = gnss_raw::px1105rProfile();
     gnss_raw::applyPx1105rFlightProfile(px);
     gnss_raw::applyBeetlePx100FlightProfile(b);
@@ -1495,9 +1514,20 @@ TEST(ReceiverProfile, TheBeetleV3sIsThePx1105rImagesWithItsRowsHeld)
     EXPECT_TRUE(px.l5_slip_hold);
     EXPECT_FALSE(gnss_raw::px1105rProfile().l5_slip_hold);   // the flight profile's, not the receiver's
     EXPECT_TRUE(b.rr_pair_l1_decides);
+    // the troposphere's rate, on to the builder and to the stage the GNSS task
+    // builds with, and not in the V9's and V10's image
+    EXPECT_TRUE(b.rr_tropo_rate);
+    EXPECT_FALSE(px.rr_tropo_rate);
+    EXPECT_FALSE(gnss_raw::px1105rProfile().rr_tropo_rate);
+    EXPECT_TRUE(c.meas.tropo_rate);
+    EXPECT_TRUE(RawGnssShadow::stageConfig(c).meas.tropo_rate);
+    RawGnssShadow::Config cpx;
+    gnss_raw::applyReceiverProfile(px, cpx);
+    EXPECT_FALSE(RawGnssShadow::stageConfig(cpx).meas.tropo_rate);
     b.sat_cap = px.sat_cap;
     b.row_cap = px.row_cap;
     b.rr_pair_l1_decides = false;
+    b.rr_tropo_rate = false;
     expectSameNumbers(px, b);
     GnssReceiverProfile mo = gnss_raw::mosaicG5Profile(), sd = gnss_raw::sdrDevProfile();
     gnss_raw::applyMosaicFlightProfile(mo);
@@ -1508,6 +1538,7 @@ TEST(ReceiverProfile, TheBeetleV3sIsThePx1105rImagesWithItsRowsHeld)
         EXPECT_EQ(p.row_cap, 0);
         EXPECT_EQ(p.l5_slip_hold, p.type == gnss_raw::kRxPx1105r);
         EXPECT_FALSE(p.rr_pair_l1_decides);
+        EXPECT_EQ(p.rr_tropo_rate, p.type == sd.type);
     }
 }
 
@@ -1678,6 +1709,8 @@ TEST(ReceiverProfile, TheShadowSafeguardDefaultsAreTheBeetles)
     EXPECT_FALSE(c.dv_deweight);
     EXPECT_FALSE(c.dv_ground);
     EXPECT_FALSE(c.dv_imu_free_off);
+    EXPECT_FALSE(c.stuck_sat_guard);
+    EXPECT_EQ(c.ekf.rr_let_in_vote_s, 0.0);
     EXPECT_EQ(c.dv_noise_tau_s, 0.0);
     EXPECT_EQ(c.dv_hold_all_frac, 0.5);
     EXPECT_EQ(c.dv_latch_k, 0.0);

@@ -16,7 +16,7 @@ The iOS and Android apps build as two editions from the same `main`:
 | iOS devices | iPhone only | iPhone only |
 
 The dev edition keeps the IDs the apps always had. Every phone that already has the
-app updates in place and keeps its flights, rocket profiles and offline map tiles.
+app updates in place and keeps its flights, rockets and offline map tiles.
 The store edition is a new app with its own IDs.
 
 ## The dev icon
@@ -30,7 +30,7 @@ Re-run the script whenever the store icon changes.
 ## Both on one phone
 
 The two editions have different IDs, so they install side by side, each under its
-own name. They do not share anything: each has its own flights, rocket profiles,
+own name. They do not share anything: each has its own flights, rockets,
 offline maps and list of known boards. Use one at a time near the boards. Both
 reconnect to boards they already know, and both would announce the flight.
 
@@ -46,23 +46,28 @@ A feature follows what the board has, not just the edition. The board files say 
 
 | Feature | Store edition | Dev edition |
 |---|---|---|
-| Servo control, PID gains, servo calibration, control mode, roll control, roll profile, guidance, fin layout | Hidden | Shown, except while a Beetle is connected |
-| Servo Test, Ground Test, Drift Cast's "Send to Unit" (the guidance aim point; iOS only so far) | Hidden | Shown, except while a Beetle is connected |
-| Camera settings, the Start Camera control, the Camera status badge, camera in the rocket summary, pre-flight "camera recording" check | Hidden | Shown, except while a Beetle is connected |
-| The GNSS board (gnss-sdr-dev): its IMU mounting and accelerometer calibration on the six-face accelerometer screen | Hidden (the Beetle has its own receiver, the PX100) | Shown while the board reports, except while a Beetle is connected |
+| Servo control, PID gains, servo calibration, control mode, roll control, roll profile, flight stabilization, fin layout | Hidden | Shown, except for a Beetle |
+| Servo Test, Ground Test, Drift Cast's "Send to Unit" (the flight stabilization aim point; iOS only so far) | Hidden | Shown, except for a Beetle |
+| Camera settings, the Start Camera control, the Camera status badge, camera in the rocket summary, pre-flight "camera recording" check | Hidden | Shown, except for a Beetle |
+| The GNSS board (gnss-sdr-dev): its IMU mounting and accelerometer calibration on the six-face accelerometer screen | Hidden (the Beetle has its own receiver, the PX100) | Shown while the board reports, except for a Beetle |
 | Firmware catalog: flight and out computer images | Beetle images, plus images built for every board | All |
-| Firmware catalog: base station images | All | All |
+| Firmware catalog: base station images | The one for the base station's own board | The one for the base station's own board |
 | A connected rocket that is not a Beetle | Connects; a notice says the board is not supported, and its board-specific screens stay hidden | Fully supported |
 | Everything else: telemetry, maps, Drift Cast, flight logs, pyro, recovery, calibration, radio, simulation, Virtual Rocket | Same | Same |
 
 The app works out which board it is talking to from, in order: the flight computer's
-provisioned revision (`fc_board`), the out computer's (`oc_board`), then the board
-suffix of the running firmware (`-m2`, `-v10`). The letter decides: **M** is the
-Beetle (M2 = V2, M3 = V3) and **V** is the Mantis and the V boards before it.
+provisioned revision (`fc_board`), the out computer's (`oc_board`), the board suffix of
+the running firmware (`-m2`, `-v10`), then the board's record in My Devices, which is
+what it last reported. The letter decides: **M** is the Beetle (M2 = V2, M3 = V3) and
+**V** is the Mantis and the V boards before it.
 Nothing connected, a base-station relay, or a board that names no family counts as
 unknown. The dev edition shows everything for an unknown board. The store edition
 shows the Beetle set and no warning, because a Beetle reads as unknown until its
 identity arrives.
+
+A rocket's settings, opened from its page, go by the rocket's boards, whatever is
+connected: the Beetle set when it has boards and My Devices has every one of them as a
+Beetle, otherwise the set for an unknown board.
 
 ## Building
 
@@ -120,7 +125,11 @@ edition APK, as before. The store edition's Play upload is not wired into CI yet
 1. Add a property to `AppFeatures` in both AppEdition files, with its rule for each
    edition.
 2. Gate the screen on it (`device.features` on iOS, `rememberFeatures(session)` on
-   Android).
+   Android). The settings screen also opens for a rocket, whatever is connected, so a
+   section there goes by the `features` that screen works out. The settings group of
+   such a section belongs in `shownGroups`, which the texts about a rocket's settings
+   go by (iOS `AppFeatures`, a case per group; Android `BoardText`, where every group a
+   Beetle does not have goes with the fins).
 3. Add the case to `AppEditionTests.swift` and `AppEditionTest.kt`.
 
 When the Mantis is released, the store rules change in those two files: the store

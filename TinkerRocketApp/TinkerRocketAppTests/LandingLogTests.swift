@@ -245,7 +245,7 @@ final class LandingLogTests: XCTestCase {
         let store = RocketProfileStore(directory: tempDir.appendingPathComponent("profiles"), defaults: defaults)
         let rocketProfile = store.addRocket(name: "Fleet")
         store.moveBoard("U1", to: rocketProfile.id)
-        store.setActive(store.settings(rocketId: rocketProfile.id, unitID: "U1")?.id)
+        store.setActive(rocketProfile.id)
         fleet.landingPredictor.profileStore = store
         fleet.landingPredictor.windFetcher = { _, _, _ in throw URLError(.notConnectedToInternet) }
 
@@ -270,6 +270,36 @@ final class LandingLogTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(saved.lastPosition).latitude, 39.002, accuracy: 1e-9)
         let p = try XCTUnwrap(saved.prediction, "the predictor's descent cast")
         XCTAssertGreaterThan(p.fromAltitudeM, 250)
+    }
+
+    /// A record outlives what this phone has on the Board ID: until the board
+    /// has sent its name, it is "Rocket 7" and not the name in My Devices.
+    func testALandingIsNamedOnlyByWhatTheBoardSends() throws {
+        let defaults = UserDefaults(suiteName: "LandingLogTests")!
+        defaults.removePersistentDomain(forName: "LandingLogTests")
+        defer { defaults.removePersistentDomain(forName: "LandingLogTests") }
+        let known = KnownDeviceStore(defaults: defaults)
+        known.deviceDidReportIdentity(unitID: "aaa", name: "Board A", deviceType: .rocket,
+                                      networkID: 5, rocketID: 7, pusher: nil)
+        let log = makeLog()
+        let fleet = BLEFleet(knownDevices: known, landingLog: log)
+        let station = BLEDevice(peripheral: nil, name: "TR-B-Base")
+        station.networkID = 5
+        station.isConnected = true
+        station.fleet = fleet
+        fleet.devices.append(station)
+        func hears(_ fields: String) {
+            station.parseTelemetryData(Data(#"{"rid":7,"lat":39.0,"lon":-76.1,"nsat":8,\#(fields)}"#.utf8))
+        }
+        hears(#""st":"READY""#)
+        hears(#""st":"INFLIGHT","fs":1,"palt":50.0,"arate":120.0"#)
+        log.flush()
+        XCTAssertEqual(fleet.rockets.map(\.name), ["Board A"])
+        XCTAssertEqual(log.landings.map(\.rocketName), ["Rocket 7"])
+        now += 2
+        hears(#""st":"INFLIGHT","fs":1,"palt":150.0,"arate":120.0,"run":"Booster""#)
+        log.flush()
+        XCTAssertEqual(log.landings.map(\.rocketName), ["Booster"])
     }
 
     /// The pins: the last position heard and the prediction, in feet.

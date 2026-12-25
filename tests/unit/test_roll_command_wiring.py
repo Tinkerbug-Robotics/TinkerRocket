@@ -6,7 +6,7 @@ driver's neutral for a non-finite command in test_servo_control.cpp). They hold
 only if:
   - #1727: the FC asks PidConfigGate.h before it applies or saves a PID config
     frame, and before it applies the PID gains it loads from NVS at boot; the
-    boot loads every roll and guidance tuning value through the bounds its
+    boot loads every roll and flight stabilization tuning value through the bounds its
     config frame uses (roll_tuning_bounds.h); the OC relays, caches and loads
     back only a PID config the FC would take, and its cache starts from the
     FC's compiled gains;
@@ -104,7 +104,7 @@ def test_the_fc_config_frames_use_the_same_bounds():
                  "roll_tuning::kpAngleOk(rc.kp_angle)",
                  "roll_tuning::integralSepOk(rc.integral_sep_threshold_dps)"):
         assert call in roll, call
-    guid = flat(body(src, "else if (out_pending_command == GUIDANCE_CONFIG_PENDING)"))
+    guid = flat(body(src, "else if (out_pending_command == FLIGHT_STABILIZATION_CONFIG_PENDING)"))
     for call in ("roll_tuning::navGainOk(g.nav_gain)", "roll_tuning::maxAccelOk(g.max_accel_mps2)",
                  "roll_tuning::accelToFinOk(g.accel_to_fin_deg)", "roll_tuning::maxFinOk(g.max_fin_deg)",
                  "roll_tuning::minSpeedOk(g.min_speed_mps)", "roll_tuning::kpPosOk(g.kp_pos_per_s2)",

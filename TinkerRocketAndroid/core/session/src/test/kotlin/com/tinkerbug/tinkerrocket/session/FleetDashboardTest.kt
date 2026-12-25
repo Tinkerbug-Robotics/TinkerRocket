@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -74,7 +75,7 @@ class FleetDashboardTest {
         val devices = links.map { it.device }
         val fg = FleetDashboard.foregroundBaseStation(devices, foregroundId)
         return FleetDashboard.layout(
-            RocketRoster.build(devices), fg, fg?.session?.focusRocketId?.value, hidden,
+            RocketRoster.build(devices, known = emptyList()), fg, fg?.session?.focusRocketId?.value, hidden,
         )
     }
 
@@ -228,7 +229,7 @@ class FleetDashboardTest {
         val direct = directRocket(rid = 9, name = "TR-R-Solo")
         runCurrent()
         val devices = listOf(bs.device, direct.device)
-        val roster = RocketRoster.build(devices)
+        val roster = RocketRoster.build(devices, known = emptyList())
         val fg = FleetDashboard.foregroundBaseStation(devices, null)
         val focus = fg?.session?.focusRocketId?.value
         val (one, two, solo) = roster
@@ -245,7 +246,7 @@ class FleetDashboardTest {
         val bs = baseStation()
         bs.relay(1)
         runCurrent()
-        val subject = RocketRoster.build(listOf(bs.device)).single()
+        val subject = RocketRoster.build(listOf(bs.device), known = emptyList()).single()
         val heard = assertNotNull(subject.lastSeenMs)
 
         assertEquals("via TR-B-Ridge", FleetDashboard.sourceLine(subject, heard + 1_000))
@@ -266,7 +267,8 @@ class FleetDashboardTest {
         assertEquals(0.35f, subject.freshness(heard + 125_000).cardOpacity)
 
         val direct = directRocket(rid = 4)
-        assertEquals("Direct BLE", FleetDashboard.sourceLine(RocketRoster.build(listOf(direct.device)).single(), currentTime))
+        val linked = RocketRoster.build(listOf(direct.device), known = emptyList()).single()
+        assertEquals("Direct BLE", FleetDashboard.sourceLine(linked, currentTime))
     }
 
     @Test
@@ -274,7 +276,7 @@ class FleetDashboardTest {
         val bs = baseStation()
         bs.relay(1)
         runCurrent()
-        val subject = RocketRoster.build(listOf(bs.device)).single()
+        val subject = RocketRoster.build(listOf(bs.device), known = emptyList()).single()
         val heard = assertNotNull(subject.lastSeenMs)
         val day = 86_400_000L
 
@@ -325,21 +327,88 @@ class FleetDashboardTest {
         val bs = baseStation()
         bs.relay(2, "Dart", extra = "\"dup\":1")
         runCurrent()
-        val subject = RocketRoster.build(listOf(bs.device)).single()
+        val subject = RocketRoster.build(listOf(bs.device), known = emptyList()).single()
 
         // The whole sentence: it names pyro testing and nothing else (the
         // checklist says its own piece, where it applies).
         assertEquals(
-            "Two rockets may be using rocket ID 2, so pyro testing is blocked. " +
-                "Give one a different ID in My Devices.",
+            "Two boards may be using board ID 2, so pyro testing is blocked. Disconnect, then give one a different ID " +
+                "in My Devices.",
             FleetDashboard.duplicateIdWarning(subject, currentTime),
         )
         assertTrue(FleetDashboard.needsHeaderWhenSolo(subject, flown = false, nowMs = currentTime))
 
         bs.relay(2, "Dart")   // the base station omits dup once it clears
         runCurrent()
-        val cleared = RocketRoster.build(listOf(bs.device)).single()
+        val cleared = RocketRoster.build(listOf(bs.device), known = emptyList()).single()
         assertNull(FleetDashboard.duplicateIdWarning(cleared, currentTime))
+    }
+
+    /** Until its board has sent a name, a rocket has the one in My Devices, as that changes. */
+    @Test
+    fun theRoster_followsMyDevices() = runTest {
+        val known = KnownDeviceStore(
+            object : KnownDeviceStorage {
+                override fun loadDevicesJson(): String? = null
+                override fun saveDevicesJson(json: String) = Unit
+                override fun loadLegacyKnownIds(): List<String>? = null
+                override fun removeLegacyKnownIds() = Unit
+            },
+        )
+        val bs = baseStation(nid = 5)
+        bs.relay(2)
+        runCurrent()
+        val names = mutableListOf<String>()
+        backgroundScope.launch {
+            FleetDashboard.rosterFlow(listOf(bs.device), known).collect { names += it.single().name }
+        }
+        runCurrent()
+        known.deviceDidReportIdentity("D1", "Dart", BleDeviceType.ROCKET, networkID = 5, rocketID = 2, pusher = null)
+        runCurrent()
+        known.setName("Bolt", "D1", pusher = null)
+        runCurrent()
+        bs.relay(2, "Dart")
+        runCurrent()
+        assertEquals(listOf("Board ID 2", "Dart", "Bolt", "Dart"), names)
+    }
+
+    /**
+     * Two of the user's own boards on that ID, both switched on, take turns
+     * naming it: the header says of neither which rocket it is in.  With one
+     * of them on it the other board is somebody else's, and there is one name
+     * to go by.
+     */
+    @Test
+    fun aSharedBoardId_twoOfTheUsersBoardsAreOn_namesNeither() = runTest {
+        fun board(unit: String, nid: Int = 5, rid: Int = 2, type: BleDeviceType = BleDeviceType.ROCKET) =
+            KnownDevice(unit, name = unit, deviceType = type, networkID = nid, rocketID = rid)
+        val both = listOf(board("Dart"), board("Bolt"))
+        val bs = baseStation(nid = 5)
+        fun alternates(records: List<KnownDevice>) =
+            FleetDashboard.nameAlternates(RocketRoster.build(listOf(bs.device), records).single(), records, currentTime)
+
+        bs.relay(2, "Dart")
+        runCurrent()
+        assertFalse(alternates(both), "one board on the air, so far")
+        for (name in listOf("Bolt", "Dart")) {
+            bs.relay(2, name, extra = "\"dup\":1")
+            runCurrent()
+            assertTrue(alternates(both), name)
+            for (other in listOf(board("Bolt", nid = 6), board("Bolt", rid = 3), board("BS", type = BleDeviceType.BASE_STATION))) {
+                assertFalse(alternates(listOf(board("Dart"), other)), "$name, and $other")
+            }
+        }
+        // The names alone say it for a while yet.
+        bs.relay(2, "Dart")
+        runCurrent()
+        assertTrue(alternates(both))
+        advanceTimeBy(RelayedRocket.NAME_ALTERNATION_HOLD_MS + 1)
+        bs.relay(2, "Dart")
+        runCurrent()
+        assertFalse(alternates(both), "one again")
+        // A board connected directly names itself.
+        val direct = directRocket(rid = 2, nid = 5, name = "Dart")
+        assertFalse(FleetDashboard.nameAlternates(RocketRoster.build(listOf(direct.device), both).single(), both, currentTime))
     }
 
     @Test
@@ -349,7 +418,7 @@ class FleetDashboardTest {
         val bs = baseStation()
         bs.relay(1, "Booster")
         runCurrent()
-        val subject = RocketRoster.build(listOf(bs.device)).single()
+        val subject = RocketRoster.build(listOf(bs.device), known = emptyList()).single()
         val heard = assertNotNull(subject.lastSeenMs)
         val lostAt = heard + 125_000
         assertIs<RocketFreshness.Lost>(subject.freshness(lostAt))

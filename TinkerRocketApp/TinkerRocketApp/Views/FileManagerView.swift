@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 
 struct FileManagerView: View {
     @ObservedObject var device: BLEDevice
-    /// #1658: the downloaded flight records the rocket profile bound to this unit.
+    /// #1658: the downloaded flight records the rocket this board flies in.
     @EnvironmentObject private var profileStore: RocketProfileStore
     @State private var fileToDelete: FileInfo?
     @State private var showDeleteConfirm = false
@@ -97,8 +97,9 @@ struct FileManagerView: View {
                     } else {
                         if !displayedFiles.isEmpty {
                             Button("Select") { isSelecting = true }
-                                .foregroundColor(.blue)
+                                .foregroundColor(device.isBusyWithFile ? .gray : .blue)
                                 .padding(.trailing, 4)
+                                .disabled(device.isBusyWithFile)
                         }
                         Button(action: {
                             print("Requesting file list...")
@@ -135,6 +136,12 @@ struct FileManagerView: View {
                     }
                     .padding(.horizontal)
                     .padding(.bottom, 8)
+                } else if device.sendsFile {
+                    Text(BLEDevice.sendsFileText)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .padding(.horizontal)
+                        .padding(.bottom, 8)
                 }
 
                 // CSV generation progress
@@ -188,7 +195,7 @@ struct FileManagerView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(warning)
                                 .font(.caption)
-                            Text("Update the rocket's firmware to get the whole file.")
+                            Text("Update the board's firmware to get the whole file.")
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
@@ -233,9 +240,8 @@ struct FileManagerView: View {
                                     onDownload: {
                                         print("Download button tapped for: \(file.name)")
 
-                                        let profile = profileStore.profile(boundToUnitID: device.unitID)
-                                        device.downloadAndCacheFlight(file.name,
-                                                                      rocketProfile: profile?.name) { success in
+                                        let rocket = profileStore.rocketName(ofBoard: device.unitID)
+                                        device.downloadAndCacheFlight(file.name, rocketProfile: rocket) { success in
                                             if success {
                                                 print("[DOWNLOAD] Success: \(file.name)")
                                             } else {
@@ -262,7 +268,7 @@ struct FileManagerView: View {
                         }
                     } message: {
                         if let file = fileToDelete {
-                            Text("Removes \"\(file.displayTitle)\" from the \(device.isBaseStation ? "base station" : "rocket"). This can't be undone.")
+                            Text("Removes \"\(file.displayTitle)\" from the \(device.isBaseStation ? "base station" : "board"). This can't be undone.")
                         }
                     }
                     .alert("Delete \(selection.count) \(device.isBaseStation ? "LoRa Log" : "Flight")\(selection.count == 1 ? "" : "s")?",
@@ -270,7 +276,7 @@ struct FileManagerView: View {
                         Button("Delete", role: .destructive) { deleteSelected() }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("Removes \(selection.count) \(device.isBaseStation ? "log" : "flight")\(selection.count == 1 ? "" : "s") from the \(device.isBaseStation ? "base station" : "rocket"). This can't be undone.")
+                        Text("Removes \(selection.count) \(device.isBaseStation ? "log" : "flight")\(selection.count == 1 ? "" : "s") from the \(device.isBaseStation ? "base station" : "board"). This can't be undone.")
                     }
 
                     // Pagination — numbered page navigator so many saved files
@@ -307,11 +313,11 @@ struct FileManagerView: View {
                                 }
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 8)
-                                .background(selection.isEmpty ? Color.gray : Color.red)
+                                .background(selection.isEmpty || device.isBusyWithFile ? Color.gray : Color.red)
                                 .foregroundColor(.white)
                                 .cornerRadius(8)
                             }
-                            .disabled(selection.isEmpty)
+                            .disabled(selection.isEmpty || device.isBusyWithFile)
                         }
                         .padding(.horizontal)
                         .padding(.bottom, 10)
@@ -499,9 +505,10 @@ struct FileRow: View {
                 // Delete button
                 Button(action: onDelete) {
                     Image(systemName: "trash")
-                        .foregroundColor(.red)
+                        .foregroundColor(device.isBusyWithFile ? .gray : .red)
                 }
                 .buttonStyle(BorderlessButtonStyle())
+                .disabled(device.isBusyWithFile)
             }
         }
         .padding(.vertical, 4)
@@ -537,7 +544,7 @@ struct FileRow: View {
         if !device.isConnected { return true }
         // #1076: one transfer at a time — do not offer the tap that would
         // have wedged the first row.
-        if device.isDownloading { return true }
+        if device.isBusyWithFile { return true }
         let state = device.getDownloadState(for: file.name)
         return state == .downloading || state == .generatingCSV || state == .completed
     }
@@ -632,6 +639,9 @@ struct ShareHelper {
 /// declare a UTType up front and suppress the Quick Look thumbnail that
 /// otherwise blocks first-share latency while iOS renders the full CSV.
 final class FlightFileItemSource: NSObject, UIActivityItemSource {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+
     let fileURL: URL
     let declaredUTType: UTType
 

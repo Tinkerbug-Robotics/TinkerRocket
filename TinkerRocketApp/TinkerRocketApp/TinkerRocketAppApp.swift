@@ -10,9 +10,10 @@ import SwiftUI
 struct TinkerRocketAppApp: App {
     @AppStorage("hasOnboarded") private var hasOnboarded: Bool = false
 
-    // Per-rocket profiles (#132).  App-level so the picker, settings, and the
-    // connect-time syncer all share one source of truth.
-    @StateObject private var profileStore = RocketProfileStore()
+    // The rockets, their settings and the boards' records (#132).  App-level so
+    // the picker, settings, and the syncer all share one source of truth.
+    @StateObject private var profileStore = RocketProfileStore(
+        boardFamily: { KnownDeviceStore.storedFamily(of: $0) })
     @StateObject private var syncer = ActiveRocketSyncer()
     // Pre-flight checklists: master template + per-rocket diffs.  App-level
     // for the same reason — the front-page editor and the dashboard run

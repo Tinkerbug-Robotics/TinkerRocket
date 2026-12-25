@@ -4,8 +4,8 @@ Written 2026-12-22 for the first V3 (tag `tinker-beetle-v3.0.0`, ordered 2026-12
 been powered yet. The pins, parts and expected log lines below come from the V3 netlist and the
 firmware, not from a board. No V2 board exists, and the V1 is retired.
 
-Record results on [#1316](https://github.com/Tinkerbug-Robotics/TinkerRocket/issues/1316). Write
-down the measured value, not only pass or fail.
+Record results on [#2138](https://github.com/Tinkerbug-Robotics/TinkerRocket/issues/2138), the first V3's
+checklist. Write down the measured value, not only pass or fail.
 
 If the board does not appear on USB, go to [If USB does not appear](#if-usb-does-not-appear).
 
@@ -189,10 +189,11 @@ Do not turn the power off until the tool says that it has finished.
 | `Servo control disabled: no servo pins on this board` | right for this board (#1479) |
 | `#773: board not provisioned` | expected. Nothing writes a revision to the flight computer |
 
-There must be no `GPIO number error` and no `Guidance: NOT COMPILED IN`. The second one means that the
-guidance submodule was not checked out when the image was built.
+There must be no `GPIO number error` and no `Flight stabilization: NOT COMPILED IN`. The second one means that the
+flight stabilization submodule was not checked out when the image was built.
 
 After 40 s, also note the `[RAWGNSS] memory` lines. They are the first real numbers for
+part 2 of [#2138](https://github.com/Tinkerbug-Robotics/TinkerRocket/issues/2138), and for
 [#1966](https://github.com/Tinkerbug-Robotics/TinkerRocket/issues/1966), item 7.
 
 If you ever built this folder before the board had its own 4 MB settings, delete `build_m2/sdkconfig` and
@@ -201,12 +202,14 @@ build again.
 ## 6. Provision the board
 
 1. Close the app's connection. The board may refuse a second one.
-2. Tell the out computer that it is an M3. Replace `TR-R` with the board's full name if others are near.
+2. Open a new terminal at the top of the repository. The ESP-IDF terminal lacks `bleak`, the Python package
+   this script needs. If the new one lacks it too, run `python3 -m pip install bleak`.
+3. Tell the out computer that it is an M3. Replace `TR-R` with the board's full name if others are near.
 
    ```bash
    python3 tools/bench_ble_cmd.py --name TR-R --cmd 74 --payload 004d33
    ```
-3. Move `S1` to `O`, capture the boot log again (step 2.8), and look for `#773: out computer board = M3`.
+4. Move `S1` to `O`, capture the boot log again (step 2.8), and look for `#773: out computer board = M3`.
 
 A board that already has a revision refuses the command. Put `01` in place of the leading `00` to overwrite
 it, but only if the stored one is wrong.
@@ -309,7 +312,8 @@ calculated.
 - [ ] **Bluetooth antenna match.** Tune `L1` and `C12` on a VNA.
 - [ ] **GNSS signal levels**, open sky, per band: LoRa off, at 12 dBm and at 22 dBm; USB in and out.
 - [ ] **GNSS antenna match.** Measure `AE1` at the `C157`/`C158` pads. Then fit the shield cover.
-- [ ] **Flight computer load and memory with the receiver running**: #1966, items 7 to 9.
+- [ ] **Flight computer load and memory with the receiver running**: part 2 of #2138, which also answers #1966, items
+  7 to 9.
 
 ### Logging and updates
 

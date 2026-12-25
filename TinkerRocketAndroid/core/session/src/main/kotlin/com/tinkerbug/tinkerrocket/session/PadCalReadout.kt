@@ -57,7 +57,7 @@ public object PadCalReadout {
      * The GNSS survey, line by line; none on a board without the raw-GNSS
      * filter.  The ionosphere has a card of its own on the GNSS page
      * ([GnssReadout.ionosphereRows]).  The pad corrections (satsCorrected,
-     * corrRmsCm) are decoded but not shown: the "Rocket uses: pad survey
+     * corrRmsCm) are decoded but not shown: the "Board uses: pad survey
      * (backup)" line says when they are in use.
      */
     public fun gnss(s: PadCalStatus): List<Line> {
@@ -93,7 +93,7 @@ public object PadCalReadout {
 
     /**
      * What the raw-GNSS filter takes the ionosphere out with: the GNSS page's
-     * "Rocket uses".  The stored set's date is the row under it; the age is
+     * "Board uses".  The stored set's date is the row under it; the age is
      * always the in-use set's.
      */
     public fun ionosphere(s: PadCalStatus): String {
@@ -109,7 +109,7 @@ public object PadCalReadout {
     public const val IONO_MAX_AGE_DAYS: Int = 30
 
     /**
-     * Why the filter uses no set, under "Rocket uses: none yet"; null when it
+     * Why the filter uses no set, under "Board uses: none yet"; null when it
      * uses one, or the 0xD0 frame does not say.  It picks one only on an
      * epoch it fuses, so a rocket holding a good set reads none until its
      * raw-GNSS filter runs (RawGnssShadow::onBuilt).
@@ -117,12 +117,12 @@ public object PadCalReadout {
     public fun ionosphereReason(s: PadCalStatus): String? {
         if (s.ionoSource != PadIonoSource.NONE) return null
         if (s.ionoAgeKnown && s.ionoAgeDays > IONO_MAX_AGE_DAYS) {
-            return "Its set is ${s.ionoAgeDays} days old: the rocket uses none older than $IONO_MAX_AGE_DAYS days."
+            return "Its set is ${s.ionoAgeDays} days old: the board uses none older than $IONO_MAX_AGE_DAYS days."
         }
         if (s.ionoAgeKnown && s.ionoAgeDays < 0) {
-            return "Its set is dated after the receiver's date, so the rocket does not use it."
+            return "Its set is dated after the receiver's date, so the board does not use it."
         }
-        if (!s.filterRunning) return "The rocket picks a set once its raw-GNSS filter runs."
+        if (!s.filterRunning) return "The board picks a set once its raw-GNSS filter runs."
         return null
     }
 

@@ -171,7 +171,8 @@ final class GnssSatReportTests: XCTestCase {
     func testThePageSaysWhatItHas() {
         var h = GnssSignalHistory()
         XCTAssertEqual(GnssReadout.satellitesHeader(h), "Satellites")
-        XCTAssertEqual(GnssReadout.satellitesWaitingText(hasReport: false), "No satellite report from the rocket yet.")
+        XCTAssertEqual(GnssReadout.noSurveyText, "This board's receiver runs no raw-GNSS filter.")
+        XCTAssertEqual(GnssReadout.satellitesWaitingText(hasReport: false), "No satellite report from the board yet.")
         XCTAssertNil(GnssReadout.satellitesStaleText(h, now: 50))
         h.add(report([(0, 12, 44), (2, 7, 38)]), at: 100)
         XCTAssertEqual(GnssReadout.satellitesHeader(h), "Satellites: 2")
@@ -235,14 +236,14 @@ final class GnssSatReportTests: XCTestCase {
         XCTAssertEqual(GnssReadout.ionosphereOfflineText, "No internet: connect to download the newest set.")
         XCTAssertNil(GnssReadout.ionosphereDownloadText(nil, todayGpsDay: 17082))
         XCTAssertEqual(GnssReadout.ionosphereDownloadText(.got(gpsDay: 17082), todayGpsDay: 17082),
-                       "Downloaded the set of \(d). A connected rocket gets it on its own.")
+                       "Downloaded the set of \(d). A connected board gets it on its own.")
         XCTAssertEqual(GnssReadout.ionosphereDownloadText(.got(gpsDay: 17081), todayGpsDay: 17082),
                        "This phone has the newest set NOAA has posted, of \(y).")
         XCTAssertEqual(GnssReadout.ionosphereDownloadText(.failed, todayGpsDay: 17082),
                        "The download failed; the phone keeps the set it has.")
     }
 
-    /// The Ionosphere section: the rocket's set in use, the one it stores
+    /// The Ionosphere section: the board's set in use, the one it stores
     /// and the phone's, from the 0xD0 golden (a stored set of GPS day 17082
     /// in use) and as the frame changes.
     func testTheIonosphereSectionsRows() throws {
@@ -250,8 +251,8 @@ final class GnssSatReportTests: XCTestCase {
         let phone = Klobuchar(raw: [1, 2, 3, 4, 5, 6, 7, 8], gpsDay: 17083)!
         let d = PadCalStatus.day(17082), p = PadCalStatus.day(17083)
         XCTAssertEqual(GnssReadout.ionosphereRows(golden, phone: phone).map { "\($0.label): \($0.value)" },
-                       ["Rocket uses: stored set, 0 days old",
-                        "Rocket stores: set of \(d)",
+                       ["Board uses: stored set, 0 days old",
+                        "Board stores: set of \(d)",
                         "This phone has: set of \(p)"])
         XCTAssertEqual(GnssReadout.ionosphereRows(golden, phone: nil).last?.value, "none")
         XCTAssertEqual(GnssReadout.ionosphereTitle, "Ionosphere")

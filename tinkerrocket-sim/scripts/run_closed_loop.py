@@ -22,9 +22,9 @@ from tinkerrocket_sim.simulation.closed_loop_sim import run_closed_loop, SimConf
 
 # --- Rocket source ---
 # Option 1: Load from OpenRocket .ork file (motor thrust data from motors/*.eng)
-# The 67mm Guidance Testbed IS RollyPolly III — 4 fins + 4 fin tabs, CFD-derived
+# The 67mm Flight Stabilization Testbed IS RollyPolly III — 4 fins + 4 fin tabs, CFD-derived
 # aero — the same airframe flown for roll control.
-ORK_FILE = "rockets/67mm Guidance Testbed.ork"
+ORK_FILE = "rockets/67mm Flight Stabilization Testbed.ork"
 # Option 2: Set to None to use the manual definition in make_rocket() below
 # ORK_FILE = None
 
@@ -32,7 +32,7 @@ ORK_FILE = "rockets/67mm Guidance Testbed.ork"
 # When set, replace the .ork's default motor with this designation looked up
 # from motors/*.eng (RASP thrust curve). Set to None to keep the .ork motor.
 # F67C = AeroTech F67 (Classic); the "-4" ejection delay is irrelevant to the
-# powered+coast guidance sim (no ejection modeled), so the F67C curve is used.
+# powered+coast flight stabilization sim (no ejection modeled), so the F67C curve is used.
 MOTOR_OVERRIDE = "F67C"
 
 # --- PID gains (inner rate loop) — flight-proven from Rolly Poly IV ---
@@ -50,7 +50,7 @@ ROLL_SETPOINT_DPS = 0.0    # desired roll rate (deg/s), only used if ROLL_PROFIL
 #     (0.0,   0.0),           # hold 0° from launch
 #     (1.0, 180.0),           # at t=1.0s, roll to 180°
 # ]
-ROLL_PROFILE = None       # no roll during guidance debug
+ROLL_PROFILE = None       # no roll during flight stabilization debug
 
 KP_ANGLE = 5.0             # outer angle loop gain: (deg/s rate cmd) per (deg angle error)
 
@@ -58,7 +58,7 @@ KP_ANGLE = 5.0             # outer angle loop gain: (deg/s rate cmd) per (deg an
 CONTROL_ENABLED = True      # False = passive flight (no fin tab actuation)
 # Activation delay (ms after launch) before fin control engages — the app's
 # "Activation Delay" (firmware roll_delay_ms / BLE), SHARED by roll control and
-# guidance. Guidance engages at launch + this delay, NOT at burnout.
+# flight stabilization. Flight stabilization engages at launch + this delay, NOT at burnout.
 ROLL_DELAY_MS = 250
 # Control-authority speed gate (m/s) — the app's "Min Speed" (firmware
 # roll_min_speed_mps). ANDed with ROLL_DELAY_MS: control waits for both. Fin
@@ -115,9 +115,9 @@ PAD_HEADING_DEG = 0.0            # Known heading on pad (°, 0=N). None = use ma
 #   IMU-only:          PERFECT_IMU=False, INJECT=False, GNSS=False, BARO=False, MAG=False, PAD=0.0
 #   Perfect IMU:       PERFECT_IMU=True,  INJECT=True,  GNSS=False, BARO=False, MAG=False, PAD=None
 
-# --- Guidance — guided coast to point at target above pad ---
-GUIDANCE_ENABLED = True        # True = guided coast, False = roll-only
-GUIDANCE_MODE = 'pn'            # 'pn' = proportional nav, 'attitude' = point-at-target
+# --- Flight stabilization — guided coast to point at target above pad ---
+FLIGHT_STABILIZATION_ENABLED = True        # True = guided coast, False = roll-only
+FLIGHT_STABILIZATION_MODE = 'pn'            # 'pn' = proportional nav, 'attitude' = point-at-target
 PN_NAV_GAIN = 5.0               # navigation constant (3-5 typical)
 PN_MAX_TILT_DEG = 15.0          # max body tilt command (deg)
 PN_MAX_ACCEL_MPS2 = 20.0        # max lateral accel command (m/s^2)
@@ -135,7 +135,7 @@ PN_YAW_KP = 0.06                # inner-loop yaw rate PID
 PN_YAW_KI = 0.002
 PN_YAW_KD = 0.0004
 PN_MAX_FIN_DEG = 20.0           # per-fin max deflection (deg)
-PN_MIN_SPEED_MPS = 10.0         # min speed for guidance (m/s)
+PN_MIN_SPEED_MPS = 10.0         # min speed for flight stabilization (m/s)
 PN_COAST_DELAY_S = 0.0          # LEGACY (no longer a gate); use ROLL_DELAY_MS
 PN_GAIN_V_REF = 50.0            # pitch/yaw gain-schedule V_ref (m/s)
 PN_GAIN_V_MIN = 25.0            # pitch/yaw gain-schedule V_min (m/s)
@@ -268,12 +268,12 @@ def plot_results(df, title, save_path=None, show=False):
         save_p2 = f"{base}_control{ext}"
         save_p3 = f"{base}_ekf{ext}"
         save_p4 = f"{base}_imu{ext}"
-        save_p5 = f"{base}_guidance{ext}"
+        save_p5 = f"{base}_flight_stabilization{ext}"
     else:
         save_p1 = save_p2 = save_p3 = save_p4 = save_p5 = None
 
-    # Skip pages 1-4 when only guidance plots are needed
-    GUIDANCE_PLOTS_ONLY = False
+    # Skip pages 1-4 when only flight stabilization plots are needed
+    FLIGHT_STABILIZATION_PLOTS_ONLY = False
 
     # ---- Page 1: Flight Performance ----
     fig1, axes1 = plt.subplots(3, 1, figsize=(12, 8), sharex=True)
@@ -300,7 +300,7 @@ def plot_results(df, title, save_path=None, show=False):
     if save_p1:
         fig1.savefig(save_p1, dpi=150)
         print(f"Plot saved to {save_p1}")
-    if GUIDANCE_PLOTS_ONLY:
+    if FLIGHT_STABILIZATION_PLOTS_ONLY:
         plt.close(fig1)
 
     # ---- Page 2: Attitude & Control ----
@@ -386,7 +386,7 @@ def plot_results(df, title, save_path=None, show=False):
     if save_p2:
         fig2.savefig(save_p2, dpi=150)
         print(f"Plot saved to {save_p2}")
-    if GUIDANCE_PLOTS_ONLY:
+    if FLIGHT_STABILIZATION_PLOTS_ONLY:
         plt.close(fig2)
 
     # ---- Page 3: EKF Estimation Performance ----
@@ -470,7 +470,7 @@ def plot_results(df, title, save_path=None, show=False):
         if save_p3:
             fig3.savefig(save_p3, dpi=150)
             print(f"Plot saved to {save_p3}")
-        if GUIDANCE_PLOTS_ONLY:
+        if FLIGHT_STABILIZATION_PLOTS_ONLY:
             plt.close(fig3)
 
     # ---- Page 4: IMU Accelerometer vs Truth ----
@@ -512,18 +512,18 @@ def plot_results(df, title, save_path=None, show=False):
         if save_p4:
             fig4.savefig(save_p4, dpi=150)
             print(f"Plot saved to {save_p4}")
-        if GUIDANCE_PLOTS_ONLY:
+        if FLIGHT_STABILIZATION_PLOTS_ONLY:
             plt.close(fig4)
 
-    # ---- Page 5: PN Guidance + Fin Control ----
+    # ---- Page 5: Flight Stabilization + Fin Control ----
     fig5 = None
     has_pn = 'pn_a_n' in df.columns
     has_fins = 'fin1_actual' in df.columns
-    guided = df[df['guidance_active'] == True] if 'guidance_active' in df.columns else df.iloc[0:0]
-    # Show page if we have guidance data OR fin data
+    guided = df[df['flight_stabilization_active'] == True] if 'flight_stabilization_active' in df.columns else df.iloc[0:0]
+    # Show page if we have flight stabilization data OR fin data
     if (has_pn and len(guided) > 0) or has_fins:
             fig5, axes5 = plt.subplots(3, 2, figsize=(16, 12))
-            fig5.suptitle(f"{title} — PN Guidance + Fin Control")
+            fig5.suptitle(f"{title} — Flight Stabilization + Fin Control")
 
             # Panel (0,0): PN accel commands ENU
             ax = axes5[0, 0]
@@ -611,7 +611,7 @@ def plot_results(df, title, save_path=None, show=False):
                 t_start = guided['time'].iloc[0]
                 t_end = guided['time'].iloc[-1]
                 ax.axvspan(t_start, t_end, alpha=0.1, color='green',
-                           label='Guidance active')
+                           label='Flight stabilization active')
             ax.set_ylabel("Position (m)")
             ax.set_xlabel("Time (s)")
             ax.legend(fontsize=8)
@@ -624,12 +624,12 @@ def plot_results(df, title, save_path=None, show=False):
                     label='EKF Pitch', alpha=0.6, linewidth=0.8)
             ax.plot(df['time'], df['ekf_yaw_deg'], 'b-',
                     label='EKF Yaw', alpha=0.6, linewidth=0.8)
-            # Mark guidance window
+            # Mark flight stabilization window
             if len(guided) > 0:
                 t_start = guided['time'].iloc[0]
                 t_end = guided['time'].iloc[-1]
                 ax.axvspan(t_start, t_end, alpha=0.1, color='green',
-                           label='Guidance active')
+                           label='Flight stabilization active')
             ax.set_ylabel("EKF Euler Angle (°)")
             ax.set_xlabel("Time (s)")
             ax.legend(fontsize=8)
@@ -689,10 +689,10 @@ if __name__ == "__main__":
         gain_V_ref=GAIN_V_REF,
         gain_V_min=GAIN_V_MIN,
         gain_max_scale=GAIN_MAX_SCALE,
-        # Guidance
-        guidance_enabled=GUIDANCE_ENABLED,
-        guidance_mode=GUIDANCE_MODE,
-        guidance_debug=True,   # keep the interactive PN step printout
+        # Flight Stabilization
+        flight_stabilization_enabled=FLIGHT_STABILIZATION_ENABLED,
+        flight_stabilization_mode=FLIGHT_STABILIZATION_MODE,
+        flight_stabilization_debug=True,   # keep the interactive PN step printout
 
         pn_nav_gain=PN_NAV_GAIN,
         pn_max_tilt_deg=PN_MAX_TILT_DEG,
@@ -745,11 +745,11 @@ if __name__ == "__main__":
 
     if ROLL_DISTURBANCE_NM != 0.0:
         print(f"  Roll disturbance: {ROLL_DISTURBANCE_NM*1000:.1f} mN-m")
-    if GUIDANCE_ENABLED:
-        print(f"  Guidance: PN (N={PN_NAV_GAIN}, max_tilt={PN_MAX_TILT_DEG}°, "
+    if FLIGHT_STABILIZATION_ENABLED:
+        print(f"  Flight stabilization: PN (N={PN_NAV_GAIN}, max_tilt={PN_MAX_TILT_DEG}°, "
               f"max_fin={PN_MAX_FIN_DEG}°)")
     else:
-        print(f"  Guidance: OFF (roll-only)")
+        print(f"  Flight stabilization: OFF (roll-only)")
     if WIND_SPEED > 0:
         print(f"  Wind: {WIND_SPEED:.1f} m/s from {WIND_DIRECTION:.0f}°")
     if GUST_W20 > 0:
@@ -839,11 +839,11 @@ if __name__ == "__main__":
         print(f"  Max pitch rate: {df['pitch_rate_dps'].abs().max():.1f} deg/s")
         print(f"  Max yaw rate:   {df['yaw_rate_dps'].abs().max():.1f} deg/s")
 
-    # Guidance stats
-    if GUIDANCE_ENABLED and 'guidance_active' in df.columns:
-        guided = df[df['guidance_active'] == True]
+    # Flight stabilization stats
+    if FLIGHT_STABILIZATION_ENABLED and 'flight_stabilization_active' in df.columns:
+        guided = df[df['flight_stabilization_active'] == True]
         if len(guided) > 0:
-            print(f"\n  Guidance active: {guided['time'].iloc[0]:.2f}s - {guided['time'].iloc[-1]:.2f}s")
+            print(f"\n  Flight stabilization active: {guided['time'].iloc[0]:.2f}s - {guided['time'].iloc[-1]:.2f}s")
             if 'guid_lateral_offset_m' in guided.columns:
                 print(f"  Max lateral offset: {guided['guid_lateral_offset_m'].max():.1f}m")
                 print(f"  Final lateral offset: {guided['guid_lateral_offset_m'].iloc[-1]:.1f}m")

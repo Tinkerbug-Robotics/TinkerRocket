@@ -16,7 +16,7 @@ import Combine
 import UIKit
 
 /// Device type derived from BLE name prefix or config_identity readback.
-enum BLEDeviceType: String {
+nonisolated enum BLEDeviceType: String {
     case rocket = "R"
     case baseStation = "B"
     case unknown = "?"
@@ -32,6 +32,22 @@ enum BLEDeviceType: String {
     }
 }
 
+/// The part of a CBPeripheral that takes command writes. One can't be built in
+/// a test, which has a stand-in of its own.
+nonisolated protocol CommandPeripheral: AnyObject {
+    func writeValue(_ data: Data, for characteristic: CBCharacteristic, type: CBCharacteristicWriteType)
+}
+
+extension CBPeripheral: CommandPeripheral {}
+
+/// What the app asks about a connected board (`BLEDevice.asked`).
+enum BoardQuestion {
+    /// To set it up: its name, its IDs and its rocket.
+    case setUp
+    /// Which rocket it is in, when it is in none.
+    case whichRocket
+}
+
 class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // Workaround for swiftlang/swift#87316: with SWIFT_DEFAULT_ACTOR_ISOLATION
     // = MainActor, the implicit isolated deinit routes through the runtime's
@@ -44,8 +60,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
     // MARK: - Published per-device state
 
-    /// `didSet`: the fleet re-routes voice and profile sync on this edge —
-    /// voice when a base station drops or comes back, profile sync when a
+    /// `didSet`: the fleet re-routes voice and settings sync on this edge —
+    /// voice when a base station drops or comes back, settings sync when a
     /// direct rocket does.  Synchronous on purpose; the fleet's `$devices`
     /// subscription lands a runloop turn later.
     @Published var isConnected = false {
@@ -64,6 +80,22 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     @Published var hasMoreFiles = false
     @Published var downloadProgress: Double = 0.0
     @Published var isDownloading = false
+    /// The board was asked for a file and has not been seen to be done with it.
+    /// No command stops it, so it goes on sending one that the app has given up
+    /// (`isDownloading` is about the app's side). A rocket's out computer does
+    /// nothing else meanwhile, for minutes: it acknowledges commands, keeps 16
+    /// and drops any more. Over with the last piece, or when telemetry comes
+    /// again: two frames in a row, since one gets out between two files.
+    @Published private(set) var sendsFile = false
+    /// Telemetry frames since the last piece of a file.
+    private var framesSincePiece = 0
+    /// A file is on its way: to the app, or one whose download failed.
+    var isBusyWithFile: Bool { isDownloading || sendsFile }
+    /// Why the servo test's angles wait, for the user; nil: they are sent. A
+    /// slider sends them many times a second, and a board that reads nothing
+    /// has room for 16 commands: the stop after them would be dropped, or a
+    /// setting.
+    @Published private(set) var servoTestHold: String? = BLEDevice.silentText
     @Published var downloadingFilename: String?
     @Published var csvGenerationProgress: Double = 0.0
     /// Why the last CSV generation failed, or nil if the last one succeeded.
@@ -90,7 +122,20 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // cmd 8, during which the press otherwise looks lost.
     @Published var poweringOn = false
     @Published var connectedRSSI: Int?
+    /// The board's settings as the screens show them: its readback, and what
+    /// the app sent since.
     @Published var rocketConfig: RocketConfig?
+
+    /// What this connection has shown about the board's settings, for
+    /// ActiveRocketSyncer: it is dropped with the link, not with the syncer's
+    /// attach.
+    var settingsLink = SettingsLink()
+    /// The board answered a command write, or the write failed.
+    let commandWriteAnswers = PassthroughSubject<Void, Never>()
+    /// What the boards' last connections left open. The fleet hands over its
+    /// own (`BLEFleet.adopt`), which the next device object for this board
+    /// gets too.
+    var leftOpenSettings = LeftOpenSettings()
 
     // Frequency scan state (base-station pre-launch collision avoidance)
     @Published var scanSamples: [FrequencyScanSample] = []
@@ -123,8 +168,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Latest accelerometer-calibration status from the FC (#1629): file_ops
     /// behind 0xD1, in answer to commands 76/77/78 and when a face window
     /// closes. nil until the first frame. Reset on disconnect. The offset is a
-    /// board property that only the six-face screen writes: it is in no rocket
-    /// profile and no connect-time sync.
+    /// board property that only the six-face screen writes: it is in no
+    /// rocket's settings and no connect-time sync.
     @Published private(set) var accelCalStatus: AccelCalStatus?
 
     /// Latest report of the gnss-sdr-dev board's IMU mounting, as the flight
@@ -161,7 +206,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     private var lastRailOn = false
     /// How long an IDLE mag-cal frame counts as the answer to a read: the out
     /// computer serves queued commands about once a second, behind whatever
-    /// the connect-time profile sync queued first.
+    /// the settings sync queued first.
     static let calReadWindow: TimeInterval = 30
 
     /// Every 0xD1 frame, in order. The six-face screen sequences them (a
@@ -173,12 +218,6 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Every 0xD2 frame, in order: the six-face screen matches its command's
     /// answer in them (BoardAlignFlow.take).
     let sdrAlignFrames = PassthroughSubject<SdrAlignStatus, Never>()
-
-    /// Every GNSS antenna offset this link sends (cmd 81), as sent. Whoever
-    /// sent it (Send All, the push on a profile switch, the settings screen),
-    /// it is the user's act: the profile syncer's late antenna adopt stands
-    /// down on it (ActiveRocketSyncer.armAntennaAdoptIfNeeded).
-    let antennaOffsetSent = PassthroughSubject<AntennaOffset, Never>()
 
     /// Latest flash-space stats: rocketStorage on a direct rocket link (0xCC),
     /// bsStorage on a base-station link (0xCD). Each is shown by its own bar.
@@ -214,7 +253,14 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
     // MARK: - Device identity (populated from config_identity readback)
 
-    @Published var unitID: String = ""      // e.g. "a1b2c3d4" (immutable hardware ID)
+    /// e.g. "a1b2c3d4" (immutable hardware ID). `didSet`: with it the settings
+    /// sync knows what the last connection with this board left open.
+    @Published var unitID: String = "" {
+        didSet {
+            guard !unitID.isEmpty, !settingsLink.isIdentified else { return }
+            settingsLink.identify(leftOpenSettings.take(of: unitID))
+        }
+    }
     @Published var unitName: String = ""    // e.g. "Atlas" (user-settable)
     @Published var networkID: UInt8 = 0
     @Published var rocketID: UInt8 = 0
@@ -222,10 +268,22 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// role when the config_identity readback lands ~1 s later (#375) — long
     /// after the fleet's roster subscription has run.  Without this edge a
     /// renamed base station would never get voice, and a renamed rocket would
-    /// never get profile sync.
+    /// never get settings sync.
     @Published var deviceType: BLEDeviceType = .unknown {
         didSet { if deviceType != oldValue { fleet?.routeDeviceBindings() } }
     }
+
+    /// The questions that are not asked again until this board disconnects: a
+    /// new connection has a new instance (docs/plans/rockets-and-devices.md,
+    /// each is asked once per connection).
+    @Published private(set) var asked: Set<BoardQuestion> = []
+
+    /// `question` was asked, and is not to come back on this connection.
+    func noteAsked(_ question: BoardQuestion) { asked.insert(question) }
+
+    /// What `question` asked for is done since: should it come up anew, it is
+    /// asked again.
+    func forgetAsked(_ question: BoardQuestion) { asked.remove(question) }
 
     /// Firmware version stamp from config_identity "fw" field (#8).
     /// Format: `<git_short_sha>+<build_yyyymmdd-hhmm>`, optionally with
@@ -283,13 +341,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// lx/ly/lz back through this instead. Reset on disconnect, as the code is.
     @Published var imuOrientationQuat: [Double]?
 
-    /// Live guidance-target echo (#435): FC-authoritative state of the
+    /// Live flight-stabilization-target echo (#435): FC-authoritative state of the
     /// station-keep aim point ("guid_target" frames relayed by the OC).
     /// nil until the first frame — which also means "pre-#435 firmware,
     /// echo unsupported" (the OC only emits it for format_version >= 5
     /// FCs). The Drift-Cast send button gates success on this; nothing
     /// else should infer target state from a send having "gone through".
-    @Published var guidanceTargetEcho: GuidanceTargetEcho?
+    @Published var flightStabilizationTargetEcho: FlightStabilizationTargetEcho?
 
     /// Display name: unitName if set, otherwise connectedDeviceName
     var displayName: String {
@@ -382,6 +440,14 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// continuity. Matches the relay threshold and the OC's own
     /// FC_FRAME_STALE_MS so all three age at the same rate.
     static let telemetryStaleThresholdMs: UInt32 = 3000
+
+    /// No telemetry frame has arrived for that long.  Connected is not the same
+    /// as talking: a link that has gone quiet still holds its last frame, marked
+    /// live.
+    var isSilent: Bool {
+        guard let lastTelemetryAt else { return true }
+        return nowProvider().timeIntervalSince(lastTelemetryAt) * 1000 > Double(Self.telemetryStaleThresholdMs)
+    }
 
     /// Clock seam so the #831 staleness window is testable without waiting on
     /// the wall clock. Production never replaces it.
@@ -521,6 +587,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
     // CoreBluetooth objects (peripheral is set by BLEFleet on connect)
     var peripheral: CBPeripheral?
+    /// What takes the command writes: the peripheral, or a test's stand-in.
+    private var commandPeripheral: (any CommandPeripheral)?
     /// Which link this instance is for. Unlike the instance, it survives
     /// BLEFleet replacing the BLEDevice on every disconnect/reconnect. nil for
     /// the peripheral-less virtual rocket. Declared here rather than in an
@@ -545,6 +613,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         self.deviceType = BLEDeviceType.from(name: name)
         super.init()
         self.peripheral = peripheral
+        commandPeripheral = peripheral
         peripheral?.delegate = self
     }
 
@@ -569,6 +638,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // and handed the caller a URL: a partial flight cached as a complete
         // one. Android has failed the download from its teardown since #1053.
         if isDownloading { failDownload() }
+        setSendsFile(false)
         drainOtaReadyContinuation()
         telemetryCharacteristic = nil
         commandCharacteristic = nil
@@ -580,6 +650,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         clearSimBanner()
         clearPoweringOn()
         rocketConfig = nil
+        // A board that never said which one it is leaves nothing: what was
+        // open before stays so.
+        if settingsLink.isIdentified { leftOpenSettings.keep(settingsLink.leftOpen, of: unitID) }
+        settingsLink = SettingsLink()
         // Reset so the next reconnect (including after a BS reboot) triggers
         // another auto-pick.  Any pending scan-and-apply is also dropped —
         // a scan kicked off just before disconnect would not be able to
@@ -611,11 +685,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         pyroTestRefusal = nil
         contTestRefusal = nil
         startRefusal = nil
-        // #435: the guidance-target echo is per-connection live state; the
+        // #435: the flight-stabilization-target echo is per-connection live state; the
         // OC re-pushes it in the connect-time config readback, so a stale
         // copy must not bridge sessions (it could "confirm" a send made
         // over a new connection to a rebooted FC).
-        guidanceTargetEcho = nil
+        flightStabilizationTargetEcho = nil
         // #1271: storage stats are per-connection live state and were never
         // cleared here. That was harmless while every field was a volatile
         // block count, but `blindLaunch` is a latched warning — a stale copy
@@ -651,6 +725,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // #390: piggyback the focused-rocket staleness overlay on the
             // same tick so it advances even when no frames arrive.
             self?.refreshFocusedRelayFreshness()
+            self?.refreshServoTestHold()
         }
     }
 
@@ -729,16 +804,44 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// attached the tap observes without swallowing.
     var commandTap: ((UInt8, Data) -> Void)?
 
-    func sendCommand(_ command: UInt8) {
-        commandTap?(command, Data())
-        guard let characteristic = commandCharacteristic,
-              let peripheral = peripheral else {
-            if commandTap == nil { print("Cannot send command: not connected") }
-            return
-        }
-        let data = Data([command])
+    /// Whether a device that has only a tap answers its own writes, at the next
+    /// main-queue turn. Tests that play the answers themselves turn it off.
+    var tapAnswersWrites = true
+
+    /// Whether the app asks a rocket for its calibration by itself. The replay
+    /// of the shared settings cases, which know nothing of it, turns it off:
+    /// the reads take the board as long as settings do (SettingsLink).
+    var readsCalibration = true
+
+    func sendCommand(_ command: UInt8) { sendRawCommand(command) }
+
+    /// The one write to the command characteristic, counted: the board answers
+    /// each in order (`didWriteValueFor`), which is how the app knows how far
+    /// its settings have got (SettingsLink). The first byte is the command.
+    private func writeCommand(_ data: Data, to characteristic: CBCharacteristic, on peripheral: any CommandPeripheral) {
+        if let command = data.first { settingsLink.noteWrite(command) }
         peripheral.writeValue(data, for: characteristic, type: .withResponse)
-        print("Sent command: \(command)")
+    }
+
+    /// The board answered its oldest unanswered command write. Its own method
+    /// so tests can answer without a CBPeripheral.
+    func commandWriteAnswered(failed: Bool = false) {
+        let command = settingsLink.noteAnswer(failed: failed, at: nowProvider())
+        // The request for a file did not get there: none will come.
+        if failed && command == 4 && isDownloading { failDownload() }
+        commandWriteAnswers.send()
+    }
+
+    /// A write that went to the tap alone.
+    private func noteTapWrite(_ command: UInt8) {
+        settingsLink.noteWrite(command)
+        guard tapAnswersWrites else { return }
+        let connection = settingsLink.id
+        DispatchQueue.main.async { [weak self] in
+            // Not on a connection made since: that one's writes are others.
+            guard let self, self.settingsLink.id == connection else { return }
+            self.commandWriteAnswered()
+        }
     }
 
     /// cmd 8 with the desired rail state.  Explicit rather than a blind
@@ -778,15 +881,20 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     }
 
     func sendRawCommand(_ command: UInt8, payload: Data = Data()) {
-        commandTap?(command, payload)
         guard let characteristic = commandCharacteristic,
-              let peripheral = peripheral else {
-            if commandTap == nil { print("Cannot send command: not connected") }
+              let peripheral = commandPeripheral else {
+            if let commandTap {
+                noteTapWrite(command)
+                commandTap(command, payload)
+            } else {
+                print("Cannot send command: not connected")
+            }
             return
         }
+        commandTap?(command, payload)
         var data = Data([command])
         data.append(payload)
-        peripheral.writeValue(data, for: characteristic, type: .withResponse)
+        writeCommand(data, to: characteristic, on: peripheral)
         print("Sent command \(command) with \(payload.count) bytes payload")
     }
 
@@ -1367,7 +1475,20 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
     }
 
+    /// What waits for the end of a file (`sendsFile`) says so. The same on Android.
+    static let sendsFileText = "The board is still sending a file. Wait until it is done."
+    /// The servo test on a link that is up, but silent.
+    static let silentText = "Waiting for telemetry from the board..."
+
+    private func refreshServoTestHold() {
+        let hold = sendsFile ? Self.sendsFileText : isSilent ? Self.silentText : nil
+        if servoTestHold != hold { servoTestHold = hold }
+    }
+
+    /// The servo test's angles (cmd 24), if they need not wait (`servoTestHold`).
     func sendServoTestAngles(_ angles: [Double]) {
+        refreshServoTestHold()
+        guard servoTestHold == nil else { return }
         var payload = Data()
         for i in 0..<4 {
             let angle = i < angles.count ? angles[i] : 0.0
@@ -1405,18 +1526,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         sendRawCommand(26, payload: payload)
     }
 
-    func sendRollProfileClear() {
-        sendCommand(27)
-    }
-
-    func sendGuidanceConfig(enabled: Bool) {
-        sendRawCommand(32, payload: Data([enabled ? 0x01 : 0x00]))
-    }
-
-    /// Full guidance config (GuidanceConfigFrame = 53 bytes, cmd 65).  v1 floats LE
+    /// Full flight stabilization config (FlightStabilizationConfigFrame = 53 bytes, cmd 65).  v1 floats LE
     /// in struct order, then coast_delay(u16), enable(u8), target_mode(u8); #534
-    /// appended kp_pos(f32), kd_vel(f32), guidance_law(u8) — the 45-byte
-    /// GuidanceConfigData; then the tilt limits tilt_limit_boost_deg(f32) and
+    /// appended kp_pos(f32), kd_vel(f32), flight_stabilization_law(u8) — the 45-byte
+    /// FlightStabilizationConfigData; then the tilt limits tilt_limit_boost_deg(f32) and
     /// tilt_limit_coast_deg(f32) at offsets 45/49.  THE FIRST 36 BYTES ARE
     /// FROZEN — the FC parses by offset, so append only, never insert.
     ///
@@ -1429,10 +1542,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Firmware that predates the tilt limits flies the first 45 bytes and its
     /// compiled limits (its OC relays only those); a newer OC in front of an
     /// older FC gets the frame refused and logged, so update both boards.
-    func sendGuidanceConfig(enabled: Bool, navGain: Float, maxAccel: Float, accelToFin: Float,
+    func sendFlightStabilizationConfig(enabled: Bool, navGain: Float, maxAccel: Float, accelToFin: Float,
                             maxFinDeg: Float, minSpeed: Float, coastDelayMs: UInt16,
                             targetMode: UInt8, targetE: Float, targetN: Float, targetAlt: Float,
-                            kpPos: Float, kdVel: Float, guidanceLaw: UInt8,
+                            kpPos: Float, kdVel: Float, flightStabilizationLaw: UInt8,
                             tiltLimitBoostDeg: Float, tiltLimitCoastDeg: Float) {
         var payload = Data()
         var ng = navGain, ma = maxAccel, a2f = accelToFin, mf = maxFinDeg, ms = minSpeed
@@ -1452,15 +1565,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         var kp = kpPos, kd = kdVel
         payload.append(Data(bytes: &kp, count: 4))
         payload.append(Data(bytes: &kd, count: 4))
-        payload.append(guidanceLaw)
+        payload.append(flightStabilizationLaw)
         // --- appended tilt limits (offsets 45/49) ---
         var tlb = tiltLimitBoostDeg, tlc = tiltLimitCoastDeg
         payload.append(Data(bytes: &tlb, count: 4))
         payload.append(Data(bytes: &tlc, count: 4))
         #if DEBUG
-        assert(payload.count == 53, "GuidanceConfigFrame must be 53 bytes, built \(payload.count)")
+        assert(payload.count == 53, "FlightStabilizationConfigFrame must be 53 bytes, built \(payload.count)")
         #endif
-        sendRawCommand(65, payload: payload)   // GuidanceConfigFrame = 53 bytes
+        sendRawCommand(65, payload: payload)   // FlightStabilizationConfigFrame = 53 bytes
         // Nothing is written into rocketConfig here: the flight computer's
         // report says what it applied ("gen" in config_guid), and a send that
         // never arrived must not read as applied.  An optimistic write here
@@ -1532,7 +1645,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// follows.
     func sendGnssLogConfig(_ setting: UInt8) {
         sendRawCommand(79, payload: Data([setting]))
-        if var cfg = rocketConfig {
+        // Only over a readback that carries the setting: firmware without it
+        // ignores the command, and the screen must keep saying so.
+        if var cfg = rocketConfig, cfg.gnssLogSetting != nil {
             cfg.gnssLogSetting = setting
             rocketConfig = cfg
         }
@@ -1543,11 +1658,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Unknown goes out as known 0 with zeros. The FC refuses a component
     /// outside ±2000 mm, so such a value is never sent. The FC keeps it in its
     /// NVS and reports it as the readback's `antk`/`antx`/`anty`/`antz`.
-    /// Each send is published on `antennaOffsetSent`.
     func sendAntennaOffsetConfig(_ offset: AntennaOffset) {
         guard offset.isSendable else { return }
         sendRawCommand(81, payload: offset.payload)
-        antennaOffsetSent.send(offset)
         // Only over a readback that carries the setting: firmware without it
         // ignores the command, and the screen must keep saying so. It is what
         // was sent, not what the flight computer reported, so the screen says
@@ -1581,11 +1694,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     @discardableResult
     func sendPyroConfig(channels: [PyroChannelConfig]) -> Bool {
         precondition(channels.count == 4, "pyro config requires exactly 4 channels")
-        // #1775: every caller comes through here (the dashboard sheet, Settings,
-        // the whole-profile push), so this is the one place a config the rocket
-        // would refuse (PyroTriggerRule) is held back. Sent, the out computer
-        // would refuse it and keep what the rocket holds, and the mirror below
-        // would first paint the refused value onto the tiles.
+        // #1775: the one place a config the rocket would refuse
+        // (PyroTriggerRule) is held back. Sent, the out computer would refuse
+        // it and keep what the rocket holds, and the mirror below would first
+        // paint the refused value onto the tiles.
         guard !PyroTriggerRule.anyRefused(channels) else { return false }
         var payload = Data()
         for ch in channels {
@@ -1619,16 +1731,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         sendRawCommand(34, payload: payload)   // PyroConfigFrame = 76 bytes
         // #1078: mirror the write into the cache, like every other config
         // sender that owns a cached field (sendImuRateConfig,
-        // sendImuOrientationConfig). This was the one exception, and the
-        // whole-profile push calls it — so after "Send All Settings to Rocket",
-        // or the automatic push when the active profile is switched on a
-        // connected rocket, the dashboard pyro tiles and the pyro sheet kept
+        // sendImuOrientationConfig), so the dashboard pyro tiles do not keep
         // showing the PREVIOUS readback of a safety-relevant control.
-        //
-        // It propagates: PyroConfigSheet.loadCurrent() seeds from this same
-        // cache and saveAndSend() re-sends all four channels from it, so
-        // editing one channel after a push silently reverted the other three on
-        // the rocket AND in the saved profile.
         //
         // Guarded on a non-nil rocketConfig so a device that has never been
         // read is not handed fabricated truth.
@@ -1712,25 +1816,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         return Date() < until
     }
 
-    /// Whether a frame has arrived inside the #831 window.  Connected is not
-    /// the same as talking: a link that has gone quiet still holds its last
-    /// frame, marked live.
-    var heardTelemetryLately: Bool {
-        guard let seen = lastTelemetryAt else { return false }
-        return nowProvider().timeIntervalSince(seen) * 1000
-            <= Double(Self.telemetryStaleThresholdMs)
-    }
-
     /// Why no pyro command may go out on a direct link now, or nil. Never for a
     /// base station, whose own check is below. Computed when asked, like it.
     var pyroPathBlock: PyroPathBlock? {
         guard isConnected, !isBaseStation else { return nil }
-        if isDownloading { return .sendingFile }
-        guard let seen = lastTelemetryAt,
-              nowProvider().timeIntervalSince(seen) * 1000
-                  <= Double(Self.telemetryStaleThresholdMs)
-        else { return .noTelemetry }
-        return nil
+        if isBusyWithFile { return .sendingFile }
+        return isSilent ? .noTelemetry : nil
     }
 
     /// `pyroPathBlock` at the last 2 s tick. A silent link publishes nothing,
@@ -1819,10 +1910,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         guard isConnected, effectiveDataStatus == .live else { return .noData }
         // A connected link that has gone quiet is not a live reading, whatever
         // the last frame said.
-        guard let seen = lastTelemetryAt,
-              nowProvider().timeIntervalSince(seen) * 1000
-                  <= Double(Self.telemetryStaleThresholdMs)
-        else { return .noData }
+        guard !isSilent else { return .noData }
         return telemetry.pyroContinuity(channel: channel, viaRelay: isBaseStation)
     }
 
@@ -1906,11 +1994,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// screen with some gates still red.
     func sendMagCalForceApply()  { sendCommand(58) }
 
-    // Issue #132 — rocket-profile auto-sync.  The app holds source-of-truth
-    // for mag cal as part of the active rocket profile.  APPLY pushes the
-    // saved cal back into FC NVS on connect; READ queries what's currently
-    // in NVS so the syncer can diff against the profile.  Both bypass the
-    // sampling / sphere-fit flow — APPLY is gated FC-side to READY.
+    // Issue #132 — the board's saved calibration.  The app keeps it in the
+    // board's record.  APPLY pushes the saved cal back into FC NVS on connect;
+    // READ queries what's currently in NVS when the record has none.  Both
+    // bypass the sampling / sphere-fit flow — APPLY is gated FC-side to READY.
 
     /// Push a saved cal (hard-iron offsets + R/residual diagnostics) into
     /// the rocket's NVS.  Wire format mirrors `MagCalApplyData` in
@@ -1930,7 +2017,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Ask the FC to publish a status frame built from current NVS values.
     /// The reply lands on `magCalStatus` like any other cal status frame
     /// (subType=APPLIED if cal is present, IDLE otherwise).
-    // NOTE: the #132 profile-cal commands use 61/62/63, NOT the 56/57/58 that
+    // NOTE: the #132 saved-cal commands use 61/62/63, NOT the 56/57/58 that
     // would naturally follow the cal block — 56/57/58 are the #148 mag-cal
     // verify commands above (sendMagCalVerifyDone/Reset/ForceApply).  The OC
     // dispatch matches those first, so re-using them here made these reads
@@ -2056,7 +2143,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// connect, again when the rail comes up with answers missing, and by the
     /// calibration screens when they close. Rocket links only.
     func requestCalibrationStatus() {
-        guard !isBaseStation else { return }
+        guard !isBaseStation, readsCalibration else { return }
         magCalReadUntil = nowProvider().addingTimeInterval(Self.calReadWindow)
         sendMagCalRead()
         sendSensorCalRead()
@@ -2140,24 +2227,24 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
     }
 
-    /// #435: Drift-Cast guidance aim point, BLE cmd 28 — handled end-to-end
-    /// since #435. The OC queues the 20-byte GuidancePointData to the FC,
+    /// #435: Drift-Cast flight stabilization aim point, BLE cmd 28 — handled end-to-end
+    /// since #435. The OC queues the 20-byte FlightStabilizationPointData to the FC,
     /// which converts geodetic → pad-relative ENU and (when the state / law /
     /// GNSS-ref / 100 m-radius gates all pass) retargets station-keep.
     /// Sending proves NOTHING by itself: success is gated on the
-    /// "guid_target" readback echo (`guidanceTargetEcho`) — the FC bumps its
+    /// "guid_target" readback echo (`flightStabilizationTargetEcho`) — the FC bumps its
     /// seq on every processed upload, accept or reject. DriftCastSendButton
     /// owns the confirm/timeout state machine; keep any new caller behind
     /// the same echo gate.
-    func sendGuidancePoint(lat: Double, lon: Double, altitudeM: Float) {
-        sendRawCommand(28, payload: Self.guidancePointPayload(
+    func sendFlightStabilizationPoint(lat: Double, lon: Double, altitudeM: Float) {
+        sendRawCommand(28, payload: Self.flightStabilizationPointPayload(
             lat: lat, lon: lon, altitudeM: altitudeM))
     }
 
     /// Wire payload for cmd 28: {lat f64, lon f64, alt f32} little-endian,
-    /// 20 bytes — byte-for-byte the firmware's GuidancePointData. Shared by
+    /// 20 bytes — byte-for-byte the firmware's FlightStabilizationPointData. Shared by
     /// the direct and BS-relay paths.
-    static func guidancePointPayload(lat: Double, lon: Double, altitudeM: Float) -> Data {
+    static func flightStabilizationPointPayload(lat: Double, lon: Double, altitudeM: Float) -> Data {
         var payload = Data()
         var latVal = lat
         var lonVal = lon
@@ -2173,9 +2260,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// (#285) and the guid_target echo only rides the direct OC BLE link,
     /// so a relayed point can NEVER be confirmed — callers must show a
     /// permanent "sent, unconfirmed" state, never success.
-    func sendGuidancePointViaRelay(rid: UInt8, lat: Double, lon: Double, altitudeM: Float) {
+    func sendFlightStabilizationPointViaRelay(rid: UInt8, lat: Double, lon: Double, altitudeM: Float) {
         sendRelayCommand(targetRocketID: rid, innerCommand: 28,
-                         innerPayload: Self.guidancePointPayload(
+                         innerPayload: Self.flightStabilizationPointPayload(
                              lat: lat, lon: lon, altitudeM: altitudeM))
     }
 
@@ -2226,7 +2313,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Command 50: [target_rid:1][inner_cmd:1][inner_payload:0..33]
     /// The base station unpacks this and queues a LoRa uplink. The inner
     /// cap is bs_uplink_queue::kMaxPayload = 33 (#435 widened the stale 18
-    /// so the 20-byte cmd-28 guidance point fits; the OC's uplink RX buffer
+    /// so the 20-byte cmd-28 flight stabilization point fits; the OC's uplink RX buffer
     /// further caps delivered payloads at 26 — keep inner payloads ≤26).
     func sendRelayCommand(targetRocketID: UInt8, innerCommand: UInt8, innerPayload: Data = Data()) {
         var payload = Data([targetRocketID, innerCommand])
@@ -2302,7 +2389,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // third byte and serves its historical 5, which observedFileListPageSize
         // then picks up from the page itself.
         let data = Data([2, page, UInt8(clamping: fileListPerPage)])
-        peripheral.writeValue(data, for: characteristic, type: .withResponse)
+        writeCommand(data, to: characteristic, on: peripheral)
         currentPage = page
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self = self,
@@ -2319,7 +2406,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         if let filenameData = filename.data(using: .utf8) {
             data.append(filenameData)
         }
-        peripheral.writeValue(data, for: characteristic, type: .withResponse)
+        writeCommand(data, to: characteristic, on: peripheral)
         files.removeAll { $0.name == filename }
         downloadStates.removeValue(forKey: filename)
     }
@@ -2340,33 +2427,46 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // the rest of the connection. The firmware does not save us here —
         // cmd 4 is refused only INFLIGHT; the second request just queues
         // while the first keeps streaming. Refuse it, like Android's
-        // DownloadResult.Busy.
-        if isDownloading {
-            print("[DOWNLOAD] refused \(filename): \(downloadingFilename ?? "?") is still transferring")
+        // DownloadResult.Busy. So too while the board still sends a file the
+        // app gave up: its pieces would be taken for this one's.
+        if isBusyWithFile {
+            print("[DOWNLOAD] refused \(filename): \(downloadingFilename ?? "a file given up") is still transferring")
             completion(nil)
             return
         }
         guard let characteristic = commandCharacteristic,
-              let peripheral = peripheral else {
+              let peripheral = commandPeripheral else {
             completion(nil)
             return
         }
-        downloadingFilename = filename
-        downloadedData = Data()
-        downloadCompletionHandler = completion
-        isDownloading = true
-        downloadProgress = 0.0
-        downloadWarning = nil
-        if let fileInfo = files.first(where: { $0.name == filename }), fileInfo.size > 0 {
-            downloadExpectedSize = Int(fileInfo.size)
-        } else {
-            downloadExpectedSize = 0
-        }
+        beginDownload(filename, completion: completion)
         var data = Data([4])
         if let filenameData = filename.data(using: .utf8) {
             data.append(filenameData)
         }
-        peripheral.writeValue(data, for: characteristic, type: .withResponse)
+        writeCommand(data, to: characteristic, on: peripheral)
+    }
+
+    private func beginDownload(_ filename: String, completion: @escaping (URL?) -> Void) {
+        downloadingFilename = filename
+        downloadedData = Data()
+        downloadCompletionHandler = completion
+        isDownloading = true
+        setSendsFile(true)
+        downloadProgress = 0.0
+        downloadWarning = nil
+        downloadExpectedSize = Int(files.first(where: { $0.name == filename })?.size ?? 0)
+        limitDownload(to: Self.firstPieceLimit)
+    }
+
+    /// How long a board may take to start sending a file: it does what it was
+    /// told before that first.
+    static let firstPieceLimit: TimeInterval = 30
+
+    private func setSendsFile(_ sends: Bool) {
+        framesSincePiece = 0
+        if sendsFile != sends { sendsFile = sends }
+        refreshServoTestHold()
     }
 
 #if DEBUG
@@ -2375,16 +2475,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // point from a test — which is why nothing covered it. DEBUG-only, so it
     // cannot be called from a shipped build.
     func beginDownloadForTesting(filename: String, completion: @escaping (URL?) -> Void) {
-        downloadingFilename = filename
-        downloadedData = Data()
-        downloadCompletionHandler = completion
-        isDownloading = true
-        downloadProgress = 0.0
-        downloadExpectedSize = Int(files.first(where: { $0.name == filename })?.size ?? 0)
-        downloadWarning = nil
+        beginDownload(filename, completion: completion)
     }
 
     func handleFileChunkForTesting(_ data: Data) { handleFileChunk(data) }
+    /// A link whose command writes `peripheral` takes.
+    func writeForTesting(to peripheral: any CommandPeripheral, _ characteristic: CBCharacteristic) {
+        commandPeripheral = peripheral
+        commandCharacteristic = characteristic
+    }
+    /// The time limit the download has now running out, without waiting for it.
+    func downloadTimesOutForTesting() { downloadStallTimer?.fire() }
     /// The 3 s stall timer firing, without waiting for it.
     func completeDownloadFromStallForTesting() { completeDownload(fromStallTimer: true) }
 #endif
@@ -2392,14 +2493,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // MARK: - File chunk handling (private)
 
     private func handleFileChunk(_ data: Data) {
-        guard isDownloading else { return }
         guard data.count >= 7 else { return }
-        let offset = UInt32(data[0]) | (UInt32(data[1]) << 8) |
-                     (UInt32(data[2]) << 16) | (UInt32(data[3]) << 24)
-        let length = UInt16(data[4]) | (UInt16(data[5]) << 8)
         let flags = data[6]
         let isEOF = (flags & 0x01) != 0
         let isAbort = (flags & 0x02) != 0   // #526
+        setSendsFile(!isEOF)
+        guard isDownloading else { return }
+        let offset = UInt32(data[0]) | (UInt32(data[1]) << 8) |
+                     (UInt32(data[2]) << 16) | (UInt32(data[3]) << 24)
+        let length = UInt16(data[4]) | (UInt16(data[5]) << 8)
 
         // #526: the firmware could not finish this transfer (rocket INFLIGHT, a
         // flash read error, or a BLE send failure). The bytes we have are a
@@ -2476,15 +2578,21 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             }
             completeDownload(fromStallTimer: false)
         } else {
-            resetDownloadStallTimer()
+            limitDownload(to: 3.0)
         }
     }
 
-    private func resetDownloadStallTimer() {
+    /// End the download when no more of the file comes for so long.
+    private func limitDownload(to seconds: TimeInterval) {
         downloadStallTimer?.invalidate()
-        downloadStallTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
+        downloadStallTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
             guard let self = self, self.isDownloading else { return }
-            self.completeDownload(fromStallTimer: true)
+            if self.downloadedData.isEmpty {
+                print("[DOWNLOAD] nothing came in \(Int(seconds)) s")
+                self.failDownload()
+            } else {
+                self.completeDownload(fromStallTimer: true)
+            }
         }
     }
 
@@ -2623,7 +2731,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                     }
                 )
                 // #1658: the log's own records of its computer and its GNSS
-                // receiver win; the live identity adds the profile, the FC and when.
+                // receiver win; the live identity adds the rocket, the FC and when.
                 summary.source = FlightSource.merged(log: summary.source, live: source)
                 let summaryTempName: String
                 if filename.hasSuffix(".bin") {
@@ -2715,7 +2823,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// #1658: who a flight is being downloaded from, snapshotted when the
     /// download starts (on the main actor, where the identity lives; the
     /// conversion runs on a background queue). `rocketProfile` is the name of
-    /// the profile bound to this unit, which the caller looks up.
+    /// the board's rocket, which the caller looks up.
     func downloadSource(rocketProfile: String?) -> FlightSource {
         let known = !unitID.isEmpty
         func text(_ s: String) -> String? { s.isEmpty ? nil : s }
@@ -2937,6 +3045,21 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral,
+                   didWriteValueFor characteristic: CBCharacteristic,
+                   error: Error?) {
+        didWrite(to: characteristic, error: error)
+    }
+
+    /// Its own method: a test has no CBPeripheral to name.
+    func didWrite(to characteristic: CBCharacteristic, error: Error?) {
+        guard characteristic.uuid == commandCharUUID else { return }
+        if let error {
+            print("Command write failed: \(error.localizedDescription)")
+        }
+        commandWriteAnswered(failed: error != nil)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral,
                    didUpdateValueFor characteristic: CBCharacteristic,
                    error: Error?) {
         if characteristic.uuid == telemetryCharUUID {
@@ -2981,6 +3104,16 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
     // MARK: - Telemetry parsing
 
+    /// A readback frame says this of the board: to the screens, which also show
+    /// what was sent since, and to the settings sync, which goes by nothing
+    /// else.
+    private func noteReadback(_ change: (inout RocketConfig) -> Void) {
+        var shown = rocketConfig ?? RocketConfig()
+        change(&shown)
+        rocketConfig = shown
+        settingsLink.noteReport(change)
+    }
+
     func parseTelemetryData(_ data: Data?) {
         guard let data = data else { return }
 
@@ -3004,8 +3137,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.gainScheduleFromFlightComputer = dict["gssrc"] as? String == "fc"
             cfg.useAngleControl = dict["ac"] as? Bool ?? cfg.useAngleControl
             cfg.rollDelayMs = UInt16(dict["rdly"] as? Int ?? Int(cfg.rollDelayMs))
-            // "rmspd" is absent on firmware built before the speed gate; keep
-            // whatever the app already holds rather than reading it as 0 (off).
+            // "rmspd" is absent on firmware built before the speed gate: not
+            // reported, and not 0 (off).
             if let rmspd = dict["rmspd"] as? Double { cfg.rollMinSpeedMps = Float(rmspd) }
             // #253: roll-control gain readback. The device reports sentinels
             // (rcap/kpang <= 0, iwind < 0) for "firmware default" — keep the
@@ -3016,7 +3149,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             }
             if let kpa = parseFloat(dict["kpang"]), kpa > 0 { cfg.kpAngle = kpa }
             if let iw = parseFloat(dict["iwind"]), iw >= 0 { cfg.integralSepThreshold = iw }
-            cfg.guidanceEnabled = dict["ge"] as? Bool ?? cfg.guidanceEnabled
+            cfg.flightStabilizationEnabled = dict["ge"] as? Bool ?? cfg.flightStabilizationEnabled
             // #1472: no provenance on this key — see CameraTypeSource.  Absent
             // (the mini has no camera) leaves the source nil: nothing claimed.
             if let camt = dict["camt"] as? Int {
@@ -3060,7 +3193,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             } else if let existing = self.rocketConfig {
                 Self.copyLoraRegion(from: existing, into: &cfg)
             }
-            if let existing = self.rocketConfig {
+            let frame = cfg
+            noteReadback { existing in
+                var cfg = frame
                 cfg.pyro1Enabled = existing.pyro1Enabled
                 cfg.pyro1TriggerMode = existing.pyro1TriggerMode
                 cfg.pyro1TriggerValue = existing.pyro1TriggerValue
@@ -3097,6 +3232,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 cfg.pyro2UntilMaxDelayS = existing.pyro2UntilMaxDelayS
                 cfg.pyro3UntilMaxDelayS = existing.pyro3UntilMaxDelayS
                 cfg.pyro4UntilMaxDelayS = existing.pyro4UntilMaxDelayS
+                cfg.pyroLimitsSource = existing.pyroLimitsSource
                 cfg.pyroSource = existing.pyroSource                                  // #1231
                 cfg.pyroStoredOnFlightComputer = existing.pyroStoredOnFlightComputer
                 // #1472: once config_pyro has said where the camera type came
@@ -3114,11 +3250,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 // to "this rocket reports nothing" and put every group back
                 // on the can't-verify list.
                 cfg.servoExtras = existing.servoExtras
-                cfg.guidanceExtras = existing.guidanceExtras
-                cfg.guidanceTilt = existing.guidanceTilt
+                cfg.flightStabilizationExtras = existing.flightStabilizationExtras
+                cfg.flightStabilizationTilt = existing.flightStabilizationTilt
                 cfg.rollWaypoints = existing.rollWaypoints
+                cfg.imuOrientSetting = existing.imuOrientSetting
+                existing = cfg
             }
-            self.rocketConfig = cfg
+            settingsLink.noteMainReport()
             triggerAutoChannelSelectIfNeeded()
             return
         }
@@ -3137,46 +3275,47 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // Pyro config readback: "type":"config_pyro" (4 channels)
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            dict["type"] as? String == "config_pyro" {
-            var cfg = self.rocketConfig ?? RocketConfig()
-            cfg.pyro1Enabled = dict["p1e"] as? Bool ?? cfg.pyro1Enabled
-            cfg.pyro1TriggerMode = UInt8(dict["p1m"] as? Int ?? Int(cfg.pyro1TriggerMode))
-            cfg.pyro1TriggerValue = parseFloat(dict["p1v"]) ?? cfg.pyro1TriggerValue
-            cfg.pyro2Enabled = dict["p2e"] as? Bool ?? cfg.pyro2Enabled
-            cfg.pyro2TriggerMode = UInt8(dict["p2m"] as? Int ?? Int(cfg.pyro2TriggerMode))
-            cfg.pyro2TriggerValue = parseFloat(dict["p2v"]) ?? cfg.pyro2TriggerValue
-            cfg.pyro3Enabled = dict["p3e"] as? Bool ?? cfg.pyro3Enabled
-            cfg.pyro3TriggerMode = UInt8(dict["p3m"] as? Int ?? Int(cfg.pyro3TriggerMode))
-            cfg.pyro3TriggerValue = parseFloat(dict["p3v"]) ?? cfg.pyro3TriggerValue
-            cfg.pyro4Enabled = dict["p4e"] as? Bool ?? cfg.pyro4Enabled
-            cfg.pyro4TriggerMode = UInt8(dict["p4m"] as? Int ?? Int(cfg.pyro4TriggerMode))
-            cfg.pyro4TriggerValue = parseFloat(dict["p4v"]) ?? cfg.pyro4TriggerValue
-            // Staging / air start: a channel in an ascent mode (p<n>m 2 or 3)
-            // also carries its max tilt when it fires, "p<n>t" (whole
-            // degrees), and its delay to 0.01 s.  A recovery channel has no
-            // key, and neither does firmware from before the ascent modes:
-            // the value already held stays (never reset to 0 or to a
-            // default).  The other ascent limits ride config_pyro_lim, next;
-            // this frame leaves them as they are.
-            cfg.pyro1MaxTiltDeg = (dict["p1t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1MaxTiltDeg
-            cfg.pyro2MaxTiltDeg = (dict["p2t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2MaxTiltDeg
-            cfg.pyro3MaxTiltDeg = (dict["p3t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3MaxTiltDeg
-            cfg.pyro4MaxTiltDeg = (dict["p4t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4MaxTiltDeg
-            // #1231: where these came from.  No key = an OC that predates it,
-            // which is NOT the same as the OC's cache: only "oc" positively
-            // says the flight computer was not consulted.
-            cfg.pyroSource = PyroConfigSource(rawValue: dict["src"] as? String ?? "") ?? .unknown
-            cfg.pyroStoredOnFlightComputer =
-                cfg.pyroSource == .flightComputer ? (dict["fnv"] as? Bool) : nil
-            // #1472: the camera type rides this frame with its OWN source key
-            // (a v2 flight computer reports pyro but not camera).  Only a
-            // frame that says where it came from may set it; an out computer
-            // that predates the key leaves the `config` frame's value alone.
-            if let camt = dict["camt"] as? Int,
-               let camSource = CameraTypeSource(wire: dict["camsrc"] as? String) {
-                cfg.cameraType = UInt8(clamping: camt)
-                cfg.cameraSource = camSource
+            noteReadback { cfg in
+                cfg.pyro1Enabled = dict["p1e"] as? Bool ?? cfg.pyro1Enabled
+                cfg.pyro1TriggerMode = UInt8(dict["p1m"] as? Int ?? Int(cfg.pyro1TriggerMode))
+                cfg.pyro1TriggerValue = parseFloat(dict["p1v"]) ?? cfg.pyro1TriggerValue
+                cfg.pyro2Enabled = dict["p2e"] as? Bool ?? cfg.pyro2Enabled
+                cfg.pyro2TriggerMode = UInt8(dict["p2m"] as? Int ?? Int(cfg.pyro2TriggerMode))
+                cfg.pyro2TriggerValue = parseFloat(dict["p2v"]) ?? cfg.pyro2TriggerValue
+                cfg.pyro3Enabled = dict["p3e"] as? Bool ?? cfg.pyro3Enabled
+                cfg.pyro3TriggerMode = UInt8(dict["p3m"] as? Int ?? Int(cfg.pyro3TriggerMode))
+                cfg.pyro3TriggerValue = parseFloat(dict["p3v"]) ?? cfg.pyro3TriggerValue
+                cfg.pyro4Enabled = dict["p4e"] as? Bool ?? cfg.pyro4Enabled
+                cfg.pyro4TriggerMode = UInt8(dict["p4m"] as? Int ?? Int(cfg.pyro4TriggerMode))
+                cfg.pyro4TriggerValue = parseFloat(dict["p4v"]) ?? cfg.pyro4TriggerValue
+                // Staging / air start: a channel in an ascent mode (p<n>m 2 or 3)
+                // also carries its max tilt when it fires, "p<n>t" (whole
+                // degrees), and its delay to 0.01 s.  A recovery channel has no
+                // key, and neither does firmware from before the ascent modes:
+                // the value already held stays (never reset to 0 or to a
+                // default).  The other ascent limits ride config_pyro_lim, next;
+                // this frame leaves them as they are.
+                cfg.pyro1MaxTiltDeg = (dict["p1t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1MaxTiltDeg
+                cfg.pyro2MaxTiltDeg = (dict["p2t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2MaxTiltDeg
+                cfg.pyro3MaxTiltDeg = (dict["p3t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3MaxTiltDeg
+                cfg.pyro4MaxTiltDeg = (dict["p4t"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4MaxTiltDeg
+                // #1231: where these came from.  No key = an OC that predates it,
+                // which is NOT the same as the OC's cache: only "oc" positively
+                // says the flight computer was not consulted.
+                cfg.pyroSource = PyroConfigSource(rawValue: dict["src"] as? String ?? "") ?? .unknown
+                cfg.pyroStoredOnFlightComputer =
+                    cfg.pyroSource == .flightComputer ? (dict["fnv"] as? Bool) : nil
+                // #1472: the camera type rides this frame with its OWN source key
+                // (a v2 flight computer reports pyro but not camera).  Only a
+                // frame that says where it came from may set it; an out computer
+                // that predates the key leaves the `config` frame's value alone.
+                if let camt = dict["camt"] as? Int,
+                   let camSource = CameraTypeSource(wire: dict["camsrc"] as? String) {
+                    cfg.cameraType = UInt8(clamping: camt)
+                    cfg.cameraSource = camSource
+                }
             }
-            self.rocketConfig = cfg
+            settingsLink.notePyroReport()
             return
         }
 
@@ -3197,28 +3336,30 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // returned.
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            dict["type"] as? String == "config_pyro_lim" {
-            var cfg = self.rocketConfig ?? RocketConfig()
-            cfg.pyro1MaxTiltEverDeg = (dict["p1te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1MaxTiltEverDeg
-            cfg.pyro2MaxTiltEverDeg = (dict["p2te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2MaxTiltEverDeg
-            cfg.pyro3MaxTiltEverDeg = (dict["p3te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3MaxTiltEverDeg
-            cfg.pyro4MaxTiltEverDeg = (dict["p4te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4MaxTiltEverDeg
-            cfg.pyro1AscentMinHeightM = parseFloat(dict["p1h"]) ?? cfg.pyro1AscentMinHeightM
-            cfg.pyro2AscentMinHeightM = parseFloat(dict["p2h"]) ?? cfg.pyro2AscentMinHeightM
-            cfg.pyro3AscentMinHeightM = parseFloat(dict["p3h"]) ?? cfg.pyro3AscentMinHeightM
-            cfg.pyro4AscentMinHeightM = parseFloat(dict["p4h"]) ?? cfg.pyro4AscentMinHeightM
-            cfg.pyro1AscentMinClimbMps = parseFloat(dict["p1c"]) ?? cfg.pyro1AscentMinClimbMps
-            cfg.pyro2AscentMinClimbMps = parseFloat(dict["p2c"]) ?? cfg.pyro2AscentMinClimbMps
-            cfg.pyro3AscentMinClimbMps = parseFloat(dict["p3c"]) ?? cfg.pyro3AscentMinClimbMps
-            cfg.pyro4AscentMinClimbMps = parseFloat(dict["p4c"]) ?? cfg.pyro4AscentMinClimbMps
-            cfg.pyro1UntilTiltDeg = (dict["p1ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1UntilTiltDeg
-            cfg.pyro2UntilTiltDeg = (dict["p2ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2UntilTiltDeg
-            cfg.pyro3UntilTiltDeg = (dict["p3ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3UntilTiltDeg
-            cfg.pyro4UntilTiltDeg = (dict["p4ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4UntilTiltDeg
-            cfg.pyro1UntilMaxDelayS = parseFloat(dict["p1um"]) ?? cfg.pyro1UntilMaxDelayS
-            cfg.pyro2UntilMaxDelayS = parseFloat(dict["p2um"]) ?? cfg.pyro2UntilMaxDelayS
-            cfg.pyro3UntilMaxDelayS = parseFloat(dict["p3um"]) ?? cfg.pyro3UntilMaxDelayS
-            cfg.pyro4UntilMaxDelayS = parseFloat(dict["p4um"]) ?? cfg.pyro4UntilMaxDelayS
-            self.rocketConfig = cfg
+            noteReadback { cfg in
+                cfg.pyro1MaxTiltEverDeg = (dict["p1te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1MaxTiltEverDeg
+                cfg.pyro2MaxTiltEverDeg = (dict["p2te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2MaxTiltEverDeg
+                cfg.pyro3MaxTiltEverDeg = (dict["p3te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3MaxTiltEverDeg
+                cfg.pyro4MaxTiltEverDeg = (dict["p4te"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4MaxTiltEverDeg
+                cfg.pyro1AscentMinHeightM = parseFloat(dict["p1h"]) ?? cfg.pyro1AscentMinHeightM
+                cfg.pyro2AscentMinHeightM = parseFloat(dict["p2h"]) ?? cfg.pyro2AscentMinHeightM
+                cfg.pyro3AscentMinHeightM = parseFloat(dict["p3h"]) ?? cfg.pyro3AscentMinHeightM
+                cfg.pyro4AscentMinHeightM = parseFloat(dict["p4h"]) ?? cfg.pyro4AscentMinHeightM
+                cfg.pyro1AscentMinClimbMps = parseFloat(dict["p1c"]) ?? cfg.pyro1AscentMinClimbMps
+                cfg.pyro2AscentMinClimbMps = parseFloat(dict["p2c"]) ?? cfg.pyro2AscentMinClimbMps
+                cfg.pyro3AscentMinClimbMps = parseFloat(dict["p3c"]) ?? cfg.pyro3AscentMinClimbMps
+                cfg.pyro4AscentMinClimbMps = parseFloat(dict["p4c"]) ?? cfg.pyro4AscentMinClimbMps
+                cfg.pyro1UntilTiltDeg = (dict["p1ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro1UntilTiltDeg
+                cfg.pyro2UntilTiltDeg = (dict["p2ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro2UntilTiltDeg
+                cfg.pyro3UntilTiltDeg = (dict["p3ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro3UntilTiltDeg
+                cfg.pyro4UntilTiltDeg = (dict["p4ut"] as? Int).map { UInt8(clamping: $0) } ?? cfg.pyro4UntilTiltDeg
+                cfg.pyro1UntilMaxDelayS = parseFloat(dict["p1um"]) ?? cfg.pyro1UntilMaxDelayS
+                cfg.pyro2UntilMaxDelayS = parseFloat(dict["p2um"]) ?? cfg.pyro2UntilMaxDelayS
+                cfg.pyro3UntilMaxDelayS = parseFloat(dict["p3um"]) ?? cfg.pyro3UntilMaxDelayS
+                cfg.pyro4UntilMaxDelayS = parseFloat(dict["p4um"]) ?? cfg.pyro4UntilMaxDelayS
+                cfg.pyroLimitsSource = PyroConfigSource(rawValue: dict["src"] as? String ?? "") ?? .unknown
+            }
+            settingsLink.notePyroLimitsReport()
             return
         }
 
@@ -3233,28 +3374,26 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // deliberately not read.
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            dict["type"] as? String == "config_servo" {
-            var cfg = self.rocketConfig ?? RocketConfig()
             let az = (dict["faz"] as? [Any])?.compactMap { parseFloat($0) } ?? []
             if let b2 = dict["sb2"] as? Int, let b3 = dict["sb3"] as? Int,
                let b4 = dict["sb4"] as? Int,
                let fmn = parseFloat(dict["fmn"]), let fmx = parseFloat(dict["fmx"]),
                az.count == 4,
                let frv = dict["frv"] as? Int, let frrv = dict["frrv"] as? Int {
-                cfg.servoExtras = RocketServoExtras(
+                let extras = RocketServoExtras(
                     bias2: Int16(clamping: b2), bias3: Int16(clamping: b3),
                     bias4: Int16(clamping: b4),
                     finMinDeg: fmn, finMaxDeg: fmx,
                     finAzimuths: az,
                     finReverseMask: UInt8(clamping: frv),
                     finRollReverseMask: UInt8(clamping: frrv))
-                self.rocketConfig = cfg
+                noteReadback { $0.servoExtras = extras }
             }
             return
         }
 
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            dict["type"] as? String == "config_guid" {
-            var cfg = self.rocketConfig ?? RocketConfig()
             if let ng = parseFloat(dict["gng"]), let ma = parseFloat(dict["gma"]),
                let af = parseFloat(dict["gaf"]), let mf = parseFloat(dict["gmf"]),
                let ms = parseFloat(dict["gms"]), let cd = dict["gcd"] as? Int,
@@ -3263,35 +3402,32 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                let ta = parseFloat(dict["gta"]),
                let kp = parseFloat(dict["gkp"]), let kd = parseFloat(dict["gkd"]),
                let law = dict["glw"] as? Int {
-                cfg.guidanceExtras = RocketGuidanceExtras(
+                let extras = RocketFlightStabilizationExtras(
                     navGain: ng, maxAccel: ma, accelToFin: af, maxFinDeg: mf,
                     minSpeed: ms, coastDelayMs: UInt16(clamping: cd),
                     targetMode: UInt8(clamping: tm),
                     targetE: te, targetN: tn, targetAltM: ta,
-                    kpPos: kp, kdVel: kd, guidanceLaw: UInt8(clamping: law),
+                    kpPos: kp, kdVel: kd, flightStabilizationLaw: UInt8(clamping: law),
                     enabled: dict["gen"] as? Bool)
-                self.rocketConfig = cfg
+                noteReadback { $0.flightStabilizationExtras = extras }
             }
             return
         }
 
-        // The guidance tilt limits, in a frame of their own (config_guid is
+        // The flight stabilization tilt limits, in a frame of their own (config_guid is
         // already near the notify limit).  Sent only by firmware that has
         // them; both keys are required, and a malformed frame leaves the
         // group nil (= "not reported"), as above.
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            dict["type"] as? String == "config_tilt" {
-            var cfg = self.rocketConfig ?? RocketConfig()
             if let b = parseFloat(dict["gtlb"]), let c = parseFloat(dict["gtlc"]) {
-                cfg.guidanceTilt = RocketGuidanceTilt(boostDeg: b, coastDeg: c)
-                self.rocketConfig = cfg
+                noteReadback { $0.flightStabilizationTilt = RocketFlightStabilizationTilt(boostDeg: b, coastDeg: c) }
             }
             return
         }
 
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            dict["type"] as? String == "config_roll" {
-            var cfg = self.rocketConfig ?? RocketConfig()
             // "n": 0 with an empty list is a real answer — this rocket is
             // flying rate-only — so an empty array must still set the value
             // rather than leaving it nil ("we don't know").
@@ -3303,8 +3439,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                     else { continue }
                     wps.append(ReportedRollWaypoint(timeSeconds: t, angleDeg: a))
                 }
-                cfg.rollWaypoints = wps
-                self.rocketConfig = cfg
+                noteReadback { $0.rollWaypoints = wps }
             }
             return
         }
@@ -3370,8 +3505,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // axis the FC has mapped to the rocket nose and how it decided
         // (default / manual / pad-gravity auto-detect). Re-sent whenever the
         // FC re-orients on the pad, so the display tracks the live mapping.
-        // "set" is the user's setting (0xFF auto / manual code), cached into
-        // rocketConfig like the other readback values.
+        // "set" is the user's setting (0xFF auto / manual code), a readback
+        // value like the others. On its own it is no readback the screens could
+        // show.
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            dict["type"] as? String == "imu_orient" {
             if let name = dict["name"] as? String { imuOrientationName = name }
@@ -3386,25 +3522,28 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             } else {
                 imuOrientationQuat = nil
             }
-            if let set = dict["set"] as? Int, var cfg = rocketConfig {
-                cfg.imuOrientSetting = UInt8(clamping: set)
-                rocketConfig = cfg
+            if let set = (dict["set"] as? Int).map({ UInt8(clamping: $0) }) {
+                if rocketConfig != nil {
+                    noteReadback { $0.imuOrientSetting = set }
+                } else {
+                    settingsLink.noteReport { $0.imuOrientSetting = set }
+                }
             }
             print("[CFG] IMU orientation: \(imuOrientationName) (\(imuOrientationMode.label))")
             return
         }
 
-        // Guidance-target echo: "type":"guid_target" (#435) — FC-authoritative
+        // Flight-stabilization-target echo: "type":"guid_target" (#435) — FC-authoritative
         // aim-point state (OutStatusQueryData v5 tail), relayed by the OC on
         // connect, on every processed cmd 28, and on any cmd-65 apply that
         // changes it. Live state, not part of rocketConfig: the Drift-Cast
         // send button gates its success on this echo, and the "Unit target"
-        // row tracks it (e.g. a connect-time profile push visibly wiping a
+        // row tracks it (e.g. a connect-time flight stabilization send visibly wiping a
         // previously sent Drift-Cast point back to "none / overhead").
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let echo = GuidanceTargetEcho(json: dict) {
-            guidanceTargetEcho = echo
-            print("[CFG] Guidance target: seq=\(echo.seq) st=\(echo.status) rc=\(echo.lastRc) " +
+           let echo = FlightStabilizationTargetEcho(json: dict) {
+            flightStabilizationTargetEcho = echo
+            print("[CFG] Flight Stabilization target: seq=\(echo.seq) st=\(echo.status) rc=\(echo.lastRc) " +
                   String(format: "lat=%.6f lon=%.6f alt=%dm", echo.lat, echo.lon, echo.altM))
             return
         }
@@ -3424,7 +3563,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             if !self.hasReceivedTelemetry {
                 self.hasReceivedTelemetry = true
             }
-            self.lastTelemetryAt = Date()
+            self.lastTelemetryAt = self.nowProvider()
+            if self.sendsFile {
+                self.framesSincePiece += 1
+                if self.framesSincePiece == 2 { self.setSendsFile(false) }
+            }
+            self.refreshServoTestHold()
             // #1085: stamp a Tier 1 trim so the advisory can hold past it.
             // A tail-only trim ("tr":2) leaves it alone.
             if newTelemetry.tier1_trimmed {
@@ -3545,6 +3689,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             }
 
             self.updateSimBannerLatch(newTelemetry)
+            // Before the frame is published: what the settings sync waits for
+            // goes by every frame, and the publish asks it to run.
+            self.settingsLink.noteTelemetry(newTelemetry, downloading: self.isBusyWithFile, at: self.nowProvider())
             self.telemetry = newTelemetry
             // #159: the rocket has finished flushing and powered on — drop the
             // Power On button's busy state.  Guarded so we don't republish on

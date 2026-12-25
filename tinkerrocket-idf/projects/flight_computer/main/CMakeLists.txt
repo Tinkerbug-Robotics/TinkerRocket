@@ -1,11 +1,11 @@
-# Pick the real TR_GuidancePN submodule when it's checked out, otherwise
+# Pick the real TR_FlightStabilization submodule when it's checked out, otherwise
 # the local no-op stub. Project CMakeLists.txt does the matching
 # EXCLUDE_COMPONENTS dance so only one of the two is actually in the
-# build. Both expose `TR_GuidancePN.h`, so main.cpp compiles unchanged.
-if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../../components/TR_GuidancePN/TR_GuidancePN.cpp")
-    set(_guidance_req "TR_GuidancePN")
+# build. Both expose `TR_FlightStabilization.h`, so main.cpp compiles unchanged.
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../../components/TR_FlightStabilization/TR_FlightStabilization.cpp")
+    set(_flight_stabilization_req "TR_FlightStabilization")
 else()
-    set(_guidance_req "TR_GuidancePN_Stub")
+    set(_flight_stabilization_req "TR_FlightStabilization_Stub")
 endif()
 
 set(_ldfrags "")
@@ -45,7 +45,7 @@ idf_component_register(
         TR_KinematicChecks
         TR_MagCalibrator
         TR_ServoControl_ledc_mult
-        ${_guidance_req}
+        ${_flight_stabilization_req}
         TR_ControlMixer
         TR_GNSSReceiverUBlox_Serial
         TR_IMU_Int_V2

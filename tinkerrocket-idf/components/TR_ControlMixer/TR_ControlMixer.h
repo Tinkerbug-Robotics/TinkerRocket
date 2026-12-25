@@ -22,8 +22,8 @@ public:
 
     /// Full 3-axis cascaded control update.
     ///
-    /// pitch_angle_cmd_deg  : desired pitch tilt from guidance (deg)
-    /// yaw_angle_cmd_deg    : desired yaw tilt from guidance (deg)
+    /// pitch_angle_cmd_deg  : desired pitch tilt from flight stabilization (deg)
+    /// yaw_angle_cmd_deg    : desired yaw tilt from flight stabilization (deg)
     /// pitch_angle_actual_deg: current pitch angle from EKF (deg)
     /// yaw_angle_actual_deg  : current yaw angle from EKF (deg)
     /// pitch_rate_dps       : measured pitch rate, body-frame (deg/s)
@@ -65,7 +65,7 @@ public:
 
     /// Allocate a (roll,pitch,yaw) fin command to the 4 servos using the configured
     /// fin layout, each clamped to ±max_fin_deg.  Stateless allocation (no PID state) —
-    /// the FC roll / ground-test / coast-guidance paths all call this so every mix
+    /// the FC roll / ground-test / coast-flight-stabilization paths all call this so every mix
     /// site shares one layout.
     void mixToFins(float roll_cmd_deg, float pitch_fin_cmd, float yaw_fin_cmd,
                    float max_fin_deg, float out_deflections[4]) const;

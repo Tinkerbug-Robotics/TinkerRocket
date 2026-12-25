@@ -50,7 +50,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.FrequencyScanSample
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LoraApplyRefusal
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.StartRefusal
@@ -72,23 +74,37 @@ import java.util.Locale
 // ── Servo Test ──────────────────────────────────────────────────────────
 
 /**
- * Manual servo test (cmd 24/25).  Sliders span the active profile's fin
- * calibration so the test can command the full mechanical travel —
- * per-profile, not a fixed ±20.  On leave, cmd 25 returns servos to
+ * Manual servo test (cmd 24/25).  Sliders span the fin calibration of the
+ * board's rocket so the test can command the full mechanical travel —
+ * per-rocket, not a fixed ±20.  Until those settings are known to be the
+ * board's the fin limits are not either: the sliders stay disabled and nothing
+ * is sent.  The same while the board reads no commands
+ * ([DeviceSession.servoTestHold]).  On leave, cmd 25 returns servos to
  * midpoints (the iOS onDisappear discipline).
  */
 @Composable
-fun ServoTestScreen(session: DeviceSession, profiles: RocketProfileStore?, onBack: () -> Unit) {
-    val profile = profiles?.activeProfile
-    val lo = min(profile?.finMinDeg ?: -20f, profile?.finMaxDeg ?: 20f).toDouble()
-    val hi = max(profile?.finMinDeg ?: -20f, profile?.finMaxDeg ?: 20f).toDouble()
+fun ServoTestScreen(
+    session: DeviceSession,
+    syncer: ActiveRocketSyncer,
+    store: RocketProfileStore,
+    onBack: () -> Unit,
+    /** My Devices, for the name of the board that is synced instead of this one. */
+    knownDevices: KnownDeviceStore? = null,
+) {
+    val profiles by store.profiles.collectAsState()
+    val rocketId = rememberMatchedRocketId(syncer, session)
+    val settings = profiles.firstOrNull { it.id == rocketId }
+    val hold by session.servoTestHold.collectAsState()
+    val ready = settings != null && hold == null
+    val lo = min(settings?.finMinDeg ?: -20f, settings?.finMaxDeg ?: 20f).toDouble()
+    val hi = max(settings?.finMinDeg ?: -20f, settings?.finMaxDeg ?: 20f).toDouble()
     val range = if (lo < hi) lo..hi else -20.0..20.0
 
     var angles by remember { mutableStateOf(listOf(0.0, 0.0, 0.0, 0.0)) }
 
     fun send() = session.sendServoTest(angles)
 
-    LaunchedEffect(Unit) { send() } // initial zeros
+    LaunchedEffect(ready) { if (ready) send() } // the zeros first; after a wait, what the sliders show
     // Keyed on session, not Unit, so the hook re-arms if the session identity
     // changes underneath the screen (OfflineMapsScreen keys the same way).
     // No state gate: SERVO_TEST_STOP has no state or session precondition in
@@ -113,6 +129,16 @@ fun ServoTestScreen(session: DeviceSession, profiles: RocketProfileStore?, onBac
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Dashboard") }
             Text("Servo Test", style = MaterialTheme.typography.titleLarge)
+        }
+        val reason = hold
+        if (settings == null) {
+            SyncStateLine(rememberSyncState(syncer, session, knownDevices))
+        } else if (reason != null) {
+            Text(
+                reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+            )
         }
         Card {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -139,6 +165,7 @@ fun ServoTestScreen(session: DeviceSession, profiles: RocketProfileStore?, onBac
                             }
                         },
                         valueRange = range.start.toFloat()..range.endInclusive.toFloat(),
+                        enabled = ready,
                     )
                 }
             }
@@ -148,18 +175,23 @@ fun ServoTestScreen(session: DeviceSession, profiles: RocketProfileStore?, onBac
                 angles = listOf(0.0, 0.0, 0.0, 0.0)
                 send()
             },
+            enabled = ready,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Center All") }
         // Below the sliders: they don't jump when it goes with their next step.
         val refusal by session.startRefusal.collectAsState()
         StartRefusedCaption(refusal?.takeIf { it.test == StartRefusal.Test.SERVO_TEST })
-        Text(
-            "Range ±%.0f°–%.0f° from the active profile's fin calibration. " // ktlint-disable
-                .format(abs(range.start), abs(range.endInclusive)) +
-                "Servos return to midpoints when you leave.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (settings != null) {
+            Text(
+                String.format(
+                    Locale.ROOT,
+                    "Range ±%.0f°–%.0f° from the rocket's fin calibration. Servos return to midpoints when you leave.",
+                    abs(range.start), abs(range.endInclusive),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -312,7 +344,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (launching) "Launching…" else "🔥 Launch Simulation") }
         if (!connected) {
-            Text("Not connected to rocket", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            Text("Not connected to a board", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         } else if (!inputsValid) {
             Text("All fields must be positive numbers", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }

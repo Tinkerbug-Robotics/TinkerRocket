@@ -4,6 +4,7 @@ import com.tinkerbug.tinkerrocket.protocol.AccelCalStatus
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
 import com.tinkerbug.tinkerrocket.protocol.BaseStationStorageStats
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.ConfigIdentityMsg
 import com.tinkerbug.tinkerrocket.protocol.FileInfo
@@ -14,8 +15,8 @@ import com.tinkerbug.tinkerrocket.protocol.FilePageNavigator
 import com.tinkerbug.tinkerrocket.protocol.FileOpsDispatch
 import com.tinkerbug.tinkerrocket.protocol.FileOpsMessage
 import com.tinkerbug.tinkerrocket.protocol.FrequencyScanSample
-import com.tinkerbug.tinkerrocket.protocol.GuidanceSendFlow
-import com.tinkerbug.tinkerrocket.protocol.GuidanceTargetEcho
+import com.tinkerbug.tinkerrocket.protocol.FlightStabilizationSendFlow
+import com.tinkerbug.tinkerrocket.protocol.FlightStabilizationTargetEcho
 import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
 import com.tinkerbug.tinkerrocket.protocol.ImuOrientMsg
 import com.tinkerbug.tinkerrocket.protocol.MagCalStatus
@@ -28,13 +29,16 @@ import com.tinkerbug.tinkerrocket.protocol.RocketConfig
 import com.tinkerbug.tinkerrocket.protocol.RocketStorageStats
 import com.tinkerbug.tinkerrocket.protocol.SdrAlignStatus
 import com.tinkerbug.tinkerrocket.protocol.SensorCalStatus
+import com.tinkerbug.tinkerrocket.protocol.TELEMETRY_STALE_THRESHOLD_MS
 import com.tinkerbug.tinkerrocket.protocol.TelemetryCharMessage
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.TelemetryDispatch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -49,6 +53,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -65,7 +70,7 @@ import java.time.ZoneOffset
  * Concurrency contract (android-port plan §3, single-writer):
  *  - ALL state mutation happens on [scope]'s dispatcher.  Public mutator
  *    methods launch into [scope]; suspend methods ([downloadFile],
- *    [sendGuidancePointConfirming]) must be called from a coroutine on the
+ *    [sendFlightStabilizationPointConfirming]) must be called from a coroutine on the
  *    SAME dispatcher.
  *  - All timing is `delay()`-driven and the clock is injected, so
  *    kotlinx-coroutines-test virtual time drives everything.
@@ -136,7 +141,7 @@ public class DeviceSession(
     private val onUserFocus: ((Int) -> Unit)? = null,
     /**
      * #1041 identity hand-off (iOS: `deviceType` is a `didSet` on the fleet's
-     * OWN BLEDevice, so voice/profile routing re-runs on the readback).
+     * OWN BLEDevice, so voice/settings routing re-runs on the readback).
      * Invoked with the parsed config_identity and this session as the
      * [DeviceIdentityPusher]; wire to [FleetManager.onIdentityReadback], which
      * updates the FleetDevice record AND folds into the registry. When set,
@@ -162,6 +167,12 @@ public class DeviceSession(
      * source; null sends nothing.
      */
     private val ionosphere: IonosphereSource? = null,
+    /**
+     * What the last connection with each board left open of its settings:
+     * [settingsLink] starts from it. The app has one for all its sessions; a
+     * session without it starts from nothing.
+     */
+    private val leftOpenSettings: LeftOpenSettings = LeftOpenSettings(),
 ) : DeviceIdentityPusher {
 
     // ── Connection / link state ──────────────────────────────────────────
@@ -183,6 +194,13 @@ public class DeviceSession(
             if (value !== field) voiceStreamRocketId = null
             field = value
         }
+
+    /**
+     * Called at every telemetry frame of the connected device itself, once
+     * [telemetry] has it. [ActiveRocketSyncer] counts the board's time by them:
+     * [telemetry] cannot tell it of a frame equal to the last.
+     */
+    internal var onOwnTelemetry: (() -> Unit)? = null
 
     /**
      * The relayed rocket whose frames the announcer was last handed (iOS
@@ -272,6 +290,25 @@ public class DeviceSession(
     private val _identity = MutableStateFlow(DeviceIdentity(deviceType = initialDeviceType))
     public val identity: StateFlow<DeviceIdentity> = _identity.asStateFlow()
 
+    private val _asked = MutableStateFlow<Set<BoardQuestion>>(emptySet())
+
+    /**
+     * The questions that are not asked again until this board disconnects: a
+     * new connection has a new session (docs/plans/rockets-and-devices.md,
+     * each is asked once per connection).
+     */
+    public val asked: StateFlow<Set<BoardQuestion>> = _asked.asStateFlow()
+
+    /** [question] was asked, and is not to come back on this connection. */
+    public fun noteAsked(question: BoardQuestion) {
+        _asked.update { it + question }
+    }
+
+    /** What [question] asked for is done since: should it come up anew, it is asked again. */
+    public fun forgetAsked(question: BoardQuestion) {
+        _asked.update { it - question }
+    }
+
     public val isBaseStation: Boolean
         get() = _identity.value.deviceType == BleDeviceType.BASE_STATION
 
@@ -283,6 +320,30 @@ public class DeviceSession(
 
     private val _rocketConfig = MutableStateFlow<RocketConfig?>(null)
     public val rocketConfig: StateFlow<RocketConfig?> = _rocketConfig.asStateFlow()
+
+    private val _settingsLink = MutableStateFlow(SettingsLink())
+
+    /** What this connection has shown about the board's settings, for [ActiveRocketSyncer]. */
+    public val settingsLink: StateFlow<SettingsLink> = _settingsLink.asStateFlow()
+
+    /**
+     * The flight computer's family: what this link has heard, else its record
+     * in My Devices.  Null when neither says, and on a base station: its own
+     * firmware carries a board suffix too ("-v5" on a Tinker-Base V2), which
+     * names a base-station board, not a flight computer.
+     */
+    public val boardFamily: BoardFamily?
+        get() {
+            if (isBaseStation) return null
+            val id = _identity.value
+            return BoardFamily.of(id.fcBoardRev, id.ocBoardRev, id.fcFirmwareVersion, id.firmwareVersion)
+                ?: knownDevices?.device(id.unitId)?.boardFamily
+        }
+
+    /** On the fleet dispatcher, as every other write to it. */
+    internal fun updateSettingsLink(change: (SettingsLink) -> SettingsLink) {
+        _settingsLink.value = change(_settingsLink.value)
+    }
 
     private val _imuOrientationName = MutableStateFlow("")
     public val imuOrientationName: StateFlow<String> = _imuOrientationName.asStateFlow()
@@ -358,6 +419,49 @@ public class DeviceSession(
 
     private val _downloadState = MutableStateFlow(DownloadProgress())
     public val downloadState: StateFlow<DownloadProgress> = _downloadState.asStateFlow()
+
+    private val _sendsFile = MutableStateFlow(false)
+
+    /**
+     * The board was asked for a file and has not been seen to be done with it.
+     * No command stops it, so it goes on sending one that the app has given up
+     * ([downloadState] is about the app's side).  A rocket's out computer does
+     * nothing else meanwhile, for minutes: it acknowledges commands, keeps 16
+     * and drops any more.  Over with the last piece, or when telemetry comes
+     * again: two frames in a row, since one gets out between two files.
+     */
+    public val sendsFile: StateFlow<Boolean> = _sendsFile.asStateFlow()
+
+    /** A file is on its way: to the app, or one whose download failed. */
+    public val isBusyWithFile: Boolean get() = _downloadState.value.active || _sendsFile.value
+
+    /** Telemetry frames since the last piece of a file. */
+    private var framesSincePiece = 0
+
+    private fun setSendsFile(sends: Boolean) {
+        framesSincePiece = 0
+        _sendsFile.value = sends
+        refreshServoTestHold()
+    }
+
+    private val _servoTestHold = MutableStateFlow<String?>(SILENT_TEXT)
+
+    /**
+     * Why the servo test's angles wait, for the user; null: they are sent.  A
+     * slider sends them many times a second, and a board that reads nothing
+     * has room for 16 commands: the stop after them would be dropped, or a
+     * setting.
+     */
+    public val servoTestHold: StateFlow<String?> = _servoTestHold.asStateFlow()
+
+    private fun refreshServoTestHold() {
+        val ageMs = _telemetryAgeMs.value
+        _servoTestHold.value = when {
+            _sendsFile.value -> SENDS_FILE_TEXT
+            ageMs == null || ageMs > TELEMETRY_STALE_THRESHOLD_MS -> SILENT_TEXT
+            else -> null
+        }
+    }
 
     // ── Cal / storage / OTA frames (file_ops characteristic) ─────────────
 
@@ -480,6 +584,9 @@ public class DeviceSession(
     /** The session clock in seconds, the one [gnssSignals] is fed by. */
     public fun clockSeconds(): Double = clock() / 1000.0
 
+    /** The session clock, epoch millis. */
+    internal fun nowMs(): Long = clock()
+
     /** Every 0xD2 frame, in order: the six-face screen matches its command's answer in them ([BoardAlign.Flow.take]). */
     private val _sdrAlignFrames = MutableSharedFlow<SdrAlignStatus>(extraBufferCapacity = 16)
     public val sdrAlignFrames: SharedFlow<SdrAlignStatus> = _sdrAlignFrames.asSharedFlow()
@@ -541,13 +648,13 @@ public class DeviceSession(
      *  timeout can't clear a newer scan's spinner. */
     private var scanGeneration = 0
 
-    // ── Guidance echo (#435) ─────────────────────────────────────────────
+    // ── Flight stabilization echo (#435) ─────────────────────────────────────────────
 
-    private val _guidanceEcho = MutableStateFlow<GuidanceTargetEcho?>(null)
-    public val guidanceEcho: StateFlow<GuidanceTargetEcho?> = _guidanceEcho.asStateFlow()
+    private val _flightStabilizationEcho = MutableStateFlow<FlightStabilizationTargetEcho?>(null)
+    public val flightStabilizationEcho: StateFlow<FlightStabilizationTargetEcho?> = _flightStabilizationEcho.asStateFlow()
 
-    /** Per-frame echo stream feeding [sendGuidancePointConfirming]. */
-    private val _echoFrames = MutableSharedFlow<GuidanceTargetEcho>(extraBufferCapacity = 64)
+    /** Per-frame echo stream feeding [sendFlightStabilizationPointConfirming]. */
+    private val _echoFrames = MutableSharedFlow<FlightStabilizationTargetEcho>(extraBufferCapacity = 64)
 
     // ── Sim banner latch ─────────────────────────────────────────────────
 
@@ -772,6 +879,13 @@ public class DeviceSession(
      * #1629 code is wiped), focus pin.
      */
     private fun onDisconnect() {
+        // The board may still take what it was sent. Only from a link that was
+        // up, so the second call has nothing to say, and only for a board that
+        // said which one it is.
+        val unitId = _identity.value.unitId
+        if (_isConnected.value && unitId.isNotEmpty()) {
+            _settingsLink.value.leftOpen?.let { leftOpenSettings.keep(unitId, it) }
+        }
         _isConnected.value = false
         phoneRegionSent = null
         rssiJob?.cancel()
@@ -787,6 +901,7 @@ public class DeviceSession(
         _startRefusal.value = null
         clearPoweringOnNow()
         _rocketConfig.value = null
+        _settingsLink.value = SettingsLink()
         // iOS equivalent is implicit: BLEDevice is recreated per connection,
         // taking its contTestPendingUntil map with it.
         _contTestPendingUntil.value = emptyMap()
@@ -817,7 +932,7 @@ public class DeviceSession(
         _imuOrientationQuat.value = null
         // #435: per-connection live state — a stale echo could "confirm" a
         // send made over a new connection to a rebooted FC.
-        _guidanceEcho.value = null
+        _flightStabilizationEcho.value = null
         // Power state unknown again until the next session's first frame (#377).
         _hasReceivedTelemetry.value = false
         // Stop mid-utterance speech + clear one-shot flags (iOS onDisconnect
@@ -833,6 +948,7 @@ public class DeviceSession(
             _downloadState.value = DownloadProgress()
             d.result.complete(DownloadResult.Disconnected)
         }
+        setSendsFile(false)
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -866,33 +982,28 @@ public class DeviceSession(
         when (val msg = TelemetryDispatch.parse(bytes)) {
             is TelemetryCharMessage.Config -> {
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
+                updateSettingsLink { it.withMainReport(msg.msg.applyTo(it.report)) }
                 // iOS calls triggerAutoChannelSelectIfNeeded() here — a
                 // deliberate no-op since #136; not ported.
             }
-            is TelemetryCharMessage.ConfigPyro ->
+            is TelemetryCharMessage.ConfigPyro -> {
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
-            is TelemetryCharMessage.ConfigPyroLim ->
+                updateSettingsLink { it.withPyroReport(msg.msg.applyTo(it.report)) }
+            }
+            is TelemetryCharMessage.ConfigPyroLim -> {
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
+                updateSettingsLink { it.withPyroLimitsReport(msg.msg.applyTo(it.report)) }
+            }
             is TelemetryCharMessage.ConfigRegion ->
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
             // #915: a malformed frame leaves the group as it was — "not
             // reported" — rather than applying half of it as verified.
-            is TelemetryCharMessage.ConfigServo -> msg.extras?.let { e ->
-                _rocketConfig.value = (_rocketConfig.value ?: RocketConfig())
-                    .copy(servoExtras = e)
-            }
-            is TelemetryCharMessage.ConfigGuid -> msg.extras?.let { e ->
-                _rocketConfig.value = (_rocketConfig.value ?: RocketConfig())
-                    .copy(guidanceExtras = e)
-            }
-            is TelemetryCharMessage.ConfigTilt -> msg.tilt?.let { t ->
-                _rocketConfig.value = (_rocketConfig.value ?: RocketConfig())
-                    .copy(guidanceTilt = t)
-            }
-            is TelemetryCharMessage.ConfigRoll -> msg.waypoints?.let { w ->
-                _rocketConfig.value = (_rocketConfig.value ?: RocketConfig())
-                    .copy(rollWaypoints = w)
-            }
+            is TelemetryCharMessage.ConfigServo -> msg.extras?.let { e -> onReport { it.copy(servoExtras = e) } }
+            is TelemetryCharMessage.ConfigGuid ->
+                msg.extras?.let { e -> onReport { it.copy(flightStabilizationExtras = e) } }
+            is TelemetryCharMessage.ConfigTilt ->
+                msg.tilt?.let { t -> onReport { it.copy(flightStabilizationTilt = t) } }
+            is TelemetryCharMessage.ConfigRoll -> msg.waypoints?.let { w -> onReport { it.copy(rollWaypoints = w) } }
             is TelemetryCharMessage.ConfigIdentity -> onConfigIdentity(msg.msg)
             is TelemetryCharMessage.FcIdentity -> {
                 // #773 step 2: the board revisions ride the same message. Each
@@ -917,12 +1028,18 @@ public class DeviceSession(
             }
             is TelemetryCharMessage.ImuOrient -> onImuOrient(msg.msg)
             is TelemetryCharMessage.GuidTarget -> {
-                _guidanceEcho.value = msg.echo
+                _flightStabilizationEcho.value = msg.echo
                 _echoFrames.tryEmit(msg.echo)
             }
             is TelemetryCharMessage.Telemetry -> onTelemetry(msg.data)
             is TelemetryCharMessage.Unknown -> Unit   // iOS logs and discards
         }
+    }
+
+    /** A frame of the config report (#915): [edit] in the readback and in [settingsLink]'s copy of it. */
+    private fun onReport(edit: (RocketConfig) -> RocketConfig) {
+        _rocketConfig.value = edit(_rocketConfig.value ?: RocketConfig())
+        updateSettingsLink { it.copy(report = edit(it.report ?: RocketConfig())) }
     }
 
     /** #968: synthesizes the latched past-apogee phase bit. */
@@ -935,6 +1052,7 @@ public class DeviceSession(
         val data = pastApogeeLatch.apply(raw)
         // #377: the flags are now confirmed — flips exactly once per session.
         if (!_hasReceivedTelemetry.value) _hasReceivedTelemetry.value = true
+        if (_sendsFile.value && ++framesSincePiece == 2) setSendsFile(false)
         lastTelemetryAtMs = clock()
         if (data.tier1Trimmed) lastTier1TrimmedAtMs = lastTelemetryAtMs   // #1085
         refreshTelemetryAge()   // #1060: zero now, and ageing from here
@@ -1071,6 +1189,7 @@ public class DeviceSession(
         // keeps one that holds it anyway from speaking.
         if (isBaseStation) telemetryAnnouncer?.processTelemetry(data)
         recomputeEffective()
+        onOwnTelemetry?.invoke()
     }
 
     private fun onConfigIdentity(msg: ConfigIdentityMsg) {
@@ -1086,6 +1205,10 @@ public class DeviceSession(
             deviceType = msg.deviceType?.let { BleDeviceType.fromRaw(it) } ?: cur.deviceType,
             firmwareVersion = msg.firmwareVersion ?: cur.firmwareVersion,
         )
+        // Before anyone is told which board this is: from then on it is synced.
+        if (cur.unitId.isEmpty() && next.unitId.isNotEmpty()) {
+            leftOpenSettings.take(next.unitId)?.let { left -> updateSettingsLink { it.withLeftOpen(left) } }
+        }
         _identity.value = next
         recomputeEffective()
         // #1629: a rocket's calibration is read once its role is known — a
@@ -1150,11 +1273,9 @@ public class DeviceSession(
         _imuOrientationQuat.value = msg.quat
         // iOS caches "set" into rocketConfig ONLY when a config already
         // exists (`if let set..., var cfg = rocketConfig`).
-        val setting = msg.setting
-        val cfg = _rocketConfig.value
-        if (setting != null && cfg != null) {
-            _rocketConfig.value = cfg.copy(imuOrientSetting = setting)
-        }
+        val setting = msg.setting ?: return
+        _rocketConfig.value?.let { _rocketConfig.value = it.copy(imuOrientSetting = setting) }
+        updateSettingsLink { it.copy(report = (it.report ?: RocketConfig()).copy(imuOrientSetting = setting)) }
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -1308,26 +1429,32 @@ public class DeviceSession(
      *    (iOS completeDownload, same rule);
      *  - `flags & 0x01` = EOF, `flags & 0x02` = ABORT.  EOF|ABORT (#526)
      *    fails the download outright — the bytes are a truncated fragment;
-     *  - every non-EOF chunk re-arms a 3 s stall timer.  On stall: shortfall
+     *  - every non-EOF chunk re-arms a 3 s stall timer; the first may take
+     *    30 s, since the board does what it was told before.  On stall: nothing
+     *    at all → [DownloadResult.Incomplete], never an empty file; shortfall
      *    against a known expected size → [DownloadResult.Incomplete];
      *    otherwise the transfer completes with what arrived (legacy
      *    firmware sends no EOF at all — the stall IS its completion path;
      *    an unknown expected size also completes, matching iOS);
      *  - a duplicate EOF after completion is ignored (no active download);
-     *  - NO timer runs before the first chunk (iOS parity): a device that
-     *    never sends anything leaves the download pending until disconnect.
+     *  - [DownloadResult.Busy] while the board still sends a file given up
+     *    ([sendsFile]): it would get to this one only then, and its pieces
+     *    would be taken for this one's.
      *
      * Expected size comes from the current [files] list entry (>0), else 0.
      */
     public suspend fun downloadFile(filename: String): DownloadResult {
         if (!_isConnected.value) return DownloadResult.NotConnected
-        if (activeDownload != null) return DownloadResult.Busy
+        if (activeDownload != null || _sendsFile.value) return DownloadResult.Busy
         val expected = _files.value.firstOrNull { it.name == filename }
             ?.size?.takeIf { it > 0 }?.toInt() ?: 0
         val d = ActiveDownload(filename, expected, CompletableDeferred())
         activeDownload = d
         _downloadState.value = DownloadProgress(filename = filename, progress = 0.0, active = true)
+        setSendsFile(true)
+        limitDownload(FIRST_PIECE_MS)
         if (!writeCommand(Commands.fileDownload(filename))) {
+            cancelStallTimer()
             activeDownload = null
             _downloadState.value = DownloadProgress()
             return DownloadResult.NotConnected
@@ -1335,9 +1462,18 @@ public class DeviceSession(
         return d.result.await()
     }
 
+    /** The flag of a running download alone, for the shared settings cases: their boards have no files. */
+    internal fun setDownloading(active: Boolean) {
+        _downloadState.value = DownloadProgress(active = active)
+    }
+
     private fun onFileChunk(data: ByteArray) {
-        val d = activeDownload ?: return          // incl. duplicate-EOF tolerance
         if (data.size < CHUNK_HEADER_SIZE) return // malformed: ignored, timer untouched
+        val flags = data[6].toInt() and 0xFF
+        val isEof = (flags and 0x01) != 0
+        val isAbort = (flags and 0x02) != 0
+        setSendsFile(!isEof)
+        val d = activeDownload ?: return          // incl. duplicate-EOF tolerance
         // #854/#832: bytes 0-3 are the offset, and they used to be ignored
         // entirely. On a data chunk the offset IS the position that data
         // belongs at, so contiguity is free; on the EOF chunk it carries the
@@ -1347,9 +1483,6 @@ public class DeviceSession(
             ((data[2].toLong() and 0xFF) shl 16) or
             ((data[3].toLong() and 0xFF) shl 24)
         val length = (data[4].toInt() and 0xFF) or ((data[5].toInt() and 0xFF) shl 8)
-        val flags = data[6].toInt() and 0xFF
-        val isEof = (flags and 0x01) != 0
-        val isAbort = (flags and 0x02) != 0
 
         // #526: EOF|ABORT — the device could not finish; fail, save nothing.
         if (isEof && isAbort) {
@@ -1398,14 +1531,15 @@ public class DeviceSession(
             _downloadState.value = _downloadState.value.copy(progress = 1.0)
             completeDownload(d, fromStallTimer = false)
         } else {
-            resetStallTimer()
+            limitDownload(DOWNLOAD_STALL_MS)
         }
     }
 
-    private fun resetStallTimer() {
+    /** End the download when no more of the file comes for [ms]. */
+    private fun limitDownload(ms: Long) {
         downloadStallJob?.cancel()
         downloadStallJob = sessionScope.launch {
-            delay(DOWNLOAD_STALL_MS)
+            delay(ms)
             val d = activeDownload ?: return@launch
             completeDownload(d, fromStallTimer = true)
         }
@@ -1429,7 +1563,9 @@ public class DeviceSession(
         // flight listed 6,901,811 B and sent 6,901,781 — and failing here threw
         // the whole flight away over 30 bytes. Keep it; Success carries the
         // listed size so the caller can say so.
-        if (d.expectedSize > 0 && d.buffer.size() < d.expectedSize && fromStallTimer) {
+        // Nothing at all is no file, listed or not.
+        val short = d.buffer.size() == 0 || d.expectedSize > 0 && d.buffer.size() < d.expectedSize
+        if (short && fromStallTimer) {
             finishDownload(d, DownloadResult.Incomplete, finalProgress = null)
             return
         }
@@ -1688,6 +1824,17 @@ public class DeviceSession(
     }
 
     /**
+     * Write one config [group] of [settings], packed in [frame].  When this
+     * returns, [settingsLink] has the write and the transport has it in its
+     * queue: undispatched, so its number is its place there.
+     */
+    internal fun sendSettings(group: ActiveRocketSyncer.ConfigGroup, settings: RocketProfile, frame: ByteArray) {
+        sessionScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            writeCommand(frame) { it.withWrite(group, settings) }
+        }
+    }
+
+    /**
      * cmd 8 with the desired rail state.  Explicit rather than a blind
      * toggle: a desync would otherwise cut the FC's rail when the operator
      * asked to power it up.  The UI still gates on [hasReceivedTelemetry]
@@ -1698,7 +1845,7 @@ public class DeviceSession(
 
     /**
      * cmd 68 — "LoRa off": mute (or un-mute) every LoRa transmit the rocket
-     * makes.  Device state, not a profile field, so it is pushed straight
+     * makes.  Device state, not a rocket's setting, so it is pushed straight
      * here rather than through [ActiveRocketSyncer].
      *
      * Mirrors iOS `sendLoRaTxDisabled`: the local echo keeps the switch and
@@ -2057,7 +2204,7 @@ public class DeviceSession(
      * the board's own reason for one that waited too long.
      */
     private suspend fun writePyroCommand(frame: ByteArray, cmd: Int, channel: Int, askedMs: Long) {
-        val written = runCatching {
+        val written = counted(frame) {
             transport.writeIf(TrCharacteristic.COMMAND, frame, withResponse = true) {
                 clock() - askedMs in 0..PYRO_WRITE_MAX_WAIT_MS && pyroPathBlock() == null
             }
@@ -2085,7 +2232,7 @@ public class DeviceSession(
     public fun pyroPathBlock(nowMs: Long = clock()): PyroPathBlock? = pyroPathBlockOf(
         connected = _isConnected.value,
         relay = isBaseStation,
-        downloading = _downloadState.value.active,
+        busyWithFile = isBusyWithFile,
         telemetryAgeMs = lastTelemetryAtMs?.let { nowMs - it },
     )
 
@@ -2203,6 +2350,7 @@ public class DeviceSession(
     private fun refreshTelemetryAge() {
         val now = clock()
         _telemetryAgeMs.value = lastTelemetryAtMs?.let { now - it }
+        refreshServoTestHold()
         // #1085: rides the same tick — the advisory has to expire on its own
         // when trimmed frames stop arriving, not merely when one arrives.
         _trimAdvisoryVisible.value = TrimAdvisory.isShowing(lastTier1TrimmedAtMs, now)
@@ -2379,8 +2527,11 @@ public class DeviceSession(
         }
     }
 
-    /** The servo test's [angles] (cmd 24). */
+    /** The servo test's [angles] (cmd 24), if they need not wait ([servoTestHold]). */
     public fun sendServoTest(angles: List<Double>) {
+        refreshTelemetryAge()
+        // Not sent, nothing new was asked for: what the last one came to stands.
+        if (_servoTestHold.value != null) return
         sendCommandFrame(Commands.servoTestAngles(angles))
         clearStartRefusal()
     }
@@ -2439,37 +2590,37 @@ public class DeviceSession(
     /**
      * #435 fire-and-forget Drift-Cast aim point (cmd 28).  Sending proves
      * NOTHING — success is gated on the guid_target echo; use
-     * [sendGuidancePointConfirming] for the confirmed flow.
+     * [sendFlightStabilizationPointConfirming] for the confirmed flow.
      */
-    public fun sendGuidancePoint(lat: Double, lon: Double, altitudeM: Float) {
-        sessionScope.launch { writeCommand(Commands.guidancePoint(lat, lon, altitudeM)) }
+    public fun sendFlightStabilizationPoint(lat: Double, lon: Double, altitudeM: Float) {
+        sessionScope.launch { writeCommand(Commands.flightStabilizationPoint(lat, lon, altitudeM)) }
     }
 
     /**
      * Cmd-28 round-trip with the #435 confirmation state machine
-     * ([GuidanceSendFlow] owns the attribution rules; iOS DriftCastSendButton
+     * ([FlightStabilizationSendFlow] owns the attribution rules; iOS DriftCastSendButton
      * owns this loop).  Captures the echo-seq baseline, sends, then feeds
      * every echo frame to the flow until it settles or [timeoutMs] elapses
      * (6 s on iOS) — a provisional reject settles as Failed only at timeout.
      */
-    public suspend fun sendGuidancePointConfirming(
+    public suspend fun sendFlightStabilizationPointConfirming(
         lat: Double,
         lon: Double,
         altitudeM: Float,
-        timeoutMs: Long = GUIDANCE_CONFIRM_TIMEOUT_MS,
-    ): GuidanceSendFlow.Verdict {
-        val flow = GuidanceSendFlow(
-            baselineSeq = _guidanceEcho.value?.seq ?: -1,
+        timeoutMs: Long = FLIGHT_STABILIZATION_CONFIRM_TIMEOUT_MS,
+    ): FlightStabilizationSendFlow.Verdict {
+        val flow = FlightStabilizationSendFlow(
+            baselineSeq = _flightStabilizationEcho.value?.seq ?: -1,
             sentLat = lat,
             sentLon = lon,
         )
         try {
             withTimeout(timeoutMs) {
                 _echoFrames
-                    .onSubscription { writeCommand(Commands.guidancePoint(lat, lon, altitudeM)) }
+                    .onSubscription { writeCommand(Commands.flightStabilizationPoint(lat, lon, altitudeM)) }
                     .first { echo ->
                         flow.onEcho(echo)
-                        flow.verdict != GuidanceSendFlow.Verdict.Waiting
+                        flow.verdict != FlightStabilizationSendFlow.Verdict.Waiting
                     }
             }
         } catch (_: TimeoutCancellationException) {
@@ -2611,11 +2762,44 @@ public class DeviceSession(
     // Internals
     // ─────────────────────────────────────────────────────────────────────
 
-    /** iOS "Cannot send command: not connected" → silently drop. */
-    private suspend fun writeCommand(frame: ByteArray): Boolean =
-        runCatching {
-            transport.write(TrCharacteristic.COMMAND, frame, withResponse = true)
-        }.isSuccess
+    /**
+     * Write a command; true once the device has acknowledged it.  Not
+     * connected, it is silently dropped (iOS "Cannot send command: not
+     * connected").  [noted]: see [counted].
+     */
+    private suspend fun writeCommand(
+        frame: ByteArray,
+        noted: (SettingsLink) -> SettingsLink = { it.withWrite(frame[0].toInt() and 0xFF) },
+    ): Boolean = counted(frame, noted) {
+        transport.write(TrCharacteristic.COMMAND, frame, withResponse = true)
+        true
+    }.isSuccess
+
+    /**
+     * [write] gives the command in [frame] to the transport: true once the
+     * device has acknowledged it, false when it was dropped instead.
+     *
+     * One that the out computer hands on is numbered in [settingsLink] as the
+     * transport gets it, and answered there by that number: the transport makes
+     * the writes one after the other.  [noted] notes it, or gives it no number.
+     */
+    private suspend fun counted(
+        frame: ByteArray,
+        noted: (SettingsLink) -> SettingsLink = { it.withWrite(frame[0].toInt() and 0xFF) },
+        write: suspend () -> Boolean,
+    ): Result<Boolean> {
+        val before = _settingsLink.value.writes
+        if (_isConnected.value && (frame[0].toInt() and 0xFF) !in BleCommandId.KEPT_BY_OUT_COMPUTER) {
+            updateSettingsLink(noted)
+        }
+        val number = _settingsLink.value.writes
+        val written = runCatching { write() }
+        // One cut off by the link dropping says nothing about the board.
+        if (number > before && currentCoroutineContext().isActive && _isConnected.value) {
+            updateSettingsLink { it.withAnswer(number, failed = written.getOrNull() != true, nowMs()) }
+        }
+        return written
+    }
 
     /** Fresh phone time (unique sim filenames — iOS sendTimeSync before cmd 5). */
     public fun sendTimeSync() {
@@ -2637,6 +2821,12 @@ public class DeviceSession(
     }
 
     public companion object {
+        /** What waits for the end of a file ([sendsFile]) says so. */
+        public const val SENDS_FILE_TEXT: String = "The board is still sending a file. Wait until it is done."
+
+        /** The servo test on a link that is up, but silent. */
+        public const val SILENT_TEXT: String = "Waiting for telemetry from the board..."
+
         /** BLE 5 max — the OC/BS grant what they can (iOS negotiates ~185). */
         public const val REQUESTED_MTU: Int = 517
 
@@ -2650,7 +2840,7 @@ public class DeviceSession(
         /**
          * #1629: how long an IDLE mag-cal frame counts as the answer to a read.
          * The out computer serves queued commands about once a second, behind
-         * whatever the connect-time profile sync queued first.
+         * whatever the settings sync queued first.
          */
         public const val CAL_READ_WINDOW_MS: Long = 30_000
 
@@ -2668,6 +2858,9 @@ public class DeviceSession(
 
         /** iOS 3.0 s download stall timer. */
         public const val DOWNLOAD_STALL_MS: Long = 3_000
+
+        /** How long a board may take to start sending a file (iOS `firstPieceLimit`). */
+        public const val FIRST_PIECE_MS: Long = 30_000
 
         /** iOS 2.0 s RSSI poll (also drives the #390 staleness overlay). */
         public const val RSSI_POLL_MS: Long = 2_000
@@ -2688,11 +2881,20 @@ public class DeviceSession(
         public const val SCAN_RESULT_TIMEOUT_MS: Long = 75_000
 
         /** iOS 6 s Drift-Cast confirmation window. */
-        public const val GUIDANCE_CONFIRM_TIMEOUT_MS: Long = 6_000
+        public const val FLIGHT_STABILIZATION_CONFIRM_TIMEOUT_MS: Long = 6_000
 
         /** `[offset u32][len u16][flags u8]`. */
         public const val CHUNK_HEADER_SIZE: Int = 7
     }
+}
+
+/** What the app asks about a connected board ([DeviceSession.asked]). */
+public enum class BoardQuestion {
+    /** To set it up: its name, its IDs and its rocket. */
+    SET_UP,
+
+    /** Which rocket it is in, when it is in none. */
+    WHICH_ROCKET,
 }
 
 /** Identity readback mirror (iOS: the @Published identity fields). */
@@ -2893,13 +3095,13 @@ public sealed interface DownloadResult {
     /** #526 EOF|ABORT — the device could not finish; nothing is kept. */
     public data object Aborted : DownloadResult
 
-    /** 3 s stall with fewer bytes than the file list promised, or a gap. */
+    /** Fewer bytes than the file list promised, none at all, or a gap. */
     public data object Incomplete : DownloadResult
 
     /** The link dropped mid-transfer. */
     public data object Disconnected : DownloadResult
 
-    /** A download is already in flight on this session. */
+    /** A download is already in flight on this session, or the board still sends the file of one that failed. */
     public data object Busy : DownloadResult
 
     /** Not connected / the cmd-4 write failed. */

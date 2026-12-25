@@ -101,6 +101,11 @@ note === done ===
 #    then says "Continuity gone — charge fired". "COULD NOT CONFIRM — no fresh
 #    continuity reading" means that the test after the fire never went out. The
 #    log still stops, a few seconds later than before.
+#    Leave the plug out and fire again: the pulse comes, and the app says "COULD
+#    NOT CONFIRM — the channel may have been open before the fire", never
+#    "charge fired". Plug it back in, fire and pull it again on the same
+#    screen: the same answer, because the app goes by the last continuity test.
+#    For "charge fired", close the test screen and open it again first.
 # D. Base station, the rocket busy: run step 1 again, and within 3 s of its
 #    `send 4` send the fire from a second terminal through the base station
 #    (<rid> = the rocket's id, two hex digits):

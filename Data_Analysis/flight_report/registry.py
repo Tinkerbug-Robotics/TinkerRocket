@@ -67,7 +67,7 @@ def _build_module_list() -> list[tuple[str, AnalyzeFn, str]]:
         replay,
         explore,
         gnss_signal,
-        guidance,
+        flight_stabilization,
         roll,
         apogee,
         sample_rates,
@@ -117,8 +117,8 @@ def _build_module_list() -> list[tuple[str, AnalyzeFn, str]]:
         ("roll_pid",          roll_pid.analyze,          LEVEL_FLIGHT),
         # The other half of the control story on a guided flight: when it
         # steered, what it asked the fins for, and why it stopped. Skips itself
-        # unless the flight flew with guidance enabled or logged guidance frames.
-        ("guidance",          guidance.analyze,          LEVEL_FLIGHT),
+        # unless the flight flew with flight stabilization enabled or logged flight stabilization frames.
+        ("flight_stabilization",          flight_stabilization.analyze,          LEVEL_FLIGHT),
         ("apogee",            apogee.analyze,            LEVEL_FLIGHT),
         # Straight after the detectors: this is where their votes land, and the
         # step out of coast is the master flag latching.

@@ -187,6 +187,132 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
         XCTAssertTrue(device(of: onBS.live(in: fleet)) === bs)
     }
 
+    // MARK: - The board an open sheet makes the active one
+
+    /// A phone with nothing on it, and what is on it goes at the end of the
+    /// test.
+    private func phone() -> (fleet: BLEFleet, store: RocketProfileStore) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dashboard-sheet-\(UUID().uuidString)", isDirectory: true)
+        let suite = "dashboard-sheet-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        return (BLEFleet(knownDevices: KnownDeviceStore(defaults: defaults)),
+                RocketProfileStore(directory: directory, defaults: defaults))
+    }
+
+    /// A flight computer that has said which board it is.
+    private func board(_ unitID: String, link: UUID = UUID(), on fleet: BLEFleet) -> LinkedDevice {
+        let d = LinkedDevice(link)
+        d.commandTap = { _, _ in }
+        fleet.linkDidConnect(d, link: link, name: "TR-R-Test")
+        d.unitID = unitID
+        return d
+    }
+
+    /// A sheet of a board keeps that board's link, also while the board is
+    /// gone (a firmware update restarts it).  Drift Cast has none.
+    func testTheLinkOfASheetOnABoardIsThatBoards() {
+        let (fleet, store) = phone()
+        let device = LinkedDevice(UUID())
+        connect(device, to: fleet)
+        for (name, open) in deviceSheets {
+            XCTAssertEqual(open(device).link(in: fleet, store: store), device.peripheralID, name)
+        }
+        drop(device, from: fleet)
+        for (name, open) in deviceSheets {
+            XCTAssertEqual(open(device).link(in: fleet, store: store), device.peripheralID, name)
+        }
+        XCTAssertNil(DashboardSheet.driftCast.link(in: fleet, store: store))
+    }
+
+    /// The checklist's is the link that speaks for its rocket now: none, a
+    /// base station that hears the board, the board itself, another of its
+    /// boards, and the board again on a new connection.
+    func testTheLinkOfAChecklistFollowsItsRocket() throws {
+        let (fleet, store) = phone()
+        let atlas = store.addRocket(name: "Atlas").id
+        store.moveBoard("BOARD1", to: atlas)
+        fleet.knownDevices.deviceDidReportIdentity(unitID: "BOARD1", name: "Board A", deviceType: .rocket,
+                                                   networkID: 7, rocketID: 1, pusher: nil)
+        let sheet = DashboardSheet.preflight(atlas)
+        func link() -> UUID? { sheet.link(in: fleet, store: store) }
+        XCTAssertNil(link())
+
+        // Another rocket's board is not it.
+        store.moveBoard("BOARD2", to: store.addRocket(name: "Borealis").id)
+        let other = board("BOARD2", on: fleet)
+        XCTAssertNil(link())
+
+        let station = LinkedDevice(UUID(), name: "TR-B-Test")
+        connect(station, to: fleet)
+        station.unitID = "BASE1"
+        station.networkID = 7
+        station.receive(#"{"rid":1,"run":"Board A","st":"READY","fs":64,"h":1}"#)
+        XCTAssertEqual(link(), station.peripheralID)
+
+        let id = UUID()
+        let first = board("BOARD1", link: id, on: fleet)
+        XCTAssertEqual(link(), id)
+        fleet.linkDidDrop(id, name: "Test") {}
+        XCTAssertFalse(first.isConnected)
+        XCTAssertEqual(link(), station.peripheralID)
+        _ = board("BOARD1", link: id, on: fleet)
+        XCTAssertEqual(link(), id)
+
+        // The rocket's second board takes over when the first is gone.
+        store.moveBoard("BOARD3", to: atlas)
+        let second = board("BOARD3", on: fleet)
+        XCTAssertEqual(link(), id)
+        fleet.linkDidDrop(id, name: "Test") {}
+        XCTAssertEqual(link(), second.peripheralID)
+        // Taken out of the rocket, it speaks for it no more.
+        store.unassignBoard("BOARD3")
+        XCTAssertEqual(link(), station.peripheralID)
+        XCTAssertTrue(other.isConnected)
+    }
+
+    /// Opened, a checklist makes its rocket's board the active one, as opening
+    /// a board's settings does: its settings are then the ones synced, or
+    /// "Board settings confirmed" would wait for ever.  So it is when that
+    /// board connects with the checklist open already.
+    func testAnOpenChecklistHasItsBoardsSettingsSynced() {
+        let (fleet, store) = phone()
+        let atlas = store.addRocket(name: "Atlas").id, borealis = store.addRocket(name: "Borealis").id
+        store.moveBoard("BOARD1", to: atlas)
+        store.moveBoard("BOARD2", to: borealis)
+        /// What the dashboard does as the sheet's link changes.
+        func open(_ sheet: DashboardSheet?) { fleet.openedLink = sheet?.link(in: fleet, store: store) }
+        let first = board("BOARD1", on: fleet), second = board("BOARD2", on: fleet)
+        XCTAssertTrue(fleet.directRocket === first)
+
+        open(.preflight(borealis))
+        XCTAssertTrue(fleet.directRocket === second)
+        XCTAssertTrue(fleet.link(flying: borealis, in: store) === second)
+        open(nil)
+        XCTAssertTrue(fleet.directRocket === second, "closing it changes nothing")
+
+        open(.preflight(atlas))
+        XCTAssertTrue(fleet.directRocket === first)
+        // Of two boards of the rocket the synced one stays it.
+        store.moveBoard("BOARD2", to: atlas)
+        open(.preflight(atlas))
+        XCTAssertTrue(fleet.directRocket === first)
+        XCTAssertTrue(fleet.link(flying: atlas, in: store) === first)
+
+        // No board of the rocket connected: nothing changes until one is.
+        store.moveBoard("BOARD3", to: borealis)
+        open(.preflight(borealis))
+        XCTAssertTrue(fleet.directRocket === first)
+        let third = board("BOARD3", on: fleet)
+        XCTAssertTrue(fleet.directRocket === first)
+        open(.preflight(borealis))
+        XCTAssertTrue(fleet.directRocket === third)
+    }
+
     /// Drift Cast carries no device (it reads the active one itself).
     func testDriftCastStaysDriftCast() {
         let fleet = BLEFleet()

@@ -236,8 +236,8 @@ public class PreflightStore(
     /**
      * Write what one look at the live rocket added to a rocket's run
      * ([PreflightChecklist.observe]).  A step seen good is held from now; one
-     * the rocket reports bad keeps the time it had been good; one that does
-     * not apply is kept with its reason; liftoff is stamped once.  A step is
+     * found not met keeps the time it had been good; one that does not
+     * apply is kept with its reason; liftoff is stamped once.  A step is
      * left in one of the three at most.  An empty observation writes nothing,
      * so calling this on every telemetry frame costs a file write only when
      * something changed.

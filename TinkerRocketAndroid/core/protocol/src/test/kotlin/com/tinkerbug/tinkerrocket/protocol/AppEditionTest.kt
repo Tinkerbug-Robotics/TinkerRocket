@@ -140,14 +140,35 @@ class AppEditionTest {
     }
 
     @Test
-    fun `the store catalog offers every base station`() {
-        assertEquals(setOf<String?>("v3", "v4", "v5"), boards("base_station", AppEdition.STORE).toSet())
+    fun `both catalogs offer a base station its own image`() {
+        for (edition in AppEdition.entries) {
+            for (board in listOf("v3", "v4", "v5")) {
+                assertEquals(listOf<String?>(board), boards("base_station", edition, board))
+            }
+            assertEquals(emptyList(), boards("base_station", edition))
+        }
     }
 
     @Test
     fun `the dev catalog is unchanged`() {
         assertEquals(listOf("v10", null, "m2"), boards("flight_computer", AppEdition.DEV, "v10"))
         assertEquals(setOf<String?>("m2", "v10"), boards("out_computer", AppEdition.DEV).toSet())
+    }
+
+    @Test
+    fun `a rocket's settings follow the boards in it`() {
+        val beetle = BoardFamily.BEETLE
+        for (all in listOf(listOf(beetle), listOf(beetle, beetle))) {
+            assertEquals(AppFeatures(AppEdition.DEV, beetle), AppFeatures.ofRocket(AppEdition.DEV, all), "$all")
+        }
+        val others = listOf(
+            emptyList(), listOf(null), listOf(beetle, null), listOf(beetle, BoardFamily.MANTIS), listOf(BoardFamily.MANTIS),
+        )
+        for (families in others) {
+            val features = AppFeatures.ofRocket(AppEdition.DEV, families)
+            assertTrue(features.finControl && features.camera && features.antennaOffsetSetting, "$families")
+            assertFalse(AppFeatures.ofRocket(AppEdition.STORE, families).finControl, "$families")
+        }
     }
 
     /** User 2026-11-30: the Beetle flies its built-in antenna offset, so there is no setting for it. */
