@@ -145,6 +145,65 @@ class FirmwareManifestTest {
         assertEquals(4, FirmwareCatalog.forUnit(full, EspImage.PROJECT_FC, null).size)
     }
 
+    // ── base stations: the board is a filter ─────────────────────────────
+
+    /**
+     * What a release holds since the Tinker-Base slot was split (2026-12-24):
+     * V1's image (v4) and V2's (v5), and none for the full base station (v3).
+     */
+    private val twoBases = FirmwareManifest.parse(
+        manifest(
+            img("base_station", "v5", file = "tinker-base-base_station-V5.bin"),
+            img("base_station", "v4", file = "tinker-base-base_station-V4.bin"),
+            img("out_computer", "v9"),
+        ),
+    )!!
+
+    private fun baseBoards(board: String?): List<String?> =
+        FirmwareCatalog.forUnit(twoBases, EspImage.PROJECT_BS, board).map { it.board }
+
+    @Test
+    fun `a Tinker-Base is offered its own image and not the other's`() {
+        // V4 declares 16 MB of boot flash and the V2 hardware has 4 MB, so the
+        // wrong one is not even listed.
+        for ((version, own) in listOf(
+            "48b9c730-v4+20261224-1200" to "v4",
+            "48b9c730-dirty-v5+20261224-1200" to "v5",
+        )) {
+            val board = EspImage.boardSuffix(version)
+            assertEquals(listOf<String?>(own), baseBoards(board))
+            assertEquals(own, FirmwareCatalog.best(twoBases, EspImage.PROJECT_BS, board)?.board)
+        }
+    }
+
+    @Test
+    fun `an older base station is offered neither Tinker-Base image`() {
+        assertEquals(emptyList(), baseBoards("v3"))
+        assertEquals(emptyList(), baseBoards("v2"))
+        val why = FirmwareCatalog.nothingFor(twoBases, "fw-v1.0.0", EspImage.PROJECT_BS, "V3")
+        assertTrue("fw-v1.0.0" in why && "board v3" in why && "fw-legacy" in why, why)
+    }
+
+    @Test
+    fun `a base station that names no board is offered nothing`() {
+        // Firmware from before 2026-09-10 names no board and checks none: it
+        // would take either image, and that image would then refuse its own.
+        assertEquals(emptyList(), baseBoards(null))
+        assertEquals(emptyList(), baseBoards(" "))
+        assertEquals(emptyList(), baseBoards(EspImage.boardSuffix("f204e64+20260901-1230")))
+        val why = FirmwareCatalog.nothingFor(twoBases, "fw-v1.0.0", EspImage.PROJECT_BS, null)
+        assertTrue("hasn't reported its board" in why, why)
+    }
+
+    @Test
+    fun `a release with no base station image says that`() {
+        val m = FirmwareManifest.parse(manifest(img("out_computer", "v9")))!!
+        assertEquals(
+            "Release fw-v1.0.0 carries no base_station image.",
+            FirmwareCatalog.nothingFor(m, "fw-v1.0.0", EspImage.PROJECT_BS, "v4"),
+        )
+    }
+
     @Test
     fun `an unknown board still gets a suffixless image`() {
         // A project shipping exactly one build applies everywhere by
