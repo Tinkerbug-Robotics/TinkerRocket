@@ -509,7 +509,7 @@ struct DriftCastView: View {
     /// with no live device (#42).  Only "Send to Unit" needs a connection, and
     /// that control (DriftCastSendButton) is shown only when a device exists.
     var device: BLEDevice?
-    /// The rocket the cast is for (from a board's Flight stabilization settings); nil =
+    /// The rocket the cast is for (from a rocket's Flight stabilization settings); nil =
     /// the active board's rocket.
     var rocketId: UUID? = nil
     @Environment(\.dismiss) var dismiss
@@ -1017,9 +1017,9 @@ struct DriftCastView: View {
 
     // MARK: - Rocket sync (#191)
 
-    /// The rocket this cast is for: the one given, else the active board's.
+    /// The rocket this cast is for: the one given, else the active one.
     private var castRocket: Rocket? {
-        profileStore.rocket(rocketId ?? profileStore.activeProfile?.rocketId)
+        profileStore.rocket(rocketId ?? profileStore.activeId)
     }
 
     /// Mirror the rocket's recovery fields into the editable strings.
@@ -1034,11 +1034,11 @@ struct DriftCastView: View {
         mainDeploy = formatFieldValue(r.mainDeployAltAglFt)
     }
 
-    /// Persist a parsed-valid field edit into the rocket (the store copies
-    /// recovery to each board's settings). Runs on every keystroke, so it
-    /// must be tolerant: unparseable or non-positive mid-edit strings are
-    /// ignored, and writing the value the rocket already holds is suppressed
-    /// (blocks the seeding echo and pointless updatedAt bumps / disk writes).
+    /// Persist a parsed-valid field edit into the rocket. Runs on every
+    /// keystroke, so it must be tolerant: unparseable or non-positive mid-edit
+    /// strings are ignored, and writing the value the rocket already holds is
+    /// suppressed (blocks the seeding echo and pointless updatedAt bumps / disk
+    /// writes).
     private func writeBackToRocket(_ kp: WritableKeyPath<Rocket, Double>, _ s: String) {
         guard let r = castRocket, let v = Double(s), v > 0, r[keyPath: kp] != v else { return }
         profileStore.updateRocket(r.id) { $0[keyPath: kp] = v }
@@ -1239,9 +1239,9 @@ private struct DriftCastSendButton: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            // Live FC-side target state (#435 decision 5): the connect-time
-            // profile push asserting its own target visibly wipes a
-            // previously sent Drift-Cast point right here.
+            // Live FC-side target state (#435 decision 5): the rocket's
+            // flight stabilization settings carry a target of their own, and sending them
+            // visibly wipes a previously sent Drift-Cast point right here.
             if let echo = device.flightStabilizationTargetEcho {
                 HStack {
                     Text("Unit target")
@@ -1256,7 +1256,7 @@ private struct DriftCastSendButton: View {
             // The flight computer's own word ("gen"), not the out computer's
             // copy: a lost flight stabilization send must not read as "on" here.
             if device.rocketConfig?.flightStabilizationEnabledOnFlightComputer == false {
-                Label("Rocket flight stabilization is OFF. Turn it on or the aim point won't fly.",
+                Label("Flight stabilization is OFF on this board. Turn it on or the aim point won't fly.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
@@ -1311,8 +1311,9 @@ private struct DriftCastSendButton: View {
             EmptyView()
         case .confirmed:
             // "Accepted", never "locked": the FC re-converts against the
-            // frozen GNSS reference at launch, and a later profile push can
-            // still overwrite the point (watch the Unit target row).
+            // frozen GNSS reference at launch, and the rocket's flight stabilization
+            // settings, sent later, still overwrite the point (watch the Unit
+            // target row).
             Label("Rocket accepted the aim point for Station-Keep. A settings push or reboot clears it, so recheck Unit target before launch.",
                   systemImage: "checkmark.circle")
                 .font(.caption)
@@ -1324,7 +1325,7 @@ private struct DriftCastSendButton: View {
                 .foregroundColor(.red)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .sentUnconfirmedBS:
-            Label("Sent via base station. Delivery and acceptance UNCONFIRMED: the radio link has no acknowledgment. Verify over a direct connection, or fly the profile target.",
+            Label("Sent via base station. Delivery and acceptance UNCONFIRMED: the radio link has no acknowledgment. Verify over a direct connection, or fly the target in the rocket's settings.",
                   systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundColor(.orange)
@@ -1338,7 +1339,7 @@ private struct DriftCastSendButton: View {
             return String(format: "%.6f, %.6f (%@)", echo.lat, echo.lon,
                           UnitFormatter.altitude(Double(echo.altM), system: unitSystem))
         case FlightStabilizationTargetEcho.statusEnActive:
-            return "profile E/N point"
+            return "E/N point from the settings"
         default:
             return "none (overhead)"
         }

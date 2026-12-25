@@ -29,7 +29,7 @@ struct FlightLogsView: View {
                     Text("No downloaded flights yet")
                         .font(.headline)
                         .foregroundColor(.secondary)
-                    Text("Connect to a rocket or base station and download a flight to see it here.")
+                    Text("Connect to a board or base station and download a flight to see it here.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
@@ -148,7 +148,7 @@ struct FlightLogRow: View {
     var body: some View {
         HStack(spacing: 12) {
             // Type icon
-            DeviceTypeIcon(type: flight.type == .rocket ? .rocket : .baseStation)
+            DeviceTypeIcon(kind: flight.type == .rocket ? .rocket : .baseStation)
                 .frame(width: 32)
 
             // Title and subtitle

@@ -35,12 +35,12 @@ final class NetworkCopyTests: XCTestCase {
     }
 
     /// The 2026-12-11 bench, with the base station on the app's network.
-    func testTheRocketIsOffTheNetwork_ConnectToIt() throws {
+    func testTheBoardIsOffTheNetwork_ConnectToIt() throws {
         let l = try XCTUnwrap(line(37, heard: 153, baseID: 240, appID: 240))
         XCTAssertTrue(l.warn)
         XCTAssertEqual(l.text,
             "Network ID mismatch: this base station is on ID 240 and dropped 37 packets from ID 153. "
-            + "Connect to that rocket and tap \"Set device to …\" in its Settings ▸ Network, "
+            + "Connect to that board and tap \"Set device to …\" in its Settings ▸ Network, "
             + "or tap \"Move all devices to ID 240\" in My Devices.")
     }
 
@@ -60,7 +60,7 @@ final class NetworkCopyTests: XCTestCase {
         XCTAssertTrue(l.warn)
         XCTAssertEqual(l.text,
             "Network ID mismatch: 4 packets dropped. "
-            + "Connect to the rocket and tap \"Set device to …\" in its Settings ▸ Network, "
+            + "Connect to the board and tap \"Set device to …\" in its Settings ▸ Network, "
             + "or tap \"Move all devices to ID 240\" in My Devices.")
     }
 
@@ -69,7 +69,7 @@ final class NetworkCopyTests: XCTestCase {
         let l = try XCTUnwrap(line(2, heard: 0, baseID: 0, appID: 240))
         XCTAssertEqual(l.text,
             "Network ID mismatch: this base station dropped 2 packets from ID 0. "
-            + "Connect to that rocket and tap \"Set device to …\" in its Settings ▸ Network, "
+            + "Connect to that board and tap \"Set device to …\" in its Settings ▸ Network, "
             + "or tap \"Move all devices to ID 240\" in My Devices.")
     }
 

@@ -7,7 +7,7 @@ import kotlin.math.sqrt
  * iOS OnPadCalibrationView's post-cal sanity check (#1059): a rocket that is
  * sitting still reads 1 g on the low-g accelerometer, and more than 3 % off
  * right after a calibration is worth a warning.  A warning, not a refusal —
- * the calibration is already saved on the rocket and in the profile; the
+ * the calibration is already saved on the board and in its record; the
  * operator decides whether to run a bench calibration before flying.
  */
 public object SensorCalGravity {

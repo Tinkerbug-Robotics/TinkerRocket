@@ -90,8 +90,11 @@ public class FleetManager<S : Any>(
     private val _userInitiatedScan = MutableStateFlow(false)
     public val userInitiatedScan: StateFlow<Boolean> = _userInitiatedScan.asStateFlow()
 
-    private val _statusMessage = MutableStateFlow("Not connected")
+    private val _statusMessage = MutableStateFlow(NOTHING_YET)
     public val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
+
+    /** What the last scan that failed left there. */
+    private var scanFailure: String? = null
 
     private val _discoveredDevices = MutableStateFlow<List<DiscoveredDevice>>(emptyList())
     public val discoveredDevices: StateFlow<List<DiscoveredDevice>> = _discoveredDevices.asStateFlow()
@@ -232,6 +235,9 @@ public class FleetManager<S : Any>(
     public companion object {
         public const val SCAN_TIMEOUT_MS: Long = 15_000
 
+        /** [statusMessage] while there is nothing to say of a scan or a connection. */
+        private const val NOTHING_YET = "Not connected"
+
         /** Attempts of a firmware update's reboot reconnect. */
         public const val MAX_RECONNECT_ATTEMPTS: Int = 8
 
@@ -306,14 +312,16 @@ public class FleetManager<S : Any>(
                 if (epoch == scanEpoch) {
                     _isScanning.value = false
                     _userInitiatedScan.value = false
-                    _statusMessage.value = e.message ?: "Scan failed"
+                    val why = e.message ?: "Scan failed"
+                    scanFailure = why
+                    _statusMessage.value = why
                 }
             }
         }
     }
 
     /**
-     * #1413: the adapter came back.
+     * #1413: the adapter can be used.
      *
      * Android has no CoreBluetooth state callback, so the radio's comings and
      * goings never reached this class — a "Bluetooth is off" left behind by a
@@ -322,18 +330,24 @@ public class FleetManager<S : Any>(
      * in centralManagerDidUpdateState; the Android UI watches
      * ACTION_STATE_CHANGED and calls this.
      *
-     * Only clears a stale complaint: a live scan or an existing connection
-     * owns the line and is left alone.
+     * The front page calls it whenever it opens, too, so this only takes the
+     * place of a stale complaint and of the line at the start: how a scan or a
+     * connection is getting on, or how it ended, stays.
      */
     public fun onBluetoothAvailable() {
-        if (_isScanning.value || _devices.value.isNotEmpty()) return
-        _statusMessage.value = "Bluetooth ready"
+        val line = _statusMessage.value
+        if (line == NOTHING_YET || line == scanFailure) _statusMessage.value = "Bluetooth ready"
     }
 
     public fun stopScanning() {
         scanEpoch++   // invalidate any queued timeout resumption
         scanJob?.cancel()
         scanJob = null
+        // Stopped before it found anything: the line must not go on saying
+        // that it scans.
+        if (_isScanning.value && _discoveredDevices.value.isEmpty() && _devices.value.isEmpty()) {
+            _statusMessage.value = NOTHING_YET
+        }
         _isScanning.value = false
         _userInitiatedScan.value = false  // #394
     }

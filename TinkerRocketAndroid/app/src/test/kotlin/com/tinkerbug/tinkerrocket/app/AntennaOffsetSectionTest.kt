@@ -146,6 +146,26 @@ class AntennaOffsetSectionTest {
         assertEquals(listOf(AntennaOffset(true, 320, -25, 4)), commits)
     }
 
+    /** The rocket's settings can change at any moment: a board that has an offset is read into them. */
+    @Test
+    fun a_change_elsewhere_does_not_take_what_is_being_typed() {
+        section(AntennaOffset.UNKNOWN)
+        compose.onNodeWithText("Measured").performClick()
+        field("Board X").performTextInput("312")
+        profile = AntennaOffset(true, 1, 2, 3)
+        assertEquals(listOf("312", "", ""), listOf(fieldText("Board X"), fieldText("Board Y"), fieldText("Board Z")))
+
+        leave()
+        assertEquals("the three go out together", emptyList<AntennaOffset>(), commits)
+        shown = true
+        assertEquals(listOf("1", "2", "3"), listOf(fieldText("Board X"), fieldText("Board Y"), fieldText("Board Z")))
+        profile = AntennaOffset(true, 4, 5, 6)
+        assertEquals(
+            "not typed in, they show what is saved",
+            listOf("4", "5", "6"), listOf(fieldText("Board X"), fieldText("Board Y"), fieldText("Board Z")),
+        )
+    }
+
     @Test
     fun switching_back_to_unknown_sends_unknown_and_nothing_else() {
         section(AntennaOffset(true, 312, -25, 4))

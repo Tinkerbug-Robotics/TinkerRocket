@@ -30,7 +30,7 @@ class LoraTxSlotsTest {
     fun footer_saysWhatTheSwitchDoes_andWhenItApplies() {
         val whenText = "Works only on a fixed channel at SF8."
         assertEquals(
-            "Each rocket (IDs 1–3) gets its own time slot, so up to three share the channel " +
+            "Each board (Board IDs 1-3) gets its own time slot, so up to three share the channel " +
                 "without colliding. $whenText",
             LoraTxSlots.footer(connected = true, config = bs(lts = true), on = true),
         )
@@ -48,7 +48,7 @@ class LoraTxSlotsTest {
         )
         // Before the readback, or off the link, it describes the setting
         // rather than blaming the firmware.
-        assertTrue(LoraTxSlots.footer(connected = true, config = null, on = true).startsWith("Each rocket"))
-        assertTrue(LoraTxSlots.footer(connected = false, config = bs(lts = null), on = true).startsWith("Each rocket"))
+        assertTrue(LoraTxSlots.footer(connected = true, config = null, on = true).startsWith("Each board"))
+        assertTrue(LoraTxSlots.footer(connected = false, config = bs(lts = null), on = true).startsWith("Each board"))
     }
 }

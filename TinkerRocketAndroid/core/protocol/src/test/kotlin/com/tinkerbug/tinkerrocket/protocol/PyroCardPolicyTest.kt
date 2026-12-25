@@ -122,16 +122,22 @@ class PyroCardPolicyTest {
     /**
      * #1676: a relayed board never on a direct link has no bound settings.
      * Its tiles say "Trigger unknown" (not "Disabled", which would claim a
-     * reading) and one line says how to load them (iOS unboundRelayPyroNote).
+     * reading) and one line says how to load them (iOS unboundRelayPyroNote),
+     * or why the app does not send them to the board.
      */
     @Test
     fun anUnboundRelay_saysItsTriggersAreUnknown() {
         assertEquals(
-            "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them.",
+            "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them, or set them in its " +
+                "settings.",
             PyroCardPolicy.unboundNote(isBaseStation = true, settingsKnown = false),
         )
-        assertNull(PyroCardPolicy.unboundNote(isBaseStation = true, settingsKnown = true))
-        assertNull(PyroCardPolicy.unboundNote(isBaseStation = false, settingsKnown = false))
+        val why = "Pyro 1 not sent."
+        assertEquals(why, PyroCardPolicy.unboundNote(isBaseStation = true, settingsKnown = false, notSent = why))
+        for (notSent in listOf(null, why)) {
+            assertNull(PyroCardPolicy.unboundNote(isBaseStation = true, settingsKnown = true, notSent))
+            assertNull(PyroCardPolicy.unboundNote(isBaseStation = false, settingsKnown = false, notSent))
+        }
 
         val trigger = { "150m on descent" }
         assertEquals("Trigger unknown", PyroCardPolicy.tileText(true, settingsKnown = false, enabled = false, trigger))
@@ -160,18 +166,21 @@ class PyroCardPolicyTest {
      */
     @Test
     fun theProvenanceNoteSpeaksOnlyWhenTheTilesAreNotTheFlightComputers() {
-        fun note(cfg: RocketConfig?, power: Boolean = true, relay: Boolean = false) =
-            PyroCardPolicy.provenanceNote(relay, cfg, power)
+        fun note(cfg: RocketConfig?, power: Boolean = true, relay: Boolean = false, inRocket: Boolean = true) =
+            PyroCardPolicy.provenanceNote(relay, cfg, power, inRocket)
 
         assertNull(note(null))
         val fc = RocketConfig(pyroSource = PyroConfigSource.FLIGHT_COMPUTER,
                               pyroStoredOnFlightComputer = true)
         assertNull(note(fc))
         assertNull(note(fc.copy(pyroStoredOnFlightComputer = null)))
-        assertEquals("Flight computer has no deployment settings. Send settings to set them.",
+        assertEquals("Flight computer has no deployment settings. Set a channel to store them.",
                      note(fc.copy(pyroStoredOnFlightComputer = false)))
+        // A board in no rocket has no channel to set.
+        assertNull(note(fc.copy(pyroStoredOnFlightComputer = false), inRocket = false))
         val oc = RocketConfig(pyroSource = PyroConfigSource.OUT_COMPUTER_CACHE)
         assertEquals("Not confirmed by the flight computer.", note(oc, power = true))
+        assertEquals("Not confirmed by the flight computer.", note(oc, power = true, inRocket = false))
         assertEquals("Flight computer is off. Showing the last settings it reported.",
                      note(oc, power = false))
         assertEquals("Not confirmed by the flight computer.",

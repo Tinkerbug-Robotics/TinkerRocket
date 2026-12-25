@@ -65,6 +65,10 @@ on:
       - '.github/workflows/firmware-release-legacy.yml'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
+      # test_pyro_config_gate_wiring reads both apps' sources: only the settings
+      # sync sends a pyro config, and it holds back one the rocket would refuse.
+      - 'TinkerRocketApp/TinkerRocketApp/**'
+      - 'TinkerRocketAndroid/**/src/main/**'
       # test_px1105r_pad_eph_replay builds tools/raw_replay's harness and its
       # synthetic-log generator from the firmware's own components, and runs a
       # PX1105R flight log through extract.py into a replay with no --rinex.
@@ -117,6 +121,8 @@ on:
       - '.github/workflows/firmware-release-legacy.yml'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
+      - 'TinkerRocketApp/TinkerRocketApp/**'
+      - 'TinkerRocketAndroid/**/src/main/**'
       # test_px1105r_pad_eph_replay builds tools/raw_replay's harness and its
       # synthetic-log generator from the firmware's own components, and runs a
       # PX1105R flight log through extract.py into a replay with no --rinex.

@@ -4255,19 +4255,19 @@ static constexpr uint8_t MAG_CAL_VERIFY_RESET = 0xDE;  // OC→FC: clear verify 
 // gate evaluation entirely and writes NVS unconditionally.
 static constexpr uint8_t MAG_CAL_FORCE_APPLY  = 0xDF;
 
-// --- App-driven mag cal apply / read (issue #132 — rocket profiles) ---
-// The iOS app holds source-of-truth for cal as part of a rocket profile.
-// On connect, the app pushes the saved cal back into FC NVS (APPLY) or
-// reads what's already there (READ).  Both bypass the cal flow entirely
+// --- App-driven mag cal apply / read (issue #132) ---
+// The apps keep a board's saved cal with the board, whatever rocket it
+// flies in.  On connect they push it back into FC NVS (APPLY) or, with none
+// saved, read what's already there (READ).  Both bypass the cal flow entirely
 // — no sphere fit, no MAG_CALIBRATION state transition.
 static constexpr uint8_t MAG_CAL_APPLY_PENDING = 0xDA;  // OC→FC: payload follows as MAG_CAL_APPLY_MSG
 static constexpr uint8_t MAG_CAL_APPLY_MSG     = 0xDB;  // 14-byte MagCalApplyData payload
 static constexpr uint8_t MAG_CAL_READ          = 0xDC;  // OC→FC: publish current NVS cal as a status frame
 
-// --- App-driven sensor cal apply / read (issue #132 — rocket profiles) ---
+// --- App-driven sensor cal apply / read (issue #132) ---
 // The on-pad "Calibrate Sensors" routine produces a gyro zero-rate bias and
-// a high-g accel bias.  Mirroring mag cal, the app stores both per-rocket and
-// pushes them back on connect (APPLY) or reads what's stored (READ).  The
+// a high-g accel bias.  Mirroring mag cal, the apps keep both with the board
+// and push them back on connect (APPLY) or read what's stored (READ).  The
 // low-g accelerometer is this cal's reference, not corrected by it; its own
 // offset is the six-face hand calibration's (ACC_CAL_*, below).
 //
@@ -5391,9 +5391,9 @@ enum RollSegmentMode : uint8_t
 // times).  A rejected profile is not clamped and not persisted: the rocket
 // keeps the profile it already had, so a client that sends an out-of-range
 // value gets the OLD profile back in the config report, not the one it sent.
-// Neither app clamps its free-text entry, and both adopt the reported config
-// only on attach, so a client wanting the operator to see the error at the
-// moment they type it must validate its own input against these bounds.
+// A client that wants the operator to see the error at the moment they type
+// it must validate its own input against these bounds, as both apps do
+// (tests_cpp/fixtures/app_behavior/settings_limits.json).
 typedef struct __attribute__((packed))
 {
     float   time_s;     // seconds after launch; finite, 0..600, non-decreasing

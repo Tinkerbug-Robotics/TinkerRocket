@@ -27,12 +27,15 @@ package com.tinkerbug.tinkerrocket.protocol
 public enum class AppEdition { STORE, DEV }
 
 /** The family a board revision names, from its letter: "M2", "M2 (asserted)", "M3", "V10". */
-public enum class BoardFamily {
+public enum class BoardFamily(
+    /** What the app calls such a board. */
+    public val displayName: String,
+) {
     /** The M family: the Beetle (M2 = Beetle V2, M3 = Beetle V3). */
-    BEETLE,
+    BEETLE("Beetle"),
 
     /** The V family: the Mantis (V10, V11) and the V boards before it (V9). */
-    MANTIS,
+    MANTIS("Mantis"),
     ;
 
     public companion object {
@@ -153,6 +156,14 @@ public data class AppFeatures(val edition: AppEdition, val board: BoardFamily?) 
         get() = edition != AppEdition.STORE || board == null || board == BoardFamily.BEETLE
 
     public companion object {
+        /**
+         * What a rocket's settings screen shows, whatever is connected: for a
+         * rocket with boards ([families]) that are all Beetles, what a Beetle
+         * has; else what the edition shows for an unknown board.
+         */
+        public fun ofRocket(edition: AppEdition, families: List<BoardFamily?>): AppFeatures =
+            AppFeatures(edition, families.distinct().singleOrNull()?.takeIf { it == BoardFamily.BEETLE })
+
         /**
          * Whether to offer a release image in the firmware catalog. The store
          * edition offers rocket images for the Beetle only (plus images built

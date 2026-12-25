@@ -3,6 +3,7 @@ package com.tinkerbug.tinkerrocket.session
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.EspImage
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -12,6 +13,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -57,7 +59,10 @@ class RocketUpdateSessionTest {
         fc: String,
         rail: Boolean = true,
         fcSilent: Boolean = false,
+        /** The pyro settings its flight computer holds, as it reports them; null: firmware that names no source. */
+        private val pyro: String? = null,
     ) {
+        private val leftOpen = LeftOpenSettings()
         var ocInstalled = oc
         var fcInstalled = fc
         var rail = rail
@@ -99,6 +104,8 @@ class RocketUpdateSessionTest {
 
         /** Every cmd 8 the app sent, lost ones included. */
         val powerCommands = mutableListOf<Boolean>()
+        /** The number of every command the app sent, on any link. */
+        val commands = mutableListOf<Int>()
         /** Which computer each transfer went to, in order. */
         val flashed = mutableListOf<RocketComputer>()
 
@@ -128,12 +135,17 @@ class RocketUpdateSessionTest {
                 configIdentityJson =
                     """{"type":"config_identity","uid":"u1","un":"Atlas","nid":5,"rid":1,"dt":"R","fw":"$ocInstalled"}"""
                 fcIdentityJson = fcIdentity()
+                // Until the flight computer runs, the out computer has its own copy.
+                if (pyro != null) {
+                    configPyroJson = if (fcRunning) pyro else pyro.replace(""""src":"fc","fnv":true""", """"src":"oc"""")
+                }
             }
             val s = DeviceSession(
                 scope = scope,
                 transport = RocketLink(f) { onCommand(it) },
                 connectedDeviceName = "TR-R-Atlas",
                 clock = clock,
+                leftOpenSettings = leftOpen,
             )
             fw = f
             session = s
@@ -145,6 +157,14 @@ class RocketUpdateSessionTest {
                     emitTelemetry()
                 }
             }
+        }
+
+        /** The user connects again, with the rocket switched on meanwhile. */
+        fun reconnectWithPower() {
+            dropLink()
+            rail = true
+            fcRunning = true
+            connect()
         }
 
         private fun dropLink() {
@@ -169,12 +189,17 @@ class RocketUpdateSessionTest {
             fw?.let {
                 it.fcIdentityJson = fcIdentity()
                 it.emitTelemetryJson(fcIdentity())
+                if (pyro != null) {
+                    it.configPyroJson = pyro
+                    it.emitTelemetryJson(pyro)
+                }
             }
         }
 
         private fun onCommand(frame: ByteArray) {
             val f = fw ?: return
             val payload = frame.copyOfRange(1, frame.size)
+            commands += frame[0].toInt() and 0xFF
             when (frame[0].toInt() and 0xFF) {
                 BleCommandId.OTA_BEGIN -> {
                     toFc = payload[0].toInt() != 0
@@ -222,10 +247,10 @@ class RocketUpdateSessionTest {
             }
         }
 
+        /** The app hears of it with the next telemetry frame. */
         private fun powerOff() {
             rail = false
             fcRunning = false
-            emitTelemetry()
         }
 
         /**
@@ -309,8 +334,9 @@ class RocketUpdateSessionTest {
         fc: String,
         rail: Boolean = true,
         fcSilent: Boolean = false,
+        pyro: String? = null,
     ): FakeRocket {
-        val r = FakeRocket(backgroundScope, { currentTime }, oc, fc, rail, fcSilent)
+        val r = FakeRocket(backgroundScope, { currentTime }, oc, fc, rail, fcSilent, pyro)
         runCurrent()
         advanceTimeBy(1_500)
         runCurrent()
@@ -415,6 +441,69 @@ class RocketUpdateSessionTest {
         assertEquals(listOf(RocketComputer.OUT_COMPUTER, RocketComputer.FLIGHT_COMPUTER), rocket.flashed)
     }
 
+    /**
+     * What the hold kept back goes out right behind the power-off that ends
+     * such a run.  The out computer acknowledges it, and its flight computer is
+     * off before it gets any of it.  So nothing counts as delivered, and at the
+     * next connect it is sent again, not replaced by what the board still has.
+     */
+    @Test
+    fun railOffAtTheStart_whatTheBoardIsOwed_isStillOwedAtTheEnd(@TempDir folder: File) = runTest {
+        val rocket = rocket(
+            oldOc, oldFc, rail = false,
+            pyro = """{"type":"config_pyro","p1e":true,"p1m":0,"p1v":1.0,"p2e":false,"p2m":0,"p2v":1.0,""" +
+                """"p3e":false,"p3m":0,"p3v":1.0,"p4e":false,"p4m":0,"p4v":1.0,"src":"fc","fnv":true}""",
+        )
+        val updates = RocketUpdateStore(directory = null)
+        val profiles = RocketProfileStore(folder, MemProfileStorage())
+        val atlas = profiles.addRocket("Atlas").id
+        profiles.edit(atlas) { it.copy(pidKp = 0.5f, imuRateHz = 960, pyro1Enabled = true, pyro1TriggerValue = 2.5f) }
+        profiles.moveBoard("u1", atlas)
+        val owed = setOf(ConfigGroup.PID, ConfigGroup.IMU_RATE, ConfigGroup.PYRO)
+        fun values() = profiles.settingsOf(atlas)!!.let { Triple(it.pidKp, it.imuRateHz, it.pyroChannels) }
+        val set = values()
+
+        // As AppContainer wires them; the syncer follows the rocket's link.
+        val syncer = ActiveRocketSyncer(backgroundScope)
+        syncer.settingsHold = { s ->
+            s.identity.value.let { updates.holdsSettings(it.unitId, it.firmwareVersion, it.fcFirmwareVersion) }
+        }
+        backgroundScope.launch {
+            while (true) {
+                rocket.session?.let { syncer.attach(it, profiles) } ?: syncer.detach()
+                delay(100)
+            }
+        }
+        val session = make(rocket, updates)
+        session.onFinished = { syncer.refresh() }
+        advanceTimeBy(1_000)
+        assertEquals(ActiveRocketSyncer.SyncState.WaitingForPower(owed), syncer.syncState.value)
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runToTheEnd(session)
+        assertEquals(RocketUpdateSession.Phase.Done(newTarget), session.phase.value)
+        val settings = listOf(BleCommandId.PID_CONFIG, BleCommandId.IMU_RATE, BleCommandId.PYRO_CONFIG)
+        val end = rocket.commands.lastIndexOf(BleCommandId.POWER_TOGGLE)
+        assertEquals(emptyList(), rocket.commands.take(end).filter { it in settings }, "held back")
+        assertEquals(settings, rocket.commands.drop(end + 1).filter { it in settings }, "written behind the power-off")
+        val written = rocket.session!!.settingsLink.value
+        assertEquals(written.writes, written.acknowledged)
+
+        advanceTimeBy(60_000)
+        assertEquals(written.taken, rocket.session!!.settingsLink.value.taken)
+        assertEquals(owed, profiles.owedTo("u1"))
+        assertEquals(ActiveRocketSyncer.SyncState.WaitingForPower(owed), syncer.syncState.value)
+        assertEquals(set, values())
+
+        rocket.commands.clear()
+        rocket.reconnectWithPower()
+        advanceTimeBy(2_000)
+        assertEquals(settings, rocket.commands.filter { it in settings }, "all of it again")
+        assertEquals(owed, profiles.owedTo("u1"))
+        assertEquals(set, values())
+        assertEquals(emptySet(), syncer.exchange.value.read intersect owed)
+    }
+
     // ── Confirmation reported (Phase 3) ──────────────────────────────────
 
     @Test
@@ -468,6 +557,10 @@ class RocketUpdateSessionTest {
             "flight computer runs the new firmware but did not confirm it within 60 s" in failed.reason,
             failed.reason,
         )
+        assertTrue(
+            failed.reason.endsWith("the new firmware does not work on this board: flash the previous pair."),
+            failed.reason,
+        )
         assertEquals(listOf(RocketComputer.OUT_COMPUTER, RocketComputer.FLIGHT_COMPUTER), rocket.flashed)
         assertNotNull(store.record("u1"), "the run stays on record")
     }
@@ -519,7 +612,11 @@ class RocketUpdateSessionTest {
         runToTheEnd(session)
 
         val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
-        assertTrue(failed.reason.contains("went back to $oldFc"), failed.reason)
+        assertEquals(
+            "The flight computer went back to $oldFc: it did not keep the new image. The board now runs a mix of " +
+                "firmware; finish the update or flash the previous pair before flying.",
+            failed.reason,
+        )
         assertEquals(newTarget, store.record("u1")?.target, "the run stays on record")
         assertFalse("u1" in store.running.value)
         assertTrue(
@@ -579,7 +676,10 @@ class RocketUpdateSessionTest {
         session.cancel()
 
         val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
-        assertTrue(failed.reason.startsWith("Cancelled"), failed.reason)
+        assertEquals(
+            "Cancelled. The board may now run a mix of old and new firmware: finish the update before flying.",
+            failed.reason,
+        )
         assertFalse("u1" in store.running.value)
         assertNotNull(store.record("u1"))
         // It stays cancelled: nothing later overwrites it.
@@ -598,7 +698,28 @@ class RocketUpdateSessionTest {
         session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
         runCurrent()
 
-        assertEquals(RocketUpdateSession.Phase.Failed("The rocket is not connected."), session.phase.value)
+        assertEquals(RocketUpdateSession.Phase.Failed("The board is not connected."), session.phase.value)
+        assertTrue(store.records.value.isEmpty())
+    }
+
+    /** A run is recorded by the hardware ID, which comes a moment after the link. */
+    @Test
+    fun beforeTheHardwareIdIsKnown_saysSoAndRecordsNothing() = runTest {
+        val fw = FakeFirmware(backgroundScope).apply { configIdentityJson = """{"type":"config_identity","dt":"R"}""" }
+        val board = DeviceSession(backgroundScope, fw, connectedDeviceName = "TR-R-Atlas", clock = { currentTime })
+        board.start()
+        runCurrent()
+        val store = RocketUpdateStore(directory = null)
+        val ota = OtaSession(scope = backgroundScope, sessionLookup = { board })
+        val session = RocketUpdateSession(backgroundScope, ota, store) { board }
+
+        session.start(espImage(newOc), espImage(newFc), newTarget, RocketUpdatePlan.Mode.FULL)
+        runCurrent()
+
+        assertEquals(
+            RocketUpdateSession.Phase.Failed("The board has not reported its hardware ID yet. Try again in a moment."),
+            session.phase.value,
+        )
         assertTrue(store.records.value.isEmpty())
     }
 
@@ -649,8 +770,10 @@ class RocketUpdateSessionTest {
         val rocket = rocket(newOc, oldFc)
         val session = make(rocket, RocketUpdateStore(directory = null))
         session.finish()
-        val failed = assertIs<RocketUpdateSession.Phase.Failed>(session.phase.value)
-        assertTrue(failed.reason.contains("no unfinished update"), failed.reason)
+        assertEquals(
+            RocketUpdateSession.Phase.Failed("There is no unfinished update for this board on this phone."),
+            session.phase.value,
+        )
     }
 
     @Test

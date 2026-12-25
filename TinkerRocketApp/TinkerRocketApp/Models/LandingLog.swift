@@ -109,8 +109,10 @@ final class LandingLog: ObservableObject {
     /// written (at most once a second), not at the telemetry rate.
     @Published private(set) var landings: [SavedLanding] = []
 
-    /// The rocket's display name, asked when a record opens and again at each
-    /// write (an identity readback can name it after the first frame).
+    /// The name a link gives the rocket (`RocketSubject.givenName`), asked when
+    /// a record opens and again at each write (an identity readback can name it
+    /// after the first frame).  Without one the record is "Rocket <n>": it
+    /// outlives what My Devices has on that Board ID.
     var nameFor: (RocketKey) -> String? = { _ in nil }
 
     private let fileURL: URL?

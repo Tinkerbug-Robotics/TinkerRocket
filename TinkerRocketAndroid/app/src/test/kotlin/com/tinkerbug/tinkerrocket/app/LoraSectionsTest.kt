@@ -1,6 +1,10 @@
 package com.tinkerbug.tinkerrocket.app
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -8,6 +12,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
@@ -22,10 +27,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * #624/#150: the base-station radio sections, and specifically that a refused
@@ -111,6 +119,19 @@ class LoraSectionsTest {
         // something happened.
         compose.setContent { LoraSections(session(BleDeviceType.BASE_STATION)) }
         compose.onNodeWithText("Apply 17 dBm").assertIsNotEnabled()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)   // text as wide as it is
+    @Config(qualifiers = "w320dp-h640dp", fontScale = 2f)
+    fun the_largest_text_cuts_nothing_off() {
+        // On a narrow phone the power's buttons go under their label, and the link modes shrink.
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                LoraSections(session(BleDeviceType.BASE_STATION))
+            }
+        }
+        assertEquals(emptyList<String>(), compose.cut() + compose.broken())
     }
 
     @Test

@@ -519,7 +519,7 @@ class AccelCalScreenTest {
         // No telemetry yet: the rocket reads as off. As on iOS, not even the
         // opening read goes out.
         compose.onNodeWithText("Measure This Face").assertIsNotEnabled()
-        compose.onNodeWithText("Connect to the rocket and power it on to calibrate it.").assertExists()
+        compose.onNodeWithText("Connect to the board and power it on to calibrate it.").assertExists()
         compose.onNodeWithText("Not read yet").assertExists()
         assertEquals(emptyList<Int>(), fc.accelCommands)
 
@@ -581,7 +581,7 @@ class AccelCalScreenTest {
         val session = connect(fc)
         powered(fc)
         open(session)
-        compose.onNodeWithText("Waiting for the rocket's reading…").assertExists()
+        compose.onNodeWithText("Waiting for the board's reading…").assertExists()
         compose.onNodeWithText(AccelCalReadout.FACES_HOW).assertExists()
 
         leaningOnPlusY(fc, tiltDeg = 5.0)
@@ -676,7 +676,7 @@ class AccelCalScreenTest {
         }
     }
 
-    /** A syncer attached with [session] to a profile store whose active profile holds [cal]. */
+    /** A syncer attached with [session] to a store that holds [cal] for boardA. */
     private fun syncerWith(session: DeviceSession, cal: SensorCalData): Pair<ActiveRocketSyncer, RocketProfileStore> {
         val dir = java.nio.file.Files.createTempDirectory("accelcal").toFile()
         val store = RocketProfileStore(
@@ -687,11 +687,10 @@ class AccelCalScreenTest {
                 override fun saveActiveId(id: String?) { v = id }
             },
         )
-        // boardA's settings set in its rocket (docs/plans/rockets-and-devices.md).
-        val rocket = store.addRocket("Atlas")
-        val p = checkNotNull(store.moveBoard("boardA", rocket.id))
-        store.update(p.id) { it.copy(sensorCal = cal) }
-        store.setActive(p.id)
+        // The calibration is the board's, whatever rocket it flies in
+        // (docs/plans/rockets-and-devices.md).
+        store.moveBoard("boardA", store.addRocket("Atlas").id)
+        store.saveSensorCal("boardA", cal)
         val syncer = ActiveRocketSyncer(CoroutineScope(Dispatchers.Unconfined))
         syncer.attach(session, store)
         return syncer to store
@@ -748,8 +747,8 @@ class AccelCalScreenTest {
         compose.onNode(hasText("High-g alignment in use: X +", substring = true)).assertExists()
         compose.onNodeWithText("From the six faces").assertExists()
         compose.onNodeWithText("Clear the Stored Calibration…").assertIsEnabled()
-        // This board's profile sensor cal now holds the bias the flight computer uses.
-        val saved = requireNotNull(store.activeProfile?.sensorCal) { "the profile lost its sensor cal" }
+        // This board's saved sensor cal now holds the bias the flight computer uses.
+        val saved = requireNotNull(store.calibrationsOf("boardA").sensor) { "the board lost its sensor cal" }
         assertEquals(fc.hgBias, listOf(saved.hgX, saved.hgY, saved.hgZ))
         assertEquals(3, saved.gyroX)
     }

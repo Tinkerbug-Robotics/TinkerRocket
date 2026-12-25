@@ -52,12 +52,23 @@ final class StartRefusalTests: XCTestCase {
 
     func testTheTextGoesWithTheNextTest() {
         let d = rocket()
+        d.receive(BoardPower.on.rawValue)
         refuse(d, .groundTest)
         d.markSimLaunched()
         XCTAssertNil(d.startRefusal)
         refuse(d, .simulation)
         d.sendServoTestAngles([10, 0, 0, 0])
         XCTAssertNil(d.startRefusal)
+    }
+
+    /// Angles that wait (the board sends no telemetry) ask for nothing yet, so
+    /// what did not start still stands.
+    func testAnglesThatWaitLeaveTheText() {
+        let d = rocket()
+        refuse(d, .simulation)
+        d.sendServoTestAngles([10, 0, 0, 0])
+        XCTAssertEqual(d.servoTestHold, BLEDevice.silentText)
+        XCTAssertEqual(d.startRefusal?.test, .simulation)
     }
 
     func testLeavingTheServoTestTakesItsOwnTextAlong() {
@@ -91,6 +102,8 @@ final class StartRefusalTests: XCTestCase {
     /// redraws when the device publishes.
     func testAServoSliderPublishesNothing() {
         let d = rocket()
+        d.receive(BoardPower.on.rawValue)
+        XCTAssertNil(d.servoTestHold)
         var published = 0
         let watch = d.objectWillChange.sink { published += 1 }
         for i in 0..<20 { d.sendServoTestAngles([Double(i), 0, 0, 0]) }

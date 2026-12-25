@@ -11,6 +11,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -107,6 +108,28 @@ class DownloadEngineTest {
         runCurrent()
         val success = assertIs<DownloadResult.Success>(result.await())
         assertContentEquals(bytes.copyOfRange(0, 200), success.bytes)
+    }
+
+    /** The board took the request and sends nothing.  That is not an empty file, listed or not. */
+    @Test
+    fun aDownloadThatNeverStarts_isGivenUp() = runTest {
+        for (listed in listOf(true, false)) {
+            val h = startedSession {
+                deviceFiles += FakeFirmware.FakeFile("flight_1.bin", payload(300))
+                downloadScript = FakeFirmware.DownloadScript(stallAfterChunks = 0)
+            }
+            if (listed) loadFileList(h)
+            val result = async { h.session.downloadFile("flight_1.bin") }
+            runCurrent()
+            advanceTimeBy(29_999)
+            runCurrent()
+            assertFalse(result.isCompleted)
+            advanceTimeBy(1)
+            runCurrent()
+            assertTrue(result.isCompleted)
+            assertEquals(DownloadResult.Incomplete, result.await())
+            assertFalse(h.session.downloadState.value.active)
+        }
     }
 
     @Test
@@ -282,7 +305,7 @@ class DownloadEngineTest {
         runCurrent()
 
         // A short (<7 B) frame is ignored entirely — it does NOT arm the
-        // stall timer (iOS parity: no timer exists before the first chunk).
+        // stall timer: the board still has 30 s for the first piece.
         h.fw.emitFileTransferFrame(byteArrayOf(1, 2, 3))
         runCurrent()
         advanceTimeBy(10_000)
@@ -349,6 +372,137 @@ class DownloadEngineTest {
         runCurrent()
         assertEquals(DownloadResult.Disconnected, first.await())
         assertFalse(h.session.downloadState.value.active)
+    }
+
+    /**
+     * No command stops a board that sends a file, so one given up goes on
+     * coming.  Another request would wait until its end, and what comes until
+     * then would be taken for its answer.
+     */
+    @Test
+    fun whileAFileGivenUpStillComes_noOtherIsAskedFor() = runTest {
+        val h = startedSession { answersCommands = false }
+        fun piece(offset: Long, flags: Int = 0) {
+            h.fw.emitFileTransferFrame(h.fw.chunkFrame(offset, payload(100), flags))
+            runCurrent()
+        }
+        val first = async { h.session.downloadFile("flight_1.bin") }
+        runCurrent()
+        assertTrue(h.session.sendsFile.value)
+        piece(0)
+        piece(200)
+        assertEquals(DownloadResult.Incomplete, first.await())
+        assertTrue(h.session.sendsFile.value)
+
+        advanceTimeBy(60_000)
+        piece(300)
+        assertEquals(DownloadResult.Busy, h.session.downloadFile("flight_1.bin"))
+        piece(400, FakeFirmware.FLAG_EOF)
+        assertFalse(h.session.sendsFile.value)
+        val second = async { h.session.downloadFile("flight_1.bin") }
+        runCurrent()
+        assertEquals(2, h.fw.commandFrames.count { it[0].toInt() == 4 })
+        piece(0, FakeFirmware.FLAG_EOF)
+        assertIs<DownloadResult.Success>(second.await())
+        assertFalse(h.session.sendsFile.value)
+    }
+
+    /**
+     * The last piece can be lost, too, and older firmware marks none.  A
+     * rocket's out computer sends its telemetry between two files as well, so
+     * one frame of it is no sign of the end.
+     */
+    @Test
+    fun twoTelemetryFramesInARow_sayThatNoFileComesAnyMore() = runTest {
+        val h = startedSession { answersCommands = false }
+        fun piece(offset: Long) {
+            h.fw.emitFileTransferFrame(h.fw.chunkFrame(offset, payload(100), 0))
+            runCurrent()
+        }
+        fun telemetry() {
+            h.fw.emitTelemetry()
+            runCurrent()
+        }
+        val download = async { h.session.downloadFile("flight_1.bin") }
+        runCurrent()
+        piece(100)
+        assertEquals(DownloadResult.Incomplete, download.await())
+        telemetry()
+        piece(0)
+        telemetry()
+        assertTrue(h.session.sendsFile.value)
+        telemetry()
+        assertFalse(h.session.sendsFile.value)
+
+        // One that nobody asked for: only its acknowledgement was lost.
+        piece(0)
+        assertTrue(h.session.sendsFile.value)
+        h.fw.fireDisconnect()
+        runCurrent()
+        assertFalse(h.session.sendsFile.value)
+    }
+
+    /**
+     * A slider sends the servo test's angles many times a second.  They would
+     * fill the memory of a board that reads nothing, and the stop after them
+     * would be dropped.
+     */
+    @Test
+    fun theServoTestSendsNoAngles_toABoardThatSendsAFile() = runTest {
+        val h = startedSession { answersCommands = false }
+        fun sent(command: Int) = h.fw.commandFrames.count { it[0].toInt() == command }
+        fun slide() {
+            repeat(240) { h.session.sendServoTest(listOf(it / 4.0, 0.0, 0.0, 0.0)) }
+            runCurrent()
+        }
+        h.fw.emitTelemetry()
+        runCurrent()
+        slide()
+        assertEquals(240, sent(24))
+
+        val download = async { h.session.downloadFile("flight_1.bin") }
+        runCurrent()
+        slide()
+        h.fw.emitFileTransferFrame(h.fw.chunkFrame(100, payload(100), 0))
+        runCurrent()
+        assertEquals(DownloadResult.Incomplete, download.await())
+        slide()
+        assertEquals(DeviceSession.SENDS_FILE_TEXT, h.session.servoTestHold.value)
+        h.session.sendBareCommand(25)
+        runCurrent()
+        assertEquals(listOf(240, 1), listOf(24, 25).map(::sent))
+
+        h.fw.emitFileTransferFrame(h.fw.chunkFrame(200, payload(100), FakeFirmware.FLAG_EOF))
+        runCurrent()
+        assertNull(h.session.servoTestHold.value)
+        slide()
+        assertEquals(480, sent(24))
+    }
+
+    /** It reads nothing, whatever it is busy with. */
+    @Test
+    fun theServoTestSendsNoAngles_toASilentBoard() = runTest {
+        val h = startedSession { answersCommands = false }
+        fun sent(): Int {
+            h.session.sendServoTest(listOf(10.0, 0.0, 0.0, 0.0))
+            runCurrent()
+            return h.fw.commandFrames.count { it[0].toInt() == 24 }
+        }
+        assertEquals(0, sent())
+        assertEquals(DeviceSession.SILENT_TEXT, h.session.servoTestHold.value)
+        h.fw.emitTelemetry()
+        runCurrent()
+        assertNull(h.session.servoTestHold.value)
+        assertEquals(1, sent())
+
+        advanceTimeBy(3_000)
+        assertEquals(2, sent())
+        advanceTimeBy(1)
+        assertEquals(2, sent())
+        assertEquals(DeviceSession.SILENT_TEXT, h.session.servoTestHold.value)
+        h.fw.emitTelemetry()
+        runCurrent()
+        assertEquals(3, sent())
     }
 
     @Test

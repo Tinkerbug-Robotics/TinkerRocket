@@ -2,18 +2,18 @@
 //  RocketProfile.swift
 //  TinkerRocketApp
 //
-//  Per-rocket settings profile (issue #132).  Each airframe gets its own
-//  profile of gains / biases / roll profile / camera / pyro / mag cal.
-//  Profiles live in the app (not on the flight computer) so the same set
-//  of settings can be applied to whichever physical computer is flying
-//  that airframe.  Since #915 the ROCKET is source-of-truth on connect:
-//  a profile is bound to a board by `lastUsedUnitID`, the rocket's reported
-//  settings are adopted into it, and the profile only reaches the vehicle on
-//  an explicit user action (see ActiveRocketSyncer).
+//  A rocket's settings (docs/plans/rockets-and-devices.md): gains, biases,
+//  roll profile, camera, pyro and the rest of what a board is sent. One record
+//  per rocket, with the rocket's id, kept by the app and not by a flight
+//  computer, so the same settings go to whichever board flies in that
+//  airframe. The groups the rocket owns (`ownedGroups`) are the ones somebody
+//  chose: a person's edit, or a value a board vouched for. A board in the
+//  rocket is sent those and is read for the rest (ActiveRocketSyncer). A
+//  board's calibrations are the board's (BoardRecord).
 //
 //  Field defaults mirror RocketConfig (BLETypes.swift) and the firmware
-//  factory defaults, so a freshly-created profile matches an out-of-the-box
-//  rocket.  Keep them in sync if the firmware defaults change.
+//  factory defaults, so a new rocket's settings match an out-of-the-box
+//  board.  Keep them in sync if the firmware defaults change.
 //
 //  Config export (#297): the export deliberately mirrors this full
 //  RocketProfile — the complete GUI-editable set — NOT the flight
@@ -49,11 +49,9 @@ struct RollWaypoint: Codable, Equatable, Identifiable {
 }
 
 /// Saved magnetometer hard-iron calibration, captured from a cal run and
-/// re-pushed to the rocket on connect.  Tagged with the hardware ID it was
-/// captured on: cal varies by physical airframe *and* by the specific
-/// flight-computer board, so applying a cal taken on a different board would
-/// make heading drift.  The syncer compares `calibratedOnUnitID` to the
-/// connected device and warns (instead of pushing) on a mismatch.
+/// re-pushed to the board on connect.  Tagged with the hardware ID it was
+/// captured on: applying a cal taken on a different board would make heading
+/// drift, so it is kept in that board's record (BoardRecord) and only there.
 struct MagCalData: Codable, Equatable {
     var offsetX: Int16        // hard-iron offset, raw IIS2MDC LSB (0.15 µT/LSB)
     var offsetY: Int16
@@ -62,12 +60,31 @@ struct MagCalData: Codable, Equatable {
     var residualUT: Float     // fit RMS residual when accepted
     var calibratedOnUnitID: String   // hardware ID of the board cal ran on
     var calibratedAt: Date
+    /// The rocket the board was in when it was calibrated: the offset is also
+    /// that of what is mounted around the board. nil: not known.
+    var rocketId: UUID? = nil
+}
+
+extension MagCalData {
+    /// Without a rocket, or with one that is no ID, it is a calibration all the
+    /// same.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        offsetX = try c.decode(Int16.self, forKey: .offsetX)
+        offsetY = try c.decode(Int16.self, forKey: .offsetY)
+        offsetZ = try c.decode(Int16.self, forKey: .offsetZ)
+        fieldR_uT = try c.decode(Float.self, forKey: .fieldR_uT)
+        residualUT = try c.decode(Float.self, forKey: .residualUT)
+        calibratedOnUnitID = try c.decode(String.self, forKey: .calibratedOnUnitID)
+        calibratedAt = try c.decode(Date.self, forKey: .calibratedAt)
+        rocketId = try? c.decode(UUID.self, forKey: .rocketId)
+    }
 }
 
 /// Saved on-pad sensor calibration (issue #132): gyro zero-rate bias (raw
 /// LSB) + high-g accel bias (m/s²).  Like mag cal it's board-specific, so
-/// it's tagged with the hardware ID it was captured on and only re-applied to
-/// a matching board.  The low-g accelerometer is the cal reference and isn't
+/// it's tagged with the hardware ID it was captured on and kept in that
+/// board's record.  The low-g accelerometer is the cal reference and isn't
 /// itself corrected, so there's nothing to store for it.
 struct SensorCalData: Codable, Equatable {
     var gyroX: Int16
@@ -82,28 +99,20 @@ struct SensorCalData: Codable, Equatable {
 
 struct RocketProfile: Codable, Equatable, Identifiable {
     // MARK: Identity / meta
+    /// The rocket these settings are of.
     var id: UUID = UUID()
+    /// The rocket's name, and further down its recovery numbers: copies that
+    /// RocketProfileStore.updateRocket keeps in step, for the screens, flight
+    /// records and callouts that read them off the active settings.
     var name: String
     var notes: String = ""
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
-    /// The board this settings set is for (docs/plans/rockets-and-devices.md).
-    /// nil = the rocket's starting settings, used for the first board added to
-    /// it. Not exclusive: a board has a settings set in each rocket it flies
-    /// in, but at most one per rocket. (The key predates rockets, when it was
-    /// the one profile bound to a board.)
-    var lastUsedUnitID: String? = nil
-    /// The rocket this settings set belongs to. nil only on a profile written
-    /// before rockets existed, until RocketProfileStore migrates it.
-    var rocketId: UUID? = nil
-    /// Config groups (ConfigGroup raw names) edited while the board was not
-    /// connected in this rocket, or owed after the board moved here: sent the
-    /// next time it connects in this rocket, and kept against its readback.
-    var pendingGroups: [String] = []
-    /// When these settings were last read from or sent to the board. nil =
-    /// never: they hold only defaults, so moving the board here reads the
-    /// board rather than overwriting it with them.
-    var boardReadAt: Date? = nil
+    /// The groups the rocket has a chosen value for, in table order. The
+    /// others hold a factory default, or what a board reported without
+    /// vouching for it: shown, never sent. Only ever grows, in
+    /// RocketProfileStore.
+    var ownedGroups: [ConfigGroup] = []
 
     // MARK: Rocket toggles
     var servoControlEnabled: Bool = true
@@ -117,9 +126,9 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var rateCapDps: Float = 60          // outer-loop angle→rate cap (deg/s)
     var kpAngle: Float = 2.0            // outer angle-loop P-gain (cascaded angle control)
     var flightStabilizationEnabled: Bool = false
-    // Flight stabilization params. Defaults MUST equal config.h (PN_*). The rocket does
-    // not report these back (#915), so the app can't verify them — and on an
-    // explicit push a mismatch here silently re-tunes flight stabilization.
+    // Flight stabilization params. Defaults MUST equal config.h (PN_*): "Send All
+    // Settings to Board" sends them as shown, so a mismatch here silently
+    // re-tunes flight stabilization.
     var pnNavGain: Float = 5.0          // config::PN_NAV_GAIN
     var pnMaxAccel: Float = 20.0        // config::PN_MAX_ACCEL_MPS2
     var pnAccelToFin: Float = 4.0       // config::PN_ACCEL_TO_FIN_DEG
@@ -131,11 +140,10 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var pnTargetE: Float = 0
     var pnTargetN: Float = 0
     // Station-keep PD gains + law selector (#534). Defaults MUST equal config.h
-    // (PN_KP_POS_PER_S2 / PN_KD_VEL_PER_S / FLIGHT_STABILIZATION_LAW_DEFAULT) — unreported by
-    // the rocket (#915), so an explicit push overrides the FC and a mismatch re-tunes
-    // flight stabilization. The gains are PROVISIONAL (seeded from the sim's flight stabilization
-    // scenario, pending the #534 acceptance A/B); keep them in lockstep with
-    // config.h and tinkerrocket-sim scenarios.py.
+    // (PN_KP_POS_PER_S2 / PN_KD_VEL_PER_S / FLIGHT_STABILIZATION_LAW_DEFAULT), as above.
+    // The gains are PROVISIONAL (seeded from the sim's flight stabilization scenario,
+    // pending the #534 acceptance A/B); keep them in lockstep with config.h
+    // and tinkerrocket-sim scenarios.py.
     var pnKpPos: Float = 0.8            // config::PN_KP_POS_PER_S2
     var pnKdVel: Float = 1.5            // config::PN_KD_VEL_PER_S
     var pnFlightStabilizationLaw: UInt8 = 0        // config::FLIGHT_STABILIZATION_LAW_DEFAULT (0 = PN, 1 = station-keep)
@@ -251,11 +259,8 @@ struct RocketProfile: Codable, Equatable, Identifiable {
 
     // MARK: Servo
     // #561: default 0 (neutral) to match config.h SERVO_BIAS_N and biases 2-4.
-    // The old 85 (~10° on the ±60° / 1000-2000µs fin cal) baked a servo-1 trim
-    // into every freshly-created profile and — since the app pushes the whole
-    // profile on connect — overrode the FC's 0. Per-airframe mechanical trim is
-    // dialed in per-profile in the iOS UI and persists with the profile; the
-    // generic default must not carry one.
+    // Per-airframe mechanical trim is dialed in per rocket and kept with its
+    // settings; the generic default must not carry one.
     var servoBias1: Int16 = 0
     var servoBias2: Int16 = 0
     var servoBias3: Int16 = 0
@@ -289,9 +294,8 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     // physical roll authority on the corrected 1:1 fin-angle scale; ki is a small
     // bench-tunable seed (SIL roll plant unvalidated). MinCmd/MaxCmd are the max
     // command deflection (+/-20deg), well inside the +/-60deg mechanical limit.
-    // MUST stay in sync with config.h KP/KI/MIN_CMD/MAX_CMD -- they seed a
-    // freshly created profile, which #915 then overwrites from the rocket's own
-    // readback whenever the two disagree.
+    // MUST stay in sync with config.h KP/KI/MIN_CMD/MAX_CMD -- they seed a new
+    // rocket's settings, until the rocket owns its own or a board is read.
     var pidKp: Float = 0.12
     var pidKi: Float = 0.01
     var pidKd: Float = 0.0
@@ -302,9 +306,8 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     // MARK: Roll profile
     var rollWaypoints: [RollWaypoint] = []
 
-    // MARK: Pyro (per-airframe; echoed by the rocket and adopted from it on
-    // connect since #915 — arming stays a separate explicit action, never
-    // driven by the profile). New PCB has 4 channels sharing a single ARM FET.
+    // MARK: Pyro (arming stays a separate explicit action, never driven by
+    // these settings). Four channels sharing a single ARM FET.
     var pyro1Enabled: Bool = false
     var pyro1TriggerMode: UInt8 = 0
     var pyro1TriggerValue: Float = 1.0
@@ -379,10 +382,9 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     var pyro3UntilMaxDelayS: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
     var pyro4UntilMaxDelayS: Float = PyroTriggerRule.defaultUntilMaxDelaySeconds
 
-    // MARK: Recovery (issue #156) — descent profile for landing-point
-    // prediction and drift-cast.  Stored per-airframe so different rockets
-    // can have different chute setups; DriftCastView reads these (with a
-    // global @AppStorage fallback when no profile is selected).
+    // MARK: Recovery (issue #156) — the rocket's own numbers (Rocket), for
+    // landing-point prediction and drift-cast; DriftCastView reads these (with
+    // a global @AppStorage fallback when no rocket is active).
     /// Drogue / no-chute descent rate, fps.  Used above mainDeployAltAglFt.
     var drogueRateFps: Double = 60.0
     /// Main chute descent rate, fps.  Used below mainDeployAltAglFt.
@@ -392,9 +394,11 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     // (ballisticDragK was dropped 2026-11-27: the coast uses coastDragK.
     // Files that still carry the key decode with it ignored.)
 
-    // MARK: Calibration (per physical airframe / board)
-    var magCal: MagCalData? = nil
-    var sensorCal: SensorCalData? = nil
+    /// `ownedGroups` as a set.
+    var owned: Set<ConfigGroup> {
+        get { Set(ownedGroups) }
+        set { ownedGroups = ConfigGroup.ordered(newValue) }
+    }
 
     // MARK: Summary helpers
 
@@ -409,7 +413,7 @@ struct RocketProfile: Codable, Equatable, Identifiable {
         return useAngleControl ? "Track Profile" : "Null Roll"
     }
 
-    /// A profile with all firmware factory defaults and the given name.
+    /// Settings with all firmware factory defaults, owning nothing.
     static func makeDefault(name: String) -> RocketProfile {
         RocketProfile(name: name)
     }
@@ -426,8 +430,8 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     // Every stored property needs a case here, or it is never saved
     // (RocketProfileStoreTests compares the two lists).
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case id, name, notes, createdAt, updatedAt, lastUsedUnitID, rocketId, pendingGroups
-        case boardReadAt, servoControlEnabled, gainScheduleEnabled, useAngleControl, rollDelayMs
+        case id, name, notes, createdAt, updatedAt, ownedGroups
+        case servoControlEnabled, gainScheduleEnabled, useAngleControl, rollDelayMs
         case rollMinSpeedMps, rateCapDps, kpAngle
         case flightStabilizationEnabled = "guidanceEnabled"
         case pnNavGain, pnMaxAccel, pnAccelToFin, pnMaxFinDeg, pnMinSpeed, pnCoastDelayMs
@@ -447,7 +451,6 @@ struct RocketProfile: Codable, Equatable, Identifiable {
         case pyro2UntilOn, pyro3UntilOn, pyro4UntilOn, pyro1UntilTiltDeg, pyro2UntilTiltDeg
         case pyro3UntilTiltDeg, pyro4UntilTiltDeg, pyro1UntilMaxDelayS, pyro2UntilMaxDelayS
         case pyro3UntilMaxDelayS, pyro4UntilMaxDelayS, drogueRateFps, mainRateFps, mainDeployAltAglFt
-        case magCal, sensorCal
     }
 }
 
@@ -511,10 +514,7 @@ extension RocketProfile {
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? defaults.notes
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? defaults.createdAt
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? defaults.updatedAt
-        lastUsedUnitID = try c.decodeIfPresent(String.self, forKey: .lastUsedUnitID)
-        rocketId = try c.decodeIfPresent(UUID.self, forKey: .rocketId)
-        pendingGroups = try c.decodeIfPresent([String].self, forKey: .pendingGroups) ?? []
-        boardReadAt = try c.decodeIfPresent(Date.self, forKey: .boardReadAt)
+        ownedGroups = ConfigGroup.parse(try c.decodeIfPresent([String].self, forKey: .ownedGroups) ?? [])
 
         servoControlEnabled = try c.decodeIfPresent(Bool.self, forKey: .servoControlEnabled) ?? defaults.servoControlEnabled
         gainScheduleEnabled = try c.decodeIfPresent(Bool.self, forKey: .gainScheduleEnabled) ?? defaults.gainScheduleEnabled
@@ -642,9 +642,6 @@ extension RocketProfile {
         drogueRateFps = try c.decodeIfPresent(Double.self, forKey: .drogueRateFps) ?? defaults.drogueRateFps
         mainRateFps = try c.decodeIfPresent(Double.self, forKey: .mainRateFps) ?? defaults.mainRateFps
         mainDeployAltAglFt = try c.decodeIfPresent(Double.self, forKey: .mainDeployAltAglFt) ?? defaults.mainDeployAltAglFt
-
-        magCal = try c.decodeIfPresent(MagCalData.self, forKey: .magCal)
-        sensorCal = try c.decodeIfPresent(SensorCalData.self, forKey: .sensorCal)
     }
 }
 

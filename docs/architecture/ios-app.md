@@ -11,42 +11,41 @@ apogee aloud during flight, and points you at where the rocket came down.
 
 ---
 
-## The rocket is the source of truth
+## Settings belong to the rocket
 
-This is the design decision everything else follows from, and it changed direction once
-— which is worth knowing, because the code still carries both issue numbers.
+This is the design decision everything else follows from, and it has changed direction twice — which is worth
+knowing, because the code still carries the issue numbers.
 
-**Settings are edited in the app and kept by the rocket.** Each airframe gets a
-`RocketProfile` — gains, servo biases, roll profile, camera, pyro, magnetometer
-calibration — stored on the phone and bound to one flight computer by its hardware id.
-When a rocket connects, the app makes that board's profile active, reads the rocket's
-own settings, and adopts them into the profile. **Connecting writes nothing to the
-vehicle.**
+**A rocket (an airframe) has one set of settings, and a board (a physical flight computer, a Beetle or a Mantis)
+flies in one rocket at a time.** `RocketProfile` is the rocket's settings — gains, servo biases, roll profile, camera,
+pyro, IMU and GNSS logging. `BoardRecord` is the board: which rocket it is in, what it is still owed, and its
+calibrations. A rocket *owns* a group of settings once a person set it or a board vouched for it. When a board
+connects, the app sends it the groups its rocket owns and the board is not known to hold, and reads it for the rest,
+which become the rocket's. A board in no rocket is neither read nor sent. The rules, and what goes wrong without each
+of them, are in [Rockets and devices](../plans/rockets-and-devices.md).
 
-Originally (#132) it was the other way round: the app pushed the whole active profile on
-connect, so the rocket flew the phone's settings whatever was in its NVS. That aimed at a
-real failure — swapping the flight computer between airframes and flying the previous
-airframe's tuning. But it created a worse one (#915): connecting to *check telemetry*
-while the phone held a different airframe's profile silently reconfigured the vehicle —
-fourteen config frames inside two seconds, no user action, no notice in the UI. Binding a
-profile to a board addresses the original failure without handing the phone that power.
+Originally (#132) the app pushed the whole active profile on connect, so the rocket flew the phone's settings whatever
+was in its NVS. That aimed at a real failure — swapping the flight computer between airframes and flying the previous
+airframe's tuning — but it created a worse one (#915): connecting to *check telemetry* while the phone held a
+different airframe's profile silently reconfigured the vehicle. After that the board won at every connect, and each
+board kept a set of its own inside each rocket, so one airframe had as many settings as boards that had flown in it.
+Since 2026-12-22 they are the rocket's. #915 stays closed: a board is only ever sent the settings of the rocket the
+user put it in, and never a value nobody chose.
 
-Three consequences fall out of it:
+What follows from it:
 
-- **Push is an act, not a side effect.** The whole profile goes out only when the user
-  switches the active profile onto a connected rocket or taps *Send All Settings*.
-  Editing a single field still self-applies that field's group immediately (#144).
-- **What the app can verify is firmware-dependent.** *(Corrected 2026-09-12, #1101 —
-  this used to read "the app can only verify about half the surface" and name servo
-  biases 2–4, fin travel, fin layout, roll waypoints, the flight stabilization parameters and
-  sounds as permanently unreported.)* Since `dd659b6` the readback carries the servo,
-  flight stabilization and roll groups, so nothing is unverifiable against current firmware.
-  `RocketConfig.unreportedGroups` computes the list from whichever optional groups
-  came back nil, so an older rocket still names what its firmware omits and those
-  fields are shown from the profile and labelled unverifiable rather than quietly
-  presented as confirmed.
-- **Offline edits no longer ride out silently.** An edit made while disconnected reaches
-  the rocket on the next explicit push, not on the next connect.
+- **Connecting is not a command.** A board that is owed nothing is read, not written.
+- **A setting counts as sent when the flight computer has it, not when Bluetooth says so.** The out computer
+  acknowledges a write at once and hands it on about a second later, out of memory that a pulled battery empties. A
+  board stays owed a setting until the flight computer has had time to take it; for the pyro channels, until it
+  reports them itself.
+- **An edit made with nothing connected waits.** It is owed to every board in the rocket, and goes out the next time
+  each one is connected with its flight computer running.
+- **What the app can verify is firmware-dependent.** *(Corrected 2026-09-12, #1101.)* Since `dd659b6` the readback
+  carries the servo, flight stabilization and roll groups, so nothing is unreported by current firmware.
+  `RocketConfig.unreportedGroups` computes the list from whichever optional groups came back nil, so an older board
+  still names what its firmware omits, and those fields are labelled unverifiable rather than quietly presented as
+  confirmed.
 
 ## At a glance
 
@@ -58,7 +57,7 @@ Three consequences fall out of it:
 | **Navigation** | [module map](generated/ios-app-map.md) — every file, what it declares, and its sections |
 | **Transport** | BLE GATT: one service, four characteristics |
 | **Telemetry** | JSON over notify |
-| **Persistence** | one JSON file per profile in Application Support; CSV cache in Documents |
+| **Persistence** | in Application Support: one JSON file per rocket, one per rocket's settings, one for all boards; CSV cache in Documents |
 | **Tests** | 467, across 47 test files |
 
 Unlike the firmware, this codebase is not a monolith — the files are the structure, and
@@ -75,8 +74,8 @@ flowchart TB
     DEV2["<b>BLEDevice</b> (base station)"]
     REM["<b>RemoteRocket</b><br/>seen via LoRa relay"]
     ROSTER["<b>RocketRoster</b><br/>RocketSubject per logical rocket<br/>merged across links"]
-    STORE["<b>RocketProfileStore</b><br/>profiles + active selection"]
-    SYNC["<b>ActiveRocketSyncer</b><br/>adopts rocket config on connect"]
+    STORE["<b>RocketProfileStore</b><br/>rockets, their settings,<br/>which rocket each board is in"]
+    SYNC["<b>ActiveRocketSyncer</b><br/>reads a board into its rocket,<br/>sends it what it is owed"]
     VIEW["Dashboard and views"]
 
     FLEET --> DEV1
@@ -230,7 +229,7 @@ advertises the raw user-set unit name, and only factory defaults carry the `TR-R
 ever been renamed through My Devices. The name is still used *after* discovery, to
 recover a renamed device's type from the registry, but it must never gate the scan.
 
-**Config export mirrors the full `RocketProfile`, not the flight snapshot (#297).** The
+**Config export mirrors the rocket's whole `RocketProfile`, not the flight snapshot (#297).** The
 two are non-overlapping supersets on purpose: app-only recovery fields (descent rates,
 main deploy altitude, ballistic drag, notes, waypoint metadata) never reach the firmware
 at all. An export built from `FlightSettingsData` would silently lose them.
@@ -258,7 +257,7 @@ releases them while the app runs.
   sections, regenerated from the sources
 - [Out Computer](out-computer.md) — the BLE peer when connected directly to a rocket
 - [Base Station](base-station.md) — the BLE peer when connected on the field
-- [Flight Computer](flight-computer.md) — what ultimately consumes the pushed profile
+- [Flight Computer](flight-computer.md) — what ultimately uses the settings sent
 - [Protocols](protocols.md) — the BLE command spaces and the shared wire contract
 - Tests: [`TinkerRocketAppTests/`](../../TinkerRocketApp/TinkerRocketAppTests/)
 - Wire-code guard: [`tools/check_ble_command_ids.py`](../../tools/check_ble_command_ids.py)

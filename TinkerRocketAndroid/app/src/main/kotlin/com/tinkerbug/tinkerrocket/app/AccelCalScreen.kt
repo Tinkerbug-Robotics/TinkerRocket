@@ -96,16 +96,16 @@ import kotlinx.coroutines.launch
  * readAccelCal / measureAccelFace / applyAccelCal.  This screen is the
  * checklist, the buttons and the report.
  *
- * The offset is a property of the board, stored on it.  It is in no rocket
- * profile, and nothing pushes it on connect: this screen is the one place that
+ * The offset is a property of the board, stored on it.  The app keeps no copy
+ * of it, and nothing pushes it on connect: this screen is the one place that
  * writes it.
  *
  * The same windows carry the high-g's reading (a flight and out computer that
  * send it): the screen fits it to the low-g ([AccelSixFace.solveHighG]), shows
  * its scale, offset, cross-axis, fit and its own gravity fit's agreement, and
  * saves it after the offset (80, read back with 77).  The pad calibration
- * then keeps the alignment and re-measures only the high-g's bias; a rocket
- * profile holding this board's sensor cal gets the new bias ([syncer]'s
+ * then keeps the alignment and re-measures only the high-g's bias; the sensor
+ * cal the app saved for this board gets the new bias ([syncer]'s
  * adoptHighGBias), so its connect-time push does not put the old one back.
  *
  * With a gnss-sdr-dev board on J1 the same faces calibrate its IMU too: the
@@ -249,8 +249,8 @@ fun AccelCalScreen(
     val highGStored = status?.highG?.stored == true
 
     /**
-     * A confirmed high-g save: the active profile's sensor cal (this board's)
-     * takes the new bias, so the connect-time push keeps it.
+     * A confirmed high-g save: the board's saved sensor cal takes the new
+     * bias, so the connect-time push keeps it.
      */
     fun highGWritten(r: AccelSixFace.HighGWriteReport) {
         val w = r.write as? HighGWrite.Save ?: return

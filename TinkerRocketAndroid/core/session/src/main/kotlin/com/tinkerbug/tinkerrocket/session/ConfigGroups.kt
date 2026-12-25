@@ -1,23 +1,37 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
+import com.tinkerbug.tinkerrocket.protocol.Commands
+import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
+import com.tinkerbug.tinkerrocket.protocol.RollWaypoint
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 /**
- * Per config group: which [RocketProfile] fields it carries, compared and
- * copied as one (docs/plans/rockets-and-devices.md, "Config groups").  One
+ * Per config group: which [RocketProfile] fields it carries, compared, copied
+ * and sent as one (docs/plans/rockets-and-devices.md, "Config groups").  One
  * group per configuration command; the same raw names on iOS.  Calibrations
- * are not a group: they keep their own board-tagged rule.
+ * are not a group: they belong to the board, not to the rocket.
  *
- * Every field of the spec's table is listed here exactly once; the tests walk
- * each one.  A field added to the profile and sent by a command must be added
- * to its group, or an offline edit of it is never queued.
+ * Every field of the spec's table is in its group in [same], [sameOnWire],
+ * [copy] and [frame]; the tests walk each one.  A field added to the settings
+ * and left out here is one an edit never sends.
  */
 public object ConfigGroups {
 
-    /** Words for "Sent changes made offline: Pyro, PID". */
+    /** The groups that apply to a board of [family] ([appliesTo]), in table order. */
+    public fun applyingTo(family: BoardFamily?): Set<ConfigGroup> =
+        ConfigGroup.entries.filter { it.appliesTo(family) }.toSet()
+
+    /** What the screens call it: "Waiting to send: Pyro, PID gains". */
     public fun label(g: ConfigGroup): String = when (g) {
         ConfigGroup.SERVO -> "Servo"
-        ConfigGroup.PID -> "PID"
+        ConfigGroup.PID -> "PID gains"
         ConfigGroup.SERVO_ENABLE -> "Servo control"
         ConfigGroup.GAIN_SCHEDULE -> "Gain schedule"
         ConfigGroup.ROLL_CONTROL -> "Roll control"
@@ -25,14 +39,21 @@ public object ConfigGroups {
         ConfigGroup.FLIGHT_STABILIZATION -> "Flight stabilization"
         ConfigGroup.FIN_LAYOUT -> "Fin layout"
         ConfigGroup.CAMERA -> "Camera"
-        ConfigGroup.IMU_ORIENT -> "IMU orientation"
+        ConfigGroup.IMU_ORIENT -> "IMU mounting"
         ConfigGroup.IMU_RATE -> "IMU rate"
         ConfigGroup.GNSS_LOG -> "GNSS log"
         ConfigGroup.ANTENNA_OFFSET -> "GNSS antenna offset"
         ConfigGroup.PYRO -> "Pyro"
     }
 
-    /** True when [a] and [b] hold the same values for every field of [g]. */
+    /** [groups]' [label]s in table order: "PID gains, Pyro". */
+    public fun labels(groups: Collection<ConfigGroup>): String =
+        ConfigGroup.entries.filter { it in groups }.joinToString { label(it) }
+
+    /**
+     * True when [a] and [b] hold exactly the same values for every field of
+     * [g]: false is what an edit changed.
+     */
     public fun same(a: RocketProfile, b: RocketProfile, g: ConfigGroup): Boolean = when (g) {
         ConfigGroup.SERVO ->
             a.servoBias1 == b.servoBias1 && a.servoBias2 == b.servoBias2 &&
@@ -49,10 +70,10 @@ public object ConfigGroups {
                 a.rateCapDps == b.rateCapDps && a.kpAngle == b.kpAngle &&
                 a.integralSepThreshold == b.integralSepThreshold &&
                 a.rollMinSpeedMps == b.rollMinSpeedMps
-        // The waypoints' ids are bookkeeping, not settings.
+        // The waypoints' ids are bookkeeping, and their mode is never sent.
         ConfigGroup.ROLL_PROFILE ->
-            a.rollWaypoints.map { Triple(it.timeSeconds, it.angleDeg, it.mode) } ==
-                b.rollWaypoints.map { Triple(it.timeSeconds, it.angleDeg, it.mode) }
+            a.rollWaypoints.map { it.timeSeconds to it.angleDeg } ==
+                b.rollWaypoints.map { it.timeSeconds to it.angleDeg }
         ConfigGroup.FLIGHT_STABILIZATION ->
             a.flightStabilizationEnabled == b.flightStabilizationEnabled &&
                 a.pnNavGain == b.pnNavGain && a.pnMaxAccel == b.pnMaxAccel &&
@@ -74,30 +95,111 @@ public object ConfigGroups {
         ConfigGroup.ANTENNA_OFFSET ->
             a.antennaOffsetKnown == b.antennaOffsetKnown && a.antennaXMm == b.antennaXMm &&
                 a.antennaYMm == b.antennaYMm && a.antennaZMm == b.antennaZMm
-        ConfigGroup.PYRO ->
-            a.pyro1Enabled == b.pyro1Enabled && a.pyro1TriggerMode == b.pyro1TriggerMode &&
-                a.pyro1TriggerValue == b.pyro1TriggerValue &&
-                a.pyro2Enabled == b.pyro2Enabled && a.pyro2TriggerMode == b.pyro2TriggerMode &&
-                a.pyro2TriggerValue == b.pyro2TriggerValue &&
-                a.pyro3Enabled == b.pyro3Enabled && a.pyro3TriggerMode == b.pyro3TriggerMode &&
-                a.pyro3TriggerValue == b.pyro3TriggerValue &&
-                a.pyro4Enabled == b.pyro4Enabled && a.pyro4TriggerMode == b.pyro4TriggerMode &&
-                a.pyro4TriggerValue == b.pyro4TriggerValue &&
-                a.pyro1MaxTiltDeg == b.pyro1MaxTiltDeg && a.pyro2MaxTiltDeg == b.pyro2MaxTiltDeg &&
-                a.pyro3MaxTiltDeg == b.pyro3MaxTiltDeg && a.pyro4MaxTiltDeg == b.pyro4MaxTiltDeg &&
-                a.pyro1MaxTiltEverDeg == b.pyro1MaxTiltEverDeg && a.pyro2MaxTiltEverDeg == b.pyro2MaxTiltEverDeg &&
-                a.pyro3MaxTiltEverDeg == b.pyro3MaxTiltEverDeg && a.pyro4MaxTiltEverDeg == b.pyro4MaxTiltEverDeg &&
-                a.pyro1MinHeightM == b.pyro1MinHeightM && a.pyro2MinHeightM == b.pyro2MinHeightM &&
-                a.pyro3MinHeightM == b.pyro3MinHeightM && a.pyro4MinHeightM == b.pyro4MinHeightM &&
-                a.pyro1MinClimbMps == b.pyro1MinClimbMps && a.pyro2MinClimbMps == b.pyro2MinClimbMps &&
-                a.pyro3MinClimbMps == b.pyro3MinClimbMps && a.pyro4MinClimbMps == b.pyro4MinClimbMps &&
-                a.pyro1UntilTiltOn == b.pyro1UntilTiltOn && a.pyro2UntilTiltOn == b.pyro2UntilTiltOn &&
-                a.pyro3UntilTiltOn == b.pyro3UntilTiltOn && a.pyro4UntilTiltOn == b.pyro4UntilTiltOn &&
-                a.pyro1UntilTiltDeg == b.pyro1UntilTiltDeg && a.pyro2UntilTiltDeg == b.pyro2UntilTiltDeg &&
-                a.pyro3UntilTiltDeg == b.pyro3UntilTiltDeg && a.pyro4UntilTiltDeg == b.pyro4UntilTiltDeg &&
-                a.pyro1UntilMaxDelayS == b.pyro1UntilMaxDelayS && a.pyro2UntilMaxDelayS == b.pyro2UntilMaxDelayS &&
-                a.pyro3UntilMaxDelayS == b.pyro3UntilMaxDelayS && a.pyro4UntilMaxDelayS == b.pyro4UntilMaxDelayS
+        ConfigGroup.PYRO -> a.pyroChannels == b.pyroChannels
     }
+
+    /**
+     * True when a board reports [a]'s and [b]'s values for [g] alike: equal at
+     * the precision they cross the wire at, so a Kp of 0.12 does not differ
+     * from a board reporting 0.1200 at every connect.  False is what a report
+     * changed.
+     */
+    public fun sameOnWire(a: RocketProfile, b: RocketProfile, g: ConfigGroup): Boolean = when (g) {
+        ConfigGroup.SERVO ->
+            a.servoBias1 == b.servoBias1 && a.servoBias2 == b.servoBias2 &&
+                a.servoBias3 == b.servoBias3 && a.servoBias4 == b.servoBias4 &&
+                a.servoHz == b.servoHz && a.servoMinUs == b.servoMinUs &&
+                a.servoMaxUs == b.servoMaxUs && sameOnWire(a.finTravelDeg, b.finTravelDeg, 2)
+        ConfigGroup.PID ->
+            sameOnWire(a.pidKp, b.pidKp, 4) && sameOnWire(a.pidKi, b.pidKi, 4) &&
+                sameOnWire(a.pidKd, b.pidKd, 4) &&
+                sameOnWire(a.pidMinCmd, b.pidMinCmd, 1) && sameOnWire(a.pidMaxCmd, b.pidMaxCmd, 1)
+        ConfigGroup.ROLL_CONTROL ->
+            a.useAngleControl == b.useAngleControl && a.rollDelayMs == b.rollDelayMs &&
+                sameOnWire(a.rollMinSpeedMps, b.rollMinSpeedMps, 1) &&
+                sameOnWire(a.rateCapDps, b.rateCapDps, 1) && sameOnWire(a.kpAngle, b.kpAngle, 2) &&
+                sameOnWire(a.integralSepThreshold, b.integralSepThreshold, 1)
+        ConfigGroup.ROLL_PROFILE ->
+            a.rollWaypoints.size == b.rollWaypoints.size &&
+                a.rollWaypoints.zip(b.rollWaypoints).all { (x, y) ->
+                    sameOnWire(x.timeSeconds, y.timeSeconds, 2) && sameOnWire(x.angleDeg, y.angleDeg, 1)
+                }
+        ConfigGroup.FLIGHT_STABILIZATION ->
+            a.flightStabilizationEnabled == b.flightStabilizationEnabled &&
+                sameOnWire(a.pnNavGain, b.pnNavGain, 2) && sameOnWire(a.pnMaxAccel, b.pnMaxAccel, 1) &&
+                sameOnWire(a.pnAccelToFin, b.pnAccelToFin, 2) && sameOnWire(a.pnMaxFinDeg, b.pnMaxFinDeg, 1) &&
+                sameOnWire(a.pnMinSpeed, b.pnMinSpeed, 1) && a.pnCoastDelayMs == b.pnCoastDelayMs &&
+                sameOnWire(a.pnTargetAltM, b.pnTargetAltM, 1) && a.pnTargetMode == b.pnTargetMode &&
+                sameOnWire(a.pnTargetE, b.pnTargetE, 1) && sameOnWire(a.pnTargetN, b.pnTargetN, 1) &&
+                sameOnWire(a.pnKpPos, b.pnKpPos, 2) && sameOnWire(a.pnKdVel, b.pnKdVel, 2) &&
+                a.pnFlightStabilizationLaw == b.pnFlightStabilizationLaw &&
+                sameOnWire(a.pnTiltLimitBoostDeg, b.pnTiltLimitBoostDeg, 1) &&
+                sameOnWire(a.pnTiltLimitCoastDeg, b.pnTiltLimitCoastDeg, 1)
+        ConfigGroup.PYRO -> a.pyroChannels.zip(b.pyroChannels).all { (x, y) -> sameOnWire(x, y) }
+        ConfigGroup.SERVO_ENABLE, ConfigGroup.GAIN_SCHEDULE, ConfigGroup.FIN_LAYOUT, ConfigGroup.CAMERA,
+        ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.ANTENNA_OFFSET,
+        -> same(a, b, g)
+    }
+
+    /**
+     * An ascent channel's delay has 2 decimals.  Its limits and floors come
+     * back only for an ascent mode, delay until's two values only while it is
+     * on: a rocket never reads the rest, so they are no difference.
+     */
+    private fun sameOnWire(a: PyroChannelConfig, b: PyroChannelConfig): Boolean {
+        val ascent = PyroTriggerRule.isAscent(a.mode)
+        if (a.enabled != b.enabled || a.mode != b.mode) return false
+        if (!sameOnWire(a.value, b.value, if (ascent) 2 else 1)) return false
+        return !ascent || sameLimits(asReported(a), asReported(b))
+    }
+
+    private fun sameLimits(a: PyroChannelConfig, b: PyroChannelConfig): Boolean =
+        a.maxTiltDeg == b.maxTiltDeg && a.maxTiltEverDeg == b.maxTiltEverDeg &&
+            sameOnWire(a.minHeightM, b.minHeightM, 1) && sameOnWire(a.minClimbMps, b.minClimbMps, 1) &&
+            a.untilTiltOn == b.untilTiltOn &&
+            (!a.untilTiltOn || a.untilTiltDeg == b.untilTiltDeg &&
+                sameOnWire(reportedMaxDelay(a), reportedMaxDelay(b), 2))
+
+    /**
+     * An ascent channel with its limits as a rocket reports them.  A 0 in one
+     * is "not given" to it, and it reports what it goes by instead
+     * (PyroConfigGate.h); a predicted tilt of 0 is delay until switched off.
+     * A height or climb rate below 0.05 is reported as 0, so it counts as one.
+     * Only a channel that is off is sent a 0: with it on, the app refuses the
+     * channel ([PyroTriggerRule]), and no report is the same.
+     */
+    private fun asReported(ch: PyroChannelConfig): PyroChannelConfig =
+        if (ch.enabled) ch else ch.copy(
+            maxTiltEverDeg = if (ch.maxTiltEverDeg != 0) ch.maxTiltEverDeg else ch.maxTiltDeg,
+            minHeightM =
+                if (sameOnWire(ch.minHeightM, 0f, 1)) PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M else ch.minHeightM,
+            minClimbMps =
+                if (sameOnWire(ch.minClimbMps, 0f, 1)) PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS else ch.minClimbMps,
+            untilTiltOn = ch.untilTiltOn && ch.untilTiltDeg != 0,
+        )
+
+    /**
+     * An ascent channel's max delay as the board works it out for its report:
+     * from the whole milliseconds it was sent.  Rounded from the seconds here,
+     * a delay with three decimals can come out 0.01 s off.
+     */
+    private fun reportedMaxDelay(ch: PyroChannelConfig): Float = ch.wireUntilMaxMs * 0.001f
+
+    /** Equal once both are rounded to the [decimals] the readback JSON has. */
+    public fun sameOnWire(a: Float, b: Float, decimals: Int): Boolean =
+        a == b || a.isFinite() && b.isFinite() && quantise(a, decimals) == quantise(b, decimals)
+
+    /**
+     * #1090: the firmware's own serialisation, exactly —
+     * `snprintf("%.*f", decimals, (double)v)`, which rounds ties to even
+     * on the value's exact binary expansion. `String.format("%.1f", …)`
+     * rounds ties UP (-20.25f -> "-20.3" where C gives "-20.2"), so it
+     * cannot be used here; BigDecimal over the widened Double sees the
+     * same bits the firmware's printf does. Same helper shape
+     * CsvGenerator.formatFixed already uses for the same reason.
+     */
+    private fun quantise(v: Float, decimals: Int): BigDecimal =
+        BigDecimal(v.toDouble()).setScale(decimals, RoundingMode.HALF_EVEN)
 
     /** [to] with every field of [g] taken from [from]; nothing else changes. */
     public fun copy(g: ConfigGroup, from: RocketProfile, to: RocketProfile): RocketProfile = when (g) {
@@ -144,65 +246,98 @@ public object ConfigGroups {
             antennaOffsetKnown = from.antennaOffsetKnown, antennaXMm = from.antennaXMm,
             antennaYMm = from.antennaYMm, antennaZMm = from.antennaZMm,
         )
-        ConfigGroup.PYRO -> to.copy(
-            pyro1Enabled = from.pyro1Enabled, pyro1TriggerMode = from.pyro1TriggerMode,
-            pyro1TriggerValue = from.pyro1TriggerValue,
-            pyro2Enabled = from.pyro2Enabled, pyro2TriggerMode = from.pyro2TriggerMode,
-            pyro2TriggerValue = from.pyro2TriggerValue,
-            pyro3Enabled = from.pyro3Enabled, pyro3TriggerMode = from.pyro3TriggerMode,
-            pyro3TriggerValue = from.pyro3TriggerValue,
-            pyro4Enabled = from.pyro4Enabled, pyro4TriggerMode = from.pyro4TriggerMode,
-            pyro4TriggerValue = from.pyro4TriggerValue,
-            pyro1MaxTiltDeg = from.pyro1MaxTiltDeg, pyro2MaxTiltDeg = from.pyro2MaxTiltDeg,
-            pyro3MaxTiltDeg = from.pyro3MaxTiltDeg, pyro4MaxTiltDeg = from.pyro4MaxTiltDeg,
-            pyro1MaxTiltEverDeg = from.pyro1MaxTiltEverDeg, pyro2MaxTiltEverDeg = from.pyro2MaxTiltEverDeg,
-            pyro3MaxTiltEverDeg = from.pyro3MaxTiltEverDeg, pyro4MaxTiltEverDeg = from.pyro4MaxTiltEverDeg,
-            pyro1MinHeightM = from.pyro1MinHeightM, pyro2MinHeightM = from.pyro2MinHeightM,
-            pyro3MinHeightM = from.pyro3MinHeightM, pyro4MinHeightM = from.pyro4MinHeightM,
-            pyro1MinClimbMps = from.pyro1MinClimbMps, pyro2MinClimbMps = from.pyro2MinClimbMps,
-            pyro3MinClimbMps = from.pyro3MinClimbMps, pyro4MinClimbMps = from.pyro4MinClimbMps,
-            pyro1UntilTiltOn = from.pyro1UntilTiltOn, pyro2UntilTiltOn = from.pyro2UntilTiltOn,
-            pyro3UntilTiltOn = from.pyro3UntilTiltOn, pyro4UntilTiltOn = from.pyro4UntilTiltOn,
-            pyro1UntilTiltDeg = from.pyro1UntilTiltDeg, pyro2UntilTiltDeg = from.pyro2UntilTiltDeg,
-            pyro3UntilTiltDeg = from.pyro3UntilTiltDeg, pyro4UntilTiltDeg = from.pyro4UntilTiltDeg,
-            pyro1UntilMaxDelayS = from.pyro1UntilMaxDelayS, pyro2UntilMaxDelayS = from.pyro2UntilMaxDelayS,
-            pyro3UntilMaxDelayS = from.pyro3UntilMaxDelayS, pyro4UntilMaxDelayS = from.pyro4UntilMaxDelayS,
-        )
+        ConfigGroup.PYRO -> to.withPyroChannels(from.pyroChannels)
     }
 
-    /** The groups whose fields differ between [a] and [b], in wire order. */
-    public fun changed(a: RocketProfile, b: RocketProfile): List<ConfigGroup> =
-        ConfigGroup.entries.filter { !same(a, b, it) }
-
-    /** Raw names, in wire order, of [current] plus [more]. */
-    public fun union(current: List<String>, more: Collection<ConfigGroup>): List<String> {
-        val known = ConfigGroup.entries.filter { it.storedName in current || it in more }.map { it.storedName }
-        // A name this build does not know is kept, after the known ones.
-        return known + current.filter { name -> ConfigGroup.entries.none { it.storedName == name } }
-    }
+    /** The groups that are not the [same] in [a] and [b]: what an edit changed. */
+    public fun changed(a: RocketProfile, b: RocketProfile): Set<ConfigGroup> =
+        ConfigGroup.entries.filterNot { same(a, b, it) }.toSet()
 
     /**
-     * The [ConfigGroup] an adoption label ([ActiveRocketSyncer.GROUP_SERVO_TRIM]
-     * and the rest, "Pyro N") belongs to; null for one it does not know.
+     * The command that carries [p]'s values for [g]; null when the rocket
+     * would refuse them ([SettingsLimits]) and keep what it holds.
      */
-    public fun ofAdoptionLabel(label: String): ConfigGroup? = when (label) {
-        ActiveRocketSyncer.GROUP_SERVO_TRIM,
-        ActiveRocketSyncer.GROUP_SERVO_TIMING,
-        ActiveRocketSyncer.GROUP_SERVO_TRIM_24,
-        ActiveRocketSyncer.GROUP_FIN_TRAVEL -> ConfigGroup.SERVO
-        ActiveRocketSyncer.GROUP_PID_GAINS -> ConfigGroup.PID
-        ActiveRocketSyncer.GROUP_SERVO_CONTROL -> ConfigGroup.SERVO_ENABLE
-        ActiveRocketSyncer.GROUP_GAIN_SCHEDULE -> ConfigGroup.GAIN_SCHEDULE
-        ActiveRocketSyncer.GROUP_ROLL_CONTROL -> ConfigGroup.ROLL_CONTROL
-        ActiveRocketSyncer.GROUP_ROLL_PROFILE -> ConfigGroup.ROLL_PROFILE
-        ActiveRocketSyncer.GROUP_FLIGHT_STABILIZATION_ENABLE,
-        ActiveRocketSyncer.GROUP_FLIGHT_STABILIZATION_PARAMS -> ConfigGroup.FLIGHT_STABILIZATION
-        ActiveRocketSyncer.GROUP_FIN_LAYOUT -> ConfigGroup.FIN_LAYOUT
-        ActiveRocketSyncer.GROUP_CAMERA -> ConfigGroup.CAMERA
-        ActiveRocketSyncer.GROUP_IMU_ORIENTATION -> ConfigGroup.IMU_ORIENT
-        ActiveRocketSyncer.GROUP_IMU_RATE -> ConfigGroup.IMU_RATE
-        ActiveRocketSyncer.GROUP_GNSS_LOG -> ConfigGroup.GNSS_LOG
-        ActiveRocketSyncer.GROUP_ANTENNA_OFFSET -> ConfigGroup.ANTENNA_OFFSET
-        else -> if (label.startsWith("Pyro ")) ConfigGroup.PYRO else null
+    public fun frame(g: ConfigGroup, p: RocketProfile): ByteArray? =
+        if (SettingsLimits.refuses(g, p)) null else command(g, p)
+
+    private fun command(g: ConfigGroup, p: RocketProfile): ByteArray? = when (g) {
+        ConfigGroup.SERVO -> Commands.servoConfig(
+            biasesUs = listOf(p.servoBias1, p.servoBias2, p.servoBias3, p.servoBias4),
+            hz = p.servoHz, minUs = p.servoMinUs, maxUs = p.servoMaxUs,
+            finMinDeg = p.finMinDeg, finMaxDeg = p.finMaxDeg,
+        )
+        ConfigGroup.PID -> Commands.pidConfig(
+            kp = p.pidKp, ki = p.pidKi, kd = p.pidKd,
+            minCmd = p.pidMinCmd, maxCmd = p.pidMaxCmd,
+        )
+        ConfigGroup.SERVO_ENABLE -> Commands.servoEnable(p.servoControlEnabled)
+        ConfigGroup.GAIN_SCHEDULE -> Commands.gainScheduleEnable(p.gainScheduleEnabled)
+        ConfigGroup.ROLL_CONTROL -> Commands.rollControlConfig(
+            useAngleControl = p.useAngleControl,
+            rollDelayMs = p.rollDelayMs,
+            rateCapDps = p.rateCapDps,
+            kpAngle = p.kpAngle,
+            integralSepThreshold = p.integralSepThreshold,
+            rollMinSpeedMps = p.rollMinSpeedMps,
+        )
+        // mode byte is legacy wire (pre-v4); always .angle = 0.
+        ConfigGroup.ROLL_PROFILE -> Commands.rollProfile(
+            p.rollWaypoints.map { RollWaypoint(timeS = it.timeSeconds, angleDeg = it.angleDeg, mode = 0) },
+        )
+        ConfigGroup.FLIGHT_STABILIZATION -> Commands.flightStabilizationConfig(
+            enabled = p.flightStabilizationEnabled,
+            navGain = p.pnNavGain, maxAccel = p.pnMaxAccel,
+            accelToFin = p.pnAccelToFin, maxFinDeg = p.pnMaxFinDeg,
+            minSpeed = p.pnMinSpeed,
+            coastDelayMs = p.pnCoastDelayMs, targetMode = p.pnTargetMode,
+            targetE = p.pnTargetE, targetN = p.pnTargetN,
+            targetAlt = p.pnTargetAltM,
+            kpPos = p.pnKpPos, kdVel = p.pnKdVel,
+            flightStabilizationLaw = p.pnFlightStabilizationLaw,
+            tiltLimitBoostDeg = p.pnTiltLimitBoostDeg,
+            tiltLimitCoastDeg = p.pnTiltLimitCoastDeg,
+        )
+        ConfigGroup.FIN_LAYOUT -> Commands.finConfig(
+            ringMode = p.finRingMode,
+            servoAtSlot = p.finServoAtSlot,
+            reverse = p.finReverse,
+            rollReverse = p.finRollReverse,
+        )
+        ConfigGroup.CAMERA -> Commands.cameraConfig(p.cameraType)
+        ConfigGroup.IMU_ORIENT -> Commands.imuOrient(p.imuOrientSetting)
+        ConfigGroup.IMU_RATE -> Commands.imuRate(p.imuRateHz)
+        // An out computer without cmd 79 ignores it, and one without cmd 81
+        // the offset.
+        ConfigGroup.GNSS_LOG -> Commands.gnssLog(p.gnssLogSetting)
+        ConfigGroup.ANTENNA_OFFSET -> Commands.antennaOffset(p.antennaOffset)
+        // The ascent settings ride along whatever a channel's mode (cmd 34's
+        // tail); the rule and the rocket read them only for an ascent mode,
+        // and delay until only while it is on (off, the frame carries 0 and 0).
+        ConfigGroup.PYRO -> Commands.pyroConfig(p.pyroChannels)
     }
+
+    /** [groups] as the settings and board files hold them: stored names in table order. */
+    internal fun toJson(groups: Set<ConfigGroup>): JsonArray =
+        JsonArray(ConfigGroup.entries.filter { it in groups }.map { JsonPrimitive(it.storedName) })
+
+    /** A name this build does not know is dropped: it holds no value for that group either. */
+    internal fun fromJson(names: JsonElement?): Set<ConfigGroup> {
+        val known = (names as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        return ConfigGroup.entries.filter { it.storedName in known.orEmpty() }.toSet()
+    }
+}
+
+/**
+ * Whether this group's settings mean anything on a board of [family], whatever
+ * the app edition.  A Beetle has no servos, no camera port and a built-in
+ * antenna; its firmware stores and reports those values all the same, and they
+ * must not become a rocket's.  Every group applies to a board whose family is
+ * not known.
+ */
+public fun ConfigGroup.appliesTo(family: BoardFamily?): Boolean = when (this) {
+    ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.PYRO -> true
+    ConfigGroup.SERVO, ConfigGroup.PID, ConfigGroup.SERVO_ENABLE, ConfigGroup.GAIN_SCHEDULE,
+    ConfigGroup.ROLL_CONTROL, ConfigGroup.ROLL_PROFILE, ConfigGroup.FLIGHT_STABILIZATION, ConfigGroup.FIN_LAYOUT,
+    ConfigGroup.CAMERA, ConfigGroup.ANTENNA_OFFSET,
+    -> family != BoardFamily.BEETLE
 }

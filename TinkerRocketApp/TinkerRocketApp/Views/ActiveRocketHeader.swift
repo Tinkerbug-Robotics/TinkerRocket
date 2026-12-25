@@ -2,10 +2,9 @@
 //  ActiveRocketHeader.swift
 //  TinkerRocketApp
 //
-//  Top-of-dashboard summary of the active rocket profile (issue #132):
-//  name + a few key settings + the connect-time sync status.  Tapping it
-//  opens the rocket picker.  On a base-station connection it's read-only and
-//  reminds the user that settings are edited on the rocket.
+//  Top of a direct link's dashboard (issue #132): the rocket its board flies
+//  in, the board, a few of the rocket's settings and whether the board has
+//  them.  Tapping it opens the rocket picker.
 //
 
 import SwiftUI
@@ -16,57 +15,58 @@ struct ActiveRocketHeader: View {
     @EnvironmentObject var syncer: ActiveRocketSyncer
 
     var body: some View {
-        // On a base station the active rocket is read-only — the picker isn't
-        // reachable here (you change/manage rockets connected directly to a
-        // rocket).  So the header navigates only for a direct rocket link.
-        if device.isBaseStation {
-            card
-        } else {
-            NavigationLink(destination: RocketProfileView(device: device)) { card }
-                .buttonStyle(.plain)
-        }
+        NavigationLink(destination: RocketProfileView(device: device)) { card }
+            .buttonStyle(.plain)
     }
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                // Always the rocket glyph (this header is about the active
-                // rocket profile), accent-tinted to read as tappable.
-                DeviceTypeIcon(type: .rocket, size: 20, tint: .custom(.accentColor))
-                Text(store.activeProfile?.name ?? "No rocket selected")
-                    .font(.headline)
-                    .foregroundColor(.primary)
+        let rocket = store.rocket(store.rocketOfBoard(device.unitID))
+        let settings = store.settings(of: rocket?.id)
+        let text = BoardText.card(identified: !device.unitID.isEmpty, board: device.unitName,
+                                  hardwareID: device.unitID, family: device.boardFamily, rocket: rocket?.name)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                // Always the rocket glyph (this header is about the rocket),
+                // accent-tinted to read as tappable.
+                DeviceTypeIcon(kind: .rocket, size: 24, tint: .custom(.accentColor))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    if text.board != nil {
+                        Text("Current Rocket").font(.caption).foregroundColor(.secondary)
+                    }
+                    Text(text.rocket).font(.headline).foregroundColor(.primary)
+                    if let hint = text.hint {
+                        Text(hint).font(.caption).foregroundColor(.secondary)
+                    }
+                }
                 Spacer()
-                if !device.isBaseStation {
-                    Image(systemName: "chevron.right")
-                        .font(.caption).foregroundColor(.secondary)
-                }
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundColor(.secondary)
+                    .accessibilityHidden(true)
             }
 
-            if let p = store.activeProfile {
-                Text(keyline(p))
+            if let board = text.board {
+                Text(board).font(.subheadline).foregroundColor(.secondary)
+            }
+
+            if let settings {
+                Text(keyline(settings))
                     .font(.caption).foregroundColor(.secondary)
-                // The keyline is the profile; this is the flight computer's
-                // own word on flight stabilization, when the two disagree or it has not
-                // given one (FlightStabilizationStateCheck).
-                // Flight stabilization flies the fins: no line for a board without them.
-                if device.features.finControl {
+                // The keyline is the rocket's settings; this is the flight
+                // computer's own word on flight stabilization, when the two disagree or it
+                // has not given one (FlightStabilizationStateCheck).
+                // Flight stabilization flies the fins: no line for a board without them,
+                // nor before the rocket has the setting.
+                if device.features.finControl, settings.owned.contains(.flightStabilization) {
                     FlightStabilizationStateLine(check: FlightStabilizationStateCheck.evaluate(
-                        profile: p, config: device.rocketConfig,
+                        profile: settings, config: device.rocketConfig,
                         isConnected: device.isConnected,
-                        isBaseStation: device.isBaseStation))
+                        isBaseStation: false))
                 }
-            } else if !device.isBaseStation {
-                Text("Tap to pick or create a rocket.")
-                    .font(.caption).foregroundColor(.secondary)
             }
 
-            if device.isBaseStation {
-                Text("Settings are edited on the rocket.")
-                    .font(.caption2).foregroundColor(.secondary)
-            } else {
-                SyncStatusRow(state: syncer.syncState)
-            }
+            // For a board in no rocket the hint above says it.
+            if text.hint == nil { SyncStatusRow(state: syncer.state(of: device)) }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -78,27 +78,43 @@ struct ActiveRocketHeader: View {
         // The control mode and camera only where the board has fins and a
         // camera (AppFeatures): a Beetle has neither, and a summary saying
         // "Null Roll \u{2022} RunCam" for it would describe hardware it lacks.
+        // And only what the rocket has: until the board is read, the rest is
+        // a default that nobody set.
         let features = device.features
         var parts: [String] = []
-        if features.finControl { parts.append(p.controlModeLabel) }
-        if features.camera {
+        if features.finControl, p.owned.isSuperset(of: [.flightStabilization, .rollControl]) {
+            parts.append(p.controlModeLabel)
+        }
+        if features.camera, p.owned.contains(.camera) {
             switch p.cameraType {
             case 1: parts.append("GoPro")
             case 2: parts.append("RunCam")
             default: parts.append("No cam")
             }
         }
-        let anyPyro = p.pyro1Enabled || p.pyro2Enabled || p.pyro3Enabled || p.pyro4Enabled
-        parts.append(anyPyro ? "Pyro on" : "Pyro off")
-        parts.append(p.magCal == nil ? "Uncalibrated" : "Cal saved")
+        if p.owned.contains(.pyro) {
+            let anyPyro = p.pyro1Enabled || p.pyro2Enabled || p.pyro3Enabled || p.pyro4Enabled
+            parts.append(anyPyro ? "Pyro on" : "Pyro off")
+        }
+        parts.append(store.magCalNote(of: device.unitID))
         return parts.joined(separator: " \u{2022} ")
     }
 }
 
+extension RocketProfileStore {
+    /// What the card says of the board's saved magnetometer calibration. It
+    /// stays with the board, but one that was made in another rocket is to be
+    /// made again.
+    func magCalNote(of unitID: String) -> String {
+        guard let cal = calibrations(of: unitID).mag else { return "Uncalibrated" }
+        return cal.rocketId == nil || cal.rocketId == rocketOfBoard(unitID) ? "Cal saved" : "Cal from another rocket"
+    }
+}
+
 /// One line saying whether the flight computer holds the flight stabilization setting the
-/// profile shows: red when it will fly something else, orange when nothing
-/// from it confirms a flight stabilization profile, nothing otherwise.  Shared by this
-/// header and Settings' Control Mode section.
+/// rocket's settings show: red when it will fly something else, orange when
+/// nothing from it confirms that flight stabilization is on, nothing otherwise.  Shared by
+/// this header and Settings' Control Mode section.
 struct FlightStabilizationStateLine: View {
     let check: FlightStabilizationStateCheck
 

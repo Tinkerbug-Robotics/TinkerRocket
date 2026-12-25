@@ -48,10 +48,10 @@ public object GnssReadout {
     }
 
     /**
-     * Under the Receiver section, on a rocket whose 0xD0 frames say it runs no
+     * Under the Receiver section, for a board whose 0xD0 frames say it runs no
      * raw-GNSS filter, so the page has no Navigation Filter card.
      */
-    public const val NO_SURVEY_TEXT: String = "This rocket's receiver runs no raw-GNSS filter."
+    public const val NO_SURVEY_TEXT: String = "This board's receiver runs no raw-GNSS filter."
 
     // ── Navigation Filter (the 0xD5 frame) ───────────────────────────────
 
@@ -116,7 +116,7 @@ public object GnssReadout {
 
     /** In the card before there are bars to draw. */
     public fun satellitesWaitingText(hasReport: Boolean): String =
-        if (hasReport) "No satellite has a signal." else "No satellite report from the rocket yet."
+        if (hasReport) "No satellite has a signal." else "No satellite report from the board yet."
 
     /** Under the bars once the records stop: they are greyed, and this says since when. */
     public fun satellitesStaleText(h: GnssSignalHistory, now: Double): String? {
@@ -128,17 +128,17 @@ public object GnssReadout {
     /** Under the bars: the last card's, when the page shows the two bands. */
     public const val SATELLITES_FOOTER: String = "Bar: C/N0 now, in dB-Hz. Line trace: the last minute of C/N0 history."
 
-    // ── Ionosphere (its own card: the rocket's sets and the phone's) ────────
+    // ── Ionosphere (its own card: the board's sets and the phone's) ─────────
 
     public const val IONOSPHERE_TITLE: String = "Ionosphere"
 
     /**
-     * The card's rows: what the rocket's raw-GNSS filter uses, the set the
-     * rocket stores (the one a phone sent), and this phone's.
+     * The card's rows: what the board's raw-GNSS filter uses, the set the
+     * board stores (the one a phone sent), and this phone's.
      */
     public fun ionosphereRows(s: PadCalStatus, phone: Klobuchar?): List<Row> = listOf(
-        Row("Rocket uses", PadCalReadout.ionosphere(s)),
-        Row("Rocket stores", setText(if (s.ionoGpsDay > 0) s.ionoGpsDay else null)),
+        Row("Board uses", PadCalReadout.ionosphere(s)),
+        Row("Board stores", setText(if (s.ionoGpsDay > 0) s.ionoGpsDay else null)),
         Row(PHONE_IONOSPHERE_LABEL, phoneIonosphereText(phone)),
     )
 
@@ -166,7 +166,7 @@ public object GnssReadout {
         null -> null
         is IonosphereDownload.Got ->
             if (outcome.gpsDay >= todayGpsDay) {
-                "Downloaded the set of ${PadCalReadout.date(outcome.gpsDay)}. A connected rocket gets it on its own."
+                "Downloaded the set of ${PadCalReadout.date(outcome.gpsDay)}. A connected board gets it on its own."
             } else {
                 "This phone has the newest set NOAA has posted, of ${PadCalReadout.date(outcome.gpsDay)}."
             }

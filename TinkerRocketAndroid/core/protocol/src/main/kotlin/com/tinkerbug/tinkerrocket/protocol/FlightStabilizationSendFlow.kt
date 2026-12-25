@@ -170,7 +170,7 @@ public sealed interface FlightStabilizationSendOutcome {
  * - Confirmed is self-authenticating (fresh ACCEPTED + GEO_ACTIVE +
  *   coordinate match after a real seq advance) and settles immediately.
  * - Rejected / Mismatch frames are only PROVISIONAL: an interleaved cmd-65
- *   apply (connect-time profile sync, settings self-apply) also bumps seq
+ *   apply (the settings sync's) also bumps seq
  *   while carrying a STALE rc, so the true accept may still be one poll
  *   behind. The provisional reason settles as Failed only at timeout, and a
  *   later genuine Confirmed upgrades over it.
@@ -250,7 +250,7 @@ public enum class FlightStabilizationPointRc(public val raw: Int) {
                 "Aim point is more than 100 m from the launch reference — recompute closer to the pad."
             REJECTED_STATE -> "Rocket must be in READY or PRELAUNCH (and not post-flight)."
             REJECTED_LAW ->
-                "Rocket flight stabilization law is PN — set the profile's law to Station-Keep and push settings first."
+                "Flight stabilization law is PN on this board — set it to Station-Keep in the rocket's settings first."
             REJECTED_NO_REF -> "Rocket has no GNSS reference yet — wait for pad fix averaging."
             REJECTED_BAD_VALUE -> "Rejected: invalid values."
         }

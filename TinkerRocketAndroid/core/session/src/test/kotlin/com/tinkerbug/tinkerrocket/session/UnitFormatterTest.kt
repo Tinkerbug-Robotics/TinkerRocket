@@ -72,6 +72,15 @@ class UnitFormatterTest {
     }
 
     @Test
+    fun `a pyro channel's trigger has its altitude in the display unit, with no space`() {
+        assertEquals("150m on descent", UnitFormatter.pyroTrigger(1, 150f, UnitSystem.METRIC))
+        assertEquals("492ft on descent", UnitFormatter.pyroTrigger(1, 150f, UnitSystem.IMPERIAL))
+        // A time is one in either.
+        assertEquals("2.5s after apogee", UnitFormatter.pyroTrigger(0, 2.5f, UnitSystem.IMPERIAL))
+        assertEquals("0.75s after launch", UnitFormatter.pyroTrigger(2, 0.75f, UnitSystem.METRIC))
+    }
+
+    @Test
     fun `speedValue round-trips through the display unit (#1073)`() {
         val m = UnitSystem.METRIC
         val i = UnitSystem.IMPERIAL

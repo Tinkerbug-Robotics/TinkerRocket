@@ -53,9 +53,9 @@ public enum class RocketUpdateRefusal(public val raw: String) {
 
     /** Written for the person at the rocket. */
     public fun message(soc: Float?): String = when (this) {
-        NOT_CONNECTED -> "Connect to the rocket first."
+        NOT_CONNECTED -> "Connect to the board first."
         BASE_STATION -> "A base station has no flight computer to update with it."
-        NO_TELEMETRY -> "Waiting for the rocket's first telemetry."
+        NO_TELEMETRY -> "Waiting for the board's first telemetry."
         IN_FLIGHT -> "The rocket reports that it is in flight."
         PYRO_ARMED -> "The pyro channels are armed. Disarm them first."
         LOW_BATTERY -> {

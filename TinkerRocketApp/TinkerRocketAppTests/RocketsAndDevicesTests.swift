@@ -2,23 +2,26 @@ import XCTest
 @testable import TinkerRocketApp
 
 /// Rockets and devices (docs/plans/rockets-and-devices.md): the store's
-/// rockets, the board → rocket map, the migration from profiles, config groups
-/// and the connect flow. Android twin: RocketsAndDevicesTest.kt.
+/// rockets and their one set of settings, which rocket a board is in, the
+/// migration from the records before rockets, config groups and the connect
+/// flow. Android twin: RocketsAndDevicesTest.kt.
+@MainActor
 final class RocketsAndDevicesTests: XCTestCase {
 
     private var tempDir: URL!
     private var defaults: UserDefaults!
+    private var suiteName: String!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defaults = UserDefaults(suiteName: "rockets-tests-\(UUID().uuidString)")
+        suiteName = "rockets-tests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         try? FileManager.default.removeItem(at: tempDir)
-        super.tearDown()
+        defaults.removePersistentDomain(forName: suiteName)
     }
 
     private func makeStore() -> RocketProfileStore {
@@ -26,66 +29,71 @@ final class RocketsAndDevicesTests: XCTestCase {
     }
 
     /// A profile file written by a build from before rockets.
-    private func writeLegacyProfile(_ p: RocketProfile) throws {
+    private func writeLegacyProfile(_ p: RocketProfile, board: String? = nil) throws {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        var legacy = p
-        legacy.rocketId = nil
-        let data = try JSONEncoder().encode(legacy)
-        try data.write(to: tempDir.appendingPathComponent("\(p.id.uuidString).json"))
+        var json = try json(p)
+        json["ownedGroups"] = nil
+        json["lastUsedUnitID"] = board
+        try JSONSerialization.data(withJSONObject: json)
+            .write(to: tempDir.appendingPathComponent("\(p.id.uuidString).json"))
     }
 
     // MARK: - Migration
 
     func testABoundProfileBecomesARocketWithThatBoard() throws {
         var p = RocketProfile.makeDefault(name: "Atlas")
-        p.lastUsedUnitID = "BOARD1"
         p.pidKp = 0.42
         p.drogueRateFps = 75
-        try writeLegacyProfile(p)
+        try writeLegacyProfile(p, board: "BOARD1")
 
         let store = makeStore()
         let rocket = try XCTUnwrap(store.rocket(p.id), "the rocket keeps the profile's id")
         XCTAssertEqual(rocket.name, "Atlas")
         XCTAssertEqual(rocket.drogueRateFps, 75)
         XCTAssertEqual(store.rocketOfBoard("BOARD1"), p.id)
-        let s = try XCTUnwrap(store.settings(rocketId: p.id, unitID: "BOARD1"))
+        let s = try XCTUnwrap(store.settings(of: p.id))
         XCTAssertEqual(s.pidKp, 0.42)
-        XCTAssertNotNil(s.boardReadAt, "a bound profile was read from its board")
-        XCTAssertTrue(s.pendingGroups.isEmpty)
+        XCTAssertEqual(s.drogueRateFps, 75)
+        XCTAssertEqual(s.owned, [.pid], "what somebody set")
+        XCTAssertEqual(store.owed(to: "BOARD1"), [], "a bound profile was read from its board")
     }
 
-    func testAnUnboundProfileBecomesStartingSettings() throws {
+    /// (They were kept as the rocket's starting settings, for its first board.)
+    func testAnUnboundProfileBecomesTheRocketsSettings() throws {
         var p = RocketProfile.makeDefault(name: "Spare airframe")
         p.pyro1Enabled = true
         try writeLegacyProfile(p)
 
         let store = makeStore()
         XCTAssertNotNil(store.rocket(p.id))
-        XCTAssertTrue(store.boardSettings(in: p.id).isEmpty)
-        let start = try XCTUnwrap(store.startingSettings(of: p.id))
-        XCTAssertTrue(start.pyro1Enabled)
+        XCTAssertTrue(store.boards(in: p.id).isEmpty)
+        let s = try XCTUnwrap(store.settings(of: p.id))
+        XCTAssertTrue(s.pyro1Enabled)
+        XCTAssertEqual(s.owned, [.pyro])
     }
 
-    func testTwoClaimantsBothKeepTheBoardAndTheNewestFlies() throws {
+    /// Both keep their settings, but a board is in one rocket at a time: the
+    /// newest profile's. (It used to stay a board of both.)
+    func testOfTwoClaimantsTheNewestHasTheBoard() throws {
         var older = RocketProfile.makeDefault(name: "Older")
-        older.lastUsedUnitID = "BOARD1"
+        older.pidKp = 0.3
         older.updatedAt = Date(timeIntervalSince1970: 1_000)
         var newer = RocketProfile.makeDefault(name: "Newer")
-        newer.lastUsedUnitID = "BOARD1"
+        newer.pidKp = 0.4
         newer.updatedAt = Date(timeIntervalSince1970: 2_000)
-        try writeLegacyProfile(older)
-        try writeLegacyProfile(newer)
+        try writeLegacyProfile(older, board: "BOARD1")
+        try writeLegacyProfile(newer, board: "BOARD1")
 
         let store = makeStore()
         XCTAssertEqual(store.rocketOfBoard("BOARD1"), newer.id)
-        XCTAssertEqual(Set(store.rockets(containing: "BOARD1").map(\.id)), [older.id, newer.id])
-        XCTAssertEqual(store.profile(boundToUnitID: "BOARD1")?.id, newer.id)
+        XCTAssertEqual(store.boards(in: older.id), [])
+        XCTAssertEqual(store.profile(boundToUnitID: "BOARD1")?.pidKp, 0.4)
+        XCTAssertEqual(store.settings(of: older.id)?.pidKp, 0.3)
+        XCTAssertEqual(store.owned(by: older.id), [.pid])
     }
 
     func testMigrationRunsOnce() throws {
-        var p = RocketProfile.makeDefault(name: "Atlas")
-        p.lastUsedUnitID = "BOARD1"
-        try writeLegacyProfile(p)
+        try writeLegacyProfile(.makeDefault(name: "Atlas"), board: "BOARD1")
         _ = makeStore()
         let again = makeStore()
         XCTAssertEqual(again.rockets.count, 1)
@@ -94,62 +102,55 @@ final class RocketsAndDevicesTests: XCTestCase {
 
     // MARK: - Boards in rockets
 
-    func testAddingABoardGivesItDefaultsNeverRead() throws {
+    /// A rocket nobody set anything in has nothing to send: the board is read.
+    /// (The board got a set of defaults of its own, marked as never read.)
+    func testABoardPutInANewRocketIsOwedNothing() throws {
         let store = makeStore()
         let r = store.addRocket(name: "Atlas")
-        let s = try XCTUnwrap(store.addBoard("BOARD1", to: r.id))
-        XCTAssertEqual(s.lastUsedUnitID, "BOARD1")
-        XCTAssertNil(s.boardReadAt)
-        XCTAssertTrue(s.pendingGroups.isEmpty)
-        XCTAssertNil(store.rocketOfBoard("BOARD1"), "adding does not move the board")
-        XCTAssertEqual(store.addBoard("BOARD1", to: r.id)?.id, s.id, "one set per board per rocket")
+        store.moveBoard("BOARD1", to: r.id)
+        XCTAssertEqual(store.rocketOfBoard("BOARD1"), r.id)
+        XCTAssertEqual(store.owed(to: "BOARD1"), [])
+        XCTAssertEqual(store.profile(boundToUnitID: "BOARD1")?.id, r.id)
+        XCTAssertEqual(store.owned(by: r.id), [])
     }
 
-    func testStartingSettingsGoToTheFirstBoardOnly() throws {
+    /// (A rocket's starting settings went to the first board only; a second
+    /// one started from the defaults.)
+    func testEveryBoardPutInARocketIsOwedItsSettings() throws {
         let store = makeStore()
-        let start = store.add(name: "Atlas")   // a rocket with starting settings
-        let rid = try XCTUnwrap(start.rocketId)
-        store.update(start.id) { $0.pidKp = 0.77; $0.magCal = MagCalData(
-            offsetX: 1, offsetY: 2, offsetZ: 3, fieldR_uT: 50, residualUT: 1,
-            calibratedOnUnitID: "ELSEWHERE", calibratedAt: Date()) }
+        let rid = store.addRocket(name: "Atlas").id
+        store.edit(rid) { $0.pidKp = 0.77 }
 
-        let first = try XCTUnwrap(store.addBoard("BOARD1", to: rid))
-        XCTAssertEqual(first.id, start.id)
-        XCTAssertEqual(first.pidKp, 0.77)
-        XCTAssertNil(first.magCal, "a calibration is the board's it was taken on")
-        XCTAssertEqual(Set(first.pendingGroups), Set(ConfigGroup.allCases.map(\.rawValue)),
-                       "the board is owed every group")
-        XCTAssertNil(store.startingSettings(of: rid))
-
-        let second = try XCTUnwrap(store.addBoard("BOARD2", to: rid))
-        XCTAssertNotEqual(second.pidKp, 0.77, "the second board starts from defaults")
+        for board in ["BOARD1", "BOARD2"] {
+            store.moveBoard(board, to: rid)
+            XCTAssertEqual(store.profile(boundToUnitID: board)?.pidKp, 0.77)
+            XCTAssertEqual(store.owed(to: board), [.pid], "what the rocket owns; the board is read for the rest")
+            XCTAssertNil(store.calibrations(of: board).mag, "a calibration is the board's it was taken on")
+        }
+        XCTAssertEqual(store.boards(in: rid), ["BOARD1", "BOARD2"])
     }
 
     func testMovingABoardOwesItTheNewRocketsSettings() throws {
         let store = makeStore()
         let a = store.addRocket(name: "A")
         let b = store.addRocket(name: "B")
+        store.edit(b.id) { $0.pidKd = 0.9; $0.pyro1Enabled = true }
         store.moveBoard("BOARD1", to: a.id)
         XCTAssertEqual(store.rocketOfBoard("BOARD1"), a.id)
-        let inA = try XCTUnwrap(store.settings(rocketId: a.id, unitID: "BOARD1"))
-        XCTAssertTrue(inA.pendingGroups.isEmpty, "never read: read from the board, nothing owed")
+        XCTAssertEqual(store.owed(to: "BOARD1"), [], "read from the board, nothing owed")
 
-        // B's settings for the board were read before: moving there owes all.
-        let inB = try XCTUnwrap(store.addBoard("BOARD1", to: b.id))
-        store.markSyncedWithBoard(inB.id)
         store.moveBoard("BOARD1", to: b.id)
         XCTAssertEqual(store.rocketOfBoard("BOARD1"), b.id)
-        XCTAssertEqual(store.settings(rocketId: b.id, unitID: "BOARD1")?.pendingGroups.count,
-                       ConfigGroup.allCases.count)
-        XCTAssertEqual(store.profile(boundToUnitID: "BOARD1")?.rocketId, b.id)
+        XCTAssertEqual(store.owed(to: "BOARD1"), [.pid, .pyro])
+        XCTAssertEqual(store.profile(boundToUnitID: "BOARD1")?.id, b.id)
     }
 
     func testRemovingABoardClearsItsRocket() throws {
         let store = makeStore()
         let a = store.addRocket(name: "A")
         store.moveBoard("BOARD1", to: a.id)
-        store.removeBoard("BOARD1", from: a.id)
-        XCTAssertNil(store.settings(rocketId: a.id, unitID: "BOARD1"))
+        store.unassignBoard("BOARD1")
+        XCTAssertNil(store.profile(boundToUnitID: "BOARD1"))
         XCTAssertNil(store.rocketOfBoard("BOARD1"))
     }
 
@@ -158,15 +159,15 @@ final class RocketsAndDevicesTests: XCTestCase {
         let a = store.addRocket(name: "A")
         let b = store.addRocket(name: "B")
         store.moveBoard("BOARD1", to: a.id)
-        store.addBoard("BOARD1", to: b.id)
-        let s = try XCTUnwrap(store.settings(rocketId: a.id, unitID: "BOARD1"))
-        store.setActive(s.id)
+        store.moveBoard("BOARD2", to: b.id)
+        store.setActive(a.id)
 
         store.deleteRocket(a.id)
         XCTAssertNil(store.rocket(a.id))
-        XCTAssertNil(store.settings(rocketId: a.id, unitID: "BOARD1"))
+        XCTAssertNil(store.settings(of: a.id))
         XCTAssertNil(store.rocketOfBoard("BOARD1"), "asked again at its next connection")
-        XCTAssertNotNil(store.settings(rocketId: b.id, unitID: "BOARD1"), "B keeps its settings")
+        XCTAssertNotNil(store.settings(of: b.id), "B keeps its settings")
+        XCTAssertEqual(store.rocketOfBoard("BOARD2"), b.id)
         XCTAssertNil(store.activeId, "no fallback to another rocket's settings (#1043)")
         XCTAssertNil(makeStore().rocket(a.id), "deleted on disk too")
     }
@@ -176,47 +177,70 @@ final class RocketsAndDevicesTests: XCTestCase {
         let a = store.addRocket(name: "A")
         store.moveBoard("BOARD1", to: a.id)
         store.updateRocket(a.id) { $0.name = "Atlas"; $0.mainRateFps = 20 }
-        let s = try XCTUnwrap(store.settings(rocketId: a.id, unitID: "BOARD1"))
-        XCTAssertEqual(s.name, "Atlas")
-        XCTAssertEqual(s.mainRateFps, 20, "board settings carry the rocket's recovery")
+        for s in [store, makeStore()] {
+            let settings = try XCTUnwrap(s.settings(of: a.id))
+            XCTAssertEqual(settings.name, "Atlas")
+            XCTAssertEqual(settings.mainRateFps, 20, "the settings carry the rocket's recovery")
+            XCTAssertEqual(settings.owned, [])
+            XCTAssertEqual(s.owed(to: "BOARD1"), [], "neither is anything a board is sent")
+        }
     }
 
     func testDuplicatingARocketCopiesSettingsWithoutBoards() throws {
         let store = makeStore()
         let a = store.addRocket(name: "A")
-        let s = try XCTUnwrap(store.addBoard("BOARD1", to: a.id))
-        store.update(s.id) { $0.pidKd = 0.3 }
+        store.moveBoard("BOARD1", to: a.id)
+        store.edit(a.id) { $0.pidKd = 0.3 }
         let copy = try XCTUnwrap(store.duplicateRocket(a.id))
         XCTAssertEqual(copy.name, "A copy")
-        XCTAssertTrue(store.boardSettings(in: copy.id).isEmpty)
-        XCTAssertEqual(store.startingSettings(of: copy.id)?.pidKd, 0.3)
+        XCTAssertTrue(store.boards(in: copy.id).isEmpty)
+        XCTAssertEqual(store.settings(of: copy.id)?.pidKd, 0.3)
+    }
+
+    /// The first board put in a duplicate is owed its settings, and so is every
+    /// one after it. They are the copy's own from then on.
+    func testADuplicatesSettingsAreOwedToEveryBoardPutInIt() throws {
+        let store = makeStore()
+        let kit = store.addRocket(name: "Kit")
+        store.moveBoard("OLD", to: kit.id)
+        store.edit(kit.id) { $0.pidKp = 0.4; $0.cameraType = 1 }
+        let copy = try XCTUnwrap(store.duplicateRocket(kit.id))
+        store.moveBoard("BOARD1", to: copy.id)
+        store.moveBoard("BOARD2", to: copy.id)
+        for s in [store, makeStore()] {
+            XCTAssertEqual(s.settings(of: copy.id)?.pidKp, 0.4)
+            XCTAssertEqual(s.settings(of: copy.id)?.cameraType, 1)
+            XCTAssertEqual(s.owned(by: copy.id), [.pid, .camera])
+            for board in ["BOARD1", "BOARD2"] { XCTAssertEqual(s.owed(to: board), [.pid, .camera], board) }
+            XCTAssertEqual(s.boards(in: kit.id), ["OLD"])
+        }
+        store.edit(copy.id) { $0.pidKp = 0.1 }
+        XCTAssertEqual(store.settings(of: kit.id)?.pidKp, 0.4)
+        XCTAssertNil(store.duplicateRocket(UUID()))
     }
 
     func testOfflineEditsQueueOnlyTheGroupsTheyChange() throws {
         let store = makeStore()
         let a = store.addRocket(name: "A")
-        let s = try XCTUnwrap(store.addBoard("BOARD1", to: a.id))
-        store.updateOffline(s.id) { $0.pidKp = 0.5; $0.pyro2Enabled = true }
-        store.updateOffline(s.id) { $0.pidKi = 0.1 }
-        store.updateOffline(s.id) { $0.notes = "not a board setting" }
-        XCTAssertEqual(Set(store.profiles.first { $0.id == s.id }?.pendingGroups ?? []),
-                       ["PID", "PYRO"])
+        store.moveBoard("BOARD1", to: a.id)
+        store.edit(a.id) { $0.pidKp = 0.5; $0.pyro2Enabled = true }
+        store.edit(a.id) { $0.pidKi = 0.1 }
+        store.edit(a.id) { $0.notes = "not a board setting" }
+        XCTAssertEqual(store.owed(to: "BOARD1"), [.pid, .pyro])
     }
 
     // MARK: - Config groups
 
     /// Every board setting belongs to a group: copying every group from B
-    /// into A leaves A equal to B on everything but identity, recovery and
-    /// calibrations. A field added to RocketProfile and to no group fails here.
+    /// into A leaves A equal to B on everything but identity and recovery. A
+    /// field added to RocketProfile and to no group fails here.
     func testTheGroupsCoverEveryBoardSetting() throws {
         let a = RocketProfile.makeDefault(name: "A")
         let b = try XCTUnwrap(everyBoardFieldChanged(from: a))
         var copied = a
         for g in ConfigGroup.allCases { g.copy(from: b, into: &copied) }
-        let notBoard: Set<String> = ["id", "name", "notes", "createdAt", "updatedAt",
-                                     "lastUsedUnitID", "rocketId", "pendingGroups", "boardReadAt",
-                                     "drogueRateFps", "mainRateFps", "mainDeployAltAglFt",
-                                     "magCal", "sensorCal"]
+        let notBoard: Set<String> = ["id", "name", "notes", "createdAt", "updatedAt", "ownedGroups",
+                                     "drogueRateFps", "mainRateFps", "mainDeployAltAglFt"]
         let left = try json(copied), right = try json(b), base = try json(a)
         for key in Set(right.keys).subtracting(notBoard) {
             XCTAssertNotEqual(base[key] as? NSObject, right[key] as? NSObject,
@@ -235,225 +259,131 @@ final class RocketsAndDevicesTests: XCTestCase {
         XCTAssertTrue(ConfigGroup.camera.same(a, a))
     }
 
-    func testEveryAdoptLabelHasAGroup() {
-        let labels = [ActiveRocketSyncer.groupServoTrim, ActiveRocketSyncer.groupServoTiming,
-                      ActiveRocketSyncer.groupPidGains, ActiveRocketSyncer.groupServoControl,
-                      ActiveRocketSyncer.groupGainSchedule, ActiveRocketSyncer.groupRollControl,
-                      ActiveRocketSyncer.groupFlightStabilizationEnable, ActiveRocketSyncer.groupCamera,
-                      ActiveRocketSyncer.groupImuOrientation, ActiveRocketSyncer.groupImuRate,
-                      ActiveRocketSyncer.groupGnssLog, ActiveRocketSyncer.groupAntennaOffset,
-                      ActiveRocketSyncer.groupServoTrim24, ActiveRocketSyncer.groupFinTravel,
-                      ActiveRocketSyncer.groupFinLayout, ActiveRocketSyncer.groupFlightStabilizationParams,
-                      ActiveRocketSyncer.groupRollProfile, "Pyro 1", "Pyro 4"]
-        for l in labels {
-            XCTAssertNotNil(ActiveRocketSyncer.configGroup(forAdoptLabel: l), l)
-        }
-    }
-
     // MARK: - Connecting
 
-    /// The configuration commands, one or two per group (flight stabilization is 32 + 65).
-    /// Calibration reads on connect use other commands and are not counted.
-    private static let configCommands: Set<UInt8> = [12, 13, 14, 22, 31, 26, 32, 65, 66,
-                                                     33, 64, 67, 79, 81, 34]
-
-    private func makeRocketDevice(_ sent: @escaping (UInt8) -> Void) -> BLEDevice {
-        let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
-        d.isConnected = true
-        d.commandTap = { cmd, _ in
-            if Self.configCommands.contains(cmd) { sent(cmd) }
-        }
-        return d
-    }
-
-    private func settleMainQueue(_ turns: Int = 6) {
-        for _ in 0..<turns {
-            let exp = expectation(description: "main-queue turn")
-            DispatchQueue.main.async { exp.fulfill() }
-            wait(for: [exp], timeout: 1)
-        }
-    }
-
     func testABoardInNoRocketWaitsAndNothingIsSent() {
-        let store = makeStore()
-        var sent: [UInt8] = []
-        let device = makeRocketDevice { sent.append($0) }
-        let syncer = ActiveRocketSyncer()
-        syncer.attach(device: device, store: store)
-        device.rocketConfig = RocketConfig()
-        device.unitID = "NEWBOARD"
-        settleMainQueue()
+        let rig = BoardRig(unitID: "NEWBOARD")
+        rig.connectAndReport(["config": ["kp": 0.3]])
 
-        XCTAssertEqual(syncer.syncState, .needsRocket)
-        XCTAssertTrue(store.rockets.isEmpty, "no rocket is made behind the user's back")
-        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(rig.syncer.syncState, .needsRocket(nil))
+        XCTAssertTrue(rig.store.rockets.isEmpty, "no rocket is made behind the user's back")
+        XCTAssertNil(rig.store.activeId)
+        XCTAssertTrue(rig.sent.isEmpty)
 
         // The user picks a rocket: the board's settings are read, nothing sent.
-        let r = store.addRocket(name: "Atlas")
-        store.moveBoard("NEWBOARD", to: r.id)
-        settleMainQueue()
-        XCTAssertNotEqual(syncer.syncState, .needsRocket)
-        XCTAssertEqual(store.activeProfile?.rocketId, r.id)
-        XCTAssertNotNil(store.activeProfile?.boardReadAt)
-        XCTAssertTrue(sent.isEmpty, "a new board's settings are read, not overwritten (#915)")
+        let r = rig.rocket("Atlas")
+        XCTAssertEqual(rig.syncer.syncState, .synced)
+        XCTAssertEqual(rig.store.activeId, r)
+        XCTAssertEqual(rig.store.activeProfile?.pidKp, 0.3)
+        XCTAssertTrue(rig.syncer.isFirstRead)
+        XCTAssertTrue(rig.sent.isEmpty, "a new board's settings are read, not overwritten (#915)")
     }
 
     func testOfflineEditsAreSentAndKeptAgainstTheReadback() throws {
-        let store = makeStore()
-        let r = store.addRocket(name: "Atlas")
-        store.moveBoard("BOARD1", to: r.id)
-        let s = try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
-        store.markSyncedWithBoard(s.id)
-        store.updateOffline(s.id) { $0.pidKp = 0.55 }
+        let rig = BoardRig(unitID: "BOARD1")
+        rig.rocket("Atlas", own: Set(ConfigGroup.allCases), delivered: true)
+        rig.edit { $0.pidKp = 0.55 }
 
-        var sent: [UInt8] = []
-        let device = makeRocketDevice { sent.append($0) }
-        let syncer = ActiveRocketSyncer()
-        syncer.attach(device: device, store: store)
-        var cfg = RocketConfig()
-        cfg.pidKp = 0.11                     // the board still holds its old gain
-        device.rocketConfig = cfg
-        device.unitID = "BOARD1"
-        settleMainQueue()
+        // The board still holds its old gain.
+        rig.connectAndReport(["config": ["kp": 0.11]])
 
-        let after = try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
-        XCTAssertEqual(after.pidKp, 0.55, "the offline edit wins over the board's copy")
-        XCTAssertTrue(after.pendingGroups.isEmpty, "sent, so nothing is owed")
-        XCTAssertEqual(sent, [13], "only the PID frame is sent")
-        XCTAssertEqual(syncer.sentOfflineGroups, [ConfigGroup.pid.label])
+        XCTAssertEqual(rig.settings.pidKp, 0.55, "the offline edit wins over the board's copy")
+        XCTAssertEqual(rig.sent, [.pid], "only the PID frame is sent")
+        rig.takeWrites()
+        XCTAssertEqual(rig.owed, [], "the flight computer has it, so nothing is owed")
+        XCTAssertEqual(rig.syncer.sentGroups, [.pid])
     }
 
     /// #1775 meets the offline queue: a pyro config the rocket would refuse
     /// (an altitude trigger under 30 m) is not sent at connect, stays owed,
     /// and the state says so; the rest of the queue goes.
     func testAQueuedPyroConfigTheRocketWouldRefuseStaysQueued() throws {
-        let store = makeStore()
-        let r = store.addRocket(name: "Atlas")
-        store.moveBoard("BOARD1", to: r.id)
-        let s = try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
-        store.markSyncedWithBoard(s.id)
-        store.updateOffline(s.id) {
+        let rig = BoardRig(unitID: "BOARD1")
+        rig.rocket("Atlas", own: Set(ConfigGroup.allCases), delivered: true)
+        rig.edit {
             $0.pidKp = 0.55
             $0.pyro2Enabled = true
             $0.pyro2TriggerMode = 1      // altitude on descent
             $0.pyro2TriggerValue = 10    // under the 30 m the rocket accepts
         }
+        rig.connectAndReport()
 
-        var sent: [UInt8] = []
-        let device = makeRocketDevice { sent.append($0) }
-        let syncer = ActiveRocketSyncer()
-        syncer.attach(device: device, store: store)
-        device.rocketConfig = RocketConfig()
-        device.unitID = "BOARD1"
-        settleMainQueue()
-
-        let after = try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
-        XCTAssertEqual(sent, [13], "the PID frame only: the pyro config is held back")
-        XCTAssertEqual(after.pendingGroups, [ConfigGroup.pyro.rawValue], "still owed")
-        XCTAssertEqual(after.pyro2TriggerValue, 10, "the edit is kept, not replaced by the board's")
-        XCTAssertEqual(syncer.sentOfflineGroups, [ConfigGroup.pid.label])
-        let ch = try XCTUnwrap(PyroTriggerRule.firstRefused(ActiveRocketSyncer.pyroChannels(after)))
-        XCTAssertEqual(syncer.syncState, .failed(PyroTriggerRule.notSentText(channel: ch)))
+        XCTAssertEqual(rig.sent, [.pid], "the PID frame only: the pyro config is held back")
+        rig.takeWrites()
+        XCTAssertEqual(rig.owed, [.pyro], "still owed")
+        XCTAssertEqual(rig.settings.pyro2TriggerValue, 10, "the edit is kept, not replaced by the board's")
+        XCTAssertEqual(rig.syncer.sentGroups, [.pid])
+        let ch = try XCTUnwrap(PyroTriggerRule.firstRefused(ActiveRocketSyncer.pyroChannels(rig.settings)))
+        XCTAssertEqual(rig.syncer.syncState, .failed(PyroTriggerRule.notSentText(channel: ch)))
     }
 
     /// A whole-rocket firmware update holds every send while the two
     /// computers may disagree (docs/plans/rocket-firmware-bundle.md): the
     /// offline edits stay owed, Send All sends nothing, the state says why,
-    /// and once the update has finished the held edits go out.
+    /// and once the update has finished the held edits go out. (Send All
+    /// pressed meanwhile now goes out with them; it was dropped.)
     func testAFirmwareUpdateHoldsOfflineEditsUntilItFinishes() throws {
-        let store = makeStore()
-        let r = store.addRocket(name: "Atlas")
-        store.moveBoard("BOARD1", to: r.id)
-        let s = try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
-        store.markSyncedWithBoard(s.id)
-        store.updateOffline(s.id) { $0.pidKp = 0.55 }
+        let rig = BoardRig(unitID: "BOARD1")
+        rig.rocket("Atlas", own: Set(ConfigGroup.allCases), delivered: true)
+        rig.edit { $0.pidKp = 0.55 }
+        rig.held = true
+        rig.connectAndReport(["config": ["kp": 0.11]])
 
-        var sent: [UInt8] = []
-        let device = makeRocketDevice { sent.append($0) }
-        let syncer = ActiveRocketSyncer()
-        var held = true
-        syncer.settingsHold = { _ in held }
-        syncer.attach(device: device, store: store)
-        var cfg = RocketConfig()
-        cfg.pidKp = 0.11
-        device.rocketConfig = cfg
-        device.unitID = "BOARD1"
+        XCTAssertTrue(rig.sent.isEmpty, "nothing is sent while held")
+        XCTAssertEqual(rig.settings.pidKp, 0.55, "the edit is kept, not replaced by the board's")
+        XCTAssertEqual(rig.owed, [.pid], "still owed")
+        XCTAssertEqual(rig.syncer.syncState, .failed(ActiveRocketSyncer.heldText))
+
+        rig.held = false
+        rig.syncer.refresh()
         settleMainQueue()
+        XCTAssertEqual(rig.sent, [.pid], "the held PID edit goes out")
+        rig.takeWrites()
+        XCTAssertEqual(rig.owed, [])
+        XCTAssertEqual(rig.syncer.syncState, .synced)
 
-        XCTAssertTrue(sent.isEmpty, "nothing is sent while held")
-        let during = try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
-        XCTAssertEqual(during.pidKp, 0.55, "the edit is kept, not replaced by the board's")
-        XCTAssertEqual(during.pendingGroups, [ConfigGroup.pid.rawValue], "still owed")
-        XCTAssertEqual(syncer.syncState, .failed(ActiveRocketSyncer.heldText))
-
-        syncer.pushProfileToRocket()
-        XCTAssertTrue(sent.isEmpty, "Send All sends nothing while held")
-        XCTAssertEqual(syncer.syncState, .failed(ActiveRocketSyncer.heldText))
-
-        held = false
-        syncer.resumeAfterHold(unitID: "BOARD1")
+        rig.held = true
+        rig.syncer.sendAllSettings()
         settleMainQueue()
-        XCTAssertEqual(sent, [13], "the held PID edit goes out")
-        XCTAssertTrue(try XCTUnwrap(store.settings(rocketId: r.id, unitID: "BOARD1"))
-                        .pendingGroups.isEmpty)
-        XCTAssertNotEqual(syncer.syncState, .failed(ActiveRocketSyncer.heldText))
+        XCTAssertEqual(rig.sent, [.pid], "Send All sends nothing while held")
+        XCTAssertEqual(rig.syncer.syncState, .failed(ActiveRocketSyncer.heldText))
+        rig.held = false
+        rig.syncer.refresh()
+        settleMainQueue()
+        XCTAssertEqual(rig.sent, [.pid] + ConfigGroup.allCases)
     }
 
     func testMovingAConnectedBoardSendsTheNewRocketsSettings() throws {
-        let store = makeStore()
-        let a = store.addRocket(name: "A")
-        let b = store.addRocket(name: "B")
-        store.moveBoard("BOARD1", to: a.id)
-        let inB = try XCTUnwrap(store.addBoard("BOARD1", to: b.id))
-        store.update(inB.id) { $0.pidKd = 0.9 }
-        store.markSyncedWithBoard(inB.id)
+        let rig = BoardRig(unitID: "BOARD1")
+        let a = rig.rocket("A")
+        let b = rig.store.addRocket(name: "B").id
+        rig.store.edit(b, own: [.pyro]) { $0.pidKd = 0.9 }
+        rig.connectAndReport()
+        XCTAssertEqual(rig.store.activeId, a)
+        XCTAssertEqual(rig.sent, [])
 
-        var sent: [UInt8] = []
-        let device = makeRocketDevice { sent.append($0) }
-        let syncer = ActiveRocketSyncer()
-        syncer.attach(device: device, store: store)
-        device.rocketConfig = RocketConfig()
-        device.unitID = "BOARD1"
+        rig.store.moveBoard("BOARD1", to: b)
         settleMainQueue()
-        XCTAssertEqual(store.activeProfile?.rocketId, a.id)
-        sent.removeAll()
-
-        store.moveBoard("BOARD1", to: b.id)
-        settleMainQueue()
-        XCTAssertEqual(store.activeProfile?.id, inB.id, "the board now flies B's settings")
-        XCTAssertTrue(sent.contains(13) && sent.contains(34),
-                      "every group is sent, PID and pyro included")
-        XCTAssertEqual(store.settings(rocketId: b.id, unitID: "BOARD1")?.pidKd, 0.9,
-                       "B's values survive the board's older readback")
+        XCTAssertEqual(rig.store.activeId, b, "the board now flies B's settings")
+        XCTAssertEqual(rig.sent, [.pid, .pyro], "what B owns, whatever the board reports")
+        XCTAssertEqual(rig.settings.pidKd, 0.9, "B's values survive the board's older readback")
+        XCTAssertEqual(rig.store.settings(of: a)?.pidKd, 0, "and stay out of the rocket it left")
     }
 
     /// A group sent earlier in this connection is the board's value now, but
-    /// its readback still holds the older one: a never-read set in the rocket
-    /// the board moves to takes the sent value from the set it left.
-    func testMovingToANeverReadSetKeepsWhatWasSentThisConnection() throws {
-        let store = makeStore()
-        let a = store.addRocket(name: "A")
-        let b = store.addRocket(name: "B")
-        store.moveBoard("BOARD1", to: a.id)
-        let inA = try XCTUnwrap(store.settings(rocketId: a.id, unitID: "BOARD1"))
-        store.markSyncedWithBoard(inA.id)
-        store.updateOffline(inA.id) { $0.pidKp = 0.66 }   // sent at connect
+    /// its readback still holds the older one: a rocket that owns nothing, and
+    /// that the board moves to, takes the sent value.
+    func testMovingToARocketThatOwnsNothingKeepsWhatWasSentThisConnection() throws {
+        let rig = BoardRig(unitID: "BOARD1")
+        rig.rocket("A", own: Set(ConfigGroup.allCases), delivered: true)
+        rig.edit { $0.pidKp = 0.66 }   // sent at connect
+        rig.connectAndReport(["config": ["kp": 0.11]])
+        rig.takeWrites()
+        XCTAssertEqual(rig.syncer.sentGroups, [.pid])
 
-        let device = makeRocketDevice { _ in }
-        let syncer = ActiveRocketSyncer()
-        syncer.attach(device: device, store: store)
-        var cfg = RocketConfig()
-        cfg.pidKp = 0.11
-        device.rocketConfig = cfg
-        device.unitID = "BOARD1"
-        settleMainQueue()
-        XCTAssertEqual(syncer.sentOfflineGroups, [ConfigGroup.pid.label])
-
-        store.addBoard("BOARD1", to: b.id)                 // never read
-        store.moveBoard("BOARD1", to: b.id)
-        settleMainQueue()
-        XCTAssertEqual(store.activeProfile?.rocketId, b.id)
-        XCTAssertEqual(store.activeProfile?.pidKp, 0.66,
+        let b = rig.rocket("B")
+        XCTAssertEqual(rig.store.activeId, b)
+        XCTAssertEqual(rig.store.activeProfile?.pidKp, 0.66,
                        "B reads what the board holds now, not its stale readback")
     }
 

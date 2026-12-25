@@ -73,9 +73,9 @@ import java.util.Locale
  * point with feasibility + forward verification.  The send flow (cmd 28)
  * also trails — guided flight is gated behind FIRST-GUIDED-FLIGHT anyway.
  *
- * A flight stabilization tool: opened from the Flight stabilization section of a board's settings
+ * A flight stabilization tool: opened from a rocket's Flight stabilization settings
  * (docs/plans/rockets-and-devices.md, "Drift Prediction"), seeded from that
- * board's rocket ([rocketId]; the active rocket when null).  Inputs persist across sessions
+ * rocket ([rocketId]; the active rocket when null).  Inputs persist across sessions
  * (iOS @AppStorage); valid apogee and descent-field edits write back into
  * that rocket (#191), with a same-value guard against the seed echo.
  */
@@ -129,10 +129,8 @@ fun DriftCastScreen(
             .apply()
     }
 
-    // Seed the apogee and descent fields from the board's ROCKET once (iOS
-    // seedFromActiveProfile; recovery lives on the rocket since
-    // docs/plans/rockets-and-devices.md); the write-back guard below swallows
-    // the echo.
+    // Seed the apogee and descent fields from the rocket once (iOS
+    // seedFromRocket); the write-back guard below swallows the echo.
     val store = container.profileStore
     fun targetRocket(): com.tinkerbug.tinkerrocket.session.Rocket? =
         rocketId?.let(store::rocket) ?: store.activeRocket

@@ -270,17 +270,17 @@ class PyroTestFireTest {
 
     @Test
     fun pathBlock_rules() {
-        fun block(age: Long?, connected: Boolean = true, relay: Boolean = false, downloading: Boolean = false) =
-            pyroPathBlockOf(connected, relay, downloading, age)
+        fun block(age: Long?, connected: Boolean = true, relay: Boolean = false, busyWithFile: Boolean = false) =
+            pyroPathBlockOf(connected, relay, busyWithFile, age)
 
         assertNull(block(0))
         assertNull(block(3_000), "3 s old is the last age that still counts")
         assertEquals(PyroPathBlock.NO_TELEMETRY, block(3_001))
         assertEquals(PyroPathBlock.NO_TELEMETRY, block(null), "no frame yet")
-        assertEquals(PyroPathBlock.SENDING_FILE, block(0, downloading = true))
-        assertEquals(PyroPathBlock.SENDING_FILE, block(60_000, downloading = true))
+        assertEquals(PyroPathBlock.SENDING_FILE, block(0, busyWithFile = true))
+        assertEquals(PyroPathBlock.SENDING_FILE, block(60_000, busyWithFile = true))
         // A base station handles commands while it sends a file, and has its own check.
-        assertNull(block(60_000, relay = true, downloading = true))
+        assertNull(block(60_000, relay = true, busyWithFile = true))
         // A link that is down has its own reason.
         assertNull(block(60_000, connected = false))
     }
@@ -288,10 +288,10 @@ class PyroTestFireTest {
     /** iOS twin: PyroPathBlockTests; the same strings. */
     @Test
     fun pathBlock_texts() {
-        assertEquals("Rocket is sending a file", PyroPathBlock.SENDING_FILE.text)
-        assertEquals("No telemetry from the rocket", PyroPathBlock.NO_TELEMETRY.text)
-        assertEquals("Rocket is sending a file — no fire command sent", PyroPathBlock.SENDING_FILE.noFireText)
-        assertEquals("No telemetry from the rocket — no fire command sent", PyroPathBlock.NO_TELEMETRY.noFireText)
+        assertEquals("The board is sending a file", PyroPathBlock.SENDING_FILE.text)
+        assertEquals("No telemetry from the board", PyroPathBlock.NO_TELEMETRY.text)
+        assertEquals("The board is sending a file — no fire command sent", PyroPathBlock.SENDING_FILE.noFireText)
+        assertEquals("No telemetry from the board — no fire command sent", PyroPathBlock.NO_TELEMETRY.noFireText)
     }
 
     /** The hazard itself: a download runs, and the last frame is still fresh. */
@@ -329,11 +329,88 @@ class PyroTestFireTest {
         assertTrue(fw.framesStartingWith(36).isEmpty())
         assertEquals(Phase.DONE, test.state.value.phase)
         assertEquals(false, test.state.value.fired)
-        assertEquals("Rocket is sending a file — no fire command sent", test.state.value.error)
+        assertEquals("The board is sending a file — no fire command sent", test.state.value.error)
         assertEquals(listOf(23, 0), fw.framesStartingWith(23).last(), "the T-5 log is stopped")
     }
 
-    /** A download the app gave up on goes on: only the silence tells. */
+    /** What [fw] sends of a file at [offset]: one byte, or its end. */
+    private fun TestScope.piece(fw: FakeFirmware, offset: Long, last: Boolean = false) {
+        fw.emitFileTransferFrame(
+            fw.chunkFrame(offset, ByteArray(if (last) 0 else 1), if (last) FakeFirmware.FLAG_EOF else 0),
+        )
+        runCurrent()
+    }
+
+    private fun TestScope.frame(fw: FakeFirmware) {
+        fw.emitTelemetryJson("""{"st":"READY","fs":$RAIL_ON}""")
+        runCurrent()
+    }
+
+    /**
+     * A download the app gave up on goes on just the same, and the last frame
+     * can still be a fresh one.  Two frames in a row say that it is over: one
+     * gets out between two files.
+     */
+    @Test
+    fun aFileTheAppGaveUp_blocksEverythingPyro_untilTheBoardIsDone() = runTest {
+        val (session, fw) = directRocket()
+        val seen = mutableListOf<PyroPathBlock?>()
+        backgroundScope.launch { session.pyroPathBlockFlow().collect { seen += it } }
+        val test = PyroTestFire(session, 2, backgroundScope)
+        test.open()
+        runCurrent()
+        download(session, fw)
+        piece(fw, offset = 100)   // its first piece is lost
+        assertEquals(false, session.downloadState.value.active)
+        assertTrue(session.sendsFile.value)
+        assertEquals(PyroPathBlock.SENDING_FILE, session.pyroPathBlock())
+        assertEquals(false, session.pyroCommandPathReady())
+        assertEquals(FireBlock.SENDING_FILE, test.fireBlock())
+        session.sendPyroContTest(3)
+        session.sendPyroFire(2)
+        runCurrent()
+        assertTrue(fw.framesStartingWith(36).isEmpty(), "it would go off at the end of the file")
+        assertEquals(listOf(listOf(35, 2)), fw.framesStartingWith(35), "only the one from opening the screen")
+        assertEquals(false, session.contTestPending(3))
+
+        frame(fw)
+        assertEquals(PyroPathBlock.SENDING_FILE, session.pyroPathBlock())
+        frame(fw)
+        assertNull(test.fireBlock())
+        session.sendPyroFire(2)
+        runCurrent()
+        assertEquals(listOf(listOf(36, 2)), fw.framesStartingWith(36))
+
+        // A file that comes without having been asked for, to its last piece.
+        piece(fw, offset = 0)
+        assertEquals(PyroPathBlock.SENDING_FILE, session.pyroPathBlock())
+        piece(fw, offset = 1, last = true)
+        assertNull(session.pyroPathBlock())
+        val sending = PyroPathBlock.SENDING_FILE
+        assertEquals(listOf(null, sending, null, sending, null), seen, "and the screens follow")
+    }
+
+    @Test
+    fun aFileTheAppGaveUp_atZero_sendsNoFire_andSaysWhy() = runTest {
+        val (session, fw) = directRocket()
+        val test = PyroTestFire(session, 2, backgroundScope)
+        test.open()
+        test.fire()
+        reporting(fw, 7_100)
+        download(session, fw)
+        piece(fw, offset = 100)
+        repeat(3) {
+            // One frame gets out between two files.
+            frame(fw)
+            piece(fw, offset = 0)
+            advanceTimeBy(1_000); runCurrent()
+        }
+        assertTrue(fw.framesStartingWith(36).isEmpty())
+        assertEquals(Phase.DONE, test.state.value.phase)
+        assertEquals("The board is sending a file — no fire command sent", test.state.value.error)
+    }
+
+    /** Whatever else the board is busy with, only the silence tells. */
     @Test
     fun aRocketGoneQuiet_sendsNoFire_andSaysWhy() = runTest {
         val (session, fw) = directRocket()
@@ -343,7 +420,7 @@ class PyroTestFireTest {
         reporting(fw, 6_100)   // its last frame at 6 s
         advanceTimeBy(4_000); runCurrent()
         assertTrue(fw.framesStartingWith(36).isEmpty())
-        assertEquals("No telemetry from the rocket — no fire command sent", test.state.value.error)
+        assertEquals("No telemetry from the board — no fire command sent", test.state.value.error)
 
         assertEquals(FireBlock.NO_TELEMETRY, test.fireBlock())
         session.sendPyroFire(2)

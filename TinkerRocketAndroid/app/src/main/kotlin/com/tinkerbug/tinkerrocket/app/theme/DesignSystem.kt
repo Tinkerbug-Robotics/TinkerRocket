@@ -30,6 +30,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -322,7 +324,7 @@ fun TrMenuRow(
     )
 }
 
-/** iOS BLESignalIndicator: four ascending bars, green up to strength. */
+/** iOS BLESignalIndicator: four ascending bars, green up to strength.  Labelled: no words beside it say it. */
 @Composable
 fun TrSignalBars(rssi: Int, modifier: Modifier = Modifier) {
     val bars = when {
@@ -331,7 +333,11 @@ fun TrSignalBars(rssi: Int, modifier: Modifier = Modifier) {
         rssi > -80 -> 2
         else -> 1
     }
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+    Row(
+        modifier.semantics { contentDescription = "Signal $bars of 4" },
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
         repeat(4) { i ->
             Box(
                 Modifier

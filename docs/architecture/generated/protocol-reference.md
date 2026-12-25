@@ -323,12 +323,12 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 52 |  |  |
 | 53 |  |  |
 | 54 |  |  |
-| 55 |  | Issue #132 — app pushes a saved cal back into FC NVS as part of the rocket-profile auto-sync on connect.… |
+| 55 |  | Issue #132 — app pushes the cal it has saved for this board back into FC NVS when it connects. 14-byte… |
 | 56 |  | #148 — user-driven verify completion / reset |
 | 57 |  |  |
 | 58 |  | #148 — user-override save (user explicitly accepting a borderline cal where the iOS-side gates are partially… |
-| 61 |  | #132 profile-cal READ + sensor APPLY/READ. Renumbered from 56/57/58 to 61/62/63: the #148 mag-cal verify… |
-| 62 |  | Issue #132 — app pushes a saved sensor cal (gyro + high-g) back into FC NVS as part of the rocket-profile… |
+| 61 |  | #132 saved-cal READ + sensor APPLY/READ. Renumbered from 56/57/58 to 61/62/63: the #148 mag-cal verify… |
+| 62 |  | Issue #132 — app pushes the sensor cal (gyro + high-g) it has saved for this board back into FC NVS when it… |
 | 63 |  | (Renumbered 58 -> 63, see note on the MAG_CAL_READ case above.) |
 | 64 |  | IMU mounting orientation: [setting:1] — IMU_ORIENT_AUTO or a TR_Orientation code (0..23, manual incl. roll… |
 | 65 |  | Full flight stabilization config (FlightStabilizationConfigFrame): relay the whole frame to the FC. A 45-byte… |

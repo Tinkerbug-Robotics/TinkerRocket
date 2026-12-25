@@ -17,20 +17,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FlightStabilizationStateCheck
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 
 /**
- * The flight computer's flight stabilization on/off against [profile]'s, live from the
- * session (iOS: `FlightStabilizationStateCheck.evaluate` at each call site).
+ * The flight computer's flight stabilization on/off against the rocket's settings
+ * ([profile]), live from the session (iOS: `FlightStabilizationStateCheck.evaluate` at
+ * each call site).  Until the rocket has the setting there is nothing to
+ * compare: what [profile] holds is a default that nobody set.
  */
 @Composable
 fun rememberFlightStabilizationStateCheck(session: DeviceSession, profile: RocketProfile?): FlightStabilizationStateCheck {
     val connected by session.isConnected.collectAsState()
     val config by session.rocketConfig.collectAsState()
     return FlightStabilizationStateCheck.evaluate(
-        profile = profile,
+        profile = profile?.takeIf { ConfigGroup.FLIGHT_STABILIZATION in it.ownedGroups },
         config = config,
         isConnected = connected,
         isBaseStation = session.isBaseStation,
@@ -39,10 +42,10 @@ fun rememberFlightStabilizationStateCheck(session: DeviceSession, profile: Rocke
 
 /**
  * One line saying whether the flight computer holds the flight stabilization setting the
- * profile shows: red when it will fly something else, orange when nothing
- * from it confirms a flight stabilization profile, nothing otherwise (iOS
- * `FlightStabilizationStateLine`).  On the dashboard it is one more advisory line, under
- * the same rule as the others: it never recolours the state banner.
+ * rocket's settings show: red when it will fly something else, orange when
+ * they have flight stabilization on and nothing from it confirms that, nothing otherwise
+ * (iOS `FlightStabilizationStateLine`).  On the dashboard it is one more advisory line,
+ * under the same rule as the others: it never recolours the state banner.
  */
 @Composable
 fun FlightStabilizationStateLine(check: FlightStabilizationStateCheck, modifier: Modifier = Modifier) {

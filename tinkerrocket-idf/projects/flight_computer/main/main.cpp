@@ -15176,14 +15176,14 @@ static void loop_fc()
                     ESP_LOGI(TAG, "[MAGCAL] verify_reset: accumulators cleared, timer restarted");
                 }
             }
-            // Issue #132 — app pushes a saved cal from the active rocket profile
+            // Issue #132 — app pushes the cal it has saved for this board
             // back into FC NVS.  Bypasses the sampling / sphere-fit flow entirely
             // but writes the same NVS keys as MAG_CAL_ACCEPT so the boot-time
             // load path is identical.  #1138 item 4: refused only where the
             // stated hazard actually is — mid-flight or mid-cal, i.e.
             // isCommandLockoutState — plus post-flight.  It used to require
             // READY, which was NOT "same as MAG_CAL_START" (that admits READY,
-            // PRELAUNCH and MAG_CALIBRATION) and refused the profile push in
+            // PRELAUNCH and MAG_CALIBRATION) and refused the app's push in
             // PRELAUNCH, the state a field cal is actually done in.
             else if (out_pending_command == MAG_CAL_APPLY_PENDING)
             {
@@ -15232,8 +15232,8 @@ static void loop_fc()
                 }
             }
             // Issue #132 — pure NVS query.  No state side-effect; publishes one
-            // status frame so the app can diff against the active profile and
-            // decide push / pull / re-cal.
+            // status frame so the app can offer to save a cal it does not have
+            // for this board.
             else if (out_pending_command == MAG_CAL_READ)
             {
                 ESP_LOGI(TAG, "[MAGCAL] READ -> publish status from NVS");
@@ -16210,13 +16210,10 @@ static void loop_fc()
                     //
                     // The config report is re-sent below so it carries what the
                     // rocket actually holds rather than what was just offered.
-                    // Both apps' syncers ADOPT that report (rocket wins) rather
-                    // than re-pushing on a mismatch, so the refused waypoint is
-                    // replaced by the real one in the editor — but note they
-                    // adopt on ATTACH, not on every report, so an operator who
-                    // stays connected sees the correction on the next attach.
-                    // Adopt-not-repush is also why a rejection cannot turn into
-                    // a push loop between app and rocket.
+                    // The apps know this gate's limits and do not send a profile
+                    // it refuses (settings_limits.json); one that gets here
+                    // anyway is written once, not again and again, so a rejection
+                    // cannot turn into a push loop between app and rocket.
                     RollProfileData incoming;
                     memcpy(&incoming, cfg_payload, sizeof(RollProfileData));
                     const RollProfileRc prof_rc = rollProfileRc(incoming);
@@ -16443,7 +16440,7 @@ static void loop_fc()
                     // #435: every applied cmd-65 flight stabilization config supersedes a
                     // Drift-Cast geodetic point (pn_target_e/n were just
                     // overwritten above).  Refresh the echo so the app SEES
-                    // the wipe — e.g. the connect-time profile push asserting
+                    // the wipe — e.g. the app's flight stabilization settings asserting
                     // OVERHEAD over a previously-sent Drift-Cast point.  Bump
                     // tgt_seq ONLY when the echo content actually changed,
                     // so a no-op connect-time push (no cmd-28 point in play)

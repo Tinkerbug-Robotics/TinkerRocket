@@ -2,14 +2,13 @@
 //  Rocket.swift
 //  TinkerRocketApp
 //
-//  A rocket: an airframe the user flies, with its own settings (name, notes,
-//  recovery) and one settings set per board flown in it. Android twin:
-//  Rocket.kt. Design: docs/plans/rockets-and-devices.md.
+//  A rocket: an airframe the user flies (name, notes, recovery), and the
+//  groups its settings come in (ConfigGroup). Android twin: Rocket.kt. Design:
+//  docs/plans/rockets-and-devices.md.
 //
-//  A board can fly in more than one rocket, but it holds one settings set of
-//  its own, so at any time it belongs to one rocket: the last one it was in
-//  (RocketProfileStore.rocketOfBoard). Each board's settings inside a rocket
-//  are a RocketProfile (`rocketId` + `lastUsedUnitID`).
+//  A rocket has one set of settings, whichever board flies in it: the
+//  RocketProfile with its id. Which boards fly in it is each board's own
+//  record (BoardRecord), one rocket at a time.
 //
 
 import Foundation
@@ -21,9 +20,9 @@ struct Rocket: Codable, Equatable, Identifiable {
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
 
-    // MARK: Recovery — app-only, never sent to a board. Moved here from
-    // RocketProfile (issue #156): descent rates belong to the airframe and its
-    // chutes, not to whichever board is flying in it.
+    // MARK: Recovery — app-only, never sent to a board (issue #156): descent
+    // rates belong to the airframe and its chutes, not to whichever board is
+    // flying in it.
     /// Drogue / no-chute descent rate, fps. Used above mainDeployAltAglFt.
     var drogueRateFps: Double = 60.0
     /// Main chute descent rate, fps. Used below mainDeployAltAglFt.
@@ -43,8 +42,9 @@ struct Rocket: Codable, Equatable, Identifiable {
         self.updatedAt = updatedAt
     }
 
-    /// A rocket made from a pre-rockets profile: same id (so the pre-flight
-    /// checklist keyed by it carries over), name, notes, dates and recovery.
+    /// A rocket made from settings kept before rockets existed: same id (so
+    /// the pre-flight checklist keyed by it carries over), name, notes, dates
+    /// and recovery.
     init(migrating p: RocketProfile) {
         self.init(id: p.id, name: p.name, notes: p.notes,
                   createdAt: p.createdAt, updatedAt: p.updatedAt)
@@ -70,25 +70,20 @@ struct Rocket: Codable, Equatable, Identifiable {
     }
 }
 
-extension RocketProfile {
-    /// The key of the pre-flight checklist these settings fly under: their
-    /// rocket's (a rocket has one checklist, whichever board is flying).
-    var checklistKey: UUID { rocketId ?? id }
-}
-
-/// One configuration command's worth of a board's settings: the unit an edit
-/// made offline is queued and sent in. Raw names are the names Android's
-/// ConfigGroup stores, so a queue written on one platform reads on the other.
-/// Flight stabilization keeps "GUIDANCE", the name its queues were first
-/// stored under, so a build from either side of the rename reads them.
-enum ConfigGroup: String, CaseIterable, Codable {
+/// One configuration command's worth of a rocket's settings: the unit they are
+/// owned, owed to a board, sent and read in, in the order they are sent. Raw
+/// names are the names Android's ConfigGroup stores, so what one platform
+/// stored reads on the other. Flight stabilization keeps "GUIDANCE", the name
+/// it was first stored under, so a build from either side of the rename reads
+/// the other's files.
+nonisolated enum ConfigGroup: String, CaseIterable, Codable {
     case servo = "SERVO"                    // cmd 12
     case pid = "PID"                        // cmd 13
     case servoEnable = "SERVO_ENABLE"       // cmd 14
     case gainSchedule = "GAIN_SCHEDULE"     // cmd 22
     case rollControl = "ROLL_CONTROL"       // cmd 31
     case rollProfile = "ROLL_PROFILE"       // cmd 26
-    case flightStabilization = "GUIDANCE"   // cmds 32 + 65
+    case flightStabilization = "GUIDANCE"   // cmd 65
     case finLayout = "FIN_LAYOUT"           // cmd 66
     case camera = "CAMERA"                  // cmd 33
     case imuOrient = "IMU_ORIENT"           // cmd 64
@@ -120,7 +115,7 @@ enum ConfigGroup: String, CaseIterable, Codable {
     /// Copy this group's fields from `src` into `dst`, leaving every other
     /// field of `dst` alone. The one place the group-to-field mapping lives:
     /// `same` and `changed` are built on it, so a field added here is covered
-    /// everywhere.
+    /// by both.
     func copy(from src: RocketProfile, into dst: inout RocketProfile) {
         switch self {
         case .servo:
@@ -230,20 +225,58 @@ enum ConfigGroup: String, CaseIterable, Codable {
         }
     }
 
-    /// True when `a` and `b` agree on every field of this group.
-    func same(_ a: RocketProfile, _ b: RocketProfile) -> Bool {
+    /// True when `a` and `b` agree exactly on every field of this group: what
+    /// an edit changed is a group that is not. A roll waypoint's id and its
+    /// legacy mode are not settings, so they are not compared.
+    @MainActor func same(_ a: RocketProfile, _ b: RocketProfile) -> Bool {
+        if self == .rollProfile {
+            return a.rollWaypoints.elementsEqual(b.rollWaypoints) {
+                $0.timeSeconds == $1.timeSeconds && $0.angleDeg == $1.angleDeg
+            }
+        }
         var probe = a
         copy(from: b, into: &probe)
         return probe == a
     }
 
-    /// The groups whose fields differ between two versions of a settings set,
-    /// in declaration order.
-    static func changed(from old: RocketProfile, to new: RocketProfile) -> [ConfigGroup] {
-        allCases.filter { !$0.same(old, new) }
+    /// The groups whose fields differ between two versions of a rocket's
+    /// settings.
+    @MainActor static func changed(from old: RocketProfile, to new: RocketProfile) -> Set<ConfigGroup> {
+        Set(allCases.filter { !$0.same(old, new) })
     }
 
-    /// The groups named in a stored queue; unknown names are dropped.
+    /// Whether this group means anything on a board of `family`. A Beetle has
+    /// no servos, no camera port and a built-in antenna; its firmware stores
+    /// and reports those values all the same, so they are never read from it
+    /// (they must not become a rocket's) and never sent to it. Every group
+    /// applies to a Mantis, and to a board whose family is not known.
+    func applies(to family: BoardFamily?) -> Bool {
+        guard family == .beetle else { return true }
+        switch self {
+        case .imuOrient, .imuRate, .gnssLog, .pyro:
+            return true
+        case .servo, .pid, .servoEnable, .gainSchedule, .rollControl, .rollProfile, .flightStabilization,
+             .finLayout, .camera, .antennaOffset:
+            return false
+        }
+    }
+
+    /// Every group that applies to a board of `family`.
+    static func applying(to family: BoardFamily?) -> Set<ConfigGroup> {
+        Set(allCases.filter { $0.applies(to: family) })
+    }
+
+    /// `groups` in the order they are sent, stored and named in.
+    static func ordered(_ groups: Set<ConfigGroup>) -> [ConfigGroup] {
+        allCases.filter(groups.contains)
+    }
+
+    /// `groups` as a sentence lists them: "Servo, PID gains, Pyro".
+    static func names(_ groups: [ConfigGroup]) -> String {
+        groups.map(\.label).joined(separator: ", ")
+    }
+
+    /// The groups named in a stored list; unknown names are dropped.
     static func parse(_ raw: [String]) -> [ConfigGroup] {
         allCases.filter { raw.contains($0.rawValue) }
     }

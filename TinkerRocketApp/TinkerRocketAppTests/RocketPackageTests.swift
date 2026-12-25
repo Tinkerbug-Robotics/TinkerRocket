@@ -142,7 +142,8 @@ final class RocketPackageTests: XCTestCase {
         let inbox = RocketPackageInbox()
         inbox.receive(try copyToTemp("ok.trfw", as: "mantis.trfw"))
         XCTAssertEqual(inbox.pending?.name, "mantis.trfw")
-        XCTAssertTrue(inbox.notice?.contains("Tinker-Mantis V10") ?? false, inbox.notice ?? "")
+        XCTAssertEqual(inbox.notice, "Firmware for a Tinker-Mantis V10 (local-c0ffee12) is ready. Connect to the board"
+                       + " and tap Update firmware in its Settings to install it.")
         XCTAssertNotNil(inbox.take())
         XCTAssertNil(inbox.take(), "handed over once")
 

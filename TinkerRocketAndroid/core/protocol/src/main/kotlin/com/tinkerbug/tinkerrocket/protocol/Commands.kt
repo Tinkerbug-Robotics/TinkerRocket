@@ -254,10 +254,6 @@ public object Commands {
 
     // -------------------------------------------------------------- flight stabilization
 
-    /** cmd 32 — flight stabilization on/off (the small toggle, distinct from cmd 65). `[bool]`. */
-    public fun flightStabilizationEnable(enabled: Boolean): ByteArray =
-        frame(BleCommandId.FLIGHT_STABILIZATION_ENABLE) { bool(enabled) }
-
     /**
      * cmd 28 — FlightStabilizationPointData, 20 B: `[lat f64][lon f64][alt_m f32]`
      * geodetic Drift-Cast aim point (#435).  Same payload rides inside the BS
@@ -429,7 +425,7 @@ public object Commands {
         }
     }
 
-    /** cmd 81 from one [AntennaOffset] value (profile push, settings edit). */
+    /** cmd 81 from one [AntennaOffset] value, as the rocket's settings hold it. */
     public fun antennaOffset(offset: AntennaOffset): ByteArray =
         antennaOffset(offset.known, offset.xMm, offset.yMm, offset.zMm)
 
@@ -558,7 +554,7 @@ public object Commands {
     // ----------------------------------------------------------- calibration
 
     /**
-     * cmd 55 — MagCalApplyData, 14 B (#132 profile push):
+     * cmd 55 — MagCalApplyData, 14 B (#132, the board's saved calibration):
      * `[cx i16][cy i16][cz i16][R_uT f32][res_uT f32]`.
      */
     public fun magCalApply(
@@ -573,7 +569,7 @@ public object Commands {
     }
 
     /**
-     * cmd 62 — SensorCalApplyData, 18 B (#132 profile push):
+     * cmd 62 — SensorCalApplyData, 18 B (#132, the board's saved calibration):
      * `[gyro_x i16][gyro_y i16][gyro_z i16][hg_x f32][hg_y f32][hg_z f32]`.
      */
     public fun sensorCalApply(

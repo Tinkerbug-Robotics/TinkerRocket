@@ -6,7 +6,7 @@
 //  time, from the forecast winds at the pad (the original DriftCast's job).
 //  Its inputs are the rocket's recovery fields, and edits save to the rocket.
 //  Reverse Drift Cast (an aim point for a landing target) is the flight stabilization
-//  tool and lives in a board's Flight stabilization settings.
+//  tool and lives in a rocket's Flight stabilization settings.
 //  Design: docs/plans/rockets-and-devices.md ("Drift Prediction").
 //
 
@@ -55,8 +55,7 @@ struct DriftPredictionView: View {
     /// The last rocket used here, else the active one, else the first.
     private var rocketId: UUID? {
         if let id = UUID(uuidString: savedRocketId), store.rocket(id) != nil { return id }
-        if let id = store.activeProfile?.rocketId, store.rocket(id) != nil { return id }
-        return store.rockets.first?.id
+        return store.activeRocket?.id ?? store.rockets.first?.id
     }
 
     private var rocket: Rocket { store.rocket(rocketId) ?? scratch }
@@ -196,7 +195,11 @@ struct DriftPredictionView: View {
         } header: {
             Text("Rocket")
         } footer: {
-            Text(rocketId == nil ? "Add a rocket to save these." : "Saved to this rocket.")
+            if rocketId == nil {
+                Text("Add a rocket to save these.")
+            } else if !store.changesUnsaved {
+                Text("Saved to this rocket.")
+            }
         }
     }
 

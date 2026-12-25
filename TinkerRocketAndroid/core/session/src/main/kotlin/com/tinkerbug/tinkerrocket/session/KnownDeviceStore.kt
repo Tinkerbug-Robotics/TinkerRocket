@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -157,6 +158,28 @@ public data class KnownDevice(
     public val effectiveNetworkID: Int get() = pendingNetworkID ?: networkID
     public val effectiveRocketID: Int get() = pendingRocketID ?: rocketID
 
+    /**
+     * Whether it is on another network than [id].  A record that was never
+     * read ([KnownDeviceStore.keep]) does not say on which one the device is.
+     */
+    public fun isOffNetwork(id: Int): Boolean =
+        effectiveNetworkID != id && (effectiveNetworkID != 0 || lastSeenRefSeconds != null)
+
+    /**
+     * Its name where it is listed: a board without one goes by its hardware ID
+     * ([BoardText.boardName]).  Empty for another device that has none.
+     */
+    public val listName: String
+        get() = if (deviceType == BleDeviceType.ROCKET) BoardText.boardName(effectiveName, unitID) else effectiveName
+
+    /**
+     * The flight computer's family, from what it last reported.  Null when it
+     * has not been read since those fields existed, and for a base station:
+     * its firmware carries a board suffix too, which names no flight computer.
+     */
+    public val boardFamily: BoardFamily?
+        get() = if (deviceType == BleDeviceType.ROCKET) BoardFamily.of(fcBoard, ocBoard, fcFirmware, ocFirmware) else null
+
     /** [firmwareSeenRefSeconds] as Unix epoch milliseconds. */
     public val firmwareSeenEpochMillis: Long?
         get() = firmwareSeenRefSeconds?.let {
@@ -190,6 +213,9 @@ public class KnownDeviceStore(
     private val _devices = MutableStateFlow<List<KnownDevice>>(emptyList())
     public val devices: StateFlow<List<KnownDevice>> = _devices.asStateFlow()
 
+    /** The stored registry could be read.  Without one, a missing record says nothing of the device. */
+    private var wasRead = false
+
     init {
         load()
         migrateLegacyIfNeeded()
@@ -199,6 +225,9 @@ public class KnownDeviceStore(
 
     public fun device(unitID: String): KnownDevice? =
         _devices.value.firstOrNull { it.unitID == unitID }
+
+    /** The registry could be read, and has no record of the device: it was forgotten, or never met. */
+    public fun isForgotten(unitID: String): Boolean = wasRead && device(unitID) == null
 
     /**
      * The registry record for a rocket heard as [rocketID] on [networkID], by
@@ -385,6 +414,24 @@ public class KnownDeviceStore(
         withRecord(unitID) { it.copy(provisioned = true) }
     }
 
+    /**
+     * A record for each of these flight computers, which are in rockets, when no
+     * registry could be read.  The one that is written next would otherwise say
+     * of all but the first that connects that they were forgotten ([isForgotten]).
+     */
+    public fun keep(unitIDs: Collection<String>) {
+        if (wasRead) return
+        for (id in unitIDs) withRecord(id) { it.copy(deviceType = BleDeviceType.ROCKET, provisioned = true) }
+    }
+
+    /**
+     * Write the registry again: the phone may have had no room for it.  Not an
+     * empty one over one that could not be read: every board would be forgotten.
+     */
+    public fun saveAgain() {
+        if (wasRead || _devices.value.isNotEmpty()) persist()
+    }
+
     // MARK: - Edits (push now when connected, queue when offline)
 
     /**
@@ -509,6 +556,7 @@ public class KnownDeviceStore(
             return
         }
         _devices.value = sorted(decoded)
+        wasRead = true
     }
 
     private class MalformedRecord : RuntimeException(null, null, false, false)
@@ -673,11 +721,11 @@ public class KnownDeviceStore(
 
         /**
          * The My Devices badge (iOS `DeviceManagerView.conflictBadges`):
-         * "Same ID as <name>", naming every board involved; null when none.
+         * "Same Board ID as <name>", naming every board involved; null when none.
          */
         public fun sameIDBadge(others: List<KnownDevice>): String? {
             if (others.isEmpty()) return null
-            return "Same ID as " + others.joinToString(", ") { it.effectiveName.ifEmpty { it.unitID } }
+            return "Same Board ID as " + others.joinToString(", ") { it.listName.ifEmpty { it.unitID } }
         }
 
         /**
@@ -692,6 +740,20 @@ public class KnownDeviceStore(
             }
         }
 
+        /**
+         * Whether the name a base station relays for [rocketID] cannot say
+         * which board of [devices] it hears: the ID looks [shared] by two
+         * boards in range, and two or more of these are on it.  They are then
+         * the likely pair, and the name alternates between them about once a
+         * second (iOS `nameAlternates(boardID:heardBy:now:)`).
+         */
+        public fun nameAlternates(
+            devices: List<KnownDevice>,
+            networkID: Int,
+            rocketID: Int,
+            shared: Boolean,
+        ): Boolean = shared && boardsIn(devices, networkID, rocketID).size > 1
+
         /** [rocket] over a list a screen has already collected. */
         public fun rocketIn(
             devices: List<KnownDevice>,
@@ -704,6 +766,15 @@ public class KnownDeviceStore(
             if (name.isNullOrEmpty()) return null
             return matches.filter { it.name == name }.singleOrNull()
         }
+
+        /**
+         * What every screen calls the board that is heard as [boardID] on
+         * [networkID]: the relayed [name] as it comes, and until there is one
+         * the name its record has in My Devices, the record its rocket is
+         * looked up by ([rocketIn]).
+         */
+        public fun heardName(devices: List<KnownDevice>, networkID: Int, boardID: Int, name: String?): String =
+            BoardText.heardName(name.orEmpty(), rocketIn(devices, networkID, boardID, name)?.listName, boardID)
     }
 
     private fun tolerantDeviceType(obj: JsonObject): BleDeviceType {

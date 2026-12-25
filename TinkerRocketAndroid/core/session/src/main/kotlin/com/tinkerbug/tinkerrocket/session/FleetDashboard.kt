@@ -35,15 +35,19 @@ public object FleetDashboard {
 
     /**
      * The roster, rebuilt whenever a link connects or drops, an identity
-     * readback lands, or a base station's relayed roster changes.  Direct
-     * links' telemetry is not an input: sections collect it themselves.
+     * readback lands, a base station's relayed roster changes, or [known] (My
+     * Devices) does.  Direct links' telemetry is not an input: sections collect
+     * it themselves.
      */
-    public fun rosterFlow(devices: Collection<FleetDevice<DeviceSession>>): Flow<List<RocketSubject>> {
+    public fun rosterFlow(
+        devices: Collection<FleetDevice<DeviceSession>>,
+        known: KnownDeviceStore,
+    ): Flow<List<RocketSubject>> {
         if (devices.isEmpty()) return flowOf(emptyList())
         val inputs: List<Flow<Any?>> = devices.flatMap { d ->
             listOf(d.session.isConnected, d.session.identity, d.session.remoteRockets)
-        }
-        return combine(inputs) { RocketRoster.build(devices) }
+        } + known.devices
+        return combine(inputs) { RocketRoster.build(devices, known.devices.value) }
     }
 
     /** Connected base-station links, in connection order. */
@@ -184,14 +188,26 @@ public object FleetDashboard {
     }
 
     /**
-     * The red header line while this rocket's ID looks shared by two rockets
-     * (the base station's "dup", or the relayed name alternating), or null.
+     * The red header line while this rocket's board ID looks shared by two
+     * boards (the base station's "dup", or the relayed name alternating), or
+     * null.
      */
     public fun duplicateIdWarning(subject: RocketSubject, nowMs: Long): String? {
         val key = subject.key ?: return null
         if (subject.relays.none { it.remote.duplicateIdSuspected(nowMs) }) return null
-        return "Two rockets may be using rocket ID ${key.rocketId}, so pyro testing is blocked. " +
-            "Give one a different ID in My Devices."
+        return "Two boards may be using board ID ${key.rocketId}, so pyro testing is blocked. " +
+            "Disconnect, then give one a different ID in My Devices."
+    }
+
+    /**
+     * Whether the name relayed for [subject] alternates between two boards of
+     * [records] ([KnownDeviceStore.nameAlternates]).  Its header then says of
+     * neither which rocket it is in.
+     */
+    public fun nameAlternates(subject: RocketSubject, records: List<KnownDevice>, nowMs: Long): Boolean {
+        val key = subject.key ?: return false
+        val shared = subject.relays.any { it.remote.duplicateIdSuspected(nowMs) }
+        return KnownDeviceStore.nameAlternates(records, key.networkId, key.rocketId, shared)
     }
 
     /**

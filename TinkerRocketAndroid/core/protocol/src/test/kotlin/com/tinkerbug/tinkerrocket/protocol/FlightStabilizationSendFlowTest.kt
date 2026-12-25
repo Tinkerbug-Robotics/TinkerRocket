@@ -289,6 +289,10 @@ class FlightStabilizationSendFlowTest {
         for (rc in 0..6) {
             assertNotNull(FlightStabilizationPointRc.fromRaw(rc), "rc=$rc")
         }
+        assertEquals(
+            "Flight stabilization law is PN on this board — set it to Station-Keep in the rocket's settings first.",
+            FlightStabilizationPointRc.REJECTED_LAW.message,
+        )
         // Unknown codes must still produce a readable failure string.
         assertTrue(FlightStabilizationPointRc.messageForRaw(99).contains("99"))
     }

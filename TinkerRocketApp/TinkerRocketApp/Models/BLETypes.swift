@@ -75,17 +75,18 @@ struct StartRefusal: Equatable {
 ///
 /// Android twin: `PyroPathBlock`; the same rules and the same texts.
 enum PyroPathBlock: Equatable {
-    /// This app is downloading a file from the rocket.
+    /// This app is downloading a file from the board, or gave a download up
+    /// that the board has not ended (`BLEDevice.isBusyWithFile`).
     case sendingFile
     /// No frame for `BLEDevice.telemetryStaleThresholdMs`: the out computer is
-    /// busy, for one with a download the app gave up on.
+    /// busy.
     case noTelemetry
 
     /// The reason, as shown at a disabled pyro button.
     var text: String {
         switch self {
-        case .sendingFile: return "Rocket is sending a file"
-        case .noTelemetry: return "No telemetry from the rocket"
+        case .sendingFile: return "The board is sending a file"
+        case .noTelemetry: return "No telemetry from the board"
         }
     }
 
@@ -185,24 +186,6 @@ struct DiscoveredDevice: Identifiable {
     /// registry — e.g. a fresh app install, or a board renamed on another
     /// phone.
     var knownType: BLEDeviceType? = nil
-
-    /// Registry hint first; the TR-R-/TR-B- name heuristic only works for
-    /// factory-default names (the firmware advertises the raw unit name).
-    var deviceType: BLEDeviceType {
-        knownType ?? BLEDeviceType.from(name: name)
-    }
-
-    var isBaseStation: Bool {
-        deviceType == .baseStation
-    }
-
-    var typeLabel: String {
-        switch deviceType {
-        case .rocket: return "Rocket"
-        case .baseStation: return "Base Station"
-        case .unknown: return "TinkerRocket device"
-        }
-    }
 }
 
 /// Servo trim 2-4, fin travel and fin layout, from the rocket's own
@@ -284,11 +267,10 @@ enum PyroConfigSource: String, Equatable {
 ///
 /// The `config` frame's `"camt"` has no provenance, and on firmware before
 /// #1472 it was always the out computer's copy of the last cmd 33 it relayed —
-/// which the flight computer may never have applied.  The app adopted it into
-/// the profile on connect and "Send all" then wrote it to the FC, which is how
-/// a GoPro rocket could be switched to RunCam mode.  Since #1472 the camera
-/// type also rides `config_pyro` with a `"camsrc"` key, and only a
-/// flight-computer-sourced value is adopted.
+/// which the flight computer may never have applied.  Read into the rocket's
+/// settings and sent back by "Send all", it could switch a GoPro rocket to
+/// RunCam mode.  Since #1472 the camera type also rides `config_pyro` with a
+/// `"camsrc"` key, and only a flight-computer-sourced value is read.
 enum CameraTypeSource: Equatable {
     /// The `config` frame's `"camt"`: no provenance, so never treated as the
     /// flight computer's.  Also what a pre-#1472 out computer only ever sends.
@@ -316,9 +298,9 @@ struct RocketConfig {
     var servoMaxUs: Int16 = 2000
     // #915: match RocketProfile and config.h KP/KI/KD/MIN_CMD/MAX_CMD, the
     // same alignment #407 and #561 made for the servo fields. These defaults
-    // survive into the profile whenever a readback omits the key, so a stale
-    // set here is a silent re-tune — the old 0.08/0.005/0.003/±10 matched
-    // neither the firmware nor the profile.
+    // survive into the rocket's settings whenever a readback omits the key, so
+    // a stale set here is a silent re-tune — the old 0.08/0.005/0.003/±10
+    // matched neither the firmware nor RocketProfile.
     var pidKp: Float = 0.12
     var pidKi: Float = 0.01
     var pidKd: Float = 0.0
@@ -331,22 +313,23 @@ struct RocketConfig {
     /// copy of the last cmd 14 / cmd 22 it relayed ("oc": the rail off, a
     /// command still on its way, or a flight computer too old to report it),
     /// which the flight computer may not hold; an out computer that predates
-    /// the keys reads the same. Only the flight computer's is adopted into
-    /// the profile.
+    /// the keys reads the same. Only the flight computer's is read into the
+    /// rocket's settings.
     var servoEnabledFromFlightComputer: Bool = false
     var gainScheduleFromFlightComputer: Bool = false
     var useAngleControl: Bool = false
     var rollDelayMs: UInt16 = 0
     /// Control-authority speed gate (m/s): roll control and flight stabilization wait for
-    /// this airspeed as well as `rollDelayMs`. 0 = no speed gate.
-    var rollMinSpeedMps: Float = 0
+    /// this airspeed as well as `rollDelayMs`. 0 = no speed gate, nil = not
+    /// reported: firmware from before 2026-09-05.
+    var rollMinSpeedMps: Float?
     var rateCapDps: Float = 60
     var kpAngle: Float = 2.0               // outer angle-loop P-gain (cascaded angle control)
     var integralSepThreshold: Float = 200  // PID integral-separation anti-windup threshold (deg/s); 0 disables
     /// True once the rocket reported real roll-control gains instead of the
     /// "use firmware default" sentinels (#253: rcap/kpang <= 0, iwind < 0).
     /// Until then the three fields above hold the APP's defaults, not the
-    /// rocket's values — #915 adoption must not mistake them for a report.
+    /// rocket's values, and are no report.
     var rollGainsReported: Bool = false
     /// The `config` frame's `"ge"`: the out computer's copy — its NVS from the
     /// last cmd 32 until the flight computer's frames flow.  Not the flight
@@ -373,8 +356,8 @@ struct RocketConfig {
     /// ("antsrc":"fc"). False for the out computer's copy of the last cmd 81
     /// it relayed ("oc": the rail off, or a flight computer too old to report
     /// it), which the flight computer may not hold; an out computer that
-    /// predates the key reads the same. Only the flight computer's is adopted
-    /// into the profile.
+    /// predates the key reads the same. Only the flight computer's is read
+    /// into the rocket's settings.
     var antennaOffsetFromFlightComputer: Bool = false
     var loraFreqMHz: Float? = nil
     var loraSF: UInt8? = nil
@@ -494,6 +477,10 @@ struct RocketConfig {
     var pyro2UntilMaxDelayS: Float? = nil
     var pyro3UntilMaxDelayS: Float? = nil
     var pyro4UntilMaxDelayS: Float? = nil
+    /// Where the last config_pyro_lim came from ("src", as in config_pyro).
+    /// nil = none has arrived. Limits from the out computer's copy say nothing
+    /// of a channel the flight computer reports.
+    var pyroLimitsSource: PyroConfigSource? = nil
 
     // MARK: - #915 config report
     // nil in all three cases means "this rocket does not report it", which is
@@ -503,8 +490,7 @@ struct RocketConfig {
     var servoExtras: RocketServoExtras?
     var flightStabilizationExtras: RocketFlightStabilizationExtras?
     /// nil = not reported: firmware from before the tilt limits were
-    /// settable, which flies its compiled ones.  Not one of the three groups
-    /// `configReportGroupsMissing` waits on — such firmware never sends it.
+    /// settable, which flies its compiled ones.
     var flightStabilizationTilt: RocketFlightStabilizationTilt?
     /// nil = not reported.  EMPTY = reported, and the rocket is flying
     /// rate-only.  The two must not be conflated: one means "we don't know",
@@ -523,19 +509,10 @@ struct RocketConfig {
     /// True when the pyro tiles show what the flight computer will fire on.
     var pyroIsFlightComputerSourced: Bool { pyroSource == .flightComputer }
 
-    /// True when a channel is in an ascent mode but its limits past the tilt
-    /// when it fires have not been reported: config_pyro_lim has not landed
-    /// yet, or the firmware predates it.
-    var pyroAscentLimitsMissing: Bool {
-        let modes = [pyro1TriggerMode, pyro2TriggerMode, pyro3TriggerMode, pyro4TriggerMode]
-        let ever = [pyro1MaxTiltEverDeg, pyro2MaxTiltEverDeg, pyro3MaxTiltEverDeg, pyro4MaxTiltEverDeg]
-        return (0..<4).contains { PyroTriggerRule.isAscent(modes[$0]) && ever[$0] == nil }
-    }
-
     /// The four channels as sendPyroConfig and PyroTriggerRule take them.  An
     /// ascent limit not reported (a tilt, the min height or the min climb
-    /// nil) is the one of `fallback(channel 1-4)`, the active profile's
-    /// channel: a recovery channel's, which the rocket neither reads nor
+    /// nil) is the one of `fallback(channel 1-4)`, the channel in the rocket's
+    /// settings: a recovery channel's, which the rocket neither reads nor
     /// reports, still has to be sent.  The enabled flag, mode and value are
     /// always the rocket's.  Delay until reported off (0) is off, with the
     /// fallback's predicted tilt and max delay kept for when it is switched
@@ -569,38 +546,28 @@ struct RocketConfig {
     }
 
     /// True when `cameraType` is the mode the flight computer will drive
-    /// (#1472) — the only camera type the profile may adopt.
+    /// (#1472) — the only camera type read into the rocket's settings.
     var cameraIsFlightComputerSourced: Bool { cameraSource == .flightComputer }
 
-    /// Flight stabilization on/off as the flight computer holds it — the only value the
-    /// profile may adopt or a screen may present as the rocket's.  nil = not
-    /// vouched for (see `RocketFlightStabilizationExtras.enabled`).
+    /// Flight stabilization on/off as the flight computer holds it — the only value read
+    /// into the rocket's settings, or that a screen may present as the
+    /// board's.  nil = not vouched for (see `RocketFlightStabilizationExtras.enabled`).
     var flightStabilizationEnabledOnFlightComputer: Bool? { flightStabilizationExtras?.enabled }
 
-    /// True while any of the three #915 config-report groups is still
-    /// missing.  The connect-time re-adopt waits on exactly this, NOT on
-    /// `unreportedGroups` being empty: that list also names the camera
-    /// (#1472), which an out computer that predates `"camsrc"` never
-    /// verifies — waiting on it would stop the fin layout, flight stabilization and roll
-    /// groups from ever being re-adopted from such a rocket.
-    var configReportGroupsMissing: Bool {
-        servoExtras == nil || flightStabilizationExtras == nil || rollWaypoints == nil
-    }
-
-    /// Setting groups this rocket does not report back.  Empty once the
-    /// config report has landed; the pre-#915 list on firmware that can't
-    /// send one.  "Camera" whenever the camera type the rocket reported is
-    /// not the flight computer's own (#1472): rail off, a pre-v3 flight
-    /// computer, or an out computer that predates the provenance key.
-    var unreportedGroups: [String] {
-        var out: [String] = []
+    /// The settings of a board of `family` that this one does not report back,
+    /// by name.  Empty once the config report has landed; the pre-#915 list on
+    /// firmware that can't send one.  "Camera" whenever the camera type
+    /// reported is not the flight computer's own (#1472): rail off, a pre-v3
+    /// flight computer, or an out computer that predates the provenance key.
+    func unreportedGroups(on family: BoardFamily?) -> [String] {
+        var out: [(group: ConfigGroup, name: String)] = []
         if servoExtras == nil {
-            out.append(contentsOf: ["Servo trim 2-4", "Fin travel", "Fin layout"])
+            out += [(.servo, "Servo trim 2-4"), (.servo, "Fin travel"), (.finLayout, "Fin layout")]
         }
-        if flightStabilizationExtras == nil { out.append("Flight stabilization parameters") }
-        if rollWaypoints == nil  { out.append("Roll profile") }
-        if cameraSource != nil && !cameraIsFlightComputerSourced { out.append("Camera") }
-        return out
+        if flightStabilizationExtras == nil { out.append((.flightStabilization, "Flight stabilization parameters")) }
+        if rollWaypoints == nil { out.append((.rollProfile, "Roll profile")) }
+        if cameraSource != nil && !cameraIsFlightComputerSourced { out.append((.camera, "Camera")) }
+        return out.filter { $0.group.applies(to: family) }.map(\.name)
     }
 }
 
@@ -707,7 +674,7 @@ nonisolated enum FlightStabilizationSendOutcome: Equatable {
 /// - `.confirmed` is self-authenticating (fresh ACCEPTED + GEO_ACTIVE +
 ///   coordinate match after a real seq advance) and settles immediately.
 /// - `.rejected` / `.mismatch` frames are only PROVISIONAL: an interleaved
-///   cmd-65 apply (connect-time profile sync, settings self-apply) also bumps
+///   cmd-65 apply (the rocket's flight stabilization settings being sent) also bumps
 ///   seq while carrying a STALE rc, so the true accept may still be one poll
 ///   behind. The provisional reason settles as `.failed` only at timeout, and
 ///   a later genuine `.confirmed` upgrades over it.
@@ -783,7 +750,7 @@ nonisolated enum FlightStabilizationPointRc: Int {
         case .rejectedState:
             return "Rocket must be in READY or PRELAUNCH (and not post-flight)."
         case .rejectedLaw:
-            return "Rocket flight stabilization law is PN — set the profile's law to Station-Keep and push settings first."
+            return "Flight stabilization law is PN on this board — set it to Station-Keep in the rocket's settings first."
         case .rejectedNoRef:
             return "Rocket has no GNSS reference yet — wait for pad fix averaging."
         case .rejectedBadValue:

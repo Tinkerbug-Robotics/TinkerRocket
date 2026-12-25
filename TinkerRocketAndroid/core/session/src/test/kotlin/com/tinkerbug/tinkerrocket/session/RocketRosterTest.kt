@@ -85,7 +85,7 @@ class RocketRosterTest {
         bs.relay(2, "Sustainer")
         runCurrent()
 
-        val roster = RocketRoster.build(listOf(bs.device))
+        val roster = RocketRoster.build(listOf(bs.device), known = emptyList())
         assertEquals(2, roster.size)
         assertEquals(listOf("Booster", "Sustainer"), roster.map { it.name })
         assertTrue(roster.all { it.isRelayOnly })
@@ -98,7 +98,7 @@ class RocketRosterTest {
         val direct = directRocket(rid = 1, nid = 5)
         runCurrent()
 
-        val roster = RocketRoster.build(listOf(bs.device, direct.device))
+        val roster = RocketRoster.build(listOf(bs.device, direct.device), known = emptyList())
         assertEquals(1, roster.size, "Same (nid, rid) via BS and direct BLE is ONE rocket")
         val subject = roster[0]
         assertNotNull(subject.direct)
@@ -114,7 +114,7 @@ class RocketRosterTest {
         bsB.relay(1, "PairB")
         runCurrent()
 
-        val roster = RocketRoster.build(listOf(bsA.device, bsB.device))
+        val roster = RocketRoster.build(listOf(bsA.device, bsB.device), known = emptyList())
         assertEquals(2, roster.size, "rid is only unique per network — never merge across nids")
         assertEquals(setOf("PairA", "PairB"), roster.map { it.name }.toSet())
     }
@@ -127,9 +127,31 @@ class RocketRosterTest {
         bsB.relay(1)
         runCurrent()
 
-        val roster = RocketRoster.build(listOf(bsA.device, bsB.device))
+        val roster = RocketRoster.build(listOf(bsA.device, bsB.device), known = emptyList())
         assertEquals(1, roster.size)
         assertEquals(2, roster[0].relays.size, "Both BSes carry the same rocket — one subject, two paths")
+    }
+
+    /** What a link calls it comes first; a saved landing knows no other name. */
+    @Test
+    fun aBoardWithoutAName_goesByItsRecord_orByItsBoardId() = runTest {
+        fun board(unitID: String, name: String, rocketID: Int) =
+            KnownDevice(unitID, name = name, deviceType = BleDeviceType.ROCKET, networkID = 5, rocketID = rocketID)
+        val known = listOf(board("A1", "Booster", 1), board("C3", "Twin 1", 3), board("C4", "Twin 2", 3))
+        val bs = baseStation(nid = 5)
+        val links = mutableListOf(bs.device)
+        fun names() = RocketRoster.build(links, known).map { it.name to it.givenName }
+        for (rid in 1..3) bs.relay(rid)
+        runCurrent()
+        assertEquals(listOf("Booster" to null, "Board ID 2" to null, "Board ID 3" to null), names())
+
+        bs.relay(1, "Renamed")
+        bs.relay(3, "Twin 2")
+        links += directRocket(rid = 2, nid = 5, name = "TR-R-Atlas").device
+        runCurrent()
+        assertEquals(
+            listOf("Renamed" to "Renamed", "TR-R-Atlas" to "TR-R-Atlas", "Twin 2" to "Twin 2"), names(),
+        )
     }
 
     @Test
@@ -137,7 +159,7 @@ class RocketRosterTest {
         // No identity readback: dt stays the name-derived ROCKET, rid null.
         val direct = link("TR-R-New", identityJson = null)
 
-        val roster = RocketRoster.build(listOf(direct.device))
+        val roster = RocketRoster.build(listOf(direct.device), known = emptyList())
         assertEquals(1, roster.size)
         assertIs<RocketSubject.Identity.Identifying>(
             roster[0].id, "rid 0 must not mint a known (nid,0) identity",
@@ -150,7 +172,7 @@ class RocketRosterTest {
         val direct = directRocket(rid = 1)
         direct.fw.fireDisconnect()
         runCurrent()
-        assertTrue(RocketRoster.build(listOf(direct.device)).isEmpty())
+        assertTrue(RocketRoster.build(listOf(direct.device), known = emptyList()).isEmpty())
     }
 
     // ── Command routing ──────────────────────────────────────────────────
@@ -162,7 +184,7 @@ class RocketRosterTest {
         val direct = directRocket(rid = 1, nid = 5)
         runCurrent()
 
-        val subject = RocketRoster.build(listOf(bs.device, direct.device))[0]
+        val subject = RocketRoster.build(listOf(bs.device, direct.device), known = emptyList())[0]
         val linkChoice = assertNotNull(subject.commandLink())
         val d = assertIs<RocketCommandLink.Direct>(linkChoice, "Connected direct link must win")
         assertSame(direct.device, d.device)
@@ -174,7 +196,7 @@ class RocketRosterTest {
         bs.relay(3)
         runCurrent()
 
-        val subject = RocketRoster.build(listOf(bs.device))[0]
+        val subject = RocketRoster.build(listOf(bs.device), known = emptyList())[0]
         val r = assertIs<RocketCommandLink.Relay>(
             assertNotNull(subject.commandLink()), "Relay-only rocket routes via the BS",
         )
@@ -192,7 +214,7 @@ class RocketRosterTest {
         bsFresh.relay(1)
         runCurrent()
 
-        val subject = RocketRoster.build(listOf(bsStale.device, bsFresh.device))[0]
+        val subject = RocketRoster.build(listOf(bsStale.device, bsFresh.device), known = emptyList())[0]
         val r = assertIs<RocketCommandLink.Relay>(assertNotNull(subject.commandLink()))
         assertSame(
             bsFresh.device, r.baseStation,

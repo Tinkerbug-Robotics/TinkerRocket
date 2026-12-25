@@ -84,6 +84,21 @@ struct KnownDevice: Identifiable, Codable, Equatable {
     var effectiveNetworkID: UInt8 { pendingNetworkID ?? networkID }
     var effectiveRocketID: UInt8 { pendingRocketID ?? rocketID }
 
+    /// Whether it is on another network than `id`. A record that was never read
+    /// (`KnownDeviceStore.keep`) does not say on which one the device is.
+    func isOffNetwork(_ id: UInt8) -> Bool {
+        effectiveNetworkID != id && (effectiveNetworkID > 0 || lastSeen != nil)
+    }
+
+    /// The flight computer's family, from what it last reported. nil when it
+    /// has not been read since those fields existed, and for a base station:
+    /// its firmware carries a board suffix too, which names no rocket's board.
+    var boardFamily: BoardFamily? {
+        guard deviceType == .rocket else { return nil }
+        return BoardFamily.of(fcBoard: fcBoard, ocBoard: ocBoard,
+                              fcFirmware: fcFirmware, ocFirmware: ocFirmware)
+    }
+
     init(unitID: String) {
         self.unitID = unitID
     }
@@ -123,6 +138,9 @@ final class KnownDeviceStore: ObservableObject {
     @Published private(set) var devices: [KnownDevice] = []
 
     private let defaults: UserDefaults
+    /// Whether the registry as stored could be read, or `keep` has made up for
+    /// one that could not.
+    private var wasRead = false
 
     private static let storeKey = "knownDevices.v1"
     private static let legacyKnownIDsKey = "knownDeviceIDs"
@@ -237,6 +255,14 @@ final class KnownDeviceStore: ObservableObject {
         return named.count == 1 ? named[0] : nil
     }
 
+    /// What every screen calls the board heard as `boardID` on `networkID`:
+    /// the relayed `name` as it comes, and until there is one the name its
+    /// record has in My Devices, the record its rocket is looked up by.
+    func heardName(networkID: UInt8, boardID: UInt8, name: String?) -> String {
+        BoardText.heardName(name: name ?? "", record: rocket(networkID: networkID, rocketID: boardID)?.listName,
+                            boardID: boardID)
+    }
+
     // MARK: - Readback intake
 
     /// Fold a config_identity readback into the registry, then push any
@@ -327,6 +353,22 @@ final class KnownDeviceStore: ObservableObject {
     func markProvisioned(_ unitID: String) {
         guard !unitID.isEmpty else { return }
         withRecord(unitID) { $0.provisioned = true }
+    }
+
+    /// A record for each of these flight computers, which are in rockets, when
+    /// no registry could be read. The one that is written next would otherwise
+    /// say of all but the first that connects that they were forgotten
+    /// (`storedUnitIDs`). Only once: a board that has connected since, and is
+    /// not set up, is still asked about.
+    func keep(_ unitIDs: [String]) {
+        guard !wasRead else { return }
+        wasRead = true
+        for unitID in unitIDs {
+            withRecord(unitID) { rec in
+                rec.deviceType = .rocket
+                rec.provisioned = true
+            }
+        }
     }
 
     // MARK: - Edits (push now when connected, queue when offline)
@@ -425,12 +467,34 @@ final class KnownDeviceStore: ObservableObject {
 
     // MARK: - Persistence
 
+    /// nil: none is stored, or it cannot be read.
+    private static func stored(in defaults: UserDefaults) -> [KnownDevice]? {
+        defaults.data(forKey: storeKey)
+            .flatMap { try? JSONDecoder().decode([KnownDevice].self, from: $0) }
+    }
+
     private func load() {
-        guard let data = defaults.data(forKey: Self.storeKey),
-              let decoded = try? JSONDecoder().decode([KnownDevice].self, from: data)
-        else { return }
-        devices = decoded
+        let stored = Self.stored(in: defaults)
+        wasRead = stored != nil
+        devices = stored ?? []
         sortDevices()
+    }
+
+    // For RocketProfileStore, which is loaded without a registry.
+
+    /// What the registry, as stored, says a board is.
+    static func storedFamily(of unitID: String, defaults: UserDefaults = .standard) -> BoardFamily? {
+        stored(in: defaults)?.first { $0.unitID == unitID }?.boardFamily
+    }
+
+    /// The devices the registry, as stored, has a record of: one that is not
+    /// among them was forgotten, or never met. The array from before the
+    /// registry counts, too: it may not be folded in yet. nil: there is no
+    /// registry to read, which says nothing of any device.
+    static func storedUnitIDs(defaults: UserDefaults = .standard) -> Set<String>? {
+        stored(in: defaults).map { devices in
+            Set(devices.map(\.unitID)).union(defaults.stringArray(forKey: legacyKnownIDsKey) ?? [])
+        }
     }
 
     private func persist() {

@@ -443,7 +443,7 @@ private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block:
                     ) {
                         Icon(Icons.Filled.Warning, null, tint = tr.statusBad)
                         Text(
-                            "Two rockets may be using this rocket ID — pyro testing is blocked",
+                            "Two boards may be using this board ID — pyro testing is blocked",
                             color = tr.statusBad,
                             style = MaterialTheme.typography.titleMedium,
                             textAlign = TextAlign.Center,

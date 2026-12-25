@@ -112,7 +112,8 @@ class LandingPredictorFollowTest {
 
         val store = RocketProfileStore(dir, MemActive()) { 1_000 }
         val rocket = store.addRocket("Follow")
-        store.setActive(assertNotNull(store.moveBoard("unit-1", rocket.id)).id)
+        store.moveBoard("unit-1", rocket.id)
+        store.setActive(rocket.id)
 
         val predictor = LandingPredictor(backgroundScope, windFetcher = windFetcher, clock = { currentTime })
         // AppContainer.routeDeviceBindings' predictor line, on the same edges

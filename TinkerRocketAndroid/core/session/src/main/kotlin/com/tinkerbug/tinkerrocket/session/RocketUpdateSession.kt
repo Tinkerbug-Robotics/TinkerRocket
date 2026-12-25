@@ -90,7 +90,7 @@ public class RocketUpdateSession(
 
     /**
      * Called with the hardware id once a run has finished and the settings
-     * hold is lifted, so the profile syncer can send what it held back. On
+     * hold is lifted, so the settings syncer can send what it held back. On
      * [scope].
      */
     public var onFinished: ((String) -> Unit)? = null
@@ -120,7 +120,7 @@ public class RocketUpdateSession(
         val unit = link?.identity?.value?.unitId
         val rec = unit?.let { store.record(it) }
         if (unit == null || rec == null) {
-            _phase.value = Phase.Failed("There is no unfinished update for this rocket on this phone.")
+            _phase.value = Phase.Failed("There is no unfinished update for this board on this phone.")
             return
         }
         val images = store.images(unit)
@@ -142,7 +142,7 @@ public class RocketUpdateSession(
         runUnit?.let { store.setRunning(it, false) }
         runUnit = null
         _phase.value = Phase.Failed(
-            "Cancelled. The rocket may now run a mix of old and new firmware: " +
+            "Cancelled. The board may now run a mix of old and new firmware: " +
                 "finish the update before flying.",
         )
     }
@@ -169,12 +169,12 @@ public class RocketUpdateSession(
     private suspend fun run(oc: ByteArray, fc: ByteArray, target: RocketUpdateTarget, mode: RocketUpdatePlan.Mode) {
         val first = link
         if (first == null || !first.isConnected.value) {
-            _phase.value = Phase.Failed("The rocket is not connected.")
+            _phase.value = Phase.Failed("The board is not connected.")
             return
         }
         val unit = first.identity.value.unitId
         if (unit.isEmpty()) {
-            _phase.value = Phase.Failed("The rocket has not reported its hardware ID yet. Try again in a moment.")
+            _phase.value = Phase.Failed("The board has not reported its hardware ID yet. Try again in a moment.")
             return
         }
         val railWasOn = first.hasReceivedTelemetry.value && first.telemetry.value.pwrPinOn
@@ -255,7 +255,7 @@ public class RocketUpdateSession(
 
     private fun wentBack(computer: RocketComputer, version: String) = RunError(
         "The ${computer.label} went back to $version: it did not " +
-            "keep the new image. The rocket now runs a mix of firmware; finish the update " +
+            "keep the new image. The board now runs a mix of firmware; finish the update " +
             "or flash the previous pair before flying.",
     )
 
@@ -299,7 +299,7 @@ public class RocketUpdateSession(
                         "confirm it within ${limit / 1000} s, so it goes back to its previous firmware " +
                         "when it restarts. Turn the rocket off and on, then tap Finish update to send " +
                         "it again. If this happens again, the new firmware does not work on this " +
-                        "rocket: flash the previous pair.",
+                        "board: flash the previous pair.",
                 )
             }
             delay(POLL_MS)
@@ -360,7 +360,7 @@ public class RocketUpdateSession(
     private fun check(target: RocketUpdateTarget) {
         val l = link
         if (l == null || !l.isConnected.value) {
-            throw RunError("The rocket disconnected before both versions could be read.")
+            throw RunError("The board disconnected before both versions could be read.")
         }
         val oc = l.identity.value.firmwareVersion
         val fc = l.identity.value.fcFirmwareVersion

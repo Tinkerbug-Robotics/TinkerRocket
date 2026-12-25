@@ -737,7 +737,7 @@ nonisolated struct FlightSummary: Codable, Sendable {
 
 /// #1658: where a flight came from. Filled from the live identity of the
 /// computer the app was downloading from (config_identity, fc_identity) and
-/// the rocket profile bound to it. Every field is optional and omitted when
+/// the rocket its board flies in. Every field is optional and omitted when
 /// unknown, so "not reported" never reads as a value. Android writes the same
 /// keys (FlightSource in FlightSummary.kt).
 nonisolated struct FlightSource: Codable, Sendable, Equatable {
@@ -745,7 +745,7 @@ nonisolated struct FlightSource: Codable, Sendable, Equatable {
     var unit_id: String?
     /// The out computer's unit name ("TR-R-e150" until renamed).
     var unit_name: String?
-    /// The phone's rocket profile bound to that unit at download.
+    /// The name of the rocket that board was in at download, else of its last.
     var rocket_profile: String?
     var rocket_id: Int?
     /// Provisioned board revisions (#773), e.g. "V9" or "M1 (asserted)".
@@ -780,8 +780,8 @@ extension FlightSource {
     /// The log's record wins for what it knows: the computer that wrote the
     /// log, its name and IDs as they were at the flight, its board and
     /// firmware, and the GNSS receiver that flew (another may be fitted by the
-    /// download). The live identity at download fills the rest (the bound
-    /// profile, the flight computer, when) and anything the log lacks.
+    /// download). The live identity at download fills the rest (the rocket,
+    /// the flight computer, when) and anything the log lacks.
     static func merged(log: FlightSource?, live: FlightSource?) -> FlightSource? {
         guard let log else { return live }
         guard let live else { return log }

@@ -6,17 +6,8 @@ import XCTest
 /// default). Sent as `[known u8][x_mm i16][y_mm i16][z_mm i16]`; the out
 /// computer reports it as the config frame's "antk"/"antx"/"anty"/"antz",
 /// all four absent on firmware without the setting.
+@MainActor
 final class AntennaOffsetSettingTests: XCTestCase {
-
-    private var tempDir: URL!
-    private var defaults: UserDefaults!
-
-    override func setUp() {
-        super.setUp()
-        tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defaults = UserDefaults(suiteName: "antenna-offset-tests-\(UUID().uuidString)")
-    }
 
     private func makeRocket() -> BLEDevice {
         let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
@@ -274,24 +265,21 @@ final class AntennaOffsetSettingTests: XCTestCase {
 
     func testTheRocketsOffsetIsAdopted() {
         var p = RocketProfile.makeDefault(name: "Goblin")
-        let changed = ActiveRocketSyncer.adopt(&p, from: fcReport(measured(312, -25, 4)))
-        XCTAssertTrue(changed.contains(ActiveRocketSyncer.groupAntennaOffset))
+        XCTAssertEqual(BoardRig.read(&p, from: fcReport(measured(312, -25, 4))), [.antennaOffset])
         XCTAssertEqual(p.antennaOffset, measured(312, -25, 4))
     }
 
     func testTheRocketsUnknownIsAdopted() {
         var p = RocketProfile.makeDefault(name: "Goblin")
         p.antennaOffset = measured(312, -25, 4)
-        let changed = ActiveRocketSyncer.adopt(&p, from: fcReport(.unknown))
-        XCTAssertTrue(changed.contains(ActiveRocketSyncer.groupAntennaOffset))
+        XCTAssertEqual(BoardRig.read(&p, from: fcReport(.unknown)), [.antennaOffset])
         XCTAssertEqual(p.antennaOffset, AntennaOffset.unknown)
     }
 
     func testAMatchingOffsetIsNotAChange() {
         var p = RocketProfile.makeDefault(name: "Goblin")
         p.antennaOffset = measured(312, -25, 4)
-        let changed = ActiveRocketSyncer.adopt(&p, from: fcReport(measured(312, -25, 4)))
-        XCTAssertFalse(changed.contains(ActiveRocketSyncer.groupAntennaOffset))
+        XCTAssertEqual(BoardRig.read(&p, from: fcReport(measured(312, -25, 4))), [])
     }
 
     /// Only the flight computer's own report ("antsrc":"fc"). The out
@@ -305,14 +293,13 @@ final class AntennaOffsetSettingTests: XCTestCase {
             var cfg = RocketConfig()
             cfg.antennaOffset = copy
             cfg.antennaOffsetFromFlightComputer = false
-            let changed = ActiveRocketSyncer.adopt(&p, from: cfg)
-            XCTAssertFalse(changed.contains(ActiveRocketSyncer.groupAntennaOffset), "\(copy)")
+            XCTAssertFalse(BoardRig.read(&p, from: cfg).contains(.antennaOffset), "\(copy)")
             XCTAssertEqual(p.antennaOffset, measured(312, -25, 4), "\(copy)")
         }
     }
 
     /// The same through the readback parser: what "oc" or no "antsrc" brings
-    /// in is left out of the profile, what "fc" brings in is taken.
+    /// in is left out of the settings, what "fc" brings in is taken.
     func testOnlyAnFcReadbackIsAdopted() throws {
         for (frame, adopted) in [
             (#"{"type":"config","antk":0,"antx":0,"anty":0,"antz":0,"antsrc":"oc"}"#, false),
@@ -324,305 +311,221 @@ final class AntennaOffsetSettingTests: XCTestCase {
             var p = RocketProfile.makeDefault(name: "Goblin")
             p.antennaOffset = measured(312, -25, 4)
             let cfg = try XCTUnwrap(rocket.rocketConfig)
-            let changed = ActiveRocketSyncer.adopt(&p, from: cfg)
-            XCTAssertEqual(changed.contains(ActiveRocketSyncer.groupAntennaOffset), adopted, frame)
+            XCTAssertEqual(BoardRig.read(&p, from: cfg).contains(.antennaOffset), adopted, frame)
             XCTAssertEqual(p.antennaOffset, adopted ? .unknown : measured(312, -25, 4), frame)
         }
     }
 
-    func testARocketThatDoesNotReportItLeavesTheProfileAlone() {
+    func testARocketThatDoesNotReportItLeavesTheOffsetAlone() {
         var p = RocketProfile.makeDefault(name: "Goblin")
         p.antennaOffset = measured(312, -25, 4)
-        let changed = ActiveRocketSyncer.adopt(&p, from: RocketConfig())
-        XCTAssertFalse(changed.contains(ActiveRocketSyncer.groupAntennaOffset))
+        XCTAssertFalse(BoardRig.read(&p, from: RocketConfig()).contains(.antennaOffset))
         XCTAssertEqual(p.antennaOffset, measured(312, -25, 4))
-    }
-
-    /// takeAntenna false: the extras re-adopt's call, every time.
-    func testWithoutTheAntennaTheProfileKeepsItsOffsetAndItIsNotNamed() {
-        var p = RocketProfile.makeDefault(name: "Goblin")
-        p.antennaOffset = measured(50, 60, 70)
-        let changed = ActiveRocketSyncer.adopt(&p, from: fcReport(measured(10, 20, 30)), takeAntenna: false)
-        XCTAssertFalse(changed.contains(ActiveRocketSyncer.groupAntennaOffset))
-        XCTAssertEqual(p.antennaOffset, measured(50, 60, 70))
     }
 
     // MARK: The syncer, end to end
 
-    private static let identityFrame =
-        #"{"type":"config_identity","uid":"boardA","un":"Atlas","nid":5,"rid":1,"dt":"R","fw":"test"}"#
-
-    private static func configFrame(_ antennaKeys: String) -> String {
-        #"{"type":"config","# + antennaKeys + "}"
+    private static func offset(_ x: Int, _ y: Int, _ z: Int) -> [String: Any?] {
+        ["antk": 1, "antx": x, "anty": y, "antz": z]
     }
 
-    private func settleMainQueue(_ turns: Int = 5) {
-        for _ in 0..<turns {
-            let exp = expectation(description: "main-queue turn")
-            DispatchQueue.main.async { exp.fulfill() }
-            wait(for: [exp], timeout: 1)
-        }
+    /// A board that is owed nothing, in a rocket that owns `offset`, connected
+    /// with the rail off: only the out computer's copy is on offer, `copy` or
+    /// (10, 20, 30).
+    private func connectRailOff(rocket offset: AntennaOffset, copy: [String: Any?]? = nil) -> BoardRig {
+        let rig = BoardRig(unitID: "boardA")
+        rig.rocket("Atlas", own: Set(ConfigGroup.allCases), delivered: true) { $0.antennaOffset = offset }
+        rig.connect()
+        rig.power(.off)
+        rig.report("config", (copy ?? Self.offset(10, 20, 30))
+            .merging(["antsrc": "oc", "sensrc": "oc", "gssrc": "oc"]) { own, _ in own })
+        rig.report("config_pyro", ["src": "oc", "fnv": nil, "camsrc": "oc"])
+        rig.identify()
+        return rig
     }
 
-    /// The board's own profile holding `offset`, and the rocket connected
-    /// with a readback carrying `antennaKeys`: the connect-time sync is done.
-    private func connect(profile offset: AntennaOffset, antennaKeys: String)
-        -> (ActiveRocketSyncer, RocketProfileStore, BLEDevice) {
-        let syncer = ActiveRocketSyncer()
-        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        let mine = store.add(name: "Atlas")
-        store.update(mine.id) { $0.lastUsedUnitID = "boardA"; $0.antennaOffset = offset }
-        store.setActive(mine.id)
-
-        let rocket = makeRocket()
-        syncer.attach(device: rocket, store: store)
-        feed(rocket, Self.configFrame(antennaKeys))
-        feed(rocket, Self.identityFrame)
-        settleMainQueue()
-        return (syncer, store, rocket)
-    }
-
-    private func adoptedGroups(_ syncer: ActiveRocketSyncer) -> [String] {
-        if case .adopted(let groups) = syncer.syncState { return groups }
-        return []
+    /// The rail comes up: the flight computer boots and reports, the out
+    /// computer sends the readback again.
+    private func railOn(_ rig: BoardRig, _ offset: [String: Any?]) {
+        rig.power(.on)
+        rig.report("config", offset)
+        rig.report("config_pyro")
     }
 
     /// Connected with the rail off: only the out computer's copy is on offer,
-    /// so the profile keeps its own; when the flight computer's report lands
-    /// (the out computer sends the readback again) its offset is adopted, and
-    /// said so — the camera's late adopt.
+    /// so the rocket keeps its own; when the flight computer's report lands
+    /// its offset is adopted, and said so — like the camera's.
     func testRailOffAtConnect_TheFlightComputersOffsetIsAdoptedWhenItArrives() {
-        let (syncer, store, rocket) = connect(
-            profile: measured(312, -25, 4),
-            antennaKeys: #""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc""#)
-        XCTAssertEqual(store.activeProfile?.antennaOffset, measured(312, -25, 4))
-        XCTAssertFalse(adoptedGroups(syncer).contains(ActiveRocketSyncer.groupAntennaOffset))
+        let rig = connectRailOff(rocket: measured(312, -25, 4))
+        XCTAssertEqual(rig.device.rocketConfig?.antennaOffset, measured(10, 20, 30))
+        XCTAssertEqual(rig.settings.antennaOffset, measured(312, -25, 4))
+        XCTAssertEqual(rig.syncer.readGroups, [])
 
-        feed(rocket, Self.configFrame(#""antk":1,"antx":100,"anty":0,"antz":-50,"antsrc":"fc""#))
-        settleMainQueue()
+        railOn(rig, Self.offset(100, 0, -50))
 
-        XCTAssertEqual(store.activeProfile?.antennaOffset, measured(100, 0, -50),
+        XCTAssertEqual(rig.settings.antennaOffset, measured(100, 0, -50),
                        "the flight computer's own offset is the rocket's")
-        XCTAssertTrue(adoptedGroups(syncer).contains(ActiveRocketSyncer.groupAntennaOffset))
+        XCTAssertEqual(rig.syncer.readGroups, [.antennaOffset])
+        XCTAssertEqual(rig.syncer.syncState, .synced)
+        XCTAssertEqual(rig.sent, [])
     }
 
-    /// The same, with the flight computer agreeing with the profile: nothing to say.
+    /// The same, with the flight computer agreeing with the rocket: nothing to say.
     func testRailOffAtConnect_AFlightComputerThatAgreesIsNoAdoption() {
-        let (syncer, store, rocket) = connect(
-            profile: measured(312, -25, 4),
-            antennaKeys: #""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc""#)
-        let before = syncer.syncState
+        let rig = connectRailOff(rocket: measured(312, -25, 4))
+        XCTAssertEqual(rig.syncer.syncState, .waitingForPower([]), "not checked yet")
 
-        feed(rocket, Self.configFrame(#""antk":1,"antx":312,"anty":-25,"antz":4,"antsrc":"fc""#))
-        settleMainQueue()
+        railOn(rig, Self.offset(312, -25, 4))
 
-        XCTAssertEqual(rocket.rocketConfig?.antennaOffsetFromFlightComputer, true)
-        XCTAssertEqual(store.activeProfile?.antennaOffset, measured(312, -25, 4))
-        XCTAssertFalse(adoptedGroups(syncer).contains(ActiveRocketSyncer.groupAntennaOffset))
-        XCTAssertEqual(syncer.syncState, before)
+        XCTAssertEqual(rig.device.rocketConfig?.antennaOffsetFromFlightComputer, true)
+        XCTAssertEqual(rig.settings.antennaOffset, measured(312, -25, 4))
+        XCTAssertEqual(rig.syncer.readGroups, [])
+        XCTAssertEqual(rig.syncer.syncState, .synced)
     }
 
-    /// Switching profiles disarms it: the profile now active was not the one
-    /// reconciled at connect, and was just sent to the rocket as it stands.
-    func testRailOffAtConnect_AProfileSwitchDisarmsTheLateAdopt() throws {
-        let (syncer, store, rocket) = connect(
-            profile: measured(312, -25, 4),
-            antennaKeys: #""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc""#)
-        let first = try XCTUnwrap(store.activeId)
+    /// The board is put in another rocket before its flight computer reports:
+    /// it is owed that rocket's offset, so what it reports is read into
+    /// neither rocket. (While each rocket had its own settings per board, this
+    /// was a switch of the active one, which sent the offset at once. It now
+    /// waits for the flight computer, which cannot take it with the rail off.)
+    func testRailOffAtConnect_AMoveToAnotherRocketStandsAgainstTheLateReport() throws {
+        let rig = connectRailOff(rocket: measured(312, -25, 4))
+        let first = try XCTUnwrap(rig.store.activeId)
 
-        let second = store.add(name: "Backup")
-        store.setActive(second.id)
-        settleMainQueue()
-        feed(rocket, Self.configFrame(#""antk":1,"antx":100,"anty":0,"antz":-50,"antsrc":"fc""#))
-        settleMainQueue()
+        rig.rocket("Backup", own: [.antennaOffset])
+        XCTAssertEqual(rig.syncer.syncState, .waitingForPower([.antennaOffset]))
+        railOn(rig, Self.offset(100, 0, -50))
 
-        XCTAssertEqual(store.activeProfile?.antennaOffset, AntennaOffset.unknown)
-        XCTAssertEqual(store.profiles.first { $0.id == first }?.antennaOffset, measured(312, -25, 4))
-        XCTAssertFalse(adoptedGroups(syncer).contains(ActiveRocketSyncer.groupAntennaOffset))
+        XCTAssertEqual(rig.settings.name, "Backup")
+        XCTAssertEqual(rig.settings.antennaOffset, AntennaOffset.unknown)
+        XCTAssertEqual(rig.store.settings(of: first)?.antennaOffset, measured(312, -25, 4))
+        XCTAssertFalse(rig.syncer.readGroups.contains(.antennaOffset))
+        XCTAssertEqual(rig.payloads(of: 81), [AntennaOffset.unknown.payload])
     }
 
-    /// The user sets the offset after it armed: with the rail off the cmd 81
-    /// waits in the out computer, and the flight computer's boot report still
-    /// carries its old value as its own.  That report is not the rocket
-    /// disagreeing with the phone: the user's value stands, nothing is said,
-    /// and the one-shot is spent.
-    func testRailOffAtConnect_AnOffsetTheUserSetSinceIsNotOverwrittenByTheLateReport() throws {
-        let (syncer, store, rocket) = connect(
-            profile: measured(312, -25, 4),
-            antennaKeys: #""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc""#)
-        let before = syncer.syncState
+    /// The user sets the offset while the rail is off: it is owed to the
+    /// board, and the flight computer's boot report still carries its old
+    /// value as its own. That report is not the board disagreeing with the
+    /// phone: the user's value stands, nothing is said, and it is sent. (It
+    /// used to be sent at once, to wait in the out computer; now the app waits
+    /// for the flight computer.)
+    func testRailOffAtConnect_AnOffsetTheUserSetSinceIsNotOverwrittenByTheLateReport() {
+        let rig = connectRailOff(rocket: measured(312, -25, 4))
 
-        // The settings screen's commit: the profile, then cmd 81.
-        let id = try XCTUnwrap(store.activeId)
-        var sent: [(UInt8, Data)] = []
-        rocket.commandTap = { sent.append(($0, $1)) }
-        store.update(id) { $0.antennaOffset = measured(50, 60, 70) }
-        rocket.sendAntennaOffsetConfig(measured(50, 60, 70))
-        settleMainQueue()
-        XCTAssertEqual(sent.map { $0.0 }, [81])
-        XCTAssertEqual(sent.first?.1, measured(50, 60, 70).payload)
+        rig.edit { $0.antennaOffset = self.measured(50, 60, 70) }
+        XCTAssertEqual(rig.sent, [])
+        XCTAssertEqual(rig.syncer.syncState, .waitingForPower([.antennaOffset]))
 
-        feed(rocket, Self.configFrame(#""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"fc""#))
-        settleMainQueue()
+        railOn(rig, Self.offset(10, 20, 30))
 
-        XCTAssertEqual(rocket.rocketConfig?.antennaOffset, measured(10, 20, 30))
-        XCTAssertEqual(rocket.rocketConfig?.antennaOffsetFromFlightComputer, true)
-        XCTAssertEqual(store.activeProfile?.antennaOffset, measured(50, 60, 70),
-                       "the user's offset stands")
-        XCTAssertFalse(adoptedGroups(syncer).contains(ActiveRocketSyncer.groupAntennaOffset))
-        XCTAssertEqual(syncer.syncState, before)
+        XCTAssertEqual(rig.payloads(of: 81), [measured(50, 60, 70).payload])
+        XCTAssertEqual(rig.settings.antennaOffset, measured(50, 60, 70), "the user's offset stands")
+        XCTAssertEqual(rig.syncer.readGroups, [])
+        rig.takeWrites()
+        XCTAssertEqual(rig.syncer.syncState, .synced)
 
-        // Spent: a later report of the flight computer's is not adopted either.
-        feed(rocket, Self.configFrame(#""antk":1,"antx":100,"anty":0,"antz":-50,"antsrc":"fc""#))
-        settleMainQueue()
-        XCTAssertEqual(store.activeProfile?.antennaOffset, measured(50, 60, 70))
-        XCTAssertFalse(adoptedGroups(syncer).contains(ActiveRocketSyncer.groupAntennaOffset))
+        // A readback the out computer had queued before it relayed the cmd 81
+        // is not adopted either.
+        rig.report("config", Self.offset(10, 20, 30))
+        XCTAssertEqual(rig.settings.antennaOffset, measured(50, 60, 70))
+        XCTAssertEqual(rig.syncer.readGroups, [])
+        XCTAssertEqual(rig.payloads(of: 81).count, 1)
     }
 
-    /// Send All with the rail off: the cmd 81 carries the profile's offset
-    /// unchanged, so the profile still holds what the one-shot armed with,
-    /// but the send is the user's act.  The flight computer's boot report
-    /// (its old value, as "fc") is not adopted over it.
-    func testRailOffAtConnect_SendAllDisarmsTheLateAdopt() {
-        let (syncer, store, rocket) = connect(
-            profile: measured(312, -25, 4),
-            antennaKeys: #""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc""#)
+    /// Send All with the rail off: the rocket's offset is unchanged, but
+    /// sending it is the user's act. The flight computer's boot report (its
+    /// old value, as "fc") is not adopted over it.
+    func testRailOffAtConnect_SendAllStandsAgainstTheLateReport() {
+        let rig = connectRailOff(rocket: measured(312, -25, 4))
 
-        var sent: [(UInt8, Data)] = []
-        rocket.commandTap = { sent.append(($0, $1)) }
-        syncer.pushProfileToRocket()
+        rig.syncer.sendAllSettings()
         settleMainQueue()
-        XCTAssertEqual(sent.filter { $0.0 == 81 }.map { $0.1 }, [measured(312, -25, 4).payload])
+        XCTAssertEqual(rig.sent, [])
+        XCTAssertEqual(rig.syncer.syncState, .waitingForPower(ConfigGroup.allCases))
 
-        feed(rocket, Self.configFrame(#""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"fc""#))
-        settleMainQueue()
+        railOn(rig, Self.offset(10, 20, 30))
 
-        XCTAssertEqual(rocket.rocketConfig?.antennaOffset, measured(10, 20, 30))
-        XCTAssertEqual(rocket.rocketConfig?.antennaOffsetFromFlightComputer, true)
-        XCTAssertEqual(store.activeProfile?.antennaOffset, measured(312, -25, 4),
-                       "the pushed offset stands")
-        XCTAssertFalse(adoptedGroups(syncer).contains(ActiveRocketSyncer.groupAntennaOffset))
+        XCTAssertEqual(rig.sent, ConfigGroup.allCases)
+        XCTAssertEqual(rig.payloads(of: 81), [measured(312, -25, 4).payload])
+        XCTAssertEqual(rig.settings.antennaOffset, measured(312, -25, 4), "the rocket's offset stands")
+        XCTAssertEqual(rig.syncer.readGroups, [])
     }
 
     /// The user changes the offset and sets it back before the flight
-    /// computer reports, through the settings screen's own sends: the profile
-    /// holds the offset the one-shot armed with again, but both sends were
-    /// the user's.  The boot report's old value is not adopted over them.
-    func testRailOffAtConnect_AnOffsetChangedAndSetBackIsNotOverwrittenByTheLateReport() throws {
-        let (syncer, store, rocket) = connect(
-            profile: measured(312, -25, 4),
-            antennaKeys: #""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc""#)
-        let before = syncer.syncState
-
-        let id = try XCTUnwrap(store.activeId)
-        var sent: [UInt8] = []
-        rocket.commandTap = { command, _ in sent.append(command) }
+    /// computer reports: the rocket holds the same offset again, but both
+    /// were the user's acts. The boot report's old value is not adopted over
+    /// them. (Each was sent at once before; now what they leave is.)
+    func testRailOffAtConnect_AnOffsetChangedAndSetBackIsNotOverwrittenByTheLateReport() {
+        let rig = connectRailOff(rocket: measured(312, -25, 4))
         for offset in [measured(50, 60, 70), measured(312, -25, 4)] {
-            store.update(id) { $0.antennaOffset = offset }
-            rocket.sendAntennaOffsetConfig(offset)
-            settleMainQueue()
+            rig.edit { $0.antennaOffset = offset }
         }
-        XCTAssertEqual(sent, [81, 81])
 
-        feed(rocket, Self.configFrame(#""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"fc""#))
-        settleMainQueue()
+        railOn(rig, Self.offset(10, 20, 30))
 
-        XCTAssertEqual(rocket.rocketConfig?.antennaOffsetFromFlightComputer, true)
-        XCTAssertEqual(store.activeProfile?.antennaOffset, measured(312, -25, 4),
-                       "the user's offset stands")
-        XCTAssertFalse(adoptedGroups(syncer).contains(ActiveRocketSyncer.groupAntennaOffset))
-        XCTAssertEqual(syncer.syncState, before)
+        XCTAssertEqual(rig.payloads(of: 81), [measured(312, -25, 4).payload])
+        XCTAssertEqual(rig.settings.antennaOffset, measured(312, -25, 4), "the user's offset stands")
+        XCTAssertEqual(rig.syncer.readGroups, [])
     }
 
     /// The three #915 config-report frames the out computer relays after the
     /// config frame, each one a copy of the current readback plus its group.
-    private func feedConfigReport(_ rocket: BLEDevice, servoBias2: Int) {
-        feed(rocket, #"{"type":"config_servo","sb2":"# + "\(servoBias2)"
-             + #","sb3":0,"sb4":0,"fmn":-60.00,"fmx":60.00,"faz":[0.0,90.0,180.0,270.0],"frv":0,"frrv":0}"#)
-        feed(rocket, #"{"type":"config_guid","gng":3.00,"gma":30.0,"gaf":0.50,"gmf":15.0,"gms":30.0,"gcd":0,"gtm":0,"gte":0.0,"gtn":0.0,"gta":0.0,"gkp":0.00,"gkd":0.00,"glw":0}"#)
-        feed(rocket, #"{"type":"config_roll","n":0,"wp":[]}"#)
+    private func feedConfigReport(_ rig: BoardRig, servoBias2: Int) {
+        rig.report("config_servo", ["sb2": servoBias2])
+        rig.report("config_guid")
+        rig.report("config_roll")
     }
 
     /// The same user edit, with the report groups also missing at connect
-    /// (the out computer's normal boot state): the extras re-adopt is armed
-    /// beside the antenna's.  When the rail comes up the flight computer's
-    /// boot report (its old offset, as "fc") lands, then the report groups,
-    /// which carry it along; the extras re-adopt takes those groups but never
-    /// the antenna.  The user's value stands.
-    func testRailOffAtConnect_TheExtrasReAdoptDoesNotOverwriteAnOffsetTheUserSetSince() throws {
-        let (syncer, store, rocket) = connect(
-            profile: measured(312, -25, 4),
-            antennaKeys: #""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc""#)
-        XCTAssertEqual(rocket.rocketConfig?.configReportGroupsMissing, true, "no report groups at connect")
-        XCTAssertEqual(store.activeProfile?.servoBias2, 0)
+    /// (the out computer's normal boot state). They carry the readback in hand
+    /// along, the antenna in it, when they land after the rail comes up. They
+    /// are adopted; the user's offset stands.
+    func testRailOffAtConnect_TheReportGroupsDoNotOverwriteAnOffsetTheUserSetSince() {
+        let rig = connectRailOff(rocket: measured(312, -25, 4))
+        XCTAssertNil(rig.device.rocketConfig?.servoExtras, "no report groups at connect")
+        XCTAssertEqual(rig.settings.servoBias2, 0)
 
-        let id = try XCTUnwrap(store.activeId)
-        store.update(id) { $0.antennaOffset = measured(50, 60, 70) }
-        rocket.sendAntennaOffsetConfig(measured(50, 60, 70))
-        settleMainQueue()
+        rig.edit { $0.antennaOffset = self.measured(50, 60, 70) }
+        rig.power(.on)
+        rig.report("config", Self.offset(10, 20, 30))
+        feedConfigReport(rig, servoBias2: 40)
+        rig.report("config_pyro")
 
-        feed(rocket, Self.configFrame(#""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"fc""#))
-        settleMainQueue()
-        feedConfigReport(rocket, servoBias2: 40)
-        settleMainQueue()
-
-        let cfg = try XCTUnwrap(rocket.rocketConfig)
-        XCTAssertFalse(cfg.configReportGroupsMissing)
-        XCTAssertEqual(cfg.antennaOffset, measured(10, 20, 30))
-        XCTAssertTrue(cfg.antennaOffsetFromFlightComputer)
-        XCTAssertEqual(store.activeProfile?.servoBias2, 40, "the extras re-adopt ran")
-        XCTAssertEqual(store.activeProfile?.antennaOffset, measured(50, 60, 70),
-                       "the user's offset stands")
-        XCTAssertFalse(adoptedGroups(syncer).contains(ActiveRocketSyncer.groupAntennaOffset))
+        XCTAssertEqual(rig.settings.servoBias2, 40, "the report groups are adopted")
+        XCTAssertEqual(rig.settings.antennaOffset, measured(50, 60, 70), "the user's offset stands")
+        XCTAssertEqual(rig.syncer.readGroups, [.servo])
+        XCTAssertEqual(rig.payloads(of: 81), [measured(50, 60, 70).payload])
     }
 
-    /// The extras re-adopt still takes the other groups, and adds what it
-    /// changed to what was already said: here the late antenna adopt's
-    /// "GNSS antenna offset", which it used to replace.
-    func testRailOffAtConnect_TheExtrasReAdoptTakesTheOtherGroupsAndAddsToTheAdoptedSet() {
-        let (syncer, store, rocket) = connect(
-            profile: measured(312, -25, 4),
-            antennaKeys: #""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"oc""#)
+    /// What was said to be adopted stands when a later report adds to it.
+    func testRailOffAtConnect_TheReportGroupsAddToWhatWasAdopted() {
+        let rig = connectRailOff(rocket: measured(312, -25, 4))
+        railOn(rig, Self.offset(100, 0, -50))
+        XCTAssertEqual(rig.syncer.readGroups, [.antennaOffset])
 
-        feed(rocket, Self.configFrame(#""antk":1,"antx":100,"anty":0,"antz":-50,"antsrc":"fc""#))
-        settleMainQueue()
-        let said = adoptedGroups(syncer)
-        XCTAssertTrue(said.contains(ActiveRocketSyncer.groupAntennaOffset))
+        feedConfigReport(rig, servoBias2: 40)
 
-        feedConfigReport(rocket, servoBias2: 40)
-        settleMainQueue()
-
-        XCTAssertEqual(store.activeProfile?.servoBias2, 40)
-        XCTAssertEqual(store.activeProfile?.antennaOffset, measured(100, 0, -50))
-        let groups = adoptedGroups(syncer)
-        XCTAssertEqual(Array(groups.prefix(said.count)), said, "what was said stands: \(groups)")
-        XCTAssertTrue(groups.contains(ActiveRocketSyncer.groupServoTrim24), "\(groups)")
-        XCTAssertEqual(Set(groups).count, groups.count, "\(groups)")
+        XCTAssertEqual(rig.settings.servoBias2, 40)
+        XCTAssertEqual(rig.settings.antennaOffset, measured(100, 0, -50))
+        XCTAssertEqual(rig.syncer.readGroups, [.servo, .antennaOffset])
     }
 
-    /// The extras re-adopt never takes the antenna, even when the late
-    /// antenna adopt never armed: here the connect-time readback lacks the
-    /// setting (a lost frame), so nothing armed it, and the readback the
-    /// report groups carry along holds the flight computer's offset.  The
-    /// profile keeps its own; the other groups are adopted.
-    func testTheExtrasReAdoptNeverTakesTheAntennaEvenWhenTheLateAdoptNeverArmed() throws {
-        let (syncer, store, rocket) = connect(profile: measured(312, -25, 4),
-                                              antennaKeys: #""irate":0"#)
-        let atConnect = try XCTUnwrap(rocket.rocketConfig)
-        XCTAssertNil(atConnect.antennaOffset, "no antenna at connect: the late antenna adopt is not armed")
-        XCTAssertTrue(atConnect.configReportGroupsMissing, "no report groups at connect")
+    /// The connect-time readback lacks the setting (a lost frame): the rocket
+    /// keeps its own. The flight computer's own offset is adopted when it does
+    /// come. (It used to be left out for good then: only a report the app had
+    /// seen coming was trusted. What the board is owed now says what its
+    /// reports may change, whenever they arrive.)
+    func testAReadbackThatLackedTheOffsetIsAdoptedFromWhenItCarriesIt() {
+        let missing: [String: Any?] = ["antk": nil, "antx": nil, "anty": nil, "antz": nil]
+        let rig = connectRailOff(rocket: measured(312, -25, 4), copy: missing)
+        XCTAssertNil(rig.device.rocketConfig?.antennaOffset)
+        railOn(rig, missing)
+        XCTAssertEqual(rig.settings.antennaOffset, measured(312, -25, 4))
+        XCTAssertEqual(rig.syncer.readGroups, [])
 
-        feed(rocket, Self.configFrame(#""antk":1,"antx":10,"anty":20,"antz":30,"antsrc":"fc""#))
-        settleMainQueue()
-        feedConfigReport(rocket, servoBias2: 40)
-        settleMainQueue()
+        rig.report("config", Self.offset(10, 20, 30))
 
-        let cfg = try XCTUnwrap(rocket.rocketConfig)
-        XCTAssertFalse(cfg.configReportGroupsMissing)
-        XCTAssertEqual(cfg.antennaOffset, measured(10, 20, 30))
-        XCTAssertTrue(cfg.antennaOffsetFromFlightComputer)
-        XCTAssertEqual(store.activeProfile?.servoBias2, 40, "the extras re-adopt ran")
-        XCTAssertEqual(store.activeProfile?.antennaOffset, measured(312, -25, 4))
-        XCTAssertFalse(adoptedGroups(syncer).contains(ActiveRocketSyncer.groupAntennaOffset))
+        XCTAssertEqual(rig.settings.antennaOffset, measured(10, 20, 30))
+        XCTAssertEqual(rig.syncer.readGroups, [.antennaOffset])
     }
 }
