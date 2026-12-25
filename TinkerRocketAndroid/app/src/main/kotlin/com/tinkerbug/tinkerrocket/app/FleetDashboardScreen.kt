@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -96,6 +97,8 @@ internal fun FleetDashboardContent(
     deviceContent: @Composable (FleetDevice<DeviceSession>, DashboardSection?) -> Unit,
     /** Voice callouts are on: mark the rocket they follow. */
     voiceOn: Boolean = false,
+    /** The pre-flight checklists of the boards on it; null: shown without. */
+    checklists: DashboardChecklists? = null,
 ) {
     val devices by fleet.devices.collectAsState()
     // Rebuilt on every connect, drop, identity readback and relayed-roster
@@ -181,48 +184,55 @@ internal fun FleetDashboardContent(
             ),
         )?.let { FirmwareMismatchRow(it) }
 
-        for (section in layout.sections) {
-            key(section.subject.id) {
-                when (section) {
-                    is DashboardSection.Direct -> DeviceSection(
-                        section = section,
-                        device = section.device,
-                        collapsible = layout.collapsible,
-                        // Solo, the units-bar chip already names the rocket.
-                        showHeaderWhenSolo = { false },
-                        deviceContent = deviceContent,
-                        knownDevices = fleet.knownDevices,
-                        rockets = rockets,
-                        speaks = section.subject.key == voiceKey,
-                    )
-                    is DashboardSection.FocusedRelay -> DeviceSection(
-                        section = section,
-                        device = section.baseStation,
-                        collapsible = layout.collapsible,
-                        // Solo, the strip says which rocket the radio follows —
-                        // unless the header has something the strip cannot say
-                        // (a shared rocket ID, or a flown rocket gone quiet).
-                        showHeaderWhenSolo = { now ->
-                            FleetDashboard.needsHeaderWhenSolo(
-                                section.subject,
-                                flown = section.subject.key?.let { it in flown } == true,
-                                nowMs = now,
-                            )
-                        },
-                        deviceContent = deviceContent,
-                        knownDevices = fleet.knownDevices,
-                        rockets = rockets,
-                        speaks = section.subject.key == voiceKey,
-                    )
-                    is DashboardSection.Relay -> RelayRocketSection(
-                        section = section,
-                        collapsible = layout.collapsible,
-                        followTarget = FleetDashboard.followTarget(section.subject, foreground, focus),
-                        fleet = fleet,
-                        rockets = rockets,
-                        phoneLocation = phoneLocation,
-                        speaks = section.subject.key == voiceKey,
-                    )
+        val checklistLinks = checklists?.rememberLinks(layout.sections).orEmpty()
+        val linesInCard = checklistLinks.size > 1
+        if (checklists != null && linesInCard) PreflightLinesCard(checklistLinks, checklists)
+
+        CompositionLocalProvider(LocalPreflightLinesInCard provides linesInCard) {
+            for (section in layout.sections) {
+                key(section.subject.id) {
+                    when (section) {
+                        is DashboardSection.Direct -> DeviceSection(
+                            section = section,
+                            device = section.device,
+                            collapsible = layout.collapsible,
+                            // Solo, the units-bar chip already names the rocket.
+                            showHeaderWhenSolo = { false },
+                            deviceContent = deviceContent,
+                            knownDevices = fleet.knownDevices,
+                            rockets = rockets,
+                            speaks = section.subject.key == voiceKey,
+                        )
+                        is DashboardSection.FocusedRelay -> DeviceSection(
+                            section = section,
+                            device = section.baseStation,
+                            collapsible = layout.collapsible,
+                            // Solo, the strip says which rocket the radio follows —
+                            // unless the header has something the strip cannot say
+                            // (a shared rocket ID, or a flown rocket gone quiet).
+                            showHeaderWhenSolo = { now ->
+                                FleetDashboard.needsHeaderWhenSolo(
+                                    section.subject,
+                                    flown = section.subject.key?.let { it in flown } == true,
+                                    nowMs = now,
+                                )
+                            },
+                            deviceContent = deviceContent,
+                            knownDevices = fleet.knownDevices,
+                            rockets = rockets,
+                            speaks = section.subject.key == voiceKey,
+                        )
+                        is DashboardSection.Relay -> RelayRocketSection(
+                            section = section,
+                            collapsible = layout.collapsible,
+                            followTarget = FleetDashboard.followTarget(section.subject, foreground, focus),
+                            fleet = fleet,
+                            rockets = rockets,
+                            phoneLocation = phoneLocation,
+                            speaks = section.subject.key == voiceKey,
+                            checklists = checklists,
+                        )
+                    }
                 }
             }
         }
@@ -238,7 +248,7 @@ internal fun FleetDashboardContent(
 
 /** Wall-clock millis, advancing every [periodMs] so ages move between frames. */
 @Composable
-private fun rememberNowMs(periodMs: Long = 1_000): Long {
+internal fun rememberNowMs(periodMs: Long = 1_000): Long {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(periodMs) {
         while (true) {
@@ -789,6 +799,7 @@ private fun RelayRocketSection(
     rockets: RocketProfileStore?,
     phoneLocation: PhoneLocationManager?,
     speaks: Boolean,
+    checklists: DashboardChecklists?,
 ) {
     var collapsed by remember { mutableStateOf(false) }
     val isCollapsed = collapsed && collapsible
@@ -817,6 +828,8 @@ private fun RelayRocketSection(
     }
 
     RocketStateBanner(telemetry, Modifier.alpha(opacity))
+    // As under the followed rocket's banner: this board has a checklist of its own.
+    checklists?.Line(BoardLink(section.baseStation, section.remote.rocketId))
     RegistryCalibrationLine(record)
     FleetDashboard.staleAdvisory(freshness, now)?.let { line ->
         Text(

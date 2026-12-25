@@ -46,6 +46,18 @@ public object BoardText {
     public fun heardName(name: String, record: String?, boardID: Int): String =
         name.ifEmpty { record?.ifEmpty { null } ?: "Board ID $boardID" }
 
+    /**
+     * What a pre-flight checklist is called in a sentence and in a list of
+     * them: its rocket, and its board where the rocket has another checklist
+     * too ([others]).  [board] null: the rocket's own, from before a board was
+     * put in it.
+     */
+    public fun checklistName(rocket: String, board: String?, others: Boolean): String = when {
+        !others -> rocket
+        board == null -> "$rocket (no board)"
+        else -> "$rocket · $board"
+    }
+
     /** Under its name in My Devices.  [boardID] 0 is one not set yet. */
     public fun boardLine(family: BoardFamily?, boardID: Int, hardwareID: String): String =
         listOfNotNull(boardLabel(family), "Board ID $boardID".takeIf { boardID > 0 }, hardwareID).joinToString(" · ")

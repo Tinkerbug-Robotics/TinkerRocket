@@ -853,7 +853,6 @@ final class PreflightLinkTests: XCTestCase {
     }
 
     // MARK: - What the steps may read
-    // MARK: - What the steps may read
 
     /// Right after the base station is told to follow another board its own
     /// last frame is still the old one's.  The board is read from what was

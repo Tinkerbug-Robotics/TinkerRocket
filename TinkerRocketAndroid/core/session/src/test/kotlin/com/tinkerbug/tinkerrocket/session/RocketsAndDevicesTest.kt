@@ -337,6 +337,40 @@ class RocketStoreTest {
         assertEquals(emptyList(), steps(bare))
     }
 
+    /**
+     * A checklist is a board's in its rocket.  A rocket without one keeps its
+     * list for the first board that is put in it; a copy of the rocket gets
+     * that board's list for its own, and a deleted rocket takes them all.
+     */
+    @Test
+    fun aRocketsChecklist_goesToTheBoardThatIsPutInIt() {
+        val phone = Phone(preflight = PreflightStore(tempDir("pre")) { 0 })
+        val (store, preflight) = phone.store to phone.preflight!!
+        preflight.migrateToStepMenu(emptyList())
+        val kit = store.addRocket("Kit").id
+        val wadding = preflight.addStep(PreflightItem(title = "Wadding"), ChecklistId(kit))
+        fun steps(list: ChecklistId) = preflight.effectiveItems(list).map { it.title }
+
+        store.moveBoard("b1", kit)
+        assertNull(preflight.config(ChecklistId(kit)), "it is the board's now")
+        assertEquals(listOf("Wadding"), steps(ChecklistId(kit, "b1")))
+        // The next board starts with none: its list is its own to build.
+        store.moveBoard("b2", kit)
+        assertEquals(emptyList(), steps(ChecklistId(kit, "b2")))
+        // Out of the rocket and in it again, the first one finds its list as it was.
+        preflight.setChecked(wadding.id, true, ChecklistId(kit, "b1"))
+        store.unassignBoard("b1")
+        store.moveBoard("b1", kit)
+        assertTrue(preflight.isChecked(wadding.id, ChecklistId(kit, "b1")))
+
+        val copy = assertNotNull(store.duplicateRocket(kit)).id
+        assertEquals(listOf("Wadding"), steps(ChecklistId(copy)))
+        assertFalse(preflight.hasRunState(ChecklistId(copy)))
+
+        store.deleteRocket(kit)
+        assertEquals(setOf(ChecklistId(copy)), preflight.configs.value.keys)
+    }
+
     /** Whether the board was in the rocket before makes no difference: it holds other settings now. */
     @Test
     fun moveBoard_owesEveryGroupTheRocketOwns() {

@@ -2484,7 +2484,7 @@ class PreflightStoreTest {
         store.addMasterItem(manualItem("B"))
         val noConfig = UUID.randomUUID()
         val onlyChecks = UUID.randomUUID()
-        store.setChecked(a.id, checked = true, profileId = onlyChecks)
+        store.setChecked(a.id, checked = true, rocketId = onlyChecks)
 
         val reloaded = makeStore()
         for (rocket in listOf(noConfig, onlyChecks)) {
@@ -2571,7 +2571,7 @@ class PreflightStoreTest {
         for (r in listOf(rocket, other)) {
             store.assign(a.id, r)
             store.assign(b.id, r)
-            store.setChecked(a.id, checked = true, profileId = r)
+            store.setChecked(a.id, checked = true, rocketId = r)
         }
 
         store.unassign(a.id, rocket)
@@ -2599,8 +2599,8 @@ class PreflightStoreTest {
         val onlyChecks = UUID.randomUUID()
         store.assign(b.id, assigned)
         store.assign(a.id, assigned)
-        store.setChecked(a.id, checked = true, profileId = assigned)
-        store.setChecked(a.id, checked = true, profileId = onlyChecks)
+        store.setChecked(a.id, checked = true, rocketId = assigned)
+        store.setChecked(a.id, checked = true, rocketId = onlyChecks)
 
         store.deleteMasterItem(a.id)
         val reloaded = makeStore()
@@ -2882,7 +2882,7 @@ class PreflightStoreTest {
         listOf(log, cam, hand).forEach { store.assign(it.id, rocket) }
         fun k(item: PreflightItem) = item.id.toString().uppercase()
 
-        store.setChecked(hand.id, checked = true, profileId = rocket)
+        store.setChecked(hand.id, checked = true, rocketId = rocket)
         store.record(PreflightObservation(verified = listOf(log.id, cam.id)), rocket)
         val seenAt = assertNotNull(store.config(rocket)).verified.getValue(k(log))
         // The rocket then reports the camera stopped: its tick becomes a
@@ -3182,14 +3182,14 @@ class PreflightStoreTest {
         val source = UUID.randomUUID()
         val target = UUID.randomUUID()
         listOf(y, pad, x).forEach { store.assign(it.id, source) }
-        store.setChecked(y.id, checked = true, profileId = source)
+        store.setChecked(y.id, checked = true, rocketId = source)
 
         // The target had its own list and ticks: X stays ticked (still on
         // the list), Z's tick goes with Z.
         store.assign(z.id, target)
         store.assign(x.id, target)
-        store.setChecked(z.id, checked = true, profileId = target)
-        store.setChecked(x.id, checked = true, profileId = target)
+        store.setChecked(z.id, checked = true, rocketId = target)
+        store.setChecked(x.id, checked = true, rocketId = target)
 
         store.copyChecklist(source, target)
         val reloaded = makeStore()
@@ -3218,13 +3218,13 @@ class PreflightStoreTest {
         val item = store.addMasterItem(manualItem("A"))
         val rocket = UUID.randomUUID()
 
-        store.setChecked(item.id, checked = true, profileId = rocket)
+        store.setChecked(item.id, checked = true, rocketId = rocket)
         assertTrue(makeStore().isChecked(item.id, rocket))
 
-        store.setChecked(item.id, checked = false, profileId = rocket)
+        store.setChecked(item.id, checked = false, rocketId = rocket)
         assertFalse(makeStore().isChecked(item.id, rocket))
 
-        store.setChecked(item.id, checked = true, profileId = rocket)
+        store.setChecked(item.id, checked = true, rocketId = rocket)
         store.resetRun(rocket)
         assertFalse(makeStore().isChecked(item.id, rocket))
     }

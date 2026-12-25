@@ -220,6 +220,9 @@ public class PreflightStore(
     public fun listsWithSteps(): List<ChecklistId> =
         _configs.value.keys.filter { effectiveItems(it).isNotEmpty() }
 
+    /** Whether there is anything to do on [list]: headings alone are no checklist. */
+    public fun hasSteps(list: ChecklistId): Boolean = effectiveItems(list).any { !it.kind.isHeading }
+
     /**
      * The list a copy of a rocket starts from: the rocket's own, else that of
      * the first of [boards] (the ones in it) that has steps, else that of a
@@ -356,27 +359,6 @@ public class PreflightStore(
             )
         }
     }
-
-    // ── Asked by rocket alone ────────────────────────────────────────────
-    // For the screens that do not name a board yet.  Goes when they do.
-
-    public fun config(profileId: UUID): PreflightRocketConfig? = config(ChecklistId(profileId))
-    public fun effectiveItems(profileId: UUID): List<PreflightItem> = effectiveItems(ChecklistId(profileId))
-    public fun unassignedItems(rocketId: UUID): List<PreflightItem> = unassignedItems(ChecklistId(rocketId))
-    public fun assign(stepId: UUID, rocketId: UUID): Unit = assign(stepId, ChecklistId(rocketId))
-    public fun unassign(stepId: UUID, rocketId: UUID): Unit = unassign(stepId, ChecklistId(rocketId))
-    public fun addStep(item: PreflightItem, rocketId: UUID): PreflightItem = addStep(item, ChecklistId(rocketId))
-    public fun copyChecklist(sourceId: UUID, rocketId: UUID): Unit =
-        copyChecklist(ChecklistId(sourceId), ChecklistId(rocketId))
-    public fun moveAssigned(stepId: UUID, delta: Int, rocketId: UUID): Unit =
-        moveAssigned(stepId, delta, ChecklistId(rocketId))
-    public fun setChecked(itemId: UUID, checked: Boolean, profileId: UUID): Unit =
-        setChecked(itemId, checked, ChecklistId(profileId))
-    public fun isChecked(itemId: UUID, profileId: UUID): Boolean = isChecked(itemId, ChecklistId(profileId))
-    public fun hasRunState(profileId: UUID): Boolean = hasRunState(ChecklistId(profileId))
-    public fun record(seen: PreflightObservation, profileId: UUID): Unit = record(seen, ChecklistId(profileId))
-    public fun resetRun(profileId: UUID): Unit = resetRun(ChecklistId(profileId))
-    public fun deleteConfig(profileId: UUID): Unit = deleteChecklists(profileId)
 
     private fun moved(
         items: List<PreflightItem>,

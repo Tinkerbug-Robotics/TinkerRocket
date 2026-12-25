@@ -26,6 +26,7 @@ import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
+import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
@@ -222,18 +223,20 @@ class TinkerRocketAppTest {
     }
 
     /**
-     * Of two boards in one rocket the dashboard's checklist is about the one
-     * whose section it is opened from: that one is synced from then on, and
-     * "Board settings confirmed" is about it.  The list is the rocket's, not a
-     * link's: it stays when its board's link drops, and when no board is left,
-     * until Back.
+     * Two boards in one rocket have a checklist each, and the dashboard both
+     * their lines.  A tap opens that board's, and has it synced from then on:
+     * "Board settings confirmed" is about it.  The list is not a link's: it
+     * stays when its board's link drops, and when no board is left, until Back.
      */
     @Test
     fun theDashboardsChecklist_syncsTheBoardItIsOpenedFrom_andOutlivesItsLink() {
         val atlas = rocket("Atlas", "BOARD1", "BOARD2")
+        val backup = ChecklistId(atlas, "BOARD2")
         onFleet {
-            container.preflightStore.addStep(PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED), atlas)
-            container.preflightStore.addStep(PreflightItem(title = "Remove the pin"), atlas)
+            val main = ChecklistId(atlas, "BOARD1")
+            container.preflightStore.addStep(PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED), main)
+            container.preflightStore.addStep(PreflightItem(title = "Remove the pin"), main)
+            container.preflightStore.copyChecklist(main, backup)
         }
         open {
             val first = connect("aa:01", "BOARD1").also { it.reportSettings() }
@@ -241,9 +244,8 @@ class TinkerRocketAppTest {
             waitFor("the first is synced") { container.syncer.attachedTo.value === session("aa:01") }
 
             compose.waitForIdle()
-            val lines = compose.onAllNodesWithText("Preflight ", substring = true)
-            assertEquals("each board's section has the line", 2, lines.fetchSemanticsNodes().size)
-            lines[1].performScrollTo().performClick()
+            assertEquals("each board has its line", listOf(1, 1), listOf(count("Atlas · Board ARD1"), count("Atlas · Board ARD2")))
+            tap("Atlas · Board ARD2")
             waitFor("the second is synced") { container.syncer.attachedTo.value === session("aa:02") }
             assertEquals("aa:02", container.fleet.activeDeviceId.value)
             second.reportSettings()
@@ -259,12 +261,12 @@ class TinkerRocketAppTest {
                 container.syncer.attachedTo.value === container.fleet.devices.value["aa:01"]?.session &&
                     "aa:02" !in container.fleet.devices.value
             }
-            assertEquals(listOf(1, 1), listOf(count("Atlas"), count("Remove the pin")))
+            assertEquals(listOf(1, 1, 1), listOf(count("Atlas"), count("Board ARD2"), count("Remove the pin")))
 
             first.drop()
             waitFor("no board is left") { container.fleet.devices.value.isEmpty() }
             tap("Remove the pin")
-            assertEquals(1, container.preflightStore.configs.value[atlas]?.checked?.size)
+            assertEquals(1, container.preflightStore.configs.value[backup]?.checked?.size)
             tap("← Back")
             assertEquals("the front page", listOf(0, 1), listOf(count("Remove the pin"), count("My Devices")))
         }
@@ -298,8 +300,9 @@ class TinkerRocketAppTest {
     fun theEndOfAPage_scrollsClearOfTheNavigationBar() {
         val atlas = rocket("Atlas", "BOARD1")
         onFleet {
-            container.preflightStore.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), atlas)
-            repeat(12) { container.preflightStore.addStep(PreflightItem(title = "Step $it"), atlas) }
+            val list = ChecklistId(atlas, "BOARD1")
+            container.preflightStore.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), list)
+            repeat(12) { container.preflightStore.addStep(PreflightItem(title = "Step $it"), list) }
             container.knownDevices.deviceDidReportIdentity(
                 "BOARD1", "Main", BleDeviceType.ROCKET, 5, rocketID = 1, pusher = null,
             )
@@ -317,7 +320,7 @@ class TinkerRocketAppTest {
         endsWith("Removes it from this app only.", "My Devices", "Main")
         endsWith("A board's rocket is picked on its page", "Rockets", "Atlas")
         endsWith("One shared arm switch closes briefly", "Rockets", "Atlas", "Rocket Settings")
-        endsWith("Steps marked ⚡ are verified by the app", "Rockets", "Atlas", "Open checklist…")
+        endsWith("Steps marked ⚡ are verified by the app", "Rockets", "Atlas", "13 steps")
         endsWith("Link diagnostics", connected = true)
     }
 

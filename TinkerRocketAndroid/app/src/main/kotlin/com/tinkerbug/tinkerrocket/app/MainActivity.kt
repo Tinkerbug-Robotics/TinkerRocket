@@ -268,8 +268,8 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // The checklist the dashboard's "Preflight n/m" line opened,
-                    // by its rocket.  Held here, above everything that needs a
-                    // device, because it is the rocket's and not the link's
+                    // by its board and rocket.  Held here, above everything that
+                    // needs a device, because it is theirs and not the link's
                     // (iOS DashboardSheet.preflight): it stays up when its
                     // link drops, where a link's tools close.
                     val dashboardChecklist = remember { DashboardChecklist() }
@@ -288,12 +288,12 @@ class MainActivity : ComponentActivity() {
                         dashboardChecklist.holdsTheScreen(activeDevice) -> DashboardToolHost(
                             checklist = dashboardChecklist,
                             activeDevice = activeDevice,
-                            checklistScreen = { rocketId, onBack ->
+                            checklistScreen = { list, onBack ->
                                 // The same screen the Preflight Checklist page
                                 // opens, on whichever link speaks for the
-                                // rocket now, or none.
+                                // board now, or none.
                                 PreflightChecklistScreen(
-                                    rocketId = rocketId,
+                                    list = list,
                                     links = rememberPreflightLinks(fleet, virtual = demoFleet != null),
                                     preflight = container.preflightStore,
                                     profiles = container.profileStore,
@@ -370,12 +370,12 @@ class MainActivity : ComponentActivity() {
                                         tool = tool,
                                         onTool = { openTool(it) },
                                         onToolFor = { t, id -> openTool(t, id) },
-                                        // A section's "Preflight n/m" line: its
-                                        // rocket's checklist, held above this
-                                        // device (dashboardChecklist), with the
-                                        // section's board as the synced one.
-                                        onChecklist = { rocketId, id ->
-                                            dashboardChecklist.open(rocketId, id, fleet)
+                                        // A board's "Preflight n/m" line: its
+                                        // checklist, held above this device
+                                        // (dashboardChecklist), with the board as
+                                        // the synced one.
+                                        onChecklist = { list, id ->
+                                            dashboardChecklist.open(list, id, fleet)
                                         },
                                         // Dashboard advisories that point at a
                                         // setting of their board (iOS opens the

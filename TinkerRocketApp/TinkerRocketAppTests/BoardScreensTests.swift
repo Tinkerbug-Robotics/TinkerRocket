@@ -1614,6 +1614,87 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertFalse(root.labels.contains { $0.contains("not sent") }, "\(root.labels)")
     }
 
+    // MARK: - The checklists of a rocket's boards
+
+    /// Both boards of a rocket heard through one base station: their lines are
+    /// together at the top, each opens its own list on that link, and the
+    /// sections leave theirs out. With one board there is no card.
+    func testTheChecklistLinesOfAllTheBoardsHeardStandTogether() async throws {
+        let fleet = fleet(knowing: [])
+        let station = try baseStationHearingBoardA(fleet)
+        let atlas = rocket("Atlas", board: "BOARD1")
+        let main = ChecklistID(rocketId: atlas, unitID: "BOARD1"), backup = ChecklistID(rocketId: atlas, unitID: "BOARD2")
+        // As the app starts: every list its own steps, and Atlas's is its board's.
+        preflight.migrateToStepMenu(rocketIds: [atlas])
+        preflight.giveListsToBoards(store.boards)
+        preflight.addStep(PreflightItem(title: "Remove the pin"), to: backup)
+        var sheet: DashboardSheet?
+        let root = await host(VStack {
+            ConnectedFleetView(fleet: fleet, locationManager: LocationManager(),
+                               activeSheet: Binding(get: { sheet }, set: { sheet = $0 }))
+        }.environmentObject(fleet))
+        func lines() -> [String] { labels(root).filter { $0.contains("Preflight") || $0.contains("\u{00B7} Board") } }
+        XCTAssertEqual(lines(), ["Preflight complete"], "its settings cannot be checked through a base station")
+
+        know("BOARD2", "Board B", id: 2, in: fleet)
+        store.moveBoard("BOARD2", to: atlas)
+        station.remoteRockets.append(RemoteRocket(baseStationDeviceID: UUID(), rocketID: 2, unitName: "Board B"))
+        await settle()
+        XCTAssertEqual(lines(), ["Preflight", "Atlas \u{00B7} Board A, Complete", "Atlas \u{00B7} Board B, 0/1"])
+        for (line, list) in [("Atlas \u{00B7} Board B, 0/1", backup), ("Atlas \u{00B7} Board A, Complete", main)] {
+            try press(line, in: root)
+            XCTAssertEqual(sheet?.id, DashboardSheet.preflight(list).id)
+        }
+    }
+
+    /// A rocket's page and the checklist page have a row for each board's list,
+    /// and the rocket's own while no board is in it.
+    func testEachBoardsChecklistHasARow() async throws {
+        let fleet = fleet(knowing: [])
+        know("BOARD1", "Board A", id: 1, in: fleet)
+        know("BOARD2", "Board B", id: 2, in: fleet)
+        let atlas = rocket("Atlas")
+        /// Of a page as the app shows it, each once.
+        func rows<V: View>(_ page: V) async -> [String] {
+            let root = await host(NavigationStack { page }.environmentObject(fleet)
+                .modifier(ChecklistsForBoards(profileStore: store, preflight: preflight)))
+            var seen: Set<String> = []
+            return labels(root).filter { ($0.hasSuffix(" step") || $0.hasSuffix(" steps")) && seen.insert($0).inserted }
+        }
+        var page = await rows(RocketDetailView(rocketId: atlas)), all = await rows(PreflightMasterView())
+        XCTAssertEqual(page, ["Pre-flight Checklist, 1 step"])
+        XCTAssertEqual(all, ["Atlas, 1 step"])
+
+        store.moveBoard("BOARD1", to: atlas)
+        store.moveBoard("BOARD2", to: atlas)
+        page = await rows(RocketDetailView(rocketId: atlas))
+        all = await rows(PreflightMasterView())
+        XCTAssertEqual(page, ["Pre-flight Checklist, Board A, 1 step", "Pre-flight Checklist, Board B, 0 steps"])
+        XCTAssertEqual(all, ["Atlas, Board A, 1 step", "Atlas, Board B, 0 steps"])
+    }
+
+    /// The app hands a rocket's list to the board that is in it, at its start
+    /// and when one is put in: today's lists go on with the boards they fly on.
+    func testTheAppHandsARocketsChecklistToItsBoard() async throws {
+        let atlas = rocket("Atlas", board: "BOARD1"), borealis = rocket("Borealis")
+        let pin = PreflightItem(title: "Remove the pin")
+        preflight.addStep(pin, to: ChecklistID(rocketId: atlas))
+        preflight.assign(pin.id, to: ChecklistID(rocketId: borealis))
+        preflight.setChecked(pin.id, checked: true, for: ChecklistID(rocketId: atlas))
+        _ = await host(Text("App").modifier(ChecklistsForBoards(profileStore: store, preflight: preflight)))
+
+        let first = ChecklistID(rocketId: atlas, unitID: "BOARD1")
+        XCTAssertTrue(preflight.effectiveItems(for: first).contains { $0.id == pin.id })
+        XCTAssertTrue(preflight.isChecked(pin.id, for: first))
+        XCTAssertFalse(preflight.hasSteps(ChecklistID(rocketId: atlas)))
+
+        store.moveBoard("BOARD2", to: borealis)
+        await settle()
+        let second = ChecklistID(rocketId: borealis, unitID: "BOARD2")
+        XCTAssertTrue(preflight.effectiveItems(for: second).contains { $0.id == pin.id })
+        XCTAssertFalse(preflight.isChecked(pin.id, for: second))
+    }
+
     /// Which rocket a board heard through a base station is in, by this phone's
     /// list. The strip says it of the one its radio follows, which alone has no
     /// header.

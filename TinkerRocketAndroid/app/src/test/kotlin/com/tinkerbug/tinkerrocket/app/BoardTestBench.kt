@@ -25,6 +25,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
+import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
 import com.tinkerbug.tinkerrocket.session.FleetDevice
@@ -260,7 +261,7 @@ abstract class BoardTestBench {
     protected fun rocket(name: String, board: String? = null): UUID {
         val id = store.addRocket(name).id
         if (board != null) store.moveBoard(board, id)
-        preflight.assign(settingsStep.id, id)
+        preflight.assign(settingsStep.id, ChecklistId(id, board))
         return id
     }
 

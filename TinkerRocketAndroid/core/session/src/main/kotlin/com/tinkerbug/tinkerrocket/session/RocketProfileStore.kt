@@ -163,14 +163,15 @@ public class RocketProfileStore(
         settingsToWrite -= id
         rocketsToDelete += id
         save()
-        preflight?.deleteConfig(id)
+        preflight?.deleteChecklists(id)
     }
 
     /**
      * A copy with a new id named "<name> copy": notes, recovery, settings and
-     * the groups it owns come along; no boards.  Its pre-flight checklist
-     * comes along too (steps and order, no ticks): the copy is the same
-     * airframe to prep.
+     * the groups it owns come along; no boards.  A pre-flight checklist comes
+     * along too (steps and order, no ticks): the copy is the same airframe to
+     * prep.  It is the copy's own until a board is put in it, which then gets
+     * it.
      */
     public fun duplicateRocket(id: UUID): Rocket? {
         val source = rocket(id) ?: return null
@@ -183,7 +184,7 @@ public class RocketProfileStore(
             updatedAtMs = now,
         )
         add(copy, settings.copy(createdAtMs = now, updatedAtMs = now).inStepWith(copy))
-        preflight?.copyChecklist(id, copy.id)
+        preflight?.listToDuplicate(id, boardsIn(id))?.let { preflight.copyChecklist(it, ChecklistId(copy.id)) }
         return copy
     }
 
@@ -610,11 +611,15 @@ public class RocketProfileStore(
     private fun <T> File.decoded(decode: (String) -> T?): T? =
         if (isFile) runCatching { decode(readText()) }.getOrNull() else null
 
-    /** In memory, for the next [save].  False when nothing changed. */
+    /**
+     * In memory, for the next [save].  False when nothing changed.  A board
+     * that is put in a rocket gets the checklist the rocket has of its own.
+     */
     private fun keep(boards: Map<String, BoardRecord>): Boolean {
         if (boards == _boards.value) return false
         _boards.value = boards
         boardsToWrite = true
+        preflight?.giveListsToBoards(boards)
         return true
     }
 

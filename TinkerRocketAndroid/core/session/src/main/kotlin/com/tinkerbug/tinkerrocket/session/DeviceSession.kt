@@ -3014,6 +3014,20 @@ public data class RelayedRocket(
     public val relayedUnitId: String? get() = telemetry.sourceUnitId
 
     /**
+     * The last frame's freshness, never better than how long ago the rocket
+     * was heard: [DeviceSession.effectiveDataStatus] for any rocket, followed
+     * or not.  iOS `RemoteRocket.effectiveDataStatus`.
+     */
+    public fun effectiveDataStatus(nowMs: Long): TelemetryData.DataStatus =
+        if (telemetry.dataStatus != TelemetryData.DataStatus.SYNCING &&
+            nowMs - lastSeenMs > DeviceSession.RELAY_STALE_THRESHOLD_MS
+        ) {
+            TelemetryData.DataStatus.STALE
+        } else {
+            telemetry.dataStatus
+        }
+
+    /**
      * The spacing this rocket keeps between frames right now, ms; 0 = the
      * usual rate ([LoraPadPacing.relayGapMs]).  [baseStation] is the relaying
      * base station's readback: its region and modulation are the rocket's.

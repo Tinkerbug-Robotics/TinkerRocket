@@ -22,6 +22,7 @@ import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.MagCalData
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
@@ -29,7 +30,6 @@ import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.UnassignReason
 import java.io.File
-import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -68,8 +68,8 @@ class BoardScreensTest : BoardTestBench() {
         }
     }
 
-    /** The rocket whose checklist the dashboard's line opened, which it keeps. */
-    private var opened: UUID? by mutableStateOf(null)
+    /** The checklist that the dashboard's line opened, which it keeps. */
+    private var opened: ChecklistId? by mutableStateOf(null)
 
     /** The checklist as the dashboard opens it: by a tap on [board]'s line. */
     private fun openPreflight(board: Board) {

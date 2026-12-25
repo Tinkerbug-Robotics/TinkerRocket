@@ -39,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -56,17 +57,23 @@ import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
+import com.tinkerbug.tinkerrocket.session.BoardRecord
+import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.ChecklistId
+import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FlownRocket
 import com.tinkerbug.tinkerrocket.session.FlightStabilizationStateCheck
+import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.PreflightAutoContext
 import com.tinkerbug.tinkerrocket.session.PreflightAutoState
 import com.tinkerbug.tinkerrocket.session.PreflightChecklist
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
+import com.tinkerbug.tinkerrocket.session.PreflightLine
 import com.tinkerbug.tinkerrocket.session.PreflightMaster
 import com.tinkerbug.tinkerrocket.session.PreflightObservation
 import com.tinkerbug.tinkerrocket.session.PreflightRocketConfig
@@ -74,12 +81,11 @@ import com.tinkerbug.tinkerrocket.session.PreflightStore
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
-import com.tinkerbug.tinkerrocket.session.checklistCannotTell
+import com.tinkerbug.tinkerrocket.session.boardIdShared
+import com.tinkerbug.tinkerrocket.session.checklistLine
 import com.tinkerbug.tinkerrocket.session.checklistPause
 import com.tinkerbug.tinkerrocket.session.flownRocket
-import com.tinkerbug.tinkerrocket.session.focusIdShared
 import com.tinkerbug.tinkerrocket.session.preflightFrame
-import com.tinkerbug.tinkerrocket.session.rocketNamed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -93,17 +99,17 @@ import java.util.UUID
  * PreflightChecklistView plus the dashboard advisory line.
  *
  * The front page's Preflight Checklist page holds the STEP MENU (every step
- * and heading a rocket can use; stored as the "master") and the rockets.  A
- * rocket's checklist is ONE screen: tick it through on the flight line, and
- * Edit turns the same list into its editor (add from the menu or make new
- * steps, drag to reorder, take steps off, copy another rocket's list).  It
- * opens from the rocket's page, the Preflight Checklist page and the
- * dashboard, with or without a board connected.
+ * and heading a checklist can use; stored as the "master") and the rockets.
+ * Each board in a rocket has a checklist, on ONE screen: tick it through on
+ * the flight line, and Edit turns the same list into its editor (add from the
+ * menu or make new steps, drag to reorder, take steps off, copy another
+ * list).  It opens from the rocket's page, the Preflight Checklist page and
+ * the dashboard, with or without the board connected.
  *
  * Nothing but Reset clears a run: auto steps seen good stay ticked, with
- * their time, until the rocket itself reports one bad on the pad or one of
- * its boards is yet to be sent a setting (docs/plans/rockets-and-devices.md,
- * "a checklist's run").
+ * their time, until the rocket itself reports one bad on the pad or the board
+ * is yet to be sent a setting (docs/plans/rockets-and-devices.md, "a
+ * checklist's run").
  *
  * All store MUTATORS hop to the fleet dispatcher (single-writer contract,
  * same as RocketProfileStore usage in SettingsScreen).
@@ -122,22 +128,21 @@ fun PreflightMasterScreen(
 ) {
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
-    // Checklists are keyed by rocket id (docs/plans/rockets-and-devices.md).
     val rocketList by profiles.rockets.collectAsState()
 
-    // A rocket's checklist is an internal sub-screen (the SavedFlights →
+    // A checklist is an internal sub-screen (the SavedFlights →
     // FlightChartScreen pattern) so this page stays one entry point.  It
-    // reads the rocket's link when one is connected, like every way in.
-    var openRocket by remember { mutableStateOf<UUID?>(null) }
-    openRocket?.let { id ->
+    // reads the board's link when one is connected, like every way in.
+    var openList by remember { mutableStateOf<ChecklistId?>(null) }
+    openList?.let { list ->
         PreflightChecklistScreen(
-            rocketId = id,
+            list = list,
             links = links,
             preflight = preflight,
             profiles = profiles,
             syncer = syncer,
             fleetScope = fleetScope,
-            onBack = { openRocket = null },
+            onBack = { openList = null },
         )
         return
     }
@@ -160,7 +165,7 @@ fun PreflightMasterScreen(
                 Text("Step Menu", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Steps available for use on any checklist. Add and reorganize steps " +
-                        "here for inclusion on rocket specific checklists. Steps marked " +
+                        "here for inclusion on the checklists below. Steps marked " +
                         "“auto” are verified by the app. A heading groups the steps under it.",
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -208,8 +213,8 @@ fun PreflightMasterScreen(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Rockets", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Each rocket’s checklist: tick it through, or tap Edit to assign and " +
-                        "order its steps.",
+                    "Each board in a rocket has its own checklist: tick it through, or tap " +
+                        "Edit to assign and order its steps.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (rocketList.isEmpty()) {
@@ -220,24 +225,9 @@ fun PreflightMasterScreen(
                     )
                 }
                 rocketList.forEach { rocket ->
-                    // Headings are not steps.
-                    val count = PreflightChecklist
-                        .effectiveItems(master, configs[ChecklistId(rocket.id)])
-                        .count { !it.kind.isHeading }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { openRocket = rocket.id }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(rocket.name, Modifier.weight(1f))
-                        Text(
-                            if (count == 1) "1 step" else "$count steps",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    ChecklistRows(
+                        rocket.id, rocket.name, profiles, preflight, links.knownDevices,
+                    ) { openList = it }
                 }
             }
         }
@@ -267,7 +257,7 @@ fun PreflightMasterScreen(
             onDismissRequest = { removing = null },
             title = { Text("Remove from the Step Menu?") },
             text = {
-                Text("“${item.displayTitle()}” leaves every rocket's checklist too.")
+                Text("“${item.displayTitle()}” leaves every checklist too.")
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -282,18 +272,66 @@ fun PreflightMasterScreen(
     }
 }
 
-// ── A rocket's checklist: tick it through, or Edit it ───────────────────
+/**
+ * The checklists of a rocket, a row each that opens it: [title], the board's
+ * name under it and how many steps there are.  A null [title], on the rocket's
+ * own page: the board's name alone.
+ */
+@Composable
+internal fun ChecklistRows(
+    rocketId: UUID,
+    title: String?,
+    profiles: RocketProfileStore,
+    preflight: PreflightStore,
+    knownDevices: KnownDeviceStore?,
+    onOpen: (ChecklistId) -> Unit,
+) {
+    val master by preflight.master.collectAsState()
+    val configs by preflight.configs.collectAsState()
+    val names = rememberChecklistNames(profiles, preflight, knownDevices)
+    val lists = names.of(rocketId)
+    lists.forEach { list ->
+        // Headings are not steps.
+        val count = PreflightChecklist.effectiveItems(master, configs[list]).count { !it.kind.isHeading }
+        val board = names.board(list) ?: "No board".takeIf { lists.size > 1 }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { onOpen(list) }
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title ?: board ?: "Checklist")
+                if (title != null && board != null) {
+                    Text(
+                        board,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(
+                if (count == 1) "1 step" else "$count steps",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+// ── A checklist: tick it through, or Edit it ────────────────────────────
 
 /**
- * [rocketId]'s checklist.  The auto steps read the one connected link that
- * speaks for this rocket ([rememberLinkFlying]), whichever screen it was
- * opened from.  With none, the list shows what the run already holds and the
- * manual steps still tick: the prep-table steps are done before the rocket
- * is ever powered.
+ * [list], a board's in the rocket it flies in.  The auto steps read the one
+ * connected link that speaks for the board ([rememberLinkTo]), whichever
+ * screen it was opened from.  With none, the list shows what the run already
+ * holds and the manual steps still tick: the prep-table steps are done before
+ * the rocket is ever powered.
  */
 @Composable
 fun PreflightChecklistScreen(
-    rocketId: UUID,
+    list: ChecklistId,
     links: PreflightLinks,
     preflight: PreflightStore,
     profiles: RocketProfileStore,
@@ -303,25 +341,24 @@ fun PreflightChecklistScreen(
 ) {
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
-    val rocketList by profiles.rockets.collectAsState()
-    val ctx = preflightReading(rocketId, profiles, links, syncer)
+    val names = rememberChecklistNames(profiles, preflight, links.knownDevices)
+    val ctx = preflightReading(list, profiles, links, syncer)
     // A context that is connected came through a link: nothing is paused.
-    val pause = rememberChecklistPause(rocketId, profiles, links).takeIf { !ctx.isConnected }
-    val name = rocketList.firstOrNull { it.id == rocketId }?.name ?: "Rocket"
-    val config = configs[ChecklistId(rocketId)]
+    val pause = rememberChecklistPause(list, profiles, links).takeIf { !ctx.isConnected }
+    // What a sentence calls this list.
+    val name = names.name(list)
+    val config = configs[list]
     // Exactly what the run walks, so the order edited here is the order
-    // flown.  The store materializes the rocket's list on its first edit.
+    // flown.  The store materializes the list on its first edit.
     val items = PreflightChecklist.effectiveItems(master, config)
-    PreflightRunRecorder(
-        PreflightChecklist.observe(items, config, ctx), rocketId, preflight, fleetScope,
-    )
+    PreflightRunRecorder(PreflightChecklist.observe(items, config, ctx), list, preflight, fleetScope)
 
     var editing by remember { mutableStateOf(false) }
     // The step in the dialog; one not yet in the Step Menu is being made.
     var editingItem by remember { mutableStateOf<PreflightItem?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
-    // The rocket whose checklist is waiting on the replace confirmation.
-    var copySource by remember { mutableStateOf<Rocket?>(null) }
+    // The checklist that waits on the replace confirmation.
+    var copySource by remember { mutableStateOf<ChecklistId?>(null) }
     // Back leaves the editor first, then the screen.
     val back = { if (editing) editing = false else onBack() }
     BackHandler(onBack = back)
@@ -353,23 +390,18 @@ fun PreflightChecklistScreen(
 
         if (editing) {
             PreflightEditBody(
-                rocketId = rocketId,
-                name = name,
+                list = list,
+                names = names,
                 items = items,
                 master = master,
                 unassigned = PreflightChecklist.unassignedItems(master, config),
-                // Only a rocket with a list has one to give.
-                others = rocketList.filter {
-                    it.id != rocketId &&
-                        PreflightChecklist.effectiveItems(master, configs[ChecklistId(it.id)]).isNotEmpty()
-                },
                 preflight = preflight,
                 fleetScope = fleetScope,
                 onEditItem = { editingItem = it },
                 onCopy = { other ->
                     // Nothing to lose on an empty list: no need to ask.
                     if (items.isEmpty()) {
-                        fleetScope.launch { preflight.copyChecklist(other.id, rocketId) }
+                        fleetScope.launch { preflight.copyChecklist(other, list) }
                     } else {
                         copySource = other
                     }
@@ -377,15 +409,16 @@ fun PreflightChecklistScreen(
             )
         } else {
             PreflightRunBody(
-                name = name,
+                rocket = names.rocket(list),
+                board = names.board(list),
                 items = items,
                 config = config,
                 ctx = ctx,
-                // The rocket's settings, when a link speaks for it.
+                // The rocket's settings, while a link speaks for the board.
                 profile = ctx.profile,
                 pause = pause,
                 onToggle = { item, checked ->
-                    fleetScope.launch { preflight.setChecked(item.id, checked, rocketId) }
+                    fleetScope.launch { preflight.setChecked(item.id, checked, list) }
                 },
                 onAddSteps = { editing = true },
             )
@@ -402,7 +435,7 @@ fun PreflightChecklistScreen(
                 editingItem = null
                 fleetScope.launch {
                     if (isNew) {
-                        preflight.addStep(edited, rocketId)
+                        preflight.addStep(edited, list)
                     } else {
                         preflight.updateMasterItem(edited.id) { edited }
                     }
@@ -424,7 +457,7 @@ fun PreflightChecklistScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmReset = false
-                    fleetScope.launch { preflight.resetRun(rocketId) }
+                    fleetScope.launch { preflight.resetRun(list) }
                 }) { Text("Untick every step", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
@@ -438,15 +471,15 @@ fun PreflightChecklistScreen(
             onDismissRequest = { copySource = null },
             title = { Text("Replace this checklist?") },
             text = {
-                Text("$name’s steps and order become the same as ${source.name}’s.")
+                Text("$name’s steps and order become the same as ${names.name(source)}’s.")
             },
             confirmButton = {
                 TextButton(onClick = {
                     copySource = null
-                    fleetScope.launch { preflight.copyChecklist(source.id, rocketId) }
+                    fleetScope.launch { preflight.copyChecklist(source, list) }
                 }) {
                     Text(
-                        "Copy ${source.name}’s checklist",
+                        "Copy ${names.name(source)}’s checklist",
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
@@ -461,7 +494,9 @@ fun PreflightChecklistScreen(
 /** The checklist as it is run: progress, then the steps under their headings. */
 @Composable
 private fun PreflightRunBody(
-    name: String,
+    rocket: String,
+    /** Which board's list this is: another one of the rocket has its own. */
+    board: String?,
     items: List<PreflightItem>,
     config: PreflightRocketConfig?,
     ctx: PreflightAutoContext,
@@ -479,7 +514,8 @@ private fun PreflightRunBody(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(name, style = MaterialTheme.typography.titleMedium)
+                    Text(rocket, style = MaterialTheme.typography.titleMedium)
+                    if (board != null) Text(board, style = MaterialTheme.typography.bodyMedium)
                     Text(
                         when {
                             progress.total == 0 -> "No steps yet"
@@ -547,8 +583,8 @@ private fun PreflightRunBody(
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "No steps yet. Add the ones this rocket needs: from the Step Menu, " +
-                        "new ones, or another rocket’s checklist.",
+                    "No steps yet. Add the ones you need: from the Step Menu, new ones, " +
+                        "or another checklist.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedButton(onClick = onAddSteps) { Text("+ Add steps") }
@@ -611,7 +647,7 @@ private fun PreflightRunBody(
             "Steps marked ⚡ are verified by the app, not by hand. Once seen good they " +
                 "stay ticked until you reset. If the rocket reports one bad while it is on " +
                 "the pad, its tick comes off. “Board settings confirmed” also comes off when " +
-                "a board still has to be sent a setting.",
+                "the board still has to be sent a setting.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -622,23 +658,23 @@ private fun PreflightRunBody(
 /** The same list as its editor: order, remove, add, make new, copy. */
 @Composable
 private fun PreflightEditBody(
-    rocketId: UUID,
-    name: String,
+    list: ChecklistId,
+    names: ChecklistNames,
     items: List<PreflightItem>,
     master: PreflightMaster,
     unassigned: List<PreflightItem>,
-    others: List<Rocket>,
     preflight: PreflightStore,
     fleetScope: CoroutineScope,
     onEditItem: (PreflightItem) -> Unit,
-    onCopy: (Rocket) -> Unit,
+    onCopy: (ChecklistId) -> Unit,
 ) {
+    val name = names.name(list)
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("$name’s checklist", style = MaterialTheme.typography.titleMedium)
             Text(
                 "In run order. Hold and drag to reorder, tap a step to change its text. " +
-                    "Removing a step takes it off this rocket only.",
+                    "Removing a step takes it off this checklist only.",
                 style = MaterialTheme.typography.bodySmall,
             )
             if (items.isEmpty()) {
@@ -655,7 +691,7 @@ private fun PreflightEditBody(
                 items = items,
                 key = { it.id },
                 onMove = { item, from, to ->
-                    fleetScope.launch { preflight.moveAssigned(item.id, to - from, rocketId) }
+                    fleetScope.launch { preflight.moveAssigned(item.id, to - from, list) }
                 },
             ) { item, _, _ ->
                 Row(
@@ -667,7 +703,7 @@ private fun PreflightEditBody(
                         Modifier.weight(1f).clickable { onEditItem(item) },
                     )
                     IconButton(onClick = {
-                        fleetScope.launch { preflight.unassign(item.id, rocketId) }
+                        fleetScope.launch { preflight.unassign(item.id, list) }
                     }) {
                         Icon(
                             Icons.Filled.RemoveCircleOutline,
@@ -677,7 +713,7 @@ private fun PreflightEditBody(
                     }
                 }
             }
-            // Made here, a step joins the Step Menu and this rocket's list.
+            // Made here, a step joins the Step Menu and this list.
             // An auto check already in the menu is under Add from Step Menu
             // instead: each auto check exists once.
             PreflightAddMenu(
@@ -687,7 +723,7 @@ private fun PreflightEditBody(
                 onCustom = { onEditItem(PreflightItem(title = "")) },
                 onHeading = { onEditItem(PreflightItem.heading("")) },
                 onAuto = { kind ->
-                    fleetScope.launch { preflight.addStep(PreflightItem.auto(kind), rocketId) }
+                    fleetScope.launch { preflight.addStep(PreflightItem.auto(kind), list) }
                 },
             )
         }
@@ -697,15 +733,15 @@ private fun PreflightEditBody(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Add from Step Menu", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Steps already made, for this rocket or another.",
+                "Steps already made, for this checklist or another.",
                 style = MaterialTheme.typography.bodySmall,
             )
             if (unassigned.isEmpty()) {
                 Text(
                     if (master.items.isEmpty()) {
-                        "The Step Menu is empty. Make this rocket’s first step with New step."
+                        "The Step Menu is empty. Make this checklist’s first step with New step."
                     } else {
-                        "Every Step Menu step is on this rocket’s checklist."
+                        "Every Step Menu step is on this checklist."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -719,7 +755,7 @@ private fun PreflightEditBody(
                 ) {
                     PreflightItemLabel(item, Modifier.weight(1f))
                     IconButton(onClick = {
-                        fleetScope.launch { preflight.assign(item.id, rocketId) }
+                        fleetScope.launch { preflight.assign(item.id, list) }
                     }) {
                         Icon(
                             Icons.Filled.AddCircle,
@@ -732,25 +768,26 @@ private fun PreflightEditBody(
         }
     }
 
+    val others = names.toCopy(list)
     if (others.isNotEmpty()) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 var open by remember { mutableStateOf(false) }
                 Box {
                     OutlinedButton(onClick = { open = true }) {
-                        Text("Copy another rocket’s checklist…")
+                        Text("Copy another checklist…")
                     }
                     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                         others.forEach { other ->
                             DropdownMenuItem(
-                                text = { Text(other.name) },
+                                text = { Text(names.name(other)) },
                                 onClick = { open = false; onCopy(other) },
                             )
                         }
                     }
                 }
                 Text(
-                    "Gives this rocket the other one’s steps, in its order.",
+                    "Gives this checklist the other one’s steps, in its order.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -763,27 +800,32 @@ private fun PreflightEditBody(
 
 /**
  * One quiet line below the rocket state banner: checklist progress for the
- * rocket this section's link names, tap to open its checklist.
+ * board this section's link names, tap to open its checklist.
  * Deliberately compact — it must not add dashboard clutter, and it never
  * recolors the state banner (design decision 2026-08-22: sensor health owns
  * that).
  *
- * The rocket is the one the link names ([rocketNamed]), never "the active
- * rocket": that is the rocket of the board whose settings are synced, and under another
- * rocket's board, a board in no rocket, a base station following someone else
- * or the Virtual Rocket this line used to tick and un-tick the active
- * rocket's list with their telemetry.  Renders nothing when the link names
- * no rocket, or its rocket has no checklist, apart from one sentence when a
- * base station cannot choose between two of the person's boards and one of
- * their rockets has a checklist ([checklistCannotTell]).
+ * The board is the link's own ([com.tinkerbug.tinkerrocket.session.rocketNamed]),
+ * never "the active rocket's": that is the one whose settings are synced, and
+ * under another board, a board in no rocket, a base station following someone
+ * else or the Virtual Rocket this line used to tick and un-tick the active
+ * rocket's list with their telemetry.  What it renders, and when nothing, is
+ * [checklistLine].
+ *
+ * A board ID that looks shared still names its board here while one of the
+ * person's boards is on it, so the line stays and the checklist opens (hand
+ * ticks, and the reason its auto steps are paused); the reading below goes
+ * through [rememberLinkTo], which reads nothing then.  When a base station
+ * names none because it cannot choose between two of the person's boards, and
+ * one of them has a checklist, the line says why.
  *
  * It is on screen whenever a rocket's dashboard is, so it is also what keeps
  * the run's record of the auto steps up to date at the pad.
  *
- * A tap hands [onOpen] the rocket's id, as the iOS row does.  The checklist
- * it opens is that rocket's from then on: a base station that moves on to
- * another rocket must not turn the list under the operator's thumb into that
- * rocket's, and the list stays up when the link drops (DashboardToolHost.kt).
+ * A tap hands [onOpen] the list, as the iOS row does.  The checklist it opens
+ * is that board's from then on: a base station that moves on to another board
+ * must not turn the list under the operator's thumb into that board's, and the
+ * list stays up when the link drops (DashboardToolHost.kt).
  */
 @Composable
 fun PreflightAdvisoryLine(
@@ -793,71 +835,229 @@ fun PreflightAdvisoryLine(
     profiles: RocketProfileStore,
     syncer: ActiveRocketSyncer?,
     fleetScope: CoroutineScope,
-    onOpen: (rocketId: UUID) -> Unit,
+    /** Through a base station: the board heard on this ID; null for the one it follows. */
+    boardId: Int? = null,
+    /** In the card of them all ([PreflightLinesCard]), which names the board. */
+    inCard: Boolean = false,
+    onOpen: (ChecklistId) -> Unit,
+) {
+    if (LocalPreflightLinesInCard.current && !inCard) return
+    when (val line = rememberChecklistLine(session, boardId, links, preflight, profiles)) {
+        null -> Unit
+        is PreflightLine.CannotTell -> Text(
+            line.why,
+            style = MaterialTheme.typography.bodySmall,
+            color = TrTheme.colors.statusWarn,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        )
+        is PreflightLine.Progress -> key(line.list) {
+            PreflightProgressLine(line.list, links, preflight, profiles, syncer, fleetScope, inCard, onOpen)
+        }
+    }
+}
+
+@Composable
+private fun PreflightProgressLine(
+    list: ChecklistId,
+    links: PreflightLinks,
+    preflight: PreflightStore,
+    profiles: RocketProfileStore,
+    syncer: ActiveRocketSyncer?,
+    fleetScope: CoroutineScope,
+    inCard: Boolean,
+    onOpen: (ChecklistId) -> Unit,
 ) {
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
-    // A base station following a board ID that looks shared still names its
-    // rocket here while one of the person's boards is on the ID, so the line
-    // stays and the checklist opens (hand ticks, and the reason its auto
-    // steps are paused).  The reading below goes through rememberLinkFlying,
-    // which reads nothing then.
-    val rocketId = rememberFlownRocket(session, profiles, links, named = true)?.rocketId
-    if (rocketId == null) {
-        // Names none because it cannot choose between two of the person's
-        // boards: no checklist to open, so this is where they learn why.
-        rememberCannotTell(session, profiles, links, preflight)?.let { why ->
-            Text(
-                why,
-                style = MaterialTheme.typography.bodySmall,
-                color = TrTheme.colors.statusWarn,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            )
-        }
-        return
-    }
-
-    val config = configs[ChecklistId(rocketId)]
+    val config = configs[list]
     val items = PreflightChecklist.effectiveItems(master, config)
-    // Headings alone are no checklist.
-    if (items.none { !it.kind.isHeading }) return
 
     // The same reading the checklist screen shows, through the same link:
-    // two sections for one rocket agree, and write the same thing.
-    val ctx = preflightReading(rocketId, profiles, links, syncer)
-    PreflightRunRecorder(
-        PreflightChecklist.observe(items, config, ctx), rocketId, preflight, fleetScope,
-    )
+    // two sections for one board agree, and write the same thing.
+    val ctx = preflightReading(list, profiles, links, syncer)
+    PreflightRunRecorder(PreflightChecklist.observe(items, config, ctx), list, preflight, fleetScope)
     val progress = PreflightChecklist.progress(items, config, ctx)
+    val noSteps = progress.total == 0
     val tr = TrTheme.colors
-    val color = if (progress.isComplete) tr.statusOk else tr.statusWarn
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val text = when {
+        noSteps -> if (inCard) "No steps yet" else "Preflight: no steps yet"
+        progress.isComplete -> if (inCard) "Complete" else "Preflight complete"
+        else -> (if (inCard) "" else "Preflight ") + "${progress.done}/${progress.total}"
+    }
+    val textStyle = if (inCard) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium
 
     Row(
-        Modifier.fillMaxWidth().clickable { onOpen(rocketId) }.padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.Center,
+        Modifier.fillMaxWidth().clickable { onOpen(list) }.padding(vertical = if (inCard) 10.dp else 4.dp),
+        horizontalArrangement = if (inCard) Arrangement.Start else Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             if (progress.isComplete) Icons.Filled.CheckCircle
             else Icons.Outlined.Circle,
             contentDescription = null,
-            tint = color,
+            tint = if (progress.isComplete) tr.statusOk else if (noSteps) quiet else tr.statusWarn,
             modifier = Modifier.size(16.dp),
         )
+        if (inCard) {
+            // The other lines are other boards', of this rocket or not.
+            val names = rememberChecklistNames(profiles, preflight, links.knownDevices)
+            Text(
+                BoardText.checklistName(names.rocket(list), names.board(list), others = true),
+                Modifier.weight(1f).padding(horizontal = 8.dp),
+                style = textStyle,
+            )
+        }
         Text(
-            if (progress.isComplete) "  Preflight complete"
-            else "  Preflight ${progress.done}/${progress.total}",
-            style = MaterialTheme.typography.labelMedium,
-            color = if (progress.isComplete) MaterialTheme.colorScheme.onSurfaceVariant
-            else color,
+            if (inCard) text else "  $text",
+            style = textStyle,
+            color = if (noSteps || progress.isComplete) quiet else tr.statusWarn,
         )
+    }
+}
+
+/**
+ * The dashboard shows every board's checklist line in one card, so the
+ * sections leave theirs out.  iOS `EnvironmentValues.preflightLinesInCard`.
+ */
+internal val LocalPreflightLinesInCard = compositionLocalOf { false }
+
+/** A board as the dashboard shows it: [device], and through a base station the board ID heard. */
+internal data class BoardLink(val device: FleetDevice<DeviceSession>, val boardId: Int? = null)
+
+/** What the dashboard's sections need for their checklist lines ([PreflightAdvisoryLine]). */
+internal class DashboardChecklists(
+    /** Every link on this dashboard: a line reads its board's own. */
+    val links: PreflightLinks,
+    val preflight: PreflightStore,
+    val profiles: RocketProfileStore,
+    val syncer: ActiveRocketSyncer?,
+    val fleetScope: CoroutineScope,
+    val onOpen: (list: ChecklistId, deviceId: String) -> Unit,
+) {
+    @Composable
+    fun Line(link: BoardLink, inCard: Boolean = false) {
+        PreflightAdvisoryLine(
+            link.device.session, links, preflight, profiles, syncer, fleetScope, link.boardId, inCard,
+        ) { onOpen(it, link.device.deviceId) }
+    }
+
+    /**
+     * The boards of [sections] with a checklist line, in their order and each
+     * list once, by the link its section shows.
+     */
+    @Composable
+    fun rememberLinks(sections: List<DashboardSection>): List<BoardLink> {
+        val lists = HashSet<ChecklistId>()
+        val shown = ArrayList<BoardLink>()
+        for (section in sections) {
+            val link = when (section) {
+                is DashboardSection.Direct -> BoardLink(section.device)
+                is DashboardSection.FocusedRelay -> BoardLink(section.baseStation, section.rocketId)
+                is DashboardSection.Relay -> BoardLink(section.baseStation, section.remote.rocketId)
+            }
+            key(section.subject.id) {
+                when (val line = rememberChecklistLine(link.device.session, link.boardId, links, preflight, profiles)) {
+                    is PreflightLine.Progress -> if (lists.add(line.list)) shown += link
+                    is PreflightLine.CannotTell -> shown += link
+                    null -> Unit
+                }
+            }
+        }
+        return shown
+    }
+}
+
+/**
+ * The checklist line of every board on the dashboard, together at its top,
+ * while there is more than one: each section is several screens tall, so the
+ * second board's line under its own state banner would be far below the first.
+ */
+@Composable
+internal fun PreflightLinesCard(shown: List<BoardLink>, checklists: DashboardChecklists) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                "Preflight",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            shown.forEach { link ->
+                key(link.device.deviceId, link.boardId) { checklists.Line(link, inCard = true) }
+            }
+        }
+    }
+}
+
+// ── What the lists are called ───────────────────────────────────────────
+
+/** The checklists there are and what they are called, as the stores stand. */
+internal class ChecklistNames(
+    private val rockets: List<Rocket>,
+    private val boards: Map<String, BoardRecord>,
+    private val known: List<KnownDevice>,
+    /** The lists with anything on them ([PreflightStore.listsWithSteps]). */
+    private val filled: List<ChecklistId>,
+    /** Those with a step to do ([PreflightStore.hasSteps]). */
+    private val withSteps: Set<ChecklistId>,
+) {
+    fun rocket(list: ChecklistId): String = rockets.firstOrNull { it.id == list.rocketId }?.name ?: "Rocket"
+
+    fun board(list: ChecklistId): String? = list.unitId?.let { boardName(it, known) }
+
+    /**
+     * A list by its rocket, and by its board where the rocket has another one
+     * ([BoardText.checklistName]).
+     */
+    fun name(list: ChecklistId): String {
+        val owners = boardsIn(list.rocketId, boards).keys +
+            filled.filter { it.rocketId == list.rocketId }.map { it.unitId }
+        return BoardText.checklistName(rocket(list), board(list), others = owners.any { it != list.unitId })
+    }
+
+    /**
+     * The checklists of a rocket: one for each board in it, and its own while
+     * there is none, or while that one has steps that no board took.
+     */
+    fun of(rocketId: UUID): List<ChecklistId> {
+        val own = ChecklistId(rocketId)
+        val lists = boardsIn(rocketId, boards).keys.map { ChecklistId(rocketId, it) }
+        return if (lists.isEmpty() || own in withSteps) lists + own else lists
+    }
+
+    /**
+     * The lists that [list] can be made a copy of, in the order of the rockets
+     * and by name in each: with steps, any rocket's and any board's, one that
+     * has left its rocket too.
+     */
+    fun toCopy(list: ChecklistId): List<ChecklistId> = rockets.flatMap { rocket ->
+        filled.filter { it.rocketId == rocket.id && it != list }
+            .sortedWith(compareBy({ board(it).orEmpty() }, { it.unitId.orEmpty() }))
+    }
+}
+
+@Composable
+internal fun rememberChecklistNames(
+    profiles: RocketProfileStore,
+    preflight: PreflightStore,
+    knownDevices: KnownDeviceStore?,
+): ChecklistNames {
+    val rockets by profiles.rockets.collectAsState()
+    val boards by profiles.boards.collectAsState()
+    val known = knownDevices?.devices?.collectAsState()?.value.orEmpty()
+    // Collected only to re-read when they change.
+    val master by preflight.master.collectAsState()
+    val configs by preflight.configs.collectAsState()
+    return remember(rockets, boards, known, master, configs) {
+        val filled = preflight.listsWithSteps()
+        ChecklistNames(rockets, boards, known, filled, filled.filter(preflight::hasSteps).toSet())
     }
 }
 
 // ── Pieces ──────────────────────────────────────────────────────────────
 
 /**
- * Where the checklist screens look for a rocket's link: every session the app
+ * Where the checklist screens look for a board's link: every session the app
  * holds, My Devices (which names the board a base station is following), and
  * whether these are the Virtual Rocket's, which speaks for no rocket.
  */
@@ -882,131 +1082,131 @@ fun rememberPreflightLinks(fleet: FleetManager<DeviceSession>, virtual: Boolean 
 }
 
 /**
- * The rocket [session] speaks for as it stands now ([flownRocket]), re-read
- * as its identity, the board it follows, the boards' rockets, the settings or
- * My Devices change.
- *
- * [named] asks which rocket the link names, whether or not its frames may be
- * read for that rocket now ([rocketNamed]).  The dashboard's line and the
- * checklist it opens go by that; nothing is read or recorded through it
- * ([rememberLinkFlying] does that).
+ * What the dashboard says of the checklist of the board heard on [session]
+ * ([checklistLine]), re-read as anything it goes by changes.
  */
 @Composable
-private fun rememberFlownRocket(
+private fun rememberChecklistLine(
     session: DeviceSession,
-    profiles: RocketProfileStore,
-    links: PreflightLinks,
-    named: Boolean = false,
-): FlownRocket? {
-    val identity by session.identity.collectAsState()
-    val focus by session.focusRocketId.collectAsState()
-    val remotes by session.remoteRockets.collectAsState()
-    // Collected only to re-read when they change.
-    val boards by profiles.boards.collectAsState()
-    val settings by profiles.profiles.collectAsState()
-    val rockets by profiles.rockets.collectAsState()
-    val registry = links.knownDevices?.devices?.collectAsState()?.value
-    // Re-asked with every relayed frame (`remotes` changes with each).
-    val shared = focusIdShared(session, focus)
-    return remember(
-        links.virtual, identity, focus, remotes, boards, settings, rockets, registry, shared, named,
-    ) {
-        if (named) {
-            rocketNamed(identity, focus, remotes, profiles, links.knownDevices, shared, links.virtual)
-        } else {
-            flownRocket(identity, focus, remotes, profiles, links.knownDevices, shared, links.virtual)
-        }
-    }
-}
-
-/**
- * The one connected link that speaks for [rocketId], with the rocket as that
- * link names it, or null: a board of its own before a base station following
- * one (settings and pyro arming never ride LoRa).  Of several boards the one
- * whose settings are synced, or "Board settings confirmed" could not be read,
- * else the first.  Every screen reads and records through this one, so two
- * links to one rocket cannot write its run against each other.
- */
-@Composable
-private fun rememberLinkFlying(
-    rocketId: UUID,
-    profiles: RocketProfileStore,
-    links: PreflightLinks,
-    syncer: ActiveRocketSyncer?,
-): Pair<DeviceSession, FlownRocket>? {
-    val synced = syncer?.attachedTo?.collectAsState()?.value
-    val speaking = ArrayList<Pair<DeviceSession, FlownRocket>>()
-    for (session in links.sessions) {
-        key(session) {
-            val connected by session.isConnected.collectAsState()
-            val flown = rememberFlownRocket(session, profiles, links)
-            if (connected && flown != null && flown.rocketId == rocketId) speaking += session to flown
-        }
-    }
-    val boards = speaking.filter { !it.first.isBaseStation }
-    return boards.firstOrNull { it.first === synced } ?: boards.firstOrNull() ?: speaking.firstOrNull()
-}
-
-/**
- * What the boards in [rocketId] are yet to be sent ([owedSettings]), with a
- * link to the rocket or without: its settings are edited here with nothing
- * connected, too.
- */
-@Composable
-private fun rememberOwedSettings(
-    rocketId: UUID,
-    profiles: RocketProfileStore,
-    links: PreflightLinks,
-): String? {
-    val boards by profiles.boards.collectAsState()
-    val settings = profiles.profiles.collectAsState().value.firstOrNull { it.id == rocketId }
-    val registry = links.knownDevices?.devices?.collectAsState()?.value
-    return remember(rocketId, boards, registry, settings) {
-        owedSettings(rocketId, boards, registry.orEmpty(), settings)
-    }
-}
-
-/** [checklistCannotTell] for [session] as it stands now, while it is connected. */
-@Composable
-private fun rememberCannotTell(
-    session: DeviceSession,
-    profiles: RocketProfileStore,
+    boardId: Int?,
     links: PreflightLinks,
     preflight: PreflightStore,
-): String? {
+    profiles: RocketProfileStore,
+): PreflightLine? {
     val connected by session.isConnected.collectAsState()
     val identity by session.identity.collectAsState()
     val focus by session.focusRocketId.collectAsState()
     val remotes by session.remoteRockets.collectAsState()
-    val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
     // Collected only to re-read when they change.
+    val master by preflight.master.collectAsState()
     val boards by profiles.boards.collectAsState()
+    val settings by profiles.profiles.collectAsState()
     val rockets by profiles.rockets.collectAsState()
     val registry = links.knownDevices?.devices?.collectAsState()?.value
+    val heard = boardId ?: focus
     // Re-asked with every relayed frame (`remotes` changes with each).
-    val shared = focusIdShared(session, focus)
-    val why = remember(
-        links.virtual, identity, focus, remotes, boards, rockets, registry, shared, master, configs,
+    val shared = boardIdShared(session, heard)
+    val line = remember(
+        links.virtual, identity, heard, remotes, configs, master, boards, settings, rockets, registry, shared,
     ) {
-        checklistCannotTell(
-            identity, focus, remotes, profiles, links.knownDevices, shared, links.virtual,
-        ) { id ->
-            // Headings alone are no checklist.
-            PreflightChecklist.effectiveItems(master, configs[ChecklistId(id)]).any { !it.kind.isHeading }
+        checklistLine(
+            identity, heard, remotes, profiles, links.knownDevices, shared, links.virtual,
+            configs.keys, preflight::hasSteps,
+        )
+    }
+    return line.takeIf { connected || it !is PreflightLine.CannotTell }
+}
+
+/** The link that speaks for a checklist's board, and the board with its rocket as that link names them. */
+private class SpeakingLink(val session: DeviceSession, val boardId: Int?, val flown: FlownRocket)
+
+/**
+ * The one connected link that speaks for the board of [list], in its rocket, or
+ * null: the board's own before a base station that hears it (settings and pyro
+ * arming never ride LoRa), and of several base stations the one that heard it
+ * last.  Every screen reads and records through this one, so two links to one
+ * board cannot write its run against each other.  Null too for a rocket's own
+ * list, which is no board's.
+ */
+@Composable
+private fun rememberLinkTo(
+    list: ChecklistId,
+    profiles: RocketProfileStore,
+    links: PreflightLinks,
+): SpeakingLink? {
+    var own: SpeakingLink? = null
+    var relay: SpeakingLink? = null
+    var relayHeardMs = Long.MIN_VALUE
+    for (session in links.sessions) {
+        key(session) {
+            val connected by session.isConnected.collectAsState()
+            val identity by session.identity.collectAsState()
+            val remotes by session.remoteRockets.collectAsState()
+            // Collected only to re-read when they change.
+            val boards by profiles.boards.collectAsState()
+            val settings by profiles.profiles.collectAsState()
+            val rockets by profiles.rockets.collectAsState()
+            val registry = links.knownDevices?.devices?.collectAsState()?.value
+            // Re-asked with every relayed frame (`remotes` changes with each).
+            val shared = remotes.map { boardIdShared(session, it.rocketId) }
+            val speaks = remember(
+                list, links.virtual, identity, remotes, boards, settings, rockets, registry, shared,
+            ) {
+                fun speaking(boardId: Int?, isShared: Boolean) = flownRocket(
+                    identity, boardId, remotes, profiles, links.knownDevices, isShared, links.virtual,
+                )?.takeIf { it.list == list }?.let { SpeakingLink(session, boardId, it) }
+
+                if (session.isBaseStation) {
+                    remotes.mapIndexedNotNull { i, remote -> speaking(remote.rocketId, shared[i]) }
+                        .maxByOrNull { link -> remotes.first { it.rocketId == link.boardId }.lastSeenMs }
+                } else {
+                    speaking(null, false)
+                }
+            }
+            if (connected && speaks != null) {
+                if (speaks.boardId == null) {
+                    if (own == null) own = speaks
+                } else {
+                    val heardMs = remotes.first { it.rocketId == speaks.boardId }.lastSeenMs
+                    if (heardMs > relayHeardMs) {
+                        relay = speaks
+                        relayHeardMs = heardMs
+                    }
+                }
+            }
         }
     }
-    return why.takeIf { connected }
+    return own ?: relay
 }
 
 /**
- * Why a connected base station that hears the ID of [rocketId]'s board is not
+ * What the board of [list] is yet to be sent ([owedSettings]), with a link to
+ * it or without: its rocket's settings are edited here with nothing connected,
+ * too.
+ */
+@Composable
+private fun rememberOwedSettings(
+    list: ChecklistId,
+    profiles: RocketProfileStore,
+    links: PreflightLinks,
+): String? {
+    val boards by profiles.boards.collectAsState()
+    val settings = profiles.profiles.collectAsState().value.firstOrNull { it.id == list.rocketId }
+    val registry = links.knownDevices?.devices?.collectAsState()?.value
+    return remember(list, boards, registry, settings) {
+        owedSettings(list, boards, registry.orEmpty(), settings)
+    }
+}
+
+/**
+ * Why a connected base station that hears the ID of the board of [list] is not
  * read for its auto steps ([checklistPause]), or null.  For the screen to say
- * when no link speaks for the rocket.
+ * when no link speaks for the board.
  */
 @Composable
 private fun rememberChecklistPause(
-    rocketId: UUID,
+    list: ChecklistId,
     profiles: RocketProfileStore,
     links: PreflightLinks,
 ): String? {
@@ -1015,19 +1215,18 @@ private fun rememberChecklistPause(
         key(session) {
             val connected by session.isConnected.collectAsState()
             val identity by session.identity.collectAsState()
-            val focus by session.focusRocketId.collectAsState()
             val remotes by session.remoteRockets.collectAsState()
             // Collected only to re-read when they change.
             val boards by profiles.boards.collectAsState()
             val registry = links.knownDevices?.devices?.collectAsState()?.value
-            val shared = focusIdShared(session, focus)
-            val why = remember(
-                rocketId, links.virtual, identity, focus, remotes, boards, registry, shared,
-            ) {
-                checklistPause(
-                    rocketId, identity, focus, remotes, profiles, links.knownDevices,
-                    shared, links.virtual,
-                )
+            val shared = remotes.map { boardIdShared(session, it.rocketId) }
+            val why = remember(list, links.virtual, identity, remotes, boards, registry, shared) {
+                remotes.withIndex().firstNotNullOfOrNull { (i, remote) ->
+                    checklistPause(
+                        list, identity, remote.rocketId, remotes, profiles, links.knownDevices,
+                        shared[i], links.virtual,
+                    )
+                }
             }
             if (connected && pause == null) pause = why
         }
@@ -1036,38 +1235,34 @@ private fun rememberChecklistPause(
 }
 
 /**
- * What [rocketId]'s auto steps can see now through the rocket's link.  With no
- * link that is one thing, a setting that one of its boards is yet to be sent;
- * a context with nothing in it records nothing.
+ * What the auto steps of [list] can see now through its board's link.  With no
+ * link that is one thing, a setting that the board is yet to be sent; a context
+ * with nothing in it records nothing.
  */
 @Composable
 private fun preflightReading(
-    rocketId: UUID,
+    list: ChecklistId,
     profiles: RocketProfileStore,
     links: PreflightLinks,
     syncer: ActiveRocketSyncer?,
 ): PreflightAutoContext {
-    val owed = rememberOwedSettings(rocketId, profiles, links)
-    val link = rememberLinkFlying(rocketId, profiles, links, syncer)
+    val owed = rememberOwedSettings(list, profiles, links)
+    val link = rememberLinkTo(list, profiles, links)
         ?: return PreflightAutoContext(owedSettings = owed)
-    val seen = key(link.first) { preflightContext(link.first, syncer, link.second, links.knownDevices) }
+    val seen = key(link.session) { preflightContext(link, syncer, links.knownDevices) }
     return seen.copy(owedSettings = owed)
 }
 
-/** The auto evaluation's view of [flown] through [session], the link that speaks for it. */
+/** The auto evaluation's view of a board through [link], the one that speaks for it. */
 @Composable
 private fun preflightContext(
-    session: DeviceSession,
+    link: SpeakingLink,
     syncer: ActiveRocketSyncer?,
-    flown: FlownRocket,
     knownDevices: KnownDeviceStore?,
 ): PreflightAutoContext {
-    val telemetry by session.telemetry.collectAsState()
+    val session = link.session
+    val flown = link.flown
     val connected by session.isConnected.collectAsState()
-    val hasTelemetry by session.hasReceivedTelemetry.collectAsState()
-    val focus by session.focusRocketId.collectAsState()
-    val status by session.effectiveDataStatus.collectAsState()
-    val age by session.telemetryAgeMs.collectAsState()
     // Of this link's board: the syncer follows one, and what it has done there
     // says nothing about another one of the rocket.  And of this rocket: a board
     // just moved is in it a moment before the syncer gets to it.
@@ -1075,8 +1270,8 @@ private fun preflightContext(
     val rocketConfig by session.rocketConfig.collectAsState()
     val direct = !session.isBaseStation
     // What the rocket's board has (a camera port, fins).  On its own link
-    // the board says; through a base station it is the followed board's
-    // family as it last reported over Bluetooth (My Devices), never the base
+    // the board says; through a base station it is the board's family as it
+    // last reported over Bluetooth (My Devices), never the base
     // station's own, which names no flight computer.  Unknown reads as a board
     // that has everything, as it does on a direct link.
     val features = if (direct) {
@@ -1085,8 +1280,18 @@ private fun preflightContext(
         val registry = knownDevices?.devices?.collectAsState()?.value
         AppFeatures(currentEdition, boardFamily(flown.unitId, registry.orEmpty()))
     }
-    // Only a frame that is this rocket's, and current (preflightFrame).
-    val (frame, heard) = preflightFrame(telemetry, hasTelemetry, !direct, focus, status, age)
+    // Only a frame that is this board's, and current (preflightFrame).
+    val (frame, heard) = if (direct) {
+        val telemetry by session.telemetry.collectAsState()
+        val hasTelemetry by session.hasReceivedTelemetry.collectAsState()
+        val age by session.telemetryAgeMs.collectAsState()
+        preflightFrame(telemetry, hasTelemetry, age)
+    } else {
+        // Asked again as time passes: a board that goes quiet changes nothing.
+        val remotes by session.remoteRockets.collectAsState()
+        val now = rememberNowMs()
+        remember(remotes, now, link.boardId) { preflightFrame(session, link.boardId) }
+    }
     return PreflightAutoContext(
         isConnected = connected,
         hasTelemetry = heard,
@@ -1108,7 +1313,7 @@ private fun preflightContext(
 }
 
 /**
- * Writes what the app sees of the rocket into its run, as it changes: auto
+ * Writes what the app sees of the board into its list's run, as it changes: auto
  * steps seen good, ones that are not any more, liftoff.  Every composable
  * that evaluates a checklist carries it, with a link or without, so the
  * record keeps up whichever of them is on screen.  [seen] is
@@ -1118,12 +1323,12 @@ private fun preflightContext(
 @Composable
 private fun PreflightRunRecorder(
     seen: PreflightObservation,
-    rocketId: UUID,
+    list: ChecklistId,
     preflight: PreflightStore,
     fleetScope: CoroutineScope,
 ) {
-    LaunchedEffect(rocketId, seen) {
-        if (!seen.isEmpty) fleetScope.launch { preflight.record(seen, rocketId) }
+    LaunchedEffect(list, seen) {
+        if (!seen.isEmpty) fleetScope.launch { preflight.record(seen, list) }
     }
 }
 

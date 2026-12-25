@@ -63,7 +63,6 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
-import com.tinkerbug.tinkerrocket.session.PreflightChecklist
 import com.tinkerbug.tinkerrocket.session.PreflightStore
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketPick
@@ -100,7 +99,7 @@ fun RocketsNavigator(
 ) {
     var rocketId by remember { mutableStateOf(initialRocketId) }
     var settingsFor by remember { mutableStateOf<UUID?>(null) }
-    var checklistFor by remember { mutableStateOf<UUID?>(null) }
+    var openChecklist by remember { mutableStateOf<ChecklistId?>(null) }
     var reverseCastFor by remember { mutableStateOf<UUID?>(null) }
     // With a board connected: the list (rename, delete, rocket pages) is
     // opened from the picker's "Edit rockets", and back returns to the picker.
@@ -129,19 +128,19 @@ fun RocketsNavigator(
         )
         return
     }
-    checklistFor?.let { id ->
-        // Live against the connected board while it flies this rocket; the
+    openChecklist?.let { list ->
+        // Live against the list's board while a link speaks for it; the
         // screen itself checks that, and shows the list unlinked otherwise.
         PreflightChecklistScreen(
-            rocketId = id,
-            // The rocket's own link, wherever these pages were opened from:
+            list = list,
+            // The board's own link, wherever these pages were opened from:
             // not the board whose dashboard led here, which may be another's.
             links = rememberPreflightLinks(container.fleet),
             preflight = container.preflightStore,
             profiles = store,
             syncer = container.syncer,
             fleetScope = container.fleetScope,
-            onBack = { checklistFor = null },
+            onBack = { openChecklist = null },
         )
         return
     }
@@ -155,7 +154,7 @@ fun RocketsNavigator(
             links = links,
             fleetScope = container.fleetScope,
             onOpenSettings = { settingsFor = id },
-            onOpenChecklist = { checklistFor = id },
+            onOpenChecklist = { openChecklist = it },
             // Opened straight onto this rocket (My Devices): back goes back there.
             onBack = { if (initialRocketId != null) onBack() else rocketId = null },
         )
@@ -397,7 +396,7 @@ internal fun RocketsListScreen(
         }
         OutlinedButton(onClick = { adding = true }) { Text("Add rocket") }
         if (rockets.isNotEmpty()) {
-            SettingsCaption("Each rocket keeps its settings, recovery numbers and checklist.")
+            SettingsCaption("Each rocket keeps its settings, recovery numbers and checklists.")
         }
     }
 
@@ -491,7 +490,7 @@ private fun DeleteRocketDialog(rocket: Rocket, onDismiss: () -> Unit, onConfirm:
         title = { Text("Delete “${rocket.name}”?") },
         text = {
             Text(
-                "Deletes its settings and its checklist. Its boards become unassigned; nothing on them " +
+                "Deletes its settings and its checklists. Its boards become unassigned; nothing on them " +
                     "changes. This can't be undone.",
             )
         },
@@ -504,7 +503,7 @@ private fun DeleteRocketDialog(rocket: Rocket, onDismiss: () -> Unit, onConfirm:
 
 // ── One rocket ──────────────────────────────────────────────────────────
 
-/** Its name, notes, settings, recovery numbers and checklist, and the boards that fly in it, which it does not assign. */
+/** Its name, notes, settings, recovery numbers and checklists, and the boards that fly in it, which it does not assign. */
 @Composable
 internal fun RocketDetailScreen(
     rocketId: UUID,
@@ -516,7 +515,7 @@ internal fun RocketDetailScreen(
     links: Map<String, DeviceSession>,
     fleetScope: CoroutineScope,
     onOpenSettings: () -> Unit,
-    onOpenChecklist: () -> Unit,
+    onOpenChecklist: (ChecklistId) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -524,8 +523,6 @@ internal fun RocketDetailScreen(
     val profiles by store.profiles.collectAsState()
     val boards by store.boards.collectAsState()
     val known by knownDevices.devices.collectAsState()
-    val master by preflight.master.collectAsState()
-    val configs by preflight.configs.collectAsState()
 
     val rocket = rockets.firstOrNull { it.id == rocketId }
     var renaming by remember { mutableStateOf(false) }
@@ -566,13 +563,7 @@ internal fun RocketDetailScreen(
         RocketRecoverySection(rocket) { mutate -> fleetScope.launch { store.updateRocket(rocket.id, mutate) } }
 
         SettingsSectionCard("Pre-flight checklist") {
-            // Headings are not steps.
-            val steps = PreflightChecklist.effectiveItems(master, configs[ChecklistId(rocket.id)])
-                .count { !it.kind.isHeading }
-            SettingsCaption(
-                if (steps == 0) "No steps yet." else if (steps == 1) "1 step." else "$steps steps.",
-            )
-            OutlinedButton(onClick = onOpenChecklist) { Text("Open checklist…") }
+            ChecklistRows(rocket.id, title = null, store, preflight, knownDevices, onOpenChecklist)
         }
 
         SettingsSectionCard("Boards") {
@@ -1005,19 +996,20 @@ private fun notSent(groups: Set<ConfigGroup>, settings: RocketProfile?): List<Se
     settings?.let { SettingsLimits.notSent(groups, it) }.orEmpty()
 
 /**
- * What the boards in [rocketId], a rocket with [settings], are yet to be sent,
- * in words, or null: what its page lists under them.  For its checklist
+ * What the board of [list] is yet to be sent of its rocket's [settings], in
+ * words, or null: what the rocket's page says under it.  Only while it is in
+ * that rocket.  For its checklist
  * ([com.tinkerbug.tinkerrocket.session.PreflightAutoContext.owedSettings]).
  */
 internal fun owedSettings(
-    rocketId: UUID,
+    list: ChecklistId,
     boards: Map<String, BoardRecord>,
     known: List<KnownDevice>,
     settings: RocketProfile?,
 ): String? {
-    val here = boardsIn(rocketId, boards)
-    here.entries.singleOrNull()?.let { (unit, board) -> return waitingToSend(waitingGroups(unit, board, known), settings) }
-    return boardsWaiting(here, known, settings).joinToString(" ").ifEmpty { null }
+    val unitId = list.unitId ?: return null
+    val board = boards[unitId]?.takeIf { it.rocketId == list.rocketId } ?: return null
+    return waitingToSend(waitingGroups(unitId, board, known), settings)
 }
 
 private fun boardsLine(rocketId: UUID, boards: Map<String, BoardRecord>, known: List<KnownDevice>): String =

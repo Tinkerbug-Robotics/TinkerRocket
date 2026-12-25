@@ -8,10 +8,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
-import java.util.UUID
 
 /*
  * What the dashboard opens over itself, and which of it a lost link closes.
@@ -21,38 +21,37 @@ import java.util.UUID
  * it goes when that device does, and it closes when the dashboard moves to
  * another board.
  *
- * The pre-flight CHECKLIST is its rocket's (iOS `DashboardSheet.preflight`
- * carries the rocket's id, not a device).  It reads whichever link speaks for
- * the rocket and is ticked by hand with none, so it is held by rocket, above
- * the device: it stays up when its link drops, on the rocket it was opened
- * for, until the person goes back.
+ * The pre-flight CHECKLIST is its board's in the rocket it flies in (iOS
+ * `DashboardSheet.preflight` carries those two, not a device).  It reads
+ * whichever link speaks for the board and is ticked by hand with none, so it
+ * is held above the device: it stays up when its link drops, on the list it
+ * was opened for, until the person goes back.
  */
 
 /**
- * The rocket whose checklist the dashboard's "Preflight n/m" line opened.
+ * The checklist that the dashboard's "Preflight n/m" line opened.
  * MainActivity holds one above everything that depends on a device.
  */
 @Stable
 class DashboardChecklist {
-    var rocketId: UUID? by mutableStateOf(null)
+    var list: ChecklistId? by mutableStateOf(null)
         private set
 
     /**
-     * Opens [rocketId]'s checklist from the section of [deviceId], which
-     * [fleet] makes the active device, as opening its settings or a tool does
-     * (iOS `makeActive`, then the sheet).  Only one of the boards connected
-     * directly is synced, and of a rocket's boards the list reads that one:
-     * "Board settings confirmed" is then about the board whose line was
+     * Opens [list] from its line, on [deviceId], which [fleet] makes the
+     * active device, as opening its settings or a tool does (iOS `makeActive`,
+     * then the sheet).  Only one of the boards connected directly is synced:
+     * "Board settings confirmed" can then be read of the board whose line was
      * tapped.  Only on opening: the list does not go with the active device
      * from then on, nor that device with the list.
      */
-    fun open(rocketId: UUID, deviceId: String, fleet: FleetManager<*>) {
+    fun open(list: ChecklistId, deviceId: String, fleet: FleetManager<*>) {
         fleet.setActiveDevice(deviceId)
-        this.rocketId = rocketId
+        this.list = list
     }
 
     fun close() {
-        rocketId = null
+        list = null
     }
 
     /**
@@ -62,7 +61,7 @@ class DashboardChecklist {
      * firmware update waiting for its board).
      */
     fun holdsTheScreen(activeDevice: FleetDevice<*>?): Boolean =
-        rocketId != null || activeDevice != null
+        list != null || activeDevice != null
 }
 
 /** The tool open on the active device's link. */
@@ -101,8 +100,8 @@ class DashboardTools {
 
 /**
  * The dashboard's screens while [DashboardChecklist.holdsTheScreen]:
- * [checklistScreen] for the rocket whose checklist is open, whatever became
- * of the link it was opened on, else [connected] for the active device.
+ * [checklistScreen] for the checklist that is open, whatever became of the
+ * link it was opened on, else [connected] for the active device.
  *
  * [connected] gets tool state that is remembered only while a device is
  * active, so every tool closes when the last link drops, as it always has.
@@ -113,12 +112,12 @@ class DashboardTools {
 fun DashboardToolHost(
     checklist: DashboardChecklist,
     activeDevice: FleetDevice<DeviceSession>?,
-    checklistScreen: @Composable (rocketId: UUID, onBack: () -> Unit) -> Unit,
+    checklistScreen: @Composable (list: ChecklistId, onBack: () -> Unit) -> Unit,
     connected: @Composable (device: FleetDevice<DeviceSession>, tools: DashboardTools) -> Unit,
 ) {
-    val rocketId = checklist.rocketId
+    val list = checklist.list
     when {
-        rocketId != null -> key(rocketId) { checklistScreen(rocketId, checklist::close) }
+        list != null -> key(list) { checklistScreen(list, checklist::close) }
         activeDevice != null -> {
             val tools = remember { DashboardTools() }
             LaunchedEffect(activeDevice.deviceId) { tools.activeDeviceIs(activeDevice.deviceId) }
