@@ -1091,6 +1091,13 @@ class PreflightTest {
                     PreflightChecklist.observe(listOf(cont), null, look(volts)), "$volts",
                 )
             }
+            // Cut short to fit the link, with the voltage left out: not heard.
+            // One that came is the board's word on any frame.
+            fun cut(volts: Float?) =
+                PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, cutShort(look(volts), flags = true))
+            assertEquals(PreflightAutoStatus.Waiting("Waiting for telemetry"), cut(null))
+            assertEquals(PreflightAutoStatus.Waiting(needs), cut(5.2f))
+            assertEquals(PreflightAutoStatus.Satisfied, cut(7.9f))
             assertEquals(
                 PreflightAutoStatus.Pending("Ch 1 open"),
                 PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, look(5.2f, open = true)),

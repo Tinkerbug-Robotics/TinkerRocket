@@ -834,6 +834,19 @@ final class PreflightChecklistTests: XCTestCase {
                 XCTAssertEqual(PreflightChecklist.observe(items: [cont], config: nil, ctx: look(volts)),
                                PreflightObservation(verified: [cont.id]), "\(volts)")
             }
+            // Cut short to fit the link, with the voltage left out: not heard.
+            // One that came is the board's word on any frame.
+            func cut(_ volts: Float?) -> PreflightAutoContext {
+                var ctx = look(volts)
+                ctx.telemetry.fields_trimmed = true
+                ctx.telemetry.tier1_trimmed = true
+                ctx.telemetry.state_received = true
+                return ctx
+            }
+            XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: cut(nil)),
+                           .waiting("Waiting for telemetry"))
+            XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: cut(5.2)), .waiting(needs))
+            XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: cut(7.9)), .satisfied)
             XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: look(5.2, open: true)),
                            .pending("Ch 1 open"))
             XCTAssertEqual(PreflightChecklist.observe(items: [cont], config: held, ctx: look(5.2, open: true)),

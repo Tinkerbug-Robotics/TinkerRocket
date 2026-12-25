@@ -762,7 +762,11 @@ enum PreflightChecklist {
             // On USB power alone the hardware shows continuity on every
             // channel, wired or not, so "present" is worth nothing without
             // the pack.  An open one is real on either, and was said above.
-            return onFlightBattery(ctx.telemetry) ? .satisfied : .waiting(needsFlightBattery)
+            if onFlightBattery(ctx.telemetry) { return .satisfied }
+            // On a frame cut short the voltage may be a key that did not fit:
+            // not heard is not "no battery".
+            if ctx.telemetry.tier1_trimmed, ctx.telemetry.voltage == nil { return unheard }
+            return .waiting(needsFlightBattery)
         }
     }
 

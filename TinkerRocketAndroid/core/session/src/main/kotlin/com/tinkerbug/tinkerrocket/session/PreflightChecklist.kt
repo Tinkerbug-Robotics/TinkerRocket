@@ -605,6 +605,9 @@ public object PreflightChecklist {
                     // nothing without the pack.  An open one is real on
                     // either, and was said above.
                     onFlightBattery(t) -> PreflightAutoStatus.Satisfied
+                    // On a frame cut short the voltage may be a key that did
+                    // not fit: not heard is not "no battery".
+                    t.tier1Trimmed && t.voltage == null -> unheard
                     else -> PreflightAutoStatus.Waiting(NEEDS_FLIGHT_BATTERY)
                 }
             }
