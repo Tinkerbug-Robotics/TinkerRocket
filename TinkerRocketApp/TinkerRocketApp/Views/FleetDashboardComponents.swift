@@ -229,7 +229,8 @@ struct BaseStationStripView: View {
                 if let focus = bs.focusRocketID {
                     let remote = bs.remoteRockets.first { $0.rocketID == focus }
                     Label(knownDevices.heardName(networkID: bs.networkID, boardID: focus, name: remote?.unitName,
-                                                 relayedID: remote?.relayedUnitID),
+                                                 relayedID: remote?.relayedUnitID,
+                                                 shared: remote?.telemetry.duplicateIDSuspected ?? false),
                           systemImage: "scope")
                         .font(.caption2)
                         .foregroundColor(.secondary)

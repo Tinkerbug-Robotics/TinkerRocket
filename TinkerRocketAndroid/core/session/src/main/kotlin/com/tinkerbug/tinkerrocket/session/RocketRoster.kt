@@ -71,6 +71,7 @@ public object RocketRoster {
                 name = KnownDeviceStore.heardName(
                     known, key.networkId, key.rocketId, givenName(dev, paths),
                     paths.maxByOrNull { it.remote.lastSeenMs }?.remote?.relayedUnitId,
+                    shared = paths.any { it.remote.telemetry.duplicateIdSuspected },
                 ),
                 direct = dev,
                 relays = paths,

@@ -49,6 +49,24 @@ final class RocketRosterTests: XCTestCase {
         XCTAssertTrue(roster.allSatisfy { $0.isRelayOnly })
     }
 
+    /// Two boards on one Board ID, and full frames without a name: the hardware
+    /// ID alternates with their beacons, the title does not.
+    func testOnASharedBoardID_theTitleDoesNotFollowTheRelayedHardwareID() {
+        for (unit, name) in [("aaaa1111", "Atlas"), ("bbbb2222", "Zeus")] {
+            known.deviceDidReportIdentity(unitID: unit, name: name, deviceType: .rocket,
+                                          networkID: 5, rocketID: 1, pusher: nil)
+        }
+        let bs = makeBaseStation()
+        func title(_ keys: String) -> String? {
+            bs.parseTelemetryData(Data(#"{"rid":1,"st":"READY"\#(keys)}"#.utf8))
+            return RocketRoster.build(devices: [bs], knownDevices: known).first?.name
+        }
+        XCTAssertEqual(title(#","rui":"bbbb2222""#), "Zeus")
+        for id in ["aaaa1111", "", "bbbb2222", "ffff9999"] {
+            XCTAssertEqual(title(#","dup":1,"rui":"\#(id)""#), "Board ID 1", id)
+        }
+    }
+
     /// Until its board has sent a name, a rocket is called what My Devices
     /// calls the board, and one that is not there by its Board ID.
     func testBeforeANameIsHeard_ItIsTheBoardsRecordThatNamesIt() {

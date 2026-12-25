@@ -284,8 +284,11 @@ final class KnownDeviceStore: ObservableObject {
     /// What every screen calls the board heard as `boardID` on `networkID`:
     /// the relayed `name` as it comes, and until there is one the name its
     /// record has in My Devices, the record its rocket is looked up by.
-    func heardName(networkID: UInt8, boardID: UInt8, name: String?, relayedID: String? = nil) -> String {
-        let record = rocket(networkID: networkID, rocketID: boardID, relayedID: relayedID)
+    /// `shared`: the frame says two boards are on the ID (the other sign of it,
+    /// a name that alternates, is a name).
+    func heardName(networkID: UInt8, boardID: UInt8, name: String?, relayedID: String? = nil,
+                   shared: Bool = false) -> String {
+        let record = rocket(networkID: networkID, rocketID: boardID, relayedID: relayedID, shared: shared)
         return BoardText.heardName(name: name ?? "", record: record?.listName, boardID: boardID)
     }
 

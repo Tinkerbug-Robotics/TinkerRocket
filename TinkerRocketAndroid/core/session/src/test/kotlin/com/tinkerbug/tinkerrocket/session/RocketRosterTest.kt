@@ -132,6 +132,25 @@ class RocketRosterTest {
         assertEquals(2, roster[0].relays.size, "Both BSes carry the same rocket — one subject, two paths")
     }
 
+    /**
+     * Two boards on one board ID, and full frames without a name: the hardware
+     * ID alternates with their beacons, the title does not.
+     */
+    @Test
+    fun onASharedBoardId_theTitleDoesNotFollowTheRelayedHardwareId() = runTest {
+        val known = listOf("aaaa1111" to "Atlas", "bbbb2222" to "Zeus").map { (unit, name) ->
+            KnownDevice(unit, name = name, deviceType = BleDeviceType.ROCKET, networkID = 5, rocketID = 1)
+        }
+        val bs = baseStation(nid = 5)
+        fun title(relayedId: String, shared: Int?): String {
+            bs.fw.emitTelemetry(sourceRocketId = 1, sourceUnitId = relayedId, duplicateId = shared)
+            runCurrent()
+            return RocketRoster.build(listOf(bs.device), known).single().name
+        }
+        assertEquals("Zeus", title("bbbb2222", shared = null))
+        for (id in listOf("aaaa1111", "", "bbbb2222", "ffff9999")) assertEquals("Board ID 1", title(id, shared = 1), id)
+    }
+
     /** What a link calls it comes first; a saved landing knows no other name. */
     @Test
     fun aBoardWithoutAName_goesByItsRecord_orByItsBoardId() = runTest {

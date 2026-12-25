@@ -489,10 +489,16 @@ class KnownDeviceStoreTest {
         assertEquals("Board ID 3", name(3, null))
         for (sent in listOf("Twin", "Dart", "Third")) assertEquals(sent, name(3, sent))
         // Its hardware ID says which, or that it is none of them.
-        fun relayed(id: String) = KnownDeviceStore.heardName(deviceList(store), 42, 3, null, relayedId = id)
+        fun relayed(id: String, boardID: Int = 3, shared: Boolean = false) =
+            KnownDeviceStore.heardName(deviceList(store), 42, boardID, null, relayedId = id, shared = shared)
         assertEquals("Twin", relayed("c7d80003"))
         assertEquals("Board ID 3", relayed("ffff9999"))
         assertEquals("Board ID 3", relayed(""))
+        // Two in range on the ID take turns in it: the title does not follow.
+        for (id in listOf("c7d80003", "", "ffff9999", "a1b2c3d4")) {
+            assertEquals("Board ID 3", relayed(id, shared = true), id)
+            assertEquals("Board 0002", relayed(id, boardID = 4, shared = true), id)
+        }
     }
 
     @Test

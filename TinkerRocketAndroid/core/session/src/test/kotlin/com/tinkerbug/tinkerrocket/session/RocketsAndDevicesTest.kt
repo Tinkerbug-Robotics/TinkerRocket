@@ -961,7 +961,7 @@ class RocketStoreTest {
 
     @Test
     fun profileFor_aRelayedBoard_readsItsOwnSettings_neverTheActiveOnes() {
-        // #1676 (iOS profile(networkID:rocketID:name:knownDevices:)).
+        // #1676 (iOS profile(ofBoardFollowedBy:knownDevices:holding:)).
         val store = store()
         val known = registry(Triple("boardB", "Booster", 1), Triple("boardD", "Dart", 3))
         val booster = store.addRocket("Booster")

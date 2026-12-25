@@ -495,6 +495,7 @@ private fun BaseStationStrip(
                     Text(
                         KnownDeviceStore.heardName(
                             records, identity.networkId, focus, remote?.unitName, remote?.relayedUnitId,
+                            shared = remote?.telemetry?.duplicateIdSuspected == true,
                         ),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -1190,8 +1190,8 @@ The value is the last frame's, never held over (iOS `RemoteRocket.relayedUnitID`
 While the Board ID looks shared by two boards in range neither the hardware ID nor the name is asked, since both
 alternate: the board is the one of this phone's on that Board ID, and none with two or more.
 
-**One lookup answers which board of My Devices a relayed one is**, for the checklist, the "Current Rocket" lines, the
-pyro tiles, the relayed fin test's limits (iOS), and the calibration and firmware lines, so no two of them can mean
+**One lookup answers which board of My Devices a relayed one is**, for the checklist, the title of a board that has
+sent no name yet, the "Current Rocket" lines, the pyro tiles, the relayed fin test's limits (iOS), and the calibration and firmware lines, so no two of them can mean
 different boards: iOS `KnownDeviceStore.heardBoard(boardID:by:now:)`, with `heardBoard(_:now:)` for one of the
 dashboard's rockets and `followedBoard(of:now:)` for the followed board; Android `KnownDeviceStore.heardBoard(devices,
 networkID, boardID, remote, shared)`, with `FirmwareStamp.record` and `rememberFollowedBoard`. The rule itself is
@@ -1212,7 +1212,9 @@ Old and new together, in any order of flashing:
 | new | new | new | by hardware ID |
 
 The 17 bytes come out of Tier 3 at MTU 512 (the flag stays `"tr":2`). At MTU 185 a relayed frame with a fix
-already cut Tier 1, and now cuts it one or two fields earlier (`"vu"` on the pad, `"ve"` in flight).
+already cut Tier 1, and now cuts it one or two fields earlier (`"vu"` on the pad, `"ve"` in flight). A pad frame
+without a fix just fitted there (about 175 of 182 bytes) and no longer does: it loses the battery voltage (`"vol"`) and
+says `"tr":1`, which the apps report as a cut frame. MTU 185 is what an older iPhone gets.
 
 **One link per rocket.** Of the connected links that speak for a rocket, the checklist reads and records through
 one (iOS `BLEFleet.link(flying:in:)`, Android `rememberLinkFlying`): a board of the rocket before a base

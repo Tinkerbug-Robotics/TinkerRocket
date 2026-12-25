@@ -285,10 +285,18 @@ final class MultiRocketRegistryTests: XCTestCase {
         XCTAssertEqual(name(3, "Dart"), "Dart")
         XCTAssertEqual(name(3, "Third"), "Third")
         // Its hardware ID says which, or that it is none of them.
-        func relayed(_ id: String) -> String { store.heardName(networkID: 7, boardID: 3, name: nil, relayedID: id) }
+        func relayed(_ id: String, shared: Bool = false) -> String {
+            store.heardName(networkID: 7, boardID: 3, name: nil, relayedID: id, shared: shared)
+        }
         XCTAssertEqual(relayed("cccc0003"), "Twin")
         XCTAssertEqual(relayed("ffff9999"), "Board ID 3")
         XCTAssertEqual(relayed(""), "Board ID 3")
+        // Two in range on the ID take turns in it: the title does not follow.
+        for id in ["cccc0003", "", "ffff9999", "aaaa0001"] {
+            XCTAssertEqual(relayed(id, shared: true), "Board ID 3", id)
+            XCTAssertEqual(store.heardName(networkID: 7, boardID: 4, name: nil, relayedID: id, shared: true),
+                           "Board 0002", id)
+        }
     }
 
     // MARK: - Settings per relayed rocket

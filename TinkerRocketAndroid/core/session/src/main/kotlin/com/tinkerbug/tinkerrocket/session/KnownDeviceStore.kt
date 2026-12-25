@@ -805,7 +805,8 @@ public class KnownDeviceStore(
          * What every screen calls the board that is heard as [boardID] on
          * [networkID]: the relayed [name] as it comes, and until there is one
          * the name its record has in My Devices, the record its rocket is
-         * looked up by ([rocketIn]).
+         * looked up by ([rocketIn]).  [shared]: the frame says two boards are
+         * on the ID (the other sign of it, a name that alternates, is a name).
          */
         public fun heardName(
             devices: List<KnownDevice>,
@@ -813,8 +814,9 @@ public class KnownDeviceStore(
             boardID: Int,
             name: String?,
             relayedId: String? = null,
+            shared: Boolean = false,
         ): String = BoardText.heardName(
-            name.orEmpty(), rocketIn(devices, networkID, boardID, name, relayedId)?.listName, boardID,
+            name.orEmpty(), rocketIn(devices, networkID, boardID, name, relayedId, shared)?.listName, boardID,
         )
     }
 
