@@ -59,6 +59,10 @@ on:
       # PX1105R's driver, none of it in a host build.
       - 'tools/check_internal_ram.py'
       - '.github/workflows/firmware-build.yml'
+      # test_firmware_release_matrix checks the two release matrices against
+      # the build's.
+      - '.github/workflows/firmware-release.yml'
+      - '.github/workflows/firmware-release-legacy.yml'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
       # test_pyro_config_gate_wiring reads both apps' sources: only the settings
@@ -113,6 +117,8 @@ on:
       - 'tinkerrocket-idf/projects/out_computer/**'
       - 'tools/check_internal_ram.py'
       - '.github/workflows/firmware-build.yml'
+      - '.github/workflows/firmware-release.yml'
+      - '.github/workflows/firmware-release-legacy.yml'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
       - 'TinkerRocketApp/TinkerRocketApp/**'

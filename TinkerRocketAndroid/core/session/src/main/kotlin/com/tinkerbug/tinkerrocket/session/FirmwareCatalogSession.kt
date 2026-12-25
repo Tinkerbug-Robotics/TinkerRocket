@@ -5,6 +5,7 @@ import com.tinkerbug.tinkerrocket.protocol.EspImage
 import com.tinkerbug.tinkerrocket.protocol.FirmwareCatalog
 import com.tinkerbug.tinkerrocket.protocol.FirmwareFetch
 import com.tinkerbug.tinkerrocket.protocol.FirmwareImage
+import com.tinkerbug.tinkerrocket.protocol.FirmwareManifest
 import com.tinkerbug.tinkerrocket.protocol.FirmwareRelease
 import com.tinkerbug.tinkerrocket.protocol.FirmwareRepository
 import kotlinx.coroutines.CoroutineScope
@@ -55,7 +56,9 @@ public class FirmwareCatalogSession(
          * A release was found and [images] are the ones for this unit, best
          * first. [best] is null when the unit's board is known and nothing in
          * the release matches it — the list is still offered, because refusing
-         * to guess is not the same as refusing to show.
+         * to guess is not the same as refusing to show. Not for a base
+         * station: nothing for its board is [Failed], with the reason
+         * ([FirmwareCatalog.nothingFor]).
          */
         public data class Ready(
             val release: FirmwareRelease,
@@ -118,6 +121,7 @@ public class FirmwareCatalogSession(
 
     private var job: Job? = null
     private var release: FirmwareRelease? = null
+    private var manifest: FirmwareManifest? = null
 
     /**
      * Look for a release carrying an image for this unit.
@@ -157,8 +161,9 @@ public class FirmwareCatalogSession(
                 )
                 return@launch
             }
-            val (rel, manifest) = pair
+            val (rel, found) = pair
             release = rel
+            manifest = found
             // The board the unit is provisioned with, or failing that the one
             // its running firmware claims to be. EspImage.check has always
             // used exactly this fallback; the catalog was never given it, so
@@ -168,14 +173,14 @@ public class FirmwareCatalogSession(
             val effectiveBoard = provisionedBoard?.trim()?.ifEmpty { null }
                 ?: EspImage.boardSuffix(runningVersion)
 
-            val images = FirmwareCatalog.forUnit(manifest, expectedProject, effectiveBoard, edition)
+            val images = FirmwareCatalog.forUnit(found, expectedProject, effectiveBoard, edition)
             if (images.isEmpty()) {
                 _state.value = State.Failed(
-                    "Release ${rel.tag} carries no $expectedProject image.",
+                    FirmwareCatalog.nothingFor(found, rel.tag, expectedProject, effectiveBoard),
                 )
                 return@launch
             }
-            val best = FirmwareCatalog.best(manifest, expectedProject, effectiveBoard, edition)
+            val best = FirmwareCatalog.best(found, expectedProject, effectiveBoard, edition)
             _state.value = State.Ready(
                 release = rel,
                 images = images,
@@ -242,6 +247,7 @@ public class FirmwareCatalogSession(
             return
         }
         job?.cancel()
+        val keep = (manifest?.images ?: images).map { it.sha256 }.toSet()
         job = scope.launch {
             var done = 0
             val failed = mutableListOf<String>()
@@ -254,10 +260,12 @@ public class FirmwareCatalogSession(
                     is FirmwareFetch.Corrupt -> failed += img.file
                 }
             }
-            // Superseded images age out here rather than filling the phone one
-            // release at a time. Nothing dropped is precious; it can be
-            // fetched again with a signal.
-            store.prune(images.map { it.sha256 }.toSet())
+            // Superseded releases age out here rather than filling the phone
+            // one release at a time; nothing dropped is precious, it can be
+            // fetched again with a signal. Every image of THIS release stays,
+            // whichever unit it is for: `images` is only this one's, and a
+            // second base station's was fetched for the same field.
+            store.prune(keep)
             _state.value = State.Prefetched(rel, done, failed, store.bytesHeld())
         }
     }
@@ -266,6 +274,7 @@ public class FirmwareCatalogSession(
         job?.cancel()
         job = null
         release = null
+        manifest = null
         _state.value = State.Idle
     }
 }

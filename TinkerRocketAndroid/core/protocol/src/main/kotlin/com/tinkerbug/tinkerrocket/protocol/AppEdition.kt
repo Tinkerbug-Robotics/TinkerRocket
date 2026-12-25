@@ -167,8 +167,9 @@ public data class AppFeatures(val edition: AppEdition, val board: BoardFamily?) 
         /**
          * Whether to offer a release image in the firmware catalog. The store
          * edition offers rocket images for the Beetle only (plus images built
-         * for every board, which carry no board suffix); base-station images
-         * are all offered, in both editions.
+         * for every board, which carry no board suffix). Neither edition
+         * leaves out a base station's; [FirmwareCatalog.forUnit] picks those
+         * by board.
          */
         public fun offersFirmware(image: FirmwareImage, edition: AppEdition): Boolean {
             if (edition != AppEdition.STORE || image.project == EspImage.PROJECT_BS) return true

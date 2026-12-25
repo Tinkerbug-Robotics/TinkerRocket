@@ -51,7 +51,7 @@ A feature follows what the board has, not just the edition. The board files say 
 | Camera settings, the Start Camera control, the Camera status badge, camera in the rocket summary, pre-flight "camera recording" check | Hidden | Shown, except for a Beetle |
 | The GNSS board (gnss-sdr-dev): its IMU mounting and accelerometer calibration on the six-face accelerometer screen | Hidden (the Beetle has its own receiver, the PX100) | Shown while the board reports, except for a Beetle |
 | Firmware catalog: flight and out computer images | Beetle images, plus images built for every board | All |
-| Firmware catalog: base station images | All | All |
+| Firmware catalog: base station images | The one for the base station's own board | The one for the base station's own board |
 | A connected rocket that is not a Beetle | Connects; a notice says the board is not supported, and its board-specific screens stay hidden | Fully supported |
 | Everything else: telemetry, maps, Drift Cast, flight logs, pyro, recovery, calibration, radio, simulation, Virtual Rocket | Same | Same |
 

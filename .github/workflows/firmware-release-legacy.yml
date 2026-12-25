@@ -8,10 +8,12 @@ name: Firmware Release (legacy boards)
 # The product release, firmware-release.yml, carries only Tinker-Mantis,
 # Tinker-Beetle, Tinker-Base and the LoRa daughterboard. Everything here runs
 # on hardware that is still in hand but no longer offered: the V7 and V8 rocket
-# computers and the V1/V2 base station. (The single-MCU mini firmware, for a
+# computers, the V2 base station, and since 2026-12-24 the V3 base station, the
+# full one the Tinker-Base replaced. (The single-MCU mini firmware, for a
 # shape that was never fabbed, was retired with the Tinker-Beetle V1 on
 # 2026-11-25 and is no longer built.) The matrix must equal the legacy group of
-# firmware-build.yml, which keeps all of it compiling on every push.
+# firmware-build.yml, which keeps all of it compiling on every push, less the V5
+# rocket computer and the V8's auto and mosaic-only images: build those by hand.
 #
 # Neither app ever offers these images: both look for releases whose tag
 # starts fw-v, and fw-legacy-v does not. To update a legacy board, download
@@ -64,12 +66,17 @@ jobs:
             asset: legacy-out_computer-V8
             project: out_computer
             flags: -B build_v8 -DTR_BOARD_V8=1
-          # The V2 base station. V1 was never in a release (build it by hand with
-          # -DTR_BS_BOARD=1); V3 is the product release's Tinker-Base slot.
+          # The V2 and V3 base stations. V1 was never in a release (build it by
+          # hand with -DTR_BS_BOARD=1). V3, the full base station (PCB V5/V6),
+          # filled the product release's Tinker-Base slot until 2026-12-24.
           - line: legacy
             asset: legacy-base_station-V2
             project: base_station
             flags: -B build_v2
+          - line: legacy
+            asset: legacy-base_station-V3
+            project: base_station
+            flags: -B build_v3 -DTR_BS_BOARD=3
 
     steps:
       - uses: actions/checkout@v5
@@ -165,8 +172,8 @@ jobs:
           # release is worse than none: the app would offer a catalog with
           # holes and no way to know they are holes.
           COUNT=$(python3 -c "import json,sys; print(len(json.load(open('artifacts/manifest.json'))['images']))")
-          if [ "$COUNT" -ne 5 ]; then
-            echo "manifest has $COUNT images, expected 5 — refusing to publish" >&2
+          if [ "$COUNT" -ne 6 ]; then
+            echo "manifest has $COUNT images, expected 6 — refusing to publish" >&2
             exit 1
           fi
 
@@ -202,5 +209,6 @@ jobs:
               '|---|---|' \
               '| Rocket computer V7 | `legacy-flight_computer-V7.bin`, `legacy-out_computer-V7.bin` |' \
               '| Rocket computer V8 | `legacy-flight_computer-V8.bin`, `legacy-out_computer-V8.bin` |' \
-              '| Base station V2 | `legacy-base_station-V2.bin` |')" \
+              '| Base station V2 | `legacy-base_station-V2.bin` |' \
+              '| Base station V3 (PCB V5/V6) | `legacy-base_station-V3.bin` (not for a Tinker-Base V1 or V2) |')" \
             --generate-notes --latest=false $PRERELEASE

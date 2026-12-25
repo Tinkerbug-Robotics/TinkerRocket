@@ -39,7 +39,9 @@ final class FirmwareCatalogSession: ObservableObject {
         /// A release was found and `images` are the ones for this unit, best
         /// first. `best` is nil when the unit's board is known and nothing in
         /// the release matches it — the list is still offered, because
-        /// refusing to guess is not the same as refusing to show.
+        /// refusing to guess is not the same as refusing to show. Not for a
+        /// base station: nothing for its board is `.failed`, with the reason
+        /// (FirmwareCatalog.nothingFor).
         /// `boardKnown` is whether the unit's board revision could be
         /// established at all — provisioned, or read out of its running
         /// version. When it could not, a nil `best` means "nobody knows what
@@ -75,6 +77,7 @@ final class FirmwareCatalogSession: ObservableObject {
     private let cache: FirmwareCache?
     private var task: Task<Void, Never>?
     private var release: FirmwareRelease?
+    private var manifest: FirmwareManifest?
 
     init(repository: FirmwareRepository = FirmwareRepository(
             fetch: FirmwareRepository.urlSessionFetch),
@@ -106,7 +109,7 @@ final class FirmwareCatalogSession: ObservableObject {
             } else {
                 pair = cache?.catalog()
             }
-            guard let (rel, manifest) = pair else {
+            guard let (rel, found) = pair else {
                 // Deliberately not "no firmware available": the overwhelmingly
                 // likely cause at a launch site is no signal, and telling an
                 // operator their firmware is missing when their phone simply
@@ -117,6 +120,7 @@ final class FirmwareCatalogSession: ObservableObject {
                 return
             }
             release = rel
+            manifest = found
             // The board the unit is provisioned with, or failing that the one
             // its running firmware claims to be. EspImage.check has always
             // used exactly this fallback; the catalog was never given it, so
@@ -127,13 +131,14 @@ final class FirmwareCatalogSession: ObservableObject {
             let effectiveBoard = (trimmed?.isEmpty == false ? trimmed : nil)
                 ?? EspImage.boardSuffix(of: runningVersion ?? "")
 
-            let images = FirmwareCatalog.forUnit(manifest, expectedProject: expectedProject,
+            let images = FirmwareCatalog.forUnit(found, expectedProject: expectedProject,
                                                  provisionedBoard: effectiveBoard)
             guard !images.isEmpty else {
-                state = .failed(reason: "Release \(rel.tag) carries no \(expectedProject) image.")
+                state = .failed(reason: FirmwareCatalog.nothingFor(
+                    found, tag: rel.tag, expectedProject: expectedProject, board: effectiveBoard))
                 return
             }
-            let best = FirmwareCatalog.best(manifest, expectedProject: expectedProject,
+            let best = FirmwareCatalog.best(found, expectedProject: expectedProject,
                                             provisionedBoard: effectiveBoard)
             state = .ready(release: rel, images: images, best: best,
                            alreadyRunning: best != nil && runningVersion != nil
@@ -194,6 +199,7 @@ final class FirmwareCatalogSession: ObservableObject {
             return
         }
         task?.cancel()
+        let keep = Set((manifest?.images ?? images).map(\.sha256))
         task = Task { [repository] in
             var done = 0
             var failed: [String] = []
@@ -207,10 +213,12 @@ final class FirmwareCatalogSession: ObservableObject {
                 case .corrupt: failed.append(img.file)
                 }
             }
-            // Superseded images age out here rather than filling the phone one
-            // release at a time. Nothing dropped is precious; it can be
-            // fetched again with a signal.
-            store.prune(keep: Set(images.map { $0.sha256 }))
+            // Superseded releases age out here rather than filling the phone
+            // one release at a time; nothing dropped is precious, it can be
+            // fetched again with a signal. Every image of THIS release stays,
+            // whichever unit it is for: `images` is only this one's, and a
+            // second base station's was fetched for the same field.
+            store.prune(keep: keep)
             state = .prefetched(release: rel, stored: done, failed: failed,
                                 bytesHeld: store.bytesHeld())
         }
@@ -220,6 +228,7 @@ final class FirmwareCatalogSession: ObservableObject {
         task?.cancel()
         task = nil
         release = nil
+        manifest = nil
         state = .idle
     }
 }
