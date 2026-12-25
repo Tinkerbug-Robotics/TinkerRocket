@@ -69,7 +69,7 @@ final class RocketPagesTests: XCTestCase {
         let root = await host(RocketProfileView(device: nil))
         XCTAssertTrue(root.labels.isSuperset(of: [
             "Atlas, Backup, Bench 2", "Borealis, No boards", "Add Rocket",
-            "Each rocket keeps its settings, recovery numbers and checklist.",
+            "Each rocket keeps its settings, recovery numbers and checklists.",
         ]), "\(root.labels)")
 
         // As Edit Rockets shows it.
@@ -138,7 +138,7 @@ final class RocketPagesTests: XCTestCase {
         XCTAssertEqual(preflight.effectiveItems(for: empty), [])
     }
 
-    /// It takes its checklist along, and leaves its boards as they are.
+    /// It takes its checklists along, and leaves its boards as they are.
     func testDeletingARocketAsksFirst() async throws {
         let step = preflight.addMasterItem(.auto(.settingsSynced))
         for rocket in [atlas!, borealis!] { preflight.assign(step.id, to: rocket) }
@@ -149,7 +149,7 @@ final class RocketPagesTests: XCTestCase {
             try await root.pick("Delete", inTheMenuOf: "Atlas")
             let question = try await root.alert()
             XCTAssertEqual(question.title, "Delete \u{201C}Atlas\u{201D}?")
-            XCTAssertEqual(question.message, "Deletes its settings and its checklist. Its boards become unassigned; "
+            XCTAssertEqual(question.message, "Deletes its settings and its checklists. Its boards become unassigned; "
                            + "nothing on them changes. This can't be undone.")
             XCTAssertEqual(rockets.rocketOfBoard(bench), atlas)
             try await question.press(answer)
@@ -219,7 +219,8 @@ final class RocketPagesTests: XCTestCase {
             BoardText.settingsCaption(owned: [.camera, .imuRate], families: [.beetle, .mantis]),
             "A board's rocket is picked on its page in My Devices, or from the dashboard while it is connected.",
         ]), "\(root.labels)")
-        XCTAssertEqual(root.buttons, ["Rocket Settings", "Pre-flight Checklist"])
+        XCTAssertEqual(root.buttons.sorted(), ["Pre-flight Checklist, Backup, 0 steps",
+                                               "Pre-flight Checklist, Bench 2, 0 steps", "Rocket Settings"])
 
         connect(bench, "Bench 2")
         await settle()
