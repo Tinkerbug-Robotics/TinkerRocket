@@ -208,8 +208,9 @@ Two things were deliberately left behind at the fork:
 | `U24` (INA230) and `U5` | The cell reads 4.18 V. With the board running, the charge current tapered from +246 mA to +80 mA as the cell filled |
 | Cell alone | Ran for about 34 s with USB unplugged, and did not restart |
 | `U15` (BLE) | A Mac on the same bench hears it at −55 dBm; the phone app connects and changes its settings |
-| `U16` (LoRa), receiving | From a Tinker-Mantis V10 at close range (922.5 MHz, SF8, 250 kHz): over 2,000 packets with no CRC errors, −30 to −47 dBm, SNR 12–14 dB |
+| `U16` (LoRa), receiving | From a Tinker-Mantis V10 at close range, on one channel (922.5 MHz, SF8, 250 kHz): over 2,000 packets with no CRC errors, −30 to −47 dBm, SNR 12–14 dB |
 | `U16` (LoRa), sending | A relayed start and stop of the rocket's log: the rocket reported each change |
+| Channel hopping | Started when the rocket reached PRELAUNCH, over 63 of 69 channels. In the first minute: 127 packets received and one lost, just as hopping began |
 | Boot noise scan | Ran, and kept 63 of the 69 channels |
 
 A new board has no LoRa region, so its boot scan waits, and it does not transmit, until the phone
@@ -219,7 +220,7 @@ Not tested yet:
 
 - `+3V3` has not been metered. A wrong `U9` variant would put the cell's voltage on it, and nothing
   in the log would show that (see `U9` below).
-- Channel hopping, and range.
+- Range, and hopping for longer than a minute.
 - The charger's temperature limits (*Open at first article*, above).
 - The BLE antenna match, with a VNA.
 
