@@ -347,6 +347,11 @@ public class PreflightStore(
             }
             .associateBy { it.profileId }
         _configs.value = loaded
+        // A step this app no longer has is out of the menu already; this
+        // takes its tick along, and writes the menu without it.  A failed
+        // write is not fatal at startup: it is tried again at the next one.
+        masterText?.let(PreflightCodec::retiredStepIds).orEmpty()
+            .forEach { id -> runCatching { deleteMasterItem(id) } }
     }
 
     /**

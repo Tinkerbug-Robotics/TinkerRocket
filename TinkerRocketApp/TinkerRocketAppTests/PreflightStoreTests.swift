@@ -321,7 +321,7 @@ final class PreflightStoreTests: XCTestCase {
     /// beside a tick or a lapse for the same step, and gone at a reset.
     func testWhatDoesNotApplyIsKeptUntilTheRocketSaysOtherwiseOrAReset() {
         let store = makeMigratedStore()
-        let armed = store.addMasterItem(.auto(.pyroArmed))
+        let armed = store.addMasterItem(.auto(.pyroContinuity))
         let cam = store.addMasterItem(.auto(.cameraRecording))
         let log = store.addMasterItem(.auto(.loggingActive))
         let rocket = UUID()
@@ -366,7 +366,7 @@ final class PreflightStoreTests: XCTestCase {
     /// run: the step counts as done until Reset clears it, and Reset can.
     func testAResetClearsARunThatHoldsOnlyWhatDoesNotApply() {
         let store = makeMigratedStore()
-        let armed = store.addMasterItem(.auto(.pyroArmed))
+        let armed = store.addMasterItem(.auto(.pyroContinuity))
         let rocket = UUID()
         store.assign(armed.id, to: rocket)
         XCTAssertFalse(store.hasRunState(for: rocket), "a list alone is no run")
@@ -547,7 +547,7 @@ final class PreflightStoreTests: XCTestCase {
         store.deleteMasterItem(cam.id)
         XCTAssertEqual(store.config(for: rocket)?.verified, [:])
 
-        let armed = store.addMasterItem(.auto(.pyroArmed))
+        let armed = store.addMasterItem(.auto(.pyroContinuity))
         store.assign(armed.id, to: rocket)
         store.record(PreflightObservation(notApplicable: [armed.id: "No pyro channels enabled"]),
                      for: rocket)
@@ -665,6 +665,38 @@ final class PreflightStoreTests: XCTestCase {
 
     // MARK: - Steps from an older app
 
+    /// "Pyro channels armed" could never be met on the pad and is gone.  A
+    /// saved one goes with it, from the menu and from every checklist, record
+    /// and all: left in, it would come back as a step to tick by hand, and its
+    /// record alone would keep Reset lit on an empty run.
+    func testAStepThisAppNoLongerHasLeavesEveryChecklist() throws {
+        let armed = UUID(), hand = PreflightItem(title: "Igniter in"), rid = UUID()
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let menu = """
+        {"items":[{"id":"\(armed.uuidString)","title":"Pyro channels armed","detail":"","kind":"pyroArmed"},
+        {"id":"\(hand.id.uuidString)","title":"Igniter in","detail":"","kind":"manual"}],
+        "updatedAt":800000000,"stepMenuMigrated":true}
+        """
+        let file = tempDir.appendingPathComponent("master.json")
+        try Data(menu.utf8).write(to: file)
+        var config = PreflightRocketConfig(profileId: rid)
+        config.assignedIds = [armed, hand.id]
+        config.notApplicable = [armed.uuidString: "No pyro channels enabled"]
+        try JSONEncoder().encode(config).write(to: tempDir.appendingPathComponent("\(rid.uuidString).json"))
+
+        for store in [makeStore(), makeStore()] {   // and it stays gone
+            XCTAssertEqual(store.master.items, [hand])
+            XCTAssertTrue(store.master.stepMenuMigrated)
+            XCTAssertEqual(store.effectiveItems(for: rid), [hand])
+            XCTAssertEqual(store.config(for: rid)?.assignedIds, [hand.id])
+            XCTAssertFalse(store.hasRunState(for: rid))
+        }
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("pyroArmed"))
+        // A kind that a newer app added still comes in as a step to tick by hand.
+        let newer = #"{"id":"\#(UUID().uuidString)","title":"New","kind":"somethingNew"}"#
+        XCTAssertEqual(try JSONDecoder().decode(PreflightItem.self, from: Data(newer.utf8)).kind, .manual)
+    }
+
     /// A step keeps the words it was added with. Where those are an older app's
     /// own, it gets today's: the steps about the board said "rocket". What a
     /// person typed stays, and so do the ids the ticks go by.
@@ -675,10 +707,12 @@ final class PreflightStoreTests: XCTestCase {
             (.settingsSynced, "Settings applied to rocket", "The active rocket profile has been pushed and confirmed."),
             (.settingsSynced, "Rocket settings confirmed",
              "The rocket has reported its settings and the active profile matches them."),
-            (.pyroArmed, "Pyro channels armed", "The shared ARM FET is on."),
             (.pyroContinuity, "Pyro continuity good",
              "Every channel enabled in this rocket's profile shows continuity. Requires the flight battery — "
                  + "USB power alone fakes continuity on all channels."),
+            (.pyroContinuity, "Pyro continuity good",
+             "Every enabled channel shows continuity. Needs the flight battery: on USB power alone, "
+                 + "every channel falsely shows continuity."),
         ]
         let typed = PreflightItem(title: "Rocket on", detail: "Verified from the live telemetry link.", kind: .connected)
         let byHand = PreflightItem(title: "Rocket settings confirmed", detail: "Ask twice.")

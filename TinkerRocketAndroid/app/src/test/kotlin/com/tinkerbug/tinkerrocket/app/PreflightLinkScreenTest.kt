@@ -1323,7 +1323,7 @@ class PreflightLinkScreenTest {
      */
     @Test
     fun thePyroSteps_waitForARocketWhosePyroSettingsAreNotSet() {
-        val steps = listOf(PreflightItemKind.PYRO_ARMED, PreflightItemKind.PYRO_CONTINUITY)
+        val steps = listOf(PreflightItemKind.PYRO_CONTINUITY)
             .map { preflight.addStep(PreflightItem.auto(it), alpha.id) }
         setPyro1(bravo.id)
         val baseStation = baseStationOnAlpha(Radio(), """{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1}""")
@@ -1332,7 +1332,7 @@ class PreflightLinkScreenTest {
         fun waits(link: String, why: String = PreflightChecklist.PYRO_NOT_KNOWN) {
             compose.waitForIdle()
             assertEquals(link, steps.size, count(why))
-            shows("1 of 3 steps done")
+            shows("1 of 2 steps done")
             assertEquals(link, emptyMap<String, String>(), notApplicable(alpha.id))
         }
         showChecklist(alpha.id, null, baseStation, board)
@@ -1353,7 +1353,7 @@ class PreflightLinkScreenTest {
         compose.waitForIdle()
         assertEquals(steps.associate { key(it) to "No pyro channels enabled" }, notApplicable(alpha.id))
         assertEquals(0, count(PreflightChecklist.PYRO_NOT_KNOWN))
-        shows("All 3 steps complete")
+        shows("All 2 steps complete")
     }
 
     /**
@@ -1362,23 +1362,23 @@ class PreflightLinkScreenTest {
      */
     @Test
     fun thePyroSteps_goByTheLastEdit() {
-        val armed = preflight.addStep(PreflightItem.auto(PreflightItemKind.PYRO_ARMED), alpha.id)
+        val cont = preflight.addStep(PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY), alpha.id)
         val board = alphaDirect()
         showChecklist(alpha.id, null, board)
         setPyro1(alpha.id)
         compose.waitForIdle()
-        shows("Not armed")
+        shows("Ch 1 not tested")
         assertEquals(emptyMap<String, String>(), notApplicable(alpha.id))
 
         val boards = profiles.boards.value
         profiles.edit(alpha.id) { it.copy(pyro1Enabled = false) }
         compose.waitForIdle()
         assertEquals(boards, profiles.boards.value)
-        assertEquals(0, count("Not armed"))
-        assertEquals(mapOf(key(armed) to "No pyro channels enabled"), notApplicable(alpha.id))
+        assertEquals(0, count("Ch 1 not tested"))
+        assertEquals(mapOf(key(cont) to "No pyro channels enabled"), notApplicable(alpha.id))
         profiles.edit(alpha.id) { it.copy(pyro1Enabled = true) }
         compose.waitForIdle()
-        shows("Not armed")
+        shows("Ch 1 not tested")
         assertEquals(emptyMap<String, String>(), notApplicable(alpha.id))
     }
 

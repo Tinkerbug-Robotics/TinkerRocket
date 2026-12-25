@@ -187,14 +187,14 @@ class PreflightChecklistScreenTest {
      */
     @Test
     fun aRunHoldingOnlyAStepThatDoesNotApply_canBeReset() {
-        val armed = preflight.addStep(PreflightItem.auto(PreflightItemKind.PYRO_ARMED), atlas.id)
+        val cont = preflight.addStep(PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY), atlas.id)
         show()
         compose.onNodeWithText("0 of 1 steps done").assertIsDisplayed()
         compose.onNodeWithText("Reset").assertIsNotEnabled()
 
         // Seen at the pad: this rocket has no pyro channel enabled.
         preflight.record(
-            PreflightObservation(notApplicable = mapOf(armed.id to "No pyro channels enabled")),
+            PreflightObservation(notApplicable = mapOf(cont.id to "No pyro channels enabled")),
             atlas.id,
         )
         compose.waitForIdle()

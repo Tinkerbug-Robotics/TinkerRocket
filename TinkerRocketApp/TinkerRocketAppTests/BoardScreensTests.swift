@@ -455,8 +455,8 @@ final class BoardScreensTests: XCTestCase {
     /// The board is yet to be sent the first edit, so the second one changes the
     /// rocket's settings and nothing else. The steps go by it at once.
     func testThePyroStepsOfAnOpenChecklistGoByTheLastEdit() async throws {
-        let armed = PreflightItem.auto(.pyroArmed)
-        preflight.addMasterItem(armed)
+        let cont = PreflightItem.auto(.pyroContinuity)
+        preflight.addMasterItem(cont)
         let atlas = rocket("Atlas", board: "BOARD1")
         let board = board()
         report(board)
@@ -464,18 +464,18 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(labels(root).contains(PreflightChecklist.pyroNotKnown), "\(labels(root))")
         store.edit(atlas) { $0.pyro1Enabled = true }
         await settle()
-        XCTAssertTrue(labels(root).contains("Not armed"), "\(labels(root))")
+        XCTAssertTrue(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
 
         let boards = store.boards, none = "No pyro channels enabled"
         store.edit(atlas) { $0.pyro1Enabled = false }
         await settle()
         XCTAssertEqual(store.boards, boards)
-        XCTAssertFalse(labels(root).contains("Not armed"), "\(labels(root))")
+        XCTAssertFalse(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
         XCTAssertTrue(labels(root).contains(none), "\(labels(root))")
-        XCTAssertEqual(preflight.config(for: atlas)?.notApplicable, [armed.id.uuidString: none])
+        XCTAssertEqual(preflight.config(for: atlas)?.notApplicable, [cont.id.uuidString: none])
         store.edit(atlas) { $0.pyro1Enabled = true }
         await settle()
-        XCTAssertTrue(labels(root).contains("Not armed"), "\(labels(root))")
+        XCTAssertTrue(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
         XCTAssertEqual(preflight.config(for: atlas)?.notApplicable, [:])
     }
 

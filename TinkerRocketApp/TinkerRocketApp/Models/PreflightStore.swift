@@ -301,9 +301,11 @@ final class PreflightStore: ObservableObject {
 
     private func load() {
         let decoder = JSONDecoder()
+        var retired: [UUID] = []
         if let data = try? Data(contentsOf: masterURL),
            let m = try? decoder.decode(PreflightMaster.self, from: data) {
             master = m
+            retired = PreflightMaster.retiredStepIds(in: data)
         }
 
         let urls = (try? FileManager.default.contentsOfDirectory(
@@ -316,6 +318,9 @@ final class PreflightStore: ObservableObject {
             loaded[c.profileId] = c
         }
         configs = loaded
+        // A step this app no longer has is out of the menu already; this
+        // takes its tick along, and writes the menu without it.
+        retired.forEach(deleteMasterItem)
     }
 
     /// Once, at app start (TinkerRocketAppApp), with every rocket's id: the

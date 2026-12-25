@@ -731,7 +731,7 @@ final class PreflightLinkTests: XCTestCase {
         XCTAssertEqual(ctx.profile?.id, a.id)
         XCTAssertFalse(ctx.isRelay)
         // Bravo's pyro channel is not Alpha's.
-        XCTAssertEqual(PreflightChecklist.autoStatus(.pyroArmed, in: ctx),
+        XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: ctx),
                        .notApplicable("No pyro channels enabled"))
     }
 
@@ -741,7 +741,7 @@ final class PreflightLinkTests: XCTestCase {
     func testThePyroStepsWaitForARocketWhosePyroSettingsAreNotSet() throws {
         let a = rocket("Alpha", board: "aaaa1111")
         register("aaaa1111", rid: 1)
-        let steps = [PreflightItemKind.pyroArmed, .pyroContinuity]
+        let steps = [PreflightItemKind.pyroContinuity]
             .map { preflight.addStep(PreflightItem.auto($0), to: a.id) }
         func wait(on link: BLEDevice, _ why: String = PreflightChecklist.pyroNotKnown) {
             XCTAssertTrue(fleet.link(flying: a.id, in: store) === link)
@@ -969,8 +969,8 @@ final class PreflightLinkTests: XCTestCase {
         let (id, sync, log) = ticked("Alpha", boards: ["aaaa1111"])
         let hand = preflight.addStep(PreflightItem(title: "igniter"), to: id)
         preflight.setChecked(hand.id, checked: true, for: id)
-        let armed = preflight.addStep(PreflightItem.auto(.pyroArmed), to: id)
-        preflight.record(PreflightObservation(notApplicable: [armed.id: "No pyro channels enabled"]), for: id)
+        let cont = preflight.addStep(PreflightItem.auto(.pyroContinuity), to: id)
+        preflight.record(PreflightObservation(notApplicable: [cont.id: "No pyro channels enabled"]), for: id)
         XCTAssertNil(known.owedSettings(in: id, rockets: store))
         XCTAssertNil(reading(id).ctx.owedSettings)
         XCTAssertTrue(reading(id).seen.isEmpty)
