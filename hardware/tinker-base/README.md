@@ -633,10 +633,11 @@ Layout details worth knowing:
 `-DTR_BS_BOARD=4` — the pin map is `main/board/board_v4.h`, taken from this
 board's netlist: the radio over SPI on the pins in the table above, no I²C, no
 pack charger, the cell on V3's divider. It has run on the second V1 board since
-2026-11-12 (the first died of a 6.4 V `+3V3`; see `U9` above). The firmware
-release still ships the full base station's V3 image in the Tinker-Base slot.
-That image does not run on this board (it drives a `lora-daughterboard` over
-UART), so flash a Tinker-Base over USB.
+2026-11-12 (the first died of a 6.4 V `+3V3`; see `U9` above). Firmware releases
+carry this image as `tinker-base-base_station-V4.bin`, and the V2 board's as
+`tinker-base-base_station-V5.bin`; each board takes only its own. The newest release
+on 2026-12-24, `fw-v0.1.0`, has neither, so flash a Tinker-Base over USB until the
+next one.
 
 Reviewed 2026-08-12: [`prefab-review-2026-08-12.md`](prefab-review-2026-08-12.md).
 Its "Verified correct" section is superseded: the Molex antenna and the

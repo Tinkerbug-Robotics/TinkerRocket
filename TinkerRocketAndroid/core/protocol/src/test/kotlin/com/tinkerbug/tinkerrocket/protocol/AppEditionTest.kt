@@ -140,8 +140,13 @@ class AppEditionTest {
     }
 
     @Test
-    fun `the store catalog offers every base station`() {
-        assertEquals(setOf<String?>("v3", "v4", "v5"), boards("base_station", AppEdition.STORE).toSet())
+    fun `both catalogs offer a base station its own image`() {
+        for (edition in AppEdition.entries) {
+            for (board in listOf("v3", "v4", "v5")) {
+                assertEquals(listOf<String?>(board), boards("base_station", edition, board))
+            }
+            assertEquals(emptyList(), boards("base_station", edition))
+        }
     }
 
     @Test

@@ -88,6 +88,19 @@ def test_board_suffix_is_read_from_the_version_string():
     assert image_info.board_of("abc+20260909-1835") is None
 
 
+def test_two_base_station_images_keep_their_own_boards(tmp_path):
+    """A release holds the Tinker-Base V1's image (v4) and V2's (v5): the same
+    project and chip, so `board` is the only field that separates them."""
+    paths = [str(make_image(tmp_path, f"tinker-base-base_station-{b.upper()}.bin",
+                            project="base_station", version=f"48b9c730-{b}+20261224-1200"))
+             for b in ("v5", "v4")]
+    images = image_info.manifest("fw-v1.0.0", paths)["images"]
+    assert [(i["file"], i["project"], i["board"]) for i in images] == [
+        ("tinker-base-base_station-V4.bin", "base_station", "v4"),
+        ("tinker-base-base_station-V5.bin", "base_station", "v5"),
+    ]
+
+
 def test_the_suffix_letter_is_not_always_v():
     """`-m1` and `-b1` are board suffixes too, and used to read as no board.
 
