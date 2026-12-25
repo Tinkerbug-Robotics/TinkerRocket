@@ -250,10 +250,9 @@ final class AntennaOffsetDraftTests: XCTestCase {
         return controller
     }
 
-    /// Until the section's picker is on the screen, for up to 30 s. The Form is
-    /// drawn in the run loop's first pass after hosting. A stall ahead of that
-    /// pass outlasts a fixed wait, which then reads an empty screen: seen on the
-    /// CI runner in the first test to turn accessibility automation on.
+    /// Until the section's picker is on the screen, for up to 30 s. The CI
+    /// runner was several seconds late with it once, in the first test of the
+    /// run to turn accessibility automation on.
     private func untilDrawn(_ root: UIViewController) async {
         let deadline = Date().addingTimeInterval(30)
         while shownPicker(root) == nil, Date() < deadline { await settle(0.05) }
@@ -262,10 +261,6 @@ final class AntennaOffsetDraftTests: XCTestCase {
     /// Take Settings off the screen, as closing the sheet does.
     private func close() {
         window?.rootViewController = UIViewController()
-    }
-
-    private func settle(_ seconds: TimeInterval = 0.25) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 
     /// The section's Unknown / Measured picker.

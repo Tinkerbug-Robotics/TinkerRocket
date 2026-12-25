@@ -126,10 +126,6 @@ final class LandingPredictorSessionTests: XCTestCase {
         }
     }
 
-    private func settle(_ seconds: TimeInterval = 0.5) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-    }
-
     private func mapViews(_ v: UIView) -> [MKMapView] {
         ((v as? MKMapView).map { [$0] } ?? []) + v.subviews.flatMap(mapViews)
     }
@@ -173,7 +169,7 @@ final class LandingPredictorSessionTests: XCTestCase {
         w.rootViewController = UIHostingController(rootView: root)
         w.makeKeyAndVisible()
         window = w
-        await settle()
+        await settle(0.5)
         XCTAssertFalse(mapViews(w).isEmpty, "the map is on screen")
 
         rig.rocket.parseTelemetryData(descentFrame(lat: 39.000))
@@ -185,7 +181,7 @@ final class LandingPredictorSessionTests: XCTestCase {
 
         // Back to the dashboard.
         screen.showMap = false
-        await settle()
+        await settle(0.5)
         XCTAssertTrue(mapViews(w).isEmpty, "the map is gone")
 
         XCTAssertEqual(predictor.prediction, pinned, "leaving the map keeps the prediction")

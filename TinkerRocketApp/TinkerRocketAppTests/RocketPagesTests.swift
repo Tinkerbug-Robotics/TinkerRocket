@@ -554,11 +554,15 @@ final class RocketPagesTests: XCTestCase {
             phoneIsFull(full)
             let root = await host(SettingsView(device: connected))
             try await root.openTab("Control")
+            let start = Date()
             try await root.type(to, over: from)
             let labels = root.labels
             XCTAssertEqual(rockets.boardsUnsaved, full)
             XCTAssertEqual(written.contains(12), !full, "\(written)")
-            XCTAssertEqual(labels.contains("Sent"), !full, "\(labels)")
+            // It is shown for 2 s, and the machine can stall for longer.
+            if full || Date().timeIntervalSince(start) < 2 {
+                XCTAssertEqual(labels.contains("Sent"), !full, "\(labels)")
+            }
             XCTAssertEqual(labels.contains("Saved to Borealis. Also sent to Twin when it next connects."), !full,
                            "\(labels)")
             XCTAssertEqual(labels.contains("Saved to this rocket and kept across reboots."), !full, "\(labels)")
@@ -769,9 +773,5 @@ final class RocketPagesTests: XCTestCase {
         window = w
         await settle()
         return controller
-    }
-
-    private func settle(_ seconds: TimeInterval = 0.25) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 }

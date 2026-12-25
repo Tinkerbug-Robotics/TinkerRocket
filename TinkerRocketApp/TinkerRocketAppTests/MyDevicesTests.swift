@@ -460,8 +460,4 @@ final class MyDevicesTests: XCTestCase {
         await settle()
         return controller
     }
-
-    private func settle(_ seconds: TimeInterval = 0.25) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-    }
 }

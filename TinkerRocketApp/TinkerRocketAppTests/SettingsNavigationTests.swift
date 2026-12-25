@@ -117,18 +117,18 @@ final class SettingsNavigationTests: XCTestCase {
         try await open(row: IndexPath(item: 1, section: 6), expecting: "Firmware update", in: root)
 
         drop(opened, from: fleet)
-        await settle()
+        await settle(animation)
         XCTAssertEqual(pushedTitle(root), "Firmware update", "Up through the drop")
 
         let rebuilt = LinkedDevice(link, name: "Unknown")
         connect(rebuilt, to: fleet)
         XCTAssertEqual(rebuilt.deviceType, .unknown)
-        await settle()
+        await settle(animation)
         XCTAssertEqual(pushedTitle(root), "Firmware update",
                        "The rebuilt device changed Settings' layout; the screen must stay")
 
         rebuilt.deviceType = .baseStation   // the identity readback
-        await settle()
+        await settle(animation)
         XCTAssertEqual(pushedTitle(root), "Firmware update")
     }
 
@@ -156,16 +156,16 @@ final class SettingsNavigationTests: XCTestCase {
         connect(rebuilt, to: fleet)
         syncer.attach(device: rebuilt, store: store)   // the dashboard's part
         feed(rebuilt, railOn: false)
-        await settle()
+        await settle(animation)
         XCTAssertEqual(pushedTitle(root), "Firmware update",
                        "The rail-off frame changed Settings' layout; the screen must stay")
 
         feed(rebuilt, railOn: true)
-        await settle()
+        await settle(animation)
         XCTAssertEqual(pushedTitle(root), "Firmware update", "The board is being read again")
 
         report(rebuilt)
-        await settle()
+        await settle(animation)
         XCTAssertTrue(syncer.isMatched(rebuilt))
         XCTAssertEqual(pushedTitle(root), "Firmware update")
     }
@@ -184,12 +184,12 @@ final class SettingsNavigationTests: XCTestCase {
         try await open(row: IndexPath(item: 1, section: 11), expecting: "Firmware update", in: root)
 
         feed(oc, railOn: true, state: "INITIALIZATION")
-        await settle()
+        await settle(animation)
         XCTAssertEqual(pushedTitle(root), "Firmware update",
                        "The FC's boot changed Settings' layout; the screen must stay")
 
         feed(oc, railOn: true)
-        await settle()
+        await settle(animation)
         XCTAssertEqual(pushedTitle(root), "Firmware update")
     }
 
@@ -212,7 +212,7 @@ final class SettingsNavigationTests: XCTestCase {
 
         let nav = try XCTUnwrap(navigation(root))
         DispatchQueue.main.async { _ = nav.popViewController(animated: true) }
-        await settle()
+        await settle(animation)
         XCTAssertNil(pushedTitle(root), "Back must land on Settings, with the app still running")
     }
 
@@ -261,15 +261,12 @@ final class SettingsNavigationTests: XCTestCase {
         w.rootViewController = controller
         w.makeKeyAndVisible()
         window = w
-        await settle()
+        await settle(animation)
         return controller
     }
 
-    /// Long enough for a push or pop animation to finish. The main thread runs
-    /// SwiftUI's updates while this waits.
-    private func settle(_ seconds: TimeInterval = 1.5) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-    }
+    /// Long enough for a push or pop animation to finish.
+    private let animation: TimeInterval = 1.5
 
     private func controllers(_ root: UIViewController) -> [UIViewController] {
         [root] + root.children.flatMap(controllers)
@@ -309,7 +306,7 @@ final class SettingsNavigationTests: XCTestCase {
         form.delegate?.collectionView?(form, didSelectItemAt: row)
         let deadline = Date().addingTimeInterval(5)
         while pushedTitle(root) == nil, Date() < deadline { await settle(0.1) }
-        await settle()
+        await settle(animation)
         XCTAssertEqual(pushedTitle(root), title,
                        "Row \(row) must open \(title); if Settings' sections moved, update it")
     }
