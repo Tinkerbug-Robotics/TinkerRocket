@@ -235,13 +235,20 @@ two are non-overlapping supersets on purpose: app-only recovery fields (descent 
 main deploy altitude, ballistic drag, notes, waypoint metadata) never reach the firmware
 at all. An export built from `FlightSettingsData` would silently lose them.
 
-**`nonisolated deinit {}` is load-bearing, not clutter.** It appears in six classes with
-the same comment. Under `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, the implicit isolated
-deinit routes through a runtime back-deploy shim that aborts with "pointer being freed was
-not allocated" when the object is deallocated inside a synchronous XCTest
-(swiftlang/swift#87316). None of these classes have deinit-time logic, so skipping the
-executor hop is free — and it un-crashes every test that creates and tears down an
-instance. Deleting it looks harmless and breaks the test suite.
+**`nonisolated deinit {}` is load-bearing, not clutter.** A class that is released while
+the app runs needs it, unless it has a `deinit` of its own. Under
+`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, the implicit isolated deinit routes through a
+runtime back-deploy shim. On iOS 26.2 and older the shim aborts with "pointer being freed
+was not allocated" when a task-local value is bound on the main thread, and XCTest binds
+one around every test (swiftlang/swift#87316). None of these classes have deinit-time
+logic, so skipping the executor hop is free. Deleting it looks harmless and breaks the
+test suite. An `NSObject` subclass is released without the shim, so there it is only a
+precaution. CI checks every class, `NSObject` subclasses included: after the tests,
+`ios-tests.yml` runs
+[`tools/check_ios_deinit_guard.py`](../../tools/check_ios_deinit_guard.py) on the app it
+built, and the job fails with the name of each class that has neither the guard nor a
+`deinit` of its own. The script lists the few that may go without, because nothing
+releases them while the app runs.
 
 ---
 

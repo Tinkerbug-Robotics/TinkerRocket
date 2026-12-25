@@ -11,6 +11,8 @@ import CoreLocation
 import Combine
 
 class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
 
     @Published var userLocation: CLLocationCoordinate2D?
     @Published var userAltitude: Double?  // Phone GPS altitude in meters (MSL)

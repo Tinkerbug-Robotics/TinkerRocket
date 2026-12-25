@@ -19,6 +19,8 @@ import Foundation
 /// seam — ledger-documented divergence).
 @MainActor
 final class VirtualRocketDriver {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
 
     let device: BLEDevice
     private var task: Task<Void, Never>?
