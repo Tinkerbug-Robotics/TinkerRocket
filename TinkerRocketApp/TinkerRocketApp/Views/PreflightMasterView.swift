@@ -61,14 +61,12 @@ struct PreflightMasterView: View {
                         .foregroundColor(.secondary)
                 }
                 ForEach(profileStore.rockets) { rocket in
-                    ChecklistRows(rocketId: rocket.id) {
-                        Label { Text(rocket.name) } icon: {
-                            Image("RocketIcon")
-                                .resizable().renderingMode(.template)
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: 22, height: 22)
-                                .foregroundColor(.secondary)
-                        }
+                    ChecklistRows(rocketId: rocket.id, title: rocket.name) {
+                        Image("RocketIcon")
+                            .resizable().renderingMode(.template)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 22, height: 22)
+                            .foregroundColor(.secondary)
                     }
                 }
             } header: {
@@ -134,9 +132,10 @@ struct PreflightMasterView: View {
 /// The checklists of a rocket, a row each that opens it: `title`, the board's
 /// name under it and how many steps there are.  A view of its own, so that what
 /// a connected board sends stays out of a page where a step is being dragged.
-struct ChecklistRows<Title: View>: View {
+struct ChecklistRows<Icon: View>: View {
     let rocketId: UUID
-    @ViewBuilder let title: () -> Title
+    let title: String
+    @ViewBuilder let icon: () -> Icon
 
     @EnvironmentObject private var fleet: BLEFleet
     @EnvironmentObject private var store: RocketProfileStore
@@ -150,13 +149,17 @@ struct ChecklistRows<Title: View>: View {
                 PreflightChecklistView(list: list)
             } label: {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        title()
-                        if let board = list.unitID.map(known.boardName) ?? (lists.count > 1 ? "No board" : nil) {
-                            Text(board)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                            if let board = list.unitID.map(known.boardName) ?? (lists.count > 1 ? "No board" : nil) {
+                                Text(board)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                         }
+                    } icon: {
+                        icon()
                     }
                     Spacer()
                     Text(summary(list))
