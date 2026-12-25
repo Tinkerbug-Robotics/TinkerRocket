@@ -269,6 +269,26 @@ final class PreflightStoreTests: XCTestCase {
         }
     }
 
+    /// An older app ticked continuity on USB power too, where every channel
+    /// shows it. That tick is not the board's; one it earns itself stays, and
+    /// so does what a list that has flown says.
+    func testAContinuityTickOfAnOlderAppDoesNotGoToTheBoard() {
+        for flown in [false, true] {
+            let store = makeMigratedStore()
+            let own = ChecklistID(rocketId: UUID()), board = ChecklistID(rocketId: own.rocketId, unitID: "a1b2")
+            let continuity = store.addStep(.auto(.pyroContinuity), to: own)
+            let fix = store.addStep(.auto(.gnssFix), to: own)
+            store.record(PreflightObservation(verified: [continuity.id, fix.id], launched: flown), for: own)
+            store.giveListsToBoards(["a1b2": inRocket(own.rocketId)])
+            XCTAssertEqual(store.config(for: board)?.verified[continuity.id.uuidString] != nil, flown)
+            XCTAssertNotNil(store.config(for: board)?.verified[fix.id.uuidString])
+
+            store.record(PreflightObservation(verified: [continuity.id]), for: board)
+            store.giveListsToBoards(["a1b2": inRocket(own.rocketId)])
+            XCTAssertNotNil(store.config(for: board)?.verified[continuity.id.uuidString])
+        }
+    }
+
     /// With two boards in the rocket nobody knows which one the app saw good:
     /// a tick for the wrong board would say it was checked.  Hand ticks stay.
     func testTwoBoardsEachTakeTheListWithoutWhatTheAppSaw() {

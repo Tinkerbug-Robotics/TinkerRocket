@@ -3587,6 +3587,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 var priorFrame: TelemetryData?
                 if let existing = remoteRockets.first(where: { $0.rocketID == rocketID }) {
                     priorFrame = existing.telemetry
+                    // The followed board's frame is published as this
+                    // device's own (below).  Another board's changes only its
+                    // RemoteRocket, and its checklist is read through the
+                    // fleet, which republishes for its devices.
+                    if rocketID != focusRocketID { objectWillChange.send() }
                     existing.updateTelemetry(newTelemetry, unitName: newTelemetry.source_unit_name)
                 } else {
                     let remote = RemoteRocket(

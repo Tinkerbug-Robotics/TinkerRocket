@@ -1796,6 +1796,59 @@ class PreflightLinkScreenTest {
         assertEquals(listOf(spares to "bs:01", alphas to "bs:01"), opened)
     }
 
+    /**
+     * One board's list is open in the dashboard's place, through the launch:
+     * the other board's run goes on, on the pad and to its liftoff.
+     */
+    @Test
+    fun whileOneListIsOpen_theOtherBoardsRunGoesOn() {
+        putTheSpareInAlpha()
+        val radio = Radio()
+        val baseStation = baseStationOnAlpha(radio, """{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1}""")
+        radio.send("""{"rid":3,"run":"Spare FC","st":"READY","fs":64,"h":1}""")
+        compose.setContent {
+            DashboardChecklistScreen(
+                alphas, PreflightLinks(listOf(baseStation), known), preflight, profiles, syncer = null,
+                fleetScope = scope, onBack = {},
+            )
+        }
+        compose.waitForIdle()
+        assertEquals("only one list is on the screen", 1, count("All 1 steps complete"))
+        assertEquals(listOf(setOf(loggingKey), setOf(loggingKey)), listOf(verified(alphas), verified(spares)))
+
+        radio.send("""{"rid":3,"run":"Spare FC","st":"READY","fs":0,"h":1}""")
+        compose.waitForIdle()
+        assertEquals(listOf(emptySet<String>(), setOf(loggingKey)), listOf(lapsed(alphas), lapsed(spares)))
+        radio.send("""{"rid":3,"run":"Spare FC","st":"INFLIGHT","fs":65,"h":1}""")
+        compose.waitForIdle()
+        assertNotNull(preflight.config(spares)?.launchedAtMs)
+        assertNull(preflight.config(alphas)?.launchedAtMs)
+        assertEquals("a board that is not heard", emptySet<String>(), verified(bravos))
+    }
+
+    /**
+     * Given another board ID, a board stays on the base station's list under
+     * the old one too: two sections, and its line in the first.
+     */
+    @Test
+    fun aBoardUnderItsOldBoardIdToo_hasOneLine() {
+        known.deviceDidReportIdentity("aaaa1111", "Alpha FC", BleDeviceType.ROCKET, 7, 1, pusher = null)
+        profiles.unassignBoard("boardA")
+        profiles.moveBoard("aaaa1111", alpha.id)
+        val list = ChecklistId(alpha.id, "aaaa1111")
+        preflight.assign(logging.id, list)
+        val radio = Radio()
+        baseStationOnAlpha(
+            radio, """{"rid":1,"rui":"aaaa1111","run":"Alpha FC","st":"READY","fs":64,"h":1}""",
+            onTheFleet("bs:01", radio, BleDeviceType.BASE_STATION),
+        )
+        radio.send("""{"rid":4,"rui":"aaaa1111","run":"Alpha FC","st":"READY","fs":64,"h":1}""")
+        showSections()
+        assertEquals("the strip and two sections", 3, count("Current Rocket: Alpha"))
+        assertEquals(1, count("Preflight complete"))
+        assertEquals("no card", 0, count("Alpha · Alpha FC"))
+    }
+
     /** The rocket's second board has no steps yet: it says so there, where the list is started. */
     @Test
     fun aSecondBoardWithNoSteps_isInTheCardToo() {

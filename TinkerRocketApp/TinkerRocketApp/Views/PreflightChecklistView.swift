@@ -670,8 +670,9 @@ private struct PreflightLinesInCardKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// The dashboard shows every board's checklist line in one card, so the
-    /// sections leave theirs out.
+    /// The line of this section's checklist is somewhere else on the
+    /// dashboard, so the section leaves it out: in the card with every board's,
+    /// or in the first of two sections of one board.
     var preflightLinesInCard: Bool {
         get { self[PreflightLinesInCardKey.self] }
         set { self[PreflightLinesInCardKey.self] = newValue }

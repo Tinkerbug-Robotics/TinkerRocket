@@ -292,7 +292,7 @@ class MainActivity : ComponentActivity() {
                                 // The same screen the Preflight Checklist page
                                 // opens, on whichever link speaks for the
                                 // board now, or none.
-                                PreflightChecklistScreen(
+                                DashboardChecklistScreen(
                                     list = list,
                                     links = rememberPreflightLinks(fleet, virtual = demoFleet != null),
                                     preflight = container.preflightStore,

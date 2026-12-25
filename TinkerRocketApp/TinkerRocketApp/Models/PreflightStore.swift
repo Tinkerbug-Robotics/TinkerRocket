@@ -227,6 +227,10 @@ final class PreflightStore: ObservableObject {
     /// A board alone in the rocket takes the run along.  With others in it
     /// nobody knows which board the app saw good, so each gets the hand ticks
     /// only.  A list that has flown goes whole: it is a record, and frozen.
+    ///
+    /// The tick of "Pyro continuity good" never goes along.  No link reads a
+    /// rocket's own list, so that tick is from an app that gave it on USB
+    /// power too, where every channel shows continuity.
     func giveListsToBoards(_ boards: [String: BoardRecord]) {
         guard master.stepMenuMigrated else { return }   // no list is explicit yet
         let inRocket = Dictionary(grouping: boards.filter { $0.value.rocketId != nil }.keys,
@@ -237,6 +241,10 @@ final class PreflightStore: ObservableObject {
                 given.verified = [:]
                 given.lapsed = [:]
                 given.notApplicable = [:]
+            } else if given.launchedAt == nil {
+                for step in effectiveItems(for: own) where step.kind == .pyroContinuity {
+                    given.verified[step.id.uuidString] = nil
+                }
             }
             var written = true, taken = false
             for unitID in units {

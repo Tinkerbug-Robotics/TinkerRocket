@@ -1647,6 +1647,54 @@ final class BoardScreensTests: XCTestCase {
         }
     }
 
+    /// The base station follows Board A and only Board B is heard, with no fix:
+    /// B's line, and its open list, go by each of its frames.
+    func testABoardThatIsNotFollowedIsReadFromEachOfItsFrames() async throws {
+        let log = logging()
+        let fleet = fleet(knowing: [])
+        let station = try baseStationHearingBoardA(fleet)
+        know("BOARD2", "Board B", id: 2, in: fleet)
+        let atlas = rocket("Atlas", board: "BOARD1")
+        store.moveBoard("BOARD2", to: atlas)
+        let backup = ChecklistID(rocketId: atlas, unitID: "BOARD2")
+        func hears(_ flags: Int) { station.receive(#"{"rid":2,"run":"Board B","st":"READY","fs":\#(flags),"h":1}"#) }
+        hears(0)
+        let screens: [(String, AnyView)] = [
+            ("dashboard", AnyView(VStack {
+                ConnectedFleetView(fleet: fleet, locationManager: LocationManager(), activeSheet: .constant(nil))
+            }.environmentObject(fleet))),
+            ("list", AnyView(checklist(backup, on: fleet))),
+        ]
+        for (name, screen) in screens {
+            preflight.resetRun(for: backup)
+            hears(0)
+            _ = await host(screen)
+            XCTAssertEqual(verified(backup), [], name)
+            hears(64)
+            await settle(0.1)
+            XCTAssertEqual(verified(backup), [log], name)
+            XCTAssertEqual(station.focusRocketID, 1)
+        }
+    }
+
+    /// Given another Board ID, a board stays on the base station's list under
+    /// the old one too: two sections, and its line in the first.
+    func testABoardUnderItsOldBoardIDToo_hasOneLine() async throws {
+        let fleet = fleet(knowing: [])
+        know("aaaa1111", "Board A", id: 1, in: fleet)
+        connectBaseStation(to: fleet)
+        let station = try XCTUnwrap(fleet.activeDevice)
+        rocket("Atlas", board: "aaaa1111")
+        for id in [1, 4] {
+            station.receive(#"{"rid":\#(id),"rui":"aaaa1111","run":"Board A","st":"READY","fs":64,"h":1}"#)
+        }
+        let root = await host(VStack {
+            ConnectedFleetView(fleet: fleet, locationManager: LocationManager(), activeSheet: .constant(nil))
+        }.environmentObject(fleet))
+        XCTAssertEqual(rockets(root), ["Atlas", "Atlas", "Atlas"], "the strip and two sections")
+        XCTAssertEqual(labels(root).filter { $0.contains("Preflight") }, ["Preflight complete"])
+    }
+
     /// A rocket's page and the checklist page have a row for each board's list,
     /// and the rocket's own while no board is in it.
     func testEachBoardsChecklistHasARow() async throws {

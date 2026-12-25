@@ -245,6 +245,10 @@ public class PreflightStore(
      * A board alone in the rocket takes the run along.  With others in it
      * nobody knows which board the app saw good, so each gets the hand ticks
      * only.  A list that has flown goes whole: it is a record, and frozen.
+     *
+     * The tick of "Pyro continuity good" never goes along.  No link reads a
+     * rocket's own list, so that tick is from an app that gave it on USB power
+     * too, where every channel shows continuity.
      */
     public fun giveListsToBoards(boards: Map<String, BoardRecord>) {
         if (!_master.value.stepMenuMigrated) return     // no list is explicit yet
@@ -253,6 +257,10 @@ public class PreflightStore(
             val list = _configs.value[own] ?: continue
             val given = if (units.size > 1 && list.launchedAtMs == null) {
                 list.copy(verified = emptyMap(), lapsed = emptyMap(), notApplicable = emptyMap())
+            } else if (list.launchedAtMs == null) {
+                val continuity = effectiveItems(own).filter { it.kind == PreflightItemKind.PYRO_CONTINUITY }
+                    .map { it.id.toString().uppercase() }
+                list.copy(verified = list.verified - continuity.toSet())
             } else {
                 list
             }

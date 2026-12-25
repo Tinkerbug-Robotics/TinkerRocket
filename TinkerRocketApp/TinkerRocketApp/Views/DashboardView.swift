@@ -535,10 +535,15 @@ struct ConnectedFleetView: View {
     @EnvironmentObject private var preflight: PreflightStore
 
     /// The boards on the dashboard with a checklist line, in the order of
-    /// their sections and each list once, by the link its section shows.
-    private func checklistLinks(_ displayed: [RocketSubject], _ foregroundBS: BLEDevice?) -> [BoardLink] {
+    /// their sections and each list once, by the link its section shows.  A
+    /// base station goes on listing a board under the ID it had before it was
+    /// given another, so one board can have two sections: `repeated` is the
+    /// second.
+    private func checklistLines(_ displayed: [RocketSubject], _ foregroundBS: BLEDevice?)
+        -> (links: [BoardLink], repeated: Set<RocketSubject.ID>) {
         var lists: Set<ChecklistID> = []
-        return displayed.compactMap { subject in
+        var repeated: Set<RocketSubject.ID> = []
+        let links: [BoardLink] = displayed.compactMap { subject in
             let link: BoardLink
             if let direct = subject.direct {
                 link = BoardLink(direct)
@@ -551,11 +556,15 @@ struct ConnectedFleetView: View {
                 return nil
             }
             switch fleet.checklistLine(for: link, in: profileStore, preflight: preflight) {
-            case .list(let list): return lists.insert(list).inserted ? link : nil
+            case .list(let list):
+                if lists.insert(list).inserted { return link }
+                repeated.insert(subject.id)
+                return nil
             case .cannotTell: return link
             case nil: return nil
             }
         }
+        return (links, repeated)
     }
 
     /// Of a rocket's boards the settings of the active one are synced.
@@ -613,47 +622,16 @@ struct ConnectedFleetView: View {
             FirmwareMismatchRow(text: mismatch)
         }
 
-        let checklists = checklistLinks(displayed, foregroundBS)
-        if checklists.count > 1 {
-            PreflightLinesCard(links: checklists) { link, list in openChecklist(list, on: link.device) }
+        let checklists = checklistLines(displayed, foregroundBS)
+        let linesInCard = checklists.links.count > 1
+        if linesInCard {
+            PreflightLinesCard(links: checklists.links) { link, list in openChecklist(list, on: link.device) }
         }
 
         ForEach(displayed) { subject in
-            if let direct = subject.direct {
-                DirectRocketSection(subject: subject,
-                                    device: direct,
-                                    fleet: fleet,
-                                    locationManager: locationManager,
-                                    activeSheet: $activeSheet,
-                                    collapsible: multi)
-                    // The phone's LoRa region (cmd 86) to a rocket on its own
-                    // link; only with location already allowed.
-                    .phoneRegionReport(direct, locationManager)
-            } else if let bs = foregroundBS,
-                      subject.key?.rocketID == bs.focusRocketID,
-                      subject.relays.contains(where: { $0.baseStation === bs }) {
-                // The focused rocket rides the BS link's pinned mirror —
-                // the full interactive dashboard.
-                FocusedRelaySection(subject: subject,
-                                    bs: bs,
-                                    fleet: fleet,
-                                    locationManager: locationManager,
-                                    activeSheet: $activeSheet,
-                                    collapsible: multi)
-            } else if let relay = subject.freshestRelay {
-                RelayRocketSectionView(subject: subject,
-                                       via: relay.baseStation,
-                                       remote: relay.remote,
-                                       collapsible: multi,
-                                       fleet: fleet,
-                                       locationManager: locationManager,
-                                       followTarget: foregroundBS.flatMap { bs in
-                                           subject.relays.contains { $0.baseStation === bs } ? bs : nil
-                                       },
-                                       onChecklist: { openChecklist($0, on: relay.baseStation) })
-            }
+            section(subject, foregroundBS, collapsible: multi)
+                .environment(\.preflightLinesInCard, linesInCard || checklists.repeated.contains(subject.id))
         }
-        .environment(\.preflightLinesInCard, checklists.count > 1)
 
         // Base station connected but nothing heard yet: the searching
         // state (SYNCING) renders through the BS device content.
@@ -662,6 +640,43 @@ struct ConnectedFleetView: View {
                                    fleet: fleet,
                                    locationManager: locationManager,
                                    activeSheet: $activeSheet)
+        }
+    }
+
+    @ViewBuilder
+    private func section(_ subject: RocketSubject, _ foregroundBS: BLEDevice?, collapsible multi: Bool) -> some View {
+        if let direct = subject.direct {
+            DirectRocketSection(subject: subject,
+                                device: direct,
+                                fleet: fleet,
+                                locationManager: locationManager,
+                                activeSheet: $activeSheet,
+                                collapsible: multi)
+                // The phone's LoRa region (cmd 86) to a rocket on its own
+                // link; only with location already allowed.
+                .phoneRegionReport(direct, locationManager)
+        } else if let bs = foregroundBS,
+                  subject.key?.rocketID == bs.focusRocketID,
+                  subject.relays.contains(where: { $0.baseStation === bs }) {
+            // The focused rocket rides the BS link's pinned mirror —
+            // the full interactive dashboard.
+            FocusedRelaySection(subject: subject,
+                                bs: bs,
+                                fleet: fleet,
+                                locationManager: locationManager,
+                                activeSheet: $activeSheet,
+                                collapsible: multi)
+        } else if let relay = subject.freshestRelay {
+            RelayRocketSectionView(subject: subject,
+                                   via: relay.baseStation,
+                                   remote: relay.remote,
+                                   collapsible: multi,
+                                   fleet: fleet,
+                                   locationManager: locationManager,
+                                   followTarget: foregroundBS.flatMap { bs in
+                                       subject.relays.contains { $0.baseStation === bs } ? bs : nil
+                                   },
+                                   onChecklist: { openChecklist($0, on: relay.baseStation) })
         }
     }
 }

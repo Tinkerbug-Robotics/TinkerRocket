@@ -81,6 +81,7 @@ import com.tinkerbug.tinkerrocket.session.PreflightStore
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
+import com.tinkerbug.tinkerrocket.session.RocketSubject
 import com.tinkerbug.tinkerrocket.session.boardIdShared
 import com.tinkerbug.tinkerrocket.session.checklistLine
 import com.tinkerbug.tinkerrocket.session.checklistPause
@@ -796,6 +797,57 @@ private fun PreflightEditBody(
     }
 }
 
+/**
+ * The checklist opened from the dashboard, which stands in the dashboard's
+ * place.  The lines there record what the app sees of every board it hears;
+ * [OtherChecklistsRecorder] does it while they are gone.  On iOS the checklist
+ * is a sheet and the lines go on under it.
+ */
+@Composable
+internal fun DashboardChecklistScreen(
+    list: ChecklistId,
+    links: PreflightLinks,
+    preflight: PreflightStore,
+    profiles: RocketProfileStore,
+    syncer: ActiveRocketSyncer?,
+    fleetScope: CoroutineScope,
+    onBack: () -> Unit,
+) {
+    OtherChecklistsRecorder(list, links, preflight, profiles, syncer, fleetScope)
+    PreflightChecklistScreen(list, links, preflight, profiles, syncer, fleetScope, onBack)
+}
+
+/**
+ * Keeps the run of every board that is heard, but for the one of [open], which
+ * its own screen records: a second board's liftoff, or a step of it that goes
+ * bad on the pad, must not be missed because the first one's list is up.
+ */
+@Composable
+private fun OtherChecklistsRecorder(
+    open: ChecklistId,
+    links: PreflightLinks,
+    preflight: PreflightStore,
+    profiles: RocketProfileStore,
+    syncer: ActiveRocketSyncer?,
+    fleetScope: CoroutineScope,
+) {
+    val master by preflight.master.collectAsState()
+    val configs by preflight.configs.collectAsState()
+    val boards by profiles.boards.collectAsState()
+    val others = boards.mapNotNull { (unitId, board) -> board.rocketId?.let { ChecklistId(it, unitId) } }
+        .filter { it != open && it in configs }
+    for (list in others) {
+        key(list) {
+            if (rememberLinkTo(list, profiles, links) != null) {
+                val config = configs[list]
+                val items = PreflightChecklist.effectiveItems(master, config)
+                val ctx = preflightReading(list, profiles, links, syncer)
+                PreflightRunRecorder(PreflightChecklist.observe(items, config, ctx), list, preflight, fleetScope)
+            }
+        }
+    }
+}
+
 // ── Dashboard advisory line ─────────────────────────────────────────────
 
 /**
@@ -917,8 +969,9 @@ private fun PreflightProgressLine(
 }
 
 /**
- * The dashboard shows every board's checklist line in one card, so the
- * sections leave theirs out.  iOS `EnvironmentValues.preflightLinesInCard`.
+ * The line of this section's checklist is somewhere else on the dashboard, so
+ * the section leaves it out: in the card with every board's, or in the first
+ * of two sections of one board.  iOS `EnvironmentValues.preflightLinesInCard`.
  */
 internal val LocalPreflightLinesInCard = compositionLocalOf { false }
 
@@ -944,12 +997,15 @@ internal class DashboardChecklists(
 
     /**
      * The boards of [sections] with a checklist line, in their order and each
-     * list once, by the link its section shows.
+     * list once, by the link its section shows.  A base station goes on
+     * listing a board under the ID it had before it was given another, so one
+     * board can have two sections: the second is in [Lines.repeated].
      */
     @Composable
-    fun rememberLinks(sections: List<DashboardSection>): List<BoardLink> {
+    fun rememberLines(sections: List<DashboardSection>): Lines {
         val lists = HashSet<ChecklistId>()
         val shown = ArrayList<BoardLink>()
+        val repeated = HashSet<RocketSubject.Identity>()
         for (section in sections) {
             val link = when (section) {
                 is DashboardSection.Direct -> BoardLink(section.device)
@@ -958,14 +1014,17 @@ internal class DashboardChecklists(
             }
             key(section.subject.id) {
                 when (val line = rememberChecklistLine(link.device.session, link.boardId, links, preflight, profiles)) {
-                    is PreflightLine.Progress -> if (lists.add(line.list)) shown += link
+                    is PreflightLine.Progress -> if (lists.add(line.list)) shown += link else repeated += section.subject.id
                     is PreflightLine.CannotTell -> shown += link
                     null -> Unit
                 }
             }
         }
-        return shown
+        return Lines(shown, repeated)
     }
+
+    /** [links]: the lines there are.  [repeated]: the sections whose line another section has. */
+    class Lines(val links: List<BoardLink>, val repeated: Set<RocketSubject.Identity>)
 }
 
 /**
@@ -1522,7 +1581,7 @@ private fun PreflightItemDialog(
                 }
                 if (!isNew) {
                     Text(
-                        "The change shows on every rocket that uses this $noun.",
+                        "The change shows on every checklist that uses this $noun.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

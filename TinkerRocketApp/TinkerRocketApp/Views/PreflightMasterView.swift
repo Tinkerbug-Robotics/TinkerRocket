@@ -265,7 +265,7 @@ struct PreflightItemEditSheet: View {
                             Text("A heading groups the steps under it. It is not ticked.")
                         }
                         if !isNew {
-                            Text("The change shows on every rocket that uses this \(noun.lowercased()).")
+                            Text("The change shows on every checklist that uses this \(noun.lowercased()).")
                         }
                     }
                 }

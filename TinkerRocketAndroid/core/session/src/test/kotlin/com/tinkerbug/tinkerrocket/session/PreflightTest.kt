@@ -3327,6 +3327,31 @@ class PreflightStoreTest {
     }
 
     /**
+     * An older app ticked continuity on USB power too, where every channel
+     * shows it.  That tick is not the board's; one it earns itself stays, and
+     * so does what a list that has flown says.
+     */
+    @Test
+    fun aContinuityTickOfAnOlderApp_doesNotGoToTheBoard() {
+        for (flown in listOf(false, true)) {
+            val store = makeMigratedStore()
+            val own = ChecklistId(UUID.randomUUID())
+            val board = own.copy(unitId = "a1b2")
+            val continuity = store.addStep(PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY), own)
+            val fix = store.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), own)
+            store.record(PreflightObservation(verified = listOf(continuity.id, fix.id), launched = flown), own)
+            store.giveListsToBoards(mapOf("a1b2" to inRocket(own.rocketId)))
+            val key = continuity.id.toString().uppercase()
+            assertEquals(flown, store.config(board)?.verified?.containsKey(key))
+            assertEquals(true, store.config(board)?.verified?.containsKey(fix.id.toString().uppercase()))
+
+            store.record(PreflightObservation(verified = listOf(continuity.id)), board)
+            store.giveListsToBoards(mapOf("a1b2" to inRocket(own.rocketId)))
+            assertEquals(true, store.config(board)?.verified?.containsKey(key))
+        }
+    }
+
+    /**
      * With two boards in the rocket nobody knows which one the app saw good:
      * a tick for the wrong board would say it was checked.  Hand ticks stay.
      */

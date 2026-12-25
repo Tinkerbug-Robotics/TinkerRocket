@@ -184,13 +184,14 @@ internal fun FleetDashboardContent(
             ),
         )?.let { FirmwareMismatchRow(it) }
 
-        val checklistLinks = checklists?.rememberLinks(layout.sections).orEmpty()
-        val linesInCard = checklistLinks.size > 1
-        if (checklists != null && linesInCard) PreflightLinesCard(checklistLinks, checklists)
+        val lines = checklists?.rememberLines(layout.sections)
+        val linesInCard = lines != null && lines.links.size > 1
+        if (checklists != null && lines != null && linesInCard) PreflightLinesCard(lines.links, checklists)
 
-        CompositionLocalProvider(LocalPreflightLinesInCard provides linesInCard) {
-            for (section in layout.sections) {
-                key(section.subject.id) {
+        for (section in layout.sections) {
+            key(section.subject.id) {
+                val elsewhere = linesInCard || (lines != null && section.subject.id in lines.repeated)
+                CompositionLocalProvider(LocalPreflightLinesInCard provides elsewhere) {
                     when (section) {
                         is DashboardSection.Direct -> DeviceSection(
                             section = section,

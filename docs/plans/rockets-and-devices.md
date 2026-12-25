@@ -953,8 +953,11 @@ Two boards in one physical rocket each have a checklist: own steps, own order, o
 - **A rocket with no board in it has a list of its own**, so that one can be prepared before its board is in it. It goes
   to every board in the rocket that has no steps yet, and is then gone (`giveListsToBoards`, at app start and whenever
   a board's record changes). That is also how the lists from before 2026-12-25 reached the boards. A board alone in the
-  rocket takes the ticks along. With two or more, nobody knows which one the app had seen good, so each gets the hand
-  ticks and none of the app's; a list that has flown goes whole.
+  rocket takes the ticks along, but for "Pyro continuity good": no link reads a rocket's own list, so that tick is an
+  older app's, which gave it on USB power too. With two or more, nobody knows which one the app had seen good, so each gets the hand
+  ticks and none of the app's; a list that has flown goes whole. Known limit: when the phone's storage is full at that
+  moment, the rocket's file is kept, and its old list can come back at the next start as a "(no board)" row beside the
+  boards' own.
 - **A second board put in a rocket later starts with no steps.** It says so on the dashboard and on the rocket's page,
   and *Copy Another Checklist* fills it from the first one's.
 - **On screen a list is named** by its rocket, with its board under it. In a sentence or a menu the board is added only
@@ -965,8 +968,12 @@ Two boards in one physical rocket each have a checklist: own steps, own order, o
 followed or not. With one line it stands in that board's section, under the state banner ("Preflight 3/12"). With more
 than one they stand together in a card at the top, above the sections, which then leave theirs out: each section is
 several screens tall, and the second board's line would be far below the first. In the card a line is the rocket and the
-board, and "3/12", "Complete" or "No steps yet". The app records what it sees for every line shown, so both lists tick
-while the dashboard is open.
+board, and "3/12", "Complete" or "No steps yet". A board given another Board ID stays on the base station's list under
+the old one too: it then has two sections, and its line is in the first.
+
+The app records what it sees for every line shown, so both lists tick while the dashboard is open, and go on while a
+checklist opened from it is up. On iOS that is a sheet, with the lines under it; on Android it stands in the dashboard's
+place, and `DashboardChecklistScreen` records the other boards heard.
 
 ### One screen per checklist (user, 2026-12-23)
 
@@ -1331,7 +1338,8 @@ link never carries it). `PreflightChecklist.autoState` joins it with the run's r
 `PreflightChecklist.observe` returns what one look at the live rocket adds to the record (newly good, newly bad, does
 not apply, applies after all, liftoff) and `PreflightStore.record` writes it. It is empty on nearly every frame, so
 the file is written only when something changed. The checklist screen and the dashboard's lines both record,
-so the record keeps up while either is on screen.
+so the record keeps up while either is on screen (*A list per board*). It is looked at with every frame of the board: on
+iOS a relayed frame of a board that is not followed republishes its base station for this (`BLEDevice`).
 
 Taking a step off a list, or out of the Step Menu, drops its tick and its `verified`, `lapsed` or
 `notApplicable` entry.
