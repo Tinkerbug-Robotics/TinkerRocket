@@ -262,6 +262,14 @@ struct TelemetryData: Codable {
     // Source rocket identity (base station relay only, nil for direct BLE)
     var source_rocket_id: Int?        // rocket_id from LoRa header
     var source_unit_name: String?     // rocket unit name from LoRa beacon
+    /// Base station: which BOARD is on this board ID ("rui"): the hardware ID
+    /// its name beacon carries, as My Devices keys the board. Three cases, read
+    /// by `KnownDeviceStore.rocket(networkID:rocketID:…)`: the ID; "" = the base
+    /// station cannot say right now (no beacon yet on this contact, or the
+    /// board's frame counter restarted since); nil = the key was not sent (a
+    /// base station or a board from before it), and the board ID and the name
+    /// are all there is.
+    var source_unit_id: String?
     /// Base station: two rockets appear to share this rocket ID ("dup", 1 =
     /// suspected; omitted when clear). Any nonzero value counts — it gates
     /// pyro commands, so an unexpected value fails toward blocking.
@@ -881,6 +889,7 @@ struct TelemetryData: Codable {
         case lora_region = "lrg"      // the rocket's LoRa region code; BS link: every 3 s
         case source_rocket_id = "rid"
         case source_unit_name = "run"
+        case source_unit_id = "rui"
         case duplicate_id = "dup"      // three rockets, one base station
         case data_status = "ds"        // #95
         case data_age_ms = "age"       // #95
@@ -996,6 +1005,9 @@ struct TelemetryData: Codable {
         lora_region = flexInt(.lora_region)                          // absent stays nil: none reported
         source_rocket_id = flexInt(.source_rocket_id)                // #571: rid is the demux key
         source_unit_name = try c.decodeIfPresent(String.self, forKey: .source_unit_name)
+        // Not a string (no firmware sends that): read as not sent, never at
+        // the cost of the frame.
+        source_unit_id = (try? c.decodeIfPresent(String.self, forKey: .source_unit_id)) ?? nil
         duplicate_id = flexInt(.duplicate_id)
         // #95: missing "ds" → .live (older firmware doesn't emit it)
         let dsRaw = flexInt(.data_status) ?? 0                       // #571

@@ -1828,11 +1828,7 @@ final class BoardScreensTests: XCTestCase {
             ForEach(fleet.rockets) { subject in
                 RocketSectionHeader(
                     subject: subject, collapsible: false, collapsed: .constant(false),
-                    record: subject.relays.first.flatMap {
-                        fleet.knownDevices.rocket(networkID: $0.baseStation.networkID, rocketID: $0.remote.rocketID,
-                                                  name: $0.remote.unitName)
-                    },
-                    knownDevices: fleet.knownDevices)
+                    record: fleet.knownDevices.heardBoard(subject))
             }
         }
     }

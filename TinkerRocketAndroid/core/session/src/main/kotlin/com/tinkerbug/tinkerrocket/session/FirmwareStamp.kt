@@ -59,6 +59,7 @@ public object FirmwareStamp {
         baseStation: FleetDevice<DeviceSession>?,
         rockets: List<RocketSubject>,
         knownDevices: List<KnownDevice>,
+        nowMs: Long,
     ): List<Unit> {
         val out = mutableListOf<Unit>()
         baseStation?.let { bs ->
@@ -72,7 +73,7 @@ public object FirmwareStamp {
                 oc = direct.session.identity.value.firmwareVersion
                 fc = direct.session.identity.value.fcFirmwareVersion
             } else {
-                val rec = record(subject, knownDevices) ?: continue
+                val rec = record(subject, knownDevices, nowMs) ?: continue
                 oc = rec.ocFirmware
                 fc = rec.fcFirmware
             }
@@ -91,14 +92,15 @@ public object FirmwareStamp {
     }
 
     /**
-     * The My Devices record of a relayed rocket: (network, radio ID), with the
-     * relayed name picking between two records that share an ID (iOS
-     * `knownDevices.rocket(networkID:rocketID:name:)`).
+     * The My Devices record of a relayed rocket's board
+     * ([KnownDeviceStore.heardBoard], iOS `heardBoard(_:now:)`): by the
+     * hardware ID the base station relays, else by network and board ID.
      */
-    public fun record(subject: RocketSubject, knownDevices: List<KnownDevice>): KnownDevice? {
+    public fun record(subject: RocketSubject, knownDevices: List<KnownDevice>, nowMs: Long): KnownDevice? {
         val key = subject.key ?: return null
-        return KnownDeviceStore.rocketIn(
-            knownDevices, key.networkId, key.rocketId, subject.freshestRelay?.remote?.unitName,
+        return KnownDeviceStore.heardBoard(
+            knownDevices, key.networkId, key.rocketId, subject.freshestRelay?.remote,
+            shared = subject.relays.any { it.remote.duplicateIdSuspected(nowMs) },
         )
     }
 

@@ -78,6 +78,7 @@ import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
+import com.tinkerbug.tinkerrocket.session.focusIdShared
 import java.util.Locale
 import com.tinkerbug.tinkerrocket.protocol.PyroCardPolicy
 
@@ -794,7 +795,8 @@ private fun DeviceDashboardContent(
             // On a relay there is no cmd-20 readback to wait for — the config
             // never arrives over LoRa — so the settings of the rocket the
             // FOLLOWED board is in stand in (#1676, iOS configProvider):
-            // (network, rocket ID) → its My Devices record → its rocket. Never
+            // which board it is ([KnownDeviceStore.heardBoard]'s rule) → its My
+            // Devices record → its rocket. Never
             // the active rocket's: that is the one last on Bluetooth, with
             // three rockets on one base station usually another one. Where the
             // board is not known to have them (never on a direct link, or
@@ -809,14 +811,18 @@ private fun DeviceDashboardContent(
                 val registry by knownDevices.devices.collectAsState()
                 val sets by profileStore.profiles.collectAsState()
                 val boards by profileStore.boards.collectAsState()
-                remember(focusRocketId, identity.networkId, remotes, registry, sets, boards) {
+                val shared = focusIdShared(session, focusRocketId)
+                remember(focusRocketId, identity.networkId, remotes, registry, sets, boards, shared) {
                     fun settings(group: ConfigGroup? = null) = focusRocketId?.let { rid ->
+                        val remote = remotes.firstOrNull { it.rocketId == rid }
                         profileStore.profileFor(
                             networkId = identity.networkId ?: 0,
                             rocketId = rid,
-                            name = remotes.firstOrNull { it.rocketId == rid }?.unitName,
+                            name = remote?.unitName,
                             knownDevices = knownDevices,
                             group = group,
+                            relayedId = remote?.relayedUnitId,
+                            shared = shared,
                         )
                     }
                     settings(ConfigGroup.PYRO) to settings()?.takeIf { ConfigGroup.PYRO in it.ownedGroups }

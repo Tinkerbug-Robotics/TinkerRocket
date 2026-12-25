@@ -716,11 +716,7 @@ private struct FocusedRelaySection: View {
 
     /// Its My Devices record: board and firmware from its last Bluetooth
     /// link, and when that was.
-    private var record: KnownDevice? {
-        guard let key = subject.key else { return nil }
-        return fleet.knownDevices.rocket(networkID: key.networkID, rocketID: key.rocketID,
-                                         name: subject.freshestRelay?.remote.unitName)
-    }
+    private var record: KnownDevice? { fleet.knownDevices.heardBoard(subject) }
 
     var body: some View {
         // Same solo-redundancy rule as DirectRocketSection: the BS strip
@@ -733,7 +729,6 @@ private struct FocusedRelaySection: View {
                                 collapsible: collapsible,
                                 collapsed: $collapsed,
                                 record: record,
-                                knownDevices: fleet.knownDevices,
                                 speaks: fleet.speaksFor(subject, voiceOn: voiceOn))
         }
         if collapsed && collapsible {   // as in DirectRocketSection
@@ -1133,12 +1128,7 @@ struct ConnectedDashboardView: View {
                 // says what to do. Connecting to the board does not help while
                 // the rocket would refuse them.
                 let settings = { (group: ConfigGroup?) in
-                    device.focusRocketID.flatMap { rid in
-                        profileStore.profile(
-                            networkID: device.networkID, rocketID: rid,
-                            name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
-                            knownDevices: fleet.knownDevices, holding: group)
-                    }
+                    profileStore.profile(ofBoardFollowedBy: device, knownDevices: fleet.knownDevices, holding: group)
                 }
                 let focusedSettings = settings(.pyro)
                 let notSent = settings(nil).flatMap {

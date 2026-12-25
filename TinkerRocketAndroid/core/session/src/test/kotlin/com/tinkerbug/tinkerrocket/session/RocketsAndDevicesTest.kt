@@ -961,7 +961,7 @@ class RocketStoreTest {
 
     @Test
     fun profileFor_aRelayedBoard_readsItsOwnSettings_neverTheActiveOnes() {
-        // #1676 (iOS profile(networkID:rocketID:name:knownDevices:)).
+        // #1676 (iOS profile(ofBoardFollowedBy:knownDevices:holding:)).
         val store = store()
         val known = registry(Triple("boardB", "Booster", 1), Triple("boardD", "Dart", 3))
         val booster = store.addRocket("Booster")
@@ -1014,6 +1014,37 @@ class RocketStoreTest {
         assertEquals(sustainer.id, store.profileFor(7, 1, "Sustainer", known, ConfigGroup.PYRO)?.id)
         assertNull(store.profileFor(7, 1, null, known, ConfigGroup.PYRO), "no name to go on: no guess")
         assertNull(store.profileFor(7, 1, "", known, ConfigGroup.PYRO))
+    }
+
+    /**
+     * What a relayed board's tiles and limits are drawn from follows the
+     * hardware ID the base station relays, and does not flip while two boards
+     * in range share the board ID.
+     */
+    @Test
+    fun profileFor_twoBoardsWithOneName_takesTheRelayedHardwareIdToPick() {
+        val store = store()
+        val known = registry(Triple("boardB", "TinkerRocket", 1), Triple("boardS", "TinkerRocket", 1))
+        val rockets = listOf("boardB", "boardS").associateWith { board ->
+            store.addRocket(board).id.also {
+                store.edit(it) { p -> p.copy(pyro1Enabled = true) }
+                store.moveBoard(board, it)
+                store.delivered(board, setOf(ConfigGroup.PYRO))
+            }
+        }
+        fun heard(relayedId: String?, shared: Boolean = false, known: KnownDeviceStore) =
+            store.profileFor(7, 1, "TinkerRocket", known, ConfigGroup.PYRO, relayedId, shared)?.id
+        assertNull(heard(null, known = known), "one name on both: no guess")
+        for ((board, rocket) in rockets) assertEquals(rocket, heard(board, known = known))
+        assertNull(heard("", known = known), "it cannot say right now")
+        assertNull(heard("ffff9999", known = known), "not one of this phone's")
+
+        // Shared: of two of this phone's boards neither, of one always that one.
+        val one = registry(Triple("boardB", "TinkerRocket", 1))
+        for (relayed in listOf(null, "", "boardB", "boardS", "ffff9999")) {
+            assertNull(heard(relayed, shared = true, known), relayed)
+            assertEquals(rockets["boardB"], heard(relayed, shared = true, one), relayed)
+        }
     }
 
     @Test

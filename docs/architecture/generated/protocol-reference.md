@@ -443,6 +443,7 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_ALT_APOGEE` | `0x04` (4) | bit 2 |
 | `LORA_ALT_LANDED` | `0x08` (8) | bit 3 |
 | `LORA_BEACON_SYNC` | `0xBE` (190) |  |
+| `LORA_BEACON_UID_TAG` | `0x55` (85) |  |
 | `LORA_CAMERA_REC` | `0x80` (128) | bit 7: camera recording |
 | `LORA_CMD_CHANNEL_SET` | `0x0F` (15) | uplink cmd: rendezvous + mask |
 | `LORA_CMD_HEARTBEAT` | `0xFE` (254) |  |

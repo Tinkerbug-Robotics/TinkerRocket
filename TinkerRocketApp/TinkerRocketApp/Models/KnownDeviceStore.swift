@@ -234,7 +234,8 @@ final class KnownDeviceStore: ObservableObject {
     }
 
     /// Every board record on `rocketID` of `networkID`, by its last REPORTED
-    /// identity: the ones `rocket(networkID:rocketID:name:)` picks among.
+    /// identity: the ones `rocket(networkID:rocketID:…)` picks among when the
+    /// base station names no board.
     func boards(networkID: UInt8, rocketID: UInt8) -> [KnownDevice] {
         guard rocketID > 0 else { return [] }
         return devices.filter {
@@ -242,15 +243,40 @@ final class KnownDeviceStore: ObservableObject {
         }
     }
 
-    /// The registry record for a rocket heard as `rocketID` on `networkID`,
-    /// by its last REPORTED identity (a queued change has not happened yet).
-    /// Two records claiming the pair is the duplicate-ID case: `name` (the
-    /// relayed unit name) picks between them, and with no name to go on the
-    /// answer is nil rather than a guess.
-    func rocket(networkID: UInt8, rocketID: UInt8, name: String? = nil) -> KnownDevice? {
+    /// The registry record for a board a base station relays as `rocketID` on
+    /// `networkID`.
+    ///
+    /// `relayedID` is the base station's word on which board that is
+    /// (`RemoteRocket.relayedUnitID`, the hardware ID from the board's name
+    /// beacon), and it comes first:
+    ///
+    /// - **an ID**: the board with that hardware ID, whatever network, board ID
+    ///   or name My Devices last read from it (a board renumbered from another
+    ///   phone is still that board).  A board My Devices does not have is
+    ///   nobody's here: nil, never the board that happens to be on the ID.
+    /// - **""** (it cannot say right now): the one board on the board ID, by its
+    ///   last REPORTED identity (a queued change has not happened yet); with
+    ///   two, nil.  The name is not asked: after a swap it is still the last
+    ///   board's.
+    /// - **nil** (none sent: a base station or a board from before it): the
+    ///   board ID as above, and with two boards on it `name` (the relayed unit
+    ///   name) picks between them; with no name to go on, nil rather than a
+    ///   guess.
+    ///
+    /// While the board ID looks `shared` by two boards in range, name and
+    /// hardware ID alternate between them about once a second, and what is
+    /// shown by them would flip.  Then neither is asked: the one board on the
+    /// board ID (the other in range is then somebody else's), and with two or
+    /// more, the likely pair, nil.
+    func rocket(networkID: UInt8, rocketID: UInt8, name: String? = nil,
+                relayedID: String? = nil, shared: Bool = false) -> KnownDevice? {
         let matches = boards(networkID: networkID, rocketID: rocketID)
+        if shared { return matches.count == 1 ? matches[0] : nil }
+        if let relayedID, !relayedID.isEmpty {
+            return devices.first { $0.unitID == relayedID && $0.deviceType != .baseStation }
+        }
         if matches.count <= 1 { return matches.first }
-        guard let name, !name.isEmpty else { return nil }
+        guard relayedID == nil, let name, !name.isEmpty else { return nil }
         let named = matches.filter { $0.name == name }
         return named.count == 1 ? named[0] : nil
     }
@@ -258,9 +284,12 @@ final class KnownDeviceStore: ObservableObject {
     /// What every screen calls the board heard as `boardID` on `networkID`:
     /// the relayed `name` as it comes, and until there is one the name its
     /// record has in My Devices, the record its rocket is looked up by.
-    func heardName(networkID: UInt8, boardID: UInt8, name: String?) -> String {
-        BoardText.heardName(name: name ?? "", record: rocket(networkID: networkID, rocketID: boardID)?.listName,
-                            boardID: boardID)
+    /// `shared`: the frame says two boards are on the ID (the other sign of it,
+    /// a name that alternates, is a name).
+    func heardName(networkID: UInt8, boardID: UInt8, name: String?, relayedID: String? = nil,
+                   shared: Bool = false) -> String {
+        let record = rocket(networkID: networkID, rocketID: boardID, relayedID: relayedID, shared: shared)
+        return BoardText.heardName(name: name ?? "", record: record?.listName, boardID: boardID)
     }
 
     // MARK: - Readback intake

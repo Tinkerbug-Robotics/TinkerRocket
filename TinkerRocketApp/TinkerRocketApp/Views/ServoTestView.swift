@@ -41,12 +41,7 @@ struct ServoTestSheet: View {
     /// Those of a base station's focused rocket. `holding`: only when its board
     /// is known to hold that group.
     private func focusedSettings(holding group: ConfigGroup? = nil) -> RocketProfile? {
-        device.focusRocketID.flatMap { rid in
-            profileStore.profile(
-                networkID: device.networkID, rocketID: rid,
-                name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
-                knownDevices: fleet.knownDevices, holding: group)
-        }
+        profileStore.profile(ofBoardFollowedBy: device, knownDevices: fleet.knownDevices, holding: group)
     }
 }
 

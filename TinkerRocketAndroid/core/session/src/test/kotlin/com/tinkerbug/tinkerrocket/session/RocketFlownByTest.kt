@@ -46,6 +46,15 @@ class RocketFlownByTest {
     private fun heard(rid: Int, name: String) =
         RelayedRocket(rocketId = rid, unitName = name, telemetry = TelemetryData(), lastSeenMs = 0)
 
+    /**
+     * The same from a base station that says which board it hears ("rui"):
+     * [board] is its hardware ID, "" for "cannot say right now".
+     */
+    private fun heard(rid: Int, name: String, board: String) = RelayedRocket(
+        rocketId = rid, unitName = name, lastSeenMs = 0,
+        telemetry = TelemetryData(sourceRocketId = rid, sourceUnitId = board),
+    )
+
     /** [checklistCannotTell], every rocket having a checklist unless [has] says otherwise. */
     private fun cannotTell(
         bs: DeviceIdentity,
@@ -297,6 +306,190 @@ class RocketFlownByTest {
         assertEquals(booster.id, flownRocket(bs, 1, steady, store, known)?.rocketId)
         assertEquals(booster.id, rocketNamed(bs, 1, steady, store, known)?.rocketId)
         assertNull(checklistPause(sustainer.id, bs, 1, steady, store, known))
+    }
+
+    // ── The board the base station names ("rui") ─────────────────────────
+
+    /**
+     * The case the name could never settle: two boards set up with Skip, both
+     * "TinkerRocket" on board ID 1.  The hardware ID the base station relays
+     * picks the board; "" takes that back (the board restarted, or the other
+     * was switched on in its place), and then the name is not asked, since it
+     * is still the last board's.  iOS
+     * testTwoBoardsWithOneNameAreToldApartByTheRelayedBoardID.
+     */
+    @Test
+    fun aBaseStation_twoBoardsWithOneName_areToldApartByTheRelayedBoardId() {
+        val store = store()
+        val booster = store.addRocket("Booster")
+        val sustainer = store.addRocket("Sustainer")
+        val other = store.addRocket("Other")
+        store.moveBoard("boardB", booster.id)
+        store.moveBoard("boardS", sustainer.id)
+        store.moveBoard("boardO", other.id)
+        val same = registry(Triple("boardB", "TinkerRocket", 1), Triple("boardS", "TinkerRocket", 1))
+        val bs = baseStation()
+
+        val isS = listOf(heard(1, "TinkerRocket", board = "boardS"))
+        val flown = assertNotNull(flownRocket(bs, 1, isS, store, same))
+        assertEquals(sustainer.id, flown.rocketId)
+        assertEquals("boardS", flown.unitId)
+        assertEquals(sustainer.id, rocketNamed(bs, 1, isS, store, same)?.rocketId)
+        assertNull(checklistPause(sustainer.id, bs, 1, isS, store, same))
+        assertNull(checklistPause(booster.id, bs, 1, isS, store, same))
+        assertNull(cannotTell(bs, 1, isS, store, same))
+
+        // The other board switched on in its place, and its beacon heard.
+        val isB = listOf(heard(1, "TinkerRocket", board = "boardB"))
+        assertEquals(booster.id, flownRocket(bs, 1, isB, store, same)?.rocketId)
+
+        // Between the swap and that beacon the base station says "": neither.
+        val waiting = PreflightChecklist.nameNotHeard(1)
+        val notSaid = listOf(heard(1, "TinkerRocket", board = ""))
+        assertNull(flownRocket(bs, 1, notSaid, store, same))
+        assertNull(rocketNamed(bs, 1, notSaid, store, same))
+        assertEquals(waiting, checklistPause(booster.id, bs, 1, notSaid, store, same))
+        assertEquals(waiting, checklistPause(sustainer.id, bs, 1, notSaid, store, same))
+        assertNull(checklistPause(other.id, bs, 1, notSaid, store, same))
+        assertEquals(waiting, cannotTell(bs, 1, notSaid, store, same))
+        assertNull(cannotTell(bs, 1, notSaid, store, same) { false })
+
+        // Told apart by name as well: the name is still not asked.  It is the
+        // one the LAST board said, and that board may be the one swapped out.
+        val named = registry(Triple("boardB", "Booster", 1), Triple("boardS", "Sustainer", 1))
+        val staleName = listOf(heard(1, "Sustainer", board = ""))
+        assertNull(flownRocket(bs, 1, staleName, store, named))
+        assertEquals(waiting, checklistPause(sustainer.id, bs, 1, staleName, store, named))
+        assertEquals(waiting, cannotTell(bs, 1, staleName, store, named))
+
+        // A frame with no "rui" at all (an older board's beacon): the name.
+        val old = listOf(heard(1, "Sustainer"))
+        assertNull(old.first().relayedUnitId)
+        assertEquals(sustainer.id, flownRocket(bs, 1, old, store, named)?.rocketId)
+        assertNull(cannotTell(bs, 1, old, store, named))
+    }
+
+    /**
+     * With one board on the board ID "" changes nothing: the board ID is
+     * enough, as it was.  Only a hardware ID says the board on the air is not it.
+     */
+    @Test
+    fun aBaseStation_oneBoardOnTheId_isReadWhileItCannotSayWhichBoard() {
+        val store = store()
+        val alpha = store.addRocket("Alpha")
+        store.moveBoard("boardA", alpha.id)
+        val known = registry(Triple("boardA", "Alpha FC", 1))
+        val bs = baseStation()
+        val notSaid = listOf(heard(1, "Alpha FC", board = ""))
+        assertEquals(alpha.id, flownRocket(bs, 1, notSaid, store, known)?.rocketId)
+        assertNull(checklistPause(alpha.id, bs, 1, notSaid, store, known))
+        assertNull(cannotTell(bs, 1, notSaid, store, known))
+    }
+
+    /**
+     * Another flyer's board on the same network and board ID, or one this
+     * phone has never connected to: the base station names a board My Devices
+     * does not have.  It was read as this phone's board on that ID; now it is
+     * nobody's, and the checklist and the dashboard say so,
+     * since nothing else on the screen would.  iOS
+     * testABoardMyDevicesDoesNotHaveIsNotReadAsTheBoardOnItsID.
+     */
+    @Test
+    fun aBaseStation_hearingABoardMyDevicesDoesNotHave_readsItAsNobodys() {
+        val store = store()
+        val alpha = store.addRocket("Alpha")
+        val other = store.addRocket("Other")
+        store.moveBoard("boardA", alpha.id)
+        store.moveBoard("boardO", other.id)
+        val known = registry(Triple("boardA", "Alpha FC", 1))
+        val bs = baseStation()
+        val why = PreflightChecklist.boardNotInMyDevices(1)
+
+        val stranger = listOf(heard(1, "Alpha FC", board = "ffff9999"))
+        assertNull(flownRocket(bs, 1, stranger, store, known))
+        assertNull(rocketNamed(bs, 1, stranger, store, known))
+        assertEquals(why, checklistPause(alpha.id, bs, 1, stranger, store, known))
+        assertNull(checklistPause(other.id, bs, 1, stranger, store, known))
+        assertEquals(why, cannotTell(bs, 1, stranger, store, known))
+        // Only where a checklist line is missing.
+        assertNull(cannotTell(bs, 1, stranger, store, known) { false })
+        assertNull(cannotTell(bs, 1, stranger, store, known) { it == other.id })
+        assertNull(cannotTell(bs, 1, stranger, store, known, virtual = true))
+
+        // Alpha's own board on that ID: read.
+        val own = listOf(heard(1, "Alpha FC", board = "boardA"))
+        assertEquals(alpha.id, flownRocket(bs, 1, own, store, known)?.rocketId)
+        assertNull(checklistPause(alpha.id, bs, 1, own, store, known))
+        assertNull(cannotTell(bs, 1, own, store, known))
+
+        // A stranger on an ID none of this phone's boards is on: nobody's
+        // checklist is missing a line, so nothing is said.
+        val elsewhere = listOf(heard(2, "Dart", board = "ffff9999"))
+        assertNull(flownRocket(bs, 2, elsewhere, store, known))
+        assertNull(checklistPause(alpha.id, bs, 2, elsewhere, store, known))
+        assertNull(cannotTell(bs, 2, elsewhere, store, known))
+    }
+
+    /**
+     * A board given a new board ID from another phone: My Devices here still
+     * has the old one.  The relayed hardware ID finds it; the board ID alone (a
+     * base station that relays none) does not.
+     */
+    @Test
+    fun aBaseStation_aBoardRenumberedElsewhere_isFoundByTheRelayedBoardId() {
+        val store = store()
+        val alpha = store.addRocket("Alpha")
+        store.moveBoard("boardA", alpha.id)
+        val known = registry(Triple("boardA", "Alpha FC", 1))
+        val bs = baseStation()
+        assertNull(flownRocket(bs, 4, listOf(heard(4, "Alpha FC")), store, known))
+        val byId = listOf(heard(4, "Alpha FC", board = "boardA"))
+        val flown = assertNotNull(flownRocket(bs, 4, byId, store, known))
+        assertEquals(alpha.id, flown.rocketId)
+        assertEquals("boardA", flown.unitId)
+        assertNull(cannotTell(bs, 4, byId, store, known))
+    }
+
+    /**
+     * The relayed hardware ID does not undo the shared-ID flag: while two
+     * boards seem to be on the board ID a frame may be either's, whichever the
+     * last beacon named.  And with one of this phone's boards on it the
+     * dashboard's line still names its rocket, steadily, though the relayed
+     * hardware ID alternates between it and a board that is not this phone's.
+     */
+    @Test
+    fun aSharedBoardId_readsNoneWhateverTheRelayedHardwareId() {
+        val store = store()
+        val booster = store.addRocket("Booster")
+        val sustainer = store.addRocket("Sustainer")
+        store.moveBoard("boardB", booster.id)
+        store.moveBoard("boardS", sustainer.id)
+        val bs = baseStation()
+        val why = PreflightChecklist.pausedSharedNumber(1)
+
+        val two = registry(Triple("boardB", "TinkerRocket", 1), Triple("boardS", "TinkerRocket", 1))
+        for (board in listOf("boardB", "boardS", "", "ffff9999")) {
+            val remotes = listOf(heard(1, "TinkerRocket", board = board))
+            assertNull(flownRocket(bs, 1, remotes, store, two, focusShared = true), board)
+            assertNull(rocketNamed(bs, 1, remotes, store, two, focusShared = true), board)
+            assertEquals(why, checklistPause(booster.id, bs, 1, remotes, store, two, focusShared = true), board)
+            assertEquals(why, checklistPause(sustainer.id, bs, 1, remotes, store, two, focusShared = true), board)
+            assertEquals(
+                PreflightChecklist.sharedNumberNoLine(1),
+                cannotTell(bs, 1, remotes, store, two, shared = true), board,
+            )
+        }
+
+        val one = registry(Triple("boardB", "Booster", 1))
+        for (board in listOf("boardB", "ffff9999", "", "boardB")) {
+            val remotes = listOf(heard(1, "Booster", board = board))
+            assertNull(flownRocket(bs, 1, remotes, store, one, focusShared = true), board)
+            assertEquals(
+                booster.id, rocketNamed(bs, 1, remotes, store, one, focusShared = true)?.rocketId, board,
+            )
+            assertEquals(why, checklistPause(booster.id, bs, 1, remotes, store, one, focusShared = true), board)
+            assertNull(cannotTell(bs, 1, remotes, store, one, shared = true), board)
+        }
     }
 
     /**

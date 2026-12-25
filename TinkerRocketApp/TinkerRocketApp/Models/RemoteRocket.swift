@@ -30,6 +30,13 @@ class RemoteRocket: ObservableObject, Identifiable {
 
     var id: String { "\(baseStationDeviceID):\(rocketID)" }
 
+    /// Which board the base station says is on this board ID, from the LAST
+    /// frame ("rui": its hardware ID, "" for not known now, nil for not sent).
+    /// Never held over from an earlier frame: "not known now" is the base
+    /// station taking its word back, after the board restarted or another was
+    /// switched on in its place.
+    var relayedUnitID: String? { telemetry.source_unit_id }
+
     init(baseStationDeviceID: UUID, rocketID: UInt8, unitName: String = "") {
         self.baseStationDeviceID = baseStationDeviceID
         self.rocketID = rocketID

@@ -134,6 +134,16 @@ looks.
 announces itself so the tracker can show a name rather than a number. **Telemetry** is a
 fixed-size frame whose first byte is the network id.
 
+Since 2026-12-25 the beacon also says which board is sending it:
+`[0xBE][network_id][rocket_id][unit_name][0x00][0x55][hardware ID, 4 bytes][NUL pad]`, at most
+32 bytes (`loraBeaconBuild` and `loraBeaconParse` in `RocketComputerTypes.h`). The hardware
+ID is the last four bytes of the out computer's MAC, the same value the apps key My Devices
+by (`unit_id`). It sits behind a NUL because every Base Station build since the tracker was added
+copies the bytes after the header and reads them as a C string: an older Base Station sees
+the name it always did. An older rocket's beacon has at most two bytes after its first NUL
+(the length pad), so it is never read as carrying an ID. If the ID does not fit it is left
+out, never the name. The pad that keeps a beacon off the telemetry lengths goes last.
+
 A telemetry frame from network id 190 would have `0xBE` as its first byte and parse as a
 beacon, shadowing all telemetry from that network. The disambiguator is length: beacons
 are short and telemetry is exactly `SIZE_OF_LORA_DATA`, so the beacon branch requires
@@ -161,6 +171,23 @@ restarted Base Station showed "Rocket 1" and "Rocket 7" until the rockets left t
 schedule. A remembered name never counts as a beacon for the duplicate-ID check, and the
 next beacon replaces it. NVS is written only when a beacon brings a name the table does
 not hold.
+
+Each slot also holds which **board** is on that rocket id (`bs_board_id.h`), and the Base
+Station relays it to the app with every frame of that rocket as `"rui"`, in Tier 1 after
+`"rid"` and `"dup"`. It is one of three things. The eight hex digits of the hardware ID:
+a beacon with an ID was heard on this contact, and nothing since says the board changed. An
+empty string: no beacon yet since the slot was taken (a remembered name brings no ID), or
+the rocket's frame counter started over since the last one (`loraClassifySeqGap`), which
+is a board that restarted or another switched on in its place. No key at all: the last
+beacon carried no ID (board firmware from before 2026-12-25). The apps find the board in
+My Devices by it and fall back to the rocket id and the name only when the key is absent
+(docs/plans/rockets-and-devices.md, "The board the base station names"). The ID comes from
+beacons only, so a rocket first heard in flight or while it hops stays at the empty string
+until it beacons again.
+
+The duplicate-ID check compares beacons by the same identity: the hardware ID when the
+beacon carries one, else the name. Two boards with one name on one rocket id are flagged
+where their names never differed, and a board that is renamed is still one board.
 
 The transmit-slot controller moves a rocket only once its rocket ID looks like one rocket
 (`bs_dup_detect::identitySettled`). On the ground that takes two agreeing beacons. In

@@ -140,6 +140,24 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertEqual(bogus.state, "READY", "an off-type bscn must not fail the frame")
     }
 
+    /// 2026-12-24: the base station says which BOARD a relayed rocket number
+    /// is ("rui", the unit ID from the rocket's name beacon).  The three
+    /// cases stay three: an ID, "" for "cannot say right now", and no key.
+    func testJSONDecode_RelayedBoardID() throws {
+        func decode(_ s: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: s.data(using: .utf8)!)
+        }
+        XCTAssertEqual(try decode(#"{"rid":1,"rui":"a1b2c3d4","st":"READY"}"#).source_unit_id, "a1b2c3d4")
+        XCTAssertEqual(try decode(#"{"rid":1,"rui":"","st":"READY"}"#).source_unit_id, "",
+                       "empty is the base station taking its word back, not an absent key")
+        XCTAssertNil(try decode(#"{"rid":1,"run":"Atlas","st":"READY"}"#).source_unit_id,
+                     "an older base station or rocket sends no key")
+        let bogus = try decode(#"{"rid":1,"rui":7,"st":"READY"}"#)
+        XCTAssertNil(bogus.source_unit_id, "an off-type rui reads as not sent")
+        XCTAssertEqual(bogus.state, "READY", "and must not fail the frame")
+        XCTAssertEqual(bogus.source_rocket_id, 1)
+    }
+
     func testJSONDecode_MissingOptionals_NoCrash() throws {
         let json = "{}".data(using: .utf8)!
         // Should not crash - optionals just nil, non-optionals fall back to

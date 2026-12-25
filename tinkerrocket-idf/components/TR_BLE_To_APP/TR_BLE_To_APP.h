@@ -242,6 +242,14 @@ public:
         // alternating, or two seq streams interleaved) — "dup":1 right after
         // "rid", omitted when false. Zero-initialised (`= {}`) everywhere else.
         bool source_dup_rid;
+        // Base station only: which BOARD this rid is, from its name beacon's
+        // unit ID (bs_board_id.h). Tier 1 "rui", right after "rid"/"dup", so
+        // it is on every relayed frame where the name ("run", the tail of
+        // Tier 3) is not. The eight hex digits the board reports as "uid";
+        // "" = not known now (no beacon yet on this contact, or the frame
+        // counter restarted since); nullptr = the key is left out (a rocket
+        // whose beacons carry no ID, and every direct connection).
+        const char* source_unit_id = nullptr;
 
         // Telemetry freshness status (#95).  LIVE = packet just decoded
         // (default).  STALE = BS re-pushing cached data older than

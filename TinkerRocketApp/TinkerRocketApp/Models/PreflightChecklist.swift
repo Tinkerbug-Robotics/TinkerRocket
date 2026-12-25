@@ -899,10 +899,20 @@ enum PreflightChecklist {
             + "or give one a different ID in My Devices."
     }
     /// Two or more boards in My Devices are on the board ID and the base
-    /// station has relayed no name for it yet on this connection.
+    /// station has not said which one this is: no name relayed yet on this
+    /// connection, or (a base station that relays hardware IDs) no beacon heard
+    /// since it took the board ID up or since the board on it restarted.
     static func nameNotHeard(rocketID: Int) -> String {
         "The base station hasn\u{2019}t said yet which of your boards with board ID \(rocketID) "
             + "this is, so no checklist is read. Connect to the board directly to read it now."
+    }
+    /// The base station says which board it hears on the board ID (its hardware
+    /// ID), and My Devices has no such board: another flyer's on the same
+    /// network and board ID, or one this phone has never connected to.
+    static func boardNotInMyDevices(rocketID: Int) -> String {
+        "The base station is hearing a board with board ID \(rocketID) that is not in My Devices, "
+            + "so no checklist is read. Connect to your board directly, or give it a different "
+            + "ID in My Devices."
     }
     static let notSeenBeforeLiftoff = "Not seen good before liftoff"
     static let stillReportsLastFlight = "The rocket still reports its last flight"

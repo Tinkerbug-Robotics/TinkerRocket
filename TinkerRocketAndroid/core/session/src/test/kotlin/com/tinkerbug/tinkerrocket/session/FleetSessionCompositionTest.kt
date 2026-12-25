@@ -407,7 +407,7 @@ class FleetSessionCompositionTest {
         assertTrue(subjects.all { it.isRelayOnly })
 
         val records = c.fleet.knownDevices.devices.value
-        val units = FirmwareStamp.units(bs, subjects, records)
+        val units = FirmwareStamp.units(bs, subjects, records, currentTime)
         assertEquals(
             listOf(bs.session.displayName, "Booster"), units.map { it.label },
             "Dart has no record, so nothing to compare",
@@ -416,8 +416,8 @@ class FleetSessionCompositionTest {
             "Firmware differs — ee4fe786: ${bs.session.displayName} · ab12cd34: Booster",
             FirmwareStamp.mismatchLine(units),
         )
-        val booster = assertNotNull(FirmwareStamp.record(subjects[0], records))
+        val booster = assertNotNull(FirmwareStamp.record(subjects[0], records, currentTime))
         assertEquals("Board V9 · fw ab12cd34", FirmwareStamp.identityLine(booster))
-        assertNull(FirmwareStamp.record(subjects[1], records))
+        assertNull(FirmwareStamp.record(subjects[1], records, currentTime))
     }
 }

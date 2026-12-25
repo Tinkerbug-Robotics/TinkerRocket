@@ -3316,6 +3316,174 @@ TEST(LoraBeaconPadBytes, TheBaseStationStillReadsTheSameName) {
     EXPECT_STREQ(received, nineteen);
 }
 
+// ── The name beacon's unit ID (2026-12-24) ──
+// Behind the name and a NUL: a tag and the board's four ID bytes, so a base
+// station can tell the apps which board a rocket number is. No air-format
+// break: a base station from before this reads the name it always read.
+
+namespace {
+
+// How every base station build before this one reads a beacon's name (its
+// receive branch, verbatim: rx_len - 3 bytes, cut to 23, a NUL behind them).
+std::string nameAsAnOlderBaseStationReadsIt(const uint8_t* beacon, size_t len)
+{
+    char received[24] = {};
+    size_t name_len = len - 3;
+    if (name_len >= sizeof(received)) name_len = sizeof(received) - 1;
+    memcpy(received, &beacon[3], name_len);
+    received[name_len] = '\0';
+    return std::string(received);
+}
+
+// A beacon as rocket firmware before this built it: the name, then the pad.
+size_t olderRocketsBeacon(uint8_t* beacon, size_t cap, const char* name)
+{
+    beacon[0] = LORA_BEACON_SYNC;
+    beacon[1] = 0;
+    beacon[2] = 1;
+    size_t name_len = strlen(name);
+    if (name_len > cap - 3) name_len = cap - 3;
+    memcpy(&beacon[3], name, name_len);
+    size_t len = 3 + name_len;
+    const size_t pad = loraBeaconPadBytes(len);
+    for (size_t i = 0; i < pad && len < cap; ++i) beacon[len++] = 0;
+    return len;
+}
+
+const uint8_t kUid[LORA_BEACON_UID_BYTES] = {0xA1, 0xB2, 0x00, 0xD4};   // a zero byte inside
+
+}  // namespace
+
+TEST(LoraBeaconUid, EveryNameLengthRoundTripsAndFitsTheBuffer) {
+    EXPECT_EQ(LORA_BEACON_MAX_LEN, 32u);
+    for (size_t n = 0; n <= LORA_BEACON_NAME_MAX; n++)
+    {
+        const std::string name(n, 'x');
+        uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+        const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 42, 7, name.c_str(), kUid);
+        ASSERT_GE(len, 3 + n + 2 + LORA_BEACON_UID_BYTES) << n;
+        ASSERT_LE(len, sizeof(beacon)) << n;
+        // Never a telemetry length (the base station tells them apart by it).
+        EXPECT_NE(len, SIZE_OF_LORA_FAST) << n;
+        EXPECT_NE(len, SIZE_OF_LORA_SLOW) << n;
+        EXPECT_NE(len, SIZE_OF_LORA_SLOW_V6) << n;
+        EXPECT_NE(len, SIZE_OF_LORA_SLOW_V5) << n;
+
+        LoraBeaconFields f;
+        ASSERT_TRUE(loraBeaconParse(beacon, len, f)) << n;
+        EXPECT_EQ(std::string(f.name), name) << n;
+        ASSERT_TRUE(f.has_uid) << n;
+        EXPECT_EQ(memcmp(f.uid, kUid, sizeof(kUid)), 0) << n;
+        EXPECT_EQ(beacon[1], 42u);
+        EXPECT_EQ(beacon[2], 7u);
+    }
+}
+
+TEST(LoraBeaconUid, AnOlderBaseStationReadsTheSameName) {
+    // Every name length, with the ID behind it: the name an older base station
+    // shows is the name the rocket has.
+    for (size_t n = 1; n <= LORA_BEACON_NAME_MAX; n++)
+    {
+        const std::string name(n, 'x');
+        uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+        const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 0, 1, name.c_str(), kUid);
+        EXPECT_EQ(nameAsAnOlderBaseStationReadsIt(beacon, len), name) << n;
+        // And it takes the beacon branch: not a telemetry frame by its length.
+        const uint8_t vt = beacon[offsetof(LoRaFrameHeader, ver_type)];
+        EXPECT_FALSE(len >= sizeof(LoRaFrameHeader)
+                     && loraTelemetryLenOk(loraFrameVersion(vt), loraFrameType(vt), len)) << n;
+    }
+}
+
+TEST(LoraBeaconUid, AnOlderRocketsBeaconCarriesNone) {
+    // Its pad is at most three NULs, two of them behind the first: never the
+    // five bytes an ID takes, whatever the name is.
+    for (size_t n = 1; n <= LORA_BEACON_NAME_MAX; n++)
+    {
+        const std::string name(n, 'U');   // 0x55, the tag's own value, as the name
+        uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+        const size_t len = olderRocketsBeacon(beacon, sizeof(beacon), name.c_str());
+        LoraBeaconFields f;
+        ASSERT_TRUE(loraBeaconParse(beacon, len, f)) << n;
+        EXPECT_EQ(std::string(f.name), name) << n;
+        EXPECT_FALSE(f.has_uid) << n;
+    }
+}
+
+TEST(LoraBeaconUid, WithoutAnIdTheBeaconIsTheOldOne) {
+    // No ID to send (before the identity load): byte for byte what the rocket
+    // sent before, pad included.
+    for (size_t n = 0; n <= LORA_BEACON_NAME_MAX; n++)
+    {
+        const std::string name(n, 'x');
+        uint8_t was[LORA_BEACON_MAX_LEN] = {};
+        uint8_t now[LORA_BEACON_MAX_LEN] = {};
+        const size_t was_len = olderRocketsBeacon(was, sizeof(was), name.c_str());
+        const size_t now_len = loraBeaconBuild(now, sizeof(now), 0, 1, name.c_str(), nullptr);
+        ASSERT_EQ(now_len, was_len) << n;
+        EXPECT_EQ(memcmp(now, was, was_len), 0) << n;
+    }
+}
+
+TEST(LoraBeaconUid, ThePadGoesBehindTheId) {
+    // A 13-character name with its ID is 22 bytes, v5's SLOW length: padded to
+    // 25, and the ID is still found, from the name's NUL and not from the end.
+    uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+    const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 0, 1, "ThirteenChars", kUid);
+    EXPECT_EQ(len, 25u);
+    EXPECT_EQ(beacon[3 + 13], 0u);
+    EXPECT_EQ(beacon[3 + 13 + 1], LORA_BEACON_UID_TAG);
+    EXPECT_EQ(beacon[24], 0u);
+    LoraBeaconFields f;
+    ASSERT_TRUE(loraBeaconParse(beacon, len, f));
+    EXPECT_STREQ(f.name, "ThirteenChars");
+    ASSERT_TRUE(f.has_uid);
+    EXPECT_EQ(memcmp(f.uid, kUid, sizeof(kUid)), 0);
+}
+
+TEST(LoraBeaconUid, ATruncatedOrOddTailIsNoId) {
+    uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+    const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 0, 1, "Atlas", kUid);
+    ASSERT_EQ(len, 3u + 5 + 2 + LORA_BEACON_UID_BYTES);
+    LoraBeaconFields f;
+    // One ID byte short.
+    ASSERT_TRUE(loraBeaconParse(beacon, len - 1, f));
+    EXPECT_STREQ(f.name, "Atlas");
+    EXPECT_FALSE(f.has_uid);
+    // Another tag: a later firmware's field this build does not know.
+    beacon[3 + 5 + 1] = 0x56;
+    ASSERT_TRUE(loraBeaconParse(beacon, len, f));
+    EXPECT_STREQ(f.name, "Atlas");
+    EXPECT_FALSE(f.has_uid);
+    // Not a beacon at all.
+    beacon[0] = 0x00;
+    EXPECT_FALSE(loraBeaconParse(beacon, len, f));
+    EXPECT_FALSE(loraBeaconParse(beacon, 2, f));
+}
+
+TEST(LoraBeaconUid, ABufferTooSmallForTheIdKeepsTheName) {
+    uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+    const size_t len = loraBeaconBuild(beacon, 3 + 5 + 3, 0, 1, "Atlas", kUid);
+    EXPECT_EQ(len, 3u + 5);
+    LoraBeaconFields f;
+    ASSERT_TRUE(loraBeaconParse(beacon, len, f));
+    EXPECT_STREQ(f.name, "Atlas");
+    EXPECT_FALSE(f.has_uid);
+    EXPECT_EQ(loraBeaconBuild(beacon, 3 + 4, 0, 1, "Atlas", kUid), 0u);   // not even the name
+}
+
+TEST(LoraBeaconUid, WhatTheIdCostsOnTheAir) {
+    // "TinkerRocket", the name a skipped setup leaves: 15 B -> 21 B, 50 -> 56 ms
+    // at SF8/BW250. The longest beacon is 71 ms, which the transmit slot's
+    // beacon rule already budgets (test_lora_slot_follow_policy).
+    uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+    const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 0, 1, "TinkerRocket", kUid);
+    EXPECT_EQ(len, 21u);
+    EXPECT_EQ(loraTimeOnAirMs(15, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS), 50u);
+    EXPECT_EQ(loraTimeOnAirMs(21, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS), 56u);
+    EXPECT_EQ(loraTimeOnAirMs(LORA_BEACON_MAX_LEN, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS), 71u);
+}
+
 // ── LoRa v7: which frames the base station reads as telemetry ──
 // v7 frames, a v6 rocket's (the SLOW one without its region byte) and a v5
 // rocket's (without its status byte too); every other combination is a

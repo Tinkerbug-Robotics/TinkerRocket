@@ -423,16 +423,15 @@ final class RocketProfileStore: ObservableObject {
         return settings
     }
 
-    /// The same for a rocket heard through a base station: (network, rocket ID)
-    /// names the registry record, its unitID the board. nil when the rocket has
-    /// never been on a direct Bluetooth link (no record, so no unitID) or that
-    /// board is in no rocket — never the ACTIVE rocket's settings, which belong
-    /// to the board that is synced, or was last.
-    func profile(networkID: UInt8, rocketID: UInt8, name: String? = nil,
-                 knownDevices: KnownDeviceStore, holding group: ConfigGroup? = nil) -> RocketProfile? {
-        guard let rec = knownDevices.rocket(networkID: networkID, rocketID: rocketID, name: name)
-        else { return nil }
-        return profile(boundToUnitID: rec.unitID, holding: group)
+    /// The same for the board that `baseStation` follows
+    /// (`KnownDeviceStore.followedBoard`). nil when it is not one board's for
+    /// sure, when the board has never been on a direct Bluetooth link (no
+    /// record, so no unitID) or when it is in no rocket — never the ACTIVE
+    /// rocket's settings, which belong to the board that is synced, or was last.
+    func profile(ofBoardFollowedBy baseStation: BLEDevice, knownDevices: KnownDeviceStore,
+                 holding group: ConfigGroup? = nil) -> RocketProfile? {
+        guard let record = knownDevices.followedBoard(of: baseStation) else { return nil }
+        return profile(boundToUnitID: record.unitID, holding: group)
     }
 
     // MARK: - The active rocket

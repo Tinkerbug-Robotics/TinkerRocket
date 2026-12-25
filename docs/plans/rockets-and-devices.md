@@ -263,7 +263,7 @@ iOS names; Android's in the same style. Group sets are `Set<ConfigGroup>`.
   active rocket never sends anything.
 - **What a move does** (pure, for the prompts): with `E` the rocket's owned groups, the move **sends** `E ∩ A` and
   **reads** `A` without `E`.
-- `profile(boundToUnitID:)` / `profileBoundTo`, `profile(networkID:rocketID:name:knownDevices:)` / `profileFor`: the
+- `profile(boundToUnitID:)` / `profileBoundTo`, `profile(ofBoardFollowedBy:knownDevices:)` / `profileFor`: the
   settings of the board's **current** rocket, or nil. A caller that shows them as what the board holds must also
   check that the group is owned and not owed (*Other readers*). Naming a downloaded flight: the current rocket's
   name, else the last rocket's.
@@ -724,10 +724,11 @@ that can't take settings in every text below that says when they are sent, and i
   the section changes; its lines "LoRa off" and "not calibrated" open that board's settings.)
 - **A board heard through a base station** is called by the name it sends; until that has come, by its record's name
   in My Devices, and where there is no record, or two that fit, "Board ID <n>". Its section's header says, under the
-  name, "Current Rocket: <name>" or "Current Rocket: Unassigned": the rocket of the one board in the registry with its
-  network and Board ID (of two, the one with its name), as the pyro tiles look it up. With no such board there is no
-  line, and none while the Board ID looks shared and two or more boards of this phone have it: the relayed name then
-  alternates between them, and the line would flip between two rockets. The base station's strip says the same under
+  name, "Current Rocket: <name>" or "Current Rocket: Unassigned": the rocket of the board that the one lookup finds
+  (*The board the base station names*), as for the pyro tiles, the relayed fin test's limits, and the header's
+  calibration and firmware lines. With no such board there is no line, and none while the Board ID looks shared and two
+  or more boards of this phone have it: what is relayed then alternates between them, and the line would flip between
+  two rockets. The tiles say "Trigger unknown" then. The base station's strip says the same under
   the board its radio follows, because the followed one has no header when it is the only one on the screen. It is
   text only: the rocket is picked on the board's page, or on the card once the board is connected directly.
 - **Sync line:** the texts in *States*. Flight stabilization, when the two differ: "Flight stabilization is OFF on
@@ -774,9 +775,10 @@ that can't take settings in every text below that says when they are sent, and i
   reports them at all, keep "Waiting for the flight computer to confirm: Pyro." until they are updated.
 - Two boards assigned to a rocket that owns nothing, before either connects: the first to connect is read, and the
   second is sent what that made the rocket's. The prompt for the second says so.
-- A board heard through a base station is looked up by its network and Board ID, for its current rocket as for its pyro
-  tiles. One that another phone set up with the same two as a board of this phone's shows that board's rocket, until
-  this phone has connected to it once.
+- A board heard through a base station is looked up by the hardware ID the base station relays. Where none is relayed
+  (older firmware on the board or the base station, or no beacon heard yet) its network and Board ID stand in, for its
+  current rocket as for its pyro tiles: one that another phone set up with the same two as a board of this phone's then
+  shows that board's rocket. What is left of this is under *Whose telemetry*, "Not covered".
 - Three of the checklist's, as they were before this change. A ticked "Board settings confirmed" stays "Verified" in a
   flown list when a setting was changed after the tick with nothing connected, neither the list nor the dashboard was
   opened again, and the first thing the app then hears is the flight. A board that is put in another rocket while it
@@ -1118,17 +1120,18 @@ only the one of the board whose settings are synced, or were last.
 | The link | Speaks for |
 |---|---|
 | A board connected directly | its current rocket |
-| A base station | the current rocket of the board it is following, found in My Devices by network and Board ID (and the relayed name when two boards share an ID), once that board has been heard on this connection |
+| A base station | the current rocket of the board it is following, once that board has been heard on this connection. The board is found in My Devices by the hardware ID the base station relays for it (`"rui"`, *The board the base station names*); without one, by network and Board ID (and the relayed name when two boards share an ID) |
 | Identity not read yet, a board in no rocket, a base station following nothing or a board My Devices can't name | none |
-| A base station following a Board ID that two boards in My Devices have, when the relayed name picks neither (neither has it, or both do: two boards set up with Skip are both "TinkerRocket" on network 0, Board ID 1; or none has been relayed yet on this connection) | none |
+| A base station that names a board My Devices does not have (the relayed hardware ID is none of its boards': another flyer's board on the same network and Board ID, or one this phone has never connected to) | none, whatever board My Devices has on that Board ID |
+| A base station following a Board ID that two boards in My Devices have, when nothing picks one: it relays hardware IDs and has none for the Board ID right now; or it relays none and the relayed name picks neither (neither has it, or both do: two boards set up with Skip are both "TinkerRocket" on network 0, Board ID 1; or none has been relayed yet on this connection) | none |
 | A base station following a Board ID that two boards in range seem to share (the frame's `"dup"` flag, or the relayed name alternating) | none: it folds both into one, so a frame may be the other board's or a blend. The pyro commands refuse on the same flag |
 | The Virtual Rocket (Android: the demo fleet) | none: its scripted flights carry no "simulated" flag and its numbers can match a real board's |
 
 The board's record is the only authority: a rocket the board was in before does not count.
 
-In the two rows about one Board ID a base station is connected and following the board, yet no link reads it, so
-the rows of the checklist say "Not connected". The screens say why. Both go by the boards My Devices has on the followed
-ID, never by the relayed name alone (iOS `BLEFleet.checklistPause` and `checklistCannotTell`, Android
+In the three rows before the Virtual Rocket's a base station is connected and following the board, yet no link reads it,
+so the rows of the checklist say "Not connected". The screens say why. All go by the boards My Devices has on the followed
+ID, never by the relayed name or hardware ID alone (iOS `BLEFleet.checklistPause` and `checklistCannotTell`, Android
 `checklistPause` and `checklistCannotTell`):
 
 - **A Board ID that looks shared.** The rocket of every board on the ID reads in its checklist's header, in orange,
@@ -1136,7 +1139,8 @@ ID, never by the relayed name alone (iOS `BLEFleet.checklistPause` and `checklis
   directly, or give one a different ID in My Devices." Nothing is read or recorded meanwhile; hand ticks work.
   - With **one** of this phone's boards on the ID, the link still names its rocket (iOS
     `rocketNamed(by:in:)`, Android `rocketNamed`), so the dashboard keeps the "Preflight n/m" line, on what the
-    run holds, and the checklist opens from it.
+    run holds, and the checklist opens from it. It goes by the Board ID alone there: the relayed hardware ID
+    alternates with the two boards' beacons, and the line would come and go.
   - With **two or more** on it (the usual way a person's own ID gets flagged: both switched on), the link
     names none: the relayed name alternates between them about once a second, and a line that went by it
     flipped between two rockets' checklists. The dashboard's slot then reads "Two boards may be using board
@@ -1149,8 +1153,14 @@ ID, never by the relayed name alone (iOS `BLEFleet.checklistPause` and `checklis
   checklist is read. Connect to the board directly, or give one a different ID or name in My Devices." Before
   any name has been relayed on this connection (the roster starts empty each time, and a full frame can leave
   the name out) it reads "The base station hasn’t said yet which of your boards with board ID 1 this is, so no
-  checklist is read. Connect to the board directly to read it now." Each of those rockets' checklists shows
-  the same sentence in its header when opened another way.
+  checklist is read. Connect to the board directly to read it now." A base station that relays hardware IDs gets
+  that second sentence while it has none for the Board ID (`"rui":""`), whatever name it relays. Each of those
+  rockets' checklists shows the same sentence in its header when opened another way.
+- **A board that is not in My Devices** (the relayed hardware ID is none of this phone's boards'). The slot, and
+  the header of the checklist of every rocket with a board on that Board ID, read "The base station is hearing a board
+  with board ID 1 that is not in My Devices, so no checklist is read. Connect to your board directly, or give it a
+  different ID in My Devices." One board on the Board ID is enough for it. With none of this phone's boards on it nothing
+  is said: nobody's checklist is missing a line.
 
 The dashboard's slot shows a sentence only where a checklist line is missing: one of the boards is in a rocket
 that has a checklist. A base station that is not connected explains nothing.
@@ -1160,10 +1170,51 @@ paused. A change made in My Devices reaches a board the next time it connects by
 goes by what the board last reported, so the sentence can outlast the edit until then; connecting to the board
 directly always reads it.
 
-The relayed name is the last one the base station heard for the ID. For the first seconds after one of two
-such boards is switched off and the other on, it is still the first board's, so the second rocket's first
-frames are read as the first rocket's (as they are by the dashboard, the pyro cards and, on iOS, the relayed
-servo test's fin limits, which pick by the same name). See "Not covered".
+##### The board the base station names (2026-12-25)
+
+A board's name beacon carries its **hardware ID** behind the name (the four bytes My Devices keys the board by), and
+the base station relays it with every frame of that Board ID as `"rui"`, in Tier 1 right after `"rid"` and `"dup"`,
+where the name (`"run"`, the tail of Tier 3) is left out of a full frame. The telemetry frames and the LoRa protocol
+version (7) are unchanged; the beacon format is in docs/architecture/base-station.md, "Receiving". Both apps go by it
+before the Board ID and the name:
+
+| The frame says | The base station means | The board is |
+|---|---|---|
+| `"rui":"a1b2c3d4"` | a beacon with that ID was heard on this contact, and nothing since says the board changed | the board with that hardware ID, whatever network, Board ID or name My Devices last read from it; none when My Devices has no such board |
+| `"rui":""` | it cannot say right now: no beacon yet since it took the Board ID up (a name remembered across its restart is no beacon), or the board's frame counter started over since the last one (the board restarted, or another was switched on in its place) | the one board on the Board ID, as before; with two, none. The name is not asked: it is the last board's |
+| no `"rui"` | the last beacon carried no ID (board firmware from before this), or the base station's firmware is from before this | by Board ID, and by the relayed name when two boards share it, as before |
+
+The value is the last frame's, never held over (iOS `RemoteRocket.relayedUnitID`, Android
+`RelayedRocket.relayedUnitId`): `""` is the base station taking its word back.
+
+While the Board ID looks shared by two boards in range neither the hardware ID nor the name is asked, since both
+alternate: the board is the one of this phone's on that Board ID, and none with two or more.
+
+**One lookup answers which board of My Devices a relayed one is**, for the checklist, the title of a board that has
+sent no name yet, the "Current Rocket" lines, the pyro tiles, the relayed fin test's limits (iOS), and the calibration and firmware lines, so no two of them can mean
+different boards: iOS `KnownDeviceStore.heardBoard(boardID:by:now:)`, with `heardBoard(_:now:)` for one of the
+dashboard's rockets and `followedBoard(of:now:)` for the followed board; Android `KnownDeviceStore.heardBoard(devices,
+networkID, boardID, remote, shared)`, with `FirmwareStamp.record` and `rememberFollowedBoard`. The rule itself is
+`KnownDeviceStore.rocket(…)` (Android `rocketIn`).
+
+The base station's own check for two boards on one Board ID (`"dup"`) compares the same IDs, beacon with beacon
+(`bs_board_id.h`, `bs_dup_detect.h`): two boards with one name are flagged where their names never differed, and one
+board renamed is not a change.
+
+Old and new together, in any order of flashing:
+
+| Board | Base station | App | |
+|---|---|---|---|
+| old | old | new | no `"rui"`: by Board ID and name, as before |
+| new | old | any | the base station reads the name it always did (the ID sits behind a NUL, where every build stops reading) and relays no ID; the beacon is 6 bytes longer (50 to 56 ms at SF8/BW250 for a 12-character name) |
+| old | new | new | `"rui":""` until the first beacon of a contact, then no `"rui"`: by Board ID and name |
+| new | new | old | the app ignores `"rui"`; a full relayed frame carries two fewer Tier 3 diagnostics (`"fdr"` and `"hx"` on the pad, `"wrk"` and `"frx"` in flight) |
+| new | new | new | by hardware ID |
+
+The 17 bytes come out of Tier 3 at MTU 512 (the flag stays `"tr":2`). At MTU 185 a relayed frame with a fix
+already cut Tier 1, and now cuts it one or two fields earlier (`"vu"` on the pad, `"ve"` in flight). A pad frame
+without a fix just fitted there (about 175 of 182 bytes) and no longer does: it loses the battery voltage (`"vol"`) and
+says `"tr":1`, which the apps report as a cut frame. MTU 185 is what an older iPhone gets.
 
 **One link per rocket.** Of the connected links that speak for a rocket, the checklist reads and records through
 one (iOS `BLEFleet.link(flying:in:)`, Android `rememberLinkFlying`): a board of the rocket before a base
@@ -1186,23 +1237,49 @@ followed board's family as it last reported over Bluetooth (My Devices: `fcBoard
 suffix), never the base station's own. So a Beetle's "Camera recording" step reads "No camera on this board" on
 both links.
 
-Not covered, all through a base station, where a board is known only by its network and Board ID:
+Not covered, all through a base station. The hardware ID comes from the board's beacons only (the telemetry frames have
+no room for it without a new LoRa protocol version, which a base station already flashed would not hear), so it is as
+fresh as the last beacon: every 2 s on the ground, none in flight and none while the board's hop schedule runs.
 
-- Another flyer's board with the same network and Board ID as one of this phone's is read as this
-  phone's board, until the base station flags the ID as shared. (A set in normal use has its own network,
-  from the network name.)
-- Two of this phone's boards on one Board ID, flown one at a time: for the first seconds after the swap
-  the relayed name is still the first board's (at least 2 s, the beacon period; longer where pad frames are
-  spaced out), and the second rocket's frames are read as the first rocket's. No flag follows, since only one
-  board is on the air.
-- The same two boards both switched on: until the base station raises the flag (a few seconds: it needs the
-  name to change twice, or three sequence gaps), each one's frames are read as whichever rocket the last
-  relayed name picked, so a tick can be put on or taken off the other's run. The flag then pauses reading, and
-  what was written stays until the rocket is read again.
-- A board given another ID from another phone: this phone's My Devices keeps the old ID until the board next
-  connects to it by Bluetooth, so the board now on that ID is read as the old one. No flag follows.
-- A base station whose network is changed while it follows a board: for about 3 s its last frame from the old
-  network is read as the board with the same ID on the new one.
+Closed where the board and the base station both send the ID, once a beacon has been heard:
+
+- Two boards with one name on one Board ID (two set up with Skip) could not be told apart at all. They are now.
+- A board given another ID from another phone was looked up by the ID My Devices still had for it, so the board now
+  on that ID was read as the old one. Each is now found by its hardware ID, whatever Board ID My Devices holds.
+- Another flyer's board with the same network and Board ID as one of this phone's was read as this phone's. Its
+  hardware ID is in nobody's My Devices here, so it is read as nobody's, and the screens say so.
+- A base station whose network is changed while it follows a board: its last frame from the old network (about 3 s)
+  was read as the board with the same ID on the new one. That frame now names its own board.
+
+Narrowed:
+
+- Two of this phone's boards on one Board ID, flown one at a time. The second board's frame counter starts at 0, the
+  base station sees it start over and says `"rui":""` until that board's first beacon, so its first frames are read as
+  nobody's (the checklist says the base station hasn't said yet) and no longer as the first rocket's. It misses only
+  when the second board's count is one the first could have reached by then: in practice, when the first had been on for
+  less time than the second by its first heard frame. Then, as before, the frames up to the next beacon (2 s; longer
+  where pad frames are spaced out) are read as the first rocket's. No flag follows, since only one board is on the air.
+- The same two boards both switched on: until the base station raises the flag (a few seconds: it needs the beacon's ID
+  to change twice, or three sequence gaps), a frame is read as the board of the last beacon heard, so a tick can be put
+  on or taken off the other's run. Two counters that differ make most frames in between read `"rui":""`, which is read
+  as nobody's; a frame that happens to continue the count is not caught. The flag then pauses reading, and what was
+  written stays until the rocket is read again.
+
+Still open:
+
+- Before the first beacon of a contact (`"rui":""`) one board on the Board ID is still read by the Board ID alone. So
+  another flyer's board on it is read as this phone's until its beacon is heard: about 2 s on the ground, and for as
+  long as it flies or hops when the base station first hears it then (switched on late, or restarted).
+- The same start, with two of this phone's boards on the Board ID: neither is read until the board is back in a state
+  where it beacons, where the name used to pick one from the first named frame on.
+- A board whose firmware sends no hardware ID, and any base station from before this: every limit above stands as it
+  was, since the Board ID and the name are all there is.
+- A frame between two beacons is the board of the last beacon, not its own: the base station cannot tell one frame's
+  sender from the next.
+- A hardware ID that is relayed but belongs to a board not in My Devices is said on the checklist and in the
+  dashboard's slot only. The section's header has no "Current Rocket" line then, and does not say why.
+- While nothing can be said of the board (two on one Board ID), the note under the relayed pyro tiles still advises
+  connecting to the rocket once to load its settings, though they may be loaded.
 
 What the app can see of an auto step right now is `PreflightAutoStatus`: `satisfied`, `pending` (the rocket reports it
 bad; also settings a board does not have yet), `waiting` (the app can't judge), `notApplicable` or `cannotCheck` (this
@@ -1286,7 +1363,12 @@ does not apply is kept, and dropped when it applies after all or a link that can
 link that can't check. Whose telemetry (iOS `PreflightLinkTests`, Android `RocketFlownByTest` and
 `PreflightLinkScreenTest`): a board speaks for the rocket it is in and never for the active one; no identity, no
 rocket, a shared Board ID or the Virtual Rocket speak for none; the relayed name picks between two boards on an ID,
-and with none that picks (or none relayed yet) the screens say why; a shared ID names its rocket only when one board
+and with none that picks (or none relayed yet) the screens say why; the relayed hardware ID comes before both (two boards
+with one name are told apart, a board renumbered elsewhere is found, a board My Devices does not have is read as nobody's
+and the screens say so, `""` reads one board on the ID and neither of two, a frame without it falls back to the name, and
+a shared ID reads none whatever is relayed; also iOS `MultiRocketRegistryTests`, `TelemetryDataTests`, Android
+`BoardCalibrationTest`, `RocketsAndDevicesTest`, `FleetDashboardTest`, `TelemetryDataTest`, `DeviceSessionTest`; host
+`test_bs_board_id`, `test_rocket_computer_types` `LoraBeaconUid.*`, `test_telemetry_json_packer`); a shared ID names its rocket only when one board
 is on it, and when two are both checklists and the dashboard's slot hold their sentence whatever name is relayed; the
 dashboard's slot is empty where no checklist is missing; a base station speaks for the rocket of the board it follows
 once heard, and its frame is read only when it names that board and is fresh; the rocket's own board is read before a

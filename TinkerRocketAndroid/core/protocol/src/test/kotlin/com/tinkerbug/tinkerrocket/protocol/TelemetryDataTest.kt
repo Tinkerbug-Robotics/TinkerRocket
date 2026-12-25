@@ -142,6 +142,23 @@ class TelemetryDataTest {
         assertTrue(decodeOk("""{"rid":2,"dup":3}""").duplicateIdSuspected)
     }
 
+    // ── Which board is on a relayed board ID ("rui") ─────────────────────
+
+    @Test
+    fun `rui keeps an ID, an empty string and an absent key apart`() {
+        assertEquals("a1b2c3d4", decodeOk("""{"rid":1,"rui":"a1b2c3d4","st":"READY"}""").sourceUnitId)
+        // Empty is the base station taking its word back, not an absent key.
+        assertEquals("", decodeOk("""{"rid":1,"rui":"","st":"READY"}""").sourceUnitId)
+        // An older base station or rocket sends no key.
+        assertNull(decodeOk("""{"rid":1,"run":"Atlas","st":"READY"}""").sourceUnitId)
+        // An off-type rui reads as not sent, and must not fail the frame.
+        val bogus = decodeOk("""{"rid":1,"rui":7,"st":"READY"}""")
+        assertNull(bogus.sourceUnitId)
+        assertEquals("READY", bogus.state)
+        assertEquals(1, bogus.sourceRocketId)
+        assertNull(decodeOk("""{"rid":1,"rui":null}""").sourceUnitId)
+    }
+
     // ── Hop-state keys (#150) ─────────────────────────────────────────────
 
     @Test

@@ -534,6 +534,29 @@ class DeviceSessionTest {
         assertEquals("Atlas", h.session.remoteRockets.value.single().unitName)
     }
 
+    @Test
+    fun relayedHardwareId_isTheLastFramesWord_neverHeldOver() = runTest {
+        // Unlike the name: "" is the base station taking its word back (the
+        // board restarted, or another was switched on in its place), and a
+        // frame with no "rui" is a board whose beacons carry none.  iOS
+        // RemoteRocket.relayedUnitID.
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = null
+        }
+        runCurrent()
+        fun relayed() = h.session.remoteRockets.value.single()
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas", sourceUnitId = "a1b2c3d4")
+        runCurrent()
+        assertEquals("a1b2c3d4", relayed().relayedUnitId)
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitId = "")
+        runCurrent()
+        assertEquals("", relayed().relayedUnitId)
+        assertEquals("Atlas", relayed().unitName)
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        assertNull(relayed().relayedUnitId)
+    }
+
     // ── #159 power-on watchdog ───────────────────────────────────────────
 
     @Test
