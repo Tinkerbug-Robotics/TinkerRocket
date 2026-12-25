@@ -246,7 +246,17 @@ final class AntennaOffsetDraftTests: XCTestCase {
         w.makeKeyAndVisible()
         window = w
         await settle()
+        await untilDrawn(controller)
         return controller
+    }
+
+    /// Until the section's picker is on the screen, for up to 30 s. The Form is
+    /// drawn in the run loop's first pass after hosting. A stall ahead of that
+    /// pass outlasts a fixed wait, which then reads an empty screen: seen on the
+    /// CI runner in the first test to turn accessibility automation on.
+    private func untilDrawn(_ root: UIViewController) async {
+        let deadline = Date().addingTimeInterval(30)
+        while shownPicker(root) == nil, Date() < deadline { await settle(0.05) }
     }
 
     /// Take Settings off the screen, as closing the sheet does.
@@ -260,11 +270,14 @@ final class AntennaOffsetDraftTests: XCTestCase {
 
     /// The section's Unknown / Measured picker.
     private func antennaPicker(_ root: UIViewController) throws -> UISegmentedControl {
-        let pickers = views(UISegmentedControl.self, in: root.view)
-        return try XCTUnwrap(pickers.first {
+        try XCTUnwrap(shownPicker(root), "Settings drew no Unknown / Measured picker")
+    }
+
+    private func shownPicker(_ root: UIViewController) -> UISegmentedControl? {
+        views(UISegmentedControl.self, in: root.view).first {
             $0.numberOfSegments == 2 && $0.titleForSegment(at: 0) == "Unknown"
                 && $0.titleForSegment(at: 1) == "Measured"
-        }, "Settings drew no Unknown / Measured picker")
+        }
     }
 
     private func chooseMeasured(_ root: UIViewController) async throws {
