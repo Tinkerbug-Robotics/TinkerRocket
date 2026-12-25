@@ -46,10 +46,18 @@ python3 scripts/run_gtv_blue_20261206.py --plant-control-scale 0.5
 python3 scripts/run_gtv_blue_20261206.py --thrust catalog     # catalog F67W curve
 python3 scripts/run_gtv_blue_20261206.py --no-calibration     # as-flown vehicle uncorrected, rough east wind
 python3 scripts/run_gtv_blue_20261206.py --seed 7             # other sensor noise
+python3 scripts/run_gtv_blue_20261206.py --law rate_tilt --servo-tau-ms 32.5 --servo-delay-ms 20
 
 # full simulator log, comparison frames and summary.json
 python3 scripts/run_gtv_blue_20261206.py --out-dir output/gtv-blue-dec6
 ```
+
+`--law rate_tilt` flies the flown law plus body-rate damping and a tilt hold in
+the boost; the default, `flown`, is the law of the flight.  The guided fins have
+no servo lag unless `--servo-tau-ms` / `--servo-delay-ms` give them one (32.5 ms
+is a PTK 7308 by its data sheet).  `scripts/compare_gtv_blue_laws.py` flies both
+laws through a set of winds and off-nominal plants, in 1-2 minutes; the results are in
+`docs/analysis/67mm-guidance-plant-calibration/CONTROL_LAW.md`.
 
 `--wind-from-deg` is the direction the wind comes from (0 = north, 90 = east).
 `--plant-control-scale` multiplies the pitch/yaw control moment and direct

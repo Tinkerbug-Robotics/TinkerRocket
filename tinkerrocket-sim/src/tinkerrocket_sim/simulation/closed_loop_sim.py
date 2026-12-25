@@ -33,6 +33,7 @@ from ..sensors.baro_model import BaroModel
 from ..sensors.mag_model import MagModel
 from ..sensors.gnss_model import GNSSModel
 from ..control.controller import RollController
+from ..control.rate_tilt import BurnoutLatch, RateTiltGains, rate_tilt_fins
 from ..physics.dryden import DrydenGust
 
 
@@ -158,6 +159,12 @@ class SimConfig:
     # 2026-08-29 RP-54 flight fit wants ~50 ms of it on top of servo_tau_s;
     # without it no first-order servo reproduces the ring-down phase.
     servo_cmd_delay_s: float = 0.0
+    # The same two effects for the four guided fins, which have their own
+    # actuator model.  0 / 0 = slew limit only (legacy, and what the Dec 6
+    # flight match uses).  Laws that feed back body rate should be judged with
+    # them on: a PTK 7308 is about servo_tau_s by its data-sheet speed.
+    guided_servo_tau_s: float = 0.0
+    guided_servo_cmd_delay_s: float = 0.0
 
     # Wind (constant ENU, m/s)
     wind_speed: float = 0.0             # m/s
@@ -290,8 +297,18 @@ class SimConfig:
     # Gain scheduling for pitch/yaw (separate from roll)
     pn_gain_V_ref: float = 50.0
     pn_gain_V_min: float = 25.0
-    # Simulation-only 3-state pitch/yaw inner loop (design validation).
-    pn_inner_mode: str = 'direct'          # 'direct' or '3state'
+    # Pitch/yaw law between the station-keep command and the fins:
+    #   'direct'    the flown law: acceleration command -> fin angle
+    #   'rate_tilt' the flown law plus body-rate damping, and a tilt-to-vertical
+    #               hold while the motor burns (control/rate_tilt.py)
+    #   '3state'    attitude/rate/velocity inner loop (control/pitch_yaw_inner.py)
+    # The last two are simulation-only.
+    pn_inner_mode: str = 'direct'
+    pn_rate_damp_deg_per_rps: float = 10.0       # 'rate_tilt': fin deg per rad/s at pn_rate_damp_v_ref
+    pn_boost_tilt_deg_per_rad: float = 60.0      # 'rate_tilt': fin deg per rad of tilt, motor burning
+    pn_rate_damp_v_ref: float = 35.0             # damping gain scales with q_ref/q about this speed
+    pn_rate_damp_v_min: float = 15.0
+    pn_rate_damp_max_scale: float = 4.0
     pn_inner_schedule: bool = True
     pn_inner_k_v: float = -8.62136151
     pn_inner_k_theta: float = 34.45930819
@@ -345,6 +362,8 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
     """
     if config is None:
         config = SimConfig()
+    if config.pn_inner_mode not in ('direct', 'rate_tilt', '3state'):
+        raise ValueError(f"unknown pn_inner_mode {config.pn_inner_mode!r}")
 
     # Initialize physics
     sim = SixDOF(rocket_def)
@@ -509,6 +528,17 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
     # neutral command so the first ticks see a still fin, not garbage.
     _servo_delay_ticks = int(round(config.servo_cmd_delay_s / imu_dt))
     _servo_delay_fifo = [0.0] * _servo_delay_ticks
+    _guided_tau_eff = max(config.guided_servo_tau_s, imu_dt)
+    _guided_delay_ticks = int(round(config.guided_servo_cmd_delay_s / imu_dt))
+    _guided_delay_fifo = [np.zeros(4) for _ in range(_guided_delay_ticks)]
+    # 'rate_tilt' law state
+    rate_tilt_gains = RateTiltGains(
+        rate_deg_per_rps=config.pn_rate_damp_deg_per_rps,
+        boost_tilt_deg_per_rad=config.pn_boost_tilt_deg_per_rad,
+        v_ref_mps=config.pn_rate_damp_v_ref,
+        v_min_mps=config.pn_rate_damp_v_min,
+        max_scale=config.pn_rate_damp_max_scale)
+    burnout_latch = BurnoutLatch()
     baro_dt = 1.0 / config.baro_rate
     mag_dt = 1.0 / config.mag_rate
     gnss_dt = 1.0 / config.gnss_rate
@@ -656,6 +686,8 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
             vel_imu = np.zeros(3) if in_pad_phase else vel
             imu_meas = imu.measure(accel_enu, omega, q, imu_dt, vel_enu=vel_imu)
             latest_imu_meas = imu_meas
+            if not in_pad_phase:
+                burnout_latch.update(imu_meas['acc_x'], imu_dt)
 
             # Body acceleration magnitude for flight phase detection & GNSS dropout
             accel_body_mag = math.sqrt(
@@ -1135,6 +1167,15 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                             pitch_fin = accel_to_fin_deg * pitch_accel
                             yaw_fin = accel_to_fin_deg * yaw_accel
 
+                            if config.pn_inner_mode == 'rate_tilt':
+                                # Everything it uses is the flight computer's
+                                # own estimate, speed included.
+                                pitch_fin, yaw_fin = rate_tilt_fins(
+                                    pitch_fin, yaw_fin, quat_ned, rot_rate,
+                                    math.sqrt(sum(v * v for v in vel_ned)),
+                                    atm.air_density(ekf_pos_lla[2]),
+                                    not burnout_latch.burnout, rate_tilt_gains)
+
                             if config.pn_inner_mode == '3state':
                                 from ..control.pitch_yaw_inner import inner_3state, gains_at_speed, yaw_gains_at_speed
                                 # Use the EKF states in the same way as the
@@ -1392,8 +1433,14 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
             if flight_stabilization_active or shadow_active:
                 # 4-fin servo rate-limit model; each fin follows its horn
                 # through the linkage lash.
+                servo_cmds = fin_cmds
+                if _guided_delay_ticks > 0:
+                    _guided_delay_fifo.append(fin_cmds.copy())
+                    servo_cmds = _guided_delay_fifo.pop(0)
                 for i in range(4):
-                    delta_i = fin_cmds[i] - fin_horns[i]
+                    delta_i = servo_cmds[i] - fin_horns[i]
+                    if _guided_tau_eff > imu_dt:
+                        delta_i *= imu_dt / _guided_tau_eff   # first-order lag
                     if abs(delta_i) > max_delta:
                         delta_i = max_delta if delta_i > 0 else -max_delta
                     fin_horns[i] += delta_i
@@ -1592,6 +1639,8 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
                     row['guid_accel_to_fin_deg'] = float(guid_accel_to_fin_deg)
                 if guid_accel_limit_mps2 is not None:
                     row['guid_accel_limit_mps2'] = float(guid_accel_limit_mps2)
+                if config.pn_inner_mode == 'rate_tilt':
+                    row['guid_tilt_hold'] = not burnout_latch.burnout
                 # Fin deflections (1-indexed: 1=top, 2=right, 3=bottom, 4=left)
                 for i in range(4):
                     row[f'fin{i+1}_cmd'] = float(fin_cmds[i])

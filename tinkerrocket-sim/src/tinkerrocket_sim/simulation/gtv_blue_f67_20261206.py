@@ -73,6 +73,11 @@ MAX_FIN_DEG = 15.0             # per-fin mixer clamp flown (pn_max_fin_deg)
 # against the integrated accelerometer over the coast (1.0-5.4 s, receiver
 # latency fitted): -0.03 +/- 0.03 m/s^2.  On the pad it reads gravity to 0.01.
 ACCEL_X_BIAS_MPS2 = -0.03
+# Pitch/yaw laws this scenario can fly -> SimConfig.pn_inner_mode.
+LAWS = {"flown": "direct", "rate_tilt": "rate_tilt"}
+# The flight's servos were PTK 7308s.  Lag from the data-sheet speed (0.065 s
+# per 60 deg at 8.2 V, half of it as a time constant), not a measurement.
+PTK7308_TAU_S = 0.0325
 # Comparison window: rail exit to the end of steering.
 COMPARE_T0, COMPARE_T1 = 0.3, 4.0
 
@@ -332,6 +337,9 @@ def make_config(
     calibration: Calibration | None = None,
     control_enabled: bool = True,
     pad_time: float = PAD_TIME_S,
+    law: str = "flown",
+    servo_tau_s: float = 0.0,
+    servo_delay_s: float = 0.0,
 ) -> SimConfig:
     """The Dec 6 configuration: flown controller settings, pad attitude, rail, wind.
 
@@ -342,7 +350,15 @@ def make_config(
     ``pad_time`` lets the simulated EKF converge on the pad first: without it
     the navigation solution starts from one noisy GNSS sample and the
     station-keep law steers against a velocity error that is not there.
+
+    ``law`` is ``"flown"`` or ``"rate_tilt"`` (the flown law plus body-rate
+    damping and a tilt hold while the motor burns, ``control/rate_tilt.py``).
+    ``servo_tau_s`` / ``servo_delay_s`` give the guided fins a first-order lag
+    and a command delay.  They are 0 for the flight match, which was made
+    without them; use ``PTK7308_TAU_S`` to compare laws.
     """
+    if law not in LAWS:
+        raise ValueError(f"law must be one of {sorted(LAWS)}")
     cal = load_calibration() if calibration is None else calibration
     _, wind_rows = _resolve_wind(cal, wind, wind_speed, wind_from_deg)
     return SimConfig(
@@ -363,7 +379,9 @@ def make_config(
         pn_accel_to_fin_qbar=False,
         pn_kp_pitch_angle=4.0,
         pn_kp_yaw_angle=4.0,
-        pn_inner_mode="direct",
+        pn_inner_mode=LAWS[law],
+        guided_servo_tau_s=servo_tau_s,
+        guided_servo_cmd_delay_s=servo_delay_s,
         pn_gain_V_ref=50.0,
         pn_gain_V_min=25.0,
         gain_V_ref=50.0,

@@ -9,6 +9,7 @@ Examples
     python3 scripts/run_gtv_blue_20261206.py --wind none            # calm air
     python3 scripts/run_gtv_blue_20261206.py --no-control           # fins neutral
     python3 scripts/run_gtv_blue_20261206.py --plant-control-scale 0.5
+    python3 scripts/run_gtv_blue_20261206.py --law rate_tilt --servo-tau-ms 32.5
 
 The default is the flight as flown: pad attitude, 2.0 m rail, as-flown thrust,
 the fitted east wind profile and airframe calibration, and the flown
@@ -140,6 +141,12 @@ def main() -> int:
     ap.add_argument("--no-calibration", action="store_true",
                     help="fly the as-flown vehicle with no fitted corrections (and a rough east wind)")
     ap.add_argument("--no-control", action="store_true", help="closed loop with the fins held neutral")
+    ap.add_argument("--law", choices=sorted(sc.LAWS), default="flown",
+                    help="closed-loop pitch/yaw law: 'flown', or 'rate_tilt' = flown + rate damping "
+                         "+ tilt hold in the boost")
+    ap.add_argument("--servo-tau-ms", type=float, default=0.0,
+                    help="guided-fin servo lag; the flight match uses 0, a PTK 7308 is about 32.5")
+    ap.add_argument("--servo-delay-ms", type=float, default=0.0, help="guided-fin command delay")
     ap.add_argument("--duration", type=float, default=sc.DEFAULT_DURATION_S)
     ap.add_argument("--seed", type=int, default=sc.SENSOR_SEED)
     ap.add_argument("--tilt-limit", type=float, default=45.0,
@@ -165,6 +172,9 @@ def main() -> int:
         "plant_control_scale": args.plant_control_scale,
         "thrust": args.thrust,
         "control": not args.no_control,
+        "law": args.law,
+        "servo_tau_ms": args.servo_tau_ms,
+        "servo_delay_ms": args.servo_delay_ms,
         "seed": args.seed,
         "flight": sc.flight_summary(states),
     }
@@ -177,7 +187,8 @@ def main() -> int:
         cfg = sc.make_config(
             duration=args.duration, sensor_seed=args.seed, calibration=cal,
             flight_stabilization_tilt_limit_deg=args.tilt_limit,
-            control_enabled=not args.no_control, pad_time=args.pad_time, **wind_kw)
+            control_enabled=not args.no_control, pad_time=args.pad_time, law=args.law,
+            servo_tau_s=args.servo_tau_ms * 1e-3, servo_delay_s=args.servo_delay_ms * 1e-3, **wind_kw)
         result = run_closed_loop(rocket, cfg)
         closed = sc.closed_loop_frame(result)
         summary["closed_loop"] = sc.closed_loop_summary(result, states)
@@ -205,6 +216,8 @@ def main() -> int:
             note = "  (fins neutral)"
         elif args.wind == "none" and args.wind_speed is None:
             note = "  (calm air)"
+        if args.law != "flown":
+            note += f"  (law: {args.law})"
         plot_comparison(Path(args.plot), states, closed, replay, note)
         print(f"saved figure {args.plot}")
     return 0
