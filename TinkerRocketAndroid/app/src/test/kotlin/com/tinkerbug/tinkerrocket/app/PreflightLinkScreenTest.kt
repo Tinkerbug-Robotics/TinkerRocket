@@ -1,6 +1,13 @@
 package com.tinkerbug.tinkerrocket.app
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -13,10 +20,14 @@ import com.tinkerbug.tinkerrocket.protocol.AppEdition
 import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.BleAdvertisement
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.BleScanner
 import com.tinkerbug.tinkerrocket.session.BleTransport
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
+import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FleetSessionFactory
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStorage
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.PreflightChecklist
@@ -27,11 +38,13 @@ import com.tinkerbug.tinkerrocket.session.PreflightStore
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.TrCharacteristic
 import com.tinkerbug.tinkerrocket.session.TransportEvent
+import com.tinkerbug.tinkerrocket.session.TransportFactory
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,6 +65,10 @@ import kotlin.coroutines.CoroutineContext
  * active rocket's": with Alpha active and Bravo's board connected, Bravo's
  * telemetry wrote Alpha's record.  These drive the screens with a real
  * session on a fake radio (the rule itself: RocketFlownByTest).
+ *
+ * And whose the open checklist is: the dashboard's stays its rocket's when
+ * the link drops, where the dashboard's tools close with their link
+ * (DashboardToolHost, driven on a real fleet over the same radios).
  */
 @RunWith(AndroidJUnit4::class)
 class PreflightLinkScreenTest {
@@ -150,8 +167,13 @@ class PreflightLinkScreenTest {
     ).also { sessions += it; it.start() }
 
     /** The board [unitId], directly connected, logging. */
-    private fun direct(unitId: String, name: String, boardId: Int, radio: Radio): DeviceSession {
-        val session = connect(radio, BleDeviceType.ROCKET)
+    private fun direct(
+        unitId: String,
+        name: String,
+        boardId: Int,
+        radio: Radio,
+        session: DeviceSession = connect(radio, BleDeviceType.ROCKET),
+    ): DeviceSession {
         radio.send("""{"type":"config_identity","uid":"$unitId","un":"$name","nid":7,"rid":$boardId,"dt":"R"}""")
         radio.send("""{"st":"READY","fs":80}""")       // rail on, logging
         assertTrue(session.isConnected.value)
@@ -160,10 +182,16 @@ class PreflightLinkScreenTest {
     }
 
     /** Bravo's flight computer, directly connected, logging. */
-    private fun bravoDirect(radio: Radio = Radio()) = direct("boardB", "Bravo FC", 2, radio)
+    private fun bravoDirect(
+        radio: Radio = Radio(),
+        session: DeviceSession = connect(radio, BleDeviceType.ROCKET),
+    ) = direct("boardB", "Bravo FC", 2, radio, session)
 
     /** Alpha's flight computer, directly connected, logging. */
-    private fun alphaDirect(radio: Radio = Radio()) = direct("boardA", "Alpha FC", 1, radio)
+    private fun alphaDirect(
+        radio: Radio = Radio(),
+        session: DeviceSession = connect(radio, BleDeviceType.ROCKET),
+    ) = direct("boardA", "Alpha FC", 1, radio, session)
 
     /** Alpha's other flight computer, directly connected, logging. */
     private fun spareDirect(radio: Radio = Radio()) = direct("boardC", "Spare FC", 3, radio)
@@ -175,8 +203,11 @@ class PreflightLinkScreenTest {
     }
 
     /** A base station on Alpha's network that hears Alpha's [frame] and follows it. */
-    private fun baseStationOnAlpha(radio: Radio, frame: String): DeviceSession {
-        val session = connect(radio, BleDeviceType.BASE_STATION)
+    private fun baseStationOnAlpha(
+        radio: Radio,
+        frame: String,
+        session: DeviceSession = connect(radio, BleDeviceType.BASE_STATION),
+    ): DeviceSession {
         radio.send("""{"type":"config_identity","uid":"base0001","un":"Base","nid":7,"rid":0,"dt":"B"}""")
         radio.send(frame)
         assertEquals(1, session.focusRocketId.value)
@@ -314,28 +345,19 @@ class PreflightLinkScreenTest {
     }
 
     /**
-     * Through a base station the rocket is the one it follows, and the screen
-     * keeps the rocket it opened on when the base station moves to another.
+     * Through a base station the rocket is the one it follows, and the
+     * checklist its dashboard line opens keeps that rocket when the base
+     * station moves to another.
      */
     @Test
     fun aBaseStationsChecklist_isTheFollowedRockets_andStaysOnIt() {
         val radio = Radio()
-        val session = connect(radio, BleDeviceType.BASE_STATION)
-        radio.send("""{"type":"config_identity","uid":"base0001","un":"Base","nid":7,"rid":0,"dt":"B"}""")
-        radio.send("""{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1}""")
-        assertEquals(1, session.focusRocketId.value)
-
-        compose.setContent {
-            PreflightActiveChecklistScreen(
-                session = session,
-                links = PreflightLinks(listOf(session), known),
-                preflight = preflight,
-                profiles = profiles,
-                syncer = null,
-                fleetScope = scope,
-                onBack = {},
-            )
-        }
+        val session = baseStationOnAlpha(
+            radio, """{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1}""",
+            onTheFleet("bs:01", radio, BleDeviceType.BASE_STATION),
+        )
+        showDashboard()
+        compose.onNodeWithText("Preflight complete", substring = true).performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Alpha", substring = true).assertIsDisplayed()
         assertEquals(setOf(loggingKey), verified(alpha.id))
@@ -351,6 +373,212 @@ class PreflightLinkScreenTest {
         assertEquals(0, compose.onAllNodesWithText("Bravo", substring = true).fetchSemanticsNodes().size)
         assertEquals(setOf(loggingKey), verified(alpha.id))
         assertEquals(emptySet<String>(), preflight.config(alpha.id)?.lapsed?.keys.orEmpty())
+    }
+
+    // ── The dashboard's checklist is its rocket's; a tool is its link's ──
+
+    private val fleetRadios = mutableMapOf<String, Radio>()
+    private val fleetTypes = mutableMapOf<String, BleDeviceType>()
+
+    /**
+     * A real fleet over the test's radios, where MainActivity reads its
+     * active device: a link that drops takes its device out of it.
+     */
+    private val fleet: FleetManager<DeviceSession> by lazy {
+        FleetManager(
+            scope = scope,
+            scanner = object : BleScanner {
+                override fun advertisements(): Flow<BleAdvertisement> = emptyFlow()
+            },
+            transportFactory = object : TransportFactory {
+                override fun create(deviceId: String, autoConnect: Boolean): BleTransport =
+                    fleetRadios.getValue(deviceId)
+            },
+            sessionFactory = object : FleetSessionFactory<DeviceSession> {
+                override fun create(
+                    deviceId: String,
+                    advertisedName: String,
+                    generation: Int,
+                    transport: BleTransport,
+                    initialDeviceType: BleDeviceType,
+                    seedFocusRocket: Int?,
+                ): DeviceSession = connect(transport as Radio, fleetTypes.getValue(deviceId))
+
+                override fun close(session: DeviceSession) = session.close()
+            },
+            knownDevices = known,
+        )
+    }
+
+    /** [radio]'s board joins the fleet as [deviceId], as a tap in the scanner does. */
+    private fun onTheFleet(deviceId: String, radio: Radio, type: BleDeviceType): DeviceSession {
+        fleetRadios[deviceId] = radio
+        fleetTypes[deviceId] = type
+        fleet.connect(deviceId)
+        return checkNotNull(fleet.devices.value[deviceId]) { "$deviceId did not connect" }.session
+    }
+
+    /**
+     * The dashboard as MainActivity hosts it ([DashboardToolHost]).  The
+     * screens with no device are one word, the dashboard is its checklist
+     * line and a way into the servo test, and an open tool is drawn by
+     * DashboardScreen as in the app.
+     */
+    private fun showDashboard() {
+        // The servo test is drawn only with a syncer; it is attached to nothing here.
+        val syncer = ActiveRocketSyncer(scope).also { syncers += it }
+        compose.setContent {
+            val devices by fleet.devices.collectAsState()
+            val active by fleet.activeDeviceId.collectAsState()
+            val activeDevice = active?.let { devices[it] }
+            val checklist = remember { DashboardChecklist() }
+            if (checklist.holdsTheScreen(activeDevice)) {
+                DashboardToolHost(
+                    checklist = checklist,
+                    activeDevice = activeDevice,
+                    checklistScreen = { rocketId, onBack ->
+                        PreflightChecklistScreen(
+                            rocketId = rocketId, links = rememberPreflightLinks(fleet),
+                            preflight = preflight, profiles = profiles, syncer = null,
+                            fleetScope = scope, onBack = onBack,
+                        )
+                    },
+                ) { device, tools ->
+                    if (tools.tool != null) {
+                        DashboardScreen(
+                            fleet = fleet, device = device, onDisconnect = {}, syncer = syncer,
+                            profileStore = profiles, tool = tools.tool, onTool = { tools.open(it, device.deviceId) },
+                        )
+                    } else {
+                        Column {
+                            Text("Dashboard of ${device.deviceId}")
+                            PreflightAdvisoryLine(
+                                session = device.session, links = rememberPreflightLinks(fleet),
+                                preflight = preflight, profiles = profiles, syncer = null,
+                                fleetScope = scope, onOpen = { checklist.open(it, device.deviceId, fleet) },
+                            )
+                            TextButton(onClick = { tools.open("servo", device.deviceId) }) {
+                                Text("Open servo test")
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text("No device")
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    /**
+     * Opened from the dashboard's line, the checklist is the rocket's: when
+     * its link drops it stays up, as the person left it and still theirs to
+     * tick, until they go back (iOS: the sheet carries the rocket's id).
+     */
+    @Test
+    fun theDashboardsChecklist_staysUpWhenItsLinkDrops() {
+        val pin = preflight.addStep(PreflightItem(title = "Remove the pin"), alpha.id)
+        val radio = Radio()
+        alphaDirect(radio, onTheFleet("aa:01", radio, BleDeviceType.ROCKET))
+        showDashboard()
+
+        compose.onNodeWithText("Preflight 1/2", substring = true).performClick()
+        compose.waitForIdle()
+        shows("1 of 2 steps done")
+        assertEquals(setOf(loggingKey), verified(alpha.id))
+        // Into the editor, to see that the drop does not rebuild the screen.
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Edit checklist").assertIsDisplayed()
+
+        radio.drop()
+        compose.waitForIdle()
+        assertEquals(emptySet<String>(), fleet.devices.value.keys)
+        assertNull(fleet.activeDeviceId.value)
+        compose.onNodeWithText("No device").assertDoesNotExist()
+        compose.onNodeWithText("Edit checklist").assertIsDisplayed()
+
+        // Alpha's list still, with what the board earned, and hand ticks work.
+        compose.onNodeWithText("Done").performClick()
+        compose.waitForIdle()
+        shows("Alpha", substring = true)
+        shows("1 of 2 steps done")
+        assertEquals(setOf(loggingKey), verified(alpha.id))
+        compose.onNodeWithText("Remove the pin").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(setOf(key(pin)), preflight.configs.value[alpha.id]?.checked?.keys)
+        shows("All 2 steps complete")
+
+        // Back is what closes it, onto the screens with no device.
+        compose.onNodeWithText("← Back").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("No device").assertIsDisplayed()
+    }
+
+    /**
+     * With another board connected the drop moves the dashboard to that
+     * board.  The checklist stays, and stays the rocket's it was opened for.
+     */
+    @Test
+    fun theDashboardsChecklist_staysOnItsRocketWhenTheDashboardMovesToAnotherBoard() {
+        val alphaRadio = Radio()
+        alphaDirect(alphaRadio, onTheFleet("aa:01", alphaRadio, BleDeviceType.ROCKET))
+        val bravoRadio = Radio()
+        bravoDirect(bravoRadio, onTheFleet("bb:02", bravoRadio, BleDeviceType.ROCKET))
+        assertEquals("aa:01", fleet.activeDeviceId.value)
+        showDashboard()
+        compose.onNodeWithText("Dashboard of aa:01").assertIsDisplayed()
+
+        compose.onNodeWithText("Preflight complete", substring = true).performClick()
+        compose.waitForIdle()
+        shows("Alpha", substring = true)
+
+        alphaRadio.drop()
+        compose.waitForIdle()
+        assertEquals("bb:02", fleet.activeDeviceId.value)
+        shows("Alpha", substring = true)
+        assertEquals(0, count("Bravo"))
+        assertEquals(0, count("Dashboard of"))
+
+        compose.onNodeWithText("← Back").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Dashboard of bb:02").assertIsDisplayed()
+    }
+
+    /** A tool talks to one board: it still closes when that board's link drops. */
+    @Test
+    fun aDashboardTool_stillClosesWhenItsLinkDrops() {
+        val radio = Radio()
+        alphaDirect(radio, onTheFleet("aa:01", radio, BleDeviceType.ROCKET))
+        showDashboard()
+        compose.onNodeWithText("Open servo test").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Servo Test").assertIsDisplayed()
+
+        radio.drop()
+        compose.waitForIdle()
+        assertNull(fleet.activeDeviceId.value)
+        compose.onNodeWithText("Servo Test").assertDoesNotExist()
+        compose.onNodeWithText("No device").assertIsDisplayed()
+    }
+
+    /** And when the drop moves the dashboard to another board, which it must not drive. */
+    @Test
+    fun aDashboardTool_stillClosesWhenTheDashboardMovesToAnotherBoard() {
+        val alphaRadio = Radio()
+        alphaDirect(alphaRadio, onTheFleet("aa:01", alphaRadio, BleDeviceType.ROCKET))
+        val bravoRadio = Radio()
+        bravoDirect(bravoRadio, onTheFleet("bb:02", bravoRadio, BleDeviceType.ROCKET))
+        showDashboard()
+        compose.onNodeWithText("Open servo test").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Servo Test").assertIsDisplayed()
+
+        alphaRadio.drop()
+        compose.waitForIdle()
+        assertEquals("bb:02", fleet.activeDeviceId.value)
+        compose.onNodeWithText("Servo Test").assertDoesNotExist()
+        compose.onNodeWithText("Dashboard of bb:02").assertIsDisplayed()
     }
 
     // ── What changes with no new frame ───────────────────────────────────
@@ -1004,20 +1232,26 @@ class PreflightLinkScreenTest {
             radio, """{"rid":1,"run":"Alpha FC","st":"READY","fs":0,"h":1,"dup":1}""",
         )
         val links = PreflightLinks(listOf(baseStation), known)
+        // The line with the checklist it opens under it, to watch both.
+        var opened by mutableStateOf<UUID?>(null)
         compose.setContent {
             Column {
                 PreflightAdvisoryLine(
                     session = baseStation, links = links, preflight = preflight, profiles = profiles,
-                    syncer = null, fleetScope = scope, onOpen = {},
+                    syncer = null, fleetScope = scope, onOpen = { opened = it },
                 )
-                PreflightActiveChecklistScreen(
-                    session = baseStation, links = links, preflight = preflight, profiles = profiles,
-                    syncer = null, fleetScope = scope, onBack = {},
-                )
+                opened?.let { rocket ->
+                    PreflightChecklistScreen(
+                        rocketId = rocket, links = links, preflight = preflight, profiles = profiles,
+                        syncer = null, fleetScope = scope, onBack = {},
+                    )
+                }
             }
         }
         compose.waitForIdle()
-        compose.onNodeWithText("Preflight 1/2", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Preflight 1/2", substring = true).assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        assertEquals(alpha.id, opened)
         shows(PreflightChecklist.pausedSharedNumber(1))
         assertEquals(setOf(loggingKey), verified(alpha.id))
         assertEquals(emptySet<String>(), lapsed(alpha.id))

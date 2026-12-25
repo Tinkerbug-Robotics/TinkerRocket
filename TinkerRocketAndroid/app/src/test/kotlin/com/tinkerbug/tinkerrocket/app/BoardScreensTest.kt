@@ -1,6 +1,8 @@
 package com.tinkerbug.tinkerrocket.app
 
-import androidx.compose.runtime.key
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -27,6 +29,7 @@ import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.UnassignReason
 import java.io.File
+import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -65,11 +68,18 @@ class BoardScreensTest : BoardTestBench() {
         }
     }
 
-    /** As the dashboard's tool, which keeps the rocket it opened on. */
-    private fun showPreflight(board: Board) = show {
-        key(board) {
-            PreflightActiveChecklistScreen(board.session, links, preflight, store, syncer, scope, onBack = {})
+    /** The rocket whose checklist the dashboard's line opened, which it keeps. */
+    private var opened: UUID? by mutableStateOf(null)
+
+    /** The checklist as the dashboard opens it: by a tap on [board]'s line. */
+    private fun openPreflight(board: Board) {
+        opened = null
+        show {
+            opened?.let { PreflightChecklistScreen(it, links, preflight, store, syncer, scope, onBack = {}) }
+                ?: PreflightAdvisoryLine(board.session, links, preflight, store, syncer, scope, onOpen = { opened = it })
         }
+        compose.onNodeWithText("Preflight", substring = true).performClick()
+        compose.waitForIdle()
     }
 
     private fun showLine(board: Board) = show {
@@ -120,10 +130,10 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(SyncState.Synced, syncer.syncState.value)
         assertEquals("Atlas", store.activeRocket?.name)
 
-        showPreflight(synced)
+        openPreflight(synced)
         assertEquals(1, count("Atlas"))
         assertEquals(1, count("All 1 steps complete"))
-        showPreflight(other)
+        openPreflight(other)
         assertEquals(1, count("Borealis"))
         assertEquals(0, count("Atlas"))
         assertEquals(1, count("0 of 1 steps done"))
@@ -169,7 +179,7 @@ class BoardScreensTest : BoardTestBench() {
         says("Bench 3")
         show { ServoTestScreen(other.session, syncer, store, onBack = {}, knownDevices = known) }
         says("Bench 3")
-        showPreflight(other)
+        openPreflight(other)
         says("Bench 3")
     }
 
@@ -194,13 +204,10 @@ class BoardScreensTest : BoardTestBench() {
     fun aBoardInNoRocket_hasNoChecklist() {
         store.setActive(rocket("Atlas"))
         val board = Board("BOARD1")
-        showPreflight(board)
-        assertEquals("it has not said which board it is", 1, count(NO_ROCKET_HERE))
+        showLine(board)
+        assertEquals("it has not said which board it is", 0, count("Preflight", substring = true))
 
         board.reports()
-        assertEquals(1, count(NO_ROCKET_HERE))
-        assertEquals(0, count("Atlas"))
-        showLine(board)
         assertEquals("no line on the dashboard", 0, count("Preflight", substring = true))
     }
 
@@ -212,10 +219,11 @@ class BoardScreensTest : BoardTestBench() {
         rocket("Borealis", board = "BOARD2")
         val station = Board("STATION", BleDeviceType.BASE_STATION)
         station.saysItIsABaseStation(NETWORK)
-        showPreflight(station)
-        assertEquals("it hears none yet", 1, count(NO_ROCKET_HERE))
+        showLine(station)
+        assertEquals("it hears none yet", 0, count("Preflight", substring = true))
 
         station.hears(boardId = 2, name = "Bench 2")
+        openPreflight(station)
         assertEquals(listOf(0, 1), listOf(count("Atlas"), count("Borealis")))
         assertEquals(1, count("Can't be checked over a base station"))
     }
@@ -1248,8 +1256,6 @@ class BoardScreensTest : BoardTestBench() {
     }
 
     private companion object {
-        const val NO_ROCKET_HERE = "No rocket here yet. Connect a board that is in a rocket, or follow one through the " +
-            "base station, to run its checklist."
         const val READING = "Reading this board's settings..."
         const val ARD1_IS_SYNCED = "Not synced while Board ARD1 is. Tap this board's rocket on the dashboard to sync it."
         const val SEND_ALL = "Send All Settings to Board"

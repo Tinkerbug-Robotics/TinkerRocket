@@ -947,6 +947,13 @@ from the rocket's page, the Preflight Checklist page's Rockets list and the dash
 without a board connected**: the prep-table steps are ticked before the rocket is powered. (Before: an editor on
 the rocket's page, and a run screen that only a connected board's dashboard could open.)
 
+Opened from the dashboard it is still **the rocket's, not the link's**: the "Preflight n/m" line hands up its
+rocket's id (iOS `DashboardSheet.preflight` carries it; Android `DashboardChecklist`, held above the active
+device). The checklist stays on that rocket when a base station moves on to another, and stays open when the
+link it was opened on drops, until the person goes back; its rows then read from what the run holds, and hand
+ticks still work. The dashboard's tools (servo test, pyro test, the calibrations) talk to one board and close
+with its link.
+
 - **Running** (how it opens): the rocket's name, progress ("3 of 12 steps done"), when the run started or flew,
   then the steps under their headings. A manual step is ticked by tapping it and shows the time it was ticked.
   An auto step can't be tapped. **Reset** and **Edit** are in the top bar.
@@ -1374,7 +1381,9 @@ dashboard's slot is empty where no checklist is missing; a base station speaks f
 once heard, and its frame is read only when it names that board and is fresh; the rocket's own board is read before a
 base station; a quiet direct link's last frame is not live; the sync state is that of the board whose link is read,
 and of two boards of one rocket the synced one is read; a followed Beetle has no camera; the dashboard's checklist
-stays on the rocket it opened on.
+stays on the rocket it opened on, has the board it was opened from synced, and stays open when its link drops or the
+dashboard moves to another board, where a tool closes (iOS `DashboardSheetLiveDeviceTests`, Android
+`PreflightLinkScreenTest` and `TinkerRocketAppTest`).
 
 Board settings confirmed: every sync state, and the order of the five rules; a board that is owed something, with no
 link, through a base station, beside another board of the rocket and while another board is the synced one; the tick

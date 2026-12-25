@@ -104,11 +104,17 @@ fun DashboardScreen(
     onTool: (String?) -> Unit = {},
     /** Open [tool] on another device's section: MainActivity makes it active first. */
     onToolFor: (tool: String, deviceId: String) -> Unit = { t, _ -> onTool(t) },
+    /**
+     * Open a rocket's checklist, from the "Preflight n/m" line of [deviceId]'s
+     * section.  Not a tool: it is the rocket's, so the host holds it by the
+     * rocket's id and it outlives this device's link (DashboardToolHost.kt).
+     */
+    onChecklist: (rocketId: java.util.UUID, deviceId: String) -> Unit = { _, _ -> },
     /** Open the settings of the device a line is about: MainActivity makes it active first. */
     onOpenSettings: (deviceId: String) -> Unit = {},
 ) {
     val session = device.session
-    // Every link on this dashboard, for the checklist: it reads a rocket
+    // Every link on this dashboard, for the checklist line: it reads a rocket
     // through that rocket's own link, and the demo fleet's speak for none.
     val preflightLinks = rememberPreflightLinks(fleet, virtual = demo)
 
@@ -143,20 +149,6 @@ fun DashboardScreen(
         // #1629: the offset is stored on the board, not in the app; the
         // syncer only hands a saved high-g bias to its saved sensor cal.
         "accelcal" -> { AccelCalScreen(session, device.deviceId, syncer, onBack = { onTool(null) }); return }
-        "preflight" -> {
-            if (container != null && profileStore != null) {
-                PreflightActiveChecklistScreen(
-                    session = session,
-                    links = preflightLinks,
-                    preflight = container.preflightStore,
-                    profiles = profileStore,
-                    syncer = syncer,
-                    fleetScope = container.fleetScope,
-                    onBack = { onTool(null) },
-                )
-            }
-            return
-        }
         // docs/plans/rockets-and-devices.md: the Rockets screens, from the
         // header's rocket line; for a connected board its picker comes first.
         "rockets" -> {
@@ -221,6 +213,7 @@ fun DashboardScreen(
                 preflightLinks = preflightLinks,
                 container = container,
                 onTool = { t -> if (t == null) onTool(null) else onToolFor(t, d.deviceId) },
+                onChecklist = { rocketId -> onChecklist(rocketId, d.deviceId) },
                 onOpenSettings = { onOpenSettings(d.deviceId) },
             )
         },
@@ -252,6 +245,7 @@ private fun DeviceDashboardContent(
     preflightLinks: PreflightLinks,
     container: AppContainer?,
     onTool: (String?) -> Unit,
+    onChecklist: (rocketId: java.util.UUID) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val session = device.session
@@ -378,7 +372,7 @@ private fun DeviceDashboardContent(
                 profiles = profileStore,
                 syncer = syncer,
                 fleetScope = container.fleetScope,
-                onOpen = { onTool("preflight") },
+                onOpen = onChecklist,
             )
         }
 

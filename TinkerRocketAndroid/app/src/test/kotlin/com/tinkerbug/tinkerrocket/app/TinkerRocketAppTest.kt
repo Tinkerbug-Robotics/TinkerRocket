@@ -221,6 +221,55 @@ class TinkerRocketAppTest {
         assertEquals("aa:01", container.fleet.activeDeviceId.value)
     }
 
+    /**
+     * Of two boards in one rocket the dashboard's checklist is about the one
+     * whose section it is opened from: that one is synced from then on, and
+     * "Board settings confirmed" is about it.  The list is the rocket's, not a
+     * link's: it stays when its board's link drops, and when no board is left,
+     * until Back.
+     */
+    @Test
+    fun theDashboardsChecklist_syncsTheBoardItIsOpenedFrom_andOutlivesItsLink() {
+        val atlas = rocket("Atlas", "BOARD1", "BOARD2")
+        onFleet {
+            container.preflightStore.addStep(PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED), atlas)
+            container.preflightStore.addStep(PreflightItem(title = "Remove the pin"), atlas)
+        }
+        open {
+            val first = connect("aa:01", "BOARD1").also { it.reportSettings() }
+            val second = connect("aa:02", "BOARD2")
+            waitFor("the first is synced") { container.syncer.attachedTo.value === session("aa:01") }
+
+            compose.waitForIdle()
+            val lines = compose.onAllNodesWithText("Preflight ", substring = true)
+            assertEquals("each board's section has the line", 2, lines.fetchSemanticsNodes().size)
+            lines[1].performScrollTo().performClick()
+            waitFor("the second is synced") { container.syncer.attachedTo.value === session("aa:02") }
+            assertEquals("aa:02", container.fleet.activeDeviceId.value)
+            second.reportSettings()
+            // The rocket's settings came from the first; now the second gets them.
+            waitFor("the list reads the second") {
+                compose.waitForIdle()
+                compose.onAllNodesWithText("Sending the rocket's settings to this board", substring = true)
+                    .fetchSemanticsNodes().size == 1
+            }
+
+            second.drop()
+            waitFor("the first is synced again") {
+                container.syncer.attachedTo.value === container.fleet.devices.value["aa:01"]?.session &&
+                    "aa:02" !in container.fleet.devices.value
+            }
+            assertEquals(listOf(1, 1), listOf(count("Atlas"), count("Remove the pin")))
+
+            first.drop()
+            waitFor("no board is left") { container.fleet.devices.value.isEmpty() }
+            tap("Remove the pin")
+            assertEquals(1, container.preflightStore.configs.value[atlas]?.checked?.size)
+            tap("← Back")
+            assertEquals("the front page", listOf(0, 1), listOf(count("Remove the pin"), count("My Devices")))
+        }
+    }
+
     /** It stands at the foot of the page, and the app draws behind the phone's buttons. */
     @Test
     fun whereAChangeGoes_isSaidAboveTheNavigationBar() {

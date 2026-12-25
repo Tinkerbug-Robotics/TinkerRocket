@@ -38,7 +38,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -459,65 +458,6 @@ fun PreflightChecklistScreen(
     }
 }
 
-/**
- * The checklist of the rocket [session] names ([rocketNamed]), as the
- * dashboard's "preflight" tool: the section's own rocket, never "the active
- * rocket".
- *
- * The rocket is fixed once the screen has one: a base station that moves on
- * to another rocket must not turn the list under the operator's thumb into
- * that rocket's.
- */
-@Composable
-fun PreflightActiveChecklistScreen(
-    session: DeviceSession,
-    links: PreflightLinks,
-    preflight: PreflightStore,
-    profiles: RocketProfileStore,
-    syncer: ActiveRocketSyncer?,
-    fleetScope: CoroutineScope,
-    onBack: () -> Unit,
-) {
-    // The rocket the link names.  On a shared board ID that is still its
-    // rocket while one of the person's boards is on the ID: the list is there
-    // to tick by hand, and says why its auto steps are paused.
-    val now = rememberFlownRocket(session, profiles, links, named = true)?.rocketId
-    var opened by remember { mutableStateOf<UUID?>(null) }
-    val rocketId = opened ?: now
-    if (rocketId != null) {
-        SideEffect { opened = rocketId }
-        key(rocketId) {
-            PreflightChecklistScreen(
-                rocketId = rocketId,
-                links = links,
-                preflight = preflight,
-                profiles = profiles,
-                syncer = syncer,
-                fleetScope = fleetScope,
-                onBack = onBack,
-            )
-        }
-        return
-    }
-
-    BackHandler(onBack = onBack)
-    Column(
-        Modifier.fillMaxSize().padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← Back") }
-            Text("Preflight", style = MaterialTheme.typography.titleMedium)
-        }
-        Text(
-            "No rocket here yet. Connect a board that is in a rocket, or follow one through " +
-                "the base station, to run its checklist.",
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(top = 16.dp),
-        )
-    }
-}
-
 /** The checklist as it is run: progress, then the steps under their headings. */
 @Composable
 private fun PreflightRunBody(
@@ -839,6 +779,11 @@ private fun PreflightEditBody(
  *
  * It is on screen whenever a rocket's dashboard is, so it is also what keeps
  * the run's record of the auto steps up to date at the pad.
+ *
+ * A tap hands [onOpen] the rocket's id, as the iOS row does.  The checklist
+ * it opens is that rocket's from then on: a base station that moves on to
+ * another rocket must not turn the list under the operator's thumb into that
+ * rocket's, and the list stays up when the link drops (DashboardToolHost.kt).
  */
 @Composable
 fun PreflightAdvisoryLine(
@@ -848,7 +793,7 @@ fun PreflightAdvisoryLine(
     profiles: RocketProfileStore,
     syncer: ActiveRocketSyncer?,
     fleetScope: CoroutineScope,
-    onOpen: () -> Unit,
+    onOpen: (rocketId: UUID) -> Unit,
 ) {
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
@@ -888,7 +833,7 @@ fun PreflightAdvisoryLine(
     val color = if (progress.isComplete) tr.statusOk else tr.statusWarn
 
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().clickable { onOpen(rocketId) }.padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
