@@ -18,7 +18,8 @@ find, verify and flash these.
 | | [`out_computer`](out_computer/) | `idf.py -B build_v10 -DTR_BOARD_V10=1 build` | ESP32-S3 | not released until a V10 passes bring-up |
 | **Tinker-Beetle** V3 | [`flight_computer`](flight_computer/) | `idf.py -B build_m2 -DTR_BOARD_M2=1 build` | ESP32-S3 | not released until a V3 passes bring-up |
 | | [`out_computer`](out_computer/) | `idf.py -B build_m2 -DTR_BOARD_M2=1 build` | ESP32-S3 | not released until a V3 passes bring-up |
-| **Tinker-Base** | [`base_station`](base_station/) | `idf.py -B build_v4 -DTR_BS_BOARD=4 build` | ESP32-S3 | `tinker-base-base_station-V3.bin` — the V3 image, until V4 has run on hardware |
+| **Tinker-Base** V2 | [`base_station`](base_station/) | `idf.py -B build_v5 -DTR_BS_BOARD=5 build` | ESP32-S3 | not released yet: flash it over USB |
+| **Tinker-Base** V1 | [`base_station`](base_station/) | `idf.py -B build_v4 -DTR_BS_BOARD=4 build` | ESP32-S3 | not released yet: flash it over USB. The release's `tinker-base-base_station-V3.bin` is the full base station's image and does not run on a Tinker-Base |
 | LoRa daughterboard (Tinker-Mantis) | [`radio_board`](radio_board/) | `idf.py build` | ESP32-S3 | `lora-daughterboard-radio_board.bin` |
 
 **The Tinker-Mantis V9's and V10's flight computer build is the one image** (since
@@ -27,15 +28,19 @@ PX100, or the gnss-sdr-dev board on J1 at boot, and flies the raw-GNSS filter on
 u-blox (`flight_computer/CMakeLists.txt`). `-DTR_GNSS_AUTO_RAW=0` builds the older auto image,
 which flies GpsInsEKF on every receiver and never looks for the PX1105R.
 
-**The Tinker-Base's map is `main/board/board_v4.h`** (`-DTR_BS_BOARD=4`, stamped
+**The Tinker-Base V1's map is `main/board/board_v4.h`** (`-DTR_BS_BOARD=4`, stamped
 `-v4`): the on-board E220 radio over SPI — the direct path the V1/V2 boards
 already take, on the same GPIOs the `lora-daughterboard` uses — no I²C bus, no
-fuel gauge, no pack charger, and the cell read on V3's divider. It is
-netlist-verified and builds in CI, but no Tinker-Base has been built, so it has
-not run. Until a first article proves it, the release's Tinker-Base slot keeps
-carrying the V3 image — the full base station it forked from, now
-`hardware/legacy/base-station` — which does not run on a Tinker-Base; swap the
-release entry to V4 then.
+fuel gauge, no pack charger, and the cell read on V3's divider. **The V2's is
+`main/board/board_v5.h`** (`-DTR_BS_BOARD=5`, stamped `-v5`): the same radio pins,
+an INA230 on the cell over I²C, a 16 MB log flash, and a 4 MB boot flash in the
+ESP32-S3's package. The two images are not interchangeable: V1's declares 16 MB
+of boot flash.
+
+Both have run on hardware, V1 since 2026-11-12 and V2 since 2026-12-24. The
+release's Tinker-Base slot has not been changed to match. It still carries the V3
+image, for the full base station the Tinker-Base forked from (now
+`hardware/legacy/base-station`), which does not run on a Tinker-Base.
 
 ## Why the project names did not change
 

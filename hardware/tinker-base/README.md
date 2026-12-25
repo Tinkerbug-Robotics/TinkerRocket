@@ -9,8 +9,9 @@ A reduced-feature ground station. **"Mini" means fewer features, not a smaller
 board** — the outline is still base-station's 30.27 × 90.50 mm. Nothing here is
 trying to shrink; it is trying to do less.
 
-Currently rev **V2**, in work. V1 was ordered on 2026-09-29
-(`tinker-base-v1.0.0`) and built; see *Status*.
+Currently rev **V2**, ordered on 2026-12-11 (`tinker-base-v2.0.0`). The first
+V2 board ran on 2026-12-24. V1 was ordered on 2026-09-29 (`tinker-base-v1.0.0`)
+and built; see *Status*.
 
 ## What it drops, and what it gains
 
@@ -196,6 +197,31 @@ Two things were deliberately left behind at the fork:
   nothing. See the leftovers note in [`../README.md`](../README.md).
 
 ## Status
+
+**2026-12-24: the first V2 board runs** (`44:7B:30:D6:F5:10`), on `base_station` built from main
+`48b9c730` with `-DTR_BS_BOARD=5`. It arrived blank and was flashed over USB.
+
+| Part | Result |
+|---|---|
+| `U3` | ESP32-S3FH4R2 rev v0.2; `flash-id` reads `46 4016` (XMC, 4 MB) |
+| `U23` log flash | JEDEC `C8 4018`, 16 MB. The first boot formats it; the next one mounts it on the first try at 20 MHz. A flight log opened on it by itself, with nothing dropped |
+| `U24` (INA230) and `U5` | The cell reads 4.18 V. With the board running, the charge current tapered from +246 mA to +80 mA as the cell filled |
+| Cell alone | Ran for about 34 s with USB unplugged, and did not restart |
+| `U15` (BLE) | A Mac on the same bench hears it at −55 dBm; the phone app connects and changes its settings |
+| `U16` (LoRa), receiving | From a Tinker-Mantis V10 at close range (922.5 MHz, SF8, 250 kHz): over 2,000 packets with no CRC errors, −30 to −47 dBm, SNR 12–14 dB |
+| `U16` (LoRa), sending | A relayed start and stop of the rocket's log: the rocket reported each change |
+| Boot noise scan | Ran, and kept 63 of the 69 channels |
+
+A new board has no LoRa region, so its boot scan waits, and it does not transmit, until the phone
+app or a rocket gives it one.
+
+Not tested yet:
+
+- `+3V3` has not been metered. A wrong `U9` variant would put the cell's voltage on it, and nothing
+  in the log would show that (see `U9` below).
+- Channel hopping, and range.
+- The charger's temperature limits (*Open at first article*, above).
+- The BLE antenna match, with a VNA.
 
 **2026-12-11: V2 ordered, as `tinker-base-v2.0.0`.** The board file is the owner's 2026-12-11 save,
 which routes `Net-(Q1-G1)` (the protection IC's `OD` to the three FET gates) on F.Cu, the last open
@@ -574,10 +600,10 @@ PCB caught up with the schematic on 2026-10-30; see *PCB* below.
     V2 rewrite.
   - PCB: the gerbers and the position file are not re-plotted. That waits for
     a V2 order.
-  - Firmware: not run on hardware. The V2 board header (board 5: the 4 MB
-    partition table, and the INA230 at 0x40 with a 20 mΩ shunt on
-    GPIO12/GPIO10) is merged (PR #1825), and so is logging to the external
-    NOR `U23` (PR #1828).
+  - Firmware: the V2 board header (board 5: the 4 MB partition table, and the
+    INA230 at 0x40 with a 20 mΩ shunt on GPIO12/GPIO10) is merged (PR #1825),
+    and so is logging to the external NOR `U23` (PR #1828). Both first ran on
+    hardware on 2026-12-24; see the top of *Status*.
   - `bom.csv` and `FABRICATION-NOTES.md`, which still describe V1.
 
 ### V1
@@ -605,10 +631,11 @@ Layout details worth knowing:
 **Firmware:** `tinkerrocket-idf/projects/base_station` built with
 `-DTR_BS_BOARD=4` — the pin map is `main/board/board_v4.h`, taken from this
 board's netlist: the radio over SPI on the pins in the table above, no I²C, no
-pack charger, the cell on V3's divider. It builds but has not run, because no
-board exists yet; the firmware release keeps shipping the full base station's
-V3 image in the Tinker-Base slot until a first article proves V4. The V3 image
-does not run on this board (it drives a `lora-daughterboard` over UART).
+pack charger, the cell on V3's divider. It has run on the second V1 board since
+2026-11-12 (the first died of a 6.4 V `+3V3`; see `U9` above). The firmware
+release still ships the full base station's V3 image in the Tinker-Base slot.
+That image does not run on this board (it drives a `lora-daughterboard` over
+UART), so flash a Tinker-Base over USB.
 
 Reviewed 2026-08-12: [`prefab-review-2026-08-12.md`](prefab-review-2026-08-12.md).
 Its "Verified correct" section is superseded: the Molex antenna and the

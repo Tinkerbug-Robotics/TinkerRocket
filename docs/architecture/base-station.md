@@ -39,7 +39,7 @@ entirely** so it can be tested without hardware.
 | **Listens** | LoRa 915 MHz, up to 3 rockets tracked simultaneously, one per transmit slot |
 | **Stores** | CSV per flight — on SPIFFS (9.94 MB of the 16 MB boot NOR) on the current board; the earlier boards mount an external NAND as FAT |
 | **Talks to your phone** | BLE GATT, 20 commands |
-| **Board** | **Tinker-Base** — built as `TR_BS_BOARD=4`, not yet run on hardware. The full base station it forked from (V6 hardware) is `TR_BS_BOARD=3`; earlier revisions still build (1, 2) |
+| **Board** | **Tinker-Base** — V1 is built as `TR_BS_BOARD=4` and V2 as `TR_BS_BOARD=5`; both have run on hardware. The full base station they forked from (V6 hardware) is `TR_BS_BOARD=3`; earlier revisions still build (1, 2) |
 
 ## The policy headers
 
@@ -392,12 +392,13 @@ Build the full base station with:
 idf.py -B build_v3 -DTR_BS_BOARD=3 build
 ```
 
-and the Tinker-Base with `-B build_v4 -DTR_BS_BOARD=4`. Its map is netlist-verified
-but has not run on hardware; it drives the on-board E220 over SPI (the direct path
+and the Tinker-Base V1 with `-B build_v4 -DTR_BS_BOARD=4`. Its map has run on
+hardware since 2026-11-12; it drives the on-board E220 over SPI (the direct path
 below), has no I²C bus, and reads its cell on V3's divider.
 
-The Tinker-Base V2 builds with `-B build_v5 -DTR_BS_BOARD=5`, also netlist-verified
-and not yet built. Its ESP32-S3FH4R2 boots from the 4 MB in its package, so the
+The Tinker-Base V2 builds with `-B build_v5 -DTR_BS_BOARD=5`, and first ran on
+hardware on 2026-12-24 ([results](../../hardware/tinker-base/README.md#status)).
+Its ESP32-S3FH4R2 boots from the 4 MB in its package, so the
 build takes `sdkconfig.defaults.flash4mb` and `partitions_4mb.csv` (two 1 MB app
 slots, 1.94 MB spiffs). It adds an I²C bus (SDA GPIO12, SCL GPIO10) whose only
 device is an INA230 on the cell (see *Power*), and a 16 MB NOR log flash on
