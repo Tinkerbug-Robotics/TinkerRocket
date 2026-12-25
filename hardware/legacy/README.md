@@ -42,11 +42,10 @@ actually sent if that board is ever ordered.
 ## Firmware
 
 - **base-station** runs `tinkerrocket-idf/projects/base_station`. Its V1/V2 pin
-  maps are in `main/board/legacy/`; the V3 map (this board, PCB V5/V6) stays in
-  `main/board/` because its image fills the product release's Tinker-Base slot
-  until the Tinker-Base's own map (`board_v4.h`) has run on hardware. The V2
-  image is published on `fw-legacy-v*` tags (a V1 board is built by hand,
-  `-DTR_BS_BOARD=1`), V3 on the product `fw-v*` tags.
+  maps are in `main/board/legacy/`; the V3 map (this board, PCB V5/V6) is
+  `main/board/board_v3.h`. The V2 and V3 images are published on `fw-legacy-v*`
+  tags (a V1 board is built by hand, `-DTR_BS_BOARD=1`). Both are also in
+  `fw-v0.1.0`, from before the product and legacy releases were split.
 - **gnss-px1105r** (the Space Bug): its processor runs the bridge image in
   `px1105r_p4_bridge`, which moved with the GNSS test rig to the private `gnss/`
   submodule (2026-10-05).

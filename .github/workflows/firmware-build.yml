@@ -115,12 +115,10 @@ jobs:
             flags: -B build_m2 -DTR_BOARD_M2=1
           # Tinker-Base (hardware/tinker-base) runs base_station with its own map,
           # board_v4.h (-DTR_BS_BOARD=4): the on-board radio over SPI, no I2C, no
-          # pack charger. It has run on hardware since 2026-11-12, but the
-          # release's Tinker-Base slot has not been swapped and still carries
-          # V3, the full base station it forked from (PCB V5/V6, now
-          # hardware/legacy/base-station), which is built here too. Both need
-          # the 16 MB overlay: sdkconfig.defaults.v3 plus the partitions_v3.csv
-          # whose 9.94 MB spiffs does not fit an 8 MB part at all.
+          # pack charger. It has run on hardware since 2026-11-12. It needs the
+          # 16 MB overlay, as V3 does (the legacy group, below):
+          # sdkconfig.defaults.v3 plus the partitions_v3.csv whose 9.94 MB
+          # spiffs does not fit an 8 MB part at all.
           - line: Tinker-Base
             project: base_station
             board: V4
@@ -132,10 +130,6 @@ jobs:
             project: base_station
             board: V5
             flags: -B build_v5 -DTR_BS_BOARD=5
-          - line: Tinker-Base
-            project: base_station
-            board: V3
-            flags: -B build_v3 -DTR_BS_BOARD=3
           # The LoRa daughterboard that pairs with Tinker-Mantis.
           - line: LoRa
             project: radio_board
@@ -195,6 +189,13 @@ jobs:
           - line: legacy
             project: base_station
             board: V2-default
+          # V3 is the full base station the Tinker-Base forked from (PCB V5/V6,
+          # hardware/legacy/base-station). Its image held the product release's
+          # Tinker-Base slot until 2026-12-24.
+          - line: legacy
+            project: base_station
+            board: V3
+            flags: -B build_v3 -DTR_BS_BOARD=3
           #
           # ---- Bench tools: never released -----------------------------------
           #
