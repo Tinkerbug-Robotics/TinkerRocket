@@ -299,6 +299,186 @@ final class PreflightLinkTests: XCTestCase {
         }
     }
 
+    // MARK: - The board the base station names ("rui")
+
+    /// A relayed frame from a base station that says which board it hears:
+    /// `board` is its unit ID, "" for "cannot say right now".
+    private func relayed(rid: Int, board: String, name: String = "R", extra: String = "") -> Data {
+        relayed(rid: rid, name: name, extra: #","rui":"\#(board)""# + extra)
+    }
+
+    /// The case the name could never settle: two boards set up with Skip,
+    /// both "TinkerRocket" on rocket number 1.  The unit ID the base station
+    /// relays picks the board; "" takes that back (the board restarted, or
+    /// the other was switched on in its place), and then the name is not
+    /// asked, since it is still the last board's.
+    func testTwoBoardsWithOneNameAreToldApartByTheRelayedBoardID() {
+        let atlas = rocket("Atlas", board: "aaaa1111")
+        let zeus = rocket("Zeus", board: "bbbb2222")
+        let other = rocket("Other", board: "cccc3333")
+        register("aaaa1111", rid: 1, name: "TinkerRocket")
+        register("bbbb2222", rid: 1, name: "TinkerRocket")
+        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: atlas.id)
+        preflight.assign(log.id, to: zeus.id)
+        let bs = baseStation()
+
+        bs.parseTelemetryData(relayed(rid: 1, board: "bbbb2222", name: "TinkerRocket"))
+        XCTAssertEqual(bs.remoteRockets.first?.relayedUnitID, "bbbb2222")
+        XCTAssertEqual(flown(bs)?.rocketId, zeus.id)
+        XCTAssertEqual(flown(bs)?.unitID, "bbbb2222")
+        XCTAssertEqual(store.rocketNamed(by: bs, in: fleet)?.rocketId, zeus.id)
+        XCTAssertTrue(fleet.link(flying: zeus.id, in: store) === bs)
+        XCTAssertEqual(reading(zeus.id).seen, PreflightObservation(verified: [log.id]))
+        XCTAssertTrue(reading(atlas.id).seen.isEmpty, "Atlas is not the board on the air")
+        XCTAssertNil(reading(zeus.id).pause)
+        XCTAssertNil(reading(atlas.id).pause)
+        XCTAssertNil(cannotTell(bs))
+
+        // The other board switched on in its place, and its beacon heard.
+        bs.parseTelemetryData(relayed(rid: 1, board: "aaaa1111", name: "TinkerRocket"))
+        XCTAssertEqual(flown(bs)?.rocketId, atlas.id)
+        XCTAssertTrue(fleet.link(flying: atlas.id, in: store) === bs)
+        XCTAssertNil(fleet.link(flying: zeus.id, in: store))
+
+        // Between the swap and that beacon the base station says "": neither.
+        let waiting = PreflightChecklist.nameNotHeard(rocketID: 1)
+        bs.parseTelemetryData(relayed(rid: 1, board: "", name: "TinkerRocket"))
+        XCTAssertEqual(bs.remoteRockets.first?.relayedUnitID, "")
+        XCTAssertNil(flown(bs))
+        XCTAssertNil(store.rocketNamed(by: bs, in: fleet))
+        XCTAssertEqual(reading(atlas.id).pause, waiting)
+        XCTAssertEqual(reading(zeus.id).pause, waiting)
+        XCTAssertNil(reading(other.id).pause)
+        XCTAssertEqual(cannotTell(bs), waiting)
+        XCTAssertNil(cannotTell(bs) { _ in false })
+
+        // Told apart by name as well: the name is still not asked.  It is the
+        // one the LAST board said, and that board may be the one swapped out.
+        register("aaaa1111", rid: 1, name: "Atlas FC")
+        register("bbbb2222", rid: 1, name: "Zeus FC")
+        bs.parseTelemetryData(relayed(rid: 1, board: "", name: "Zeus FC"))
+        XCTAssertNil(flown(bs))
+        XCTAssertEqual(reading(zeus.id).pause, waiting)
+        XCTAssertEqual(cannotTell(bs), waiting)
+
+        // A frame with no "rui" at all (an older rocket's beacon): the name.
+        bs.parseTelemetryData(relayed(rid: 1, name: "Zeus FC"))
+        XCTAssertNil(bs.remoteRockets.first?.relayedUnitID)
+        XCTAssertEqual(flown(bs)?.rocketId, zeus.id)
+        XCTAssertNil(cannotTell(bs))
+    }
+
+    /// With one board on the number "" changes nothing: the number is enough,
+    /// as it was.  An ID is what can say the board on the air is not it.
+    func testOneBoardOnTheNumberIsReadWhileTheBaseStationCannotSayWhichBoard() {
+        let a = rocket("Alpha", board: "aaaa1111")
+        register("aaaa1111", rid: 1)
+        let bs = baseStation()
+        bs.parseTelemetryData(relayed(rid: 1, board: ""))
+        XCTAssertEqual(flown(bs)?.rocketId, a.id)
+        XCTAssertNil(reading(a.id).pause)
+        XCTAssertNil(cannotTell(bs))
+    }
+
+    /// Another flyer's rocket on the same network and rocket number, or a
+    /// board this phone has never connected to: the base station names a
+    /// board My Devices does not have.  It was read as this phone's board on
+    /// that number; now it is nobody's, and the checklist and the dashboard
+    /// say so, since nothing else on the screen would.
+    func testABoardMyDevicesDoesNotHaveIsNotReadAsTheBoardOnItsNumber() {
+        let a = rocket("Alpha", board: "aaaa1111")
+        let other = rocket("Other", board: "cccc3333")
+        register("aaaa1111", rid: 1)
+        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: a.id)
+        let bs = baseStation()
+        let why = PreflightChecklist.boardNotInMyDevices(rocketID: 1)
+
+        bs.parseTelemetryData(relayed(rid: 1, board: "ffff9999"))
+        XCTAssertNil(flown(bs))
+        XCTAssertNil(store.rocketNamed(by: bs, in: fleet))
+        XCTAssertNil(fleet.link(flying: a.id, in: store))
+        XCTAssertTrue(reading(a.id).seen.isEmpty, "the stranger's logging is not Alpha's")
+        XCTAssertEqual(reading(a.id).pause, why)
+        XCTAssertNil(reading(other.id).pause)
+        XCTAssertEqual(cannotTell(bs), why)
+        // Only where a checklist line is missing.
+        XCTAssertNil(cannotTell(bs) { _ in false })
+        XCTAssertNil(cannotTell(bs) { $0 == other.id })
+
+        // Alpha's own board on that number: read.
+        bs.parseTelemetryData(relayed(rid: 1, board: "aaaa1111"))
+        XCTAssertEqual(flown(bs)?.rocketId, a.id)
+        XCTAssertEqual(reading(a.id).seen, PreflightObservation(verified: [log.id]))
+        XCTAssertNil(reading(a.id).pause)
+        XCTAssertNil(cannotTell(bs))
+
+        // A stranger on a number none of this phone's boards is on: nobody's
+        // checklist is missing a line, so nothing is said.
+        bs.parseTelemetryData(relayed(rid: 2, board: "ffff9999"))
+        bs.focusRocketID = 2
+        XCTAssertNil(flown(bs))
+        XCTAssertNil(reading(a.id).pause)
+        XCTAssertNil(cannotTell(bs))
+    }
+
+    /// A board given a new rocket number from another phone: My Devices here
+    /// still has the old one.  The relayed ID finds it; the number alone
+    /// (a base station from before the ID) does not.
+    func testABoardRenumberedElsewhereIsFoundByTheRelayedBoardID() {
+        let a = rocket("Alpha", board: "aaaa1111")
+        register("aaaa1111", rid: 1)
+        let bs = baseStation()
+
+        bs.parseTelemetryData(relayed(rid: 4))
+        bs.focusRocketID = 4
+        XCTAssertNil(flown(bs))
+
+        bs.parseTelemetryData(relayed(rid: 4, board: "aaaa1111"))
+        XCTAssertEqual(flown(bs)?.rocketId, a.id)
+        XCTAssertEqual(flown(bs)?.unitID, "aaaa1111")
+        XCTAssertTrue(fleet.link(flying: a.id, in: store) === bs)
+        XCTAssertNil(cannotTell(bs))
+    }
+
+    /// The relayed ID does not undo the shared-number flag: while two
+    /// rockets seem to be on the number a frame may be either's, whichever
+    /// board the last beacon named.
+    func testASharedRocketNumberNamesNeitherWhateverTheRelayedBoardID() {
+        let atlas = rocket("Atlas", board: "aaaa1111")
+        let zeus = rocket("Zeus", board: "bbbb2222")
+        register("aaaa1111", rid: 1, name: "TinkerRocket")
+        register("bbbb2222", rid: 1, name: "TinkerRocket")
+        let bs = baseStation()
+        let why = PreflightChecklist.pausedSharedNumber(rocketID: 1)
+        for board in ["aaaa1111", "bbbb2222", "", "ffff9999"] {
+            bs.parseTelemetryData(relayed(rid: 1, board: board, name: "TinkerRocket",
+                                          extra: #","dup":1"#))
+            XCTAssertNil(flown(bs), board)
+            XCTAssertEqual(reading(atlas.id).pause, why, board)
+            XCTAssertEqual(reading(zeus.id).pause, why, board)
+            XCTAssertEqual(cannotTell(bs), PreflightChecklist.sharedNumberNoLine(rocketID: 1), board)
+        }
+    }
+
+    /// One of this phone's boards and somebody else's on one number: the
+    /// relayed ID alternates between them with their beacons.  The
+    /// dashboard's line still names the rocket of the one board on the
+    /// number, steadily, so its checklist opens and says why it is paused;
+    /// nothing is read through it.
+    func testASharedRocketNumberWithOneBoardOnItKeepsItsLineWhateverTheRelayedBoardID() {
+        let a = rocket("Alpha", board: "aaaa1111")
+        register("aaaa1111", rid: 1)
+        let bs = baseStation()
+        for board in ["aaaa1111", "ffff9999", "", "aaaa1111", "ffff9999"] {
+            bs.parseTelemetryData(relayed(rid: 1, board: board, extra: #","dup":1"#))
+            XCTAssertNil(flown(bs), board)
+            XCTAssertNil(fleet.link(flying: a.id, in: store), board)
+            XCTAssertEqual(store.rocketNamed(by: bs, in: fleet)?.rocketId, a.id, board)
+            XCTAssertEqual(reading(a.id).pause, PreflightChecklist.pausedSharedNumber(rocketID: 1), board)
+            XCTAssertNil(cannotTell(bs), board)
+        }
+    }
+
     /// A relayed rocket's board that is in no rocket speaks for none.
     func testARelayedBoardInNoRocketSpeaksForNone() {
         let a = rocket("Alpha", board: "aaaa1111")

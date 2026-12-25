@@ -73,14 +73,17 @@ final class RocketProfileStore: ObservableObject {
             .max { $0.updatedAt < $1.updatedAt }
     }
 
-    /// The profile for a rocket heard through a base station: (network,
-    /// rocket ID) names the registry record, its unitID names the bound
-    /// profile. nil when the rocket has never been on a direct Bluetooth link
-    /// (no record, so no unitID) or that board has no profile — never the
+    /// The profile for a rocket heard through a base station: the unit ID it
+    /// relays (`relayedID`), or else (network, rocket ID) and the relayed
+    /// name, names the registry record, and that record's unitID names the
+    /// bound profile. nil when the rocket has never been on a direct Bluetooth
+    /// link (no record, so no unitID) or that board has no profile — never the
     /// ACTIVE profile, which belongs to whichever rocket was connected last.
     func profile(networkID: UInt8, rocketID: UInt8, name: String? = nil,
+                 relayedID: String? = nil,
                  knownDevices: KnownDeviceStore) -> RocketProfile? {
-        guard let rec = knownDevices.rocket(networkID: networkID, rocketID: rocketID, name: name)
+        guard let rec = knownDevices.rocket(networkID: networkID, rocketID: rocketID, name: name,
+                                            relayedID: relayedID)
         else { return nil }
         return profile(boundToUnitID: rec.unitID)
     }

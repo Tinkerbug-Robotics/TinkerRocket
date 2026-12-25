@@ -35,6 +35,20 @@ Setup: one base station and two or three rockets on one network, with rocket IDs
 - [ ] **Item 8: one CSV per rocket.** Download a base-station log that holds two or more rockets. Saved Flights lists a "… · Rocket N" row for each under the log. Deleting one rocket's row keeps the log, and deleting the log takes its rockets' CSVs. The Pixel's CSVs match the iPhone's byte for byte.
 - [ ] **Item 9: "+ Add" in the units bar.** With the base station connected, Add opens Add Device with the base station ticked. Picking a rocket connects it beside the base station, and the dashboard stays on the board it was showing.
 
+## A relayed rocket is found by its board's unit ID (2026-12-24)
+
+The name beacon carries the board's unit ID, the base station relays it as `"rui"`, and both apps find the board in My Devices by it (`rockets-and-devices.md`, "The board the base station names"). The beacon builder and reader, the base station's three states, the frame packer and both apps' lookups have unit tests, and both firmware images compile. Nothing has been flashed or checked on a board or a phone.
+
+Setup: one base station and two rockets with this firmware, and a Pixel and an iPhone running the apps from the same commit. Set both rockets up with Skip, so both are "TinkerRocket" on network 0, rocket ID 1, and put each board in a rocket of its own with at least one auto step on its checklist. Console on the base station for the first two steps. Do the app steps on each phone, the other app force-quit.
+
+- [ ] **The beacon names the board.** One rocket on. The base station logs `[RX] Beacon: rid=1 is board <8 hex digits>`, and the digits are that board's `uid` (the out computer prints it at boot). The name in `[RX] Beacon: rid=1 name=…` is the one it showed before this firmware.
+- [ ] **An older base station still reads the name.** The same rocket beside a base station flashed from main before this change: the name is shown as before, and the app works by number and name.
+- [ ] **Two boards with one name, one at a time.** Connect the phone to the base station. With the first rocket on, the dashboard's "Preflight n/m" line opens the first rocket's checklist and its auto steps tick. Switch it off and the second on: within a few seconds the line is the second rocket's, and for the seconds between the slot reads "The base station hasn't said yet which of your boards on rocket ID 1 this is…". No tick lands on the rocket that is off.
+- [ ] **Both on.** Within a few seconds the base station logs the duplicate flag for rocket ID 1, and both checklists read "Auto steps are paused over the base station: two rockets may be using rocket ID 1…". Before this the pair was flagged only by sequence gaps, since the names never differed.
+- [ ] **A board the phone does not have.** Remove one board from My Devices on one phone and leave the other board off. With the removed board on the air, the slot under the base station reads "The base station is hearing a board on rocket ID 1 that is not in My Devices, so no checklist is read…", and the other rocket's checklist shows the same sentence in its header.
+- [ ] **A board renumbered from the other phone.** From the second phone, give one board rocket ID 4 over Bluetooth. On the first phone, through the base station and without connecting to that board, follow rocket 4: the line is still that board's rocket's.
+- [ ] **A slot-locked rocket still beacons.** Fixed channel at SF8 with Transmit Slots on: after a restart of the base station the rocket's `is board` line appears again within a few seconds (the beacon is 6 bytes longer and must still end inside the rocket's slot).
+
 ## Pyro test-fire video on Android (#1673)
 
 #1673 closed on 2026-12-23 with its camera work merged (#1968), its logging rule shipped earlier (#1674), and this run still owed. The clip's rules have unit tests in `PyroTestFireTest`. The screen was shown on a Pixel 8 in demo mode: camera access refused, a full run at 240 fps, SAFE in the countdown, and closing the screen while it recorded. No clip has been recorded of a real board firing a channel.

@@ -38,8 +38,11 @@ extension RocketProfileStore {
     /// - a board that is in no rocket;
     /// - a base station following nothing, or a rocket it has not heard on
     ///   this connection (its last frame is then empty or the last rocket's),
-    ///   or one My Devices cannot tell from another: two boards on the
-    ///   rocket number, and the relayed name (`focusName`) picks neither;
+    ///   or a board My Devices does not have (`focusBoardID`, the unit ID the
+    ///   base station relays, names none of its boards), or one My Devices
+    ///   cannot tell from another: two boards on the rocket number, and
+    ///   neither the relayed ID nor, without one, the relayed name
+    ///   (`focusName`) picks one;
     /// - a base station following a rocket number that two rockets in range
     ///   seem to share (`focusShared`): it folds both into one, so a frame may
     ///   be the other rocket's or a blend.  The pyro commands refuse on the
@@ -49,6 +52,7 @@ extension RocketProfileStore {
     /// the settings a board last flew with do not put it in a rocket.
     func flownRocket(unitID: String, isBaseStation: Bool, networkID: UInt8,
                      focusRocketID: UInt8?, focusHeard: Bool, focusName: String?,
+                     focusBoardID: String? = nil,
                      focusShared: Bool,
                      knownDevices: KnownDeviceStore?, isVirtual: Bool) -> FlownRocket? {
         guard !isVirtual, !unitID.isEmpty else { return nil }
@@ -56,7 +60,7 @@ extension RocketProfileStore {
         if isBaseStation {
             guard let rid = focusRocketID, focusHeard, !focusShared,
                   let record = knownDevices?.rocket(networkID: networkID, rocketID: rid,
-                                                    name: focusName)
+                                                    name: focusName, relayedID: focusBoardID)
             else { return nil }
             board = record.unitID
         } else {
@@ -86,21 +90,30 @@ extension RocketProfileStore {
     /// on names none.  Those boards are then the likely pair, the relayed
     /// name alternates between them about once a second, and a line that
     /// went by it flipped between two rockets' checklists.
+    ///
+    /// The board ID the base station relays alternates the same way while
+    /// the number is shared (one rocket's beacon, then the other's), so with
+    /// one board on the number the line goes by the number alone, as it did
+    /// before there was an ID: it stays, instead of coming and going with
+    /// every beacon of a rocket that is not this phone's.
     func rocketNamed(by device: BLEDevice, in fleet: BLEFleet) -> FlownRocket? {
-        if device.focusedRocketIDShared, let rid = device.focusRocketID,
-           fleet.knownDevices.boards(networkID: device.networkID, rocketID: rid).count > 1 {
-            return nil
+        if device.focusedRocketIDShared, let rid = device.focusRocketID {
+            guard fleet.knownDevices.boards(networkID: device.networkID, rocketID: rid).count <= 1
+            else { return nil }
+            return rocket(of: device, in: fleet, shared: false, byNumberAlone: true)
         }
         return rocket(of: device, in: fleet, shared: false)
     }
 
-    private func rocket(of device: BLEDevice, in fleet: BLEFleet, shared: Bool) -> FlownRocket? {
+    private func rocket(of device: BLEDevice, in fleet: BLEFleet, shared: Bool,
+                        byNumberAlone: Bool = false) -> FlownRocket? {
         guard device.deviceType != .unknown else { return nil }
         let focus = device.focusRocketID
         let remote = focus.flatMap { rid in device.remoteRockets.first { $0.rocketID == rid } }
         return flownRocket(unitID: device.unitID, isBaseStation: device.isBaseStation,
                            networkID: device.networkID, focusRocketID: focus,
                            focusHeard: remote != nil, focusName: remote?.unitName,
+                           focusBoardID: byNumberAlone ? nil : remote?.relayedUnitID,
                            focusShared: shared,
                            knownDevices: fleet.knownDevices,
                            isVirtual: fleet.isVirtualRocket(device))
@@ -125,9 +138,10 @@ extension BLEFleet {
     /// Why no link reads `rocketId`'s auto steps although a connected base
     /// station hears its rocket number, or nil (`boardsNotRead`).  Without
     /// this line the rows say "Not connected" beside a base station that is
-    /// plainly connected and following the rocket.  It goes by the boards on
-    /// the number, never by the relayed name, so it does not come and go as
-    /// two rockets on one number take turns naming it.
+    /// plainly connected and following the rocket.  On a shared number it
+    /// goes by the boards on the number, never by the relayed name or ID, so
+    /// it does not come and go as two rockets on one number take turns
+    /// naming it.
     func checklistPause(for rocketId: UUID, in store: RocketProfileStore) -> String? {
         guard link(flying: rocketId, in: store) == nil else { return nil }
         for device in devices {
@@ -151,9 +165,13 @@ extension BLEFleet {
     /// On a shared number it is a sentence of its own about the missing
     /// line (`sharedNumberNoLine`): "auto steps are paused" would be said of
     /// lists that may have no auto step, or that are flown already.
+    ///
+    /// One board is enough when the base station hears a board My Devices
+    /// does not have (`foreign`): the line is missing then too, and nothing
+    /// else on the screen says the rocket heard is not this phone's.
     func checklistCannotTell(for device: BLEDevice, in store: RocketProfileStore,
                              hasChecklist: (UUID) -> Bool) -> String? {
-        guard let unread = boardsNotRead(by: device), unread.boards.count > 1,
+        guard let unread = boardsNotRead(by: device), unread.boards.count > 1 || unread.foreign,
               unread.boards.contains(where: { board in
                   guard let id = store.rocketOfBoardMap[board.unitID],
                         store.rocket(id) != nil else { return false }
@@ -168,12 +186,15 @@ extension BLEFleet {
     /// heard, when it reads none of them, with the sentence that says why:
     ///
     /// - the number looks shared by two rockets in range: every board on it;
-    /// - two or more boards are on it and the relayed name picks none: no
-    ///   name heard yet on this connection (the roster starts empty, and a
-    ///   full frame can leave the name out), or a name that none or several
-    ///   of them have.
+    /// - the base station names the board it hears (the unit ID it relays)
+    ///   and My Devices has no such board (`foreign`): every board on it;
+    /// - two or more boards are on it and nothing picks one: the base
+    ///   station relays IDs and cannot say which board right now, or it
+    ///   relays none and the relayed name picks none (no name heard yet on
+    ///   this connection, since the roster starts empty and a full frame can
+    ///   leave the name out, or a name that none or several of them have).
     private func boardsNotRead(by device: BLEDevice)
-        -> (rocketID: Int, shared: Bool, boards: [KnownDevice], why: String)? {
+        -> (rocketID: Int, shared: Bool, foreign: Bool, boards: [KnownDevice], why: String)? {
         guard device.isConnected, device.isBaseStation, !device.unitID.isEmpty,
               !isVirtualRocket(device),
               let rid = device.focusRocketID,
@@ -182,13 +203,22 @@ extension BLEFleet {
         let boards = knownDevices.boards(networkID: device.networkID, rocketID: rid)
         if device.focusedRocketIDShared {
             return boards.isEmpty ? nil
-                : (Int(rid), true, boards, PreflightChecklist.pausedSharedNumber(rocketID: Int(rid)))
+                : (Int(rid), true, false, boards,
+                   PreflightChecklist.pausedSharedNumber(rocketID: Int(rid)))
         }
-        guard boards.count > 1,
-              knownDevices.rocket(networkID: device.networkID, rocketID: rid,
-                                  name: remote.unitName) == nil
+        guard knownDevices.rocket(networkID: device.networkID, heardAs: remote) == nil
         else { return nil }
-        return (Int(rid), false, boards, remote.unitName.isEmpty
+        let relayedID = remote.relayedUnitID
+        if let relayedID, !relayedID.isEmpty {
+            return boards.isEmpty ? nil
+                : (Int(rid), false, true, boards,
+                   PreflightChecklist.boardNotInMyDevices(rocketID: Int(rid)))
+        }
+        guard boards.count > 1 else { return nil }
+        // "Hasn't said yet": an ID-relaying base station with none for the
+        // number now, or no name relayed yet by one that sends no IDs.
+        let notSaidYet = relayedID != nil || remote.unitName.isEmpty
+        return (Int(rid), false, false, boards, notSaidYet
                 ? PreflightChecklist.nameNotHeard(rocketID: Int(rid))
                 : PreflightChecklist.pausedTwoBoards(rocketID: Int(rid)))
     }

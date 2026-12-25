@@ -179,6 +179,71 @@ final class MultiRocketRegistryTests: XCTestCase {
         XCTAssertNil(store.rocket(networkID: 9, rocketID: 3))
     }
 
+    /// 2026-12-24: a base station that relays the board's unit ID ("rui") is
+    /// believed before the number and the name.
+    func testRocketLookup_theRelayedBoardIDComesBeforeNumberAndName() {
+        let store = makeStore()
+        // Two boards set up with Skip: one name, one number.
+        addRocket(store, "aaaa1111", name: "TinkerRocket", rid: 1)
+        addRocket(store, "bbbb2222", name: "TinkerRocket", rid: 1)
+        addRocket(store, "cccc3333", name: "Dart", rid: 3)
+        store.deviceDidReportIdentity(unitID: "base0001", name: "Base", deviceType: .baseStation,
+                                      networkID: 7, rocketID: 0, pusher: nil)
+
+        // An ID: that board, where the name could never pick.
+        XCTAssertNil(store.rocket(networkID: 7, rocketID: 1, name: "TinkerRocket"))
+        XCTAssertEqual(store.rocket(networkID: 7, rocketID: 1, name: "TinkerRocket",
+                                    relayedID: "bbbb2222")?.unitID, "bbbb2222")
+        XCTAssertEqual(store.rocket(networkID: 7, rocketID: 1, name: "TinkerRocket",
+                                    relayedID: "aaaa1111")?.unitID, "aaaa1111")
+        // Whatever number, network or name My Devices last read from it: a
+        // board renumbered from another phone is still that board.
+        XCTAssertEqual(store.rocket(networkID: 7, rocketID: 5, name: "Renamed",
+                                    relayedID: "cccc3333")?.unitID, "cccc3333")
+        XCTAssertEqual(store.rocket(networkID: 9, rocketID: 3, relayedID: "cccc3333")?.unitID,
+                       "cccc3333")
+        // A board My Devices does not have is nobody's here: never the board
+        // that happens to be on the number, and never a base station.
+        XCTAssertNil(store.rocket(networkID: 7, rocketID: 3, name: "Dart", relayedID: "dddd4444"))
+        XCTAssertNil(store.rocket(networkID: 7, rocketID: 3, name: "Dart", relayedID: "base0001"))
+
+        // "": it cannot say right now.  The one board on the number is still
+        // it; with two, nothing is, and the name is not asked.
+        XCTAssertEqual(store.rocket(networkID: 7, rocketID: 3, name: "Other",
+                                    relayedID: "")?.unitID, "cccc3333")
+        addRocket(store, "aaaa1111", name: "Atlas FC", rid: 1)
+        addRocket(store, "bbbb2222", name: "Zeus FC", rid: 1)
+        XCTAssertNil(store.rocket(networkID: 7, rocketID: 1, name: "Zeus FC", relayedID: ""),
+                     "after a swap the relayed name is still the last board's")
+        // No ID sent (an older base station or rocket): the name, as before.
+        XCTAssertEqual(store.rocket(networkID: 7, rocketID: 1, name: "Zeus FC")?.unitID, "bbbb2222")
+        XCTAssertEqual(store.rocket(networkID: 7, rocketID: 1, name: "Zeus FC",
+                                    relayedID: nil)?.unitID, "bbbb2222")
+    }
+
+    /// The profile a relayed rocket is drawn with follows the same word.
+    func testProfileLookup_followsTheRelayedBoardID() {
+        let known = makeStore()
+        addRocket(known, "aaaa1111", name: "TinkerRocket", rid: 1)
+        addRocket(known, "bbbb2222", name: "TinkerRocket", rid: 1)
+        let profiles = RocketProfileStore(directory: tempDir, defaults: defaults)
+        let atlas = profiles.add(name: "Atlas")
+        let zeus = profiles.add(name: "Zeus")
+        profiles.bind(atlas.id, toUnitID: "aaaa1111")
+        profiles.bind(zeus.id, toUnitID: "bbbb2222")
+
+        XCTAssertNil(profiles.profile(networkID: 7, rocketID: 1, name: "TinkerRocket",
+                                      knownDevices: known))
+        XCTAssertEqual(profiles.profile(networkID: 7, rocketID: 1, name: "TinkerRocket",
+                                        relayedID: "bbbb2222", knownDevices: known)?.id, zeus.id)
+        XCTAssertEqual(profiles.profile(networkID: 7, rocketID: 1, name: "TinkerRocket",
+                                        relayedID: "aaaa1111", knownDevices: known)?.id, atlas.id)
+        XCTAssertNil(profiles.profile(networkID: 7, rocketID: 1, name: "TinkerRocket",
+                                      relayedID: "", knownDevices: known))
+        XCTAssertNil(profiles.profile(networkID: 7, rocketID: 1, name: "TinkerRocket",
+                                      relayedID: "dddd4444", knownDevices: known))
+    }
+
     // MARK: - Profile per rocket
 
     func testProfileLookup_relayedRocketGetsItsOwnBoundProfile_neverTheActiveOne() {

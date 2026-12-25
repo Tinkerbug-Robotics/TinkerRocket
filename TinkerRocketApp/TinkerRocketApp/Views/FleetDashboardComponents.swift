@@ -440,8 +440,7 @@ struct RelayRocketSectionView: View {
     /// Its My Devices record: board and firmware from its last Bluetooth
     /// link, and when that was.
     private var record: KnownDevice? {
-        fleet?.knownDevices.rocket(networkID: via.networkID, rocketID: remote.rocketID,
-                                   name: remote.unitName)
+        fleet?.knownDevices.rocket(networkID: via.networkID, heardAs: remote)
     }
 
     /// Latched fix for THIS rocket, keyed by (network, rocket) — rocket ids
@@ -605,7 +604,8 @@ struct RegistryCalibrationLine: View {
     static func text(for subject: RocketSubject, in store: KnownDeviceStore) -> String? {
         guard let key = subject.key,
               let line = store.rocket(networkID: key.networkID, rocketID: key.rocketID,
-                                      name: subject.freshestRelay?.remote.unitName)?
+                                      name: subject.freshestRelay?.remote.unitName,
+                                      relayedID: subject.freshestRelay?.remote.relayedUnitID)?
                 .calibration?.notCalibratedLine
         else { return nil }
         return line + " (as of its last Bluetooth link)"
@@ -650,8 +650,10 @@ struct FirmwareMismatchRow: View {
                 oc = d.firmwareVersion
                 fc = d.fcFirmwareVersion
             } else if let key = subject.key,
-                      let rec = knownDevices.rocket(networkID: key.networkID, rocketID: key.rocketID,
-                                                    name: subject.freshestRelay?.remote.unitName) {
+                      let rec = knownDevices.rocket(
+                          networkID: key.networkID, rocketID: key.rocketID,
+                          name: subject.freshestRelay?.remote.unitName,
+                          relayedID: subject.freshestRelay?.remote.relayedUnitID) {
                 oc = rec.ocFirmware
                 fc = rec.fcFirmware
             } else {

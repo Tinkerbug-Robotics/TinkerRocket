@@ -434,10 +434,11 @@ struct DashboardView: View {
                     // profile, which belongs to the last direct link. No bound
                     // profile means no known limits, so no test.
                     let profile = device.isBaseStation
-                        ? device.focusRocketID.flatMap { rid in
-                            profileStore.profile(
+                        ? device.focusRocketID.flatMap { rid -> RocketProfile? in
+                            let remote = device.remoteRockets.first { $0.rocketID == rid }
+                            return profileStore.profile(
                                 networkID: device.networkID, rocketID: rid,
-                                name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
+                                name: remote?.unitName, relayedID: remote?.relayedUnitID,
                                 knownDevices: fleet.knownDevices)
                         }
                         : profileStore.activeProfile
@@ -730,8 +731,10 @@ private struct FocusedRelaySection: View {
     /// link, and when that was.
     private var record: KnownDevice? {
         guard let key = subject.key else { return nil }
-        return fleet.knownDevices.rocket(networkID: key.networkID, rocketID: key.rocketID,
-                                         name: subject.freshestRelay?.remote.unitName)
+        return fleet.knownDevices.rocket(
+            networkID: key.networkID, rocketID: key.rocketID,
+            name: subject.freshestRelay?.remote.unitName,
+            relayedID: subject.freshestRelay?.remote.relayedUnitID)
     }
 
     var body: some View {
@@ -1139,10 +1142,11 @@ struct ConnectedDashboardView: View {
                 // whichever rocket was last connected over Bluetooth, which
                 // with three rockets on one base station is usually another
                 // one. Unbound (never on a direct link): channels show off.
-                let focusedProfile = device.focusRocketID.flatMap { rid in
-                    profileStore.profile(
+                let focusedProfile = device.focusRocketID.flatMap { rid -> RocketProfile? in
+                    let remote = device.remoteRockets.first { $0.rocketID == rid }
+                    return profileStore.profile(
                         networkID: device.networkID, rocketID: rid,
-                        name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
+                        name: remote?.unitName, relayedID: remote?.relayedUnitID,
                         knownDevices: fleet.knownDevices)
                 }
                 PyroChannelsView(

@@ -216,7 +216,8 @@ final class KnownDeviceStore: ObservableObject {
     }
 
     /// Every board record on `rocketID` of `networkID`, by its last REPORTED
-    /// identity: the ones `rocket(networkID:rocketID:name:)` picks among.
+    /// identity: the ones `rocket(networkID:rocketID:name:relayedID:)` picks
+    /// among when the base station names no board.
     func boards(networkID: UInt8, rocketID: UInt8) -> [KnownDevice] {
         guard rocketID > 0 else { return [] }
         return devices.filter {
@@ -224,17 +225,45 @@ final class KnownDeviceStore: ObservableObject {
         }
     }
 
-    /// The registry record for a rocket heard as `rocketID` on `networkID`,
-    /// by its last REPORTED identity (a queued change has not happened yet).
-    /// Two records claiming the pair is the duplicate-ID case: `name` (the
-    /// relayed unit name) picks between them, and with no name to go on the
-    /// answer is nil rather than a guess.
-    func rocket(networkID: UInt8, rocketID: UInt8, name: String? = nil) -> KnownDevice? {
+    /// The registry record for a rocket a base station relays as `rocketID`
+    /// on `networkID`.
+    ///
+    /// `relayedID` is the base station's word on which board that is
+    /// (`RemoteRocket.relayedUnitID`, the unit ID from the rocket's name
+    /// beacon), and it comes first:
+    ///
+    /// - **an ID**: the board with that unit ID, whatever network, number or
+    ///   name My Devices last read from it (a board renumbered from another
+    ///   phone is still that board).  A board My Devices does not have is
+    ///   nobody's here: nil, never the board that happens to be on the
+    ///   number.
+    /// - **""** (it cannot say right now): the one board on the number, by
+    ///   its last REPORTED identity; with two, nil.  The name is not asked:
+    ///   after a swap it is still the last board's.
+    /// - **nil** (no ID sent: a base station or a rocket from before it): the
+    ///   number as above, and with two boards on it `name` (the relayed unit
+    ///   name) picks between them; with no name to go on, nil rather than a
+    ///   guess.
+    func rocket(networkID: UInt8, rocketID: UInt8, name: String? = nil,
+                relayedID: String? = nil) -> KnownDevice? {
+        if let relayedID, !relayedID.isEmpty {
+            guard let rec = device(for: relayedID), rec.deviceType != .baseStation
+            else { return nil }
+            return rec
+        }
         let matches = boards(networkID: networkID, rocketID: rocketID)
         if matches.count <= 1 { return matches.first }
+        guard relayedID == nil else { return nil }
         guard let name, !name.isEmpty else { return nil }
         let named = matches.filter { $0.name == name }
         return named.count == 1 ? named[0] : nil
+    }
+
+    /// The record for the rocket `remote`, heard through a base station on
+    /// `networkID`.
+    func rocket(networkID: UInt8, heardAs remote: RemoteRocket) -> KnownDevice? {
+        rocket(networkID: networkID, rocketID: remote.rocketID, name: remote.unitName,
+               relayedID: remote.relayedUnitID)
     }
 
     // MARK: - Readback intake

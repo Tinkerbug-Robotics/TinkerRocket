@@ -460,7 +460,9 @@ Downlink runs at `LORA_TX_RATE_HZ` (2 Hz) — a packed telemetry payload with a
 two-byte `[network_id][rocket_id]` routing header. Between transmits the radio sits in
 receive mode for uplink commands from the base station, which are addressed and
 filtered by network and rocket id. While in `READY` or `PRELAUNCH` the OC also emits a
-name beacon so the base station can label it in the tracker.
+name beacon so the base station can label it in the tracker. The beacon carries the
+board's unit ID behind the name, so the base station can tell the apps which board a
+rocket number is (see [Base Station](base-station.md), "Receiving").
 
 Most of the LoRa code is not the happy path — it is recovery. Two mechanisms handle the
 case where the two ends disagree about what channel they are on:
