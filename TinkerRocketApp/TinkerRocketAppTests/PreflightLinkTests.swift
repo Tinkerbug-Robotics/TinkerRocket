@@ -95,28 +95,43 @@ final class PreflightLinkTests: XCTestCase {
         frame(#""rid":\#(rid),"run":"\#(name)","st":"\#(state)","fs":\#(fs),"h":1"# + extra)
     }
 
-    private func flown(_ d: BLEDevice) -> FlownRocket? { store.flownRocket(by: d, in: fleet) }
-
-    /// The sentence the dashboard's slot under `d` shows, every rocket
-    /// having a checklist unless `has` says otherwise.
-    private func cannotTell(_ d: BLEDevice, has: (UUID) -> Bool = { _ in true }) -> String? {
-        fleet.checklistCannotTell(for: d, in: store, hasChecklist: has)
+    /// Of a base station the board on `boardID`, else the one it follows.
+    private func flown(_ d: BLEDevice, _ boardID: UInt8? = nil) -> FlownRocket? {
+        store.flownRocket(by: BoardLink(d, boardID: boardID), in: fleet)
     }
 
-    private func reading(_ rocketId: UUID) -> PreflightReading {
-        PreflightReading.now(rocketId: rocketId, fleet: fleet, profileStore: store,
+    /// The sentence the dashboard's slot under `d` shows, every board
+    /// having a checklist unless `has` says otherwise of its rocket.
+    private func cannotTell(_ d: BLEDevice, _ boardID: UInt8? = nil,
+                            has: (UUID) -> Bool = { _ in true }) -> String? {
+        fleet.checklistCannotTell(for: BoardLink(d, boardID: boardID), in: store) { has($0.rocketId) }
+    }
+
+    /// The checklist of `unit` in a rocket, or of its one board (the first, by
+    /// hardware ID).
+    private func list(_ rocketId: UUID, _ unit: String? = nil) -> ChecklistID {
+        ChecklistID(rocketId: rocketId, unitID: unit ?? store.boards(in: rocketId).first)
+    }
+
+    private func link(_ rocketId: UUID, _ unit: String? = nil) -> BLEDevice? {
+        fleet.link(to: list(rocketId, unit), in: store)?.device
+    }
+
+    private func reading(_ rocketId: UUID, _ unit: String? = nil) -> PreflightReading {
+        PreflightReading.now(list: list(rocketId, unit), fleet: fleet, profileStore: store,
                              preflight: preflight, syncer: syncer)
     }
 
     /// What the steps see of `flown` through `d` now.
-    private func live(_ d: BLEDevice, _ flown: FlownRocket) -> PreflightAutoContext {
-        PreflightAutoContext.live(device: d, flown: flown, fleet: fleet, syncer: syncer,
-                                  owedSettings: known.owedSettings(in: flown.rocketId, rockets: store))
+    private func live(_ d: BLEDevice, _ flown: FlownRocket, _ boardID: UInt8? = nil) -> PreflightAutoContext {
+        PreflightAutoContext.live(link: BoardLink(d, boardID: boardID), flown: flown, fleet: fleet, syncer: syncer,
+                                  owedSettings: known.owedSettings(for: flown.list, rockets: store))
     }
 
     /// The row of a step on `rocketId`'s checklist now.
-    private func row(_ step: PreflightItem, of rocketId: UUID) -> PreflightAutoState? {
-        PreflightChecklist.autoState(step, in: reading(rocketId).ctx, config: preflight.config(for: rocketId))
+    private func row(_ step: PreflightItem, of rocketId: UUID, _ unit: String? = nil) -> PreflightAutoState? {
+        PreflightChecklist.autoState(step, in: reading(rocketId, unit).ctx,
+                                     config: preflight.config(for: list(rocketId, unit)))
     }
 
     // MARK: - Which rocket a link speaks for
@@ -179,19 +194,19 @@ final class PreflightLinkTests: XCTestCase {
         let a = rocket("Alpha", board: "aaaa1111")
         let b = rocket("Bravo", board: "bbbb2222")
         store.setActive(a.id)
-        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: a.id)
-        preflight.assign(log.id, to: b.id)
+        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: list(a.id))
+        preflight.assign(log.id, to: list(b.id))
 
         let d = direct("bbbb2222")
         d.parseTelemetryData(frame(#""st":"READY","fs":64"#))      // logging
         XCTAssertEqual(flown(d)?.rocketId, b.id)
 
         // Alpha: nothing connected speaks for it.
-        XCTAssertNil(fleet.link(flying: a.id, in: store))
+        XCTAssertNil(link(a.id))
         XCTAssertFalse(reading(a.id).ctx.isConnected)
         XCTAssertTrue(reading(a.id).seen.isEmpty)
         // Bravo: its own board does.
-        XCTAssertTrue(fleet.link(flying: b.id, in: store) === d)
+        XCTAssertTrue(link(b.id) === d)
         XCTAssertTrue(reading(b.id).ctx.isConnected)
         XCTAssertFalse(reading(b.id).seen.verified.isEmpty)
     }
@@ -237,7 +252,7 @@ final class PreflightLinkTests: XCTestCase {
         bs.parseTelemetryData(frame(#""rid":1,"st":"READY","fs":64,"h":1"#))
         XCTAssertEqual(bs.remoteRockets.first?.unitName, "")
         XCTAssertNil(flown(bs))
-        XCTAssertNil(store.rocketNamed(by: bs, in: fleet))
+        XCTAssertNil(store.rocketNamed(by: BoardLink(bs), in: fleet))
         XCTAssertEqual(reading(atlas.id).pause, waiting)
         XCTAssertEqual(reading(zeus.id).pause, waiting)
         XCTAssertNil(reading(other.id).pause)
@@ -245,8 +260,8 @@ final class PreflightLinkTests: XCTestCase {
 
         bs.parseTelemetryData(relayed(rid: 1, name: "Zeus FC"))
         XCTAssertEqual(flown(bs)?.rocketId, zeus.id)
-        XCTAssertEqual(store.rocketNamed(by: bs, in: fleet)?.rocketId, zeus.id)
-        XCTAssertTrue(fleet.link(flying: zeus.id, in: store) === bs)
+        XCTAssertEqual(store.rocketNamed(by: BoardLink(bs), in: fleet)?.rocketId, zeus.id)
+        XCTAssertTrue(link(zeus.id) === bs)
         XCTAssertNil(reading(zeus.id).pause)
         // Atlas is simply not on the air: "Not connected" is the whole truth.
         XCTAssertNil(reading(atlas.id).pause)
@@ -257,7 +272,7 @@ final class PreflightLinkTests: XCTestCase {
         bs.parseTelemetryData(relayed(rid: 1, name: "TinkerRocket"))
         XCTAssertFalse(bs.focusedRocketIDShared)
         XCTAssertNil(flown(bs))
-        XCTAssertNil(store.rocketNamed(by: bs, in: fleet))
+        XCTAssertNil(store.rocketNamed(by: BoardLink(bs), in: fleet))
         XCTAssertTrue(reading(zeus.id).seen.isEmpty)
         XCTAssertEqual(reading(atlas.id).pause, why)
         XCTAssertEqual(reading(zeus.id).pause, why)
@@ -287,7 +302,7 @@ final class PreflightLinkTests: XCTestCase {
         // Its own board connected: that link reads the rocket, nothing is
         // paused for it.
         let own = direct("bbbb2222")
-        XCTAssertTrue(fleet.link(flying: zeus.id, in: store) === own)
+        XCTAssertTrue(link(zeus.id) === own)
         XCTAssertNil(reading(zeus.id).pause)
         XCTAssertEqual(reading(atlas.id).pause, why)
 
@@ -308,15 +323,15 @@ final class PreflightLinkTests: XCTestCase {
         let other = rocket("Other", board: "cccc3333")
         register("aaaa1111", rid: 1, name: "Atlas FC")
         register("bbbb2222", rid: 1, name: "Zeus FC")
-        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: atlas.id)
-        preflight.assign(log.id, to: zeus.id)
+        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: list(atlas.id))
+        preflight.assign(log.id, to: list(zeus.id))
         let bs = baseStation()
         let why = PreflightChecklist.pausedSharedNumber(rocketID: 1)
         for name in ["Atlas FC", "Zeus FC", "Atlas FC", "Zeus FC"] {
             bs.parseTelemetryData(relayed(rid: 1, name: name, extra: #","dup":1"#))
             XCTAssertTrue(bs.focusedRocketIDShared, name)
             XCTAssertNil(flown(bs), name)
-            XCTAssertNil(store.rocketNamed(by: bs, in: fleet), name)
+            XCTAssertNil(store.rocketNamed(by: BoardLink(bs), in: fleet), name)
             XCTAssertEqual(reading(atlas.id).pause, why, name)
             XCTAssertEqual(reading(zeus.id).pause, why, name)
             XCTAssertNil(reading(other.id).pause, name)
@@ -353,7 +368,7 @@ final class PreflightLinkTests: XCTestCase {
         XCTAssertNil(bs.telemetry.duplicate_id)
         XCTAssertTrue(bs.focusedRocketIDShared)
         XCTAssertNil(flown(bs))
-        XCTAssertNil(store.rocketNamed(by: bs, in: fleet))
+        XCTAssertNil(store.rocketNamed(by: BoardLink(bs), in: fleet))
         for id in [atlas.id, zeus.id] {
             XCTAssertEqual(reading(id).pause, PreflightChecklist.pausedSharedNumber(rocketID: 1))
         }
@@ -416,16 +431,16 @@ final class PreflightLinkTests: XCTestCase {
         let other = rocket("Other", board: "cccc3333")
         register("aaaa1111", rid: 1, name: "TinkerRocket")
         register("bbbb2222", rid: 1, name: "TinkerRocket")
-        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: atlas.id)
-        preflight.assign(log.id, to: zeus.id)
+        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: list(atlas.id))
+        preflight.assign(log.id, to: list(zeus.id))
         let bs = baseStation()
 
         bs.parseTelemetryData(relayed(rid: 1, board: "bbbb2222", name: "TinkerRocket"))
         XCTAssertEqual(bs.remoteRockets.first?.relayedUnitID, "bbbb2222")
         XCTAssertEqual(flown(bs)?.rocketId, zeus.id)
         XCTAssertEqual(flown(bs)?.unitID, "bbbb2222")
-        XCTAssertEqual(store.rocketNamed(by: bs, in: fleet)?.rocketId, zeus.id)
-        XCTAssertTrue(fleet.link(flying: zeus.id, in: store) === bs)
+        XCTAssertEqual(store.rocketNamed(by: BoardLink(bs), in: fleet)?.rocketId, zeus.id)
+        XCTAssertTrue(link(zeus.id) === bs)
         XCTAssertEqual(reading(zeus.id).seen, PreflightObservation(verified: [log.id]))
         XCTAssertTrue(reading(atlas.id).seen.isEmpty, "Atlas is not the board on the air")
         XCTAssertNil(reading(zeus.id).pause)
@@ -435,15 +450,15 @@ final class PreflightLinkTests: XCTestCase {
         // The other board switched on in its place, and its beacon heard.
         bs.parseTelemetryData(relayed(rid: 1, board: "aaaa1111", name: "TinkerRocket"))
         XCTAssertEqual(flown(bs)?.rocketId, atlas.id)
-        XCTAssertTrue(fleet.link(flying: atlas.id, in: store) === bs)
-        XCTAssertNil(fleet.link(flying: zeus.id, in: store))
+        XCTAssertTrue(link(atlas.id) === bs)
+        XCTAssertNil(link(zeus.id))
 
         // Between the swap and that beacon the base station says "": neither.
         let waiting = PreflightChecklist.nameNotHeard(rocketID: 1)
         bs.parseTelemetryData(relayed(rid: 1, board: "", name: "TinkerRocket"))
         XCTAssertEqual(bs.remoteRockets.first?.relayedUnitID, "")
         XCTAssertNil(flown(bs))
-        XCTAssertNil(store.rocketNamed(by: bs, in: fleet))
+        XCTAssertNil(store.rocketNamed(by: BoardLink(bs), in: fleet))
         XCTAssertEqual(reading(atlas.id).pause, waiting)
         XCTAssertEqual(reading(zeus.id).pause, waiting)
         XCTAssertNil(reading(other.id).pause)
@@ -487,14 +502,14 @@ final class PreflightLinkTests: XCTestCase {
         let a = rocket("Alpha", board: "aaaa1111")
         let other = rocket("Other", board: "cccc3333")
         register("aaaa1111", rid: 1)
-        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: a.id)
+        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: list(a.id))
         let bs = baseStation()
         let why = PreflightChecklist.boardNotInMyDevices(rocketID: 1)
 
         bs.parseTelemetryData(relayed(rid: 1, board: "ffff9999"))
         XCTAssertNil(flown(bs))
-        XCTAssertNil(store.rocketNamed(by: bs, in: fleet))
-        XCTAssertNil(fleet.link(flying: a.id, in: store))
+        XCTAssertNil(store.rocketNamed(by: BoardLink(bs), in: fleet))
+        XCTAssertNil(link(a.id))
         XCTAssertTrue(reading(a.id).seen.isEmpty, "the stranger's logging is not Alpha's")
         XCTAssertEqual(reading(a.id).pause, why)
         XCTAssertNil(reading(other.id).pause)
@@ -534,7 +549,7 @@ final class PreflightLinkTests: XCTestCase {
         bs.parseTelemetryData(relayed(rid: 4, board: "aaaa1111"))
         XCTAssertEqual(flown(bs)?.rocketId, a.id)
         XCTAssertEqual(flown(bs)?.unitID, "aaaa1111")
-        XCTAssertTrue(fleet.link(flying: a.id, in: store) === bs)
+        XCTAssertTrue(link(a.id) === bs)
         XCTAssertNil(cannotTell(bs))
     }
 
@@ -570,8 +585,8 @@ final class PreflightLinkTests: XCTestCase {
         for board in ["aaaa1111", "ffff9999", "", "aaaa1111", "ffff9999"] {
             bs.parseTelemetryData(relayed(rid: 1, board: board, extra: #","dup":1"#))
             XCTAssertNil(flown(bs), board)
-            XCTAssertNil(fleet.link(flying: a.id, in: store), board)
-            XCTAssertEqual(store.rocketNamed(by: bs, in: fleet)?.rocketId, a.id, board)
+            XCTAssertNil(link(a.id), board)
+            XCTAssertEqual(store.rocketNamed(by: BoardLink(bs), in: fleet)?.rocketId, a.id, board)
             XCTAssertEqual(reading(a.id).pause, PreflightChecklist.pausedSharedNumber(rocketID: 1), board)
             XCTAssertNil(cannotTell(bs), board)
         }
@@ -594,8 +609,8 @@ final class PreflightLinkTests: XCTestCase {
         func ask(virtual: Bool) -> FlownRocket? {
             register("aaaa1111", rid: 1)
             return store.flownRocket(unitID: "virtual1", isBaseStation: true, networkID: 7,
-                                     focusRocketID: 1, focusHeard: true, focusName: "R",
-                                     focusShared: false,
+                                     boardID: 1, heard: true, name: "R",
+                                     shared: false,
                                      knownDevices: known, isVirtual: virtual)
         }
         XCTAssertEqual(ask(virtual: false)?.rocketId, a.id)
@@ -610,9 +625,9 @@ final class PreflightLinkTests: XCTestCase {
         register("aaaa1111", rid: 1)
         func ask(base: Bool, shared: Bool) -> FlownRocket? {
             store.flownRocket(unitID: base ? "base0001" : "aaaa1111", isBaseStation: base,
-                              networkID: 7, focusRocketID: base ? 1 : nil,
-                              focusHeard: base, focusName: base ? "R" : nil,
-                              focusShared: shared,
+                              networkID: 7, boardID: base ? 1 : nil,
+                              heard: base, name: base ? "R" : nil,
+                              shared: shared,
                               knownDevices: known, isVirtual: false)
         }
         XCTAssertEqual(ask(base: true, shared: false)?.rocketId, a.id)
@@ -628,7 +643,7 @@ final class PreflightLinkTests: XCTestCase {
     func testABaseStationThatHearsTwoBoardsAsOneRecordsNothing() {
         let a = rocket("Alpha", board: "aaaa1111")
         register("aaaa1111", rid: 1)
-        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: a.id)
+        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: list(a.id))
         let bs = baseStation()
         bs.parseTelemetryData(relayed(rid: 1))
         XCTAssertFalse(bs.focusedRocketIDShared)
@@ -640,17 +655,17 @@ final class PreflightLinkTests: XCTestCase {
         bs.parseTelemetryData(relayed(rid: 1, extra: #","dup":1"#))
         XCTAssertTrue(bs.focusedRocketIDShared)
         XCTAssertNil(flown(bs))
-        XCTAssertNil(fleet.link(flying: a.id, in: store))
+        XCTAssertNil(link(a.id))
         XCTAssertFalse(reading(a.id).ctx.isConnected)
         XCTAssertTrue(reading(a.id).seen.isEmpty)
         XCTAssertEqual(reading(a.id).pause, PreflightChecklist.pausedSharedNumber(rocketID: 1))
         // The link still names its rocket, so the dashboard keeps the line
         // and its checklist opens; one board on the ID is no "can't tell".
-        XCTAssertEqual(store.rocketNamed(by: bs, in: fleet)?.rocketId, a.id)
+        XCTAssertEqual(store.rocketNamed(by: BoardLink(bs), in: fleet)?.rocketId, a.id)
         XCTAssertNil(cannotTell(bs))
 
         // Shared, and not logging: a tick the run holds is not taken off.
-        preflight.record(PreflightObservation(verified: [log.id]), for: a.id)
+        preflight.record(PreflightObservation(verified: [log.id]), for: list(a.id))
         bs.parseTelemetryData(relayed(rid: 1, fs: 0, extra: #","dup":1"#))
         XCTAssertTrue(reading(a.id).seen.isEmpty)
 
@@ -686,112 +701,211 @@ final class PreflightLinkTests: XCTestCase {
         _ = rocket("Bravo", board: "bbbb2222")
         register("aaaa1111", rid: 1, name: "TinkerRocket")
         register("bbbb2222", rid: 1, name: "TinkerRocket")
-        XCTAssertNil(store.rocketNamed(by: virtual, in: fleet))
+        XCTAssertNil(store.rocketNamed(by: BoardLink(virtual), in: fleet))
         XCTAssertNil(cannotTell(virtual))
         register("bbbb2222", rid: 2, name: "TinkerRocket")
         // The real board on those numbers is unaffected.
-        XCTAssertTrue(fleet.link(flying: a.id, in: store) === fleet.devices.first { $0.unitID == "aaaa1111" })
+        XCTAssertTrue(link(a.id) === fleet.devices.first { $0.unitID == "aaaa1111" })
     }
 
-    // MARK: - The one link per rocket
+    // MARK: - The one link per board
 
-    func testARocketsOwnBoardIsReadBeforeABaseStation() {
+    func testABoardsOwnLinkIsReadBeforeABaseStation() {
         let a = rocket("Alpha", board: "aaaa1111")
         register("aaaa1111", rid: 1)
         let bs = baseStation()
         bs.parseTelemetryData(relayed(rid: 1))
-        XCTAssertTrue(fleet.link(flying: a.id, in: store) === bs)
+        XCTAssertTrue(link(a.id) === bs)
 
         let d = direct("aaaa1111")
-        XCTAssertTrue(fleet.link(flying: a.id, in: store) === d)
+        XCTAssertTrue(link(a.id) === d)
         // A link that has dropped speaks for nothing.
         d.isConnected = false
-        XCTAssertTrue(fleet.link(flying: a.id, in: store) === bs)
+        XCTAssertTrue(link(a.id) === bs)
     }
 
-    /// Two boards of one rocket, both connected: the one whose settings are
-    /// synced is read, whichever connected first, or "Board settings
-    /// confirmed" could not be ticked over the other.  A tool opened on the
-    /// other one moves both.
-    func testOfTwoBoardsOfOneRocketTheOneWhoseSettingsAreSyncedIsRead() {
+    /// Two boards of one rocket, both connected: each is read for its own list,
+    /// whichever connected first and whichever has its settings synced.
+    func testEachOfTwoBoardsInOneRocketIsReadForItsOwnList() {
         let a = rocket("Alpha", board: "aaaa1111")
         store.moveBoard("aaaa2222", to: a.id)
-        let b = rocket("Bravo", board: "bbbb3333")
-        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: a.id)
-        let first = linked("aaaa1111"), second = linked("aaaa2222"), other = linked("bbbb3333")
+        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: list(a.id, "aaaa1111"))
+        preflight.assign(log.id, to: list(a.id, "aaaa2222"))
+        let first = linked("aaaa1111"), second = linked("aaaa2222")
         first.receive(#"{"st":"READY","fs":0}"#)
         second.receive(#"{"st":"READY","fs":64}"#)          // logging
 
-        XCTAssertTrue(fleet.directRocket === first)
-        XCTAssertTrue(fleet.link(flying: a.id, in: store) === first)
-        XCTAssertTrue(reading(a.id).seen.isEmpty)
+        for active in [first, second] {
+            fleet.makeActive(active)
+            XCTAssertTrue(fleet.directRocket === active)
+            XCTAssertTrue(link(a.id, "aaaa1111") === first)
+            XCTAssertTrue(link(a.id, "aaaa2222") === second)
+            XCTAssertTrue(reading(a.id, "aaaa1111").seen.isEmpty)
+            XCTAssertEqual(reading(a.id, "aaaa2222").seen, PreflightObservation(verified: [log.id]))
+        }
 
-        fleet.makeActive(second)
-        XCTAssertTrue(fleet.link(flying: a.id, in: store) === second)
-        XCTAssertEqual(reading(a.id).seen, PreflightObservation(verified: [log.id]))
-        // Bravo's board is read for Bravo all the while.
-        XCTAssertTrue(fleet.link(flying: b.id, in: store) === other)
+        // One drops: nothing else reads its list.
+        fleet.linkDidDrop(second.peripheralID!, name: "TR-R-Test") {}
+        XCTAssertNil(link(a.id, "aaaa2222"))
+        XCTAssertTrue(link(a.id, "aaaa1111") === first)
+        XCTAssertTrue(reading(a.id, "aaaa2222").seen.isEmpty)
+    }
 
-        // Another rocket's board is the synced one: the first connected.
-        fleet.makeActive(other)
-        XCTAssertTrue(fleet.directRocket === other)
-        XCTAssertTrue(fleet.link(flying: a.id, in: store) === first)
-        XCTAssertTrue(fleet.link(flying: b.id, in: store) === other)
+    /// The case this is for: one base station hears both boards of a rocket.
+    /// Each list has its own line, steps, readings and ticks, the followed
+    /// board's and the other one's.
+    func testABaseStationThatHearsBothBoardsOfARocketReadsEachForItsOwnList() {
+        let a = rocket("Alpha", board: "aaaa1111")
+        store.moveBoard("aaaa2222", to: a.id)
+        register("aaaa1111", rid: 1, name: "Main")
+        register("aaaa2222", rid: 2, name: "Backup")
+        let main = list(a.id, "aaaa1111"), backup = list(a.id, "aaaa2222")
+        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: main)
+        preflight.assign(log.id, to: backup)
+        let wadding = preflight.addStep(PreflightItem(title: "Wadding"), to: main)
+        let bs = baseStation()
+        bs.parseTelemetryData(relayed(rid: 1, name: "Main"))
+        bs.parseTelemetryData(relayed(rid: 2, fs: 0, name: "Backup"))
+        XCTAssertEqual(bs.focusRocketID, 1)
 
-        // The synced one drops: the one still connected.
-        fleet.makeActive(first)
-        fleet.linkDidDrop(first.peripheralID!, name: "TR-R-Test") {}
-        XCTAssertTrue(fleet.link(flying: a.id, in: store) === second)
+        XCTAssertEqual(fleet.checklistLine(for: BoardLink(bs, boardID: 1), in: store, preflight: preflight), .list(main))
+        XCTAssertEqual(fleet.checklistLine(for: BoardLink(bs, boardID: 2), in: store, preflight: preflight), .list(backup))
+        for (unit, boardID) in [("aaaa1111", UInt8(1)), ("aaaa2222", 2)] {
+            let link = fleet.link(to: list(a.id, unit), in: store)
+            XCTAssertTrue(link?.device === bs)
+            XCTAssertEqual(link?.boardID, boardID)
+        }
+        // The followed one logs, the other does not.
+        XCTAssertEqual(reading(a.id, "aaaa1111").seen, PreflightObservation(verified: [log.id]))
+        XCTAssertTrue(reading(a.id, "aaaa2222").seen.isEmpty)
+        XCTAssertTrue(reading(a.id, "aaaa2222").ctx.hasTelemetry)
+        XCTAssertEqual(row(log, of: a.id, "aaaa2222"), .pending("Not logging"))
+        preflight.record(reading(a.id, "aaaa1111").seen, for: main)
+        preflight.setChecked(wadding.id, checked: true, for: main)
+        XCTAssertFalse(preflight.hasRunState(for: backup))
+
+        // It logs now, and still nobody follows it.
+        bs.parseTelemetryData(relayed(rid: 2, name: "Backup"))
+        XCTAssertEqual(bs.focusRocketID, 1)
+        XCTAssertEqual(reading(a.id, "aaaa2222").seen, PreflightObservation(verified: [log.id]))
+        preflight.record(reading(a.id, "aaaa2222").seen, for: backup)
+        // Its liftoff is its own list's, too.
+        bs.parseTelemetryData(relayed(rid: 2, state: "INFLIGHT", name: "Backup"))
+        XCTAssertTrue(reading(a.id, "aaaa2222").seen.launched)
+        XCTAssertFalse(reading(a.id, "aaaa1111").seen.launched)
+    }
+
+    /// A board that was given another ID is on the base station's list twice:
+    /// the entry it is heard under now is the one that is read.
+    func testABoardOnTwoIDsIsReadWhereItWasHeardLast() {
+        let a = rocket("Alpha", board: "aaaa1111")
+        register("aaaa1111", rid: 1)
+        let bs = baseStation()
+        let id = #","rui":"aaaa1111""#
+        bs.parseTelemetryData(relayed(rid: 1, extra: id))
+        bs.parseTelemetryData(relayed(rid: 4, extra: id))
+        bs.remoteRockets[0].lastSeen = Date().addingTimeInterval(-60)
+        XCTAssertEqual(fleet.link(to: list(a.id), in: store)?.boardID, 4)
+        bs.remoteRockets[1].lastSeen = Date().addingTimeInterval(-90)
+        XCTAssertEqual(fleet.link(to: list(a.id), in: store)?.boardID, 1)
+    }
+
+    /// A list is of a board in a rocket.  Moved to another rocket, the board is
+    /// read for its list there, and the old one waits; the rocket's own list,
+    /// from before it had a board, is nobody's to read.
+    func testAListIsReadWhileItsBoardIsInItsRocket() {
+        let a = rocket("Alpha", board: "aaaa1111"), b = store.addRocket(name: "Bravo")
+        let d = direct("aaaa1111")
+        XCTAssertTrue(link(a.id, "aaaa1111") === d)
+        XCTAssertNil(fleet.link(to: ChecklistID(rocketId: a.id), in: store))
+        store.edit(a.id) { $0.pyro1Enabled = true }
+        XCTAssertNotNil(reading(a.id, "aaaa1111").ctx.owedSettings)
+        XCTAssertNil(PreflightReading.now(list: ChecklistID(rocketId: a.id), fleet: fleet, profileStore: store,
+                                          preflight: preflight, syncer: syncer).ctx.owedSettings)
+
+        store.moveBoard("aaaa1111", to: b.id)
+        XCTAssertNil(link(a.id, "aaaa1111"))
+        XCTAssertNil(reading(a.id, "aaaa1111").ctx.owedSettings)
+        XCTAssertTrue(link(b.id, "aaaa1111") === d)
+    }
+
+    // MARK: - The dashboard's line
+
+    /// A board without steps says so only beside another list of its rocket.
+    func testABoardWithNoStepsHasALineOnlyWhereItsRocketHasAChecklist() {
+        preflight.migrateToStepMenu(rocketIds: [])
+        let a = rocket("Alpha", board: "aaaa1111"), b = rocket("Bravo", board: "bbbb2222")
+        store.moveBoard("aaaa2222", to: a.id)
+        func line(_ unit: String) -> PreflightLine? {
+            let d = fleet.devices.first { $0.unitID == unit } ?? direct(unit)
+            return fleet.checklistLine(for: BoardLink(d), in: store, preflight: preflight)
+        }
+        XCTAssertNil(line("aaaa1111"))
+        preflight.addStep(.heading("At the pad"), to: list(a.id, "aaaa1111"))
+        XCTAssertNil(line("aaaa1111"), "headings alone are no checklist")
+        XCTAssertNil(line("aaaa2222"))
+        preflight.addStep(PreflightItem(title: "Wadding"), to: list(a.id, "aaaa1111"))
+        XCTAssertEqual(line("aaaa1111"), .list(list(a.id, "aaaa1111")))
+        XCTAssertEqual(line("aaaa2222"), .list(list(a.id, "aaaa2222")))
+        XCTAssertNil(line("bbbb2222"))
+        XCTAssertNil(line("cccc3333"), "in no rocket")
+        XCTAssertEqual(b.name, "Bravo")
     }
 
     // MARK: - What the steps may read
+    // MARK: - What the steps may read
 
-    /// Right after the base station is told to follow another board its last
-    /// frame is still the old one's.
-    func testABaseStationsFrameIsReadOnlyWhenItNamesTheFollowedBoard() throws {
-        _ = rocket("Alpha", board: "aaaa1111")
+    /// Right after the base station is told to follow another board its own
+    /// last frame is still the old one's.  The board is read from what was
+    /// heard of it.
+    func testABoardIsReadFromItsOwnFramesWhicheverOneIsFollowed() throws {
+        let a = rocket("Alpha", board: "aaaa1111")
         let b = rocket("Bravo", board: "bbbb2222")
         register("aaaa1111", rid: 1, name: "A")
         register("bbbb2222", rid: 2, name: "B")
         let bs = baseStation()
-        bs.parseTelemetryData(relayed(rid: 1, state: "INFLIGHT"))
-        bs.parseTelemetryData(relayed(rid: 2))
+        bs.parseTelemetryData(relayed(rid: 1, state: "INFLIGHT", name: "A"))
+        bs.parseTelemetryData(relayed(rid: 2, name: "B"))
         bs.focusRocketID = 2                        // the mirror still holds board 1
         XCTAssertEqual(bs.telemetry.source_rocket_id, 1)
 
         let now = try XCTUnwrap(flown(bs))
         XCTAssertEqual(now.rocketId, b.id)
         let ctx = live(bs, now)
-        XCTAssertFalse(ctx.hasTelemetry)
+        XCTAssertTrue(ctx.hasTelemetry)
+        XCTAssertTrue(ctx.isRelay)
         XCTAssertFalse(PreflightChecklist.showsFlight(ctx),
                        "board 1's flight is not Bravo's liftoff")
+        let left = try XCTUnwrap(flown(bs, 1))
+        XCTAssertEqual(left.rocketId, a.id)
+        XCTAssertTrue(PreflightChecklist.showsFlight(live(bs, left, 1)))
 
-        bs.parseTelemetryData(relayed(rid: 2))
-        let after = live(bs, now)
-        XCTAssertTrue(after.hasTelemetry)
-        XCTAssertTrue(after.isRelay)
+        // A board it has not heard has no frames, and names no rocket.
+        XCTAssertNil(flown(bs, 3))
+        XCTAssertFalse(live(bs, now, 3).hasTelemetry)
     }
 
-    /// Nor is the rocket that was left read any more: the mirror holds the
-    /// other board's last frame at once, and that one says "not logging".
-    func testTheOtherBoardsLastFrameIsNotReadForTheRocketThatWasLeft() {
+    /// The board that is not followed any more is still read, from its own
+    /// frames: the mirror holds the other board's last one at once, and that
+    /// says "not logging".
+    func testTheBoardThatWasLeftIsStillReadFromItsOwnFrames() {
         let a = rocket("Alpha", board: "aaaa1111")
         let b = rocket("Bravo", board: "bbbb2222")
         register("aaaa1111", rid: 1, name: "A")
         register("bbbb2222", rid: 2, name: "B")
-        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: a.id)
+        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: list(a.id))
         let bs = baseStation()
         bs.parseTelemetryData(relayed(rid: 1, name: "A"))
         bs.parseTelemetryData(relayed(rid: 2, fs: 0, name: "B"))
         let seen = Date(timeIntervalSinceReferenceDate: 790_000_000)
         XCTAssertEqual(reading(a.id).seen, PreflightObservation(verified: [log.id]))
-        preflight.record(reading(a.id).seen, for: a.id, at: seen)
+        preflight.record(reading(a.id).seen, for: list(a.id), at: seen)
 
         fleet.setFocus(baseStation: bs, rocketID: 2)
         XCTAssertEqual(bs.telemetry.source_rocket_id, 2)
-        XCTAssertTrue(fleet.link(flying: b.id, in: store) === bs)
-        XCTAssertNil(fleet.link(flying: a.id, in: store))
-        XCTAssertEqual(row(log, of: a.id), .held(since: seen, note: "Not connected"))
+        XCTAssertTrue(link(b.id) === bs)
+        XCTAssertTrue(link(a.id) === bs)
+        XCTAssertEqual(row(log, of: a.id), .good(since: seen))
         XCTAssertTrue(reading(a.id).seen.isEmpty)
     }
 
@@ -814,8 +928,8 @@ final class PreflightLinkTests: XCTestCase {
     }
 
     /// A base station goes on marking its last frame live after the board has
-    /// gone silent (#390).  The steps read the link's own count of how long
-    /// ago the followed board was heard, not the frame's word.
+    /// gone silent (#390).  The steps read how long ago the board was heard,
+    /// not the frame's word.
     func testABaseStationsLastFrameIsNotLiveOnceTheBoardIsSilent() throws {
         _ = rocket("Alpha", board: "aaaa1111")
         register("aaaa1111", rid: 1)
@@ -826,13 +940,12 @@ final class PreflightLinkTests: XCTestCase {
         XCTAssertEqual(PreflightChecklist.autoStatus(.loggingActive, in: live(bs, now)), .satisfied)
 
         // Heard within the threshold: still live.
-        bs.refreshFocusedRelayFreshness(now: Date().addingTimeInterval(1))
+        bs.remoteRockets[0].lastSeen = Date().addingTimeInterval(-1)
         XCTAssertEqual(live(bs, now).telemetry.data_status, .live)
 
         // Ten seconds of silence, and the frame itself still says live.
-        bs.refreshFocusedRelayFreshness(now: Date().addingTimeInterval(10))
-        XCTAssertEqual(bs.telemetry.data_status, .live)
-        XCTAssertGreaterThan(try XCTUnwrap(bs.focusedRelayAgeMs), BLEDevice.relayStaleThresholdMs)
+        bs.remoteRockets[0].lastSeen = Date().addingTimeInterval(-10)
+        XCTAssertEqual(bs.remoteRockets[0].telemetry.data_status, .live)
         XCTAssertEqual(live(bs, now).telemetry.data_status, .stale)
         XCTAssertEqual(PreflightChecklist.autoStatus(.loggingActive, in: live(bs, now)),
                        .waiting("Waiting for telemetry"))
@@ -846,7 +959,7 @@ final class PreflightLinkTests: XCTestCase {
         let a = rocket("Alpha", board: "aaaa1111")
         register("aaaa1111", rid: 1)
         let steps = [PreflightItemKind.connected, .loraRegion, .gnssFix, .loggingActive]
-            .map { preflight.addStep(PreflightItem.auto($0), to: a.id) }
+            .map { preflight.addStep(PreflightItem.auto($0), to: list(a.id)) }
         let log = steps[3]
         let bs = baseStation()
         let fix = #","nsat":11,"lat":38.5,"lon":-77.5,"tr":1"#
@@ -854,7 +967,7 @@ final class PreflightLinkTests: XCTestCase {
         bs.parseTelemetryData(relayed(rid: 1, extra: fix))
         XCTAssertTrue(bs.telemetry.tier1_trimmed)
         XCTAssertEqual(reading(a.id).seen, PreflightObservation(verified: steps.map(\.id)))
-        preflight.record(reading(a.id).seen, for: a.id)
+        preflight.record(reading(a.id).seen, for: list(a.id))
 
         // A frame that lost its flags and its fix says nothing against them.
         bs.parseTelemetryData(frame(#""rid":1,"run":"R","st":"READY","h":1,"tr":1"#))
@@ -863,7 +976,7 @@ final class PreflightLinkTests: XCTestCase {
         // Logging stops, said with the flags key: the tick comes off.
         bs.parseTelemetryData(relayed(rid: 1, fs: 0, extra: fix))
         XCTAssertEqual(reading(a.id).seen, PreflightObservation(lapsed: [log.id]))
-        preflight.record(reading(a.id).seen, for: a.id)
+        preflight.record(reading(a.id).seen, for: list(a.id))
 
         bs.parseTelemetryData(relayed(rid: 1, state: "INFLIGHT", fs: 0x41, extra: fix))
         XCTAssertTrue(PreflightChecklist.showsFlight(reading(a.id).ctx))
@@ -877,23 +990,23 @@ final class PreflightLinkTests: XCTestCase {
     func testTheRocketsOwnBoardPutsSettingsBackOnTheListAfterABaseStation() {
         let a = rocket("Alpha", board: "aaaa1111")
         register("aaaa1111", rid: 1)
-        let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: a.id)
+        let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: list(a.id))
         func row() -> PreflightAutoState? { self.row(sync, of: a.id) }
         let cannot = PreflightChecklist.needsDirectLink
 
         let bs = baseStation()
         bs.parseTelemetryData(relayed(rid: 1))
         XCTAssertEqual(reading(a.id).seen, PreflightObservation(notApplicable: [sync.id: cannot]))
-        preflight.record(reading(a.id).seen, for: a.id)
+        preflight.record(reading(a.id).seen, for: list(a.id))
         XCTAssertTrue(reading(a.id).seen.isEmpty)
         XCTAssertEqual(row(), .notApplicable(cannot))
 
         let d = direct("aaaa1111")
-        XCTAssertTrue(fleet.link(flying: a.id, in: store) === d)
+        XCTAssertTrue(link(a.id) === d)
         XCTAssertEqual(row(), .pending(ActiveRocketSyncer.readingText))
         XCTAssertEqual(reading(a.id).seen, PreflightObservation(applicable: [sync.id]))
-        preflight.record(reading(a.id).seen, for: a.id)
-        XCTAssertEqual(preflight.config(for: a.id)?.notApplicable, [:])
+        preflight.record(reading(a.id).seen, for: list(a.id))
+        XCTAssertEqual(preflight.config(for: list(a.id))?.notApplicable, [:])
         XCTAssertTrue(reading(a.id).seen.isEmpty)
     }
 
@@ -921,9 +1034,9 @@ final class PreflightLinkTests: XCTestCase {
         let a = rocket("Alpha", board: "aaaa1111")
         register("aaaa1111", rid: 1)
         let steps = [PreflightItemKind.pyroContinuity]
-            .map { preflight.addStep(PreflightItem.auto($0), to: a.id) }
-        func wait(on link: BLEDevice, _ why: String = PreflightChecklist.pyroNotKnown) {
-            XCTAssertTrue(fleet.link(flying: a.id, in: store) === link)
+            .map { preflight.addStep(PreflightItem.auto($0), to: list(a.id)) }
+        func wait(on device: BLEDevice, _ why: String = PreflightChecklist.pyroNotKnown) {
+            XCTAssertTrue(link(a.id) === device)
             for step in steps {
                 XCTAssertEqual(row(step, of: a.id), .pending(why))
             }
@@ -988,7 +1101,7 @@ final class PreflightLinkTests: XCTestCase {
     func testASyncWithTheBoardsLastRocketTicksNothingOnItsNextOnes() {
         let alpha = rocket("Alpha", board: "aaaa1111")
         let bravo = store.addRocket(name: "Bravo")          // no settings yet: none are owed
-        let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: bravo.id)
+        let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: list(bravo.id))
         let d = direct("aaaa1111")
         syncer.attach(device: d, store: store)
         report(d)
@@ -996,8 +1109,8 @@ final class PreflightLinkTests: XCTestCase {
 
         store.moveBoard("aaaa1111", to: bravo.id)
         XCTAssertEqual(syncer.syncState, .synced, "it says so of Alpha")
-        XCTAssertNil(known.owedSettings(in: bravo.id, rockets: store))
-        XCTAssertTrue(fleet.link(flying: bravo.id, in: store) === d)
+        XCTAssertNil(known.owedSettings(for: list(bravo.id), rockets: store))
+        XCTAssertTrue(link(bravo.id) === d)
         XCTAssertEqual(row(sync, of: bravo.id), .pending(ActiveRocketSyncer.readingText))
         XCTAssertTrue(reading(bravo.id).seen.isEmpty)
 
@@ -1013,17 +1126,18 @@ final class PreflightLinkTests: XCTestCase {
         let rig = BoardRig(unitID: "aaaa1111")
         let alpha = rig.rocket("Alpha", own: [.pid], delivered: true)
         let bravo = rig.store.addRocket(name: "Bravo").id       // no settings yet: none are owed
-        let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: bravo)
+        let theirs = ChecklistID(rocketId: bravo, unitID: "aaaa1111")
+        let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: theirs)
         let seen = Date(timeIntervalSinceReferenceDate: 790_000_000)
-        preflight.record(PreflightObservation(verified: [sync.id]), for: bravo, at: seen)
+        preflight.record(PreflightObservation(verified: [sync.id]), for: theirs, at: seen)
         /// The board is in Bravo, and the syncer has not got to it.
         func standsWhileItIsRead(_ said: ActiveRocketSyncer.SyncState, line: UInt = #line) {
             XCTAssertEqual(rig.syncer.syncState, said, line: line)
-            let now = PreflightReading.now(rocketId: bravo, fleet: fleet, profileStore: rig.store,
+            let now = PreflightReading.now(list: theirs, fleet: fleet, profileStore: rig.store,
                                            preflight: preflight, syncer: rig.syncer)
             XCTAssertTrue(now.ctx.isConnected, line: line)
             XCTAssertNil(now.ctx.owedSettings, line: line)
-            XCTAssertEqual(PreflightChecklist.autoState(sync, in: now.ctx, config: preflight.config(for: bravo)),
+            XCTAssertEqual(PreflightChecklist.autoState(sync, in: now.ctx, config: preflight.config(for: theirs)),
                            .held(since: seen, note: ActiveRocketSyncer.readingText), line: line)
             XCTAssertTrue(now.seen.isEmpty, line: line)
         }
@@ -1061,19 +1175,22 @@ final class PreflightLinkTests: XCTestCase {
         -> (rocketId: UUID, sync: PreflightItem, log: PreflightItem) {
         let id = store.addRocket(name: name).id
         for unit in boards { store.moveBoard(unit, to: id) }
-        let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: id)
-        let log = preflight.addStep(PreflightItem.auto(.loggingActive), to: id)
-        preflight.record(PreflightObservation(verified: [sync.id, log.id]), for: id)
+        let sync = preflight.addMasterItem(PreflightItem.auto(.settingsSynced))
+        let log = preflight.addMasterItem(PreflightItem.auto(.loggingActive))
+        for unit in boards {
+            preflight.assign(sync.id, to: list(id, unit))
+            preflight.assign(log.id, to: list(id, unit))
+            preflight.record(PreflightObservation(verified: [sync.id, log.id]), for: list(id, unit))
+        }
         return (id, sync, log)
     }
 
-    /// Each board that is owed something, in the order of the rocket's page,
-    /// and of that only what the board has: a Beetle is never sent fins or a
-    /// camera.
-    func testWhatARocketsBoardsAreYetToBeSentInWords() {
+    /// What its own board is owed, and of that only what the board has: a Beetle
+    /// is never sent fins or a camera.
+    func testWhatAListsBoardIsYetToBeSentInWords() {
         let id = rocket("Alpha", board: "aaaa1111").id
         register("aaaa1111", rid: 1, name: "Alpha FC")
-        func words() -> String? { known.owedSettings(in: id, rockets: store) }
+        func words(_ unit: String = "aaaa1111") -> String? { known.owedSettings(for: list(id, unit), rockets: store) }
         XCTAssertNil(words())
         store.edit(id) { $0.pyro1Enabled = true; $0.pidKp = 0.4 }
         XCTAssertEqual(words(), "Waiting to send: PID gains, Pyro.")
@@ -1082,21 +1199,22 @@ final class PreflightLinkTests: XCTestCase {
         register("cccc3333", rid: 3, name: "Spare FC")
         store.moveBoard("cccc3333", to: id)
         store.delivered([.pyro], to: "aaaa1111")
-        XCTAssertEqual(words(), "Alpha FC: waiting to send PID gains. Spare FC: waiting to send PID gains, Pyro.")
+        XCTAssertEqual(words(), "Waiting to send: PID gains.")
+        XCTAssertEqual(words("cccc3333"), "Waiting to send: PID gains, Pyro.")
         for board in ["aaaa1111", "cccc3333"] {
             known.deviceDidReportFlightComputer(unitID: board, fcFirmware: "", fcBoard: "M3", ocBoard: nil)
         }
-        XCTAssertEqual(words(), "Spare FC: waiting to send Pyro.")
-        store.delivered([.pyro], to: "cccc3333")
         XCTAssertNil(words())
+        XCTAssertEqual(words("cccc3333"), "Waiting to send: Pyro.")
+        store.delivered([.pyro], to: "cccc3333")
+        XCTAssertNil(words("cccc3333"))
 
         // Out of the rocket, a board says nothing of it.
         store.edit(id) { $0.pyro1Enabled = false }
-        XCTAssertEqual(words(), "Alpha FC: waiting to send Pyro. Spare FC: waiting to send Pyro.")
+        XCTAssertEqual(words("cccc3333"), "Waiting to send: Pyro.")
         store.unassignBoard("cccc3333")
+        XCTAssertNil(words("cccc3333"))
         XCTAssertEqual(words(), "Waiting to send: Pyro.")
-        store.unassignBoard("aaaa1111")
-        XCTAssertNil(words())
     }
 
     /// A setting the rocket would refuse waits for the user, not for a board:
@@ -1108,15 +1226,14 @@ final class PreflightLinkTests: XCTestCase {
         let why = "Pyro settings not sent: channel 1's trigger is outside what the rocket accepts. Change it in the "
             + "rocket's settings."
         store.edit(id) { $0.pyro1Enabled = true; $0.pyro1TriggerValue = 200; $0.pidKp = 0.4 }
-        XCTAssertEqual(known.owedSettings(in: id, rockets: store), "Waiting to send: PID gains. " + why)
+        XCTAssertEqual(known.owedSettings(for: list(id), rockets: store), "Waiting to send: PID gains. " + why)
         store.delivered([.pid], to: "aaaa1111")
-        XCTAssertEqual(known.owedSettings(in: id, rockets: store), why)
+        XCTAssertEqual(known.owedSettings(for: list(id), rockets: store), why)
         XCTAssertEqual(known.waitingToSend("aaaa1111", rockets: store), why)
 
         register("cccc3333", rid: 3, name: "Spare FC")
         store.moveBoard("cccc3333", to: id)
         XCTAssertEqual(known.boardsWaiting(in: id, rockets: store), ["Spare FC: waiting to send PID gains.", why])
-        XCTAssertEqual(known.owedSettings(in: id, rockets: store), "Spare FC: waiting to send PID gains. " + why)
         XCTAssertEqual(known.waitingToSend("cccc3333", rockets: store), "Waiting to send: PID gains. " + why)
         // The first board has it: the rocket read it there.
         store.delivered([.pyro], to: "aaaa1111")
@@ -1137,8 +1254,8 @@ final class PreflightLinkTests: XCTestCase {
         known.deviceDidReportFlightComputer(unitID: "bbbb2222", fcFirmware: "", fcBoard: nil, ocBoard: nil)
         XCTAssertEqual(known.devices.map(\.unitID), ["bbbb2222"])
         XCTAssertEqual(known.devices.map(\.deviceType), [.unknown])
-        XCTAssertEqual(known.owedSettings(in: id, rockets: store),
-                       "Board 1111: waiting to send Pyro. Board 2222: waiting to send Pyro.")
+        XCTAssertEqual(known.boardsWaiting(in: id, rockets: store),
+                       ["Board 1111: waiting to send Pyro.", "Board 2222: waiting to send Pyro."])
     }
 
     /// The rocket's settings are edited with nothing connected.  No board has
@@ -1146,14 +1263,14 @@ final class PreflightLinkTests: XCTestCase {
     /// written: not a tick, not a liftoff, and no other record goes.
     func testAnEditWithNothingConnectedTakesTheSettingsTickOff() throws {
         let (id, sync, log) = ticked("Alpha", boards: ["aaaa1111"])
-        let hand = preflight.addStep(PreflightItem(title: "igniter"), to: id)
-        preflight.setChecked(hand.id, checked: true, for: id)
-        let cont = preflight.addStep(PreflightItem.auto(.pyroContinuity), to: id)
-        preflight.record(PreflightObservation(notApplicable: [cont.id: "No pyro channels enabled"]), for: id)
-        XCTAssertNil(known.owedSettings(in: id, rockets: store))
+        let hand = preflight.addStep(PreflightItem(title: "igniter"), to: list(id))
+        preflight.setChecked(hand.id, checked: true, for: list(id))
+        let cont = preflight.addStep(PreflightItem.auto(.pyroContinuity), to: list(id))
+        preflight.record(PreflightObservation(notApplicable: [cont.id: "No pyro channels enabled"]), for: list(id))
+        XCTAssertNil(known.owedSettings(for: list(id), rockets: store))
         XCTAssertNil(reading(id).ctx.owedSettings)
         XCTAssertTrue(reading(id).seen.isEmpty)
-        let before = try XCTUnwrap(preflight.config(for: id))
+        let before = try XCTUnwrap(preflight.config(for: list(id)))
 
         store.edit(id) { $0.pyro1Enabled = true }
         let now = reading(id)
@@ -1163,10 +1280,10 @@ final class PreflightLinkTests: XCTestCase {
         XCTAssertNil(now.profile)
         XCTAssertNil(now.pause)
         XCTAssertEqual(now.seen, PreflightObservation(lapsed: [sync.id]))
-        preflight.record(now.seen, for: id)
+        preflight.record(now.seen, for: list(id))
         XCTAssertTrue(reading(id).seen.isEmpty, "written once")
 
-        let after = try XCTUnwrap(preflight.config(for: id))
+        let after = try XCTUnwrap(preflight.config(for: list(id)))
         XCTAssertEqual(after.lapsed, [sync.id.uuidString: before.verified[sync.id.uuidString]])
         XCTAssertEqual(after.verified, before.verified.filter { $0.key == log.id.uuidString })
         XCTAssertEqual(after.checked, before.checked)
@@ -1190,7 +1307,7 @@ final class PreflightLinkTests: XCTestCase {
         register("aaaa1111", rid: 1)
         let bs = baseStation()
         bs.parseTelemetryData(relayed(rid: 1))
-        XCTAssertTrue(fleet.link(flying: id, in: store) === bs)
+        XCTAssertTrue(link(id) === bs)
         XCTAssertTrue(reading(id).seen.isEmpty, "a base station can't check the step: the tick stands")
 
         store.edit(id) { $0.pidKp = 0.4 }
@@ -1199,10 +1316,10 @@ final class PreflightLinkTests: XCTestCase {
     }
 
     /// A second board of the rocket is yet to be sent something, while the one
-    /// connected is synced.  Each is named, in the order of the rocket's page,
-    /// and only what a board has counts.
+    /// connected is synced: that is the second one's list to say, and only what
+    /// a board has counts.
     @MainActor
-    func testASecondBoardThatIsYetToBeSentSomethingTakesTheTickOff() {
+    func testASecondBoardThatIsYetToBeSentSomethingTakesItsOwnTickOff() {
         let (id, sync, _) = ticked("Alpha", boards: ["aaaa1111", "bbbb2222"])
         register("aaaa1111", rid: 1, name: "Main")
         register("bbbb2222", rid: 2, name: "Backup")
@@ -1215,32 +1332,23 @@ final class PreflightLinkTests: XCTestCase {
         XCTAssertEqual(store.owed(to: "bbbb2222"), store.owned(by: id))
         store.delivered(Set(ConfigGroup.allCases), to: "bbbb2222")
         settleMainQueue()
-        XCTAssertNil(known.owedSettings(in: id, rockets: store))
-        XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: reading(id).ctx), .satisfied)
-        XCTAssertTrue(reading(id).seen.isEmpty)
+        for unit in ["aaaa1111", "bbbb2222"] {
+            XCTAssertNil(known.owedSettings(for: list(id, unit), rockets: store))
+            XCTAssertTrue(reading(id, unit).seen.isEmpty)
+        }
+        XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: reading(id, "aaaa1111").ctx), .satisfied)
 
         store.owe([.pyro, .pid], to: "bbbb2222")
         settleMainQueue()
         XCTAssertEqual(syncer.syncState, .synced)
-        XCTAssertTrue(fleet.link(flying: id, in: store) === d)
-        XCTAssertEqual(reading(id).ctx.owedSettings, "Backup: waiting to send PID gains, Pyro.")
-        XCTAssertEqual(reading(id).seen, PreflightObservation(lapsed: [sync.id]))
+        XCTAssertNil(reading(id, "aaaa1111").ctx.owedSettings)
+        XCTAssertTrue(reading(id, "aaaa1111").seen.isEmpty)
+        XCTAssertEqual(reading(id, "bbbb2222").ctx.owedSettings, "Waiting to send: PID gains, Pyro.")
+        XCTAssertEqual(reading(id, "bbbb2222").seen, PreflightObservation(lapsed: [sync.id]))
 
-        store.owe([.camera], to: "aaaa1111")
-        XCTAssertEqual(known.owedSettings(in: id, rockets: store),
-                       "Main: waiting to send Camera. Backup: waiting to send PID gains, Pyro.")
-
-        // A Beetle has no fins and no camera: those it is never sent.
+        // A Beetle has no fins: those it is never sent.
         known.deviceDidReportFlightComputer(unitID: "bbbb2222", fcFirmware: "", fcBoard: "M3", ocBoard: nil)
-        known.deviceDidReportFlightComputer(unitID: "aaaa1111", fcFirmware: "", fcBoard: "M3", ocBoard: nil)
-        XCTAssertEqual(known.owedSettings(in: id, rockets: store), "Backup: waiting to send Pyro.")
-        store.delivered([.pyro], to: "bbbb2222")
-        XCTAssertNil(known.owedSettings(in: id, rockets: store))
-        // Out of the rocket, it says nothing of the rocket.
-        store.owe([.pyro], to: "bbbb2222")
-        XCTAssertNotNil(known.owedSettings(in: id, rockets: store))
-        store.unassignBoard("bbbb2222")
-        XCTAssertNil(known.owedSettings(in: id, rockets: store))
+        XCTAssertEqual(known.owedSettings(for: list(id, "bbbb2222"), rockets: store), "Waiting to send: Pyro.")
     }
 
     /// Two rockets' boards on the desk, and Bravo's is the one being synced.
@@ -1254,7 +1362,7 @@ final class PreflightLinkTests: XCTestCase {
         syncer.attach(device: theirs, store: store)
         report(theirs)
         XCTAssertEqual(syncer.syncState, .synced)
-        XCTAssertTrue(fleet.link(flying: id, in: store) === mine)
+        XCTAssertTrue(link(id) === mine)
         XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: reading(id).ctx),
                        .waiting(BoardText.notSynced(board: "Board A")))
         XCTAssertTrue(reading(id).seen.isEmpty)
@@ -1269,14 +1377,14 @@ final class PreflightLinkTests: XCTestCase {
     /// is edited for the next one.
     func testAnEditAfterTheFlightLeavesTheFlownListAlone() {
         let (id, sync, _) = ticked("Alpha", boards: ["aaaa1111"])
-        preflight.record(PreflightObservation(launched: true), for: id)
+        preflight.record(PreflightObservation(launched: true), for: list(id))
         store.edit(id) { $0.pyro1Enabled = true }
         XCTAssertEqual(reading(id).ctx.owedSettings, "Waiting to send: Pyro.")
         XCTAssertTrue(reading(id).seen.isEmpty)
         guard case .held(_, nil)? = row(sync, of: id) else { return XCTFail("it stood at liftoff") }
 
         // Reset: the next flight's list waits for the setting.
-        preflight.resetRun(for: id)
+        preflight.resetRun(for: list(id))
         XCTAssertEqual(row(sync, of: id), .pending("Waiting to send: Pyro."))
         XCTAssertTrue(reading(id).seen.isEmpty)
     }
@@ -1287,22 +1395,23 @@ final class PreflightLinkTests: XCTestCase {
     func testTheTickComesBackOnceTheSettingIsSent() {
         let rig = BoardRig(unitID: "aaaa1111")
         let id = rig.rocket("Alpha", own: [.pid], delivered: true)
-        let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: id)
+        let list = ChecklistID(rocketId: id, unitID: "aaaa1111")
+        let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: list)
         func now() -> PreflightReading {
-            PreflightReading.now(rocketId: id, fleet: fleet, profileStore: rig.store,
+            PreflightReading.now(list: list, fleet: fleet, profileStore: rig.store,
                                  preflight: preflight, syncer: rig.syncer)
         }
         rig.connectAndReport(answersWrites: false)
         fleet.devices.append(rig.device)
         XCTAssertEqual(now().seen, PreflightObservation(verified: [sync.id]))
-        preflight.record(now().seen, for: id)
+        preflight.record(now().seen, for: list)
 
         rig.edit { $0.pidKp = 0.5 }
         XCTAssertEqual(rig.owed, [.pid])
         XCTAssertEqual(PreflightChecklist.autoStatus(.settingsSynced, in: now().ctx),
                        .pending("Sending the rocket's settings to this board: PID gains..."))
         XCTAssertEqual(now().seen, PreflightObservation(lapsed: [sync.id]))
-        preflight.record(now().seen, for: id)
+        preflight.record(now().seen, for: list)
         XCTAssertTrue(now().seen.isEmpty)
 
         rig.answerAndTakeWrites()
@@ -1381,7 +1490,7 @@ final class PreflightLinkTests: XCTestCase {
     func testTheBoardsFlightStabilizationIsHeldAgainstTheRocketsOnceItIsSet() {
         XCTAssertEqual(AppEdition.current, .dev, "the flight stabilization rule below is the dev edition's")
         let a = rocket("Alpha", board: "aaaa1111")
-        let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: a.id)
+        let sync = preflight.addStep(PreflightItem.auto(.settingsSynced), to: list(a.id))
         let d = direct("aaaa1111")
         d.receive(report: "config")
         d.receive(report: "config_guid", ["gen": true])

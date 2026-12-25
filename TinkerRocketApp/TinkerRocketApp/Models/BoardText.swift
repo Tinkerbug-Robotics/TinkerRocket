@@ -25,6 +25,15 @@ nonisolated enum BoardText {
         name.isEmpty ? "Board \(hardwareID.suffix(4))" : name
     }
 
+    /// What a pre-flight checklist is called in a sentence and in a list of
+    /// them: its rocket, and its board where the rocket has another checklist
+    /// too (`others`). `board` nil: the rocket's own, from before a board was
+    /// put in it.
+    static func checklistName(rocket: String, board: String?, others: Bool) -> String {
+        guard others else { return rocket }
+        return board.map { "\(rocket) · \($0)" } ?? "\(rocket) (no board)"
+    }
+
     /// The line under its name in My Devices. A Board ID of 0 is not set.
     static func boardLine(family: BoardFamily?, boardID: UInt8, hardwareID: String) -> String {
         [boardLabel(family: family), boardID > 0 ? "Board ID \(boardID)" : nil, hardwareID]

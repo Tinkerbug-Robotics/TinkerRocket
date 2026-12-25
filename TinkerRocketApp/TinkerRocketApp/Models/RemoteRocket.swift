@@ -44,6 +44,16 @@ class RemoteRocket: ObservableObject, Identifiable {
         self.lastHeardName = unitName.isEmpty ? nil : unitName
     }
 
+    /// The last frame's freshness, never better than how long ago the rocket
+    /// was heard: `BLEDevice.effectiveDataStatus` for any rocket, followed or
+    /// not.
+    func effectiveDataStatus(now: Date = Date()) -> TelemetryData.DataStatus {
+        guard telemetry.data_status != .syncing,
+              now.timeIntervalSince(lastSeen) * 1000 > Double(BLEDevice.relayStaleThresholdMs)
+        else { return telemetry.data_status }
+        return .stale
+    }
+
     // MARK: - Spacing on the ground
 
     /// The last few frames actually heard (live), for `padGapMs`.

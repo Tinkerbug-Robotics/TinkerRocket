@@ -233,9 +233,7 @@ struct RocketDetailView: View {
                 recoverySection(rocket)
 
                 Section {
-                    NavigationLink {
-                        PreflightChecklistView(rocketId: rocket.id)
-                    } label: {
+                    ChecklistRows(rocketId: rocket.id) {
                         Label("Pre-flight Checklist", systemImage: "checklist")
                     }
                 }

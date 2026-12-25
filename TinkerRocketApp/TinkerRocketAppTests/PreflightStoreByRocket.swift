@@ -1,12 +1,13 @@
 //
 //  PreflightStoreByRocket.swift
-//  TinkerRocketApp
+//  TinkerRocketAppTests
 //
-//  The checklist store asked by rocket alone, for the screens that do not
-//  name a board yet.  Goes when they do.
+//  The checklist store asked by rocket alone: the list that a rocket has of
+//  its own.  For the tests of what one list does, whoever's it is.
 //
 
 import Foundation
+@testable import TinkerRocketApp
 
 extension PreflightStore {
     private func own(_ rocketId: UUID) -> ChecklistID { ChecklistID(rocketId: rocketId) }

@@ -3,12 +3,12 @@
 //  TinkerRocketApp
 //
 //  The pre-flight Step Menu, reached from the front page: every step a
-//  rocket's checklist can use (docs/plans/rockets-and-devices.md, "the Step
-//  Menu"). Edits here show on every rocket using the step; hold and drag to
-//  reorder. Each rocket's checklist (steps assigned from this menu, in its
-//  own order) is one tap away in the Rockets section below, where it is both
-//  run and edited (PreflightChecklistView). (In code the menu is still
-//  `master`.)
+//  checklist can use (docs/plans/rockets-and-devices.md, "the Step Menu").
+//  Edits here show on every checklist using the step; hold and drag to
+//  reorder. The checklist of each board in a rocket (steps assigned from this
+//  menu, in its own order) is one tap away in the Rockets section below, where
+//  it is both run and edited (PreflightChecklistView). (In code the menu is
+//  still `master`.)
 //
 
 import SwiftUI
@@ -51,7 +51,7 @@ struct PreflightMasterView: View {
             } header: {
                 SectionHeaderWithNote(
                     title: "Step Menu",
-                    note: "Steps available for use on any checklist. Add and reorganize steps here for inclusion on rocket specific checklists. Steps marked \u{201C}auto\u{201D} are verified by the app. A heading groups the steps under it.")
+                    note: "Steps available for use on any checklist. Add and reorganize steps here for inclusion on the checklists below. Steps marked \u{201C}auto\u{201D} are verified by the app. A heading groups the steps under it.")
             }
 
             Section {
@@ -61,26 +61,19 @@ struct PreflightMasterView: View {
                         .foregroundColor(.secondary)
                 }
                 ForEach(profileStore.rockets) { rocket in
-                    NavigationLink {
-                        PreflightChecklistView(rocketId: rocket.id)
-                    } label: {
-                        HStack {
+                    ChecklistRows(rocketId: rocket.id) {
+                        Label { Text(rocket.name) } icon: {
                             Image("RocketIcon")
                                 .resizable().renderingMode(.template)
                                 .aspectRatio(contentMode: .fit)
                                 .frame(width: 22, height: 22)
-                                .foregroundColor(.secondary)
-                            Text(rocket.name)
-                            Spacer()
-                            Text(rocketSummary(rocket))
-                                .font(.caption)
                                 .foregroundColor(.secondary)
                         }
                     }
                 }
             } header: {
                 SectionHeaderWithNote(title: "Rockets",
-                                      note: "Each rocket\u{2019}s checklist: tick it through, or tap Edit to assign and order its steps.")
+                                      note: "Each board in a rocket has its own checklist: tick it through, or tap Edit to assign and order its steps.")
             }
         }
         .navigationTitle("Preflight Checklist")
@@ -96,7 +89,7 @@ struct PreflightMasterView: View {
             }
             Button("Cancel", role: .cancel) { removing = nil }
         } message: {
-            Text("It leaves every rocket's checklist too.")
+            Text("It leaves every checklist too.")
         }
         .sheet(item: $editingItem) { item in
             let isNew = !preflight.master.items.contains { $0.id == item.id }
@@ -136,10 +129,47 @@ struct PreflightMasterView: View {
                 .preflightWholeRowTap()
         }
     }
+}
+
+/// The checklists of a rocket, a row each that opens it: `title`, the board's
+/// name under it and how many steps there are.  A view of its own, so that what
+/// a connected board sends stays out of a page where a step is being dragged.
+struct ChecklistRows<Title: View>: View {
+    let rocketId: UUID
+    @ViewBuilder let title: () -> Title
+
+    @EnvironmentObject private var fleet: BLEFleet
+    @EnvironmentObject private var store: RocketProfileStore
+    @EnvironmentObject private var preflight: PreflightStore
+
+    var body: some View {
+        let known = fleet.knownDevices
+        let lists = known.checklists(of: rocketId, rockets: store, preflight: preflight)
+        ForEach(lists, id: \.self) { list in
+            NavigationLink {
+                PreflightChecklistView(list: list)
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        title()
+                        if let board = list.unitID.map(known.boardName) ?? (lists.count > 1 ? "No board" : nil) {
+                            Text(board)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Text(summary(list))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+    }
 
     /// Steps, not lines: a heading is not something to do.
-    private func rocketSummary(_ rocket: Rocket) -> String {
-        let count = preflight.effectiveItems(for: rocket.id).filter { !$0.kind.isHeading }.count
+    private func summary(_ list: ChecklistID) -> String {
+        let count = preflight.effectiveItems(for: list).filter { !$0.kind.isHeading }.count
         return count == 1 ? "1 step" : "\(count) steps"
     }
 }

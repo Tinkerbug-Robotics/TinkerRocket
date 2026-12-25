@@ -448,6 +448,8 @@ struct RelayRocketSectionView: View {
     /// when it carries this rocket (that is the focus the dashboard renders),
     /// nil to hide Follow.
     var followTarget: BLEDevice? = nil
+    /// Opens the checklist of the board heard here.
+    var onChecklist: (ChecklistID) -> Void = { _ in }
     /// Not private: a test shows the section collapsed.
     @State var collapsed = false
     @Environment(\.voiceCalloutsOn) private var voiceOn
@@ -516,6 +518,10 @@ struct RelayRocketSectionView: View {
                                     state: remote.telemetry.state))
                     .opacity(freshness.cardOpacity)
                 if let fleet {
+                    // As under the followed rocket's banner: this board has a
+                    // checklist of its own.
+                    PreflightAdvisoryRow(device: via, boardID: remote.rocketID, onTap: onChecklist)
+                        .opacity(freshness.cardOpacity)
                     RegistryCalibrationLine(subject: subject, knownDevices: fleet.knownDevices)
                 }
 

@@ -25,7 +25,7 @@ enum DashboardSheet: Identifiable {
     case servoTest(BLEDevice)
     case driftCast
     case frequencyScan(BLEDevice)   // #150: restored (removed in #136)
-    case preflight(UUID)            // a rocket's pre-flight checklist, by the rocket's id
+    case preflight(ChecklistID)     // a board's pre-flight checklist in its rocket
 
     var id: String {
         switch self {
@@ -34,18 +34,18 @@ enum DashboardSheet: Identifiable {
         case .servoTest(let d):     return "servoTest-\(d.peripheralID?.uuidString ?? "")"
         case .driftCast:            return "driftCast"
         case .frequencyScan(let d): return "frequencyScan-\(d.peripheralID?.uuidString ?? "")"
-        case .preflight(let id):    return "preflight-\(id.uuidString)"
+        case .preflight(let list):  return "preflight-\(list.rocketId.uuidString)-\(list.unitID ?? "")"
         }
     }
 
-    /// The link it works on, nil with none: its device's, or for a rocket's
-    /// checklist the one that speaks for the rocket now.
+    /// The link it works on, nil with none: its device's, or for a checklist
+    /// the one that speaks for its board now.
     func link(in fleet: BLEFleet, store: RocketProfileStore) -> UUID? {
         switch self {
         case .simulator(let d), .settings(let d), .servoTest(let d), .frequencyScan(let d):
             return d.peripheralID
-        case .preflight(let rocketId):
-            return fleet.link(flying: rocketId, in: store)?.peripheralID
+        case .preflight(let list):
+            return fleet.link(to: list, in: store)?.device.peripheralID
         case .driftCast:
             return nil
         }
@@ -427,8 +427,8 @@ struct DashboardView: View {
                     // hopping, the BS runs it as a coordinated scan and
                     // pushes the resulting skip-mask via cmd 15.
                     NavigationView { FrequencyScanView(device: device) }
-                case .preflight(let rocketId):
-                    PreflightChecklistSheet(rocketId: rocketId)
+                case .preflight(let list):
+                    PreflightChecklistSheet(list: list)
                 }
             }
             // SwiftUI sheets get a fresh environment by default — re-inject
@@ -438,7 +438,7 @@ struct DashboardView: View {
             .environmentObject(fleet)
         }
         // Of two flight computers connected directly, the one whose settings or
-        // tools are open is synced, and for an open checklist its rocket's.
+        // tools are open is synced, and for an open checklist its board.
         // Looked up on every render: that one can come up, or come back, while
         // the checklist is open.
         .onChange(of: activeSheet?.link(in: fleet, store: profileStore)) { fleet.openedLink = $0 }
@@ -531,6 +531,38 @@ struct ConnectedFleetView: View {
     @ObservedObject var fleet: BLEFleet
     @ObservedObject var locationManager: LocationManager
     @Binding var activeSheet: DashboardSheet?
+    @EnvironmentObject private var profileStore: RocketProfileStore
+    @EnvironmentObject private var preflight: PreflightStore
+
+    /// The boards on the dashboard with a checklist line, in the order of
+    /// their sections and each list once, by the link its section shows.
+    private func checklistLinks(_ displayed: [RocketSubject], _ foregroundBS: BLEDevice?) -> [BoardLink] {
+        var lists: Set<ChecklistID> = []
+        return displayed.compactMap { subject in
+            let link: BoardLink
+            if let direct = subject.direct {
+                link = BoardLink(direct)
+            } else if let bs = foregroundBS, let boardID = subject.key?.rocketID,
+                      subject.relays.contains(where: { $0.baseStation === bs }) {
+                link = BoardLink(bs, boardID: boardID)
+            } else if let relay = subject.freshestRelay {
+                link = BoardLink(relay.baseStation, boardID: relay.remote.rocketID)
+            } else {
+                return nil
+            }
+            switch fleet.checklistLine(for: link, in: profileStore, preflight: preflight) {
+            case .list(let list): return lists.insert(list).inserted ? link : nil
+            case .cannotTell: return link
+            case nil: return nil
+            }
+        }
+    }
+
+    /// Of a rocket's boards the settings of the active one are synced.
+    private func openChecklist(_ list: ChecklistID, on device: BLEDevice) {
+        fleet.makeActive(device)
+        activeSheet = .preflight(list)
+    }
 
     var body: some View {
         // Roster scoped to what this screen is about (BLEFleet.scopedRockets:
@@ -581,6 +613,11 @@ struct ConnectedFleetView: View {
             FirmwareMismatchRow(text: mismatch)
         }
 
+        let checklists = checklistLinks(displayed, foregroundBS)
+        if checklists.count > 1 {
+            PreflightLinesCard(links: checklists) { link, list in openChecklist(list, on: link.device) }
+        }
+
         ForEach(displayed) { subject in
             if let direct = subject.direct {
                 DirectRocketSection(subject: subject,
@@ -612,9 +649,11 @@ struct ConnectedFleetView: View {
                                        locationManager: locationManager,
                                        followTarget: foregroundBS.flatMap { bs in
                                            subject.relays.contains { $0.baseStation === bs } ? bs : nil
-                                       })
+                                       },
+                                       onChecklist: { openChecklist($0, on: relay.baseStation) })
             }
         }
+        .environment(\.preflightLinesInCard, checklists.count > 1)
 
         // Base station connected but nothing heard yet: the searching
         // state (SYNCING) renders through the BS device content.
@@ -879,16 +918,18 @@ struct ConnectedDashboardView: View {
                     .opacity(staleOpacity)
 
                 // Pre-flight checklist advisory: one quiet progress line for
-                // the rocket this link names, right under the state
+                // the board this link names, right under the state
                 // banner.  Advisory only — it never recolors the banner
                 // (sensor health owns that) and renders nothing when the link
-                // names no rocket or no checklist is configured, apart from
-                // one sentence when a base station cannot choose between two
-                // of the person's boards.
-                PreflightAdvisoryRow(device: device) { rocketId in
-                    // Of a rocket's boards the list reads the active one.
+                // names no board in a rocket or no checklist is configured,
+                // apart from one sentence when a base station cannot choose
+                // between two of the person's boards.  With several boards'
+                // lines on the dashboard they are in the card at its top.
+                PreflightAdvisoryRow(device: device) { list in
+                    // Of a rocket's boards the settings of the active one are
+                    // synced.
                     fleet.makeActive(device)
-                    activeSheet = .preflight(rocketId)
+                    activeSheet = .preflight(list)
                 }
                 .opacity(staleOpacity)
 

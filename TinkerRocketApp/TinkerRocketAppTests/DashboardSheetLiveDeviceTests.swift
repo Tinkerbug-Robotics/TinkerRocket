@@ -101,15 +101,18 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
         XCTAssertEqual(sheet.live(in: fleet).id, sheet.id)
     }
 
-    /// The checklist sheet is a rocket's, not a link's.  Its id follows the
-    /// rocket alone: the same for one rocket, different for another.  And
-    /// resolving it against the fleet after a link has connected and dropped
-    /// leaves it the same sheet on the same rocket.
-    func testThePreflightSheetNamesARocketNotALink() {
-        let rocket = UUID()
-        let sheet = DashboardSheet.preflight(rocket)
-        XCTAssertEqual(sheet.id, DashboardSheet.preflight(rocket).id)
-        XCTAssertNotEqual(sheet.id, DashboardSheet.preflight(UUID()).id)
+    /// The checklist sheet is a board's in a rocket, not a link's.  Its id
+    /// follows the list alone: the same for one list, different for another
+    /// rocket's or another board's.  And resolving it against the fleet after a
+    /// link has connected and dropped leaves it the same sheet on the same list.
+    func testThePreflightSheetNamesAListNotALink() {
+        let list = ChecklistID(rocketId: UUID(), unitID: "BOARD1")
+        let sheet = DashboardSheet.preflight(list)
+        XCTAssertEqual(sheet.id, DashboardSheet.preflight(list).id)
+        XCTAssertNotEqual(sheet.id, DashboardSheet.preflight(ChecklistID(rocketId: UUID(), unitID: "BOARD1")).id)
+        XCTAssertNotEqual(sheet.id,
+                          DashboardSheet.preflight(ChecklistID(rocketId: list.rocketId, unitID: "BOARD2")).id)
+        XCTAssertNotEqual(sheet.id, DashboardSheet.preflight(ChecklistID(rocketId: list.rocketId)).id)
 
         let fleet = BLEFleet()
         let opened = LinkedDevice(UUID())
@@ -118,7 +121,7 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
         guard case .preflight(let still) = sheet.live(in: fleet) else {
             return XCTFail("The checklist must stay the checklist")
         }
-        XCTAssertEqual(still, rocket)
+        XCTAssertEqual(still, list)
         XCTAssertEqual(sheet.live(in: fleet).id, sheet.id)
     }
 
@@ -229,16 +232,16 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
         XCTAssertNil(DashboardSheet.driftCast.link(in: fleet, store: store))
     }
 
-    /// The checklist's is the link that speaks for its rocket now: none, a
-    /// base station that hears the board, the board itself, another of its
-    /// boards, and the board again on a new connection.
-    func testTheLinkOfAChecklistFollowsItsRocket() throws {
+    /// The checklist's is the link that speaks for its board now: none, a base
+    /// station that hears it, the board itself, and the board again on a new
+    /// connection.  Another board of the rocket is not it.
+    func testTheLinkOfAChecklistFollowsItsBoard() throws {
         let (fleet, store) = phone()
         let atlas = store.addRocket(name: "Atlas").id
         store.moveBoard("BOARD1", to: atlas)
         fleet.knownDevices.deviceDidReportIdentity(unitID: "BOARD1", name: "Board A", deviceType: .rocket,
                                                    networkID: 7, rocketID: 1, pusher: nil)
-        let sheet = DashboardSheet.preflight(atlas)
+        let sheet = DashboardSheet.preflight(ChecklistID(rocketId: atlas, unitID: "BOARD1"))
         func link() -> UUID? { sheet.link(in: fleet, store: store) }
         XCTAssertNil(link())
 
@@ -263,20 +266,20 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
         _ = board("BOARD1", link: id, on: fleet)
         XCTAssertEqual(link(), id)
 
-        // The rocket's second board takes over when the first is gone.
+        // The rocket's second board has a list of its own.
         store.moveBoard("BOARD3", to: atlas)
-        let second = board("BOARD3", on: fleet)
+        _ = board("BOARD3", on: fleet)
         XCTAssertEqual(link(), id)
         fleet.linkDidDrop(id, name: "Test") {}
-        XCTAssertEqual(link(), second.peripheralID)
-        // Taken out of the rocket, it speaks for it no more.
-        store.unassignBoard("BOARD3")
         XCTAssertEqual(link(), station.peripheralID)
+        // Taken out of the rocket, it speaks for it no more.
+        store.unassignBoard("BOARD1")
+        XCTAssertNil(link())
         XCTAssertTrue(other.isConnected)
     }
 
-    /// Opened, a checklist makes its rocket's board the active one, as opening
-    /// a board's settings does: its settings are then the ones synced, or
+    /// Opened, a checklist makes its board the active one, as opening the
+    /// board's settings does: its settings are then the ones synced, or
     /// "Board settings confirmed" would wait for ever.  So it is when that
     /// board connects with the checklist open already.
     func testAnOpenChecklistHasItsBoardsSettingsSynced() {
@@ -286,30 +289,31 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
         store.moveBoard("BOARD2", to: borealis)
         /// What the dashboard does as the sheet's link changes.
         func open(_ sheet: DashboardSheet?) { fleet.openedLink = sheet?.link(in: fleet, store: store) }
+        func list(_ rocket: UUID, _ unit: String) -> DashboardSheet {
+            .preflight(ChecklistID(rocketId: rocket, unitID: unit))
+        }
         let first = board("BOARD1", on: fleet), second = board("BOARD2", on: fleet)
         XCTAssertTrue(fleet.directRocket === first)
 
-        open(.preflight(borealis))
+        open(list(borealis, "BOARD2"))
         XCTAssertTrue(fleet.directRocket === second)
-        XCTAssertTrue(fleet.link(flying: borealis, in: store) === second)
         open(nil)
         XCTAssertTrue(fleet.directRocket === second, "closing it changes nothing")
 
-        open(.preflight(atlas))
-        XCTAssertTrue(fleet.directRocket === first)
-        // Of two boards of the rocket the synced one stays it.
+        // Two boards of one rocket: each list has its own.
         store.moveBoard("BOARD2", to: atlas)
-        open(.preflight(atlas))
+        open(list(atlas, "BOARD1"))
         XCTAssertTrue(fleet.directRocket === first)
-        XCTAssertTrue(fleet.link(flying: atlas, in: store) === first)
+        open(list(atlas, "BOARD2"))
+        XCTAssertTrue(fleet.directRocket === second)
 
-        // No board of the rocket connected: nothing changes until one is.
-        store.moveBoard("BOARD3", to: borealis)
-        open(.preflight(borealis))
-        XCTAssertTrue(fleet.directRocket === first)
+        // The list's board is not connected: nothing changes until it is.
+        store.moveBoard("BOARD3", to: atlas)
+        open(list(atlas, "BOARD3"))
+        XCTAssertTrue(fleet.directRocket === second)
         let third = board("BOARD3", on: fleet)
-        XCTAssertTrue(fleet.directRocket === first)
-        open(.preflight(borealis))
+        XCTAssertTrue(fleet.directRocket === second)
+        open(list(atlas, "BOARD3"))
         XCTAssertTrue(fleet.directRocket === third)
     }
 

@@ -194,6 +194,12 @@ final class PreflightStore: ObservableObject {
         PreflightChecklist.effectiveItems(master: master, config: configs[list])
     }
 
+    /// Whether there is anything to do on a list: headings alone are no
+    /// checklist.
+    func hasSteps(_ list: ChecklistID) -> Bool {
+        effectiveItems(for: list).contains { !$0.kind.isHeading }
+    }
+
     /// The lists that have a step, of any rocket and board: those of boards
     /// that have left the rocket too, which wait for them to come back.
     func listsWithSteps() -> [ChecklistID] {
