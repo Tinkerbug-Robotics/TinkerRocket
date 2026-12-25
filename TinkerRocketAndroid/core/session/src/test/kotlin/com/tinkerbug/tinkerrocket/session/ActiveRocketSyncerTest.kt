@@ -903,6 +903,24 @@ class ActiveRocketSyncerTest {
         assertEquals("Sent the rocket's settings to this board: Pyro.", rig.syncer.exchange.value.sentText)
     }
 
+    /** The state says that they are not sent.  That the ones before were is told again once these can go. */
+    @Test
+    fun whatTheRocketWouldRefuseNow_isNotToldAsSent(): Unit = runTest {
+        val rig = Rig(this)
+        fun told() = rig.syncer.exchange.value.sentText
+        rig.edit { it.copy(imuRateHz = 960, pyro1Enabled = true, pyro1TriggerValue = 2f) }
+        rig.connect()
+        rig.takesAll()
+        rig.receive(reportOf(rig.settings).first)
+        assertEquals("Sent the rocket's settings to this board: IMU rate, Pyro.", told())
+
+        rig.edit { it.copy(pyro1TriggerValue = -1f) }
+        assertEquals(SyncState.Failed(SettingsLimits.notSentText(ConfigGroup.PYRO, rig.settings)!!), rig.state)
+        assertEquals("Sent the rocket's settings to this board: IMU rate.", told())
+        rig.edit { it.copy(pyro1TriggerValue = 3f) }
+        assertEquals("Sent the rocket's settings to this board: IMU rate, Pyro.", told())
+    }
+
     /**
      * Picked by mistake and put right a moment later.  The flight computer's
      * report still says the first rocket's channels, while the other one's are
@@ -2004,6 +2022,23 @@ class ActiveRocketSyncerTest {
 
         rig.receive(IDENTITY.replace(""""dt":"R"""", """"dt":"B""""))
         check(false, "a base station")
+    }
+
+    /** It could take them.  But it is sent none until what it is owed is saved. */
+    @Test
+    fun theBoardTakesNoSettings_whileWhatIsKeptForTheBoardsIsNotSaved(): Unit = runTest {
+        val rig = Rig(this)
+        rig.connect()
+        rig.takesAll()
+        fun takesAndSent() = rig.syncer.canTakeSettings.value to rig.sent(PID)
+        assertEquals(true to 0, takesAndSent())
+        fillStorage()
+        rig.edit { it.copy(pidKp = 0.2f) }
+        assertEquals(false to 0, takesAndSent())
+        freeStorage()
+        rig.store.saveAgain()
+        runCurrent()
+        assertEquals(true to 1, takesAndSent())
     }
 
     /** Everything is in the way, and goes one by one.  What only the user can mend is said first. */

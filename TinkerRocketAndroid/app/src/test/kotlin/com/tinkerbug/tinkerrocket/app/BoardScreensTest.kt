@@ -32,6 +32,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -673,6 +674,21 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(0, count("Saved to ", substring = true))
     }
 
+    /** The top of the page says that it is only in memory. */
+    @Test
+    fun aChangeThatIsNotSaved_isNotSaidToBe() {
+        knows("BOARD2", "Bench 2", fcBoard = "M2")
+        val atlas = rocket("Atlas", board = "BOARD1")
+        store.moveBoard("BOARD2", atlas)
+        showAllSettings(connect("BOARD1"))
+        fillThePhone(atlas)
+        compose.onNodeWithText("Manual").performScrollTo().performClick()
+        assertEquals(0, count("Saved to ", substring = true))
+        fillThePhone(atlas, full = false)
+        store.saveAgain()
+        assertEquals(1, count("Saved to Atlas. Also sent to Bench 2 when it next connects."))
+    }
+
     /** Its radio is its own.  Of the active rocket there are the numbers that the landing prediction uses, with its name. */
     @Test
     fun theSettingsOfABaseStation_doNotNeedARocket() {
@@ -781,18 +797,46 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(listOf("IMU mounting"), rows())
     }
 
-    /** They are what the board last took over Bluetooth, so not what it is still owed. */
+    /**
+     * They are what the board last took over Bluetooth, so not what it is still
+     * owed.  Under them stands how it gets them, or why it is not sent them.
+     */
     @Test
     fun theTilesOfABoardHeardOverTheRadio_areItsRockets_onceItHasThem() {
+        val atlas = pyroRocket("Atlas")
         knows("BOARD1", "Bench 2", fcBoard = "V10")
-        store.moveBoard("BOARD1", pyroRocket("Atlas"))
+        store.moveBoard("BOARD1", atlas)
         val station = Board("STATION", BleDeviceType.BASE_STATION)
         station.saysItIsABaseStation(NETWORK)
         station.hears(boardId = 1, name = "Bench 2")
         showDashboard(station)
-        assertEquals(listOf(4, 0), listOf(count("Trigger unknown"), count("1.0s after apogee")))
+        fun said() = listOf("Trigger unknown", "1.0s after apogee", TRIGGERS_UNKNOWN, PYRO_1_NOT_SENT).map { count(it) }
+        assertEquals(listOf(4, 0, 1, 0), said())
+        store.edit(atlas) { it.copy(pyro1TriggerValue = 200f) }
+        assertEquals(listOf(4, 0, 0, 1), said())
+        store.edit(atlas) { it.copy(pyro1TriggerValue = 1f) }
+        assertEquals(listOf(4, 0, 1, 0), said())
         store.delivered("BOARD1", setOf(ConfigGroup.PYRO))
-        assertEquals(listOf(0, 1), listOf(count("Trigger unknown"), count("1.0s after apogee")))
+        assertEquals(listOf(0, 1, 0, 0), said())
+    }
+
+    /** Only the out computer's copy of them was read.  They are not the rocket's own, so the board is owed none. */
+    @Test
+    fun overTheRadio_channelsThatNobodySet_areNotSaidNotToBeSent() {
+        val atlas = rocket("Atlas", board = "BOARD1")
+        val board = Board("BOARD1")
+        syncer.attach(board.session, store)
+        board.reports(pyro = """"p1e":true,"p1m":0,"p1v":200""", source = """"src":"oc"""")
+        syncer.detach()
+        assertEquals(200f, store.settingsOf(atlas)?.pyro1TriggerValue)
+        assertFalse(ConfigGroup.PYRO in store.ownedBy(atlas))
+
+        knows("BOARD1", "Bench 2", fcBoard = "V10")
+        val station = Board("STATION", BleDeviceType.BASE_STATION)
+        station.saysItIsABaseStation(NETWORK)
+        station.hears(boardId = 1, name = "Bench 2")
+        showDashboard(station)
+        assertEquals(listOf(1, 0), listOf(count(TRIGGERS_UNKNOWN), count(PYRO_1_NOT_SENT)))
     }
 
     // ── Flight stabilization ─────────────────────────────────────────────────────────
@@ -1211,6 +1255,8 @@ class BoardScreensTest : BoardTestBench() {
         const val SEND_ALL = "Send All Settings to Board"
         const val SET_UP = "New Flight Computer"
         const val WHICH_ROCKET = "Which rocket is Board ARD1 in?"
+        const val TRIGGERS_UNKNOWN = "Trigger settings unknown. Connect to this rocket over Bluetooth once to load " +
+            "them, or set them in its settings."
 
         const val NO_ROCKET = "No settings are read from or sent to this board until it is in a rocket. It keeps the " +
             "ones it has now, pyro channels included."

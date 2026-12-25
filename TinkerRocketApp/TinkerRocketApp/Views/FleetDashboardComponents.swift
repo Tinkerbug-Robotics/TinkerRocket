@@ -460,7 +460,8 @@ struct RelayRocketSectionView: View {
     /// when it carries this rocket (that is the focus the dashboard renders),
     /// nil to hide Follow.
     var followTarget: BLEDevice? = nil
-    @State private var collapsed = false
+    /// Not private: a test shows the section collapsed.
+    @State var collapsed = false
     @Environment(\.voiceCalloutsOn) private var voiceOn
 
     private var follow: (() -> Void)? {
@@ -516,7 +517,7 @@ struct RelayRocketSectionView: View {
     @ViewBuilder
     private func staleAwareBody(freshness: RocketFreshness, now: Date) -> some View {
         VStack(spacing: 12) {
-            if collapsed {
+            if collapsed && collapsible {   // as in DirectRocketSection
                 CollapsedRocketSummary(telemetry: remote.telemetry)
                     .opacity(freshness.cardOpacity)
             } else {

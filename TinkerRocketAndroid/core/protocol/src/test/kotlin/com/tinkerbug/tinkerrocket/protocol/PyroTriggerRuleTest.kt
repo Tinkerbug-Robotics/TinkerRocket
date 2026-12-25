@@ -287,6 +287,7 @@ class PyroTriggerRuleTest {
     fun triggerText_namesEachMode() {
         val alt: (Float) -> String = { "${it.toInt()}m" }
         assertEquals("2.5s after apogee", PyroTriggerRule.triggerText(0, 2.5f, alt))
+        assertEquals("0.25s after apogee", PyroTriggerRule.triggerText(0, 0.25f, alt))
         assertEquals("150m on descent", PyroTriggerRule.triggerText(1, 150f, alt))
         assertEquals("0.75s after launch", PyroTriggerRule.triggerText(2, 0.75f, alt))
         assertEquals("1.25s after burnout", PyroTriggerRule.triggerText(3, 1.25f, alt))
@@ -294,6 +295,16 @@ class PyroTriggerRuleTest {
         assertFalse(PyroTriggerRule.isAscent(0) || PyroTriggerRule.isAscent(1))
         assertTrue(PyroTriggerRule.isTime(0) && PyroTriggerRule.isTime(2) && PyroTriggerRule.isTime(3))
         assertFalse(PyroTriggerRule.isTime(1))
+    }
+
+    /** The last one lies between two, and is rounded as on iPhone. */
+    @Test
+    fun delayText_hasASecondDecimal_onlyWhereTheValueHasOne() {
+        val texts = mapOf(
+            0f to "0.0", 1f to "1.0", 10f to "10.0", 0.5f to "0.5", 0.25f to "0.25", 1.75f to "1.75", 0.05f to "0.05",
+            0.125f to "0.12",
+        )
+        assertEquals(texts.values.toList(), texts.keys.map(PyroTriggerRule::delayText))
     }
 
     @Test

@@ -39,8 +39,10 @@ struct SettingsView: View {
 
 private struct SettingsContent: View {
     /// The fleet's live instance, swapped in by SettingsView after a
-    /// reconnect. The @State below (tab, edits in progress, the LoRa
-    /// switches) survives the swap; only what is read off the device changes.
+    /// reconnect. The @State below (tab, the LoRa switches) survives the swap;
+    /// only what is read off the device changes. The fields go until the board
+    /// is read again, and the one being typed in is saved then, as when it is
+    /// left.
     @ObservedObject var device: BLEDevice
     /// See SettingsView.rocketId.
     let openedRocketId: UUID?
@@ -57,16 +59,23 @@ private struct SettingsContent: View {
 
     /// The rocket whose settings these are. nil: the connected board is in
     /// none (or a base station).
-    private var rocketId: UUID? { openedRocketId ?? store.rocketOfBoard(device.unitID) }
+    private var rocketId: UUID? { openedRocketId ?? store.rocketOfBoard(unitID) }
+
+    /// The connected board. After a reconnect the rebuilt device says only a
+    /// moment later which one it is: the same one.
+    private var unitID: String { device.unitID.isEmpty ? lastUnitID : device.unitID }
+    @State private var lastUnitID = ""
 
     /// The boards these settings are for: the connected one, or all that fly
     /// in the rocket.
-    private var boards: [String] { openedRocketId.map(store.boards(in:)) ?? [device.unitID] }
+    private var boards: [String] { openedRocketId.map(store.boards(in:)) ?? [unitID] }
 
     /// What the board has, or the boards of a rocket opened from its page
-    /// (AppEdition.swift).
+    /// (AppEdition.swift). After a reconnect, what My Devices has of the board
+    /// until it says which one it is.
     private var features: AppFeatures {
-        offline ? AppFeatures(families: fleet.knownDevices.families(boards)) : device.features
+        offline || device.unitID.isEmpty
+            ? AppFeatures(families: fleet.knownDevices.families(boards)) : device.features
     }
 
     // App-wide display-unit preference (#160).  The picker lives on the
@@ -520,6 +529,7 @@ private struct SettingsContent: View {
                 if let note = $0 { UIAccessibility.post(notification: .announcement, argument: note) }
             }
             .onAppear { fillAll() }
+            .onReceive(device.$unitID) { if !$0.isEmpty { lastUnitID = $0 } }
             // Test Pyro Channel (from the Pyro tab) presents the same full-screen
             // test-fire flow the dashboard uses.
             .fullScreenCover(item: $pyroTest) { run in
@@ -1757,8 +1767,10 @@ private struct SettingsContent: View {
                 rollWaypointEditor
             }
 
-            Text("Saved to this rocket and kept across reboots.")
-                .font(.caption).foregroundColor(.secondary)
+            if !store.changesUnsaved {
+                Text("Saved to this rocket and kept across reboots.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
         }
     }
 
@@ -2156,12 +2168,13 @@ private struct SettingsContent: View {
     }
 
     /// What a connected board's screen says after a change: the rocket's other
-    /// boards are to have it, too.
+    /// boards are to have it, too. Not of one that could not be saved: the top
+    /// of the screen says that.
     private var savedNote: String? {
-        guard !offline, let rocket else { return nil }
+        guard !offline, !store.changesUnsaved, let rocket else { return nil }
         let sent = changedHere.filter { !refused($0) }
         let others = store.boards(in: rocket.id).filter { unit in
-            unit != device.unitID
+            unit != unitID
                 && !sent.isDisjoint(with: ConfigGroup.applying(to: fleet.knownDevices.device(for: unit)?.boardFamily))
         }
         func names(connected: Bool) -> [String] {
@@ -2244,7 +2257,7 @@ private struct SettingsContent: View {
             set: { newValue in
                 applyPyroConfig()
                 edit($pyroApplied) { setPyroMode(ch, in: &$0, UInt8(newValue)) }
-                fill(.pyro)   // reformat for the new unit (s vs m, 0.1 vs 0.01 s)
+                fill(.pyro)   // reformat for the new unit (s vs m, 1.0 vs 1.00 s)
             })
     }
 
@@ -2348,13 +2361,12 @@ private struct SettingsContent: View {
         }
     }
 
-    /// Time-after-apogee shows one decimal (seconds); an ascent delay two, as
-    /// the rocket reads it back (a staging delay of 0.75 s is not 0.8);
-    /// altitude is stored in metres but shown in the display unit, whole
-    /// numbers (#160).
+    /// Time after apogee is `PyroTriggerRule.delayText` (seconds); an ascent
+    /// delay shows two decimals, as the rocket reads it back; altitude is stored
+    /// in metres but shown in the display unit, whole numbers (#160).
     private func formatPyro(_ v: Float, mode: UInt8) -> String {
         if PyroTriggerRule.isAscent(mode) { return String(format: "%.2f", v) }
-        if !PyroTriggerRule.isAltitude(mode) { return String(format: "%.1f", v) }
+        if !PyroTriggerRule.isAltitude(mode) { return PyroTriggerRule.delayText(v) }
         return String(format: "%.0f", UnitFormatter.metersToDisplay(Double(v), system: unitSystem))
     }
 

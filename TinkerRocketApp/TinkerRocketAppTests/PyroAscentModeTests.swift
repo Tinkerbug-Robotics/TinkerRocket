@@ -277,6 +277,8 @@ final class PyroAscentModeTests: XCTestCase {
                        "0.75s after launch")
         XCTAssertEqual(PyroTriggerRule.triggerDescription(mode: 0, value: 1, unitSystem: .metric),
                        "1.0s after apogee")
+        XCTAssertEqual(PyroTriggerRule.triggerDescription(mode: 0, value: 0.25, unitSystem: .metric),
+                       "0.25s after apogee")
         XCTAssertEqual(PyroTriggerRule.triggerDescription(mode: 1, value: 152.4, unitSystem: .imperial),
                        "500ft on descent")
     }

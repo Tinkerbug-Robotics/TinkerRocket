@@ -619,6 +619,38 @@ final class RocketProfileStoreTests: XCTestCase {
         XCTAssertEqual(store.rocketOfBoard("X"), a, "no such rocket")
     }
 
+    /// What a board was sent and its firmware does not have: kept with the
+    /// board until it is sent again, or is in another rocket.
+    func testWhatABoardsFirmwareIsTooOldForIsKeptWithIt() {
+        let store = makeStore()
+        let a = store.addRocket(name: "A").id, b = store.addRocket(name: "B").id
+        store.edit(a) { $0.pidKp = 0.5; $0.cameraType = 0; $0.gnssLogSetting = 1 }
+        store.moveBoard("X", to: a)
+        func sent() {
+            store.owe([.pid, .gnssLog], to: "X")
+            store.delivered([.pid, .gnssLog], to: "X", tooOldFor: [.gnssLog])
+        }
+        sent()
+        for s in [store, makeStore()] {
+            XCTAssertEqual(s.tooOldFor("X"), [.gnssLog])
+            XCTAssertEqual(s.owed(to: "X"), [.camera])
+        }
+        store.owe([.gnssLog], to: "X")
+        XCTAssertEqual(store.tooOldFor("X"), [.gnssLog], "until it is sent again")
+        store.delivered([.camera], to: "X")
+        XCTAssertEqual(store.tooOldFor("X"), [.gnssLog], "another group says nothing of it")
+        store.delivered([.gnssLog], to: "X")
+        XCTAssertEqual(store.tooOldFor("X"), [])
+
+        sent()
+        store.moveBoard("X", to: b)
+        XCTAssertEqual(store.tooOldFor("X"), [], "they were the other rocket's")
+        store.moveBoard("X", to: a)
+        sent()
+        store.unassignBoard("X")
+        for s in [store, makeStore()] { XCTAssertEqual(s.tooOldFor("X"), []) }
+    }
+
     func testAnUnassignedBoardStaysSoAcrossAReload() {
         let store = makeStore()
         let a = store.addRocket(name: "A").id
@@ -972,6 +1004,9 @@ final class RocketProfileStoreTests: XCTestCase {
                                     calibratedAt: Date(timeIntervalSince1970: 1_700_000_500))
         XCTAssertEqual(try JSONDecoder().decode(BoardRecord.self, from: JSONEncoder().encode(r)), r)
         XCTAssertEqual(try JSONDecoder().decode(BoardRecord.self, from: Data("{}".utf8)), BoardRecord())
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(r), as: UTF8.self).contains("tooOldFor"))
+        r.tooOldFor = [.gnssLog]
+        XCTAssertEqual(try JSONDecoder().decode(BoardRecord.self, from: JSONEncoder().encode(r)), r)
 
         // The rocket the magnetometer was calibrated in: a record from before
         // it was kept has none, and one that is no ID costs only itself.

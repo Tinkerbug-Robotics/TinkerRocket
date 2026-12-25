@@ -23,6 +23,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
 import com.tinkerbug.tinkerrocket.protocol.AppEdition
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
 import com.tinkerbug.tinkerrocket.session.RocketProfile
@@ -229,14 +230,17 @@ class RocketScreensTest : BoardTestBench() {
         val atlas = rocket("Atlas", board = "BOARD1")
         val board = connect("BOARD1")
         val inNone = Board("BOARD2").also { it.reports() }
+        val station = Board("STATION", BleDeviceType.BASE_STATION).also { it.saysItIsABaseStation() }
         val screens = listOf(
             listOf("← Back", "Atlas", "Rename") to { showPage(atlas, board) },
             listOf("Rocket Settings") to { showSettingsOf(atlas, board) },
             listOf("Rocket Settings") to { showSettings(board) },
             listOf("Settings") to { showSettings(inNone) },
+            // The active rocket's recovery numbers and notes are changed there.
+            listOf("Settings") to { showSettings(station) },
         )
         fun timesSaid() = screens.map { (_, showIt) -> showIt(); count(UNSAVED) }
-        assertEquals(listOf(0, 0, 0, 0), timesSaid())
+        assertEquals(listOf(0, 0, 0, 0, 0), timesSaid())
         fillThePhone(atlas)
         store.edit(atlas) { it.copy(imuOrientSetting = 0) }
         for ((over, showIt) in screens) {
@@ -250,7 +254,7 @@ class RocketScreensTest : BoardTestBench() {
 
         fillThePhone(atlas, full = false)
         store.saveAgain()
-        assertEquals(listOf(0, 0, 0, 0), timesSaid())
+        assertEquals(listOf(0, 0, 0, 0, 0), timesSaid())
     }
 
     /** The numbers a landing is predicted with, while another rocket's board is connected. */
@@ -317,6 +321,20 @@ class RocketScreensTest : BoardTestBench() {
         assertEquals(1, count("Board ARD1 is connected but can't take changes yet. They are sent as soon as it can."))
         tap("Manual")
         assertEquals(1, count("Board ARD1: waiting to send IMU mounting."))
+    }
+
+    @Test
+    fun aRocketsSettings_nameItsBoards() {
+        knows("BOARD1", "Bench 2", fcBoard = "M2")
+        val atlas = rocket("Atlas")
+        showSettingsOf(atlas)
+        fun one() = count("Board: ", substring = true)
+        fun several() = count("Boards: ", substring = true)
+        assertEquals(listOf(0, 0), listOf(one(), several()))
+        store.moveBoard("BOARD1", atlas)
+        assertEquals(listOf(1, 1, 0), listOf(count("Board: Bench 2"), one(), several()))
+        store.moveBoard("BOARD2", atlas)
+        assertEquals(listOf(1, 0, 1), listOf(count("Boards: Bench 2, Board ARD2"), one(), several()))
     }
 
     /** One board is synced at a time: a change goes to the other one after a tap on it. */
@@ -562,6 +580,15 @@ class RocketScreensTest : BoardTestBench() {
 
         store.edit(atlas) { it.copy(pyro1TriggerValue = 4f) }
         assertEquals("not typed in, it shows what is saved", "4.0", field("Delay"))
+    }
+
+    /** It is sent as it was typed. */
+    @Test
+    fun aDelayInHundredths_isNotShownRounded() {
+        val atlas = pyroRocket("Atlas")
+        showSettingsOf(atlas)
+        type("Delay", "0.25")
+        assertEquals(listOf(0.25f, "0.25"), listOf(store.settingsOf(atlas)?.pyro1TriggerValue, field("Delay")))
     }
 
     /** As in a connected board's settings, when the board is put in another rocket meanwhile. */

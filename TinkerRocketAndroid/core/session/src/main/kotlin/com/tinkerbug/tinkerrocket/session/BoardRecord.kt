@@ -23,6 +23,12 @@ public data class BoardRecord(
     val lastRocketId: UUID? = null,
     /** The groups its rocket owns that the board has not confirmed yet. */
     val owed: Set<ConfigGroup> = emptySet(),
+    /**
+     * The groups it was sent and its firmware does not have all of
+     * ([hasAllOf]).  Once it reports them its firmware is newer: what it
+     * reports then is a default, and they are sent again.
+     */
+    val tooOldFor: Set<ConfigGroup> = emptySet(),
     /** The board's saved calibrations, tagged with its hardware ID. */
     val magCal: MagCalData? = null,
     val sensorCal: SensorCalData? = null,
@@ -109,6 +115,7 @@ public object BoardRecordCodec {
         b.rocketId?.let { put("rocketId", jsonOf(it)) }
         b.lastRocketId?.let { put("lastRocketId", jsonOf(it)) }
         put("owed", ConfigGroups.toJson(b.owed))
+        if (b.tooOldFor.isNotEmpty()) put("tooOldFor", ConfigGroups.toJson(b.tooOldFor))
         b.magCal?.let { cal ->
             put(
                 "magCal",
@@ -145,6 +152,7 @@ public object BoardRecordCodec {
         rocketId = o.uuid("rocketId"),
         lastRocketId = o.uuid("lastRocketId"),
         owed = ConfigGroups.fromJson(o["owed"]),
+        tooOldFor = ConfigGroups.fromJson(o["tooOldFor"]),
         magCal = magCal(o, nowMs),
         sensorCal = sensorCal(o, nowMs),
     )

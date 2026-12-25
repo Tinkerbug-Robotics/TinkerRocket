@@ -80,6 +80,25 @@ class StatusIconLabelTest {
     // ---- labelled: the glyph is the only signal ----
 
     @Test
+    fun scanner_row_says_how_strong_the_signal_is() {
+        // No words on the row say it. A connected board has the tick there.
+        var device by mutableStateOf(bench)
+        var connected by mutableStateOf(false)
+        compose.setContent { DeviceRow(device, ScanRow(BleDeviceType.ROCKET, "Beetle"), connected) {} }
+
+        for ((rssi, bars) in listOf(-40 to 4, -55 to 3, -70 to 2, -90 to 1)) {
+            device = bench.copy(rssi = rssi)
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Signal $bars of 4").assertIsDisplayed()
+        }
+
+        connected = true
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Connected").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Signal", substring = true).assertCountEquals(0)
+    }
+
+    @Test
     fun manual_checklist_tick_says_whether_the_step_is_done() {
         // The only visual cue for a done step is a strikethrough on the title,
         // and strikethrough carries no semantics at all. Without this label a

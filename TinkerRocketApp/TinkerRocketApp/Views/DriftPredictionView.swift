@@ -195,7 +195,11 @@ struct DriftPredictionView: View {
         } header: {
             Text("Rocket")
         } footer: {
-            Text(rocketId == nil ? "Add a rocket to save these." : "Saved to this rocket.")
+            if rocketId == nil {
+                Text("Add a rocket to save these.")
+            } else if !store.changesUnsaved {
+                Text("Saved to this rocket.")
+            }
         }
     }
 

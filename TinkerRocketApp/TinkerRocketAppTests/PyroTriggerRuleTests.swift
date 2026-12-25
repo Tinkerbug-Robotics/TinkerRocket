@@ -78,6 +78,14 @@ final class PyroTriggerRuleTests: XCTestCase {
         XCTAssertEqual(PyroTriggerRule.rangeText(mode: 4, unitSystem: .metric), "Choose a trigger.")
     }
 
+    /// A second decimal only where the delay has one.
+    func testDelayText() {
+        for (value, text) in [(0, "0.0"), (0.1, "0.1"), (0.25, "0.25"), (0.5, "0.5"), (1, "1.0"), (1.75, "1.75"),
+                              (10, "10.0"), (12.05, "12.05"), (120, "120.0")] as [(Float, String)] {
+            XCTAssertEqual(PyroTriggerRule.delayText(value), text)
+        }
+    }
+
     // MARK: - The editors' parse
 
     private func send(_ text: String, mode: UInt8 = 1, unit: UnitSystem = .metric,

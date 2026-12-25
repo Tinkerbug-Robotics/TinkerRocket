@@ -68,12 +68,14 @@ import com.tinkerbug.tinkerrocket.protocol.TrimAdvisory
 import com.tinkerbug.tinkerrocket.protocol.showRocketBatteryRow
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.ReadinessHold
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.Rocket
+import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import java.util.Locale
@@ -796,10 +798,11 @@ private fun DeviceDashboardContent(
             // the active rocket's: that is the one last on Bluetooth, with
             // three rockets on one base station usually another one. Where the
             // board is not known to have them (never on a direct link, or
-            // still owed them) the tiles say so. They are what the board last
-            // confirmed over Bluetooth, not what the rocket echoes, which is
-            // why the card is labelled "(via LoRa)".
-            val profile = if (relay && profileStore != null && knownDevices != null) {
+            // still owed them) the tiles say so, and the line under them what
+            // to do: change them, where the rocket would refuse them. They are
+            // what the board last confirmed over Bluetooth, not what the rocket
+            // echoes, which is why the card is labelled "(via LoRa)".
+            val (profile, notSent) = if (relay && profileStore != null && knownDevices != null) {
                 // Collected so the tiles follow a focus switch, a My Devices
                 // change and a settings edit.
                 val remotes by session.remoteRockets.collectAsState()
@@ -807,18 +810,20 @@ private fun DeviceDashboardContent(
                 val sets by profileStore.profiles.collectAsState()
                 val boards by profileStore.boards.collectAsState()
                 remember(focusRocketId, identity.networkId, remotes, registry, sets, boards) {
-                    focusRocketId?.let { rid ->
+                    fun settings(group: ConfigGroup? = null) = focusRocketId?.let { rid ->
                         profileStore.profileFor(
                             networkId = identity.networkId ?: 0,
                             rocketId = rid,
                             name = remotes.firstOrNull { it.rocketId == rid }?.unitName,
                             knownDevices = knownDevices,
-                            group = com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup.PYRO,
+                            group = group,
                         )
                     }
+                    settings(ConfigGroup.PYRO) to settings()?.takeIf { ConfigGroup.PYRO in it.ownedGroups }
+                        ?.let { SettingsLimits.notSentText(ConfigGroup.PYRO, it) }
                 }
             } else {
-                null
+                null to null
             }
             val settingsKnown = !relay || profile != null
             fun channelConfig(ch: Int): Triple<Boolean, Int, Float> {
@@ -916,7 +921,7 @@ private fun DeviceDashboardContent(
                     // showing what the flight computer will fire on — or it
                     // holds nothing at all.  iOS PyroChannelsView twin.
                     (PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn, inRocket = rocket != null)
-                        ?: PyroCardPolicy.unboundNote(relay, settingsKnown))?.let { note ->
+                        ?: PyroCardPolicy.unboundNote(relay, settingsKnown, notSent))?.let { note ->
                         Text(
                             note,
                             style = MaterialTheme.typography.labelSmall,

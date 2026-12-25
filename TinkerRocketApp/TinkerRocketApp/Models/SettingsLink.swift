@@ -265,11 +265,13 @@ struct SettingsLink {
         sent[.pyro]?.confirmed = true
     }
 
-    /// The flight computer reports another pyro config than the one it was
-    /// sent: that one is to be written again.
-    mutating func notePyroLost() {
-        sent[.pyro]?.write = nil
-        sent[.pyro]?.confirmed = false
+    /// The board does not hold what it was sent of `groups` after all: that is
+    /// to be written again.
+    mutating func noteLost(_ groups: Set<ConfigGroup>) {
+        for g in groups {
+            sent[g]?.write = nil
+            sent[g]?.confirmed = false
+        }
     }
 
     /// The board has acknowledged the last write of `group`.

@@ -467,6 +467,24 @@ final class RocketPagesTests: XCTestCase {
         XCTAssertEqual(root.buttons, ["Done"])
     }
 
+    /// Opened again, a delay after apogee shows as it was typed.
+    func testADelayWithTwoDecimalsShowsBoth() async throws {
+        var root = await host(RocketSettingsHost(rocketId: borealis))
+        try await root.openTab("Pyro")
+        try await root.turn("Enabled", on: true)
+        XCTAssertEqual(rockets.settings(of: borealis)?.pyro1TriggerValue, 1)
+        try await root.type("0.25", over: "1.0")
+        XCTAssertEqual(rockets.settings(of: borealis)?.pyro1TriggerValue, 0.25)
+        root = await host(RocketSettingsHost(rocketId: borealis))
+        try await root.openTab("Pyro")
+        XCTAssertTrue(root.fields.contains("0.25"), "\(root.fields)")
+
+        let connected = connect(backup, "Backup", "V10")
+        await settle()
+        let sheet = await host(PyroConfigSheet(device: connected, channel: 1))
+        XCTAssertTrue(sheet.fields.contains("0.25"), "\(sheet.fields)")
+    }
+
     // MARK: - What can't be saved
 
     /// Said in red at the top of the rocket's page and of its settings, until it
@@ -515,6 +533,40 @@ final class RocketPagesTests: XCTestCase {
             } else {
                 XCTAssertFalse(root.labels.contains(unsaved), "\(root.labels)")
             }
+        }
+    }
+
+    /// A connected board is sent nothing while what is kept about the boards
+    /// can't be saved. No screen says that it is, or that the change is saved.
+    func testNothingIsSaidToBeSentOrSavedOnAFullPhone() async throws {
+        board("77aa10fe", "Twin", "V10", in: borealis)
+        let connected = connect(backup, "Backup", "V10")
+        var written: [UInt8] = []
+        connected.commandTap = { command, _ in written.append(command) }
+        await settle()
+        func phoneIsFull(_ full: Bool) {
+            try? FileManager.default.setAttributes([.posixPermissions: full ? 0o500 : 0o700],
+                                                   ofItemAtPath: directory.appendingPathComponent("rockets").path)
+        }
+        defer { phoneIsFull(false) }
+        for (full, from, to) in [(true, "333", "100"), (false, "100", "120")] {
+            phoneIsFull(full)
+            let root = await host(SettingsView(device: connected))
+            try await root.openTab("Control")
+            try await root.type(to, over: from)
+            let labels = root.labels
+            XCTAssertEqual(rockets.boardsUnsaved, full)
+            XCTAssertEqual(written.contains(12), !full, "\(written)")
+            XCTAssertEqual(labels.contains("Sent"), !full, "\(labels)")
+            XCTAssertEqual(labels.contains("Saved to Borealis. Also sent to Twin when it next connects."), !full,
+                           "\(labels)")
+            XCTAssertEqual(labels.contains("Saved to this rocket and kept across reboots."), !full, "\(labels)")
+            let settings = await host(RocketSettingsHost(rocketId: borealis))
+            XCTAssertTrue(settings.labels.contains(
+                full ? "Backup is connected but can't take changes yet. They are sent as soon as it can."
+                    : "Backup is connected: changes are sent to it now."), "\(settings.labels)")
+            let drift = await host(DriftPredictionView())
+            XCTAssertEqual(drift.labels.contains("Saved to this rocket."), !full, "\(drift.labels)")
         }
     }
 

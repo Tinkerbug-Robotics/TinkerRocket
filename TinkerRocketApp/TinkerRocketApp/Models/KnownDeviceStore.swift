@@ -84,6 +84,12 @@ struct KnownDevice: Identifiable, Codable, Equatable {
     var effectiveNetworkID: UInt8 { pendingNetworkID ?? networkID }
     var effectiveRocketID: UInt8 { pendingRocketID ?? rocketID }
 
+    /// Whether it is on another network than `id`. A record that was never read
+    /// (`KnownDeviceStore.keep`) does not say on which one the device is.
+    func isOffNetwork(_ id: UInt8) -> Bool {
+        effectiveNetworkID != id && (effectiveNetworkID > 0 || lastSeen != nil)
+    }
+
     /// The flight computer's family, from what it last reported. nil when it
     /// has not been read since those fields existed, and for a base station:
     /// its firmware carries a board suffix too, which names no rocket's board.
@@ -132,6 +138,9 @@ final class KnownDeviceStore: ObservableObject {
     @Published private(set) var devices: [KnownDevice] = []
 
     private let defaults: UserDefaults
+    /// Whether the registry as stored could be read, or `keep` has made up for
+    /// one that could not.
+    private var wasRead = false
 
     private static let storeKey = "knownDevices.v1"
     private static let legacyKnownIDsKey = "knownDeviceIDs"
@@ -346,6 +355,22 @@ final class KnownDeviceStore: ObservableObject {
         withRecord(unitID) { $0.provisioned = true }
     }
 
+    /// A record for each of these flight computers, which are in rockets, when
+    /// no registry could be read. The one that is written next would otherwise
+    /// say of all but the first that connects that they were forgotten
+    /// (`storedUnitIDs`). Only once: a board that has connected since, and is
+    /// not set up, is still asked about.
+    func keep(_ unitIDs: [String]) {
+        guard !wasRead else { return }
+        wasRead = true
+        for unitID in unitIDs {
+            withRecord(unitID) { rec in
+                rec.deviceType = .rocket
+                rec.provisioned = true
+            }
+        }
+    }
+
     // MARK: - Edits (push now when connected, queue when offline)
 
     /// Rename.  With a live pusher the new name is sent immediately and the
@@ -449,7 +474,9 @@ final class KnownDeviceStore: ObservableObject {
     }
 
     private func load() {
-        devices = Self.stored(in: defaults) ?? []
+        let stored = Self.stored(in: defaults)
+        wasRead = stored != nil
+        devices = stored ?? []
         sortDevices()
     }
 

@@ -164,14 +164,17 @@ public object ConfigGroups {
      * An ascent channel with its limits as a rocket reports them.  A 0 in one
      * is "not given" to it, and it reports what it goes by instead
      * (PyroConfigGate.h); a predicted tilt of 0 is delay until switched off.
+     * A height or climb rate below 0.05 is reported as 0, so it counts as one.
      * Only a channel that is off is sent a 0: with it on, the app refuses the
      * channel ([PyroTriggerRule]), and no report is the same.
      */
     private fun asReported(ch: PyroChannelConfig): PyroChannelConfig =
         if (ch.enabled) ch else ch.copy(
             maxTiltEverDeg = if (ch.maxTiltEverDeg != 0) ch.maxTiltEverDeg else ch.maxTiltDeg,
-            minHeightM = if (ch.minHeightM != 0f) ch.minHeightM else PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M,
-            minClimbMps = if (ch.minClimbMps != 0f) ch.minClimbMps else PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS,
+            minHeightM =
+                if (sameOnWire(ch.minHeightM, 0f, 1)) PyroTriggerRule.DEFAULT_ASCENT_MIN_HEIGHT_M else ch.minHeightM,
+            minClimbMps =
+                if (sameOnWire(ch.minClimbMps, 0f, 1)) PyroTriggerRule.DEFAULT_ASCENT_MIN_CLIMB_MPS else ch.minClimbMps,
             untilTiltOn = ch.untilTiltOn && ch.untilTiltDeg != 0,
         )
 

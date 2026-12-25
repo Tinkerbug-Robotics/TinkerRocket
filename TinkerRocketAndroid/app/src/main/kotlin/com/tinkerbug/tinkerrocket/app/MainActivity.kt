@@ -99,7 +99,10 @@ class MainActivity : ComponentActivity() {
 
     private fun saveRocketsAgain() {
         val container = (application as TinkerRocketApp).container
-        container.fleetScope.launch { container.profileStore.saveAgain() }
+        container.fleetScope.launch {
+            container.knownDevices.saveAgain()
+            container.profileStore.saveAgain()
+        }
     }
 
     // A .trfw handed to the instance already on top (a sender's

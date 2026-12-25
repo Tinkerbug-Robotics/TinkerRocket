@@ -646,6 +646,27 @@ final class SettingsSyncTests: XCTestCase {
         rig.phoneIsFull(false, folder: "RocketSettings")
     }
 
+    /// Nothing is sent, so no screen may say that it is sent now. What was sent
+    /// before is still confirmed.
+    func testABoardTakesNoSettingsWhileTheyAreNotSent() {
+        rig.rocket(delivered: true)
+        rig.connectAndReport()
+        rig.edit { $0.pidKp = 0.3 }
+        XCTAssertTrue(rig.syncer.canTakeSettings(rig.device))
+        rig.phoneIsFull(true)
+        rig.edit { $0.imuRateHz = 960 }
+        XCTAssertTrue(rig.store.boardsUnsaved)
+        XCTAssertFalse(rig.syncer.canTakeSettings(rig.device))
+        rig.takeWrites()
+        XCTAssertEqual(rig.owed, [.imuRate])
+        XCTAssertEqual(rig.sent, [.pid])
+        rig.phoneIsFull(false)
+        rig.store.saveAgain()
+        settleMainQueue()
+        XCTAssertTrue(rig.syncer.canTakeSettings(rig.device))
+        XCTAssertEqual(rig.sent, [.pid, .imuRate])
+    }
+
     /// The board has what its rocket says, but the move is gone once the app is
     /// closed.
     func testAChangeThatIsNotSavedIsSaidWithNothingToSend() {
@@ -1553,6 +1574,28 @@ final class SettingsSyncTests: XCTestCase {
         XCTAssertEqual(rig.syncer.readGroups, [], "nothing new in it")
         XCTAssertFalse(rig.syncer.isFirstRead)
         XCTAssertEqual(rig.syncer.sentGroups, [])
+    }
+
+    /// Of a value the rocket would refuse the state says that it is not sent. The
+    /// one before it is not said to be sent beside that, until it is put right.
+    func testWhatTheRocketWouldRefuseIsNotSaidToBeSent() {
+        rig.rocket {
+            $0.imuRateHz = 960
+            $0.pyro1Enabled = true
+            $0.pyro1TriggerMode = PyroTriggerRule.modeAltitudeOnDescent
+            $0.pyro1TriggerValue = 150
+        }
+        rig.connectAndReport()
+        rig.takeWrites()
+        rig.report("config_pyro", ["p1e": true, "p1m": 1, "p1v": 150.0])
+        XCTAssertEqual(state, .synced)
+        XCTAssertEqual(rig.syncer.sentGroups, [.imuRate, .pyro])
+        rig.edit { $0.pyro1TriggerValue = 0 }
+        XCTAssertEqual(state, .failed(PyroTriggerRule.notSentText(channel: 1)))
+        XCTAssertEqual(rig.syncer.sentGroups, [.imuRate])
+        rig.edit { $0.pyro1TriggerValue = 200 }
+        XCTAssertEqual(state, .confirmingPyro)
+        XCTAssertEqual(rig.syncer.sentGroups, [.imuRate, .pyro])
     }
 
     /// A rocket that owns only what a Beetle does not have is read for all the

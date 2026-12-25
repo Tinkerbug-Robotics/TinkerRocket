@@ -16,7 +16,8 @@ import SwiftUI
 /// it to its focused rocket, so the limits are THAT rocket's — never the active
 /// one's, which belongs to the last direct link — and only when its board is
 /// known to hold them. On a direct link they are the board's rocket's, once the
-/// board is matched. No known limits, no test.
+/// board is matched. No known limits, no test, and what to do about it:
+/// connecting to the board does not help while the rocket would refuse them.
 struct ServoTestSheet: View {
     @ObservedObject var device: BLEDevice
     @EnvironmentObject private var profileStore: RocketProfileStore
@@ -24,20 +25,28 @@ struct ServoTestSheet: View {
     @EnvironmentObject private var fleet: BLEFleet
 
     var body: some View {
-        let settings = device.isBaseStation
-            ? device.focusRocketID.flatMap { rid in
-                profileStore.profile(
-                    networkID: device.networkID, rocketID: rid,
-                    name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
-                    knownDevices: fleet.knownDevices, holding: .servo)
-            }
+        let settings = device.isBaseStation ? focusedSettings(holding: .servo)
             : syncer.isMatched(device) ? profileStore.profile(boundToUnitID: device.unitID) : nil
+        let notSent = focusedSettings().flatMap {
+            $0.owned.contains(.servo) ? SettingsLimits.notSentText(.servo, $0) : nil
+        }
         ServoTestView(device: device,
                       finMinDeg: Double(settings?.finMinDeg ?? -20),
                       finMaxDeg: Double(settings?.finMaxDeg ?? 20),
                       unavailableReason: settings != nil ? nil
-                          : device.isBaseStation ? ServoTestView.unboundRelayReason
+                          : device.isBaseStation ? notSent ?? ServoTestView.unboundRelayReason
                           : syncer.waitingText(for: device))
+    }
+
+    /// Those of a base station's focused rocket. `holding`: only when its board
+    /// is known to hold that group.
+    private func focusedSettings(holding group: ConfigGroup? = nil) -> RocketProfile? {
+        device.focusRocketID.flatMap { rid in
+            profileStore.profile(
+                networkID: device.networkID, rocketID: rid,
+                name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
+                knownDevices: fleet.knownDevices, holding: group)
+        }
     }
 }
 

@@ -380,14 +380,21 @@ public object PyroTriggerRule {
         "Fires only before apogee, and only if the rocket stays within every limit above."
 
     /**
+     * Seconds after apogee (iOS `delayText`): one decimal, and a second when
+     * the value has one ("1.0", "0.25"). Rounded to one, the question before a
+     * move would name another delay than the one that is sent.
+     */
+    public fun delayText(value: Float): String = formatFixed(value.toDouble(), 2).removeSuffix("0")
+
+    /**
      * The dashboard tile's trigger line (iOS `triggerDescription`). Time
-     * after apogee keeps its one decimal; an ascent delay has two, as the
+     * after apogee is [delayText]; an ascent delay has two decimals, as the
      * rocket reads it back. [altitude] formats a mode-1 height in the display
      * unit, with no space before the unit ("150m"). A mode the rocket does
      * not define reads as altitude, as it always has.
      */
     public fun triggerText(mode: Int, value: Float, altitude: (Float) -> String): String = when (mode) {
-        MODE_TIME_AFTER_APOGEE -> String.format(Locale.ROOT, "%.1fs after apogee", value)
+        MODE_TIME_AFTER_APOGEE -> "${delayText(value)}s after apogee"
         MODE_TIME_AFTER_LAUNCH -> String.format(Locale.ROOT, "%.2fs after launch", value)
         MODE_TIME_AFTER_BURNOUT -> String.format(Locale.ROOT, "%.2fs after burnout", value)
         else -> "${altitude(value)} on descent"

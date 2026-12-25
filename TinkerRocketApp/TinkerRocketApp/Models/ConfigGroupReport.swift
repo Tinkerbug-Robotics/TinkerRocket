@@ -84,14 +84,20 @@ extension ConfigGroup {
     /// An ascent channel with its limits as a rocket reports them. A 0 in one
     /// is "not given" to it, and it reports what it goes by instead
     /// (PyroConfigGate.h); a predicted tilt of 0 is delay until switched off.
+    /// A height or climb rate below 0.05 is reported as 0, so it counts as one.
+    /// So does one just below 0, reported as -0.0.
     /// Only a channel that is off is sent a 0: with it on, the app refuses the
     /// channel (PyroTriggerRule), and no report is the same.
     private static func asReported(_ ch: PyroChannelConfig) -> PyroChannelConfig {
         guard !ch.enabled else { return ch }
         var reported = ch
         if ch.maxTiltEverDeg == 0 { reported.maxTiltEverDeg = ch.maxTiltDeg }
-        if ch.minHeightM == 0 { reported.minHeightM = PyroTriggerRule.defaultAscentMinHeightM }
-        if ch.minClimbMps == 0 { reported.minClimbMps = PyroTriggerRule.defaultAscentMinClimbMps }
+        if ActiveRocketSyncer.same(abs(ch.minHeightM), 0, decimals: 1) {
+            reported.minHeightM = PyroTriggerRule.defaultAscentMinHeightM
+        }
+        if ActiveRocketSyncer.same(abs(ch.minClimbMps), 0, decimals: 1) {
+            reported.minClimbMps = PyroTriggerRule.defaultAscentMinClimbMps
+        }
         if ch.untilTiltDeg == 0 { reported.untilOn = false }
         return reported
     }
@@ -152,7 +158,7 @@ extension RocketConfig {
             guard link.mainReported else { return nil }
             p.useAngleControl = useAngleControl
             p.rollDelayMs = rollDelayMs
-            p.rollMinSpeedMps = rollMinSpeedMps
+            if let rollMinSpeedMps { p.rollMinSpeedMps = rollMinSpeedMps }
             // #253: "firmware default" comes back as sentinels, and this
             // readback then holds the app's defaults, not the board's values.
             if rollGainsReported {
@@ -235,6 +241,24 @@ extension RocketConfig {
             p.setPyroChannels(channels)
         }
         return p
+    }
+
+    /// Whether the board's firmware has all of `group` of `settings`, going by
+    /// this readback. One from before a setting came acknowledges it like any
+    /// other, and does nothing with it. Every setting that comes later belongs
+    /// here (docs/protocol-change-checklist.md).
+    func hasAll(of group: ConfigGroup, in settings: RocketProfile) -> Bool {
+        switch group {
+        case .rollControl: return rollMinSpeedMps != nil
+        case .flightStabilization: return flightStabilizationTilt != nil
+        case .gnssLog: return gnssLogSetting != nil
+        case .antennaOffset: return antennaOffset != nil
+        case .pyro:
+            return pyroLimitsSource == .flightComputer
+                || !ActiveRocketSyncer.pyroChannels(settings).contains { PyroTriggerRule.isAscent($0.mode) }
+        case .servo, .pid, .servoEnable, .gainSchedule, .rollProfile, .finLayout, .camera, .imuOrient, .imuRate:
+            return true
+        }
     }
 
     /// Whether the board vouches for what it reports of `group`: only then does

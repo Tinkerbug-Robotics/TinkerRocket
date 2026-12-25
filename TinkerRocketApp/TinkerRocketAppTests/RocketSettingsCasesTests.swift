@@ -24,7 +24,7 @@ final class RocketSettingsCasesTests: XCTestCase {
 
     func testTheSharedCases() throws {
         let played = try play(Self.sharedCases)
-        XCTAssertGreaterThanOrEqual(played, 86, "the fixture lost its cases")
+        XCTAssertGreaterThanOrEqual(played, 88, "the fixture lost its cases")
     }
 
     /// Any other file in the format, such as a long random run of the

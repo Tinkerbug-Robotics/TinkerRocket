@@ -48,7 +48,7 @@ class RocketSettingsCasesTest {
             ?: File(System.getProperty("tr.appBehaviorFixtures") ?: "").resolve("rocket_settings_sync.json")
         if (!file.isFile) fail("missing cases at ${file.absolutePath}")
         val cases = RocketSettingsCases(Json.parseToJsonElement(file.readText()).jsonObject)
-        if (cases.all.size < if (other == null) 86 else 1) fail("the file lost its cases")
+        if (cases.all.size < if (other == null) 88 else 1) fail("the file lost its cases")
         val failures = mutableListOf<String>()
         for ((name, steps) in cases.all) {
             try {
@@ -427,11 +427,11 @@ private class RocketSettingsReplay(
         val refused = rocket?.settings?.let { settings ->
             ConfigGroup.entries.firstOrNull { SettingsLimits.notSentText(it, settings) == message }
         }
-        if (refused != null) return "failed:refused:${refused.name}"
+        if (refused != null) return "failed:refused:${refused.storedName}"
         val named = message.substringAfter(": ").substringBefore(". ").split(", ")
         val notTaken = ConfigGroup.entries.filter { ConfigGroups.label(it) in named }
         if (ActiveRocketSyncer.writeFailedText(notTaken) != message) return "failed: $message"
-        return "failed:notTaken:" + notTaken.joinToString(",") { it.name }
+        return "failed:notTaken:" + notTaken.joinToString(",") { it.storedName }
     }
 
     private companion object {

@@ -292,6 +292,9 @@ public class RocketProfileStore(
     /** What the board has not confirmed yet of what its rocket owns. */
     public fun owedTo(unitId: String): Set<ConfigGroup> = _boards.value[unitId]?.owed.orEmpty()
 
+    /** The groups it was sent and its firmware does not have all of ([BoardRecord.tooOldFor]). */
+    public fun tooOldFor(unitId: String): Set<ConfigGroup> = _boards.value[unitId]?.tooOldFor.orEmpty()
+
     /** Why the app itself took the board out of its rocket, when it did since the app started. */
     public fun unassignReason(unitId: String): UnassignReason? = reasons[unitId]
 
@@ -305,7 +308,12 @@ public class RocketProfileStore(
         val board = _boards.value[unitId] ?: BoardRecord()
         if (unitId.isEmpty() || board.rocketId == rocketId) return
         reasons -= unitId
-        saveBoard(unitId, board.copy(rocketId = rocketId, lastRocketId = null, owed = settings.ownedGroups))
+        saveBoard(
+            unitId,
+            board.copy(
+                rocketId = rocketId, lastRocketId = null, owed = settings.ownedGroups, tooOldFor = emptySet(),
+            ),
+        )
     }
 
     /** Take the board out of its rocket: nothing is read from it or sent to it until it is in one again. */
@@ -316,16 +324,20 @@ public class RocketProfileStore(
         saveBoard(unitId, board.unassigned(last = left))
     }
 
-    private fun BoardRecord.unassigned(last: UUID?) = copy(rocketId = null, lastRocketId = last, owed = emptySet())
+    private fun BoardRecord.unassigned(last: UUID?) =
+        copy(rocketId = null, lastRocketId = last, owed = emptySet(), tooOldFor = emptySet())
 
     private fun saveBoard(unitId: String, board: BoardRecord) {
         if (keep(_boards.value + (unitId to board))) save()
     }
 
-    /** The board has confirmed [groups]. */
-    public fun delivered(unitId: String, groups: Set<ConfigGroup>) {
+    /** The board has confirmed [groups], and its firmware does not have all of [tooOldFor], some of them. */
+    public fun delivered(unitId: String, groups: Set<ConfigGroup>, tooOldFor: Set<ConfigGroup> = emptySet()) {
         val board = _boards.value[unitId] ?: return
-        saveBoard(unitId, board.copy(owed = board.owed - groups))
+        saveBoard(
+            unitId,
+            board.copy(owed = board.owed - groups, tooOldFor = board.tooOldFor - groups + tooOldFor),
+        )
     }
 
     public fun owe(unitId: String, groups: Set<ConfigGroup>) {
@@ -387,16 +399,18 @@ public class RocketProfileStore(
      * board has never been on a direct Bluetooth link (no record, so no unit
      * ID), is in no rocket, or is not known to hold them: never the
      * [activeProfile], which belongs to the board that is synced, or was last.
+     * Without a [group], its rocket's settings, whatever the board holds
+     * ([profileBoundTo]).
      */
     public fun profileFor(
         networkId: Int,
         rocketId: Int,
         name: String?,
         knownDevices: KnownDeviceStore,
-        group: ConfigGroup,
+        group: ConfigGroup? = null,
     ): RocketProfile? {
         val record = knownDevices.rocket(networkId, rocketId, name) ?: return null
-        return settingsHeldBy(record.unitID, group)
+        return if (group == null) profileBoundTo(record.unitID) else settingsHeldBy(record.unitID, group)
     }
 
     /** The rocket to name a flight downloaded from the board after: its current one, else its last. */

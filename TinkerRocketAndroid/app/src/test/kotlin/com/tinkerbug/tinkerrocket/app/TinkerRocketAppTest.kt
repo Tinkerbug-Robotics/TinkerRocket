@@ -331,6 +331,79 @@ class TinkerRocketAppTest {
         }
     }
 
+    /** My Devices, too: a board that is not on its list is in no rocket at the next start. */
+    @Test
+    fun aBoardThatThePhoneHadNoRoomFor_isSavedInMyDevicesThen() {
+        val folder = File(app.dataDir, "shared_prefs")
+        val aside = File(app.dataDir, "aside")
+        /** Android writes the list a moment later, or as an activity stops. */
+        fun saveNow() { Class.forName("android.app.QueuedWork").getMethod("waitToFinish").invoke(null) }
+        fun isSaved(board: String): Boolean {
+            saveNow()
+            return board in File(folder, "known_devices.xml").readText()
+        }
+        rocket("Atlas", "BOARD1")
+        check(isSaved("BOARD1"))
+        open { activity ->
+            for ((board, state) in listOf("BOARD2" to Lifecycle.State.CREATED, "BOARD3" to Lifecycle.State.RESUMED)) {
+                // There is no place for a file any more, and then there is again.
+                check(folder.renameTo(aside) && folder.createNewFile())
+                onFleet { container.knownDevices.markProvisioned(board) }
+                saveNow()
+                check(folder.delete() && aside.renameTo(folder))
+                check(!isSaved(board))
+                activity.moveToState(state)
+                onFleet()
+                assertTrue("$state", isSaved(board))
+            }
+        }
+    }
+
+    /**
+     * The first board that connects would be the only one on the next list, and
+     * every other one be taken for forgotten at the next start.  One that is
+     * forgotten then does leave its rocket.
+     */
+    @Test
+    fun whereMyDevicesCannotBeRead_everyBoardStaysInItsRocket() {
+        val atlas = rocket("Atlas", "BOARD1")
+        val borealis = rocket("Borealis", "BOARD2")
+        fun AppContainer.hears(board: String, boardId: Int) = knownDevices.deviceDidReportIdentity(
+            board, "", BleDeviceType.ROCKET, 5, rocketID = boardId, pusher = null,
+        )
+        /** The boards in the two rockets, and the flight computers that My Devices lists. */
+        fun AppContainer.boards(): List<List<String>> {
+            val listed = knownDevices.devices.value
+                .filter { it.deviceType == BleDeviceType.ROCKET && it.provisioned }.map { it.unitID }.sorted()
+            return listOf(profileStore.boardsIn(atlas), profileStore.boardsIn(borealis), listed)
+        }
+        onFleet {
+            container.hears("BOARD1", 1)
+            container.hears("BOARD2", 2)
+        }
+        val prefs = app.getSharedPreferences("known_devices", Context.MODE_PRIVATE)
+        val list = prefs.getString("devices_json", null)!!
+        for ((what, left) in listOf(
+            "no list" to null, "cut off" to list.dropLast(7),
+            "one bad record" to list.replaceFirst(""""networkID":5""", """"networkID":300"""),
+        )) {
+            check(left != list && prefs.edit().putString("devices_json", left).commit())
+            val all = listOf(listOf("BOARD1"), listOf("BOARD2"), listOf("BOARD1", "BOARD2"))
+            val first = AppContainer(app)
+            assertEquals(what, all, first.boards())
+            first.hears("BOARD1", 1)
+
+            val second = AppContainer(app)
+            assertEquals("$what, the next start", all, second.boards())
+            second.knownDevices.forget("BOARD2")
+
+            val third = AppContainer(app)
+            val without = listOf(listOf("BOARD1"), emptyList(), listOf("BOARD1"))
+            assertEquals("$what, and one forgotten", without, third.boards())
+            third.profileStore.moveBoard("BOARD2", borealis)
+        }
+    }
+
     /**
      * An older version's files are read by what My Devices knows of the boards.
      * Two Beetles that differ in the fin gains, which a Beetle does not use,

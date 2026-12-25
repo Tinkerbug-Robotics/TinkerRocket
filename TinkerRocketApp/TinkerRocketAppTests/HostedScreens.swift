@@ -138,7 +138,15 @@ extension UIViewController {
         return (0..<tabs.numberOfSegments).map { tabs.titleForSegment(at: $0) ?? "" }
     }
 
+    /// Once it is there: a new screen may take a moment, and a list that moved
+    /// under the keyboard has the tabs only at its top.
     func openTab(_ title: String) async throws {
+        for _ in 0..<30 where !tabs.contains(title) {
+            if let list = Self.views(UICollectionView.self, in: view!).first {
+                list.setContentOffset(CGPoint(x: 0, y: -list.adjustedContentInset.top), animated: false)
+            }
+            await Self.wait(0.1)
+        }
         let index = try XCTUnwrap(tabs.firstIndex(of: title), "no \(title) in \(tabs)")
         let control = Self.views(UISegmentedControl.self, in: view!).first
         control?.selectedSegmentIndex = index

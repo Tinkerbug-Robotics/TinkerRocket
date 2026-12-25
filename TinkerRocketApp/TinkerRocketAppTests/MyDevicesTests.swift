@@ -89,6 +89,30 @@ final class MyDevicesTests: XCTestCase {
         XCTAssertTrue(root.labels.contains { $0.contains("5e6f7a8b, Current Rocket: Borealis") }, "\(root.labels)")
     }
 
+    /// Which network a board is on is not known before it was read: nothing says
+    /// that it is another one, nor offers to move it.
+    func testABoardThatWasNeverReadIsNotSaidToBeOnAnotherNetwork() async throws {
+        defaults.set(5, forKey: "networkID")
+        defaults.removeObject(forKey: "knownDevices.v1")
+        known = KnownDeviceStore(defaults: defaults)
+        fleet = BLEFleet(knownDevices: known)
+        known.keep(["a1b2c3d4"])
+        for wasRead in [false, true] {
+            if wasRead {
+                known.deviceDidReportIdentity(unitID: "a1b2c3d4", name: "Bench 2", deviceType: .rocket, networkID: 0,
+                                              rocketID: 2, pusher: nil)
+            }
+            var shown = await host(DeviceManagerView(fleet: fleet)).labels
+            XCTAssertTrue(shown.contains { $0.contains("a1b2c3d4, Current Rocket: Atlas") }, "\(shown)")
+            XCTAssertEqual(shown.contains { $0.contains("Different network ID") }, wasRead, "\(shown)")
+            XCTAssertEqual(shown.contains("Move all devices to ID 5"), wasRead, "\(shown)")
+            XCTAssertEqual(shown.contains { $0.hasPrefix("1 device is on a different network ID") }, wasRead, "\(shown)")
+            shown = await host(page("a1b2c3d4")).labels
+            XCTAssertTrue(shown.contains { $0.hasPrefix("App network") }, "\(shown)")
+            XCTAssertEqual(shown.contains { $0.hasPrefix(NetworkCopy.deviceMismatchWarning) }, wasRead, "\(shown)")
+        }
+    }
+
     /// Behind Add Device is the scan list, and the scan begins with it. What is
     /// picked there connects, and the front page shows how that is getting on.
     func testADeviceIsAddedFromTheScanList() async throws {

@@ -3137,8 +3137,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             cfg.gainScheduleFromFlightComputer = dict["gssrc"] as? String == "fc"
             cfg.useAngleControl = dict["ac"] as? Bool ?? cfg.useAngleControl
             cfg.rollDelayMs = UInt16(dict["rdly"] as? Int ?? Int(cfg.rollDelayMs))
-            // "rmspd" is absent on firmware built before the speed gate; keep
-            // whatever the app already holds rather than reading it as 0 (off).
+            // "rmspd" is absent on firmware built before the speed gate: not
+            // reported, and not 0 (off).
             if let rmspd = dict["rmspd"] as? Double { cfg.rollMinSpeedMps = Float(rmspd) }
             // #253: roll-control gain readback. The device reports sentinels
             // (rcap/kpang <= 0, iwind < 0) for "firmware default" — keep the

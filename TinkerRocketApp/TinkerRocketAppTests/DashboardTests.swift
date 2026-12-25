@@ -33,9 +33,16 @@ final class DashboardTests: XCTestCase {
             .appendingPathComponent("DashboardTests-\(UUID().uuidString)", isDirectory: true)
         suiteName = "DashboardTests-\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
-        store = RocketProfileStore(directory: directory.appendingPathComponent("rockets"), defaults: defaults)
         preflight = PreflightStore(directory: directory.appendingPathComponent("preflight"))
         syncer = ActiveRocketSyncer()
+        openApp()
+    }
+
+    /// The app is started. A second time it knows of the boards and their
+    /// rockets what it wrote down before.
+    private func openApp() {
+        syncer.detach()
+        store = RocketProfileStore(directory: directory.appendingPathComponent("rockets"), defaults: defaults)
         fleet = BLEFleet(knownDevices: KnownDeviceStore(defaults: defaults))
     }
 
@@ -100,6 +107,36 @@ final class DashboardTests: XCTestCase {
         await settle()
         XCTAssertEqual(syncer.syncState, .failed(ActiveRocketSyncer.heldText))
         XCTAssertTrue(root.labels.contains { $0.contains(ActiveRocketSyncer.heldText) }, "\(root.labels)")
+    }
+
+    /// My Devices is gone, or can't be read. The boards that are in rockets are
+    /// in it again, all of them. With the one alone that connects first, the
+    /// next start would take the others for forgotten, and out of their rockets.
+    func testTheBoardsInRocketsAreInMyDevicesAgainWhenItCannotBeRead() async throws {
+        for stored in [nil, Data("[{}]".utf8)] {
+            let atlas = rocket("Atlas"), borealis = rocket("Borealis")
+            provision("BOARD1", in: atlas)
+            provision("BOARD2", in: borealis)
+            fleet.knownDevices.markProvisioned("BOARD3")
+            store.moveBoard("BOARD3", to: atlas)
+            store.unassignBoard("BOARD3")
+            defaults.set(stored, forKey: "knownDevices.v1")
+            openApp()
+            _ = await host()
+            report(connect("TR-R-Test"))
+            await settle()
+
+            openApp()
+            XCTAssertEqual(store.rocketOfBoard("BOARD1"), atlas)
+            XCTAssertEqual(store.rocketOfBoard("BOARD2"), borealis)
+            XCTAssertEqual(fleet.knownDevices.devices.map(\.unitID).sorted(), ["BOARD1", "BOARD2"])
+            XCTAssertTrue(fleet.knownDevices.devices.allSatisfy { $0.provisioned && $0.deviceType == .rocket })
+
+            fleet.knownDevices.forget("BOARD2")
+            openApp()
+            XCTAssertNil(store.rocketOfBoard("BOARD2"), "forgotten")
+            XCTAssertEqual(store.rocketOfBoard("BOARD1"), atlas)
+        }
     }
 
     /// The toolbar's gear is the base station's beside a board connected

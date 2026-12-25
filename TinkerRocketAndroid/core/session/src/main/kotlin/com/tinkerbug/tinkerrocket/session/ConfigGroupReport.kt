@@ -45,6 +45,22 @@ public fun SettingsLink.vouches(group: ConfigGroup): Boolean {
     }
 }
 
+/**
+ * Whether the board's firmware has all of [group] of [settings], going by its
+ * report.  One from before a setting came acknowledges it like any other, and
+ * does nothing with it.  Every setting that comes later belongs here
+ * (docs/protocol-change-checklist.md).
+ */
+internal fun SettingsLink.hasAllOf(group: ConfigGroup, settings: RocketProfile): Boolean = when (group) {
+    ConfigGroup.ROLL_CONTROL -> report?.rollMinSpeedMps != null
+    ConfigGroup.FLIGHT_STABILIZATION -> report?.flightStabilizationTilt != null
+    ConfigGroup.GNSS_LOG -> report?.gnssLogSetting != null
+    ConfigGroup.ANTENNA_OFFSET -> report?.antennaOffset != null
+    ConfigGroup.PYRO ->
+        pyroLimitsReportedAt != null || settings.pyroChannels.none { PyroTriggerRule.isAscent(it.mode) }
+    else -> true
+}
+
 /** Whether a part of [group] came back at the factory default where [settings] have another value. */
 internal fun SettingsLink.backAtDefault(group: ConfigGroup, settings: RocketProfile): Boolean {
     val factory = RocketProfile.makeDefault("", 0L)
@@ -129,7 +145,7 @@ private fun SettingsLink.partsOf(group: ConfigGroup): List<ReportedPart?> {
             main.part {
                 copy(
                     useAngleControl = it.useAngleControl, rollDelayMs = it.rollDelayMs,
-                    rollMinSpeedMps = it.rollMinSpeedMps,
+                    rollMinSpeedMps = it.rollMinSpeedMps ?: rollMinSpeedMps,
                 )
             },
             // #253: "firmware default" comes back as sentinels, and the

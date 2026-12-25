@@ -159,9 +159,10 @@ public data class RocketConfig(
     val rollDelayMs: Int = 0,                   // u16, "rdly"
     /**
      * Control-authority speed gate (m/s): roll control and flight stabilization wait for
-     * this airspeed as well as [rollDelayMs].  0 = no speed gate.
+     * this airspeed as well as [rollDelayMs].  0 = no speed gate, null = not
+     * reported: firmware from before 2026-09-05.
      */
-    val rollMinSpeedMps: Float = 0f,            // "rmspd"
+    val rollMinSpeedMps: Float? = null,         // "rmspd"
     val rateCapDps: Float = 60f,                // "rcap" (#253 sentinel: <= 0 → keep default)
     /** Outer angle-loop P-gain (cascaded angle control). */
     val kpAngle: Float = 2.0f,                  // "kpang" (#253 sentinel: <= 0 → keep default)
@@ -526,9 +527,9 @@ public data class ConfigMessage(
             gainScheduleFromFlightComputer = gssrc == "fc",
             useAngleControl = ac ?: d.useAngleControl,
             rollDelayMs = (rdly ?: d.rollDelayMs.toLong()).coerceIn(0, 0xFFFF).toInt(),
-            // Absent on firmware built before the speed gate — keep whatever the
-            // app already holds rather than reading a missing key as 0 (off).
-            rollMinSpeedMps = rmspd?.takeIf { it >= 0 } ?: d.rollMinSpeedMps,
+            // Absent on firmware built before the speed gate: not reported, and
+            // not 0 (off).
+            rollMinSpeedMps = rmspd?.takeIf { it >= 0 },
             // #253 sentinel gates — keep the default on sentinel values.
             rateCapDps = rcap?.takeIf { it > 0 } ?: d.rateCapDps,
             kpAngle = kpang?.takeIf { it > 0 } ?: d.kpAngle,

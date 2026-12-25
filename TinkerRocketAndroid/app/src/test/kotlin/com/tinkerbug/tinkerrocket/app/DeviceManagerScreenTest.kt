@@ -276,6 +276,30 @@ class DeviceManagerScreenTest {
         )
     }
 
+    /** The list was lost, and the boards in rockets were kept: which network they are on, they have yet to say. */
+    @Test
+    fun aBoardThatWasNeverRead_isNotSaidToBeOnAnotherNetwork() {
+        rockets.moveBoard(BEETLE, atlas)
+        val store = KnownDeviceStore(Registry(null)).also { it.keep(listOf(BEETLE)) }
+        val moveAll = "Move all devices to ID $BACKYARD"
+        val move = "Set to “Backyard” (ID $BACKYARD)"
+        show(store = store)
+        assertEquals(
+            listOf("Board C3D4", "Network 0", "Flight computer · $BEETLE", "Current Rocket: Atlas", NOT_READ),
+            row("Board C3D4"),
+        )
+        assertEquals(0, count(moveAll))
+        tap("Board C3D4")
+        assertEquals(listOf(1, 0), listOf(count("ID: 0"), count(move)))
+
+        // Now it has said that it is on none.
+        store.deviceDidReportIdentity(BEETLE, "", BleDeviceType.ROCKET, 0, rocketID = 0, pusher = null)
+        assertEquals(listOf(1, 1), listOf(count("⚠ ID: 0"), count(move)))
+        page = null
+        assertEquals(listOf("⚠", "Different network ID"), row("Board C3D4").filter { it == "⚠" || "network" in it })
+        assertEquals(1, count(moveAll))
+    }
+
     @Test
     fun withNoDevices_itSaysHowToAddOne() {
         show(store = KnownDeviceStore(Registry(null)))

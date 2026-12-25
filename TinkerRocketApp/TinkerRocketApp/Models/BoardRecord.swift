@@ -20,6 +20,10 @@ struct BoardRecord: Equatable {
     var lastRocketId: UUID? = nil
     /// The groups the board has not confirmed yet: only groups its rocket owns.
     var owed: Set<ConfigGroup> = []
+    /// The groups it was sent and its firmware does not have all of
+    /// (`RocketConfig.hasAll`). Once it reports them its firmware is newer: what
+    /// it reports then is a default, and they are sent again.
+    var tooOldFor: Set<ConfigGroup> = []
     /// The board's saved calibrations, tagged with its hardware ID.
     var magCal: MagCalData? = nil
     var sensorCal: SensorCalData? = nil
@@ -27,7 +31,7 @@ struct BoardRecord: Equatable {
 
 extension BoardRecord: Codable {
     private enum CodingKeys: String, CodingKey {
-        case rocketId, lastRocketId, owed, magCal, sensorCal
+        case rocketId, lastRocketId, owed, tooOldFor, magCal, sensorCal
     }
 
     /// Tolerant like RocketProfile: a missing key reads as its default.
@@ -36,6 +40,7 @@ extension BoardRecord: Codable {
         rocketId = try c.decodeIfPresent(UUID.self, forKey: .rocketId)
         lastRocketId = try c.decodeIfPresent(UUID.self, forKey: .lastRocketId)
         owed = Set(ConfigGroup.parse(try c.decodeIfPresent([String].self, forKey: .owed) ?? []))
+        tooOldFor = Set(ConfigGroup.parse(try c.decodeIfPresent([String].self, forKey: .tooOldFor) ?? []))
         magCal = try c.decodeIfPresent(MagCalData.self, forKey: .magCal)
         sensorCal = try c.decodeIfPresent(SensorCalData.self, forKey: .sensorCal)
     }
@@ -45,6 +50,7 @@ extension BoardRecord: Codable {
         try c.encodeIfPresent(rocketId, forKey: .rocketId)
         try c.encodeIfPresent(lastRocketId, forKey: .lastRocketId)
         try c.encode(ConfigGroup.ordered(owed), forKey: .owed)
+        if !tooOldFor.isEmpty { try c.encode(ConfigGroup.ordered(tooOldFor), forKey: .tooOldFor) }
         try c.encodeIfPresent(magCal, forKey: .magCal)
         try c.encodeIfPresent(sensorCal, forKey: .sensorCal)
     }

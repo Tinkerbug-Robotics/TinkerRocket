@@ -372,6 +372,44 @@ class RocketStoreTest {
     }
 
     /**
+     * What a board was sent and its firmware does not have: kept with the
+     * board until it is sent again, or is in another rocket.
+     */
+    @Test
+    fun whatABoardsFirmwareIsTooOldFor_isKeptWithIt() {
+        val phone = Phone()
+        val store = phone.store
+        val a = store.addRocket("A").id
+        val b = store.addRocket("B").id
+        store.edit(a) { it.copy(pidKp = 0.5f, cameraType = 0, gnssLogSetting = 1) }
+        store.moveBoard("X", a)
+        val log = setOf(ConfigGroup.GNSS_LOG)
+        fun sent() {
+            store.owe("X", log + ConfigGroup.PID)
+            store.delivered("X", log + ConfigGroup.PID, tooOldFor = log)
+        }
+        sent()
+        for (s in phone.both()) {
+            assertEquals(log, s.tooOldFor("X"))
+            assertEquals(setOf(ConfigGroup.CAMERA), s.owedTo("X"))
+        }
+        store.owe("X", log)
+        assertEquals(log, store.tooOldFor("X"), "until it is sent again")
+        store.delivered("X", setOf(ConfigGroup.CAMERA))
+        assertEquals(log, store.tooOldFor("X"), "another group says nothing of it")
+        store.delivered("X", log)
+        assertEquals(emptySet(), store.tooOldFor("X"))
+
+        sent()
+        store.moveBoard("X", b)
+        assertEquals(emptySet(), store.tooOldFor("X"), "they were the other rocket's")
+        store.moveBoard("X", a)
+        sent()
+        store.unassignBoard("X")
+        for (s in phone.both()) assertEquals(emptySet(), s.tooOldFor("X"))
+    }
+
+    /**
      * Removing a board deleted its settings in that rocket, and the active set
      * with them.  Now it only takes the board out: the rocket keeps its
      * settings, and which rocket is active is the syncer's.
@@ -957,6 +995,7 @@ class RocketStoreTest {
         store.edit(id) { it.copy(pyro1Enabled = true) }
         assertNull(store.profileFor(7, 1, "Booster", known, ConfigGroup.PYRO), "owed: not on the board yet")
         assertNull(store.settingsHeldBy("boardB", ConfigGroup.PYRO))
+        assertEquals(id, store.profileFor(7, 1, "Booster", known)?.id, "without a group: what its rocket has")
         store.delivered("boardB", setOf(ConfigGroup.PYRO))
         assertEquals(id, store.profileFor(7, 1, "Booster", known, ConfigGroup.PYRO)?.id)
         assertEquals(id, store.settingsHeldBy("boardB", ConfigGroup.PYRO)?.id)
@@ -1321,6 +1360,9 @@ class RocketStoreTest {
         val json = BoardRecordCodec.encode(boards)
         assertEquals(boards, BoardRecordCodec.decode(json, 0))
         assertEquals(1, "\"rocketId\"".toRegex().findAll(json).count(), json)
+        assertFalse("tooOldFor" in json, json)
+        val old = mapOf("B" to boards.getValue("B").copy(tooOldFor = setOf(ConfigGroup.GNSS_LOG)))
+        assertEquals(old, BoardRecordCodec.decode(BoardRecordCodec.encode(old), 0))
         // A calibration without its rocket, or with one that is no ID, is a calibration all the same.
         val made = BoardRecordCodec.encode(mapOf("A" to BoardRecord(magCal = mag.copy(rocketId = rocket))))
         val id = rocket.toString().uppercase()
@@ -1603,6 +1645,15 @@ class ConfigGroupsTest {
                 assertEquals(setOf(ConfigGroup.PYRO), ConfigGroups.changed(reported, typed), zero.name)
                 val on = listOf(typed, reported).map { it.copy(pyro1Enabled = true) }
                 assertFalse(ConfigGroups.sameOnWire(on[0], on[1], ConfigGroup.PYRO), "${zero.name}, the channel on")
+            }
+            // One so small that the rocket reports it as 0.0 is the one that was set.
+            for ((name, small, asReported) in listOf(
+                Triple("min height", channel.copy(pyro1MinHeightM = 0.03f), channel.copy(pyro1MinHeightM = 0f)),
+                Triple("min climb", channel.copy(pyro1MinClimbMps = 0.04f), channel.copy(pyro1MinClimbMps = 0f)),
+            )) {
+                assertTrue(ConfigGroups.sameOnWire(small, asReported, ConfigGroup.PYRO), "$name, so small")
+                assertTrue(ConfigGroups.sameOnWire(asReported, small, ConfigGroup.PYRO), "$name, so small")
+                assertEquals(setOf(ConfigGroup.PYRO), ConfigGroups.changed(asReported, small), "$name: an edit")
             }
         }
     }

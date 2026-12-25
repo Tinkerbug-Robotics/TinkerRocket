@@ -158,8 +158,10 @@ public class ActiveRocketSyncer(
 
     /**
      * Whether the board takes settings now: powered on, not in flight, no
-     * firmware update held open on it and no file being sent.  What a screen
-     * says happens "now", rather than at the next connect, goes by this.
+     * firmware update held open on it and no file being sent.  And whether it
+     * is sent any: not while what is kept for the boards can't be saved
+     * ([RocketProfileStore.boardsUnsaved]).  What a screen says happens "now",
+     * rather than at the next connect, goes by this.
      */
     public val canTakeSettings: StateFlow<Boolean> = _canTakeSettings.asStateFlow()
 
@@ -202,7 +204,10 @@ public class ActiveRocketSyncer(
 
     private val _exchange = MutableStateFlow(SettingsExchange())
 
-    /** What was read from the board and sent to it on this connection, while it is in this rocket. */
+    /**
+     * What was read from the board and sent to it on this connection, while it
+     * is in this rocket.  Sent, that is, but for what the rocket would refuse now.
+     */
     public val exchange: StateFlow<SettingsExchange> = _exchange.asStateFlow()
 
     private val _unreportedGroups = MutableStateFlow<List<String>>(emptyList())
@@ -338,7 +343,7 @@ public class ActiveRocketSyncer(
     }
 
     private fun run(s: DeviceSession, st: RocketProfileStore) {
-        _canTakeSettings.value = s.isConnected.value && !s.isBaseStation && Now(s, st).canTake
+        _canTakeSettings.value = s.isConnected.value && !s.isBaseStation && Now(s, st).run { canTake && !unsaved }
         if (!s.isConnected.value) return
         // A role read from the advertised name can be wrong until the identity
         // arrives (the SUBSONIC case), so it is asked at every run (#375).
@@ -432,9 +437,11 @@ public class ActiveRocketSyncer(
         if (st.activeId.value != rocketId) st.setActive(rocketId)
         // An erased or replaced flight computer is asked about, not read: its
         // defaults would become the rocket's, and be sent to its other boards.
-        if (lostSettings(s.settingsLink.value, now.settings!!, now.applying - now.owed)) {
+        val tooOldFor = st.tooOldFor(now.unitId)
+        if (lostSettings(s.settingsLink.value, now.settings!!, now.applying - now.owed, tooOldFor)) {
             return st.unassignBoard(now.unitId, UnassignReason.ERASED)
         }
+        sendWhatFirmwareLacked(s, st, now, tooOldFor)
         read(s, st, now)
         // Opened again, the app would go by the file.  A board that was sent
         // what the file does not say it is owed would be read, and what it was
@@ -447,13 +454,34 @@ public class ActiveRocketSyncer(
      * lost its rocket's settings: the rocket owns pyro channels, or a part of
      * a group is back at the factory default where the rocket's is not.  Of
      * [groups], those the board is not owed.  One that was sent says nothing:
-     * the report may be older.
+     * the report may be older.  Nor does one that its firmware was [tooOldFor]:
+     * it never held that.
      */
-    private fun lostSettings(link: SettingsLink, settings: RocketProfile, groups: Set<ConfigGroup>): Boolean {
+    private fun lostSettings(
+        link: SettingsLink, settings: RocketProfile, groups: Set<ConfigGroup>, tooOldFor: Set<ConfigGroup>,
+    ): Boolean {
         if (link.storedAtFirstAnswer != false) return false
         return (groups intersect settings.ownedGroups).any { g ->
-            g !in link.sent && (g == ConfigGroup.PYRO || link.vouches(g) && link.backAtDefault(g, settings))
+            g !in link.sent &&
+                (g == ConfigGroup.PYRO || g !in tooOldFor && link.vouches(g) && link.backAtDefault(g, settings))
         }
+    }
+
+    /**
+     * The board was sent these when its firmware was [tooOldFor] them, and now
+     * it reports them: it has newer firmware, and has them at their defaults.
+     * That is no change made on the board, so they are sent again, not read.
+     */
+    private fun sendWhatFirmwareLacked(
+        s: DeviceSession, st: RocketProfileStore, now: Now, tooOldFor: Set<ConfigGroup>,
+    ) {
+        val settings = now.settings!!
+        val link = s.settingsLink.value
+        val learned = (tooOldFor intersect settings.ownedGroups intersect (now.applying - now.owed))
+            .filter { link.hasAllOf(it, settings) }.toSet()
+        if (learned.isEmpty()) return
+        s.updateSettingsLink { it.withOpen(learned) }
+        st.owe(now.unitId, learned)
     }
 
     /**
@@ -469,7 +497,7 @@ public class ActiveRocketSyncer(
         // The flight computer now reports other channels than those it had:
         // sent and no longer confirmed, they are owed again below.
         if (ConfigGroup.PYRO in notOwed intersect settings.ownedGroups && s.settingsLink.value.pyroDiffers(settings)) {
-            s.updateSettingsLink { it.withPyroOpen() }
+            s.updateSettingsLink { it.withOpen(setOf(ConfigGroup.PYRO)) }
         }
         val link = s.settingsLink.value
         var values = settings
@@ -549,14 +577,19 @@ public class ActiveRocketSyncer(
         val done = st.owedTo(unitId) intersect groups
         if (done.isEmpty()) return
         s.updateSettingsLink { it.copy(exchange = it.exchange.copy(sent = it.exchange.sent + done)) }
-        st.delivered(unitId, done)
+        val link = s.settingsLink.value
+        val settings = st.profileBoundTo(unitId)!!
+        st.delivered(unitId, done, tooOldFor = done.filterNot { link.hasAllOf(it, settings) }.toSet())
     }
 
     // ── What is shown ────────────────────────────────────────────────────
 
     private fun show(s: DeviceSession, now: Now) {
         val link = s.settingsLink.value
-        _exchange.value = link.exchange
+        // Of what the rocket would refuse now the state says that it is not
+        // sent.  That the value before it was is not said beside that.
+        val refused = now.settings?.let { SettingsLimits.notSent(now.owed, it) }.orEmpty().map { it.group }.toSet()
+        _exchange.value = link.exchange.copy(sent = link.exchange.sent - refused)
         _unreportedGroups.value = link.report?.takeIf { now.isRead }?.unreportedGroups(s.boardFamily).orEmpty()
         _matchedRocketId.value = now.rocketId.takeIf { now.matched }
         _matchedPyroRocketId.value = now.rocketId.takeIf {
@@ -706,7 +739,9 @@ public class ActiveRocketSyncer(
         }
         // The pyro settings never got to the flight computer: the out computer
         // acknowledges a command that it has no room for, too, and drops it.
-        if (Now(s, st).awaitsLatePyro && lateWait.takeEnd()) s.updateSettingsLink { it.withPyroOpen() }
+        if (Now(s, st).awaitsLatePyro && lateWait.takeEnd()) {
+            s.updateSettingsLink { it.withOpen(setOf(ConfigGroup.PYRO)) }
+        }
         return Now(s, st).awaitsPyroReport && askWait.takeEnd()
     }
 

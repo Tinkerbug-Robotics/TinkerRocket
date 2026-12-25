@@ -91,6 +91,9 @@ class AppContainer(app: Application) {
     )
 
     init {
+        // Before the first board connects: a list of My Devices that could not
+        // be read would be written with that board alone.
+        knownDevices.keep(profileStore.boards.value.filterValues { it.rocketId != null }.keys)
         // Pre-Step-Menu checklists become explicit lists once every rocket is
         // known (docs/plans/rockets-and-devices.md, "the Step Menu"); a no-op
         // once done.

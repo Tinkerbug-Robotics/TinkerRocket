@@ -315,8 +315,10 @@ public data class SettingsLink(
             storesPyro && !reportsStoredPyro(settings)
     }
 
-    /** The pyro settings are open again: to be written, as if they had not been. */
-    internal fun withPyroOpen(): SettingsLink = withPyro { it.unwritten.copy(confirmed = false) }
+    /** [groups] are open again: to be written, as if they had not been. */
+    internal fun withOpen(groups: Set<ConfigGroup>): SettingsLink = copy(
+        sent = sent.mapValues { (g, s) -> if (g in groups) s.unwritten.copy(confirmed = false) else s },
+    )
 
     private fun withPyro(change: (Sent) -> Sent): SettingsLink =
         copy(sent = sent + (ConfigGroup.PYRO to change(sent.getValue(ConfigGroup.PYRO))))

@@ -2,12 +2,12 @@
 //  DeviceManagerView.swift
 //  TinkerRocketApp
 //
-//  "My Devices" — one place to see and manage every provisioned board and
-//  base station: add and rename them, pick the rocket a board flies in, fix
-//  board IDs, and keep the whole fleet on the app's network ID
-//  (docs/plans/rockets-and-devices.md).  Reachable from the first screen,
-//  with nothing connected: edits queue in the registry and are pushed
-//  automatically on that device's next connect.
+//  "My Devices" — one place to see and manage every board and base station
+//  that is set up, and any other board that is in a rocket: add and rename
+//  them, pick the rocket a board flies in, fix board IDs, and keep the whole
+//  fleet on the app's network ID (docs/plans/rockets-and-devices.md).
+//  Reachable from the first screen, with nothing connected: edits queue in the
+//  registry and are pushed automatically on that device's next connect.
 //
 
 import SwiftUI
@@ -43,7 +43,7 @@ struct DeviceManagerView: View {
     /// Devices whose target network ID differs from the app's.
     private var mismatchedDevices: [KnownDevice] {
         guard networkID > 0 else { return [] }
-        return store.devices.filter { $0.effectiveNetworkID != appNid }
+        return store.devices.filter { $0.isOffNetwork(appNid) }
     }
 
     var body: some View {
@@ -251,7 +251,7 @@ struct DeviceManagerView: View {
 
     private func networkLabel(_ rec: KnownDevice) -> some View {
         let connected = fleet.connectedDevice(unitID: rec.unitID) != nil
-        let mismatch = networkID > 0 && rec.effectiveNetworkID != appNid
+        let mismatch = networkID > 0 && rec.isOffNetwork(appNid)
         return HStack(spacing: 6) {
             if connected {
                 Circle().fill(Color.green).frame(width: 8, height: 8)
@@ -655,7 +655,7 @@ struct KnownDeviceDetailView: View {
 
     private func detail(_ rec: KnownDevice) -> some View {
         let connected = live != nil
-        let mismatch = networkID > 0 && rec.effectiveNetworkID != appNid
+        let mismatch = networkID > 0 && rec.isOffNetwork(appNid)
 
         return List {
             Section(footer: rec.pendingName != nil

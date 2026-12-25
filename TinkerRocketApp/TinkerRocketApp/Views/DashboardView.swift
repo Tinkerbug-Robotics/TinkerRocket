@@ -483,6 +483,10 @@ struct DashboardView: View {
     /// syncer and store are all app-scoped objects that never change identity,
     /// so re-running this is a no-op.
     private func attachActiveDevice() {
+        // Before the first board connects: a list of My Devices that could not
+        // be read would be written with that board alone.
+        fleet.knownDevices.keep(profileStore.boards.filter { $0.value.rocketId != nil }.map(\.key))
+
         // Before the announcer: setting it re-routes, and that routing pass
         // writes the links' first line in the audio record (#2052).
         fleet.audioEvents = .shared
@@ -1125,12 +1129,20 @@ struct ConnectedDashboardView: View {
                 // whichever was last connected over Bluetooth, which with three
                 // rockets on one base station is usually another one. Its board
                 // not known to hold them (never on a direct link, or owed an
-                // edit): the triggers are unknown.
-                let focusedSettings = device.focusRocketID.flatMap { rid in
-                    profileStore.profile(
-                        networkID: device.networkID, rocketID: rid,
-                        name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
-                        knownDevices: fleet.knownDevices, holding: .pyro)
+                // edit): the triggers are unknown, and the line under the tiles
+                // says what to do. Connecting to the board does not help while
+                // the rocket would refuse them.
+                let settings = { (group: ConfigGroup?) in
+                    device.focusRocketID.flatMap { rid in
+                        profileStore.profile(
+                            networkID: device.networkID, rocketID: rid,
+                            name: device.remoteRockets.first { $0.rocketID == rid }?.unitName,
+                            knownDevices: fleet.knownDevices, holding: group)
+                    }
+                }
+                let focusedSettings = settings(.pyro)
+                let notSent = settings(nil).flatMap {
+                    $0.owned.contains(.pyro) ? SettingsLimits.notSentText(.pyro, $0) : nil
                 }
                 PyroChannelsView(
                     device: device,
@@ -1145,7 +1157,7 @@ struct ConnectedDashboardView: View {
                         }
                     },
                     onTest: { pyroTestChannel = $0 },
-                    unknownConfigNote: focusedSettings == nil ? PyroChannelsView.unboundRelayPyroNote : nil)
+                    unknownConfigNote: focusedSettings == nil ? notSent ?? PyroChannelsView.unboundRelayPyroNote : nil)
                 // Stand-back pyro test over LoRa. Presented from the cards
                 // themselves — this branch is a view sequence, not a single
                 // container, so there is nothing else to hang it on.
@@ -3134,8 +3146,11 @@ struct PyroChannelsView: View {
     /// test still works — it needs none.
     var unknownConfigNote: String? = nil
 
+    /// A board that has none stored gives its rocket none, however often it is
+    /// connected: they must be set there.
     static let unboundRelayPyroNote =
-        "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them."
+        "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them, "
+        + "or set them in its settings."
 
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     @State private var showPyroSheet = false
@@ -3742,7 +3757,7 @@ struct PyroConfigSheet: View {
     private func formatTriggerValue(_ v: Float, mode: Int) -> String {
         let m = UInt8(clamping: mode)
         if PyroTriggerRule.isAscent(m) { return String(format: "%.2f", v) }
-        if !PyroTriggerRule.isAltitude(m) { return String(format: "%.1f", v) }
+        if !PyroTriggerRule.isAltitude(m) { return PyroTriggerRule.delayText(v) }
         return String(format: "%.0f", UnitFormatter.metersToDisplay(Double(v), system: unitSystem))
     }
 

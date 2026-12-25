@@ -151,6 +151,60 @@ class KnownDeviceStoreTest {
         assertTrue(makeStore().isForgotten("a1b2c3d4"))
     }
 
+    /** They are flight computers that were set up, and that is all there is to say of them. */
+    @Test
+    fun boardsInRockets_getARecord_onlyWhereNoListWasRead() {
+        val inRockets = listOf("a1b2c3d4", "5e6f7a8b")
+        for (list in listOf(null, "not a list")) {
+            storage.devicesJson = list
+            makeStore().keep(inRockets)
+            assertEquals(
+                inRockets.sorted().map { KnownDevice(it, deviceType = BleDeviceType.ROCKET, provisioned = true) },
+                deviceList(makeStore()), "$list",
+            )
+        }
+        inRockets.forEach { makeStore().forget(it) }
+        makeStore().keep(inRockets)
+        assertEquals(emptyList(), deviceList(makeStore()), "an empty list is one that was read")
+    }
+
+    /** There is nothing to move to another network, and no wrong one to warn of, before the board says its own. */
+    @Test
+    fun aRecordThatWasNeverRead_isOnNoOtherNetwork() {
+        val store = makeStore()
+        store.keep(listOf("a1b2c3d4"))
+        fun isOff(id: Int) = store.device("a1b2c3d4")!!.isOffNetwork(id)
+        assertFalse(isOff(42))
+        store.setNetworkId(7, unitID = "a1b2c3d4", pusher = null)
+        assertEquals(listOf(true, false), listOf(isOff(42), isOff(7)), "what waits for it counts")
+        store.clearPending("a1b2c3d4")
+        report(store, nid = 0)
+        assertTrue(isOff(42), "read: it has none")
+        report(store, nid = 42)
+        assertEquals(listOf(false, true), listOf(isOff(42), isOff(7)))
+    }
+
+    /** The phone had no room for the list.  An empty one is written over one that was read, and over no other. */
+    @Test
+    fun theListIsSavedAgain() {
+        val store = makeStore()
+        report(store)
+        val list = storage.devicesJson
+        storage.devicesJson = null
+        store.saveAgain()
+        assertEquals(list, storage.devicesJson)
+
+        val read = makeStore()
+        read.forget("a1b2c3d4")
+        storage.devicesJson = list
+        read.saveAgain()
+        assertEquals("[]", storage.devicesJson)
+
+        storage.devicesJson = "not a list"
+        makeStore().saveAgain()
+        assertEquals("not a list", storage.devicesJson)
+    }
+
     @Test
     fun `connected rename pushes and updates`() {
         val store = makeStore()

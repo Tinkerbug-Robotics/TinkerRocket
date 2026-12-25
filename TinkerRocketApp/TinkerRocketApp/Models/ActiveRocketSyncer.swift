@@ -113,7 +113,8 @@ final class ActiveRocketSyncer: ObservableObject {
     /// that applies to the board before.
     @Published private(set) var readGroups: [ConfigGroup] = []
     @Published private(set) var isFirstRead = false
-    /// The groups sent to the board that it has confirmed.
+    /// The groups sent to the board that it has confirmed, but for what the
+    /// rocket would refuse now.
     @Published private(set) var sentGroups: [ConfigGroup] = []
 
     /// Settings the board does not report back, by name: the app shows the
@@ -140,6 +141,8 @@ final class ActiveRocketSyncer: ObservableObject {
     /// The rocket `readGroups`, `isFirstRead` and `sentGroups` are about, and
     /// the one the board is synced with.
     private var shownRocketId: UUID?
+    /// `sentGroups`, with what the rocket would refuse now.
+    private var delivered: Set<ConfigGroup> = []
     private var magCalReadPending = false
     private var sensorCalReadPending = false
 
@@ -209,9 +212,17 @@ final class ActiveRocketSyncer: ObservableObject {
         isMatched(device) ? Self.readingText : state(of: device).text ?? Self.readingText
     }
 
-    /// Whether the board takes settings now: its flight computer runs, it is
-    /// not in flight, no firmware update is holding, and it sends no file.
+    /// Whether the board takes settings now, and is sent any: not while what is
+    /// kept about the boards can't be saved (`RocketProfileStore.boardsUnsaved`).
+    /// What a screen says happens now, and not at the next connect, goes by this.
     func canTakeSettings(_ device: BLEDevice) -> Bool {
+        canTake(device) && store?.boardsUnsaved != true
+    }
+
+    /// Its flight computer runs, it is not in flight, no firmware update is
+    /// holding, and it sends no file. What the app waits for goes by this: the
+    /// board still answers what it was sent before.
+    private func canTake(_ device: BLEDevice) -> Bool {
         isAttached(device) && device.isConnected && !attachedAsBaseStation
             && device.settingsLink.power == .on && !settingsHold(device) && !device.isBusyWithFile
     }
@@ -327,7 +338,7 @@ final class ActiveRocketSyncer: ObservableObject {
 
     private func run() {
         guard let device, let store, device.isConnected, !attachedAsBaseStation else { return }
-        let canTake = canTakeSettings(device)
+        let canTake = canTake(device)
         let now = device.nowProvider()
 
         if let rocketId = store.rocketOfBoard(device.unitID), rocketId != shownRocketId {
@@ -377,10 +388,23 @@ final class ActiveRocketSyncer: ObservableObject {
 
         // An erased or replaced flight computer is asked about, not read: its
         // defaults would become the rocket's, and be sent to its other boards.
+        let tooOldFor = store.tooOldFor(unitID)
         if device.settingsLink.storedAtFirstReport == false,
-           lostSettings(of: rocket, among: applying.subtracting(store.owed(to: unitID)), report, device.settingsLink) {
+           lostSettings(of: rocket, among: applying.subtracting(store.owed(to: unitID)), report, device.settingsLink,
+                        tooOldFor: tooOldFor) {
             store.unassignBoard(unitID, reason: .erased)
             return
+        }
+
+        // The board was sent these when its firmware was too old for them, and
+        // now it reports them: it has newer firmware, and has them at their
+        // defaults. That is no change made on the board, so they are sent
+        // again, not read.
+        let learned = tooOldFor.intersection(rocket.owned).intersection(applying)
+            .subtracting(store.owed(to: unitID)).filter { report.hasAll(of: $0, in: rocket) }
+        if !learned.isEmpty {
+            device.settingsLink.noteLost(learned)
+            store.owe(learned, to: unitID)
         }
 
         read(applying.subtracting(store.owed(to: unitID)), from: report, answered: answered, into: rocket,
@@ -397,13 +421,15 @@ final class ActiveRocketSyncer: ObservableObject {
     /// lost `rocket`'s settings: the rocket owns pyro channels, or a part of a
     /// group is back at the factory default where the rocket's is not. `groups`:
     /// those the board is not owed. One it was sent says nothing: the report may
-    /// be older.
+    /// be older. Nor does one that its firmware was `tooOldFor`: it never held
+    /// that.
     private func lostSettings(of rocket: RocketProfile, among groups: Set<ConfigGroup>, _ report: RocketConfig,
-                              _ link: SettingsLink) -> Bool {
+                              _ link: SettingsLink, tooOldFor: Set<ConfigGroup>) -> Bool {
         let factory = RocketProfile.makeDefault(name: "")
         return groups.intersection(rocket.owned).contains { g in
             guard link.sent[g] == nil, link.failed[g] == nil else { return false }
             if g == .pyro { return true }
+            if tooOldFor.contains(g) { return false }
             // A part that has not been reported stays as the settings the report
             // is laid over, so it is the same in both and says nothing.
             guard report.vouches(for: g, link: link),
@@ -429,7 +455,7 @@ final class ActiveRocketSyncer: ObservableObject {
         if groups.contains(.pyro), rocket.owned.contains(.pyro), let last = device.settingsLink.sent[.pyro],
            last.confirmed, ConfigGroup.pyro.same(last.settings, rocket),
            report.showsPyro(of: last.settings, link: device.settingsLink) == false {
-            device.settingsLink.notePyroLost()
+            device.settingsLink.noteLost([.pyro])
         }
 
         let link = device.settingsLink
@@ -502,9 +528,11 @@ final class ActiveRocketSyncer: ObservableObject {
     }
 
     private func deliver(_ groups: Set<ConfigGroup>, to device: BLEDevice, store: RocketProfileStore) {
-        let sent = groups.intersection(store.owed(to: device.unitID))
-        set(\.sentGroups, ConfigGroup.ordered(sent.union(sentGroups)))
-        store.delivered(groups, to: device.unitID)
+        let done = groups.intersection(store.owed(to: device.unitID))
+        guard !done.isEmpty, let rocket = store.settings(of: store.rocketOfBoard(device.unitID)) else { return }
+        delivered.formUnion(done)
+        store.delivered(done, to: device.unitID,
+                        tooOldFor: done.filter { device.settingsLink.report?.hasAll(of: $0, in: rocket) != true })
     }
 
     // MARK: - The waits
@@ -552,7 +580,7 @@ final class ActiveRocketSyncer: ObservableObject {
         }
         // The pyro config never got there: the out computer acknowledges a
         // command that it has no room for, too, and drops it.
-        if isOver(.late) { device.settingsLink.notePyroLost() }
+        if isOver(.late) { device.settingsLink.noteLost([.pyro]) }
         guard isOver(.ask) else { return false }
         device.settingsLink.wait(for: .ask, while: false, from: now)
         return true
@@ -573,6 +601,10 @@ final class ActiveRocketSyncer: ObservableObject {
             return show(.needsRocket(store.unassignReason(of: device.unitID)))
         }
         let owed = store.owed(to: device.unitID).intersection(ConfigGroup.applying(to: device.boardFamily))
+        // Of what the rocket would refuse now the state says that it is not
+        // sent. That the value before it was is not said beside that.
+        let refused = SettingsLimits.notSent(owed, rocket).map(\.group)
+        set(\.sentGroups, ConfigGroup.ordered(delivered.subtracting(refused)))
         let matched = link.answered(canTake: canTake) || link.waitUsedUp
         let failed = ConfigGroup.ordered(owed).filter { link.failed[$0] != nil }
         let state = state(of: device, owed: owed, failed: failed, rocket: rocket, matched: matched,
@@ -621,6 +653,7 @@ final class ActiveRocketSyncer: ObservableObject {
         shownRocketId = nil
         set(\.readGroups, [])
         set(\.isFirstRead, false)
+        delivered = []
         set(\.sentGroups, [])
     }
 

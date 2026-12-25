@@ -67,7 +67,7 @@ final class BoardTextCasesTests: XCTestCase {
 
     func testTheSharedCases() throws {
         let cases = try JSONDecoder().decode(File.self, from: Data(contentsOf: Self.file)).cases
-        XCTAssertGreaterThanOrEqual(cases.count, 94, "the file lost its cases")
+        XCTAssertGreaterThanOrEqual(cases.count, 95, "the file lost its cases")
         for one in cases {
             XCTAssertEqual(try words(one.fn, one.input), one.out, one.name)
         }

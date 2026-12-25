@@ -663,6 +663,80 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertEqual(store.settings(of: borealis)?.servoHz, 50)
     }
 
+    /// The link drops while a number is typed, and comes back as a new device,
+    /// which says only a moment later which board it is. The number is the
+    /// rocket's then, and the board is to have it. The board put in another
+    /// rocket with the link gone, neither gets it.
+    func testWhatIsHalfTypedWhenTheLinkDropsIsKept() async throws {
+        let fleet = fleet(knowing: ["BOARD1"])
+        let atlas = rocket("Atlas", board: "BOARD1"), borealis = rocket("Borealis")
+        store.edit(borealis) { $0.servoHz = 50 }
+        var board = connect("TR-R-Test", to: fleet)
+        let link = try XCTUnwrap(board.peripheralID)
+        board.fcBoardRev = "V10"
+        report(board)
+        await settle()
+        let root = await host(SettingsView(device: board).environmentObject(fleet))
+        try await root.openTab("Control")
+        var written: [UInt8] = []
+        /// The board is back, and has yet to say which one it is.
+        func isBack() async {
+            board = connect("TR-R-Test", to: fleet, link: link)
+            board.fcBoardRev = "V10"
+            board.commandTap = { command, _ in written.append(command) }
+            await settle()
+            XCTAssertTrue(root.labels.contains(ActiveRocketSyncer.readingText), "\(root.labels)")
+            XCTAssertFalse(root.labels.contains { $0.hasPrefix("Saved to") }, "no other board: \(root.labels)")
+        }
+
+        try await root.type("100", over: "333", leave: false)
+        drop(board, from: fleet)
+        await settle()
+        XCTAssertTrue(root.fields.contains("100"), "\(root.fields)")
+        await isBack()
+        XCTAssertEqual(store.settings(of: atlas)?.servoHz, 100)
+        XCTAssertTrue(store.owed(to: "BOARD1").contains(.servo))
+        report(board)
+        await settle()
+        XCTAssertTrue(root.fields.contains("100"), "\(root.fields)")
+        XCTAssertEqual(store.settings(of: atlas)?.servoHz, 100)
+        XCTAssertTrue(written.contains(12), "\(written)")
+
+        try await root.type("120", over: "100", leave: false)
+        drop(board, from: fleet)
+        await settle()
+        store.moveBoard("BOARD1", to: borealis)
+        await isBack()
+        report(board)
+        await settle()
+        XCTAssertTrue(root.fields.contains("50"), "\(root.fields)")
+        XCTAssertEqual(store.settings(of: atlas)?.servoHz, 100)
+        XCTAssertEqual(store.settings(of: borealis)?.servoHz, 50)
+    }
+
+    /// The link drops again before the board has said which one it is. It has
+    /// what it had: a Beetle no fins and no camera to set.
+    func testABoardKeepsItsOwnTabsWhenTheLinkDropsAgain() async throws {
+        let fleet = fleet(knowing: ["BOARD1"])
+        rocket("Atlas", board: "BOARD1")
+        var board = connect("TR-R-Test", to: fleet)
+        let link = try XCTUnwrap(board.peripheralID)
+        board.fcBoardRev = "M3"
+        fleet.knownDevices.deviceDidReportFlightComputer(unitID: "BOARD1", fcFirmware: "", fcBoard: "M3", ocBoard: nil)
+        report(board)
+        await settle()
+        let root = await host(SettingsView(device: board).environmentObject(fleet))
+        XCTAssertEqual(root.tabs, ["General", "Pyro"])
+        drop(board, from: fleet)
+        await settle()
+        board = connect("TR-R-Test", to: fleet, link: link)
+        await settle()
+        XCTAssertTrue(root.labels.contains(ActiveRocketSyncer.readingText), "\(root.labels)")
+        drop(board, from: fleet)
+        await settle()
+        XCTAssertEqual(root.tabs, ["General", "Pyro"])
+    }
+
     /// Until the board is known to have its rocket's settings there are none to
     /// change: the screen says that they are being read.
     func testTheSettingsWaitForTheBoard() async throws {
@@ -1384,6 +1458,16 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertFalse(root.labels.contains(ServoTestView.unboundRelayReason), "\(root.labels)")
         travel = await finTravel(root)
         XCTAssertEqual(travel, ["-15.0°", "15.0°"])
+
+        // What the rocket would refuse does not get to the board, however often
+        // it is connected.
+        store.edit(store.rocketOfBoard("BOARD1")!) { $0.servoHz = 900 }
+        await settle()
+        XCTAssertTrue(root.labels.contains("Servo not sent: Frequency must be 40 to 400 Hz. Change it in the rocket's"
+                                           + " settings."), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(ServoTestView.unboundRelayReason), "\(root.labels)")
+        travel = await finTravel(root)
+        XCTAssertEqual(travel, [])
     }
 
     /// The angles at the two ends of the first servo's slider. None: it can't be
@@ -1467,6 +1551,61 @@ final class BoardScreensTests: XCTestCase {
         await settle()
         XCTAssertTrue(firstTile()?.hasSuffix("2.0s after apogee") == true, "\(root.labels)")
         XCTAssertFalse(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
+
+        // What the rocket would refuse does not get to the board, however often
+        // it is connected.
+        store.edit(atlas) { $0.pyro1TriggerValue = 200 }
+        await settle()
+        XCTAssertTrue(firstTile()?.hasSuffix("Trigger unknown") == true, "\(root.labels)")
+        XCTAssertTrue(root.labels.contains("Pyro settings not sent: channel 1's trigger is outside what the rocket"
+                                           + " accepts. Change it in the rocket's settings."), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
+    }
+
+    /// A rocket that nobody set the channels of gets none from a board that has
+    /// none stored: the line names the other way, too.
+    func testTheLineUnderTheRelayedTilesNamesBothWays() async throws {
+        let fleet = fleet(knowing: ["BOARD1"])
+        rocket("Atlas", board: "BOARD1")
+        let board = connect("TR-R-Test", to: fleet)
+        report(board, pyro: ["fnv": false])
+        await settle()
+        XCTAssertEqual(syncer.syncState, .synced)
+        XCTAssertFalse(store.settings(of: store.rocketOfBoard("BOARD1"))!.owned.contains(.pyro))
+        drop(board, from: fleet)
+        let station = try baseStationHearingBoardA(fleet)
+        let root = await host(ScrollView {
+            ConnectedDashboardView(device: station, fleet: fleet, locationManager: LocationManager(),
+                                   activeSheet: .constant(nil))
+        })
+        XCTAssertTrue(root.labels.contains("Trigger settings unknown. Connect to this rocket over Bluetooth once to load"
+                                           + " them, or set them in its settings."), "\(root.labels)")
+    }
+
+    /// Only the out computer's copy of them was read. They are not the rocket's
+    /// own, so the board is owed none.
+    func testRelayedSettingsThatNobodySetAreNotSaidNotToBeSent() async throws {
+        let fleet = fleet(knowing: ["BOARD1"])
+        let atlas = rocket("Atlas", board: "BOARD1")
+        let board = connect("TR-R-Test", to: fleet)
+        report(board, pyro: ["src": "oc", "fnv": nil, "p1e": true, "p1v": 200.0])
+        board.receive(report: "config", ["shz": 900])
+        await settle()
+        let settings = try XCTUnwrap(store.settings(of: atlas))
+        XCTAssertEqual(settings.pyro1TriggerValue, 200)
+        XCTAssertEqual(settings.servoHz, 900)
+        XCTAssertTrue(settings.owned.isDisjoint(with: [.pyro, .servo]), "\(settings.owned)")
+        drop(board, from: fleet)
+        let station = try baseStationHearingBoardA(fleet)
+        var root = await host(ScrollView {
+            ConnectedDashboardView(device: station, fleet: fleet, locationManager: LocationManager(),
+                                   activeSheet: .constant(nil))
+        })
+        XCTAssertTrue(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains { $0.contains("not sent") }, "\(root.labels)")
+        root = await host(ServoTestSheet(device: station).environmentObject(fleet))
+        XCTAssertTrue(root.labels.contains(ServoTestView.unboundRelayReason), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains { $0.contains("not sent") }, "\(root.labels)")
     }
 
     /// Which rocket a board heard through a base station is in, by this phone's
@@ -1665,6 +1804,23 @@ final class BoardScreensTests: XCTestCase {
         }
     }
 
+    /// The section of a board that is heard but not followed is one line while
+    /// it is collapsed. Once it is the only one it is open: nothing on it would
+    /// open it.
+    func testACollapsedSectionIsOpenOnceItIsTheOnlyOne() async throws {
+        let fleet = fleet(knowing: [])
+        let station = try baseStationHearingBoardA(fleet)
+        let heard = RemoteRocket(baseStationDeviceID: UUID(), rocketID: 2, unitName: "Board B")
+        station.remoteRockets.append(heard)
+        let subject = try XCTUnwrap(fleet.rockets.first { $0.key?.rocketID == 2 })
+        for alone in [false, true] {
+            let root = await host(RelayRocketSectionView(subject: subject, via: station, remote: heard,
+                                                         collapsible: !alone, fleet: fleet, collapsed: true))
+            XCTAssertTrue(labels(root).contains("Board B"), "\(labels(root))")
+            XCTAssertEqual(labels(root).contains("Controls"), alone, "\(labels(root))")
+        }
+    }
+
     /// The headers of the boards that the fleet's base station hears, as the
     /// dashboard makes them.
     private func headers(hearing fleet: BLEFleet) -> some View {
@@ -1787,10 +1943,9 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(button.accessibilityActivate())
     }
 
-    /// A link that came up, through the fleet.
+    /// A link that came up, through the fleet: a new one, or `link` again.
     @discardableResult
-    private func connect(_ name: String, to fleet: BLEFleet) -> BLEDevice {
-        let link = UUID()
+    private func connect(_ name: String, to fleet: BLEFleet, link: UUID = UUID()) -> BLEDevice {
         let device = FirmwareUpdateLiveDeviceTests.LinkedDevice(link, name: name)
         device.nowProvider = { [weak self] in self?.now ?? .distantPast }
         fleet.linkDidConnect(device, link: link, name: name)

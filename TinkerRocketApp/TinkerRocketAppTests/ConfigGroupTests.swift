@@ -138,6 +138,19 @@ final class ConfigGroupTests: XCTestCase {
             for i in on.indices { on[i].pyro1Enabled = true }
             XCTAssertFalse(ConfigGroup.pyro.sameOnWire(on[0], on[1]), "\(limit.name), the channel on")
         }
+        // One so small that the rocket reports it as 0.0 is the one that was set.
+        let small: [(name: String, set: Change, reported: Change)] = [
+            ("min height", { $0.minHeightM = 0.03 }, { $0.minHeightM = 0 }),
+            ("min climb", { $0.minClimbMps = 0.04 }, { $0.minClimbMps = 0 }),
+            ("min height below 0", { $0.minHeightM = -0.03 }, { $0.minHeightM = 0 }),
+            ("min climb below 0", { $0.minClimbMps = -0.04 }, { $0.minClimbMps = 0 }),
+        ]
+        for limit in small {
+            let set = settings(limit.set), reported = settings(limit.reported)
+            XCTAssertTrue(ConfigGroup.pyro.sameOnWire(set, reported), "\(limit.name), so small")
+            XCTAssertTrue(ConfigGroup.pyro.sameOnWire(reported, set), "\(limit.name), so small")
+            XCTAssertFalse(ConfigGroup.pyro.same(set, reported), "\(limit.name), so small: an edit all the same")
+        }
     }
 
     func testABeetleHasFourOfTheGroups() {

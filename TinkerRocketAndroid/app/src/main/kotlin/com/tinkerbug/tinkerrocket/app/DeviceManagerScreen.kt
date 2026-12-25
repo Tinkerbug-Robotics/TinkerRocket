@@ -197,7 +197,7 @@ fun DeviceManagerScreen(
     val bluetooth = rememberBluetoothAvailability()
     var adding by remember { mutableStateOf(false) }
 
-    val mismatched = if (networkId > 0) devices.filter { it.effectiveNetworkID != networkId } else emptyList()
+    val mismatched = if (networkId > 0) devices.filter { it.isOffNetwork(networkId) } else emptyList()
     var editingNetwork by remember { mutableStateOf(false) }
 
     Column(
@@ -267,7 +267,7 @@ fun DeviceManagerScreen(
                         rec = rec,
                         rocket = boards[rec.unitID]?.rocketId?.let { id -> rocketList.firstOrNull { it.id == id } }?.name,
                         connected = pusher(rec.unitID) != null,
-                        mismatch = networkId > 0 && rec.effectiveNetworkID != networkId,
+                        mismatch = networkId > 0 && rec.isOffNetwork(networkId),
                         // #1676: every other board on its network under its
                         // radio ID (iOS checks every record, as here).
                         sameIdBadge = KnownDeviceStore.sameIDBadge(
@@ -552,7 +552,7 @@ private fun KnownDeviceDetail(
             Text("Device removed.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             return
         }
-        val mismatch = networkId > 0 && rec.effectiveNetworkID != networkId
+        val mismatch = networkId > 0 && rec.isOffNetwork(networkId)
 
         Card {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -464,13 +464,21 @@ nonisolated enum PyroTriggerRule {
         return UInt8(whole)
     }
 
-    /// A channel's trigger in a few words, for the dashboard tiles. A
-    /// recovery delay keeps one decimal ("1.0s after apogee"); an ascent delay
-    /// two, as the rocket reads it back ("1.25s after burnout").
+    /// Seconds after apogee: one decimal, and a second when the value has one
+    /// ("1.0", "0.25"). Rounded to one, the question before a move would name
+    /// another delay than the one that is sent.
+    static func delayText(_ value: Float) -> String {
+        let text = String(format: "%.2f", value)
+        return text.hasSuffix("0") ? String(text.dropLast()) : text
+    }
+
+    /// A channel's trigger in a few words, for the dashboard tiles. Time after
+    /// apogee is `delayText`; an ascent delay has two decimals, as the rocket
+    /// reads it back ("1.25s after burnout").
     static func triggerDescription(mode: UInt8, value: Float, unitSystem: UnitSystem) -> String {
         switch mode {
         case modeTimeAfterApogee:
-            return String(format: "%.1fs after apogee", value)
+            return "\(delayText(value))s after apogee"
         case modeAltitudeOnDescent:
             // Stored in meters, shown in the display unit.
             let alt = UnitFormatter.metersToDisplay(Double(value), system: unitSystem)

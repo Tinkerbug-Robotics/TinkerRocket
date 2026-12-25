@@ -35,7 +35,7 @@ class BoardTextCasesTest {
         val f = File(System.getProperty("tr.appBehaviorFixtures") ?: "").resolve("board_and_rocket_texts.json")
         if (!f.isFile) fail("missing shared fixture at ${f.absolutePath}")
         val cases = Json.parseToJsonElement(f.readText()).jsonObject["cases"]!!.jsonArray.map { it.jsonObject }
-        if (cases.size < 94) fail("the file lost its cases")
+        if (cases.size < 95) fail("the file lost its cases")
         val failures = cases.mapNotNull { c ->
             val got = answer(c.text("fn")!!, c["in"]!!.jsonObject)
             if (got == c["out"]) null else "${c.text("name")}:\n  expected ${c["out"]}\n  got      $got"

@@ -212,7 +212,7 @@ fun SettingsScreen(
     val noPyroStored by remember(board) {
         board?.rocketConfig?.map { it?.pyroStoredOnFlightComputer == false }?.distinctUntilChanged()
             ?: kotlinx.coroutines.flow.flowOf(false)
-    }.collectAsState(initial = board?.rocketConfig?.value?.pyroStoredOnFlightComputer == false)
+    }.collectAsState(initial = remember(board) { board?.rocketConfig?.value?.pyroStoredOnFlightComputer == false })
     // What the board has (AppEdition.kt): no fin or camera settings for a
     // Beetle, and none at all in the store edition.  A rocket opened from its
     // page shows the Beetle's when it has boards and all are Beetles, else an
@@ -374,11 +374,13 @@ fun SettingsScreen(
     // The dialog about this board: another one that takes its place is not asked about.
     var changingRocket by remember(unitId) { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
+    val unsaved by store.changesUnsaved.collectAsState()
 
     SettingsPage(
         editId,
-        // A rocket's own settings say at the top where a change goes.
-        note = if (rocketId == null && board != null && active != null && rocket != null) {
+        // A rocket's own settings say at the top where a change goes.  Nothing
+        // is said of one that could not be saved: the top says that it was not.
+        note = if (rocketId == null && board != null && active != null && rocket != null && !unsaved) {
             val sent = changedHere - SettingsLimits.notSent(changedHere, active).map { it.group }.toSet()
             val (connectedNow, others) = boardsIn(rocket.id, boards).keys
                 .filter { unit -> unit != unitId && sent.any { it.appliesTo(boardFamily(unit, knownList)) } }
@@ -399,7 +401,9 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.titleLarge,
             )
         }
-        if (session?.isBaseStation != true) ChangesUnsavedLine(store)
+        // Over a base station, too: the active rocket's recovery numbers and
+        // notes are changed there.
+        ChangesUnsavedLine(store)
 
         // Which of the sections below the rocket can honour right now
         // (core/session SettingsAccess.kt has the rule and why).  The flight
@@ -460,7 +464,14 @@ fun SettingsScreen(
         } else if (active != null && rocket != null) {
             Section(if (rocketId == null) "Current Rocket" else "Rocket") {
                 Text(rocket.name, style = MaterialTheme.typography.titleSmall)
-                if (rocketId != null) RocketNotes(active, boardsIn(rocketId, boards), knownList, links, syncer)
+                if (rocketId != null) {
+                    val inRocket = boardsIn(rocketId, boards)
+                    if (inRocket.isNotEmpty()) {
+                        val names = inRocket.keys.joinToString { boardName(it, knownList) }
+                        Caption(if (inRocket.size == 1) "Board: $names" else "Boards: $names")
+                    }
+                    RocketNotes(active, inRocket, knownList, links, syncer)
+                }
                 if (board != null) {
                     Caption("Board: ${boardName(unitId, knownList)}")
                     if (connected) {
@@ -2603,7 +2614,8 @@ private fun PyroChannelSection(
             val imperial = units == com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL
             // An ascent delay is read back to 0.01 s, so it is shown so.
             val display =
-                if (isTime) String.format(Locale.ROOT, if (ascent) "%.2f" else "%.1f", value)
+                if (ascent) String.format(Locale.ROOT, "%.2f", value)
+                else if (isTime) PyroTriggerRule.delayText(value)
                 else String.format(
                     Locale.ROOT, "%.0f",
                     UnitFormatter.altitudeValue(value.toDouble(), units),

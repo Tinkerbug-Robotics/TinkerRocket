@@ -320,8 +320,9 @@ struct RocketConfig {
     var useAngleControl: Bool = false
     var rollDelayMs: UInt16 = 0
     /// Control-authority speed gate (m/s): roll control and flight stabilization wait for
-    /// this airspeed as well as `rollDelayMs`. 0 = no speed gate.
-    var rollMinSpeedMps: Float = 0
+    /// this airspeed as well as `rollDelayMs`. 0 = no speed gate, nil = not
+    /// reported: firmware from before 2026-09-05.
+    var rollMinSpeedMps: Float?
     var rateCapDps: Float = 60
     var kpAngle: Float = 2.0               // outer angle-loop P-gain (cascaded angle control)
     var integralSepThreshold: Float = 200  // PID integral-separation anti-windup threshold (deg/s); 0 disables

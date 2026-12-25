@@ -122,16 +122,22 @@ class PyroCardPolicyTest {
     /**
      * #1676: a relayed board never on a direct link has no bound settings.
      * Its tiles say "Trigger unknown" (not "Disabled", which would claim a
-     * reading) and one line says how to load them (iOS unboundRelayPyroNote).
+     * reading) and one line says how to load them (iOS unboundRelayPyroNote),
+     * or why the app does not send them to the board.
      */
     @Test
     fun anUnboundRelay_saysItsTriggersAreUnknown() {
         assertEquals(
-            "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them.",
+            "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them, or set them in its " +
+                "settings.",
             PyroCardPolicy.unboundNote(isBaseStation = true, settingsKnown = false),
         )
-        assertNull(PyroCardPolicy.unboundNote(isBaseStation = true, settingsKnown = true))
-        assertNull(PyroCardPolicy.unboundNote(isBaseStation = false, settingsKnown = false))
+        val why = "Pyro 1 not sent."
+        assertEquals(why, PyroCardPolicy.unboundNote(isBaseStation = true, settingsKnown = false, notSent = why))
+        for (notSent in listOf(null, why)) {
+            assertNull(PyroCardPolicy.unboundNote(isBaseStation = true, settingsKnown = true, notSent))
+            assertNull(PyroCardPolicy.unboundNote(isBaseStation = false, settingsKnown = false, notSent))
+        }
 
         val trigger = { "150m on descent" }
         assertEquals("Trigger unknown", PyroCardPolicy.tileText(true, settingsKnown = false, enabled = false, trigger))

@@ -293,6 +293,10 @@ final class RocketProfileStore: ObservableObject {
     /// The groups the board has yet to confirm.
     func owed(to unitID: String) -> Set<ConfigGroup> { boards[unitID]?.owed ?? [] }
 
+    /// The groups it was sent and its firmware does not have all of
+    /// (`BoardRecord.tooOldFor`).
+    func tooOldFor(_ unitID: String) -> Set<ConfigGroup> { boards[unitID]?.tooOldFor ?? [] }
+
     /// The name a flight downloaded from the board is filed under: its
     /// rocket's, else that of the rocket it was last in.
     func rocketName(ofBoard unitID: String) -> String? {
@@ -308,6 +312,7 @@ final class RocketProfileStore: ObservableObject {
         record.rocketId = rocketId
         record.lastRocketId = nil
         record.owed = settings.owned
+        record.tooOldFor = []
         unassignReasons[unitID] = nil
         replaceBoard(unitID, record)
     }
@@ -319,14 +324,17 @@ final class RocketProfileStore: ObservableObject {
         record.rocketId = nil
         record.lastRocketId = rocketId
         record.owed = []
+        record.tooOldFor = []
         unassignReasons[unitID] = reason
         replaceBoard(unitID, record)
     }
 
-    /// The board has confirmed `groups`.
-    func delivered(_ groups: Set<ConfigGroup>, to unitID: String) {
+    /// The board has confirmed `groups`, and its firmware does not have all of
+    /// `tooOldFor`, some of them.
+    func delivered(_ groups: Set<ConfigGroup>, to unitID: String, tooOldFor: Set<ConfigGroup> = []) {
         guard var record = boards[unitID], !record.owed.isDisjoint(with: groups) else { return }
         record.owed.subtract(groups)
+        record.tooOldFor = record.tooOldFor.subtracting(groups).union(tooOldFor)
         replaceBoard(unitID, record)
     }
 

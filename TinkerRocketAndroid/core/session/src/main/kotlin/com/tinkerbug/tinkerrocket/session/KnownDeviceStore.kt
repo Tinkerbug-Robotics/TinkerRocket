@@ -159,6 +159,13 @@ public data class KnownDevice(
     public val effectiveRocketID: Int get() = pendingRocketID ?: rocketID
 
     /**
+     * Whether it is on another network than [id].  A record that was never
+     * read ([KnownDeviceStore.keep]) does not say on which one the device is.
+     */
+    public fun isOffNetwork(id: Int): Boolean =
+        effectiveNetworkID != id && (effectiveNetworkID != 0 || lastSeenRefSeconds != null)
+
+    /**
      * Its name where it is listed: a board without one goes by its hardware ID
      * ([BoardText.boardName]).  Empty for another device that has none.
      */
@@ -405,6 +412,24 @@ public class KnownDeviceStore(
     public fun markProvisioned(unitID: String) {
         if (unitID.isEmpty()) return
         withRecord(unitID) { it.copy(provisioned = true) }
+    }
+
+    /**
+     * A record for each of these flight computers, which are in rockets, when no
+     * registry could be read.  The one that is written next would otherwise say
+     * of all but the first that connects that they were forgotten ([isForgotten]).
+     */
+    public fun keep(unitIDs: Collection<String>) {
+        if (wasRead) return
+        for (id in unitIDs) withRecord(id) { it.copy(deviceType = BleDeviceType.ROCKET, provisioned = true) }
+    }
+
+    /**
+     * Write the registry again: the phone may have had no room for it.  Not an
+     * empty one over one that could not be read: every board would be forgotten.
+     */
+    public fun saveAgain() {
+        if (wasRead || _devices.value.isNotEmpty()) persist()
     }
 
     // MARK: - Edits (push now when connected, queue when offline)
