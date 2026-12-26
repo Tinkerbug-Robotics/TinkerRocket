@@ -384,31 +384,28 @@ class FleetDashboardTest {
             KnownDevice(unit, name = unit, deviceType = type, networkID = nid, rocketID = rid)
         val both = listOf(board("Dart"), board("Bolt"))
         val bs = baseStation(nid = 5)
-        fun alternates(records: List<KnownDevice>) =
-            FleetDashboard.nameAlternates(RocketRoster.build(listOf(bs.device), records).single(), records, currentTime)
+        fun named(records: List<KnownDevice>) =
+            FirmwareStamp.record(RocketRoster.build(listOf(bs.device), records).single(), records, currentTime)?.unitID
 
         bs.relay(2, "Dart")
         runCurrent()
-        assertFalse(alternates(both), "one board on the air, so far")
+        assertEquals("Dart", named(both), "one board on the air, so far")
         for (name in listOf("Bolt", "Dart")) {
             bs.relay(2, name, extra = "\"dup\":1")
             runCurrent()
-            assertTrue(alternates(both), name)
+            assertNull(named(both), name)
             for (other in listOf(board("Bolt", nid = 6), board("Bolt", rid = 3), board("BS", type = BleDeviceType.BASE_STATION))) {
-                assertFalse(alternates(listOf(board("Dart"), other)), "$name, and $other")
+                assertEquals("Dart", named(listOf(board("Dart"), other)), "$name, and $other")
             }
         }
         // The names alone say it for a while yet.
         bs.relay(2, "Dart")
         runCurrent()
-        assertTrue(alternates(both))
+        assertNull(named(both))
         advanceTimeBy(RelayedRocket.NAME_ALTERNATION_HOLD_MS + 1)
         bs.relay(2, "Dart")
         runCurrent()
-        assertFalse(alternates(both), "one again")
-        // A board connected directly names itself.
-        val direct = directRocket(rid = 2, nid = 5, name = "Dart")
-        assertFalse(FleetDashboard.nameAlternates(RocketRoster.build(listOf(direct.device), both).single(), both, currentTime))
+        assertEquals("Dart", named(both), "one again")
     }
 
     @Test

@@ -380,6 +380,16 @@ public data class TelemetryData(
     val sourceRocketId: Int? = null,          // "rid"
     val sourceUnitName: String? = null,       // "run"
     /**
+     * Base station: which BOARD is on this board ID ("rui"): the hardware ID
+     * its name beacon carries, as My Devices keys the board. Three cases,
+     * read by `KnownDeviceStore.rocketIn`: the ID; "" = the base station
+     * cannot say right now (no beacon yet on this contact, or the board's
+     * frame counter restarted since); null = the key was not sent (a base
+     * station or a board from before it), and the board ID and the name are
+     * all there is. iOS `source_unit_id`.
+     */
+    val sourceUnitId: String? = null,         // "rui"
+    /**
      * Base station: two rockets appear to share this rocket ID ("dup", 1 =
      * suspected; omitted when clear). Any nonzero value counts — it gates
      * pyro commands, so an unexpected value fails toward blocking. iOS
@@ -1040,6 +1050,15 @@ public data class TelemetryData(
             return p.content
         }
 
+        /**
+         * A string, or null when the key is absent or holds anything else:
+         * never fails the frame (iOS `try? decodeIfPresent(String.self)`).
+         */
+        private fun lenientString(json: JsonObject, key: String): String? {
+            val p = json[key] as? JsonPrimitive ?: return null
+            return if (p.isString) p.content else null
+        }
+
         private fun clampU32(v: Long): Long = v.coerceIn(0L, 0xFFFF_FFFFL)
         private fun clampU16(v: Long): Int = v.coerceIn(0L, 0xFFFFL).toInt()
 
@@ -1120,6 +1139,7 @@ public data class TelemetryData(
             loraRegion = flexInt(json, "lrg"),                          // absent stays null: none reported
             sourceRocketId = flexInt(json, "rid"),           // #571: rid is the demux key
             sourceUnitName = strictString(json, "run"),
+            sourceUnitId = lenientString(json, "rui"),       // off-type reads as not sent
             duplicateId = flexInt(json, "dup"),                         // #1650
             // #95: missing "ds" → LIVE (older firmware doesn't emit it);
             // unknown raw values also read as LIVE.

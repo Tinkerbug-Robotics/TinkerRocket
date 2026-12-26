@@ -149,7 +149,7 @@ final class BoardScreensTests: XCTestCase {
         let station = try XCTUnwrap(fleet.activeDevice)
         know("BOARD1", "Board A", id: 1, in: fleet)
         var opened: [UUID] = []
-        func line() -> some View { self.line(under: station, on: fleet) { opened.append($0) } }
+        func line() -> some View { self.line(under: station, on: fleet) { opened.append($0.rocketId) } }
         var shown = labels(await host(line()))
         XCTAssertEqual(shown, [], "it follows nobody")
         station.focusRocketID = 1
@@ -181,7 +181,7 @@ final class BoardScreensTests: XCTestCase {
         let atlas = rocket("Atlas", board: "BOARD1")
         let step = try XCTUnwrap(preflight.master.items.first)
         let seen = Date()
-        preflight.record(PreflightObservation(verified: [step.id]), for: atlas, at: seen)
+        preflight.record(PreflightObservation(verified: [step.id]), for: list(atlas), at: seen)
         let root = await host(checklist(atlas, on: fleet(of: board())))
         XCTAssertTrue(labels(root).contains("All 1 steps complete"), "\(labels(root))")
         store.edit(atlas) { $0.pyro1Enabled = true }
@@ -189,7 +189,7 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(labels(root).contains("0 of 1 steps done"), "\(labels(root))")
         XCTAssertTrue(labels(root).contains("Waiting to send: Pyro. Was good \(PreflightClock.text(seen))."),
                       "\(labels(root))")
-        XCTAssertEqual(preflight.config(for: atlas)?.lapsed, [step.id.uuidString: seen])
+        XCTAssertEqual(preflight.config(for: list(atlas))?.lapsed, [step.id.uuidString: seen])
 
         // Sent since, by another screen: nobody has seen the step good again.
         store.delivered([.pyro], to: "BOARD1")
@@ -204,7 +204,7 @@ final class BoardScreensTests: XCTestCase {
         let atlas = rocket("Atlas", board: "BOARD1")
         let step = try XCTUnwrap(preflight.master.items.first)
         let seen = Date()
-        preflight.record(PreflightObservation(verified: [step.id]), for: atlas, at: seen)
+        preflight.record(PreflightObservation(verified: [step.id]), for: list(atlas), at: seen)
         let board = board()
         board.tapAnswersWrites = false
         board.commandTap = { _, _ in }
@@ -218,17 +218,17 @@ final class BoardScreensTests: XCTestCase {
                                             + "Was good \(PreflightClock.text(seen))."), "\(labels(root))")
     }
 
-    /// A board is moved into the rocket whose checklist is open. The list
-    /// follows the sync there, though the board sends nothing more: that was
-    /// done with the rocket it left, and says nothing new when it is done with
-    /// this one.
+    /// A board is moved back into the rocket where its open checklist is of. The
+    /// list follows the sync there, though the board sends nothing more: that
+    /// was done with the rocket it left, and says nothing new when it is done
+    /// with this one.
     func testAnOpenChecklistFollowsTheSyncOfABoardMovedIntoItsRocket() async throws {
         let board = board()
         rocket("Atlas", board: "BOARD1")
         let borealis = rocket("Borealis")
         syncer.attach(device: board, store: store)
         report(board)
-        let root = await host(checklist(borealis, on: fleet(of: board)))
+        let root = await host(checklist(ChecklistID(rocketId: borealis, unitID: "BOARD1"), on: fleet(of: board)))
         XCTAssertEqual(syncer.syncState, .synced)
         XCTAssertTrue(labels(root).contains("Not connected"), "\(labels(root))")
 
@@ -236,18 +236,17 @@ final class BoardScreensTests: XCTestCase {
         await settle()
         XCTAssertEqual(syncer.syncState, .synced)
         XCTAssertTrue(labels(root).contains("All 1 steps complete"), "\(labels(root))")
-        XCTAssertEqual(preflight.config(for: borealis)?.verified.count, 1)
+        XCTAssertEqual(preflight.config(for: list(borealis))?.verified.count, 1)
     }
 
-    /// Two boards of one rocket are connected. A tool opened on the other one
-    /// moves the sync there, and the open list goes with it. While another
-    /// rocket's board is the one being synced it reads the first of the two, and
-    /// with that one gone the one that is left.
-    func testAnOpenChecklistGoesWithTheSyncOfTwoBoards() async throws {
+    /// Two boards of one rocket are connected. Each open list is its own
+    /// board's, whichever has its settings synced, and goes on with it alone.
+    func testAnOpenChecklistStaysWithItsBoardOfTwo() async throws {
         let log = logging()
-        let atlas = rocket("Atlas", board: "BOARD1"), borealis = rocket("Borealis", board: "BOARD3")
+        let atlas = rocket("Atlas", board: "BOARD1")
         store.moveBoard("BOARD2", to: atlas)
-        let fleet = fleet(knowing: ["BOARD1", "BOARD2", "BOARD3"])
+        let main = ChecklistID(rocketId: atlas, unitID: "BOARD1"), backup = ChecklistID(rocketId: atlas, unitID: "BOARD2")
+        let fleet = fleet(knowing: ["BOARD1", "BOARD2"])
         func connected(_ uid: String, logs: Bool) -> BLEDevice {
             let board = connect("TR-R-Test", to: fleet)
             board.receive(report: "config_identity", ["uid": uid])
@@ -255,28 +254,23 @@ final class BoardScreensTests: XCTestCase {
             return board
         }
         let first = connected("BOARD1", logs: false), second = connected("BOARD2", logs: true)
-        let other = connected("BOARD3", logs: true)
-        func lapsed() -> [String] { (preflight.config(for: atlas)?.lapsed.keys).map(Array.init) ?? [] }
-        func follows(_ board: BLEDevice) async {
+        let root = await host(checklist(main, on: fleet))
+        let other = await host(checklist(backup, on: fleet))
+        XCTAssertEqual(verified(main), [])
+        XCTAssertEqual(verified(backup), [log])
+        for board in [second, first] {
             fleet.makeActive(board)
             await settle()
+            XCTAssertEqual(verified(main), [])
+            XCTAssertEqual(preflight.config(for: backup)?.lapsed ?? [:], [:])
         }
-        _ = await host(checklist(atlas, on: fleet))
-        XCTAssertTrue(fleet.directRocket === first)
-        XCTAssertEqual(verified(atlas), [])
-        await follows(second)
-        XCTAssertEqual(verified(atlas), [log])
-        await follows(other)
-        XCTAssertEqual(lapsed(), [log], "the first again")
-        await follows(second)
-        XCTAssertEqual(verified(atlas), [log])
-        await follows(first)
-        XCTAssertEqual(lapsed(), [log])
 
-        drop(first, from: fleet)
+        drop(second, from: fleet)
+        first.receive(#"{"st":"READY","fs":80}"#)
         await settle()
-        XCTAssertEqual(verified(atlas), [log], "the one that is left")
-        XCTAssertEqual(verified(borealis), [], "its board was read for no one")
+        XCTAssertEqual(verified(main), [log])
+        XCTAssertFalse(labels(root).contains { $0.contains("Not connected") }, "\(labels(root))")
+        XCTAssertTrue(labels(other).contains { $0.hasSuffix("\u{00B7} Not connected") }, "\(labels(other))")
     }
 
     /// A checklist opened before the board has said which one it is: its frames
@@ -328,16 +322,17 @@ final class BoardScreensTests: XCTestCase {
         store.edit(atlas) { $0.pidKp = 0.4 }
         store.delivered([.pid], to: "BOARD2")
         await settle()
-        XCTAssertTrue(labels(root).contains("Board A: waiting to send PID gains."), "\(labels(root))")
+        XCTAssertTrue(labels(root).contains("Waiting to send: PID gains."), "\(labels(root))")
+        XCTAssertTrue(labels(root).contains("Board A"), "\(labels(root))")
 
         know("BOARD1", "Booster", id: 1, in: fleet)
         await settle()
-        XCTAssertTrue(labels(root).contains("Booster: waiting to send PID gains."), "\(labels(root))")
+        XCTAssertTrue(labels(root).contains("Booster"), "\(labels(root))")
         // It is a Beetle, which has no fins to steer.
         fleet.knownDevices.deviceDidReportFlightComputer(unitID: "BOARD1", fcFirmware: "", fcBoard: "M3",
                                                          ocBoard: nil)
         await settle()
-        XCTAssertFalse(labels(root).contains { $0.contains("waiting to send") }, "\(labels(root))")
+        XCTAssertFalse(labels(root).contains { $0.contains("Waiting to send") }, "\(labels(root))")
         XCTAssertTrue(labels(root).contains("Not connected"), "\(labels(root))")
     }
 
@@ -368,8 +363,8 @@ final class BoardScreensTests: XCTestCase {
         know("BOARD1", "Board A", id: 1, in: fleet)
         await says(true, "it has the old one again")
         fleet.setFocus(baseStation: station, rocketID: 2)
-        await says(false, "the base station follows another board")
-        XCTAssertEqual(preflight.config(for: atlas)?.hasRunState ?? false, false)
+        await says(true, "which board the base station follows says nothing about this one")
+        XCTAssertEqual(preflight.config(for: list(atlas))?.hasRunState ?? false, false)
     }
 
     /// And with the name that is relayed: none at first, then one that no board
@@ -393,7 +388,7 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertEqual(reasons(), [two])
         fleet.setFocus(baseStation: station, rocketID: 2)
         await settle()
-        XCTAssertEqual(reasons(), [], "another board is followed")
+        XCTAssertEqual(reasons(), [two], "it is still heard, though another board is followed")
         fleet.setFocus(baseStation: station, rocketID: 1)
         await settle()
         XCTAssertEqual(reasons(), [two])
@@ -440,7 +435,7 @@ final class BoardScreensTests: XCTestCase {
         let atlas = rocket("Atlas", board: "BOARD1")
         let step = try XCTUnwrap(preflight.master.items.first)
         let seen = Date()
-        preflight.record(PreflightObservation(verified: [step.id]), for: atlas, at: seen)
+        preflight.record(PreflightObservation(verified: [step.id]), for: list(atlas), at: seen)
         let fleet = fleet(knowing: [])
         let station = try baseStationHearingBoardA(fleet)
         station.receive(#"{"rid":1,"run":"Board A","st":"READY","fs":64,"h":1}"#)
@@ -449,14 +444,14 @@ final class BoardScreensTests: XCTestCase {
         store.edit(atlas) { $0.pyro1Enabled = true }
         await settle()
         XCTAssertTrue(labels(root).contains { $0.contains("Preflight 0/1") }, "\(labels(root))")
-        XCTAssertEqual(preflight.config(for: atlas)?.lapsed, [step.id.uuidString: seen])
+        XCTAssertEqual(preflight.config(for: list(atlas))?.lapsed, [step.id.uuidString: seen])
     }
 
     /// The board is yet to be sent the first edit, so the second one changes the
     /// rocket's settings and nothing else. The steps go by it at once.
     func testThePyroStepsOfAnOpenChecklistGoByTheLastEdit() async throws {
-        let armed = PreflightItem.auto(.pyroArmed)
-        preflight.addMasterItem(armed)
+        let cont = PreflightItem.auto(.pyroContinuity)
+        preflight.addMasterItem(cont)
         let atlas = rocket("Atlas", board: "BOARD1")
         let board = board()
         report(board)
@@ -464,19 +459,19 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(labels(root).contains(PreflightChecklist.pyroNotKnown), "\(labels(root))")
         store.edit(atlas) { $0.pyro1Enabled = true }
         await settle()
-        XCTAssertTrue(labels(root).contains("Not armed"), "\(labels(root))")
+        XCTAssertTrue(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
 
         let boards = store.boards, none = "No pyro channels enabled"
         store.edit(atlas) { $0.pyro1Enabled = false }
         await settle()
         XCTAssertEqual(store.boards, boards)
-        XCTAssertFalse(labels(root).contains("Not armed"), "\(labels(root))")
+        XCTAssertFalse(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
         XCTAssertTrue(labels(root).contains(none), "\(labels(root))")
-        XCTAssertEqual(preflight.config(for: atlas)?.notApplicable, [armed.id.uuidString: none])
+        XCTAssertEqual(preflight.config(for: list(atlas))?.notApplicable, [cont.id.uuidString: none])
         store.edit(atlas) { $0.pyro1Enabled = true }
         await settle()
-        XCTAssertTrue(labels(root).contains("Not armed"), "\(labels(root))")
-        XCTAssertEqual(preflight.config(for: atlas)?.notApplicable, [:])
+        XCTAssertTrue(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
+        XCTAssertEqual(preflight.config(for: list(atlas))?.notApplicable, [:])
     }
 
     /// Under the steps, when the app checks one of them.
@@ -484,7 +479,7 @@ final class BoardScreensTests: XCTestCase {
         let atlas = rocket("Atlas")
         let note = "Steps marked “auto” are verified by the app, not by hand. Once seen good they stay ticked until you "
             + "reset. If the rocket reports one bad while it is on the pad, its tick comes off. “Board settings "
-            + "confirmed” also comes off when a board still has to be sent a setting."
+            + "confirmed” also comes off when the board still has to be sent a setting."
         let root = await host(checklist(atlas, on: fleet(knowing: [])))
         XCTAssertTrue(root.labels.contains(note), "\(root.labels)")
         XCTAssertTrue(note.contains("“\(PreflightItemKind.settingsSynced.defaultTitle)”"), "the step's own name")
@@ -497,19 +492,30 @@ final class BoardScreensTests: XCTestCase {
         return step.id.uuidString
     }
 
+    /// The checklist of a rocket's one board (the first, by hardware ID).
+    private func list(_ rocketId: UUID) -> ChecklistID {
+        ChecklistID(rocketId: rocketId, unitID: store.boards(in: rocketId).first)
+    }
+
     /// The steps that are ticked on a rocket's list.
-    private func verified(_ rocketId: UUID) -> [String] {
-        (preflight.config(for: rocketId)?.verified.keys).map(Array.init) ?? []
+    private func verified(_ rocketId: UUID) -> [String] { verified(list(rocketId)) }
+
+    private func verified(_ list: ChecklistID) -> [String] {
+        (preflight.config(for: list)?.verified.keys).map(Array.init) ?? []
     }
 
     /// A rocket's checklist, whatever is connected in `fleet`.
     private func checklist(_ rocketId: UUID, on fleet: BLEFleet) -> some View {
-        NavigationStack { PreflightChecklistView(rocketId: rocketId) }.environmentObject(fleet)
+        checklist(list(rocketId), on: fleet)
+    }
+
+    private func checklist(_ list: ChecklistID, on fleet: BLEFleet) -> some View {
+        NavigationStack { PreflightChecklistView(list: list) }.environmentObject(fleet)
     }
 
     /// The dashboard's line under a connected device.
     private func line(under device: BLEDevice, on fleet: BLEFleet,
-                      open: @escaping (UUID) -> Void = { _ in }) -> some View {
+                      open: @escaping (ChecklistID) -> Void = { _ in }) -> some View {
         PreflightAdvisoryRow(device: device, onTap: open).environmentObject(fleet)
     }
 
@@ -1608,6 +1614,135 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertFalse(root.labels.contains { $0.contains("not sent") }, "\(root.labels)")
     }
 
+    // MARK: - The checklists of a rocket's boards
+
+    /// Both boards of a rocket heard through one base station: their lines are
+    /// together at the top, each opens its own list on that link, and the
+    /// sections leave theirs out. With one board there is no card.
+    func testTheChecklistLinesOfAllTheBoardsHeardStandTogether() async throws {
+        let fleet = fleet(knowing: [])
+        let station = try baseStationHearingBoardA(fleet)
+        let atlas = rocket("Atlas", board: "BOARD1")
+        let main = ChecklistID(rocketId: atlas, unitID: "BOARD1"), backup = ChecklistID(rocketId: atlas, unitID: "BOARD2")
+        // As the app starts: every list its own steps, and Atlas's is its board's.
+        preflight.migrateToStepMenu(rocketIds: [atlas])
+        preflight.giveListsToBoards(store.boards)
+        preflight.addStep(PreflightItem(title: "Remove the pin"), to: backup)
+        var sheet: DashboardSheet?
+        let root = await host(VStack {
+            ConnectedFleetView(fleet: fleet, locationManager: LocationManager(),
+                               activeSheet: Binding(get: { sheet }, set: { sheet = $0 }))
+        }.environmentObject(fleet))
+        func lines() -> [String] { labels(root).filter { $0.contains("Preflight") || $0.contains("\u{00B7} Board") } }
+        XCTAssertEqual(lines(), ["Preflight complete"], "its settings cannot be checked through a base station")
+
+        know("BOARD2", "Board B", id: 2, in: fleet)
+        store.moveBoard("BOARD2", to: atlas)
+        station.remoteRockets.append(RemoteRocket(baseStationDeviceID: UUID(), rocketID: 2, unitName: "Board B"))
+        await settle()
+        XCTAssertEqual(lines(), ["Preflight", "Atlas \u{00B7} Board A, Complete", "Atlas \u{00B7} Board B, 0/1"])
+        for (line, list) in [("Atlas \u{00B7} Board B, 0/1", backup), ("Atlas \u{00B7} Board A, Complete", main)] {
+            try press(line, in: root)
+            XCTAssertEqual(sheet?.id, DashboardSheet.preflight(list).id)
+        }
+    }
+
+    /// The base station follows Board A and only Board B is heard, with no fix:
+    /// B's line, and its open list, go by each of its frames.
+    func testABoardThatIsNotFollowedIsReadFromEachOfItsFrames() async throws {
+        let log = logging()
+        let fleet = fleet(knowing: [])
+        let station = try baseStationHearingBoardA(fleet)
+        know("BOARD2", "Board B", id: 2, in: fleet)
+        let atlas = rocket("Atlas", board: "BOARD1")
+        store.moveBoard("BOARD2", to: atlas)
+        let backup = ChecklistID(rocketId: atlas, unitID: "BOARD2")
+        func hears(_ flags: Int) { station.receive(#"{"rid":2,"run":"Board B","st":"READY","fs":\#(flags),"h":1}"#) }
+        hears(0)
+        let screens: [(String, AnyView)] = [
+            ("dashboard", AnyView(VStack {
+                ConnectedFleetView(fleet: fleet, locationManager: LocationManager(), activeSheet: .constant(nil))
+            }.environmentObject(fleet))),
+            ("list", AnyView(checklist(backup, on: fleet))),
+        ]
+        for (name, screen) in screens {
+            preflight.resetRun(for: backup)
+            hears(0)
+            _ = await host(screen)
+            XCTAssertEqual(verified(backup), [], name)
+            hears(64)
+            await settle(0.1)
+            XCTAssertEqual(verified(backup), [log], name)
+            XCTAssertEqual(station.focusRocketID, 1)
+        }
+    }
+
+    /// Given another Board ID, a board stays on the base station's list under
+    /// the old one too: two sections, and its line in the first.
+    func testABoardUnderItsOldBoardIDToo_hasOneLine() async throws {
+        let fleet = fleet(knowing: [])
+        know("aaaa1111", "Board A", id: 1, in: fleet)
+        connectBaseStation(to: fleet)
+        let station = try XCTUnwrap(fleet.activeDevice)
+        rocket("Atlas", board: "aaaa1111")
+        for id in [1, 4] {
+            station.receive(#"{"rid":\#(id),"rui":"aaaa1111","run":"Board A","st":"READY","fs":64,"h":1}"#)
+        }
+        let root = await host(VStack {
+            ConnectedFleetView(fleet: fleet, locationManager: LocationManager(), activeSheet: .constant(nil))
+        }.environmentObject(fleet))
+        XCTAssertEqual(rockets(root), ["Atlas", "Atlas", "Atlas"], "the strip and two sections")
+        XCTAssertEqual(labels(root).filter { $0.contains("Preflight") }, ["Preflight complete"])
+    }
+
+    /// A rocket's page and the checklist page have a row for each board's list,
+    /// and the rocket's own while no board is in it.
+    func testEachBoardsChecklistHasARow() async throws {
+        let fleet = fleet(knowing: [])
+        know("BOARD1", "Board A", id: 1, in: fleet)
+        know("BOARD2", "Board B", id: 2, in: fleet)
+        let atlas = rocket("Atlas")
+        /// Of a page as the app shows it, each once.
+        func rows<V: View>(_ page: V) async -> [String] {
+            let root = await host(NavigationStack { page }.environmentObject(fleet)
+                .modifier(ChecklistsForBoards(profileStore: store, preflight: preflight)))
+            var seen: Set<String> = []
+            return labels(root).filter { ($0.hasSuffix(" step") || $0.hasSuffix(" steps")) && seen.insert($0).inserted }
+        }
+        var page = await rows(RocketDetailView(rocketId: atlas)), all = await rows(PreflightMasterView())
+        XCTAssertEqual(page, ["Pre-flight Checklist, 1 step"])
+        XCTAssertEqual(all, ["Atlas, 1 step"])
+
+        store.moveBoard("BOARD1", to: atlas)
+        store.moveBoard("BOARD2", to: atlas)
+        page = await rows(RocketDetailView(rocketId: atlas))
+        all = await rows(PreflightMasterView())
+        XCTAssertEqual(page, ["Pre-flight Checklist, Board A, 1 step", "Pre-flight Checklist, Board B, 0 steps"])
+        XCTAssertEqual(all, ["Atlas, Board A, 1 step", "Atlas, Board B, 0 steps"])
+    }
+
+    /// The app hands a rocket's list to the board that is in it, at its start
+    /// and when one is put in: today's lists go on with the boards they fly on.
+    func testTheAppHandsARocketsChecklistToItsBoard() async throws {
+        let atlas = rocket("Atlas", board: "BOARD1"), borealis = rocket("Borealis")
+        let pin = PreflightItem(title: "Remove the pin")
+        preflight.addStep(pin, to: ChecklistID(rocketId: atlas))
+        preflight.assign(pin.id, to: ChecklistID(rocketId: borealis))
+        preflight.setChecked(pin.id, checked: true, for: ChecklistID(rocketId: atlas))
+        _ = await host(Text("App").modifier(ChecklistsForBoards(profileStore: store, preflight: preflight)))
+
+        let first = ChecklistID(rocketId: atlas, unitID: "BOARD1")
+        XCTAssertTrue(preflight.effectiveItems(for: first).contains { $0.id == pin.id })
+        XCTAssertTrue(preflight.isChecked(pin.id, for: first))
+        XCTAssertFalse(preflight.hasSteps(ChecklistID(rocketId: atlas)))
+
+        store.moveBoard("BOARD2", to: borealis)
+        await settle()
+        let second = ChecklistID(rocketId: borealis, unitID: "BOARD2")
+        XCTAssertTrue(preflight.effectiveItems(for: second).contains { $0.id == pin.id })
+        XCTAssertFalse(preflight.isChecked(pin.id, for: second))
+    }
+
     /// Which rocket a board heard through a base station is in, by this phone's
     /// list. The strip says it of the one its radio follows, which alone has no
     /// header.
@@ -1828,11 +1963,7 @@ final class BoardScreensTests: XCTestCase {
             ForEach(fleet.rockets) { subject in
                 RocketSectionHeader(
                     subject: subject, collapsible: false, collapsed: .constant(false),
-                    record: subject.relays.first.flatMap {
-                        fleet.knownDevices.rocket(networkID: $0.baseStation.networkID, rocketID: $0.remote.rocketID,
-                                                  name: $0.remote.unitName)
-                    },
-                    knownDevices: fleet.knownDevices)
+                    record: fleet.knownDevices.heardBoard(subject))
             }
         }
     }

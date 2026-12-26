@@ -36,7 +36,7 @@ final class BoardTextCasesTests: XCTestCase {
         let owned, gs, others, othersConnected: [String]?
         let families: [String?]?
         let pyro: [Channel]?
-        let connected, canTake, otherBoards, identified, calibratedElsewhere: Bool?
+        let connected, canTake, otherBoards, identified, calibratedElsewhere, another: Bool?
         let boards: [Board]?
         let notSent: [NotSent]?
         let owed: [Owed]?
@@ -67,7 +67,7 @@ final class BoardTextCasesTests: XCTestCase {
 
     func testTheSharedCases() throws {
         let cases = try JSONDecoder().decode(File.self, from: Data(contentsOf: Self.file)).cases
-        XCTAssertGreaterThanOrEqual(cases.count, 95, "the file lost its cases")
+        XCTAssertGreaterThanOrEqual(cases.count, 99, "the file lost its cases")
         for one in cases {
             XCTAssertEqual(try words(one.fn, one.input), one.out, one.name)
         }
@@ -87,6 +87,9 @@ final class BoardTextCasesTests: XCTestCase {
         case "heardName":
             return .text(BoardText.heardName(name: try XCTUnwrap(i.name), record: i.record,
                                              boardID: try XCTUnwrap(i.boardID)))
+        case "checklistName":
+            return .text(BoardText.checklistName(rocket: try XCTUnwrap(i.rocket), board: i.board,
+                                                 others: try XCTUnwrap(i.another)))
         case "setupTitle":
             return .text(BoardText.setupTitle(family: try family(i.family)))
         case "scanRow":

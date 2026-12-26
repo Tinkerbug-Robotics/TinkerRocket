@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
+import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.PreflightChecklist
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
@@ -56,14 +57,17 @@ class PreflightChecklistScreenTest {
     )
     private val atlas = profiles.addRocket("Atlas")
     private val borealis = profiles.addRocket("Borealis")
+    /** With no board in them: the rockets' own lists. */
+    private val atlasList = ChecklistId(atlas.id)
+    private val borealisList = ChecklistId(borealis.id)
     private var backs = 0
     /** No link: the prep table. */
     private val links = PreflightLinks.None
 
-    private fun show() {
+    private fun show(list: ChecklistId = atlasList) {
         compose.setContent {
             PreflightChecklistScreen(
-                rocketId = atlas.id,
+                list = list,
                 links = links,
                 preflight = preflight,
                 profiles = profiles,
@@ -74,12 +78,12 @@ class PreflightChecklistScreenTest {
         }
     }
 
-    /** A step in the Step Menu and on [rocket]'s list. */
-    private fun step(title: String, rocket: java.util.UUID = atlas.id): PreflightItem =
-        preflight.addStep(PreflightItem(title = title), rocket)
+    /** A step in the Step Menu and on [list]. */
+    private fun step(title: String, list: ChecklistId = atlasList): PreflightItem =
+        preflight.addStep(PreflightItem(title = title), list)
 
-    private fun titles(rocket: java.util.UUID = atlas.id) =
-        preflight.effectiveItems(rocket).map { it.title }
+    private fun titles(list: ChecklistId = atlasList) =
+        preflight.effectiveItems(list).map { it.title }
 
     /** Tap something on the page, which may be below the fold. */
     private fun tap(text: String) {
@@ -113,7 +117,7 @@ class PreflightChecklistScreenTest {
         // Made here, it is in the Step Menu and on this rocket, and no other.
         assertEquals(listOf("Pack the chute"), preflight.master.value.items.map { it.title })
         assertEquals(listOf("Pack the chute"), titles())
-        assertEquals(emptyList<String>(), titles(borealis.id))
+        assertEquals(emptyList<String>(), titles(borealisList))
 
         tap("Done")
         compose.onNodeWithText("0 of 1 steps done").assertIsDisplayed()
@@ -135,22 +139,22 @@ class PreflightChecklistScreenTest {
         pick("Reset")
         compose.onNodeWithText("Reset Atlas’s checklist?").assertIsDisplayed()
         pick("Cancel")
-        assertTrue("cancelling takes nothing off", preflight.isChecked(preflight.effectiveItems(atlas.id)[0].id, atlas.id))
+        assertTrue("cancelling takes nothing off", preflight.isChecked(preflight.effectiveItems(atlasList)[0].id, atlasList))
 
         pick("Reset")
         pick("Untick every step")
         compose.onNodeWithContentDescription("Not checked").assertIsDisplayed()
-        assertFalse(preflight.hasRunState(atlas.id))
+        assertFalse(preflight.hasRunState(atlasList))
         assertEquals("the steps stay; only the ticks go", listOf("Wadding"), titles())
     }
 
     @Test
     fun anAutoStepSeenGoodKeepsItsTickWithNoLink() {
-        val fix = preflight.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), atlas.id)
-        preflight.addStep(PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING), atlas.id)
+        val fix = preflight.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), atlasList)
+        preflight.addStep(PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING), atlasList)
         // The app saw the fix earlier, at the pad; the phone has since
         // walked out of range.
-        preflight.record(PreflightObservation(verified = listOf(fix.id)), atlas.id)
+        preflight.record(PreflightObservation(verified = listOf(fix.id)), atlasList)
         show()
 
         compose.onNodeWithContentDescription("Verified").assertIsDisplayed()
@@ -167,9 +171,9 @@ class PreflightChecklistScreenTest {
      */
     @Test
     fun aStepThatCameOff_saysNotGoodWhenLastSeenWithNoLink() {
-        val log = preflight.addStep(PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE), atlas.id)
-        preflight.record(PreflightObservation(verified = listOf(log.id)), atlas.id)
-        preflight.record(PreflightObservation(lapsed = listOf(log.id)), atlas.id)
+        val log = preflight.addStep(PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE), atlasList)
+        preflight.record(PreflightObservation(verified = listOf(log.id)), atlasList)
+        preflight.record(PreflightObservation(lapsed = listOf(log.id)), atlasList)
         show()
 
         compose.onNodeWithContentDescription("No longer good").assertIsDisplayed()
@@ -187,15 +191,15 @@ class PreflightChecklistScreenTest {
      */
     @Test
     fun aRunHoldingOnlyAStepThatDoesNotApply_canBeReset() {
-        val armed = preflight.addStep(PreflightItem.auto(PreflightItemKind.PYRO_ARMED), atlas.id)
+        val cont = preflight.addStep(PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY), atlasList)
         show()
         compose.onNodeWithText("0 of 1 steps done").assertIsDisplayed()
         compose.onNodeWithText("Reset").assertIsNotEnabled()
 
         // Seen at the pad: this rocket has no pyro channel enabled.
         preflight.record(
-            PreflightObservation(notApplicable = mapOf(armed.id to "No pyro channels enabled")),
-            atlas.id,
+            PreflightObservation(notApplicable = mapOf(cont.id to "No pyro channels enabled")),
+            atlasList,
         )
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Not applicable").assertIsDisplayed()
@@ -208,7 +212,7 @@ class PreflightChecklistScreenTest {
         compose.onNodeWithContentDescription("Not verified").assertIsDisplayed()
         compose.onNodeWithText("0 of 1 steps done").assertIsDisplayed()
         compose.onNodeWithText("Reset").assertIsNotEnabled()
-        assertEquals(emptyMap<String, String>(), preflight.config(atlas.id)?.notApplicable)
+        assertEquals(emptyMap<String, String>(), preflight.config(atlasList)?.notApplicable)
     }
 
     /** When a tick that the app made comes off by itself. */
@@ -217,10 +221,10 @@ class PreflightChecklistScreenTest {
         step("Wadding")
         val note = "Steps marked ⚡ are verified by the app, not by hand. Once seen good they stay ticked until you " +
             "reset. If the rocket reports one bad while it is on the pad, its tick comes off. “Board settings " +
-            "confirmed” also comes off when a board still has to be sent a setting."
+            "confirmed” also comes off when the board still has to be sent a setting."
         show()
         assertEquals("it has none", 0, count(note))
-        preflight.addStep(PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED), atlas.id)
+        preflight.addStep(PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED), atlasList)
         compose.waitForIdle()
         assertEquals(1, count(note))
     }
@@ -240,10 +244,10 @@ class PreflightChecklistScreenTest {
     @Test
     fun aHeadingTitlesItsStepsAndIsNotCounted() {
         step("Charge the battery")
-        preflight.addStep(PreflightItem.heading("Prep table"), atlas.id)
+        preflight.addStep(PreflightItem.heading("Prep table"), atlasList)
         val wadding = step("Wadding")
         step("Pack the chute")
-        preflight.setChecked(wadding.id, true, atlas.id)
+        preflight.setChecked(wadding.id, true, atlasList)
         show()
 
         compose.onNodeWithText("Prep table").assertIsDisplayed()
@@ -254,27 +258,80 @@ class PreflightChecklistScreenTest {
 
     @Test
     fun copyingAnotherRocketsChecklist_asksOnlyWhenThereIsAListToReplace() {
-        step("Wadding", borealis.id)
-        step("Igniter", borealis.id)
+        step("Wadding", borealisList)
+        step("Igniter", borealisList)
         show()
 
         tap("Edit")
-        tap("Copy another rocket’s checklist…")
+        tap("Copy another checklist…")
         pick("Borealis")
         assertEquals("an empty list has nothing to lose", listOf("Wadding", "Igniter"), titles())
         assertEquals(0, count("Replace this checklist?"))
 
-        step("Rail buttons", borealis.id)
-        tap("Copy another rocket’s checklist…")
+        step("Rail buttons", borealisList)
+        tap("Copy another checklist…")
         pick("Borealis")
         compose.onNodeWithText("Replace this checklist?").assertIsDisplayed()
         pick("Cancel")
         assertEquals(listOf("Wadding", "Igniter"), titles())
 
-        tap("Copy another rocket’s checklist…")
+        tap("Copy another checklist…")
         pick("Borealis")
         pick("Copy Borealis’s checklist")
         assertEquals(listOf("Wadding", "Igniter", "Rail buttons"), titles())
+    }
+
+    /**
+     * Each board has its own list, and can start from another's: the lists of
+     * a rocket with more than one are told apart by their board, one that has
+     * left the rocket too.
+     */
+    @Test
+    fun theListsOfARocketsBoards_areNamedApart_andCopiedFromEachOther() {
+        profiles.moveBoard("boardA", atlas.id)
+        profiles.moveBoard("boardB", atlas.id)
+        profiles.moveBoard("boardC", borealis.id)
+        val main = ChecklistId(atlas.id, "boardA")
+        val backup = ChecklistId(atlas.id, "boardB")
+        step("Wadding", main)
+        step("Igniter", ChecklistId(borealis.id, "boardC"))
+        show(backup)
+        compose.onNodeWithText("Atlas").assertIsDisplayed()
+        compose.onNodeWithText("Board ardB").assertIsDisplayed()
+
+        tap("Edit")
+        compose.onNodeWithText("Atlas · Board ardB’s checklist").assertIsDisplayed()
+        tap("Copy another checklist…")
+        assertEquals("the only one of its rocket", 1, count("Borealis"))
+        pick("Atlas · Board ardA")
+        assertEquals(listOf("Wadding"), titles(backup))
+
+        // Its own from now on, and the other board's waits for it out of the rocket.
+        step("Rail buttons", main)
+        profiles.unassignBoard("boardA")
+        assertEquals(listOf("Wadding"), titles(backup))
+        tap("Copy another checklist…")
+        pick("Atlas · Board ardA")
+        pick("Copy Atlas · Board ardA’s checklist")
+        assertEquals(listOf("Wadding", "Rail buttons"), titles(backup))
+    }
+
+    /** The Preflight Checklist page has a row for each board's list, and the rocket's own while no board is in it. */
+    @Test
+    fun thePreflightPage_hasARowPerBoard() {
+        profiles.moveBoard("boardA", atlas.id)
+        profiles.moveBoard("boardB", atlas.id)
+        step("Wadding", ChecklistId(atlas.id, "boardA"))
+        compose.setContent {
+            PreflightMasterScreen(preflight, profiles, CoroutineScope(Dispatchers.Unconfined), onBack = {})
+        }
+        assertEquals(listOf(2, 1), listOf(count("Atlas"), count("Borealis")))
+        assertEquals(listOf(1, 2), listOf(count("1 step"), count("0 steps")))
+        tap("Board ardB")
+        compose.onNodeWithText("No steps yet").assertIsDisplayed()
+        tap("← Back")
+        tap("Board ardA")
+        compose.onNodeWithText("0 of 1 steps done").assertIsDisplayed()
     }
 
     @Test

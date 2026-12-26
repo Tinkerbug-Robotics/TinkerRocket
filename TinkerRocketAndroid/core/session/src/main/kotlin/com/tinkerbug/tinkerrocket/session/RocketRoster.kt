@@ -68,7 +68,11 @@ public object RocketRoster {
             val paths = relays[key].orEmpty()
             subjects += RocketSubject(
                 id = RocketSubject.Identity.Known(key),
-                name = KnownDeviceStore.heardName(known, key.networkId, key.rocketId, givenName(dev, paths)),
+                name = KnownDeviceStore.heardName(
+                    known, key.networkId, key.rocketId, givenName(dev, paths),
+                    paths.maxByOrNull { it.remote.lastSeenMs }?.remote?.relayedUnitId,
+                    shared = paths.any { it.remote.telemetry.duplicateIdSuspected },
+                ),
                 direct = dev,
                 relays = paths,
             )

@@ -23,6 +23,7 @@ final class PreflightChecklistTests: XCTestCase {
     private func telemetry(fs: Int = 0, ps: Int = 0, sats: Int = 0,
                            lat: Double? = nil, lon: Double? = nil) -> TelemetryData {
         var t = TelemetryData()
+        t.voltage = 7.9     // on its flight battery
         t.flight_status_bits = fs
         t.pyro_status_bits = ps
         t.num_sats = sats
@@ -307,7 +308,7 @@ final class PreflightChecklistTests: XCTestCase {
             var good = connectedCtx(fs: 0x60, ps: 0x003, sats: 9, lat: 38, lon: -77, profile: p)
             good.telemetry.data_status = status
             for kind in [PreflightItemKind.connected, .gnssFix, .cameraRecording,
-                         .loggingActive, .pyroArmed, .pyroContinuity] {
+                         .loggingActive, .pyroContinuity] {
                 XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: good), wait, "\(kind) \(status)")
             }
             var relay = good
@@ -380,12 +381,12 @@ final class PreflightChecklistTests: XCTestCase {
         var p = pyroSettings()
         p.pyro1Enabled = true
         let kinds: [PreflightItemKind] = [.connected, .gnssFix, .cameraRecording,
-                                          .loggingActive, .pyroArmed, .pyroContinuity]
+                                          .loggingActive, .pyroContinuity]
         let items = kinds.map(PreflightItem.auto)
         let wait = PreflightAutoStatus.waiting("Waiting for telemetry")
 
         // Every bit good, and no "st".
-        let good = #""fs":96,"ps":3,"nsat":9,"lat":38,"lon":-77,"tr":1"#
+        let good = #""fs":96,"ps":3,"nsat":9,"lat":38,"lon":-77,"vol":7.9,"tr":1"#
         let noState = try wire(good, profile: p)
         XCTAssertFalse(noState.telemetry.state_received)
         for kind in kinds {
@@ -447,36 +448,6 @@ final class PreflightChecklistTests: XCTestCase {
         }
     }
 
-    /// "ps" is left out of a frame when every bit is clear, so on a frame cut
-    /// short a zero may be a key that did not fit: armed waits.  A word with
-    /// any bit set and the armed bit clear is the rocket saying not armed.
-    func testPyroArmedOnAFrameCutShortWaitsWhileItsBitsAreAllZero() throws {
-        var p = pyroSettings()
-        p.pyro1Enabled = true
-        let armed = PreflightItem.auto(.pyroArmed)
-        let held = runConfig(verified: [armed])
-        let wait = PreflightAutoStatus.waiting("Waiting for telemetry")
-
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .pyroArmed, in: try wire(#""st":"READY","ps":1,"tr":1"#, profile: p)), .satisfied)
-
-        let zero = try wire(#""st":"READY","fs":64,"tr":1"#, profile: p)
-        XCTAssertEqual(PreflightChecklist.autoStatus(.pyroArmed, in: zero), wait)
-        XCTAssertTrue(PreflightChecklist.observe(items: [armed], config: held, ctx: zero).isEmpty)
-        XCTAssertEqual(PreflightChecklist.autoState(armed, in: zero, config: held),
-                       .held(since: t0, note: "Waiting for telemetry"))
-
-        // Channel 1 has continuity and the switch is off.
-        let disarmed = try wire(#""st":"READY","ps":2,"tr":1"#, profile: p)
-        XCTAssertEqual(PreflightChecklist.autoStatus(.pyroArmed, in: disarmed), .pending("Not armed"))
-        XCTAssertEqual(PreflightChecklist.observe(items: [armed], config: held, ctx: disarmed),
-                       PreflightObservation(lapsed: [armed.id]))
-
-        // On a whole frame the missing key is a zero: not armed.
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .pyroArmed, in: try wire(#""st":"READY","fs":64"#, profile: p)), .pending("Not armed"))
-    }
-
     /// "Simulated" is one of the flags.  A frame cut short that carries them
     /// and says INFLIGHT is a flight; without them it is not known to be a
     /// real one.
@@ -505,12 +476,12 @@ final class PreflightChecklistTests: XCTestCase {
         var p = pyroSettings()
         p.pyro1Enabled = true
         let kinds: [PreflightItemKind] = [.connected, .gnssFix, .cameraRecording,
-                                          .loggingActive, .pyroArmed, .pyroContinuity]
+                                          .loggingActive, .pyroContinuity]
         let items = kinds.map(PreflightItem.auto)
         let held = runConfig(verified: items)
         let wait = PreflightAutoStatus.waiting("Waiting for telemetry")
         // The fix and the pyro word came whole; "fs" did not.
-        let rest = #""ps":3,"nsat":9,"lat":38,"lon":-77,"tr":1"#
+        let rest = #""ps":3,"nsat":9,"lat":38,"lon":-77,"vol":7.9,"tr":1"#
 
         for state in ["INFLIGHT", "LANDED"] {
             let ctx = try wire(#""st":"\#(state)","# + rest, profile: p)
@@ -529,7 +500,7 @@ final class PreflightChecklistTests: XCTestCase {
 
         // On the pad the keys that came are the rocket's word.
         let pad = try wire(#""st":"READY","# + rest, profile: p)
-        for kind in [PreflightItemKind.connected, .gnssFix, .pyroArmed, .pyroContinuity] {
+        for kind in [PreflightItemKind.connected, .gnssFix, .pyroContinuity] {
             XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: pad), .satisfied, "\(kind)")
         }
     }
@@ -679,26 +650,21 @@ final class PreflightChecklistTests: XCTestCase {
 
     /// The standard flight day: pyro checked at the pad over Bluetooth, then
     /// the walk to the flight line and the base station.  LoRa carries no
-    /// armed bit and no continuity bits, so read as they are they say "not
-    /// armed" and "open" for a rocket that is neither.
+    /// continuity bits, so read as they are they say "open" for a rocket that
+    /// is not.
     func testPyroStepsAreNotTakenOffByABaseStation() {
         var p = pyroSettings()
         p.pyro1Enabled = true
         p.pyro2Enabled = true
-        let armed = PreflightItem.auto(.pyroArmed)
         let cont = PreflightItem.auto(.pyroContinuity)
-        let held = runConfig(verified: [armed, cont])
+        let held = runConfig(verified: [cont])
 
         // Half heard: the health word, which carries continuity, has not come.
         // That is not "not tested".
         let bare = connectedCtx(fs: 0x40, isRelay: true, profile: p)
-        XCTAssertEqual(PreflightChecklist.autoStatus(.pyroArmed, in: bare),
-                       .cannotCheck(PreflightChecklist.needsDirectLink))
         XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: bare),
                        .waiting("Waiting for telemetry"))
-        XCTAssertTrue(PreflightChecklist.observe(items: [armed, cont], config: held, ctx: bare).isEmpty)
-        XCTAssertEqual(PreflightChecklist.autoState(armed, in: bare, config: held),
-                       .held(since: t0, note: PreflightChecklist.needsDirectLink))
+        XCTAssertTrue(PreflightChecklist.observe(items: [cont], config: held, ctx: bare).isEmpty)
         XCTAssertEqual(PreflightChecklist.autoState(cont, in: bare, config: held),
                        .held(since: t0, note: "Waiting for telemetry"))
 
@@ -707,7 +673,7 @@ final class PreflightChecklistTests: XCTestCase {
         untested.telemetry.sensor_health = 1
         XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: untested),
                        .waiting("Ch 1, 2 not tested"))
-        XCTAssertTrue(PreflightChecklist.observe(items: [armed, cont], config: held, ctx: untested).isEmpty)
+        XCTAssertTrue(PreflightChecklist.observe(items: [cont], config: held, ctx: untested).isEmpty)
         XCTAssertEqual(PreflightChecklist.autoState(cont, in: untested, config: held),
                        .held(since: t0, note: "Ch 1, 2 not tested"))
 
@@ -719,7 +685,7 @@ final class PreflightChecklistTests: XCTestCase {
         var open = bare
         open.telemetry.sensor_health = (1 << 24) | (3 << 26)
         XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: open), .pending("Ch 2 open"))
-        XCTAssertEqual(PreflightChecklist.observe(items: [armed, cont], config: held, ctx: open),
+        XCTAssertEqual(PreflightChecklist.observe(items: [cont], config: held, ctx: open),
                        PreflightObservation(lapsed: [cont.id]))
         // Older rocket firmware: only the configured-channel bits (12, 14).
         var older = bare
@@ -815,19 +781,6 @@ final class PreflightChecklistTests: XCTestCase {
             .loggingActive, in: connectedCtx(fs: 0)), .pending("Not logging"))
     }
 
-    func testPyroArmedGatedOnEnabledChannels() {
-        var p = pyroSettings()
-        // No channels enabled — N/A even when armed.
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .pyroArmed, in: connectedCtx(ps: 0x001, profile: p)),
-            .notApplicable("No pyro channels enabled"))
-        p.pyro1Enabled = true
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .pyroArmed, in: connectedCtx(ps: 0x001, profile: p)), .satisfied)
-        XCTAssertEqual(PreflightChecklist.autoStatus(
-            .pyroArmed, in: connectedCtx(ps: 0, profile: p)), .pending("Not armed"))
-    }
-
     func testPyroContinuityChecksOnlyEnabledChannels() {
         var p = pyroSettings()
         p.pyro1Enabled = true
@@ -852,6 +805,55 @@ final class PreflightChecklistTests: XCTestCase {
             .notApplicable("No pyro channels enabled"))
     }
 
+    /// On USB power alone the hardware shows continuity on every channel, wired
+    /// or not.  So closed channels tick only on the flight battery, on either
+    /// link; no reading is no battery.  A tick earned on the battery stays when
+    /// the board goes back on USB, and an open channel is real on either.
+    func testPyroContinuityNeedsTheFlightBattery() {
+        var p = pyroSettings()
+        p.pyro1Enabled = true
+        let cont = PreflightItem.auto(.pyroContinuity)
+        let held = runConfig(verified: [cont])
+        let needs = "Needs the flight battery (7.0 V or more)"
+        for isRelay in [false, true] {
+            func look(_ volts: Float?, open: Bool = false) -> PreflightAutoContext {
+                var ctx = connectedCtx(ps: 0x002, isRelay: isRelay, profile: p)
+                ctx.telemetry.sensor_health = open ? (3 << 24) : (1 << 24)
+                ctx.telemetry.voltage = volts
+                return ctx
+            }
+            for volts: Float? in [nil, 0, 5.2, 6.9] {
+                let ctx = look(volts)
+                XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: ctx), .waiting(needs), "\(volts ?? -1)")
+                XCTAssertTrue(PreflightChecklist.observe(items: [cont], config: nil, ctx: ctx).isEmpty)
+                XCTAssertTrue(PreflightChecklist.observe(items: [cont], config: held, ctx: ctx).isEmpty)
+                XCTAssertEqual(PreflightChecklist.autoState(cont, in: ctx, config: held), .held(since: t0, note: needs))
+            }
+            // 12.3: a Beetle's pack that is too high is a battery all the same.
+            for volts: Float in [7.0, 8.4, 12.3] {
+                XCTAssertEqual(PreflightChecklist.observe(items: [cont], config: nil, ctx: look(volts)),
+                               PreflightObservation(verified: [cont.id]), "\(volts)")
+            }
+            // Cut short to fit the link, with the voltage left out: not heard.
+            // One that came is the board's word on any frame.
+            func cut(_ volts: Float?) -> PreflightAutoContext {
+                var ctx = look(volts)
+                ctx.telemetry.fields_trimmed = true
+                ctx.telemetry.tier1_trimmed = true
+                ctx.telemetry.state_received = true
+                return ctx
+            }
+            XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: cut(nil)),
+                           .waiting("Waiting for telemetry"))
+            XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: cut(5.2)), .waiting(needs))
+            XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: cut(7.9)), .satisfied)
+            XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: look(5.2, open: true)),
+                           .pending("Ch 1 open"))
+            XCTAssertEqual(PreflightChecklist.observe(items: [cont], config: held, ctx: look(5.2, open: true)),
+                           PreflightObservation(lapsed: [cont.id]))
+        }
+    }
+
     /// A rocket that nobody has set the pyro channels of, and no board that has
     /// any was read into: its settings hold four channels off that say nothing.
     /// "No pyro channels enabled" would tick both steps beside a board with
@@ -860,7 +862,7 @@ final class PreflightChecklistTests: XCTestCase {
         let wait = PreflightAutoStatus.waiting("Pyro settings not known yet")
         var notSet = RocketProfile.makeDefault(name: "new")
         notSet.owned = Set(ConfigGroup.allCases).subtracting([.pyro])
-        for kind in [PreflightItemKind.pyroArmed, .pyroContinuity] {
+        for kind in [PreflightItemKind.pyroContinuity] {
             for profile in [RocketProfile.makeDefault(name: "new"), notSet, nil] {
                 for isRelay in [false, true] {
                     // Whatever the frame's bits say, and with no frame at all.
@@ -882,9 +884,9 @@ final class PreflightChecklistTests: XCTestCase {
         // Neither counts as done meanwhile.
         for isRelay in [false, true] {
             XCTAssertEqual(PreflightChecklist.progress(
-                items: [.auto(.pyroArmed), .auto(.pyroContinuity)], config: nil,
+                items: [.auto(.pyroContinuity)], config: nil,
                 ctx: connectedCtx(ps: 0x003, isRelay: isRelay, profile: notSet)),
-                PreflightProgress(done: 0, total: 2))
+                PreflightProgress(done: 0, total: 1))
         }
     }
 
@@ -893,7 +895,7 @@ final class PreflightChecklistTests: XCTestCase {
     /// nobody chose are not "no pyro channels".
     func testThePyroStepsSayWhatToDoOnceTheBoardHasNone() {
         let notSet = PreflightAutoStatus.waiting("Pyro channels not set. Set them in the rocket's settings.")
-        for kind in [PreflightItemKind.pyroArmed, .pyroContinuity] {
+        for kind in [PreflightItemKind.pyroContinuity] {
             var ctx = connectedCtx(syncState: .synced, profile: RocketProfile.makeDefault(name: "new"))
             XCTAssertEqual(PreflightChecklist.autoStatus(kind, in: ctx), .waiting("Pyro settings not known yet"),
                            "\(kind): in step, and it has not answered")
@@ -1296,62 +1298,62 @@ final class PreflightChecklistTests: XCTestCase {
     private func noPyro() -> RocketProfile { pyroSettings() }
     private let noChannels = "No pyro channels enabled"
 
-    /// "Pyro channels armed" on a rocket with no channel enabled counted as
-    /// done at the pad and dropped out of the count on the walk away.
+    /// A pyro step on a rocket with no channel enabled counted as done at the
+    /// pad and dropped out of the count on the walk away.
     func testAStepSeenNotToApplyStillCountsWithTheLinkGone() {
-        let armed = PreflightItem.auto(.pyroArmed)
+        let cont = PreflightItem.auto(.pyroContinuity)
         let pad = connectedCtx(profile: noPyro())
-        XCTAssertEqual(PreflightChecklist.observe(items: [armed], config: nil, ctx: pad),
-                       PreflightObservation(notApplicable: [armed.id: noChannels]))
+        XCTAssertEqual(PreflightChecklist.observe(items: [cont], config: nil, ctx: pad),
+                       PreflightObservation(notApplicable: [cont.id: noChannels]))
 
         var config = runConfig()
-        config.notApplicable[armed.id.uuidString] = noChannels
+        config.notApplicable[cont.id.uuidString] = noChannels
         // Recorded once, not on every frame.
-        XCTAssertTrue(PreflightChecklist.observe(items: [armed], config: config, ctx: pad).isEmpty)
+        XCTAssertTrue(PreflightChecklist.observe(items: [cont], config: config, ctx: pad).isEmpty)
 
         let gone = PreflightAutoContext()
-        XCTAssertEqual(PreflightChecklist.autoState(armed, in: gone, config: config),
+        XCTAssertEqual(PreflightChecklist.autoState(cont, in: gone, config: config),
                        .notApplicable(noChannels))
-        XCTAssertTrue(PreflightChecklist.progress(items: [armed], config: config, ctx: gone).isComplete)
+        XCTAssertTrue(PreflightChecklist.progress(items: [cont], config: config, ctx: gone).isComplete)
         // Never seen, the app cannot say it does not apply.
-        XCTAssertEqual(PreflightChecklist.autoState(armed, in: gone, config: nil),
+        XCTAssertEqual(PreflightChecklist.autoState(cont, in: gone, config: nil),
                        .pending("Not connected"))
     }
 
     /// From liftoff a row reads the record alone, so it cannot change with
     /// the link: not applicable at the pad is not applicable in the field.
     func testAFlownListKeepsWhatDidNotApply() {
-        let armed = PreflightItem.auto(.pyroArmed)
+        let cont = PreflightItem.auto(.pyroContinuity)
         let log = PreflightItem.auto(.loggingActive)
         var config = runConfig(verified: [log], launchedAt: t0)
-        config.notApplicable[armed.id.uuidString] = noChannels
+        config.notApplicable[cont.id.uuidString] = noChannels
         for ctx in [PreflightAutoContext(), flightCtx(state: "LANDED"), connectedCtx(profile: noPyro())] {
-            XCTAssertEqual(PreflightChecklist.autoState(armed, in: ctx, config: config),
+            XCTAssertEqual(PreflightChecklist.autoState(cont, in: ctx, config: config),
                            .notApplicable(noChannels))
-            XCTAssertTrue(PreflightChecklist.progress(items: [armed, log], config: config, ctx: ctx).isComplete)
+            XCTAssertTrue(PreflightChecklist.progress(items: [cont, log], config: config, ctx: ctx).isComplete)
         }
         // One the pad never saw as not applicable does not become so later.
         config.notApplicable = [:]
-        XCTAssertEqual(PreflightChecklist.autoState(armed, in: connectedCtx(profile: noPyro()), config: config),
+        XCTAssertEqual(PreflightChecklist.autoState(cont, in: connectedCtx(profile: noPyro()), config: config),
                        .pending(PreflightChecklist.notSeenBeforeLiftoff))
     }
 
     /// A channel enabled after the step was recorded as not applicable: the
     /// record must go, or the step would read done once the link drops.
     func testAStepThatAppliesAfterAllLosesItsRecord() {
-        let armed = PreflightItem.auto(.pyroArmed)
+        let cont = PreflightItem.auto(.pyroContinuity)
         var config = runConfig()
-        config.notApplicable[armed.id.uuidString] = noChannels
+        config.notApplicable[cont.id.uuidString] = noChannels
         var p = noPyro()
         p.pyro1Enabled = true
-        XCTAssertEqual(PreflightChecklist.observe(items: [armed], config: config,
+        XCTAssertEqual(PreflightChecklist.observe(items: [cont], config: config,
                                                   ctx: connectedCtx(ps: 0, profile: p)),
-                       PreflightObservation(applicable: [armed.id]))
-        XCTAssertEqual(PreflightChecklist.autoState(armed, in: connectedCtx(ps: 0, profile: p), config: config),
-                       .pending("Not armed"))
-        XCTAssertEqual(PreflightChecklist.observe(items: [armed], config: config,
-                                                  ctx: connectedCtx(ps: 0x001, profile: p)),
-                       PreflightObservation(verified: [armed.id]))
+                       PreflightObservation(applicable: [cont.id]))
+        XCTAssertEqual(PreflightChecklist.autoState(cont, in: connectedCtx(ps: 0, profile: p), config: config),
+                       .pending("Ch 1 not tested"))
+        XCTAssertEqual(PreflightChecklist.observe(items: [cont], config: config,
+                                                  ctx: connectedCtx(ps: 0x002, profile: p)),
+                       PreflightObservation(verified: [cont.id]))
     }
 
     /// The camera stops, and the operator takes it off the rocket to fly
@@ -1485,8 +1487,8 @@ final class PreflightChecklistTests: XCTestCase {
     /// known: a record that no channel was enabled stands through that wait,
     /// and so does a tick.
     func testAPyroRecordStandsWhileThePyroSettingsAreNotKnown() {
-        let armed = PreflightItem.auto(.pyroArmed), cont = PreflightItem.auto(.pyroContinuity)
-        let items = [armed, cont]
+        let cont = PreflightItem.auto(.pyroContinuity)
+        let items = [cont]
         let why = "Pyro settings not known yet"
         var config = runConfig()
         for item in items { config.notApplicable[item.id.uuidString] = noChannels }
@@ -1503,13 +1505,13 @@ final class PreflightChecklistTests: XCTestCase {
                 XCTAssertTrue(PreflightChecklist.observe(items: items, config: run, ctx: ctx).isEmpty)
             }
         }
-        // Known, with a channel on that nobody has tested or armed: the wait
-        // and the "not armed" are about the step now, so the record goes.
+        // Known, with a channel on that nobody has tested: the wait is about
+        // the step now, so the record goes.
         var p = pyroSettings()
         p.pyro1Enabled = true
         XCTAssertEqual(PreflightChecklist.observe(items: items, config: config,
                                                   ctx: connectedCtx(ps: 0, profile: p)),
-                       PreflightObservation(applicable: [armed.id, cont.id]))
+                       PreflightObservation(applicable: [cont.id]))
     }
 
     // MARK: - Settings a board is yet to be sent

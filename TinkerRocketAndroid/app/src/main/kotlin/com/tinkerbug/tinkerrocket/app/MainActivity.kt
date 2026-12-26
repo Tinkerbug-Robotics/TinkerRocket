@@ -267,6 +267,13 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    // The checklist the dashboard's "Preflight n/m" line opened,
+                    // by its board and rocket.  Held here, above everything that
+                    // needs a device, because it is theirs and not the link's
+                    // (iOS DashboardSheet.preflight): it stays up when its
+                    // link drops, where a link's tools close.
+                    val dashboardChecklist = remember { DashboardChecklist() }
+
                     when {
                         !granted -> PermissionScreen(
                             permanentlyDenied = permissionPermanentlyDenied.value,
@@ -274,8 +281,28 @@ class MainActivity : ComponentActivity() {
                             onOpenSettings = { openAppSettings() },
                         )
                         // Simple 2-screen state nav; NavHost lands with the
-                        // next batch of destinations (plan §4).
-                        activeDevice != null -> {
+                        // next batch of destinations (plan §4).  The dashboard
+                        // and what it opens over itself (DashboardToolHost.kt):
+                        // an open checklist comes before the device, and so
+                        // before the screens a lost link falls back to below.
+                        dashboardChecklist.holdsTheScreen(activeDevice) -> DashboardToolHost(
+                            checklist = dashboardChecklist,
+                            activeDevice = activeDevice,
+                            checklistScreen = { list, onBack ->
+                                // The same screen the Preflight Checklist page
+                                // opens, on whichever link speaks for the
+                                // board now, or none.
+                                DashboardChecklistScreen(
+                                    list = list,
+                                    links = rememberPreflightLinks(fleet, virtual = demoFleet != null),
+                                    preflight = container.preflightStore,
+                                    profiles = container.profileStore,
+                                    syncer = container.syncer,
+                                    fleetScope = container.fleetScope,
+                                    onBack = onBack,
+                                )
+                            },
+                        ) { device, tools ->
                             var tab by remember { mutableStateOf(0) }
                             // Which tool sub-screen is open, hoisted out of
                             // DashboardScreen so the top bar can see it. The bar
@@ -287,37 +314,27 @@ class MainActivity : ComponentActivity() {
                             // unwinds, so the cleanup write lands on a dead
                             // transport and the FC stays in servo-test or
                             // mag-cal with nothing on screen to say so.
-                            var tool by remember { mutableStateOf<String?>(null) }
-                            // #1650: the device a tool was opened for. A rocket
-                            // section's tool makes its device active first, and
-                            // that hop must not close the tool it opened.
-                            var toolDeviceId by remember { mutableStateOf<String?>(null) }
-                            // An active-device hop swaps the session underneath a
-                            // tool screen without disposing it (FleetManager falls
-                            // through to a surviving key rather than null), which
-                            // would leave the screen driving a different rocket.
-                            LaunchedEffect(activeDevice.deviceId) {
-                                if (activeDevice.deviceId != toolDeviceId) tool = null
-                                // A whole-rocket firmware update outlives the out
-                                // computer's restart, which unmounts this branch
-                                // (OtaProgressScreen stands in meanwhile); its
-                                // screen comes back with the device, the run
-                                // still going (docs/plans/rocket-firmware-bundle.md).
-                                if (container.rocketUpdateRunning(activeDevice.deviceId)) {
-                                    toolDeviceId = activeDevice.deviceId
-                                    tool = "ota"
+                            // DashboardToolHost closes it on an active-device hop.
+                            val tool = tools.tool
+                            // A whole-rocket firmware update outlives the out
+                            // computer's restart, which unmounts this branch
+                            // (OtaProgressScreen stands in meanwhile); its
+                            // screen comes back with the device, the run
+                            // still going (docs/plans/rocket-firmware-bundle.md).
+                            LaunchedEffect(device.deviceId) {
+                                if (container.rocketUpdateRunning(device.deviceId)) {
+                                    tools.open("ota", device.deviceId)
                                 }
                             }
                             // A tool screen with work it would lose (the
                             // accelerometer calibration's measured faces) asks
                             // before the bar's chevron or tabs close it.
                             val toolLeave = remember { ToolLeaveGuard() }
-                            fun openTool(name: String?, deviceId: String = activeDevice.deviceId) {
-                                if (name != null && deviceId != activeDevice.deviceId) {
+                            fun openTool(name: String?, deviceId: String = device.deviceId) {
+                                if (name != null && deviceId != device.deviceId) {
                                     fleet.setActiveDevice(deviceId)
                                 }
-                                toolDeviceId = deviceId
-                                tool = name
+                                tools.open(name, deviceId)
                             }
                             androidx.compose.foundation.layout.Column {
                                 // iOS toolbar arrangement (design pass):
@@ -325,15 +342,15 @@ class MainActivity : ComponentActivity() {
                                 ConnectedTopBar(
                                     tab = tab,
                                     toolOpen = tool != null,
-                                    onCloseTool = { toolLeave.leave { tool = null } },
+                                    onCloseTool = { toolLeave.leave { tools.close() } },
                                     // Closing the tool on a tab change is load
                                     // bearing now that `tool` outlives the tab:
                                     // otherwise returning to tab 0 would re-enter
                                     // the tool and re-fire its entry command,
                                     // re-arming servo test after the stop went out.
-                                    onTab = { toolLeave.leave { tool = null; tab = it } },
+                                    onTab = { toolLeave.leave { tools.close(); tab = it } },
                                     onDisconnect = {
-                                        fleet.disconnect(activeDevice.deviceId)
+                                        fleet.disconnect(device.deviceId)
                                         demoFleet = null
                                     },
                                     unitStore = container.units,
@@ -344,7 +361,7 @@ class MainActivity : ComponentActivity() {
                                         LocalToolLeaveGuard provides toolLeave,
                                     ) { DashboardScreen(
                                         fleet = fleet,
-                                        device = activeDevice,
+                                        device = device,
                                         demo = demoFleet != null,
                                         syncer = container.syncer,
                                         phoneLocation = container.phoneLocation,
@@ -353,6 +370,13 @@ class MainActivity : ComponentActivity() {
                                         tool = tool,
                                         onTool = { openTool(it) },
                                         onToolFor = { t, id -> openTool(t, id) },
+                                        // A board's "Preflight n/m" line: its
+                                        // checklist, held above this device
+                                        // (dashboardChecklist), with the board as
+                                        // the synced one.
+                                        onChecklist = { list, id ->
+                                            dashboardChecklist.open(list, id, fleet)
+                                        },
                                         // Dashboard advisories that point at a
                                         // setting of their board (iOS opens the
                                         // settings sheet): the Settings tab is the
@@ -360,23 +384,23 @@ class MainActivity : ComponentActivity() {
                                         // discipline as onTab above — close any
                                         // open tool.
                                         onOpenSettings = { id ->
-                                            if (id != activeDevice.deviceId) fleet.setActiveDevice(id)
-                                            tool = null
+                                            if (id != device.deviceId) fleet.setActiveDevice(id)
+                                            tools.close()
                                             tab = 3
                                         },
                                         onDisconnect = {
-                                            fleet.disconnect(activeDevice.deviceId)
+                                            fleet.disconnect(device.deviceId)
                                             demoFleet = null
                                         },
                                     ) }
                                     1 -> FilesScreen(
-                                        device = activeDevice,
+                                        device = device,
                                         fleetScope = container.fleetScope,
                                         profileStore = container.profileStore,
                                     )
                                     2 -> MapTab(
                                         container = container,
-                                        session = activeDevice.session,
+                                        session = device.session,
                                         fleet = fleet,
                                     )
                                     // The Settings tab opens the Reverse Drift Cast in
@@ -394,7 +418,7 @@ class MainActivity : ComponentActivity() {
                                             store = container.profileStore,
                                             syncer = container.syncer,
                                             fleetScope = container.fleetScope,
-                                            session = activeDevice.session,
+                                            session = device.session,
                                             // #624: lets the Network section fix a
                                             // drifted device ID without first
                                             // disconnecting to reach My Devices.

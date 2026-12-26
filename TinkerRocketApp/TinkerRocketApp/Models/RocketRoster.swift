@@ -238,7 +238,10 @@ enum RocketRoster {
             let dev = direct[key]
             let paths = relays[key] ?? []
             let name = knownDevices.heardName(networkID: key.networkID, boardID: key.rocketID,
-                                              name: givenName(direct: dev, relays: paths))
+                                              name: givenName(direct: dev, relays: paths),
+                                              relayedID: paths.max { $0.remote.lastSeen < $1.remote.lastSeen }?
+                                                  .remote.relayedUnitID,
+                                              shared: paths.contains { $0.remote.telemetry.duplicateIDSuspected })
             subjects.append(RocketSubject(id: .known(key),
                                           name: name,
                                           direct: dev,

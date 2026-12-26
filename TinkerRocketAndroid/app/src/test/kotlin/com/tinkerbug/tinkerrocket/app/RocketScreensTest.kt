@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -24,6 +25,7 @@ import com.tinkerbug.tinkerrocket.protocol.AppEdition
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
 import com.tinkerbug.tinkerrocket.session.RocketProfile
@@ -49,6 +51,7 @@ import org.robolectric.annotation.GraphicsMode
 class RocketScreensTest : BoardTestBench() {
 
     private var settingsOpened = 0
+    private var checklistOpened: ChecklistId? = null
 
     /** As the fleet has them. */
     private fun links(connected: Array<out Board>) = connected.associate { it.unitId to it.session }
@@ -62,7 +65,7 @@ class RocketScreensTest : BoardTestBench() {
     private fun showPage(rocket: UUID, vararg connected: Board) = show {
         RocketDetailScreen(
             rocket, store, syncer, preflight, known, links(connected), scope,
-            onOpenSettings = { settingsOpened++ }, onOpenChecklist = {}, onBack = {},
+            onOpenSettings = { settingsOpened++ }, onOpenChecklist = { checklistOpened = it }, onBack = {},
         )
     }
 
@@ -70,9 +73,9 @@ class RocketScreensTest : BoardTestBench() {
         SettingsScreen(store, syncer, scope, knownDevices = known, rocketId = rocket, links = links(connected))
     }
 
-    /** What a board's row says. */
+    /** What a board's row says: on its rocket's page the last with its name, under the one of its checklist. */
     private fun row(name: String): List<String> =
-        compose.onNodeWithText(name).fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
+        compose.onAllNodesWithText(name).onLast().fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
 
     private fun tap(text: String) {
         compose.onNodeWithText(text).performScrollTo().performClick()
@@ -91,7 +94,7 @@ class RocketScreensTest : BoardTestBench() {
         showList(connect("BOARD1"))
         assertEquals(listOf(1, 1), listOf(count("Bench 2, Main"), count("No boards")))
         assertEquals(1, count("The connected board flies in this rocket"))
-        assertEquals(1, count("Each rocket keeps its settings, recovery numbers and checklist."))
+        assertEquals(1, count("Each rocket keeps its settings, recovery numbers and checklists."))
     }
 
     @Test
@@ -103,7 +106,7 @@ class RocketScreensTest : BoardTestBench() {
         assertEquals(
             1,
             count(
-                "Deletes its settings and its checklist. Its boards become unassigned; nothing on them changes. This " +
+                "Deletes its settings and its checklists. Its boards become unassigned; nothing on them changes. This " +
                     "can't be undone.",
             ),
         )
@@ -119,8 +122,9 @@ class RocketScreensTest : BoardTestBench() {
     fun aRocketIsDuplicated_withItsChecklist() {
         val atlas = pyroRocket("Atlas")
         store.moveBoard("BOARD1", atlas)
-        val step = preflight.addStep(PreflightItem(title = "Pack the chute"), atlas)
-        preflight.setChecked(step.id, true, atlas)
+        val list = ChecklistId(atlas, "BOARD1")
+        val step = preflight.addStep(PreflightItem(title = "Pack the chute"), list)
+        preflight.setChecked(step.id, true, list)
         showList()
         compose.onNodeWithContentDescription("Rocket actions").performClick()
         compose.onNodeWithText("Duplicate").performClick()
@@ -128,13 +132,31 @@ class RocketScreensTest : BoardTestBench() {
 
         val copy = store.rockets.value.single { it.id != atlas }.id
         assertEquals(store.settingsOf(atlas)?.pyroChannels, store.settingsOf(copy)?.pyroChannels)
-        assertEquals(listOf("Board settings confirmed", "Pack the chute"), preflight.effectiveItems(copy).map { it.title })
-        assertFalse(preflight.hasRunState(copy))
-        assertTrue(preflight.isChecked(step.id, atlas))
+        assertEquals(listOf("Board settings confirmed", "Pack the chute"), preflight.effectiveItems(ChecklistId(copy)).map { it.title })
+        assertFalse(preflight.hasRunState(ChecklistId(copy)))
+        assertTrue(preflight.isChecked(step.id, list))
         assertEquals(emptyList<String>(), store.boardsIn(copy))
     }
 
     // ── A rocket's page ──────────────────────────────────────────────────
+
+    /** Each board in it has a checklist, and it has its own while there is none. */
+    @Test
+    fun aRocketsPage_hasARowForEachBoardsChecklist() {
+        val atlas = rocket("Atlas")
+        showPage(atlas)
+        tap("Checklist")
+        assertEquals(ChecklistId(atlas), checklistOpened)
+
+        store.moveBoard("BOARD1", atlas)
+        store.moveBoard("BOARD2", atlas)
+        compose.waitForIdle()
+        assertEquals(listOf(0, 1, 1), listOf(count("Checklist"), count("1 step"), count("0 steps")))
+        tap("0 steps")
+        assertEquals("the second board has none yet", ChecklistId(atlas, "BOARD2"), checklistOpened)
+        tap("1 step")
+        assertEquals("the first got the rocket's", ChecklistId(atlas, "BOARD1"), checklistOpened)
+    }
 
     /** It assigns none: there is nothing to tap, and it says where that is done. */
     @Test
@@ -155,7 +177,7 @@ class RocketScreensTest : BoardTestBench() {
             TrColorsLight.statusWarn, compose.onNodeWithText("Waiting to send: Pyro.", useUnmergedTree = true).color(),
         )
         assertEquals(listOf("Main", "Connected", "Mantis"), row("Main"))
-        compose.onNodeWithText("Main").assertHasNoClickAction()
+        compose.onAllNodesWithText("Main").onLast().assertHasNoClickAction()
         assertEquals(
             1,
             count("A board's rocket is picked on its page in My Devices, or from the dashboard while it is connected."),

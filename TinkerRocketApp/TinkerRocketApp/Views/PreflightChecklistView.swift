@@ -2,17 +2,18 @@
 //  PreflightChecklistView.swift
 //  TinkerRocketApp
 //
-//  One rocket's pre-flight checklist, on one screen.  Tick it through on the
-//  flight line; Edit turns the same list into its editor (add steps from the
-//  Step Menu or make new ones, drag to reorder, take steps off, copy another
-//  rocket's list).  Reached from the rocket's page, the Preflight Checklist
-//  page and the dashboard's advisory line, with or without a board connected:
-//  the prep-table steps are ticked before the rocket is ever powered.
+//  One pre-flight checklist, a board's in the rocket it flies in, on one
+//  screen.  Tick it through on the flight line; Edit turns the same list into
+//  its editor (add steps from the Step Menu or make new ones, drag to reorder,
+//  take steps off, copy another list).  Reached from the rocket's page, the
+//  Preflight Checklist page and the dashboard's advisory line, with or without
+//  the board connected: the prep-table steps are ticked before the rocket is
+//  ever powered.
 //
 //  Manual steps are ticked by hand.  Auto steps are verified by the app and
 //  can't be tapped; once seen good they stay ticked, with their time, until
 //  the operator resets the run, and only the rocket itself reporting one bad
-//  on the pad, or a setting one of its boards is yet to be sent, takes its
+//  on the pad, or a setting the board is yet to be sent, takes its
 //  tick off (PreflightChecklist.autoState).  Nothing but Reset clears a run.
 //
 
@@ -20,37 +21,37 @@ import SwiftUI
 
 // MARK: - Recording
 
-/// Writes what the live rocket shows into the rocket's run, as it changes:
+/// Writes what the live board shows into its list's run, as it changes:
 /// auto steps seen good, ones found not met on the pad, liftoff.
 /// Every view that evaluates a checklist against a live link carries it, so
 /// the record keeps up whichever of them is on screen.  What a link shows,
-/// and for which rocket, is `PreflightReading.now` (Models/PreflightLink.swift).
+/// and for which list, is `PreflightReading.now` (Models/PreflightLink.swift).
 private struct PreflightRunRecorder: ViewModifier {
-    let rocketId: UUID
+    let list: ChecklistID
     let seen: PreflightObservation
     @EnvironmentObject var preflight: PreflightStore
 
     /// What to write and where, watched as one value.  Watching the reading
-    /// alone, a change of rocket that left it equal wrote nothing, and one
-    /// that changed it wrote the new rocket's reading into the old rocket's
-    /// run: the closure still held the rocket it was built with.
+    /// alone, a change of list that left it equal wrote nothing, and one
+    /// that changed it wrote the new list's reading into the old list's
+    /// run: the closure still held the list it was built with.
     private struct Entry: Equatable {
-        let rocketId: UUID
+        let list: ChecklistID
         let seen: PreflightObservation
     }
 
     func body(content: Content) -> some View {
-        let entry = Entry(rocketId: rocketId, seen: seen)
+        let entry = Entry(list: list, seen: seen)
         content
-            .onAppear { preflight.record(entry.seen, for: entry.rocketId) }
-            .onChange(of: entry) { preflight.record($0.seen, for: $0.rocketId) }
+            .onAppear { preflight.record(entry.seen, for: entry.list) }
+            .onChange(of: entry) { preflight.record($0.seen, for: $0.list) }
     }
 }
 
 extension View {
     fileprivate func recordingPreflight(_ seen: PreflightObservation,
-                                        for rocketId: UUID) -> some View {
-        modifier(PreflightRunRecorder(rocketId: rocketId, seen: seen))
+                                        for list: ChecklistID) -> some View {
+        modifier(PreflightRunRecorder(list: list, seen: seen))
     }
 }
 
@@ -78,11 +79,11 @@ enum PreflightClock {
 
 // MARK: - Entry points
 
-/// A rocket's checklist.  The auto steps read the one connected link that
-/// speaks for this rocket (`BLEFleet.link(flying:in:)`), whichever screen it
-/// was opened from; with none, the list shows what the run holds.
+/// A board's checklist in its rocket.  The auto steps read the one connected
+/// link that speaks for the board (`BLEFleet.link(to:in:)`), whichever screen
+/// it was opened from; with none, the list shows what the run holds.
 struct PreflightChecklistView: View {
-    let rocketId: UUID
+    let list: ChecklistID
 
     @EnvironmentObject var fleet: BLEFleet
     @EnvironmentObject var profileStore: RocketProfileStore
@@ -96,26 +97,26 @@ struct PreflightChecklistView: View {
         // one that left.  The fleet republishes for every connected device and
         // for My Devices, so this is re-read as telemetry arrives and as a
         // board gets another name, ID or kind.
-        let reading = PreflightReading.now(rocketId: rocketId, fleet: fleet,
+        let reading = PreflightReading.now(list: list, fleet: fleet,
                                            profileStore: profileStore,
                                            preflight: preflight, syncer: syncer)
-        PreflightChecklistBody(rocketId: rocketId, ctx: reading.ctx,
+        PreflightChecklistBody(list: list, known: fleet.knownDevices, ctx: reading.ctx,
                                profile: reading.profile, seen: reading.seen,
                                pause: reading.pause)
     }
 }
 
-/// A rocket's checklist as the dashboard's sheet.  The rocket is fixed when
-/// the sheet opens: a base station that moves on to another board must not
-/// turn the list under the operator's thumb into that board's rocket's.
+/// A checklist as the dashboard's sheet.  Which one is fixed when the sheet
+/// opens: a base station that moves on to another board must not turn the list
+/// under the operator's thumb into that board's.
 struct PreflightChecklistSheet: View {
-    let rocketId: UUID
+    let list: ChecklistID
 
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationView {
-            PreflightChecklistView(rocketId: rocketId)
+            PreflightChecklistView(list: list)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") { dismiss() }
@@ -128,9 +129,12 @@ struct PreflightChecklistSheet: View {
 // MARK: - The screen
 
 private struct PreflightChecklistBody: View {
-    let rocketId: UUID
+    let list: ChecklistID
+    /// My Devices, for what the boards are called.  Observed: a board that gets
+    /// another name changes nothing else that is handed in here.
+    @ObservedObject var known: KnownDeviceStore
     let ctx: PreflightAutoContext
-    /// The rocket's settings, while a link speaks for it.
+    /// The rocket's settings, while a link speaks for the board.
     let profile: RocketProfile?
     let seen: PreflightObservation
     /// Why the auto steps are not being read through a connected base station.
@@ -143,16 +147,19 @@ private struct PreflightChecklistBody: View {
     /// The step in the edit sheet; one not yet in the Step Menu is being made.
     @State private var editingItem: PreflightItem?
     @State private var confirmReset = false
-    /// The rocket whose checklist is waiting on the replace confirmation.
-    @State private var copySource: Rocket?
+    /// The checklist that waits on the replace confirmation.
+    @State private var copySource: ChecklistID?
 
-    private var name: String {
-        profileStore.rocket(rocketId)?.name ?? profile?.name ?? "Rocket"
+    /// What a sentence calls this list, and one it can be copied from.
+    private func name(_ list: ChecklistID) -> String {
+        known.checklistName(list, rockets: profileStore, preflight: preflight)
     }
 
+    private var name: String { name(list) }
+
     var body: some View {
-        let items = preflight.effectiveItems(for: rocketId)
-        let config = preflight.config(for: rocketId)
+        let items = preflight.effectiveItems(for: list)
+        let config = preflight.config(for: list)
         List {
             if editing {
                 editSections(items)
@@ -168,18 +175,18 @@ private struct PreflightChecklistBody: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !editing {
                     Button("Reset") { confirmReset = true }
-                        .disabled(!preflight.hasRunState(for: rocketId))
+                        .disabled(!preflight.hasRunState(for: list))
                 }
                 Button(editing ? "Done" : "Edit") {
                     withAnimation { editing.toggle() }
                 }
             }
         }
-        .recordingPreflight(seen, for: rocketId)
+        .recordingPreflight(seen, for: list)
         .confirmationDialog("Reset \(name)\u{2019}s checklist?", isPresented: $confirmReset,
                             titleVisibility: .visible) {
             Button("Untick Every Step", role: .destructive) {
-                preflight.resetRun(for: rocketId)
+                preflight.resetRun(for: list)
             }
         } message: {
             Text("Starts a new flight: every tick comes off, the ones you made and the ones the app verified. Nothing else resets this list.")
@@ -189,20 +196,20 @@ private struct PreflightChecklistBody: View {
                                                  set: { if !$0 { copySource = nil } }),
                             titleVisibility: .visible) {
             if let source = copySource {
-                Button("Copy \(source.name)\u{2019}s Checklist", role: .destructive) {
-                    preflight.copyChecklist(from: source.id, to: rocketId)
+                Button("Copy \(name(source))\u{2019}s Checklist", role: .destructive) {
+                    preflight.copyChecklist(from: source, to: list)
                     copySource = nil
                 }
             }
             Button("Cancel", role: .cancel) { copySource = nil }
         } message: {
-            Text("\(name)\u{2019}s steps and order become the same as \(copySource?.name ?? "the other rocket")\u{2019}s.")
+            Text("\(name)\u{2019}s steps and order become the same as \(copySource.map(name) ?? "the other checklist")\u{2019}s.")
         }
         .sheet(item: $editingItem) { item in
             let isNew = !preflight.master.items.contains { $0.id == item.id }
             PreflightItemEditSheet(item: item, isNew: isNew) { edited in
                 if isNew {
-                    preflight.addStep(edited, to: rocketId)
+                    preflight.addStep(edited, to: list)
                 } else {
                     preflight.updateMasterItem(edited.id) { $0 = edited }
                 }
@@ -222,8 +229,14 @@ private struct PreflightChecklistBody: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(name)
+                        Text(profileStore.rocket(list.rocketId)?.name ?? "Rocket")
                             .font(.headline)
+                        // Which board's list this is: another one of the
+                        // rocket has its own.
+                        if let unitID = list.unitID {
+                            Text(known.boardName(unitID))
+                                .font(.subheadline)
+                        }
                         Text(progressLine(progress))
                             .font(.caption)
                             .foregroundColor(progress.isComplete ? .green : .secondary)
@@ -265,7 +278,7 @@ private struct PreflightChecklistBody: View {
 
         if items.isEmpty {
             Section {
-                Text("No steps yet. Add the ones this rocket needs: from the Step Menu, new ones, or another rocket\u{2019}s checklist.")
+                Text("No steps yet. Add the ones you need: from the Step Menu, new ones, or another checklist.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Button {
@@ -295,7 +308,7 @@ private struct PreflightChecklistBody: View {
         }
 
         if items.contains(where: { $0.kind.isAuto }) {
-            Text("Steps marked \u{201C}auto\u{201D} are verified by the app, not by hand. Once seen good they stay ticked until you reset. If the rocket reports one bad while it is on the pad, its tick comes off. \u{201C}Board settings confirmed\u{201D} also comes off when a board still has to be sent a setting.")
+            Text("Steps marked \u{201C}auto\u{201D} are verified by the app, not by hand. Once seen good they stay ticked until you reset. If the rocket reports one bad while it is on the pad, its tick comes off. \u{201C}Board settings confirmed\u{201D} also comes off when the board still has to be sent a setting.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .listRowBackground(Color.clear)
@@ -347,7 +360,7 @@ private struct PreflightChecklistBody: View {
     private func manualRow(_ item: PreflightItem, checkedAt: Date?) -> some View {
         let checked = checkedAt != nil
         return Button {
-            preflight.setChecked(item.id, checked: !checked, for: rocketId)
+            preflight.setChecked(item.id, checked: !checked, for: list)
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: checked ? "checkmark.circle.fill" : "circle")
@@ -447,7 +460,7 @@ private struct PreflightChecklistBody: View {
             ForEach(items) { item in
                 HStack(spacing: 10) {
                     Button {
-                        preflight.unassign(item.id, from: rocketId)
+                        preflight.unassign(item.id, from: list)
                     } label: {
                         Image(systemName: "minus.circle.fill").foregroundColor(.red)
                     }
@@ -460,22 +473,22 @@ private struct PreflightChecklistBody: View {
                 }
             }
             .onMove { offsets, dest in
-                preflight.moveAssigned(fromOffsets: offsets, toOffset: dest, for: rocketId)
+                preflight.moveAssigned(fromOffsets: offsets, toOffset: dest, for: list)
             }
 
             newStepMenu
         } header: {
             SectionHeaderWithNote(
                 title: "\(name)\u{2019}s Checklist",
-                note: "In run order. Drag to reorder, tap a step to change its text. Removing a step takes it off this rocket only.")
+                note: "In run order. Drag to reorder, tap a step to change its text. Removing a step takes it off this checklist only.")
         }
 
         Section {
-            let available = preflight.unassignedItems(for: rocketId)
+            let available = preflight.unassignedItems(for: list)
             if available.isEmpty {
                 Text(preflight.master.items.isEmpty
-                     ? "The Step Menu is empty. Make this rocket\u{2019}s first step with New Step."
-                     : "Every Step Menu step is on this rocket\u{2019}s checklist.")
+                     ? "The Step Menu is empty. Make this checklist\u{2019}s first step with New Step."
+                     : "Every Step Menu step is on this checklist.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -484,7 +497,7 @@ private struct PreflightChecklistBody: View {
                     PreflightItemRow(item: item)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button {
-                        preflight.assign(item.id, to: rocketId)
+                        preflight.assign(item.id, to: list)
                     } label: {
                         Image(systemName: "plus.circle.fill").foregroundColor(.green)
                     }
@@ -494,35 +507,33 @@ private struct PreflightChecklistBody: View {
             }
         } header: {
             SectionHeaderWithNote(title: "Add from Step Menu",
-                                  note: "Steps already made, for this rocket or another.")
+                                  note: "Steps already made, for this checklist or another.")
         }
 
-        let others = profileStore.rockets.filter {
-            $0.id != rocketId && !preflight.effectiveItems(for: $0.id).isEmpty
-        }
+        let others = known.checklistsToCopy(to: list, rockets: profileStore, preflight: preflight)
         if !others.isEmpty {
             Section {
                 Menu {
-                    ForEach(others) { other in
-                        Button(other.name) {
+                    ForEach(others, id: \.self) { other in
+                        Button(name(other)) {
                             if items.isEmpty {
-                                preflight.copyChecklist(from: other.id, to: rocketId)
+                                preflight.copyChecklist(from: other, to: list)
                             } else {
                                 copySource = other
                             }
                         }
                     }
                 } label: {
-                    Label("Copy Another Rocket\u{2019}s Checklist", systemImage: "doc.on.doc")
+                    Label("Copy Another Checklist", systemImage: "doc.on.doc")
                         .preflightWholeRowTap()
                 }
             } footer: {
-                Text("Gives this rocket the other one\u{2019}s steps, in its order.")
+                Text("Gives this checklist the other one\u{2019}s steps, in its order.")
             }
         }
     }
 
-    /// New step, made here: it joins the Step Menu and this rocket's list.
+    /// New step, made here: it joins the Step Menu and this list.
     /// An auto check already in the menu is offered under Add from Step Menu
     /// instead (each auto check exists once).
     private var newStepMenu: some View {
@@ -544,7 +555,7 @@ private struct PreflightChecklistBody: View {
                 Divider()
                 ForEach(unused, id: \.self) { kind in
                     Button {
-                        preflight.addStep(.auto(kind), to: rocketId)
+                        preflight.addStep(.auto(kind), to: list)
                     } label: {
                         Label(kind.defaultTitle, systemImage: "bolt.badge.checkmark")
                     }
@@ -560,78 +571,172 @@ private struct PreflightChecklistBody: View {
 // MARK: - Dashboard advisory
 
 /// One quiet line below the rocket state banner: checklist progress for
-/// the rocket this section's link names, tap to open its checklist.
+/// the board this section's link names, tap to open its checklist.
 /// Deliberately compact — it must not add dashboard clutter, and it never
 /// recolors the state banner (design decision 2026-08-22: sensor-health
 /// owns that).
 ///
-/// The rocket is the link's own (`RocketProfileStore.rocketNamed(by:in:)`),
-/// never "the active rocket": that is the one of the board whose settings are
-/// synced, and under another rocket's board, a board in no rocket, a base
-/// station following someone else or the Virtual Rocket this row used to tick
-/// and un-tick the active rocket's list with their telemetry.  Renders nothing
-/// when the link names no rocket, or its rocket has no checklist.
+/// The board is the link's own (`RocketProfileStore.rocketNamed(by:in:)`),
+/// never "the active rocket's": that is the one whose settings are synced, and
+/// under another board, a board in no rocket, a base station following someone
+/// else or the Virtual Rocket this row used to tick and un-tick the active
+/// rocket's list with their telemetry.  What it renders, and when nothing, is
+/// `BLEFleet.checklistLine`.
 ///
-/// A base station following a board ID that looks shared still names its
-/// board's rocket here while one of the person's boards is on the ID, so the
-/// line stays and the checklist opens (hand ticks, and the reason its auto
-/// steps are paused); the reading below goes through
-/// `BLEFleet.link(flying:in:)`, which reads nothing then.  When it names none
-/// because it cannot choose between two of the person's boards, and one of
-/// their rockets has a checklist, the row says why
-/// (`BLEFleet.checklistCannotTell`).
+/// A Board ID that looks shared still names its board here while one of the
+/// person's boards is on it, so the line stays and the checklist opens (hand
+/// ticks, and the reason its auto steps are paused); the reading below goes
+/// through `BLEFleet.link(to:in:)`, which reads nothing then.  When a base
+/// station names none because it cannot choose between two of the person's
+/// boards, and one of them has a checklist, the row says why.
 ///
 /// It is on screen whenever a rocket's dashboard is, so it is also what
 /// keeps the run's record of the auto steps up to date at the pad.
 struct PreflightAdvisoryRow: View {
     @ObservedObject var device: BLEDevice
+    /// Through a base station: the board heard on this ID; nil for the one it
+    /// follows.
+    var boardID: UInt8? = nil
+    /// In the card of them all (`PreflightLinesCard`), which names the board.
+    var inCard = false
     @EnvironmentObject var fleet: BLEFleet
     @EnvironmentObject var preflight: PreflightStore
     @EnvironmentObject var profileStore: RocketProfileStore
     @EnvironmentObject var syncer: ActiveRocketSyncer
-    /// Opens the checklist of the rocket this row is showing.
-    let onTap: (UUID) -> Void
+    @Environment(\.preflightLinesInCard) private var linesInCard
+    /// Opens the checklist this row is showing.
+    let onTap: (ChecklistID) -> Void
 
     var body: some View {
-        if let rocketId = profileStore.rocketNamed(by: device, in: fleet)?.rocketId {
-            let items = preflight.effectiveItems(for: rocketId)
-            if items.contains(where: { !$0.kind.isHeading }) {
-                // The same reading the checklist screen shows, through the
-                // same link: two sections for one rocket agree, and write
-                // the same thing.
-                let reading = PreflightReading.now(rocketId: rocketId, fleet: fleet,
-                                                   profileStore: profileStore,
-                                                   preflight: preflight, syncer: syncer)
-                let progress = PreflightChecklist.progress(
-                    items: items, config: preflight.config(for: rocketId), ctx: reading.ctx)
-                Button(action: { onTap(rocketId) }) {
-                    HStack(spacing: 6) {
-                        Image(systemName: progress.isComplete
-                              ? "checkmark.circle.fill" : "checklist")
-                            .foregroundColor(progress.isComplete ? .green : .orange)
-                        Text(progress.isComplete
-                             ? "Preflight complete"
-                             : "Preflight \(progress.done)/\(progress.total)")
-                            .foregroundColor(progress.isComplete ? .secondary : .orange)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.plain)
-                .recordingPreflight(reading.seen, for: rocketId)
+        if inCard || !linesInCard {
+            switch fleet.checklistLine(for: BoardLink(device, boardID: boardID),
+                                       in: profileStore, preflight: preflight) {
+            case .list(let list):
+                progressRow(list)
+            case .cannotTell(let why):
+                Text(why)
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            case nil:
+                EmptyView()
             }
-        } else if let why = fleet.checklistCannotTell(
-            for: device, in: profileStore,
-            hasChecklist: { id in
-                preflight.effectiveItems(for: id).contains { !$0.kind.isHeading }
-            }) {
-            Text(why)
+        }
+    }
+
+    private func progressRow(_ list: ChecklistID) -> some View {
+        // The same reading the checklist screen shows, through the same link:
+        // two sections for one board agree, and write the same thing.
+        let reading = PreflightReading.now(list: list, fleet: fleet,
+                                           profileStore: profileStore,
+                                           preflight: preflight, syncer: syncer)
+        let progress = PreflightChecklist.progress(
+            items: preflight.effectiveItems(for: list),
+            config: preflight.config(for: list), ctx: reading.ctx)
+        let noSteps = progress.total == 0
+        let quiet = noSteps || progress.isComplete
+        return Button(action: { onTap(list) }) {
+            HStack(spacing: 6) {
+                Image(systemName: progress.isComplete ? "checkmark.circle.fill" : "checklist")
+                    .foregroundColor(progress.isComplete ? .green : noSteps ? .secondary : .orange)
+                if inCard {
+                    // The other lines are other boards', of this rocket or not.
+                    Text(BoardText.checklistName(
+                        rocket: profileStore.rocket(list.rocketId)?.name ?? "Rocket",
+                        board: fleet.knownDevices.boardName(list.unitID ?? ""), others: true))
+                        .foregroundColor(.primary)
+                    Spacer(minLength: 8)
+                }
+                Text(noSteps ? (inCard ? "No steps yet" : "Preflight: no steps yet")
+                     : progress.isComplete ? (inCard ? "Complete" : "Preflight complete")
+                     : (inCard ? "" : "Preflight ") + "\(progress.done)/\(progress.total)")
+                    .foregroundColor(quiet ? .secondary : .orange)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            .font(inCard ? .subheadline.weight(.semibold) : .caption.weight(.semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, inCard ? 8 : 0)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .recordingPreflight(reading.seen, for: list)
+    }
+}
+
+private struct PreflightLinesInCardKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// The line of this section's checklist is somewhere else on the
+    /// dashboard, so the section leaves it out: in the card with every board's,
+    /// or in the first of two sections of one board.
+    var preflightLinesInCard: Bool {
+        get { self[PreflightLinesInCardKey.self] }
+        set { self[PreflightLinesInCardKey.self] = newValue }
+    }
+}
+
+/// The checklist line of every board on the dashboard, together at its top,
+/// while there is more than one: each section is several screens tall, so the
+/// second board's line under its own state banner would be far below the first.
+struct PreflightLinesCard: View {
+    let links: [BoardLink]
+    let onTap: (BoardLink, ChecklistID) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Preflight")
                 .font(.caption)
-                .foregroundColor(.orange)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundColor(.secondary)
+            ForEach(Array(links.enumerated()), id: \.offset) { _, link in
+                PreflightAdvisoryRow(device: link.device, boardID: link.boardID, inCard: true) {
+                    onTap(link, $0)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(10)
+    }
+}
+
+// MARK: - What the lists are called
+
+extension KnownDeviceStore {
+    /// A list by its rocket, and by its board where the rocket has another one
+    /// (`BoardText.checklistName`).
+    func checklistName(_ list: ChecklistID, rockets: RocketProfileStore, preflight: PreflightStore) -> String {
+        let owners = rockets.boards(in: list.rocketId).map(Optional.some)
+            + preflight.listsWithSteps().filter { $0.rocketId == list.rocketId }.map(\.unitID)
+        return BoardText.checklistName(rocket: rockets.rocket(list.rocketId)?.name ?? "Rocket",
+                                       board: list.unitID.map(boardName),
+                                       others: owners.contains { $0 != list.unitID })
+    }
+
+    /// The checklists of a rocket: one for each board in it, and its own while
+    /// there is none, or while that one has steps that no board took.
+    func checklists(of rocketId: UUID, rockets: RocketProfileStore, preflight: PreflightStore) -> [ChecklistID] {
+        let own = ChecklistID(rocketId: rocketId)
+        let boards = rockets.boards(in: rocketId).map { ChecklistID(rocketId: rocketId, unitID: $0) }
+        return boards.isEmpty || preflight.hasSteps(own) ? boards + [own] : boards
+    }
+
+    /// The lists that `list` can be made a copy of, in the order of the rockets
+    /// and by name in each: with steps, any rocket's and any board's, one that
+    /// has left its rocket too.
+    func checklistsToCopy(to list: ChecklistID, rockets: RocketProfileStore,
+                          preflight: PreflightStore) -> [ChecklistID] {
+        let all = Dictionary(grouping: preflight.listsWithSteps().filter { $0 != list }, by: \.rocketId)
+        return rockets.rockets.flatMap { rocket in
+            (all[rocket.id] ?? []).sorted {
+                let names = ($0.unitID.map(boardName) ?? "", $1.unitID.map(boardName) ?? "")
+                return names.0 == names.1 ? ($0.unitID ?? "") < ($1.unitID ?? "") : names.0 < names.1
+            }
         }
     }
 }

@@ -78,6 +78,7 @@ import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
+import com.tinkerbug.tinkerrocket.session.boardIdShared
 import java.util.Locale
 import com.tinkerbug.tinkerrocket.protocol.PyroCardPolicy
 
@@ -103,13 +104,26 @@ fun DashboardScreen(
     onTool: (String?) -> Unit = {},
     /** Open [tool] on another device's section: MainActivity makes it active first. */
     onToolFor: (tool: String, deviceId: String) -> Unit = { t, _ -> onTool(t) },
+    /**
+     * Open a checklist, from its "Preflight n/m" line, of a board heard on
+     * [deviceId].  Not a tool: the host holds it by the board and its rocket,
+     * and it outlives this device's link (DashboardToolHost.kt).
+     */
+    onChecklist: (list: com.tinkerbug.tinkerrocket.session.ChecklistId, deviceId: String) -> Unit = { _, _ -> },
     /** Open the settings of the device a line is about: MainActivity makes it active first. */
     onOpenSettings: (deviceId: String) -> Unit = {},
 ) {
     val session = device.session
-    // Every link on this dashboard, for the checklist: it reads a rocket
-    // through that rocket's own link, and the demo fleet's speak for none.
+    // For the checklist lines: every link on this dashboard, as a line reads a
+    // board through that board's own; the demo fleet's speak for none.
     val preflightLinks = rememberPreflightLinks(fleet, virtual = demo)
+    val checklists = if (container != null && profileStore != null) {
+        DashboardChecklists(
+            preflightLinks, container.preflightStore, profileStore, syncer, container.fleetScope, onChecklist,
+        )
+    } else {
+        null
+    }
 
     // Tools sub-routes (iOS: sheets from the dashboard).  The route state is
     // owned by MainActivity, not here, so the top bar drawn above this screen
@@ -142,20 +156,6 @@ fun DashboardScreen(
         // #1629: the offset is stored on the board, not in the app; the
         // syncer only hands a saved high-g bias to its saved sensor cal.
         "accelcal" -> { AccelCalScreen(session, device.deviceId, syncer, onBack = { onTool(null) }); return }
-        "preflight" -> {
-            if (container != null && profileStore != null) {
-                PreflightActiveChecklistScreen(
-                    session = session,
-                    links = preflightLinks,
-                    preflight = container.preflightStore,
-                    profiles = profileStore,
-                    syncer = syncer,
-                    fleetScope = container.fleetScope,
-                    onBack = { onTool(null) },
-                )
-            }
-            return
-        }
         // docs/plans/rockets-and-devices.md: the Rockets screens, from the
         // header's rocket line; for a connected board its picker comes first.
         "rockets" -> {
@@ -208,6 +208,7 @@ fun DashboardScreen(
         activeDevice = device,
         phoneLocation = phoneLocation,
         voiceOn = voiceOn,
+        checklists = checklists,
         deviceContent = { d, section ->
             DeviceDashboardContent(
                 device = d,
@@ -217,7 +218,7 @@ fun DashboardScreen(
                 phoneLocation = phoneLocation,
                 profileStore = profileStore,
                 knownDevices = fleet.knownDevices,
-                preflightLinks = preflightLinks,
+                checklists = checklists,
                 container = container,
                 onTool = { t -> if (t == null) onTool(null) else onToolFor(t, d.deviceId) },
                 onOpenSettings = { onOpenSettings(d.deviceId) },
@@ -247,8 +248,7 @@ private fun DeviceDashboardContent(
      * tiles show (#1676); on a direct link, the board synced instead of this one.
      */
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
-    /** Every link on this dashboard: the checklist line reads its rocket's own. */
-    preflightLinks: PreflightLinks,
+    checklists: DashboardChecklists?,
     container: AppContainer?,
     onTool: (String?) -> Unit,
     onOpenSettings: () -> Unit,
@@ -363,23 +363,14 @@ private fun DeviceDashboardContent(
             GnssAbsentBanner()
         }
 
-        // Pre-flight checklist advisory: one quiet progress line for the
-        // rocket this link names, right under the state banner.  Advisory only — it
+        // Pre-flight checklist advisory: one quiet progress line for the board
+        // this link names, right under the state banner.  Advisory only — it
         // never recolors the banner (sensor health owns that) and renders
-        // nothing when it names no rocket or no checklist is configured,
-        // apart from one sentence when a base station cannot choose between
-        // two of the person's boards.
-        if (container != null && profileStore != null) {
-            PreflightAdvisoryLine(
-                session = session,
-                links = preflightLinks,
-                preflight = container.preflightStore,
-                profiles = profileStore,
-                syncer = syncer,
-                fleetScope = container.fleetScope,
-                onOpen = { onTool("preflight") },
-            )
-        }
+        // nothing when it names no board in a rocket or no checklist is
+        // configured, apart from one sentence when a base station cannot
+        // choose between two of the person's boards.  With several boards'
+        // lines on the dashboard they are in the card at its top.
+        checklists?.Line(BoardLink(device))
 
         // #1085: the frame told us it was trimmed to fit the MTU window, so
         // say so — the firmware holds seven bytes back specifically so this
@@ -794,7 +785,8 @@ private fun DeviceDashboardContent(
             // On a relay there is no cmd-20 readback to wait for — the config
             // never arrives over LoRa — so the settings of the rocket the
             // FOLLOWED board is in stand in (#1676, iOS configProvider):
-            // (network, rocket ID) → its My Devices record → its rocket. Never
+            // which board it is ([KnownDeviceStore.heardBoard]'s rule) → its My
+            // Devices record → its rocket. Never
             // the active rocket's: that is the one last on Bluetooth, with
             // three rockets on one base station usually another one. Where the
             // board is not known to have them (never on a direct link, or
@@ -809,14 +801,18 @@ private fun DeviceDashboardContent(
                 val registry by knownDevices.devices.collectAsState()
                 val sets by profileStore.profiles.collectAsState()
                 val boards by profileStore.boards.collectAsState()
-                remember(focusRocketId, identity.networkId, remotes, registry, sets, boards) {
+                val shared = boardIdShared(session, focusRocketId)
+                remember(focusRocketId, identity.networkId, remotes, registry, sets, boards, shared) {
                     fun settings(group: ConfigGroup? = null) = focusRocketId?.let { rid ->
+                        val remote = remotes.firstOrNull { it.rocketId == rid }
                         profileStore.profileFor(
                             networkId = identity.networkId ?: 0,
                             rocketId = rid,
-                            name = remotes.firstOrNull { it.rocketId == rid }?.unitName,
+                            name = remote?.unitName,
                             knownDevices = knownDevices,
                             group = group,
+                            relayedId = remote?.relayedUnitId,
+                            shared = shared,
                         )
                     }
                     settings(ConfigGroup.PYRO) to settings()?.takeIf { ConfigGroup.PYRO in it.ownedGroups }

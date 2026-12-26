@@ -185,6 +185,231 @@ final class PreflightStoreTests: XCTestCase {
         XCTAssertNil(makeStore().config(for: rocket))
     }
 
+    // MARK: - A list per board
+
+    private func inRocket(_ rocketId: UUID?) -> BoardRecord {
+        var record = BoardRecord()
+        record.rocketId = rocketId
+        return record
+    }
+
+    /// Two boards in one rocket: each has its own steps, order and ticks, and
+    /// each list is still its board's after a restart.
+    func testEachBoardInARocketHasItsOwnList() {
+        let store = makeMigratedStore()
+        let rid = UUID()
+        let a = ChecklistID(rocketId: rid, unitID: "a1b2"), b = ChecklistID(rocketId: rid, unitID: "c3d4")
+        let igniter = store.addStep(PreflightItem(title: "Igniter in"), to: a)
+        let battery = store.addStep(PreflightItem(title: "Battery taped"), to: a)
+        store.assign(battery.id, to: b)
+        store.moveAssigned(battery.id, by: -1, for: a)
+        store.setChecked(battery.id, checked: true, for: a)
+
+        for s in [store, makeStore()] {
+            XCTAssertEqual(s.effectiveItems(for: a).map(\.title), ["Battery taped", "Igniter in"])
+            XCTAssertEqual(s.effectiveItems(for: b).map(\.title), ["Battery taped"])
+            XCTAssertEqual(s.unassignedItems(for: b), [igniter])
+            XCTAssertTrue(s.isChecked(battery.id, for: a))
+            XCTAssertFalse(s.isChecked(battery.id, for: b))
+            XCTAssertTrue(s.effectiveItems(for: ChecklistID(rocketId: rid)).isEmpty)
+        }
+        store.setChecked(battery.id, checked: true, for: b)
+        store.resetRun(for: a)
+        XCTAssertFalse(makeStore().hasRunState(for: a))
+        XCTAssertTrue(makeStore().hasRunState(for: b))
+        // A step taken out of the menu leaves both.
+        store.deleteMasterItem(battery.id)
+        XCTAssertEqual(makeStore().effectiveItems(for: a), [igniter])
+        XCTAssertTrue(makeStore().effectiveItems(for: b).isEmpty)
+        XCTAssertFalse(makeStore().hasRunState(for: b))
+        // And the rocket takes every list with it.
+        store.deleteChecklists(of: rid)
+        XCTAssertTrue(makeStore().configs.isEmpty)
+    }
+
+    /// A rocket's own list with a hand tick, a step seen good, one that lapsed
+    /// and one that does not apply.
+    private func listWithARun(in store: PreflightStore, _ own: ChecklistID)
+        -> (hand: PreflightItem, seen: PreflightItem) {
+        let hand = store.addStep(PreflightItem(title: "Igniter in"), to: own)
+        let seen = store.addStep(.auto(.connected), to: own)
+        let fix = store.addStep(.auto(.gnssFix), to: own)
+        let camera = store.addStep(.auto(.cameraRecording), to: own)
+        store.setChecked(hand.id, checked: true, for: own)
+        store.record(PreflightObservation(verified: [seen.id, fix.id]), for: own)
+        store.record(PreflightObservation(lapsed: [fix.id], notApplicable: [camera.id: "No camera"]), for: own)
+        return (hand, seen)
+    }
+
+    /// The lists of an app from before each board had one, and that of a
+    /// rocket with no board yet: the one board takes it as it stands.
+    func testTheOnlyBoardInARocketTakesItsListAndRun() throws {
+        let store = makeMigratedStore()
+        let own = ChecklistID(rocketId: UUID()), board = ChecklistID(rocketId: own.rocketId, unitID: "a1b2")
+        _ = listWithARun(in: store, own)
+        let elsewhere = store.addStep(PreflightItem(title: "Other"), to: ChecklistID(rocketId: UUID()))
+        let before = try XCTUnwrap(store.config(for: own))
+
+        // A board in no rocket takes nothing, and neither does another rocket's.
+        store.giveListsToBoards(["a1b2": inRocket(nil), "ffff": inRocket(UUID())])
+        XCTAssertEqual(store.config(for: own), before)
+
+        store.giveListsToBoards(["a1b2": inRocket(own.rocketId)])
+        var expected = before
+        expected.unitID = "a1b2"
+        for s in [store, makeStore()] {
+            XCTAssertEqual(s.config(for: board)?.assignedIds, expected.assignedIds)
+            XCTAssertEqual(s.config(for: board)?.checked.keys, expected.checked.keys)
+            XCTAssertEqual(s.config(for: board)?.verified.keys, expected.verified.keys)
+            XCTAssertEqual(s.config(for: board)?.lapsed.keys, expected.lapsed.keys)
+            XCTAssertEqual(s.config(for: board)?.notApplicable, expected.notApplicable)
+            XCTAssertNil(s.config(for: own))
+            XCTAssertEqual(s.configs.count, 2)      // and the other rocket's, untouched
+            XCTAssertTrue(s.master.items.contains(elsewhere))
+        }
+    }
+
+    /// An older app ticked continuity on USB power too, where every channel
+    /// shows it. That tick is not the board's; one it earns itself stays, and
+    /// so does what a list that has flown says.
+    func testAContinuityTickOfAnOlderAppDoesNotGoToTheBoard() {
+        for flown in [false, true] {
+            let store = makeMigratedStore()
+            let own = ChecklistID(rocketId: UUID()), board = ChecklistID(rocketId: own.rocketId, unitID: "a1b2")
+            let continuity = store.addStep(.auto(.pyroContinuity), to: own)
+            let fix = store.addStep(.auto(.gnssFix), to: own)
+            store.record(PreflightObservation(verified: [continuity.id, fix.id], launched: flown), for: own)
+            store.giveListsToBoards(["a1b2": inRocket(own.rocketId)])
+            XCTAssertEqual(store.config(for: board)?.verified[continuity.id.uuidString] != nil, flown)
+            XCTAssertNotNil(store.config(for: board)?.verified[fix.id.uuidString])
+
+            store.record(PreflightObservation(verified: [continuity.id]), for: board)
+            store.giveListsToBoards(["a1b2": inRocket(own.rocketId)])
+            XCTAssertNotNil(store.config(for: board)?.verified[continuity.id.uuidString])
+        }
+    }
+
+    /// With two boards in the rocket nobody knows which one the app saw good:
+    /// a tick for the wrong board would say it was checked.  Hand ticks stay.
+    func testTwoBoardsEachTakeTheListWithoutWhatTheAppSaw() {
+        let store = makeMigratedStore()
+        let own = ChecklistID(rocketId: UUID())
+        let steps = listWithARun(in: store, own)
+        let shown = store.effectiveItems(for: own)
+        store.giveListsToBoards(["a1b2": inRocket(own.rocketId), "c3d4": inRocket(own.rocketId)])
+        for s in [store, makeStore()] {
+            for unitID in ["a1b2", "c3d4"] {
+                let list = ChecklistID(rocketId: own.rocketId, unitID: unitID)
+                XCTAssertEqual(s.effectiveItems(for: list), shown)
+                XCTAssertTrue(s.isChecked(steps.hand.id, for: list))
+                XCTAssertEqual(s.config(for: list)?.verified, [:])
+                XCTAssertEqual(s.config(for: list)?.lapsed, [:])
+                XCTAssertEqual(s.config(for: list)?.notApplicable, [:])
+            }
+            XCTAssertNil(s.config(for: own))
+        }
+    }
+
+    /// A flown list is a record, and frozen: without its ticks every auto step
+    /// would read as not seen before liftoff.
+    func testAFlownListGoesWholeToEachBoard() {
+        let store = makeMigratedStore()
+        let own = ChecklistID(rocketId: UUID())
+        let steps = listWithARun(in: store, own)
+        store.record(PreflightObservation(launched: true), for: own)
+        store.giveListsToBoards(["a1b2": inRocket(own.rocketId), "c3d4": inRocket(own.rocketId)])
+        for unitID in ["a1b2", "c3d4"] {
+            let config = makeStore().config(for: ChecklistID(rocketId: own.rocketId, unitID: unitID))
+            XCTAssertNotNil(config?.launchedAt)
+            XCTAssertNotNil(config?.verified[steps.seen.id.uuidString])
+        }
+    }
+
+    /// A board that leaves finds its list as it was when it comes back.  What
+    /// the rocket was given while it was empty waits for a board with none.
+    func testABoardsListWaitsForItInTheRocket() {
+        let store = makeMigratedStore()
+        let rid = UUID()
+        let own = ChecklistID(rocketId: rid)
+        let a = ChecklistID(rocketId: rid, unitID: "a1b2"), b = ChecklistID(rocketId: rid, unitID: "c3d4")
+        let mine = store.addStep(PreflightItem(title: "A's step"), to: a)
+        store.setChecked(mine.id, checked: true, for: a)
+        store.giveListsToBoards(["a1b2": inRocket(nil)])
+        XCTAssertEqual(store.effectiveItems(for: a), [mine])
+        let loose = store.addStep(PreflightItem(title: "Rocket's step"), to: own)
+
+        store.giveListsToBoards(["a1b2": inRocket(rid)])
+        XCTAssertEqual(store.effectiveItems(for: a), [mine])
+        XCTAssertTrue(store.isChecked(mine.id, for: a))
+        XCTAssertEqual(store.effectiveItems(for: own), [loose])
+
+        store.giveListsToBoards(["a1b2": inRocket(rid), "c3d4": inRocket(rid)])
+        XCTAssertEqual(store.effectiveItems(for: a), [mine])
+        XCTAssertEqual(store.effectiveItems(for: b), [loose])
+        XCTAssertNil(store.config(for: own))
+    }
+
+    /// Before the move to the Step Menu a list without steps shows the whole
+    /// menu: nothing is handed over until every rocket's list is explicit.
+    func testNoListIsGivenBeforeTheStepMenuMove() {
+        let store = makeStore()
+        let step = store.addMasterItem(PreflightItem(title: "Wadding"))
+        let own = ChecklistID(rocketId: UUID())
+        store.setChecked(step.id, checked: true, for: own)
+        let boards = ["a1b2": inRocket(own.rocketId)]
+        store.giveListsToBoards(boards)
+        XCTAssertNotNil(store.config(for: own))
+
+        store.migrateToStepMenu(rocketIds: [own.rocketId])
+        store.giveListsToBoards(boards)
+        let list = ChecklistID(rocketId: own.rocketId, unitID: "a1b2")
+        XCTAssertEqual(makeStore().effectiveItems(for: list), [step])
+        XCTAssertTrue(makeStore().isChecked(step.id, for: list))
+        XCTAssertNil(makeStore().config(for: own))
+    }
+
+    /// The disk will not take the second board's file: the rocket's own stays,
+    /// and the next start gives the list to the board that went without.
+    func testAListThatCouldNotBeWrittenIsNotLost() throws {
+        let store = makeMigratedStore()
+        let own = ChecklistID(rocketId: UUID())
+        let step = store.addStep(PreflightItem(title: "Igniter in"), to: own)
+        let boards = ["a1b2": inRocket(own.rocketId), "c3d4": inRocket(own.rocketId)]
+        // A folder with something in it, where the file would go.
+        let inTheWay = tempDir.appendingPathComponent("\(own.rocketId.uuidString)_c3d4.json")
+        try FileManager.default.createDirectory(at: inTheWay.appendingPathComponent("x"),
+                                                withIntermediateDirectories: true)
+        store.giveListsToBoards(boards)
+        XCTAssertEqual(store.effectiveItems(for: ChecklistID(rocketId: own.rocketId, unitID: "c3d4")), [step])
+
+        try FileManager.default.removeItem(at: inTheWay)
+        let next = makeStore()
+        XCTAssertEqual(next.effectiveItems(for: own), [step])
+        next.giveListsToBoards(boards)
+        for unitID in ["a1b2", "c3d4"] {
+            let list = ChecklistID(rocketId: own.rocketId, unitID: unitID)
+            XCTAssertEqual(makeStore().effectiveItems(for: list), [step])
+        }
+        XCTAssertNil(makeStore().config(for: own))
+    }
+
+    /// Which list a copy of a rocket starts from: it has no board, so it gets
+    /// one.
+    func testTheListACopyOfARocketStartsFrom() {
+        let store = makeMigratedStore()
+        let rid = UUID()
+        func list(_ unitID: String?) -> ChecklistID { ChecklistID(rocketId: rid, unitID: unitID) }
+        XCTAssertNil(store.listToDuplicate(of: rid, boards: ["a1b2"]))
+        store.addStep(PreflightItem(title: "Gone board's"), to: list("0000"))
+        XCTAssertEqual(store.listToDuplicate(of: rid, boards: ["a1b2", "c3d4"]), list("0000"))
+        store.addStep(PreflightItem(title: "Second's"), to: list("c3d4"))
+        XCTAssertEqual(store.listToDuplicate(of: rid, boards: ["a1b2", "c3d4"]), list("c3d4"))
+        store.addStep(PreflightItem(title: "First's"), to: list("a1b2"))
+        XCTAssertEqual(store.listToDuplicate(of: rid, boards: ["a1b2", "c3d4"]), list("a1b2"))
+        store.addStep(PreflightItem(title: "Rocket's"), to: list(nil))
+        XCTAssertEqual(store.listToDuplicate(of: rid, boards: ["a1b2", "c3d4"]), list(nil))
+    }
+
     // MARK: - Migration from the old per-rocket diff
 
     /// Excluded steps, a rocket-only extra and a custom order become an
@@ -321,7 +546,7 @@ final class PreflightStoreTests: XCTestCase {
     /// beside a tick or a lapse for the same step, and gone at a reset.
     func testWhatDoesNotApplyIsKeptUntilTheRocketSaysOtherwiseOrAReset() {
         let store = makeMigratedStore()
-        let armed = store.addMasterItem(.auto(.pyroArmed))
+        let armed = store.addMasterItem(.auto(.pyroContinuity))
         let cam = store.addMasterItem(.auto(.cameraRecording))
         let log = store.addMasterItem(.auto(.loggingActive))
         let rocket = UUID()
@@ -366,7 +591,7 @@ final class PreflightStoreTests: XCTestCase {
     /// run: the step counts as done until Reset clears it, and Reset can.
     func testAResetClearsARunThatHoldsOnlyWhatDoesNotApply() {
         let store = makeMigratedStore()
-        let armed = store.addMasterItem(.auto(.pyroArmed))
+        let armed = store.addMasterItem(.auto(.pyroContinuity))
         let rocket = UUID()
         store.assign(armed.id, to: rocket)
         XCTAssertFalse(store.hasRunState(for: rocket), "a list alone is no run")
@@ -547,7 +772,7 @@ final class PreflightStoreTests: XCTestCase {
         store.deleteMasterItem(cam.id)
         XCTAssertEqual(store.config(for: rocket)?.verified, [:])
 
-        let armed = store.addMasterItem(.auto(.pyroArmed))
+        let armed = store.addMasterItem(.auto(.pyroContinuity))
         store.assign(armed.id, to: rocket)
         store.record(PreflightObservation(notApplicable: [armed.id: "No pyro channels enabled"]),
                      for: rocket)
@@ -665,6 +890,38 @@ final class PreflightStoreTests: XCTestCase {
 
     // MARK: - Steps from an older app
 
+    /// "Pyro channels armed" could never be met on the pad and is gone.  A
+    /// saved one goes with it, from the menu and from every checklist, record
+    /// and all: left in, it would come back as a step to tick by hand, and its
+    /// record alone would keep Reset lit on an empty run.
+    func testAStepThisAppNoLongerHasLeavesEveryChecklist() throws {
+        let armed = UUID(), hand = PreflightItem(title: "Igniter in"), rid = UUID()
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let menu = """
+        {"items":[{"id":"\(armed.uuidString)","title":"Pyro channels armed","detail":"","kind":"pyroArmed"},
+        {"id":"\(hand.id.uuidString)","title":"Igniter in","detail":"","kind":"manual"}],
+        "updatedAt":800000000,"stepMenuMigrated":true}
+        """
+        let file = tempDir.appendingPathComponent("master.json")
+        try Data(menu.utf8).write(to: file)
+        var config = PreflightRocketConfig(profileId: rid)
+        config.assignedIds = [armed, hand.id]
+        config.notApplicable = [armed.uuidString: "No pyro channels enabled"]
+        try JSONEncoder().encode(config).write(to: tempDir.appendingPathComponent("\(rid.uuidString).json"))
+
+        for store in [makeStore(), makeStore()] {   // and it stays gone
+            XCTAssertEqual(store.master.items, [hand])
+            XCTAssertTrue(store.master.stepMenuMigrated)
+            XCTAssertEqual(store.effectiveItems(for: rid), [hand])
+            XCTAssertEqual(store.config(for: rid)?.assignedIds, [hand.id])
+            XCTAssertFalse(store.hasRunState(for: rid))
+        }
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("pyroArmed"))
+        // A kind that a newer app added still comes in as a step to tick by hand.
+        let newer = #"{"id":"\#(UUID().uuidString)","title":"New","kind":"somethingNew"}"#
+        XCTAssertEqual(try JSONDecoder().decode(PreflightItem.self, from: Data(newer.utf8)).kind, .manual)
+    }
+
     /// A step keeps the words it was added with. Where those are an older app's
     /// own, it gets today's: the steps about the board said "rocket". What a
     /// person typed stays, and so do the ids the ticks go by.
@@ -675,10 +932,12 @@ final class PreflightStoreTests: XCTestCase {
             (.settingsSynced, "Settings applied to rocket", "The active rocket profile has been pushed and confirmed."),
             (.settingsSynced, "Rocket settings confirmed",
              "The rocket has reported its settings and the active profile matches them."),
-            (.pyroArmed, "Pyro channels armed", "The shared ARM FET is on."),
             (.pyroContinuity, "Pyro continuity good",
              "Every channel enabled in this rocket's profile shows continuity. Requires the flight battery — "
                  + "USB power alone fakes continuity on all channels."),
+            (.pyroContinuity, "Pyro continuity good",
+             "Every enabled channel shows continuity. Needs the flight battery: on USB power alone, "
+                 + "every channel falsely shows continuity."),
         ]
         let typed = PreflightItem(title: "Rocket on", detail: "Verified from the live telemetry link.", kind: .connected)
         let byHand = PreflightItem(title: "Rocket settings confirmed", detail: "Ask twice.")

@@ -37,6 +37,31 @@ Setup: one base station and two or three rockets on one network, with Board IDs 
 - [ ] **Item 8: one CSV per rocket.** Download a base-station log that holds two or more rockets. Saved Flights lists a "… · Rocket N" row for each under the log. Deleting one rocket's row keeps the log, and deleting the log takes its rockets' CSVs. The Pixel's CSVs match the iPhone's byte for byte.
 - [ ] **Item 9: "+ Add" in the units bar.** With the base station connected, Add opens Add Device with the base station ticked. Picking a rocket connects it beside the base station, and the dashboard stays on the board it was showing.
 
+## A relayed board is found by its hardware ID (2026-12-25)
+
+The name beacon carries the board's hardware ID, the base station relays it as `"rui"`, and both apps find the board in My Devices by it (`rockets-and-devices.md`, "The board the base station names"). The beacon builder and reader, the base station's three states, the frame packer and both apps' lookups have unit tests, and both firmware images compile. Nothing has been flashed or checked on a board or a phone.
+
+Setup: one base station and two flight computers with this firmware, and a Pixel and an iPhone running the apps from the same commit. Set both boards up with Skip, so both are "TinkerRocket" on network 0, Board ID 1, and put each in a rocket of its own with at least one auto step on its checklist. Console on the base station for the first two steps. Do the app steps on each phone, the other app force-quit.
+
+- [ ] **The beacon names the board.** One board on. The base station logs `[RX] Beacon: rid=1 is board <8 hex digits>`, and the digits are the Hardware ID on that board's page in My Devices. The name in `[RX] Beacon: rid=1 name=…` is the one it showed before this firmware.
+- [ ] **An older base station still reads the name.** The same board beside a base station flashed from main before this change: the name is shown as before, and the app works by Board ID and name.
+- [ ] **Two boards with one name, one at a time.** Connect the phone to the base station. With the first board on, the header says "Current Rocket:" and its rocket, the "Preflight n/m" line opens that rocket's checklist and its auto steps tick. Switch it off and the second on: within a few seconds both are the second rocket's, and for the seconds between the slot reads "The base station hasn't said yet which of your boards with board ID 1 this is…". No tick lands on the rocket that is off.
+- [ ] **Both on.** Within a few seconds the base station logs the duplicate flag for Board ID 1, and both checklists read "Auto steps are paused over the base station: two boards may be using board ID 1…". Before this the pair was flagged only by sequence gaps, since the names never differed.
+- [ ] **A board the phone does not have.** Forget one board in My Devices on one phone and leave the other board off. With the forgotten board on the air, the slot under the base station reads "The base station is hearing a board with board ID 1 that is not in My Devices, so no checklist is read…", and the other rocket's checklist shows the same sentence in its header.
+- [ ] **A board renumbered from the other phone.** From the second phone, give one board Board ID 4 over Bluetooth. On the first phone, through the base station and without connecting to that board, follow Board ID 4: the "Current Rocket" line and the checklist are still that board's rocket's.
+- [ ] **A slot-locked board still beacons.** Fixed channel at SF8 with Transmit Slots on: after a restart of the base station the `is board` line appears again within a few seconds (the beacon is 6 bytes longer and must still end inside the board's slot).
+
+## A checklist for each board in a rocket (2026-12-25)
+
+Each board has its own list, and the dashboard shows a line for every board it hears (`rockets-and-devices.md`, "A list per board"). The rules and the screens have tests in both apps. Nothing has been checked on a board or a phone.
+
+Setup: one base station and two flight computers on its network with different Board IDs, both in one rocket in My Devices, with at least "Logging active" and one hand step on each list. Use an iPhone and a Pixel that had the app from before this change, with a checklist on that rocket. Do the steps on each phone, the other app force-quit.
+
+- [ ] **Today's list is handed over.** Open the new app with nothing connected. The rocket's page has a row for each board, both with the steps the rocket's list had, and the hand ticks are on both.
+- [ ] **Both lines through the base station.** Connect the phone to the base station alone, both boards on. The card at the top of the dashboard has a line for each board. Start logging on one: only that board's line goes up, also while the base station follows the other one.
+- [ ] **One board off.** Switch one board off. Within a few seconds its open list says that it is waiting for telemetry or not connected, its ticks stay, and the other list goes on ticking.
+- [ ] **Continuity waits for the battery.** A direct link to a board on USB alone, one pyro channel enabled, nothing wired to it: "Pyro continuity good" reads "Needs the flight battery (7.0 V or more)" and has no tick. On the flight battery with a dummy load on the channel it ticks. Back on USB the tick stays.
+
 ## Pyro test-fire video on Android (#1673)
 
 #1673 closed on 2026-12-23 with its camera work merged (#1968), its logging rule shipped earlier (#1674), and this run still owed. The clip's rules have unit tests in `PyroTestFireTest`. The screen was shown on a Pixel 8 in demo mode: camera access refused, a full run at 240 fps, SAFE in the countdown, and closing the screen while it recorded. No clip has been recorded of a real board firing a channel.

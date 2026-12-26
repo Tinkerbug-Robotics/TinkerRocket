@@ -60,7 +60,7 @@ struct RocketProfileView: View {
             Section(header: Text("Rockets"),
                     footer: Text(store.rockets.isEmpty
                                  ? "No rockets yet. Add one, or pick \u{201C}New rocket\u{201D} when setting up a new board."
-                                 : "Each rocket keeps its settings, recovery numbers and checklist.")) {
+                                 : "Each rocket keeps its settings, recovery numbers and checklists.")) {
                 ForEach(store.rockets) { rocket in
                     rocketRow(rocket)
                 }
@@ -93,7 +93,7 @@ struct RocketProfileView: View {
             case .rename:
                 EmptyView()
             case .delete:
-                Text("Deletes its settings and its checklist. Its boards become unassigned; "
+                Text("Deletes its settings and its checklists. Its boards become unassigned; "
                      + "nothing on them changes. This can't be undone.")
             }
         }
@@ -160,18 +160,20 @@ struct RocketProfileView: View {
         }
     }
 
-    /// A copy of a rocket takes its pre-flight checklist too (steps and
-    /// order, no ticks): the copy is the same airframe to prep.
+    /// A copy of a rocket takes a pre-flight checklist too (steps and order,
+    /// no ticks): the copy is the same airframe to prep.  It is the copy's own
+    /// until a board is put in it, which then gets it.
     private func duplicateRocket(_ id: UUID) {
         guard let copy = store.duplicateRocket(id) else { return }
-        preflight.copyChecklist(from: id, to: copy.id)
+        guard let list = preflight.listToDuplicate(of: id, boards: store.boards(in: id)) else { return }
+        preflight.copyChecklist(from: list, to: ChecklistID(rocketId: copy.id))
     }
 
-    /// Delete a rocket and its pre-flight checklist together — the checklist
-    /// is keyed by rocket id and dies with it.
+    /// Delete a rocket and its pre-flight checklists together: each is a
+    /// board's in this rocket.
     private func deleteRocket(_ id: UUID) {
         store.deleteRocket(id)
-        preflight.deleteConfig(for: id)
+        preflight.deleteChecklists(of: id)
     }
 }
 

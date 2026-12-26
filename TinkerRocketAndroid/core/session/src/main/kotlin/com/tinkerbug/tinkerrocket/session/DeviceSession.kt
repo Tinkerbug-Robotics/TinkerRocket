@@ -3005,6 +3005,29 @@ public data class RelayedRocket(
     val recentFrames: LoraPadPacing.RecentFrames = LoraPadPacing.RecentFrames(),
 ) {
     /**
+     * Which board the base station says is on this board ID, from the LAST
+     * frame ("rui": its hardware ID, "" for not known now, null for not
+     * sent). Never held over from an earlier frame: "not known now" is the
+     * base station taking its word back, after the board restarted or another
+     * was switched on in its place. iOS `RemoteRocket.relayedUnitID`.
+     */
+    public val relayedUnitId: String? get() = telemetry.sourceUnitId
+
+    /**
+     * The last frame's freshness, never better than how long ago the rocket
+     * was heard: [DeviceSession.effectiveDataStatus] for any rocket, followed
+     * or not.  iOS `RemoteRocket.effectiveDataStatus`.
+     */
+    public fun effectiveDataStatus(nowMs: Long): TelemetryData.DataStatus =
+        if (telemetry.dataStatus != TelemetryData.DataStatus.SYNCING &&
+            nowMs - lastSeenMs > DeviceSession.RELAY_STALE_THRESHOLD_MS
+        ) {
+            TelemetryData.DataStatus.STALE
+        } else {
+            telemetry.dataStatus
+        }
+
+    /**
      * The spacing this rocket keeps between frames right now, ms; 0 = the
      * usual rate ([LoraPadPacing.relayGapMs]).  [baseStation] is the relaying
      * base station's readback: its region and modulation are the rocket's.

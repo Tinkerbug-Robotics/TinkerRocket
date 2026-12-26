@@ -30,11 +30,28 @@ class RemoteRocket: ObservableObject, Identifiable {
 
     var id: String { "\(baseStationDeviceID):\(rocketID)" }
 
+    /// Which board the base station says is on this board ID, from the LAST
+    /// frame ("rui": its hardware ID, "" for not known now, nil for not sent).
+    /// Never held over from an earlier frame: "not known now" is the base
+    /// station taking its word back, after the board restarted or another was
+    /// switched on in its place.
+    var relayedUnitID: String? { telemetry.source_unit_id }
+
     init(baseStationDeviceID: UUID, rocketID: UInt8, unitName: String = "") {
         self.baseStationDeviceID = baseStationDeviceID
         self.rocketID = rocketID
         self.unitName = unitName
         self.lastHeardName = unitName.isEmpty ? nil : unitName
+    }
+
+    /// The last frame's freshness, never better than how long ago the rocket
+    /// was heard: `BLEDevice.effectiveDataStatus` for any rocket, followed or
+    /// not.
+    func effectiveDataStatus(now: Date = Date()) -> TelemetryData.DataStatus {
+        guard telemetry.data_status != .syncing,
+              now.timeIntervalSince(lastSeen) * 1000 > Double(BLEDevice.relayStaleThresholdMs)
+        else { return telemetry.data_status }
+        return .stale
     }
 
     // MARK: - Spacing on the ground

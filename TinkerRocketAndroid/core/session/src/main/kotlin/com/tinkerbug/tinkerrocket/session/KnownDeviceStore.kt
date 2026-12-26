@@ -230,14 +230,38 @@ public class KnownDeviceStore(
     public fun isForgotten(unitID: String): Boolean = wasRead && device(unitID) == null
 
     /**
-     * The registry record for a rocket heard as [rocketID] on [networkID], by
-     * its last REPORTED identity (iOS `rocket(networkID:rocketID:name:)`).
-     * Two records claiming the pair is the shared-ID case: [name] (the
-     * relayed unit name) picks between them, and with no name to go on the
-     * answer is null rather than a guess.
+     * The registry record for a board a base station relays as [rocketID] on
+     * [networkID] (iOS `rocket(networkID:rocketID:name:relayedID:shared:)`).
+     *
+     * [relayedId] is the base station's word on which board that is
+     * ([RelayedRocket.relayedUnitId], the hardware ID from the board's name
+     * beacon), and it comes first:
+     *
+     * - **an ID**: the board with that hardware ID, whatever network, board ID
+     *   or name My Devices last read from it (a board renumbered from another
+     *   phone is still that board).  A board My Devices does not have is
+     *   nobody's here: null, never the board that happens to be on the ID.
+     * - **""** (it cannot say right now): the one board on the board ID, by its
+     *   last REPORTED identity; with two, null.  The name is not asked: after
+     *   a swap it is still the last board's.
+     * - **null** (none sent: a base station or a board from before it): the
+     *   board ID as above, and with two boards on it [name] (the relayed unit
+     *   name) picks between them; with no name to go on, null rather than a
+     *   guess.
+     *
+     * While the board ID looks [shared] by two boards in range, name and
+     * hardware ID alternate between them about once a second, and what is
+     * shown by them would flip.  Then neither is asked: the one board on the
+     * board ID (the other in range is then somebody else's), and with two or
+     * more, the likely pair, null.
      */
-    public fun rocket(networkID: Int, rocketID: Int, name: String? = null): KnownDevice? =
-        rocketIn(_devices.value, networkID, rocketID, name)
+    public fun rocket(
+        networkID: Int,
+        rocketID: Int,
+        name: String? = null,
+        relayedId: String? = null,
+        shared: Boolean = false,
+    ): KnownDevice? = rocketIn(_devices.value, networkID, rocketID, name, relayedId, shared)
 
     /**
      * Gates the first-connect provisioning sheet.  Empty unitID reads as
@@ -730,8 +754,8 @@ public class KnownDeviceStore(
 
         /**
          * Every board record in [devices] on [rocketID] of [networkID], by its
-         * last REPORTED identity: the ones [rocketIn] picks among (iOS
-         * `boards(networkID:rocketID:)`).
+         * last REPORTED identity: the ones [rocketIn] picks among when the
+         * base station names no board (iOS `boards(networkID:rocketID:)`).
          */
         public fun boardsIn(devices: List<KnownDevice>, networkID: Int, rocketID: Int): List<KnownDevice> {
             if (rocketID <= 0) return emptyList()
@@ -740,41 +764,60 @@ public class KnownDeviceStore(
             }
         }
 
-        /**
-         * Whether the name a base station relays for [rocketID] cannot say
-         * which board of [devices] it hears: the ID looks [shared] by two
-         * boards in range, and two or more of these are on it.  They are then
-         * the likely pair, and the name alternates between them about once a
-         * second (iOS `nameAlternates(boardID:heardBy:now:)`).
-         */
-        public fun nameAlternates(
-            devices: List<KnownDevice>,
-            networkID: Int,
-            rocketID: Int,
-            shared: Boolean,
-        ): Boolean = shared && boardsIn(devices, networkID, rocketID).size > 1
-
         /** [rocket] over a list a screen has already collected. */
         public fun rocketIn(
             devices: List<KnownDevice>,
             networkID: Int,
             rocketID: Int,
             name: String? = null,
+            relayedId: String? = null,
+            shared: Boolean = false,
         ): KnownDevice? {
+            if (shared) return boardsIn(devices, networkID, rocketID).singleOrNull()
+            if (!relayedId.isNullOrEmpty()) {
+                return devices.firstOrNull {
+                    it.unitID == relayedId && it.deviceType != BleDeviceType.BASE_STATION
+                }
+            }
             val matches = boardsIn(devices, networkID, rocketID)
             if (matches.size <= 1) return matches.firstOrNull()
+            if (relayedId != null) return null
             if (name.isNullOrEmpty()) return null
             return matches.filter { it.name == name }.singleOrNull()
         }
 
         /**
+         * Which board of [devices] a base station on [networkID] hears as
+         * [boardID]: [rocketIn] for [remote], what it relays of that ID, null
+         * before it has heard it on this connection.  Every screen that shows
+         * something of a relayed board asks this, so they all mean the same
+         * one (iOS `heardBoard(boardID:by:now:)`).
+         */
+        public fun heardBoard(
+            devices: List<KnownDevice>,
+            networkID: Int,
+            boardID: Int,
+            remote: RelayedRocket?,
+            shared: Boolean,
+        ): KnownDevice? = rocketIn(devices, networkID, boardID, remote?.unitName, remote?.relayedUnitId, shared)
+
+        /**
          * What every screen calls the board that is heard as [boardID] on
          * [networkID]: the relayed [name] as it comes, and until there is one
          * the name its record has in My Devices, the record its rocket is
-         * looked up by ([rocketIn]).
+         * looked up by ([rocketIn]).  [shared]: the frame says two boards are
+         * on the ID (the other sign of it, a name that alternates, is a name).
          */
-        public fun heardName(devices: List<KnownDevice>, networkID: Int, boardID: Int, name: String?): String =
-            BoardText.heardName(name.orEmpty(), rocketIn(devices, networkID, boardID, name)?.listName, boardID)
+        public fun heardName(
+            devices: List<KnownDevice>,
+            networkID: Int,
+            boardID: Int,
+            name: String?,
+            relayedId: String? = null,
+            shared: Boolean = false,
+        ): String = BoardText.heardName(
+            name.orEmpty(), rocketIn(devices, networkID, boardID, name, relayedId, shared)?.listName, boardID,
+        )
     }
 
     private fun tolerantDeviceType(obj: JsonObject): BleDeviceType {

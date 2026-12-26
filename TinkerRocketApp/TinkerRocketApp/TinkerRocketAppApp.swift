@@ -40,12 +40,28 @@ struct TinkerRocketAppApp: App {
             .onReceive(NetworkMonitor.shared.$isOnline.removeDuplicates()) { online in
                 if online { IonosphereStore.shared.refreshIfStale() }
             }
-            // Old per-rocket checklists → the Step Menu model, once; it needs
-            // every rocket's id, so it runs here where both stores exist.
-            .task { preflightStore.migrateToStepMenu(rocketIds: profileStore.rockets.map(\.id)) }
+            .modifier(ChecklistsForBoards(profileStore: profileStore, preflight: preflightStore))
             // A .trfw from AirDrop, Mail or Files (docs/plans/rocket-firmware-bundle.md).
             .modifier(RocketPackageOpening())
         }
+    }
+}
+
+/// Keeps a checklist with every board in a rocket: the lists of the first
+/// version go to the Step Menu model, once (it needs every rocket's id), and a
+/// rocket's own list goes to the boards in it, at the start and whenever a
+/// board is put in a rocket.  Here, where both stores exist.
+struct ChecklistsForBoards: ViewModifier {
+    let profileStore: RocketProfileStore
+    let preflight: PreflightStore
+
+    func body(content: Content) -> some View {
+        content
+            .task {
+                preflight.migrateToStepMenu(rocketIds: profileStore.rockets.map(\.id))
+                preflight.giveListsToBoards(profileStore.boards)
+            }
+            .onReceive(profileStore.$boards) { preflight.giveListsToBoards($0) }
     }
 }
 

@@ -4,18 +4,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.net.URLEncoder
 import java.util.UUID
 
 /**
  * Pre-flight checklist store — port of iOS PreflightStore.swift.
  *
- * Persistence mirrors [RocketProfileStore]: JSON files under [directory]
- * (master.json = the Step Menu, + one <rocket-uuid>.json per configured
- * rocket), atomic writes, skip-corrupt on load — a bad file loses one
- * rocket's checklist, never the menu or the set.  A config whose rocket was
- * since deleted is inert; RocketProfileStore.deleteRocket calls deleteConfig().
+ * It owns the Step Menu and the checklists: each board's own, for the rocket
+ * it is in ([ChecklistId]).
  *
- * A rocket's checklist is assigned from the Step Menu
+ * Persistence mirrors [RocketProfileStore]: JSON files under [directory]
+ * (master.json = the Step Menu, + one file per checklist, <rocket-uuid>.json
+ * or <rocket-uuid>_<hardware ID>.json), atomic writes, skip-corrupt on load:
+ * a bad file loses one checklist, never the menu or the set.  The file says
+ * whose it is; its name only keeps them apart.  A config whose rocket was
+ * since deleted is inert; RocketProfileStore.deleteRocket calls
+ * deleteChecklists().
+ *
+ * A checklist is assigned from the Step Menu
  * (docs/plans/rockets-and-devices.md, "the Step Menu"): see
  * [PreflightRocketConfig.assignedIds].  Configs written before the Step Menu
  * are migrated by [migrateToStepMenu], called once at app start when every
@@ -34,8 +40,8 @@ public class PreflightStore(
     private val _master = MutableStateFlow(PreflightMaster(updatedAtMs = 0L))
     public val master: StateFlow<PreflightMaster> = _master.asStateFlow()
 
-    private val _configs = MutableStateFlow<Map<UUID, PreflightRocketConfig>>(emptyMap())
-    public val configs: StateFlow<Map<UUID, PreflightRocketConfig>> = _configs.asStateFlow()
+    private val _configs = MutableStateFlow<Map<ChecklistId, PreflightRocketConfig>>(emptyMap())
+    public val configs: StateFlow<Map<ChecklistId, PreflightRocketConfig>> = _configs.asStateFlow()
 
     init {
         load()
@@ -56,18 +62,17 @@ public class PreflightStore(
 
     /**
      * Remove a Step Menu step everywhere: from the menu, and from every
-     * rocket's checklist and checked state.  Only the configs that name it
-     * are rewritten.
+     * checklist and its run.  Only the configs that name it are rewritten.
      */
     public fun deleteMasterItem(id: UUID) {
         mutateMaster { m -> m.copy(items = m.items.filterNot { it.id == id }) }
         val key = id.toString().uppercase()
-        for ((rocketId, c) in _configs.value) {
+        for ((list, c) in _configs.value) {
             val named = c.assignedIds?.contains(id) == true ||
                 key in c.checked || key in c.verified || key in c.lapsed ||
                 key in c.notApplicable
             if (!named) continue
-            mutateConfig(rocketId) { cur ->
+            mutateConfig(list) { cur ->
                 cur.copy(assignedIds = cur.assignedIds?.filterNot { it == id })
                     .withoutRunStateOf(id)
             }
@@ -94,65 +99,65 @@ public class PreflightStore(
     public fun masterAutoKinds(): Set<PreflightItemKind> =
         _master.value.items.map { it.kind }.filter { it.isAuto }.toSet()
 
-    // ── A rocket's checklist (assigned from the Step Menu) ───────────────
+    // ── A checklist (assigned from the Step Menu) ────────────────────────
 
-    /** Stored config for a rocket, or null if it has none (no steps, no checks). */
-    public fun config(profileId: UUID): PreflightRocketConfig? = _configs.value[profileId]
+    /** The stored config of a list, or null if it has none: no steps, nothing ticked. */
+    public fun config(list: ChecklistId): PreflightRocketConfig? = _configs.value[list]
 
-    /** This rocket's checklist in run order (see [PreflightChecklist.effectiveItems]). */
-    public fun effectiveItems(profileId: UUID): List<PreflightItem> =
-        PreflightChecklist.effectiveItems(_master.value, _configs.value[profileId])
+    /** A list's steps in order (see [PreflightChecklist.effectiveItems]). */
+    public fun effectiveItems(list: ChecklistId): List<PreflightItem> =
+        PreflightChecklist.effectiveItems(_master.value, _configs.value[list])
 
-    /** Step Menu steps not on this rocket's checklist, in menu order. */
-    public fun unassignedItems(rocketId: UUID): List<PreflightItem> =
-        PreflightChecklist.unassignedItems(_master.value, _configs.value[rocketId])
+    /** Step Menu steps not on this checklist, in menu order. */
+    public fun unassignedItems(list: ChecklistId): List<PreflightItem> =
+        PreflightChecklist.unassignedItems(_master.value, _configs.value[list])
 
     /**
-     * Add the Step Menu step [stepId] to the end of a rocket's checklist.
+     * Add the Step Menu step [stepId] to the end of a checklist.
      * No-op when it is not in the menu or already on the list.
      */
-    public fun assign(stepId: UUID, rocketId: UUID) {
+    public fun assign(stepId: UUID, list: ChecklistId) {
         if (_master.value.items.none { it.id == stepId }) return
-        editAssigned(rocketId) { ids -> if (stepId in ids) null else ids + stepId }
+        editAssigned(list) { ids -> if (stepId in ids) null else ids + stepId }
     }
 
     /**
-     * Take [stepId] off a rocket's checklist (it stays in the Step Menu).
+     * Take [stepId] off a checklist (it stays in the Step Menu).
      * Its check goes too: assigned again later it must come back UNCHECKED,
      * the old check being stale evidence.  No-op when it is not on the list.
      */
-    public fun unassign(stepId: UUID, rocketId: UUID) {
-        editAssigned(rocketId, dropCheckOf = stepId) { ids ->
+    public fun unassign(stepId: UUID, list: ChecklistId) {
+        editAssigned(list, dropCheckOf = stepId) { ids ->
             if (stepId !in ids) null else ids - stepId
         }
     }
 
     /**
-     * Make a new step on a rocket's checklist: it joins the Step Menu (where
-     * every step lives) and the end of this rocket's list in one go.
+     * Make a new step on a checklist: it joins the Step Menu (where every
+     * step lives) and the end of this list in one go.
      */
-    public fun addStep(item: PreflightItem, rocketId: UUID): PreflightItem {
+    public fun addStep(item: PreflightItem, list: ChecklistId): PreflightItem {
         addMasterItem(item)
-        assign(item.id, rocketId)
+        assign(item.id, list)
         return item
     }
 
     /**
-     * Give [rocketId] the same steps, in the same order, as [sourceId].  The
-     * run does not come along; a tick [rocketId] already holds stays only
-     * where its step is still on the list.  Copying a rocket onto itself, or
-     * from one with the same list already, is a no-op.
+     * Give [list] the same steps, in the same order, as [source].  The run
+     * does not come along; a tick [list] already holds stays only where its
+     * step is still on it.  Copying a list onto itself, or from one with the
+     * same steps already, is a no-op.
      */
-    public fun copyChecklist(sourceId: UUID, rocketId: UUID) {
-        if (sourceId == rocketId) return
-        val ids = effectiveItems(sourceId).map { it.id }
-        if (ids == effectiveItems(rocketId).map { it.id } &&
-            _configs.value[rocketId]?.assignedIds != null
+    public fun copyChecklist(source: ChecklistId, list: ChecklistId) {
+        if (source == list) return
+        val ids = effectiveItems(source).map { it.id }
+        if (ids == effectiveItems(list).map { it.id } &&
+            _configs.value[list]?.assignedIds != null
         ) {
             return
         }
         val kept = ids.mapTo(HashSet()) { it.toString().uppercase() }
-        mutateConfig(rocketId) { c ->
+        mutateConfig(list) { c ->
             c.copy(
                 assignedIds = ids,
                 disabledMasterIds = emptyList(),
@@ -168,11 +173,11 @@ public class PreflightStore(
 
     /**
      * Move [stepId] by [delta] slots (a drag's drop index minus its pickup
-     * index) on a rocket's checklist.  Id-addressed for the same stale-index
+     * index) on a checklist.  Id-addressed for the same stale-index
      * reason as [moveMasterItem]; unknown id or out-of-range is a no-op.
      */
-    public fun moveAssigned(stepId: UUID, delta: Int, rocketId: UUID) {
-        editAssigned(rocketId) { ids ->
+    public fun moveAssigned(stepId: UUID, delta: Int, list: ChecklistId) {
+        editAssigned(list) { ids ->
             val from = ids.indexOf(stepId)
             val to = from + delta
             if (from < 0 || to !in ids.indices) {
@@ -184,18 +189,18 @@ public class PreflightStore(
     }
 
     /**
-     * Edit a rocket's assigned list, starting from what the rocket shows now
-     * (ids no longer in the menu dropped; nothing for a new rocket).  [edit]
+     * Edit a list's steps, starting from what it shows now (ids no longer in
+     * the menu dropped; nothing for a new one).  [edit]
      * returns null for a no-op, which writes nothing.
      */
     private fun editAssigned(
-        rocketId: UUID,
+        list: ChecklistId,
         dropCheckOf: UUID? = null,
         edit: (List<UUID>) -> List<UUID>?,
     ) {
-        val current = effectiveItems(rocketId).map { it.id }
+        val current = effectiveItems(list).map { it.id }
         val next = edit(current) ?: return
-        mutateConfig(rocketId) { c ->
+        mutateConfig(list) { c ->
             val edited = c.copy(
                 assignedIds = next,
                 disabledMasterIds = emptyList(),
@@ -206,18 +211,85 @@ public class PreflightStore(
         }
     }
 
-    /** Drop a rocket's whole config (called when the rocket is deleted). */
-    public fun deleteConfig(profileId: UUID) {
-        if (profileId !in _configs.value) return
-        _configs.value = _configs.value - profileId
-        fileFor(profileId).delete()
+    // ── The lists of a rocket's boards ───────────────────────────────────
+
+    /**
+     * The lists that have a step, of any rocket and board: those of boards
+     * that have left the rocket too, which wait for them to come back.
+     */
+    public fun listsWithSteps(): List<ChecklistId> =
+        _configs.value.keys.filter { effectiveItems(it).isNotEmpty() }
+
+    /** Whether there is anything to do on [list]: headings alone are no checklist. */
+    public fun hasSteps(list: ChecklistId): Boolean = effectiveItems(list).any { !it.kind.isHeading }
+
+    /**
+     * The list a copy of a rocket starts from: the rocket's own, else that of
+     * the first of [boards] (the ones in it) that has steps, else that of a
+     * board that has left it.  A copy has no board yet, so it gets one list.
+     */
+    public fun listToDuplicate(rocketId: UUID, boards: List<String>): ChecklistId? {
+        val withSteps = listsWithSteps().filter { it.rocketId == rocketId }
+        val first = listOf(ChecklistId(rocketId)) + boards.map { ChecklistId(rocketId, it) }
+        return first.firstOrNull { it in withSteps } ?: withSteps.minByOrNull { it.unitId.orEmpty() }
+    }
+
+    /**
+     * Give the rockets' own lists to the boards in them.  A rocket has a list
+     * of its own while no board is in it, and every list was the rocket's
+     * before each board had one.  It goes to every board in the rocket that
+     * has no steps yet, and is then gone.  Called with every board's record at
+     * app start and whenever one changes; with nothing to give it writes
+     * nothing.
+     *
+     * A board alone in the rocket takes the run along.  With others in it
+     * nobody knows which board the app saw good, so each gets the hand ticks
+     * only.  A list that has flown goes whole: it is a record, and frozen.
+     *
+     * The tick of "Pyro continuity good" never goes along.  No link reads a
+     * rocket's own list, so that tick is from an app that gave it on USB power
+     * too, where every channel shows continuity.
+     */
+    public fun giveListsToBoards(boards: Map<String, BoardRecord>) {
+        if (!_master.value.stepMenuMigrated) return     // no list is explicit yet
+        for (own in listsWithSteps().filter { it.unitId == null }) {
+            val units = boards.filterValues { it.rocketId == own.rocketId }.keys
+            val list = _configs.value[own] ?: continue
+            val given = if (units.size > 1 && list.launchedAtMs == null) {
+                list.copy(verified = emptyMap(), lapsed = emptyMap(), notApplicable = emptyMap())
+            } else if (list.launchedAtMs == null) {
+                val continuity = effectiveItems(own).filter { it.kind == PreflightItemKind.PYRO_CONTINUITY }
+                    .map { it.id.toString().uppercase() }
+                list.copy(verified = list.verified - continuity.toSet())
+            } else {
+                list
+            }
+            val taken = units.filter { effectiveItems(ChecklistId(own.rocketId, it)).isEmpty() }
+                .map { given.copy(unitId = it) }
+            if (taken.isEmpty()) continue       // it waits for the next board
+            _configs.value = _configs.value - own + taken.associateBy { it.list }
+            // The rocket's file goes once every board's is on disk: a full
+            // disk must not lose the list.  Memory has it either way.
+            runCatching {
+                taken.forEach { write(fileFor(it.list), PreflightCodec.encodeConfig(it)) }
+                fileFor(own).delete()
+            }
+        }
+    }
+
+    /** Drop every checklist kept for a rocket (called when it is deleted). */
+    public fun deleteChecklists(rocketId: UUID) {
+        for (list in _configs.value.keys.filter { it.rocketId == rocketId }) {
+            _configs.value = _configs.value - list
+            fileFor(list).delete()
+        }
     }
 
     // ── Run state (hand ticks, and what the app has seen) ────────────────
 
-    public fun setChecked(itemId: UUID, checked: Boolean, profileId: UUID) {
+    public fun setChecked(itemId: UUID, checked: Boolean, list: ChecklistId) {
         val key = itemId.toString().uppercase()
-        mutateConfig(profileId) { c ->
+        mutateConfig(list) { c ->
             if (checked) {
                 c.copy(checked = c.checked + (key to nowMs()))
             } else {
@@ -226,15 +298,15 @@ public class PreflightStore(
         }
     }
 
-    public fun isChecked(itemId: UUID, profileId: UUID): Boolean =
-        _configs.value[profileId]?.isChecked(itemId) ?: false
+    public fun isChecked(itemId: UUID, list: ChecklistId): Boolean =
+        _configs.value[list]?.isChecked(itemId) ?: false
 
-    /** Whether a rocket's run holds anything a reset would clear. */
-    public fun hasRunState(profileId: UUID): Boolean =
-        _configs.value[profileId]?.hasRunState ?: false
+    /** Whether a list's run holds anything a reset would clear. */
+    public fun hasRunState(list: ChecklistId): Boolean =
+        _configs.value[list]?.hasRunState ?: false
 
     /**
-     * Write what one look at the live rocket added to a rocket's run
+     * Write what one look at the live rocket added to a list's run
      * ([PreflightChecklist.observe]).  A step seen good is held from now; one
      * found not met keeps the time it had been good; one that does not
      * apply is kept with its reason; liftoff is stamped once.  A step is
@@ -242,10 +314,10 @@ public class PreflightStore(
      * so calling this on every telemetry frame costs a file write only when
      * something changed.
      */
-    public fun record(seen: PreflightObservation, profileId: UUID) {
+    public fun record(seen: PreflightObservation, list: ChecklistId) {
         if (seen.isEmpty) return
         val now = nowMs()
-        mutateConfig(profileId) { c ->
+        mutateConfig(list) { c ->
             var verified = c.verified
             var lapsed = c.lapsed
             var notApplicable = c.notApplicable
@@ -284,8 +356,8 @@ public class PreflightStore(
      * Start a new run: every tick, hand-made or auto, and the liftoff stamp.
      * The only thing that clears a run, and only the operator calls it.
      */
-    public fun resetRun(profileId: UUID) {
-        mutateConfig(profileId) {
+    public fun resetRun(list: ChecklistId) {
+        mutateConfig(list) {
             it.copy(
                 checked = emptyMap(),
                 verified = emptyMap(),
@@ -311,8 +383,12 @@ public class PreflightStore(
 
     private fun masterFile() = File(directory, "master.json")
 
-    private fun fileFor(profileId: UUID) =
-        File(directory, "${profileId.toString().uppercase()}.json")
+    private fun fileFor(list: ChecklistId): File {
+        // A hardware ID is hex; anything else is escaped, so that a name
+        // cannot leave the folder.
+        val board = list.unitId?.let { "_" + URLEncoder.encode(it, "UTF-8").replace(".", "%2E") }.orEmpty()
+        return File(directory, "${list.rocketId.toString().uppercase()}$board.json")
+    }
 
     private fun mutateMaster(mutate: (PreflightMaster) -> PreflightMaster) {
         val updated = mutate(_master.value).copy(updatedAtMs = nowMs())
@@ -322,14 +398,15 @@ public class PreflightStore(
 
     /** All config edits funnel through here — get-or-create, stamp, persist. */
     private fun mutateConfig(
-        profileId: UUID,
+        list: ChecklistId,
         mutate: (PreflightRocketConfig) -> PreflightRocketConfig,
     ) {
-        val current = _configs.value[profileId]
-            ?: PreflightRocketConfig(profileId = profileId, updatedAtMs = nowMs())
-        val updated = mutate(current).copy(profileId = profileId, updatedAtMs = nowMs())
-        _configs.value = _configs.value + (profileId to updated)
-        write(fileFor(profileId), PreflightCodec.encodeConfig(updated))
+        val current = _configs.value[list]
+            ?: PreflightRocketConfig(profileId = list.rocketId, unitId = list.unitId, updatedAtMs = nowMs())
+        val updated = mutate(current)
+            .copy(profileId = list.rocketId, unitId = list.unitId, updatedAtMs = nowMs())
+        _configs.value = _configs.value + (list to updated)
+        write(fileFor(list), PreflightCodec.encodeConfig(updated))
     }
 
     private fun load() {
@@ -342,11 +419,16 @@ public class PreflightStore(
         val loaded = directory.listFiles { f -> f.extension == "json" && f.name != "master.json" }
             .orEmpty()
             .mapNotNull { f ->
-                // Skip-corrupt: one bad file loses one rocket's checklist, never the set.
+                // Skip-corrupt: one bad file loses one checklist, never the set.
                 runCatching { PreflightCodec.decodeConfig(f.readText(), nowMs()) }.getOrNull()
             }
-            .associateBy { it.profileId }
+            .associateBy { it.list }
         _configs.value = loaded
+        // A step this app no longer has is out of the menu already; this
+        // takes its tick along, and writes the menu without it.  A failed
+        // write is not fatal at startup: it is tried again at the next one.
+        masterText?.let(PreflightCodec::retiredStepIds).orEmpty()
+            .forEach { id -> runCatching { deleteMasterItem(id) } }
     }
 
     /**
@@ -371,6 +453,8 @@ public class PreflightStore(
      * an extra is never in neither file.  A write failure is not fatal at
      * startup; memory is migrated either way and the next edit rewrites the
      * file it touches.
+     *
+     * Every list is still the rocket's here: [giveListsToBoards] comes after.
      */
     public fun migrateToStepMenu(rocketIds: Collection<UUID>) {
         val menu = _master.value
@@ -379,7 +463,7 @@ public class PreflightStore(
         val pending = configs.values
             .filter { it.needsStepMenuMigration }
             .sortedBy { it.profileId.toString().uppercase() }
-        val pendingIds = pending.mapTo(HashSet()) { it.profileId }
+        val pendingIds = pending.mapTo(HashSet()) { it.list }
 
         val extras = pending.flatMap { it.extraItems }.distinctBy { it.id }
         val extraIds = extras.mapTo(HashSet()) { it.id }
@@ -401,10 +485,10 @@ public class PreflightStore(
         val kept = if (originalIds.isEmpty()) {
             emptyList()
         } else {
-            (rocketIds + configs.keys).distinct()
+            (rocketIds.map { ChecklistId(it) } + configs.keys).distinct()
                 .filter { it !in pendingIds && configs[it]?.assignedIds == null }
-                .map { id ->
-                    (configs[id] ?: PreflightRocketConfig(profileId = id, updatedAtMs = nowMs()))
+                .map { list ->
+                    (configs[list] ?: PreflightRocketConfig(profileId = list.rocketId, updatedAtMs = nowMs()))
                         .copy(assignedIds = originalIds, updatedAtMs = nowMs())
                 }
         }
@@ -414,12 +498,12 @@ public class PreflightStore(
         else menu.copy(items = menu.items + joining, updatedAtMs = nowMs())
         val done = withExtras.copy(stepMenuMigrated = true)
 
-        _configs.value = configs + (kept + migrated).associateBy { it.profileId }
+        _configs.value = configs + (kept + migrated).associateBy { it.list }
         _master.value = done
         runCatching {
-            kept.forEach { write(fileFor(it.profileId), PreflightCodec.encodeConfig(it)) }
+            kept.forEach { write(fileFor(it.list), PreflightCodec.encodeConfig(it)) }
             if (joining.isNotEmpty()) write(masterFile(), PreflightCodec.encodeMaster(withExtras))
-            migrated.forEach { write(fileFor(it.profileId), PreflightCodec.encodeConfig(it)) }
+            migrated.forEach { write(fileFor(it.list), PreflightCodec.encodeConfig(it)) }
             write(masterFile(), PreflightCodec.encodeMaster(done))
         }
     }

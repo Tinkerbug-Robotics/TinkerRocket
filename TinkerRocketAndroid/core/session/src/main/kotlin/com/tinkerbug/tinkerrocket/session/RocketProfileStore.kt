@@ -163,14 +163,15 @@ public class RocketProfileStore(
         settingsToWrite -= id
         rocketsToDelete += id
         save()
-        preflight?.deleteConfig(id)
+        preflight?.deleteChecklists(id)
     }
 
     /**
      * A copy with a new id named "<name> copy": notes, recovery, settings and
-     * the groups it owns come along; no boards.  Its pre-flight checklist
-     * comes along too (steps and order, no ticks): the copy is the same
-     * airframe to prep.
+     * the groups it owns come along; no boards.  A pre-flight checklist comes
+     * along too (steps and order, no ticks): the copy is the same airframe to
+     * prep.  It is the copy's own until a board is put in it, which then gets
+     * it.
      */
     public fun duplicateRocket(id: UUID): Rocket? {
         val source = rocket(id) ?: return null
@@ -183,7 +184,7 @@ public class RocketProfileStore(
             updatedAtMs = now,
         )
         add(copy, settings.copy(createdAtMs = now, updatedAtMs = now).inStepWith(copy))
-        preflight?.copyChecklist(id, copy.id)
+        preflight?.listToDuplicate(id, boardsIn(id))?.let { preflight.copyChecklist(it, ChecklistId(copy.id)) }
         return copy
     }
 
@@ -392,9 +393,10 @@ public class RocketProfileStore(
 
     /**
      * #1676: the settings a board heard through a base station holds for
-     * [group] (iOS `profile(networkID:rocketID:name:knownDevices:)`):
-     * (network, board ID) names its My Devices record ([KnownDeviceStore.rocket],
-     * with the relayed [name] picking between two records that share the ID),
+     * [group] (iOS `profile(ofBoardFollowedBy:knownDevices:holding:)`):
+     * the hardware ID the base station relays, else network and board ID, name
+     * its My Devices record ([KnownDeviceStore.rocket], which says what
+     * [name], [relayedId] and [shared] do),
      * and that record's unit ID the settings ([settingsHeldBy]).  Null when the
      * board has never been on a direct Bluetooth link (no record, so no unit
      * ID), is in no rocket, or is not known to hold them: never the
@@ -408,8 +410,10 @@ public class RocketProfileStore(
         name: String?,
         knownDevices: KnownDeviceStore,
         group: ConfigGroup? = null,
+        relayedId: String? = null,
+        shared: Boolean = false,
     ): RocketProfile? {
-        val record = knownDevices.rocket(networkId, rocketId, name) ?: return null
+        val record = knownDevices.rocket(networkId, rocketId, name, relayedId, shared) ?: return null
         return if (group == null) profileBoundTo(record.unitID) else settingsHeldBy(record.unitID, group)
     }
 
@@ -607,11 +611,15 @@ public class RocketProfileStore(
     private fun <T> File.decoded(decode: (String) -> T?): T? =
         if (isFile) runCatching { decode(readText()) }.getOrNull() else null
 
-    /** In memory, for the next [save].  False when nothing changed. */
+    /**
+     * In memory, for the next [save].  False when nothing changed.  A board
+     * that is put in a rocket gets the checklist the rocket has of its own.
+     */
     private fun keep(boards: Map<String, BoardRecord>): Boolean {
         if (boards == _boards.value) return false
         _boards.value = boards
         boardsToWrite = true
+        preflight?.giveListsToBoards(boards)
         return true
     }
 

@@ -51,7 +51,6 @@ public enum class PreflightItemKind(public val wire: String) {
     LORA_REGION("loraRegion"),
     CAMERA_RECORDING("cameraRecording"),
     LOGGING_ACTIVE("loggingActive"),
-    PYRO_ARMED("pyroArmed"),
     PYRO_CONTINUITY("pyroContinuity"),
 
     // Not a step: a line that groups the steps under it.  Never ticked, never
@@ -72,7 +71,6 @@ public enum class PreflightItemKind(public val wire: String) {
             LORA_REGION -> "LoRa region set"
             CAMERA_RECORDING -> "Camera recording"
             LOGGING_ACTIVE -> "Flight logging active"
-            PYRO_ARMED -> "Pyro channels armed"
             PYRO_CONTINUITY -> "Pyro continuity good"
         }
 
@@ -85,9 +83,8 @@ public enum class PreflightItemKind(public val wire: String) {
             LORA_REGION -> "The rocket has a LoRa region, so its radio transmits."
             CAMERA_RECORDING -> "The flight computer reports the camera is recording."
             LOGGING_ACTIVE -> "The flight computer is writing the flight log."
-            PYRO_ARMED -> "The shared pyro arming switch is on."
-            PYRO_CONTINUITY -> "Every enabled channel shows continuity. Needs the flight " +
-                "battery: on USB power alone, every channel falsely shows continuity."
+            PYRO_CONTINUITY -> "Every enabled channel shows continuity. Checked only on the " +
+                "flight battery: on USB power alone, every channel falsely shows continuity."
         }
 
     /** What older apps called the step.  It keeps the words it was added with ([PreflightCodec]). */
@@ -107,10 +104,11 @@ public enum class PreflightItemKind(public val wire: String) {
                 "The rocket has reported its settings and the active profile matches them.",
                 "The active rocket profile has been pushed and confirmed.",
             )
-            PYRO_ARMED -> listOf("The shared ARM FET is on.")
             PYRO_CONTINUITY -> listOf(
                 "Every channel enabled in this rocket's profile shows continuity. Requires the flight battery " +
                     "— USB power alone fakes continuity on all channels.",
+                "Every enabled channel shows continuity. Needs the flight battery: on USB power alone, " +
+                    "every channel falsely shows continuity.",
             )
             else -> emptyList()
         }
@@ -123,6 +121,14 @@ public enum class PreflightItemKind(public val wire: String) {
          */
         public fun fromWire(s: String?): PreflightItemKind =
             entries.firstOrNull { it.wire == s } ?: MANUAL
+
+        /**
+         * Steps this app no longer has.  A saved one is dropped, and does not
+         * become a step to tick by hand the way a newer app's kind does.
+         * "pyroArmed" ("Pyro channels armed"): the flight computer raises the
+         * arm only during a fire pulse, so on the pad it could never be met.
+         */
+        internal val RETIRED: Set<String> = setOf("pyroArmed")
     }
 }
 
@@ -160,6 +166,21 @@ public data class PreflightMaster(
 )
 
 /**
+ * Whose checklist.  Each board has its own, for the rocket it is in: two
+ * boards in one rocket have two lists, and a board that is moved to another
+ * rocket leaves its list behind, where it waits for it to come back.
+ *
+ * No [unitId] is the rocket's own list, which it has while no board is in it.
+ * The first board put in it takes that list over
+ * ([PreflightStore.giveListsToBoards]).
+ */
+public data class ChecklistId(
+    val rocketId: UUID,
+    /** The board, by its hardware ID. */
+    val unitId: String? = null,
+)
+
+/**
  * A rocket's checklist plus the state of the current run.  `profileId` (the
  * JSON key) holds the ROCKET id.  `checked` maps item id (uppercase UUID
  * string) to when it was checked (epoch ms); only manual steps ever appear
@@ -189,7 +210,10 @@ public data class PreflightMaster(
  * and clears them.
  */
 public data class PreflightRocketConfig(
+    /** The rocket's id. */
     val profileId: UUID,
+    /** The hardware ID of the board whose list this is; null = the rocket's own ([ChecklistId]). */
+    val unitId: String? = null,
     val assignedIds: List<UUID>? = null,
     val disabledMasterIds: List<UUID> = emptyList(),
     val extraItems: List<PreflightItem> = emptyList(),
@@ -201,6 +225,8 @@ public data class PreflightRocketConfig(
     val launchedAtMs: Long? = null,
     val updatedAtMs: Long,
 ) {
+    public val list: ChecklistId get() = ChecklistId(profileId, unitId)
+
     public fun isChecked(itemId: UUID): Boolean =
         checked.containsKey(itemId.toString().uppercase())
 
@@ -542,25 +568,6 @@ public object PreflightChecklist {
                 }
             }
 
-            PreflightItemKind.PYRO_ARMED -> {
-                if (pyroNotSet(ctx)) return PreflightAutoStatus.Waiting(pyroWait(ctx))
-                val channels = ctx.profile?.let(::enabledPyroChannels).orEmpty()
-                if (channels.isEmpty()) {
-                    return PreflightAutoStatus.NotApplicable("No pyro channels enabled")
-                }
-                // The armed bit does not ride LoRa: through a base station it
-                // reads clear whatever the rocket is doing.
-                if (ctx.isRelay) return PreflightAutoStatus.CannotCheck(NEEDS_DIRECT_LINK)
-                if (noFrame != null) return PreflightAutoStatus.Waiting(noFrame)
-                when {
-                    ctx.telemetry.pyroArmed -> PreflightAutoStatus.Satisfied
-                    // "ps" is left out of a frame when every bit is clear, so
-                    // on one cut short a zero may be a key that did not fit.
-                    t.tier1Trimmed && t.pyroStatusBits == 0 -> unheard
-                    else -> PreflightAutoStatus.Pending("Not armed")
-                }
-            }
-
             PreflightItemKind.PYRO_CONTINUITY -> {
                 if (pyroNotSet(ctx)) return PreflightAutoStatus.Waiting(pyroWait(ctx))
                 val channels = ctx.profile?.let(::enabledPyroChannels).orEmpty()
@@ -591,8 +598,17 @@ public object PreflightChecklist {
                 val untested = read.filter { it.second != PyroContinuity.PRESENT }.map { it.first }
                 when {
                     open.isNotEmpty() -> PreflightAutoStatus.Pending("Ch ${open.joinToString(", ")} open")
-                    untested.isEmpty() -> PreflightAutoStatus.Satisfied
-                    else -> PreflightAutoStatus.Waiting("Ch ${untested.joinToString(", ")} not tested")
+                    untested.isNotEmpty() ->
+                        PreflightAutoStatus.Waiting("Ch ${untested.joinToString(", ")} not tested")
+                    // On USB power alone the hardware shows continuity on
+                    // every channel, wired or not, so "present" is worth
+                    // nothing without the pack.  An open one is real on
+                    // either, and was said above.
+                    onFlightBattery(t) -> PreflightAutoStatus.Satisfied
+                    // On a frame cut short the voltage may be a key that did
+                    // not fit: not heard is not "no battery".
+                    t.tier1Trimmed && t.voltage == null -> unheard
+                    else -> PreflightAutoStatus.Waiting(NEEDS_FLIGHT_BATTERY)
                 }
             }
         }
@@ -644,6 +660,16 @@ public object PreflightChecklist {
         ActiveRocketSyncer.SyncState.Synced,
         -> false
     }
+
+    /**
+     * Whether the board runs on its flight battery, by the voltage it
+     * measures: USB is about 5 V, and under 7.0 V the board calls the pack
+     * "do not fly" (`shBatteryState`).  By the voltage and not by that
+     * verdict, which is also "bad" for a pack that is too high.  No reading
+     * is no battery.
+     */
+    private fun onFlightBattery(t: TelemetryData): Boolean =
+        (t.voltage ?: 0f) >= FLIGHT_BATTERY_VOLTS
 
     /**
      * The rocket's pyro settings are not set yet (they are read from its next
@@ -726,6 +752,8 @@ public object PreflightChecklist {
     public const val PYRO_NOT_SET: String = "Pyro channels not set. Set them in the rocket's settings."
     /** A step this link never carries (CannotCheck). */
     public const val NEEDS_DIRECT_LINK: String = "Can't be checked over a base station"
+    public const val FLIGHT_BATTERY_VOLTS: Float = 7.0f
+    public const val NEEDS_FLIGHT_BATTERY: String = "Needs the flight battery (7.0 V or more)"
     public const val NOT_GOOD_AT_LIFTOFF: String = "Not good at liftoff"
     /** A step that came off, on a look that cannot say what is wrong now. */
     public const val NOT_GOOD_WHEN_LAST_SEEN: String = "Not good when last seen"
@@ -760,11 +788,23 @@ public object PreflightChecklist {
 
     /**
      * Two or more boards in My Devices are on the board ID and the base
-     * station has relayed no name for it yet on this connection.
+     * station has not said which one this is: no name relayed yet on this
+     * connection, or (a base station that relays hardware IDs) no beacon heard
+     * since it took the board ID up or since the board on it restarted.
      */
     public fun nameNotHeard(boardId: Int): String =
         "The base station hasn\u2019t said yet which of your boards with board ID $boardId " +
             "this is, so no checklist is read. Connect to the board directly to read it now."
+
+    /**
+     * The base station says which board it hears on the board ID (its hardware
+     * ID), and My Devices has no such board: another flyer's on the same
+     * network and board ID, or one this phone has never connected to.
+     */
+    public fun boardNotInMyDevices(boardId: Int): String =
+        "The base station is hearing a board with board ID $boardId that is not in My Devices, " +
+            "so no checklist is read. Connect to your board directly, or give it a different " +
+            "ID in My Devices."
     public const val NOT_SEEN_BEFORE_LIFTOFF: String = "Not seen good before liftoff"
     public const val STILL_REPORTS_LAST_FLIGHT: String = "The rocket still reports its last flight"
 
@@ -898,7 +938,7 @@ public object PreflightChecklist {
     private fun waitingMeansItApplies(kind: PreflightItemKind, ctx: PreflightAutoContext): Boolean =
         ctx.isConnected && when (kind) {
             PreflightItemKind.LORA_REGION -> false
-            PreflightItemKind.PYRO_ARMED, PreflightItemKind.PYRO_CONTINUITY -> !pyroNotSet(ctx)
+            PreflightItemKind.PYRO_CONTINUITY -> !pyroNotSet(ctx)
             else -> true
         }
 
@@ -1110,6 +1150,7 @@ public object PreflightCodec {
      */
     private fun decodeItem(el: JsonObject): PreflightItem? {
         val id = el.uuid("id") ?: return null
+        if (el.str("kind") in PreflightItemKind.RETIRED) return null
         val kind = PreflightItemKind.fromWire(el.str("kind"))
         val title = el.str("title") ?: ""
         val detail = el.str("detail") ?: ""
@@ -1151,10 +1192,24 @@ public object PreflightCodec {
         )
     }
 
+    /**
+     * The steps in a saved Step Menu that this app no longer has
+     * ([PreflightItemKind.RETIRED]).  Decoding drops them; the store then
+     * takes what they left off every checklist (`PreflightStore.load`).
+     */
+    internal fun retiredStepIds(text: String): List<UUID> {
+        val o = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return emptyList()
+        return (o["items"] as? JsonArray)?.mapNotNull { el ->
+            (el as? JsonObject)?.takeIf { it.str("kind") in PreflightItemKind.RETIRED }?.uuid("id")
+        }.orEmpty()
+    }
+
     // ── Per-rocket config ────────────────────────────────────────────────
 
     public fun encodeConfig(config: PreflightRocketConfig): String = buildJsonObject {
         put("profileId", uuidJson(config.profileId))
+        // Omitted when null (the rocket's own list), as iOS Codable omits a nil.
+        config.unitId?.let { put("unitID", JsonPrimitive(it)) }
         // Omitted when null (nothing assigned), as iOS Codable omits a nil.
         config.assignedIds?.let { ids ->
             put("assignedIds", buildJsonArray { ids.forEach { add(uuidJson(it)) } })
@@ -1209,6 +1264,8 @@ public object PreflightCodec {
         val profileId = o.uuid("profileId") ?: return null
         return PreflightRocketConfig(
             profileId = profileId,
+            // A list from before each board had its own names none.
+            unitId = o.str("unitID")?.ifEmpty { null },
             // Absent (or not an array) = nothing assigned; present decodes
             // leniently per element like the other id lists.
             assignedIds = (o["assignedIds"] as? JsonArray)?.let(::decodeUuidList),

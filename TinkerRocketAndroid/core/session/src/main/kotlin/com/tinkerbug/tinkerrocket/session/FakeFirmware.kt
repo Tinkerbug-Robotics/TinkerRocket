@@ -331,7 +331,9 @@ public class FakeFirmware(
 
     /**
      * Emit a minimal live telemetry frame ("fs" packs pwr_pin_on at bit 4;
-     * "rid"/"run" mark a BS-relayed frame; "ds"/"age" the #95 freshness).
+     * "rid"/"run" mark a BS-relayed frame, "rui" the board the base station
+     * says it is and "dup" a board ID it thinks two share; "ds"/"age"
+     * the #95 freshness).
      */
     public fun emitTelemetry(
         state: String = "READY",
@@ -340,10 +342,14 @@ public class FakeFirmware(
         sourceUnitName: String? = null,
         dataStatusRaw: Int? = null,
         dataAgeMs: Long? = null,
+        sourceUnitId: String? = null,
+        duplicateId: Int? = null,
     ) {
         val sb = StringBuilder("""{"st":"$state","fs":${if (pwrPinOn) 0x10 else 0}""")
         sourceRocketId?.let { sb.append(""","rid":$it""") }
         sourceUnitName?.let { sb.append(""","run":"$it"""") }
+        sourceUnitId?.let { sb.append(""","rui":"$it"""") }
+        duplicateId?.let { sb.append(""","dup":$it""") }
         dataStatusRaw?.let { sb.append(""","ds":$it""") }
         dataAgeMs?.let { sb.append(""","age":$it""") }
         sb.append("}")

@@ -49,6 +49,7 @@
 #include "bs_uplink_txwin.h"      // TX-in-the-RX-gap window policy (#506)
 #include "bs_dup_detect.h"        // duplicate rocket-ID flag (three-rocket support)
 #include "bs_name_cache.h"        // each rocket's last name, kept across restarts
+#include "bs_board_id.h"          // which board a rocket number is: its beacon's unit ID ("rui")
 #include "bs_tx_slots.h"          // base-station-run transmit slots (three-rocket support)
 #include "bs_hop_follow.h"        // several-rocket hopping: one hop follow per rocket
 #include "bs_boot_scan.h"         // boot noise scan + each rocket's channel list on the ground
@@ -1302,10 +1303,14 @@ static constexpr int MAX_TRACKED_ROCKETS = LORA_TX_SLOT_COUNT;   // 3
 struct TrackedRocket {
     bool       active = false;
     uint8_t    rocket_id = 0;
+    // From this rocket's name beacons, or until the first one the name saved
+    // in NVS (bs_name_cache): that one is shown, but it is no beacon, so the
+    // duplicate check never sees it and it brings no unit ID (board.ident
+    // stays empty and board.kind Unknown).
     char       unit_name[24] = {0};
-    // unit_name came from the names saved in NVS (bs_name_cache), not from a
-    // beacon this run: shown, but the duplicate check never sees it.
-    bool       name_remembered = false;
+    // Which board this is, as its beacons say (the frame's "rui"), and the
+    // last beacon's identity for the duplicate check.
+    bs_board_id::State board = {};
     LoRaDataSI last_data = {};
     float      last_rssi = NAN;
     float      last_snr  = NAN;
@@ -1577,7 +1582,6 @@ static void claimTrackerSlot(int i, uint8_t rid)
         TrackedRocket& tr = tracked_rockets[i];
         strncpy(tr.unit_name, name, sizeof(tr.unit_name) - 1);
         tr.unit_name[sizeof(tr.unit_name) - 1] = '\0';
-        tr.name_remembered = true;
         ESP_LOGI(TAG, "[NAME] rid=%u: showing its last name \"%s\" until it beacons",
                  (unsigned)rid, tr.unit_name);
     }
@@ -7696,30 +7700,33 @@ static void loop_bs()
             {
                 last_packet_ms = millis();  // netid-matched proof of life (#384)
                 int slot = findOrAllocRocket(bcn_rid);
-                if (slot >= 0 && rx_len > 3)
+                LoraBeaconFields bcn;
+                if (slot >= 0 && rx_len > 3 && loraBeaconParse(rx_buf, rx_len, bcn))
                 {
-                    size_t name_len = rx_len - 3;
-                    if (name_len >= sizeof(tracked_rockets[slot].unit_name))
-                        name_len = sizeof(tracked_rockets[slot].unit_name) - 1;
-                    char name[sizeof(tracked_rockets[slot].unit_name)];
-                    memcpy(name, &rx_buf[3], name_len);
-                    name[name_len] = '\0';
+                    TrackedRocket& tr = tracked_rockets[slot];
+                    static_assert(sizeof(bcn.name) == sizeof(tr.unit_name), "beacon name fits the tracker");
                     // Three-rocket support: two rockets on one rid take turns
-                    // renaming it. Compared against the name it held so far
-                    // (empty right after allocation/eviction = not a change).
-                    // A name remembered from NVS is not a beacon: to the
-                    // duplicate check this is still the rid's first name.
-                    noteDupEdge(slot, bs_dup_detect::onBeacon(tracked_rockets[slot].dup,
-                                                              tracked_rockets[slot].name_remembered
-                                                                  ? ""
-                                                                  : tracked_rockets[slot].unit_name,
-                                                              name));
-                    memcpy(tracked_rockets[slot].unit_name, name, name_len + 1);
-                    tracked_rockets[slot].name_remembered = false;
-                    rememberRocketName(bcn_rid, tracked_rockets[slot].unit_name);
-                    tracked_rockets[slot].last_seen_ms = millis();
+                    // naming it. Compared against the last BEACON on this rid
+                    // (none yet since allocation/eviction = not a change; a
+                    // name remembered from NVS is no beacon). What is compared
+                    // is the beacon's unit ID when it carries one, else its
+                    // name (bs_board_id::beaconIdent): two boards with the
+                    // same name are two, and one board renamed is one.
+                    char ident[bs_board_id::kIdentLen];
+                    bs_board_id::beaconIdent(bcn.name, bcn.has_uid, bcn.uid, ident);
+                    noteDupEdge(slot, bs_dup_detect::onBeacon(tr.dup, tr.board.ident, ident));
+                    // Which board this rid is, for the apps ("rui").
+                    if (bs_board_id::onBeacon(tr.board, bcn.name, bcn.has_uid, bcn.uid))
+                    {
+                        ESP_LOGI(TAG, "[RX] Beacon: rid=%u is board %s", bcn_rid,
+                                 tr.board.kind == bs_board_id::Kind::Known
+                                     ? tr.board.hex : "(no unit ID: older rocket firmware)");
+                    }
+                    memcpy(tr.unit_name, bcn.name, sizeof(tr.unit_name));
+                    rememberRocketName(bcn_rid, tr.unit_name);
+                    tr.last_seen_ms = millis();
                     ESP_LOGI(TAG, "[RX] Beacon: rid=%u name=%s",
-                             bcn_rid, tracked_rockets[slot].unit_name);
+                             bcn_rid, tr.unit_name);
                 }
             }
         }
@@ -7893,6 +7900,15 @@ static void loop_bs()
                     lora_total_observed_loss += gap.lost;
                     lora_total_outage_frames += gap.outage;
                     if (gap.restart) lora_seq_restarts++;
+                    // A frame counter that starts over is a board that
+                    // restarted, or another one switched on in its place on
+                    // this rid: the last beacon no longer says which board
+                    // this is. "rui" reads "not known" until the next one.
+                    if (gap.restart && bs_board_id::onSeqRestart(tracked_rockets[slot].board))
+                    {
+                        ESP_LOGI(TAG, "[RX] rid=%u: frame counter restarted, its board is not known until it beacons",
+                                 (unsigned)decoded.rocket_id);
+                    }
                     if (hop_active_) hop_session_observed_loss += gap.lost;
                     if (hop_active_) hop_session_total_pkts++;
                 }
@@ -8180,6 +8196,7 @@ static void loop_bs()
                 }
                 if (slot >= 0) {
                     ble_telem.source_dup_rid = tracked_rockets[slot].dup.flagged;
+                    ble_telem.source_unit_id = bs_board_id::relayed(tracked_rockets[slot].board);
                 }
                 ble_app.sendTelemetry(ble_telem);
                 rx_sent_telem_this_iter = true;   // #289
@@ -8336,6 +8353,7 @@ static void loop_bs()
                     ble_telem.source_unit_name = tr.unit_name;
                 }
                 ble_telem.source_dup_rid = tr.dup.flagged;
+                ble_telem.source_unit_id = bs_board_id::relayed(tr.board);
                 const uint32_t age_ms = millis() - tr.last_seen_ms;
                 if (age_ms > config::BLE_TELEMETRY_STALE_MS)
                 {

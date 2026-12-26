@@ -163,8 +163,8 @@ final class DashboardTests: XCTestCase {
     }
 
     /// Of two boards connected directly one is synced at a time. What is opened
-    /// from the other one's section is about that board, and has it synced: the
-    /// checklist, also when both are in one rocket, and the settings.
+    /// of the other one is about that board, and has it synced: its checklist,
+    /// also when both are in one rocket, and the settings.
     func testWhatABoardsSectionOpensIsAboutThatBoard() async throws {
         preflight.addMasterItem(.auto(.loggingActive))
         let atlas = rocket("Atlas")
@@ -180,7 +180,8 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(syncer.isAttached(first))
         XCTAssertTrue(fleet.toolbarDevice === first)
 
-        try await root.tap("Preflight 0/1", last: true)
+        XCTAssertTrue(root.labels.contains { $0.hasPrefix("Atlas \u{00B7} ") && $0.hasSuffix(", 0/1") }, "\(root.labels)")
+        try await root.tap("Atlas \u{00B7} Board B, Complete")
         await waitForSheet("All 1 steps complete", on: root)
         XCTAssertTrue(syncer.isAttached(second))
         XCTAssertEqual(fleet.openedLink, second.peripheralID)
