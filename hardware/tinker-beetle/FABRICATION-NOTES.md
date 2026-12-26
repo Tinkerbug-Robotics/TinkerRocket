@@ -1,5 +1,12 @@
 # Tinker-Beetle V3 — fabrication and assembly notes
 
+> **V3 was ordered on 2026-12-11 from `tinker-beetle-v3.0.0` with these notes.** The board
+> in work is V4: re-check every number here, and block A on Dwgs.User, before the V4 order.
+> Changed in V4 so far (2026-12-26): the L5 SAW `FL3` is the Abracon AFII-SW-0074-Q, 1.4 × 1.1 mm, on
+> the land `FIL_SAW-5_1.4x1.1mm_Abracon` (0.425 × 0.325 mm and 0.25 × 0.525 mm lands, area ratio 0.85
+> or better at 0.10 mm), parked off the board until it is placed. A1 and B1 below still name the old
+> 0.20 × 0.25 mm lands, which alone set the 0.08 mm foil: decide the foil again once `FL3` is placed.
+>
 > **These notes are for the V3 order (tag `tinker-beetle-v3.0.0`), re-measured on the as-ordered board on
 > 2026-12-11.** They replace the V2 notes (tag `tinker-beetle-v2.0.0`, d24524e8), which stay in git history
 > at the tag. What changed on the board since V2: the pyro switches are the WSD20L50DN33 P-FETs `U6`-`U8`,

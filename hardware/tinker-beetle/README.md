@@ -8,7 +8,8 @@
 > retired.
 >
 > The current board is the **V3** (ordered 2026-12-11). Its first power-up:
-> [`first-article-bringup.md`](first-article-bringup.md).
+> [`first-article-bringup.md`](first-article-bringup.md). The design files here are the
+> **V4**, in work since 2026-12-26 (*Status* below).
 
 A reduced-capability flight computer. The design starts from a copy of
 [`rocket-computer/`](../tinker-mantis/) (since renamed `tinker-mantis/`) as it
@@ -111,7 +112,7 @@ added 2026-11-20 and stay unfitted until the patch is tuned on this board) -> th
 Bourns FDP2009N122157H4 diplexer (`FL1`) -> one LNA per band (`U12` AT2659S on L1; `U13` on L5, since
 2026-11-20 a Zhongkewei ATR2652S on the same SOT-23-6 footprint with pin 5, its enable, on `V_LNA`,
 behind a 915 MHz trap, `L14` + `C159` to ground with `C160` across, for the board's own LoRa
-transmitter, which the diplexer's low-band port passes) -> the band SAWs (`FL2` B39162B9621P810, `FL3` TA2471A) -> SkyTraq's L-matches ->
+transmitter, which the diplexer's low-band port passes) -> the band SAWs (`FL2` B39162B9621P810; `FL3` AFII-SW-0074-Q from V4, ABSTS5A2-210M011M on the V3) -> SkyTraq's L-matches ->
 the PX100, with its 26 MHz TCXO (`Y3`), 32.768 kHz crystal (`Y5`), DC/DC parts
 and decoupling, under a two-piece shield: the Leader Tech SMS-202-F frame (`SH1`), reflowed with the back, and its
 snap-on SMS-202-C cover (`SH2`), fitted by hand once AE1's pin is soldered and the front end tuned; it comes off for
@@ -608,6 +609,9 @@ Three stale items were listed here; **all three are now resolved** (2026-09-03):
 
 ### The revision
 
+**2026-12-26: V4 in work.** The title blocks now read `V4`, so the back silkscreen
+(`Beetle\n${REVISION}`) says V4 for the next order. The V3 stays at its tag.
+
 **2026-12-11: V3 ordered**, as `tinker-beetle-v3.0.0` (*Status* below). It is the only Beetle since the V1:
 no V2 board exists (owner, 2026-12-22).
 
@@ -706,6 +710,27 @@ working plot, never the release — the stale 2026-08-31 archive that used to si
 there is gone.
 
 ## Status
+
+**2026-12-26: V4 in work; `FL3` is not placed yet.** The L5 SAW `FL3` changes from the Abracon
+ABSTS5A2-210M011M (1.1 × 0.9 mm, 0.20 × 0.25 mm lands) to the Abracon AFII-SW-0074-Q
+(1.4 × 1.1 × 0.6 mm), on the new footprint `FIL_SAW-5_1.4x1.1mm_Abracon`, drawn to the land pattern
+of the data sheet revised 07-01-25: 0.425 × 0.325 mm lands for pins 1, 3 and 4, 0.25 × 0.525 mm
+for pins 2 and 5. Same pins and nets (1 in, 4 out, 2/3/5 ground), 50 ohm with no matching.
+
+- On the first V3 the L5 path was about 20 dB down. When `FL3` came off, some of its lands were
+  bare: they had never wetted, the likely cause. The new lands print at an area ratio of 0.85 or
+  better through a 0.10 mm foil (the old ones: 0.56).
+- Data sheet figures, new part against old: passband 1166.23-1186.67 MHz against 1164-1189 MHz;
+  loss 1.4 dB typical and 2.2 dB maximum against 1.8 and 2.4 dB; -40 to +105 °C against
+  -20 to +85 °C. Its rejection at the LoRa band is lower: 30 dB minimum (45 dB typical) over
+  100-1080 MHz, against 51 dB minimum over 849-980 MHz. The diplexer and the 915 MHz trap ahead of
+  `U13` are unchanged.
+- **The footprint is parked off the board**, on the back, at (66.0, 136.6), 4.4 mm west of the
+  edge and level with the old `FL3`. The old tracks still end where the old lands were, at
+  (73.68, 136.6) and (74.48, 136.85). DRC reports 5 unconnected items and 2 dangling tracks until
+  `FL3` is placed and routed; ERC and schematic parity are unchanged.
+- Not done: the fab notes and block A on the board's Dwgs.User still describe the V3. Re-measure
+  them once `FL3` is placed; the 0.08 mm foil (block B1) was set by the old `FL3` lands alone.
 
 **2026-12-22: no V3 has been powered yet.** The first one follows
 [`first-article-bringup.md`](first-article-bringup.md), which also lists the checks open before a flight.
