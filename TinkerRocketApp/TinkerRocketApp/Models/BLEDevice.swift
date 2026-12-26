@@ -2664,10 +2664,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         downloadingFilename = nil
         downloadedData = Data()
         downloadCompletionHandler = nil
-        let tempDir = FileManager.default.temporaryDirectory
-        let fileURL = tempDir.appendingPathComponent(filename)
         do {
-            try completedData.write(to: fileURL)
+            let folder = try TemporaryFlightFiles.makeFolder(for: .download)
+            // The handler has moved the file into FileCache by then, or it
+            // could not and the file stays here.
+            defer { TemporaryFlightFiles.removeIfEmpty(folder) }
+            let fileURL = folder.appendingPathComponent(filename)
+            try completedData.write(to: fileURL, options: .atomic)
             DispatchQueue.main.async { [weak self] in
                 self?.isDownloading = false
                 self?.downloadProgress = 1.0
@@ -2685,6 +2688,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         from binaryURL: URL,
         filename: String,
         source: FlightSource? = nil,
+        cache: FileCache = .shared,
         completion: @escaping (URL?) -> Void
     ) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -2694,7 +2698,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             }
             DispatchQueue.main.async { [weak self] in self?.csvGenerationError = nil }
             do {
-                if let cachedCSV = FileCache.shared.getCachedCSV(for: filename) {
+                if let cachedCSV = cache.getCachedCSV(for: filename) {
                     DispatchQueue.main.async { completion(cachedCSV) }
                     return
                 }
@@ -2704,8 +2708,6 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 } else {
                     csvTempName = filename + ".csv"
                 }
-                let tempCSV = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(csvTempName)
 
                 // #850: a base-station log is a different binary format
                 // (TRBSLOG magic) and has no flight summary — it is a record of
@@ -2716,12 +2718,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 if BSLogCSVGenerator.isBaseStationLog(head) {
                     // The combined CSV, plus one per rocket when the log holds
                     // several (three rockets, one base station).
-                    let cachedURL = try FileCache.shared.cacheBaseStationLogCSVs(
+                    let cachedURL = try cache.cacheBaseStationLogCSVs(
                         bytes: head, binaryFilename: filename)
                     DispatchQueue.main.async { completion(cachedURL) }
                     return
                 }
 
+                let folder = try TemporaryFlightFiles.makeFolder(for: .conversion)
+                defer { TemporaryFlightFiles.removeIfEmpty(folder) }
+                let tempCSV = folder.appendingPathComponent(csvTempName)
                 let generator = CSVGenerator()
                 var summary = try generator.generateCSV(
                     from: binaryURL,
@@ -2739,18 +2744,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 } else {
                     summaryTempName = filename + ".json"
                 }
-                let tempSummary = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(summaryTempName)
+                let tempSummary = folder.appendingPathComponent(summaryTempName)
                 // #1099: cache the CSV FIRST. The summary sidecar is a
                 // convenience; when encoding it threw, the whole conversion
                 // was reported failed and the CSV — the thing the operator
                 // actually wanted — was discarded, while the row went on to
                 // show a green check with the download disabled. Now the CSV
                 // is kept and the sidecar is best-effort.
-                let cachedURL = try FileCache.shared.cacheCSV(at: tempCSV, for: filename)
+                let cachedURL = try cache.cacheCSV(at: tempCSV, for: filename)
                 do {
                     try generator.writeSummary(summary, to: tempSummary)
-                    _ = try FileCache.shared.cacheSummary(at: tempSummary, for: filename)
+                    _ = try cache.cacheSummary(at: tempSummary, for: filename)
                 } catch {
                     print("[CSV] summary sidecar FAILED for \(filename) — the CSV is cached; "
                           + "the row will show no headline numbers: \(error.localizedDescription)")
@@ -2844,7 +2848,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         )
     }
 
+    /// `cache` is a seam for tests, as in FileCache; the app uses `shared`.
     func downloadAndCacheFlight(_ filename: String, rocketProfile: String? = nil,
+                                cache: FileCache = .shared,
                                 completion: @escaping (Bool) -> Void) {
         let source = isBaseStation ? nil : downloadSource(rocketProfile: rocketProfile)
         DispatchQueue.main.async { self.downloadStates[filename] = .downloading }
@@ -2889,10 +2895,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                         // hears; a log holding several is also rendered as one
                         // CSV per rocket ID ("Rocket N" in Saved Flights),
                         // beside the combined one.
-                        let _ = try? FileCache.shared.cacheBinary(at: fileURL, for: filename)
-                        try FileCache.shared.cacheBaseStationLogCSVs(bytes: bytes, binaryFilename: filename)
+                        let _ = try? cache.cacheBinary(at: fileURL, for: filename)
+                        try cache.cacheBaseStationLogCSVs(bytes: bytes, binaryFilename: filename)
                     } else {
-                        let _ = try FileCache.shared.cacheDirectCSV(at: fileURL, filename: filename)
+                        let _ = try cache.cacheDirectCSV(at: fileURL, filename: filename)
                     }
                     DispatchQueue.main.async { self.downloadStates[filename] = .completed; completion(true) }
                 } catch {
@@ -2918,14 +2924,14 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             }
             let cachedBinaryURL: URL
             do {
-                cachedBinaryURL = try FileCache.shared.cacheBinary(at: binaryURL, for: cacheName)
+                cachedBinaryURL = try cache.cacheBinary(at: binaryURL, for: cacheName)
             } catch {
                 DispatchQueue.main.async { self.downloadStates[filename] = .failed; completion(false) }
                 return
             }
             DispatchQueue.main.async { self.downloadStates[filename] = .generatingCSV; self.csvGenerationProgress = 0.0 }
             self.generateAndCacheCSV(from: cachedBinaryURL, filename: cacheName,
-                                     source: source) { [weak self] csvURL in
+                                     source: source, cache: cache) { [weak self] csvURL in
                 DispatchQueue.main.async {
                     if csvURL != nil {
                         self?.downloadStates[filename] = .completed; completion(true)
