@@ -580,6 +580,9 @@ struct ShareHelper {
     ///  - supplies a Mail-friendly subject derived from the filename
     ///
     /// Non-URL items pass through untouched.
+    ///
+    /// The copies go when the sheet closes, those of an AirDrop at the app's
+    /// next start.
     static func share(items: [Any]) {
         guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
               let rootVC = windowScene.windows.first?.rootViewController else { return }
@@ -589,10 +592,15 @@ struct ShareHelper {
         while let presented = topVC.presentedViewController {
             topVC = presented
         }
+        topVC.present(sheet(for: items), animated: true)
+    }
 
+    /// The sheet, with the copies it hands out made.
+    static func sheet(for items: [Any]) -> UIActivityViewController {
+        let folder = try? TemporaryFlightFiles.makeFolder(for: .share)
         let preparedItems: [Any] = items.map { item -> Any in
             guard let url = item as? URL, url.isFileURL else { return item }
-            let shareURL = copyToTemp(url) ?? url
+            let shareURL = folder.flatMap { copy(url, to: $0) } ?? url
             return FlightFileItemSource(fileURL: shareURL,
                                         utType: utType(for: shareURL.pathExtension))
         }
@@ -601,23 +609,30 @@ struct ShareHelper {
             activityItems: preparedItems,
             applicationActivities: nil
         )
-        topVC.present(activityVC, animated: true)
+        activityVC.completionWithItemsHandler = { [weak activityVC] activity, _, _, _ in
+            // It may still be sending: iOS doesn't say when it has read the
+            // files.
+            if activity == .airDrop { return }
+            // iOS can call this while the sheet is still up, when the person
+            // backs out of one way to share, and they can pick another then.
+            // WebKit's share sheet tells the two apart like this as well.
+            if let activityVC, activityVC.presentingViewController != nil,
+               !activityVC.isBeingDismissed { return }
+            if let folder { try? FileManager.default.removeItem(at: folder) }
+        }
+        return activityVC
     }
 
-    /// Copy a source file URL into the app's temporaryDirectory, preserving
-    /// filename + extension. Returns the temp URL on success, or nil on
-    /// failure (in which case callers fall back to the original URL).
-    private static func copyToTemp(_ src: URL) -> URL? {
-        let fm = FileManager.default
-        let dst = fm.temporaryDirectory.appendingPathComponent(src.lastPathComponent)
+    /// Copy a source file URL into the share's folder, preserving filename +
+    /// extension. Returns the copy's URL on success, or nil on failure (in
+    /// which case callers fall back to the original URL).
+    private static func copy(_ src: URL, to folder: URL) -> URL? {
+        let dst = folder.appendingPathComponent(src.lastPathComponent)
         do {
-            if fm.fileExists(atPath: dst.path) {
-                try fm.removeItem(at: dst)
-            }
-            try fm.copyItem(at: src, to: dst)
+            try FileManager.default.copyItem(at: src, to: dst)
             return dst
         } catch {
-            print("ShareHelper.copyToTemp failed for \(src.lastPathComponent): \(error)")
+            print("ShareHelper.copy failed for \(src.lastPathComponent): \(error)")
             return nil
         }
     }

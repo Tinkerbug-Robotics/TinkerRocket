@@ -275,6 +275,14 @@ nonisolated class FileCache {
         return dir
     }
 
+    /// Moves a finished file into the cache, over an older one. A rename: it
+    /// takes no extra space, and if it fails, both files are still there.
+    private func move(_ source: URL, to dest: URL) throws {
+        guard rename(source.path, dest.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
     /// Convert a binary filename to its CSV counterpart
     /// e.g. "flight_20260224_021306.bin" → "flight_20260224_021306.csv"
     private func csvName(for binaryFilename: String) -> String {
@@ -308,7 +316,7 @@ nonisolated class FileCache {
         return url
     }
 
-    /// Cache a CSV file by copying it to the cache directory
+    /// Cache a CSV file by moving it to the cache directory
     /// - Parameters:
     ///   - sourceURL: URL of the CSV file to cache
     ///   - binaryFilename: Name of the original binary file
@@ -317,15 +325,7 @@ nonisolated class FileCache {
     func cacheCSV(at sourceURL: URL, for binaryFilename: String) throws -> URL {
         let csvFilename = csvName(for: binaryFilename)
         let destURL = csvCacheURL.appendingPathComponent(csvFilename)
-
-        // Remove existing cached file if present
-        if FileManager.default.fileExists(atPath: destURL.path) {
-            try FileManager.default.removeItem(at: destURL)
-        }
-
-        // Copy to cache
-        try FileManager.default.copyItem(at: sourceURL, to: destURL)
-
+        try move(sourceURL, to: destURL)
         return destURL
     }
 
@@ -348,16 +348,11 @@ nonisolated class FileCache {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// Cache a summary file by copying it to the cache directory
+    /// Cache a summary file by moving it to the cache directory
     func cacheSummary(at sourceURL: URL, for binaryFilename: String) throws -> URL {
         let name = summaryName(for: binaryFilename)
         let destURL = csvCacheURL.appendingPathComponent(name)
-
-        if FileManager.default.fileExists(atPath: destURL.path) {
-            try FileManager.default.removeItem(at: destURL)
-        }
-
-        try FileManager.default.copyItem(at: sourceURL, to: destURL)
+        try move(sourceURL, to: destURL)
         return destURL
     }
 
@@ -379,7 +374,7 @@ nonisolated class FileCache {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// Cache a binary file by copying it to the cache directory
+    /// Cache a binary file by moving it to the cache directory
     /// - Parameters:
     ///   - sourceURL: URL of the binary file to cache
     ///   - binaryFilename: Name of the binary file
@@ -387,14 +382,7 @@ nonisolated class FileCache {
     /// - Throws: File system errors
     func cacheBinary(at sourceURL: URL, for binaryFilename: String) throws -> URL {
         let destURL = binaryCacheURL.appendingPathComponent(binaryFilename)
-
-        // Remove existing cached file if present
-        if FileManager.default.fileExists(atPath: destURL.path) {
-            try FileManager.default.removeItem(at: destURL)
-        }
-
-        // Copy to cache
-        try FileManager.default.copyItem(at: sourceURL, to: destURL)
+        try move(sourceURL, to: destURL)
 
         // #832: the CSV is DERIVED from this binary, and generateAndCacheCSV
         // returns a cached CSV before it ever looks at the binary it was
@@ -478,7 +466,8 @@ nonisolated class FileCache {
 
     // MARK: - Direct CSV Caching (for base station LoRa logs that are already CSV)
 
-    /// Cache a CSV file using its original filename (no .csv suffix appended)
+    /// Cache a CSV file under its original filename (no .csv suffix appended),
+    /// by moving it to the cache directory
     /// - Parameters:
     ///   - sourceURL: URL of the CSV file to cache
     ///   - filename: Original filename (e.g., "lora_001.csv")
@@ -486,14 +475,7 @@ nonisolated class FileCache {
     /// - Throws: File system errors
     func cacheDirectCSV(at sourceURL: URL, filename: String) throws -> URL {
         let destURL = csvCacheURL.appendingPathComponent(filename)
-
-        // Remove existing cached file if present
-        if FileManager.default.fileExists(atPath: destURL.path) {
-            try FileManager.default.removeItem(at: destURL)
-        }
-
-        // Copy to cache
-        try FileManager.default.copyItem(at: sourceURL, to: destURL)
+        try move(sourceURL, to: destURL)
         return destURL
     }
 
@@ -523,6 +505,19 @@ nonisolated class FileCache {
     }
 
     // MARK: - Flight Caching Status
+
+    /// Everything saved: flights and logs, their CSVs and their summaries.
+    var savedFiles: [URL] {
+        [binaryCacheURL, csvCacheURL].flatMap {
+            (try? FileManager.default.contentsOfDirectory(
+                at: $0, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey])) ?? []
+        }
+    }
+
+    /// Whether the flight that a CSV or a summary was made from is saved.
+    func hasFlight(of rendering: URL) -> Bool {
+        getCachedBinary(for: rendering.deletingPathExtension().lastPathComponent + ".bin") != nil
+    }
 
     /// Check if a flight is fully cached (both binary and CSV exist)
     /// - Parameter filename: Name of the binary file

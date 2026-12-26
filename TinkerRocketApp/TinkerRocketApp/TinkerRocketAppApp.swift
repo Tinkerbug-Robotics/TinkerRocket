@@ -41,6 +41,10 @@ struct TinkerRocketAppApp: App {
                 if online { IonosphereStore.shared.refreshIfStale() }
             }
             .modifier(ChecklistsForBoards(profileStore: profileStore, preflight: preflightStore))
+            // Copies of flights that the last launch, or an older version of
+            // the app, left in the temporary folder. Off the main thread: it
+            // reads whole files.
+            .task { Task.detached(priority: .utility) { TemporaryFlightFiles.removeLeftovers() } }
             // A .trfw from AirDrop, Mail or Files (docs/plans/rocket-firmware-bundle.md).
             .modifier(RocketPackageOpening())
         }

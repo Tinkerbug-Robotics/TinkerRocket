@@ -146,6 +146,13 @@ with `SensorConverter`, and writes out as CSV through `CSVGenerator`. `FileCache
 the results in Documents so a flight can be reopened, charted, and shared without
 re-downloading it.
 
+On the way, a file sits in the temporary folder, where every download, conversion and
+share has a folder of its own (`TemporaryFlightFiles`). Saving moves it from there, and the
+copies a share sheet hands out go when the sheet closes (those of an AirDrop stay: it may
+still be sending). At its start the app removes what earlier launches left, but only a file
+whose exact bytes are among the saved ones, or an unfinished CSV of a saved flight. Anything
+else may be the only copy of a flight, and stays.
+
 `CSVParser` reads them back for the chart and trajectory views, and is one of the more
 heavily tested pieces in the app.
 
