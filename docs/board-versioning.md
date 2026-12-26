@@ -28,7 +28,7 @@ that cannot include it — the hash changes when you commit. Tags avoid that.
 
 ```
 tinker-mantis-v<semver>                      v10.0.0 ordered; V11 in work. Earlier: rocket-computer-v9.0.0
-tinker-beetle-v<semver>                      v3.0.0 ordered 2026-12-11. Earlier: v2.0.0 (d24524e8, #1815, 2026-11-25), rocket-computer-mini-v1.0.1
+tinker-beetle-v<semver>                      v3.0.0 ordered 2026-12-11; V4 in work. Earlier: v2.0.0 (d24524e8, #1815, 2026-11-25), rocket-computer-mini-v1.0.1
 tinker-base-v<semver>                        v2.0.0 ordered 2026-12-11. Earlier: v1.0.0 (f85acb89, #1546, ordered 2026-09-29)
 lora-daughterboard-v<semver>                 v4.0.0 ordered (4a7904c3) and built; V5 in work. Earlier: v3.0.0
 gnss-sam10m8-18mm-hv-v3.0.0

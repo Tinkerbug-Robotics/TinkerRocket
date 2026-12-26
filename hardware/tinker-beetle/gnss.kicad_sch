@@ -7,7 +7,7 @@
 	(title_block
 		(title "tinker-beetle: GNSS receiver")
 		(date "2026-11-16")
-		(rev "V3")
+		(rev "V4")
 		(company "TinkerRocket")
 	)
 	(lib_symbols
@@ -5183,7 +5183,7 @@
 		)
 		(uuid "c508a73a-2d71-4653-98b6-17739e501490")
 	)
-	(text "FL2 (L1) and FL3 (L5, Abracon ABSTS5A2-210M011M, the twin of SkyTraq's reference TA2471A) are 50 ohm with no matching.\nC14 + L2 and C15 4 pF + L7 are SkyTraq's input matches into the PX100.\nC68 and C74 keep DC off the SAWs if pins 40 and 37 carry a bias (the carrier's 2026-10-27 review, V2 item 5)."
+	(text "FL2 (L1) and FL3 (L5, Abracon AFII-SW-0074-Q from V4; the V3 had the ABSTS5A2-210M011M, the twin of SkyTraq's reference TA2471A) are 50 ohm with no matching.\nC14 + L2 and C15 4 pF + L7 are SkyTraq's input matches into the PX100.\nC68 and C74 keep DC off the SAWs if pins 40 and 37 carry a bias (the carrier's 2026-10-27 review, V2 item 5)."
 		(exclude_from_sim no)
 		(at 228.6 86.36 0)
 		(effects
@@ -15384,7 +15384,7 @@
 				)
 			)
 		)
-		(property "Value" "ABSTS5A2-210M011M"
+		(property "Value" "AFII-SW-0074-Q"
 			(at 167.64 85.598 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15394,7 +15394,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Footprints:FIL_SAW-5_1.1x0.9mm_Murata"
+		(property "Footprint" "Footprints:FIL_SAW-5_1.4x1.1mm_Abracon"
 			(at 167.64 81.28 0)
 			(hide yes)
 			(show_name no)
@@ -15405,7 +15405,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.lcsc.com/datasheet/C3283473.pdf"
+		(property "Datasheet" "https://abracon.com/datasheets/AFII-SW-0074-Q.pdf"
 			(at 167.64 81.28 0)
 			(hide yes)
 			(show_name no)
@@ -15416,7 +15416,7 @@
 				)
 			)
 		)
-		(property "Description" "L5 SAW. Abracon ABSTS5A2-210M011M, the TA2471A's twin (same data sheet figures and pins: 1 IN, 4 OUT, 2/3/5 GND; 1164-1189 MHz, 1.8/2.4 dB, 849-980 MHz rejection 51 dB min); stand-in from 2026-11-25 as the TA2471A is not stocked."
+		(property "Description" "L5 SAW. Abracon AFII-SW-0074-Q, 1.4 x 1.1 x 0.6 mm, from V4 (the V3 had the ABSTS5A2-210M011M, 1.1 x 0.9 mm on 0.20 x 0.25 mm lands). Same pins: 1 IN, 4 OUT, 2/3/5 GND; 1166.23-1186.67 MHz, 1.4/2.2 dB, 100-1080 MHz rejection 30 dB min (45 typ), 3 V DC max, -40 to +105 C, AEC-Q200; 50 ohm with no matching."
 			(at 167.64 81.28 0)
 			(hide yes)
 			(show_name no)
@@ -15427,7 +15427,7 @@
 				)
 			)
 		)
-		(property "MPN" "ABSTS5A2-210M011M"
+		(property "MPN" "AFII-SW-0074-Q-T"
 			(at 167.64 81.28 0)
 			(hide yes)
 			(show_name no)
@@ -15449,7 +15449,7 @@
 				)
 			)
 		)
-		(property "Dist" "DigiKey"
+		(property "Dist" "Mouser"
 			(at 167.64 81.28 0)
 			(hide yes)
 			(show_name no)
@@ -15460,7 +15460,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" "535-ABSTS5A2-210M011MCT-ND"
+		(property "Dist_PN" "815-AFII-SW-0074-Q-T"
 			(at 167.64 81.28 0)
 			(hide yes)
 			(show_name no)
