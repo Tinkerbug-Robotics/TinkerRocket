@@ -297,7 +297,10 @@ final class BoardScreensTests: XCTestCase {
         let atlas = rocket("Atlas", board: "BOARD1")
         let fleet = fleet(knowing: [])
         connectBaseStation(to: fleet)
-        try XCTUnwrap(fleet.activeDevice).receive(#"{"rid":1,"run":"Board A","st":"READY","fs":64,"h":1}"#)
+        let station = try XCTUnwrap(fleet.activeDevice)
+        station.receive(#"{"rid":1,"run":"Board A","st":"READY","fs":64,"h":1}"#)
+        // It counts as live for 3 s of real time, and the machine can stall for longer.
+        station.remoteRockets.first?.lastSeen = .distantFuture
         let root = await host(checklist(atlas, on: fleet))
         XCTAssertTrue(labels(root).contains("Not connected"), "\(labels(root))")
 
@@ -2133,10 +2136,6 @@ final class BoardScreensTests: XCTestCase {
     private func views<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {
         if view.isHidden { return [] }
         return ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { views(type, in: $0) }
-    }
-
-    private func settle(_ seconds: TimeInterval = 0.25) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 }
 

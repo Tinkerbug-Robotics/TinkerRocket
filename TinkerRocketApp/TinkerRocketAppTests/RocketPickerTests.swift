@@ -262,8 +262,4 @@ final class RocketPickerTests: XCTestCase {
     private func collectionViews(_ view: UIView) -> [UICollectionView] {
         (view as? UICollectionView).map { [$0] } ?? view.subviews.flatMap(collectionViews)
     }
-
-    private func settle(_ seconds: TimeInterval = 0.25) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-    }
 }

@@ -176,12 +176,8 @@ final class RecoveryNumberFieldTests: XCTestCase {
         w.rootViewController = controller
         w.makeKeyAndVisible()
         window = w
-        await settle()
+        await settle(0.5)
         return controller
-    }
-
-    private func settle(_ seconds: TimeInterval = 0.5) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 
     private func views<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {

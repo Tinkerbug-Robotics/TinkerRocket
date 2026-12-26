@@ -97,13 +97,13 @@ final class RollWaypointFieldsTests: XCTestCase {
         w.rootViewController = root
         w.makeKeyAndVisible()
         window = w
-        await settle()
+        await settle(0.5)
         let tabs = try XCTUnwrap(views(UISegmentedControl.self, in: root.view).first, "no tabs")
         tabs.selectedSegmentIndex = try XCTUnwrap((0..<tabs.numberOfSegments).first {
             tabs.titleForSegment(at: $0) == "Control"
         }, "no Control tab")
         tabs.sendActions(for: .valueChanged)
-        await settle()
+        await settle(0.5)
         return root
     }
 
@@ -128,9 +128,5 @@ final class RollWaypointFieldsTests: XCTestCase {
     private func views<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {
         if view.isHidden { return [] }
         return ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { views(type, in: $0) }
-    }
-
-    private func settle(_ seconds: TimeInterval = 0.5) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 }

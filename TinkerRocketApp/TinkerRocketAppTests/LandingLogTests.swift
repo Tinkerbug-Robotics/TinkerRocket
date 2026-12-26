@@ -363,7 +363,7 @@ final class LandingLogTests: XCTestCase {
         w.rootViewController = UIHostingController(rootView: root)
         w.makeKeyAndVisible()
         window = w
-        try? await Task.sleep(nanoseconds: 700_000_000)
+        await settle(0.7)
 
         let map = try XCTUnwrap(mapViews(w).first, "the map is on screen")
         let titles = map.annotations.filter { !($0 is MKUserLocation) }.compactMap { $0.title ?? nil }
