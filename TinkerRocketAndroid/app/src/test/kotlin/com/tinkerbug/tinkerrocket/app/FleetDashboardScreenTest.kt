@@ -3,6 +3,8 @@ package com.tinkerbug.tinkerrocket.app
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -163,6 +165,30 @@ class FleetDashboardScreenTest : BoardTestBench() {
             compose.onNodeWithText(line, substring = true).performScrollTo().performClick()
             assertEquals(line, listOf("BOARD1"), boardSettingsOpened)
             boardSettingsOpened.clear()
+        }
+    }
+
+    /** A 3S pack fits the plug: said once, on the pad and with the flight computer off. */
+    @Test
+    fun aPackOfTooManyCells_isSaidWhereverItIsSeen() {
+        rocket("Atlas", board = "BOARD1")
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        for (railOn in listOf(true, false)) {
+            board.says("""{"st":"READY","fs":${if (railOn) 16 else 0},"h":${3 shl 10},"vol":12.3}""")
+            assertEquals("on: $railOn", 1, count("Battery voltage too high. Use a 2S pack."))
+            board.says("""{"st":"READY","fs":${if (railOn) 16 else 0},"h":${3 shl 10},"vol":6.4}""")
+            assertEquals("flat, on: $railOn", 0, count("Use a 2S pack", substring = true))
+        }
+    }
+
+    /** The base station hears nothing while it scans. */
+    @Test
+    fun theFrequencyScan_isNotOfferedWhileTheRocketIsInTheAir() {
+        for ((state, enabled) in listOf("PRELAUNCH" to true, "INFLIGHT" to false, "LANDED" to true)) {
+            station.hears(boardId = 1, name = "Bench 1", state = state)
+            showDashboard(station)
+            compose.onNodeWithText("Freq scan").apply { if (enabled) assertIsEnabled() else assertIsNotEnabled() }
         }
     }
 

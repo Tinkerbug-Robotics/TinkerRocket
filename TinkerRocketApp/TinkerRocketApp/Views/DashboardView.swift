@@ -3439,6 +3439,9 @@ struct TestingControlsView: View {
             && !device.groundTestActive
     }
 
+    /// The base station hears no rocket while it scans, so not in the air.
+    private var canScan: Bool { device.isConnected && !isLocked }
+
     /// A direct board's fin limits are its rocket's, so one in no rocket has
     /// no fin test.
     private var canStartServoTest: Bool {
@@ -3556,10 +3559,10 @@ struct TestingControlsView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
                         .foregroundColor(.white)
-                        .background(device.isConnected ? Color.purple : Color.purple.opacity(0.4))
+                        .background(canScan ? Color.purple : Color.purple.opacity(0.4))
                         .cornerRadius(10)
                     }
-                    .disabled(!device.isConnected)
+                    .disabled(!canScan)
                 }
             }
         }

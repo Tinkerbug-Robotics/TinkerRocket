@@ -1617,6 +1617,21 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertFalse(root.labels.contains { $0.contains("not sent") }, "\(root.labels)")
     }
 
+    /// The base station hears nothing while it scans.
+    func testTheFrequencyScanIsNotOfferedWhileTheRocketIsInTheAir() async throws {
+        let fleet = fleet(knowing: ["BOARD1"])
+        let station = try baseStationHearingBoardA(fleet)
+        for (state, offered) in [("PRELAUNCH", true), ("INFLIGHT", false), ("LANDED", true)] {
+            station.receive(#"{"rid":1,"run":"Board A","st":"\#(state)","fs":16,"h":1}"#)
+            let root = await host(ScrollView {
+                ConnectedDashboardView(device: station, fleet: fleet, locationManager: LocationManager(),
+                                       activeSheet: .constant(nil))
+            }, height: 2400)
+            let button = try XCTUnwrap(elements(root.view!).first { $0.accessibilityLabel == "Frequency Scan" }, state)
+            XCTAssertEqual(!button.accessibilityTraits.contains(.notEnabled), offered, state)
+        }
+    }
+
     // MARK: - The checklists of a rocket's boards
 
     /// Both boards of a rocket heard through one base station: the count in the

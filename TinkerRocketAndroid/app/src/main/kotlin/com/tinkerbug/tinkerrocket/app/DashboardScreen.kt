@@ -971,8 +971,9 @@ private fun ToolsCard(
             enabled = onPad && !simLaunched,
         )
         if (session.isBaseStation) {
+            // It hears no rocket while it scans, so not in the air.
             TrCompactButton(
-                "Freq scan", tr.freqScan, { onTool("scan") })
+                "Freq scan", tr.freqScan, { onTool("scan") }, enabled = phase?.inFlight != true)
         }
         if (canUpdateFirmware) {
             TrCompactButton(
