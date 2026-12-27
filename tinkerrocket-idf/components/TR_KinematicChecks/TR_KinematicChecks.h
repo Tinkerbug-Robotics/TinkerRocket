@@ -133,6 +133,13 @@ public:
     // #2157: the speed the accelerometer has counted over the push in
     // progress, m/s; at the latch, what it had counted.  0 with no push.
     float      launch_speed;
+    // #2157: something other than the launch call has shown the rocket
+    // flying: the barometer above 15 m for a quarter second, or the IMU's own
+    // estimate above 15 m and climbing faster than 10 m/s (by filter: the
+    // filter's height above 15 m), or a restored flight that had been there.
+    // Until then the pitch and GNSS apogee tests cast no vote
+    // (APOGEE_FLOWN_ALT_M in the .cpp).  Latched for the flight.
+    bool       flown_flag;
     bool alt_landed_flag;       // Voted master landed
     bool alt_apogee_flag;       // Test 2: baro altitude decreasing
     bool vel_u_apogee_flag;     // Test 1: EKF velocity negative
@@ -167,6 +174,9 @@ private:
     uint16_t launch_run_ms_;     // how long this push has lasted
     bool     launch_clock_ok_;   // launch_last_ms_ holds the previous pass
     uint32_t launch_last_ms_;    // millis() at the previous pass before launch
+    // #2157: the barometer's part of the flight evidence (flown_flag).
+    bool     flown_baro_above_;     // the filtered altitude is above the bar...
+    uint32_t flown_baro_since_ms_;  // ...and has been since this millis()
     uint16_t launch_count_baro; // #1108 sustained-climb counter for the baro-only launch fallback
     float    launch_baro_start_alt_;  // rate-gated raw altitude when the current baro-only run began
     uint32_t landing_check_time;

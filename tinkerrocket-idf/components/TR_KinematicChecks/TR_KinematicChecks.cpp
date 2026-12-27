@@ -156,12 +156,17 @@ static_assert(GPS_APOGEE_COUNT_HI == 4, "TR_KinematicChecks.h's gps_apogee_count
 //
 // What contains a false INFLIGHT on the ground today: entering INFLIGHT arms
 // nothing, both pyro triggers are apogee-gated, and the apogee vote needs
-// burnout_detected plus two voters (EKF altitude above 15 m, a GNSS descent,
-// or a 30 m barometric drop), so nothing can fire; the flight ends at the
-// 10-minute timeout in terminal LANDED and costs a power cycle.  That
-// containment is apogee-shaped.  A future staging or air-start trigger fired
-// on launch+time MUST carry its own port-independent evidence of flight
-// (integrated velocity, altitude gain) rather than trust launch_flag alone.
+// burnout_detected plus two voters.  Burnout is no bar (the axial specific
+// force negative, which a rocket held nose-down is), and until #2157 two of
+// the voters were none either: pitch below the horizon and a GNSS descent of
+// 1 m/s asked for no height.  They now wait for evidence of flight
+// (APOGEE_FLOWN_ALT_M, below), as the velocity test and the barometer's
+// always have (15 m), so nothing can fire from a rocket that has not left
+// the ground; the false flight ends in LANDED after 30 s of stillness or at
+// the 10-minute timeout.  That containment is apogee-shaped.  A future
+// staging or air-start trigger fired on launch+time MUST carry its own
+// port-independent evidence of flight (integrated velocity, altitude gain)
+// rather than trust launch_flag alone.
 constexpr float    LAUNCH_ACCEL_FALLBACK_MS2   = 30.0f;  // ~3 g
 constexpr uint16_t LAUNCH_ACCEL_FALLBACK_COUNT = 250;    // sustained samples (~250 ms at 1 kHz)
 
@@ -216,8 +221,8 @@ constexpr uint16_t LAUNCH_ACCEL_FALLBACK_COUNT = 250;    // sustained samples (~
 // swung in a circle at 2 g for a second gains "10 m/s" here, and at 3 g for a
 // quarter second it has always tripped the fallback above.  So does a hard
 // overhand throw.  Entering INFLIGHT arms nothing; what stands between such a
-// false flight and a charge is the apogee vote (the note on ground false
-// positives, above).
+// false flight and a charge is the apogee vote, whose pitch and GNSS tests
+// now ask for their own evidence of flight (APOGEE_FLOWN_ALT_M, below).
 //
 // Corpus (50 logged boosts, 2026-03..12, this detector compiled from this
 // tree and replayed tick by tick): latches on all 50, a median 162 ms and at
@@ -306,6 +311,65 @@ constexpr float    LAUNCH_BARO_RATE_MPS = 10.0f;  // filtered climb rate, every 
 constexpr float    LAUNCH_BARO_ALT_M    = 15.0f;  // filtered altitude, every tick of the run
 constexpr float    LAUNCH_BARO_GAIN_M   = 2.0f;   // net rise across the run (rejects a reseed transient)
 constexpr uint16_t LAUNCH_BARO_COUNT    = 250;    // ticks (~250 ms at 1 kHz)
+
+// Evidence of flight, for the pitch and GNSS apogee tests (#2157, finding E1
+// of the 2026-12-27 user-experience review).
+//
+// Of the apogee tests, the velocity test and the barometer's have always
+// asked for 15 m of height.  Pitch (nose below the horizon by 5 degrees) and
+// GNSS (a descent of 1 m/s over four fixes) asked for none.  A rocket held
+// nose-down passes the first; one lowered, carried down a slope, or sitting
+// under a receiver whose velocity wanders passes the second; and by sensor
+// the IMU and GNSS are a quorum whatever the barometer says.  With burnout
+// satisfied by the same nose-down hold, a false launch on the ground was
+// three ordinary motions from the apogee event and its charge.  On the bench
+// on 2026-12-27 the apogee call could NOT be produced in several tries, and
+// what stopped it was not established, so this shuts a path read from the
+// code, not one seen to fire.
+//
+// The two tests now cast no vote until something other than the launch call
+// has shown the rocket flying: flown_flag, latched for the flight by any of
+//   * the barometer, healthy, with its filtered altitude above
+//     APOGEE_FLOWN_ALT_M for APOGEE_FLOWN_BARO_MS without a break (the 15 m
+//     of its own apogee test; the hold is for a pressure transient);
+//   * by sensor, the IMU's own estimate above APOGEE_FLOWN_ALT_M AND climbing
+//     faster than APOGEE_FLOWN_CLIMB_MPS in the same pass.  Its height alone
+//     will not do: on the ground that estimate drifts through 15 m in
+//     20-60 s.  A drift that slow reaches 10 m/s only after minutes.  This is
+//     the evidence a flight with a blocked static port has;
+//   * by filter (callers that predate the vote by sensor), the filter's
+//     height above APOGEE_FLOWN_ALT_M, the bar its velocity test has;
+//   * a restored flight whose snapshot had been above APOGEE_FLOWN_ALT_M, or
+//     past apogee (restoreFlightMaxima).
+// Until then each test's counter is held at zero, as GNSS's is before
+// GnssAscentGate admits it, so nothing counted on the ground votes later.
+//
+// WHAT IS NOT CHANGED.  Who counts as a voter: GNSS that cannot pass yet is
+// still an available sensor, so the IMU is not "the one sensor left" and the
+// single-sensor call opens no sooner.  The single-sensor counters themselves
+// (a clear descent of SINGLE_SENSOR_DESCENT_MPS), the velocity and barometer
+// tests, and the Layer-2 backstop.
+//
+// WHAT IT COSTS.  A flight that shows neither kind of evidence gets no pitch
+// or GNSS vote: one that tops out under 15 m (before, pitch and GNSS could
+// call its apogee; now nothing does, as nothing does on the ground), and one
+// with a blocked port that never has 15 m and 10 m/s together, which is a
+// coast topping out under about 20 m.
+//
+// Corpus (50 logged boosts, 2026-03..12, this detector replayed tick by tick
+// with InertialVertical beside it): evidence on all 47 whose log runs long
+// enough (three end under a second in, 90-230 ms after first reading 15 m),
+// a median 0.67 s and at most 1.2 s after the first sample above 2 g.  The
+// barometer gave it on 47 (median 0.76 s, at most 2.0 s), the IMU on 44
+// (median 0.68 s, at most 0.9 s; the others start too near ignition for the
+// replay to level it).  It came before the logged burnout on 44 of the 45
+// flights that logged one, so there the two tests never waited at all; on
+// the 45th it came 36 ms after burnout and 4.6 s before apogee.  The vote
+// itself was not replayed over the corpus: that it is unchanged rests on
+// those timings and on the host tests.
+constexpr float    APOGEE_FLOWN_ALT_M     = 15.0f;   // height, barometer or IMU
+constexpr float    APOGEE_FLOWN_CLIMB_MPS = 10.0f;   // the IMU's climb rate, with its height
+constexpr uint32_t APOGEE_FLOWN_BARO_MS   = 250;     // the barometer's height, held this long
 
 // Baro settle window after burnout. Thrust tail-off can snap the bay pressure
 // back from its boost-suction offset (7/05 V2 F1: indicated altitude fell 15 m
@@ -424,6 +488,9 @@ TR_KinematicChecks::TR_KinematicChecks()
     launch_run_ms_ = 0;
     launch_clock_ok_ = false;
     launch_last_ms_ = 0;
+    flown_flag = false;
+    flown_baro_above_ = false;
+    flown_baro_since_ms_ = 0;
     max_altitude = 0.0f;
     max_altitude_restored_ = 0.0f;
     max_follow_left_ = 0;
@@ -506,6 +573,9 @@ void TR_KinematicChecks::reset()
     launch_run_ms_ = 0;
     launch_clock_ok_ = false;
     launch_last_ms_ = 0;
+    flown_flag = false;
+    flown_baro_above_ = false;
+    flown_baro_since_ms_ = 0;
     max_altitude = 0.0f;
     max_altitude_restored_ = 0.0f;
     max_follow_left_ = 0;
@@ -749,6 +819,41 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
         if (new_baro) max_follow_left_--;
     } else if (max_altitude == 0.0f || fabs(alt_est - max_altitude) < 50.0f) {
         max_altitude = std::max(max_altitude, alt_est);
+    }
+
+    // ### Evidence of flight (#2157; APOGEE_FLOWN_ALT_M) ###
+    // Looked for on every pass from launch until it is found, burnout or
+    // not: on a real flight it comes during the boost.
+    if (launch_flag && !flown_flag)
+    {
+        if (baro_healthy && alt_est > APOGEE_FLOWN_ALT_M)
+        {
+            const uint32_t flown_now_ms = millis();
+            if (!flown_baro_above_)
+            {
+                flown_baro_above_    = true;
+                flown_baro_since_ms_ = flown_now_ms;
+            }
+            else if ((uint32_t)(flown_now_ms - flown_baro_since_ms_) >= APOGEE_FLOWN_BARO_MS)
+            {
+                flown_flag = true;
+            }
+        }
+        else
+        {
+            flown_baro_above_ = false;
+        }
+
+        if (inertial != nullptr && inertial->in_use)
+        {
+            if (inertial->healthy && inertial->height_m > APOGEE_FLOWN_ALT_M &&
+                inertial->vz_up_mps > APOGEE_FLOWN_CLIMB_MPS)
+                flown_flag = true;
+        }
+        else if (ekf_healthy && position[2] > APOGEE_FLOWN_ALT_M)
+        {
+            flown_flag = true;
+        }
     }
 
     // ================================================================
@@ -1098,7 +1203,10 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
         // rocket climbed at 60, 1-2 s after burnout (#242), and the #262
         // quorum is 2-of-4.  Until admission the counter is held at zero, so
         // no pre-admission history can vote the moment it is admitted.
-        if (!gnss_may_vote)
+        //
+        // #2157: nor before there is evidence of flight (flown_flag).  A
+        // descent of 1 m/s needs no flight at all.
+        if (!gnss_may_vote || !flown_flag)
         {
             gps_apogee_count_ = 0;
             gps_apogee_flag   = false;
@@ -1146,7 +1254,11 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
         // solidly in the atmosphere.  In thin air nothing holds the nose on
         // its path, so pitch says little about apogee; held at zero there,
         // like GPS before admission, so no thin-air history votes later.
-        const bool pitch_may_vote = !by_sensor || (inertial_ok && inertial->pitch_may_vote);
+        //
+        // #2157: and, by sensor or by filter, only once there is evidence of
+        // flight (flown_flag): a nose below the horizon needs no flight.
+        const bool pitch_may_vote = flown_flag &&
+                                    (!by_sensor || (inertial_ok && inertial->pitch_may_vote));
         const bool pitch_pass = pitch_may_vote &&
                                 (by_sensor ? inertial->pitch_rad : pitch_rad) < -0.087f;
         if (!pitch_may_vote) {
@@ -1401,6 +1513,10 @@ void TR_KinematicChecks::restoreFlightMaxima(float max_alt_m, float max_speed_mp
     max_speed              = fmaxf(max_speed, max_speed_mps);
     if (past_apogee)
         max_altitude = fmaxf(max_altitude, max_alt_m);
+    // #2157: the evidence of flight comes back with the flight.  A snapshot
+    // from a false flight on the ground has neither (and a NaN compares false).
+    if (past_apogee || max_alt_m > APOGEE_FLOWN_ALT_M)
+        flown_flag = true;
 }
 
 float TR_KinematicChecks::maxAltitudeReported() const

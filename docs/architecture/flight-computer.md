@@ -426,6 +426,11 @@ These gates are worth knowing:
   fused and GNSS is admitted at once. Once judged stuck it also has **no apogee vote** for
   the rest of the flight (#1764): its flat reading never passes, and with the IMU's voters
   out it held the vote at one of two. Until admission GNSS also has **no apogee vote**.
+  Nor do GNSS or the pitch test before there is **evidence of flight** (#2157): the
+  barometer above 15 m for a quarter second, or the IMU's own estimate above 15 m and
+  climbing faster than 10 m/s. Neither test asks for any height of its own, so a launch
+  call on the ground followed by a nose-down hold and a lowering was a quorum; the
+  velocity test and the barometer's have always asked for 15 m.
   The state rides the flight snapshot (`gnss_admission`), so the log shows when and why
   the GNSS vertical came back.
 - **GNSS acceptance** requires a 3D fix, a minimum satellite count, a horizontal-accuracy

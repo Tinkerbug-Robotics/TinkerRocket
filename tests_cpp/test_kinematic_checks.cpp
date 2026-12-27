@@ -81,6 +81,36 @@ protected:
         setMockMillis((uint32_t)t_ms);
         callFlight(alt, acc_mag, 0.0f);
     }
+    // #2157: one pass of the vote by sensor with everything settable: the
+    // barometer's altitude, the IMU's own height, climb and pitch, a GNSS
+    // fix.  The filter is passed as sure it is 500 m up and falling nose
+    // down, to show that by sensor it is neither a voter nor evidence.
+    void sensorTick(int t_ms, float acc_mag, float baro_alt, float imu_height, float imu_vz,
+                    float imu_pitch, bool burnout, bool new_gps = false, float gps_vel_u = 0.0f,
+                    bool imu_ok = true, bool baro_healthy = true) {
+        setMockMillis((uint32_t)t_ms);
+        float pos[3] = {0, 0, 500.0f};
+        float vel[3] = {0, 0, -50.0f};
+        TR_KinematicChecks::InertialVote iv;
+        iv.in_use = true;
+        iv.healthy = imu_ok;
+        iv.vz_up_mps = imu_vz;
+        iv.height_m = imu_height;
+        iv.pitch_rad = imu_pitch;
+        iv.pitch_may_vote = true;
+        kc.kinematicChecks(baro_alt, acc_mag, pos, vel, 0.0f, true, 0.0f, new_gps,
+                           /*filter pitch*/ -1.0f, burnout, /*baro_lockout*/ false,
+                           gps_vel_u, /*ekf_healthy*/ true, baro_healthy, /*imu_healthy*/ true,
+                           /*gnss_may_vote*/ true, /*baro_reading_fresh*/ true, &iv);
+    }
+    // A launch call with the rocket still on the ground, by sensor: 6 g for
+    // 300 ms (the speed primary latches at 204 ms), barometer and IMU at rest.
+    // Returns the time the next pass is due.
+    int falseLaunchBySensor() {
+        int t = 0;
+        for (; t < 300; t++) sensorTick(t, 6.0f * 9.80665f, 0.0f, 0.2f, 0.5f, 1.5f, false);
+        return t;
+    }
 };
 
 TEST_F(KinematicChecksTest, NoLaunch_BelowThreshold) {
@@ -704,6 +734,181 @@ TEST_F(KinematicChecksTest, MaxAltitude_SpikeRejection) {
     }
     EXPECT_GT(kc.max_altitude, 115.0f);
     EXPECT_LT(kc.max_altitude, 135.0f);
+}
+
+// ---------------------------------------------------------------------------
+// #2157: evidence of flight (flown_flag).  The pitch and GNSS apogee tests
+// cast no vote until the barometer or the IMU has shown the rocket flying.
+// ---------------------------------------------------------------------------
+
+// The chain read from the code: a launch call on the ground, then the rocket
+// held nose-down (burnout, and the pitch test) and lowered at 2 m/s under a
+// receiver that sees it (the GNSS test).  By sensor the IMU and GNSS were a
+// quorum, with the barometer at rest outvoted.  Ten seconds of it must not
+// call apogee, and neither test may so much as count.
+TEST_F(KinematicChecksTest, Apogee_FalseLaunch_NoseDownAndLowered_BySensor_NoApogee) {
+    int t = falseLaunchBySensor();
+    ASSERT_TRUE(kc.launch_flag);
+    ASSERT_FALSE(kc.flown_flag);
+    for (int k = 0; k < 10000; k++, t++) {
+        sensorTick(t, 9.81f, 0.5f, 0.5f, -1.2f, -1.0f, /*burnout*/ true,
+                   /*new_gps*/ (k % 100) == 0, -2.0f);
+        ASSERT_FALSE(kc.apogee_flag) << "apogee called on the ground at " << k << " ms";
+        ASSERT_FALSE(kc.pitch_apogee_flag) << k;
+        ASSERT_FALSE(kc.gps_apogee_flag) << k;
+    }
+    EXPECT_FALSE(kc.flown_flag);
+    EXPECT_FALSE(kc.apogee_single_sensor_flag);
+}
+
+// The same on the vote by filter, for the callers that still use it: there
+// pitch and GNSS were two of four voters, and two was the quorum.
+TEST_F(KinematicChecksTest, Apogee_FalseLaunch_NoseDownAndLowered_ByFilter_NoApogee) {
+    int t = 0;
+    for (; t < 300; t++) padTick(t, 6.0f * 9.80665f);
+    ASSERT_TRUE(kc.launch_flag);
+    for (int k = 0; k < 10000; k++, t++) {
+        setMockMillis((uint32_t)t);
+        callFlight(0.5f, 9.81f, -1.2f, 0.0f, 0.0f, /*new_gps*/ (k % 100) == 0,
+                   /*pitch*/ -1.0f, /*burnout*/ true, false, /*gps_vel_u*/ -2.0f);
+        ASSERT_FALSE(kc.apogee_flag) << "apogee called on the ground at " << k << " ms";
+        ASSERT_FALSE(kc.pitch_apogee_flag) << k;
+        ASSERT_FALSE(kc.gps_apogee_flag) << k;
+    }
+    EXPECT_FALSE(kc.flown_flag);
+}
+
+// The IMU's own height drifts on the ground: through 15 m in 20-60 s of a
+// false flight.  Height alone is therefore not evidence.  Here it drifts to
+// 30 m at 1.5 m/s and then sinks, so the IMU's velocity test passes (as it
+// always could); GNSS, still without its evidence, does not join it.
+TEST_F(KinematicChecksTest, Apogee_FalseLaunch_ImuHeightDriftAlone_IsNotEvidence) {
+    int t = falseLaunchBySensor();
+    ASSERT_TRUE(kc.launch_flag);
+    for (int k = 0; k < 20000; k++, t++) {
+        sensorTick(t, 9.81f, 0.5f, 0.0015f * k, 1.5f, -1.0f, true, (k % 100) == 0, -2.0f);
+        ASSERT_FALSE(kc.apogee_flag) << k;
+    }
+    for (int k = 0; k < 5000; k++, t++) {
+        sensorTick(t, 9.81f, 0.5f, 30.0f - 0.001f * k, -1.0f, -1.0f, true, (k % 100) == 0, -2.0f);
+        ASSERT_FALSE(kc.apogee_flag) << k;
+    }
+    EXPECT_FALSE(kc.flown_flag);
+    EXPECT_TRUE(kc.vel_u_apogee_flag) << "the drifted height does pass the velocity test: the IMU alone";
+    EXPECT_FALSE(kc.gps_apogee_flag);
+}
+
+// A real flight with a blocked static port: the barometer healthy and flat,
+// so the IMU is the only evidence there is.  It comes in the boost (15 m and
+// 10 m/s together), before burnout, and at the top pitch and GNSS call
+// apogee as they did before.
+TEST_F(KinematicChecksTest, Apogee_BlockedPort_ImuEvidenceInTheBoost_PitchAndGnssStillCall) {
+    int t = 0;
+    int flown_at = -1;
+    // Boost: 10 g for 1 s.  The IMU's own estimate follows it.
+    for (; t < 1000; t++) {
+        const float v = 88.0f * t * 1e-3f, h = 44.0f * t * t * 1e-6f;
+        sensorTick(t, 100.0f, 0.0f, h, v, 1.5f, /*burnout*/ false);
+        if (kc.flown_flag && flown_at < 0) flown_at = t;
+    }
+    ASSERT_TRUE(kc.launch_flag);
+    ASSERT_GE(flown_at, 0) << "no evidence of flight in a 10 g boost";
+    EXPECT_GE(flown_at, 580);   // 15 m at 584 ms (51 m/s by then)
+    EXPECT_LE(flown_at, 600);
+    // Coast up for 8 s, burnout seen, GNSS reading the climb.
+    for (int k = 0; k < 8000; k++, t++) {
+        sensorTick(t, 2.0f, 0.0f, 44.0f + 0.04f * k, 40.0f - 0.005f * k, 1.4f, true, (k % 100) == 0, 30.0f);
+        ASSERT_FALSE(kc.apogee_flag) << "apogee called in the coast at " << k;
+    }
+    // Over the top: nose down, GNSS reading a descent of 3 m/s.
+    int called_after = -1;
+    for (int k = 0; k < 3000 && called_after < 0; k++, t++) {
+        sensorTick(t, 2.0f, 0.0f, 360.0f, 0.5f, -0.5f, true, (k % 100) == 0, -3.0f);
+        if (kc.apogee_flag) called_after = k;
+    }
+    ASSERT_GE(called_after, 0) << "pitch and GNSS no longer call apogee behind a blocked port";
+    EXPECT_LE(called_after, 500);   // four fixes at 10 Hz
+    EXPECT_TRUE(kc.pitch_apogee_flag);
+    EXPECT_TRUE(kc.gps_apogee_flag);
+    EXPECT_FALSE(kc.alt_apogee_flag);
+    EXPECT_FALSE(kc.apogee_single_sensor_flag);
+}
+
+// The IMU's evidence needs the estimate healthy: one that is not levelled
+// says 15 m and 10 m/s of nothing.
+TEST_F(KinematicChecksTest, FlightEvidence_AnUnhealthyImuEstimateIsNone) {
+    int t = falseLaunchBySensor();
+    for (int k = 0; k < 2000; k++, t++)
+        sensorTick(t, 9.81f, 0.0f, 300.0f, 80.0f, 1.5f, false, false, 0.0f, /*imu_ok*/ false);
+    EXPECT_FALSE(kc.flown_flag);
+}
+
+// The barometer's evidence is 15 m held for a quarter second.  Its filtered
+// altitude is taken over 15 m and back inside that (a pressure transient),
+// which is none; then over 15 m to stay, which is.  The IMU estimate is
+// unhealthy throughout, so the barometer is the only witness.
+TEST_F(KinematicChecksTest, FlightEvidence_BarometerNeeds15mForAQuarterSecond) {
+    int t = falseLaunchBySensor();
+    ASSERT_TRUE(kc.launch_flag);
+    // Up to 16.2 m at 30 m/s and straight back down: 80 ms over the bar as
+    // read, more as filtered (the filter overshoots the corner).
+    int above_ms = 0;
+    for (int k = 0; k < 2500; k++, t++) {
+        const float down = 16.2f - 0.03f * (k - 540);
+        const float alt = k < 540 ? 0.03f * k : (down > 0.0f ? down : 0.0f);
+        sensorTick(t, 9.81f, alt, 0.0f, 0.0f, 1.5f, false, false, 0.0f, /*imu_ok*/ false);
+        if (kc.alt_est > 15.0f) above_ms++;
+    }
+    RecordProperty("filtered_ms_above_15m", above_ms);
+    ASSERT_GT(above_ms, 60) << "the filter never went over the bar: the stimulus proves nothing";
+    ASSERT_LT(above_ms, 240) << "the filter stayed over the bar: the stimulus proves nothing";
+    EXPECT_FALSE(kc.flown_flag) << "a transient of " << above_ms << " ms was taken for flight";
+    // Now a climb that stays up: evidence a quarter second after 15 m.
+    int crossed = -1, flown_at = -1;
+    for (int k = 0; k < 3000 && flown_at < 0; k++, t++) {
+        sensorTick(t, 9.81f, 0.03f * k, 0.0f, 0.0f, 1.5f, /*burnout*/ false, false, 0.0f, false);
+        if (kc.alt_est > 15.0f && crossed < 0) crossed = k;
+        if (kc.flown_flag) flown_at = k;
+    }
+    ASSERT_GE(crossed, 0);
+    ASSERT_GE(flown_at, 0) << "a barometer above 15 m was never taken for flight";
+    EXPECT_GE(flown_at - crossed, 249);
+    EXPECT_LE(flown_at - crossed, 252);
+}
+
+// ...and only a healthy barometer's.
+TEST_F(KinematicChecksTest, FlightEvidence_AnUnhealthyBarometerIsNone) {
+    int t = falseLaunchBySensor();
+    for (int k = 0; k < 3000; k++, t++)
+        sensorTick(t, 9.81f, 0.03f * k, 0.0f, 0.0f, 1.5f, false, false, 0.0f, /*imu_ok*/ false,
+                   /*baro_healthy*/ false);
+    EXPECT_FALSE(kc.flown_flag);
+}
+
+// A flight restored after a reboot brings its evidence with it, when it had
+// any: a snapshot above 15 m, or past apogee.  One from a false flight on the
+// bench (the 2026-12-27 finding: the reboot came back in flight) has none.
+TEST_F(KinematicChecksTest, FlightEvidence_RestoredWithTheFlight) {
+    kc.restoreFlightMaxima(3.0f, 2.0f, false);
+    EXPECT_FALSE(kc.flown_flag) << "3 m is a bench, not a flight";
+    kc.restoreFlightMaxima(NAN, NAN, false);
+    EXPECT_FALSE(kc.flown_flag);
+    kc.restoreFlightMaxima(120.0f, 60.0f, false);
+    EXPECT_TRUE(kc.flown_flag);
+
+    TR_KinematicChecks past;
+    past.restoreFlightMaxima(0.0f, 0.0f, /*past_apogee*/ true);
+    EXPECT_TRUE(past.flown_flag);
+}
+
+// By filter the evidence is the filter's height, in the boost; reset() takes
+// it away with everything else.
+TEST_F(KinematicChecksTest, FlightEvidence_ByFilterInTheBoost_AndClearedByReset) {
+    EXPECT_FALSE(kc.flown_flag);
+    launch();                       // climbs to 39.5 m, burnout never passed
+    EXPECT_TRUE(kc.flown_flag);
+    kc.reset();
+    EXPECT_FALSE(kc.flown_flag);
 }
 
 // The apogee and landing tests below launch the detector first, with a 10 g
