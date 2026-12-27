@@ -7,6 +7,13 @@
 > all-SMT GCT USB-C `J2`, the fixed 3.3 V TPS62152 `U9`, the open-frame MYOUNG holder `BT2` and
 > the Molex chip antenna `U15` with a top-layer-only void. No via sits in any pad on V2.
 >
+> **The board in work is V3** (2026-12-26): `J8` is the right-angle through-hole SMA jack
+> SMA.F.RA.TH.PCB (footprint `SMA_Yiwei_SMA-RA-TH-PCB_Horizontal`), parked off the board until it is
+> placed. Every line below that names `J8` describes the V2's edge-launch connector: the surface
+> finish note, the hand-work note and the bottom-paste note. Rewrite them, and re-check every number
+> here, before a V3 order. V3 also drops the 32 kHz crystal `Y1` and its load caps `C2` and `C4`
+> (2026-12-27), so the minimum-track line that names the 32 kHz crystal describes the V2.
+>
 > Standing rule: **never send this file to a fab house or an assembler with a `<TBD>` in it,**
 > and after any layout change re-check every number here against the board.
 

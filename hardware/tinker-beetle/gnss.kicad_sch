@@ -11,193 +11,6 @@
 		(company "TinkerRocket")
 	)
 	(lib_symbols
-		(symbol "Connector_Generic:Conn_01x03"
-			(pin_names
-				(offset 1.016)
-				(hide yes)
-			)
-			(exclude_from_sim no)
-			(in_bom yes)
-			(on_board yes)
-			(in_pos_files yes)
-			(duplicate_pin_numbers_are_jumpers no)
-			(property "Reference" "J"
-				(at 0 5.08 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "Value" "Conn_01x03"
-				(at 0 -5.08 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "Footprint" ""
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "Datasheet" ""
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "Description" "Generic connector, single row, 01x03, script generated (kicad-library-utils/schlib/autogen/connector/)"
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "ki_keywords" "connector"
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "ki_fp_filters" "Connector*:*_1x??_*"
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(symbol "Conn_01x03_1_1"
-				(rectangle
-					(start -1.27 3.81)
-					(end 1.27 -3.81)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type background)
-					)
-				)
-				(rectangle
-					(start -1.27 2.667)
-					(end 0 2.413)
-					(stroke
-						(width 0.1524)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(rectangle
-					(start -1.27 0.127)
-					(end 0 -0.127)
-					(stroke
-						(width 0.1524)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(rectangle
-					(start -1.27 -2.413)
-					(end 0 -2.667)
-					(stroke
-						(width 0.1524)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(pin passive line
-					(at -5.08 2.54 0)
-					(length 3.81)
-					(name "Pin_1"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-					(number "1"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-				)
-				(pin passive line
-					(at -5.08 0 0)
-					(length 3.81)
-					(name "Pin_2"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-					(number "2"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-				)
-				(pin passive line
-					(at -5.08 -2.54 0)
-					(length 3.81)
-					(name "Pin_3"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-					(number "3"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-				)
-			)
-			(embedded_fonts no)
-		)
 		(symbol "Custom:AT2659S"
 			(exclude_from_sim no)
 			(in_bom yes)
@@ -5051,17 +4864,6 @@
 		)
 		(uuid "14581029-f349-4db3-bcdf-803eaacb8af9")
 	)
-	(text "J9: three pogo landing pads, 2.54 mm apart, no part fitted. Pad 1 (the squared one) GND,\npad 2 PX100 TXD (to the bridge's RX), pad 3 PX100 RXD (from the bridge's TX).\nU32 (GPIO40) drives RXD too, but through R149 (1 k), so a bridge on pad 3 wins\nwith the flight computer running. On the board, R149 sits between U32 and the pad."
-		(exclude_from_sim no)
-		(at 25.4 220.98 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "2de9f1ba-3c8d-5da8-9b5d-13e83bc02fb2")
-	)
 	(text "AE1: Taoglas GVLB258.A, a passive single-feed stacked L1/L5 ceramic patch, 25 x 25 x 8.12 mm (wider than the\nboard). Passive, so no antenna bias: U5 pin 9 (ANT_BIAS) is left open. Taoglas tunes it on a 70 x 70 mm\nground plane; the Beetle's is far smaller, so expect it to detune and check it on the rig.\nD5 clamps ESD at the feed; C7 is the DC block into the diplexer."
 		(exclude_from_sim no)
 		(at 228.6 38.1 0)
@@ -5216,7 +5018,7 @@
 		)
 		(uuid "e9cee976-7f03-42a1-addf-2663945a9693")
 	)
-	(text "SH1 + SH2: Leader Tech SMS-202-F frame (16.51 x 16.51 x 3.60 mm) with the snap-on\nSMS-202-C cover (17.07 mm; 3.81 mm fitted). The frame is reflowed with the back; the\ncover goes on by hand after AE1's pin is soldered and the front end tuned, and comes\noff for rework. The PX100's UART stays reachable on the pogo pads J9."
+	(text "SH1 + SH2: Leader Tech SMS-202-F frame (16.51 x 16.51 x 3.60 mm) with the snap-on\nSMS-202-C cover (17.07 mm; 3.81 mm fitted). The frame is reflowed with the back; the\ncover goes on by hand after AE1's pin is soldered and the front end tuned, and comes\noff for rework."
 		(exclude_from_sim no)
 		(at 312.42 132.08 0)
 		(effects
@@ -5226,17 +5028,6 @@
 			(justify left bottom)
 		)
 		(uuid "efca91f9-590a-4002-b7fd-5572cf778151")
-	)
-	(text "R149: 1 k in series, so a\nUSB bridge on J9 pad 3 can\noverride U32 (GPIO40)."
-		(exclude_from_sim no)
-		(at 152.4 175.26 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "f658b47f-1c02-5874-bd66-42690fd03aa1")
 	)
 	(text "Decoupling is drawn at the pin it serves; place it at that pin.\nVDD_RF: C60 pin 39, C78 pin 38, C57 pin 34, C79 pin 35, C58 pin 1, C80 pin 2.\nVDD11 net: C39 at pin 16, C38 at pin 23 (the carrier's V1 had both by pin 23). C77 at pin 14."
 		(exclude_from_sim no)
@@ -6177,16 +5968,6 @@
 	)
 	(wire
 		(pts
-			(xy 170.18 162.56) (xy 182.88 162.56)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "a9cd0771-d5a1-5a52-843a-6260b29d0cd1")
-	)
-	(wire
-		(pts
 			(xy 198.12 190.5) (xy 193.04 190.5)
 		)
 		(stroke
@@ -6437,16 +6218,6 @@
 	)
 	(wire
 		(pts
-			(xy 91.44 205.74) (xy 88.9 205.74)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "f2434a98-3a26-5cfb-95fd-01b2a8bd6c31")
-	)
-	(wire
-		(pts
 			(xy 175.26 88.9) (xy 180.34 88.9)
 		)
 		(stroke
@@ -6534,16 +6305,6 @@
 			(justify right bottom)
 		)
 		(uuid "371c2f15-775f-4f9a-8cb2-c1becc696edc")
-	)
-	(label "RXD1"
-		(at 182.88 162.56 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "3a162fbf-7fdf-55c5-9dde-3532b62d8a04")
 	)
 	(label "V_CORE"
 		(at 66.04 154.94 180)
@@ -6785,16 +6546,6 @@
 		)
 		(uuid "e27f7ab1-1f4d-4ed2-85f2-019d9e81efea")
 	)
-	(label "RXD1"
-		(at 91.44 200.66 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "ec49a989-5442-534c-b178-afed8082d587")
-	)
 	(label "LNA_IN2"
 		(at 223.52 129.54 0)
 		(effects
@@ -6825,15 +6576,29 @@
 		)
 		(uuid "f99dd291-d2bf-4f33-9400-58f1d7199a2c")
 	)
-	(label "RXD1"
+	(global_label "GNSS_RX"
+		(shape input)
 		(at 55.88 191.77 270)
+		(fields_autoplaced yes)
 		(effects
 			(font
 				(size 1.27 1.27)
 			)
-			(justify right bottom)
+			(justify right)
 		)
-		(uuid "fce5de4d-7a35-5f02-8f7d-0e54a8173008")
+		(uuid "1cc5e4a5-07bd-59c8-a4d3-537fe7747576")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 55.88 191.77 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
 	)
 	(label "U1_P14"
 		(at 193.04 190.5 180)
@@ -6895,7 +6660,7 @@
 	)
 	(global_label "GNSS_RX"
 		(shape input)
-		(at 162.56 162.56 180)
+		(at 182.88 162.56 180)
 		(fields_autoplaced yes)
 		(effects
 			(font
@@ -6905,7 +6670,7 @@
 		)
 		(uuid "2133b84e-6637-44de-bcad-129c2f1e5b12")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
-			(at 162.56 162.56 0)
+			(at 182.88 162.56 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6954,30 +6719,6 @@
 		(uuid "3b8d4494-ed9d-458b-95e2-9f5fb2423900")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 35.56 148.59 180)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-	)
-	(global_label "GNSS_TX"
-		(shape output)
-		(at 91.44 203.2 180)
-		(fields_autoplaced yes)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right)
-		)
-		(uuid "469815b3-1786-559b-90d9-62f57cb24f70")
-		(property "Intersheetrefs" "${INTERSHEET_REFS}"
-			(at 91.44 203.2 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8140,107 +7881,6 @@
 			(project "tinker-beetle"
 				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
 					(reference "#PWR9122")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "Device:R_US")
-		(at 166.37 162.56 270)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "33ca9a6e-245b-588e-b3f3-dc618577be27")
-		(property "Reference" "R149"
-			(at 166.37 158.115 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "1 k"
-			(at 166.37 160.02 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Footprint" "Resistor_SMD:R_0402_1005Metric"
-			(at 166.37 162.56 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 166.37 162.56 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "Series resistor in the flight computer's transmit line to the PX100 (RXD1): lets a USB bridge on J9 pad 3 override U32"
-			(at 166.37 162.56 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "RC0402FR-071KL"
-			(at 166.37 162.56 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" "Yageo"
-			(at 166.37 162.56 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "2efe0eec-dc85-55ff-8797-ec7c798c4198")
-		)
-		(pin "2"
-			(uuid "0aa92d92-7ee4-5a83-bab0-d1e5dc4aded4")
-		)
-		(instances
-			(project "tinker-beetle"
-				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
-					(reference "R149")
 					(unit 1)
 				)
 			)
@@ -9972,134 +9612,6 @@
 			(project "tinker-beetle"
 				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
 					(reference "C40")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "Connector_Generic:Conn_01x03")
-		(at 96.52 203.2 0)
-		(mirror x)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom no)
-		(on_board yes)
-		(in_pos_files no)
-		(dnp no)
-		(uuid "56c64121-1bee-5f93-922f-c6e5fbdc4b93")
-		(property "Reference" "J9"
-			(at 96.52 196.85 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "PX100 UART pogo pads"
-			(at 93.98 209.55 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" "Footprints:PogoPads_1x03_P2.54mm_D1.8mm"
-			(at 96.52 203.2 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 96.52 203.2 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "Pogo landing pads for the PX100's UART: 1 GND, 2 PX100 TXD (to the bridge's RX), 3 PX100 RXD (from the bridge's TX). No part fitted"
-			(at 96.52 203.2 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" ""
-			(at 96.52 203.2 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" ""
-			(at 96.52 203.2 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Dist" ""
-			(at 96.52 203.2 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Dist_PN" ""
-			(at 96.52 203.2 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "eac3ebd9-9378-5e0b-84b2-1d1b2cbf968b")
-		)
-		(pin "2"
-			(uuid "54688ee5-d93e-5f7f-82a8-182ad7a0f14b")
-		)
-		(pin "3"
-			(uuid "7d545b2d-d7d8-5d50-86f1-eb33c54523b4")
-		)
-		(instances
-			(project "tinker-beetle"
-				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
-					(reference "J9")
 					(unit 1)
 				)
 			)
@@ -13206,83 +12718,6 @@
 			(project "tinker-beetle"
 				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
 					(reference "C39")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "power:GND")
-		(at 88.9 205.74 0)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "98826bea-3d2f-5d1e-9d08-acc5fb77bf30")
-		(property "Reference" "#PWR9158"
-			(at 88.9 212.09 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "GND"
-			(at 88.9 209.55 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Footprint" ""
-			(at 88.9 205.74 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 88.9 205.74 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "Power symbol creates a global label with name \"GND\""
-			(at 88.9 205.74 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "00462cd6-1258-5cef-8865-83e60747f2b9")
-		)
-		(instances
-			(project "tinker-beetle"
-				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/668eabf5-e267-5970-84d5-0d65f171b9e0"
-					(reference "#PWR9158")
 					(unit 1)
 				)
 			)

@@ -9,9 +9,9 @@ A reduced-feature ground station. **"Mini" means fewer features, not a smaller
 board** — the outline is still base-station's 30.27 × 90.50 mm. Nothing here is
 trying to shrink; it is trying to do less.
 
-Currently rev **V2**, ordered on 2026-12-11 (`tinker-base-v2.0.0`). The first
+The current board is the **V2**, ordered on 2026-12-11 (`tinker-base-v2.0.0`). The first
 V2 board ran on 2026-12-24. V1 was ordered on 2026-09-29 (`tinker-base-v1.0.0`)
-and built; see *Status*.
+and built. The design files here are the **V3**, in work since 2026-12-26; see *Status*.
 
 ## What it drops, and what it gains
 
@@ -197,6 +197,45 @@ Two things were deliberately left behind at the fork:
   nothing. See the leftovers note in [`../README.md`](../README.md).
 
 ## Status
+
+**2026-12-26: V3 in work; `J8` is not placed yet.** The title blocks on all four sheets and on the
+PCB say V3, so the silkscreen (`Base Station ${REVISION}`) reads V3 for the next order. The V2 stays
+at its tag. V3 has two changes so far: the LoRa antenna connector, and the 32 kHz crystal with its
+load caps is gone (2026-12-27). The firmware never used that crystal, so the V2 firmware build
+(`-DTR_BS_BOARD=5`) fits it.
+
+- **`J8` is a right-angle through-hole SMA jack**: Shenzhen Yiwei SMA.F.RA.TH.PCB (AliExpress item
+  2251832748605113), in place of the edge-launch CON-SMA-EDGE-S. It is the Beetle V4's `J8`: the
+  symbol `Custom:SMA-RA-TH-PCB` (same pins 1 and G1-G4, so no wire moved) and the footprint
+  `SMA_Yiwei_SMA-RA-TH-PCB_Horizontal`, with four 0.9 mm square legs on a 5.1 mm square around the
+  center pin and a 6.0 x 6.0 x 9.5 mm body. The Beetle's README gives the drawing and the hole sizes.
+  The nearest board edge is 3.95 mm in front of the center pin: that leaves the front leg pads
+  0.3 mm from the edge.
+- **`J8` is parked off the board**, on the front, at (62.885, 97.6): 6 mm above the top edge on its
+  old center line, jack pointing away from the board. It does not drop into the old place. The legs
+  need about 7.6 mm of board behind the edge, and the edge-launch part used about 3.8 mm. A trial
+  with the front pads at the 0.3 mm edge clearance (center pin at y = 107.6) shorts nothing, but:
+  the body covers `L5` and overlaps the corner of `U16`'s outline by 0.7 x 1.3 mm; the center pin's
+  pad is 0.05 mm from the ground via at (61.63, 107.4); and the rear legs come through the back at
+  the end of `BT2`'s outline (legs to y = 110.6, where the holder's outline starts).
+- The old RF track still ends at (62.885, 109.675) and the old pads' stitching vias are still there.
+  The drawing shows no standoff under the metal body, so with the body on the front the F.Cu line
+  to the pin would run under it with only solder mask between.
+- **`Y1`, `C2` and `C4` are gone** (2026-12-27): the 32.768 kHz crystal (ABS07-32.768KHZ-T) and its
+  two 22 pF load caps. The base station firmware runs the RTC on the internal RC oscillator
+  (`CONFIG_RTC_CLK_SRC_INT_RC`) and takes the Bluetooth low-power clock from the 40 MHz crystal `Y2`,
+  and the 2026-09-28 design review listed the three parts as fitted but unused. `U3`'s pins 21 and 22
+  (`XTAL_32K_P`/`XTAL_32K_N`, GPIO15 and GPIO16) are open, with no-connect flags. What goes with the
+  crystal: light sleep with a Bluetooth connection held needs it as the sleep clock, as on the
+  Beetle's out computer. On the board the three footprints and their 13 track segments on F.Cu are
+  removed and the ground pour is refilled; the ground vias around the old crystal stay as stitching.
+- Checks: with `J8` swapped, the netlist is the V2's but for `J8`'s fields (94 parts, 100 nets); ERC is
+  unchanged but for one warning less (`J8`'s old library copy); DRC goes from 30 items to 33, the new
+  ones being `J8`'s 5 unconnected items and 1 dangling track; schematic parity is clean. With `Y1`,
+  `C2` and `C4` out: 91 parts, 100 nets (two of them now the open pins); ERC loses 15 warnings and
+  gains none; DRC goes from 33 items to 28, the five gone being silkscreen overlaps at the removed
+  parts; schematic parity is clean.
+- Not done: `FABRICATION-NOTES.md` still describes the V2 and its edge-launch `J8`.
 
 **2026-12-24: the first V2 board runs** (`44:7B:30:D6:F5:10`), on `base_station` built from main
 `48b9c730` with `-DTR_BS_BOARD=5`. It arrived blank and was flashed over USB.

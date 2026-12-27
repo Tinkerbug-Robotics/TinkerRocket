@@ -29,7 +29,7 @@ that cannot include it — the hash changes when you commit. Tags avoid that.
 ```
 tinker-mantis-v<semver>                      v10.0.0 ordered; V11 in work. Earlier: rocket-computer-v9.0.0
 tinker-beetle-v<semver>                      v3.0.0 ordered 2026-12-11; V4 in work. Earlier: v2.0.0 (d24524e8, #1815, 2026-11-25), rocket-computer-mini-v1.0.1
-tinker-base-v<semver>                        v2.0.0 ordered 2026-12-11. Earlier: v1.0.0 (f85acb89, #1546, ordered 2026-09-29)
+tinker-base-v<semver>                        v2.0.0 ordered 2026-12-11; V3 in work. Earlier: v1.0.0 (f85acb89, #1546, ordered 2026-09-29)
 lora-daughterboard-v<semver>                 v4.0.0 ordered (4a7904c3) and built; V5 in work. Earlier: v3.0.0
 gnss-sam10m8-18mm-hv-v3.0.0
 gnss-px1105r-18mm-hv-v1.0.0                  the PX1105R version of the SAM-M10Q carrier; V1 (4-layer, 1.2 mm) released 2026-10-12, not yet fabricated
@@ -213,6 +213,25 @@ takes effect where someone would look for it. Any root `projects/*/sdkconfig`
 left over from before is now ignored and can be deleted.
 
 ## Current state
+
+**2026-12-26 — Tinker-Base V3 in work; the Beetle V4 and the Base V3 take a through-hole SMA.**
+`J8` on both boards changes from the edge-launch CON-SMA-EDGE-S to the right-angle through-hole
+SMA.F.RA.TH.PCB, on the new library footprint `SMA_Yiwei_SMA-RA-TH-PCB_Horizontal`. That is a copper
+change to the ordered Base V2, so its title blocks and silkscreen now read V3; the next Base order is
+tagged `tinker-base-v3.0.0`. The Beetle V4 also loses the PX100 pogo pads `J9` and `R149`. On the
+Base `J8` is parked off the board until the owner places it: DRC reports its 5 unconnected items
+and 1 dangling track (33 items), with 0 parity issues.
+
+**2026-12-27 — the Tinker-Base V3 drops its 32 kHz crystal.** `Y1` (ABS07-32.768KHZ-T) and its
+22 pF load caps `C2` and `C4` are off the schematic and the board: the base station firmware runs the
+RTC on the internal RC oscillator and never used them. `U3`'s pins 21 and 22 are open. The Base's DRC
+is now 28 items (five silkscreen overlaps went with the parts), with 0 parity issues.
+
+**2026-12-27 — the Beetle V4 has `FL3` and `J8` placed; its layout is not finished.** The owner's
+save places and routes both parts. The top edge moved out 2.8 mm for the through-hole jack, so the
+outline is 27.08 × 73.22 mm (V3: 26.83 × 70.35 mm), and the corner holes `H1` and `H3` moved up with
+it. DRC reports 40 items with 0 unconnected and 0 parity issues; 4 of them are shorts in the area
+being re-routed (`hardware/tinker-beetle/README.md`, *Status*). Clear them before a V4 order.
 
 **2026-12-11 — Tinker-Beetle V3, Tinker-Base V2 and servo-adapter V2 committed as ordered and
 tagged.** The owner's 2026-12-11 saves of the Beetle and the Base are the boards ordered: main's V3

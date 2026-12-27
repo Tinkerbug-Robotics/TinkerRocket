@@ -4,8 +4,15 @@
 > in work is V4: re-check every number here, and block A on Dwgs.User, before the V4 order.
 > Changed in V4 so far (2026-12-26): the L5 SAW `FL3` is the Abracon AFII-SW-0074-Q, 1.4 × 1.1 mm, on
 > the land `FIL_SAW-5_1.4x1.1mm_Abracon` (0.425 × 0.325 mm and 0.25 × 0.525 mm lands, area ratio 0.85
-> or better at 0.10 mm), parked off the board until it is placed. A1 and B1 below still name the old
-> 0.20 × 0.25 mm lands, which alone set the 0.08 mm foil: decide the foil again once `FL3` is placed.
+> or better at 0.10 mm). A1 and B1 below still name the old 0.20 × 0.25 mm lands, which alone set the
+> 0.08 mm foil: decide the foil again before the V4 order.
+> Also changed in V4 (2026-12-26): the pogo pads `J9` and `R149` are gone, and `J8` is the right-angle
+> through-hole SMA jack SMA.F.RA.TH.PCB (footprint `SMA_Yiwei_SMA-RA-TH-PCB_Horizontal`). Every line
+> below that names `J9` or `J8` describes the V3: the no-paste list, the via-in-pad list, the 12.0 mm
+> LoRa line, the `J8` paste masking and B6, and the placement file count.
+> Both parts are placed and routed since 2026-12-27, and the outline grew to 27.08 × 73.22 mm for
+> `J8`, with 806 vias. The layout is not finished (README, *Status*): rewrite the board size, the via
+> counts and the lines above once it is.
 >
 > **These notes are for the V3 order (tag `tinker-beetle-v3.0.0`), re-measured on the as-ordered board on
 > 2026-12-11.** They replace the V2 notes (tag `tinker-beetle-v2.0.0`, d24524e8), which stay in git history

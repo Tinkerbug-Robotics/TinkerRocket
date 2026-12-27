@@ -7,7 +7,7 @@
 	(title_block
 		(title "tinker-base: ESP32-S3")
 		(date "2026-09-28")
-		(rev "V2")
+		(rev "V3")
 		(company "TinkerRocket")
 	)
 	(lib_symbols
@@ -196,7 +196,7 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "Custom:CON-SMA-EDGE-S"
+		(symbol "Custom:SMA-RA-TH-PCB"
 			(pin_names
 				(offset 1.016)
 			)
@@ -216,7 +216,7 @@
 					(justify left bottom)
 				)
 			)
-			(property "Value" "CON-SMA-EDGE-S"
+			(property "Value" "SMA.F.RA.TH.PCB"
 				(at -4.064 -4.318 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -227,7 +227,7 @@
 					(justify left bottom)
 				)
 			)
-			(property "Footprint" "CON-SMA-EDGE-S:RFSOLUTIONS_CON-SMA-EDGE-S"
+			(property "Footprint" "Footprints:SMA_Yiwei_SMA-RA-TH-PCB_Horizontal"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -239,7 +239,7 @@
 					(justify bottom)
 				)
 			)
-			(property "Datasheet" ""
+			(property "Datasheet" "https://www.aliexpress.us/item/2251832748605113.html"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -250,7 +250,7 @@
 					)
 				)
 			)
-			(property "Description" ""
+			(property "Description" "SMA jack, right angle, through-hole, 50 ohm"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -285,7 +285,7 @@
 					(justify bottom)
 				)
 			)
-			(property "MAXIMUM_PACKAGE_HEIGHT" "6.35mm"
+			(property "MAXIMUM_PACKAGE_HEIGHT" "9.5mm"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -297,7 +297,7 @@
 					(justify bottom)
 				)
 			)
-			(property "MANUFACTURER" "RF Solutions"
+			(property "MANUFACTURER" "Shenzhen Yiwei Technology"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -309,7 +309,7 @@
 					(justify bottom)
 				)
 			)
-			(symbol "CON-SMA-EDGE-S_0_0"
+			(symbol "SMA-RA-TH-PCB_0_0"
 				(polyline
 					(pts
 						(xy -3.302 3.302) (xy -2.54 2.54)
@@ -3077,207 +3077,6 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "Custom:SC-32S-32.768kHz-12.5pF"
-			(pin_names
-				(offset 1.016)
-			)
-			(exclude_from_sim no)
-			(in_bom yes)
-			(on_board yes)
-			(in_pos_files yes)
-			(duplicate_pin_numbers_are_jumpers no)
-			(property "Reference" "Y"
-				(at -5.0889 3.8167 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(justify left bottom)
-				)
-			)
-			(property "Value" "SC-32S-32.768kHz-12.5pF"
-				(at -5.0894 -5.0894 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(justify left bottom)
-				)
-			)
-			(property "Footprint" "Footprints:XTAL_SC-32S_3215"
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-					(justify bottom)
-				)
-			)
-			(property "Datasheet" ""
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "Description" ""
-				(at 0 0 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(symbol "SC-32S-32.768kHz-12.5pF_0_0"
-				(polyline
-					(pts
-						(xy -2.54 0) (xy -1.016 0)
-					)
-					(stroke
-						(width 0.1524)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy -1.016 1.778) (xy -1.016 -1.778)
-					)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy -0.381 1.524) (xy -0.381 -1.524)
-					)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy -0.381 -1.524) (xy 0.381 -1.524)
-					)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 0.381 1.524) (xy -0.381 1.524)
-					)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 0.381 -1.524) (xy 0.381 1.524)
-					)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 1.016 1.778) (xy 1.016 -1.778)
-					)
-					(stroke
-						(width 0.254)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(polyline
-					(pts
-						(xy 1.016 0) (xy 2.54 0)
-					)
-					(stroke
-						(width 0.1524)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(pin passive line
-					(at -5.08 0 0)
-					(length 2.54)
-					(name ""
-						(effects
-							(font
-								(size 1.016 1.016)
-							)
-						)
-					)
-					(number "1"
-						(effects
-							(font
-								(size 1.016 1.016)
-							)
-						)
-					)
-				)
-				(pin passive line
-					(at 5.08 0 180)
-					(length 2.54)
-					(name ""
-						(effects
-							(font
-								(size 1.016 1.016)
-							)
-						)
-					)
-					(number "2"
-						(effects
-							(font
-								(size 1.016 1.016)
-							)
-						)
-					)
-				)
-			)
-			(embedded_fonts no)
-		)
 		(symbol "Device:C"
 			(pin_numbers
 				(hide yes)
@@ -4549,12 +4348,6 @@
 		(uuid "56965061-90ce-4c98-880e-ae2a439469be")
 	)
 	(junction
-		(at 79.375 86.36)
-		(diameter 0)
-		(color 0 0 0 0)
-		(uuid "5d550d20-0c8b-4f84-9c7a-ffc06810d031")
-	)
-	(junction
 		(at 207.645 46.355)
 		(diameter 0)
 		(color 0 0 0 0)
@@ -4571,12 +4364,6 @@
 		(diameter 0)
 		(color 0 0 0 0)
 		(uuid "6bfef991-90d3-4954-8d63-7e28212d7161")
-	)
-	(junction
-		(at 79.375 76.2)
-		(diameter 0)
-		(color 0 0 0 0)
-		(uuid "6c5cbdb7-edfb-41d8-bac7-4056ce3c2e81")
 	)
 	(junction
 		(at 234.315 46.355)
@@ -4677,6 +4464,14 @@
 	(no_connect
 		(at 59.69 38.735)
 		(uuid "60cddb25-0a71-4f5d-bf8f-736c87f346c8")
+	)
+	(no_connect
+		(at 120.65 71.755)
+		(uuid "be348d7b-f441-54ce-b57c-e7ea4540ef85")
+	)
+	(no_connect
+		(at 120.65 74.295)
+		(uuid "96265360-a2b0-5fa6-9cf3-b263d8cc35fb")
 	)
 	(wire
 		(pts
@@ -4810,16 +4605,6 @@
 	)
 	(wire
 		(pts
-			(xy 106.68 86.36) (xy 79.375 86.36)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "2e126e57-4d61-4e69-998c-fc56b28a775c")
-	)
-	(wire
-		(pts
 			(xy 171.45 43.815) (xy 171.45 46.355)
 		)
 		(stroke
@@ -4870,16 +4655,6 @@
 	)
 	(wire
 		(pts
-			(xy 77.47 86.36) (xy 77.47 86.995)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "40e3cb58-272a-43d7-a7ac-93df25427e77")
-	)
-	(wire
-		(pts
 			(xy 171.45 48.895) (xy 198.755 48.895)
 		)
 		(stroke
@@ -4927,16 +4702,6 @@
 			(type default)
 		)
 		(uuid "55bc152c-ece9-4031-9c2b-28a3d0e214d3")
-	)
-	(wire
-		(pts
-			(xy 120.65 71.755) (xy 103.505 71.755)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "562c1e3d-9295-429d-bc0f-001d6aff3d08")
 	)
 	(wire
 		(pts
@@ -5066,16 +4831,6 @@
 	)
 	(wire
 		(pts
-			(xy 79.375 86.36) (xy 77.47 86.36)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "91c31125-998b-4d0f-9c7e-4ef2f4d9daa8")
-	)
-	(wire
-		(pts
 			(xy 111.125 32.385) (xy 111.125 34.925)
 		)
 		(stroke
@@ -5123,16 +4878,6 @@
 			(type default)
 		)
 		(uuid "b847b593-2c2e-444c-934b-6bef45cf4ccb")
-	)
-	(wire
-		(pts
-			(xy 66.04 76.2) (xy 79.375 76.2)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "b9d3fe6c-165d-4b89-a66c-06f3ca57cbfa")
 	)
 	(wire
 		(pts
@@ -5196,26 +4941,6 @@
 	)
 	(wire
 		(pts
-			(xy 103.505 71.755) (xy 103.505 76.2)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "cde5b0bf-35b7-4595-8c91-09dcfd5b1b84")
-	)
-	(wire
-		(pts
-			(xy 120.65 74.295) (xy 106.68 74.295)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "d07b2862-a3e5-4686-8938-be89a6abfb99")
-	)
-	(wire
-		(pts
 			(xy 74.295 50.165) (xy 85.725 50.165)
 		)
 		(stroke
@@ -5256,16 +4981,6 @@
 	)
 	(wire
 		(pts
-			(xy 79.375 76.2) (xy 103.505 76.2)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "e4810341-9b48-437b-aa4b-8a8607ff185e")
-	)
-	(wire
-		(pts
 			(xy 59.69 36.195) (xy 63.5 36.195)
 		)
 		(stroke
@@ -5303,16 +5018,6 @@
 			(type default)
 		)
 		(uuid "f5879649-bec3-442f-8a94-52bbcccd23c5")
-	)
-	(wire
-		(pts
-			(xy 106.68 74.295) (xy 106.68 86.36)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "f89655b9-e72d-44f1-82f7-3d068cf1bf88")
 	)
 	(wire
 		(pts
@@ -7296,111 +7001,6 @@
 		)
 	)
 	(symbol
-		(lib_id "Custom:SC-32S-32.768kHz-12.5pF")
-		(at 79.375 81.28 90)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(fields_autoplaced yes)
-		(uuid "130d121f-1ad0-4f47-838a-c3bf4a0093a6")
-		(property "Reference" "Y1"
-			(at 81.915 80.0099 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify right)
-			)
-		)
-		(property "Value" "ABS07-32.768KHZ-T"
-			(at 81.915 82.5499 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify right)
-			)
-		)
-		(property "Footprint" "Footprints:XTAL_SC-32S_3215"
-			(at 79.375 81.28 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify bottom)
-			)
-		)
-		(property "Datasheet" ""
-			(at 79.375 81.28 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 79.375 81.28 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "ABS07-32.768KHZ-T"
-			(at 79.375 81.28 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" "Abracon"
-			(at 79.375 81.28 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "049e8f57-d444-4d3d-9ff5-3581ec2859a8")
-		)
-		(pin "2"
-			(uuid "8d127999-8395-4c06-a7eb-8ef5dba7e64a")
-		)
-		(instances
-			(project "tinker-base"
-				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/6cfb856e-ef45-4f36-bd7e-e27b13a29501"
-					(reference "Y1")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
 		(lib_id "power:GND")
 		(at 93.345 61.595 0)
 		(unit 1)
@@ -7473,109 +7073,6 @@
 			(project "tinker-base"
 				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/6cfb856e-ef45-4f36-bd7e-e27b13a29501"
 					(reference "#PWR08")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "Device:C")
-		(at 77.47 90.805 0)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "1cd5b11d-132d-48d2-b898-7b72db283704")
-		(property "Reference" "C4"
-			(at 77.47 88.265 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Value" "22 pF"
-			(at 77.47 93.345 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" "Capacitor_SMD:C_0402_1005Metric"
-			(at 78.4352 94.615 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 77.47 90.805 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 77.47 90.805 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "CL05C220JB5NNNC"
-			(at 77.47 90.805 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" "Samsung"
-			(at 77.47 90.805 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "6b7d0ac6-a347-4810-851c-3823ed3a17b6")
-		)
-		(pin "2"
-			(uuid "6d7dc23d-be04-4a1a-ada4-38353ee6466d")
-		)
-		(instances
-			(project "tinker-base"
-				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/6cfb856e-ef45-4f36-bd7e-e27b13a29501"
-					(reference "C4")
 					(unit 1)
 				)
 			)
@@ -8227,7 +7724,7 @@
 		)
 	)
 	(symbol
-		(lib_id "Custom:CON-SMA-EDGE-S")
+		(lib_id "Custom:SMA-RA-TH-PCB")
 		(at 43.18 176.53 0)
 		(unit 1)
 		(body_style 1)
@@ -8247,7 +7744,7 @@
 				)
 			)
 		)
-		(property "Value" "CON-SMA-EDGE-S"
+		(property "Value" "SMA.F.RA.TH.PCB"
 			(at 42.799 170.815 0)
 			(hide yes)
 			(show_name no)
@@ -8258,7 +7755,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Footprints:RFSOLUTIONS_CON-SMA-EDGE-S"
+		(property "Footprint" "Footprints:SMA_Yiwei_SMA-RA-TH-PCB_Horizontal"
 			(at 43.18 176.53 0)
 			(hide yes)
 			(show_name no)
@@ -8270,7 +7767,7 @@
 				(justify bottom)
 			)
 		)
-		(property "Datasheet" ""
+		(property "Datasheet" "https://www.aliexpress.us/item/2251832748605113.html"
 			(at 43.18 176.53 0)
 			(hide yes)
 			(show_name no)
@@ -8281,7 +7778,7 @@
 				)
 			)
 		)
-		(property "Description" ""
+		(property "Description" "SMA jack, right angle, through-hole, 50 ohm"
 			(at 43.18 176.53 0)
 			(hide yes)
 			(show_name no)
@@ -8316,7 +7813,7 @@
 				(justify bottom)
 			)
 		)
-		(property "MAXIMUM_PACKAGE_HEIGHT" "6.35mm"
+		(property "MAXIMUM_PACKAGE_HEIGHT" "9.5mm"
 			(at 43.18 176.53 0)
 			(hide yes)
 			(show_name no)
@@ -8328,7 +7825,7 @@
 				(justify bottom)
 			)
 		)
-		(property "MANUFACTURER" "RF Solutions"
+		(property "MANUFACTURER" "Shenzhen Yiwei Technology"
 			(at 43.18 176.53 0)
 			(hide yes)
 			(show_name no)
@@ -8340,7 +7837,7 @@
 				(justify bottom)
 			)
 		)
-		(property "MPN" "CON-SMA-EDGE-S"
+		(property "MPN" "SMA.F.RA.TH.PCB"
 			(at 43.18 176.53 0)
 			(hide yes)
 			(show_name no)
@@ -8351,7 +7848,29 @@
 				)
 			)
 		)
-		(property "Mfr" "generic"
+		(property "Mfr" "Shenzhen Yiwei"
+			(at 43.18 176.53 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Dist" "AliExpress"
+			(at 43.18 176.53 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Dist_PN" "2251832748605113"
 			(at 43.18 176.53 0)
 			(hide yes)
 			(show_name no)
@@ -9060,84 +8579,6 @@
 			(project "tinker-base"
 				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/6cfb856e-ef45-4f36-bd7e-e27b13a29501"
 					(reference "C5")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "power:GND")
-		(at 66.04 83.82 0)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "626a3c1c-1e49-4335-9dcf-f5b84643b096")
-		(property "Reference" "#PWR03"
-			(at 66.04 90.17 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "GND"
-			(at 67.945 87.63 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify right)
-			)
-		)
-		(property "Footprint" ""
-			(at 66.04 83.82 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 66.04 83.82 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 66.04 83.82 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "877f7929-b0b4-45d4-9f86-33a08441d4ac")
-		)
-		(instances
-			(project "tinker-base"
-				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/6cfb856e-ef45-4f36-bd7e-e27b13a29501"
-					(reference "#PWR03")
 					(unit 1)
 				)
 			)
@@ -11156,84 +10597,6 @@
 	)
 	(symbol
 		(lib_id "power:GND")
-		(at 77.47 94.615 0)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "c3141bf9-7430-4c25-8af1-b090eb0bbe4c")
-		(property "Reference" "#PWR05"
-			(at 77.47 100.965 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "GND"
-			(at 79.375 98.425 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify right)
-			)
-		)
-		(property "Footprint" ""
-			(at 77.47 94.615 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 77.47 94.615 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 77.47 94.615 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "587a5fc4-01a1-489d-b26a-59fd54667594")
-		)
-		(instances
-			(project "tinker-base"
-				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/6cfb856e-ef45-4f36-bd7e-e27b13a29501"
-					(reference "#PWR05")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "power:GND")
 		(at 205.105 31.115 0)
 		(unit 1)
 		(body_style 1)
@@ -12698,109 +12061,6 @@
 			(project "tinker-base"
 				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/6cfb856e-ef45-4f36-bd7e-e27b13a29501"
 					(reference "U16")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "Device:C")
-		(at 66.04 80.01 0)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "f5c6eef6-3cce-4b7c-8193-be871525d6bd")
-		(property "Reference" "C2"
-			(at 66.04 77.47 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Value" "22 pF"
-			(at 66.04 82.55 0)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" "Capacitor_SMD:C_0402_1005Metric"
-			(at 67.0052 83.82 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 66.04 80.01 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" ""
-			(at 66.04 80.01 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "MPN" "CL05C220JB5NNNC"
-			(at 66.04 80.01 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Mfr" "Samsung"
-			(at 66.04 80.01 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "0a2439ee-319c-47f2-8da1-7cba93b76baa")
-		)
-		(pin "2"
-			(uuid "3d561ee8-5839-48c3-9a32-f4c7bc94d82d")
-		)
-		(instances
-			(project "tinker-base"
-				(path "/d2421514-d142-4c71-ac69-48d30c1a771f/6cfb856e-ef45-4f36-bd7e-e27b13a29501"
-					(reference "C2")
 					(unit 1)
 				)
 			)
