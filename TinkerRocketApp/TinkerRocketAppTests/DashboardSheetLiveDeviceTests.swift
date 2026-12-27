@@ -229,7 +229,8 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
         for (name, open) in deviceSheets {
             XCTAssertEqual(open(device).link(in: fleet, store: store), device.peripheralID, name)
         }
-        XCTAssertNil(DashboardSheet.driftCast.link(in: fleet, store: store))
+        XCTAssertNil(DashboardSheet.driftCast(rocket: nil).link(in: fleet, store: store))
+        XCTAssertNil(DashboardSheet.driftCast(rocket: UUID()).link(in: fleet, store: store))
     }
 
     /// The checklist's is the link that speaks for its board now: none, a base
@@ -317,12 +318,16 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
         XCTAssertTrue(fleet.directRocket === third)
     }
 
-    /// Drift Cast carries no device (it reads the active one itself).
+    /// Drift Prediction carries no device: a rocket to open on, or none.
     func testDriftCastStaysDriftCast() {
         let fleet = BLEFleet()
-        guard case .driftCast = DashboardSheet.driftCast.live(in: fleet) else {
-            return XCTFail("Drift Cast must stay Drift Cast")
+        let rocket = UUID()
+        for opening in [nil, rocket] {
+            guard case .driftCast(let kept) = DashboardSheet.driftCast(rocket: opening).live(in: fleet) else {
+                return XCTFail("Drift Prediction must stay Drift Prediction")
+            }
+            XCTAssertEqual(kept, opening)
+            XCTAssertEqual(DashboardSheet.driftCast(rocket: opening).live(in: fleet).id, "driftCast")
         }
-        XCTAssertEqual(DashboardSheet.driftCast.live(in: fleet).id, "driftCast")
     }
 }

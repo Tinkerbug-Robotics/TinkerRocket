@@ -354,7 +354,10 @@ public object LoraRegionText {
      * such a limit. Where the figure for hopping differs from the one for a
      * single channel there is a line for each ("Power, one channel", "Power,
      * hopping"); a region that never hops ([LoraRegion.hopBandwidthKHz]) has
-     * the one line. The figures are the table's, the ones the boards run by.
+     * the one line. The figures are the table's, the ones the boards run by,
+     * except the power: a region may allow more than the radio can send
+     * ([LoraRegionTable.MODULE_MAX_DBM]), and the row never shows more than
+     * that (user, 2026-12-27).
      * [dutyPermille] is the board's own airtime figure ("lrd") where it
      * reports one. iOS `LoraRegionText.limits`: same words.
      */
@@ -375,7 +378,8 @@ public object LoraRegionText {
             val stepKHz = Math.round(p.gridStepMHz * 1000).toInt()
             rows += Limit(ROW_CHANNELS, "Every $stepKHz kHz from ${mhz(p.gridStartMHz)} MHz")
         }
-        add(ROW_POWER, "Up to ${p.fixedLimitDbm} dBm", hopBw?.let { "Up to ${p.hopLimitDbm} dBm" })
+        fun power(limitDbm: Int) = "Up to ${minOf(limitDbm, LoraRegionTable.MODULE_MAX_DBM)} dBm"
+        add(ROW_POWER, power(p.fixedLimitDbm), hopBw?.let { power(p.hopLimitDbm) })
         val duty = dutyPermille ?: p.dutyPermille
         if (duty > 0) rows += Limit(ROW_AIRTIME_LIMIT, "Up to ${percentText(duty)} of each hour")
         if (p.maxSendMs > 0) rows += Limit(ROW_LONGEST_SEND, durationText(p.maxSendMs))
@@ -455,11 +459,13 @@ public object LoraRegionText {
     /**
      * Where the power starts for the link mode on screen. [startDbm] is
      * [LoraRegion.startDbm], [limitDbm] the region's limit for that mode.
+     * Where the region allows more than the radio can send, its figure is not
+     * shown (user, 2026-12-27): the radio's maximum is the limit there.
      */
     public fun powerStart(regionName: String, hopping: Boolean, startDbm: Int, limitDbm: Int): String {
         if (hopping) {
             if (startDbm < limitDbm) {
-                return "Rockets and the base station hop at $startDbm dBm, this radio\u2019s maximum, from every power-on (the $regionName hopping limit is $limitDbm dBm)."
+                return "Rockets and the base station hop at $startDbm dBm, this radio\u2019s maximum, from every power-on."
             }
             if (startDbm > limitDbm) {
                 return "Rockets and the base station hop at $startDbm dBm, this radio\u2019s lowest setting, from every power-on."
@@ -467,7 +473,7 @@ public object LoraRegionText {
             return "Rockets and the base station hop at $startDbm dBm, the $regionName hopping limit, from every power-on."
         }
         if (startDbm < limitDbm) {
-            return "Every power-on starts at $startDbm dBm, this radio\u2019s maximum (the $regionName one-channel limit is $limitDbm dBm)."
+            return "Every power-on starts at $startDbm dBm, this radio\u2019s maximum."
         }
         if (startDbm > limitDbm) {
             return "Every power-on starts at $startDbm dBm, this radio\u2019s lowest setting."

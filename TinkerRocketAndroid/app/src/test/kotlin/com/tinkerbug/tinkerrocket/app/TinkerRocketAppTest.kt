@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -342,6 +343,89 @@ class TinkerRocketAppTest {
         station.report("""{"rid":3,"run":"Bench 3","st":"READY","palt":1.0}""")
         waitFor("the board is heard") { session("bs:01").remoteRockets.value.isNotEmpty() }
         assertEquals("Bench 3", container.landingLog.nameFor(RocketKey(5, 3)))
+    }
+
+    /**
+     * The connected bar's wind icon opens Drift Prediction on the rocket that
+     * the connected board flies in, whichever one was used there last (user,
+     * 2026-12-27): the front page's button is out of reach while connected.
+     */
+    @Test
+    fun driftPrediction_fromAConnectedBoard_opensOnItsRocket() {
+        val atlas = rocket("Atlas", "BOARD1")
+        val zeus = rocket("Zeus")
+        val prefs = app.getSharedPreferences("driftprediction", Context.MODE_PRIVATE)
+        prefs.edit().putString("rocketId", zeus.toString()).commit()
+        open {
+            connect("aa:01", "BOARD1")
+            assertEquals(
+                atlas,
+                driftPredictionRocket(session("aa:01"), container.profileStore, container.knownDevices, isVirtual = false),
+            )
+            compose.onNodeWithContentDescription(DRIFT_PREDICTION_TITLE).performClick()
+            waitFor("Drift Prediction is open") { count("Forecast winds, up to 16 days ahead.") == 1 }
+            assertEquals(listOf(1, 0), listOf(count("Atlas  ▾"), count("Zeus  ▾")))
+            // Done is back to the dashboard, still connected.
+            tap("Done")
+            assertEquals(0, count("Forecast winds, up to 16 days ahead."))
+            assertEquals("aa:01", container.fleet.activeDeviceId.value)
+        }
+        assertEquals("the rocket used there from now on", atlas.toString(), prefs.getString("rocketId", null))
+    }
+
+    /**
+     * From a base station's page it is the rocket of the board it follows.
+     * Where the app cannot name that one, the active rocket; with neither,
+     * none, and the screen picks as it does from the front page.
+     */
+    @Test
+    fun driftPrediction_fromABaseStation_isForTheRocketItFollows() {
+        val atlas = rocket("Atlas")
+        val zeus = rocket("Zeus", "BOARD1")
+        onFleet {
+            container.knownDevices.deviceDidReportIdentity(
+                "BOARD1", "Main", BleDeviceType.ROCKET, 5, rocketID = 1, pusher = null,
+            )
+        }
+        val station = connect("bs:01", "STATION", type = "B")
+        station.report("""{"type":"config_identity","uid":"STATION","dt":"B","nid":5}""")
+        waitFor("its network is read") { session("bs:01").identity.value.networkId == 5 }
+        fun opensOn() = driftPredictionRocket(
+            session("bs:01"), container.profileStore, container.knownDevices, isVirtual = false,
+        )
+        onFleet { container.profileStore.setActive(null) }
+        assertEquals("no board heard, no active rocket", null, opensOn())
+        onFleet { container.profileStore.setActive(atlas) }
+        assertEquals("no board heard yet", atlas, opensOn())
+
+        station.report("""{"rid":1,"run":"Main","st":"READY","fs":64}""")
+        waitFor("it follows the board") { opensOn() == zeus }
+        assertEquals("the Virtual Rocket's flights are nobody's", atlas,
+            driftPredictionRocket(session("bs:01"), container.profileStore, container.knownDevices, isVirtual = true))
+    }
+
+    /**
+     * Seven buttons on the connected bar. On a 320 dp screen (this one) each
+     * gives a little, so that the last, Settings, is not squeezed out.
+     */
+    @Test
+    fun theConnectedBarsButtons_allFitANarrowScreen() {
+        rocket("Atlas", "BOARD1")
+        open {
+            connect("aa:01", "BOARD1")
+            compose.waitForIdle()
+            val bounds = listOf("Disconnect", "Display units", "Files", "Map", DRIFT_PREDICTION_TITLE, "Settings").map {
+                compose.onNodeWithContentDescription(it).fetchSemanticsNode().layoutInfo.coordinates.boundsInWindow()
+            }
+            // A button's own 40 dp, whole and on the screen; the room around it is what gives.
+            for ((i, b) in bounds.withIndex()) {
+                assertTrue("button $i is ${b.width} wide: $b", b.width == 40f && b.left >= 0f && b.right <= 320f)
+                if (i > 0) assertTrue("button $i overlaps the one before: $bounds", b.left >= bounds[i - 1].right)
+            }
+        }
+        assertEquals(48f, connectedTopBarSlot(360.dp).value)
+        assertEquals(48f, connectedTopBarSlot(344.dp).value)
+        assertEquals(312f / 7, connectedTopBarSlot(320.dp).value, 0.01f)
     }
 
     @Test

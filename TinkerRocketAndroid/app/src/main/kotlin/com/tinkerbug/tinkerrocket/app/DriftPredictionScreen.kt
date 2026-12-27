@@ -56,13 +56,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.tinkerbug.tinkerrocket.app.theme.TrColors
 import com.tinkerbug.tinkerrocket.app.theme.TrMapPlate
 import com.tinkerbug.tinkerrocket.app.theme.TrSpacing
+import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DriftCast
 import com.tinkerbug.tinkerrocket.session.DriftPrediction
+import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LandingForecast
 import com.tinkerbug.tinkerrocket.session.Rocket
+import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.UnitSystem
 import com.tinkerbug.tinkerrocket.session.predictLanding
+import com.tinkerbug.tinkerrocket.session.rocketNamed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -104,8 +108,10 @@ import java.util.UUID
 /**
  * Drift Prediction (docs/plans/rockets-and-devices.md, "Drift Prediction"):
  * where a rocket lands if it flies at a given day and time, from the
- * forecast winds at the pad.  The front page's tool; the Reverse Drift Cast
- * (where to aim for a target) lives in a rocket's Flight stabilization settings.
+ * forecast winds at the pad.  The front page's tool, and the connected bar's
+ * wind icon, which opens it on the rocket that page is about ([openOn],
+ * [driftPredictionRocket]); the Reverse Drift Cast (where to aim for a target)
+ * lives in a rocket's Flight stabilization settings.
  *
  * Map: the pad (red; a tap moves it), the predicted landing (green flag) and
  * the descent track.  Rocket: a picker and the rocket's descent figures,
@@ -114,9 +120,35 @@ import java.util.UUID
  * forecast for that hour (UTC) and casts the descent from an apogee
  * straight over the pad, the drogue open from apogee down to the main.
  */
+internal const val DRIFT_PREDICTION_TITLE: String = "Drift Prediction"
+
+/**
+ * The rocket Drift Prediction opens on from a connected page (user,
+ * 2026-12-27, "the rocket that is active"): the one the board on [session]
+ * flies in, for a base station the board it follows ([rocketNamed]).  Where
+ * the app cannot name that rocket (the board is in none, or a base station
+ * hears a board My Devices does not have), the active rocket.  Null with
+ * neither: the screen then picks as it does from the front page.
+ * iOS `BLEFleet.driftPredictionRocket`.
+ */
+internal fun driftPredictionRocket(
+    session: DeviceSession,
+    profiles: RocketProfileStore,
+    knownDevices: KnownDeviceStore?,
+    isVirtual: Boolean,
+): UUID? {
+    val followed = session.focusRocketId.value.takeIf { session.isBaseStation }
+    val named = rocketNamed(
+        session.identity.value, followed, session.remoteRockets.value, profiles, knownDevices,
+        shared = followed != null && session.isDuplicateIdSuspected(followed),
+        isVirtual = isVirtual,
+    )
+    return named?.rocketId ?: profiles.activeRocket?.id
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit) {
+fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: UUID? = null) {
     BackHandler(onBack = onBack)
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val context = LocalContext.current
@@ -132,10 +164,15 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit) {
     }
     val phoneFix by container.phoneLocation.location.collectAsState()
 
-    // ── Rocket: the last one used here, else the active one, else the first ──
+    // ── Rocket: the one it was opened on, else the last one used here, else
+    //    the active one, else the first ──
     var chosenId by remember {
+        // The rocket it was opened on is the one used here from now on.
+        val opened = openOn?.takeIf { id -> store.rockets.value.any { it.id == id } }
+        if (opened != null) prefs.edit().putString("rocketId", opened.toString()).apply()
         mutableStateOf(
-            prefs.getString("rocketId", null)?.let { runCatching { UUID.fromString(it) }.getOrNull() },
+            opened
+                ?: prefs.getString("rocketId", null)?.let { runCatching { UUID.fromString(it) }.getOrNull() },
         )
     }
     val savedRocket: Rocket? = rockets.firstOrNull { it.id == chosenId }
@@ -294,7 +331,7 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit) {
             TextButton(onClick = {
                 phoneFix?.let { f -> setPad(f.lat, f.lon, byUser = true); forecast = null }
             }, enabled = phoneFix != null) { Text("Use GPS") }
-            Text("Drift Prediction", style = MaterialTheme.typography.titleMedium)
+            Text(DRIFT_PREDICTION_TITLE, style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = onBack) { Text("Done") }
         }
 

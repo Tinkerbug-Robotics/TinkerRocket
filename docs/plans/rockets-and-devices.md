@@ -1491,7 +1491,8 @@ a board heard through a base station goes while its Board ID looks shared and tw
 ## Drift Prediction (user, 2026-11-27)
 
 The front page's **Reverse Drift Cast** button becomes **Drift Prediction**: where a rocket lands if it flies at a
-given day and time, from the forecast winds (what the original DriftCast did). Reverse Drift Cast (where to aim so the
+given day and time, from the forecast winds (what the original DriftCast did). Since 2026-12-27 it also opens from
+a connected rocket's or base station's toolbar ("From a connected page", below). Reverse Drift Cast (where to aim so the
 rocket lands on a target) is a flight stabilization tool, so it moves into the **Flight stabilization** section of a
 rocket's Control settings (shown only where the board has fin control): a "Reverse Drift Cast" row with the caption
 "Aim point for a landing target, from forecast winds." It replaces the line "Aim point is currently the pad
@@ -1548,7 +1549,8 @@ k ± 50% spread), uses a fixed k = 0.0005 1/m (`coastDragK`), right for 54 to 65
 - Title **Drift Prediction**. Toolbar: Use GPS, Done.
 - Map: the pad (red), the predicted landing (green flag, "Predicted Landing") and the descent track. A tap sets the
   pad. Map source menu as today. No 3D.
-- **Rocket:** a picker of rockets (the last one used here, else the active one, else the first). Fields: Apogee,
+- **Rocket:** a picker of rockets (the one it was opened on from a connected page, below; else the last one used
+  here, else the active one, else the first). Fields: Apogee,
   the Drogue switch, Drogue Rate, Main Deploy, Main Rate (as on the rocket page, below). Edits save to the rocket. With no rockets the fields stand alone, unsaved,
   with the line "Add a rocket to save these."
 - **Launch:** latitude and longitude (from GPS on open), date and time (default: the next whole hour). Caption:
@@ -1556,6 +1558,34 @@ k ± 50% spread), uses a fixed k = 0.0005 1/m (`coastDragK`), right for 54 to 65
 - **Predict** button.
 - **Landing:** position, distance from the pad, bearing (degrees and 16-point compass, e.g. "62° ENE"), descent
   time, winds for (the forecast hour, UTC), ground elevation. Then the wind table.
+
+### From a connected page (user, 2026-12-27)
+
+The front page and its button are out of reach while a board is connected, so the connected toolbar has Drift
+Prediction too: a **wind** icon after the map, on a rocket's own link and on a base station's. The front page's
+button stays.
+
+- It opens the same screen **on the rocket that page is about** ("the rocket that is active"): the rocket the
+  connected board flies in, and for a base station the rocket of the board it follows (the same lookup as the
+  strip's rocket line and the checklist line: iOS `RocketProfileStore.rocketNamed`, Android `rocketNamed`). Where
+  the app cannot name that rocket (the board is in none; the base station has heard no board, or one My Devices
+  does not have; the Virtual Rocket) it is the active rocket, and with none active the screen picks as it does from
+  the front page. iOS `BLEFleet.driftPredictionRocket`, Android `driftPredictionRocket`.
+- That rocket becomes "the last one used here", so the front page opens on it next time. The picker still changes
+  it.
+- iOS: a sheet over the dashboard, as from the front page (`DashboardSheet.driftCast(rocket:)`). Android: a tab of
+  the connected bar (`DRIFT_PREDICTION_TAB`); Done and Back return to the dashboard, still connected.
+- **The toolbar has to hold one more icon.** iOS: the icons on the right are one toolbar item, and iOS 26 folds an
+  item that does not fit into a "More" button, all of them at once, the gear too. Measured in the simulator (iOS
+  26.5), six icons (a board's own link: rocket, book, map, wind, speaker, gear) at the usual 16 pt spacing fit only
+  a 440 pt page, and a base station's five not a 375 pt one. So the spacing gives way to the page's width
+  (`DashboardToolbar.spacing`: 16 pt where there is room, down to 4 pt at 375 pt with six icons). Android: seven
+  48 dp buttons need 344 dp; on a narrower screen each takes an equal share (`connectedTopBarSlot`), or Settings
+  would be squeezed out.
+
+Tests: iOS `DashboardTests` (the icon opens the screen on the board's rocket and on the rocket a base station
+follows; the fall-backs; the toolbar is not folded at 375 to 440 pt, with six icons and with five), Android
+`TinkerRocketAppTest` (the same three, on a 320 dp screen).
 
 ### Rocket page and settings
 

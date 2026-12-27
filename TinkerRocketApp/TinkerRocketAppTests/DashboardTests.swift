@@ -196,6 +196,113 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(fleet.openedLink, first.peripheralID)
     }
 
+    // MARK: - Drift Prediction from a connected page (user, 2026-12-27)
+
+    /// The toolbar's wind icon opens Drift Prediction on the rocket that the
+    /// connected board flies in, whichever rocket was used there last.
+    func testDriftPredictionOpensOnTheConnectedBoardsRocket() async throws {
+        let atlas = rocket("Atlas"), zeus = rocket("Zeus")
+        provision("BOARD1", in: atlas)
+        defaults.set(zeus.uuidString, forKey: "dp_rocketId")
+        let root = await host()
+        XCTAssertEqual(root.buttons.filter { $0 == DriftPredictionView.title }.count, 1, "the front page's: \(root.buttons)")
+        report(connect("TR-R-Test"))
+        await settle()
+        XCTAssertEqual(fleet.driftPredictionRocket(in: store), atlas)
+
+        try await root.tap(DriftPredictionView.title)
+        await waitForSheet("Forecast winds, up to 16 days ahead.", on: root)
+        let sheet = try XCTUnwrap(root.presentedViewController)
+        XCTAssertTrue(sheet.buttons.contains("Rocket, Atlas"), "\(sheet.buttons)")
+        XCTAssertEqual(defaults.string(forKey: "dp_rocketId"), atlas.uuidString, "the rocket used there from now on")
+    }
+
+    /// From a base station's page it is the rocket of the board it follows.
+    /// Where the app cannot name that one, the active rocket.
+    func testDriftPredictionOpensOnTheRocketABaseStationFollows() async throws {
+        let atlas = rocket("Atlas"), zeus = rocket("Zeus")
+        provision("BOARD1", in: zeus)
+        fleet.knownDevices.deviceDidReportIdentity(unitID: "BOARD1", name: "Board A", deviceType: .rocket, networkID: 5,
+                                                   rocketID: 1, pusher: nil)
+        fleet.knownDevices.markProvisioned("BASE1")
+        store.setActive(atlas)
+        defaults.set(atlas.uuidString, forKey: "dp_rocketId")
+        let root = await host()
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "dt": "B"])
+        await settle()
+        XCTAssertTrue(fleet.toolbarDevice === station)
+        XCTAssertEqual(fleet.driftPredictionRocket(in: store), atlas, "it has heard no board yet")
+
+        station.receive(#"{"rid":1,"run":"Board A","st":"READY","fs":64,"h":1}"#)
+        await settle()
+        XCTAssertEqual(fleet.driftPredictionRocket(in: store), zeus)
+        try await root.tap(DriftPredictionView.title)
+        await waitForSheet("Forecast winds, up to 16 days ahead.", on: root)
+        XCTAssertTrue(try XCTUnwrap(root.presentedViewController).buttons.contains("Rocket, Zeus"))
+        XCTAssertEqual(defaults.string(forKey: "dp_rocketId"), zeus.uuidString)
+    }
+
+    /// With neither it opens as it does from the front page: nothing is chosen for it.
+    func testDriftPredictionIsGivenNoRocketWhereNoneIsActive() async throws {
+        _ = rocket("Atlas")
+        fleet.knownDevices.markProvisioned("BASE1")
+        _ = await host()
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "dt": "B"])
+        await settle()
+        XCTAssertNil(store.activeRocket)
+        XCTAssertNil(fleet.driftPredictionRocket(in: store))
+    }
+
+    /// iOS folds the toolbar's icons into one "More" button when they do not
+    /// fit, the gear with them. Six icons (a board's own link) and five (a
+    /// base station's) stay out on every width a phone on iOS 26 has.
+    func testTheToolbarIsNotFoldedAway() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        fleet.knownDevices.markProvisioned("BASE1")
+        let root = await host()
+        let board = connect("TR-R-Test")
+        report(board)
+        await settle()
+        let widths: [CGFloat] = [375, 390, 393, 402, 414, 430, 440]
+        func check(_ what: String, line: UInt = #line) async {
+            for width in widths {
+                // Past the width and back, so that the bar lays itself out anew.
+                for w in [width + 1, width] {
+                    window?.frame = CGRect(x: 0, y: 0, width: w, height: 2400)
+                    await settle(0.3)
+                }
+                XCTAssertFalse(root.buttons.contains("More"), "\(what) folded at \(width) pt", line: line)
+                XCTAssertTrue(root.buttons.isSuperset(of: [DriftPredictionView.title, "gearshape"]),
+                              "\(what) at \(width) pt: \(root.buttons)", line: line)
+            }
+        }
+        await check("a board's six icons")
+
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "dt": "B"])
+        await settle()
+        XCTAssertTrue(fleet.toolbarDevice === station)
+        await check("a base station's five icons")
+    }
+
+    func testTheToolbarsSpacingGivesWayToThePage() {
+        // Six icons: the usual spacing only on the widest phone.
+        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 440), 16)
+        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 402), 9)
+        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 390), 7)
+        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 375), 4)
+        // Five: as it was, but for the narrowest.
+        for width: CGFloat in [390, 393, 402, 430, 440, 1024] {
+            XCTAssertEqual(DashboardToolbar.spacing(icons: 5, pageWidth: width), 16, "\(width)")
+        }
+        XCTAssertEqual(DashboardToolbar.spacing(icons: 5, pageWidth: 375), 14)
+        // Never under the least, and the least while the page is not measured.
+        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 320), DashboardToolbar.leastSpacing)
+        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 0), DashboardToolbar.leastSpacing)
+    }
+
     // MARK: - Setup
 
     private func rocket(_ name: String) -> UUID { store.addRocket(name: name).id }

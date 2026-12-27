@@ -61,9 +61,11 @@ final class LoraRegionSectionTests: XCTestCase {
     func testARegionThatHopsHasAPowerLimitForEachLinkMode() async throws {
         let shown = await host(rocket(region: "US", dutyPermille: 0, airtimeUsedMs: 0)).labels
         for text in ["Band", "902\u{2013}928 MHz", "Bandwidth", "Up to 500 kHz",
-                     "Power, one channel", "Up to -4 dBm", "Power, hopping", "Up to 30 dBm"] {
+                     "Power, one channel", "Up to -4 dBm", "Power, hopping", "Up to 22 dBm"] {
             XCTAssertTrue(shown.contains(text), "no \(text) in \(shown)")
         }
+        // The region allows 30 dBm there; the radio sends 22 at most, and that is the limit shown.
+        XCTAssertFalse(shown.contains("Up to 30 dBm"), "\(shown)")
         XCTAssertFalse(shown.contains("Airtime"), "no airtime limit there: \(shown)")
         XCTAssertFalse(shown.contains("Airtime used"), "\(shown)")
     }
