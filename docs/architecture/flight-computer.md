@@ -892,10 +892,11 @@ I2C reads with 100 ms timeouts, and its handler then writes NVS: about 0.3 s at 
 (from the code's timeouts; not measured). A pass like that at ignition delays the pass
 that confirms launch by as much, and past 133 ms at 3,840 Hz it overflows the IMU queue,
 which drops the oldest samples. So while a launch detector is part way through its run
-(`TR_KinematicChecks::launchCounting()`: the accel count above 2 g, or the baro-only
-climb count) the loop starts no poll (`oc_poll_hold.h`). On the 2026-05-17 boost that
-hold runs from ignition to the latch, under 250 ms. A hold that reaches 1 s with no
-launch polls again, so a counter that sticks never cuts the app off on the pad, and a
+(`TR_KinematicChecks::launchCounting()`: a push the accelerometer is counting speed
+over, which begins on the first sample above 2 g, or the baro-only climb count) the loop
+starts no poll (`oc_poll_hold.h`). On the 2026-05-17 boost that hold runs from ignition
+to the latch, about 150 ms; the longest over the 50 logged boosts is 435 ms (#2157). A
+hold that reaches 1 s with no launch polls again, so a counter that sticks never cuts the app off on the pad, and a
 held command costs nothing because the Out Computer repeats a command for a number of
 polls. A slow pass that started just before ignition is not helped. Any command pass
 that holds the loop more than 10 ms is logged on the console with its command, which is
@@ -919,7 +920,10 @@ and only then enables drive, so the pad goes from high-Z straight to driving low
 **The barometric ground reference only follows slowly in `PRELAUNCH`, and it has to.**
 Through `INITIALIZATION` and `READY` it is re-seeded from every steady sample. If it kept
 doing that, the pressure ratio would stay near 1.0, computed altitude would stay near
-zero, and the launch detector's baro-confirmed climb could never see the boost. But
+zero, and the launch detector's barometer-only path (its last resort with a dead IMU,
+#1108) could never see the boost. With a working IMU launch is called on the speed the
+accelerometer counts, 10 m/s gained in one push, and the barometer is not consulted
+(#2157). But
 frozen at `PRELAUNCH` entry, as it used to be, an hour on the pad flew the weather's
 drift as an altitude error: 1.5 hPa is about 12 m on the main's height (#1732). So in
 `PRELAUNCH` it is a first-order follower with a 60 s time constant

@@ -66,12 +66,20 @@ protected:
                            gps_vel_u, /*ekf_healthy*/ true, baro_healthy, /*imu_healthy*/ true,
                            /*gnss_may_vote*/ true, /*baro_reading_fresh*/ true, &iv);
     }
+    // A 10 g boost: 2 g held for the 50 samples by 100 ms, 10 m/s counted by
+    // 112 ms (#2157).  Same 80 passes and the same climb to 39.5 m as before.
     void launch() {
         for (int i = 0; i < 80; i++) {
             setMockMillis(i * 2);
-            callFlight(0.5f * i, 25.0f, 10.0f);
+            callFlight(0.5f * i, 100.0f, 10.0f);
         }
         ASSERT_TRUE(kc.launch_flag);
+    }
+    // One pre-launch pass at the flight loop's own rate (1 ms): acceleration
+    // size and pressure altitude, everything else at rest.
+    void padTick(int t_ms, float acc_mag, float alt = 0.0f) {
+        setMockMillis((uint32_t)t_ms);
+        callFlight(alt, acc_mag, 0.0f);
     }
 };
 
@@ -83,17 +91,160 @@ TEST_F(KinematicChecksTest, NoLaunch_BelowThreshold) {
     EXPECT_FALSE(kc.launch_flag);
 }
 
-TEST_F(KinematicChecksTest, Launch_SustainedAccel) {
-    // First, let the altitude KF see some upward motion
-    // Feed altitude increasing + high accel for 60+ calls
-    for (int i = 0; i < 80; i++) {
-        setMockMillis(i * 2); // 2ms steps
-        float alt = 0.5f * i; // altitude climbing
-        callFlight(alt, 25.0f, 10.0f); // high accel, positive velocity
+// #2157: the primary latches once the accelerometer has counted 10 m/s over a
+// push that held 2 g for 50 samples.  6 g is 49.0 m/s2 net of gravity, so
+// 10 m/s comes at 204 ms: not before, and with no help from the barometer,
+// which reads flat here.
+TEST_F(KinematicChecksTest, Launch_SustainedThrust_LatchesOnSpeed) {
+    int latched_ms = -1;
+    for (int t = 0; t < 400 && latched_ms < 0; t++) {
+        padTick(t, 6.0f * 9.80665f);
+        if (kc.launch_flag) latched_ms = t;
     }
-    EXPECT_TRUE(kc.launch_flag);
-    EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::BaroClimb);
+    ASSERT_GE(latched_ms, 0);
+    EXPECT_GE(latched_ms, 203);
+    EXPECT_LE(latched_ms, 207);
+    EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::Speed);
     EXPECT_TRUE(kc.launch_baro_healthy);
+    EXPECT_GT(kc.launch_speed, 10.0f);
+    EXPECT_LT(kc.launch_speed, 10.2f);
+}
+
+// #2157, the bench finding of 2026-12-27: handling read as a launch.  The
+// rocket is raised at 2 m/s for 0.6 s (the barometer follows it up 1.2 m) and
+// gets a 2.5 g tug for 80 ms partway, then the hand slows it.  The old primary
+// (2 g for 50 samples with a filtered climb of 1 m/s) latched on the tug's
+// 51st sample; the speed counted here is 1.2 m/s.
+TEST_F(KinematicChecksTest, Launch_TugWhileBeingRaised_NoLaunch) {
+    float peak = 0.0f;
+    for (int t = 0; t < 2000; t++) {
+        const float acc = (t >= 300 && t < 380) ? 2.5f * 9.80665f
+                        : ((t >= 380 && t < 530) ? 0.4f * 9.80665f : 9.80665f);
+        padTick(t, acc, 0.002f * (t < 600 ? t : 600));
+        ASSERT_FALSE(kc.launch_flag) << "handling read as a launch at " << t << " ms";
+        if (kc.launch_speed > peak) peak = kc.launch_speed;
+    }
+    EXPECT_GT(peak, 1.0f);   // it was counted,
+    EXPECT_LT(peak, 1.5f);   // and came nowhere near
+    EXPECT_FLOAT_EQ(kc.launch_speed, 0.0f) << "the push is forgotten once it ends";
+    EXPECT_FALSE(kc.launchCounting());
+}
+
+// A lift, then the rocket carried at a walk: every step swings the
+// acceleration between 0.6 and 1.6 g, twice a second, for 20 s.
+TEST_F(KinematicChecksTest, Launch_LiftThenCarry_NoLaunch) {
+    for (int t = 0; t < 20000; t++) {
+        const float acc = t < 80 ? 2.5f * 9.80665f
+                                 : 9.80665f * (1.1f + 0.5f * sinf(2.0f * 3.14159265f * 2.0f * t * 1e-3f));
+        padTick(t, acc);
+        ASSERT_FALSE(kc.launch_flag) << t;
+    }
+}
+
+// A hard shake along the airframe: +/-3 g at 4 Hz for 5 s, so |a| is
+// |1 + 3 sin| g.  Each stroke holds 2 g for some 90 ms and gains about 2 m/s,
+// and the slack half of the cycle (60 ms under the push bar) ends the push.
+// Without that end the strokes add up to 10 m/s in about a second.
+TEST_F(KinematicChecksTest, Launch_HardShake_NoLaunch) {
+    float peak = 0.0f;
+    for (int t = 0; t < 5000; t++) {
+        padTick(t, 9.80665f * fabsf(1.0f + 3.0f * sinf(2.0f * 3.14159265f * 4.0f * t * 1e-3f)));
+        ASSERT_FALSE(kc.launch_flag) << t;
+        if (kc.launch_speed > peak) peak = kc.launch_speed;
+    }
+    EXPECT_GT(peak, 1.5f);
+    EXPECT_LT(peak, 4.0f);
+}
+
+// A shock carries speed without being a launch: 40 g for 30 ms is 11.5 m/s
+// (a hammer blow, a hard landing on its tail), but it never holds 2 g for the
+// 50 samples.  The speed alone must not latch.
+TEST_F(KinematicChecksTest, Launch_ShortShockWorthTenMetresASecond_NoLaunch) {
+    float peak = 0.0f;
+    for (int t = 0; t < 500; t++) {
+        padTick(t, t >= 100 && t < 130 ? 40.0f * 9.80665f : 9.80665f);
+        ASSERT_FALSE(kc.launch_flag) << t;
+        if (kc.launch_speed > peak) peak = kc.launch_speed;
+    }
+    EXPECT_GT(peak, 10.0f) << "the stimulus must be worth more than the bar, or it proves nothing";
+}
+
+// A drop of 1 m onto the ground: 450 ms of free fall, then 25 g for 20 ms.
+TEST_F(KinematicChecksTest, Launch_DroppedOneMetre_NoLaunch) {
+    for (int t = 0; t < 1500; t++) {
+        const float acc = t < 100 ? 9.80665f : (t < 550 ? 0.3f : (t < 570 ? 25.0f * 9.80665f : 9.80665f));
+        padTick(t, acc);
+        ASSERT_FALSE(kc.launch_flag) << t;
+    }
+}
+
+// The flight the push bar is below the start bar for: a black-powder motor on
+// a heavy model.  4 g for 200 ms (5.9 m/s), then seconds at 1.9 g, never
+// above 2 g again.  The old primary caught it on the spike and the climb; a
+// sum taken only above 2 g stops at 5.9 m/s and never does.
+TEST_F(KinematicChecksTest, Launch_SpikeThenLowThrust_LatchesOnSpeed) {
+    int latched_ms = -1;
+    for (int t = 0; t < 3000 && latched_ms < 0; t++) {
+        padTick(t, (t < 200 ? 4.0f : 1.9f) * 9.80665f);
+        if (kc.launch_flag) latched_ms = t;
+    }
+    ASSERT_GE(latched_ms, 0) << "a real flight on a low-thrust tail was missed";
+    EXPECT_GE(latched_ms, 600);    // 5.9 m/s at 200 ms, then 8.8 m/s2: 10 m/s at 667 ms
+    EXPECT_LE(latched_ms, 700);
+    EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::Speed);
+}
+
+// Motor vibration: 5 g of thrust with |a| falling to 2 m/s2 for 10 ms in
+// every 80.  The dips zero both counters, so the 3 g fallback never fills,
+// but a dip of 20 ms or less does not end the push.
+TEST_F(KinematicChecksTest, Launch_ThrustWithVibrationDips_StillLatchesOnSpeed) {
+    int latched_ms = -1;
+    for (int t = 0; t < 1500 && latched_ms < 0; t++) {
+        padTick(t, (t % 80) >= 70 ? 2.0f : 5.0f * 9.80665f);
+        if (kc.launch_flag) latched_ms = t;
+    }
+    ASSERT_GE(latched_ms, 0);
+    EXPECT_LE(latched_ms, 400);
+    EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::Speed);
+}
+
+// ...and a dip one pass longer than the gap does end it: 21 ms under the push
+// bar in every 91, each push worth 2.7 m/s.  The clock decides, not a count.
+TEST_F(KinematicChecksTest, Launch_ThrustBrokenLongerThanTheGap_NeverAddsUp) {
+    for (int t = 0; t < 5000; t++) {
+        padTick(t, (t % 92) >= 70 ? 2.0f : 5.0f * 9.80665f);
+        ASSERT_FALSE(kc.launch_flag) << t;
+    }
+}
+
+// A push that something keeps alive without it getting anywhere: a 2.2 g
+// knock, then a vibrating bench that crosses the push bar every 5 ms (13 and
+// 9 m/s2: 1.2 m/s gained a second).  It is forgotten at 3 s, with 3.6 m/s
+// counted; left to run it reaches 10 m/s after about 8 s.
+TEST_F(KinematicChecksTest, Launch_APushKeptAliveByVibration_IsForgotten) {
+    float peak = 0.0f;
+    for (int t = 0; t < 20000; t++) {
+        padTick(t, t < 60 ? 2.2f * 9.80665f : (((t / 5) % 2) ? 13.0f : 9.0f));
+        ASSERT_FALSE(kc.launch_flag) << t;
+        if (kc.launch_speed > peak) peak = kc.launch_speed;
+    }
+    EXPECT_GT(peak, 3.0f);
+    EXPECT_LT(peak, 5.0f);
+    EXPECT_FALSE(kc.launchCounting());
+}
+
+// A stalled pass credits its one reading with 10 ms at most.  60 passes at
+// 2.5 g hold the 50 samples (0.9 m/s), then three passes 400 ms apart still
+// read 2.5 g: at the wall clock that is 18 m/s, at the cap 0.5 m/s.
+TEST_F(KinematicChecksTest, Launch_StalledPasses_AreNotCreditedWithTheStall) {
+    int t = 0;
+    for (; t < 60; t++) padTick(t, 2.5f * 9.80665f);
+    for (int k = 0; k < 3; k++) {
+        t += 400;
+        padTick(t, 2.5f * 9.80665f);
+        ASSERT_FALSE(kc.launch_flag) << "stall " << k;
+    }
+    EXPECT_LT(kc.launch_speed, 2.0f);
 }
 
 TEST_F(KinematicChecksTest, Launch_BriefSpike_NoTrigger) {
@@ -116,9 +267,11 @@ TEST_F(KinematicChecksTest, Launch_BriefSpike_NoTrigger) {
 // >250 samples (~250 ms at the 1 kHz flight-logic rate) must still latch launch
 // so recovery arms (a missed launch = no pyro arming = ballistic).  callFlight's
 // last arg is baro_healthy.
+// (1 ms a pass, the flight loop's rate: 3.6 g for 250 ms is 6.3 m/s, so the
+// fallback comes before the speed primary.  At 2 ms a pass it would not.)
 TEST_F(KinematicChecksTest, Launch_DeadBaro_AccelOnlyFallbackFires) {
     for (int i = 0; i < 300; i++) {
-        setMockMillis(i * 2);
+        setMockMillis(i);
         // flat altitude (no climb), ~3.5 g, baro UNHEALTHY
         callFlight(0.0f, 35.0f, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    /*ekf_healthy=*/true, /*baro_healthy=*/false);
@@ -131,39 +284,59 @@ TEST_F(KinematicChecksTest, Launch_DeadBaro_AccelOnlyFallbackFires) {
 // Baro invalid but only ~150 samples of >3 g (< 250) -> fallback must NOT fire.
 TEST_F(KinematicChecksTest, Launch_DeadBaro_ShortHighG_NoLaunch) {
     for (int i = 0; i < 150; i++) {
-        setMockMillis(i * 2);
+        setMockMillis(i);
         callFlight(0.0f, 35.0f, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    true, /*baro_healthy=*/false);
     }
     EXPECT_FALSE(kc.launch_flag);
 }
 
-// The threshold is UNINTERRUPTED: a single sample at or below the 20 m/s2 reset
-// floor zeroes both counters, so an oscillating stimulus (hand motion, a bump,
-// vibration) can never accumulate to the bar no matter how long it goes on.
-// This is what makes ~250 ms safe to auto-promote on — see the INITIALIZATION
-// launch escape in flight_computer/main/main.cpp.
+// The fallback's threshold is UNINTERRUPTED: a single sample at or below the
+// 20 m/s2 reset floor zeroes both counters.  Since #2157 a single low sample
+// does not end the push the primary counts speed over, so 3.6 g for seconds
+// with one-sample dips is a launch on speed (the next test); what never adds
+// up is an oscillating stimulus (hand motion, a bump), whose slack half lasts
+// longer than the push's 20 ms gap.  Here: 200 ms above the bar (5 m/s), then
+// 30 ms at rest, for 4 s.
 TEST_F(KinematicChecksTest, Launch_DeadBaro_InterruptedHighG_NeverLatches) {
-    for (int i = 0; i < 2000; i++) {
-        setMockMillis(i * 2);
-        // 200 samples above the bar, then one sample at the reset floor.
-        const float acc = (i % 201 == 200) ? 15.0f : 35.0f;
+    for (int i = 0; i < 4000; i++) {
+        setMockMillis(i);
+        const float acc = (i % 230 >= 200) ? 9.81f : 35.0f;
         callFlight(0.0f, acc, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    true, /*baro_healthy=*/false);
     }
     EXPECT_FALSE(kc.launch_flag);
 }
 
+// ...and the same thrust with one-sample dips is a launch, on speed: the
+// dips keep the fallback's 250 from ever filling, and 3.6 g gains 10 m/s in
+// 0.4 s.  Before #2157 this latched only with a barometric climb.
+TEST_F(KinematicChecksTest, Launch_DeadBaro_HighGWithOneSampleDips_LatchesOnSpeed) {
+    int latched_ms = -1;
+    for (int i = 0; i < 2000 && latched_ms < 0; i++) {
+        setMockMillis(i);
+        const float acc = (i % 201 == 200) ? 15.0f : 35.0f;
+        callFlight(0.0f, acc, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
+                   true, /*baro_healthy=*/false);
+        if (kc.launch_flag) latched_ms = i;
+    }
+    ASSERT_GE(latched_ms, 0);
+    EXPECT_GE(latched_ms, 390);
+    EXPECT_LE(latched_ms, 410);
+    EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::Speed);
+    EXPECT_FALSE(kc.launch_baro_healthy);
+}
+
 // Boundary: 249 sustained samples is still short of the bar, 251 clears it.
 TEST_F(KinematicChecksTest, Launch_DeadBaro_FallbackBoundary) {
     for (int i = 0; i < 249; i++) {
-        setMockMillis(i * 2);
+        setMockMillis(i);
         callFlight(0.0f, 35.0f, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    true, /*baro_healthy=*/false);
     }
     EXPECT_FALSE(kc.launch_flag) << "249 samples must not latch";
     for (int i = 249; i < 252; i++) {
-        setMockMillis(i * 2);
+        setMockMillis(i);
         callFlight(0.0f, 35.0f, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    true, /*baro_healthy=*/false);
     }
@@ -173,14 +346,14 @@ TEST_F(KinematicChecksTest, Launch_DeadBaro_FallbackBoundary) {
 // ── #1102: the fallback is NOT gated on baro health ──
 //
 // A blocked or taped static port leaves the barometer fresh and in range
-// (baro_healthy == true) while indicated altitude never moves.  The primary
-// cannot see a climb, and the #258 fallback used to be gated off exactly here,
+// (baro_healthy == true) while indicated altitude never moves.  The old primary
+// could not see a climb, and the #258 fallback used to be gated off exactly here,
 // so the FC never left PRELAUNCH.  Sustained >3 g must latch regardless, and
-// the latch must record that the baro was "healthy" and silent — that is the
-// blocked-port signature the INFLIGHT-entry log reports.
+// the latch must record that the baro was "healthy" — with its flat rate that
+// is the blocked-port signature the INFLIGHT-entry log reports.
 TEST_F(KinematicChecksTest, Launch_HealthyFlatBaro_SustainedHighG_AccelOnlyLatches) {
     for (int i = 0; i < 600; i++) {
-        setMockMillis(i * 2);
+        setMockMillis(i);
         callFlight(0.0f, 35.0f, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    true, /*baro_healthy=*/true);
         if (i == 249) EXPECT_FALSE(kc.launch_flag) << "bar is 250 samples, not fewer";
@@ -195,43 +368,54 @@ TEST_F(KinematicChecksTest, Launch_HealthyFlatBaro_SustainedHighG_AccelOnlyLatch
 // flat baro still does not launch...
 TEST_F(KinematicChecksTest, Launch_HealthyFlatBaro_ShortHighG_NoLaunch) {
     for (int i = 0; i < 150; i++) {
-        setMockMillis(i * 2);
+        setMockMillis(i);
         callFlight(0.0f, 35.0f, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    true, /*baro_healthy=*/true);
     }
     EXPECT_FALSE(kc.launch_flag);
 }
 
-// ...nor does an oscillating stimulus (the handling / vibration case), however
-// long it goes on — the reset floor still zeroes the counters.
+// ...nor does an oscillating stimulus (the handling case), however long it
+// goes on: the reset floor still zeroes the fallback's counters, and the 30 ms
+// at rest ends each push at 5 m/s.
 TEST_F(KinematicChecksTest, Launch_HealthyFlatBaro_InterruptedHighG_NeverLatches) {
-    for (int i = 0; i < 2000; i++) {
-        setMockMillis(i * 2);
-        const float acc = (i % 201 == 200) ? 15.0f : 35.0f;
+    for (int i = 0; i < 4000; i++) {
+        setMockMillis(i);
+        const float acc = (i % 230 >= 200) ? 9.81f : 35.0f;
         callFlight(0.0f, acc, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    true, /*baro_healthy=*/true);
     }
     EXPECT_FALSE(kc.launch_flag);
 }
 
-// ...nor does the primary's 2 g floor on its own: above 20 m/s2 but below the
-// 30 m/s2 fallback bar, a flat baro means no launch no matter how long.
-TEST_F(KinematicChecksTest, Launch_HealthyFlatBaro_BelowFallbackBar_NoLaunch) {
-    for (int i = 0; i < 600; i++) {
-        setMockMillis(i * 2);
+// A low-thrust motor behind a blocked port: 2.5 g, under the fallback's 3 g
+// bar, with a barometer that never moves.  Before #2157 this flight was not
+// detected at all (the old primary needed the climb, the fallback 3 g), so no
+// drogue and no main.  The speed primary needs neither: 10 m/s at 658 ms.
+TEST_F(KinematicChecksTest, Launch_HealthyFlatBaro_BelowFallbackBar_LatchesOnSpeed) {
+    int latched_ms = -1;
+    for (int i = 0; i < 1200 && latched_ms < 0; i++) {
+        setMockMillis(i);
         callFlight(0.0f, 25.0f, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    true, /*baro_healthy=*/true);
+        if (kc.launch_flag) latched_ms = i;
     }
-    EXPECT_FALSE(kc.launch_flag);
+    ASSERT_GE(latched_ms, 0);
+    EXPECT_GE(latched_ms, 650);
+    EXPECT_LE(latched_ms, 670);
+    EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::Speed);
+    EXPECT_TRUE(kc.launch_baro_healthy);
 }
 
 // #1102 on real data.  The noisiest logged boost (2026-05-17 Rolly Polly
 // 54 mm: +/-300 m/s2 of motor vibration about the thrust level, gyro driven
 // into garbage) with the barometer replaced by a healthy-but-flat one, i.e. a
 // taped static port.  One sample per flight-loop tick, the FC's own channel
-// pick, generated by Data_Analysis/analyze_launch_fallback.py.  The fallback
-// must latch inside the 873 ms burn and not before the bar is met.
-TEST_F(KinematicChecksTest, Launch_RealBoost_BlockedPort_AccelOnlyLatchesInsideTheBurn) {
+// pick, generated by Data_Analysis/analyze_launch_fallback.py.  Before #2157
+// only the 3 g fallback could call this flight, at +300 ms; the speed primary
+// calls it at +146 ms, well inside the 873 ms burn and not before the 50
+// samples at 2 g.
+TEST_F(KinematicChecksTest, Launch_RealBoost_BlockedPort_LatchesOnSpeedInsideTheBurn) {
     int latched_at = -1;
     for (int i = 0; i < kBoost20260517Rp54_n; i++) {
         setMockMillis(kBoost20260517Rp54_t_ms[i]);
@@ -242,17 +426,17 @@ TEST_F(KinematicChecksTest, Launch_RealBoost_BlockedPort_AccelOnlyLatchesInsideT
     ASSERT_GE(latched_at, 0) << "a real boost with a blocked port must still latch";
     const int ms_after_ignition = (int)kBoost20260517Rp54_t_ms[latched_at]
                                 - (int)kBoost20260517Rp54_t_ms[kBoost20260517Rp54_boost0];
-    EXPECT_GE(ms_after_ignition, 250);   // never before the bar
-    EXPECT_LE(ms_after_ignition, 400);   // corpus replay measured +300 ms; burnout is +873
-    EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::AccelOnly);
+    EXPECT_GE(ms_after_ignition, 50);    // never before the 50 samples
+    EXPECT_LE(ms_after_ignition, 250);   // corpus replay measured +146 ms; burnout is +873
+    EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::Speed);
     EXPECT_TRUE(kc.launch_baro_healthy);
+    EXPECT_GT(kc.launch_speed, 10.0f);
 }
 
-// The same flight as flown: real accel AND the real barometer, which does see
-// the climb.  The primary wins well before the accel fallback counter can
-// fill, and says so.  This is the argument for dropping the gate — on a
-// truthful baro the fallback never gets to decide.
-TEST_F(KinematicChecksTest, Launch_RealBoost_AsFlown_PrimaryWinsAndRecordsPath) {
+// The same flight as flown: real accel AND the real barometer.  The barometer
+// is not in the launch test any more (#2157), so the latch must come on the
+// very same tick as with the port blocked.
+TEST_F(KinematicChecksTest, Launch_RealBoost_AsFlown_SameTickAsWithThePortBlocked) {
     int latched_at = -1;
     for (int i = 0; i < kBoost20260517Rp54_n; i++) {
         setMockMillis(kBoost20260517Rp54_t_ms[i]);
@@ -262,11 +446,22 @@ TEST_F(KinematicChecksTest, Launch_RealBoost_AsFlown_PrimaryWinsAndRecordsPath) 
         if (kc.launch_flag && latched_at < 0) latched_at = i;
     }
     ASSERT_GE(latched_at, 0);
+    EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::Speed);
+    EXPECT_TRUE(kc.launch_baro_healthy);
+
+    TR_KinematicChecks blocked;
+    int blocked_at = -1;
+    for (int i = 0; i < kBoost20260517Rp54_n && blocked_at < 0; i++) {
+        setMockMillis(kBoost20260517Rp54_t_ms[i]);
+        float pos[3] = {0, 0, 0}, vel[3] = {0, 0, 0};
+        blocked.kinematicChecks(0.0f, kBoost20260517Rp54_accel[i], pos, vel, 0.0f,
+                                kBoost20260517Rp54_baro_new[i] != 0);
+        if (blocked.launch_flag) blocked_at = i;
+    }
+    EXPECT_EQ(latched_at, blocked_at);
     const int ms_after_ignition = (int)kBoost20260517Rp54_t_ms[latched_at]
                                 - (int)kBoost20260517Rp54_t_ms[kBoost20260517Rp54_boost0];
-    EXPECT_LT(ms_after_ignition, 250) << "the FC's own flag rose at +96 ms on this flight";
-    EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::BaroClimb);
-    EXPECT_TRUE(kc.launch_baro_healthy);
+    EXPECT_LT(ms_after_ignition, 250) << "the FC's own flag rose at +96 ms on this flight, under the old rule";
 }
 
 // ── #1730: launchCounting(), which holds the FC's Out Computer poll ──
@@ -279,13 +474,20 @@ TEST_F(KinematicChecksTest, LaunchCounting_FalseAtRest) {
     }
 }
 
-TEST_F(KinematicChecksTest, LaunchCounting_ABumpCountsOnlyWhileItLasts) {
+// A bump counts while it lasts and for the push's gap after it (#2157: 20 ms
+// under the push bar ends the push), then no more.
+TEST_F(KinematicChecksTest, LaunchCounting_ABumpCountsWhileItLastsAndForTheGap) {
     for (int i = 0; i < 10; i++) {
         setMockMillis(i);
         callFlight(0.0f, 25.0f, 0.0f);
         EXPECT_TRUE(kc.launchCounting()) << "tick " << i;
     }
-    setMockMillis(10);
+    for (int i = 10; i < 30; i++) {        // 20 ms at rest: still inside the gap
+        setMockMillis(i);
+        callStationary(0.0f, 9.81f);
+        EXPECT_TRUE(kc.launchCounting()) << "tick " << i;
+    }
+    setMockMillis(30);                     // the 21st: the push is over
     callStationary(0.0f, 9.81f);
     EXPECT_FALSE(kc.launchCounting());
     EXPECT_FALSE(kc.launch_flag);
@@ -504,6 +706,11 @@ TEST_F(KinematicChecksTest, MaxAltitude_SpikeRejection) {
     EXPECT_LT(kc.max_altitude, 135.0f);
 }
 
+// The apogee and landing tests below launch the detector first, with a 10 g
+// boost: 2 g held for the 50 samples and 10 m/s counted by 112 ms (#2157).
+// Before that the preambles were 2.5 g for 160 ms with a climbing barometer,
+// which was a launch under the old primary and is 2.4 m/s under this one.
+
 TEST_F(KinematicChecksTest, Apogee_VoteGatedOnBurnout) {
     // The 4-test apogee VOTE is gated on burnout_detected.  With burnout never
     // latched, a descent too shallow to trip the (burnout-independent, #556)
@@ -511,7 +718,7 @@ TEST_F(KinematicChecksTest, Apogee_VoteGatedOnBurnout) {
     // is covered by Apogee_DeadIMUInBoost_BaroBackstopStillFires below.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
 
@@ -582,7 +789,7 @@ TEST_F(KinematicChecksTest, Apogee_WithBurnout_DetectsApogee) {
     // Force launch
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
 
@@ -641,7 +848,7 @@ TEST_F(KinematicChecksTest, Launch_LatchedByTheCaller_GentleCoast_StillCallsApog
 TEST_F(KinematicChecksTest, Apogee_GPSAlone_BelowQuorumFloor) {
     for (int i = 0; i < 80; i++) {           // launch
         setMockMillis(i * 2);
-        callFlight(0.5f * i, 25.0f, 10.0f);
+        callFlight(0.5f * i, 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
 
@@ -664,7 +871,7 @@ TEST_F(KinematicChecksTest, Apogee_GPSAlone_BelowQuorumFloor) {
 TEST_F(KinematicChecksTest, Apogee_N2Quorum_TwoOfFourFires) {
     for (int i = 0; i < 80; i++) {           // launch
         setMockMillis(i * 2);
-        callFlight(0.5f * i, 25.0f, 10.0f);
+        callFlight(0.5f * i, 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     for (int i = 0; i < 60; i++) {
@@ -691,7 +898,7 @@ TEST_F(KinematicChecksTest, Apogee_N2Quorum_TwoOfFourFires) {
 TEST_F(KinematicChecksTest, Apogee_BurnoutBaroTransient_NoVoteInSettleWindow) {
     for (int i = 0; i < 80; i++) {           // launch, climbing to ~40 m indicated
         setMockMillis(i * 2);
-        callFlight(0.5f * i, 25.0f, 45.0f);
+        callFlight(0.5f * i, 100.0f, 45.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
 
@@ -729,7 +936,7 @@ TEST_F(KinematicChecksTest, Apogee_BurnoutBaroTransient_NoVoteInSettleWindow) {
 TEST_F(KinematicChecksTest, Apogee_GPSRescuesMachLockout_OneEKFFault) {
     for (int i = 0; i < 80; i++) {           // launch
         setMockMillis(i * 2);
-        callFlight(0.5f * i, 25.0f, 10.0f);
+        callFlight(0.5f * i, 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     for (int i = 0; i < 60; i++) {           // mach-locked descent, faulted vel
@@ -750,7 +957,7 @@ TEST_F(KinematicChecksTest, Apogee_GPSRescuesMachLockout_OneEKFFault) {
 TEST_F(KinematicChecksTest, Apogee_MachLockout_OneEKFFault_NoGPS_DoesNotFire) {
     for (int i = 0; i < 80; i++) {           // launch
         setMockMillis(i * 2);
-        callFlight(0.5f * i, 25.0f, 10.0f);
+        callFlight(0.5f * i, 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     for (int i = 0; i < 60; i++) {           // same as above, but new_gps=false
@@ -770,7 +977,7 @@ TEST_F(KinematicChecksTest, Apogee_MachLockout_OneEKFFault_NoGPS_DoesNotFire) {
 TEST_F(KinematicChecksTest, Apogee_GnssNotAdmitted_DoesNotVote) {
     for (int i = 0; i < 80; i++) {           // launch
         setMockMillis(i * 2);
-        callFlight(0.5f * i, 25.0f, 10.0f);
+        callFlight(0.5f * i, 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     for (int i = 0; i < 60; i++) {
@@ -790,7 +997,7 @@ TEST_F(KinematicChecksTest, Apogee_GnssNotAdmitted_DoesNotVote) {
 TEST_F(KinematicChecksTest, Apogee_GnssAdmission_StartsFromZero) {
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(0.5f * i, 25.0f, 10.0f);
+        callFlight(0.5f * i, 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     uint32_t t = 200;
@@ -820,7 +1027,7 @@ TEST_F(KinematicChecksTest, Apogee_GnssAdmission_StartsFromZero) {
 TEST_F(KinematicChecksTest, Apogee_StaleGPS_DoesNotVote) {
     for (int i = 0; i < 80; i++) {           // launch
         setMockMillis(i * 2);
-        callFlight(0.5f * i, 25.0f, 10.0f);
+        callFlight(0.5f * i, 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     int t = 200;
@@ -848,7 +1055,7 @@ TEST_F(KinematicChecksTest, Landing_StableAlt) {
     // Force launch and establish max_altitude > 15m
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     ASSERT_GT(kc.max_altitude, 15.0f);
@@ -1247,7 +1454,7 @@ TEST_F(KinematicChecksTest, Reset_ClearsAll) {
     // Force launch
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
 
@@ -1274,7 +1481,7 @@ TEST_F(KinematicChecksTest, Landing_RollRate15dps_StillPasses) {
     // on a landed rocket). Old 2 dps threshold would fail this case.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     ASSERT_GT(kc.max_altitude, 15.0f);
@@ -1300,7 +1507,7 @@ TEST_F(KinematicChecksTest, Landing_RollRate25dps_GyroNotQuiet) {
     // accel_1g passing, a 25 dps roll alone does not hold off the landing.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
 
@@ -1549,7 +1756,7 @@ TEST_F(KinematicChecksTest, Apogee_EKFUnhealthy_BaroBackstopFires) {
 TEST_F(KinematicChecksTest, Apogee_PortDipUnderThrust_HealthyIMU_BackstopHeld) {
     for (int i = 0; i < 80; i++) {                       // launch
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     uint32_t t = 160;
@@ -1594,7 +1801,7 @@ TEST_F(KinematicChecksTest, Apogee_PortDipInMachLockoutAfterBurnout_BackstopHeld
 TEST_F(KinematicChecksTest, Apogee_NoFalsePositive_AscentWithUnhealthyEKF) {
     for (int i = 0; i < 80; i++) {                       // launch
         setMockMillis(i * 2);
-        callFlight(0.5f * i, 25.0f, 10.0f);
+        callFlight(0.5f * i, 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     for (int i = 0; i < 250; i++) {                      // long ascent, worst case
@@ -1612,7 +1819,7 @@ TEST_F(KinematicChecksTest, Apogee_NoFalsePositive_AscentWithUnhealthyEKF) {
 TEST_F(KinematicChecksTest, Apogee_BaroUnhealthy_EKFVotersCarry) {
     for (int i = 0; i < 80; i++) {                       // launch
         setMockMillis(i * 2);
-        callFlight(0.5f * i, 25.0f, 10.0f);
+        callFlight(0.5f * i, 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     for (int i = 0; i < 50; i++) {                       // ascent, burnout latches
@@ -1633,7 +1840,7 @@ TEST_F(KinematicChecksTest, Apogee_BaroUnhealthy_EKFVotersCarry) {
 TEST_F(KinematicChecksTest, Apogee_BothUnhealthy_NoFire) {
     for (int i = 0; i < 80; i++) {                       // launch
         setMockMillis(i * 2);
-        callFlight(0.5f * i, 25.0f, 10.0f);
+        callFlight(0.5f * i, 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     for (int i = 0; i < 120; i++) {                      // descend, both unhealthy
@@ -1656,7 +1863,7 @@ TEST_F(KinematicChecksTest, Landing_NoGPS_SteadyDescentAloft_DoesNotLatch) {
     // rocket is 300 m up, so the pair must not be able to latch LANDED.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     kc.apogee_flag = true;
@@ -1684,7 +1891,7 @@ TEST_F(KinematicChecksTest, Landing_Quiescent_OutOfBandBaro_EventuallyLatches) {
     // ends the flight after ~30 s of genuine stillness.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     kc.apogee_flag = true;
@@ -1706,7 +1913,7 @@ TEST_F(KinematicChecksTest, Landing_Quiescent_UnderChute_DoesNotLatch) {
     // (median 40-460 dps under chute).  Quiescence must stay clear.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     kc.apogee_flag = true;
@@ -1728,7 +1935,7 @@ TEST_F(KinematicChecksTest, Landing_Quiescent_PendulumAccel_DoesNotLatch) {
     // 0.05 g quiescence tolerance even when roll is near zero.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     kc.apogee_flag = true;
@@ -1758,7 +1965,7 @@ TEST_F(KinematicChecksTest, Landing_Quiescent_NotArmedBeforeApogee) {
     }
     for (int i = 0; i < 80; i++) {
         setMockMillis(60000 + i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
 
@@ -1778,7 +1985,7 @@ TEST_F(KinematicChecksTest, Landing_FrozenBaro_CannotSupplyTheMandatoryVoter) {
     // its mandatory voter while the rocket is still descending.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     kc.apogee_flag = true;
@@ -1804,7 +2011,7 @@ TEST_F(KinematicChecksTest, Landing_HealthyBaro_StillLatchesNormally) {
     // near the pad still latches baro_stable and votes the rocket down.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     kc.apogee_flag = true;
@@ -1827,7 +2034,7 @@ TEST_F(KinematicChecksTest, Landing_DeadBaro_QuiescenceStillNeedsAQuietIMU) {
     // the IMU is stale.  Confirm a moving airframe still cannot latch.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     kc.apogee_flag = true;
@@ -1861,7 +2068,7 @@ TEST_F(KinematicChecksTest, Landing_DeadBaro_QuiescenceStillNeedsAQuietIMU) {
 TEST_F(KinematicChecksTest, Landing_StaleImu_GyroQuietMustNotVote) {
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f);
+        callFlight(float(i), 100.0f, 10.0f);
     }
     ASSERT_TRUE(kc.launch_flag);
     ASSERT_GT(kc.max_altitude, 15.0f);
@@ -1898,7 +2105,7 @@ TEST_F(KinematicChecksTest, Landing_StaleImu_GyroQuietMustNotVote) {
 TEST_F(KinematicChecksTest, Landing_StaleImu_WithAZeroedEkfVelocityStillLands) {
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f, 0.0f, float(i), true);
+        callFlight(float(i), 100.0f, 10.0f, 0.0f, float(i), true);
     }
     ASSERT_TRUE(kc.launch_flag);
     ASSERT_GT(kc.max_altitude, 15.0f);
@@ -1929,7 +2136,7 @@ TEST_F(KinematicChecksTest, Landing_StaleImu_WithAZeroedEkfVelocityStillLands) {
 TEST_F(KinematicChecksTest, Landing_DeadImu_FrozenEkfVelocity_StillLands) {
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f, 0.0f, float(i), true);
+        callFlight(float(i), 100.0f, 10.0f, 0.0f, float(i), true);
     }
     ASSERT_TRUE(kc.launch_flag);
     ASSERT_GT(kc.max_altitude, 15.0f);
@@ -1956,7 +2163,7 @@ TEST_F(KinematicChecksTest, Landing_DeadImu_UnderCanopyDoesNotLand) {
     // descent lasts.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f, 0.0f, float(i), true);
+        callFlight(float(i), 100.0f, 10.0f, 0.0f, float(i), true);
     }
     ASSERT_TRUE(kc.launch_flag);
     kc.apogee_flag = true;
@@ -1980,7 +2187,7 @@ TEST_F(KinematicChecksTest, Landing_DeadImu_DeadBaroCannotLand) {
     // dead barometer holds its last reading, which looks maximally stable.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f, 0.0f, float(i), true);
+        callFlight(float(i), 100.0f, 10.0f, 0.0f, float(i), true);
     }
     kc.apogee_flag = true;
     for (int second = 0; second < 40; second++) {
@@ -2003,7 +2210,7 @@ TEST_F(KinematicChecksTest, Landing_HealthyImuFlightIsUnchangedByTheBaroPath) {
     // within its ~4 s budget, and never from the 30 s baro-only path.
     for (int i = 0; i < 80; i++) {
         setMockMillis(i * 2);
-        callFlight(float(i), 25.0f, 10.0f, 0.0f, float(i), true);
+        callFlight(float(i), 100.0f, 10.0f, 0.0f, float(i), true);
     }
     kc.apogee_flag = true;
     for (int second = 0; second < 7; second++) {

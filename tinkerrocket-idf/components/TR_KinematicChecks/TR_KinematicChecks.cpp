@@ -110,16 +110,19 @@ static_assert(GPS_APOGEE_COUNT_HI == 4, "TR_KinematicChecks.h's gps_apogee_count
 // primary cannot see a climb and the gated fallback could not fire either.
 // The FC sat in PRELAUNCH for the whole flight: no pyro servicing, no drogue,
 // no main, and no flight log, because NSF_LAUNCH never rose.  The gate bought
-// nothing on a truthful barometer, because the primary latches long before
-// this counter fills: across the 31 logged boosts in the TestFlights corpus
-// (2026-03..08, replayed by Data_Analysis/analyze_launch_fallback.py) the
+// nothing on a truthful barometer, because the primary of the day (2 g for 50
+// samples with a barometric climb) latched long before this counter fills:
+// across the 31 logged boosts in the TestFlights corpus
+// (2026-03..08, replayed by Data_Analysis/analyze_launch_fallback.py) that
 // primary latched a median 60 ms and at most 265 ms after ignition, while this
 // fallback would have latched at 262-390 ms on most motors and at 558 and
 // 956 ms on the two slowest.  Which path latched, and what the barometer
 // claimed on that tick, is recorded in launch_path / launch_baro_healthy for
-// the INFLIGHT-entry log: AccelOnly with a healthy baro is the blocked-port
-// signature.  The 3 g bar still leaves low-thrust motors (thrust-to-weight
-// under ~3) uncovered; that is unchanged from #258.
+// the INFLIGHT-entry log.  The 3 g bar leaves low-thrust motors
+// (thrust-to-weight under ~3) to the primary.  Since #2157 the primary is the
+// accelerometer's own count of speed (LAUNCH_SPEED_MPS, below), which a
+// blocked port does not stop: behind one, those motors used to be missed
+// altogether, and the fallback is now the second opinion, not the only one.
 //
 // The counter is in flight-loop iterations, and the flight-logic block is
 // gated at flight_loop_period = 1e6 / config::FLIGHT_LOOP_UPDATE_RATE
@@ -161,6 +164,86 @@ static_assert(GPS_APOGEE_COUNT_HI == 4, "TR_KinematicChecks.h's gps_apogee_count
 // (integrated velocity, altitude gain) rather than trust launch_flag alone.
 constexpr float    LAUNCH_ACCEL_FALLBACK_MS2   = 30.0f;  // ~3 g
 constexpr uint16_t LAUNCH_ACCEL_FALLBACK_COUNT = 250;    // sustained samples (~250 ms at 1 kHz)
+
+// The primary launch test: speed gained (#2157, finding E1 of the 2026-12-27
+// user-experience review).
+//
+// WHAT IT REPLACES.  The primary used to be 50 consecutive samples above 2 g
+// with the barometer's filtered rate above 1 m/s.  A hand supplies both: 2 g
+// for 50 ms is a tug, and 1 m/s is any raise.  Reproduced on a bench Beetle
+// on 2026-12-27: a brisk lift and the board was INFLIGHT, with no way back to
+// the pad short of a reboot and 30 s of stillness.  Replayed on the host, the
+// old rule latches on a 2.5 g tug of 80 ms anywhere in a raise of 1.5 m/s or
+// just after it, so the barometer has only to be reading a climb already when
+// the tug comes; a single clean pull from rest does not do it (the filtered
+// rate is some 150 ms behind the hand), and neither does the barometer's
+// noise at rest (0.9 m/s at most over the logged pad time).  What the
+// barometer did on the bench was not recorded.
+//
+// THE RULE.  A "push" begins on the first sample above LAUNCH_ACCEL_MS2 and
+// lasts while the acceleration stays above LAUNCH_PUSH_MS2, a dip under that
+// of LAUNCH_PUSH_GAP_MS or less forgiven.  Over the push the detector adds up
+// (|a| - g) dt: the speed the vehicle has gained, whichever way it points.
+// Launch latches once that sum passes LAUNCH_SPEED_MPS in a push that has
+// also held 2 g for LAUNCH_ACCEL_COUNT consecutive samples (the old
+// accelerometer test, kept as it was).  A push that ends, or runs
+// LAUNCH_PUSH_MAX_MS without getting there, is forgotten.
+//
+//   * 10 m/s is a fall from 5 m.  A hand lift is 1-3 m/s, a rocket set down
+//     hard or dropped from a metre stops 4-5 m/s in a few milliseconds
+//     (and never holds 2 g for 50 samples), a shake gains 2 m/s a stroke and
+//     its slack half ends the push.  No flight worth recovering gains less:
+//     10 m/s straight up coasts to 5 m.
+//   * The push bar is below the start bar on purpose.  A black-powder motor
+//     on a heavy model spikes above 2 g for about 0.2 s and then burns for
+//     seconds near 2 g or under it; a sum taken only above 2 g stops at
+//     5-7 m/s on that flight, which the old primary caught and this one must.
+//     Above 12 m/s2 the vehicle is still gaining at least 2 m/s every second.
+//   * The gap forgives what motor vibration does to |a|: single samples and
+//     short runs near zero between samples of several g.  It is too short for
+//     a hand: the slow half of a lift, a shake or a step lasts 50 ms or more.
+//   * The age limit is for a push that something keeps alive without ever
+//     getting anywhere: a vibrating bench or vehicle that crosses the push
+//     bar every few milliseconds.  A motor that needs 3 s to give its rocket
+//     10 m/s averages 1.34 g, too little to leave a rail; the slowest logged
+//     boost took 0.4 s.
+//   * Time is the wall clock between passes, never more than
+//     LAUNCH_SPEED_DT_MAX_MS for one sample, so a stalled pass cannot credit
+//     one reading with a long stretch of thrust.
+//
+// WHAT IT DOES NOT STOP.  The accelerometer reads the size of the specific
+// force, not its direction, so a sustained swing still counts: the airframe
+// swung in a circle at 2 g for a second gains "10 m/s" here, and at 3 g for a
+// quarter second it has always tripped the fallback above.  So does a hard
+// overhand throw.  Entering INFLIGHT arms nothing; what stands between such a
+// false flight and a charge is the apogee vote (the note on ground false
+// positives, above).
+//
+// Corpus (50 logged boosts, 2026-03..12, this detector compiled from this
+// tree and replayed tick by tick): latches on all 50, a median 162 ms and at
+// most 394 ms after the first sample above 2 g (90 % by 252 ms); the old
+// primary's replayed figures were 56 ms and 268 ms, so launch is called a
+// median 62 ms and at most 263 ms later than it was.  The slowest is an E24
+// on a 72 m flight.  A 3-5 g motor could reach the fallback's 250 ms first;
+// none of the 50 did.  With the barometer held flat (a blocked static port)
+// every figure is the same: the barometer is no longer in this test.  On the
+// 46 flights where the IMU's own vertical estimate was levelled before
+// ignition (InertialVertical, which knows up from down) it read 8.4-15.5 m/s
+// at the latch, median 9.9: on a real boost the sum is the climb.  The two
+// logged ground sessions never latch.  NOT in the corpus: any handling.
+// Every flight log starts under 2 s before ignition, so the claims about
+// lifts, shakes and drops above are arithmetic and host tests on made-up
+// traces, and want a bench check.
+constexpr float    LAUNCH_ACCEL_MS2       = 20.0f;   // ~2 g: a push begins, and the 50-sample test's bar
+constexpr uint16_t LAUNCH_ACCEL_COUNT     = 50;      // consecutive samples above it (~50 ms at 1 kHz)
+constexpr float    LAUNCH_SPEED_MPS       = 10.0f;   // speed gained over the push
+constexpr float    LAUNCH_PUSH_MS2        = 12.0f;   // ~1.2 g: the push goes on above this
+constexpr uint16_t LAUNCH_PUSH_GAP_MS     = 20;      // ...or under it for no longer than this
+constexpr uint16_t LAUNCH_PUSH_MAX_MS     = 3000;    // a push older than this is forgotten
+constexpr uint32_t LAUNCH_SPEED_DT_MAX_MS = 10;      // the most time one sample is credited with
+// The fallback's bar is above the push's start, so its run is always inside a push.
+static_assert(LAUNCH_ACCEL_FALLBACK_MS2 > LAUNCH_ACCEL_MS2 && LAUNCH_ACCEL_MS2 > LAUNCH_PUSH_MS2 &&
+              LAUNCH_PUSH_MS2 > G_MS2, "launch bars out of order");
 
 // The recovery interlock's boost arm IS this predicate (#1179, owner's ruling
 // 2026-09-11): a restored flight may claim it is under thrust on exactly the
@@ -334,6 +417,13 @@ TR_KinematicChecks::TR_KinematicChecks()
     launch_count_hi = 0;
     launch_count_baro = 0;
     launch_baro_start_alt_ = 0.0f;
+    launch_speed = 0.0f;
+    launch_run_ = false;
+    launch_run_ok_ = false;
+    launch_gap_ms_ = 0;
+    launch_run_ms_ = 0;
+    launch_clock_ok_ = false;
+    launch_last_ms_ = 0;
     max_altitude = 0.0f;
     max_altitude_restored_ = 0.0f;
     max_follow_left_ = 0;
@@ -409,6 +499,13 @@ void TR_KinematicChecks::reset()
     launch_count_hi = 0;
     launch_count_baro = 0;
     launch_baro_start_alt_ = 0.0f;
+    launch_speed = 0.0f;
+    launch_run_ = false;
+    launch_run_ok_ = false;
+    launch_gap_ms_ = 0;
+    launch_run_ms_ = 0;
+    launch_clock_ok_ = false;
+    launch_last_ms_ = 0;
     max_altitude = 0.0f;
     max_altitude_restored_ = 0.0f;
     max_follow_left_ = 0;
@@ -533,45 +630,80 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
 
     // ### Check for Launch Conditions ###
 
-    // 50 consecutive readings of >20 m/s^2 (~42ms at 1200 Hz) AND
-    // Kalman-filtered altitude rate > 1.0 m/s (confirms actual upward motion).
-    // This rejects handling bumps which produce short accel spikes but no altitude change.
-    // Or, failing that, the accel-only fallback below (#258/#1102).
+    // The primary (#2157): a push that has held 2 g for 50 consecutive
+    // readings and gained LAUNCH_SPEED_MPS, by the accelerometer alone -- see
+    // LAUNCH_SPEED_MPS for the rule and for why the barometer is no longer in
+    // it.  Or, failing that, the accel-only fallback below (#258/#1102).
     if (launch_flag == false)
     {
-        if (acc_mag > 20.0)
+        // Wall-clock time since the previous pass, for the speed sum.
+        const uint32_t launch_now_ms = millis();
+        uint32_t launch_dt_ms = launch_clock_ok_ ? (uint32_t)(launch_now_ms - launch_last_ms_) : 0u;
+        if (launch_dt_ms > LAUNCH_SPEED_DT_MAX_MS) launch_dt_ms = LAUNCH_SPEED_DT_MAX_MS;
+        launch_last_ms_  = launch_now_ms;
+        launch_clock_ok_ = true;
+
+        // The push: begins above 2 g, goes on above the push bar, forgives a
+        // short dip, and is forgotten when it ends or grows old.
+        if (acc_mag > LAUNCH_PUSH_MS2)
+            launch_gap_ms_ = 0;
+        else if (launch_gap_ms_ <= LAUNCH_PUSH_GAP_MS)
+            launch_gap_ms_ = (uint16_t)(launch_gap_ms_ + launch_dt_ms);
+        if (launch_run_)
+        {
+            if (launch_run_ms_ <= LAUNCH_PUSH_MAX_MS)
+                launch_run_ms_ = (uint16_t)(launch_run_ms_ + launch_dt_ms);
+            if (launch_gap_ms_ > LAUNCH_PUSH_GAP_MS || launch_run_ms_ > LAUNCH_PUSH_MAX_MS)
+            {
+                launch_run_    = false;
+                launch_run_ok_ = false;
+                launch_speed   = 0.0f;
+            }
+        }
+        if (!launch_run_ && acc_mag > LAUNCH_ACCEL_MS2)
+        {
+            launch_run_    = true;
+            launch_run_ok_ = false;
+            launch_run_ms_ = 0;
+            launch_gap_ms_ = 0;
+            launch_speed   = 0.0f;
+        }
+        if (launch_run_)
+            launch_speed += (acc_mag - G_MS2) * ((float)launch_dt_ms * 0.001f);
+
+        if (acc_mag > LAUNCH_ACCEL_MS2)
         {
             launch_count++;
+            if (launch_count > LAUNCH_ACCEL_COUNT) launch_run_ok_ = true;
             // Separate sustained-high-G counter for the accel-only fallback.
             if (acc_mag > LAUNCH_ACCEL_FALLBACK_MS2) launch_count_hi++;
             else                                     launch_count_hi = 0;
-
-            if (launch_count > 50 && d_alt_est_ > 1.0)
-            {
-                // Primary: accel + baro-confirmed climb (fast).
-                launch_flag         = true;
-                launch_path         = LaunchPath::BaroClimb;
-                launch_baro_healthy = baro_healthy;
-            }
-            else if (launch_count_hi > LAUNCH_ACCEL_FALLBACK_COUNT)
-            {
-                // #258/#1102 accel-only fallback: a quarter second of
-                // UNINTERRUPTED >3 g with no baro-confirmed climb.  Deliberately
-                // NOT gated on baro health -- see LAUNCH_ACCEL_FALLBACK_MS2 for
-                // why (a blocked static port is "healthy" and flat).  On a
-                // truthful barometer the primary has already latched long before
-                // this counter fills, so this branch only ever decides when the
-                // barometer is dead OR lying; which of the two is recorded for
-                // the INFLIGHT-entry log.
-                launch_flag         = true;
-                launch_path         = LaunchPath::AccelOnly;
-                launch_baro_healthy = baro_healthy;
-            }
         }
         else
         {
             launch_count = 0;
             launch_count_hi = 0;
+        }
+
+        if (launch_run_ && launch_run_ok_ && launch_speed > LAUNCH_SPEED_MPS)
+        {
+            // Primary: the accelerometer has counted the speed of a launch.
+            launch_flag         = true;
+            launch_path         = LaunchPath::Speed;
+            launch_baro_healthy = baro_healthy;
+        }
+        else if (launch_count_hi > LAUNCH_ACCEL_FALLBACK_COUNT)
+        {
+            // #258/#1102 accel-only fallback: a quarter second of
+            // UNINTERRUPTED >3 g.  Deliberately NOT gated on baro health --
+            // see LAUNCH_ACCEL_FALLBACK_MS2.  Since #2157 it decides on a
+            // 3-5 g motor, where 250 ms of thrust comes before 10 m/s does,
+            // and it is still the launch a restored flight's boost arm
+            // mirrors (RecoveryArmGate).  What the barometer claimed on this
+            // tick is recorded for the INFLIGHT-entry log.
+            launch_flag         = true;
+            launch_path         = LaunchPath::AccelOnly;
+            launch_baro_healthy = baro_healthy;
         }
 
         // #1108 baro-only fallback -- ONLY while the IMU is unusable (stale or
