@@ -294,7 +294,7 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "Custom:CON-SMA-EDGE-S"
+		(symbol "Custom:SMA-RA-TH-PCB"
 			(pin_names
 				(offset 1.016)
 			)
@@ -314,7 +314,7 @@
 					(justify left bottom)
 				)
 			)
-			(property "Value" "CON-SMA-EDGE-S"
+			(property "Value" "SMA.F.RA.TH.PCB"
 				(at -4.064 -4.318 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -325,7 +325,7 @@
 					(justify left bottom)
 				)
 			)
-			(property "Footprint" "Footprints:RFSOLUTIONS_CON-SMA-EDGE-S"
+			(property "Footprint" "Footprints:SMA_Yiwei_SMA-RA-TH-PCB_Horizontal"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -337,7 +337,7 @@
 					(justify bottom)
 				)
 			)
-			(property "Datasheet" ""
+			(property "Datasheet" "https://www.aliexpress.us/item/2251832748605113.html"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -348,7 +348,7 @@
 					)
 				)
 			)
-			(property "Description" ""
+			(property "Description" "SMA jack, right angle, through-hole, 50 ohm"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -383,7 +383,7 @@
 					(justify bottom)
 				)
 			)
-			(property "MAXIMUM_PACKAGE_HEIGHT" "6.35mm"
+			(property "MAXIMUM_PACKAGE_HEIGHT" "9.5mm"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -395,7 +395,7 @@
 					(justify bottom)
 				)
 			)
-			(property "MANUFACTURER" "RF Solutions"
+			(property "MANUFACTURER" "Shenzhen Yiwei Technology"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -407,7 +407,7 @@
 					(justify bottom)
 				)
 			)
-			(symbol "CON-SMA-EDGE-S_0_0"
+			(symbol "SMA-RA-TH-PCB_0_0"
 				(polyline
 					(pts
 						(xy -3.302 3.302) (xy -2.54 2.54)
@@ -9442,7 +9442,7 @@
 		)
 	)
 	(symbol
-		(lib_id "Custom:CON-SMA-EDGE-S")
+		(lib_id "Custom:SMA-RA-TH-PCB")
 		(at 112.395 70.485 0)
 		(unit 1)
 		(body_style 1)
@@ -9462,7 +9462,7 @@
 				)
 			)
 		)
-		(property "Value" "CON-SMA-EDGE-S"
+		(property "Value" "SMA.F.RA.TH.PCB"
 			(at 112.014 64.77 0)
 			(hide yes)
 			(show_name no)
@@ -9473,7 +9473,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Footprints:RFSOLUTIONS_CON-SMA-EDGE-S"
+		(property "Footprint" "Footprints:SMA_Yiwei_SMA-RA-TH-PCB_Horizontal"
 			(at 112.395 70.485 0)
 			(hide yes)
 			(show_name no)
@@ -9485,7 +9485,7 @@
 				(justify bottom)
 			)
 		)
-		(property "Datasheet" ""
+		(property "Datasheet" "https://www.aliexpress.us/item/2251832748605113.html"
 			(at 112.395 70.485 0)
 			(hide yes)
 			(show_name no)
@@ -9496,7 +9496,7 @@
 				)
 			)
 		)
-		(property "Description" ""
+		(property "Description" "SMA jack, right angle, through-hole, 50 ohm"
 			(at 112.395 70.485 0)
 			(hide yes)
 			(show_name no)
@@ -9531,7 +9531,7 @@
 				(justify bottom)
 			)
 		)
-		(property "MAXIMUM_PACKAGE_HEIGHT" "6.35mm"
+		(property "MAXIMUM_PACKAGE_HEIGHT" "9.5mm"
 			(at 112.395 70.485 0)
 			(hide yes)
 			(show_name no)
@@ -9543,7 +9543,7 @@
 				(justify bottom)
 			)
 		)
-		(property "MANUFACTURER" "RF Solutions"
+		(property "MANUFACTURER" "Shenzhen Yiwei Technology"
 			(at 112.395 70.485 0)
 			(hide yes)
 			(show_name no)
@@ -9555,7 +9555,7 @@
 				(justify bottom)
 			)
 		)
-		(property "MPN" "CON-SMA-EDGE-S"
+		(property "MPN" "SMA.F.RA.TH.PCB"
 			(at 112.395 70.485 0)
 			(hide yes)
 			(show_name no)
@@ -9566,7 +9566,29 @@
 				)
 			)
 		)
-		(property "Mfr" "generic"
+		(property "Mfr" "Shenzhen Yiwei"
+			(at 112.395 70.485 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Dist" "AliExpress"
+			(at 112.395 70.485 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Dist_PN" "2251832748605113"
 			(at 112.395 70.485 0)
 			(hide yes)
 			(show_name no)
