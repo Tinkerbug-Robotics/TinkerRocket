@@ -66,6 +66,7 @@ Kept from 2026-11-27:
 | `createdAt`, `updatedAt` | Date | Apple reference-date seconds in JSON on both platforms, as for profiles. |
 | `drogueRateFps`, `mainRateFps`, `mainDeployAltAglFt` | Float | Recovery. App-only, never sent to a board. (`ballisticDragK` was dropped 2026-11-27; see Drift Prediction.) |
 | `apogeeAglFt` | Double, default 3000 | Expected apogee, ft AGL. Drift Prediction input (see below). App-only. |
+| `hasDrogue` | Bool, default true | Off for a rocket with one descent rate (see "No drogue" below). App-only. |
 
 Unchanged, one file per rocket: iOS `Application Support/Rockets/<UUID>.json`; Android `filesDir/rockets/<UUID>.json`.
 Uppercase UUIDs.
@@ -595,6 +596,35 @@ that can't take settings in every text below that says when they are sent, and i
   Device** (Android "Add device") opens the scan list the connected dashboard's Add has, and starts a scan. Picking one
   there connects to it and goes back to the front page, which shows how the connection is getting on; the setup sheet
   follows once a new one is connected. Footer: "Connect to a board or base station and set it up to add it here."
+- **The network, and its page (user, 2026-12-27).** The app's network is a name and an ID from 1 to 255: the boards
+  use the ID, and the name is the app's label for it. First launch takes the ID from the name, as before. My Devices'
+  Network section shows "Name" and "ID", the row **Change network**, and, while a listed device differs, "Move all
+  devices to ID <n>" over "<n> device(s) … on a different network ID and can't hear the others. Connected ones move
+  now; the rest at their next connect." A connected device's Settings ▸ Network shows "Your network" with the name
+  and ID (the row had no label), "This device", "Set device to …" while the two differ, and **Change network**
+  always. Its footer: "Devices only hear each other on the same network ID. If another flyer at the field uses the
+  same ID, pick another under Change network." A device's page in My Devices says "Your network" where it said "App
+  network". Both rows open the **Network** page (iOS `NetworkView`, pushed; Android `NetworkPage`, in place of My
+  Devices, and as a full-screen dialog over Settings, which keeps its place):
+  - **Name** and **ID**, and "Change name or ID…": a name field, an ID field for numbers, "Pick another ID" (a random
+    one that is neither the saved one nor the one shown), Save and Cancel. Save needs a name and an ID from 1 to 255
+    ("The ID is a number from 1 to 255."). A rename keeps the ID: it no longer follows the name. Saving changes the
+    app only, and while another ID is typed the footer says so: "Saving changes this app only: your devices keep
+    the ID they have until you move them below."
+  - **Devices**: every device My Devices lists, with where it stands against the app's ID (iOS `AppNetwork.state`,
+    Android `AppNetwork.stateOf`): "On this network"; "On ID <n>" in orange, or "Not on a network yet" for one read
+    at 0; "On ID <n> until its next Bluetooth connection" once its move is queued; "Set to move to ID <n> at its next
+    Bluetooth connection" in orange for one on the app's ID with an older move still queued; "Not read yet". "Move
+    all devices to ID <n>" is there while a device needs it (`needsMove`: the devices `isOffNetwork` marks). It tells
+    the connected ones now (command 41) and queues the rest, as My Devices' button does. Footer: the count that
+    differs, then "<n> device(s) move(s) at its/their next Bluetooth connection. A base station can't pass a new
+    network ID on to a rocket, so connect each one once.", or "All your devices are on this network."
+    A device that is not listed (it connected, and was never set up) is not counted or moved, here or by My Devices'
+    button (iOS moved those too until 2026-12-27).
+
+  Not changed: a base station does not pass a new ID on to its rockets (each board is told over its own Bluetooth
+  link), and neither app sees another flyer on the same ID, only frames from other IDs. Another phone that was set
+  up with the same name keeps the old ID until it is changed there too.
 - **A flight computer's page in My Devices.**
   - **Board ID** (was "Rocket ID"), same control and footers.
   - **Current Rocket** (replaces "Rockets"): the current rocket's name or "Unassigned", with a way to change it: every
@@ -688,6 +718,11 @@ that can't take settings in every text below that says when they are sent, and i
 
   Which sections show follows the boards in the rocket: when there is at least one and all are Beetles, the Beetle
   set; otherwise what the edition shows for an unknown board. Opening the screen creates and changes nothing.
+
+  **IMU Mounting**, in Manual mode, shows the board's axes above the Nose axis row (user, 2026-12-27), here and in a
+  connected board's settings: the picture of the Beetle's axes from the six-face accelerometer screen where that
+  screen shows it (`beetleAxesDiagram`: always in the store edition, for a Beetle in the dev edition), otherwise the
+  axes in the same line of text. Pad auto-detect has no axis to pick, so it shows neither.
 - **A connected board's settings** (the dashboard's gear) edit the board's rocket, as before, once the board is
   matched (*States*). "Active rocket" there reads "Current Rocket". After an edit, when other boards fly in the
   rocket: "Saved to <rocket>. Also sent to <boards> when they next connect.", and for one that is connected now, "Also
@@ -1456,7 +1491,8 @@ a board heard through a base station goes while its Board ID looks shared and tw
 ## Drift Prediction (user, 2026-11-27)
 
 The front page's **Reverse Drift Cast** button becomes **Drift Prediction**: where a rocket lands if it flies at a
-given day and time, from the forecast winds (what the original DriftCast did). Reverse Drift Cast (where to aim so the
+given day and time, from the forecast winds (what the original DriftCast did). Since 2026-12-27 it also opens from
+a connected rocket's or base station's toolbar ("From a connected page", below). Reverse Drift Cast (where to aim so the
 rocket lands on a target) is a flight stabilization tool, so it moves into the **Flight stabilization** section of a
 rocket's Control settings (shown only where the board has fin control): a "Reverse Drift Cast" row with the caption
 "Aim point for a landing target, from forecast winds." It replaces the line "Aim point is currently the pad
@@ -1466,6 +1502,21 @@ rocket's Control settings (shown only where the board has fin control): a "Rever
 
 Drogues always open at apogee: there is no drogue deploy setting and no free fall. (A drogue deploy altitude with a
 free fall above it was built and then dropped the same day.)
+
+### No drogue (user, 2026-12-27)
+
+Some rockets have one descent rate: one chute out at apogee, all the way down. The rocket's Recovery has a
+**Drogue** switch for that (`hasDrogue`, on by default, so every rocket saved before it has a drogue). Off:
+
+- The Drogue Rate and Main Deploy rows are hidden; their values are kept for when the switch goes back on. The
+  Main Rate row is labelled **Descent Rate** (Android: "Descent ft/s").
+- Every reader uses the main rate from apogee to the ground (`rateAboveMainFps` is the main rate) and ignores the
+  main deploy altitude: Drift Prediction, the live landing prediction (where the observed fall rate replaces the one
+  rate at any altitude), and Reverse Drift Cast, whose Flight Parameters show the one "Descent rate" field.
+- The voice callout for the first canopy is "Main out.", at any altitude; there is no "Drogue out."
+
+Like the other recovery numbers it is copied into the rocket's settings (the callouts and the live prediction read
+that copy) and never sent to a board. Tolerant decode: a missing key reads as true.
 
 ### Rocket fields
 
@@ -1478,7 +1529,7 @@ settings: nothing on a board reads it, and the live landing predictor uses the f
 The original DriftCast model, unchanged:
 - Apogee is straight over the pad (no weathercocking or boost drift).
 - Layers 1000 ft thick from the ground up, split at the main deploy altitude.
-- Drogue rate above the main deploy altitude, main rate below it.
+- Drogue rate above the main deploy altitude, main rate below it. With no drogue, the main rate all the way.
 - Drift: with the wind at the layer's middle altitude, all the way down.
 - Winds: the Open-Meteo forecast at the launch site for the launch hour in UTC. When the API answers with an error,
   its `reason` is shown.
@@ -1498,8 +1549,9 @@ k ± 50% spread), uses a fixed k = 0.0005 1/m (`coastDragK`), right for 54 to 65
 - Title **Drift Prediction**. Toolbar: Use GPS, Done.
 - Map: the pad (red), the predicted landing (green flag, "Predicted Landing") and the descent track. A tap sets the
   pad. Map source menu as today. No 3D.
-- **Rocket:** a picker of rockets (the last one used here, else the active one, else the first). Fields: Apogee,
-  Drogue Rate, Main Deploy, Main Rate. Edits save to the rocket. With no rockets the fields stand alone, unsaved,
+- **Rocket:** a picker of rockets (the one it was opened on from a connected page, below; else the last one used
+  here, else the active one, else the first). Fields: Apogee,
+  the Drogue switch, Drogue Rate, Main Deploy, Main Rate (as on the rocket page, below). Edits save to the rocket. With no rockets the fields stand alone, unsaved,
   with the line "Add a rocket to save these."
 - **Launch:** latitude and longitude (from GPS on open), date and time (default: the next whole hour). Caption:
   "Forecast winds, up to 16 days ahead."
@@ -1507,10 +1559,38 @@ k ± 50% spread), uses a fixed k = 0.0005 1/m (`coastDragK`), right for 54 to 65
 - **Landing:** position, distance from the pad, bearing (degrees and 16-point compass, e.g. "62° ENE"), descent
   time, winds for (the forecast hour, UTC), ground elevation. Then the wind table.
 
+### From a connected page (user, 2026-12-27)
+
+The front page and its button are out of reach while a board is connected, so the connected toolbar has Drift
+Prediction too: a **wind** icon after the map, on a rocket's own link and on a base station's. The front page's
+button stays.
+
+- It opens the same screen **on the rocket that page is about** ("the rocket that is active"): the rocket the
+  connected board flies in, and for a base station the rocket of the board it follows (the same lookup as the
+  strip's rocket line and the checklist line: iOS `RocketProfileStore.rocketNamed`, Android `rocketNamed`). Where
+  the app cannot name that rocket (the board is in none; the base station has heard no board, or one My Devices
+  does not have; the Virtual Rocket) it is the active rocket, and with none active the screen picks as it does from
+  the front page. iOS `BLEFleet.driftPredictionRocket`, Android `driftPredictionRocket`.
+- That rocket becomes "the last one used here", so the front page opens on it next time. The picker still changes
+  it.
+- iOS: a sheet over the dashboard, as from the front page (`DashboardSheet.driftCast(rocket:)`). Android: a tab of
+  the connected bar (`DRIFT_PREDICTION_TAB`); Done and Back return to the dashboard, still connected.
+- **The toolbar has to hold one more icon.** iOS: the icons on the right are one toolbar item, and iOS 26 folds an
+  item that does not fit into a "More" button, all of them at once, the gear too. Measured in the simulator (iOS
+  26.5), six icons (a board's own link: rocket, book, map, wind, speaker, gear) at the usual 16 pt spacing fit only
+  a 440 pt page, and a base station's five not a 375 pt one. So the spacing gives way to the page's width
+  (`DashboardToolbar.spacing`: 16 pt where there is room, down to 4 pt at 375 pt with six icons). Android: seven
+  48 dp buttons need 344 dp; on a narrower screen each takes an equal share (`connectedTopBarSlot`), or Settings
+  would be squeezed out.
+
+Tests: iOS `DashboardTests` (the icon opens the screen on the board's rocket and on the rocket a base station
+follows; the fall-backs; the toolbar is not folded at 375 to 440 pt, with six icons and with five), Android
+`TinkerRocketAppTest` (the same three, on a 320 dp screen).
+
 ### Rocket page and settings
 
-Recovery, in this order: Apogee, Drogue Rate, Main Deploy, Main Rate. Footer: "For landing predictions; kept in
-the app."
+Recovery, in this order: Apogee, the Drogue switch, Drogue Rate, Main Deploy, Main Rate. With the switch off:
+Apogee, the switch, Descent Rate. Footer: "For landing predictions; kept in the app."
 
 ### Tests (both platforms)
 
@@ -1518,3 +1598,8 @@ The forward track equals the old one (drogue rate above the main deploy, main ra
 drift is wind speed times descent time; an old rocket file decodes with the defaults and a file with the dropped
 drogue key still decodes; duplicating a rocket copies the apogee; the bearing compass labels; a rocket and a
 settings file with `ballisticDragK` still decode; the live coast uses k = 0.0005.
+
+No drogue: the track falls at the main rate from apogee, whatever the drogue rate and main deploy altitude say; the
+switch round-trips, an old file has a drogue, and the switch reaches the rocket's settings copy; the live prediction
+falls at one rate; the first canopy is announced as the main; the Recovery rows with the switch off are Apogee, the
+switch and Descent Rate.

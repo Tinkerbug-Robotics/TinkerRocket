@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.R
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.AccelCalStatus
+import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.protocol.SdrAlignCommand
 import com.tinkerbug.tinkerrocket.protocol.SdrAlignHave
 import com.tinkerbug.tinkerrocket.protocol.SdrAlignSaved
@@ -511,18 +512,7 @@ fun AccelCalScreen(
 
         // ── Six Faces ───────────────────────────────────────────────────
         Section(AccelCalReadout.FACES_TITLE) {
-            // The Beetle's axes, drawn; any other board's, in a line
-            // (AppFeatures.beetleAxesDiagram).
-            if (features.beetleAxesDiagram) {
-                Image(
-                    painterResource(R.drawable.beetle_board_axes),
-                    contentDescription = AccelCalReadout.BEETLE_AXES_DESCRIPTION,
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
-                )
-            } else {
-                Caption(AccelCalReadout.BOARD_AXES)
-            }
+            BoardAxes(features)
             Caption(AccelCalReadout.FACES_HOW)
             // boardRev: the board's flow changed (its status, its restart)
             val boardFaces = boardRev.let { board.status?.takeIf { s -> gnssBoard && s.boardPresent } }
@@ -1121,6 +1111,25 @@ private fun ReadoutText(line: AccelCalReadout.Line, small: Boolean = false) {
             AccelCalReadout.Tone.NORMAL -> MaterialTheme.colorScheme.onSurface
         },
     )
+}
+
+/**
+ * The board's axes: the Beetle's, drawn; any other board's, in a line
+ * ([AppFeatures.beetleAxesDiagram]).  On the six-face screen, and in a board's
+ * settings beside IMU Mounting's nose axis.  iOS twin: BoardAxesView.
+ */
+@Composable
+internal fun BoardAxes(features: AppFeatures) {
+    if (features.beetleAxesDiagram) {
+        Image(
+            painterResource(R.drawable.beetle_board_axes),
+            contentDescription = AccelCalReadout.BEETLE_AXES_DESCRIPTION,
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
+        )
+    } else {
+        Caption(AccelCalReadout.BOARD_AXES)
+    }
 }
 
 @Composable

@@ -403,6 +403,18 @@ class MainActivity : ComponentActivity() {
                                         session = device.session,
                                         fleet = fleet,
                                     )
+                                    // The bar's wind icon: Drift Prediction for the
+                                    // rocket this page is about, read as the tab opens.
+                                    DRIFT_PREDICTION_TAB -> DriftPredictionScreen(
+                                        container = container,
+                                        onBack = { tab = 0 },
+                                        openOn = remember {
+                                            driftPredictionRocket(
+                                                device.session, container.profileStore,
+                                                container.knownDevices, isVirtual = demoFleet != null,
+                                            )
+                                        },
+                                    )
                                     // The Settings tab opens the Reverse Drift Cast in
                                     // place, from the Flight stabilization section's row.
                                     else -> DashboardSettingsTab(container) { openReverseDriftCast ->

@@ -5,6 +5,8 @@
 //  Drift Prediction: where a rocket lands when it flies at a given day and
 //  time, from the forecast winds at the pad (the original DriftCast's job).
 //  Its inputs are the rocket's recovery fields, and edits save to the rocket.
+//  It opens from the front page, and from a connected rocket's or base
+//  station's toolbar on the rocket that page is about.
 //  Reverse Drift Cast (an aim point for a landing target) is the flight stabilization
 //  tool and lives in a rocket's Flight stabilization settings.
 //  Design: docs/plans/rockets-and-devices.md ("Drift Prediction").
@@ -18,6 +20,17 @@ struct DriftPredictionView: View {
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var store: RocketProfileStore
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+
+    static let title = "Drift Prediction"
+
+    /// The rocket to open on: the one a connected page is about
+    /// (`BLEFleet.driftPredictionRocket`). nil from the front page, which
+    /// opens on the rocket last used here.
+    private let opening: UUID?
+    /// `opening` has been taken: from then on the picker's choice counts.
+    @State private var didOpen = false
+
+    init(opening: UUID? = nil) { self.opening = opening }
 
     /// The rocket last used here.
     @AppStorage("dp_rocketId") private var savedRocketId: String = ""
@@ -52,8 +65,10 @@ struct DriftPredictionView: View {
 
     // MARK: - The rocket
 
-    /// The last rocket used here, else the active one, else the first.
+    /// The rocket it was opened on, else the last one used here, else the
+    /// active one, else the first.
     private var rocketId: UUID? {
+        if !didOpen, let opening, store.rocket(opening) != nil { return opening }
         if let id = UUID(uuidString: savedRocketId), store.rocket(id) != nil { return id }
         return store.activeRocket?.id ?? store.rockets.first?.id
     }
@@ -74,8 +89,11 @@ struct DriftPredictionView: View {
 
     private var inputsValid: Bool {
         let r = rocket
+        // With no drogue only the one rate counts: the hidden fields can't
+        // hold the button back.
         return launchCoord != nil && r.apogeeAglFt > 0
-            && r.drogueRateFps > 0.1 && r.mainRateFps > 0.1 && r.mainDeployAltAglFt > 0
+            && r.rateAboveMainFps > 0.1 && r.mainRateFps > 0.1
+            && (!r.hasDrogue || r.mainDeployAltAglFt > 0)
     }
 
     // MARK: - Body
@@ -92,7 +110,7 @@ struct DriftPredictionView: View {
                     windSection(p.windProfile)
                 }
             }
-            .navigationTitle("Drift Prediction")
+            .navigationTitle(Self.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -105,6 +123,11 @@ struct DriftPredictionView: View {
                 }
             }
             .onAppear {
+                // The rocket it was opened on is the one used here from now on.
+                if !didOpen {
+                    if let opening, store.rocket(opening) != nil { savedRocketId = opening.uuidString }
+                    didOpen = true
+                }
                 locationManager.startUpdates()
                 if let c = launchCoord { centerMap(on: c) }
             }
@@ -328,7 +351,7 @@ struct DriftPredictionView: View {
                 let p = try await predictLanding(
                     launchLat: pad.latitude, launchLon: pad.longitude,
                     apogeeAglFt: r.apogeeAglFt,
-                    drogueRateFps: r.drogueRateFps, mainRateFps: r.mainRateFps,
+                    drogueRateFps: r.rateAboveMainFps, mainRateFps: r.mainRateFps,
                     mainDeployAglFt: r.mainDeployAltAglFt,
                     launchTimeUTC: time)
                 await MainActor.run {

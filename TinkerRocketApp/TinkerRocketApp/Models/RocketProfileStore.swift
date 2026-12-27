@@ -153,6 +153,7 @@ final class RocketProfileStore: ObservableObject {
     /// The rocket's name and recovery, as its settings carry them.
     static func copyRocketFields(_ r: Rocket, into p: inout RocketProfile) {
         p.name = r.name
+        p.hasDrogue = r.hasDrogue
         p.drogueRateFps = r.drogueRateFps
         p.mainRateFps = r.mainRateFps
         p.mainDeployAltAglFt = r.mainDeployAltAglFt

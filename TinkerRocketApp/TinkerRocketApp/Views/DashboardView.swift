@@ -23,7 +23,10 @@ enum DashboardSheet: Identifiable {
     case simulator(BLEDevice)
     case settings(BLEDevice)
     case servoTest(BLEDevice)
-    case driftCast
+    /// Drift Prediction. `rocket` is the one it opens on: nil from the front
+    /// page (the rocket last used there), and from a connected page the
+    /// rocket that page is about (`BLEFleet.driftPredictionRocket`).
+    case driftCast(rocket: UUID?)
     case frequencyScan(BLEDevice)   // #150: restored (removed in #136)
     case preflight(ChecklistID)     // a board's pre-flight checklist in its rocket
 
@@ -69,10 +72,50 @@ enum DashboardSheet: Identifiable {
         case .simulator(let d):     return .simulator(fleet.liveDevice(for: d))
         case .settings(let d):      return .settings(fleet.liveDevice(for: d))
         case .servoTest(let d):     return .servoTest(fleet.liveDevice(for: d))
-        case .driftCast:            return .driftCast
+        case .driftCast:            return self      // a rocket, not a link
         case .frequencyScan(let d): return .frequencyScan(fleet.liveDevice(for: d))
         case .preflight:            return self      // a rocket, not a link
         }
+    }
+}
+
+/// The connected toolbar's icons on the right: book, map, wind, speaker and
+/// gear, and before them the rocket on a board's own link.
+///
+/// They are one toolbar item, and iOS 26 folds an item that does not fit into
+/// a "More" button: all the icons gone at once, the gear with them. At the
+/// usual spacing six fit only on the widest phones (440 pt), and the five of
+/// a base station not on a 375 pt one, so the spacing gives way to the page.
+enum DashboardToolbar {
+    /// Between two icons where there is room.
+    static let usualSpacing: CGFloat = 16
+    /// Under this the icons run together; the row folds on a page too narrow
+    /// for it (under 375 pt with six icons, which no phone on iOS 26 is).
+    static let leastSpacing: CGFloat = 4
+
+    /// The spacing at which `icons` icons fit on a page `pageWidth` wide (0:
+    /// not measured yet). Measured on iOS 26.5, where the row folds once the
+    /// page is narrower than 122 pt (the back chevron and ruler, the two
+    /// capsules and the margins) plus 38 pt an icon plus the spacing; 4 pt are
+    /// left spare. DashboardTests holds it to the phones' widths.
+    static func spacing(icons: Int, pageWidth: CGFloat) -> CGFloat {
+        guard icons > 1, pageWidth > 0 else { return leastSpacing }
+        let room = pageWidth - 126 - 38 * CGFloat(icons)
+        return min(usualSpacing, max(leastSpacing, (room / CGFloat(icons - 1)).rounded(.down)))
+    }
+}
+
+extension BLEFleet {
+    /// The rocket Drift Prediction opens on from a connected page (user,
+    /// 2026-12-27, "the rocket that is active"): the one the board on the
+    /// toolbar's link flies in, for a base station the board it follows
+    /// (`RocketProfileStore.rocketNamed`). Where the app cannot name that
+    /// rocket (the board is in none, or a base station hears a board My
+    /// Devices does not have), the active rocket. nil with neither: the
+    /// screen then picks as it does from the front page.
+    func driftPredictionRocket(in store: RocketProfileStore) -> UUID? {
+        toolbarDevice.flatMap { store.rocketNamed(by: BoardLink($0), in: self)?.rocketId }
+            ?? store.activeRocket?.id
     }
 }
 
@@ -130,6 +173,9 @@ struct DashboardView: View {
     @EnvironmentObject private var syncer: ActiveRocketSyncer
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     @State private var activeSheet: DashboardSheet?
+    /// The page's width, for the toolbar's spacing (`DashboardToolbar`). 0
+    /// until it is measured.
+    @State private var pageWidth: CGFloat = 0
 
     /// `fleet` is a seam for tests, which connect boards that are not there and
     /// must not write the real registry. The app's own is made here, once for
@@ -263,7 +309,7 @@ struct DashboardView: View {
                         }
 
                         Button {
-                            activeSheet = .driftCast
+                            activeSheet = .driftCast(rocket: nil)
                         } label: {
                             HStack {
                                 Image(systemName: "wind")
@@ -283,6 +329,7 @@ struct DashboardView: View {
                 }
                 .padding()
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .navigationTitle(fleet.isConnected ? "" : "TinkerRocket")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -303,7 +350,8 @@ struct DashboardView: View {
                     // foreground base station when one is connected — it is
                     // the session's infrastructure — else the first link.
                     if let device = fleet.toolbarDevice {
-                        HStack(spacing: 16) {
+                        HStack(spacing: DashboardToolbar.spacing(icons: device.isBaseStation ? 5 : 6,
+                                                                 pageWidth: pageWidth)) {
                             // Rocket icon → pick the rocket the board flies in,
                             // or edit the rockets (#132). A base station flies in
                             // none.
@@ -329,6 +377,16 @@ struct DashboardView: View {
                                                                 landingLog: fleet.landingLog)) {
                                 Image(systemName: "map.fill")
                             }
+
+                            // Wind icon → Drift Prediction for the rocket this
+                            // page is about (user, 2026-12-27): the front
+                            // page's button is out of reach while connected.
+                            Button {
+                                activeSheet = .driftCast(rocket: fleet.driftPredictionRocket(in: profileStore))
+                            } label: {
+                                Image(systemName: "wind")
+                            }
+                            .accessibilityLabel(DriftPredictionView.title)
 
                             Button {
                                 flightAnnouncer.isEnabled.toggle()
@@ -413,8 +471,8 @@ struct DashboardView: View {
                 // Drift Prediction: where a rocket lands, from forecast winds;
                 // no device needed. Reverse Drift Cast (the aim point) is in a
                 // rocket's Flight stabilization settings (docs/plans/rockets-and-devices.md).
-                case .driftCast:
-                    DriftPredictionView()
+                case .driftCast(let rocket):
+                    DriftPredictionView(opening: rocket)
                 case .simulator(let device):
                     SimulationView(device: device)
                 case .settings(let device):

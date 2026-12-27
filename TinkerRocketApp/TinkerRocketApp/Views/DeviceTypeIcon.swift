@@ -101,7 +101,81 @@ enum NetworkCopy {
     static func settingsFooter(mismatch: Bool) -> String {
         mismatch
             ? deviceMismatchWarning + " Tap \"Set device to …\" to move it to your network."
-            : sameNetworkExplainer + " Rename your network in My Devices."
+            : sameNetworkExplainer + " " + collisionHint
+    }
+
+    /// What to do about another flyer's network with the same ID, wherever
+    /// the row that opens the Network page is.
+    static let collisionHint =
+        "If another flyer at the field uses the same ID, pick another under \(changeNetwork)."
+
+    // MARK: The Network page (user 2026-12-27)
+    //
+    // One page for the app's network, opened from My Devices and from a
+    // connected device's Settings ▸ Network: its name and ID, each changed on
+    // its own, and how every board in My Devices stands to it. Android: the
+    // same names in `NetworkCopy`, same words.
+
+    /// The row that opens the page.
+    static let changeNetwork = "Change network"
+    static let pageTitle = "Network"
+    static let rowName = "Name"
+    static let rowID = "ID"
+    static let notSet = "Not set"
+    static let yourNetwork = "Your network"
+    static let thisDevice = "This device"
+    static let changeNameOrID = "Change name or ID…"
+    static let pickAnotherID = "Pick another ID"
+    static let idInvalid = "The ID is a number from 1 to 255."
+    static let devicesHeader = "Devices"
+    static let noDevices = "No devices yet."
+
+    /// Under the name and the ID. While an ID other than the saved one is
+    /// typed, what saving it does and does not do.
+    static func networkFooter(savedID: Int, typedID: Int?) -> String {
+        let base = sameNetworkExplainer
+            + " The name is this app's label for it; another phone you fly with needs the same ID."
+        guard let typedID, typedID != savedID, savedID > 0 else {
+            return base + " If another flyer at the field uses the same ID, pick another."
+        }
+        return base + " Saving changes this app only: your devices keep the ID they have until you move them below."
+    }
+
+    static func moveAll(appID: Int) -> String { "Move all devices to ID \(appID)" }
+
+    /// A board's line in the page's list.
+    static func boardState(_ state: AppNetwork.BoardState) -> String {
+        switch state {
+        case .on:
+            return "On this network"
+        case .queued(let from):
+            return from == 0 ? "Moves here at its next Bluetooth connection"
+                             : "On ID \(from) until its next Bluetooth connection"
+        case .other(let id):
+            return id == 0 ? "Not on a network yet" : "On ID \(id)"
+        case .leaving(let to):
+            return "Set to move to ID \(to) at its next Bluetooth connection"
+        case .unread:
+            return "Not read yet"
+        }
+    }
+
+    /// Under the list. `toMove`: boards "Move all devices" would act on;
+    /// `queued`: boards whose move waits for their next connection.
+    static func devicesFooter(toMove: Int, queued: Int, total: Int) -> String {
+        if total == 0 { return "Connect to a board or base station and set it up to add it here." }
+        var parts: [String] = []
+        if toMove > 0 { parts.append(mismatchCount(toMove)) }
+        if queued > 0 {
+            parts.append("\(queued) device\(queued == 1 ? " moves" : "s move") at \(queued == 1 ? "its" : "their") next Bluetooth connection. A base station can't pass a new network ID on to a rocket, so connect each one once.")
+        }
+        return parts.isEmpty ? "All your devices are on this network." : parts.joined(separator: " ")
+    }
+
+    /// "2 devices are on a different network ID …": the line under My
+    /// Devices' Network section and the page's list while some board differs.
+    static func mismatchCount(_ n: Int) -> String {
+        "\(n) device\(n == 1 ? " is" : "s are") on a different network ID and can't hear the others. Connected ones move now; the rest at their next connect."
     }
 
     /// The base station's line for the LoRa frames it dropped because they

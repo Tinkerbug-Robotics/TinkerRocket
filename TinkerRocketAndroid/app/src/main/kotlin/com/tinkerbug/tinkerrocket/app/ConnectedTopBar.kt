@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.app
 
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Settings
@@ -20,9 +22,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.session.UnitSystem
@@ -38,10 +43,16 @@ import com.tinkerbug.tinkerrocket.session.UnitSystem
 /**
  * The connected chrome, in the iOS toolbar arrangement (design pass, iOS =
  * reference): leading back-chevron + units menu; trailing Files (book), Map,
- * voice toggle, Settings (gear).  Navigation mechanics stay Android — the
- * icons select tabs in place rather than pushing screens — but the chevron
- * mirrors iOS's double duty: from a tab it returns to the dashboard, from
- * the dashboard it disconnects (iOS root chevron = disconnectAll).
+ * Drift Prediction (wind; user 2026-12-27: the front page's button is out of
+ * reach while connected), voice toggle, Settings (gear).  Navigation mechanics
+ * stay Android — the icons select tabs in place rather than pushing screens —
+ * but the chevron mirrors iOS's double duty: from a tab it returns to the
+ * dashboard, from the dashboard it disconnects (iOS root chevron =
+ * disconnectAll).
+ *
+ * Seven buttons: each gives a little on a screen too narrow for them at full
+ * size ([connectedTopBarSlot]), or the last one, Settings, would be squeezed
+ * out.
  */
 @Composable
 fun ConnectedTopBar(
@@ -53,6 +64,9 @@ fun ConnectedTopBar(
     toolOpen: Boolean = false,
     onCloseTool: () -> Unit = {},
 ) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val slot = connectedTopBarSlot(maxWidth)
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides slot) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -82,10 +96,29 @@ fun ConnectedTopBar(
         Spacer(Modifier.weight(1f))
         TabIcon(Icons.AutoMirrored.Filled.MenuBook, "Files", active = tab == 1) { onTab(1) }
         TabIcon(Icons.Filled.Map, "Map", active = tab == 2) { onTab(2) }
-        VoiceIconButton(container)
+        TabIcon(Icons.Filled.Air, DRIFT_PREDICTION_TITLE, active = tab == DRIFT_PREDICTION_TAB) {
+            onTab(DRIFT_PREDICTION_TAB)
+        }
+        VoiceIconButton(container, size = slot)
         TabIcon(Icons.Filled.Settings, "Settings", active = tab == 3) { onTab(3) }
     }
+    }
+    }
 }
+
+/** The connected bar's tab for Drift Prediction (0 dashboard, 1 files, 2 map, 3 settings). */
+internal const val DRIFT_PREDICTION_TAB: Int = 4
+
+/** The buttons of [ConnectedTopBar]: chevron, units, files, map, drift prediction, voice, settings. */
+private const val CONNECTED_TOP_BAR_BUTTONS: Int = 7
+
+/**
+ * The size of each button of [ConnectedTopBar] on a screen [width] wide: the
+ * usual 48 dp where all of them fit beside the bar's 4 dp of padding at each
+ * end (344 dp and up), else an equal share of the width.
+ */
+internal fun connectedTopBarSlot(width: Dp): Dp =
+    minOf(48.dp, (width - 8.dp) / CONNECTED_TOP_BAR_BUTTONS)
 
 @Composable
 private fun TabIcon(
@@ -108,7 +141,7 @@ private fun TabIcon(
  * long-press speaks the test phrase — same gestures as the old text chip.
  */
 @Composable
-fun VoiceIconButton(container: AppContainer) {
+fun VoiceIconButton(container: AppContainer, size: Dp = 48.dp) {
     val enabled by container.announcer.enabled.collectAsState()
     val ready by container.ttsSpeaker.ready.collectAsState()
     val error by container.ttsSpeaker.lastError.collectAsState()
@@ -120,7 +153,7 @@ fun VoiceIconButton(container: AppContainer) {
     }
     Box(
         Modifier
-            .size(48.dp)
+            .size(size)
             .combinedClickable(
                 onClick = { container.announcer.setEnabled(!enabled) },
                 onLongClick = { container.announcer.testVoice() },

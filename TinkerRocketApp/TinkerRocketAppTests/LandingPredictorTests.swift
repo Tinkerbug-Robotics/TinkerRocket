@@ -49,6 +49,31 @@ final class LandingPredictorTests: XCTestCase {
                        "Track must end at ground level")
     }
 
+    /// A rocket with no drogue has one rate all the way down: its main rate
+    /// until a fall is seen, then the rate seen. Its main deploy altitude,
+    /// which no screen shows, splits nothing.
+    func testARocketWithNoDrogueFallsAtOneRate() {
+        var profile = RocketProfile.makeDefault(name: "T")
+        profile.hasDrogue = false
+        profile.drogueRateFps = 60
+        profile.mainRateFps = 12
+        profile.mainDeployAltAglFt = 700
+
+        func time(observedMps: Double) -> Double {
+            simulateDescentForLanding(startLat: launchLat, startLon: launchLon, currentAltAglFt: 1500,
+                                      observedVerticalRateMps: observedMps, profile: profile,
+                                      wind: sampleWind()).last?.timeS ?? -1
+        }
+        // No fall seen yet (0.5 fps is the least that counts): the main rate from 1500 ft.
+        XCTAssertEqual(time(observedMps: 0), 1500.0 / 12, accuracy: 1e-6)
+        // 5 m/s seen at 1500 ft, above the main deploy altitude: that rate to the ground.
+        XCTAssertEqual(time(observedMps: -5), 1500.0 / (5 * 3.28084), accuracy: 1e-6)
+
+        // With a drogue the same fall is the drogue's, and the main still opens at 700 ft.
+        profile.hasDrogue = true
+        XCTAssertEqual(time(observedMps: -5), 800.0 / (5 * 3.28084) + 700.0 / 12, accuracy: 1e-6)
+    }
+
     func testDescentDriftsDownwindFromFromDirection() {
         // FROM 250° means wind blows TO 70° (ENE).  Predicted landing must
         // sit east of the snapshot.

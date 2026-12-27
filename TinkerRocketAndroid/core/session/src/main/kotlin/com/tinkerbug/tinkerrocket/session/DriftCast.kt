@@ -446,6 +446,9 @@ public object LandingCast {
      * Descent-branch wrapper: drop from the current altitude with the
      * observed fall rate overriding the profile rate for the matching
      * layer (drogue above main-deploy alt, main below) — issue #156 spec.
+     * A rocket with no drogue ([RocketProfile.hasDrogue] off) has one rate all
+     * the way down: the observed one when there is one, else its main rate.
+     * Its main deploy altitude, which no screen shows, splits nothing.
      */
     public fun simulateDescentForLanding(
         startLat: Double,
@@ -460,13 +463,20 @@ public object LandingCast {
             groundElevFt = 0.0, fetchTime = "", lat = startLat, lon = startLon,
         )
 
-        var drogueRate = profile.drogueRateFps
+        var drogueRate = profile.rateAboveMainFps
         var mainRate = profile.mainRateFps
         val mainAlt = profile.mainDeployAltAglFt
 
         val fallRateFps = -observedVerticalRateMps * 3.28084
         if (fallRateFps > 0.5) {
-            if (currentAltAglFt > mainAlt) drogueRate = fallRateFps else mainRate = fallRateFps
+            if (!profile.hasDrogue) {
+                drogueRate = fallRateFps
+                mainRate = fallRateFps
+            } else if (currentAltAglFt > mainAlt) {
+                drogueRate = fallRateFps
+            } else {
+                mainRate = fallRateFps
+            }
         }
 
         return DriftCast.simulateDescent(

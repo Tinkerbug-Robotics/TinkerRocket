@@ -443,7 +443,7 @@ fun SettingsScreen(
                 SettingsAccess.FIRMWARE_UPDATING, SettingsAccess.FLIGHT_COMPUTER_NOT_RUNNING ->
                     AccessNotice(access, bootNotice)
             }
-            RadioSection(board, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
+            RadioSection(board, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices, store)
             if (onOpenFirmware != null) FirmwareSection(onOpenFirmware)
             return@SettingsPage
         }
@@ -512,7 +512,7 @@ fun SettingsScreen(
             // rocket-side firmware rejects cmd 17 outright, and cmd 10 is the
             // base station's transactional relay-and-verify path (#71).
             // The network ID rides inside, right after the region.
-            LoraSections(session, network, knownDevices)
+            LoraSections(session, network, knownDevices, store)
 
             return@SettingsPage
         }
@@ -544,7 +544,7 @@ fun SettingsScreen(
             AccessNotice(access, bootNotice)
             // The out computer's radio, region and network ID: none of them
             // goes through the flight computer.
-            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
+            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices, store)
             if (onOpenFirmware != null) FirmwareSection(onOpenFirmware)
             return@SettingsPage
         }
@@ -554,7 +554,7 @@ fun SettingsScreen(
         // a drifted network ID is noticed while connected and must be fixable
         // there. RadioSection puts it right after the region, as iOS does.
         if (session != null) {
-            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
+            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices, store)
         }
 
         if (board != null) {
@@ -579,6 +579,9 @@ fun SettingsScreen(
             }
             if (!auto) {
                 val code = active.imuOrientSetting.coerceIn(0, 23)
+                // The axes the nose axis is one of, as the six-face screen
+                // shows them (user 2026-12-27).
+                BoardAxes(features)
                 FieldRow {
                     DropdownField(
                         "Nose axis", listOf("+X", "-X", "+Y", "-Y", "+Z", "-Z"), code / 4,
@@ -1574,10 +1577,13 @@ internal fun RocketRecoverySection(
 internal const val RECOVERY_FOOTER = "For landing predictions; kept in the app."
 
 /**
- * The rocket's descent figures, in the spec's order: Apogee, Drogue Rate,
- * Main Deploy, Main Rate.  Shared by the Recovery section and Drift
- * Prediction's Rocket card.  Drogues open at apogee and there is no drag
- * setting (docs/plans/rockets-and-devices.md).
+ * The rocket's descent figures, in the spec's order: Apogee, the Drogue
+ * switch, Drogue Rate, Main Deploy, Main Rate.  Shared by the Recovery
+ * section and Drift Prediction's Rocket card.  Drogues open at apogee and
+ * there is no drag setting (docs/plans/rockets-and-devices.md).  A rocket
+ * with no drogue (the switch off) comes down at one rate: the drogue's rate
+ * and the main deploy altitude are hidden, kept as they were, and the main's
+ * rate is the descent rate (user, 2026-12-27).  iOS twin: RecoveryFields.
  *
  * iOS applyRecoveryConfig validation: apogee, rates and the main deploy must
  * be > 0 (a rate ≤ 0.1 fps degrades simulateDescent to "lands where it is").
@@ -1590,16 +1596,25 @@ internal fun RocketRecoveryFields(
     NumField("Apogee ft AGL", fmtD(rocket.apogeeAglFt), Modifier.fillMaxWidth()) { s ->
         s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(apogeeAglFt = v) } }
     }
-    NumField("Drogue ft/s", fmtD(rocket.drogueRateFps), Modifier.fillMaxWidth()) { s ->
-        s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(drogueRateFps = v) } }
+    ToggleRow(RECOVERY_DROGUE, rocket.hasDrogue) { on -> edit { it.copy(hasDrogue = on) } }
+    if (rocket.hasDrogue) {
+        NumField("Drogue ft/s", fmtD(rocket.drogueRateFps), Modifier.fillMaxWidth()) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(drogueRateFps = v) } }
+        }
+        NumField("Main deploy ft AGL", fmtD(rocket.mainDeployAltAglFt), Modifier.fillMaxWidth()) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
+        }
     }
-    NumField("Main deploy ft AGL", fmtD(rocket.mainDeployAltAglFt), Modifier.fillMaxWidth()) { s ->
-        s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
-    }
-    NumField("Main ft/s", fmtD(rocket.mainRateFps), Modifier.fillMaxWidth()) { s ->
+    NumField(recoveryMainRateLabel(rocket.hasDrogue), fmtD(rocket.mainRateFps), Modifier.fillMaxWidth()) { s ->
         s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainRateFps = v) } }
     }
 }
+
+/** The Recovery switch's label. */
+internal const val RECOVERY_DROGUE = "Drogue"
+
+/** What the main's rate is called: with no drogue it is the one rate the rocket comes down at. */
+internal fun recoveryMainRateLabel(hasDrogue: Boolean): String = if (hasDrogue) "Main ft/s" else "Descent ft/s"
 
 /**
  * The sync section of a board connected directly: its state, what was read from
@@ -1717,6 +1732,8 @@ private fun RadioSection(
     inflight: Boolean,
     network: AppNetworkStore? = null,
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
+    /** For the Network page's list of boards ([NetworkSection]). */
+    rockets: RocketProfileStore? = null,
 ) {
     Section("Radio") {
         ToggleRow(
@@ -1745,7 +1762,7 @@ private fun RadioSection(
     // The out computer's own network ID, beside the region: both decide
     // whether the base station hears this rocket at all.
     if (session != null && network != null && knownDevices != null) {
-        NetworkSection(session, network, knownDevices)
+        NetworkSection(session, network, knownDevices, rockets)
     }
 }
 
@@ -1759,9 +1776,9 @@ internal val LocalLoraRegionPeers =
     androidx.compose.runtime.staticCompositionLocalOf<() -> List<DeviceSession>> { { emptyList() } }
 
 /**
- * LoRa band by region: the region in force on this board, where it came from,
- * and the user's override (Automatic or one of the regions). iOS twin:
- * `LoraRegionSection` (LoraRegionSection.swift). Words: [LoraRegionText].
+ * LoRa band by region: the region in force on this board, the limits that
+ * region sets, and the user's override (Automatic or one of the regions). iOS
+ * twin: `LoraRegionSection` (LoraRegionSection.swift). Words: [LoraRegionText].
  *
  * Hidden until the board reports "lrg": firmware from before regions has
  * nothing to show or set. A child composable, so the readback recomposes
@@ -1771,7 +1788,6 @@ internal val LocalLoraRegionPeers =
 internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false) {
     val config by session.rocketConfig.collectAsState()
     val connected by session.isConnected.collectAsState()
-    val phoneCell by session.phoneRegionCell.collectAsState()
     val peers = LocalLoraRegionPeers.current
     val cfg = config ?: return
     val inUse = cfg.loraRegion ?: return
@@ -1795,24 +1811,11 @@ internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false
             LoraRegion.name(inUse)
                 ?: if (inUse == LoraRegion.NONE) LoraRegionText.NONE_IN_USE else LoraRegionText.NEWER_REGION,
         )
-        LoraRegion.Source.fromWire(cfg.loraRegionSource)?.let {
-            SummaryRow(LoraRegionText.ROW_SET_BY, LoraRegionText.sourceText(it, bs))
+        // What the region in use limits (user 2026-12-27: in place of which
+        // fix or phone set it).
+        LoraRegion.profile(inUse)?.let { p ->
+            LoraRegionText.limits(p, cfg.loraDutyPermille).forEach { SummaryRow(it.label, it.value) }
         }
-        if (bs) {
-            SummaryRow(
-                LoraRegionText.ROW_ROCKET_REPORTS,
-                cfg.loraRocketRegion?.let { LoraRegion.name(it) } ?: LoraRegionText.NONE_IN_USE,
-            )
-        } else {
-            SummaryRow(
-                LoraRegionText.ROW_ROCKET_FIX,
-                cfg.loraRegionFix?.let { LoraRegionText.cellText(it) } ?: LoraRegionText.NO_FIX_YET,
-            )
-        }
-        SummaryRow(
-            LoraRegionText.ROW_THIS_PHONE,
-            phoneCell?.let { LoraRegionText.cellText(it) } ?: LoraRegionText.NO_LOCATION,
-        )
         val duty = cfg.loraDutyPermille
         if (duty != null && duty > 0) {
             SummaryRow(LoraRegionText.ROW_AIRTIME, LoraRegionText.airtimeText(cfg.loraAirtimeUsedMs ?: 0, duty))
@@ -2011,6 +2014,8 @@ internal fun LoraSections(
     session: DeviceSession,
     network: AppNetworkStore? = null,
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
+    /** For the Network page's list of boards ([NetworkSection]). */
+    profiles: RocketProfileStore? = null,
 ) {
     val config by session.rocketConfig.collectAsState()
     val connected by session.isConnected.collectAsState()
@@ -2032,7 +2037,7 @@ internal fun LoraSections(
     // 153 and a base station on 240, and the user found the fix only by
     // scrolling past every LoRa section). iOS: SettingsView.loRaSections.
     if (network != null && knownDevices != null) {
-        NetworkSection(session, network, knownDevices)
+        NetworkSection(session, network, knownDevices, profiles)
     }
 
     // Local echo for the picker. The readback is the truth, but it lands a
@@ -2284,6 +2289,12 @@ internal fun NetworkSection(
     session: DeviceSession,
     network: AppNetworkStore,
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore,
+    /**
+     * The boards in rockets, for the Network page's list.  With them the
+     * section has the row that opens the page ([NetworkPage]); null leaves the
+     * row out.
+     */
+    rockets: RocketProfileStore? = null,
 ) {
     val appName by network.name.collectAsState()
     val appId by network.id.collectAsState()
@@ -2296,17 +2307,22 @@ internal fun NetworkSection(
     val deviceId = identity.networkId
     val mismatch = appId > 0 && deviceId > 0 && deviceId != appId
 
+    // The page where the name and the ID are changed and every board is
+    // listed.  Over Settings, which keeps its place underneath.
+    var showPage by remember { mutableStateOf(false) }
+    val peers = LocalLoraRegionPeers.current
+
     Section("Network") {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(appName.ifEmpty { "Not set" })
+        SideBySide {
+            Text(NetworkCopy.YOUR_NETWORK, Modifier.padding(end = 8.dp))
             Text(
-                "ID: ${if (appId > 0) "$appId" else "—"}",
+                "${appName.ifEmpty { NetworkCopy.NOT_SET }}  ID: ${if (appId > 0) "$appId" else "—"}",
                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("This device", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(NetworkCopy.THIS_DEVICE, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 if (deviceId > 0) "ID: $deviceId" else "ID: —",
                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
@@ -2314,7 +2330,7 @@ internal fun NetworkSection(
                 else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        // iOS shows the button, then the footer: the same order and words.
+        // iOS shows the buttons, then the footer: the same order and words.
         if (mismatch) {
             TextButton(
                 onClick = {
@@ -2322,6 +2338,13 @@ internal fun NetworkSection(
                 },
                 enabled = connected && identity.unitId.isNotEmpty(),
             ) { Text("Set device to \"$appName\" (ID $appId)") }
+        }
+        // Always here, problem or not, so the screen that shows a network
+        // problem leads to the fix.
+        if (rockets != null) {
+            TextButton(onClick = { showPage = true }) { Text(NetworkCopy.CHANGE_NETWORK) }
+        }
+        if (mismatch) {
             Text(
                 NetworkCopy.settingsFooter(mismatch = true),
                 style = MaterialTheme.typography.bodySmall,
@@ -2330,6 +2353,20 @@ internal fun NetworkSection(
         } else {
             Caption(NetworkCopy.settingsFooter(mismatch = false))
         }
+    }
+
+    if (showPage && rockets != null) {
+        NetworkPageDialog(
+            store = knownDevices,
+            rockets = rockets,
+            network = network,
+            // This device, and every other one that is connected: they are
+            // told now, the rest at their next connection.
+            pusher = { unit ->
+                (peers() + session).firstOrNull { it.isConnected.value && it.identity.value.unitId == unit }
+            },
+            onClose = { showPage = false },
+        )
     }
 }
 

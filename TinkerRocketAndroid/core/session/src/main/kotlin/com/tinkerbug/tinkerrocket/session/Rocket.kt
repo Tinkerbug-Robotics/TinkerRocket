@@ -18,6 +18,9 @@ import java.util.UUID
  * predictor uses the flight itself.  Drogues always open at apogee, and there
  * is no drag setting: the live coast uses a fixed k
  * (docs/plans/rockets-and-devices.md, "Drogue at apogee", "Drag k is fixed").
+ * A rocket with no drogue ([hasDrogue] off) has one chute, out at apogee:
+ * [mainRateFps] holds all the way down, and [drogueRateFps] and
+ * [mainDeployAltAglFt] are kept but not used ("No drogue").
  *
  * Stored one file per rocket under `filesDir/rockets/<UUID>.json`, in the
  * iOS Codable shape: Apple reference-date seconds, uppercase UUIDs.
@@ -34,7 +37,15 @@ public data class Rocket(
     val mainDeployAltAglFt: Double = 700.0,
     /** Expected apogee, ft AGL: where Drift Prediction starts the descent. */
     val apogeeAglFt: Double = 3000.0,
+    /** Whether the rocket comes down at two rates: under a drogue (or no chute), then the main. */
+    val hasDrogue: Boolean = true,
 ) {
+    /**
+     * The rate above the main deploy altitude, as the descent model takes it:
+     * the drogue's, or with no drogue the rocket's one rate.
+     */
+    public val rateAboveMainFps: Double get() = if (hasDrogue) drogueRateFps else mainRateFps
+
     public companion object {
         public fun makeDefault(name: String, nowMs: Long): Rocket =
             Rocket(name = name, createdAtMs = nowMs, updatedAtMs = nowMs)
@@ -54,6 +65,7 @@ public object RocketCodec {
         put("mainRateFps", JsonPrimitive(r.mainRateFps))
         put("mainDeployAltAglFt", JsonPrimitive(r.mainDeployAltAglFt))
         put("apogeeAglFt", JsonPrimitive(r.apogeeAglFt))
+        put("hasDrogue", JsonPrimitive(r.hasDrogue))
     }.toString()
 
     /**
@@ -77,6 +89,7 @@ public object RocketCodec {
             mainRateFps = o.dbl("mainRateFps") ?: d.mainRateFps,
             mainDeployAltAglFt = o.dbl("mainDeployAltAglFt") ?: d.mainDeployAltAglFt,
             apogeeAglFt = o.dbl("apogeeAglFt") ?: d.apogeeAglFt,
+            hasDrogue = o.bool("hasDrogue") ?: d.hasDrogue,
         )
     }
 }

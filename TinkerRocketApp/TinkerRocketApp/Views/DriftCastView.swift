@@ -613,10 +613,14 @@ struct DriftCastView: View {
         guard let _ = Double(launchLat), let _ = Double(launchLon),
               let _ = Double(landingLat), let _ = Double(landingLon),
               let a = Double(apogeeFt), a > 0,
-              let d = Double(drogueRate), d > 0,
               let m = Double(mainRate), m > 0,
-              let md = Double(mainDeploy), md > 0,
               let ms = Double(maxSteering), ms > 0 else {
+            return false
+        }
+        // The two fields a rocket with no drogue does not show.
+        guard castHasDrogue else { return true }
+        guard let d = Double(drogueRate), d > 0,
+              let md = Double(mainDeploy), md > 0 else {
             return false
         }
         return true
@@ -776,9 +780,15 @@ struct DriftCastView: View {
             // Flight parameters
             sectionCard(title: "Flight Parameters") {
                 paramRow(label: "Apogee", value: $apogeeFt, unit: "ft AGL")
-                paramRow(label: "Drogue rate", value: $drogueRate, unit: "fps")
-                paramRow(label: "Main rate", value: $mainRate, unit: "fps")
-                paramRow(label: "Main deploy", value: $mainDeploy, unit: "ft")
+                // A rocket with no drogue (its Recovery's Drogue switch) comes
+                // down at one rate.
+                if castHasDrogue {
+                    paramRow(label: "Drogue rate", value: $drogueRate, unit: "fps")
+                    paramRow(label: "Main rate", value: $mainRate, unit: "fps")
+                    paramRow(label: "Main deploy", value: $mainDeploy, unit: "ft")
+                } else {
+                    paramRow(label: "Descent rate", value: $mainRate, unit: "fps")
+                }
                 if let r = castRocket {
                     Text("From \u{201C}\(r.name)\u{201D}; edits save to the rocket.")
                         .font(.caption2)
@@ -1022,6 +1032,10 @@ struct DriftCastView: View {
         profileStore.rocket(rocketId ?? profileStore.activeId)
     }
 
+    /// Whether the cast flies two rates: the rocket's Drogue switch, and with
+    /// no rocket (the fields stand alone) always.
+    private var castHasDrogue: Bool { castRocket?.hasDrogue ?? true }
+
     /// Mirror the rocket's recovery fields into the editable strings.
     /// Unconditional overwrite (unlike the GPS auto-seed): the rocket is the
     /// per-airframe source of truth, and any stale @AppStorage value it
@@ -1054,10 +1068,14 @@ struct DriftCastView: View {
         guard let laLat = Double(launchLat), let laLon = Double(launchLon),
               let ldLat = Double(landingLat), let ldLon = Double(landingLon),
               let apo = Double(apogeeFt),
-              let dRate = Double(drogueRate),
               let mRate = Double(mainRate),
-              let mDeploy = Double(mainDeploy),
               let maxSteer = Double(maxSteering) else { return }
+        // No drogue: the one rate above the main deploy altitude too, which
+        // then splits nothing.
+        let rocket = castRocket
+        let twoRates = rocket?.hasDrogue ?? true
+        guard let dRate = twoRates ? Double(drogueRate) : mRate,
+              let mDeploy = twoRates ? Double(mainDeploy) : rocket?.mainDeployAltAglFt else { return }
 
         isComputing = true
         errorMessage = nil

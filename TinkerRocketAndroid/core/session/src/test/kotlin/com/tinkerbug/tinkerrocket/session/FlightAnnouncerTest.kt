@@ -637,6 +637,30 @@ class FlightAnnouncerTest {
         assertTrue(rig.speech.spoken.indexOf("Drogue out.") < rig.speech.spoken.indexOf("Main out."))
     }
 
+    /**
+     * A rocket set to have no drogue (Recovery's Drogue switch off): its one
+     * canopy, out far above the main deploy altitude it keeps but does not
+     * show, is the main, graded against the main's rate, and there is no
+     * second canopy to call.
+     */
+    @Test
+    fun aRocketWithNoDrogue_announcesItsOneCanopyAsTheMain() {
+        val rig = Rig(recovery = profile.copy(hasDrogue = false))
+        rig.pastApogee()
+        var alt = rig.descend(30f, 1000f, 6_000)     // ballistic
+        alt = rig.descend(3.5f, alt, 8_000)          // the one chute, at about 800 m
+        assertTrue("Main out." in rig.speech.spoken, "got ${rig.speech.spoken}")
+        assertTrue("Drogue out." !in rig.speech.spoken, "got ${rig.speech.spoken}")
+        assertTrue(
+            rig.speech.spoken.any { it.startsWith("Good chute, descending") },
+            "3.5 m/s against the main's 3.7 is nominal: ${rig.speech.spoken}",
+        )
+
+        rig.speech.spoken.clear()
+        rig.descend(3.5f, alt, 60_000)
+        assertTrue(rig.speech.spoken.none { it.endsWith("out.") }, "got ${rig.speech.spoken}")
+    }
+
     @Test
     fun deploymentInterrupts_verdictDoesNot() {
         val rig = Rig(recovery = profile)

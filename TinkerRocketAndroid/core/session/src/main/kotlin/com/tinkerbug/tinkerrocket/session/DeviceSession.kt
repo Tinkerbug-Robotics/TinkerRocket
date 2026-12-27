@@ -1925,9 +1925,9 @@ public class DeviceSession(
 
     /**
      * What the phone's own location looks up to in the region grid (0 = not
-     * in the table, 255 = border cell); null with no location yet. Shown in
-     * Settings. Never sent as is: cmd 86 carries a border cell as 0. iOS
-     * `BLEDevice.phoneRegionCell`.
+     * in the table, 255 = border cell); null with no location yet. Kept so a
+     * reconnect can send it again; Settings no longer shows it (2026-12-27).
+     * Never sent as is: cmd 86 carries a border cell as 0.
      */
     public val phoneRegionCell: StateFlow<Int?> = _phoneRegionCell.asStateFlow()
 
@@ -1975,8 +1975,8 @@ public class DeviceSession(
 
     /**
      * The phone's region, looked up on the phone ([LoraRegion.lookup]): noted
-     * for Settings, and sent as cmd 86 when it differs from the last code sent
-     * on this connection. A border cell goes as 0 (unknown), so the board
+     * for the next reconnect, and sent as cmd 86 when it differs from the last
+     * code sent on this connection. A border cell goes as 0 (unknown), so the board
      * keeps what it has. Only the code leaves the phone. Safe to call on every
      * location update. iOS `LocationManager.reportRegion(to:)`.
      */

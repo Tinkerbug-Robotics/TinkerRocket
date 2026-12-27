@@ -23,15 +23,25 @@ struct Rocket: Codable, Equatable, Identifiable {
     // MARK: Recovery — app-only, never sent to a board (issue #156): descent
     // rates belong to the airframe and its chutes, not to whichever board is
     // flying in it.
+    /// Whether the rocket comes down at two rates: under a drogue (or no
+    /// chute) from apogee, then under the main. Off for a rocket with one
+    /// chute, out at apogee: mainRateFps then holds all the way down, and
+    /// drogueRateFps and mainDeployAltAglFt are kept but not used.
+    var hasDrogue: Bool = true
     /// Drogue / no-chute descent rate, fps. Used above mainDeployAltAglFt.
     var drogueRateFps: Double = 60.0
-    /// Main chute descent rate, fps. Used below mainDeployAltAglFt.
+    /// Main chute descent rate, fps. Used below mainDeployAltAglFt; with no
+    /// drogue, from apogee to the ground.
     var mainRateFps: Double = 12.0
     /// Altitude AGL at which the main deploys (drogue→main transition).
     var mainDeployAltAglFt: Double = 700.0
     /// Expected apogee, ft AGL: where Drift Prediction starts the descent
-    /// (the drogue opens there).
+    /// (the drogue opens there, or with no drogue the one chute).
     var apogeeAglFt: Double = 3000.0
+
+    /// The rate above the main deploy altitude, as the descent model takes
+    /// it: the drogue's, or with no drogue the rocket's one rate.
+    var rateAboveMainFps: Double { hasDrogue ? drogueRateFps : mainRateFps }
 
     init(id: UUID = UUID(), name: String, notes: String = "",
          createdAt: Date = Date(), updatedAt: Date = Date()) {
@@ -48,6 +58,7 @@ struct Rocket: Codable, Equatable, Identifiable {
     init(migrating p: RocketProfile) {
         self.init(id: p.id, name: p.name, notes: p.notes,
                   createdAt: p.createdAt, updatedAt: p.updatedAt)
+        hasDrogue = p.hasDrogue
         drogueRateFps = p.drogueRateFps
         mainRateFps = p.mainRateFps
         mainDeployAltAglFt = p.mainDeployAltAglFt
@@ -63,6 +74,7 @@ struct Rocket: Codable, Equatable, Identifiable {
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? d.notes
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? d.createdAt
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? d.updatedAt
+        hasDrogue = try c.decodeIfPresent(Bool.self, forKey: .hasDrogue) ?? d.hasDrogue
         drogueRateFps = try c.decodeIfPresent(Double.self, forKey: .drogueRateFps) ?? d.drogueRateFps
         mainRateFps = try c.decodeIfPresent(Double.self, forKey: .mainRateFps) ?? d.mainRateFps
         mainDeployAltAglFt = try c.decodeIfPresent(Double.self, forKey: .mainDeployAltAglFt) ?? d.mainDeployAltAglFt

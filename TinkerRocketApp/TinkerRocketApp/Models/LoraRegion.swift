@@ -280,41 +280,88 @@ enum LoraRegionText {
     static let automatic = "Automatic"
 
     static let rowInUse = "In use"
-    static let rowSetBy = "Set by"
-    static let rowRocketFix = "Rocket\u{2019}s GNSS fix"
-    static let rowRocketReports = "Rocket reports"
-    static let rowThisPhone = "This phone"
-    static let rowAirtime = "Airtime"
+    static let rowAirtime = "Airtime used"
 
     static let noneInUse = "None"
-    static let noFixYet = "No fix yet"
-    static let noLocation = "No location"
-    static let borderArea = "Border area"
-    static let notInList = "Not in the list"
 
     static func optionName(_ code: UInt8) -> String {
         code == LoraRegion.none ? automatic : (LoraRegion.name(code) ?? "Region \(code)")
     }
 
-    /// What a looked-up cell reads as: a region's name, a border area, or a
-    /// place outside the list.
-    static func cellText(_ code: UInt8) -> String {
-        if code == LoraRegion.border { return borderArea }
-        return LoraRegion.name(code) ?? notInList
+    // The limits of the region in use (user 2026-12-27: listed in place of
+    // which fix or phone set the region).
+    static let rowBand = "Band"
+    static let rowBandwidth = "Bandwidth"
+    static let rowChannels = "Channels"
+    static let rowPower = "Power"
+    static let rowAirtimeLimit = "Airtime"
+    static let rowLongestSend = "Longest send"
+    static let rowListenFirst = "Listen before talk"
+    static let oneChannel = "one channel"
+    static let hopping = "hopping"
+    static let required = "Required"
+
+    /// One line of a region's limits: what is limited, and to what.
+    struct Limit: Equatable {
+        let label: String
+        let value: String
     }
 
-    static func sourceText(_ source: LoraRegion.Source, baseStation: Bool) -> String {
-        switch source {
-        case .none:     return "Nothing yet"
-        case .saved:    return "Last region this board used"
-        case .phone:    return "This phone\u{2019}s location"
-        case .fix:      return baseStation ? "The rocket\u{2019}s report" : "The rocket\u{2019}s GNSS fix"
-        case .override: return "Your choice"
+    /// What the region limits, in the order the section lists it: the band,
+    /// the bandwidth and the power always, the rest only where the region has
+    /// such a limit. Where the figure for hopping differs from the one for a
+    /// single channel there is a line for each ("Power, one channel", "Power,
+    /// hopping"); a region that never hops (`LoraRegion.hopBandwidthKHz`) has
+    /// the one line. The figures are the table's, the ones the boards run by,
+    /// except the power: a region may allow more than the radio can send
+    /// (`LoraRegionTable.moduleMaxDbm`), and the row never shows more than
+    /// that (user, 2026-12-27).
+    /// `dutyPermille` is the board's own airtime figure ("lrd") where it
+    /// reports one.
+    static func limits(_ p: LoraRegionProfile, dutyPermille: Int? = nil) -> [Limit] {
+        let hopBw = LoraRegion.hopBandwidthKHz(p)
+        var rows: [Limit] = []
+        func add(_ label: String, _ one: String, hop: String?) {
+            if let hop, hop != one {
+                rows.append(Limit(label: "\(label), \(oneChannel)", value: one))
+                rows.append(Limit(label: "\(label), \(hopping)", value: hop))
+            } else {
+                rows.append(Limit(label: label, value: one))
+            }
         }
+        add(rowBand, bandsText(p.fixedBands), hop: hopBw.map { _ in bandsText(p.hopBands) })
+        add(rowBandwidth, "Up to \(p.maxBwKHz) kHz", hop: hopBw.map { "Up to \($0) kHz" })
+        if p.gridStepMHz > 0 {
+            let stepKHz = Int((p.gridStepMHz * 1000).rounded())
+            rows.append(Limit(label: rowChannels, value: "Every \(stepKHz) kHz from \(mhz(p.gridStartMHz)) MHz"))
+        }
+        func power(_ limitDbm: Int) -> String { "Up to \(min(limitDbm, LoraRegionTable.moduleMaxDbm)) dBm" }
+        add(rowPower, power(p.fixedLimitDbm), hop: hopBw.map { _ in power(p.hopLimitDbm) })
+        let duty = dutyPermille ?? p.dutyPermille
+        if duty > 0 {
+            rows.append(Limit(label: rowAirtimeLimit, value: "Up to \(percentText(dutyPermille: duty)) of each hour"))
+        }
+        if p.maxSendMs > 0 {
+            rows.append(Limit(label: rowLongestSend, value: durationText(ms: p.maxSendMs)))
+        }
+        if p.lbtSenseMs > 0 {
+            rows.append(Limit(label: rowListenFirst, value: required))
+        }
+        return rows
+    }
+
+    /// "902\u{2013}928 MHz"; two bands: "902\u{2013}907.5, 915\u{2013}928 MHz".
+    static func bandsText(_ bands: [LoraBandEdge]) -> String {
+        bands.map { "\(mhz($0.loMHz))\u{2013}\(mhz($0.hiMHz))" }.joined(separator: ", ") + " MHz"
+    }
+
+    /// "200 ms", "4 s".
+    static func durationText(ms: Int) -> String {
+        ms >= 1000 && ms % 1000 == 0 ? "\(ms / 1000) s" : "\(ms) ms"
     }
 
     static let footer =
-        "Automatic uses the rocket\u{2019}s GNSS fix, or this phone\u{2019}s location until the rocket has a fix. The region sets the channel and the power limit."
+        "Automatic picks the region by location. The limits are those of the region in use."
 
     /// lrg == 0: the device keeps its transmitter off.
     static let transmitterOff =
@@ -374,10 +421,12 @@ enum LoraRegionText {
 
     /// Where the power starts for the link mode on screen. `startDbm` is
     /// `LoraRegion.startDbm`, `limitDbm` the region's limit for that mode.
+    /// Where the region allows more than the radio can send, its figure is
+    /// not shown (user, 2026-12-27): the radio's maximum is the limit there.
     static func powerStart(regionName: String, hopping: Bool, startDbm: Int, limitDbm: Int) -> String {
         if hopping {
             if startDbm < limitDbm {
-                return "Rockets and the base station hop at \(startDbm) dBm, this radio\u{2019}s maximum, from every power-on (the \(regionName) hopping limit is \(limitDbm) dBm)."
+                return "Rockets and the base station hop at \(startDbm) dBm, this radio\u{2019}s maximum, from every power-on."
             }
             if startDbm > limitDbm {
                 return "Rockets and the base station hop at \(startDbm) dBm, this radio\u{2019}s lowest setting, from every power-on."
@@ -385,7 +434,7 @@ enum LoraRegionText {
             return "Rockets and the base station hop at \(startDbm) dBm, the \(regionName) hopping limit, from every power-on."
         }
         if startDbm < limitDbm {
-            return "Every power-on starts at \(startDbm) dBm, this radio\u{2019}s maximum (the \(regionName) one-channel limit is \(limitDbm) dBm)."
+            return "Every power-on starts at \(startDbm) dBm, this radio\u{2019}s maximum."
         }
         if startDbm > limitDbm {
             return "Every power-on starts at \(startDbm) dBm, this radio\u{2019}s lowest setting."

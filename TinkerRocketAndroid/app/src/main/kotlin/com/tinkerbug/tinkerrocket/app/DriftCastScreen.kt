@@ -280,9 +280,13 @@ fun DriftCastScreen(
         refreshOverlays()
     }
 
+    // Whether the cast flies two rates: the rocket's Drogue switch, and with
+    // no rocket (the fields stand alone) always.  A rocket with no drogue
+    // shows one rate, and its two hidden fields hold nothing back.
+    val castHasDrogue = targetRocket()?.hasDrogue ?: true
     val inputsValid = listOf(launchLat, launchLon, landingLat, landingLon)
         .all { it.toDoubleOrNull() != null } &&
-        listOf(apogeeFt, drogueRate, mainRate, mainDeploy, maxSteering)
+        (listOf(apogeeFt, mainRate, maxSteering) + if (castHasDrogue) listOf(drogueRate, mainDeploy) else emptyList())
             .all { (it.toDoubleOrNull() ?: 0.0) > 0 }
 
     // ── UI ───────────────────────────────────────────────────────────────
@@ -338,9 +342,13 @@ fun DriftCastScreen(
                 DcField("Max steer °", maxSteering, Modifier.weight(1f)) { maxSteering = it; persist() }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DcField("Drogue ft/s", drogueRate, Modifier.weight(1f)) { drogueRate = it; persist() }
-                DcField("Main ft/s", mainRate, Modifier.weight(1f)) { mainRate = it; persist() }
-                DcField("Main alt ft", mainDeploy, Modifier.weight(1f)) { mainDeploy = it; persist() }
+                if (castHasDrogue) {
+                    DcField("Drogue ft/s", drogueRate, Modifier.weight(1f)) { drogueRate = it; persist() }
+                    DcField("Main ft/s", mainRate, Modifier.weight(1f)) { mainRate = it; persist() }
+                    DcField("Main alt ft", mainDeploy, Modifier.weight(1f)) { mainDeploy = it; persist() }
+                } else {
+                    DcField("Descent ft/s", mainRate, Modifier.weight(1f)) { mainRate = it; persist() }
+                }
             }
 
             if (computing) {
@@ -372,9 +380,15 @@ fun DriftCastScreen(
                                         landingLat = landingLat.toDouble(),
                                         landingLon = landingLon.toDouble(),
                                         apogeeAglFt = apogeeFt.toDouble(),
-                                        drogueRateFps = drogueRate.toDouble(),
+                                        // No drogue: the one rate above the main
+                                        // deploy altitude too, which splits nothing.
+                                        drogueRateFps = (if (castHasDrogue) drogueRate else mainRate).toDouble(),
                                         mainRateFps = mainRate.toDouble(),
-                                        mainDeployAglFt = mainDeploy.toDouble(),
+                                        mainDeployAglFt = if (castHasDrogue) {
+                                            mainDeploy.toDouble()
+                                        } else {
+                                            targetRocket()?.mainDeployAltAglFt ?: 700.0
+                                        },
                                         windProfile = w.profile,
                                         maxSteeringDeg = maxSteering.toDouble(),
                                     )

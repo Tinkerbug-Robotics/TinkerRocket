@@ -6,7 +6,8 @@
 //  Main Rate) keep their own text while edited and save when the field is
 //  left. Before, every keystroke saved: deleting a Main Deploy of "700" saved
 //  70, then 7, and the emptied field showed "7" again before the new number
-//  could be typed (user report, 2026-12-05).
+//  could be typed (user report, 2026-12-05). And the Drogue switch, which
+//  leaves a rocket with one chute its one rate (user, 2026-12-27).
 //
 
 import Combine
@@ -139,7 +140,44 @@ final class RecoveryNumberFieldTests: XCTestCase {
         XCTAssertEqual(field.text, "450")
     }
 
+    // MARK: - The Drogue switch
+
+    /// Off, the rocket has one rate: Apogee and Descent Rate are left, and the
+    /// two numbers that went are kept.
+    func testTheDrogueSwitchLeavesApogeeAndTheOneRate() async throws {
+        let box = RocketBox()
+        let root = await host(Harness(box: box))
+        let toggle = try XCTUnwrap(views(UISwitch.self, in: root.view).first, "the Drogue switch")
+        XCTAssertTrue(toggle.isOn, "a rocket has a drogue until it is switched off")
+        XCTAssertEqual(placeholders(in: root), ["Apogee", "Drogue Rate", "Main Deploy", "Main Rate"])
+
+        toggle.setOn(false, animated: false)
+        toggle.sendActions(for: .valueChanged)
+        await settle(0.5)
+
+        XCTAssertFalse(box.rocket.hasDrogue)
+        XCTAssertEqual(placeholders(in: root), ["Apogee", "Descent Rate"])
+        XCTAssertEqual(box.rocket.drogueRateFps, 60)
+        XCTAssertEqual(box.rocket.mainDeployAltAglFt, 700)
+
+        box.rocket.hasDrogue = true
+        await settle(0.5)
+        XCTAssertEqual(placeholders(in: root), ["Apogee", "Drogue Rate", "Main Deploy", "Main Rate"])
+    }
+
+    func testTheOneRateIsCalledTheDescentRate() {
+        XCTAssertEqual(RecoveryFields.mainRateLabel(hasDrogue: true), "Main Rate")
+        XCTAssertEqual(RecoveryFields.mainRateLabel(hasDrogue: false), "Descent Rate")
+    }
+
     // MARK: - Helpers
+
+    /// The fields' names, from the top.
+    private func placeholders(in root: UIViewController) -> [String] {
+        views(UITextField.self, in: root.view)
+            .sorted { $0.convert($0.bounds, to: nil).minY < $1.convert($1.bounds, to: nil).minY }
+            .map { $0.placeholder ?? "" }
+    }
 
     /// The rocket the fields edit, and how many times they saved to it.
     private final class RocketBox: ObservableObject {
@@ -180,7 +218,9 @@ final class RecoveryNumberFieldTests: XCTestCase {
         return controller
     }
 
+    /// A list keeps the rows it took off the screen, hidden: they are left out.
     private func views<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {
-        ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { views(type, in: $0) }
+        if view.isHidden { return [] }
+        return ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { views(type, in: $0) }
     }
 }

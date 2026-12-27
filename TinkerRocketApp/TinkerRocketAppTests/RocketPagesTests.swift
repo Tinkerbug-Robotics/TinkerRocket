@@ -219,7 +219,7 @@ final class RocketPagesTests: XCTestCase {
             BoardText.settingsCaption(owned: [.camera, .imuRate], families: [.beetle, .mantis]),
             "A board's rocket is picked on its page in My Devices, or from the dashboard while it is connected.",
         ]), "\(root.labels)")
-        XCTAssertEqual(root.buttons.sorted(), ["Pre-flight Checklist, Backup, 0 steps",
+        XCTAssertEqual(root.buttons.sorted(), [RecoveryFields.drogueLabel, "Pre-flight Checklist, Backup, 0 steps",
                                                "Pre-flight Checklist, Bench 2, 0 steps", "Rocket Settings"])
 
         connect(bench, "Bench 2")
@@ -371,6 +371,52 @@ final class RocketPagesTests: XCTestCase {
         try await root.type("1500", over: "1234")
         XCTAssertEqual(rockets.rocket(atlas)?.apogeeAglFt, 1500)
         XCTAssertEqual(rockets.rocket(borealis), other)
+    }
+
+    /// A rocket with one chute has no drogue: the switch hides the drogue's
+    /// rate and the main deploy altitude, on the rocket's page and in its
+    /// settings, and keeps them for when it is back on.
+    func testTheDrogueSwitchLeavesOneRate() async throws {
+        rockets.updateRocket(atlas) { $0.drogueRateFps = 71; $0.mainDeployAltAglFt = 650; $0.mainRateFps = 17 }
+        let page = await host(NavigationLink("Open") { RocketDetailView(rocketId: self.atlas) })
+        try await page.tap("Open")
+        await settle()
+        XCTAssertTrue(Set(page.fields).isSuperset(of: ["71", "650", "17"]), "\(page.fields)")
+
+        try await page.turn(RecoveryFields.drogueLabel, on: false)
+        XCTAssertEqual(rockets.rocket(atlas)?.hasDrogue, false)
+        XCTAssertEqual(rockets.settings(of: atlas)?.hasDrogue, false, "the callouts and the live prediction read it there")
+        XCTAssertTrue(page.fields.contains("17"), "\(page.fields)")
+        XCTAssertTrue(Set(page.fields).isDisjoint(with: ["71", "650"]), "\(page.fields)")
+        XCTAssertEqual(rockets.rocket(atlas)?.drogueRateFps, 71)
+        XCTAssertEqual(rockets.rocket(atlas)?.mainDeployAltAglFt, 650)
+
+        // Its settings show the same, and the switch there turns it back on.
+        let root = await host(RocketSettingsHost(rocketId: atlas))
+        XCTAssertTrue(root.fields.contains("17"), "\(root.fields)")
+        XCTAssertTrue(Set(root.fields).isDisjoint(with: ["71", "650"]), "\(root.fields)")
+        try await root.turn(RecoveryFields.drogueLabel, on: true)
+        XCTAssertEqual(rockets.rocket(atlas)?.hasDrogue, true)
+        XCTAssertTrue(Set(root.fields).isSuperset(of: ["71", "650", "17"]), "\(root.fields)")
+    }
+
+    /// IMU Mounting shows the board's axes beside the nose axis, as the
+    /// six-face screen does: the Beetle's as its picture, another board's in a
+    /// line. Pad auto-detect has no axis to pick, and shows neither.
+    func testImuMountingShowsTheBoardsAxes() async throws {
+        let picture = AccelSixFace.beetleAxesDescription, line = AccelSixFace.boardAxesText
+        // Atlas flies the Beetle, Borealis the Mantis.
+        for (rocket, shown, other) in [(atlas!, picture, line), (borealis!, line, picture)] {
+            let root = await host(RocketSettingsHost(rocketId: rocket))
+            XCTAssertTrue(root.labels.contains(MountingCopy.caption(manual: false, finControl: rocket == borealis)),
+                          "\(root.labels)")
+            XCTAssertTrue(root.labels.isDisjoint(with: [picture, line]), "\(root.labels)")
+
+            rockets.edit(rocket) { $0.imuOrientSetting = 0 }   // Manual, nose +X
+            await settle()
+            XCTAssertTrue(root.labels.contains(shown), "\(root.labels)")
+            XCTAssertFalse(root.labels.contains(other), "\(root.labels)")
+        }
     }
 
     /// Reverse Drift Cast there is for the opened rocket, not the active one.

@@ -240,7 +240,7 @@ final class RocketsAndDevicesTests: XCTestCase {
         var copied = a
         for g in ConfigGroup.allCases { g.copy(from: b, into: &copied) }
         let notBoard: Set<String> = ["id", "name", "notes", "createdAt", "updatedAt", "ownedGroups",
-                                     "drogueRateFps", "mainRateFps", "mainDeployAltAglFt"]
+                                     "drogueRateFps", "mainRateFps", "mainDeployAltAglFt", "hasDrogue"]
         let left = try json(copied), right = try json(b), base = try json(a)
         for key in Set(right.keys).subtracting(notBoard) {
             XCTAssertNotEqual(base[key] as? NSObject, right[key] as? NSObject,

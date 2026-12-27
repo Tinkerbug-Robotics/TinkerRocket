@@ -139,6 +139,7 @@ final class RocketProfileStoreTests: XCTestCase {
         store.updateRocket(comet.id) {
             $0.name = "Comet II"; $0.notes = "54 mm"
             $0.apogeeAglFt = 1500; $0.drogueRateFps = 70; $0.mainRateFps = 20; $0.mainDeployAltAglFt = 400
+            $0.hasDrogue = false
         }
         for s in [store, makeStore()] {
             XCTAssertEqual(s.rocket(atlas.id), before.0)
@@ -149,6 +150,8 @@ final class RocketProfileStoreTests: XCTestCase {
             XCTAssertEqual(s.settings(of: comet.id)?.drogueRateFps, 70)
             XCTAssertEqual(s.settings(of: comet.id)?.mainRateFps, 20)
             XCTAssertEqual(s.settings(of: comet.id)?.mainDeployAltAglFt, 400)
+            XCTAssertEqual(s.rocket(comet.id)?.hasDrogue, false)
+            XCTAssertEqual(s.settings(of: comet.id)?.hasDrogue, false)
         }
         XCTAssertEqual(store.activeId, atlas.id)
     }
@@ -981,6 +984,7 @@ final class RocketProfileStoreTests: XCTestCase {
         p.drogueRateFps = 55.0
         p.mainRateFps = 14.0
         p.mainDeployAltAglFt = 600.0
+        p.hasDrogue = false
         p.owned = [.pyro, .servo, .pid]
 
         let data = try JSONEncoder().encode(p)
@@ -1060,6 +1064,7 @@ final class RocketProfileStoreTests: XCTestCase {
         XCTAssertEqual(p.drogueRateFps, 60.0)
         XCTAssertEqual(p.mainRateFps, 12.0)
         XCTAssertEqual(p.mainDeployAltAglFt, 700.0)
+        XCTAssertTrue(p.hasDrogue, "a rocket from before the Drogue switch has one")
         XCTAssertEqual(p.owned, [], "a file from before the rocket owned groups")
     }
 

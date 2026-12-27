@@ -11,7 +11,7 @@ final class ConfigGroupTests: XCTestCase {
     /// The fields of a settings file that no board is sent.
     private let notSent: Set<String> = [
         "id", "name", "notes", "createdAt", "updatedAt", "ownedGroups",
-        "drogueRateFps", "mainRateFps", "mainDeployAltAglFt",
+        "drogueRateFps", "mainRateFps", "mainDeployAltAglFt", "hasDrogue",
     ]
 
     /// Settings in which every field counts: each pyro channel is a staging one

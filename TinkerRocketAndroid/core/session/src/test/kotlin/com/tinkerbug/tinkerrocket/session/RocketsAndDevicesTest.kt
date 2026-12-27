@@ -1471,7 +1471,7 @@ class ConfigGroupsTest {
         "id", "name", "notes", "createdAtMs", "updatedAtMs", "ownedGroups",
         // Recovery: app-only, never sent (a copy of the Rocket's).
         // (ballisticDragK was dropped 2026-11-27: the live coast uses a fixed k.)
-        "drogueRateFps", "mainRateFps", "mainDeployAltAglFt",
+        "drogueRateFps", "mainRateFps", "mainDeployAltAglFt", "hasDrogue",
     )
 
     /** The spec's table: field → its group, and an edit of that field alone, on [base] and on [wire]. */
@@ -1898,6 +1898,7 @@ class ConfigGroupsTest {
             "drogueRateFps" to wire.copy(drogueRateFps = 61.0),
             "mainRateFps" to wire.copy(mainRateFps = 13.0),
             "mainDeployAltAglFt" to wire.copy(mainDeployAltAglFt = 650.0),
+            "hasDrogue" to wire.copy(hasDrogue = false),
         )
         assertEquals(nonGroupFields + edits.keys, edited.keys)
         for ((field, p) in edited) {

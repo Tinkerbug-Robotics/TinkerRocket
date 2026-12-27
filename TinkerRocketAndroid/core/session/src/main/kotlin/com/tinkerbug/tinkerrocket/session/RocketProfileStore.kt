@@ -587,6 +587,7 @@ public class RocketProfileStore(
                     createdAtMs = p.createdAtMs, updatedAtMs = p.updatedAtMs,
                     drogueRateFps = p.drogueRateFps, mainRateFps = p.mainRateFps,
                     mainDeployAltAglFt = p.mainDeployAltAglFt,
+                    hasDrogue = p.hasDrogue,
                 ),
             )
         }

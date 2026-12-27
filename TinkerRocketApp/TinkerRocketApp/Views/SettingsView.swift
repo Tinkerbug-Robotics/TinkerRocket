@@ -212,6 +212,7 @@ private struct SettingsContent: View {
     /// Screens pushed by value rather than by destination (see body).
     private enum Screen: Hashable {
         case firmwareUpdate
+        case network
     }
 
     /// What was changed here since the rocket's settings were opened, for the
@@ -500,6 +501,7 @@ private struct SettingsContent: View {
             .navigationDestination(for: Screen.self) { screen in
                 switch screen {
                 case .firmwareUpdate: FirmwareUpdateView(device: device)
+                case .network: NetworkView(fleet: fleet)
                 }
             }
             .toolbar {
@@ -605,14 +607,17 @@ private struct SettingsContent: View {
     private var networkSection: some View {
         Section(header: Text("Network"), footer: Text(networkFooter)) {
             HStack {
-                Text(appNetworkName.isEmpty ? "Not set" : appNetworkName)
+                Text(NetworkCopy.yourNetwork)
                 Spacer()
+                Text(appNetworkName.isEmpty ? NetworkCopy.notSet : appNetworkName)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.trailing)
                 Text("ID: \(appNetworkID)")
                     .foregroundColor(.secondary)
                     .font(.system(.body, design: .monospaced))
             }
             HStack {
-                Text("This device")
+                Text(NetworkCopy.thisDevice)
                 Spacer()
                 if deviceNidMismatch {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -635,6 +640,12 @@ private struct SettingsContent: View {
                     }
                 }
                 .disabled(!device.isConnected)
+            }
+            // The page where the name and the ID are changed and every board
+            // is listed (NetworkView). Always here, so the screen that shows a
+            // network problem leads to the fix. By value: see `Screen`.
+            NavigationLink(value: Screen.network) {
+                Label(NetworkCopy.changeNetwork, systemImage: "pencil")
             }
         }
     }
@@ -941,13 +952,26 @@ private struct SettingsContent: View {
     // rocket — hence no "Sent" badge.  The static header also keeps this
     // section free of telemetry-driven re-renders next to a focused TextField
     // (#361).
+    // The rows are RecoveryFields' (the rocket page): with the Drogue switch
+    // off the rocket has one rate, so the drogue's rate and the main deploy
+    // altitude are hidden and keep what they held.
     @ViewBuilder
     private var recoverySection: some View {
+        let hasDrogue = rocket?.hasDrogue ?? true
         Section(header: Text("Recovery"), footer: Text(RecoveryFields.footer)) {
             stringRow("Apogee", text: $sApogee, field: .apogee, unit: "ft", decimal: true)
-            stringRow("Drogue Rate", text: $sDrogueRate, field: .drogueRate, unit: "fps", decimal: true)
-            stringRow("Main Deploy", text: $sMainDeployAlt, field: .mainDeployAlt, unit: "ft", decimal: true)
-            stringRow("Main Rate", text: $sMainRate, field: .mainRate, unit: "fps", decimal: true)
+            Toggle(RecoveryFields.drogueLabel, isOn: Binding(
+                get: { hasDrogue },
+                set: { on in
+                    guard let r = rocket else { return }
+                    store.updateRocket(r.id) { $0.hasDrogue = on }
+                }))
+            if hasDrogue {
+                stringRow("Drogue Rate", text: $sDrogueRate, field: .drogueRate, unit: "fps", decimal: true)
+                stringRow("Main Deploy", text: $sMainDeployAlt, field: .mainDeployAlt, unit: "ft", decimal: true)
+            }
+            stringRow(RecoveryFields.mainRateLabel(hasDrogue: hasDrogue), text: $sMainRate,
+                      field: .mainRate, unit: "fps", decimal: true)
         }
     }
 
@@ -1318,6 +1342,9 @@ private struct SettingsContent: View {
             .pickerStyle(.segmented)
 
             if profile.imuOrientSetting != 0xFF {
+                // The axes the nose axis is one of, as the six-face screen
+                // shows them (user 2026-12-27).
+                BoardAxesView(features: features)
                 Picker("Nose axis", selection: noseAxisBinding) {
                     ForEach(0..<6, id: \.self) { i in
                         Text(["+X", "-X", "+Y", "-Y", "+Z", "-Z"][i]).tag(i)

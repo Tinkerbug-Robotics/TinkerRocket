@@ -401,6 +401,9 @@ final class LandingPredictor: ObservableObject {
 ///   - When the observed fall rate is non-trivial, uses it in place of
 ///     the profile rate for the matching layer (drogue if above main
 ///     deploy alt, main if below).
+///   - A rocket with no drogue (`hasDrogue` off) has one rate all the way
+///     down: the observed one when there is one, else its main rate. Its
+///     main deploy altitude, which no screen shows, splits nothing.
 ///
 /// Mirrors `landing_predictor.predict_landing`'s descent branch from the
 /// Python validation tool.
@@ -417,14 +420,17 @@ func simulateDescentForLanding(
         groundElevFt: 0, fetchTime: "", location: (startLat, startLon)
     )
 
-    var drogueRate = profile.drogueRateFps
+    var drogueRate = profile.rateAboveMainFps
     var mainRate = profile.mainRateFps
     let mainAlt = profile.mainDeployAltAglFt
 
     // Observed-rate override (issue #156 spec).
     let fallRateFps = -observedVerticalRateMps * 3.28084
     if fallRateFps > 0.5 {
-        if currentAltAglFt > mainAlt {
+        if !profile.hasDrogue {
+            drogueRate = fallRateFps
+            mainRate = fallRateFps
+        } else if currentAltAglFt > mainAlt {
             drogueRate = fallRateFps
         } else {
             mainRate = fallRateFps

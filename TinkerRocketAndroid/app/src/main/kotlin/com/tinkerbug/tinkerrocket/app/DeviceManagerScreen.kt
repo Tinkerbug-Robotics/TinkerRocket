@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
+import com.tinkerbug.tinkerrocket.session.AppNetwork
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BoardCalibration
 import com.tinkerbug.tinkerrocket.session.BoardQuestion
@@ -51,7 +52,6 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
-import com.tinkerbug.tinkerrocket.session.NetworkIdentity
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -87,8 +87,83 @@ internal object NetworkCopy {
         if (mismatch) {
             "$DEVICE_MISMATCH_WARNING Tap \"Set device to …\" to move it to your network."
         } else {
-            "$SAME_NETWORK_EXPLAINER Rename your network in My Devices."
+            "$SAME_NETWORK_EXPLAINER $COLLISION_HINT"
         }
+
+    // ── The Network page (user 2026-12-27) ──────────────────────────────
+    //
+    // One page for the app's network, opened from My Devices and from a
+    // connected device's Settings ▸ Network: its name and ID, each changed on
+    // its own, and how every board in My Devices stands to it. iOS: the same
+    // names in `NetworkCopy`, same words.
+
+    /** The row that opens the page. */
+    const val CHANGE_NETWORK: String = "Change network"
+
+    /** What to do about another flyer's network with the same ID, wherever the row that opens the page is. */
+    const val COLLISION_HINT: String =
+        "If another flyer at the field uses the same ID, pick another under $CHANGE_NETWORK."
+    const val PAGE_TITLE: String = "Network"
+    const val ROW_NAME: String = "Name"
+    const val ROW_ID: String = "ID"
+    const val NOT_SET: String = "Not set"
+    const val YOUR_NETWORK: String = "Your network"
+    const val THIS_DEVICE: String = "This device"
+    const val CHANGE_NAME_OR_ID: String = "Change name or ID…"
+    const val PICK_ANOTHER_ID: String = "Pick another ID"
+    const val ID_INVALID: String = "The ID is a number from 1 to 255."
+    const val DEVICES_HEADER: String = "Devices"
+    const val NO_DEVICES: String = "No devices yet."
+
+    /**
+     * Under the name and the ID. While an ID other than the saved one is
+     * typed, what saving it does and does not do.
+     */
+    fun networkFooter(savedId: Int, typedId: Int?): String {
+        val base = "$SAME_NETWORK_EXPLAINER The name is this app's label for it; " +
+            "another phone you fly with needs the same ID."
+        if (typedId == null || typedId == savedId || savedId <= 0) {
+            return "$base If another flyer at the field uses the same ID, pick another."
+        }
+        return "$base Saving changes this app only: your devices keep the ID they have until you move them below."
+    }
+
+    fun moveAll(appId: Int): String = "Move all devices to ID $appId"
+
+    /** A board's line in the page's list. */
+    fun boardState(state: AppNetwork.BoardState): String = when (state) {
+        AppNetwork.BoardState.On -> "On this network"
+        is AppNetwork.BoardState.Queued ->
+            if (state.from == 0) "Moves here at its next Bluetooth connection"
+            else "On ID ${state.from} until its next Bluetooth connection"
+        is AppNetwork.BoardState.Other -> if (state.id == 0) "Not on a network yet" else "On ID ${state.id}"
+        is AppNetwork.BoardState.Leaving -> "Set to move to ID ${state.to} at its next Bluetooth connection"
+        AppNetwork.BoardState.Unread -> "Not read yet"
+    }
+
+    /**
+     * Under the list. [toMove]: boards "Move all devices" would act on;
+     * [queued]: boards whose move waits for their next connection.
+     */
+    fun devicesFooter(toMove: Int, queued: Int, total: Int): String {
+        if (total == 0) return "Connect to a board or base station and set it up to add it here."
+        val parts = mutableListOf<String>()
+        if (toMove > 0) parts += mismatchCount(toMove)
+        if (queued > 0) {
+            parts += "$queued device${if (queued == 1) " moves" else "s move"} at " +
+                "${if (queued == 1) "its" else "their"} next Bluetooth connection. " +
+                "A base station can't pass a new network ID on to a rocket, so connect each one once."
+        }
+        return if (parts.isEmpty()) "All your devices are on this network." else parts.joinToString(" ")
+    }
+
+    /**
+     * "2 devices are on a different network ID …": the line under My Devices'
+     * Network section and the page's list while some board differs.
+     */
+    fun mismatchCount(n: Int): String =
+        "$n device${if (n == 1) " is" else "s are"} on a different network ID " +
+            "and can't hear the others. Connected ones move now; the rest at their next connect."
 
     /**
      * The base station's line for the LoRa frames it dropped because they
@@ -192,13 +267,23 @@ fun DeviceManagerScreen(
         )
         return
     }
+    // The Network page, in place of the list: the name and the ID are changed
+    // there, and every board's state is listed.
+    var showNetwork by remember { mutableStateOf(false) }
+    if (showNetwork) {
+        androidx.activity.compose.BackHandler { showNetwork = false }
+        NetworkPage(
+            store = store, rockets = rockets, network = network, pusher = ::pusher,
+            onBack = { showNetwork = false },
+        )
+        return
+    }
     androidx.activity.compose.BackHandler(onBack = onBack)
     val rocketList by rockets.rockets.collectAsState()
     val bluetooth = rememberBluetoothAvailability()
     var adding by remember { mutableStateOf(false) }
 
     val mismatched = if (networkId > 0) devices.filter { it.isOffNetwork(networkId) } else emptyList()
-    var editingNetwork by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -213,20 +298,13 @@ fun DeviceManagerScreen(
         Card {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Network", style = MaterialTheme.typography.titleMedium)
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(networkName.ifEmpty { "Not set" }, style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "ID: $networkId",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                TextButton(onClick = { editingNetwork = true }) { Text("Change network name…") }
+                InfoRow(NetworkCopy.ROW_NAME, networkName.ifEmpty { NetworkCopy.NOT_SET })
+                InfoRow(
+                    NetworkCopy.ROW_ID,
+                    if (networkId > 0) "$networkId" else NetworkCopy.NOT_SET,
+                    FontFamily.Monospace,
+                )
+                TextButton(onClick = { showNetwork = true }) { Text(NetworkCopy.CHANGE_NETWORK) }
                 if (mismatched.isNotEmpty()) {
                     OutlinedButton(onClick = {
                         fleetScope.launch {
@@ -234,14 +312,11 @@ fun DeviceManagerScreen(
                                 store.setNetworkId(networkId, rec.unitID, pusher(rec.unitID))
                             }
                         }
-                    }) { Text("Move all devices to ID $networkId") }
+                    }) { Text(NetworkCopy.moveAll(networkId)) }
                 }
                 Text(
                     if (mismatched.isNotEmpty()) {
-                        val n = mismatched.size
-                        "$n device${if (n == 1) " is" else "s are"} on a different network ID " +
-                            "and can't hear the others. Connected ones move now; the rest at " +
-                            "their next connect."
+                        NetworkCopy.mismatchCount(mismatched.size)
                     } else {
                         "$SAME_NETWORK_EXPLAINER Edits to offline devices apply when they next connect."
                     },
@@ -296,16 +371,6 @@ fun DeviceManagerScreen(
             fleet, rockets, bluetooth,
             onClose = { adding = false },
             onPicked = { adding = false; onBack() },
-        )
-    }
-    if (editingNetwork) {
-        NetworkNameDialog(
-            initial = networkName,
-            onDismiss = { editingNetwork = false },
-            onConfirm = { name ->
-                editingNetwork = false
-                if (name.isNotBlank()) network.setNetwork(name.trim())
-            },
         )
     }
 }
@@ -414,7 +479,7 @@ internal fun SideBySide(content: @Composable FlowRowScope.() -> Unit) = FlowRow(
 
 /** A line of a device's page: [label], and at the other end what it is. */
 @Composable
-private fun InfoRow(
+internal fun InfoRow(
     label: String,
     text: String,
     fontFamily: FontFamily? = null,
@@ -443,7 +508,7 @@ private fun CalibrationDetailRows(cal: BoardCalibration?, connected: Boolean) {
     }
 }
 
-private fun deviceName(rec: KnownDevice): String = rec.listName.ifEmpty { "Unnamed" }
+internal fun deviceName(rec: KnownDevice): String = rec.listName.ifEmpty { "Unnamed" }
 
 private fun deviceSubtitle(rec: KnownDevice): String = when (rec.deviceType) {
     BleDeviceType.ROCKET -> BoardText.boardLine(rec.boardFamily, rec.effectiveRocketID, rec.unitID)
@@ -487,31 +552,6 @@ internal fun BoardIcon(modifier: Modifier = Modifier) {
         contentDescription = null,
         modifier = modifier,
         tint = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.deviceRocket,
-    )
-}
-
-@Composable
-private fun NetworkNameDialog(initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
-    var text by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Network name") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true)
-                // Live wire-ID preview, same as iOS onboarding — the ID is
-                // what actually goes over the air.
-                if (text.trim().isNotEmpty()) {
-                    Text(
-                        "Network ID: ${NetworkIdentity.networkIdForName(text.trim())}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { onConfirm(text) }) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
@@ -641,12 +681,12 @@ private fun KnownDeviceDetail(
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Network", style = MaterialTheme.typography.titleMedium)
                 InfoRow(
-                    "App network",
-                    "${networkName.ifEmpty { "Not set" }}  ID: $networkId",
+                    NetworkCopy.YOUR_NETWORK,
+                    "${networkName.ifEmpty { NetworkCopy.NOT_SET }}  ID: $networkId",
                     FontFamily.Monospace,
                 )
                 InfoRow(
-                    "This device",
+                    NetworkCopy.THIS_DEVICE,
                     (if (mismatch) "⚠ " else "") +
                         "ID: ${rec.effectiveNetworkID}" +
                         if (rec.pendingNetworkID != null) "  (queued)" else "",
