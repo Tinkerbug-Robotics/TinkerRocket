@@ -596,6 +596,35 @@ that can't take settings in every text below that says when they are sent, and i
   Device** (Android "Add device") opens the scan list the connected dashboard's Add has, and starts a scan. Picking one
   there connects to it and goes back to the front page, which shows how the connection is getting on; the setup sheet
   follows once a new one is connected. Footer: "Connect to a board or base station and set it up to add it here."
+- **The network, and its page (user, 2026-12-27).** The app's network is a name and an ID from 1 to 255: the boards
+  use the ID, and the name is the app's label for it. First launch takes the ID from the name, as before. My Devices'
+  Network section shows "Name" and "ID", the row **Change network**, and, while a listed device differs, "Move all
+  devices to ID <n>" over "<n> device(s) … on a different network ID and can't hear the others. Connected ones move
+  now; the rest at their next connect." A connected device's Settings ▸ Network shows "Your network" with the name
+  and ID (the row had no label), "This device", "Set device to …" while the two differ, and **Change network**
+  always. Its footer: "Devices only hear each other on the same network ID. If another flyer at the field uses the
+  same ID, pick another under Change network." A device's page in My Devices says "Your network" where it said "App
+  network". Both rows open the **Network** page (iOS `NetworkView`, pushed; Android `NetworkPage`, in place of My
+  Devices, and as a full-screen dialog over Settings, which keeps its place):
+  - **Name** and **ID**, and "Change name or ID…": a name field, an ID field for numbers, "Pick another ID" (a random
+    one that is neither the saved one nor the one shown), Save and Cancel. Save needs a name and an ID from 1 to 255
+    ("The ID is a number from 1 to 255."). A rename keeps the ID: it no longer follows the name. Saving changes the
+    app only, and while another ID is typed the footer says so: "Saving changes this app only: your devices keep
+    the ID they have until you move them below."
+  - **Devices**: every device My Devices lists, with where it stands against the app's ID (iOS `AppNetwork.state`,
+    Android `AppNetwork.stateOf`): "On this network"; "On ID <n>" in orange, or "Not on a network yet" for one read
+    at 0; "On ID <n> until its next Bluetooth connection" once its move is queued; "Set to move to ID <n> at its next
+    Bluetooth connection" in orange for one on the app's ID with an older move still queued; "Not read yet". "Move
+    all devices to ID <n>" is there while a device needs it (`needsMove`: the devices `isOffNetwork` marks). It tells
+    the connected ones now (command 41) and queues the rest, as My Devices' button does. Footer: the count that
+    differs, then "<n> device(s) move(s) at its/their next Bluetooth connection. A base station can't pass a new
+    network ID on to a rocket, so connect each one once.", or "All your devices are on this network."
+    A device that is not listed (it connected, and was never set up) is not counted or moved, here or by My Devices'
+    button (iOS moved those too until 2026-12-27).
+
+  Not changed: a base station does not pass a new ID on to its rockets (each board is told over its own Bluetooth
+  link), and neither app sees another flyer on the same ID, only frames from other IDs. Another phone that was set
+  up with the same name keeps the old ID until it is changed there too.
 - **A flight computer's page in My Devices.**
   - **Board ID** (was "Rocket ID"), same control and footers.
   - **Current Rocket** (replaces "Rockets"): the current rocket's name or "Unassigned", with a way to change it: every

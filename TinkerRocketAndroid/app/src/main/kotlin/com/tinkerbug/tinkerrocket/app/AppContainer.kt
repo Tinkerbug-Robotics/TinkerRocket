@@ -551,8 +551,16 @@ class AppNetworkStore(app: Application) {
     private val _onboarded = kotlinx.coroutines.flow.MutableStateFlow(_name.value.isNotEmpty())
     val onboarded: kotlinx.coroutines.flow.StateFlow<Boolean> = _onboarded
 
-    fun setNetwork(name: String) {
-        val id = com.tinkerbug.tinkerrocket.session.NetworkIdentity.networkIdForName(name)
+    /** First launch: the ID comes from the name (iOS onboarding, the same hash). */
+    fun setNetwork(name: String) =
+        setNetwork(name, com.tinkerbug.tinkerrocket.session.NetworkIdentity.networkIdForName(name))
+
+    /**
+     * The Network page: the name and the ID are changed apart
+     * ([com.tinkerbug.tinkerrocket.session.AppNetwork]), so a rename keeps
+     * the ID and the ID is whatever was typed or picked.
+     */
+    fun setNetwork(name: String, id: Int) {
         _name.value = name
         _id.value = id
         prefs.edit().putString("networkName", name).putInt("networkID", id).apply()

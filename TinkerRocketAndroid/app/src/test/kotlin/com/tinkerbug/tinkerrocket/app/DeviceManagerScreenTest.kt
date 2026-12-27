@@ -300,6 +300,27 @@ class DeviceManagerScreenTest {
         assertEquals(1, count(moveAll))
     }
 
+    /**
+     * The network's name and ID are shown, and changed on the Network page
+     * (NetworkPageTest), which lists every board's state.
+     */
+    @Test
+    fun theNetworkIsShown_andChangeNetworkOpensItsPage() {
+        show()
+        assertEquals(listOf(1, 1, 1), listOf(count("Name"), count("Backyard"), count("$BACKYARD")))
+        assertEquals(0, count("Change network name…"))
+        // The base station is on network 7.
+        assertEquals(1, count(NetworkCopy.mismatchCount(1)))
+
+        tap(NetworkCopy.CHANGE_NETWORK)
+        assertEquals(1, count(NetworkCopy.CHANGE_NAME_OR_ID))
+        assertEquals(1, count("On ID 7"))
+        assertEquals(0, count("My Devices"))
+
+        tap("← Back")
+        assertEquals(listOf(1, 0), listOf(count("My Devices"), backs))
+    }
+
     @Test
     fun withNoDevices_itSaysHowToAddOne() {
         show(store = KnownDeviceStore(Registry(null)))

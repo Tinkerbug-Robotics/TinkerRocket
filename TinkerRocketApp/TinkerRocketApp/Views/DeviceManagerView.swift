@@ -27,9 +27,6 @@ struct DeviceManagerView: View {
     @AppStorage("networkName") private var networkName: String = ""
     @AppStorage("networkID") private var networkID: Int = 0
 
-    @State private var editingNetworkName = false
-    @State private var networkNameInput = ""
-
     @State private var addingDevice = false
     /// A device was picked behind Add Device, and connects.
     @State private var pickedDevice = false
@@ -40,10 +37,20 @@ struct DeviceManagerView: View {
 
     private var appNid: UInt8 { UInt8(clamping: networkID) }
 
-    /// Devices whose target network ID differs from the app's.
+    /// The devices listed here. Only the boards that have been set up
+    /// (linked): a board the app merely heard report its identity is not one
+    /// of yours until its setup sheet is saved
+    /// (docs/plans/rockets-and-devices.md). But any that is in a rocket: here
+    /// it can be taken out again.
+    private var linked: [KnownDevice] {
+        store.devices.filter { $0.provisioned || rockets.rocketOfBoard($0.unitID) != nil }
+    }
+
+    /// Listed devices whose target network ID differs from the app's: the
+    /// ones the list marks, and the ones the Network page lists (NetworkView).
     private var mismatchedDevices: [KnownDevice] {
         guard networkID > 0 else { return [] }
-        return store.devices.filter { $0.isOffNetwork(appNid) }
+        return linked.filter { $0.isOffNetwork(appNid) }
     }
 
     var body: some View {
@@ -75,64 +82,37 @@ struct DeviceManagerView: View {
 
     // MARK: - Network
 
+    /// The app's network, and the way to the page where it is changed
+    /// (NetworkView). "Move all devices" is here too: this is where the list
+    /// shows which ones differ.
     private var networkSection: some View {
         Section(header: Text("Network"), footer: Text(networkFooter)) {
-            if editingNetworkName {
-                TextField("Network name", text: $networkNameInput)
-                    .autocapitalization(.words)
-                    .onSubmit(commitNetworkName)
-                // Live wire-ID preview, same as onboarding — the ID is what
-                // actually goes over the air.
-                if !trimmedNetworkInput.isEmpty {
-                    Text("Network ID: \(networkIdForName(trimmedNetworkInput))")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                HStack {
-                    Button("Cancel") { editingNetworkName = false }
-                        .foregroundColor(.secondary)
-                    Spacer()
-                    Button("Save") { commitNetworkName() }
-                        .fontWeight(.semibold)
-                        .disabled(trimmedNetworkInput.isEmpty)
-                }
-            } else {
-                HStack {
-                    Text(networkName.isEmpty ? "Not set" : networkName)
-                    Spacer()
-                    Text("ID: \(networkID)")
-                        .foregroundColor(.secondary)
-                        .font(.system(.body, design: .monospaced))
-                }
-                Button {
-                    networkNameInput = networkName
-                    editingNetworkName = true
-                } label: {
-                    Label("Change network name…", systemImage: "pencil")
-                }
+            SideBySide { Text(NetworkCopy.rowName) } trailing: {
+                Text(networkName.isEmpty ? NetworkCopy.notSet : networkName)
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            SideBySide { Text(NetworkCopy.rowID) } trailing: {
+                Text(networkID > 0 ? "\(networkID)" : NetworkCopy.notSet)
+                    .foregroundColor(.secondary)
+                    .font(.system(.body, design: .monospaced))
+            }
+            .accessibilityElement(children: .combine)
+            NavigationLink {
+                NetworkView(fleet: fleet)
+            } label: {
+                Label(NetworkCopy.changeNetwork, systemImage: "pencil")
             }
 
             if !mismatchedDevices.isEmpty {
                 Button {
                     syncAllToAppNetwork()
                 } label: {
-                    Label("Move all devices to ID \(networkID)",
+                    Label(NetworkCopy.moveAll(appID: networkID),
                           systemImage: "arrow.triangle.2.circlepath")
                 }
             }
         }
-    }
-
-    private var trimmedNetworkInput: String {
-        networkNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func commitNetworkName() {
-        let trimmed = trimmedNetworkInput
-        guard !trimmed.isEmpty else { return }
-        networkName = trimmed
-        networkID = Int(networkIdForName(trimmed))   // #150: never 0
-        editingNetworkName = false
     }
 
     private func syncAllToAppNetwork() {
@@ -145,8 +125,7 @@ struct DeviceManagerView: View {
 
     private var networkFooter: String {
         if !mismatchedDevices.isEmpty {
-            let n = mismatchedDevices.count
-            return "\(n) device\(n == 1 ? " is" : "s are") on a different network ID and can't hear the others. Connected ones move now; the rest at their next connect."
+            return NetworkCopy.mismatchCount(mismatchedDevices.count)
         }
         return NetworkCopy.sameNetworkExplainer
             + " Edits to offline devices apply when they next connect."
@@ -155,13 +134,8 @@ struct DeviceManagerView: View {
     // MARK: - Devices
 
     private var devicesSection: some View {
-        // Only the boards that have been set up (linked): a board the app
-        // merely heard report its identity is not one of yours until its
-        // setup sheet is saved (docs/plans/rockets-and-devices.md). But any that
-        // is in a rocket: here it can be taken out again.
-        let linked = store.devices.filter { $0.provisioned || rockets.rocketOfBoard($0.unitID) != nil }
-        return Section(header: Text("Devices"),
-                       footer: Text("Connect to a board or base station and set it up to add it here.")) {
+        Section(header: Text("Devices"),
+                footer: Text("Connect to a board or base station and set it up to add it here.")) {
             if linked.isEmpty {
                 Text("No devices yet.")
                     .font(.caption)
@@ -789,16 +763,16 @@ struct KnownDeviceDetailView: View {
 
     private func networkSection(_ rec: KnownDevice, mismatch: Bool, connected: Bool) -> some View {
         Section(header: Text("Network"), footer: Text(networkSectionFooter(rec, mismatch: mismatch, connected: connected))) {
-            SideBySide { Text("App network") } trailing: {
+            SideBySide { Text(NetworkCopy.yourNetwork) } trailing: {
                 HStack {
-                    Text(networkName.isEmpty ? "Not set" : networkName)
+                    Text(networkName.isEmpty ? NetworkCopy.notSet : networkName)
                         .foregroundColor(.secondary)
                     Text("ID: \(networkID)")
                         .foregroundColor(.secondary)
                         .font(.system(.body, design: .monospaced))
                 }
             }
-            SideBySide { Text("This device") } trailing: {
+            SideBySide { Text(NetworkCopy.thisDevice) } trailing: {
                 HStack {
                     if mismatch {
                         Image(systemName: "exclamationmark.triangle.fill")

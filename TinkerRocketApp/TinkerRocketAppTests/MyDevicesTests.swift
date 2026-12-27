@@ -108,7 +108,7 @@ final class MyDevicesTests: XCTestCase {
             XCTAssertEqual(shown.contains("Move all devices to ID 5"), wasRead, "\(shown)")
             XCTAssertEqual(shown.contains { $0.hasPrefix("1 device is on a different network ID") }, wasRead, "\(shown)")
             shown = await host(page("a1b2c3d4")).labels
-            XCTAssertTrue(shown.contains { $0.hasPrefix("App network") }, "\(shown)")
+            XCTAssertTrue(shown.contains { $0.hasPrefix(NetworkCopy.yourNetwork) }, "\(shown)")
             XCTAssertEqual(shown.contains { $0.hasPrefix(NetworkCopy.deviceMismatchWarning) }, wasRead, "\(shown)")
         }
     }

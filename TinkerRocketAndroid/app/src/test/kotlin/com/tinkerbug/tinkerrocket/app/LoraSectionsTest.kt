@@ -12,6 +12,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import android.app.Application
@@ -148,6 +149,51 @@ class LoraSectionsTest {
         }
         compose.onNodeWithText(NetworkCopy.settingsFooter(mismatch = false))
             .assertIsDisplayed()
+    }
+
+    /**
+     * Where a board's network problem shows, the row that leads to the fix is
+     * there too, problem or not: the Network page (NetworkPageTest), over
+     * Settings.
+     */
+    @Test
+    fun the_network_section_opens_the_network_page() {
+        val folder = java.nio.file.Files.createTempDirectory("lorasections").toFile()
+        val rockets = com.tinkerbug.tinkerrocket.session.RocketProfileStore(
+            java.io.File(folder, "rockets"),
+            object : com.tinkerbug.tinkerrocket.session.ActiveProfileStorage {
+                override fun loadActiveId(): String? = null
+                override fun saveActiveId(id: String?) = Unit
+            },
+        )
+        compose.setContent {
+            NetworkSection(session(BleDeviceType.BASE_STATION), appNetwork("Bench"), knownDevices(), rockets)
+        }
+        compose.onNodeWithText(NetworkCopy.YOUR_NETWORK).assertIsDisplayed()
+        compose.onNodeWithText(NetworkCopy.THIS_DEVICE).assertIsDisplayed()
+        compose.onAllNodesWithText(NetworkCopy.CHANGE_NAME_OR_ID).assertCountEquals(0)
+        // The row, then the footer, as on iOS.
+        val row = compose.onNodeWithText(NetworkCopy.CHANGE_NETWORK).getUnclippedBoundsInRoot()
+        val footer = compose.onNodeWithText(NetworkCopy.settingsFooter(mismatch = false)).getUnclippedBoundsInRoot()
+        assertTrue("Change network comes before the footer", row.bottom <= footer.top)
+
+        compose.onNodeWithText(NetworkCopy.CHANGE_NETWORK).performClick()
+        compose.onNodeWithText(NetworkCopy.CHANGE_NAME_OR_ID).assertIsDisplayed()
+        compose.onNodeWithText(NetworkCopy.NO_DEVICES).assertIsDisplayed()
+
+        compose.onNodeWithText("← Back").performClick()
+        compose.onAllNodesWithText(NetworkCopy.CHANGE_NAME_OR_ID).assertCountEquals(0)
+        folder.deleteRecursively()
+    }
+
+    /** Without the rockets' store there is no list to show, and no row. */
+    @Test
+    fun without_the_rockets_the_network_section_has_no_row_for_the_page() {
+        compose.setContent {
+            NetworkSection(session(BleDeviceType.BASE_STATION), appNetwork("Bench"), knownDevices())
+        }
+        compose.onNodeWithText(NetworkCopy.THIS_DEVICE).assertIsDisplayed()
+        compose.onAllNodesWithText(NetworkCopy.CHANGE_NETWORK).assertCountEquals(0)
     }
 
     @Test

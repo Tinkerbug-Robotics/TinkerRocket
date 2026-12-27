@@ -212,6 +212,7 @@ private struct SettingsContent: View {
     /// Screens pushed by value rather than by destination (see body).
     private enum Screen: Hashable {
         case firmwareUpdate
+        case network
     }
 
     /// What was changed here since the rocket's settings were opened, for the
@@ -500,6 +501,7 @@ private struct SettingsContent: View {
             .navigationDestination(for: Screen.self) { screen in
                 switch screen {
                 case .firmwareUpdate: FirmwareUpdateView(device: device)
+                case .network: NetworkView(fleet: fleet)
                 }
             }
             .toolbar {
@@ -605,14 +607,17 @@ private struct SettingsContent: View {
     private var networkSection: some View {
         Section(header: Text("Network"), footer: Text(networkFooter)) {
             HStack {
-                Text(appNetworkName.isEmpty ? "Not set" : appNetworkName)
+                Text(NetworkCopy.yourNetwork)
                 Spacer()
+                Text(appNetworkName.isEmpty ? NetworkCopy.notSet : appNetworkName)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.trailing)
                 Text("ID: \(appNetworkID)")
                     .foregroundColor(.secondary)
                     .font(.system(.body, design: .monospaced))
             }
             HStack {
-                Text("This device")
+                Text(NetworkCopy.thisDevice)
                 Spacer()
                 if deviceNidMismatch {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -635,6 +640,12 @@ private struct SettingsContent: View {
                     }
                 }
                 .disabled(!device.isConnected)
+            }
+            // The page where the name and the ID are changed and every board
+            // is listed (NetworkView). Always here, so the screen that shows a
+            // network problem leads to the fix. By value: see `Screen`.
+            NavigationLink(value: Screen.network) {
+                Label(NetworkCopy.changeNetwork, systemImage: "pencil")
             }
         }
     }

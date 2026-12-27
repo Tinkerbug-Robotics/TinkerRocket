@@ -443,7 +443,7 @@ fun SettingsScreen(
                 SettingsAccess.FIRMWARE_UPDATING, SettingsAccess.FLIGHT_COMPUTER_NOT_RUNNING ->
                     AccessNotice(access, bootNotice)
             }
-            RadioSection(board, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
+            RadioSection(board, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices, store)
             if (onOpenFirmware != null) FirmwareSection(onOpenFirmware)
             return@SettingsPage
         }
@@ -512,7 +512,7 @@ fun SettingsScreen(
             // rocket-side firmware rejects cmd 17 outright, and cmd 10 is the
             // base station's transactional relay-and-verify path (#71).
             // The network ID rides inside, right after the region.
-            LoraSections(session, network, knownDevices)
+            LoraSections(session, network, knownDevices, store)
 
             return@SettingsPage
         }
@@ -544,7 +544,7 @@ fun SettingsScreen(
             AccessNotice(access, bootNotice)
             // The out computer's radio, region and network ID: none of them
             // goes through the flight computer.
-            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
+            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices, store)
             if (onOpenFirmware != null) FirmwareSection(onOpenFirmware)
             return@SettingsPage
         }
@@ -554,7 +554,7 @@ fun SettingsScreen(
         // a drifted network ID is noticed while connected and must be fixable
         // there. RadioSection puts it right after the region, as iOS does.
         if (session != null) {
-            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices)
+            RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices, store)
         }
 
         if (board != null) {
@@ -1732,6 +1732,8 @@ private fun RadioSection(
     inflight: Boolean,
     network: AppNetworkStore? = null,
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
+    /** For the Network page's list of boards ([NetworkSection]). */
+    rockets: RocketProfileStore? = null,
 ) {
     Section("Radio") {
         ToggleRow(
@@ -1760,7 +1762,7 @@ private fun RadioSection(
     // The out computer's own network ID, beside the region: both decide
     // whether the base station hears this rocket at all.
     if (session != null && network != null && knownDevices != null) {
-        NetworkSection(session, network, knownDevices)
+        NetworkSection(session, network, knownDevices, rockets)
     }
 }
 
@@ -2012,6 +2014,8 @@ internal fun LoraSections(
     session: DeviceSession,
     network: AppNetworkStore? = null,
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
+    /** For the Network page's list of boards ([NetworkSection]). */
+    profiles: RocketProfileStore? = null,
 ) {
     val config by session.rocketConfig.collectAsState()
     val connected by session.isConnected.collectAsState()
@@ -2033,7 +2037,7 @@ internal fun LoraSections(
     // 153 and a base station on 240, and the user found the fix only by
     // scrolling past every LoRa section). iOS: SettingsView.loRaSections.
     if (network != null && knownDevices != null) {
-        NetworkSection(session, network, knownDevices)
+        NetworkSection(session, network, knownDevices, profiles)
     }
 
     // Local echo for the picker. The readback is the truth, but it lands a
@@ -2285,6 +2289,12 @@ internal fun NetworkSection(
     session: DeviceSession,
     network: AppNetworkStore,
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore,
+    /**
+     * The boards in rockets, for the Network page's list.  With them the
+     * section has the row that opens the page ([NetworkPage]); null leaves the
+     * row out.
+     */
+    rockets: RocketProfileStore? = null,
 ) {
     val appName by network.name.collectAsState()
     val appId by network.id.collectAsState()
@@ -2297,17 +2307,22 @@ internal fun NetworkSection(
     val deviceId = identity.networkId
     val mismatch = appId > 0 && deviceId > 0 && deviceId != appId
 
+    // The page where the name and the ID are changed and every board is
+    // listed.  Over Settings, which keeps its place underneath.
+    var showPage by remember { mutableStateOf(false) }
+    val peers = LocalLoraRegionPeers.current
+
     Section("Network") {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(appName.ifEmpty { "Not set" })
+        SideBySide {
+            Text(NetworkCopy.YOUR_NETWORK, Modifier.padding(end = 8.dp))
             Text(
-                "ID: ${if (appId > 0) "$appId" else "—"}",
+                "${appName.ifEmpty { NetworkCopy.NOT_SET }}  ID: ${if (appId > 0) "$appId" else "—"}",
                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("This device", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(NetworkCopy.THIS_DEVICE, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 if (deviceId > 0) "ID: $deviceId" else "ID: —",
                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
@@ -2315,7 +2330,7 @@ internal fun NetworkSection(
                 else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        // iOS shows the button, then the footer: the same order and words.
+        // iOS shows the buttons, then the footer: the same order and words.
         if (mismatch) {
             TextButton(
                 onClick = {
@@ -2323,6 +2338,13 @@ internal fun NetworkSection(
                 },
                 enabled = connected && identity.unitId.isNotEmpty(),
             ) { Text("Set device to \"$appName\" (ID $appId)") }
+        }
+        // Always here, problem or not, so the screen that shows a network
+        // problem leads to the fix.
+        if (rockets != null) {
+            TextButton(onClick = { showPage = true }) { Text(NetworkCopy.CHANGE_NETWORK) }
+        }
+        if (mismatch) {
             Text(
                 NetworkCopy.settingsFooter(mismatch = true),
                 style = MaterialTheme.typography.bodySmall,
@@ -2331,6 +2353,20 @@ internal fun NetworkSection(
         } else {
             Caption(NetworkCopy.settingsFooter(mismatch = false))
         }
+    }
+
+    if (showPage && rockets != null) {
+        NetworkPageDialog(
+            store = knownDevices,
+            rockets = rockets,
+            network = network,
+            // This device, and every other one that is connected: they are
+            // told now, the rest at their next connection.
+            pusher = { unit ->
+                (peers() + session).firstOrNull { it.isConnected.value && it.identity.value.unitId == unit }
+            },
+            onClose = { showPage = false },
+        )
     }
 }
 

@@ -85,7 +85,64 @@ final class NetworkCopyTests: XCTestCase {
             "This device is on a different network ID and can't hear your other devices. "
             + "Tap \"Set device to …\" to move it to your network.")
         XCTAssertEqual(NetworkCopy.settingsFooter(mismatch: false),
-            "Devices only hear each other on the same network ID. Rename your network in My Devices.")
+            "Devices only hear each other on the same network ID. "
+            + "If another flyer at the field uses the same ID, pick another under Change network.")
+    }
+
+    // MARK: - The Network page (user 2026-12-27)
+
+    func testThePagesRows_SameWordsAsAndroid() {
+        XCTAssertEqual(NetworkCopy.changeNetwork, "Change network")
+        XCTAssertEqual(NetworkCopy.pageTitle, "Network")
+        XCTAssertEqual(NetworkCopy.rowName, "Name")
+        XCTAssertEqual(NetworkCopy.rowID, "ID")
+        XCTAssertEqual(NetworkCopy.notSet, "Not set")
+        XCTAssertEqual(NetworkCopy.yourNetwork, "Your network")
+        XCTAssertEqual(NetworkCopy.thisDevice, "This device")
+        XCTAssertEqual(NetworkCopy.changeNameOrID, "Change name or ID…")
+        XCTAssertEqual(NetworkCopy.pickAnotherID, "Pick another ID")
+        XCTAssertEqual(NetworkCopy.idInvalid, "The ID is a number from 1 to 255.")
+        XCTAssertEqual(NetworkCopy.devicesHeader, "Devices")
+        XCTAssertEqual(NetworkCopy.noDevices, "No devices yet.")
+        XCTAssertEqual(NetworkCopy.moveAll(appID: 42), "Move all devices to ID 42")
+    }
+
+    func testThePagesFooter_SaysWhatSavingAnotherIDDoes() {
+        let base = "Devices only hear each other on the same network ID. "
+            + "The name is this app's label for it; another phone you fly with needs the same ID."
+        let pick = base + " If another flyer at the field uses the same ID, pick another."
+        XCTAssertEqual(NetworkCopy.networkFooter(savedID: 42, typedID: nil), pick)
+        XCTAssertEqual(NetworkCopy.networkFooter(savedID: 42, typedID: 42), pick, "the saved one, typed again")
+        XCTAssertEqual(NetworkCopy.networkFooter(savedID: 0, typedID: 9), pick, "no network yet: no devices on one")
+        XCTAssertEqual(NetworkCopy.networkFooter(savedID: 42, typedID: 9),
+            base + " Saving changes this app only: your devices keep the ID they have until you move them below.")
+    }
+
+    func testABoardsLine() {
+        XCTAssertEqual(NetworkCopy.boardState(.on), "On this network")
+        XCTAssertEqual(NetworkCopy.boardState(.other(7)), "On ID 7")
+        XCTAssertEqual(NetworkCopy.boardState(.other(0)), "Not on a network yet")
+        XCTAssertEqual(NetworkCopy.boardState(.queued(from: 7)), "On ID 7 until its next Bluetooth connection")
+        XCTAssertEqual(NetworkCopy.boardState(.queued(from: 0)), "Moves here at its next Bluetooth connection")
+        XCTAssertEqual(NetworkCopy.boardState(.leaving(to: 9)), "Set to move to ID 9 at its next Bluetooth connection")
+        XCTAssertEqual(NetworkCopy.boardState(.unread), "Not read yet")
+    }
+
+    func testTheLineUnderTheBoards() {
+        let relay = "A base station can't pass a new network ID on to a rocket, so connect each one once."
+        XCTAssertEqual(NetworkCopy.devicesFooter(toMove: 0, queued: 0, total: 0),
+                       "Connect to a board or base station and set it up to add it here.")
+        XCTAssertEqual(NetworkCopy.devicesFooter(toMove: 0, queued: 0, total: 3),
+                       "All your devices are on this network.")
+        XCTAssertEqual(NetworkCopy.devicesFooter(toMove: 1, queued: 0, total: 3),
+            "1 device is on a different network ID and can't hear the others. "
+            + "Connected ones move now; the rest at their next connect.")
+        XCTAssertEqual(NetworkCopy.devicesFooter(toMove: 0, queued: 1, total: 3),
+                       "1 device moves at its next Bluetooth connection. " + relay)
+        XCTAssertEqual(NetworkCopy.devicesFooter(toMove: 2, queued: 2, total: 5),
+            "2 devices are on a different network ID and can't hear the others. "
+            + "Connected ones move now; the rest at their next connect. "
+            + "2 devices move at their next Bluetooth connection. " + relay)
     }
 
     // MARK: - Where Settings puts the section
