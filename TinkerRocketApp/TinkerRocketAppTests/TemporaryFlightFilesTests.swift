@@ -92,13 +92,7 @@ final class TemporaryFlightFilesTests: XCTestCase {
     /// iOS also reports a share as over when someone backs out of one way to
     /// share, with the sheet still up for another.
     func testTheCopiesToShareGoWithTheSheet() async throws {
-        try put("flight", "BinaryCache/\(saved).bin")
-        try put("table", "CSVCache/\(saved).csv")
-        let sheet = ShareHelper.sheet(for: ["BinaryCache/\(saved).bin", "CSVCache/\(saved).csv"]
-            .map(documents.appendingPathComponent))
-        func shared() -> [String] {
-            workingCopies().map { ($0 as NSString).lastPathComponent }.filter { $0.hasPrefix(flight) }
-        }
+        let sheet = try sheetForTheFlight()
         XCTAssertEqual(shared(), ["\(saved).bin", "\(saved).csv"])
 
         let page = UIViewController()
@@ -113,13 +107,21 @@ final class TemporaryFlightFilesTests: XCTestCase {
 
         page.dismiss(animated: false)
         for _ in 0..<300 where sheet.presentingViewController != nil { await settle(0.1) }
-        // An AirDrop may still be sending them.
-        sheet.completionWithItemsHandler?(.airDrop, true, nil, nil)
-        XCTAssertEqual(shared(), ["\(saved).bin", "\(saved).csv"])
+        // From iOS 26.5 on, iOS has reported by now that nobody chose a way to
+        // share, and has let go of the handler. Earlier versions report
+        // nothing for a sheet that the app closes itself.
         sheet.completionWithItemsHandler?(nil, false, nil, nil)
         XCTAssertEqual(workingCopies(), [])
         XCTAssertEqual(try text("BinaryCache/\(saved).bin"), "flight")
         XCTAssertEqual(try text("CSVCache/\(saved).csv"), "table")
+    }
+
+    /// An AirDrop may still be sending them. iOS reports one as its sheet
+    /// closes, and nothing after it: it calls a sheet's handler once.
+    func testTheCopiesOfAnAirDropStay() throws {
+        let sheet = try sheetForTheFlight()
+        sheet.completionWithItemsHandler?(.airDrop, true, nil, nil)
+        XCTAssertEqual(shared(), ["\(saved).bin", "\(saved).csv"])
     }
 
     // MARK: - The clean-up at the start
@@ -209,6 +211,19 @@ final class TemporaryFlightFilesTests: XCTestCase {
         device.handleFileChunkForTesting(Data(count: 4) + length + [1] + bytes)
         await fulfillment(of: [over], timeout: 30)
         return result
+    }
+
+    /// A share sheet for a saved flight and its table.
+    private func sheetForTheFlight() throws -> UIActivityViewController {
+        try put("flight", "BinaryCache/\(saved).bin")
+        try put("table", "CSVCache/\(saved).csv")
+        return ShareHelper.sheet(for: ["BinaryCache/\(saved).bin", "CSVCache/\(saved).csv"]
+            .map(documents.appendingPathComponent))
+    }
+
+    /// The names of the copies that share sheets hand out.
+    private func shared() -> [String] {
+        workingCopies().map { ($0 as NSString).lastPathComponent }.filter { $0.hasPrefix(flight) }
     }
 
     private func cleanUp() {
