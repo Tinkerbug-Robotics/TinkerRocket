@@ -1589,6 +1589,21 @@ target_include_directories(test_blind_window_policy PRIVATE
 target_link_libraries(test_blind_window_policy GTest::gtest_main)
 gtest_discover_tests(test_blind_window_policy)
 
+# ---------- test_phone_io_launch_watch ----------
+# #2157 E5: a launch during a phone transfer (out_computer/main/
+# phone_io_launch_watch.h, pure). The DMA callback drops the FC's stream for the
+# length of a download; the tap it keeps on the dropped buffers, and the rule
+# that ends the transfer on INFLIGHT, against the real frame layout and CRC.
+add_executable(test_phone_io_launch_watch test_phone_io_launch_watch.cpp)
+target_include_directories(test_phone_io_launch_watch PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/components/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/components/TR_I2C_Interface
+)
+target_link_libraries(test_phone_io_launch_watch GTest::gtest_main)
+gtest_discover_tests(test_phone_io_launch_watch)
+
 # ---------- test_gnss_framing ----------
 # GNSS bring-up baud detection used to accept ANY byte, so a 9600 stream sampled
 # at 38400 read as "alive" and ran a ~3 s recovery branch per wrong baud (bench

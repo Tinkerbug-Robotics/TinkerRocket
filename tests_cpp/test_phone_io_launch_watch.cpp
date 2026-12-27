@@ -1,0 +1,309 @@
+// #2157 E5 — a launch while the phone is being served must still be heard.
+//
+// The OC drops the FC's whole stream for the length of a download, and its half
+// of the pyro arm goes up only when it hears INFLIGHT. These run the real frame
+// layout and CRC through the tap the DMA callback uses on the buffers it drops,
+// and through the rule that turns what it finds into "give the transfer up".
+//
+// What they cannot show is the ISR, the tasks and the pin. That is the bench
+// check in tests/bench/2157_e5_launch_during_download.txt.
+#include <gtest/gtest.h>
+
+#include <cstring>
+#include <vector>
+
+#include "RocketComputerTypes.h"
+#include "blind_window_policy.h"
+#include "crc16_fast.h"
+#include "phone_io_launch_watch.h"
+
+using PhoneIoLaunchWatch::Frame;
+using PhoneIoLaunchWatch::FrameTap;
+using PhoneIoLaunchWatch::kFrames;
+using PhoneIoLaunchWatch::kMaxPayload;
+using PhoneIoLaunchWatch::kSlots;
+using PhoneIoLaunchWatch::missedMs;
+using PhoneIoLaunchWatch::Watch;
+
+namespace {
+
+constexpr size_t kBufBytes = 1024;   // out_computer kI2sRxDmaFrameNum * 4 at 88200
+constexpr size_t kMinPayload = sizeof(NonSensorData);
+
+std::vector<uint8_t> packFrame(uint8_t type, const std::vector<uint8_t>& payload)
+{
+    std::vector<uint8_t> f = {0xAA, 0x55, 0xAA, 0x55, type, (uint8_t)payload.size()};
+    f.insert(f.end(), payload.begin(), payload.end());
+    const uint16_t crc = crc16Frame(f.data() + 4, f.size() - 4);
+    f.push_back((uint8_t)(crc >> 8));
+    f.push_back((uint8_t)(crc & 0xFF));
+    return f;
+}
+
+std::vector<uint8_t> nonSensor(uint32_t time_us, RocketState state, size_t extra = 0)
+{
+    NonSensorData d = {};
+    d.time_us      = time_us;
+    d.rocket_state = (uint8_t)state;
+    std::vector<uint8_t> p(sizeof d + extra, 0x5A);
+    std::memcpy(p.data(), &d, sizeof d);
+    return packFrame(NON_SENSOR_MSG, p);
+}
+
+bool crcOk(const Frame& f)
+{
+    const uint16_t want = (uint16_t)((f.bytes[f.len - 2] << 8) | f.bytes[f.len - 1]);
+    return crc16Frame(f.bytes + 4, f.len - 6u) == want;
+}
+
+bool scan(FrameTap& t, const std::vector<uint8_t>& b)
+{
+    return t.scan(b.data(), b.size(), NON_SENSOR_MSG, kMinPayload);
+}
+
+// What main.cpp's parser task does with the tap.
+bool drain(FrameTap& tap, Watch& w, uint32_t now_ms)
+{
+    bool launched = false;
+    Frame f;
+    while (tap.pop(f))
+    {
+        if (!crcOk(f)) continue;
+        NonSensorData d;
+        std::memcpy(&d, f.bytes + 6, sizeof d);
+        launched |= w.step(d.time_us, d.rocket_state == INFLIGHT, now_ms);
+    }
+    return launched;
+}
+
+}  // namespace
+
+// ---- The tap -----------------------------------------------------------------
+
+TEST(PhoneIoLaunchWatchTap, TakesAWholeFrameOutOfABufferOfOtherTraffic)
+{
+    std::vector<uint8_t> buf(100, 0x00);                       // idle fill
+    const auto imu = packFrame(ISM6HG256_MSG, std::vector<uint8_t>(22, 0x11));
+    const auto ns  = nonSensor(1234, INFLIGHT);
+    buf.insert(buf.end(), imu.begin(), imu.end());
+    buf.insert(buf.end(), ns.begin(), ns.end());
+    buf.insert(buf.end(), imu.begin(), imu.end());
+
+    FrameTap tap;
+    ASSERT_TRUE(scan(tap, buf));
+    Frame f;
+    ASSERT_TRUE(tap.pop(f));
+    ASSERT_EQ(f.len, ns.size());
+    EXPECT_EQ(0, std::memcmp(f.bytes, ns.data(), ns.size()));
+    EXPECT_TRUE(crcOk(f));
+    EXPECT_FALSE(tap.pop(f)) << "the IMU frames are none of the tap's business";
+}
+
+TEST(PhoneIoLaunchWatchTap, AFrameCutByTheBufferEndIsLeftAndNothingIsReadPastIt)
+{
+    const auto ns = nonSensor(1, INFLIGHT);
+    for (size_t keep = 0; keep < ns.size(); ++keep)
+    {
+        // Exactly `keep` bytes on the heap: a read past the end is an
+        // AddressSanitizer failure, not a lucky zero.
+        const std::vector<uint8_t> cut(ns.begin(), ns.begin() + (long)keep);
+        FrameTap tap;
+        EXPECT_FALSE(scan(tap, cut)) << "kept " << keep << " of " << ns.size();
+    }
+}
+
+TEST(PhoneIoLaunchWatchTap, ANewerFcsLongerFrameIsStillHeard)
+{
+    // processFrame accepts payload_len >= sizeof(NonSensorData); the tap must too,
+    // or an FC one release ahead makes the OC deaf again.
+    FrameTap tap;
+    ASSERT_TRUE(scan(tap, nonSensor(7, INFLIGHT, /*extra=*/8)));
+    Watch w;
+    w.begin(false);
+    Frame f;
+    ASSERT_TRUE(tap.pop(f));
+    EXPECT_TRUE(crcOk(f));
+    NonSensorData d;
+    std::memcpy(&d, f.bytes + 6, sizeof d);
+    EXPECT_EQ(d.time_us, 7u);
+    EXPECT_EQ(d.rocket_state, INFLIGHT);
+}
+
+TEST(PhoneIoLaunchWatchTap, ALengthThatCannotBeOneOfOursIsPassedOver)
+{
+    FrameTap tap;
+    EXPECT_FALSE(scan(tap, packFrame(NON_SENSOR_MSG, std::vector<uint8_t>(kMinPayload - 1))));
+    EXPECT_FALSE(scan(tap, packFrame(NON_SENSOR_MSG, std::vector<uint8_t>(kMaxPayload + 1))));
+
+    // A start sequence inside junk must not hide the real frame behind it.
+    std::vector<uint8_t> buf = {0xAA, 0x55, 0xAA, 0x55, NON_SENSOR_MSG, 0xFF};
+    const auto ns = nonSensor(9, PRELAUNCH);
+    buf.insert(buf.end(), ns.begin(), ns.end());
+    EXPECT_TRUE(scan(tap, buf));
+}
+
+TEST(PhoneIoLaunchWatchTap, AFullTapKeepsTheOldFramesAndRecovers)
+{
+    FrameTap tap;
+    for (uint32_t i = 0; i < kSlots + 3; ++i) (void)scan(tap, nonSensor(i, INFLIGHT));
+    Frame f;
+    uint32_t n = 0;
+    while (tap.pop(f))
+    {
+        NonSensorData d;
+        std::memcpy(&d, f.bytes + 6, sizeof d);
+        EXPECT_EQ(d.time_us, n) << "in arrival order, none overwritten";
+        ++n;
+    }
+    EXPECT_EQ(n, kSlots - 1);
+    EXPECT_TRUE(scan(tap, nonSensor(99, INFLIGHT)));
+    EXPECT_TRUE(tap.pop(f));
+}
+
+// ---- The rule ----------------------------------------------------------------
+
+TEST(PhoneIoLaunchWatch, ThreeInflightFramesInARowAreALaunch)
+{
+    Watch w;
+    w.begin(false);
+    EXPECT_FALSE(w.step(2000, false, 100));
+    EXPECT_FALSE(w.step(4000, true, 102));
+    EXPECT_FALSE(w.step(6000, true, 104));
+    EXPECT_FALSE(w.heard());
+    EXPECT_TRUE(w.step(8000, true, 106));
+    EXPECT_TRUE(w.heard());
+    EXPECT_EQ(w.firstInflightMs(), 102u) << "the launch is the run's FIRST frame";
+    EXPECT_FALSE(w.step(10000, true, 108)) << "reported once";
+    EXPECT_TRUE(w.heard()) << "and it stays heard";
+}
+
+TEST(PhoneIoLaunchWatch, OneCorruptFrameDoesNotEndATransfer)
+{
+    Watch w;
+    w.begin(false);
+    for (uint32_t i = 1; i < 2000; ++i)
+        EXPECT_FALSE(w.step(i * 2000, i % 50 == 0, i * 2)) << "a lone INFLIGHT frame";
+    EXPECT_FALSE(w.heard());
+}
+
+TEST(PhoneIoLaunchWatch, TheSameFrameSentAgainCountsOnce)
+{
+    Watch w;
+    w.begin(false);
+    for (int i = 0; i < 20; ++i) EXPECT_FALSE(w.step(5000, true, 10));
+    EXPECT_FALSE(w.heard());
+}
+
+TEST(PhoneIoLaunchWatch, AnFcResetOnThePadDoesNotDeafenIt)
+{
+    // The FC's clock starts again from zero; only an equal time is a repeat.
+    Watch w;
+    w.begin(false);
+    EXPECT_FALSE(w.step(900000000, false, 1));
+    EXPECT_FALSE(w.step(1000, true, 2));
+    EXPECT_FALSE(w.step(3000, true, 4));
+    EXPECT_TRUE(w.step(5000, true, 6));
+}
+
+TEST(PhoneIoLaunchWatch, OrdinaryDownloadsAreLeftAlone)
+{
+    // Every state a flight is normally fetched in, for a ten-minute transfer.
+    // LANDED matters most: a rule on the launch flag, which stays latched after
+    // landing, would refuse every post-flight download.
+    Watch w;
+    w.begin(false);
+    for (uint32_t i = 1; i < 300000; ++i) ASSERT_FALSE(w.step(i * 2000, false, i * 2));
+    EXPECT_FALSE(w.heard());
+}
+
+TEST(PhoneIoLaunchWatch, AListServedInFlightHasNoLaunchToHear)
+{
+    Watch w;
+    w.begin(/*already_inflight=*/true);
+    for (uint32_t i = 1; i < 50; ++i) EXPECT_FALSE(w.step(i * 2000, true, i * 2));
+    EXPECT_FALSE(w.heard());
+}
+
+TEST(PhoneIoLaunchWatch, EachPauseStartsFresh)
+{
+    Watch w;
+    w.begin(false);
+    for (uint32_t i = 1; i <= kFrames; ++i) (void)w.step(i, true, i);
+    ASSERT_TRUE(w.heard());
+    w.begin(false);
+    EXPECT_FALSE(w.heard());
+    // Two frames from before must not carry into this pause's run.
+    EXPECT_FALSE(w.step(100, true, 100));
+    EXPECT_FALSE(w.step(101, true, 101));
+    EXPECT_TRUE(w.step(102, true, 102));
+}
+
+// ---- Both, against a stream --------------------------------------------------
+
+// The FC's link as the DMA cuts it: a NonSensorData frame every 2 ms among other
+// frames, 352.8 kB/s, in 1024-byte buffers. Launch, at every phase of the frame
+// against the buffer, must be heard within a few buffers.
+TEST(PhoneIoLaunchWatch, ALaunchIsHeardAtEveryPhaseOfTheStream)
+{
+    constexpr size_t kBytesPer2ms = 706;      // 352.8 kB/s
+    constexpr int    kPadFrames = 6, kFlightFrames = 14;
+    uint32_t worst_ms = 0;
+
+    for (size_t phase = 0; phase < kBufBytes; ++phase)
+    {
+        std::vector<uint8_t> s(phase, 0x00);
+        size_t launch_at = 0;
+        for (int i = 0; i < kPadFrames + kFlightFrames; ++i)
+        {
+            const size_t start = s.size();
+            if (i == kPadFrames) launch_at = start;
+            const auto ns = nonSensor((uint32_t)i * 2000u + 1u,
+                                      i < kPadFrames ? PRELAUNCH : INFLIGHT);
+            s.insert(s.end(), ns.begin(), ns.end());
+            while (s.size() + 30 <= start + kBytesPer2ms)
+            {
+                const auto imu = packFrame(ISM6HG256_MSG, std::vector<uint8_t>(22, (uint8_t)i));
+                s.insert(s.end(), imu.begin(), imu.end());
+            }
+            s.resize(start + kBytesPer2ms, 0x00);
+        }
+
+        FrameTap tap;
+        Watch w;
+        w.begin(false);
+        size_t heard_at = 0;
+        for (size_t off = 0; off + kBufBytes <= s.size() && heard_at == 0; off += kBufBytes)
+        {
+            const std::vector<uint8_t> buf(s.begin() + (long)off,
+                                           s.begin() + (long)(off + kBufBytes));
+            (void)scan(tap, buf);
+            if (drain(tap, w, (uint32_t)(off / 353)))
+                heard_at = off + kBufBytes;
+        }
+        ASSERT_NE(heard_at, 0u) << "never heard at phase " << phase;
+        ASSERT_GT(heard_at, launch_at);
+        worst_ms = std::max(worst_ms, (uint32_t)((heard_at - launch_at) / 353));
+    }
+    EXPECT_LE(worst_ms, 15u) << "the bench criterion is 100 ms from launch to consent";
+}
+
+// ---- What it does to the warning ---------------------------------------------
+
+TEST(PhoneIoLaunchWatch, AHeardLaunchIsClippedHoweverLongTheDownloadHadRun)
+{
+    using BlindWindowPolicy::classify;
+    using BlindWindowPolicy::Verdict;
+    // Nine minutes into a download, heard, and back in 60 ms: the log exists
+    // and consent was up. Before E5 the nine minutes were the verdict.
+    const uint32_t started = 1000, launch = started + 540000, resumed = launch + 60;
+    EXPECT_EQ(classify(true, false, false, missedMs(true, launch, started, resumed)),
+              Verdict::LaunchClipped);
+    // Not heard (the link broken for the whole pause): still a lost launch.
+    EXPECT_EQ(classify(true, false, false, missedMs(false, 0, started, resumed)),
+              Verdict::LaunchLost);
+    // Heard, but the transfer took over a second to stop: that is lost too.
+    EXPECT_EQ(classify(true, false, false, missedMs(true, launch, started, launch + 1000)),
+              Verdict::LaunchLost);
+    // Across the 49.7-day wrap of millis().
+    EXPECT_EQ(missedMs(true, 0xFFFFFFF0u, 0, 0x10u), 0x20u);
+}
