@@ -4799,7 +4799,7 @@ static inline void beginPhoneIO()
     phone_io_blind_check_pending = true;
 
     phone_io_tap.clear();   // before the pause: the ISR fills it only while paused
-    phone_io_watch.begin();
+    phone_io_watch.begin(latest_non_sensor_valid, snapshotNonSensor().time_us);
     ble_app.setFileSendStop(phoneIoLaunchHeard);
 
     i2s_ingest_paused = true;
@@ -8304,11 +8304,12 @@ static void servicePhoneIoTap()
         }
         NonSensorData ns;
         memcpy(&ns, payload, sizeof(ns));
-        if (!phone_io_watch.fresh(ns.time_us)) continue;
+        const uint32_t now_ms = millis();
+        if (!phone_io_watch.fresh(ns.time_us, now_ms)) continue;   // sent again: never stepped twice (#1774)
         const bool inflight = ns.rocket_state == INFLIGHT;
         (void)ArmConsentPolicy::step(arm_consent_sim_latch, inflight,
                                      nsFlagSet(ns.flags, NSF_SIM_ACTIVE));
-        (void)phone_io_watch.step(inflight, millis());
+        (void)phone_io_watch.step(inflight, now_ms);
     }
 }
 

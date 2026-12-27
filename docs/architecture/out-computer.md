@@ -350,6 +350,9 @@ every later deployment. A sim carries the flag from its Start on the pad, at lea
 before its launch, so ten frames (20 ms) cost a sim almost nothing. In two cases consent
 is up for nine frames while the FC dry-fires: an OC that joins a sim's flight in progress,
 and a sim whose flag a missed link error cleared in the last nine frames before launch.
+Each frame counts once: `processFrame`'s time filter drops the old frames the link sends
+again (#69, #468), and `Watch::fresh` does the same for the frames read during a phone
+transfer, which reach arm consent's latch by `servicePhoneIoTap` instead (#2157 E5).
 The OC's other readers of the flag (the stray-Stop gate, the blind-window check,
 telemetry) still act on one frame, and none of them changes consent or a deployment.
 

@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dedup_reboot_policy.h"
+
 // #2157 E5 (the window of #917): hearing a launch while the phone is served.
 //
 // A BLE file list, delete or download pauses the OC's I2S ingest
@@ -135,20 +137,31 @@ class Watch
 public:
     // A new pause. It listens even if the rocket is flying already: a launch
     // can be parsed between a transfer's INFLIGHT refusal and its pause, and
-    // that transfer has to end like any other.
-    void begin()
+    // that transfer has to end like any other. last_t_us is the FC time of the
+    // last frame processFrame took, if it has taken one: a frame from before the
+    // pause that arrives again in it is no news either.
+    void begin(bool have_last, uint32_t last_t_us)
     {
-        run_    = 0;
-        have_t_ = false;
-        heard_  = false;
+        run_       = 0;
+        have_t_    = have_last;
+        last_t_us_ = last_t_us;
+        clock_     = DedupRebootPolicy();
+        heard_     = false;
     }
 
     // Asked first, of each NonSensorData frame that passed the CRC, in arrival
-    // order. A frame with the time of the one before it is that frame again (an
-    // I2S descriptor the FC sent twice), and says nothing new.
-    bool fresh(uint32_t time_us)
+    // order. The FC's link sends old frames again, one or a whole DMA ring of
+    // them (#69, #468), and processFrame's time_us filter, which drops those,
+    // does not see the frames of a pause. So the same rule here: a frame that is
+    // not newer than the last one is dropped, unless the clock stays back, which
+    // is an FC reset, or has just wrapped (dedup_reboot_policy.h).
+    bool fresh(uint32_t time_us, uint32_t now_ms)
     {
         if (have_t_ && time_us == last_t_us_) return false;
+        const bool back = have_t_ && time_us < last_t_us_;
+        const bool wrap = back && DedupRebootPolicy::isWrap(time_us, last_t_us_, kWrapWindowUs);
+        if (clock_.onFrame(back, wrap, now_ms) == DedupRebootPolicy::Action::DROP_REPLAY)
+            return false;
         have_t_    = true;
         last_t_us_ = time_us;
         return true;
@@ -176,6 +189,9 @@ public:
     uint32_t firstInflightMs() const { return first_ms_; }
 
 private:
+    static constexpr uint32_t kWrapWindowUs = 10'000'000;   // processFrame's
+
+    DedupRebootPolicy clock_;
     uint8_t       run_       = 0;
     bool          have_t_    = false;
     uint32_t      last_t_us_ = 0;
