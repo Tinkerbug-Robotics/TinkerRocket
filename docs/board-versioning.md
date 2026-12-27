@@ -233,6 +233,14 @@ outline is 27.08 × 73.22 mm (V3: 26.83 × 70.35 mm), and the corner holes `H1` 
 it. DRC reports 40 items with 0 unconnected and 0 parity issues; 4 of them are shorts in the area
 being re-routed (`hardware/tinker-beetle/README.md`, *Status*). Clear them before a V4 order.
 
+**2026-12-27 — the Tinker-Base V3 has `J8` placed and its radio moved to the left.** The top edge
+moved up 2.0 mm for the through-hole jack, so the outline is 30.27 × 92.50 mm (V2: 30.27 × 90.50 mm);
+the mounting holes are now a true rectangle, 24.56 × 87.02 mm (`H1` and `H3` moved up 2.02 mm into
+the corners, `H2` down 0.4 mm). The radio `U16` sits left of the jack with an 8.2 mm antenna line, and
+the cell protection parts (`Q1`–`Q3`, `U14`) took its old place on the right. DRC has
+0 errors, 0 unconnected items and 0 parity issues; its 20 warnings were there before the re-layout
+(`hardware/tinker-base/README.md`, *Status*).
+
 **2026-12-11 — Tinker-Beetle V3, Tinker-Base V2 and servo-adapter V2 committed as ordered and
 tagged.** The owner's 2026-12-11 saves of the Beetle and the Base are the boards ordered: main's V3
 Beetle plus one GND via, and main's V2 Base with its last open connection routed (`Net-(Q1-G1)`).
