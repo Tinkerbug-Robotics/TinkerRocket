@@ -1774,9 +1774,9 @@ internal val LocalLoraRegionPeers =
     androidx.compose.runtime.staticCompositionLocalOf<() -> List<DeviceSession>> { { emptyList() } }
 
 /**
- * LoRa band by region: the region in force on this board, where it came from,
- * and the user's override (Automatic or one of the regions). iOS twin:
- * `LoraRegionSection` (LoraRegionSection.swift). Words: [LoraRegionText].
+ * LoRa band by region: the region in force on this board, the limits that
+ * region sets, and the user's override (Automatic or one of the regions). iOS
+ * twin: `LoraRegionSection` (LoraRegionSection.swift). Words: [LoraRegionText].
  *
  * Hidden until the board reports "lrg": firmware from before regions has
  * nothing to show or set. A child composable, so the readback recomposes
@@ -1786,7 +1786,6 @@ internal val LocalLoraRegionPeers =
 internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false) {
     val config by session.rocketConfig.collectAsState()
     val connected by session.isConnected.collectAsState()
-    val phoneCell by session.phoneRegionCell.collectAsState()
     val peers = LocalLoraRegionPeers.current
     val cfg = config ?: return
     val inUse = cfg.loraRegion ?: return
@@ -1810,24 +1809,11 @@ internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false
             LoraRegion.name(inUse)
                 ?: if (inUse == LoraRegion.NONE) LoraRegionText.NONE_IN_USE else LoraRegionText.NEWER_REGION,
         )
-        LoraRegion.Source.fromWire(cfg.loraRegionSource)?.let {
-            SummaryRow(LoraRegionText.ROW_SET_BY, LoraRegionText.sourceText(it, bs))
+        // What the region in use limits (user 2026-12-27: in place of which
+        // fix or phone set it).
+        LoraRegion.profile(inUse)?.let { p ->
+            LoraRegionText.limits(p, cfg.loraDutyPermille).forEach { SummaryRow(it.label, it.value) }
         }
-        if (bs) {
-            SummaryRow(
-                LoraRegionText.ROW_ROCKET_REPORTS,
-                cfg.loraRocketRegion?.let { LoraRegion.name(it) } ?: LoraRegionText.NONE_IN_USE,
-            )
-        } else {
-            SummaryRow(
-                LoraRegionText.ROW_ROCKET_FIX,
-                cfg.loraRegionFix?.let { LoraRegionText.cellText(it) } ?: LoraRegionText.NO_FIX_YET,
-            )
-        }
-        SummaryRow(
-            LoraRegionText.ROW_THIS_PHONE,
-            phoneCell?.let { LoraRegionText.cellText(it) } ?: LoraRegionText.NO_LOCATION,
-        )
         val duty = cfg.loraDutyPermille
         if (duty != null && duty > 0) {
             SummaryRow(LoraRegionText.ROW_AIRTIME, LoraRegionText.airtimeText(cfg.loraAirtimeUsedMs ?: 0, duty))

@@ -1322,12 +1322,6 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
     }
 
-    /// What the phone's own location looks up to in the region grid (0 = not
-    /// in the table, 255 = border cell); nil with no location. Set by
-    /// `LocationManager.reportRegion(to:)`, shown in Settings. Never sent as
-    /// is: cmd 86 carries a border cell as 0.
-    @Published var phoneRegionCell: UInt8? = nil
-
     /// The user's LoRa region override (0 = Automatic), cmd 85, one byte.
     /// To a base station it goes to the base station itself FIRST and then,
     /// relayed with cmd 50, to every rocket on its network (rid 0xFF): a base

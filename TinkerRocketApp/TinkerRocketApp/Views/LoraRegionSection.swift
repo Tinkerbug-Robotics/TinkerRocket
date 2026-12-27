@@ -2,10 +2,10 @@
 //  LoraRegionSection.swift
 //  TinkerRocketApp
 //
-//  Settings: the LoRa region in force on the connected board, where it came
-//  from, and the user's override (Automatic or one of the regions). Shown on
-//  the base station's settings and on a rocket's General tab. Android twin:
-//  SettingsScreen's LoraRegionSection. Words: LoraRegionText.
+//  Settings: the LoRa region in force on the connected board, the limits that
+//  region sets, and the user's override (Automatic or one of the regions).
+//  Shown on the base station's settings and on a rocket's General tab. Android
+//  twin: SettingsScreen's LoraRegionSection. Words: LoraRegionText.
 //
 
 import SwiftUI
@@ -22,30 +22,31 @@ struct LoraRegionSection: View {
         if let cfg = device.rocketConfig, let inUse = cfg.loraRegion {
             Section(header: Text(LoraRegionText.sectionTitle),
                     footer: Text(LoraRegionText.footer)) {
+                // A page of its own, not a menu (user 2026-12-27: the list
+                // of regions could not be scrolled). Settings is redrawn with
+                // every frame the board sends, and each redraw rebuilds an
+                // open menu, which puts a list too long for the screen back
+                // at its top (seen in the simulator: scrolled, then back
+                // within a second, also with the picker kept out of the
+                // redraw). A pushed list keeps its place.
                 Picker(LoraRegionText.pickerLabel, selection: overrideBinding) {
                     ForEach(LoraRegion.pickerCodes, id: \.self) { code in
                         Text(LoraRegionText.optionName(code)).tag(code)
                     }
                 }
-                .pickerStyle(.menu)
+                .pickerStyle(.navigationLink)
                 .disabled(!device.isConnected || inFlight)
 
                 row(LoraRegionText.rowInUse,
                     LoraRegion.name(inUse)
                         ?? (inUse == LoraRegion.none ? LoraRegionText.noneInUse : LoraRegionText.newerRegion))
-                if let source = cfg.loraRegionSource {
-                    row(LoraRegionText.rowSetBy,
-                        LoraRegionText.sourceText(source, baseStation: device.isBaseStation))
+                // What the region in use limits (user 2026-12-27: in place of
+                // which fix or phone set it).
+                if let p = LoraRegion.profile(inUse) {
+                    ForEach(LoraRegionText.limits(p, dutyPermille: cfg.loraDutyPermille), id: \.label) { limit in
+                        row(limit.label, limit.value)
+                    }
                 }
-                if device.isBaseStation {
-                    row(LoraRegionText.rowRocketReports,
-                        cfg.loraRocketRegion.flatMap(LoraRegion.name) ?? LoraRegionText.noneInUse)
-                } else {
-                    row(LoraRegionText.rowRocketFix,
-                        cfg.loraRegionFix.map(LoraRegionText.cellText) ?? LoraRegionText.noFixYet)
-                }
-                row(LoraRegionText.rowThisPhone,
-                    device.phoneRegionCell.map(LoraRegionText.cellText) ?? LoraRegionText.noLocation)
                 if let duty = cfg.loraDutyPermille, duty > 0 {
                     row(LoraRegionText.rowAirtime,
                         LoraRegionText.airtimeText(usedMs: cfg.loraAirtimeUsedMs ?? 0, dutyPermille: duty))
@@ -92,7 +93,7 @@ struct LoraRegionSection: View {
         HStack {
             Text(label)
             Spacer()
-            Text(value).foregroundColor(.secondary)
+            Text(value).foregroundColor(.secondary).multilineTextAlignment(.trailing)
         }
     }
 

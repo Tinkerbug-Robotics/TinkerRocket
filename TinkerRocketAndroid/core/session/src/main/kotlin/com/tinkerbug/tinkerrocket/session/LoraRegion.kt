@@ -325,36 +325,74 @@ public object LoraRegionText {
     public const val AUTOMATIC: String = "Automatic"
 
     public const val ROW_IN_USE: String = "In use"
-    public const val ROW_SET_BY: String = "Set by"
-    public const val ROW_ROCKET_FIX: String = "Rocket’s GNSS fix"
-    public const val ROW_ROCKET_REPORTS: String = "Rocket reports"
-    public const val ROW_THIS_PHONE: String = "This phone"
-    public const val ROW_AIRTIME: String = "Airtime"
+    public const val ROW_AIRTIME: String = "Airtime used"
 
     public const val NONE_IN_USE: String = "None"
-    public const val NO_FIX_YET: String = "No fix yet"
-    public const val NO_LOCATION: String = "No location"
-    public const val BORDER_AREA: String = "Border area"
-    public const val NOT_IN_LIST: String = "Not in the list"
 
     public fun optionName(code: Int): String =
         if (code == LoraRegion.NONE) AUTOMATIC else (LoraRegion.name(code) ?: "Region $code")
 
-    /** What a looked-up cell reads as: a region's name, a border area, or a place outside the list. */
-    public fun cellText(code: Int): String =
-        if (code == LoraRegion.BORDER) BORDER_AREA else (LoraRegion.name(code) ?: NOT_IN_LIST)
+    // The limits of the region in use (user 2026-12-27: listed in place of
+    // which fix or phone set the region).
+    public const val ROW_BAND: String = "Band"
+    public const val ROW_BANDWIDTH: String = "Bandwidth"
+    public const val ROW_CHANNELS: String = "Channels"
+    public const val ROW_POWER: String = "Power"
+    public const val ROW_AIRTIME_LIMIT: String = "Airtime"
+    public const val ROW_LONGEST_SEND: String = "Longest send"
+    public const val ROW_LISTEN_FIRST: String = "Listen before talk"
+    public const val ONE_CHANNEL: String = "one channel"
+    public const val HOPPING: String = "hopping"
+    public const val REQUIRED: String = "Required"
 
-    public fun sourceText(source: LoraRegion.Source, baseStation: Boolean): String = when (source) {
-        LoraRegion.Source.NONE -> "Nothing yet"
-        LoraRegion.Source.SAVED -> "Last region this board used"
-        LoraRegion.Source.PHONE -> "This phone’s location"
-        LoraRegion.Source.FIX -> if (baseStation) "The rocket’s report" else "The rocket’s GNSS fix"
-        LoraRegion.Source.OVERRIDE -> "Your choice"
+    /** One line of a region's limits: what is limited, and to what. */
+    public data class Limit(val label: String, val value: String)
+
+    /**
+     * What the region limits, in the order the section lists it: the band,
+     * the bandwidth and the power always, the rest only where the region has
+     * such a limit. Where the figure for hopping differs from the one for a
+     * single channel there is a line for each ("Power, one channel", "Power,
+     * hopping"); a region that never hops ([LoraRegion.hopBandwidthKHz]) has
+     * the one line. The figures are the table's, the ones the boards run by.
+     * [dutyPermille] is the board's own airtime figure ("lrd") where it
+     * reports one. iOS `LoraRegionText.limits`: same words.
+     */
+    public fun limits(p: LoraRegionProfile, dutyPermille: Int? = null): List<Limit> {
+        val hopBw = LoraRegion.hopBandwidthKHz(p)
+        val rows = mutableListOf<Limit>()
+        fun add(label: String, one: String, hop: String?) {
+            if (hop != null && hop != one) {
+                rows += Limit("$label, $ONE_CHANNEL", one)
+                rows += Limit("$label, $HOPPING", hop)
+            } else {
+                rows += Limit(label, one)
+            }
+        }
+        add(ROW_BAND, bandsText(p.fixedBands), hopBw?.let { bandsText(p.hopBands) })
+        add(ROW_BANDWIDTH, "Up to ${p.maxBwKHz} kHz", hopBw?.let { "Up to $it kHz" })
+        if (p.gridStepMHz > 0) {
+            val stepKHz = Math.round(p.gridStepMHz * 1000).toInt()
+            rows += Limit(ROW_CHANNELS, "Every $stepKHz kHz from ${mhz(p.gridStartMHz)} MHz")
+        }
+        add(ROW_POWER, "Up to ${p.fixedLimitDbm} dBm", hopBw?.let { "Up to ${p.hopLimitDbm} dBm" })
+        val duty = dutyPermille ?: p.dutyPermille
+        if (duty > 0) rows += Limit(ROW_AIRTIME_LIMIT, "Up to ${percentText(duty)} of each hour")
+        if (p.maxSendMs > 0) rows += Limit(ROW_LONGEST_SEND, durationText(p.maxSendMs))
+        if (p.lbtSenseMs > 0) rows += Limit(ROW_LISTEN_FIRST, REQUIRED)
+        return rows
     }
 
+    /** "902–928 MHz"; two bands: "902–907.5, 915–928 MHz". */
+    public fun bandsText(bands: List<LoraBandEdge>): String =
+        bands.joinToString(", ") { "${mhz(it.loMHz)}–${mhz(it.hiMHz)}" } + " MHz"
+
+    /** "200 ms", "4 s". */
+    public fun durationText(ms: Int): String =
+        if (ms >= 1000 && ms % 1000 == 0) "${ms / 1000} s" else "$ms ms"
+
     public const val FOOTER: String =
-        "Automatic uses the rocket’s GNSS fix, or this phone’s location until the rocket has a fix. " +
-            "The region sets the channel and the power limit."
+        "Automatic picks the region by location. The limits are those of the region in use."
 
     /** lrg == 0: the device keeps its transmitter off. */
     public const val TRANSMITTER_OFF: String =

@@ -381,15 +381,57 @@ final class LoraRegionTests: XCTestCase {
     }
 
     func testTextRowsAndNotices() {
-        XCTAssertEqual(LoraRegionText.cellText(255), "Border area")
-        XCTAssertEqual(LoraRegionText.cellText(0), "Not in the list")
-        XCTAssertEqual(LoraRegionText.cellText(code("JP")), "Japan")
-        XCTAssertEqual(LoraRegionText.sourceText(.fix, baseStation: true), "The rocket\u{2019}s report")
-        XCTAssertEqual(LoraRegionText.sourceText(.fix, baseStation: false), "The rocket\u{2019}s GNSS fix")
-        XCTAssertEqual(LoraRegionText.sourceText(.override, baseStation: false), "Your choice")
+        XCTAssertEqual(LoraRegionText.optionName(0), "Automatic")
+        XCTAssertEqual(LoraRegionText.optionName(code("JP")), "Japan")
+        XCTAssertEqual(LoraRegionText.footer,
+                       "Automatic picks the region by location. The limits are those of the region in use.")
         XCTAssertEqual(LoraRegionText.airtimeText(usedMs: 42_500, dutyPermille: 100), "42 s of 360 s this hour")
         XCTAssertEqual(LoraRegionText.transmitterOff,
                        "LoRa transmit is off until a region is set. Wait for the rocket\u{2019}s GNSS fix, allow location for this app, or pick a region.")
+    }
+
+    /// The limits the section lists for the region in use (user 2026-12-27:
+    /// in place of which fix or phone set the region).
+    func testTextLimits() {
+        func lines(_ id: String, duty: Int? = nil) -> [String] {
+            LoraRegionText.limits(LoraRegion.profile(code(id))!, dutyPermille: duty).map { "\($0.label): \($0.value)" }
+        }
+        // One channel and hopping have a power limit each.
+        XCTAssertEqual(lines("US"), ["Band: 902\u{2013}928 MHz", "Bandwidth: Up to 500 kHz",
+                                     "Power, one channel: Up to -4 dBm", "Power, hopping: Up to 30 dBm"])
+        // Hopping needs a narrower bandwidth there (#2021).
+        XCTAssertEqual(lines("AR"), ["Band: 915\u{2013}928 MHz",
+                                     "Bandwidth, one channel: Up to 500 kHz", "Bandwidth, hopping: Up to 125 kHz",
+                                     "Power, one channel: Up to -10 dBm", "Power, hopping: Up to 23 dBm"])
+        // Two bands.
+        XCTAssertEqual(lines("BR").first, "Band: 902\u{2013}907.5, 915\u{2013}928 MHz")
+        // One channel in one band, hopping in another.
+        XCTAssertEqual(Array(lines("HK").prefix(2)),
+                       ["Band, one channel: 919.5\u{2013}920 MHz", "Band, hopping: 920\u{2013}925 MHz"])
+        // A region that never hops has one line each. An airtime limit.
+        XCTAssertEqual(lines("EU"), ["Band: 869.4\u{2013}869.65 MHz", "Bandwidth: Up to 250 kHz",
+                                     "Power: Up to 26 dBm", "Airtime: Up to 10% of each hour"])
+        // A channel grid, a longest send, and listening first.
+        XCTAssertEqual(lines("JP"), ["Band: 922.3\u{2013}928.1 MHz", "Bandwidth: Up to 250 kHz",
+                                     "Channels: Every 200 kHz from 922.5 MHz", "Power: Up to 13 dBm",
+                                     "Airtime: Up to 10% of each hour", "Longest send: 200 ms",
+                                     "Listen before talk: Required"])
+        XCTAssertEqual(Array(lines("KR").suffix(2)), ["Longest send: 4 s", "Listen before talk: Required"])
+        // The board's own airtime figure ("lrd") goes before the table's.
+        XCTAssertEqual(lines("EU", duty: 25).last, "Airtime: Up to 2.5% of each hour")
+        XCTAssertEqual(lines("EU", duty: 0).last, "Power: Up to 26 dBm", "a board that applies no airtime limit")
+        XCTAssertEqual(lines("US", duty: 100).last, "Airtime: Up to 10% of each hour")
+
+        // Every region: a band, a bandwidth and a power, and no line twice.
+        for p in LoraRegionTable.profiles {
+            let labels = LoraRegionText.limits(p).map(\.label)
+            XCTAssertEqual(Set(labels).count, labels.count, "\(p.id): \(labels)")
+            for start in [LoraRegionText.rowBand, LoraRegionText.rowBandwidth, LoraRegionText.rowPower] {
+                XCTAssertTrue(labels.contains { $0 == start || $0.hasPrefix(start + ", ") }, "\(p.id) has no \(start)")
+            }
+            XCTAssertEqual(labels.contains("Power, hopping"), LoraRegion.hopBandwidthKHz(p) != nil, p.id)
+        }
+        XCTAssertEqual(LoraRegionText.durationText(ms: 1500), "1500 ms")
     }
 
     /// The feature reports figures and how to stay within them; it makes no regulatory claims.
@@ -411,8 +453,8 @@ final class LoraRegionTests: XCTestCase {
                    LoraRegionText.powerHopping(oneChannelDbm: -4), LoraRegionText.powerHopChange,
                    LoraRegionText.powerFixed, LoraRegionText.powerHoppingNeedsUpdate,
                    LoraRegionText.oneChannelAboveLimit(regionName: "X", oneChannelDbm: -9, limitDbm: -52)]
-        for s in [LoraRegion.Source.none, .saved, .phone, .fix, .override] {
-            all += [LoraRegionText.sourceText(s, baseStation: true), LoraRegionText.sourceText(s, baseStation: false)]
+        for p in LoraRegionTable.profiles {
+            all += LoraRegionText.limits(p).flatMap { [$0.label, $0.value] }
         }
         let banned = ["legal", "compliant", "compliance", "certified", "fcc", "regulat", "permitted", "law"]
         for s in all { for w in banned { XCTAssertFalse(s.lowercased().contains(w), "\"\(w)\" in: \(s)") } }
@@ -690,12 +732,10 @@ final class LoraRegionTests: XCTestCase {
         lm.reportRegion(to: d)
         lm.reportRegion(to: d)
         XCTAssertEqual(sent, [Data([86, 1])], "once per region")
-        XCTAssertEqual(d.phoneRegionCell, 1)
 
         lm.userLocation = CLLocationCoordinate2D(latitude: 31.76, longitude: -106.49)  // El Paso
         lm.reportRegion(to: d)
         XCTAssertEqual(sent.last, Data([86, 0]), "border cell: unknown")
-        XCTAssertEqual(d.phoneRegionCell, LoraRegion.border, "Settings still says border")
 
         lm.userLocation = CLLocationCoordinate2D(latitude: 47.37, longitude: 8.54)     // Zurich
         lm.reportRegion(to: d)
@@ -717,7 +757,6 @@ final class LoraRegionTests: XCTestCase {
         lm.userLocation = CLLocationCoordinate2D(latitude: 52.52, longitude: 13.4)     // Berlin
         lm.reportRegion(to: d)
         XCTAssertTrue(sent.isEmpty, "nothing sent without a link")
-        XCTAssertEqual(d.phoneRegionCell, code("EU"), "but Settings shows it")
         d.isConnected = true
         lm.reportRegion(to: d)
         XCTAssertEqual(sent, [Data([86, code("EU")])])

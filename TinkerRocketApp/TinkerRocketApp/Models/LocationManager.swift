@@ -126,7 +126,6 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
               Self.regionFixUsable(accuracyM: userAccuracy,
                                    ageS: userFixTime.map { Date().timeIntervalSince($0) }) else { return }
         let cell = LoraRegion.lookup(lat: coord.latitude, lon: coord.longitude)
-        if device.phoneRegionCell != cell { device.phoneRegionCell = cell }
         guard device.isConnected else { return }
         let code = cell == LoraRegion.border ? LoraRegion.none : cell
         let key = ObjectIdentifier(device)
