@@ -8,8 +8,10 @@
 > the Molex chip antenna `U15` with a top-layer-only void. No via sits in any pad on V2.
 >
 > **The board in work is V3** (2026-12-26): `J8` is the right-angle through-hole SMA jack
-> SMA.F.RA.TH.PCB (footprint `SMA_Yiwei_SMA-RA-TH-PCB_Horizontal`), parked off the board until it is
-> placed. Every line below that names `J8` describes the V2's edge-launch connector: the surface
+> SMA.F.RA.TH.PCB (footprint `SMA_Yiwei_SMA-RA-TH-PCB_Horizontal`), placed at the top edge on
+> 2026-12-27. The board grew 2.0 mm at that edge, to 30.27 x 92.50 mm, and the radio `U16` and the
+> cell protection parts changed places, so the board size and the via count below (now 294) are
+> the V2's. Every line below that names `J8` describes the V2's edge-launch connector: the surface
 > finish note, the hand-work note and the bottom-paste note. Rewrite them, and re-check every number
 > here, before a V3 order. V3 also drops the 32 kHz crystal `Y1` and its load caps `C2` and `C4`
 > (2026-12-27), so the minimum-track line that names the 32 kHz crystal describes the V2.
