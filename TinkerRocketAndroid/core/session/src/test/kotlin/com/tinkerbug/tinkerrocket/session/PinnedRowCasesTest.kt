@@ -75,14 +75,36 @@ class PinnedRowCasesTest {
         val taps = file.getValue("taps").jsonArray.map { it.jsonObject }
         if (taps.size < 9) fail("the file lost its taps")
         for (one in taps) {
-            val followed = one.text("followed")?.let { word ->
-                DisplayPhase.entries.single { it.name.replace("_", "").equals(word, ignoreCase = true) }
-            }
+            val followed = one.text("followed")?.let(::phase)
             val tap = RowTap.of(
                 followed, one["sf"]?.jsonPrimitive?.intOrNull, one["bw"]?.jsonPrimitive?.doubleOrNull,
                 one["cr"]?.jsonPrimitive?.intOrNull,
             )
             assertEquals(one.text("tap"), tap.name.lowercase(), one.text("name"))
+        }
+    }
+
+    @Test
+    fun whatATapAsksFirst() {
+        val asked = file.getValue("confirm").jsonArray.map { it.jsonObject }
+        assertEquals(2, asked.size)
+        for (one in asked) {
+            val text = RowTap.confirmText(one.text("flying")!!, one.flag("lost"), one.text("target")!!)
+            assertEquals(one.text("text"), text)
+        }
+    }
+
+    /** And with it, that Signal is always the card above Pyro while there is a link to show. */
+    @Test
+    fun theCardsOfEveryPhase() {
+        val orders = file.getValue("orders").jsonObject
+        assertEquals(DisplayPhase.entries.toSet(), orders.keys.map(::phase).toSet())
+        for ((word, want) in orders) {
+            val got = DashboardCard.order(phase(word))
+            assertEquals(plain(want), got.map { it.name.lowercase() }, word)
+            assertEquals(got.distinct(), got, word)
+            val signal = got.indexOf(DashboardCard.SIGNAL)
+            if (phase(word) != DisplayPhase.OFF) assertEquals(DashboardCard.PYRO, got[signal + 1], word)
         }
     }
 
@@ -110,6 +132,10 @@ class PinnedRowCasesTest {
     }
 
     // ── Reading a case ───────────────────────────────────────────────────
+
+    /** By its name in the file, "onPad". */
+    private fun phase(word: String): DisplayPhase =
+        DisplayPhase.entries.single { it.name.replace("_", "").equals(word, ignoreCase = true) }
 
     private fun JsonObject.text(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull
     private fun JsonObject.flag(key: String): Boolean = this[key]?.jsonPrimitive?.boolean ?: false

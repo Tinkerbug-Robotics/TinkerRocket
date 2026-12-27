@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -23,18 +24,24 @@ import androidx.test.core.app.ApplicationProvider
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
+import com.tinkerbug.tinkerrocket.session.BleAdvertisement
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.BleScanner
 import com.tinkerbug.tinkerrocket.session.BleTransport
 import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
 import com.tinkerbug.tinkerrocket.session.FleetDevice
+import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FleetSessionFactory
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
 import com.tinkerbug.tinkerrocket.session.PreflightStore
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.TrCharacteristic
 import com.tinkerbug.tinkerrocket.session.TransportEvent
+import com.tinkerbug.tinkerrocket.session.TransportFactory
+import com.tinkerbug.tinkerrocket.session.baseStationTakingOver
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -42,6 +49,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import org.junit.After
 import org.junit.Rule
 
@@ -76,6 +84,21 @@ internal fun SemanticsNodeInteractionsProvider.cut(): List<String> = texts { nod
 internal fun SemanticsNodeInteractionsProvider.broken(): List<String> = texts { _, layout ->
     val text = layout.layoutInput.text
     (1 until layout.lineCount).map(layout::getLineStart).any { text[it - 1].isLetterOrDigit() && text[it].isLetterOrDigit() }
+}
+
+/** The line of a board's checklist, with the record that its pinned row keeps. */
+@Composable
+internal fun ChecklistOfBoard(
+    session: DeviceSession,
+    links: PreflightLinks,
+    preflight: PreflightStore,
+    profiles: RocketProfileStore,
+    syncer: ActiveRocketSyncer?,
+    fleetScope: CoroutineScope,
+    onOpen: (ChecklistId) -> Unit,
+) {
+    ChecklistLine(session, null, links, preflight, profiles, syncer, onOpen)
+    ChecklistRecord(session, null, links, preflight, profiles, syncer, fleetScope)
 }
 
 /**
@@ -176,8 +199,9 @@ abstract class BoardTestBench {
             link.report("""{"type":"config_identity","uid":"$unitId","dt":"B","nid":$network}""")
 
         /** A base station that hears the board of [boardId] over the radio; [shared]: it thinks there are two. */
-        fun hears(boardId: Int, name: String, shared: Boolean = false) =
-            link.report("""{"rid":$boardId,"run":"$name","st":"READY","palt":1.0${if (shared) ""","dup":1""" else ""}}""")
+        fun hears(boardId: Int, name: String, shared: Boolean = false, state: String = "READY") = link.report(
+            """{"rid":$boardId,"run":"$name","st":"$state","palt":1.0${if (shared) ""","dup":1""" else ""}}""",
+        )
 
         fun refuses(command: Int?) {
             link.refuses = command
@@ -186,6 +210,9 @@ abstract class BoardTestBench {
         /** Each [command] that was written to it. */
         fun sent(command: Int): List<List<Byte>> =
             link.written.filter { it[0].toInt() == command }.map { it.toList() }
+
+        /** The telemetry frame [json]. */
+        fun says(json: String) = link.report(json)
 
         fun lists(json: String) = link.send(TrCharacteristic.FILE_OPS, json.encodeToByteArray())
 
@@ -222,7 +249,7 @@ abstract class BoardTestBench {
     protected val scope = CoroutineScope(Dispatchers.Unconfined)
 
     /** The clock the boards' telemetry arrives by. */
-    protected var nowMs = 1_800_000_000_000L
+    protected var nowMs = System.currentTimeMillis()   // how old it is, the dashboard reads off the phone's clock
     private val folder = java.nio.file.Files.createTempDirectory("boardscreens").toFile()
     protected val preflight = PreflightStore(File(folder, "preflight")).also { it.migrateToStepMenu(emptyList()) }
     protected val store = RocketProfileStore(
@@ -284,8 +311,47 @@ abstract class BoardTestBench {
 
     protected fun showSettings(board: Board) = show { SettingsScreen(store, syncer, scope, board.session) }
 
-    protected fun showDashboard(board: Board) = show {
-        DashboardScreen(fleet, board.device, onDisconnect = {}, syncer = syncer, profileStore = store)
+    /** One on which these are connected; the first is the active one. */
+    protected fun fleetOf(vararg boards: Board): FleetManager<DeviceSession> {
+        val connected = boards.associateBy { it.unitId }
+        val fleet = FleetManager(
+            scope,
+            scanner = object : BleScanner {
+                override fun advertisements() = emptyFlow<BleAdvertisement>()
+            },
+            transportFactory = object : TransportFactory {
+                override fun create(deviceId: String, autoConnect: Boolean) = connected.getValue(deviceId).device.transport
+            },
+            sessionFactory = object : FleetSessionFactory<DeviceSession> {
+                override fun create(
+                    deviceId: String, advertisedName: String, generation: Int, transport: BleTransport,
+                    initialDeviceType: BleDeviceType, seedFocusRocket: Int?,
+                ) = connected.getValue(deviceId).session
+
+                override fun close(session: DeviceSession) = Unit
+            },
+            knownDevices = known,
+            takeOver = { baseStationTakingOver(it) },
+        )
+        connected.keys.forEach(fleet::connect)
+        return fleet
+    }
+
+    /** The boards whose settings were opened. */
+    protected val boardSettingsOpened = mutableListOf<String>()
+
+    /** With [beside] connected too; the tools and the gear are those of the [active] one. */
+    protected fun showDashboard(active: Board, vararg beside: Board): FleetManager<DeviceSession> {
+        val fleet = fleetOf(active, *beside)
+        show {
+            val devices by fleet.devices.collectAsState()
+            val id by fleet.activeDeviceId.collectAsState()
+            DashboardScreen(
+                fleet, devices[id] ?: active.device, onDisconnect = {}, syncer = syncer, profileStore = store,
+                onOpenSettings = { boardSettingsOpened += it },
+            )
+        }
+        return fleet
     }
 
     /** The board [unitId], connected: the syncer is on it, and it has said which it is. */

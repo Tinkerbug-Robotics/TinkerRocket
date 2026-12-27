@@ -9,6 +9,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -307,7 +309,7 @@ class PreflightLinkScreenTest {
     fun theDashboardLine_ticksItsOwnLinksRocket_notTheActiveOne() {
         val session = bravoDirect()
         compose.setContent {
-            PreflightAdvisoryLine(
+            ChecklistOfBoard(
                 session = session,
                 links = PreflightLinks(listOf(session), known),
                 preflight = preflight,
@@ -319,7 +321,7 @@ class PreflightLinkScreenTest {
         }
         compose.waitForIdle()
         // Bravo's one step is seen good on Bravo's board: Bravo's list is done.
-        compose.onNodeWithText("Preflight complete", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Checklist complete", substring = true).assertIsDisplayed()
         assertEquals(setOf(loggingKey), verified(bravos))
         assertEquals(emptySet<String>(), verified(alphas))
     }
@@ -353,7 +355,7 @@ class PreflightLinkScreenTest {
     fun theVirtualRocket_ticksNothing() {
         val session = bravoDirect()
         compose.setContent {
-            PreflightAdvisoryLine(
+            ChecklistOfBoard(
                 session = session,
                 links = PreflightLinks(listOf(session), known, virtual = true),
                 preflight = preflight,
@@ -364,7 +366,7 @@ class PreflightLinkScreenTest {
             )
         }
         compose.waitForIdle()
-        assertEquals(0, compose.onAllNodesWithText("Preflight", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Checklist", substring = true).fetchSemanticsNodes().size)
         assertEquals(emptySet<String>(), verified(bravos))
         assertEquals(emptySet<String>(), verified(alphas))
     }
@@ -382,7 +384,7 @@ class PreflightLinkScreenTest {
             onTheFleet("bs:01", radio, BleDeviceType.BASE_STATION),
         )
         showDashboard()
-        compose.onNodeWithText("Preflight complete", substring = true).performClick()
+        compose.onNodeWithText("Checklist complete", substring = true).performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Alpha FC").assertIsDisplayed()
         assertEquals(setOf(loggingKey), verified(alphas))
@@ -477,7 +479,7 @@ class PreflightLinkScreenTest {
                     } else {
                         Column {
                             Text("Dashboard of ${device.deviceId}")
-                            PreflightAdvisoryLine(
+                            ChecklistOfBoard(
                                 session = device.session, links = rememberPreflightLinks(fleet),
                                 preflight = preflight, profiles = profiles, syncer = null,
                                 fleetScope = scope, onOpen = { checklist.open(it, device.deviceId, fleet) },
@@ -507,7 +509,7 @@ class PreflightLinkScreenTest {
         alphaDirect(radio, onTheFleet("aa:01", radio, BleDeviceType.ROCKET))
         showDashboard()
 
-        compose.onNodeWithText("Preflight 1/2", substring = true).performClick()
+        compose.onNodeWithText("Checklist 1/2", substring = true).performClick()
         compose.waitForIdle()
         shows("1 of 2 steps done")
         assertEquals(setOf(loggingKey), verified(alphas))
@@ -554,7 +556,7 @@ class PreflightLinkScreenTest {
         showDashboard()
         compose.onNodeWithText("Dashboard of aa:01").assertIsDisplayed()
 
-        compose.onNodeWithText("Preflight complete", substring = true).performClick()
+        compose.onNodeWithText("Checklist complete", substring = true).performClick()
         compose.waitForIdle()
         shows("Alpha FC")
 
@@ -1188,17 +1190,17 @@ class PreflightLinkScreenTest {
         val settings = ticked(alphas)
         val baseStation = baseStationOnAlpha(Radio(), """{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1}""")
         compose.setContent {
-            PreflightAdvisoryLine(
+            ChecklistOfBoard(
                 session = baseStation, links = PreflightLinks(listOf(baseStation), known),
                 preflight = preflight, profiles = profiles,
                 syncer = null, fleetScope = scope, onOpen = {},
             )
         }
         compose.waitForIdle()
-        compose.onNodeWithText("Preflight complete", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Checklist complete", substring = true).assertIsDisplayed()
         setPyro1(alpha.id)
         compose.waitForIdle()
-        compose.onNodeWithText("Preflight 1/2", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Checklist 1/2", substring = true).assertIsDisplayed()
         assertEquals(setOf(key(settings)), lapsed(alphas))
     }
 
@@ -1211,7 +1213,7 @@ class PreflightLinkScreenTest {
         profiles.setActive(bravo.id)
         var opened = 0
         compose.setContent {
-            PreflightAdvisoryLine(
+            ChecklistOfBoard(
                 session = baseStation, links = PreflightLinks(listOf(baseStation), known),
                 preflight = preflight, profiles = profiles,
                 syncer = null, fleetScope = scope, onOpen = { opened++ },
@@ -1219,14 +1221,14 @@ class PreflightLinkScreenTest {
         }
         compose.waitForIdle()
         assertNull(baseStation.focusRocketId.value)
-        assertEquals("it follows nobody", 0, count("Preflight"))
+        assertEquals("it follows nobody", 0, count("Checklist"))
         baseStation.setFocusRocket(1)
         compose.waitForIdle()
-        assertEquals("it has not heard that one yet", 0, count("Preflight"))
+        assertEquals("it has not heard that one yet", 0, count("Checklist"))
 
         radio.send("""{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1}""")
         compose.waitForIdle()
-        compose.onNodeWithText("Preflight complete", substring = true).performClick()
+        compose.onNodeWithText("Checklist complete", substring = true).performClick()
         assertEquals(1, opened)
         assertEquals("Alpha's, not the active rocket's", setOf(loggingKey), verified(alphas))
         assertEquals(emptySet<String>(), verified(bravos))
@@ -1279,7 +1281,7 @@ class PreflightLinkScreenTest {
         var opened by mutableStateOf<ChecklistId?>(null)
         compose.setContent {
             Column {
-                PreflightAdvisoryLine(
+                ChecklistOfBoard(
                     session = baseStation, links = links, preflight = preflight, profiles = profiles,
                     syncer = null, fleetScope = scope, onOpen = { opened = it },
                 )
@@ -1292,7 +1294,7 @@ class PreflightLinkScreenTest {
             }
         }
         compose.waitForIdle()
-        compose.onNodeWithText("Preflight 1/2", substring = true).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Checklist 1/2", substring = true).assertIsDisplayed().performClick()
         compose.waitForIdle()
         assertEquals(alphas, opened)
         shows(PreflightChecklist.pausedSharedNumber(1))
@@ -1302,7 +1304,7 @@ class PreflightLinkScreenTest {
         compose.onNodeWithText("Remove the pin").performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(setOf(key(pin)), preflight.config(alphas)?.checked?.keys)
-        compose.onNodeWithText("Preflight complete", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Checklist complete", substring = true).assertIsDisplayed()
 
         // The flag gone, the frame is the rocket's word again: not logging.
         radio.send("""{"rid":1,"run":"Alpha FC","st":"READY","fs":0,"h":1}""")
@@ -1324,7 +1326,7 @@ class PreflightLinkScreenTest {
             radio, """{"rid":1,"run":"Alpha FC","st":"READY","fs":64,"h":1,"dup":1}""",
         )
         compose.setContent {
-            PreflightAdvisoryLine(
+            ChecklistOfBoard(
                 session = baseStation, links = PreflightLinks(listOf(baseStation), known),
                 preflight = preflight, profiles = profiles,
                 syncer = null, fleetScope = scope, onOpen = {},
@@ -1334,7 +1336,7 @@ class PreflightLinkScreenTest {
             radio.send("""{"rid":1,"run":"$name","st":"READY","fs":64,"h":1,"dup":1}""")
             compose.waitForIdle()
             compose.onNodeWithText(PreflightChecklist.sharedNumberNoLine(1)).assertIsDisplayed()
-            assertEquals(name, 0, count("Preflight"))
+            assertEquals(name, 0, count("Checklist"))
         }
         assertEquals(emptySet<String>(), verified(alphas))
         assertEquals(emptySet<String>(), verified(bravos))
@@ -1383,7 +1385,7 @@ class PreflightLinkScreenTest {
         // No name relayed yet: a new connection's first frames may have none.
         val baseStation = baseStationOnAlpha(radio, """{"rid":1,"st":"READY","fs":64,"h":1}""")
         compose.setContent {
-            PreflightAdvisoryLine(
+            ChecklistOfBoard(
                 session = baseStation, links = PreflightLinks(listOf(baseStation), known),
                 preflight = preflight, profiles = profiles,
                 syncer = null, fleetScope = scope, onOpen = {},
@@ -1391,18 +1393,18 @@ class PreflightLinkScreenTest {
         }
         compose.waitForIdle()
         compose.onNodeWithText(PreflightChecklist.nameNotHeard(1)).assertIsDisplayed()
-        assertEquals(0, count("Preflight"))
+        assertEquals(0, count("Checklist"))
 
         radio.send("""{"rid":1,"run":"TinkerRocket","st":"READY","fs":64,"h":1}""")
         compose.waitForIdle()
         compose.onNodeWithText(PreflightChecklist.pausedTwoBoards(1)).assertIsDisplayed()
-        assertEquals(0, count("Preflight"))
+        assertEquals(0, count("Checklist"))
         assertEquals(emptySet<String>(), verified(alphas))
         assertEquals(emptySet<String>(), verified(bravos))
 
         radio.send("""{"rid":1,"run":"Bravo FC","st":"READY","fs":64,"h":1}""")
         compose.waitForIdle()
-        compose.onNodeWithText("Preflight complete", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Checklist complete", substring = true).assertIsDisplayed()
         compose.onNodeWithText(PreflightChecklist.pausedTwoBoards(1)).assertDoesNotExist()
         assertEquals(setOf(loggingKey), verified(bravos))
         assertEquals(emptySet<String>(), verified(alphas))
@@ -1417,7 +1419,7 @@ class PreflightLinkScreenTest {
             radio, """{"rid":1,"run":"TinkerRocket","st":"READY","fs":64,"h":1}""",
         )
         compose.setContent {
-            PreflightAdvisoryLine(
+            ChecklistOfBoard(
                 session = baseStation, links = PreflightLinks(listOf(baseStation), known),
                 preflight = preflight, profiles = profiles,
                 syncer = null, fleetScope = scope, onOpen = {},
@@ -1450,7 +1452,7 @@ class PreflightLinkScreenTest {
         radio.send("""{"rid":3,"run":"TinkerRocket","st":"READY","fs":64,"h":1}""")
         assertEquals(3, baseStation.focusRocketId.value)
         compose.setContent {
-            PreflightAdvisoryLine(
+            ChecklistOfBoard(
                 session = baseStation, links = PreflightLinks(listOf(baseStation), known),
                 preflight = preflight, profiles = profiles,
                 syncer = null, fleetScope = scope, onOpen = {},
@@ -1458,7 +1460,7 @@ class PreflightLinkScreenTest {
         }
         compose.waitForIdle()
         compose.onNodeWithText(PreflightChecklist.pausedTwoBoards(3)).assertDoesNotExist()
-        assertEquals(0, count("Preflight"))
+        assertEquals(0, count("Checklist"))
 
         preflight.assign(logging.id, ChecklistId(delta.id, "boardD"))
         compose.waitForIdle()
@@ -1528,7 +1530,7 @@ class PreflightLinkScreenTest {
         val baseStation = connect(radio, BleDeviceType.BASE_STATION)
         radio.send("""{"rid":1,"run":"TinkerRocket","st":"READY","fs":64,"h":1}""")
         compose.setContent {
-            PreflightAdvisoryLine(
+            ChecklistOfBoard(
                 session = baseStation, links = PreflightLinks(listOf(baseStation), known),
                 preflight = preflight, profiles = profiles,
                 syncer = null, fleetScope = scope, onOpen = {},
@@ -1537,7 +1539,7 @@ class PreflightLinkScreenTest {
         fun says(times: Int, why: String) {
             compose.waitForIdle()
             assertEquals(why, times, count(PreflightChecklist.pausedTwoBoards(1)))
-            assertEquals(why, 0, count("Preflight"))
+            assertEquals(why, 0, count("Checklist"))
         }
         says(0, "its network is not read yet")
         radio.send("""{"type":"config_identity","uid":"base0001","un":"Base","nid":7,"rid":0,"dt":"B"}""")
@@ -1745,10 +1747,10 @@ class PreflightLinkScreenTest {
         assertEquals(0, count(differs))
     }
 
-    // ── Every board's line on the dashboard ──────────────────────────────
+    // ── The checklists of all the boards on the dashboard ────────────────
 
-    /** The dashboard's sections and what stands over them, and what a tap on a line opened. */
-    private fun showSections(): List<Pair<ChecklistId, String>> {
+    /** The rows, the line of the rocket on screen, and what a tap on that opened. */
+    private fun showRows(): List<Pair<ChecklistId, String>> {
         val opened = mutableListOf<Pair<ChecklistId, String>>()
         compose.setContent {
             val devices by fleet.devices.collectAsState()
@@ -1767,12 +1769,19 @@ class PreflightLinkScreenTest {
         return opened
     }
 
+    /** The row of the rocket or board that [name] is in. */
+    private fun tapRow(name: String) {
+        compose.onNode(hasContentDescription(name, substring = true) and hasClickAction()).performClick()
+        compose.waitForIdle()
+    }
+
     /**
-     * What the change is for: with the base station on screen, both boards of
-     * the rocket have their line, together at the top, and each opens its own.
+     * Both lists are ticked while the cards are one rocket's: the other board
+     * can pass a check meanwhile.  The line is that of the rocket on screen,
+     * and a tap on the other row brings that one's.
      */
     @Test
-    fun theLinesOfAllTheBoardsABaseStationHears_standTogether() {
+    fun allTheBoardsABaseStationHears_areTicked_andTheLineIsThatOfTheOneOnScreen() {
         putTheSpareInAlpha()
         preflight.addStep(PreflightItem(title = "Remove the pin"), spares)
         val radio = Radio()
@@ -1781,19 +1790,15 @@ class PreflightLinkScreenTest {
             onTheFleet("bs:01", radio, BleDeviceType.BASE_STATION),
         )
         radio.send("""{"rid":3,"run":"Spare FC","st":"READY","fs":64,"h":1}""")
-        val opened = showSections()
+        val opened = showRows()
 
-        compose.onNodeWithText("Preflight").assertIsDisplayed()
-        compose.onNodeWithText("Alpha · Alpha FC").assertIsDisplayed()
-        compose.onNodeWithText("Complete").assertIsDisplayed()
-        compose.onNodeWithText("1/2").assertIsDisplayed()
-        assertEquals("the sections leave theirs out", 1, count("Preflight"))
-        // It ticks both lists with neither of them open.
+        assertEquals(1, count("Checklist"))
         assertEquals(listOf(setOf(loggingKey), setOf(loggingKey)), listOf(verified(alphas), verified(spares)))
-
-        compose.onNodeWithText("Alpha · Spare FC").performClick()
-        compose.onNodeWithText("Alpha · Alpha FC").performClick()
-        assertEquals(listOf(spares to "bs:01", alphas to "bs:01"), opened)
+        compose.onNodeWithText("Checklist complete", substring = true).performClick()
+        tapRow("Spare FC")
+        assertEquals(1, count("Checklist"))
+        compose.onNodeWithText("Checklist 1/2", substring = true).performClick()
+        assertEquals(listOf(alphas to "bs:01", spares to "bs:01"), opened)
     }
 
     /**
@@ -1828,7 +1833,7 @@ class PreflightLinkScreenTest {
 
     /**
      * Given another board ID, a board stays on the base station's list under
-     * the old one too: two sections, and its line in the first.
+     * the old one too: two rows, and one line.
      */
     @Test
     fun aBoardUnderItsOldBoardIdToo_hasOneLine() {
@@ -1843,15 +1848,16 @@ class PreflightLinkScreenTest {
             onTheFleet("bs:01", radio, BleDeviceType.BASE_STATION),
         )
         radio.send("""{"rid":4,"rui":"aaaa1111","run":"Alpha FC","st":"READY","fs":64,"h":1}""")
-        showSections()
-        assertEquals("the strip and two sections", 3, count("Current Rocket: Alpha"))
-        assertEquals(1, count("Preflight complete"))
-        assertEquals("no card", 0, count("Alpha · Alpha FC"))
+        showRows()
+        val rows = compose.onAllNodes(hasContentDescription("Alpha, Alpha FC", substring = true) and hasClickAction())
+        assertEquals(2, rows.fetchSemanticsNodes().size)
+        assertEquals(1, count("Checklist complete"))
+        assertEquals(setOf(loggingKey), verified(list))
     }
 
     /** The rocket's second board has no steps yet: it says so there, where the list is started. */
     @Test
-    fun aSecondBoardWithNoSteps_isInTheCardToo() {
+    fun aSecondBoardWithNoSteps_saysSo() {
         putTheSpareInAlpha()
         preflight.unassign(logging.id, spares)
         val radio = Radio()
@@ -1860,15 +1866,15 @@ class PreflightLinkScreenTest {
             onTheFleet("bs:01", radio, BleDeviceType.BASE_STATION),
         )
         radio.send("""{"rid":3,"run":"Spare FC","st":"READY","fs":64,"h":1}""")
-        val opened = showSections()
-        compose.onNodeWithText("No steps yet").assertIsDisplayed()
-        compose.onNodeWithText("Alpha · Spare FC").performClick()
+        val opened = showRows()
+        tapRow("Spare FC")
+        compose.onNodeWithText("Checklist: no steps yet", substring = true).performClick()
         assertEquals(listOf(spares to "bs:01"), opened)
     }
 
-    /** One line alone stays in its board's section, that of a board the base station does not follow too. */
+    /** The rocket on screen is in none, and the base station does not follow the one that has a list. */
     @Test
-    fun oneLineAlone_staysInItsSection() {
+    fun aBoardThatIsNotFollowed_isTickedToo() {
         profiles.unassignBoard("boardA")
         val radio = Radio()
         baseStationOnAlpha(
@@ -1876,11 +1882,12 @@ class PreflightLinkScreenTest {
             onTheFleet("bs:01", radio, BleDeviceType.BASE_STATION),
         )
         radio.send("""{"rid":2,"run":"Bravo FC","st":"READY","fs":64,"h":1}""")
-        val opened = showSections()
-        assertEquals(0, count("Bravo · Bravo FC"))
-        compose.onNodeWithText("Preflight complete", substring = true).performScrollTo().performClick()
-        assertEquals(listOf(bravos to "bs:01"), opened)
+        val opened = showRows()
+        assertEquals(0, count("Checklist"))
         assertEquals(setOf(loggingKey), verified(bravos))
+        tapRow("Bravo FC")
+        compose.onNodeWithText("Checklist complete", substring = true).performClick()
+        assertEquals(listOf(bravos to "bs:01"), opened)
     }
 
     private companion object {

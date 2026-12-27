@@ -183,6 +183,17 @@ public sealed interface RocketFreshness {
             is Lost -> 0.35f
         }
 
+    /**
+     * Age to hold the go/no-go verdict at, or null while live. A paced rocket's
+     * verdict is not held: its last frame is the newest it will send until the
+     * next one is due.
+     */
+    public fun staleAgeSec(nowMs: Long): Double? = when (this) {
+        Live, is Paced -> null
+        is Stale -> ageMs / 1000.0
+        is Lost -> lastSeenMs?.let { (nowMs - it) / 1000.0 } ?: Double.POSITIVE_INFINITY
+    }
+
     public companion object {
         public const val STALE_AFTER_MS: Long = 3_000
         public const val LOST_AFTER_MS: Long = 60_000

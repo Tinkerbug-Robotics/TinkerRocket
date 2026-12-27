@@ -27,7 +27,15 @@ public data class PinnedRow(
     public data class Slot(val text: String, val level: StatusLevel = StatusLevel.NEUTRAL)
 
     /** How far off the rocket is, seen from the phone. */
-    public data class Away(val distanceM: Double, val bearingDeg: Double)
+    public data class Away(val distanceM: Double, val bearingDeg: Double) {
+        public companion object {
+            /** [phone]: latitude, longitude. */
+            public fun between(phone: Pair<Double, Double>, fix: LastValidRocketFix): Away = Away(
+                DriftCast.haversineM(phone.first, phone.second, fix.latitude, fix.longitude),
+                DriftCast.bearingDeg(phone.first, phone.second, fix.latitude, fix.longitude),
+            )
+        }
+    }
 
     /** Line 2, which changes with the phase. */
     public sealed interface Headline {
@@ -53,7 +61,7 @@ public data class PinnedRow(
             noPyroOnPurpose: Boolean = false,
         ): PinnedRow {
             val phase = DisplayPhase.of(t, relayed)
-            val staleAge = staleAgeSec(freshness, nowMs)
+            val staleAge = freshness.staleAgeSec(nowMs)
             val verdict = PadVerdict.of(t, relayed, staleAge, pyroSettings, noPyroOnPurpose)
             return PinnedRow(
                 phase = phase,
@@ -65,17 +73,6 @@ public data class PinnedRow(
                 gnss = gnssSlot(t, phase),
                 log = logSlot(t, phase),
             )
-        }
-
-        /**
-         * Age to hold the verdict at, or null while live (iOS
-         * `RocketFreshness.staleAgeSec`). A paced rocket's verdict is not held:
-         * its last frame is the newest it will send until the next one is due.
-         */
-        private fun staleAgeSec(freshness: RocketFreshness, nowMs: Long): Double? = when (freshness) {
-            RocketFreshness.Live, is RocketFreshness.Paced -> null
-            is RocketFreshness.Stale -> freshness.ageMs / 1000.0
-            is RocketFreshness.Lost -> freshness.lastSeenMs?.let { (nowMs - it) / 1000.0 } ?: Double.POSITIVE_INFINITY
         }
 
         // ── Line 1 ───────────────────────────────────────────────────────
@@ -160,7 +157,7 @@ public data class PinnedRow(
             )
         }
 
-        private fun gnssSlot(t: TelemetryData, phase: DisplayPhase): Slot {
+        public fun gnssSlot(t: TelemetryData, phase: DisplayPhase): Slot {
             if (phase == DisplayPhase.OFF || phase == DisplayPhase.WAITING) return Slot("—")
             if (t.gnssAbsentMode) return Slot("no module", StatusLevel.CAUTION)
             val fix = if (t.numSats > 0) "3D · ${t.numSats}" else "3D"
@@ -217,9 +214,10 @@ public enum class RowTap {
     public companion object {
         public const val CONFIRM_TITLE: String = "Switch while a rocket is in the air?"
 
-        public fun confirmText(flying: String, target: String): String =
-            "$flying is in flight. At this radio setting the Tinker Base can follow only one rocket, so switching" +
-                " to $target may lose $flying's telemetry."
+        /** [lost]: nothing has heard it for a minute, so where it is now nobody knows. */
+        public fun confirmText(flying: String, lost: Boolean, target: String): String =
+            "$flying ${if (lost) "was last heard" else "is"} in flight. At this radio setting the Tinker Base can" +
+                " follow only one rocket, so switching to $target may lose $flying's telemetry."
 
         /**
          * @param followed the phase of the rocket the base station follows;

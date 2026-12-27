@@ -77,6 +77,9 @@ public data class PadVerdict(
     /** Whether the board has the pyro settings of its rocket. */
     public enum class PyroSettings { ON_BOARD, SENDING, NOT_SENT }
 
+    /** The headline without its reason, for a row with one line. */
+    public val brief: String get() = headline.substringBefore(" — ")
+
     /** The count beside the headline: reasons it does not name. */
     public val more: Int get() = maxOf(0, reasons.size - 1)
 
@@ -84,7 +87,9 @@ public data class PadVerdict(
         /**
          * @param staleAgeSec age of the newest frame while the stream is not
          *   live, else null. The verdict is held then, not repeated (#836).
-         * @param pyroSettings a base station cannot tell, and passes ON_BOARD.
+         * @param pyroSettings of a relayed board only what this phone still
+         *   owes it ([RocketProfileStore.pyroSettings]): a base station cannot
+         *   tell.
          * @param noPyroOnPurpose the rocket's own settings have all four
          *   channels off, so flying without charges is what the user chose.
          */

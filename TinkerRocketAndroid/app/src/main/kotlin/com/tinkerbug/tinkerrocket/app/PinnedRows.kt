@@ -1,0 +1,647 @@
+package com.tinkerbug.tinkerrocket.app
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Dangerous
+import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.RemoveCircleOutline
+import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
+import com.tinkerbug.tinkerrocket.app.theme.TrShape
+import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
+import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.DriftCast
+import com.tinkerbug.tinkerrocket.session.FleetDevice
+import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+import com.tinkerbug.tinkerrocket.session.NamedRow
+import com.tinkerbug.tinkerrocket.session.PinnedRow
+import com.tinkerbug.tinkerrocket.session.RocketKey
+import com.tinkerbug.tinkerrocket.session.RocketProfileStore
+import com.tinkerbug.tinkerrocket.session.RocketSubject
+import com.tinkerbug.tinkerrocket.session.RowTap
+import com.tinkerbug.tinkerrocket.session.StatusLevel
+import com.tinkerbug.tinkerrocket.session.UnitFormatter
+import com.tinkerbug.tinkerrocket.session.UnitSystem
+import com.tinkerbug.tinkerrocket.session.scopedRockets
+import com.tinkerbug.tinkerrocket.session.show
+import com.tinkerbug.tinkerrocket.session.tapOn
+import kotlin.math.abs
+
+/*
+ * The rows that stay at the top of the connected dashboard: three lines for the
+ * rocket on screen, one for every other one, and one for the base station.
+ * What they say is [PinnedRow]'s; which rocket is on screen is
+ * [com.tinkerbug.tinkerrocket.session.FleetDashboard.shown]'s.
+ *
+ * iOS twin: PinnedRowsView.swift.
+ */
+
+/** Of the page. With more rockets the rows scroll. */
+internal const val PINNED_ROWS_SHARE = 0.4f
+
+/**
+ * @param displayed the rockets with a row ([com.tinkerbug.tinkerrocket.session.FleetDashboard.displayed])
+ * @param hidden the ones the user took off the dashboard
+ * @param voiceKey the rocket the voice callouts follow; null while they are off
+ * @param cap how tall the rockets' rows may get
+ */
+@Composable
+internal fun PinnedRows(
+    fleet: FleetManager<DeviceSession>,
+    displayed: List<RocketSubject>,
+    shown: RocketSubject?,
+    station: FleetDevice<DeviceSession>?,
+    hidden: List<RocketKey>,
+    rockets: RocketProfileStore,
+    syncer: ActiveRocketSyncer?,
+    phoneLocation: PhoneLocationManager?,
+    voiceKey: RocketKey?,
+    checklists: DashboardChecklists?,
+    cap: Dp,
+    canAdd: Boolean,
+    onAdd: () -> Unit,
+) {
+    val rows = rememberNamedRows(fleet, displayed, station, rockets, syncer, phoneLocation)
+    val heading = phoneLocation?.headingDeg?.collectAsState()?.value ?: 0.0
+    /** The rocket a tap asked about first ([RowTap.CONFIRM]), and the question. */
+    var asking by remember { mutableStateOf<Pair<RocketSubject.Identity, String>?>(null) }
+
+    fun tap(named: NamedRow) {
+        if (named.rocket.id == shown?.id) return
+        if (fleet.tapOn(named.rocket) == RowTap.SELECT) return fleet.show(named.rocket)
+        val followed = rows.firstOrNull {
+            it.rocket.direct == null && it.rocket.key?.rocketId == station?.session?.focusRocketId?.value
+        }
+        asking = named.rocket.id to RowTap.confirmText(
+            flying = followed?.shortName ?: "The rocket it follows",
+            lost = followed?.row?.age?.level == StatusLevel.STOP,
+            target = named.shortName,
+        )
+    }
+
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+        Column(Modifier.heightIn(max = cap).verticalScroll(rememberScrollState())) {
+            val listening = shown == null && station != null
+            if (listening) ListeningRow(station!!, fleet.knownDevices)
+            rows.forEachIndexed { i, named ->
+                key(named.rocket.id) {
+                    if (i > 0 || listening) HorizontalDivider()
+                    val isShown = named.rocket.id == shown?.id
+                    val speaks = voiceKey != null && named.rocket.key == voiceKey
+                    RowOfRocket(
+                        spoken = named.spoken(isShown, speaks, LocalUnitSystem.current),
+                        isShown = isShown,
+                        onTap = { tap(named) },
+                        onHide = named.rocket.key?.takeIf { !isShown }?.let { { fleet.hideRocket(it) } },
+                        onDisconnect = named.rocket.direct?.let { { fleet.disconnect(it.deviceId) } },
+                    ) {
+                        if (isShown) ShownRocketRow(named, heading, speaks) else OtherRocketRow(named, speaks)
+                    }
+                    // Another rocket's board can pass a check while this one
+                    // is on screen.
+                    checklists?.Record(named.rocket, station)
+                }
+            }
+        }
+        if (station != null) {
+            HorizontalDivider()
+            BaseLine(
+                station, hidden.size, onUnhide = { hidden.forEach(fleet::unhideRocket) }, canAdd = canAdd, onAdd = onAdd,
+            )
+        }
+        HorizontalDivider()
+    }
+
+    asking?.let { (target, text) ->
+        AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text(RowTap.CONFIRM_TITLE) },
+            text = { Text(text) },
+            confirmButton = {
+                TextButton(onClick = {
+                    fleet.scopedRockets().firstOrNull { it.id == target }?.let { fleet.show(it) }
+                    asking = null
+                }) { Text("Switch") }
+            },
+            dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+/**
+ * The rows as they stand, made anew with every frame of a link, every change in
+ * the rockets and boards, and every second: a rocket that has gone quiet sends
+ * nothing, and its age still has to count.
+ */
+@Composable
+private fun rememberNamedRows(
+    fleet: FleetManager<DeviceSession>,
+    displayed: List<RocketSubject>,
+    station: FleetDevice<DeviceSession>?,
+    rockets: RocketProfileStore,
+    syncer: ActiveRocketSyncer?,
+    phoneLocation: PhoneLocationManager?,
+): List<NamedRow> {
+    val known by fleet.knownDevices.devices.collectAsState()
+    val fixes by fleet.lastValidRocketFixes.collectAsState()
+    val phone = phoneLocation?.location?.collectAsState()?.value
+    // Read here only to make the rows anew when they change.  A relayed
+    // rocket's frame comes with the roster.
+    rockets.rockets.collectAsState().value
+    rockets.boards.collectAsState().value
+    rockets.profiles.collectAsState().value
+    syncer?.attachedTo?.collectAsState()?.value
+    syncer?.syncState?.collectAsState()?.value
+    displayed.forEach { rocket ->
+        rocket.direct?.let { key(it.deviceId) { it.session.telemetry.collectAsState().value } }
+    }
+    return NamedRow.of(
+        displayed, station, known, rockets, syncer, fixes, phone?.let { it.lat to it.lon }, rememberNowMs(),
+    )
+}
+
+// ── What the rows are drawn with ─────────────────────────────────────────
+
+/** As text on the page. */
+@Composable
+internal fun StatusLevel.textColor(): Color = when (this) {
+    StatusLevel.NEUTRAL -> MaterialTheme.colorScheme.onSurface
+    StatusLevel.OK -> TrTheme.colors.rowOk
+    StatusLevel.CAUTION -> TrTheme.colors.rowCaution
+    StatusLevel.STOP -> TrTheme.colors.rowStop
+}
+
+/** Under white text. */
+@Composable
+private fun StatusLevel.fillColor(): Color = when (this) {
+    StatusLevel.NEUTRAL -> TrTheme.colors.statusIdle
+    StatusLevel.OK -> TrTheme.colors.verdictOk
+    StatusLevel.CAUTION -> TrTheme.colors.verdictCaution
+    StatusLevel.STOP -> TrTheme.colors.verdictStop
+}
+
+internal val StatusLevel.icon: ImageVector
+    get() = when (this) {
+        StatusLevel.NEUTRAL -> Icons.Filled.RemoveCircleOutline
+        StatusLevel.OK -> Icons.Filled.CheckCircle
+        StatusLevel.CAUTION -> Icons.Filled.Warning
+        StatusLevel.STOP -> Icons.Filled.Dangerous
+    }
+
+internal fun altitudeText(meters: Double?, units: UnitSystem): String =
+    meters?.let { UnitFormatter.altitude(it, units) } ?: "—"
+
+/** Without a sign: an arrow or a word says which way. */
+internal fun rateText(mps: Double?, units: UnitSystem): String =
+    mps?.let { UnitFormatter.speed(abs(it), units, decimals = 0) } ?: "—"
+
+/** "1840 ft NE". */
+private fun PinnedRow.Away.text(units: UnitSystem): String =
+    "${UnitFormatter.distance(distanceM, units)} ${DriftCast.compassLabel(bearingDeg)}"
+
+/** "1840 ft · ↑ 312 ft/s". */
+private fun PinnedRow.Headline.Flight.text(units: UnitSystem): String =
+    "${altitudeText(altitudeM, units)} · ${if ((rateMps ?: 0.0) < 0) "↓" else "↑"} ${rateText(rateMps, units)}"
+
+private val PinnedRow.slots: List<Pair<String, PinnedRow.Slot>>
+    get() = listOf("Pyro" to pyro, "Battery" to battery, "GNSS" to gnss, "Log" to log)
+
+/** The whole row for a screen reader. */
+private fun NamedRow.spoken(isShown: Boolean, speaks: Boolean, units: UnitSystem): String {
+    val headline = when (val h = row.headline) {
+        is PinnedRow.Headline.Verdict -> h.verdict.headline
+        is PinnedRow.Headline.Flight ->
+            "${altitudeText(h.altitudeM, units)}, ${if ((h.rateMps ?: 0.0) < 0) "down" else "up"} ${rateText(h.rateMps, units)}"
+        is PinnedRow.Headline.Recovery -> "${h.away.text(units)} to last fix"
+    }
+    val phase = row.phase.word.lowercase().replaceFirstChar(Char::uppercase)
+    return buildList {
+        add(name)
+        board?.let(::add)
+        add(phase)
+        add(row.age.text)
+        add(headline)
+        if (isShown) row.slots.forEach { (label, slot) -> add("$label ${slot.text}") }
+        if (speaks) add("Voice callouts")
+    }.joinToString(", ")
+}
+
+/** With the largest text sizes nothing is kept to one line: it goes on below. */
+@Composable
+private fun textIsLarge(): Boolean = LocalDensity.current.fontScale > 1.3f
+
+/** The word that matters most, in one line: smaller where it does not fit. */
+@Composable
+private fun OneLine(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    if (textIsLarge()) return Text(text, modifier, style = style)
+    BasicText(
+        text, modifier, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        autoSize = TextAutoSize.StepBased(minFontSize = 13.sp, maxFontSize = style.fontSize, stepSize = 0.5.sp),
+    )
+}
+
+// ── The rockets ──────────────────────────────────────────────────────────
+
+/** One rocket's row: a tap shows it, a long press hides or disconnects it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RowOfRocket(
+    spoken: String,
+    isShown: Boolean,
+    onTap: () -> Unit,
+    onHide: (() -> Unit)?,
+    onDisconnect: (() -> Unit)?,
+    content: @Composable () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    val hasMenu = onHide != null || onDisconnect != null
+    Box {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClickLabel = if (isShown) null else "Show this rocket",
+                    onLongClickLabel = if (hasMenu) "More" else null,
+                    onLongClick = if (hasMenu) ({ menu = true }) else null,
+                    onClick = onTap,
+                )
+                .semantics { contentDescription = spoken; selected = isShown },
+        ) { content() }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            onHide?.let {
+                DropdownMenuItem(text = { Text("Hide") }, onClick = { menu = false; it() })
+            }
+            onDisconnect?.let {
+                DropdownMenuItem(
+                    text = { Text("Disconnect", color = TrTheme.colors.statusBad) },
+                    onClick = { menu = false; it() },
+                )
+            }
+        }
+    }
+}
+
+/** The three lines of the rocket whose cards are below. [heading]: which way the phone points. */
+@Composable
+internal fun ShownRocketRow(named: NamedRow, heading: Double = 0.0, speaks: Boolean = false) {
+    Column(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 5.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        TitleLine(named, named.name, named.board, speaks)
+        Headline(named.row.headline, heading)
+        SlotLine(named.row.slots)
+    }
+}
+
+/** Name, board, phase, and at the end how old the data is, with [middle] before it. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TitleLine(
+    named: NamedRow,
+    name: String,
+    board: String?,
+    speaks: Boolean,
+    middle: (@Composable () -> Unit)? = null,
+) {
+    val row = named.row
+    val nameStyle = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+    val boardStyle = MaterialTheme.typography.bodySmall
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+
+    @Composable
+    fun Phase() {
+        Text(row.phase.word, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (speaks) Icon(Icons.AutoMirrored.Filled.VolumeUp, null, Modifier.size(14.dp), tint = quiet)
+    }
+
+    @Composable
+    fun Age() = Text(
+        row.age.text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+        color = row.age.level.textColor(), maxLines = 1,
+    )
+
+    if (textIsLarge()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            Text(name, style = nameStyle)
+            board?.let { Text(it, style = boardStyle, color = quiet) }
+            Phase()
+            middle?.invoke()
+            Age()
+        }
+        return
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                buildAnnotatedString {
+                    append(name)
+                    // Cut first where there is no room for both.
+                    board?.let { withStyle(boardStyle.toSpanStyle() + SpanStyle(color = quiet)) { append("  $it") } }
+                },
+                Modifier.weight(1f, fill = false), style = nameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Phase()
+        }
+        middle?.invoke()
+        Age()
+    }
+}
+
+/** Line 2, 32 dp tall: the verdict in its colour, the climb, or the way to the rocket. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Headline(headline: PinnedRow.Headline, heading: Double) {
+    val units = LocalUnitSystem.current
+    val style = MaterialTheme.typography.titleLarge.copy(
+        fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface,
+    )
+    when (headline) {
+        is PinnedRow.Headline.Verdict -> {
+            val verdict = headline.verdict
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 32.dp)
+                    .background(verdict.level.fillColor(), RoundedCornerShape(TrShape.radiusChip))
+                    .padding(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(verdict.level.icon, null, Modifier.size(20.dp), tint = Color.White)
+                OneLine(verdict.headline, style.copy(color = Color.White), Modifier.weight(1f))
+                if (verdict.more > 0) {
+                    Text(
+                        "+${verdict.more}", color = Color.White, style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+        is PinnedRow.Headline.Flight -> Box(Modifier.heightIn(min = 32.dp), contentAlignment = Alignment.CenterStart) {
+            OneLine(headline.text(units), style)
+        }
+        is PinnedRow.Headline.Recovery -> FlowRow(
+            Modifier.heightIn(min = 32.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.Center,
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Filled.Navigation, null,
+                Modifier.size(22.dp).rotate((headline.away.bearingDeg - heading).toFloat()), tint = TrTheme.colors.accent,
+            )
+            Text(headline.away.text(units), style = style)
+            Text(
+                "to last fix", style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** Line 3: side by side, and with larger text or on a narrow phone two in a line, or one. */
+@Composable
+private fun SlotLine(slots: List<Pair<String, PinnedRow.Slot>>) {
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            slots.forEach { (label, slot) ->
+                Column {
+                    Text(
+                        label, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        slot.text,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = slot.level.textColor(),
+                    )
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val natural = measurables.map { it.maxIntrinsicWidth(Constraints.Infinity) }
+        fun widths(columns: Int) = (0 until columns).map { c -> natural.filterIndexed { i, _ -> i % columns == c }.max() }
+        val gap = 8.dp.roundToPx()
+        val columns = listOf(4, 2).firstOrNull { widths(it).sum() + gap * (it - 1) <= constraints.maxWidth } ?: 1
+        val widths = widths(columns)
+        val placed = measurables.map { it.measure(Constraints(maxWidth = constraints.maxWidth)) }.chunked(columns)
+        val between = 4.dp.roundToPx()
+        layout(constraints.maxWidth, placed.sumOf { line -> line.maxOf { it.height } } + between * (placed.size - 1)) {
+            var y = 0
+            placed.forEach { line ->
+                var x = 0
+                line.forEachIndexed { c, slot ->
+                    slot.placeRelative(x, y)
+                    // All four spread over the line; two stand together.
+                    x += widths[c] + if (columns == 4) (constraints.maxWidth - widths.sum()) / 3 else 2 * gap
+                }
+                y += line.maxOf { it.height } + between
+            }
+        }
+    }
+}
+
+/** Any other rocket, in one line. */
+@Composable
+private fun OtherRocketRow(named: NamedRow, speaks: Boolean) {
+    val units = LocalUnitSystem.current
+    val style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+    Box(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 16.dp, vertical = 4.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        TitleLine(named, named.shortName, board = null, speaks) {
+            when (val headline = named.row.headline) {
+                is PinnedRow.Headline.Verdict -> {
+                    val level = headline.verdict.level
+                    val color = if (level == StatusLevel.NEUTRAL) MaterialTheme.colorScheme.onSurfaceVariant else level.textColor()
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(level.icon, null, Modifier.size(16.dp), tint = color)
+                        Text(headline.verdict.brief, style = style, color = color)
+                    }
+                }
+                is PinnedRow.Headline.Flight -> Text(headline.text(units), style = style)
+                is PinnedRow.Headline.Recovery -> Text(headline.away.text(units), style = style)
+            }
+        }
+    }
+}
+
+/** While the base station has yet to hear the rocket it follows, or any. */
+@Composable
+private fun ListeningRow(station: FleetDevice<DeviceSession>, knownDevices: KnownDeviceStore) {
+    val followed by station.session.focusRocketId.collectAsState()
+    val identity by station.session.identity.collectAsState()
+    val known by knownDevices.devices.collectAsState()
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Sensors, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            followed?.let { "${KnownDeviceStore.heardName(known, identity.networkId, it, name = null)}: not heard yet" }
+                ?: "No rocket heard yet",
+            style = MaterialTheme.typography.titleSmall,
+        )
+    }
+}
+
+// ── The base station ─────────────────────────────────────────────────────
+
+/** The base station in one line: its battery, its own log, and Add. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BaseLine(
+    station: FleetDevice<DeviceSession>,
+    hidden: Int,
+    onUnhide: () -> Unit,
+    canAdd: Boolean,
+    onAdd: () -> Unit,
+) {
+    val telemetry by station.session.telemetry.collectAsState()
+    // Its name comes with the identity.
+    station.session.identity.collectAsState().value
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, color = quiet)
+
+    @Composable
+    fun Says() {
+        Text(telemetry.bsSocDisplay, style = style, maxLines = 1)
+        Text(if (telemetry.bsLoggingActive) "log on" else "log off", style = style, maxLines = 1)
+    }
+
+    @Composable
+    fun Buttons() {
+        HiddenRocketsButton(hidden, onUnhide)
+        AddDeviceButton(canAdd, onAdd)
+    }
+
+    val line = Modifier.fillMaxWidth().heightIn(min = 32.dp).padding(horizontal = 16.dp)
+    val bold = style.copy(fontWeight = FontWeight.Bold)
+    if (textIsLarge()) {
+        FlowRow(
+            line, horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(station.session.displayName, style = bold)
+            Says()
+            Buttons()
+        }
+        return
+    }
+    Row(line, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.CellTower, null, Modifier.size(16.dp), tint = TrTheme.colors.rowCaution)
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                station.session.displayName, Modifier.weight(1f, fill = false), style = bold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Says()
+        }
+        Buttons()
+    }
+}
+
+/** Brings back the rows that were hidden. */
+@Composable
+internal fun HiddenRocketsButton(hidden: Int, onClick: () -> Unit) {
+    if (hidden == 0) return
+    RowButton("$hidden hidden", TrTheme.colors.accent, onClickLabel = "Show $hidden hidden", onClick = onClick)
+}
+
+/**
+ * Scan, and connect another board while this one stays connected. Greyed out
+ * while Bluetooth cannot scan; the reason is on the scanner screen (#1413).
+ */
+@Composable
+internal fun AddDeviceButton(enabled: Boolean, onClick: () -> Unit) = RowButton(
+    "+ Add", if (enabled) TrTheme.colors.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+    onClickLabel = "Add a device", enabled = enabled, onClick = onClick,
+)
+
+@Composable
+private fun RowButton(
+    text: String,
+    color: Color,
+    onClickLabel: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) = Box(
+    Modifier.clickable(enabled = enabled, onClickLabel = onClickLabel, onClick = onClick).heightIn(min = 32.dp),
+    contentAlignment = Alignment.Center,
+) {
+    Text(
+        text, color = color, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+        maxLines = 1,
+    )
+}

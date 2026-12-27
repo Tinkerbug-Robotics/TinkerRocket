@@ -21,6 +21,7 @@ import com.tinkerbug.tinkerrocket.session.LeftOpenSettings
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.TransportFactory
 import com.tinkerbug.tinkerrocket.session.givenNameOf
+import com.tinkerbug.tinkerrocket.session.baseStationTakingOver
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -415,6 +416,9 @@ class AppContainer(app: Application) {
             // update still waits for it. Every other drop stays down until
             // the user connects again (owner's rule, 2026-12-04).
             rebootReconnectExpected = { id -> otaSessions[id]?.awaitsRebootReconnect == true },
+            // A rocket that flies out of Bluetooth range stays on screen,
+            // through the base station that hears it.
+            takeOver = { dropped -> baseStationTakingOver(dropped) },
         )
         fleetRef
     }

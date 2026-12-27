@@ -198,11 +198,4 @@ public object LoraPadPacing {
         return lastNext.replaceFirstChar { it.uppercaseChar() } +
             ". $limit spaces packets while the rocket is on the ground."
     }
-
-    /**
-     * The one line on a fleet card: "Packets every ~41 s on the ground: last
-     * 12 s ago, next in about 29 s".
-     */
-    public fun cardLine(ageMs: Long, gapMs: Long): String =
-        "Packets every ${gapText(gapMs)} on the ground: ${lastNextText(ageMs, gapMs)}"
 }

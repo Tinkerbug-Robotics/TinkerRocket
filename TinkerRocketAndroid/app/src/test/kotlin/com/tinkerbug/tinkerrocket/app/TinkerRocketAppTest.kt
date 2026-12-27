@@ -6,10 +6,13 @@ import android.os.Looper
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.isNotSelected
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -173,6 +176,14 @@ class TinkerRocketAppTest {
         onFleet()
     }
 
+    /** The dashboard's row of the rocket that is not on screen. */
+    private fun tapOtherRow() {
+        compose.waitForIdle()
+        compose.onNode(isNotSelected() and hasClickAction()).performClick()
+        compose.waitForIdle()
+        onFleet()
+    }
+
     private fun count(text: String): Int {
         compose.waitForIdle()
         return compose.onAllNodesWithText(text).fetchSemanticsNodes().size
@@ -217,15 +228,15 @@ class TinkerRocketAppTest {
             val board = connect("aa:01", "BOARD1")
             board.report(FakeFirmware.DEFAULT_CONFIG_JSON.replace(""""ltxd":false""", """"ltxd":true"""))
             onFleet()
-            tap("  LoRa off — no telemetry downlink")
+            tap("LoRa off — no telemetry downlink")
             assertEquals(listOf(1, 1), listOf(count("Rocket Settings"), count("Board: Board ARD1")))
         }
         assertEquals("aa:01", container.fleet.activeDeviceId.value)
     }
 
     /**
-     * Two boards in one rocket have a checklist each, and the dashboard both
-     * their lines.  A tap opens that board's, and has it synced from then on:
+     * Two boards in one rocket have a checklist each.  A tap on a board's row
+     * brings the line of its own, and has the board synced from then on:
      * "Board settings confirmed" is about it.  The list is not a link's: it
      * stays when its board's link drops, and when no board is left, until Back.
      */
@@ -244,11 +255,10 @@ class TinkerRocketAppTest {
             val second = connect("aa:02", "BOARD2")
             waitFor("the first is synced") { container.syncer.attachedTo.value === session("aa:01") }
 
-            compose.waitForIdle()
-            assertEquals("each board has its line", listOf(1, 1), listOf(count("Atlas · Board ARD1"), count("Atlas · Board ARD2")))
-            tap("Atlas · Board ARD2")
+            tapOtherRow()
             waitFor("the second is synced") { container.syncer.attachedTo.value === session("aa:02") }
             assertEquals("aa:02", container.fleet.activeDeviceId.value)
+            tap("Checklist 0/2 ›")
             second.reportSettings()
             // The rocket's settings came from the first; now the second gets them.
             waitFor("the list reads the second") {
@@ -312,7 +322,11 @@ class TinkerRocketAppTest {
             if (connected) connect("aa:01", "BOARD1")
             activity.onActivity { showBars(it, navigation = 48) }
             steps.forEach(::tap)
-            val page = compose.onAllNodes(hasScrollAction()).onFirst()
+            // Not the dashboard's rows, which all fit, nor a text field.
+            val scrolls = SemanticsMatcher("it is longer than the screen") {
+                (it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.maxValue?.invoke() ?: 0f) > 0f
+            }
+            val page = compose.onNode(scrolls)
             page.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10_000f) }
             val last = compose.onNodeWithText(text, substring = true).fetchSemanticsNode()
             val bottom = last.layoutInfo.coordinates.positionInWindow().y + last.size.height
@@ -322,7 +336,7 @@ class TinkerRocketAppTest {
         endsWith("A board's rocket is picked on its page", "Rockets", "Atlas")
         endsWith("One shared arm switch closes briefly", "Rockets", "Atlas", "Rocket Settings")
         endsWith("Steps marked ⚡ are verified by the app", "Rockets", "Atlas", "13 steps")
-        endsWith("Link diagnostics", connected = true)
+        endsWith("+ Add", connected = true)
     }
 
     /** As the phone says how high its bars are, in pixels, which are dp here. */

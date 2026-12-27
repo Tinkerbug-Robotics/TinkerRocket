@@ -74,6 +74,13 @@ public class FleetManager<S : Any>(
      * hence a predicate; the default says no, so nothing ever reconnects.
      */
     private val rebootReconnectExpected: (deviceId: String) -> Boolean = { false },
+    /**
+     * Which device is on screen after the one that was has dropped; null: the
+     * next connected one. The base station that still hears its rocket, for the
+     * dashboard to stay on it ([baseStationTakingOver]). Asked with the dropped
+     * one already out of [devices].
+     */
+    private val takeOver: FleetManager<S>.(dropped: FleetDevice<S>) -> String? = { null },
 ) {
 
     // ------------------------------------------------------------- published
@@ -176,9 +183,8 @@ public class FleetManager<S : Any>(
      * reconnect is what happens during a recovery walk. The base station's
      * focus heal leaves a pinned rocket in this set alone
      * ([DeviceSession]'s `isFlown`), so the rocket that flew keeps the screen,
-     * lost with its last fix, when it goes quiet on the ground; and its
-     * section shows the "lost" header even alone on screen
-     * ([FleetDashboard.needsHeaderWhenSolo]). In memory only.
+     * lost with its last fix, when it goes quiet on the ground. In memory
+     * only.
      */
     private val _flownRockets = MutableStateFlow<Set<RocketKey>>(emptySet())
     public val flownRockets: StateFlow<Set<RocketKey>> = _flownRockets.asStateFlow()
@@ -583,7 +589,7 @@ public class FleetManager<S : Any>(
      *
      * The other boards are left alone: only this device's session goes, and
      * the active device changes only when it is the one that dropped (it then
-     * falls to the next connected device, or none).
+     * falls to [takeOver]'s, else to the next connected device, or none).
      */
     private fun handleDisconnect(deviceId: String, transport: BleTransport) {
         val dev = _devices.value[deviceId]
@@ -597,7 +603,7 @@ public class FleetManager<S : Any>(
             _devices.value = LinkedHashMap(_devices.value).also { it.remove(deviceId) }
         }
         if (_activeDeviceId.value == deviceId) {
-            _activeDeviceId.value = _devices.value.keys.firstOrNull()
+            _activeDeviceId.value = dev?.let { takeOver(this, it) } ?: _devices.value.keys.firstOrNull()
         }
 
         if (pendingUserDisconnects.remove(deviceId)) {

@@ -1,0 +1,327 @@
+package com.tinkerbug.tinkerrocket.session
+
+import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Which rocket is on the dashboard, and that a tap on another one's row
+ * switches the whole of it: the cards, the arrow, voice, the pyro test and the
+ * rocket that the base station's radio follows (owner, 2026-12-27).  iOS twin:
+ * ShownRocketTests.swift.
+ */
+class ShownRocketTest {
+
+    @TempDir
+    lateinit var folder: File
+
+    // ── Setup ────────────────────────────────────────────────────────────
+
+    /** A fleet as the app makes it, over boards that only say who they are. */
+    private inner class Bench(private val test: TestScope) {
+        val known = KnownDeviceStore(InMemoryKnownStorage())
+        private val boards = mutableMapOf<String, FakeFirmware>()
+        val fleet: FleetManager<DeviceSession>
+
+        init {
+            lateinit var made: FleetManager<DeviceSession>
+            made = FleetManager(
+                scope = test.backgroundScope,
+                scanner = object : BleScanner {
+                    override fun advertisements(): Flow<BleAdvertisement> = emptyFlow()
+                },
+                transportFactory = object : TransportFactory {
+                    override fun create(deviceId: String, autoConnect: Boolean) = boards.getValue(deviceId)
+                },
+                sessionFactory = object : FleetSessionFactory<DeviceSession> {
+                    override fun create(
+                        deviceId: String, advertisedName: String, generation: Int, transport: BleTransport,
+                        initialDeviceType: BleDeviceType, seedFocusRocket: Int?,
+                    ) = DeviceSession(
+                        scope = test.backgroundScope, transport = transport, connectedDeviceName = advertisedName,
+                        initialDeviceType = initialDeviceType, clock = { test.currentTime }, knownDevices = known,
+                        onUserFocus = { rid -> made.recordFocus(deviceId, rid) },
+                        onIdentity = { msg, pusher -> made.onIdentityReadback(deviceId, msg, pusher) },
+                        onRocketFix = made::noteRocketFrame, fixLookup = made::lastValidRocketFix,
+                        hiddenRockets = { made.hiddenRocketKeys.value },
+                    ).also { it.start() }
+
+                    override fun close(session: DeviceSession) = session.close()
+                },
+                knownDevices = known,
+                nowMillis = { test.currentTime },
+                takeOver = FleetManager<DeviceSession>::baseStationTakingOver,
+            )
+            fleet = made
+        }
+
+        private fun connect(id: String, identity: String, config: String? = null): FakeFirmware {
+            val fw = FakeFirmware(test.backgroundScope).apply {
+                configJson = config
+                configPyroJson = null
+                configIdentityJson = """{"type":"config_identity","uid":"$id",$identity}"""
+                pushEchoWithConfig = false
+            }
+            boards[id] = fw
+            fleet.connect(id)
+            test.runCurrent()
+            test.advanceTimeBy(1100)   // the identity lands
+            test.runCurrent()
+            return fw
+        }
+
+        /**
+         * A base station on network 5. [sf]: its spreading factor, at 250 kHz
+         * and 4/5; null while its settings are not read.
+         */
+        fun station(sf: Int? = 8): FakeFirmware = connect(
+            "BASE", """"un":"Base","nid":5,"dt":"B"""",
+            sf?.let { """{"type":"config","lsf":$it,"lbw":250,"lcr":5}""" },
+        )
+
+        fun board(id: Int, name: String): FakeFirmware =
+            connect("BOARD$id", """"un":"$name","nid":5,"rid":$id,"dt":"R"""")
+
+        fun FakeFirmware.hears(id: Int, name: String, state: String = "READY", flags: Int = 0) {
+            emitTelemetryJson("""{"rid":$id,"run":"$name","st":"$state","fs":$flags,"h":1}""")
+            test.runCurrent()
+        }
+
+        fun FakeFirmware.focusSwitches(): Int = commandFrames.count { it[0].toInt() == BleCommandId.SET_FOCUS_ROCKET_BS }
+
+        fun subject(id: Int): RocketSubject = fleet.scopedRockets().single { it.key?.rocketId == id }
+
+        fun show(id: Int) {
+            fleet.show(subject(id))
+            test.runCurrent()
+        }
+
+        fun now(): Long = test.currentTime
+
+        fun settle() = test.runCurrent()
+
+        val shown: Int? get() = fleet.shownRocket()?.key?.rocketId
+        val active: String? get() = fleet.activeDeviceId.value
+        val followed: Int? get() = fleet.devices.value.getValue("BASE").session.focusRocketId.value
+        val displayed: List<Int?>
+            get() = FleetDashboard.displayed(
+                fleet.scopedRockets(), fleet.hiddenRocketKeys.value, fleet.shownRocket(),
+            ).map { it.key?.rocketId }
+    }
+
+    private fun bench(body: suspend Bench.() -> Unit) = runTest { Bench(this).body() }
+
+    // ── A tap switches everything ────────────────────────────────────────
+
+    @Test
+    fun aTapMovesTheRadioAndWhatFollowsIt() = bench {
+        val bs = station()
+        bs.hears(1, "Booster")
+        bs.hears(2, "Dart", "LANDED")
+        assertEquals(1, shown)
+        val before = bs.focusSwitches()
+        assertEquals(RowTap.SELECT, fleet.tapOn(subject(2)))
+        show(2)
+        assertEquals(2, shown)
+        assertEquals(2, followed)
+        val session = fleet.devices.value.getValue("BASE").session
+        assertEquals("LANDED", session.telemetry.value.state, "the cards are Dart's at once")
+        assertEquals(before + 1, bs.focusSwitches(), "the base station is told")
+        show(2)
+        assertEquals(before + 1, bs.focusSwitches(), "nothing to switch")
+    }
+
+    @Test
+    fun aBoardThatConnects_doesNotTakeTheScreen() = bench {
+        val bs = station()
+        bs.hears(1, "Booster")
+        board(2, "Dart")
+        assertEquals(1, shown)
+        show(2)
+        assertEquals("BOARD2", active)
+        assertEquals(2, shown)
+        assertEquals(1, followed, "the base station does not hear Dart")
+        show(1)
+        assertEquals("BASE", active)
+        assertEquals(1, shown)
+    }
+
+    /** Of a rocket on its own link that the base station hears too, both. */
+    @Test
+    fun aRocketOnItsOwnLink_takesTheRadioWithIt() = bench {
+        val bs = station()
+        bs.hears(1, "Booster")
+        bs.hears(2, "Dart")
+        board(2, "Dart")
+        show(2)
+        assertEquals("BOARD2", active)
+        assertEquals("BOARD2", fleet.shownRocket()?.direct?.deviceId)
+        assertEquals(2, followed)
+    }
+
+    /** It asks first only where the radio would let go of a rocket in the air. */
+    @Test
+    fun aTapAsks_whileTheFollowedOneFliesAndTheRadioFollowsOne() {
+        val cases = listOf(
+            Triple(8, true, RowTap.SELECT), Triple(9, true, RowTap.CONFIRM), Triple(null, true, RowTap.CONFIRM),
+            Triple(9, false, RowTap.SELECT),
+        )
+        for ((sf, flying, expected) in cases) bench {
+            val bs = station(sf)
+            bs.hears(1, "Booster", if (flying) "INFLIGHT" else "READY", if (flying) 1 else 0)
+            bs.hears(2, "Dart")
+            assertEquals(expected, fleet.tapOn(subject(2)), "SF$sf, flying $flying")
+            assertEquals(RowTap.SELECT, fleet.tapOn(subject(1)), "it is followed already")
+        }
+    }
+
+    // ── Hidden rows ──────────────────────────────────────────────────────
+
+    @Test
+    fun theRocketOnScreen_isNeverHidden() = bench {
+        val bs = station()
+        bs.hears(1, "Booster")
+        bs.hears(2, "Dart")
+        for (id in 1..2) fleet.hideRocket(RocketKey(5, id))
+        assertEquals(listOf<Int?>(1), displayed)
+        show(2)
+        assertEquals(listOf<Int?>(2), displayed)
+        assertFalse(RocketKey(5, 2) in fleet.hiddenRocketKeys.value)
+    }
+
+    // ── A rocket flies out of Bluetooth range ────────────────────────────
+
+    @Test
+    fun theBaseStation_takesOverTheRocketWhoseLinkDrops() = bench {
+        val bs = station(sf = 9)
+        bs.hears(1, "Booster")
+        val dart = board(2, "Dart")
+        bs.hears(2, "Dart")
+        // On screen by its own link, while the radio follows the other one.
+        fleet.setActiveDevice("BOARD2")
+        assertEquals(2, shown)
+        dart.fireDisconnect()
+        settle()
+        assertEquals("BASE", active)
+        assertEquals(2, followed)
+        assertEquals(2, shown, "the same rocket, now over LoRa")
+    }
+
+    /** Not when the radio would let go of another one in the air. */
+    @Test
+    fun theBaseStation_keepsARocketInTheAir() = bench {
+        val bs = station(sf = 9)
+        bs.hears(1, "Booster", "INFLIGHT", flags = 1)
+        val dart = board(2, "Dart")
+        bs.hears(2, "Dart")
+        fleet.setActiveDevice("BOARD2")
+        dart.fireDisconnect()
+        settle()
+        assertEquals(1, followed)
+        assertEquals(1, shown)
+    }
+
+    /** The link of a board that is not on screen changes nothing. */
+    @Test
+    fun anotherBoardsDrop_leavesTheScreenAlone() = bench {
+        val bs = station()
+        bs.hears(1, "Booster")
+        val dart = board(2, "Dart")
+        bs.hears(2, "Dart")
+        assertEquals(1, shown)
+        dart.fireDisconnect()
+        settle()
+        assertEquals(1, shown)
+        assertEquals(1, followed)
+    }
+
+    // ── What a row is made from ──────────────────────────────────────────
+
+    /**
+     * An out computer that goes on sending while its flight computer is silent
+     * has old data on a live link (#831).
+     */
+    @Test
+    fun valuesAreAsOldAsTheBoardSays() = bench {
+        val dart = board(2, "Dart")
+        dart.emitTelemetryJson("""{"st":"READY","fs":16}""")
+        settle()
+        assertEquals(RocketFreshness.Live, subject(2).shownFreshness(now()))
+        dart.emitTelemetryJson("""{"st":"READY","fs":16,"ds":1,"age":5000}""")
+        settle()
+        assertEquals(RocketFreshness.Stale(5_000), subject(2).shownFreshness(now()))
+    }
+
+    private fun profiles() = RocketProfileStore(folder, MemProfileStorage())
+
+    @Test
+    fun whetherTheBoardHasThePyroSettings() {
+        val store = profiles()
+        val atlas = store.addRocket("Atlas").id
+        store.moveBoard("BOARD1", atlas)
+        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD1", null), "nobody has set them")
+        assertFalse(store.fliesWithoutPyro("BOARD1"), "nobody chose that")
+        store.edit(atlas) { it.copy(pyro1Enabled = true, pyro1TriggerMode = 0, pyro1TriggerValue = 2f) }
+        assertTrue(ConfigGroup.PYRO in store.owedTo("BOARD1"))
+        val sending = SyncState.Sending(setOf(ConfigGroup.PYRO))
+        assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", null), "a base station can send it none")
+        assertEquals(PadVerdict.PyroSettings.SENDING, store.pyroSettings("BOARD1", sending))
+        assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", SyncState.Failed("")))
+        // What the rocket would refuse is not on its way.
+        store.edit(atlas) { it.copy(pyro1TriggerValue = 200f) }
+        assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", sending))
+        store.edit(atlas) { it.copy(pyro1Enabled = false) }
+        assertTrue(store.fliesWithoutPyro("BOARD1"))
+        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD9", null), "a board in no rocket")
+    }
+
+    /** Two boards in one rocket: the row with one name to show has the board's. */
+    @Test
+    fun twoRowsOfOneRocket_areToldApartByTheirBoards() = bench {
+        val store = profiles()
+        val atlas = store.addRocket("Atlas").id
+        for (unit in listOf("BOARD1", "BOARD2")) store.moveBoard(unit, atlas)
+        fun names() = NamedRow.of(
+            fleet.scopedRockets(), through = null, known = known.devices.value, store = store, syncer = null,
+            fixes = emptyMap(), phone = null, nowMs = now(),
+        ).map { it.shortName }
+        board(1, "Main")
+        assertEquals(listOf("Atlas"), names())
+        board(2, "Backup")
+        assertEquals(listOf("Main", "Backup"), names())
+        assertNull(fleet.foregroundStation())
+    }
+
+    /**
+     * Heard over the radio it has to be found; on its own link it is in hand,
+     * where a charge that did not fire comes first.
+     */
+    @Test
+    fun aLandedRow_saysHowFarOnlyOverTheRadio() = bench {
+        val fixes = mapOf(RocketKey(5, 1) to LastValidRocketFix(1, 33.1, -118.0, numSats = 9, fixEpochMillis = 0))
+        fun headline() = NamedRow.of(
+            fleet.scopedRockets(), through = fleet.foregroundStation(), known = known.devices.value, store = profiles(),
+            syncer = null, fixes = fixes, phone = 33.0 to -118.0, nowMs = now(),
+        ).first().row.headline
+        station().hears(1, "Main", "LANDED", flags = 255)
+        val far = headline() as PinnedRow.Headline.Recovery
+        assertEquals(11_120.0, far.away.distanceM, 100.0)
+        board(1, "Main").emitTelemetryJson("""{"st":"LANDED","fs":255,"h":1}""")
+        settle()
+        assertFalse(headline() is PinnedRow.Headline.Recovery)
+    }
+}

@@ -141,7 +141,9 @@ extension BLEFleet {
         let names = units.map { store.rocket(store.rocketOfBoard($0))?.name }
         return rockets.indices.map { i in
             let rocket = rockets[i], unit = units[i]
-            let away = phone.flatMap { phone in
+            // On its own link it is next to the phone, and whether a charge is
+            // still live matters more than where it is.
+            let away = rocket.direct != nil ? nil : phone.flatMap { phone in
                 rocket.key.flatMap { lastValidRocketFixes[$0] }.map { fix in
                     PinnedRow.Away(from: phone, to: fix.coordinate)
                 }

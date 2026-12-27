@@ -191,14 +191,6 @@ class LoraPadPacingTest {
                 "The region's airtime limit spaces packets while the rocket is on the ground.",
             LoraPadPacing.bannerDetail(42000, 40800, null),
         )
-        assertEquals(
-            "Packets every ~41 s on the ground: last 12 s ago, next in about 29 s",
-            LoraPadPacing.cardLine(12000, 40800),
-        )
-        assertEquals(
-            "Packets every ~41 s on the ground: last 12 s ago, next in about 29 s",
-            FleetDashboard.staleAdvisory(RocketFreshness.Paced(12000, 40800), 0),
-        )
     }
 
     // ── Through a base station ───────────────────────────────────────────

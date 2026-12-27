@@ -370,7 +370,7 @@ class MainActivity : ComponentActivity() {
                                         tool = tool,
                                         onTool = { openTool(it) },
                                         onToolFor = { t, id -> openTool(t, id) },
-                                        // A board's "Preflight n/m" line: its
+                                        // A board's "Checklist n/m" line: its
                                         // checklist, held above this device
                                         // (dashboardChecklist), with the board as
                                         // the synced one.
@@ -387,6 +387,12 @@ class MainActivity : ComponentActivity() {
                                             if (id != device.deviceId) fleet.setActiveDevice(id)
                                             tools.close()
                                             tab = 3
+                                        },
+                                        // The Recovery card's "Open map", as above.
+                                        onOpenMap = { id ->
+                                            if (id != device.deviceId) fleet.setActiveDevice(id)
+                                            tools.close()
+                                            tab = 2
                                         },
                                         onDisconnect = {
                                             fleet.disconnect(device.deviceId)

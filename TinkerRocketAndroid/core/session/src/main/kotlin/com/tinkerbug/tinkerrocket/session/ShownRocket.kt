@@ -1,0 +1,198 @@
+package com.tinkerbug.tinkerrocket.session
+
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
+
+/*
+ * Which rocket the dashboard shows, switching to another one, and what each
+ * rocket's pinned row is made from.  The words are [PinnedRow]'s.
+ *
+ * iOS twin: ShownRocket.swift.
+ */
+
+// ── The rocket on screen ─────────────────────────────────────────────────
+
+/** The link that the pinned rows and the cards of the foreground pair hang on. */
+public fun FleetManager<DeviceSession>.foregroundStation(): FleetDevice<DeviceSession>? =
+    FleetDashboard.foregroundBaseStation(devices.value.values, foregroundBSID.value)
+
+/** The rockets of the foreground pair and the direct links, as they stand now. */
+public fun FleetManager<DeviceSession>.scopedRockets(): List<RocketSubject> = FleetDashboard.scoped(
+    RocketRoster.build(devices.value.values, knownDevices.devices.value), foregroundStation(),
+)
+
+/** The rocket whose cards are on the dashboard ([FleetDashboard.shown]). */
+public fun FleetManager<DeviceSession>.shownRocket(): RocketSubject? {
+    val station = foregroundStation()
+    return FleetDashboard.shown(
+        scopedRockets(), activeDeviceId.value?.let { devices.value[it] }, station, station?.session?.focusRocketId?.value,
+    )
+}
+
+/** What a tap on [rocket]'s row does. */
+public fun FleetManager<DeviceSession>.tapOn(rocket: RocketSubject): RowTap {
+    val bs = foregroundStation()?.takeIf(rocket::isHeardBy) ?: return RowTap.SELECT
+    val target = rocket.key?.rocketId ?: return RowTap.SELECT
+    val followed = bs.session.focusRocketId.value
+    if (followed == null || followed == target) return RowTap.SELECT
+    val left = bs.session.remoteRockets.value.firstOrNull { it.rocketId == followed } ?: return RowTap.SELECT
+    val radio = bs.session.rocketConfig.value
+    return RowTap.of(
+        DisplayPhase.of(left.telemetry, relayed = true),
+        sf = radio?.loraSF, bwKHz = radio?.loraBwKHz?.toDouble(), cr = radio?.loraCR,
+    )
+}
+
+/**
+ * Switch the whole dashboard to [rocket]: the cards, and where the base station
+ * hears it, the rocket its radio follows (owner, 2026-12-27).  Voice and the
+ * arrow follow the radio.
+ */
+public fun FleetManager<DeviceSession>.show(rocket: RocketSubject) {
+    rocket.key?.takeIf { it in hiddenRocketKeys.value }?.let(::unhideRocket)
+    val bs = foregroundStation()?.takeIf(rocket::isHeardBy)
+    (rocket.direct ?: bs)?.deviceId?.takeIf { it != activeDeviceId.value }?.let(::setActiveDevice)
+    rocket.key?.rocketId?.let { bs?.follow(it) }
+}
+
+/**
+ * The Bluetooth link of the rocket on screen has gone, as it does at every
+ * launch.  Where the base station hears that rocket too, the dashboard stays on
+ * it: its radio follows it from here on.  Not when that would let go of another
+ * rocket in the air ([RowTap]).  What [FleetManager] is given for `takeOver`.
+ */
+public fun FleetManager<DeviceSession>.baseStationTakingOver(dropped: FleetDevice<DeviceSession>): String? {
+    if (dropped.session.isBaseStation) return null
+    val bs = foregroundStation() ?: return null
+    val identity = dropped.session.identity.value
+    val key = RocketKey(identity.networkId ?: 0, identity.rocketId ?: return null)
+    val rocket = scopedRockets().firstOrNull { it.key == key && it.isHeardBy(bs) } ?: return null
+    if (tapOn(rocket) != RowTap.SELECT) return null
+    bs.follow(key.rocketId)
+    return bs.deviceId
+}
+
+/** Moves the radio, and tells it so, only when it follows another rocket. */
+private fun FleetDevice<DeviceSession>.follow(rocketId: Int) {
+    if (session.focusRocketId.value != rocketId) session.setFocusRocket(rocketId)
+}
+
+/** Base stations by their id, never by reference ([FleetDashboard]). */
+public fun RocketSubject.isHeardBy(baseStation: FleetDevice<DeviceSession>): Boolean =
+    relays.any { it.baseStation.deviceId == baseStation.deviceId }
+
+/**
+ * The frames the dashboard shows of it: its own link's, else those of the base
+ * station on screen, else of the one that heard it last.
+ */
+public fun RocketSubject.shownFrame(through: FleetDevice<DeviceSession>?): TelemetryData {
+    direct?.let { return it.session.telemetry.value }
+    val relay = relays.firstOrNull { it.baseStation.deviceId == through?.deviceId } ?: freshestRelay
+    return relay?.remote?.telemetry ?: TelemetryData()
+}
+
+/** How old that frame is. */
+public fun RocketSubject.shownFreshness(nowMs: Long): RocketFreshness {
+    val own = direct?.session ?: return freshness(nowMs)
+    val link = RocketFreshness.from(own.lastTelemetryAtMs, nowMs)
+    // The out computer keeps sending when the flight computer has gone quiet
+    // (#831): the values are as old as it says.
+    val frame = own.telemetry.value
+    if (link != RocketFreshness.Live || frame.dataStatus != TelemetryData.DataStatus.STALE) return link
+    return RocketFreshness.Stale(maxOf(frame.dataAgeMs.toLong(), RocketFreshness.STALE_AFTER_MS))
+}
+
+// ── What a row is made from ──────────────────────────────────────────────
+
+/**
+ * Whether the board has the pyro settings of its rocket.  [state] is the sync
+ * state of its own link; null when it is heard through a base station, which
+ * can send it none.
+ */
+public fun RocketProfileStore.pyroSettings(unitId: String, state: SyncState?): PadVerdict.PyroSettings {
+    val settings = profileBoundTo(unitId)
+    if (settings == null || ConfigGroup.PYRO !in owedTo(unitId)) return PadVerdict.PyroSettings.ON_BOARD
+    if (SettingsLimits.notSentText(ConfigGroup.PYRO, settings) != null) return PadVerdict.PyroSettings.NOT_SENT
+    return when (state) {
+        SyncState.Reading, is SyncState.Sending, SyncState.ConfirmingPyro -> PadVerdict.PyroSettings.SENDING
+        else -> PadVerdict.PyroSettings.NOT_SENT
+    }
+}
+
+/** The board's rocket has all four channels switched off. */
+public fun RocketProfileStore.fliesWithoutPyro(unitId: String): Boolean {
+    val settings = profileBoundTo(unitId)?.takeIf { ConfigGroup.PYRO in it.ownedGroups } ?: return false
+    return settings.pyroChannels.none { it.enabled }
+}
+
+/** The state of the flight computer on [session]; null while another one is synced. */
+private fun ActiveRocketSyncer.stateOf(session: DeviceSession): SyncState? {
+    val synced = attachedTo.value
+    return when {
+        synced === session -> syncState.value
+        synced == null || synced.isBaseStation || !session.isConnected.value -> SyncState.Reading
+        else -> null
+    }
+}
+
+/** One rocket's row: what it is called and what it says. */
+public data class NamedRow(
+    val rocket: RocketSubject,
+    /** The rocket its board flies in, or the board while it is in none. */
+    val name: String,
+    /** The board, where [name] is not it. */
+    val board: String?,
+    /** Another row has the same [name]. */
+    val isTwin: Boolean,
+    val row: PinnedRow,
+) {
+    /** What to call it where there is room for one name. */
+    public val shortName: String get() = if (isTwin) board ?: name else name
+
+    public companion object {
+        /**
+         * The rows of [rockets], in their order.
+         *
+         * @param through the base station on screen
+         * @param phone where the phone is (latitude, longitude); null while
+         *   that is not known
+         * @param fixes the last fix of each rocket ([FleetManager.lastValidRocketFixes])
+         */
+        public fun of(
+            rockets: List<RocketSubject>,
+            through: FleetDevice<DeviceSession>?,
+            known: List<KnownDevice>,
+            store: RocketProfileStore,
+            syncer: ActiveRocketSyncer?,
+            fixes: Map<RocketKey, LastValidRocketFix>,
+            phone: Pair<Double, Double>?,
+            nowMs: Long,
+        ): List<NamedRow> {
+            val units = rockets.map { it.unitId(known, nowMs) }
+            val names = units.map { store.rocketOfBoard(it)?.name }
+            return rockets.mapIndexed { i, rocket ->
+                val name = names[i]
+                val fix = rocket.key?.let(fixes::get)
+                val row = PinnedRow.of(
+                    rocket.shownFrame(through), relayed = rocket.direct == null,
+                    freshness = rocket.shownFreshness(nowMs), nowMs = nowMs,
+                    // On its own link it is next to the phone, and whether a
+                    // charge is still live matters more than where it is.
+                    away = if (phone == null || fix == null || rocket.direct != null) null
+                    else PinnedRow.Away.between(phone, fix),
+                    pyroSettings = store.pyroSettings(units[i], rocket.direct?.let { syncer?.stateOf(it.session) }),
+                    noPyroOnPurpose = store.fliesWithoutPyro(units[i]),
+                )
+                NamedRow(
+                    rocket, name = name ?: rocket.name, board = rocket.name.takeIf { name != null && name != it },
+                    isTwin = name != null && names.count { it == name } > 1, row = row,
+                )
+            }
+        }
+    }
+}
+
+/** The hardware ID of its board; empty while nothing says which one it is. */
+public fun RocketSubject.unitId(known: List<KnownDevice>, nowMs: Long): String =
+    direct?.session?.identity?.value?.unitId ?: FirmwareStamp.record(this, known, nowMs)?.unitID.orEmpty()

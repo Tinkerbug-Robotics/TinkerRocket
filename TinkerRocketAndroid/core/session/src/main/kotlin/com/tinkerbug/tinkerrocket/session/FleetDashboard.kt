@@ -6,32 +6,17 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 
 /**
- * #1650: the multi-rocket dashboard's decisions — port of iOS
- * `ConnectedFleetView` (DashboardView.swift), `BLEFleet`'s roster scoping and
- * the fleet chrome in FleetDashboardComponents.swift.  Pulled out of Compose
- * so they can be pinned by tests: `:app` renders, this decides.
+ * #1650: which rockets are on the dashboard, and what it says of the links they
+ * are heard over: the port of `BLEFleet`'s roster scoping, ShownRocket.swift
+ * and iOS `RocketLink` (FleetDashboardComponents.swift).  Pulled out of Compose
+ * so they can be pinned by tests: `:app` renders, this decides.  Switching from
+ * one rocket to another is in ShownRocket.kt.
  *
  * Base stations are compared by deviceId, never by reference: a
  * [FleetDevice] is a data class the fleet re-copies on every identity
  * readback, where iOS compares `BLEDevice` objects with `===`.
  */
 public object FleetDashboard {
-
-    /** What the dashboard renders right now. */
-    public data class Layout(
-        /** Units-bar chips: the foreground pair's rockets plus every direct link. */
-        val scoped: List<RocketSubject>,
-        /** One per displayed (scoped and not hidden) rocket, in roster order. */
-        val sections: List<DashboardSection>,
-        /** More than one rocket displayed: headers and the collapse control. */
-        val collapsible: Boolean,
-        /**
-         * The foreground base station has heard no rocket yet, so its own
-         * dashboard renders the searching state (iOS's trailing
-         * `ConnectedDashboardView`); null otherwise.
-         */
-        val searchingBaseStation: FleetDevice<DeviceSession>?,
-    )
 
     /**
      * The roster, rebuilt whenever a link connects or drops, an identity
@@ -66,89 +51,64 @@ public object FleetDashboard {
         return stations.firstOrNull { it.deviceId == foregroundBSID } ?: stations.firstOrNull()
     }
 
-    /**
-     * @param foreground from [foregroundBaseStation]
-     * @param focusRocketId the rocket [foreground]'s radio follows
-     */
-    public fun layout(
-        roster: List<RocketSubject>,
-        foreground: FleetDevice<DeviceSession>?,
-        focusRocketId: Int?,
-        hidden: Set<RocketKey>,
-    ): Layout {
-        val scoped = scoped(roster, foreground)
-        val displayed = displayed(scoped, hidden)
-        return Layout(
-            scoped = scoped,
-            sections = displayed.mapNotNull { section(it, foreground, focusRocketId) },
-            collapsible = displayed.size > 1,
-            searchingBaseStation = foreground?.takeIf { it.session.remoteRockets.value.isEmpty() },
-        )
-    }
-
     /** iOS `scopedRockets`: the foreground pair's rockets; an explicit direct connection always shows. */
     public fun scoped(
         roster: List<RocketSubject>,
         foreground: FleetDevice<DeviceSession>?,
     ): List<RocketSubject> = roster.filter { s ->
-        s.direct != null || (foreground != null && s.carriedBy(foreground))
+        s.direct != null || (foreground != null && s.isHeardBy(foreground))
     }
 
     /**
-     * iOS `dashboardRockets`: [scoped] minus the ones the user hid, one section
-     * each on the dashboard and one pin each on the map. An identifying link
-     * has no key to hide by.
+     * iOS `dashboardRockets`: [scoped] minus the ones the user hid, one row
+     * each on the dashboard and one pin each on the map. [shown], the rocket on
+     * screen, is never hidden, and an identifying link has no key to hide by.
      */
-    public fun displayed(scoped: List<RocketSubject>, hidden: Set<RocketKey>): List<RocketSubject> =
-        scoped.filter { s -> s.key?.let { it !in hidden } ?: true }
+    public fun displayed(
+        scoped: List<RocketSubject>,
+        hidden: Set<RocketKey>,
+        shown: RocketSubject?,
+    ): List<RocketSubject> = scoped.filter { s -> s.key == null || s.key !in hidden || s.id == shown?.id }
 
     /**
-     * Which section a displayed rocket gets (iOS `ConnectedFleetView`'s
-     * ForEach): a direct link wins; then the rocket the foreground base
-     * station follows rides that link's full dashboard; any other relayed
-     * rocket gets the read-only card stack via its freshest relay.
+     * The rocket whose cards are on the dashboard (iOS `shownRocket`), null
+     * while there is none: the [active] board when it is connected directly,
+     * else the rocket [foreground] follows.  There is no choice of its own to
+     * keep in step: through a base station the cards, the arrow, the pyro test
+     * and the radio are always the same rocket's.
+     *
+     * @param foreground from [foregroundBaseStation]
+     * @param focusRocketId the rocket [foreground]'s radio follows
+     */
+    public fun shown(
+        scoped: List<RocketSubject>,
+        active: FleetDevice<DeviceSession>?,
+        foreground: FleetDevice<DeviceSession>?,
+        focusRocketId: Int?,
+    ): RocketSubject? =
+        active?.let { a -> scoped.firstOrNull { it.direct?.deviceId == a.deviceId } }
+            ?: scoped.firstOrNull { it.isFollowed(foreground, focusRocketId) }
+            ?: scoped.firstOrNull { it.direct != null }
+
+    /**
+     * The link whose own telemetry is [shown]'s, and where its commands go;
+     * null when it is neither connected nor followed.
      */
     public fun section(
-        subject: RocketSubject,
+        shown: RocketSubject,
         foreground: FleetDevice<DeviceSession>?,
         focusRocketId: Int?,
-    ): DashboardSection? {
-        subject.direct?.let { return DashboardSection.Direct(subject, it) }
-        if (foreground != null && focusRocketId != null &&
-            subject.key?.rocketId == focusRocketId && subject.carriedBy(foreground)
-        ) {
-            return DashboardSection.FocusedRelay(subject, foreground, focusRocketId)
-        }
-        val relay = subject.freshestRelay ?: return null
-        return DashboardSection.Relay(subject, relay.baseStation, relay.remote)
+    ): DashboardSection? = when {
+        shown.direct != null -> DashboardSection.Direct(shown, shown.direct)
+        foreground != null && focusRocketId != null && shown.isFollowed(foreground, focusRocketId) ->
+            DashboardSection.FocusedRelay(shown, foreground, focusRocketId)
+        else -> null
     }
 
-    /** The chip's focus badge: the foreground base station follows this rocket. */
-    public fun isFocused(
-        subject: RocketSubject,
-        foreground: FleetDevice<DeviceSession>?,
-        focusRocketId: Int?,
-    ): Boolean =
-        foreground != null && focusRocketId != null &&
-            subject.key?.rocketId == focusRocketId && subject.carriedBy(foreground)
+    private fun RocketSubject.isFollowed(bs: FleetDevice<DeviceSession>?, focusRocketId: Int?): Boolean =
+        bs != null && focusRocketId != null && key?.rocketId == focusRocketId && isHeardBy(bs)
 
-    /**
-     * The base station whose radio "Focus base station here" (chip menu) and
-     * Follow (section header) would move to this rocket, or null to hide
-     * both: only the foreground one, only when it carries the rocket and is
-     * not already following it.
-     */
-    public fun followTarget(
-        subject: RocketSubject,
-        foreground: FleetDevice<DeviceSession>?,
-        focusRocketId: Int?,
-    ): FleetDevice<DeviceSession>? {
-        val key = subject.key ?: return null
-        if (foreground == null || !subject.carriedBy(foreground)) return null
-        return foreground.takeIf { focusRocketId != key.rocketId }
-    }
-
-    // ── Section header text (iOS RocketSectionHeader) ────────────────────
+    // ── What is said of its links (iOS RocketLink) ───────────────────────
 
     /**
      * "Direct BLE", "via Base 1", "via Base 1 · 12 s ago", and once nothing
@@ -156,7 +116,7 @@ public object FleetDashboard {
      * 3 minutes ago". [bluetoothSeenMs]: when it last reported over Bluetooth
      * (its My Devices record), so the lost line can name whichever link heard
      * it last. While any link hears it, no "last seen" is shown.
-     * iOS `RocketSectionHeader.sourceLine`.
+     * iOS `RocketLink.sourceLine`.
      */
     public fun sourceLine(subject: RocketSubject, nowMs: Long, bluetoothSeenMs: Long? = null): String {
         if (subject.direct?.session?.isConnected?.value == true) return "Direct BLE"
@@ -176,7 +136,7 @@ public object FleetDashboard {
      * "last seen over LoRa 3 minutes ago" or "last seen over Bluetooth 2 days
      * ago": whichever link heard the rocket last (LoRa on a tie), or null when
      * neither ever did. Both times are wall-clock ms. iOS
-     * `RocketSectionHeader.lastSeenText`.
+     * `RocketLink.lastSeenText`.
      */
     public fun lastSeenText(loraMs: Long?, bluetoothMs: Long?, nowMs: Long): String? {
         val (link, seen) = when {
@@ -188,7 +148,7 @@ public object FleetDashboard {
     }
 
     /**
-     * The red header line while this rocket's board ID looks shared by two
+     * The warning while this rocket's board ID looks shared by two
      * boards (the base station's "dup", or the relayed name alternating), or
      * null.
      */
@@ -198,41 +158,11 @@ public object FleetDashboard {
         return "Two boards may be using board ID ${key.rocketId}, so pyro testing is blocked. " +
             "Disconnect, then give one a different ID in My Devices."
     }
-
-    /**
-     * Whether a section that hides its header when it is the only one on
-     * screen must show it anyway, because it says something the base
-     * station's strip cannot: the duplicate-ID warning, or (#1676) a rocket
-     * that has flown ([flown], [FleetManager.flownRockets]) and is now lost,
-     * the rocket being recovered. iOS `RocketSectionHeader.needsHeaderWhenSolo`.
-     */
-    public fun needsHeaderWhenSolo(subject: RocketSubject, flown: Boolean, nowMs: Long): Boolean {
-        if (duplicateIdWarning(subject, nowMs) != null) return true
-        return flown && subject.freshness(nowMs) is RocketFreshness.Lost
-    }
-
-    /**
-     * iOS `StaleTelemetryAdvisoryRow`: one quiet line under the state banner
-     * while a relayed rocket's telemetry is not live; null while live.
-     */
-    public fun staleAdvisory(freshness: RocketFreshness, nowMs: Long): String? = when (freshness) {
-        RocketFreshness.Live -> null
-        // Not a warning: the rocket sends as often as its region allows on the ground.
-        is RocketFreshness.Paced -> LoraPadPacing.cardLine(freshness.ageMs, freshness.everyMs)
-        is RocketFreshness.Stale -> "Telemetry ${RocketFreshness.ageText(freshness.ageMs)} old"
-        is RocketFreshness.Lost -> freshness.lastSeenMs?.let { seen ->
-            "Link lost — last heard ${RocketFreshness.ageText(nowMs - seen)} ago"
-        } ?: "No telemetry received"
-    }
-
-    private fun RocketSubject.carriedBy(bs: FleetDevice<DeviceSession>): Boolean =
-        relays.any { it.baseStation.deviceId == bs.deviceId }
 }
 
 /**
- * One rocket's section on the dashboard, and where its rocket commands go.
- * The target is the section's own rocket: a Camera tap in a rocket's section
- * changes that rocket, whichever one the base station happens to follow.
+ * The link the rocket on screen is shown through, and where its rocket commands
+ * go: always to that rocket.
  */
 public sealed interface DashboardSection {
     public val subject: RocketSubject
@@ -265,16 +195,5 @@ public sealed interface DashboardSection {
     ) : DashboardSection {
         override val commandDevice: FleetDevice<DeviceSession> get() = baseStation
         override fun commandFrame(inner: ByteArray): ByteArray = Commands.relayToRocket(rocketId, inner)
-    }
-
-    /** Any other relayed rocket: its card stack and Camera/Logging, addressed through [baseStation]. */
-    public data class Relay(
-        override val subject: RocketSubject,
-        val baseStation: FleetDevice<DeviceSession>,
-        val remote: RelayedRocket,
-    ) : DashboardSection {
-        override val commandDevice: FleetDevice<DeviceSession> get() = baseStation
-        override fun commandFrame(inner: ByteArray): ByteArray =
-            Commands.relayToRocket(remote.rocketId, inner)
     }
 }

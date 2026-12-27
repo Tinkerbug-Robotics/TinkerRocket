@@ -401,7 +401,7 @@ class FleetSessionCompositionTest {
         val devices = c.fleet.devices.value.values
         val bs = assertNotNull(devices.singleOrNull { it.deviceId == "bs:01" })
         val subjects = FleetDashboard.displayed(
-            FleetDashboard.scoped(RocketRoster.build(devices, known = emptyList()), bs), hidden = emptySet(),
+            FleetDashboard.scoped(RocketRoster.build(devices, known = emptyList()), bs), hidden = emptySet(), shown = null,
         )
         assertEquals(listOf("Booster", "Dart"), subjects.map { it.name })
         assertTrue(subjects.all { it.isRelayOnly })

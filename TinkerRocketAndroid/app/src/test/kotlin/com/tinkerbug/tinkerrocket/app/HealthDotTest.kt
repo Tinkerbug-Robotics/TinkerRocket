@@ -22,6 +22,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.protocol.gnssImuHealthDetail
 import com.tinkerbug.tinkerrocket.protocol.mountHealthDetail
 import org.junit.Assert.assertEquals
@@ -59,11 +60,12 @@ class HealthDotTest {
     /** The red dot's own line, without a reason (older firmware, a base-station link). */
     private val redLine = "The GNSS board's IMU isn't aiding."
 
-    /** The whole status stack, scrollable so the health card's last line can be reached. */
+    /** The Readiness card, scrollable so that its last line can be reached. */
     private fun showStatusCards(t: () -> TelemetryData, isBaseStation: Boolean = false) {
         compose.setContent {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                RocketStatusCards(t(), isBaseStation, TelemetryData.DataStatus.LIVE, dataAgeMs = 0)
+                val frame = t()
+                ReadinessCard(frame, PadVerdict.of(frame, relayed = isBaseStation))
             }
         }
     }
@@ -71,8 +73,8 @@ class HealthDotTest {
     /**
      * The colour a Text node is drawn in, from its laid-out style. These tests
      * set no theme, so TrTheme.colors is TrColorsLight (LocalTrColors'
-     * default): the tokens HealthDot draws the dots in (BAD statusBad,
-     * DEGRADED statusWarn).
+     * default).  The line has the darker of each dot's colour, which can be read
+     * as text.
      */
     private fun SemanticsNodeInteraction.textColour(): Color {
         val layouts = mutableListOf<TextLayoutResult>()
@@ -119,7 +121,7 @@ class HealthDotTest {
         assertTrue(line.getUnclippedBoundsInRoot().top >= dot.bottom)
         line.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
         // Red under the red dot.
-        assertEquals(TrColorsLight.statusBad, line.textColour())
+        assertEquals(TrColorsLight.rowStop, line.textColour())
         // Green: no line under the dots, whatever "gw" says; the dot alone
         // carries its sentence.
         t = telemetry(gi = 1, gw = 9)
@@ -138,7 +140,7 @@ class HealthDotTest {
         val noAtt = requireNotNull(gnssImuHealthDetail(TelemetryData.SensorHealth.DEGRADED, 6))
         val line = compose.onNodeWithText(noAtt)
         line.performScrollTo().assertIsDisplayed()
-        assertEquals(TrColorsLight.statusWarn, line.textColour())
+        assertEquals(TrColorsLight.rowCaution, line.textColour())
     }
 
     @Test

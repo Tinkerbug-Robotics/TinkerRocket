@@ -242,4 +242,24 @@ final class ShownRocketTests: XCTestCase {
         _ = board(2, "Backup")
         XCTAssertEqual(names().sorted(), ["Backup", "Main"])
     }
+
+    /// Heard over the radio it has to be found; on its own link it is in hand,
+    /// where a charge that did not fire comes first.
+    func testALandedRowSaysHowFarOnlyOverTheRadio() throws {
+        let bs = station()
+        hears(bs, 1, "Main", "LANDED", flags: 255)
+        let key = RocketKey(networkID: 5, rocketID: 1)
+        fleet.lastValidRocketFixes[key] = LastValidRocketFix(
+            rocketID: 1, latitude: 33.1, longitude: -118, numSats: 9, fixDate: Date())
+        func headline() throws -> PinnedRow.Headline {
+            let phone = CLLocationCoordinate2D(latitude: 33, longitude: -118)
+            return try XCTUnwrap(
+                fleet.namedRows(store: store, syncer: ActiveRocketSyncer(), phone: phone, now: Date()).first).row.headline
+        }
+        guard case .recovery(let away) = try headline() else { return XCTFail("\(try headline())") }
+        XCTAssertEqual(away.distanceM, 11_120, accuracy: 100)
+        let main = board(1, "Main")
+        main.receive(#"{"st":"LANDED","fs":255,"h":1}"#)
+        if case .recovery = try headline() { XCTFail("it is on its own link") }
+    }
 }

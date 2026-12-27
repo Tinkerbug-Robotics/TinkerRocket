@@ -1,0 +1,577 @@
+package com.tinkerbug.tinkerrocket.app
+
+import android.content.ClipData
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
+import com.tinkerbug.tinkerrocket.app.theme.TrCompactButton
+import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.protocol.Commands
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.session.DashboardSection
+import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.DisplayPhase
+import com.tinkerbug.tinkerrocket.session.DriftCast
+import com.tinkerbug.tinkerrocket.session.FirmwareStamp
+import com.tinkerbug.tinkerrocket.session.FleetDashboard
+import com.tinkerbug.tinkerrocket.session.FleetDevice
+import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
+import com.tinkerbug.tinkerrocket.session.PadVerdict
+import com.tinkerbug.tinkerrocket.session.PinnedRow
+import com.tinkerbug.tinkerrocket.session.RocketFreshness
+import com.tinkerbug.tinkerrocket.session.RocketRoster
+import com.tinkerbug.tinkerrocket.session.StatusLevel
+import com.tinkerbug.tinkerrocket.session.UnitFormatter
+import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/*
+ * The cards of the rocket on screen that the pinned rows brought with them: its
+ * warnings, Readiness, Flight, Recovery, Position, Recording and the Details
+ * page.  Their order is [com.tinkerbug.tinkerrocket.session.DashboardCard]'s.
+ * The other cards (Signal, Pyro, Battery, Tools) are in DashboardScreen.kt.
+ *
+ * iOS twin: DashboardCards.swift.
+ */
+
+/**
+ * How the cards over the Signal card look, and it: all of it has to be on the
+ * first screen of a small phone with two rockets on it (owner, 2026-12-27), so
+ * they are close-set.
+ */
+@Composable
+internal fun RocketCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    spacing: Dp = 8.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) = Card(modifier.fillMaxWidth()) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(spacing),
+    ) {
+        if (title.isNotEmpty()) Text(title, style = MaterialTheme.typography.titleMedium)
+        content()
+    }
+}
+
+/** What a card says beside its numbers. */
+@Composable
+private fun QuietText(text: String) = Text(
+    text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+)
+
+// ── Warnings ─────────────────────────────────────────────────────────────
+
+/** One line above the first card. A tap, where it has one, opens what mends it. */
+internal class AttentionNote(
+    val text: String,
+    val icon: ImageVector = Icons.Filled.Warning,
+    val level: StatusLevel = StatusLevel.CAUTION,
+    val open: (() -> Unit)? = null,
+)
+
+/**
+ * Every warning that is not a reason in the Readiness card, together.  Notes:
+ * none of them changes the verdict or keeps a board from arming.
+ */
+@Composable
+internal fun AttentionCard(notes: List<AttentionNote>) {
+    if (notes.isEmpty()) return
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(TrTheme.colors.statusWarn.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        notes.forEach { note ->
+            val color = note.level.textColor()
+            Row(
+                (note.open?.let { Modifier.clickable(onClick = it) } ?: Modifier.semantics(mergeDescendants = true) {})
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(note.icon, null, Modifier.size(18.dp), tint = color)
+                Text(note.text, Modifier.weight(1f), color = color, style = MaterialTheme.typography.labelLarge)
+                if (note.open != null) Icon(Icons.Filled.ChevronRight, null, Modifier.size(18.dp), tint = color)
+            }
+        }
+    }
+}
+
+// ── On the pad ───────────────────────────────────────────────────────────
+
+/**
+ * Why the verdict in the pinned row is what it is: every reason in a sentence,
+ * the subsystems' dots, the checklist's count and whether the board has its
+ * rocket's settings.  The verdict itself is not said again.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ReadinessCard(
+    telemetry: TelemetryData,
+    verdict: PadVerdict,
+    modifier: Modifier = Modifier,
+    /** The values are the rocket's (`showValueViews`). */
+    showsDots: Boolean = true,
+    /** Between the frames of a rocket that spaces them out on the ground. */
+    pacing: String? = null,
+    checklist: @Composable () -> Unit = {},
+    settings: @Composable () -> Unit = {},
+) = RocketCard("", modifier) {
+    // All the reasons at once would push the Signal card off the first screen.
+    // The first is the one the row names, the dots have each one's subsystem,
+    // and a tap on "3 more" opens the rest.
+    var showsAll by remember { mutableStateOf(false) }
+    val folded = if (showsAll) 0 else verdict.more
+    SideBySide {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Readiness", style = MaterialTheme.typography.titleMedium)
+            if (folded > 0) {
+                Text(
+                    "$folded more",
+                    Modifier.clickable(onClickLabel = "Show the other reasons") { showsAll = true },
+                    color = TrTheme.colors.accent, style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+        checklist()
+    }
+    BootProgressLine(telemetry)
+    val detail = verdict.detail
+    if (detail != null) {
+        Text(detail, style = MaterialTheme.typography.bodySmall)
+    } else if (verdict.level == StatusLevel.NEUTRAL) {
+        QuietText(verdict.headline)
+    }
+    verdict.reasons.dropLast(folded).forEach { reason ->
+        Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(reason.level.icon, null, Modifier.size(16.dp), tint = reason.level.textColor())
+            Text(reason.long, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    if (showsDots && telemetry.hasSensorHealth) HealthDots(telemetry)
+    if (pacing != null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Filled.Timer, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            QuietText(pacing)
+        }
+    }
+    settings()
+}
+
+/** iOS HealthDotRow.maxPerLine — keeps a line legible on the narrowest phone (#1070). */
+private const val HEALTH_DOTS_PER_LINE = 6
+
+/**
+ * The sensor-health scorecard's dots (#303).  #1070: WRAP, never scroll.  Six
+ * core sensors + Storage + one per configured pyro channel is nine dots on a
+ * two-pyro flight, and the trailing ones sat off the right edge of a phone
+ * inside a scroll row that gave no hint it could scroll.  Balanced, so nine
+ * dots read 5+4 rather than 6+3.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HealthDots(telemetry: TelemetryData) {
+    val rows = telemetry.sensorHealthRows
+    val lines = ((rows.size + HEALTH_DOTS_PER_LINE - 1) / HEALTH_DOTS_PER_LINE).coerceAtLeast(1)
+    val perLine = ((rows.size + lines - 1) / lines).coerceAtLeast(1)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        rows.chunked(perLine).forEach { line ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                line.forEach { row -> HealthDot(row.name, row.state, row.detail) }
+            }
+        }
+    }
+    // The GNSS board's IMU, while its dot is amber or red: why, in one line
+    // under the dots ("gw"; without it, the colour's own line).
+    telemetry.gnssImuReasonLine?.let { line ->
+        Text(
+            line, style = MaterialTheme.typography.bodySmall,
+            color = if (telemetry.gnssImuHealth == TelemetryData.SensorHealth.BAD) TrTheme.colors.rowStop
+            else TrTheme.colors.rowCaution,
+        )
+    }
+}
+
+// ── In the air ───────────────────────────────────────────────────────────
+
+/** Boost and coast: the two numbers that matter, large, with their highest. */
+@Composable
+internal fun FlightCard(telemetry: TelemetryData, modifier: Modifier = Modifier) = RocketCard("Flight", modifier, 10.dp) {
+    val units = LocalUnitSystem.current
+
+    @Composable
+    fun number(label: String, value: String, most: String) = Column(
+        Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        QuietText(label)
+        Text(value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        QuietText(most)
+    }
+
+    val rate = telemetry.altitudeRate?.toDouble()
+    SideBySide {
+        number(
+            "Altitude AGL", altitudeText(telemetry.pressureAlt?.toDouble(), units),
+            "max ${altitudeText(telemetry.maxAltM?.toDouble(), units)}",
+        )
+        number(
+            "Vertical speed", rate?.let { (if (it < 0) "−" else "+") + rateText(it, units) } ?: "—",
+            "max ${topSpeedText(telemetry.maxSpeedMps?.toDouble(), units)}",
+        )
+    }
+    FlightFlags(telemetry)
+}
+
+/** "548 ft/s, Mach 0.49", by the speed of sound at sea level. */
+internal fun topSpeedText(mps: Double?, units: com.tinkerbug.tinkerrocket.session.UnitSystem): String =
+    mps?.let { rateText(it, units) + String.format(Locale.ROOT, ", Mach %.2f", it / 340.3) } ?: "—"
+
+// ── Where it is ──────────────────────────────────────────────────────────
+
+/** "34.496120, -116.959040", to read out, copy and share. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CoordinateLine(fix: LastValidRocketFix, more: @Composable () -> Unit = {}) {
+    val text = String.format(Locale.ROOT, "%.6f, %.6f", fix.latitude, fix.longitude)
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    SelectionContainer {
+        Text(text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+    }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TrCompactButton("Copy", TrTheme.colors.accent, {
+            scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Position", text))) }
+        })
+        TrCompactButton("Share", TrTheme.colors.accent, {
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+            context.startActivity(Intent.createChooser(send, null))
+        })
+        more()
+    }
+}
+
+/**
+ * Coming down and on the ground: how far, which way, and how old that is.  The
+ * arrow is the Signal card's, right below.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun RecoveryCard(
+    fix: LastValidRocketFix,
+    away: PinnedRow.Away?,
+    nowMs: Long,
+    modifier: Modifier = Modifier,
+    onOpenMap: () -> Unit,
+) = RocketCard("", modifier) {
+    val ageMs = maxOf(0, nowMs - fix.fixEpochMillis)
+    SideBySide {
+        Text("Recovery", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "last fix ${RocketFreshness.ageText(ageMs)} ago",
+            style = MaterialTheme.typography.labelLarge,
+            color = if (ageMs > RocketFreshness.LOST_AFTER_MS) TrTheme.colors.rowStop
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (away != null) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.Bottom) {
+            Text(
+                UnitFormatter.distance(away.distanceM, LocalUnitSystem.current),
+                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "${DriftCast.compassLabel(away.bearingDeg)}, ${away.bearingDeg.roundToInt() % 360}°",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+    }
+    CoordinateLine(fix) { TrCompactButton("Open map", TrTheme.colors.accent, onOpenMap) }
+}
+
+/**
+ * The receiver's own word on its fix, and the last position.  [receiver]: the
+ * one the flight computer found ("u-blox", "mosaic-G5"): a V9 finds its
+ * receiver at boot, and this is how the pad sees which.
+ */
+@Composable
+internal fun PositionCard(
+    telemetry: TelemetryData,
+    fix: LastValidRocketFix?,
+    receiver: String?,
+    modifier: Modifier = Modifier,
+) = RocketCard("Position", modifier) {
+    val slot = PinnedRow.gnssSlot(telemetry, DisplayPhase.ON_PAD).text
+    val accuracy = telemetry.gnssHAccM?.let { "±${UnitFormatter.distance(it.toDouble(), LocalUnitSystem.current)}" }
+    Text(
+        listOfNotNull(
+            if (slot.startsWith("3D")) "3D fix · ${telemetry.numSats} satellites" else slot.replaceFirstChar(Char::uppercase),
+            accuracy, receiver,
+        ).joinToString(" · "),
+        style = MaterialTheme.typography.bodySmall,
+    )
+    // Before the first fix: what the receiver hears ("gt").
+    telemetry.gnssTrackingLine?.let { QuietText(it) }
+    fix?.let { CoordinateLine(it) }
+}
+
+// ── Recording ────────────────────────────────────────────────────────────
+
+/**
+ * The camera, the rocket's own log and the base station's: what runs, and the
+ * buttons for each.  #390: the camera and the rocket's log go to the rocket of
+ * the [section], in the cmd-50 envelope on a relay, with the DESIRED state
+ * computed from that rocket's telemetry; a bare toggle inverts whenever the app
+ * and the board disagree (a "start" tap stopping the camera, bench 2026-08-16).
+ * The base station's log (cmd 46) never uplinks: it is its own CSV.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, section: DashboardSection?) =
+    RocketCard("Recording") {
+        val tr = TrTheme.colors
+        val relayed = session.isBaseStation
+        // A relayed rocket names no board, so on a base station link the
+        // edition decides (AppFeatures with a null board).
+        val showsCamera = rememberFeatures(session).camera
+        // Without a section (a base station still searching) the focus decides,
+        // and with no focus there is no rocket to command.
+        val focus by session.focusRocketId.collectAsState()
+        val followed = focus
+        val send: ((ByteArray) -> Unit)? = when {
+            section != null -> { inner -> section.send(inner) }
+            !relayed -> { inner -> session.sendCommandFrame(inner) }
+            followed != null -> { inner -> session.sendCommandFrame(Commands.relayToRocket(followed, inner)) }
+            else -> null
+        }
+        val camera = telemetry.cameraRecording
+        val log = telemetry.rocketLoggingActive
+        val baseLog = telemetry.bsLoggingActive
+
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            if (showsCamera) StatusBadge("Camera", camera)
+            StatusBadge(if (relayed) "Rocket log" else "Logging", log)
+            if (relayed) StatusBadge("Base stn log", baseLog)
+        }
+        if (telemetry.activeFile.isNotEmpty()) QuietText("File: ${telemetry.activeFile}")
+        // The base station closes its log after a silence: an imminent close is
+        // exactly what the operator needs to catch mid-flight.
+        val remaining = telemetry.bsLogSilenceRemainingS
+        if (relayed && baseLog && remaining != null) {
+            Text(
+                String.format(Locale.ROOT, "Auto-close in %d:%02d", remaining / 60, remaining % 60),
+                style = MaterialTheme.typography.bodySmall,
+                color = when {
+                    remaining > 60 -> tr.rowOk
+                    remaining > 10 -> tr.rowCaution
+                    else -> tr.rowStop
+                },
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Boards with a camera port only (AppFeatures.camera).
+            if (showsCamera) {
+                Button(
+                    onClick = { send?.invoke(Commands.cameraToggleWithState(!camera)) },
+                    enabled = send != null,
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (camera) "Stop camera" else "Start camera") }
+            }
+            Button(
+                onClick = { send?.invoke(Commands.toggleLoggingWithState(!log)) },
+                enabled = send != null,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = tr.logging),
+            ) { Text(if (log) "Stop logging" else "Start logging") }
+        }
+        if (relayed) {
+            Button(
+                onClick = { session.sendCommandFrame(Commands.bsLogging(!baseLog)) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (baseLog) "Stop base stn log" else "Start base stn log") }
+        }
+    }
+
+/** iOS StatusBadge: label + filled/hollow state dot. */
+@Composable
+private fun StatusBadge(label: String, active: Boolean) {
+    val tr = TrTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "●", color = if (active) tr.statusActive else tr.statusIdle, style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            " $label",
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+// ── Details ──────────────────────────────────────────────────────────────
+
+/** The way to [RocketDetailsScreen]. */
+@Composable
+internal fun DetailsRow(onOpen: () -> Unit) = RocketCard("", Modifier.clickable(onClick = onOpen)) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Details", style = MaterialTheme.typography.titleMedium)
+            QuietText("Motion, radio, data rates, currents and firmware")
+        }
+        Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * The numbers that a flyer rarely reads, one tap from the dashboard: motion,
+ * radio, data rates, currents, the firmware's own words.
+ *
+ * [header]: the rocket and the board, on a direct link.
+ */
+@Composable
+internal fun RocketDetailsScreen(
+    fleet: FleetManager<DeviceSession>,
+    device: FleetDevice<DeviceSession>,
+    onBack: () -> Unit,
+    header: @Composable () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val session = device.session
+    val relayed = session.isBaseStation
+    val telemetry by session.telemetry.collectAsState()
+    val identity by session.identity.collectAsState()
+    val directName by session.imuOrientationName.collectAsState()
+    val directMode by session.imuOrientationMode.collectAsState()
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("← Dashboard") }
+            Text("Details", style = MaterialTheme.typography.titleLarge)
+        }
+        if (!relayed) header()
+        LinkAndFirmware(fleet, device, telemetry)
+        FlightSummaryCard(telemetry, showsAttitude = true)
+        // The orientation is picked strictly by link type: the relayed flags2
+        // "imo", or the imu_orient config readback.
+        ImuCard(
+            telemetry, relayed,
+            orientationName = if (relayed) telemetry.relayedOrientationName else directName,
+            orientationMode = if (relayed) telemetry.relayedOrientationMode else directMode,
+        )
+        if (relayed) {
+            // #1093: a degrading link shows in the SNR before the RSSI.
+            RocketCard("LoRa signal") {
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    DiagStat("RSSI", telemetry.rssi?.let { String.format(Locale.ROOT, "%.0f dBm", it) } ?: "N/A")
+                    DiagStat("SNR", telemetry.snr?.let { String.format(Locale.ROOT, "%.1f dB", it) } ?: "N/A")
+                }
+            }
+        }
+        GpsRow(telemetry, receiver = if (relayed) null else identity.fcGnss)
+        BatteryCard(telemetry, relayed, showsCurrent = true)
+        if (!relayed) LinkDiagnosticsCard(telemetry)
+    }
+}
+
+/** Which link the values come by, and what the boards run. */
+@Composable
+private fun LinkAndFirmware(
+    fleet: FleetManager<DeviceSession>,
+    device: FleetDevice<DeviceSession>,
+    telemetry: TelemetryData,
+) = RocketCard("Link and firmware", spacing = 6.dp) {
+    val session = device.session
+    val relayed = session.isBaseStation
+    val nowMs = rememberNowMs()
+    val devices by fleet.devices.collectAsState()
+    val known by fleet.knownDevices.devices.collectAsState()
+    val identity by session.identity.collectAsState()
+    val config by session.rocketConfig.collectAsState()
+    val focus by session.focusRocketId.collectAsState()
+    val subject = RocketRoster.build(devices.values, known).firstOrNull { rocket ->
+        if (relayed) rocket.relays.any { it.baseStation.deviceId == device.deviceId && it.remote.rocketId == focus }
+        else rocket.direct?.deviceId == device.deviceId
+    }
+    // A relayed board's record is from its last Bluetooth link.
+    val record = subject?.takeIf { relayed }?.let { FirmwareStamp.record(it, known, nowMs) }
+    val lines = listOfNotNull(
+        subject?.let { FleetDashboard.sourceLine(it, nowMs, record?.lastSeenEpochMillis) },
+        record?.let { "Settings as last confirmed over Bluetooth" },
+        "Firmware state: ${telemetry.state}",
+        hopText(relayed, config?.loraHopDisabled == false, telemetry.hopChannel, telemetry.state),
+    )
+    lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+    val versions = if (relayed) {
+        listOfNotNull(record?.let(FirmwareStamp::identityLine))
+    } else {
+        listOf("Out computer" to identity.firmwareVersion, "Flight computer" to identity.fcFirmwareVersion)
+            .filter { it.second.isNotEmpty() }.map { (board, version) -> "$board $version" }
+    }
+    versions.forEach { QuietText(it) }
+}
+
+/** What the hop schedule of a relayed rocket is doing; null while hopping is off (iOS `hopBadge`). */
+internal fun hopText(relayed: Boolean, hopModeOn: Boolean, hopChannel: Int?, state: String): String? = when {
+    !relayed || !hopModeOn -> null
+    state !in setOf("PRELAUNCH", "INFLIGHT", "LANDED") -> "Hopping armed — starts when pad-ready"
+    hopChannel != null -> "Frequency Hopping"
+    else -> "Hopping — engaging…"
+}

@@ -76,14 +76,14 @@ class BoardScreensTest : BoardTestBench() {
         opened = null
         show {
             opened?.let { PreflightChecklistScreen(it, links, preflight, store, syncer, scope, onBack = {}) }
-                ?: PreflightAdvisoryLine(board.session, links, preflight, store, syncer, scope, onOpen = { opened = it })
+                ?: ChecklistOfBoard(board.session, links, preflight, store, syncer, scope, onOpen = { opened = it })
         }
-        compose.onNodeWithText("Preflight", substring = true).performClick()
+        compose.onNodeWithText("Checklist", substring = true).performClick()
         compose.waitForIdle()
     }
 
     private fun showLine(board: Board) = show {
-        PreflightAdvisoryLine(board.session, links, preflight, store, syncer, scope, onOpen = {})
+        ChecklistOfBoard(board.session, links, preflight, store, syncer, scope, onOpen = {})
     }
 
     /**
@@ -141,9 +141,9 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(0, count(READING))
 
         showLine(synced)
-        assertEquals(1, count("Preflight complete", substring = true))
+        assertEquals(1, count("Checklist complete", substring = true))
         showLine(other)
-        assertEquals(1, count("Preflight 0/1", substring = true))
+        assertEquals(1, count("Checklist 0/1", substring = true))
     }
 
     /**
@@ -500,34 +500,37 @@ class BoardScreensTest : BoardTestBench() {
 
     // ── The rocket it flies in ───────────────────────────────────────────
 
-    /** Its own, not the active one.  Before it has said which board it is, there is nothing to say of it. */
+    /**
+     * In none, that comes first; in one, its row has the name, and the card
+     * leads the page again once the flight computer is off.  Never the active
+     * rocket's.
+     */
     @Test
-    fun theDashboard_leadsWithTheBoardsRocket() {
+    fun theDashboardOfABoardInNoRocket_leadsWithThat() {
         store.setActive(rocket("Borealis"))
         val board = Board("BOARD1")
         syncer.attach(board.session, store)
         showDashboard(board)
-        assertEquals(listOf(1, 0), listOf(count("Identifying board…"), count("Current Rocket", substring = true)))
+        assertEquals(listOf(1, 0), listOf(count("Waiting for telemetry…"), count("Current Rocket", substring = true)))
 
         board.reports()
         board.saysItIs("Bench 2", fcBoard = "M2")
         assertEquals(
-            listOf(0, 1, 1, 1),
+            listOf(1, 1, 1),
             listOf(
-                count("Identifying board…"), count("Current Rocket: Unassigned ›"),
-                count("Choose the rocket this board flies in."), count("Bench 2 · Beetle"),
+                count("Current Rocket: Unassigned ›"), count("Choose the rocket this board flies in."),
+                count("Bench 2 · Beetle"),
             ),
         )
         assertEquals("what is not set is not 0", 1, count("Network — · Board ID — · fw —"))
         assertEquals("said once", 0, count(SyncState.NeedsRocket(null).text!!))
 
         store.moveBoard("BOARD1", rocket("Atlas"))
-        assertEquals(
-            listOf(1, 0, 1),
-            listOf(
-                count("Current Rocket: Atlas ›"), count("Choose the rocket this board flies in."), count("Bench 2 · Beetle"),
-            ),
-        )
+        fun said() = listOf(count("Current Rocket", substring = true), count("Atlas  Bench 2"))
+        assertEquals(listOf(0, 1), said())
+        board.telemetry(railOn = false)
+        assertEquals(listOf(1, 1), said())
+        assertEquals(1, count("Current Rocket: Atlas ›"))
         assertEquals(0, count("Borealis", substring = true))
     }
 
@@ -821,7 +824,7 @@ class BoardScreensTest : BoardTestBench() {
         fun said() = listOf("Trigger unknown", "1.0s after apogee", TRIGGERS_UNKNOWN, PYRO_1_NOT_SENT).map { count(it) }
         assertEquals(listOf(4, 0, 1, 0), said())
         store.edit(atlas) { it.copy(pyro1TriggerValue = 200f) }
-        assertEquals(listOf(4, 0, 0, 1), said())
+        assertEquals("under them, and with how the settings stand", listOf(4, 0, 0, 2), said())
         store.edit(atlas) { it.copy(pyro1TriggerValue = 1f) }
         assertEquals(listOf(4, 0, 1, 0), said())
         store.delivered("BOARD1", setOf(ConfigGroup.PYRO))
