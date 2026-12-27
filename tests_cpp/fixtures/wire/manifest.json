@@ -153,7 +153,7 @@
  {
  "file": "fileops/storage_rocket_0xCC.bin",
  "size": 16,
- "notes": "RocketStorageStatsData behind 0xCC; flags = initialized|auto_evicted"},
+ "notes": "RocketStorageStatsData behind 0xCC; flags = initialized|auto_evicted|hears_launch (#2157 E5)"},
  {
  "file": "fileops/storage_bs_0xCD.bin",
  "size": 27,

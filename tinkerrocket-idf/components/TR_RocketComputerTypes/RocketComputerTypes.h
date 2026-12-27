@@ -3185,6 +3185,12 @@ static constexpr uint8_t RSS_FLAG_AUTO_EVICTED = (1u << 1);
 // still exists, because the OC's launch edge is delayed rather than missed.
 // See out_computer/main/blind_window_policy.h for that rule.
 static constexpr uint8_t RSS_FLAG_BLIND_LAUNCH = (1u << 2);
+// #2157 E5: this out computer hears a launch during a file transfer, ends the
+// transfer and gives its arm consent (out_computer/main/phone_io_launch_watch.h).
+// Always set by firmware that does. Clear means older firmware, on which a
+// launch during a download is one no charge can fire on, and the app has to say
+// "do not launch" before it starts one.
+static constexpr uint8_t RSS_FLAG_HEARS_LAUNCH = (1u << 3);
 
 // BS→app flash-space stats for the base station's own log filesystem.  Rides the
 // file_ops characteristic behind a 0xCD discriminator.  Bytes (not blocks) since

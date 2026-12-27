@@ -325,7 +325,7 @@ RocketStorageStatsData canonicalRocketStorage() {
     r.flight_region_blocks = 2012; r.used_blocks = 310; r.free_blocks = 1650;
     r.bad_blocks = 12; r.system_blocks = 40; r.flight_count = 27;
     r.block_size_kb = 256;
-    r.flags = RSS_FLAG_INITIALIZED | RSS_FLAG_AUTO_EVICTED;
+    r.flags = RSS_FLAG_INITIALIZED | RSS_FLAG_AUTO_EVICTED | RSS_FLAG_HEARS_LAUNCH;
     return r;
 }
 
@@ -736,7 +736,7 @@ void buildFileops(Builder& b) {
               .u("flight_count", rs.flight_count).u("block_size_kb", rs.block_size_kb)
               .u("flags", rs.flags)
               .done(),
-          "RocketStorageStatsData behind 0xCC; flags = initialized|auto_evicted");
+          "RocketStorageStatsData behind 0xCC; flags = initialized|auto_evicted|hears_launch (#2157 E5)");
 
     // 0xCD base-station storage stats (u64 fields).
     const auto bs = canonicalBsStorage();

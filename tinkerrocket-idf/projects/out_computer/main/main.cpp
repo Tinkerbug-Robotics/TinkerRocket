@@ -64,6 +64,7 @@ static inline std::string itos(int v)
 #include "i2c_slave_recovery_policy.h"   // #1151: I2C slave device re-create retry timing
 #include "rail_restore_policy.h"
 #include "blind_window_policy.h"   // #1271: what a phone-IO blind window actually cost  // #825: boot rail re-assert decision
+#include "phone_io_launch_watch.h" // #2157 E5: a launch while the phone is served ends the transfer
 #include "flight_token_policy.h"  // #1176: tier-2 rail decision from a durable token
 #include "token_page_policy.h"   // #1659: room for W2 on the token's active NVS page
 #include "sim_token_retire_policy.h"   // #1781: a sim ended without LANDED clears the token
@@ -1082,11 +1083,16 @@ static volatile bool flash_op_active = false;   // set during blocking NAND ops 
 // to make the parse loop yield aggressively: the parse task simply
 // doesn't get work queued at all, the ring stays quiescent, and we
 // discard any stale bytes before resuming.
+//
+// "The rocket isn't flying" is checked, not assumed (#2157 E5): the callback
+// still picks the FC's state frames out of what it drops, and a launch ends the
+// transfer. See phone_io_launch_watch.h.
 static volatile bool i2s_ingest_paused = false;
 
 // Forward declarations — defined after the rx ring buffer block below.
 static inline void beginPhoneIO();
 static inline void endPhoneIO();
+static bool phoneIoLaunchHeard();
 
 // NVS persistence for LoRa settings (config.h values are factory defaults)
 static Preferences prefs;
@@ -4225,6 +4231,7 @@ static void ensureFastLinkForTransfer()
     while ((int32_t)(deadline - millis()) > 0)
     {
         delay(50);
+        if (phoneIoLaunchHeard()) return;   // #2157 E5: the caller gives it up
         if (ble_app.effectiveEventMs() <= FAST_LINK_EVENT_MS_MAX)
         {
             ESP_LOGI("BLE", "Link now %lu ms effective — starting transfer",
@@ -4716,19 +4723,20 @@ static constexpr uint32_t XFER_REPRINT_EVERY_MS  = 15000;
 // (the download loop breaks out, it never returns), so the PM lock cannot leak
 // and strand us at full power.
 //
-// #917: this pause makes the OC structurally DEAF to the FC for its duration —
-// a ~20 MB flight at the measured ~35 KB/s is about ten minutes — so a launch
-// that happens inside the window is not observed at all. The existing INFLIGHT
-// refusal cannot cover it: that is a request-time check on a state which is
-// frozen by the very operation it guards.
+// #917: nothing the FC sends reaches processFrame during this pause, and a
+// ~20 MB flight at the measured ~35 KB/s is about ten minutes of it. The
+// INFLIGHT refusal of a transfer cannot cover that: it is a request-time check
+// on a state which is frozen by the very operation it guards.
 //
-// This does NOT prevent it. Per the maintainer's 2026-08-25 assessment the
-// defect needs an unusual operator action to reach (starting a multi-minute
-// transfer and then flying the vehicle it is reading from), while every
-// preventive fix touches the ingest path that records the flight — a poor
-// trade. What is fixed here is the property that makes it nasty: the SILENCE.
-// The blind window is now recorded and, if the vehicle moved across it, said
-// out loud.
+// On 2026-08-25 that was accepted as an unlikely loss of data. It is worse on a
+// board with an arm consent line: loop_oc is in the transfer and the FC's
+// INFLIGHT goes unheard, so OC_ARM_EN stays low and every charge spends its one
+// pulse on an open switch (#2157 E5, 2026-12-27). So a launch now ENDS the
+// transfer: phone_io_watch hears it in the buffers the pause drops, the
+// transfer gives up, and finishPhoneIO() resumes ingest and raises consent.
+//
+// What is left of the window is recorded, and said out loud when it cost a
+// flight: a launch the watch did not hear, or a transfer that did not stop.
 static bool     phone_io_pre_launch_latched = false;
 static uint8_t  phone_io_pre_state          = 0;
 static uint32_t phone_io_pause_started_ms   = 0;
@@ -4768,6 +4776,20 @@ static volatile bool blind_window_write_pending = false;
 static uint32_t      blind_window_pending_value = 0;
 static portMUX_TYPE  blind_window_mux = portMUX_INITIALIZER_UNLOCKED;
 
+// #2157 E5: the launch watch. The tap is filled by the DMA ISR while ingest is
+// paused and drained by the parser task, which owns the watch; loop_oc starts
+// both here, on the parser's core and below its priority, so never in the
+// middle of its work.
+static PhoneIoLaunchWatch::FrameTap    phone_io_tap;
+static PhoneIoLaunchWatch::Watch       phone_io_watch;
+static PhoneIoLaunchWatch::AbortNotice phone_io_abort_notice;   // loop_oc only
+static_assert(sizeof(NonSensorData) <= PhoneIoLaunchWatch::kMaxPayload,
+              "NonSensorData outgrew the launch watch's tap: raise kMaxPayload");
+
+// Has the rocket launched since beginPhoneIO()? The transfers poll it, and so
+// does a file chunk that waits for the Bluetooth stack (setFileSendStop).
+static bool phoneIoLaunchHeard() { return phone_io_watch.heard(); }
+
 static inline void beginPhoneIO()
 {
     // #917: snapshot what the FC was doing before we stop listening.
@@ -4776,10 +4798,15 @@ static inline void beginPhoneIO()
     phone_io_pause_started_ms    = millis();
     phone_io_blind_check_pending = true;
 
+    phone_io_tap.clear();   // before the pause: the ISR fills it only while paused
+    phone_io_watch.begin();
+    ble_app.setFileSendStop(phoneIoLaunchHeard);
+
     i2s_ingest_paused = true;
     flash_op_active   = true;
     phoneIoPmAcquire();
 }
+// The transfers end through finishPhoneIO(), which calls this.
 static inline void endPhoneIO()
 {
     // Drain while the ISR is still suppressed — race-free.
@@ -4812,6 +4839,7 @@ static inline void endPhoneIO()
     }
     i2s_ingest_paused = false;
     flash_op_active   = false;
+    ble_app.setFileSendStop(nullptr);
     phoneIoPmRelease();
     // The verdict cannot be reached here: the backlog was just discarded, so
     // what the FC did during the pause is only knowable from the first RESUMED
@@ -4836,7 +4864,10 @@ static void ocPhoneIoBlindWindowCheck()
 
     const bool now_launched = nsFlagSet(latest_non_sensor.flags, NSF_LAUNCH);
     const bool sim_active   = nsFlagSet(latest_non_sensor.flags, NSF_SIM_ACTIVE);
-    const uint32_t blind_ms = millis() - phone_io_pause_started_ms;
+    // #2157 E5: with the launch heard, only what came after it was missed.
+    const uint32_t blind_ms = PhoneIoLaunchWatch::missedMs(
+        phone_io_watch.heard(), phone_io_watch.firstInflightMs(),
+        phone_io_pause_started_ms, millis());
 
     using BlindWindowPolicy::Verdict;
     const Verdict v = BlindWindowPolicy::classify(
@@ -4846,13 +4877,14 @@ static void ocPhoneIoBlindWindowCheck()
     {
     case Verdict::LaunchLost:
         oc_blind_window_launches++;
-        ESP_LOGE("OC", "#917: the rocket LAUNCHED during a %lu ms phone-IO pause "
-                       "(state %u -> %u). I2S ingest was suppressed for the whole "
-                       "transfer and the backlog was discarded, so the ascent was "
-                       "never received. Any log opened now starts mid-flight or "
-                       "not at all. Flagged to the app (#1271) until acknowledged.",
+        ESP_LOGE("OC", "#917: the rocket LAUNCHED during a phone-IO pause and %lu ms "
+                       "of the flight went unheard (state %u -> %u). Any log opened "
+                       "now starts mid-flight or not at all%s. Flagged to the app "
+                       "(#1271) until acknowledged.",
                  (unsigned long)blind_ms, (unsigned)phone_io_pre_state,
-                 (unsigned)latest_rocket_state);
+                 (unsigned)latest_rocket_state,
+                 config::ARM_CONSENT_PIN >= 0
+                     ? ", and arm consent was low until now, so no charge could fire" : "");
         // Stage the write; loop_oc performs it. See blindWindowServiceWrite().
         if (oc_blind_window_launches <= kBlindWindowMaxPersisted)
         {
@@ -4865,10 +4897,10 @@ static void ocPhoneIoBlindWindowCheck()
 
     case Verdict::LaunchClipped:
         // Not latched: the log exists, it just begins late.
-        ESP_LOGW("OC", "#917: the rocket launched during a SHORT %lu ms phone-IO "
-                       "pause (state %u -> %u). The launch edge is delayed rather "
-                       "than lost, so the flight log exists with roughly that much "
-                       "missing from the front. Not flagged.",
+        ESP_LOGW("OC", "#917: the rocket launched during a phone-IO pause and %lu ms "
+                       "of the flight went unheard (state %u -> %u). The launch edge "
+                       "is delayed rather than lost, so the flight log exists with "
+                       "roughly that much missing from the front. Not flagged.",
                  (unsigned long)blind_ms, (unsigned)phone_io_pre_state,
                  (unsigned)latest_rocket_state);
         break;
@@ -4877,8 +4909,8 @@ static void ocPhoneIoBlindWindowCheck()
         // A sim sets NSF_LAUNCH exactly as a real flight does. Say it, but
         // never latch: otherwise every bench run of this feature's own test
         // procedure leaves an acknowledgement-required warning behind.
-        ESP_LOGW("OC", "#917: a SIMULATED launch ran during a %lu ms phone-IO "
-                       "pause (state %u -> %u). Sim data is not flagged.",
+        ESP_LOGW("OC", "#917: a SIMULATED launch ran during a phone-IO pause, %lu ms "
+                       "of it unheard (state %u -> %u). Sim data is not flagged.",
                  (unsigned long)blind_ms, (unsigned)phone_io_pre_state,
                  (unsigned)latest_rocket_state);
         break;
@@ -6217,6 +6249,33 @@ static void serviceArmConsent()
                      (int)config::ARM_CONSENT_PIN, (unsigned)arm_consent_fire_test_ch);
         }
     }
+}
+
+// The end of a file list, delete or download. On the ground, that is
+// endPhoneIO(). In flight (#2157 E5), consent is due now: the FC's next frame is
+// at most a few milliseconds away, and the rest of this loop pass is not.
+static constexpr uint32_t kPhoneIoResumeWaitMs = 50;
+static void finishPhoneIO(const char* what)
+{
+    const bool launched = phoneIoLaunchHeard();
+    endPhoneIO();
+    if (!launched) return;
+
+    // processFrame publishes the state on the parser task, which preempts this.
+    const uint32_t t0 = millis();
+    while (latest_rocket_state != INFLIGHT && (uint32_t)(millis() - t0) < kPhoneIoResumeWaitMs)
+    {
+        vTaskDelay(1);
+    }
+    serviceArmConsent();
+    if (phone_io_pre_state == INFLIGHT) return;   // a file list in flight: nothing new
+    const uint32_t took_ms = millis() - phone_io_watch.firstInflightMs();
+    ESP_LOGW("OC", "#2157: the rocket launched during a file %s. The transfer is over and "
+                   "the FC is heard again (state %u): arm consent %s %lu ms after its first "
+                   "INFLIGHT frame",
+             what, (unsigned)latest_rocket_state,
+             config::ARM_CONSENT_PIN < 0 ? "not fitted," : arm_consent_pin_level ? "HIGH" : "LOW",
+             (unsigned long)took_ms);
 }
 
 static void armConsentFireTestStaged(uint8_t ch)
@@ -8134,8 +8193,8 @@ static IRAM_ATTR bool i2sRecvCallback(const uint8_t* buf, size_t len, void* user
     // Early-exit while phone transfers are in flight: we deliberately
     // drop FC sensor data so the I2S parse task doesn't compete with
     // BLE + flash on CPU 1. DMA keeps writing its own internal buffers;
-    // we just skip the ring-push + task-notify work. See i2s_ingest_paused
-    // declaration for rationale.
+    // we just skip the ring-push, and wake the task only for the FC's state
+    // frames (#2157 E5). See i2s_ingest_paused declaration for rationale.
     // #1142 item 4: count the callback BEFORE the pause gate.
     //
     // dma_cb_count is deliberately gated — its other readers ask "did frames
@@ -8167,7 +8226,17 @@ static IRAM_ATTR bool i2sRecvCallback(const uint8_t* buf, size_t len, void* user
     }
     rx_cb_prev_us = now_us;
 
-    if (i2s_ingest_paused) return false;
+    if (i2s_ingest_paused)
+    {
+        // #2157 E5: dropped, but not unread. A launch has to end the transfer.
+        BaseType_t tap_wake = pdFALSE;
+        if (phone_io_tap.scan(buf, len, NON_SENSOR_MSG, sizeof(NonSensorData)) &&
+            i2s_rx_task_handle)
+        {
+            vTaskNotifyGiveFromISR(i2s_rx_task_handle, &tap_wake);
+        }
+        return tap_wake == pdTRUE;
+    }
 
     dma_cb_count = dma_cb_count + 1;  // volatile: '++' deprecated in C++20 (-Wvolatile)
     dma_total_bytes += len;
@@ -8214,6 +8283,35 @@ static IRAM_ATTR bool i2sRecvCallback(const uint8_t* buf, size_t len, void* user
 // non-zero rx_ring_overflow_drops, all in the same window.
 static volatile uint32_t parser_iter_max_us = 0;
 
+// #2157 E5: the state frames the DMA callback kept while ingest is paused, into
+// the launch watch. The rocket's state, and the consent that follows it, still
+// change only in processFrame. The simulation latch is this task's own and is
+// kept current here, because a simulation can start just before a pause: its
+// first INFLIGHT frame afterwards must not pass for a real flight.
+static void servicePhoneIoTap()
+{
+    PhoneIoLaunchWatch::Frame f;
+    while (phone_io_tap.pop(f))
+    {
+        uint8_t type = 0;
+        uint8_t payload[PhoneIoLaunchWatch::kMaxPayload];
+        size_t  payload_len = 0;
+        if (!TR_I2C_Interface::unpackMessage(f.bytes, f.len, type, payload, sizeof(payload),
+                                             payload_len, true) ||
+            payload_len < sizeof(NonSensorData))
+        {
+            continue;
+        }
+        NonSensorData ns;
+        memcpy(&ns, payload, sizeof(ns));
+        if (!phone_io_watch.fresh(ns.time_us)) continue;
+        const bool inflight = ns.rocket_state == INFLIGHT;
+        (void)ArmConsentPolicy::step(arm_consent_sim_latch, inflight,
+                                     nsFlagSet(ns.flags, NSF_SIM_ACTIVE));
+        (void)phone_io_watch.step(inflight, millis());
+    }
+}
+
 // I2S parser task — woken by DMA callback, parses frames from rx_ring.
 // Unlike the old polling approach, this never reads stale DMA data because
 // the callback only fires when a fresh DMA buffer completes.
@@ -8223,6 +8321,8 @@ static void i2sParserTask(void *)
     {
         // Wait for notification from DMA callback (blocks, no CPU waste)
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        servicePhoneIoTap();
 
         // Parse all complete frames in the ring
         const int64_t _t0 = esp_timer_get_time();
@@ -11678,6 +11778,7 @@ static void printStats()
                 rss.flags |= RSS_FLAG_BLIND_LAUNCH;
                 oc_blind_window_reported = oc_blind_window_launches;
             }
+            rss.flags |= RSS_FLAG_HEARS_LAUNCH;   // #2157 E5: no app warning needed
             ble_app.sendStorageStats(0xCC, reinterpret_cast<const uint8_t*>(&rss), sizeof(rss));
         }
     }
@@ -15680,7 +15781,7 @@ static void loop_oc()
             uint8_t per_page = ble_app.getFileListPerPage();   // #1144: 0 = unset
             String json = flightlogBuildFileListJson(page, per_page, ble_app.maxNotifyBytes()).c_str();
             ble_app.sendFileList(json);
-            endPhoneIO();
+            finishPhoneIO("list");
             ESP_LOGI("BLE", "Sent file list page %u: %u bytes",
                      page, (unsigned)json.length());
         }
@@ -15780,7 +15881,7 @@ static void loop_oc()
                 ESP_LOGI("BLE", "Delete '%s': %s", filename.c_str(),
                          success ? "OK" : "FAIL");
                 ble_app.sendFileList(json);
-                endPhoneIO();
+                finishPhoneIO("delete");
             }
         }
         else
@@ -15788,12 +15889,21 @@ static void loop_oc()
             ble_cmd_missed_first_chain = true;   // #1422
         }
 
+        // #2157 E5: the app is still owed the end of a download that a launch
+        // ended on an earlier pass.
+        if (phone_io_abort_notice.due(millis()))
+        {
+            phone_io_abort_notice.tried(ble_app.trySendFileAbort(phone_io_abort_notice.offset()),
+                                        millis());
+        }
+
         // Handle file download requests from BLE app
         String download_filename = ble_app.getDownloadFilename();
         // #383: a download pauses I2S ingest + I2C service for the whole
         // multi-second transfer — mid-flight that would blind the OC and
         // drop the flight data it exists to record. Terminate the request
-        // cleanly. #526: send EOF|ABORT, not a bare EOF — a refusal is NOT a
+        // cleanly. (A launch during a download ends it: #2157 E5, below.)
+        // #526: send EOF|ABORT, not a bare EOF — a refusal is NOT a
         // complete zero-length file. Without the abort bit the app writes the
         // empty download to disk and reports success (completeDownload's
         // short-transfer guard is gated on the stall timer, not this path).
@@ -15820,6 +15930,8 @@ static void loop_oc()
         if (download_filename.length() > 0)
         {
             beginPhoneIO();  // pause I2C servicing + I2S ingest during blocking flash reads
+            bool phone_io_open = true;       // until finishPhoneIO()
+            phone_io_abort_notice.clear();   // this download has its own end
             ESP_LOGI("BLE", "Download file request: %s", download_filename.c_str());
 
             // #524: read RSSI on the QUIET link, before we put any load on it.
@@ -15910,7 +16022,7 @@ static void loop_oc()
             // accepts them (several per connection event), with no drops.
             bool send_failed = false;
 
-            while (!eof)
+            while (!eof && !phoneIoLaunchHeard())
             {
                 // Read next block from flash, appended after any carryover bytes
                 size_t flash_bytes_read = 0;
@@ -15991,7 +16103,8 @@ static void loop_oc()
                             // #524: could not send even after full backpressure. Do
                             // NOT keep going — that would hand the app a file with a
                             // hole in it and call it a success.
-                            ESP_LOGE("BLE", "BLE send failed mid-transfer, aborting download");
+                            if (!phoneIoLaunchHeard())   // #2157 E5: told to stop
+                                ESP_LOGE("BLE", "BLE send failed mid-transfer, aborting download");
                             send_failed = true;
                             break;
                         }
@@ -16019,8 +16132,9 @@ static void loop_oc()
                             ble_us += (uint32_t)(micros() - t_ble);
                             if (!sent)
                             {
-                                ESP_LOGE("BLE", "BLE send failed mid-transfer (piece %u/%u of a %u B segment), aborting download",
-                                         (unsigned)(i + 1), (unsigned)plan.direct_pieces, (unsigned)frame_size);
+                                if (!phoneIoLaunchHeard())
+                                    ESP_LOGE("BLE", "BLE send failed mid-transfer (piece %u/%u of a %u B segment), aborting download",
+                                             (unsigned)(i + 1), (unsigned)plan.direct_pieces, (unsigned)frame_size);
                                 send_failed = true;
                                 break;
                             }
@@ -16043,7 +16157,14 @@ static void loop_oc()
                 }
             }
 
-            if (send_failed)
+            // #2157 E5: the rocket launched. Nothing here may wait for the phone
+            // before consent is up, and the last chunk is no exception. The app
+            // hears of it from the next loop passes.
+            if (phoneIoLaunchHeard())
+            {
+                send_failed = true;
+            }
+            else if (send_failed)
             {
                 // #526: EOF|ABORT, not a bare EOF. The app must REJECT the partial
                 // file, not save the truncated bytes and call it complete. #558:
@@ -16069,13 +16190,25 @@ static void loop_oc()
             // must carry the SAME abort bit — otherwise a dropped abort-EOF
             // followed by a bare redundant EOF would resurrect the truncation bug
             // (the app would complete the partial file as if it were whole).
-            delay(50);
-            (void)ble_app.sendFileChunk(bytes_sent, nullptr, 0, true, /*abort=*/send_failed);
+            for (int i = 0; i < 10 && !phoneIoLaunchHeard(); ++i) delay(5);
+            if (!phoneIoLaunchHeard())
+            {
+                (void)ble_app.sendFileChunk(bytes_sent, nullptr, 0, true, /*abort=*/send_failed);
+            }
+            // Asked again after the sends: a launch can have cut one of them
+            // short. Where the app did get the whole file, it ignores the notice.
+            if (phoneIoLaunchHeard())
+            {
+                phone_io_abort_notice.begin(bytes_sent, millis());
+                finishPhoneIO("download");   // before the summary below is printed
+                phone_io_open = false;
+            }
 
             uint32_t elapsed_ms = millis() - start_ms;
             float kbps = (elapsed_ms > 0) ? (bytes_sent / 1024.0f) / (elapsed_ms / 1000.0f) : 0;
-            ESP_LOGI("BLE", "Download complete: %lu frames, %lu bytes in %.1fs (%.1f KB/s); "
+            ESP_LOGI("BLE", "Download %s: %lu frames, %lu bytes in %.1fs (%.1f KB/s); "
                             "%lu bytes outside a frame in %lu runs",
+                          send_failed ? "ended early" : "complete",
                           (unsigned long)frames_sent, (unsigned long)bytes_sent,
                           elapsed_ms / 1000.0f, kbps,
                           (unsigned long)loose_bytes, (unsigned long)loose_runs);
@@ -16145,14 +16278,14 @@ static void loop_oc()
             s_xfer_reprint_until_ms = millis() + XFER_REPRINT_WINDOW_MS;
             s_xfer_next_reprint_ms  = millis() + XFER_REPRINT_EVERY_MS;
             } // else (chunk_data_size > 0)
-            endPhoneIO();
+            if (phone_io_open) finishPhoneIO("download");
 
             // #524 follow-up: ensureFastLinkForTransfer() above moves an FC-off
             // download onto the FAST link, and nothing asked for the slow set back
             // — the slow request only fires on the connect edge — so after one
             // idle-time download the OC sat at the fast link's ~7 mA instead of
             // ~1 mA until the app disconnected. Mirror the connect-edge policy:
-            // rail off -> slow link. Sits after endPhoneIO() so it also covers the
+            // rail off -> slow link. Sits after finishPhoneIO() so it also covers the
             // abort paths (chunk size 0, flash read error, send_failed), which all
             // run after the fast-link switch. A redundant ask when the link never
             // left slow is one LL procedure, not a loop: requestConnParams records

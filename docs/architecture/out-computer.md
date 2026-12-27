@@ -154,10 +154,14 @@ type (which feeds LoRa and BLE) and, when logging is active, the flash logger.
 Two behaviors in this path are easy to misread as bugs:
 
 - **The DMA callback drops data on purpose.** While the phone is being served — a file
-  download, a listing, a delete — `i2s_ingest_paused` makes the callback return
-  immediately without touching the ring. FC sensor data during a phone transfer is
-  uninteresting (the rocket is not flying), and parsing it would compete with BLE and
-  flash for core 1. See `i2sRecvCallback`.
+  download, a listing, a delete — `i2s_ingest_paused` keeps the callback from touching
+  the ring. FC sensor data during a phone transfer is uninteresting while the rocket is
+  on the ground, and parsing it would compete with BLE and flash for core 1. The one
+  thing still read is the FC's state (#2157 E5, `phone_io_launch_watch.h`): the callback
+  copies the `NonSensorData` frames out of the buffers it drops, and three `INFLIGHT`
+  frames in a row end the transfer. `finishPhoneIO()` then resumes ingest and gives arm
+  consent. Without that, a launch during a download would get no `OC_ARM_EN` until the
+  file was sent, and no charge would fire on a Beetle or a V10. See `i2sRecvCallback`.
 - **The ring drops NEWEST, not oldest (#383).** `rxPush` refuses the incoming byte when
   the ring is full and never touches `rx_tail`: the parser advances `rx_tail` with a
   non-atomic read-modify-write, and the bulk-resync in `parseRxStream` reads the ring

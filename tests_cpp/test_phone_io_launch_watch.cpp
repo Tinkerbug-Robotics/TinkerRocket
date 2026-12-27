@@ -13,10 +13,12 @@
 #include <vector>
 
 #include "RocketComputerTypes.h"
+#include "arm_consent_policy.h"
 #include "blind_window_policy.h"
 #include "crc16_fast.h"
 #include "phone_io_launch_watch.h"
 
+using PhoneIoLaunchWatch::AbortNotice;
 using PhoneIoLaunchWatch::Frame;
 using PhoneIoLaunchWatch::FrameTap;
 using PhoneIoLaunchWatch::kFrames;
@@ -61,6 +63,11 @@ bool scan(FrameTap& t, const std::vector<uint8_t>& b)
     return t.scan(b.data(), b.size(), NON_SENSOR_MSG, kMinPayload);
 }
 
+bool feed(Watch& w, uint32_t time_us, bool inflight, uint32_t now_ms)
+{
+    return w.fresh(time_us) && w.step(inflight, now_ms);
+}
+
 // What main.cpp's parser task does with the tap.
 bool drain(FrameTap& tap, Watch& w, uint32_t now_ms)
 {
@@ -71,7 +78,7 @@ bool drain(FrameTap& tap, Watch& w, uint32_t now_ms)
         if (!crcOk(f)) continue;
         NonSensorData d;
         std::memcpy(&d, f.bytes + 6, sizeof d);
-        launched |= w.step(d.time_us, d.rocket_state == INFLIGHT, now_ms);
+        launched |= feed(w, d.time_us, d.rocket_state == INFLIGHT, now_ms);
     }
     return launched;
 }
@@ -104,8 +111,8 @@ TEST(PhoneIoLaunchWatchTap, AFrameCutByTheBufferEndIsLeftAndNothingIsReadPastIt)
     const auto ns = nonSensor(1, INFLIGHT);
     for (size_t keep = 0; keep < ns.size(); ++keep)
     {
-        // Exactly `keep` bytes on the heap: a read past the end is an
-        // AddressSanitizer failure, not a lucky zero.
+        // Exactly `keep` bytes on the heap, so a build with AddressSanitizer
+        // catches a read past the end.
         const std::vector<uint8_t> cut(ns.begin(), ns.begin() + (long)keep);
         FrameTap tap;
         EXPECT_FALSE(scan(tap, cut)) << "kept " << keep << " of " << ns.size();
@@ -119,7 +126,7 @@ TEST(PhoneIoLaunchWatchTap, ANewerFcsLongerFrameIsStillHeard)
     FrameTap tap;
     ASSERT_TRUE(scan(tap, nonSensor(7, INFLIGHT, /*extra=*/8)));
     Watch w;
-    w.begin(false);
+    w.begin();
     Frame f;
     ASSERT_TRUE(tap.pop(f));
     EXPECT_TRUE(crcOk(f));
@@ -165,32 +172,32 @@ TEST(PhoneIoLaunchWatchTap, AFullTapKeepsTheOldFramesAndRecovers)
 TEST(PhoneIoLaunchWatch, ThreeInflightFramesInARowAreALaunch)
 {
     Watch w;
-    w.begin(false);
-    EXPECT_FALSE(w.step(2000, false, 100));
-    EXPECT_FALSE(w.step(4000, true, 102));
-    EXPECT_FALSE(w.step(6000, true, 104));
+    w.begin();
+    EXPECT_FALSE(feed(w, 2000, false, 100));
+    EXPECT_FALSE(feed(w, 4000, true, 102));
+    EXPECT_FALSE(feed(w, 6000, true, 104));
     EXPECT_FALSE(w.heard());
-    EXPECT_TRUE(w.step(8000, true, 106));
+    EXPECT_TRUE(feed(w, 8000, true, 106));
     EXPECT_TRUE(w.heard());
     EXPECT_EQ(w.firstInflightMs(), 102u) << "the launch is the run's FIRST frame";
-    EXPECT_FALSE(w.step(10000, true, 108)) << "reported once";
+    EXPECT_FALSE(feed(w, 10000, true, 108)) << "reported once";
     EXPECT_TRUE(w.heard()) << "and it stays heard";
 }
 
 TEST(PhoneIoLaunchWatch, OneCorruptFrameDoesNotEndATransfer)
 {
     Watch w;
-    w.begin(false);
+    w.begin();
     for (uint32_t i = 1; i < 2000; ++i)
-        EXPECT_FALSE(w.step(i * 2000, i % 50 == 0, i * 2)) << "a lone INFLIGHT frame";
+        EXPECT_FALSE(feed(w, i * 2000, i % 50 == 0, i * 2)) << "a lone INFLIGHT frame";
     EXPECT_FALSE(w.heard());
 }
 
 TEST(PhoneIoLaunchWatch, TheSameFrameSentAgainCountsOnce)
 {
     Watch w;
-    w.begin(false);
-    for (int i = 0; i < 20; ++i) EXPECT_FALSE(w.step(5000, true, 10));
+    w.begin();
+    for (int i = 0; i < 20; ++i) EXPECT_FALSE(feed(w, 5000, true, 10));
     EXPECT_FALSE(w.heard());
 }
 
@@ -198,11 +205,11 @@ TEST(PhoneIoLaunchWatch, AnFcResetOnThePadDoesNotDeafenIt)
 {
     // The FC's clock starts again from zero; only an equal time is a repeat.
     Watch w;
-    w.begin(false);
-    EXPECT_FALSE(w.step(900000000, false, 1));
-    EXPECT_FALSE(w.step(1000, true, 2));
-    EXPECT_FALSE(w.step(3000, true, 4));
-    EXPECT_TRUE(w.step(5000, true, 6));
+    w.begin();
+    EXPECT_FALSE(feed(w, 900000000, false, 1));
+    EXPECT_FALSE(feed(w, 1000, true, 2));
+    EXPECT_FALSE(feed(w, 3000, true, 4));
+    EXPECT_TRUE(feed(w, 5000, true, 6));
 }
 
 TEST(PhoneIoLaunchWatch, OrdinaryDownloadsAreLeftAlone)
@@ -211,31 +218,34 @@ TEST(PhoneIoLaunchWatch, OrdinaryDownloadsAreLeftAlone)
     // LANDED matters most: a rule on the launch flag, which stays latched after
     // landing, would refuse every post-flight download.
     Watch w;
-    w.begin(false);
-    for (uint32_t i = 1; i < 300000; ++i) ASSERT_FALSE(w.step(i * 2000, false, i * 2));
+    w.begin();
+    for (uint32_t i = 1; i < 300000; ++i) ASSERT_FALSE(feed(w, i * 2000, false, i * 2));
     EXPECT_FALSE(w.heard());
 }
 
-TEST(PhoneIoLaunchWatch, AListServedInFlightHasNoLaunchToHear)
+TEST(PhoneIoLaunchWatch, ALaunchJustBeforeThePauseEndsTheTransferToo)
 {
+    // The refusal of a download in flight ran a moment too early: every frame
+    // of this pause says INFLIGHT, from the first one on.
     Watch w;
-    w.begin(/*already_inflight=*/true);
-    for (uint32_t i = 1; i < 50; ++i) EXPECT_FALSE(w.step(i * 2000, true, i * 2));
-    EXPECT_FALSE(w.heard());
+    w.begin();
+    EXPECT_FALSE(feed(w, 2000, true, 0));
+    EXPECT_FALSE(feed(w, 4000, true, 2));
+    EXPECT_TRUE(feed(w, 6000, true, 4));
 }
 
 TEST(PhoneIoLaunchWatch, EachPauseStartsFresh)
 {
     Watch w;
-    w.begin(false);
-    for (uint32_t i = 1; i <= kFrames; ++i) (void)w.step(i, true, i);
+    w.begin();
+    for (uint32_t i = 1; i <= kFrames; ++i) (void)feed(w, i, true, i);
     ASSERT_TRUE(w.heard());
-    w.begin(false);
+    w.begin();
     EXPECT_FALSE(w.heard());
     // Two frames from before must not carry into this pause's run.
-    EXPECT_FALSE(w.step(100, true, 100));
-    EXPECT_FALSE(w.step(101, true, 101));
-    EXPECT_TRUE(w.step(102, true, 102));
+    EXPECT_FALSE(feed(w, 100, true, 100));
+    EXPECT_FALSE(feed(w, 101, true, 101));
+    EXPECT_TRUE(feed(w, 102, true, 102));
 }
 
 // ---- Both, against a stream --------------------------------------------------
@@ -270,7 +280,7 @@ TEST(PhoneIoLaunchWatch, ALaunchIsHeardAtEveryPhaseOfTheStream)
 
         FrameTap tap;
         Watch w;
-        w.begin(false);
+        w.begin();
         size_t heard_at = 0;
         for (size_t off = 0; off + kBufBytes <= s.size() && heard_at == 0; off += kBufBytes)
         {
@@ -285,6 +295,70 @@ TEST(PhoneIoLaunchWatch, ALaunchIsHeardAtEveryPhaseOfTheStream)
         worst_ms = std::max(worst_ms, (uint32_t)((heard_at - launch_at) / 353));
     }
     EXPECT_LE(worst_ms, 15u) << "the bench criterion is 100 ms from launch to consent";
+}
+
+// ---- A simulation --------------------------------------------------------------
+
+// Arm consent must not go up for a simulation (arm_consent_policy.h). One whose
+// start reached the FC just before a download is INFLIGHT, with the flag, before
+// processFrame has seen ten flagged frames in a row. The parser task therefore
+// steps the same latch with the frames of the pause.
+TEST(PhoneIoLaunchWatch, ASimulationStartedAsThePauseBeganGetsNoConsentAfterIt)
+{
+    ArmConsentPolicy::SimFlightLatch paused, deaf;
+    Watch w;
+    w.begin();
+    uint32_t t = 0;
+    for (int i = 0; i < 2500; ++i, t += 2000)   // the sim's 5 s on the pad
+        if (w.fresh(t)) (void)ArmConsentPolicy::step(paused, false, true);
+    while (!w.heard())
+    {
+        t += 2000;
+        if (w.fresh(t)) (void)ArmConsentPolicy::step(paused, true, true);
+        (void)w.step(true, t / 1000);
+    }
+    // The first frame processFrame sees.
+    EXPECT_TRUE(ArmConsentPolicy::step(paused, true, true));
+    EXPECT_FALSE(ArmConsentPolicy::step(deaf, true, true))
+        << "without the pause's frames this would have been consent for 18 ms";
+
+    // And a real launch out of the same pause is no simulation.
+    ArmConsentPolicy::SimFlightLatch real;
+    for (int i = 0; i < 2500; ++i) (void)ArmConsentPolicy::step(real, false, false);
+    for (int i = 0; i < 100; ++i) EXPECT_FALSE(ArmConsentPolicy::step(real, true, false));
+}
+
+// ---- Telling the app ---------------------------------------------------------
+
+TEST(PhoneIoLaunchWatchNotice, GoesOutTwiceAndRetriesWhatTheStackHadNoRoomFor)
+{
+    AbortNotice n;
+    EXPECT_FALSE(n.due(0)) << "nothing is owed before a transfer is given up";
+    n.begin(4096, 1000);
+    ASSERT_TRUE(n.due(1000)) << "the next loop pass, not a wait later";
+    n.tried(false, 1000);
+    EXPECT_FALSE(n.due(1049)) << "a full queue drains per connection event";
+    ASSERT_TRUE(n.due(1050));
+    EXPECT_EQ(n.offset(), 4096u);
+    n.tried(true, 1050);
+    ASSERT_TRUE(n.due(1100));
+    n.tried(true, 1100);
+    EXPECT_FALSE(n.due(1150)) << "two copies, then done";
+    EXPECT_FALSE(n.due(100000));
+}
+
+TEST(PhoneIoLaunchWatchNotice, APhoneThatIsGoneIsNotChased)
+{
+    AbortNotice n;
+    n.begin(0, 0xFFFFFF00u);   // across the wrap of millis()
+    uint32_t tries = 0, t = 0xFFFFFF00u;
+    for (int i = 0; i < 1000; ++i, t += 10)
+        if (n.due(t)) { n.tried(false, t); ++tries; }
+    EXPECT_GT(tries, 50u);
+    EXPECT_LE(tries, AbortNotice::kGiveUpMs / AbortNotice::kEveryMs);
+    n.begin(0, 5);
+    n.clear();                 // a new download starts
+    EXPECT_FALSE(n.due(5));
 }
 
 // ---- What it does to the warning ---------------------------------------------

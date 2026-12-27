@@ -19,15 +19,17 @@
 //
 //   ISR          FrameTap::scan() copies out the whole NonSensorData frames in
 //                the buffer (one or two in ~2.9 ms) and wakes the parser task.
-//   parser task  FrameTap::pop(), the CRC, and Watch::step(). A frame or two,
-//                where the pause exists to avoid ~40.
+//   parser task  FrameTap::pop(), the CRC, and Watch::fresh() / step(). A frame
+//                or two, where the pause exists to avoid ~40.
 //   loop_oc      polls heard() and gives the transfer up: ingest resumes, the
 //                next frame goes through processFrame as always, and consent
 //                follows from it.
 //
-// The watch decides nothing about consent and never writes the rocket's state.
-// It only ends a transfer. A false "heard" costs the operator a second tap on
-// Download; the INFLIGHT that raises consent is still the one processFrame reads.
+// The watch never writes the rocket's state and never raises consent. It only
+// ends a transfer. A false "heard" costs the operator a second tap on Download;
+// the INFLIGHT that raises consent is still the one processFrame reads. (main.cpp
+// also feeds the same frames to the simulation latch of arm_consent_policy.h, so
+// that a simulation started just before the pause is known for one after it.)
 //
 // Pure, so tests_cpp/test_phone_io_launch_watch.cpp runs a byte stream through
 // it at every phase of the frame against the DMA buffer.
@@ -131,27 +133,31 @@ inline constexpr uint8_t kFrames = 3;
 class Watch
 {
 public:
-    // A new pause. `already_inflight`: the rocket was flying when it began (a
-    // file list is served in flight), so there is no launch left to hear.
-    void begin(bool already_inflight)
+    // A new pause. It listens even if the rocket is flying already: a launch
+    // can be parsed between a transfer's INFLIGHT refusal and its pause, and
+    // that transfer has to end like any other.
+    void begin()
     {
-        run_     = 0;
-        have_t_  = false;
-        heard_   = false;
-        enabled_ = !already_inflight;
+        run_    = 0;
+        have_t_ = false;
+        heard_  = false;
     }
 
-    // Each NonSensorData frame that passed the CRC, in arrival order. Returns
-    // true on the frame that makes it a launch, once per pause.
-    //
-    // A frame with the time of the one before it is that frame again (an I2S
-    // descriptor the FC sent twice), and says nothing new.
-    bool step(uint32_t time_us, bool inflight, uint32_t now_ms)
+    // Asked first, of each NonSensorData frame that passed the CRC, in arrival
+    // order. A frame with the time of the one before it is that frame again (an
+    // I2S descriptor the FC sent twice), and says nothing new.
+    bool fresh(uint32_t time_us)
     {
-        if (!enabled_ || heard_) return false;
         if (have_t_ && time_us == last_t_us_) return false;
         have_t_    = true;
         last_t_us_ = time_us;
+        return true;
+    }
+
+    // Each fresh frame. True on the one that makes it a launch, once per pause.
+    bool step(bool inflight, uint32_t now_ms)
+    {
+        if (heard_) return false;
         if (!inflight)
         {
             run_ = 0;
@@ -175,7 +181,53 @@ private:
     uint32_t      last_t_us_ = 0;
     uint32_t      first_ms_  = 0;
     volatile bool heard_     = false;
-    bool          enabled_   = false;
+};
+
+// ---- Telling the app ---------------------------------------------------------
+
+// The EOF|ABORT the app is owed for a download given up at launch. Sending it
+// can wait for room in the stack for as long as a chunk can, so it goes out from
+// later loop passes, one attempt at a time, after consent and the flight's log.
+// Twice, like the EOF of any other download: a lost one would leave the app
+// waiting out its own timer.
+class AbortNotice
+{
+public:
+    static constexpr uint32_t kEveryMs  = 50;
+    static constexpr uint32_t kGiveUpMs = 5000;   // the app's timer is 3 s
+    static constexpr uint8_t  kCopies   = 2;
+
+    void begin(uint32_t offset, uint32_t now_ms)
+    {
+        left_     = kCopies;
+        offset_   = offset;
+        start_ms_ = now_ms;
+        next_ms_  = now_ms;
+    }
+    void clear() { left_ = 0; }
+
+    bool due(uint32_t now_ms)
+    {
+        if (left_ == 0) return false;
+        if ((uint32_t)(now_ms - start_ms_) >= kGiveUpMs)
+        {
+            left_ = 0;
+            return false;
+        }
+        return (int32_t)(now_ms - next_ms_) >= 0;
+    }
+    void tried(bool sent, uint32_t now_ms)
+    {
+        if (sent && left_ > 0) --left_;
+        next_ms_ = now_ms + kEveryMs;
+    }
+    uint32_t offset() const { return offset_; }
+
+private:
+    uint8_t  left_     = 0;
+    uint32_t offset_   = 0;
+    uint32_t start_ms_ = 0;
+    uint32_t next_ms_  = 0;
 };
 
 // ---- What the window cost ----------------------------------------------------
