@@ -35,6 +35,9 @@ import com.tinkerbug.tinkerrocket.protocol.FileInfo
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DownloadResult
 import com.tinkerbug.tinkerrocket.session.FleetDevice
+import com.tinkerbug.tinkerrocket.session.TransferLaunchRisk
+import com.tinkerbug.tinkerrocket.session.armNeedsConsent
+import com.tinkerbug.tinkerrocket.session.warnsOfLaunchDuringTransfer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -144,7 +147,10 @@ fun FilesScreen(
         // needs saying. An advisory, never a go/no-go input: the vehicle is
         // fine, a past dataset is gone.
         if (!session.isBaseStation && rocketStorage?.blindLaunch == true) {
-            BlindLaunchAdvisory(onAcknowledge = { session.ackBlindLaunch() })
+            BlindLaunchAdvisory(
+                TransferLaunchRisk.missedLaunchText(session.armNeedsConsent),
+                onAcknowledge = { session.ackBlindLaunch() },
+            )
         }
 
         // iOS totalPages: rocket flightCount is authoritative (also kills the
@@ -251,7 +257,8 @@ fun FilesScreen(
                 title = { Text("Delete $n $noun$s?") },
                 text = {
                     Text(
-                        "Removes $n $nounLower$s from the $where. This can't be undone.",
+                        "Removes $n $nounLower$s from the $where. This can't be undone." +
+                            deleteWarning(session),
                     )
                 },
                 confirmButton = {
@@ -308,7 +315,7 @@ fun FilesScreen(
                     Text(
                         "Removes \"${displayTitle(doomed)}\" from the " +
                             (if (session.isBaseStation) "base station" else "board") +
-                            ". This can't be undone.",
+                            ". This can't be undone." + deleteWarning(session),
                     )
                 },
                 confirmButton = {
@@ -328,17 +335,40 @@ fun FilesScreen(
             )
         }
 
+        val download: (FileInfo) -> Unit = { file ->
+            status = null
+            fleetScope.launch {
+                status = downloadAndConvert(context, session, file, profileStore)
+                csvEpoch++      // a CSV may now exist for this row
+            }
+        }
+        // #2157 E5: a download to confirm first, because the board would not
+        // hear a launch during it.
+        var fileToDownload by remember { mutableStateOf<FileInfo?>(null) }
+        fileToDownload?.let { wanted ->
+            AlertDialog(
+                onDismissRequest = { fileToDownload = null },
+                title = { Text(TransferLaunchRisk.DOWNLOAD_TITLE) },
+                text = { Text(TransferLaunchRisk.downloadText(session.armNeedsConsent)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        fileToDownload = null
+                        download(wanted)
+                    }) { Text("Download") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { fileToDownload = null }) { Text("Cancel") }
+                },
+            )
+        }
+
         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(files, key = { it.name }) { file ->
                 FileRow(
                     file = file,
                     busy = busy,
                     onDownload = {
-                        status = null
-                        fleetScope.launch {
-                            status = downloadAndConvert(context, session, file, profileStore)
-                            csvEpoch++      // a CSV may now exist for this row
-                        }
+                        if (session.warnsOfLaunchDuringTransfer) fileToDownload = file else download(file)
                     },
                     // This unit's copy of the board's file (unit-qualified cache name).
                     onShare = { shareFlightFiles(context, FlightCache.cachedName(context, file.name, unitId)) },
@@ -699,6 +729,13 @@ private fun shareFlightFiles(context: Context, cachedName: String) =
     )
 
 /**
+ * #2157 E5: under the question whether to delete, on a board that would not
+ * hear a launch meanwhile.
+ */
+private fun deleteWarning(session: DeviceSession): String =
+    if (session.warnsOfLaunchDuringTransfer) "\n\n" + TransferLaunchRisk.deleteText(session.armNeedsConsent) else ""
+
+/**
  * #1271: a launch was lost to a phone-IO blind window — the rocket flew while
  * the app was transferring files, so the out computer never received the
  * ascent. Persisted on the board, so it survives the power cycle between the
@@ -709,7 +746,7 @@ private fun shareFlightFiles(context: Context, cachedName: String) =
  * outright if a further loss landed after the frame this tap was based on.
  */
 @Composable
-private fun BlindLaunchAdvisory(onAcknowledge: () -> Unit) {
+private fun BlindLaunchAdvisory(message: String, onAcknowledge: () -> Unit) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -722,7 +759,7 @@ private fun BlindLaunchAdvisory(onAcknowledge: () -> Unit) {
                 color = tr.statusIdle,
             )
             Text(
-                "The rocket launched during a file transfer. That flight's data can't be recovered.",
+                message,
                 style = MaterialTheme.typography.bodySmall,
             )
             TextButton(onClick = onAcknowledge) { Text("Acknowledge") }

@@ -21,6 +21,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
+import com.tinkerbug.tinkerrocket.protocol.RocketStorageStats
 import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
@@ -188,6 +189,12 @@ abstract class BoardTestBench {
             link.written.filter { it[0].toInt() == command }.map { it.toList() }
 
         fun lists(json: String) = link.send(TrCharacteristic.FILE_OPS, json.encodeToByteArray())
+
+        /** Its storage: the flight log is up, and what else the [flags] of the 0xCC frame say. */
+        fun storage(flags: Int) = link.send(
+            TrCharacteristic.FILE_OPS,
+            byteArrayOf(0xCC.toByte()) + ByteArray(RocketStorageStats.SIZE).also { it[14] = (flags or 0x01).toByte() },
+        )
 
         /** The test that [command] starts was not started: it came too late. */
         fun didNotStart(command: Int) =
