@@ -81,6 +81,11 @@ public data class RecoveryProfile(
      * there is a main to come at all ([TouchdownPredictor]).
      */
     val pyroMainAglM: Double? = null,
+    /**
+     * Whether the rocket has a drogue ([Rocket.hasDrogue]). With none its one
+     * canopy is the main, wherever it opens.
+     */
+    val hasDrogue: Boolean = true,
 ) {
     public companion object {
         /** The settings hold recovery figures in feet and fps; this is SI. */
@@ -104,6 +109,7 @@ public data class RecoveryProfile(
                 // burnout: staging, air start) is never the main.
                 enabled && mode == ALTITUDE_ON_DESCENT_MODE && value > 0f
             }.maxOfOrNull { it.third.toDouble() },
+            hasDrogue = p.hasDrogue,
         )
     }
 }
@@ -244,13 +250,15 @@ public class DeploymentWatcher {
     /**
      * First transition above the configured main altitude is the drogue; at or
      * below it, the main has just fired (or the vehicle is single-deploy and
-     * this is its only canopy). With no profile there is nothing to compare
-     * against and the honest answer is "a chute".
+     * this is its only canopy). A rocket set to have no drogue has the one
+     * canopy, the main, however high it opens. With no profile there is
+     * nothing to compare against and the honest answer is "a chute".
      */
     private fun classify(altM: Double, profile: RecoveryProfile?): DeploymentKind {
         if (phase == Phase.FIRST) return DeploymentKind.MAIN
-        val main = profile?.mainDeployAglM ?: return DeploymentKind.CHUTE
-        return if (altM > main) DeploymentKind.DROGUE else DeploymentKind.MAIN
+        if (profile == null) return DeploymentKind.CHUTE
+        if (!profile.hasDrogue) return DeploymentKind.MAIN
+        return if (altM > profile.mainDeployAglM) DeploymentKind.DROGUE else DeploymentKind.MAIN
     }
 
     private fun openVerdict(kind: DeploymentKind, nowMs: Long, profile: RecoveryProfile?) {

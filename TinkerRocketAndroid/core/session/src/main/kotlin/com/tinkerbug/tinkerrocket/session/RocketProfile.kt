@@ -222,9 +222,17 @@ public data class RocketProfile(
     val drogueRateFps: Double = 60.0,
     val mainRateFps: Double = 12.0,
     val mainDeployAltAglFt: Double = 700.0,
+    /** Whether the rocket has a drogue ([Rocket.hasDrogue]).  Off: one chute, [mainRateFps] all the way down. */
+    val hasDrogue: Boolean = true,
     // ballisticDragK was dropped 2026-11-27: the live coast uses
     // LandingCast.COAST_DRAG_K (docs/plans/rockets-and-devices.md).
 ) {
+    /**
+     * The rate above the main deploy altitude, as the descent model takes it:
+     * the drogue's, or with no drogue the rocket's one rate.
+     */
+    public val rateAboveMainFps: Double get() = if (hasDrogue) drogueRateFps else mainRateFps
+
     /** #449 derived fin calibration — endpoint angles are ±travel/2, always. */
     public val finMinDeg: Float get() = -finTravelDeg / 2.0f
     public val finMaxDeg: Float get() = finTravelDeg / 2.0f
@@ -297,6 +305,7 @@ public data class RocketProfile(
         drogueRateFps = rocket.drogueRateFps,
         mainRateFps = rocket.mainRateFps,
         mainDeployAltAglFt = rocket.mainDeployAltAglFt,
+        hasDrogue = rocket.hasDrogue,
     )
 
     public val controlModeLabel: String
@@ -489,6 +498,7 @@ public object RocketProfileCodec {
         put("drogueRateFps", JsonPrimitive(p.drogueRateFps))
         put("mainRateFps", JsonPrimitive(p.mainRateFps))
         put("mainDeployAltAglFt", JsonPrimitive(p.mainDeployAltAglFt))
+        put("hasDrogue", JsonPrimitive(p.hasDrogue))
     }
 
     /** Returns null only on unparseable JSON or a missing `name` (iOS parity). */
@@ -664,6 +674,7 @@ public object RocketProfileCodec {
             drogueRateFps = o.dbl("drogueRateFps") ?: d.drogueRateFps,
             mainRateFps = o.dbl("mainRateFps") ?: d.mainRateFps,
             mainDeployAltAglFt = o.dbl("mainDeployAltAglFt") ?: d.mainDeployAltAglFt,
+            hasDrogue = o.bool("hasDrogue") ?: d.hasDrogue,
             // "ballisticDragK" (dropped 2026-11-27) in older files is ignored.
         )
     }

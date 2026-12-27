@@ -66,6 +66,7 @@ Kept from 2026-11-27:
 | `createdAt`, `updatedAt` | Date | Apple reference-date seconds in JSON on both platforms, as for profiles. |
 | `drogueRateFps`, `mainRateFps`, `mainDeployAltAglFt` | Float | Recovery. App-only, never sent to a board. (`ballisticDragK` was dropped 2026-11-27; see Drift Prediction.) |
 | `apogeeAglFt` | Double, default 3000 | Expected apogee, ft AGL. Drift Prediction input (see below). App-only. |
+| `hasDrogue` | Bool, default true | Off for a rocket with one descent rate (see "No drogue" below). App-only. |
 
 Unchanged, one file per rocket: iOS `Application Support/Rockets/<UUID>.json`; Android `filesDir/rockets/<UUID>.json`.
 Uppercase UUIDs.
@@ -688,6 +689,11 @@ that can't take settings in every text below that says when they are sent, and i
 
   Which sections show follows the boards in the rocket: when there is at least one and all are Beetles, the Beetle
   set; otherwise what the edition shows for an unknown board. Opening the screen creates and changes nothing.
+
+  **IMU Mounting**, in Manual mode, shows the board's axes above the Nose axis row (user, 2026-12-27), here and in a
+  connected board's settings: the picture of the Beetle's axes from the six-face accelerometer screen where that
+  screen shows it (`beetleAxesDiagram`: always in the store edition, for a Beetle in the dev edition), otherwise the
+  axes in the same line of text. Pad auto-detect has no axis to pick, so it shows neither.
 - **A connected board's settings** (the dashboard's gear) edit the board's rocket, as before, once the board is
   matched (*States*). "Active rocket" there reads "Current Rocket". After an edit, when other boards fly in the
   rocket: "Saved to <rocket>. Also sent to <boards> when they next connect.", and for one that is connected now, "Also
@@ -1467,6 +1473,21 @@ rocket's Control settings (shown only where the board has fin control): a "Rever
 Drogues always open at apogee: there is no drogue deploy setting and no free fall. (A drogue deploy altitude with a
 free fall above it was built and then dropped the same day.)
 
+### No drogue (user, 2026-12-27)
+
+Some rockets have one descent rate: one chute out at apogee, all the way down. The rocket's Recovery has a
+**Drogue** switch for that (`hasDrogue`, on by default, so every rocket saved before it has a drogue). Off:
+
+- The Drogue Rate and Main Deploy rows are hidden; their values are kept for when the switch goes back on. The
+  Main Rate row is labelled **Descent Rate** (Android: "Descent ft/s").
+- Every reader uses the main rate from apogee to the ground (`rateAboveMainFps` is the main rate) and ignores the
+  main deploy altitude: Drift Prediction, the live landing prediction (where the observed fall rate replaces the one
+  rate at any altitude), and Reverse Drift Cast, whose Flight Parameters show the one "Descent rate" field.
+- The voice callout for the first canopy is "Main out.", at any altitude; there is no "Drogue out."
+
+Like the other recovery numbers it is copied into the rocket's settings (the callouts and the live prediction read
+that copy) and never sent to a board. Tolerant decode: a missing key reads as true.
+
 ### Rocket fields
 
 `apogeeAglFt` (default 3000), in the table above. Tolerant decode: a missing key reads as its default, and the
@@ -1478,7 +1499,7 @@ settings: nothing on a board reads it, and the live landing predictor uses the f
 The original DriftCast model, unchanged:
 - Apogee is straight over the pad (no weathercocking or boost drift).
 - Layers 1000 ft thick from the ground up, split at the main deploy altitude.
-- Drogue rate above the main deploy altitude, main rate below it.
+- Drogue rate above the main deploy altitude, main rate below it. With no drogue, the main rate all the way.
 - Drift: with the wind at the layer's middle altitude, all the way down.
 - Winds: the Open-Meteo forecast at the launch site for the launch hour in UTC. When the API answers with an error,
   its `reason` is shown.
@@ -1499,7 +1520,7 @@ k ± 50% spread), uses a fixed k = 0.0005 1/m (`coastDragK`), right for 54 to 65
 - Map: the pad (red), the predicted landing (green flag, "Predicted Landing") and the descent track. A tap sets the
   pad. Map source menu as today. No 3D.
 - **Rocket:** a picker of rockets (the last one used here, else the active one, else the first). Fields: Apogee,
-  Drogue Rate, Main Deploy, Main Rate. Edits save to the rocket. With no rockets the fields stand alone, unsaved,
+  the Drogue switch, Drogue Rate, Main Deploy, Main Rate (as on the rocket page, below). Edits save to the rocket. With no rockets the fields stand alone, unsaved,
   with the line "Add a rocket to save these."
 - **Launch:** latitude and longitude (from GPS on open), date and time (default: the next whole hour). Caption:
   "Forecast winds, up to 16 days ahead."
@@ -1509,8 +1530,8 @@ k ± 50% spread), uses a fixed k = 0.0005 1/m (`coastDragK`), right for 54 to 65
 
 ### Rocket page and settings
 
-Recovery, in this order: Apogee, Drogue Rate, Main Deploy, Main Rate. Footer: "For landing predictions; kept in
-the app."
+Recovery, in this order: Apogee, the Drogue switch, Drogue Rate, Main Deploy, Main Rate. With the switch off:
+Apogee, the switch, Descent Rate. Footer: "For landing predictions; kept in the app."
 
 ### Tests (both platforms)
 
@@ -1518,3 +1539,8 @@ The forward track equals the old one (drogue rate above the main deploy, main ra
 drift is wind speed times descent time; an old rocket file decodes with the defaults and a file with the dropped
 drogue key still decodes; duplicating a rocket copies the apogee; the bearing compass labels; a rocket and a
 settings file with `ballisticDragK` still decode; the live coast uses k = 0.0005.
+
+No drogue: the track falls at the main rate from apogee, whatever the drogue rate and main deploy altitude say; the
+switch round-trips, an old file has a drogue, and the switch reaches the rocket's settings copy; the live prediction
+falls at one rate; the first canopy is announced as the main; the Recovery rows with the switch off are Apogee, the
+switch and Descent Rate.

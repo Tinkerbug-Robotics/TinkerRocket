@@ -43,6 +43,26 @@ class LandingCastTest {
         assertEquals(0.0, track.last().altAglFt, 0.5)
     }
 
+    /**
+     * A rocket with no drogue has one rate all the way down: its main rate
+     * until a fall is seen, then the rate seen. Its main deploy altitude,
+     * which no screen shows, splits nothing.
+     */
+    @Test
+    fun aRocketWithNoDrogue_fallsAtOneRate() {
+        val noDrogue = profile {
+            it.copy(hasDrogue = false, drogueRateFps = 60.0, mainRateFps = 12.0, mainDeployAltAglFt = 700.0)
+        }
+        fun time(p: RocketProfile, observedMps: Double): Double =
+            LandingCast.simulateDescentForLanding(launchLat, launchLon, 1500.0, observedMps, p, sampleWind()).last().timeS
+        // No fall seen yet (0.5 fps is the least that counts): the main rate from 1500 ft.
+        assertEquals(1500.0 / 12.0, time(noDrogue, 0.0), 1e-6)
+        // 5 m/s seen at 1500 ft, above the main deploy altitude: that rate to the ground.
+        assertEquals(1500.0 / (5 * 3.28084), time(noDrogue, -5.0), 1e-6)
+        // With a drogue the same fall is the drogue's, and the main still opens at 700 ft.
+        assertEquals(800.0 / (5 * 3.28084) + 700.0 / 12.0, time(noDrogue.copy(hasDrogue = true), -5.0), 1e-6)
+    }
+
     @Test
     fun descentDriftsDownwindFromFromDirection() {
         // FROM 250° blows TO 70° (ENE) — landing must sit east of launch.

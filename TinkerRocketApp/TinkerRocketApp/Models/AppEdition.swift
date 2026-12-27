@@ -165,7 +165,8 @@ nonisolated struct AppFeatures: Equatable {
         })
     }
 
-    /// The six-face screen's picture of the board's axes. It is a picture of
+    /// The picture of the board's axes, on the six-face screen and in IMU
+    /// Mounting's manual mode (BoardAxesView). It is a picture of
     /// the Beetle, so it shows where the board is one: always in the store
     /// edition, and in the dev edition while a Beetle is connected. Any other
     /// board gets the axes in a line of text.

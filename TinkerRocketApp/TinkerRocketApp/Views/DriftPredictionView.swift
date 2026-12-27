@@ -74,8 +74,11 @@ struct DriftPredictionView: View {
 
     private var inputsValid: Bool {
         let r = rocket
+        // With no drogue only the one rate counts: the hidden fields can't
+        // hold the button back.
         return launchCoord != nil && r.apogeeAglFt > 0
-            && r.drogueRateFps > 0.1 && r.mainRateFps > 0.1 && r.mainDeployAltAglFt > 0
+            && r.rateAboveMainFps > 0.1 && r.mainRateFps > 0.1
+            && (!r.hasDrogue || r.mainDeployAltAglFt > 0)
     }
 
     // MARK: - Body
@@ -328,7 +331,7 @@ struct DriftPredictionView: View {
                 let p = try await predictLanding(
                     launchLat: pad.latitude, launchLon: pad.longitude,
                     apogeeAglFt: r.apogeeAglFt,
-                    drogueRateFps: r.drogueRateFps, mainRateFps: r.mainRateFps,
+                    drogueRateFps: r.rateAboveMainFps, mainRateFps: r.mainRateFps,
                     mainDeployAglFt: r.mainDeployAltAglFt,
                     launchTimeUTC: time)
                 await MainActor.run {

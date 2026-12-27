@@ -11,6 +11,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onLast
@@ -23,6 +24,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TinkerRocketTheme
 import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
 import com.tinkerbug.tinkerrocket.protocol.AppEdition
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
+import com.tinkerbug.tinkerrocket.session.AccelCalReadout
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.ChecklistId
@@ -449,6 +451,36 @@ class RocketScreensTest : BoardTestBench() {
             if (currentEdition == AppEdition.STORE) emptyList() else NOT_A_BEETLES,
             NOT_A_BEETLES.filter { count(it) > 0 },
         )
+    }
+
+    /**
+     * IMU Mounting shows the board's axes above the nose axis, as the six-face
+     * screen does: the Beetle's as its picture, another board's in a line (the
+     * store edition, for the Beetle, always draws them).  Pad auto-detect has
+     * no axis to pick, and shows neither.  iOS twin:
+     * testImuMountingShowsTheBoardsAxes.
+     */
+    @Test
+    fun imuMounting_showsTheBoardsAxes() {
+        knows("BOARD1", "Bench 2", fcBoard = "M2")
+        knows("BOARD2", "Main", fcBoard = "V10")
+        val beetle = rocket("Atlas", board = "BOARD1")
+        val mantis = rocket("Borealis", board = "BOARD2")
+
+        /** How many times the picture is shown, and the line. */
+        fun axes(): List<Int> {
+            compose.waitForIdle()
+            val picture = compose.onAllNodesWithContentDescription(AccelCalReadout.BEETLE_AXES_DESCRIPTION)
+            return listOf(picture.fetchSemanticsNodes().size, count(AccelCalReadout.BOARD_AXES))
+        }
+        for (rocket in listOf(beetle, mantis)) {
+            showSettingsOf(rocket)
+            assertEquals("pad auto-detect", listOf(0, 0), axes())
+
+            store.edit(rocket) { it.copy(imuOrientSetting = 0) } // Manual, nose +X
+            val drawn = rocket == beetle || currentEdition == AppEdition.STORE
+            assertEquals(if (drawn) listOf(1, 0) else listOf(0, 1), axes())
+        }
     }
 
     @Test

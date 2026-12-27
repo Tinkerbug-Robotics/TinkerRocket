@@ -100,6 +100,58 @@ final class DriftPredictionTests: XCTestCase {
         XCTAssertEqual(store.rocket(copy.id)?.apogeeAglFt, 4500)
     }
 
+    // MARK: - No drogue
+
+    /// A rocket with one chute, out at apogee: the main's rate all the way
+    /// down. The drogue's rate and the main deploy altitude are kept, unused.
+    func testARocketWithNoDrogueComesDownAtItsOneRate() {
+        var r = Rocket(name: "Atlas")
+        r.drogueRateFps = 60
+        r.mainRateFps = 12
+        XCTAssertEqual(r.rateAboveMainFps, 60)
+        r.hasDrogue = false
+        XCTAssertEqual(r.rateAboveMainFps, 12)
+        XCTAssertEqual(r.drogueRateFps, 60)
+
+        let wind = uniformWind(kts: 10, fromDeg: 270)
+        let p = predictLanding(launchLat: 38.0, launchLon: -75.0, apogeeAglFt: 3000,
+                               drogueRateFps: r.rateAboveMainFps, mainRateFps: r.mainRateFps,
+                               mainDeployAglFt: r.mainDeployAltAglFt, windProfile: wind)
+        XCTAssertEqual(p.descentTimeS, 3000.0 / 12, accuracy: 1e-9)
+        XCTAssertGreaterThan(p.distanceM, predict(wind: wind).distanceM, "longer under the main, so farther")
+    }
+
+    func testTheDrogueSwitchRoundTripsAndAnOldFileHasADrogue() throws {
+        let json = #"{"id":"6E1F8E0B-6A3C-4E43-9B47-2C4F7B1E2D10","name":"Atlas","drogueRateFps":55}"#
+        var r = try JSONDecoder().decode(Rocket.self, from: Data(json.utf8))
+        XCTAssertTrue(r.hasDrogue)
+
+        r.hasDrogue = false
+        let back = try JSONDecoder().decode(Rocket.self, from: JSONEncoder().encode(r))
+        XCTAssertEqual(back, r)
+        XCTAssertFalse(back.hasDrogue)
+        XCTAssertEqual(back.drogueRateFps, 55, "the hidden number is kept")
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as? [String: Any])
+        XCTAssertEqual(written["hasDrogue"] as? Bool, false, "Android reads the same key")
+    }
+
+    /// The callouts and the live prediction read the rocket's settings, so
+    /// the switch is copied there; a copy of the rocket has it too.
+    func testTheDrogueSwitchReachesTheRocketsSettingsAndItsCopy() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = RocketProfileStore(directory: dir,
+                                       defaults: UserDefaults(suiteName: "dp-\(UUID().uuidString)")!)
+        let a = store.addRocket(name: "A")
+        XCTAssertEqual(store.settings(of: a.id)?.hasDrogue, true)
+        store.updateRocket(a.id) { $0.hasDrogue = false }
+        XCTAssertEqual(store.settings(of: a.id)?.hasDrogue, false)
+        let copy = try XCTUnwrap(store.duplicateRocket(a.id))
+        XCTAssertEqual(store.rocket(copy.id)?.hasDrogue, false)
+        XCTAssertEqual(store.settings(of: copy.id)?.hasDrogue, false)
+    }
+
     // MARK: - Labels
 
     func testCompassLabels() {

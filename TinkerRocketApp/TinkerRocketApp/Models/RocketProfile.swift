@@ -385,6 +385,12 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     // MARK: Recovery (issue #156) — the rocket's own numbers (Rocket), for
     // landing-point prediction and drift-cast; DriftCastView reads these (with
     // a global @AppStorage fallback when no rocket is active).
+    /// Whether the rocket has a drogue (Rocket.hasDrogue).  Off: one chute,
+    /// out at apogee, and mainRateFps all the way down.
+    var hasDrogue: Bool = true
+    /// The rate above the main deploy altitude, as the descent model takes
+    /// it: the drogue's, or with no drogue the rocket's one rate.
+    var rateAboveMainFps: Double { hasDrogue ? drogueRateFps : mainRateFps }
     /// Drogue / no-chute descent rate, fps.  Used above mainDeployAltAglFt.
     var drogueRateFps: Double = 60.0
     /// Main chute descent rate, fps.  Used below mainDeployAltAglFt.
@@ -451,6 +457,7 @@ struct RocketProfile: Codable, Equatable, Identifiable {
         case pyro2UntilOn, pyro3UntilOn, pyro4UntilOn, pyro1UntilTiltDeg, pyro2UntilTiltDeg
         case pyro3UntilTiltDeg, pyro4UntilTiltDeg, pyro1UntilMaxDelayS, pyro2UntilMaxDelayS
         case pyro3UntilMaxDelayS, pyro4UntilMaxDelayS, drogueRateFps, mainRateFps, mainDeployAltAglFt
+        case hasDrogue
     }
 }
 
@@ -639,6 +646,7 @@ extension RocketProfile {
         pyro3UntilMaxDelayS = try c.decodeIfPresent(Float.self, forKey: .pyro3UntilMaxDelayS) ?? defaults.pyro3UntilMaxDelayS
         pyro4UntilMaxDelayS = try c.decodeIfPresent(Float.self, forKey: .pyro4UntilMaxDelayS) ?? defaults.pyro4UntilMaxDelayS
 
+        hasDrogue = try c.decodeIfPresent(Bool.self, forKey: .hasDrogue) ?? defaults.hasDrogue
         drogueRateFps = try c.decodeIfPresent(Double.self, forKey: .drogueRateFps) ?? defaults.drogueRateFps
         mainRateFps = try c.decodeIfPresent(Double.self, forKey: .mainRateFps) ?? defaults.mainRateFps
         mainDeployAltAglFt = try c.decodeIfPresent(Double.self, forKey: .mainDeployAltAglFt) ?? defaults.mainDeployAltAglFt

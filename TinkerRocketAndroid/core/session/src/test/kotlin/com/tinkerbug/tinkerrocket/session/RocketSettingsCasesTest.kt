@@ -457,7 +457,7 @@ private class RocketSettingsReplay(
         /** What a settings file holds besides the config groups' fields. */
         val META = setOf(
             "id", "name", "notes", "createdAt", "updatedAt", "ownedGroups",
-            "drogueRateFps", "mainRateFps", "mainDeployAltAglFt",
+            "drogueRateFps", "mainRateFps", "mainDeployAltAglFt", "hasDrogue",
         )
 
         val ByteArray.isRequest: Boolean get() = this[0].toInt() == BleCommandId.REQUEST_CONFIG

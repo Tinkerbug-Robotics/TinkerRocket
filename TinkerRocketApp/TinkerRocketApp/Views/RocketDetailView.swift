@@ -357,25 +357,41 @@ struct RocketSettingsHost: View {
 /// A rocket's recovery inputs, in deploy order: the rocket page's Recovery
 /// section and Drift Prediction's Rocket card (docs/plans/rockets-and-devices.md).
 /// Rows only; the caller supplies the Section or card around them. The
-/// drogue always opens at apogee.
+/// drogue always opens at apogee. A rocket with no drogue (the Drogue switch
+/// off) comes down at one rate: the drogue's rate and the main deploy
+/// altitude are hidden, kept as they were, and the main's rate is the
+/// Descent Rate (user, 2026-12-27).
 struct RecoveryFields: View {
     let rocket: Rocket
     /// Applies an edit to the rocket (the store, or a scratch copy).
     let update: ((inout Rocket) -> Void) -> Void
 
     static let footer = "For landing predictions; kept in the app."
+    static let drogueLabel = "Drogue"
+
+    /// What the main's rate is called: with no drogue it is the one rate the
+    /// rocket comes down at.
+    static func mainRateLabel(hasDrogue: Bool) -> String {
+        hasDrogue ? "Main Rate" : "Descent Rate"
+    }
 
     var body: some View {
         RecoveryNumberField(label: "Apogee", unit: "ft", value: rocket.apogeeAglFt, min: 1) { v in
             update { $0.apogeeAglFt = v }
         }
-        RecoveryNumberField(label: "Drogue Rate", unit: "fps", value: rocket.drogueRateFps, min: 0.1) { v in
-            update { $0.drogueRateFps = v }
+        Toggle(Self.drogueLabel, isOn: Binding(
+            get: { rocket.hasDrogue },
+            set: { on in update { $0.hasDrogue = on } }))
+        if rocket.hasDrogue {
+            RecoveryNumberField(label: "Drogue Rate", unit: "fps", value: rocket.drogueRateFps, min: 0.1) { v in
+                update { $0.drogueRateFps = v }
+            }
+            RecoveryNumberField(label: "Main Deploy", unit: "ft", value: rocket.mainDeployAltAglFt, min: 1) { v in
+                update { $0.mainDeployAltAglFt = v }
+            }
         }
-        RecoveryNumberField(label: "Main Deploy", unit: "ft", value: rocket.mainDeployAltAglFt, min: 1) { v in
-            update { $0.mainDeployAltAglFt = v }
-        }
-        RecoveryNumberField(label: "Main Rate", unit: "fps", value: rocket.mainRateFps, min: 0.1) { v in
+        RecoveryNumberField(label: Self.mainRateLabel(hasDrogue: rocket.hasDrogue), unit: "fps",
+                            value: rocket.mainRateFps, min: 0.1) { v in
             update { $0.mainRateFps = v }
         }
     }

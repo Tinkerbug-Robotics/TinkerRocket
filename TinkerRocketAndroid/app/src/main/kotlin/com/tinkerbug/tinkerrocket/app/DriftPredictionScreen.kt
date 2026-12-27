@@ -278,9 +278,11 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit) {
         }
     }
 
+    // With no drogue only the one rate counts: the hidden fields can't hold
+    // the button back.
     val inputsValid = padLat.toDoubleOrNull() != null && padLon.toDoubleOrNull() != null &&
-        rocket.apogeeAglFt > 0 && rocket.drogueRateFps > 0 && rocket.mainRateFps > 0 &&
-        rocket.mainDeployAltAglFt > 0
+        rocket.apogeeAglFt > 0 && rocket.rateAboveMainFps > 0 && rocket.mainRateFps > 0 &&
+        (!rocket.hasDrogue || rocket.mainDeployAltAglFt > 0)
 
     // ── UI ───────────────────────────────────────────────────────────────
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -379,7 +381,7 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit) {
                                 predictLanding(
                                     launchLat = lat, launchLon = lon,
                                     apogeeAglFt = r.apogeeAglFt,
-                                    drogueRateFps = r.drogueRateFps,
+                                    drogueRateFps = r.rateAboveMainFps,
                                     mainRateFps = r.mainRateFps,
                                     mainDeployAglFt = r.mainDeployAltAglFt,
                                     launchTimeUtcMs = at,

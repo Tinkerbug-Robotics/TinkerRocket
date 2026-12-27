@@ -579,6 +579,9 @@ fun SettingsScreen(
             }
             if (!auto) {
                 val code = active.imuOrientSetting.coerceIn(0, 23)
+                // The axes the nose axis is one of, as the six-face screen
+                // shows them (user 2026-12-27).
+                BoardAxes(features)
                 FieldRow {
                     DropdownField(
                         "Nose axis", listOf("+X", "-X", "+Y", "-Y", "+Z", "-Z"), code / 4,
@@ -1574,10 +1577,13 @@ internal fun RocketRecoverySection(
 internal const val RECOVERY_FOOTER = "For landing predictions; kept in the app."
 
 /**
- * The rocket's descent figures, in the spec's order: Apogee, Drogue Rate,
- * Main Deploy, Main Rate.  Shared by the Recovery section and Drift
- * Prediction's Rocket card.  Drogues open at apogee and there is no drag
- * setting (docs/plans/rockets-and-devices.md).
+ * The rocket's descent figures, in the spec's order: Apogee, the Drogue
+ * switch, Drogue Rate, Main Deploy, Main Rate.  Shared by the Recovery
+ * section and Drift Prediction's Rocket card.  Drogues open at apogee and
+ * there is no drag setting (docs/plans/rockets-and-devices.md).  A rocket
+ * with no drogue (the switch off) comes down at one rate: the drogue's rate
+ * and the main deploy altitude are hidden, kept as they were, and the main's
+ * rate is the descent rate (user, 2026-12-27).  iOS twin: RecoveryFields.
  *
  * iOS applyRecoveryConfig validation: apogee, rates and the main deploy must
  * be > 0 (a rate ≤ 0.1 fps degrades simulateDescent to "lands where it is").
@@ -1590,16 +1596,25 @@ internal fun RocketRecoveryFields(
     NumField("Apogee ft AGL", fmtD(rocket.apogeeAglFt), Modifier.fillMaxWidth()) { s ->
         s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(apogeeAglFt = v) } }
     }
-    NumField("Drogue ft/s", fmtD(rocket.drogueRateFps), Modifier.fillMaxWidth()) { s ->
-        s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(drogueRateFps = v) } }
+    ToggleRow(RECOVERY_DROGUE, rocket.hasDrogue) { on -> edit { it.copy(hasDrogue = on) } }
+    if (rocket.hasDrogue) {
+        NumField("Drogue ft/s", fmtD(rocket.drogueRateFps), Modifier.fillMaxWidth()) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(drogueRateFps = v) } }
+        }
+        NumField("Main deploy ft AGL", fmtD(rocket.mainDeployAltAglFt), Modifier.fillMaxWidth()) { s ->
+            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
+        }
     }
-    NumField("Main deploy ft AGL", fmtD(rocket.mainDeployAltAglFt), Modifier.fillMaxWidth()) { s ->
-        s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
-    }
-    NumField("Main ft/s", fmtD(rocket.mainRateFps), Modifier.fillMaxWidth()) { s ->
+    NumField(recoveryMainRateLabel(rocket.hasDrogue), fmtD(rocket.mainRateFps), Modifier.fillMaxWidth()) { s ->
         s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainRateFps = v) } }
     }
 }
+
+/** The Recovery switch's label. */
+internal const val RECOVERY_DROGUE = "Drogue"
+
+/** What the main's rate is called: with no drogue it is the one rate the rocket comes down at. */
+internal fun recoveryMainRateLabel(hasDrogue: Boolean): String = if (hasDrogue) "Main ft/s" else "Descent ft/s"
 
 /**
  * The sync section of a board connected directly: its state, what was read from

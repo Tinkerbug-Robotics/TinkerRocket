@@ -280,17 +280,7 @@ struct AccelCalibrationView: View {
         // turns. The measurement still names its face from its own reading.
         let live = self.live
         return Section("Six Faces") {
-            // The Beetle's axes, drawn; any other board's, in a line
-            // (AppFeatures.beetleAxesDiagram).
-            if device.features.beetleAxesDiagram {
-                Image("BeetleBoardAxes")
-                    .resizable().scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .accessibilityLabel(AccelSixFace.beetleAxesDescription)
-            } else {
-                Text(AccelSixFace.boardAxesText)
-                    .font(.caption).foregroundColor(.secondary)
-            }
+            BoardAxesView(features: device.features)
             Text("Set the board on each face in any order. The board must be still for 3 seconds while it measures each face.")
                 .font(.caption).foregroundColor(.secondary)
             ForEach(Face.allCases) { face in faceRow(face, isLive: live.face == face) }
@@ -791,5 +781,24 @@ private struct PoseGauge: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(row.axis) \(row.text)\(row.ok ? "" : ", not yet")")
+    }
+}
+
+/// The board's axes: the Beetle's, drawn; any other board's, in a line
+/// (AppFeatures.beetleAxesDiagram). On the six-face screen, and in a board's
+/// settings beside IMU Mounting's nose axis.
+struct BoardAxesView: View {
+    let features: AppFeatures
+
+    var body: some View {
+        if features.beetleAxesDiagram {
+            Image("BeetleBoardAxes")
+                .resizable().scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel(AccelSixFace.beetleAxesDescription)
+        } else {
+            Text(AccelSixFace.boardAxesText)
+                .font(.caption).foregroundColor(.secondary)
+        }
     }
 }

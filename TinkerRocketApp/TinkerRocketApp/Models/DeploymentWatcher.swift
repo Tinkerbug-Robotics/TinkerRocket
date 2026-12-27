@@ -39,6 +39,9 @@ struct RecoveryProfile {
     /// Unlike `mainDeployAglM`, which always holds a value, this says whether
     /// there is a main to come at all (`TouchdownPredictor`).
     let pyroMainAglM: Double?
+    /// Whether the rocket has a drogue (`Rocket.hasDrogue`).  With none its
+    /// one canopy is the main, wherever it opens.
+    let hasDrogue: Bool
 
     /// The profile stores recovery figures in feet and fps; this is SI.
     private static let metresPerFoot = 0.3048
@@ -47,11 +50,12 @@ struct RecoveryProfile {
     static let altitudeOnDescentMode: UInt8 = 1
 
     init(drogueMps: Double, mainMps: Double, mainDeployAglM: Double,
-         pyroMainAglM: Double? = nil) {
+         pyroMainAglM: Double? = nil, hasDrogue: Bool = true) {
         self.drogueMps = drogueMps
         self.mainMps = mainMps
         self.mainDeployAglM = mainDeployAglM
         self.pyroMainAglM = pyroMainAglM
+        self.hasDrogue = hasDrogue
     }
 
     init(_ p: RocketProfile) {
@@ -68,7 +72,8 @@ struct RecoveryProfile {
         self.init(drogueMps: p.drogueRateFps * Self.metresPerFoot,
                   mainMps: p.mainRateFps * Self.metresPerFoot,
                   mainDeployAglM: p.mainDeployAltAglFt * Self.metresPerFoot,
-                  pyroMainAglM: mainAlt)
+                  pyroMainAglM: mainAlt,
+                  hasDrogue: p.hasDrogue)
     }
 }
 
@@ -244,12 +249,14 @@ nonisolated final class DeploymentWatcher {
 
     /// First transition above the configured main altitude is the drogue; at
     /// or below it, the main has just fired (or the vehicle is single-deploy
-    /// and this is its only canopy).  With no profile there is nothing to
-    /// compare against and the honest answer is "a chute".
+    /// and this is its only canopy).  A rocket set to have no drogue has the
+    /// one canopy, the main, however high it opens.  With no profile there is
+    /// nothing to compare against and the honest answer is "a chute".
     private func classify(altM: Double, profile: RecoveryProfile?) -> DeploymentKind {
         if phase == .first { return .main }
-        guard let main = profile?.mainDeployAglM else { return .chute }
-        return altM > main ? .drogue : .main
+        guard let profile else { return .chute }
+        if !profile.hasDrogue { return .main }
+        return altM > profile.mainDeployAglM ? .drogue : .main
     }
 
     // MARK: - Verdict
