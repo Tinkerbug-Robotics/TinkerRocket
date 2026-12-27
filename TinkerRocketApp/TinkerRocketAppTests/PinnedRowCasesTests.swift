@@ -1,0 +1,154 @@
+import XCTest
+@testable import TinkerRocketApp
+
+/// The pinned rows and the verdict, against the cases both apps share
+/// (tests_cpp/fixtures/app_behavior/pinned_rows.json, whose `_comment` is the
+/// format). Android twin: PinnedRowCasesTest.kt.
+@MainActor
+final class PinnedRowCasesTests: XCTestCase {
+
+    private typealias Object = [String: Any]
+
+    private static let file: URL = {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<3 { url.deleteLastPathComponent() }   // this file, TinkerRocketAppTests, TinkerRocketApp
+        return url.appendingPathComponent("tests_cpp/fixtures/app_behavior/pinned_rows.json")
+    }()
+
+    private func fixture() throws -> Object {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.file)) as? Object)
+    }
+
+    func testTheSharedCases() throws {
+        let file = try fixture()
+        let cases = try XCTUnwrap(file["cases"] as? [Object])
+        XCTAssertGreaterThanOrEqual(cases.count, 54, "the file lost its cases")
+        for one in cases {
+            let name = try XCTUnwrap(one["name"] as? String)
+            let t = try telemetry(one, base: file)
+            let now = Date(timeIntervalSince1970: 2_000_000)
+            let away = (one["away"] as? [NSNumber]).map {
+                PinnedRow.Away(distanceM: $0[0].doubleValue, bearingDeg: $0[1].doubleValue)
+            }
+            let row = PinnedRow.of(
+                t, relayed: one["relayed"] as? Bool ?? false, freshness: try freshness(one["fresh"], now: now),
+                now: now, away: away,
+                pyroSettings: try XCTUnwrap(PadVerdict.PyroSettings(rawValue: one["pyroSettings"] as? String ?? "onBoard")),
+                noPyroOnPurpose: one["noPyroOnPurpose"] as? Bool ?? false)
+
+            for (key, want) in try XCTUnwrap(one["row"] as? Object) {
+                XCTAssertEqual(try value(key, of: row), want as? NSObject, "\(name): \(key)")
+            }
+            if let reasons = one["reasons"] as? [[String]] {
+                XCTAssertEqual(row.verdict.reasons.map { [$0.level.rawValue, $0.short, $0.long] }, reasons, name)
+            }
+        }
+    }
+
+    func testTheSharedTaps() throws {
+        let taps = try XCTUnwrap(fixture()["taps"] as? [Object])
+        XCTAssertGreaterThanOrEqual(taps.count, 9, "the file lost its taps")
+        for one in taps {
+            let followed = (one["followed"] as? String).map { DisplayPhase(rawValue: $0)! }
+            let tap = RowTap.of(followed: followed, sf: one["sf"] as? Int, bwKHz: (one["bw"] as? NSNumber)?.doubleValue,
+                                cr: one["cr"] as? Int)
+            XCTAssertEqual(tap == .confirm ? "confirm" : "select", one["tap"] as? String, "\(one["name"] ?? "")")
+        }
+    }
+
+    /// Whatever the health word says, the verdict is never better than the
+    /// rollup the rest of the app reads, and a row that says ready is ready.
+    func testTheVerdictIsNeverBetterThanTheRollup() throws {
+        let states = ["na", "ok", "degraded", "bad"]
+        let items = ["baro", "imu", "ekf", "gnss", "batt", "storage", "pyro1"]
+        for state in ["READY", "PRELAUNCH"] {
+            for n in 0..<Int(pow(4.0, Double(items.count))) {
+                var health: Object = ["mag": "ok", "absent": "na", "measured": ["na", "na", "na", "na"]]
+                var rest = n
+                for item in items {
+                    if item == "pyro1" { health["pyro"] = [states[rest % 4], "ok", "na", "na"] } else { health[item] = states[rest % 4] }
+                    rest /= 4
+                }
+                var t = TelemetryData()
+                t.state = state
+                t.state_received = true
+                t.voltage = 7.9
+                t.sensor_health = try word(health)
+                let level = PadVerdict.of(t, relayed: true).level
+                switch t.flightReadiness {
+                case .ready:    XCTAssertEqual(level, .ok, "\(health)")
+                case .caution:  XCTAssertEqual(level, .caution, "\(health)")
+                case .notReady: XCTAssertEqual(level, .stop, "\(health)")
+                default:        XCTFail("on the pad with a health word")
+                }
+            }
+        }
+    }
+
+    // MARK: - Reading a case
+
+    private func telemetry(_ one: Object, base: Object) throws -> TelemetryData {
+        var frame = try XCTUnwrap(base["frame"] as? Object)
+        for (key, value) in one["frame"] as? Object ?? [:] {
+            frame[key] = value is NSNull ? nil : value
+        }
+        if one["health"] as? String != "none" {
+            let health = try XCTUnwrap(base["health"] as? Object)
+                .merging(one["health"] as? Object ?? [:]) { _, own in own }
+            frame["h"] = try word(health)
+        }
+        return try JSONDecoder().decode(TelemetryData.self, from: JSONSerialization.data(withJSONObject: frame))
+    }
+
+    /// RocketComputerTypes.h, SH_*_SHIFT.
+    private func word(_ health: Object) throws -> Int {
+        let code = ["na": 0, "ok": 1, "degraded": 2, "bad": 3]
+        var h = 0
+        for (key, shift) in ["baro": 0, "imu": 2, "ekf": 4, "mag": 6, "gnss": 8, "batt": 10, "storage": 20, "absent": 22] {
+            h |= try XCTUnwrap(code[try XCTUnwrap(health[key] as? String, key)]) << shift
+        }
+        for (key, shift) in ["pyro": 12, "measured": 24] {
+            for (i, state) in try XCTUnwrap(health[key] as? [String]).enumerated() {
+                h |= try XCTUnwrap(code[state]) << (shift + i * 2)
+            }
+        }
+        return h
+    }
+
+    private func freshness(_ fresh: Any?, now: Date) throws -> RocketFreshness {
+        if let word = fresh as? String { return word == "never" ? .lost(lastSeen: nil) : .live }
+        guard let fresh = fresh as? [String: NSNumber] else { return .live }
+        if let age = fresh["paced"] { return .paced(age: age.doubleValue, every: try XCTUnwrap(fresh["every"]).doubleValue) }
+        if let age = fresh["stale"] { return .stale(age: age.doubleValue) }
+        return .lost(lastSeen: now.addingTimeInterval(-(try XCTUnwrap(fresh["lost"]).doubleValue)))
+    }
+
+    private func value(_ key: String, of row: PinnedRow) throws -> NSObject {
+        func slot(_ s: PinnedRow.Slot) -> NSObject { [s.text, s.level.rawValue] as NSArray }
+        func number(_ d: Double?) -> NSObject { d.map { NSNumber(value: $0) } ?? NSNull() }
+        switch key {
+        case "phase":   return row.phase.word as NSString
+        case "age":     return slot(row.age)
+        case "pyro":    return slot(row.pyro)
+        case "battery": return slot(row.battery)
+        case "gnss":    return slot(row.gnss)
+        case "log":     return slot(row.log)
+        case "verdict": return row.verdict.headline as NSString
+        case "level":   return row.verdict.level.rawValue as NSString
+        case "more":    return NSNumber(value: row.verdict.more)
+        case "detail":  return row.verdict.detail.map { $0 as NSString } ?? NSNull()
+        case "line2":
+            switch row.headline {
+            case .verdict:  return "verdict" as NSString
+            case .flight:   return "flight" as NSString
+            case .recovery: return "recovery" as NSString
+            }
+        case "altitudeM", "rateMps":
+            guard case .flight(let altitude, let rate) = row.headline else { return "not in flight" as NSString }
+            return number(key == "altitudeM" ? altitude : rate)
+        default:
+            XCTFail("unknown key \(key)")
+            return NSNull()
+        }
+    }
+}

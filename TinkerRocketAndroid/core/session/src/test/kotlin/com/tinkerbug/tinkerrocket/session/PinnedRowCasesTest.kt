@@ -1,0 +1,186 @@
+package com.tinkerbug.tinkerrocket.session
+
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData.FlightReadiness
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.fail
+
+/**
+ * The pinned rows and the verdict, against the cases both apps share
+ * (tests_cpp/fixtures/app_behavior/pinned_rows.json, whose `_comment` is the
+ * format).  iOS twin: PinnedRowCasesTests.swift.
+ */
+class PinnedRowCasesTest {
+
+    private val file: JsonObject by lazy {
+        val f = File(System.getProperty("tr.appBehaviorFixtures") ?: "").resolve("pinned_rows.json")
+        if (!f.isFile) fail("missing shared fixture at ${f.absolutePath}")
+        Json.parseToJsonElement(f.readText()).jsonObject
+    }
+
+    @Test
+    fun everyCaseOfTheSharedFile() {
+        val cases = file.getValue("cases").jsonArray.map { it.jsonObject }
+        if (cases.size < 54) fail("the file lost its cases")
+        val failures = mutableListOf<String>()
+        for (one in cases) {
+            val name = one.text("name")
+            val nowMs = 2_000_000_000L
+            val row = PinnedRow.of(
+                telemetry(one),
+                relayed = one.flag("relayed"),
+                freshness = freshness(one["fresh"], nowMs),
+                nowMs = nowMs,
+                away = one["away"]?.jsonArray?.map { it.jsonPrimitive.double }?.let { PinnedRow.Away(it[0], it[1]) },
+                pyroSettings = when (one.text("pyroSettings")) {
+                    null -> PadVerdict.PyroSettings.ON_BOARD
+                    "sending" -> PadVerdict.PyroSettings.SENDING
+                    "notSent" -> PadVerdict.PyroSettings.NOT_SENT
+                    else -> fail("$name: pyroSettings")
+                },
+                noPyroOnPurpose = one.flag("noPyroOnPurpose"),
+            )
+            for ((key, want) in one.getValue("row").jsonObject) {
+                val got = value(key, row)
+                if (got != plain(want)) failures += "$name: $key\n  expected ${plain(want)}\n  got      $got"
+            }
+            one["reasons"]?.let { want ->
+                val got = row.verdict.reasons.map { listOf(it.level.name.lowercase(), it.short, it.long) }
+                if (got != plain(want)) failures += "$name: reasons\n  expected ${plain(want)}\n  got      $got"
+            }
+        }
+        if (failures.isNotEmpty()) fail("${failures.size} differences:\n" + failures.joinToString("\n"))
+    }
+
+    @Test
+    fun everyTapOfTheSharedFile() {
+        val taps = file.getValue("taps").jsonArray.map { it.jsonObject }
+        if (taps.size < 9) fail("the file lost its taps")
+        for (one in taps) {
+            val followed = one.text("followed")?.let { word ->
+                DisplayPhase.entries.single { it.name.replace("_", "").equals(word, ignoreCase = true) }
+            }
+            val tap = RowTap.of(
+                followed, one["sf"]?.jsonPrimitive?.intOrNull, one["bw"]?.jsonPrimitive?.doubleOrNull,
+                one["cr"]?.jsonPrimitive?.intOrNull,
+            )
+            assertEquals(one.text("tap"), tap.name.lowercase(), one.text("name"))
+        }
+    }
+
+    /**
+     * Whatever the health word says, the verdict is never better than the
+     * rollup the rest of the app reads, and a row that says ready is ready.
+     */
+    @Test
+    fun theVerdictIsNeverBetterThanTheRollup() {
+        val shifts = listOf(0, 2, 4, 8, 10, 20, 12)   // baro, IMU, EKF, GNSS, battery, storage, pyro 1
+        for (state in listOf("READY", "PRELAUNCH")) {
+            for (n in 0 until (1 shl (2 * shifts.size))) {
+                var h = (1 shl 6) or (1 shl 14)   // magnetometer and pyro 2 OK
+                shifts.forEachIndexed { i, shift -> h = h or (((n shr (2 * i)) and 3) shl shift) }
+                val t = TelemetryData(state = state, stateReceived = true, voltage = 7.9f, sensorHealth = h)
+                val want = when (t.flightReadiness) {
+                    FlightReadiness.READY -> StatusLevel.OK
+                    FlightReadiness.CAUTION -> StatusLevel.CAUTION
+                    FlightReadiness.NOT_READY -> StatusLevel.STOP
+                    else -> fail("on the pad with a health word")
+                }
+                assertEquals(want, PadVerdict.of(t, relayed = true).level, "h=$h")
+            }
+        }
+    }
+
+    // ── Reading a case ───────────────────────────────────────────────────
+
+    private fun JsonObject.text(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull
+    private fun JsonObject.flag(key: String): Boolean = this[key]?.jsonPrimitive?.boolean ?: false
+
+    private fun telemetry(one: JsonObject): TelemetryData {
+        val frame = (file.getValue("frame").jsonObject + (one["frame"]?.jsonObject ?: emptyMap()))
+            .filterValues { it !is JsonNull }.toMutableMap()
+        val own = one["health"]
+        if (own !is JsonPrimitive) {
+            val health = file.getValue("health").jsonObject + (own?.jsonObject ?: emptyMap())
+            frame["h"] = JsonPrimitive(word(health))
+        }
+        return assertNotNull(TelemetryData.decode(JsonObject(frame)), one.text("name"))
+    }
+
+    /** RocketComputerTypes.h, SH_*_SHIFT. */
+    private fun word(health: Map<String, JsonElement>): Int {
+        val code = mapOf("na" to 0, "ok" to 1, "degraded" to 2, "bad" to 3)
+        var h = 0
+        val single = mapOf(
+            "baro" to 0, "imu" to 2, "ekf" to 4, "mag" to 6, "gnss" to 8, "batt" to 10, "storage" to 20, "absent" to 22,
+        )
+        for ((key, shift) in single) {
+            h = h or (code.getValue(health.getValue(key).jsonPrimitive.content) shl shift)
+        }
+        for ((key, shift) in mapOf("pyro" to 12, "measured" to 24)) {
+            health.getValue(key).jsonArray.forEachIndexed { i, state ->
+                h = h or (code.getValue(state.jsonPrimitive.content) shl (shift + i * 2))
+            }
+        }
+        return h
+    }
+
+    private fun freshness(fresh: JsonElement?, nowMs: Long): RocketFreshness {
+        if (fresh is JsonPrimitive && fresh.content == "never") return RocketFreshness.Lost(null)
+        if (fresh !is JsonObject) return RocketFreshness.Live
+        fun ms(key: String): Long? = fresh[key]?.jsonPrimitive?.int?.let { it * 1000L }
+        ms("paced")?.let { return RocketFreshness.Paced(it, ms("every")!!) }
+        ms("stale")?.let { return RocketFreshness.Stale(it) }
+        return RocketFreshness.Lost(nowMs - ms("lost")!!)
+    }
+
+    private fun plain(e: JsonElement): Any? = when (e) {
+        is JsonNull -> null
+        is JsonArray -> e.map(::plain)
+        is JsonPrimitive -> if (e.isString) e.content else e.double
+        is JsonObject -> fail("an object in an expected value")
+    }
+
+    private fun value(key: String, row: PinnedRow): Any? {
+        fun slot(s: PinnedRow.Slot) = listOf(s.text, s.level.name.lowercase())
+        val headline = row.headline
+        return when (key) {
+            "phase" -> row.phase.word
+            "age" -> slot(row.age)
+            "pyro" -> slot(row.pyro)
+            "battery" -> slot(row.battery)
+            "gnss" -> slot(row.gnss)
+            "log" -> slot(row.log)
+            "verdict" -> row.verdict.headline
+            "level" -> row.verdict.level.name.lowercase()
+            "more" -> row.verdict.more.toDouble()
+            "detail" -> row.verdict.detail
+            "line2" -> when (headline) {
+                is PinnedRow.Headline.Verdict -> "verdict"
+                is PinnedRow.Headline.Flight -> "flight"
+                is PinnedRow.Headline.Recovery -> "recovery"
+            }
+            "altitudeM" -> (headline as PinnedRow.Headline.Flight).altitudeM
+            "rateMps" -> (headline as PinnedRow.Headline.Flight).rateMps
+            else -> fail("unknown key $key")
+        }
+    }
+}

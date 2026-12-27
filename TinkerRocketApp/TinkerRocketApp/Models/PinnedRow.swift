@@ -1,0 +1,221 @@
+//
+//  PinnedRow.swift
+//  TinkerRocketApp
+//
+//  What the three lines of a rocket's pinned row say, from its newest frame:
+//  name, phase and how old the data is; the one thing that matters in this
+//  phase; and four slots (Pyro, Battery, GNSS, Log).  Pure rules, no views:
+//  `PinnedRowsView` only draws them.
+//
+//  Android twin: PinnedRow.kt.  Both apps run the cases in
+//  tests_cpp/fixtures/app_behavior/pinned_rows.json, words included.
+//
+
+import Foundation
+
+struct PinnedRow: Equatable {
+
+    /// One of the four slots of line 3.
+    struct Slot: Equatable {
+        let text: String
+        let level: StatusLevel
+        init(_ text: String, _ level: StatusLevel = .neutral) {
+            self.text = text
+            self.level = level
+        }
+    }
+
+    /// How far off the rocket is, seen from the phone.
+    struct Away: Equatable {
+        let distanceM: Double
+        let bearingDeg: Double
+    }
+
+    /// Line 2, which changes with the phase.
+    enum Headline: Equatable {
+        case verdict(PadVerdict)
+        /// Above the ground, and up (+) or down.
+        case flight(altitudeM: Double?, rateMps: Double?)
+        case recovery(Away)
+    }
+
+    let phase: DisplayPhase
+    /// How old the data is, in words, and its colour: old is orange, lost red.
+    let age: Slot
+    let headline: Headline
+    /// Also when `headline` shows something else, for the cards under the row.
+    let verdict: PadVerdict
+    let pyro: Slot
+    let battery: Slot
+    let gnss: Slot
+    let log: Slot
+
+    /// - Parameter away: the last fix as seen from the phone, or nil when
+    ///   either position is unknown.
+    static func of(_ t: TelemetryData, relayed: Bool, freshness: RocketFreshness, now: Date = Date(),
+                   away: Away? = nil, pyroSettings: PadVerdict.PyroSettings = .onBoard,
+                   noPyroOnPurpose: Bool = false) -> PinnedRow {
+        let phase = DisplayPhase.of(t, relayed: relayed)
+        let staleAge = freshness.staleAgeSec(now: now)
+        let verdict = PadVerdict.of(t, relayed: relayed, staleAgeSec: staleAge,
+                                    pyroSettings: pyroSettings, noPyroOnPurpose: noPyroOnPurpose)
+        return PinnedRow(phase: phase,
+                         age: ageSlot(freshness, now: now),
+                         headline: headline(t, phase: phase, freshness: freshness, away: away, verdict: verdict),
+                         verdict: verdict,
+                         pyro: pyroSlot(t, phase: phase, relayed: relayed, held: staleAge != nil,
+                                        noPyroOnPurpose: noPyroOnPurpose),
+                         battery: batterySlot(t),
+                         gnss: gnssSlot(t, phase: phase),
+                         log: logSlot(t, phase: phase))
+    }
+
+    // MARK: - Line 1
+
+    static func ageSlot(_ freshness: RocketFreshness, now: Date) -> Slot {
+        switch freshness {
+        case .live:                return Slot("live")
+        case .paced(let age, _):   return Slot(RocketFreshness.ageText(age))
+        case .stale(let age):      return Slot("\(RocketFreshness.ageText(age)) old", .caution)
+        case .lost(nil):           return Slot("not heard yet", .stop)
+        case .lost(let seen?):
+            return Slot("lost \(RocketFreshness.ageText(now.timeIntervalSince(seen)))", .stop)
+        }
+    }
+
+    // MARK: - Line 2
+
+    private static func headline(_ t: TelemetryData, phase: DisplayPhase, freshness: RocketFreshness,
+                                 away: Away?, verdict: PadVerdict) -> Headline {
+        var lost = false
+        if case .lost = freshness { lost = true }
+        if let away, phase == .landed || (phase.inFlight && lost) { return .recovery(away) }
+        if phase.inFlight {
+            return .flight(altitudeM: t.pressure_alt.map(Double.init), rateMps: t.altitude_rate.map(Double.init))
+        }
+        return .verdict(verdict)
+    }
+
+    // MARK: - Line 3
+
+    /// `held`: the newest frame is old. On the pad an old reading is not shown
+    /// as continuity at all (#297); in flight it is the last reading, and the
+    /// age on line 1 says so.
+    static func pyroSlot(_ t: TelemetryData, phase: DisplayPhase, relayed: Bool, held: Bool,
+                         noPyroOnPurpose: Bool) -> Slot {
+        let enabled = PadVerdict.enabledChannels(t)
+        switch phase {
+        case .off:     return Slot("stored")
+        case .waiting: return Slot("—")
+        case .descent, .landed:
+            if t.sim_active { return Slot("sim") }
+            if relayed { return Slot("not sent") }
+            if enabled.isEmpty { return Slot("none enabled") }
+            if phase == .descent {
+                return Slot("\(enabled.filter { t.pyroFired(channel: $0) }.count)/\(enabled.count) FIRED")
+            }
+            if let live = PadVerdict.unfiredChannels(t, relayed: relayed).first {
+                return Slot("CH\(live) not fired", .stop)
+            }
+            return Slot("locked")
+        case .starting, .calibrating, .onPad, .boost, .coast, .unknown:
+            break
+        }
+        guard t.hasSensorHealth else { return Slot("—") }
+        if held && !phase.inFlight { return Slot("no data") }
+        let pad = !phase.inFlight
+        if pad {
+            for ch in enabled where t.pyroHealth(channel: ch) == .bad {
+                return Slot(t.pyroMeasuredContinuity(channel: ch) == .ok ? "CH\(ch) invalid" : "CH\(ch) OPEN", .stop)
+            }
+            if let ch = enabled.first(where: { t.pyroHealth(channel: $0) == .degraded }) {
+                return Slot("CH\(ch) not read", .caution)
+            }
+        }
+        if enabled.isEmpty { return Slot("none enabled", pad && !noPyroOnPurpose ? .caution : .neutral) }
+        return Slot("\(enabled.filter { t.pyroHealth(channel: $0) == .ok }.count)/\(enabled.count) CONT")
+    }
+
+    static func batterySlot(_ t: TelemetryData) -> Slot {
+        guard let volts = t.voltage else { return Slot("—") }
+        return Slot(PadVerdict.voltsText(volts), level(of: t.battHealth))
+    }
+
+    static func gnssSlot(_ t: TelemetryData, phase: DisplayPhase) -> Slot {
+        if phase == .off || phase == .waiting { return Slot("—") }
+        if t.gnssAbsentMode { return Slot("no module", .caution) }
+        let fix = t.num_sats > 0 ? "3D · \(t.num_sats)" : "3D"
+        switch t.gnssHealth {
+        case .ok:       return Slot(fix)
+        case .degraded: return Slot(fix, .caution)
+        case .bad:      return Slot("no fix", .caution)
+        case .na:       // not reported: older firmware
+            if t.num_sats > 0 { return Slot(fix) }
+            return t.num_sats_received ? Slot("no fix", .caution) : Slot("—")
+        }
+    }
+
+    /// The flight log starts by itself at launch, so on the pad "not
+    /// recording" is right and says when it will be.
+    static func logSlot(_ t: TelemetryData, phase: DisplayPhase) -> Slot {
+        switch phase {
+        case .off, .waiting: return Slot("—")
+        case .landed:        return Slot("ended")
+        case .boost, .coast, .descent:
+            if t.rocketLoggingActive { return Slot("recording") }
+            return t.flags_received ? Slot("not recording", .stop) : Slot("—")
+        case .starting, .calibrating, .onPad, .unknown:
+            if t.storageHealth == .bad { return Slot("won't record", .stop) }
+            if t.rocketLoggingActive { return Slot("recording") }
+            return t.storageHealth == .degraded ? Slot("space low", .caution) : Slot("starts at launch")
+        }
+    }
+
+    private static func level(of health: TelemetryData.SensorHealth) -> StatusLevel {
+        switch health {
+        case .bad:      return .stop
+        case .degraded: return .caution
+        case .ok, .na:  return .neutral
+        }
+    }
+}
+
+// MARK: - Tapping a row
+
+/// What a tap on another rocket's row does.
+///
+/// The whole dashboard switches: cards, arrow, voice, the pyro test's target
+/// and the rocket the base station follows (owner, 2026-12-27). Nothing may
+/// show one rocket and act on another.
+///
+/// The base station's radio keeps every tracked rocket's hopping only while
+/// three rockets' frames fit its half second (`bs_tx_slots::airtimeFits`). At
+/// a slower setting it follows one, so switching away from a rocket in the
+/// air can lose it. Then the tap asks first.
+enum RowTap: Equatable {
+    case select
+    /// The rocket it would let go of is in the air.
+    case confirm
+
+    static let confirmTitle = "Switch while a rocket is in the air?"
+    static func confirmText(flying: String, target: String) -> String {
+        "\(flying) is in flight. At this radio setting the Tinker Base can follow only one rocket, so switching to"
+            + " \(target) may lose \(flying)'s telemetry."
+    }
+
+    /// `followed`: the phase of the rocket the base station follows, nil when
+    /// it follows none or the tapped one. `sf`, `bwKHz`, `cr`: its radio
+    /// settings, nil when not read yet, which counts as slow.
+    static func of(followed: DisplayPhase?, sf: Int?, bwKHz: Double?, cr: Int?) -> RowTap {
+        guard let followed, followed.inFlight else { return .select }
+        guard let sf, let bwKHz, let cr else { return .confirm }
+        return followsAll(sf: sf, bwKHz: bwKHz, cr: cr) ? .select : .confirm
+    }
+
+    /// `bs_tx_slots::airtimeFits`: a FAST frame and its 30 ms guard, three
+    /// times in 500 ms.
+    static func followsAll(sf: Int, bwKHz: Double, cr: Int) -> Bool {
+        let fast = LoraPadPacing.timeOnAirMs(payloadLen: LoraPadPacing.fastFrameBytes, sf: sf, bwKHz: bwKHz, cr: cr)
+        return (fast + 30) * 3 <= 500
+    }
+}
