@@ -86,7 +86,7 @@ final class DashboardTests: XCTestCase {
         await settle(0.5)
         XCTAssertTrue(syncer.isAttached(board))
         XCTAssertTrue(sent.contains(13), "its PID gains: \(sent)")
-        XCTAssertTrue(root.labels.contains { $0.hasPrefix("Current Rocket, Atlas, Board A") }, "\(root.labels)")
+        XCTAssertTrue(root.labels.contains { $0.hasPrefix("Atlas, Board A, On Pad, live") }, "\(root.labels)")
     }
 
     /// While a firmware update runs on the board it is sent nothing. The board
@@ -140,7 +140,7 @@ final class DashboardTests: XCTestCase {
     }
 
     /// The toolbar's gear is the base station's beside a board connected
-    /// directly, which has its settings in its own section.
+    /// directly, which has a button for its settings among its cards.
     func testTheBoardsSettingsOpenBesideABaseStation() async throws {
         provision("BOARD1", in: rocket("Atlas"))
         let root = await host()
@@ -162,10 +162,9 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(fleet.toolbarDevice === station)
     }
 
-    /// Of two boards connected directly one is synced at a time. What is opened
-    /// of the other one is about that board, and has it synced: its checklist,
-    /// also when both are in one rocket, and the settings.
-    func testWhatABoardsSectionOpensIsAboutThatBoard() async throws {
+    /// Of two boards connected directly the one on screen is synced, and the
+    /// toolbar and the checklist are its own, also when both are in one rocket.
+    func testATapOnARowBringsThatBoard() async throws {
         preflight.addMasterItem(.auto(.loggingActive))
         let atlas = rocket("Atlas")
         for unit in ["BOARD1", "BOARD2"] { provision(unit, in: atlas) }
@@ -180,8 +179,10 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(syncer.isAttached(first))
         XCTAssertTrue(fleet.toolbarDevice === first)
 
-        XCTAssertTrue(root.labels.contains { $0.hasPrefix("Atlas \u{00B7} ") && $0.hasSuffix(", 0/1") }, "\(root.labels)")
-        try await root.tap("Atlas \u{00B7} Board B, Complete")
+        XCTAssertTrue(root.labels.contains("Checklist 0/1"), "\(root.labels)")
+        try await root.tap("Atlas, Board B")
+        XCTAssertTrue(fleet.toolbarDevice === second)
+        try await root.tap("Checklist complete")
         await waitForSheet("All 1 steps complete", on: root)
         XCTAssertTrue(syncer.isAttached(second))
         XCTAssertEqual(fleet.openedLink, second.peripheralID)
@@ -190,10 +191,9 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(root.presentedViewController)
         XCTAssertTrue(fleet.toolbarDevice === second, "it stays the active one")
 
-        try await root.tap("Board Settings")
-        await waitForSheet(ActiveRocketSyncer.readingText, on: root)
+        try await root.tap("Atlas, Board A")
         XCTAssertTrue(syncer.isAttached(first))
-        XCTAssertEqual(fleet.openedLink, first.peripheralID)
+        XCTAssertTrue(fleet.toolbarDevice === first)
     }
 
     // MARK: - Drift Prediction from a connected page (user, 2026-12-27)

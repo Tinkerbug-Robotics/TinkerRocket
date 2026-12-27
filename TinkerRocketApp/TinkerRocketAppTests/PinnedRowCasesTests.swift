@@ -54,6 +54,25 @@ final class PinnedRowCasesTests: XCTestCase {
                                 cr: one["cr"] as? Int)
             XCTAssertEqual(tap == .confirm ? "confirm" : "select", one["tap"] as? String, "\(one["name"] ?? "")")
         }
+        let questions = try XCTUnwrap(fixture()["confirm"] as? [[String: Any]])
+        XCTAssertFalse(questions.isEmpty)
+        for one in questions {
+            XCTAssertEqual(RowTap.confirmText(flying: one["flying"] as! String, lost: one["lost"] as! Bool,
+                                              target: one["target"] as! String), one["text"] as? String)
+        }
+    }
+
+    /// The cards under the rows, in every part of the flight. Signal is always
+    /// right above Pyro (owner, 2026-12-27).
+    func testTheOrderOfTheCards() throws {
+        let orders = try XCTUnwrap(fixture()["orders"] as? [String: [String]])
+        XCTAssertEqual(Set(orders.keys), Set(DisplayPhase.allCases.map(\.rawValue)))
+        for phase in DisplayPhase.allCases {
+            let order = DashboardCard.order(in: phase)
+            XCTAssertEqual(order.map(\.rawValue), orders[phase.rawValue], phase.rawValue)
+            XCTAssertEqual(Set(order).count, order.count, "one of them twice: \(phase)")
+            if let signal = order.firstIndex(of: .signal) { XCTAssertEqual(order[signal + 1], .pyro, "\(phase)") }
+        }
     }
 
     /// Whatever the health word says, the verdict is never better than the

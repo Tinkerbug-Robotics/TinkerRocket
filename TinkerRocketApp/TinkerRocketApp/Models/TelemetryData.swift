@@ -685,7 +685,7 @@ struct TelemetryData: Codable {
     // rendered as the same bare INIT.  The FC now reports each step as it
     // STARTS (FC_BOOT_STATUS_MSG), and the OC forwards it ONLY while the FC is
     // still booting — so the absence of "bs" is itself information: the FC has
-    // not spoken at all this session (see RocketStateView).
+    // not spoken at all this session (see BootProgressLine).
     var fc_boot_step: Int?          // "bs": FcBootStep now starting (raw wire value)
     var fc_boot_ms: Int?            // "bt": ms since FC reset, saturating at 65535
     var fc_boot_degraded: Int = 0   // "bd": FCB_DEG_* bits; key omitted on a normal boot

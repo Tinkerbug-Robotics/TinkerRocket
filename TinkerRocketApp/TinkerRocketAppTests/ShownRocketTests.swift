@@ -1,0 +1,245 @@
+import CoreLocation
+import XCTest
+@testable import TinkerRocketApp
+
+/// Which rocket is on the dashboard, and that a tap on another one's row
+/// switches the whole of it: the cards, the arrow, voice, the pyro test and the
+/// rocket that the base station's radio follows (owner, 2026-12-27).
+@MainActor
+final class ShownRocketTests: XCTestCase {
+
+    private var suiteName: String!
+    private var defaults: UserDefaults!
+    private var store: RocketProfileStore!
+    private var fleet: BLEFleet!
+    private var directory: URL!
+
+    override func setUp() async throws {
+        suiteName = "ShownRocketTests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+        store = RocketProfileStore(directory: directory, defaults: defaults)
+        fleet = BLEFleet(knownDevices: KnownDeviceStore(defaults: defaults))
+    }
+
+    override func tearDown() async throws {
+        fleet.disconnectAll()
+        try? FileManager.default.removeItem(at: directory)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    // MARK: - Setup
+
+    private func connect(_ name: String) -> BLEDevice {
+        let link = UUID()
+        let device = FirmwareUpdateLiveDeviceTests.LinkedDevice(link, name: name)
+        fleet.linkDidConnect(device, link: link, name: name)
+        return device
+    }
+
+    /// A base station on network 5. `sf`: its spreading factor, at 250 kHz and
+    /// 4/5; nil while its settings are not read.
+    private func station(sf: Int? = 8) -> BLEDevice {
+        let bs = connect("TR-B-Test")
+        bs.receive(report: "config_identity", ["uid": "BASE1", "un": "Base", "nid": 5, "dt": "B"])
+        if let sf { bs.receive(report: "config", ["lsf": sf, "lbw": 250, "lcr": 5]) }
+        return bs
+    }
+
+    private func board(_ id: Int, _ name: String) -> BLEDevice {
+        let board = connect("TR-R-Test")
+        board.receive(BoardPower.on.rawValue)
+        board.receive(report: "config_identity", ["uid": "BOARD\(id)", "un": name, "nid": 5, "rid": id])
+        return board
+    }
+
+    private func hears(_ bs: BLEDevice, _ id: Int, _ name: String, _ state: String = "READY", flags: Int = 0) {
+        bs.receive(#"{"rid":\#(id),"run":"\#(name)","st":"\#(state)","fs":\#(flags),"h":1}"#)
+    }
+
+    private func subject(_ id: UInt8) throws -> RocketSubject {
+        try XCTUnwrap(fleet.scopedRockets.first { $0.key?.rocketID == id })
+    }
+
+    private var shown: UInt8? { fleet.shownRocket?.key?.rocketID }
+
+    // MARK: - Which one is on screen
+
+    func testThroughABaseStationItIsTheOneItFollows() throws {
+        let bs = station()
+        XCTAssertNil(fleet.shownRocket, "none was heard")
+        hears(bs, 1, "Booster")
+        hears(bs, 2, "Dart")
+        XCTAssertEqual(bs.focusRocketID, 1)
+        XCTAssertEqual(shown, 1)
+        XCTAssertTrue(fleet.rocket(on: bs)?.id == fleet.shownRocket?.id)
+    }
+
+    /// The followed one has not been heard, another has: nothing is on screen,
+    /// and the other one has its row.
+    func testARocketThatIsNotFollowedDoesNotTakeTheScreen() throws {
+        let bs = station()
+        fleet.setFocus(baseStation: bs, rocketID: 7)
+        hears(bs, 2, "Dart")
+        guard bs.focusRocketID == 7 else { return XCTFail("the pin moved to \(bs.focusRocketID ?? 0)") }
+        XCTAssertNil(fleet.shownRocket)
+        XCTAssertEqual(fleet.dashboardRockets.map { $0.key?.rocketID }, [2])
+        fleet.show(try subject(2))
+        XCTAssertEqual(shown, 2)
+    }
+
+    func testABoardThatConnectsDoesNotTakeTheScreen() throws {
+        let bs = station()
+        hears(bs, 1, "Booster")
+        let dart = board(2, "Dart")
+        XCTAssertEqual(shown, 1)
+        fleet.show(try subject(2))
+        XCTAssertTrue(fleet.activeDevice === dart)
+        XCTAssertEqual(shown, 2)
+        XCTAssertEqual(bs.focusRocketID, 1, "it does not hear Dart")
+        fleet.show(try subject(1))
+        XCTAssertTrue(fleet.activeDevice === bs)
+        XCTAssertEqual(shown, 1)
+    }
+
+    // MARK: - A tap switches everything
+
+    func testATapMovesTheRadioAndWhatFollowsIt() throws {
+        let bs = station()
+        hears(bs, 1, "Booster")
+        hears(bs, 2, "Dart", "LANDED")
+        var sent: [(UInt8, Data)] = []
+        bs.commandTap = { command, payload in sent.append((command, payload ?? Data())) }
+        XCTAssertEqual(fleet.tap(on: try subject(2)), .select)
+        fleet.show(try subject(2))
+        XCTAssertEqual(shown, 2)
+        XCTAssertEqual(bs.focusRocketID, 2)
+        XCTAssertEqual(bs.telemetry.state, "LANDED", "the cards are Dart's at once")
+        XCTAssertEqual(sent.filter { $0.0 == 45 }.count, 1, "the base station is told: \(sent)")
+        // Again: nothing to switch.
+        fleet.show(try subject(2))
+        XCTAssertEqual(sent.filter { $0.0 == 45 }.count, 1)
+    }
+
+    /// Of a rocket on its own link that the base station hears too, both.
+    func testARocketOnItsOwnLinkTakesTheRadioWithIt() throws {
+        let bs = station()
+        hears(bs, 1, "Booster")
+        hears(bs, 2, "Dart")
+        let dart = board(2, "Dart")
+        fleet.show(try subject(2))
+        XCTAssertTrue(fleet.activeDevice === dart)
+        XCTAssertTrue(fleet.shownRocket?.direct === dart)
+        XCTAssertEqual(bs.focusRocketID, 2)
+    }
+
+    /// It asks first only where the radio would let go of a rocket in the air.
+    func testATapAsksWhileTheFollowedOneFliesAndTheRadioFollowsOne() throws {
+        for (sf, flying, expected) in [(8, true, RowTap.select), (9, true, .confirm), (nil, true, .confirm),
+                                       (9, false, .select)] {
+            fleet.disconnectAll()
+            fleet = BLEFleet(knownDevices: KnownDeviceStore(defaults: defaults))
+            let bs = station(sf: sf)
+            hears(bs, 1, "Booster", flying ? "INFLIGHT" : "READY", flags: flying ? 1 : 0)
+            hears(bs, 2, "Dart")
+            XCTAssertEqual(fleet.tap(on: try subject(2)), expected, "SF\(sf ?? 0), flying \(flying)")
+            XCTAssertEqual(fleet.tap(on: try subject(1)), .select, "it is followed already")
+        }
+    }
+
+    // MARK: - Hidden rows
+
+    func testTheRocketOnScreenIsNeverHidden() throws {
+        let bs = station()
+        hears(bs, 1, "Booster")
+        hears(bs, 2, "Dart")
+        fleet.hiddenRocketKeys = Set(fleet.scopedRockets.compactMap(\.key))
+        XCTAssertEqual(fleet.dashboardRockets.map { $0.key?.rocketID }, [1])
+        fleet.show(try subject(2))
+        XCTAssertEqual(fleet.dashboardRockets.map { $0.key?.rocketID }, [2])
+        XCTAssertFalse(fleet.hiddenRocketKeys.contains(RocketKey(networkID: 5, rocketID: 2)))
+    }
+
+    // MARK: - A rocket flies out of Bluetooth range
+
+    func testTheBaseStationTakesOverTheRocketWhoseLinkDrops() throws {
+        let bs = station(sf: 9)
+        hears(bs, 1, "Booster")
+        let dart = board(2, "Dart")
+        hears(bs, 2, "Dart")
+        // On screen by its own link, while the radio follows the other one.
+        fleet.activeDeviceID = dart.peripheralID
+        XCTAssertEqual(shown, 2)
+        fleet.linkDidDrop(dart.peripheralID!, name: "Dart") {}
+        XCTAssertTrue(fleet.activeDevice === bs)
+        XCTAssertEqual(bs.focusRocketID, 2)
+        XCTAssertEqual(shown, 2, "the same rocket, now over LoRa")
+    }
+
+    /// Not when the radio would let go of another one in the air.
+    func testTheBaseStationKeepsARocketInTheAir() throws {
+        let bs = station(sf: 9)
+        hears(bs, 1, "Booster", "INFLIGHT", flags: 1)
+        let dart = board(2, "Dart")
+        hears(bs, 2, "Dart")
+        fleet.activeDeviceID = dart.peripheralID
+        fleet.linkDidDrop(dart.peripheralID!, name: "Dart") {}
+        XCTAssertEqual(bs.focusRocketID, 1)
+        XCTAssertEqual(shown, 1)
+    }
+
+    /// The link of a board that is not on screen changes nothing.
+    func testAnotherBoardsDropLeavesTheScreenAlone() throws {
+        let bs = station()
+        hears(bs, 1, "Booster")
+        let dart = board(2, "Dart")
+        hears(bs, 2, "Dart")
+        XCTAssertEqual(shown, 1)
+        fleet.linkDidDrop(dart.peripheralID!, name: "Dart") {}
+        XCTAssertEqual(shown, 1)
+        XCTAssertEqual(bs.focusRocketID, 1)
+    }
+
+    // MARK: - What a row is made from
+
+    /// An out computer that goes on sending while its flight computer is silent
+    /// has old data on a live link (#831).
+    func testValuesAreAsOldAsTheBoardSays() throws {
+        let dart = board(2, "Dart")
+        let now = Date()
+        XCTAssertEqual(try subject(2).shownFreshness(now: now), .live)
+        dart.receive(BoardPower.stale.rawValue)
+        XCTAssertEqual(try subject(2).shownFreshness(now: now), .stale(age: 5))
+    }
+
+    func testWhetherTheBoardHasThePyroSettings() {
+        let atlas = store.addRocket(name: "Atlas").id
+        store.moveBoard("BOARD1", to: atlas)
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: nil), .onBoard, "nobody has set them")
+        XCTAssertFalse(store.fliesWithoutPyro("BOARD1"), "nobody chose that")
+        store.edit(atlas) { $0.pyro1Enabled = true; $0.pyro1TriggerMode = 0; $0.pyro1TriggerValue = 2 }
+        XCTAssertTrue(store.owed(to: "BOARD1").contains(.pyro))
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: nil), .notSent, "a base station can send it none")
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: .sending([.pyro])), .sending)
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: .failed("")), .notSent)
+        // What the rocket would refuse is not on its way.
+        store.edit(atlas) { $0.pyro1TriggerValue = 200 }
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: .sending([.pyro])), .notSent)
+        store.edit(atlas) { $0.pyro1Enabled = false }
+        XCTAssertTrue(store.fliesWithoutPyro("BOARD1"))
+        XCTAssertEqual(store.pyroSettings(of: "BOARD9", state: nil), .onBoard, "a board in no rocket")
+    }
+
+    /// Two boards in one rocket: the row with one name to show has the board's.
+    func testTwoRowsOfOneRocketAreToldApartByTheirBoards() {
+        let atlas = store.addRocket(name: "Atlas").id
+        for unit in ["BOARD1", "BOARD2"] { store.moveBoard(unit, to: atlas) }
+        _ = board(1, "Main")
+        func names() -> [String] {
+            fleet.namedRows(store: store, syncer: ActiveRocketSyncer(), phone: nil, now: Date()).map(\.shortName)
+        }
+        XCTAssertEqual(names(), ["Atlas"])
+        _ = board(2, "Backup")
+        XCTAssertEqual(names().sorted(), ["Backup", "Main"])
+    }
+}

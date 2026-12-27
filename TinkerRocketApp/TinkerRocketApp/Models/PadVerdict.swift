@@ -20,7 +20,7 @@ enum StatusLevel: String {
 
 /// The part of the flight a rocket is in, in the dashboard's words. Voice and
 /// the app's rules keep the firmware's own state words.
-enum DisplayPhase: String {
+enum DisplayPhase: String, CaseIterable {
     case waiting, off, starting, calibrating, onPad, boost, coast, descent, landed, unknown
 
     /// `relayed`: heard through a base station. The power state is not sent
@@ -83,13 +83,17 @@ struct PadVerdict: Equatable {
     /// Red ones first; the headline carries the first.
     let reasons: [Reason]
 
+    /// The headline without its reason, for a row with one line.
+    var brief: String { headline.components(separatedBy: " — ").first ?? headline }
+
     /// The count beside the headline: reasons it does not name.
     var more: Int { max(0, reasons.count - 1) }
 
     /// - Parameters:
     ///   - staleAgeSec: age of the newest frame while the stream is not live,
     ///     else nil. The verdict is held then, not repeated (#836).
-    ///   - pyroSettings: a base station cannot tell, and passes `.onBoard`.
+    ///   - pyroSettings: of a relayed board only what this phone still owes it
+    ///     (`RocketProfileStore.pyroSettings`): a base station cannot tell.
     ///   - noPyroOnPurpose: the rocket's own settings have all four channels
     ///     off, so flying without charges is what the user chose.
     static func of(_ t: TelemetryData, relayed: Bool, staleAgeSec: TimeInterval? = nil,

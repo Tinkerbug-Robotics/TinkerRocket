@@ -28,6 +28,10 @@ final class BackportRenderTests: XCTestCase {
         return image.size
     }
 
+    private func readiness(_ t: TelemetryData) -> some View {
+        ReadinessCard(telemetry: t, verdict: PadVerdict.of(t, relayed: true)) { EmptyView() } settings: { EmptyView() }
+    }
+
     /// The "battery too high" advisory is one line on the narrowest phone
     /// (375 pt, less the dashboard's padding), and nothing at all otherwise.
     func testBatteryHighAdvisory_isOneLine() throws {
@@ -35,13 +39,15 @@ final class BackportRenderTests: XCTestCase {
         t.state = "READY"
         t.voltage = 12.3
         t.sensor_health = 3 << 10
-        let renderer = ImageRenderer(content: BatteryHighAdvisoryRow(telemetry: t).frame(width: 343))
+        let note = AttentionNote(text: try XCTUnwrap(t.batteryHighAdvisoryText))
+        let renderer = ImageRenderer(content: AttentionCard(notes: [note]).frame(width: 343))
         renderer.scale = 3
         let image = try XCTUnwrap(renderer.uiImage)
-        XCTAssertGreaterThan(image.size.height, 10)
-        XCTAssertLessThan(image.size.height, 24, "wrapped to a second line")
+        XCTAssertGreaterThan(image.size.height, 10 + 20)
+        XCTAssertLessThan(image.size.height, 24 + 20, "wrapped to a second line")
         t.sensor_health = 1 << 10
-        XCTAssertNil(ImageRenderer(content: BatteryHighAdvisoryRow(telemetry: t)).uiImage)
+        XCTAssertNil(t.batteryHighAdvisoryText)
+        XCTAssertNil(ImageRenderer(content: AttentionCard(notes: [])).uiImage)
     }
 
     func testFlagChips_renderAllStates() throws {
@@ -72,7 +78,7 @@ final class BackportRenderTests: XCTestCase {
         // got a banner over blank space), so the card render below only
         // proves the banner, and this one proves the dots.
         _ = try render(HealthDotRow(rows: t.sensorHealthRows), name: "health_dot_row")
-        _ = try render(HealthCardView(telemetry: t), name: "health_card_banner")
+        _ = try render(readiness(t), name: "health_card_banner")
 
         XCTAssertEqual(
             t.sensorHealthRows.map(\.name),
@@ -131,7 +137,7 @@ final class BackportRenderTests: XCTestCase {
         XCTAssertEqual(names, ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU",
                                "Storage", "Pyro 1", "Pyro 2", "Pyro 3", "Pyro 4"])
         _ = try render(HealthDotRow(rows: t.sensorHealthRows), name: "health_dot_row_12_gnss_imu")
-        _ = try render(HealthCardView(telemetry: t), name: "health_card_gnss_imu")
+        _ = try render(readiness(t), name: "health_card_gnss_imu")
     }
 
     /// #1755: the Mounting dot beside the GNSS board's IMU and all four pyros:
@@ -145,7 +151,7 @@ final class BackportRenderTests: XCTestCase {
         XCTAssertEqual(names, ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Mounting",
                                "Storage", "Pyro 1", "Pyro 2", "Pyro 3", "Pyro 4"])
         _ = try render(HealthDotRow(rows: t.sensorHealthRows), name: "health_dot_row_13_mounting")
-        _ = try render(HealthCardView(telemetry: t), name: "health_card_mounting")
+        _ = try render(readiness(t), name: "health_card_mounting")
     }
 
     /// How tall `text` sets on its own in the reason line's caption style, at
@@ -168,22 +174,22 @@ final class BackportRenderTests: XCTestCase {
         let line = try XCTUnwrap(off.gnssImuReasonLine)
         XCTAssertTrue(line.hasPrefix("The GNSS board's IMU is off or didn't start"), line)
         XCTAssertEqual(off.sensorHealthRows.first { $0.name == "GNSS IMU" }?.detail, line)
-        let withLine = try render(HealthCardView(telemetry: off), name: "health_card_gnss_imu_reason")
+        let withLine = try render(readiness(off), name: "health_card_gnss_imu_reason")
 
         let green = try JSONDecoder().decode(
             TelemetryData.self, from: "{\"h\":\(h),\"gi\":1,\"gw\":9}".data(using: .utf8)!)
         XCTAssertNil(green.gnssImuReasonLine)
         XCTAssertEqual(green.sensorHealthRows.map(\.name), off.sensorHealthRows.map(\.name))
-        let withoutLine = try render(HealthCardView(telemetry: green), name: "health_card_gnss_imu_green")
+        let withoutLine = try render(readiness(green), name: "health_card_gnss_imu_green")
         XCTAssertGreaterThan(withLine.height, withoutLine.height)
 
         // Nothing of the line is cut: the card grows by the sentence's own
-        // height plus the card's 12 pt spacing.  The sentence wraps at this
+        // height plus the card's 8 pt spacing.  The sentence wraps at this
         // width, so a line limit on it would fail here.
         let lineHeight = try captionHeight(line)
         let oneLine = try captionHeight("GNSS")
         XCTAssertGreaterThan(lineHeight, 1.5 * oneLine, "the line wraps at this width")
-        XCTAssertEqual(withLine.height - withoutLine.height, lineHeight + 12, accuracy: 1.0)
+        XCTAssertEqual(withLine.height - withoutLine.height, lineHeight + 8, accuracy: 1.0)
     }
 
     /// Before the first fix, where the rocket says what its receiver tracks

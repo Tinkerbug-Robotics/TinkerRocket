@@ -276,11 +276,13 @@ class BLEFleet: NSObject, ObservableObject {
         }
     }
 
-    /// `scopedRockets` minus the ones the user hid — one section each on the
-    /// dashboard, one pin each on the map.
+    /// `scopedRockets` minus the ones the user hid — one row each on the
+    /// dashboard, one pin each on the map.  The one whose cards are on screen
+    /// always has its row.
     var dashboardRockets: [RocketSubject] {
-        scopedRockets.filter { subject in
-            guard let key = subject.key else { return true }
+        let shown = shownRocket?.id
+        return scopedRockets.filter { subject in
+            guard let key = subject.key, subject.id != shown else { return true }
             return !hiddenRocketKeys.contains(key)
         }
     }
@@ -415,7 +417,7 @@ class BLEFleet: NSObject, ObservableObject {
     /// memory stay the same.
     private let leftOpenSettings = LeftOpenSettings()
 
-    // #390: fleet-level views (roster, units bar) derive from state that
+    // #390: fleet-level views (roster, pinned rows) derive from state that
     // lives on child objects (device.remoteRockets, identity readbacks).
     // BLEFleet doesn't otherwise republish when a child mutates, so forward
     // each device's objectWillChange while it is connected.
@@ -542,8 +544,8 @@ class BLEFleet: NSObject, ObservableObject {
     var voiceDevice: BLEDevice? { foregroundBaseStation }
 
     /// The rocket the callouts follow: the computer the dashboard is showing,
-    /// usually the followed one (`VoiceRocketPolicy`). The units bar and the
-    /// section headers mark it.
+    /// usually the followed one (`VoiceRocketPolicy`). Its pinned row
+    /// has a speaker.
     var voiceRocketKey: RocketKey? {
         guard let bs = voiceDevice, let rid = bs.voiceRocketID else { return nil }
         return RocketKey(networkID: bs.networkID, rocketID: rid)
@@ -1064,9 +1066,11 @@ extension BLEFleet {
     ///
     /// The other boards are left alone: only this link's device, observer and
     /// pending connect go, and the active board changes only when it is the
-    /// one that dropped (it then falls to the next connected board, or none).
+    /// one that dropped (it then falls to the base station that still hears its
+    /// rocket, else to the next connected board, or none).
     func linkDidDrop(_ id: UUID, name: String, reconnect: () -> Void) {
         let dropped = device(forLink: id)
+        let shown = shownRocket.flatMap { $0.direct === dropped ? $0.key : nil }
         dropped?.onDisconnect()
         devices.removeAll { $0.peripheralID == id }
         // No longer connecting/connected — drop the strong ref (#173).
@@ -1074,7 +1078,7 @@ extension BLEFleet {
         deviceObservers[id] = nil  // #390
 
         if activeDeviceID == id {
-            activeDeviceID = devices.first?.peripheralID
+            activeDeviceID = (baseStation(takingOver: shown) ?? devices.first)?.peripheralID
         }
 
         if userInitiatedDisconnects.consume(id) {

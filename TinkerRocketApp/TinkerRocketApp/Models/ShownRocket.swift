@@ -1,0 +1,169 @@
+//
+//  ShownRocket.swift
+//  TinkerRocketApp
+//
+//  Which rocket the dashboard shows, switching to another one, and what each
+//  rocket's pinned row is made from.  The words are `PinnedRow`'s.
+//
+
+import CoreLocation
+import Foundation
+
+// MARK: - The rocket on screen
+
+extension BLEFleet {
+
+    /// The rocket whose cards are on the dashboard, nil while there is none.
+    ///
+    /// The active board when it is connected directly, else the rocket the
+    /// base station follows.  There is no choice of its own to keep in step:
+    /// through a base station the cards, the arrow, the pyro test and the
+    /// radio are always the same rocket's.
+    var shownRocket: RocketSubject? {
+        if let active = activeDevice, !active.isBaseStation, let own = rocket(on: active) { return own }
+        return foregroundBaseStation.flatMap(rocket) ?? scopedRockets.first { $0.direct != nil }
+    }
+
+    /// The rocket whose frames are `device`'s own telemetry: the board itself,
+    /// or the one the base station follows, once it has heard it.
+    func rocket(on device: BLEDevice) -> RocketSubject? {
+        guard device.isBaseStation else { return scopedRockets.first { $0.direct === device } }
+        guard let followed = device.focusRocketID else { return nil }
+        return scopedRockets.first { $0.key?.rocketID == followed && $0.isHeard(by: device) }
+    }
+
+    /// What a tap on `rocket`'s row does (`RowTap`).
+    func tap(on rocket: RocketSubject) -> RowTap {
+        guard let bs = foregroundBaseStation, rocket.isHeard(by: bs),
+              let target = rocket.key?.rocketID, let followed = bs.focusRocketID, followed != target,
+              let left = bs.remoteRockets.first(where: { $0.rocketID == followed })
+        else { return .select }
+        return RowTap.of(followed: DisplayPhase.of(left.telemetry, relayed: true),
+                         sf: bs.rocketConfig?.loraSF.map(Int.init), bwKHz: bs.rocketConfig?.loraBwKHz.map(Double.init),
+                         cr: bs.rocketConfig?.loraCR.map(Int.init))
+    }
+
+    /// Switch the whole dashboard to `rocket`: the cards, and where the base
+    /// station hears it, the rocket its radio follows (owner, 2026-12-27).
+    /// Voice and the arrow follow the radio.
+    func show(_ rocket: RocketSubject) {
+        if let key = rocket.key, hiddenRocketKeys.contains(key) { hiddenRocketKeys.remove(key) }
+        let bs = foregroundBaseStation.flatMap { rocket.isHeard(by: $0) ? $0 : nil }
+        if let id = (rocket.direct ?? bs)?.peripheralID, activeDeviceID != id { activeDeviceID = id }
+        if let bs, let target = rocket.key?.rocketID, bs.focusRocketID != target {
+            setFocus(baseStation: bs, rocketID: target)
+        }
+    }
+
+    /// The Bluetooth link of the rocket on screen has gone, as it does at every
+    /// launch.  Where the base station hears that rocket too, the dashboard
+    /// stays on it: its radio follows it from here on.  Not when that would let
+    /// go of another rocket in the air (`RowTap`).
+    func baseStation(takingOver key: RocketKey?) -> BLEDevice? {
+        guard let bs = foregroundBaseStation, let key, key.networkID == bs.networkID,
+              let rocket = scopedRockets.first(where: { $0.key == key && $0.isHeard(by: bs) }),
+              tap(on: rocket) == .select else { return nil }
+        if bs.focusRocketID != key.rocketID { setFocus(baseStation: bs, rocketID: key.rocketID) }
+        return bs
+    }
+}
+
+extension RocketSubject {
+    func isHeard(by baseStation: BLEDevice) -> Bool {
+        relays.contains { $0.baseStation === baseStation }
+    }
+
+    /// The frames the dashboard shows of it: its own link's, else those of the
+    /// base station on screen, else of the one that heard it last.
+    func shownFrame(through baseStation: BLEDevice?) -> TelemetryData {
+        if let direct { return direct.telemetry }
+        return (relays.first { $0.baseStation === baseStation } ?? freshestRelay)?.remote.telemetry ?? TelemetryData()
+    }
+
+    /// How old that frame is.
+    func shownFreshness(now: Date) -> RocketFreshness {
+        guard let direct else { return freshness(now: now) }
+        let link = RocketFreshness.from(lastSeen: direct.lastTelemetryAt, now: now)
+        // The out computer keeps sending when the flight computer has gone
+        // quiet (#831): the values are as old as it says.
+        guard link == .live, direct.telemetry.data_status == .stale else { return link }
+        return .stale(age: max(Double(direct.telemetry.data_age_ms) / 1000, RocketFreshness.staleAfter))
+    }
+}
+
+// MARK: - What a row is made from
+
+extension RocketProfileStore {
+
+    /// Whether the board has the pyro settings of its rocket. `state` is the
+    /// sync state of its own link; nil when it is heard through a base station,
+    /// which can send it none.
+    func pyroSettings(of unitID: String, state: ActiveRocketSyncer.SyncState?) -> PadVerdict.PyroSettings {
+        guard owed(to: unitID).contains(.pyro), let settings = settings(of: rocketOfBoard(unitID)) else {
+            return .onBoard
+        }
+        if SettingsLimits.notSentText(.pyro, settings) != nil { return .notSent }
+        switch state {
+        case .reading, .sending, .confirmingPyro: return .sending
+        default:                                  return .notSent
+        }
+    }
+
+    /// The board's rocket has all four channels switched off.
+    func fliesWithoutPyro(_ unitID: String) -> Bool {
+        guard let p = settings(of: rocketOfBoard(unitID)), p.owned.contains(.pyro) else { return false }
+        return !(p.pyro1Enabled || p.pyro2Enabled || p.pyro3Enabled || p.pyro4Enabled)
+    }
+}
+
+/// One rocket's row: what it is called and what it says.
+struct NamedRow {
+    let rocket: RocketSubject
+    /// The rocket its board flies in, or the board while it is in none.
+    let name: String
+    /// The board, where `name` is not it.
+    let board: String?
+    /// Another row has the same `name`.
+    let isTwin: Bool
+    let row: PinnedRow
+
+    /// What to call it where there is room for one name.
+    var shortName: String { isTwin ? board ?? name : name }
+}
+
+extension BLEFleet {
+    /// The rows of the dashboard, in the roster's order.
+    /// - Parameter phone: where the phone is, nil while that is not known.
+    func namedRows(store: RocketProfileStore, syncer: ActiveRocketSyncer, phone: CLLocationCoordinate2D?,
+                   now: Date) -> [NamedRow] {
+        let rockets = dashboardRockets
+        let units = rockets.map { $0.direct?.unitID ?? knownDevices.heardBoard($0, now: now)?.unitID ?? "" }
+        let names = units.map { store.rocket(store.rocketOfBoard($0))?.name }
+        return rockets.indices.map { i in
+            let rocket = rockets[i], unit = units[i]
+            let away = phone.flatMap { phone in
+                rocket.key.flatMap { lastValidRocketFixes[$0] }.map { fix in
+                    PinnedRow.Away(from: phone, to: fix.coordinate)
+                }
+            }
+            let row = PinnedRow.of(
+                rocket.shownFrame(through: foregroundBaseStation), relayed: rocket.direct == nil,
+                freshness: rocket.shownFreshness(now: now), now: now, away: away,
+                pyroSettings: store.pyroSettings(of: unit, state: rocket.direct.map(syncer.state)),
+                noPyroOnPurpose: store.fliesWithoutPyro(unit))
+            return NamedRow(rocket: rocket, name: names[i] ?? rocket.name,
+                            board: names[i] == nil || names[i] == rocket.name ? nil : rocket.name,
+                            isTwin: names[i] != nil && names.filter { $0 == names[i] }.count > 1, row: row)
+        }
+    }
+}
+
+extension PinnedRow.Away {
+    init(from phone: CLLocationCoordinate2D, to fix: CLLocationCoordinate2D) {
+        self.init(
+            distanceM: LocationManager.haversineDistance(lat1: phone.latitude, lon1: phone.longitude,
+                                                         lat2: fix.latitude, lon2: fix.longitude),
+            bearingDeg: LocationManager.bearing(lat1: phone.latitude, lon1: phone.longitude,
+                                                lat2: fix.latitude, lon2: fix.longitude))
+    }
+}

@@ -45,7 +45,7 @@ enum RocketFreshness: Equatable {
     static let lostAfter: TimeInterval = 60.0
 
     /// Compact age for operator-facing labels: seconds under a minute, then
-    /// whole minutes.  Shared so the section header, the stale advisory line
+    /// whole minutes.  Shared so the pinned row, the Details page
     /// and the held go/no-go all phrase the same age identically — three
     /// different renderings of "how old is this" on one screen is how an
     /// operator ends up trusting the freshest-sounding one.
@@ -57,9 +57,7 @@ enum RocketFreshness: Equatable {
         return age < 60 ? "\(Int(age)) s" : "\(Int(age) / 60) min"
     }
 
-    /// How much to fade a card stack fed by this stream.  Matches the
-    /// focused dashboard's own 0.5 (DashboardView's `staleOpacity`) so a
-    /// rocket does not change appearance when it gains or loses focus.
+    /// How much to fade the values fed by this stream.
     var cardOpacity: Double {
         switch self {
         case .live, .paced: return 1.0

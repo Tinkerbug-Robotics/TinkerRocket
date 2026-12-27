@@ -492,12 +492,6 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         return PadPacing(ageMs: Int(age), gapMs: gap, regionName: region.flatMap(LoraRegion.name))
     }
 
-    var effectiveDataAgeMs: UInt32 {
-        guard isBaseStation, let age = focusedRelayAgeMs,
-              age > telemetry.data_age_ms else { return telemetry.data_age_ms }
-        return age
-    }
-
     func refreshFocusedRelayFreshness(now: Date = Date()) {
         guard isBaseStation, let focus = focusRocketID,
               let remote = remoteRockets.first(where: { $0.rocketID == focus })

@@ -52,15 +52,15 @@ enum FirmwareStamp {
         return "Firmware differs — " + groups.joined(separator: " · ")
     }
 
-    /// Board + firmware for a relayed rocket's section header, from its
+    /// Board + firmware for a relayed rocket's Details page, from its
     /// registry record (what the rocket said on its last Bluetooth link):
     /// "Board v9 · fw ee4fe786". nil when the record holds neither. The board
     /// is the provisioned one, falling back to the image's own board suffix.
     ///
     /// No "last seen" here: while the rocket is heard over LoRa that read as
-    /// though it were not.  The header's source line says when and over which
+    /// though it were not.  The page's source line says when and over which
     /// link it was last seen, once nothing hears it
-    /// (`RocketSectionHeader.sourceLine`).
+    /// (`RocketLink.sourceLine`).
     static func identityLine(for rec: KnownDevice) -> String? {
         var parts: [String] = []
 

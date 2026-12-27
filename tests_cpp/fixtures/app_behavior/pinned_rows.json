@@ -164,5 +164,21 @@
   {"name": "in the air at CR 4/8", "followed": "coast", "sf": 8, "bw": 250, "cr": 8, "tap": "confirm"},
   {"name": "in the air at 125 kHz", "followed": "coast", "sf": 8, "bw": 125, "cr": 5, "tap": "confirm"},
   {"name": "in the air, the setting not read", "followed": "coast", "sf": null, "bw": null, "cr": null, "tap": "confirm"}
- ]
+ ],
+ "confirm": [
+  {"flying": "Nike Smoke", "lost": false, "target": "Black Brant", "text": "Nike Smoke is in flight. At this radio setting the Tinker Base can follow only one rocket, so switching to Black Brant may lose Nike Smoke's telemetry."},
+  {"flying": "Nike Smoke", "lost": true, "target": "Black Brant", "text": "Nike Smoke was last heard in flight. At this radio setting the Tinker Base can follow only one rocket, so switching to Black Brant may lose Nike Smoke's telemetry."}
+ ],
+ "orders": {
+  "off": ["rocket", "battery", "power", "pyro", "tools", "details"],
+  "waiting": ["readiness", "signal", "pyro", "position", "battery", "recording", "summary", "tools", "power", "details"],
+  "starting": ["readiness", "signal", "pyro", "position", "battery", "recording", "summary", "tools", "power", "details"],
+  "calibrating": ["readiness", "signal", "pyro", "position", "battery", "recording", "summary", "tools", "power", "details"],
+  "onPad": ["readiness", "signal", "pyro", "position", "battery", "recording", "summary", "tools", "power", "details"],
+  "unknown": ["readiness", "signal", "pyro", "position", "battery", "recording", "summary", "tools", "power", "details"],
+  "boost": ["flight", "signal", "pyro", "position", "battery", "recording", "tools", "power", "details"],
+  "coast": ["flight", "signal", "pyro", "position", "battery", "recording", "tools", "power", "details"],
+  "descent": ["recovery", "signal", "pyro", "summary", "battery", "position", "recording", "tools", "power", "details"],
+  "landed": ["recovery", "signal", "pyro", "summary", "battery", "position", "recording", "tools", "power", "details"]
+ }
 }

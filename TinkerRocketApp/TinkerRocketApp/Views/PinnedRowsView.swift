@@ -1,0 +1,478 @@
+//
+//  PinnedRowsView.swift
+//  TinkerRocketApp
+//
+//  The rows that stay at the top of the connected dashboard: three lines for
+//  the rocket on screen, one for every other one, and one for the base station.
+//  What they say is `PinnedRow`'s; which rocket is on screen is
+//  `BLEFleet.shownRocket`'s.  Android twin: PinnedRows.kt.
+//
+
+import SwiftUI
+
+struct PinnedRowsView: View {
+    @ObservedObject var fleet: BLEFleet
+    @ObservedObject var locationManager: LocationManager
+    /// The height of the page, for how much of it the rows may take.
+    var pageHeight: CGFloat = 0
+    @EnvironmentObject private var store: RocketProfileStore
+    @EnvironmentObject private var syncer: ActiveRocketSyncer
+    @Environment(\.voiceCalloutsOn) private var voiceOn
+    @State private var rowsHeight: CGFloat = 0
+    /// The rocket a tap asked about first (`RowTap.confirm`).
+    @State private var asking: Question?
+
+    private struct Question {
+        let target: RocketSubject.ID
+        let text: String
+    }
+
+    /// Of the page. With more rockets the rows scroll.
+    static let mostOfThePage: CGFloat = 0.4
+
+    private var cap: CGFloat { pageHeight > 0 ? pageHeight * Self.mostOfThePage : .infinity }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 1 Hz: a rocket that has gone quiet publishes nothing, and its age
+            // still has to count.
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                rows(now: context.date)
+            }
+            if let bs = fleet.foregroundBaseStation {
+                Divider()
+                BaseLineView(bs: bs, fleet: fleet, locationManager: locationManager)
+            }
+            Divider()
+        }
+        .background(Color(.systemBackground))
+        .alert(RowTap.confirmTitle, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+               presenting: asking) { question in
+            Button("Switch") {
+                if let rocket = fleet.scopedRockets.first(where: { $0.id == question.target }) { fleet.show(rocket) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { question in
+            Text(question.text)
+        }
+    }
+
+    private func rows(now: Date) -> some View {
+        let rows = fleet.namedRows(store: store, syncer: syncer, phone: locationManager.userLocation, now: now)
+        let shown = fleet.shownRocket?.id
+        return ScrollView {
+            VStack(spacing: 0) {
+                if shown == nil, let bs = fleet.foregroundBaseStation {
+                    ListeningRow(bs: bs, knownDevices: fleet.knownDevices)
+                }
+                ForEach(rows, id: \.rocket.id) { named in
+                    if named.rocket.id != rows.first?.rocket.id || shown == nil { Divider() }
+                    button(named, isShown: named.rocket.id == shown, among: rows)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
+        }
+        .frame(height: rowsHeight > 0 ? min(rowsHeight, cap) : nil)
+        .scrollDisabled(rowsHeight <= cap)
+    }
+
+    private func button(_ named: NamedRow, isShown: Bool, among rows: [NamedRow]) -> some View {
+        Button { tap(named, among: rows) } label: {
+            Group {
+                if isShown {
+                    ShownRocketRow(named: named, heading: locationManager.heading, speaks: speaks(named))
+                } else {
+                    OtherRocketRow(named: named, speaks: speaks(named))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(spoken(named, isShown: isShown))
+        .accessibilityAddTraits(isShown ? .isSelected : [])
+        .accessibilityHint(isShown ? "" : "Shows this rocket")
+        .contextMenu {
+            if !isShown, let key = named.rocket.key {
+                Button { fleet.hiddenRocketKeys.insert(key) } label: { Label("Hide", systemImage: "eye.slash") }
+            }
+            if let direct = named.rocket.direct {
+                Button(role: .destructive) { fleet.disconnect(direct) } label: {
+                    Label("Disconnect", systemImage: "xmark.circle")
+                }
+            }
+        }
+        .background(ChecklistRecorder(rocket: named.rocket, fleet: fleet))
+    }
+
+    private func speaks(_ named: NamedRow) -> Bool { fleet.speaksFor(named.rocket, voiceOn: voiceOn) }
+
+    private func tap(_ named: NamedRow, among rows: [NamedRow]) {
+        guard named.rocket.id != fleet.shownRocket?.id else { return }
+        guard fleet.tap(on: named.rocket) == .confirm else { return fleet.show(named.rocket) }
+        let followed = rows.first {
+            $0.rocket.key?.rocketID == fleet.foregroundBaseStation?.focusRocketID && $0.rocket.direct == nil
+        }
+        asking = Question(target: named.rocket.id,
+                          text: RowTap.confirmText(flying: followed?.shortName ?? "The rocket it follows",
+                                                   lost: followed?.row.age.level == .stop,
+                                                   target: named.shortName))
+    }
+
+    private func spoken(_ named: NamedRow, isShown: Bool) -> String {
+        let row = named.row
+        var parts: [String?] = [named.name, named.board, row.phase.word.capitalized, row.age.text, row.headline.spoken]
+        if isShown {
+            parts += PinnedRow.slotNames.enumerated().map { "\($1) \(row.slots[$0].text)" }
+        }
+        if speaks(named) { parts.append("Voice callouts") }
+        return parts.compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+// MARK: - The rows
+
+extension StatusLevel {
+    /// As text on the page.
+    var textColor: Color {
+        switch self {
+        case .neutral: return .primary
+        case .ok:      return TRColor.rowOk
+        case .caution: return TRColor.rowCaution
+        case .stop:    return TRColor.rowStop
+        }
+    }
+
+    /// Under white text.
+    var fillColor: Color {
+        switch self {
+        case .neutral: return Color(.systemGray)
+        case .ok:      return TRColor.verdictOk
+        case .caution: return TRColor.verdictCaution
+        case .stop:    return TRColor.verdictStop
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .neutral: return "minus.circle"
+        case .ok:      return "checkmark.circle.fill"
+        case .caution: return "exclamationmark.triangle.fill"
+        case .stop:    return "xmark.octagon.fill"
+        }
+    }
+}
+
+extension PinnedRow {
+    static let slotNames = ["Pyro", "Battery", "GNSS", "Log"]
+    var slots: [Slot] { [pyro, battery, gnss, log] }
+}
+
+extension PinnedRow.Headline {
+    static func rateText(_ mps: Double?) -> String {
+        mps.map { UnitFormatter.speed(abs($0), decimals: 0) } ?? "—"
+    }
+
+    static func altitudeText(_ meters: Double?) -> String { meters.map { UnitFormatter.altitude($0) } ?? "—" }
+
+    /// "1840 ft NE".
+    static func awayText(_ away: PinnedRow.Away) -> String {
+        "\(UnitFormatter.distance(away.distanceM)) \(compassLabel(away.bearingDeg))"
+    }
+
+    var spoken: String {
+        switch self {
+        case .verdict(let v): return v.headline
+        case .flight(let altitude, let rate):
+            return "\(Self.altitudeText(altitude)), \((rate ?? 0) < 0 ? "down" : "up") \(Self.rateText(rate))"
+        case .recovery(let away): return "\(Self.awayText(away)) to last fix"
+        }
+    }
+}
+
+/// The three lines of the rocket whose cards are below.
+struct ShownRocketRow: View {
+    let named: NamedRow
+    /// Which way the phone points, for the arrow to the last fix.
+    var heading: Double = 0
+    var speaks = false
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+
+    private var row: PinnedRow { named.row }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(named.name).font(.subheadline.weight(.bold)).lineLimit(1).layoutPriority(1)
+                if let board = named.board {
+                    Text(board).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                }
+                Text(row.phase.word).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+                if speaks { SpeakerMark() }
+                Spacer(minLength: 0)
+                Text(row.age.text)
+                    .font(.subheadline.weight(.semibold)).monospacedDigit()
+                    .foregroundColor(row.age.level.textColor)
+                    .lineLimit(1).fixedSize()
+            }
+            headline.frame(minHeight: 32)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(row.slots.indices, id: \.self) { i in
+                        if i > 0 { Spacer(minLength: 8) }
+                        slot(i)
+                    }
+                }
+                // Larger text, or a narrow phone.
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
+                    GridRow { slot(0); slot(1) }
+                    GridRow { slot(2); slot(3) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 5)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func slot(_ i: Int) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(PinnedRow.slotNames[i]).font(.caption2).foregroundColor(.secondary)
+            Text(row.slots[i].text)
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(row.slots[i].level.textColor)
+        }
+        .lineLimit(1)
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private var headline: some View {
+        switch row.headline {
+        case .verdict(let verdict):
+            HStack(spacing: 8) {
+                Image(systemName: verdict.level.icon)
+                Text(verdict.headline).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+                if verdict.more > 0 { Text("+\(verdict.more)").font(.subheadline.weight(.bold)) }
+            }
+            .font(.title3.weight(.bold))
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .background(verdict.level.fillColor)
+            .cornerRadius(8)
+        case .flight(let altitude, let rate):
+            HStack(spacing: 8) {
+                Text(PinnedRow.Headline.altitudeText(altitude))
+                Text("·").foregroundColor(.secondary)
+                Image(systemName: (rate ?? 0) < 0 ? "arrow.down" : "arrow.up").font(.headline.weight(.bold))
+                Text(PinnedRow.Headline.rateText(rate))
+            }
+            .font(.title3.weight(.bold)).monospacedDigit()
+            .lineLimit(1).minimumScaleFactor(0.7)
+        case .recovery(let away):
+            HStack(spacing: 8) {
+                Image(systemName: "location.north.fill")
+                    .foregroundColor(TRColor.accent)
+                    .rotationEffect(.degrees(away.bearingDeg - heading))
+                Text(PinnedRow.Headline.awayText(away)).font(.title3.weight(.bold)).monospacedDigit()
+                Text("to last fix").font(.subheadline).foregroundColor(.secondary)
+            }
+            .font(.title3)
+            .lineLimit(1).minimumScaleFactor(0.7)
+        }
+    }
+}
+
+/// Any other rocket, in one line. A tap shows it.
+private struct OtherRocketRow: View {
+    let named: NamedRow
+    let speaks: Bool
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+
+    private var row: PinnedRow { named.row }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(named.shortName).font(.subheadline.weight(.bold)).lineLimit(1)
+            Text(row.phase.word).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+            if speaks { SpeakerMark() }
+            Spacer(minLength: 0)
+            headline.font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
+            Text(row.age.text)
+                .font(.footnote.weight(.semibold)).monospacedDigit()
+                .foregroundColor(row.age.level.textColor)
+                .lineLimit(1).fixedSize()
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 44)
+    }
+
+    @ViewBuilder
+    private var headline: some View {
+        switch row.headline {
+        case .verdict(let verdict):
+            Label(verdict.brief, systemImage: verdict.level.icon)
+                .labelStyle(.titleAndIcon)
+                .foregroundColor(verdict.level == .neutral ? .secondary : verdict.level.textColor)
+        case .flight(let altitude, let rate):
+            HStack(spacing: 4) {
+                Text(PinnedRow.Headline.altitudeText(altitude))
+                Image(systemName: (rate ?? 0) < 0 ? "arrow.down" : "arrow.up").font(.caption.weight(.bold))
+                Text(PinnedRow.Headline.rateText(rate))
+            }
+            .monospacedDigit()
+        case .recovery(let away):
+            Text(PinnedRow.Headline.awayText(away)).monospacedDigit()
+        }
+    }
+}
+
+private struct SpeakerMark: View {
+    var body: some View {
+        Image(systemName: "speaker.wave.2.fill").font(.caption2).foregroundColor(.secondary)
+    }
+}
+
+/// While the base station has yet to hear the rocket it follows, or any.
+private struct ListeningRow: View {
+    @ObservedObject var bs: BLEDevice
+    @ObservedObject var knownDevices: KnownDeviceStore
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "dot.radiowaves.left.and.right").foregroundColor(.secondary)
+            Text(text).font(.subheadline.weight(.semibold)).lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var text: String {
+        guard let followed = bs.focusRocketID else { return "No rocket heard yet" }
+        let name = knownDevices.heardName(networkID: bs.networkID, boardID: followed, name: nil)
+        return "\(name): not heard yet"
+    }
+}
+
+// MARK: - The base station's line
+
+/// The base station in one line: its battery, its own log, and Add.
+struct BaseLineView: View {
+    @ObservedObject var bs: BLEDevice
+    @ObservedObject var fleet: BLEFleet
+    @ObservedObject var locationManager: LocationManager
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "antenna.radiowaves.left.and.right").foregroundColor(TRColor.rowCaution)
+            Text(bs.displayName).fontWeight(.bold).lineLimit(1)
+            Text(bs.telemetry.bsSocDisplay).lineLimit(1).fixedSize()
+            Text(bs.telemetry.bs_logging_active ? "log on" : "log off").lineLimit(1).fixedSize()
+            Spacer(minLength: 0)
+            HiddenRocketsButton(fleet: fleet)
+            AddDeviceButton(fleet: fleet)
+        }
+        .font(.footnote)
+        .foregroundColor(.secondary)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 32)
+        // Phone GPS drives the direction-to-rocket arrow — only useful while a
+        // base station is relaying positions.
+        .onAppear {
+            locationManager.startUpdates()
+            // Re-report promptly on (re)appear: the fix at the start of a
+            // logging session is the one worth having.
+            locationManager.resetFixThrottle()
+        }
+        .onDisappear { locationManager.stopUpdates() }
+        // …and, since the phone IS the base station's position, push it down so
+        // the CSV records it. The BS has no GNSS, so without this the range
+        // between the two ends is displayed and then discarded, and a range
+        // test cannot be reconstructed from its own logs. Throttled inside
+        // reportFix; the BS ignores it unless a session is open.
+        .onReceive(locationManager.$userLocation) { _ in
+            locationManager.reportFix(to: bs)
+        }
+        // The phone's LoRa region (cmd 86), looked up on the phone.
+        .phoneRegionReport(bs, locationManager)
+    }
+}
+
+/// Brings back the rows that were hidden.
+struct HiddenRocketsButton: View {
+    @ObservedObject var fleet: BLEFleet
+
+    private var hidden: [RocketKey] {
+        let shown = Set(fleet.dashboardRockets.compactMap(\.key))
+        return fleet.scopedRockets.compactMap(\.key).filter { !shown.contains($0) }
+    }
+
+    var body: some View {
+        if !hidden.isEmpty {
+            Button("\(hidden.count) hidden") { fleet.hiddenRocketKeys.subtract(hidden) }
+                .accessibilityLabel("Show \(hidden.count) hidden")
+        }
+    }
+}
+
+/// Connect another board: an explicit scan opens the picker (#394).
+/// #1413: greyed out when Bluetooth cannot scan; the front page's status line
+/// is where the reason and the fix are shown.
+struct AddDeviceButton: View {
+    @ObservedObject var fleet: BLEFleet
+
+    var body: some View {
+        Button { fleet.startScanning(userInitiated: true) } label: {
+            Text("+ Add").fontWeight(.bold).frame(minHeight: 32).contentShape(Rectangle())
+        }
+        .foregroundColor(fleet.bluetoothAvailability.canScan ? TRColor.accent : .secondary)
+        .disabled(!fleet.bluetoothAvailability.canScan)
+        .accessibilityLabel("Add")
+    }
+}
+
+// MARK: - Every board's checklist
+
+/// Keeps the run's record of the auto steps of one rocket's checklist up to
+/// date while its row is on screen, which is always: the count itself stands in
+/// the Readiness card of the rocket on screen, and another rocket's board can
+/// pass a check meanwhile.
+private struct ChecklistRecorder: View {
+    let rocket: RocketSubject
+    let fleet: BLEFleet
+
+    var body: some View {
+        if let direct = rocket.direct {
+            Recorder(link: BoardLink(direct), fleet: fleet, source: direct)
+        } else if let relay = rocket.relays.first(where: { $0.baseStation === fleet.foregroundBaseStation })
+                    ?? rocket.freshestRelay {
+            Recorder(link: BoardLink(relay.baseStation, boardID: relay.remote.rocketID), fleet: fleet,
+                     source: relay.remote)
+        }
+    }
+
+    /// Goes by each frame of `source`: a check can pass in one and not in the
+    /// next.
+    private struct Recorder<Source: ObservableObject>: View {
+        let link: BoardLink
+        @ObservedObject var fleet: BLEFleet
+        @ObservedObject var source: Source
+        @EnvironmentObject private var store: RocketProfileStore
+        @EnvironmentObject private var preflight: PreflightStore
+        @EnvironmentObject private var syncer: ActiveRocketSyncer
+
+        var body: some View {
+            if case .list(let list)? = fleet.checklistLine(for: link, in: store, preflight: preflight) {
+                Color.clear.recordingPreflight(
+                    PreflightReading.now(list: list, fleet: fleet, profileStore: store, preflight: preflight,
+                                         syncer: syncer).seen,
+                    for: list)
+            }
+        }
+    }
+}

@@ -198,8 +198,9 @@ enum RowTap: Equatable {
     case confirm
 
     static let confirmTitle = "Switch while a rocket is in the air?"
-    static func confirmText(flying: String, target: String) -> String {
-        "\(flying) is in flight. At this radio setting the Tinker Base can follow only one rocket, so switching to"
+    /// `lost`: nothing has been heard of the flying one for a minute.
+    static func confirmText(flying: String, lost: Bool = false, target: String) -> String {
+        "\(flying) \(lost ? "was last heard" : "is") in flight. At this radio setting the Tinker Base can follow only one rocket, so switching to"
             + " \(target) may lose \(flying)'s telemetry."
     }
 
