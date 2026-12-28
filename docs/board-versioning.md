@@ -227,6 +227,13 @@ and 1 dangling track (33 items), with 0 parity issues.
 RTC on the internal RC oscillator and never used them. `U3`'s pins 21 and 22 are open. The Base's DRC
 is now 28 items (five silkscreen overlaps went with the parts), with 0 parity issues.
 
+**2026-12-28 — the Tinker-Base V3's `J8` is on the back, with soldering room round its legs.** The
+jack moved to the back for the case, so its legs are soldered on the front. The radio `U16` moved down
+4.0 mm, and `L5`, `Q1`–`Q3` and the `U14` group moved away too: the nearest part is now 2.7 mm from a
+leg's pad (it was 0.5 mm). The antenna line is 12.2 mm (it was 8.2 mm), and the owner re-routed the
+radio's lines on B.Cu. The outline and the mounting holes did not change. The stored pours are older
+than the last vias: refill the zones before plotting (`hardware/tinker-base/README.md`, *Status*).
+
 **2026-12-27 — the Beetle V4 has `FL3` and `J8` placed; its layout is not finished.** The owner's
 save places and routes both parts. The top edge moved out 2.8 mm for the through-hole jack, so the
 outline is 27.08 × 73.22 mm (V3: 26.83 × 70.35 mm), and the corner holes `H1` and `H3` moved up with
