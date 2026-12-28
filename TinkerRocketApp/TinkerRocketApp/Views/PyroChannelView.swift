@@ -307,20 +307,13 @@ struct PyroDeliveryLine: View {
 /// live, and live rows beside a text field that is typed in hung the keyboard
 /// (#361: a negative TUIKeyplane width on the first focus of the Delay).
 ///
-/// Mirrors the dashboard pyro tile: continuity shows only while the shared ARM
-/// FET is engaged (after a Test Continuity pulse or when armed), and is read
-/// through device.pyroContinuity + PyroContinuityBadge so both surfaces render
-/// the same four states from the same source (#828). #297 fail-safe on a stale
-/// frame is .noData — a hollow grey "NO DATA" — not a red "NO CONT"; red is
-/// reserved for a MEASURED open. The actuating buttons hide once armed / fired
-/// / in flight.
+/// The reading is the tile's (`PyroReading`). The test button hides once armed,
+/// fired or in flight.
 private struct PyroChannelTestControls: View {
     @ObservedObject var device: BLEDevice
     let channel: Int
     /// Open the full-screen test fire.
     let onTestFire: () -> Void
-
-    @State private var contTestActive = false
 
     var body: some View {
         if device.isConnected && !device.isBaseStation {
@@ -330,20 +323,14 @@ private struct PyroChannelTestControls: View {
 
     @ViewBuilder
     private var rows: some View {
-        if device.telemetry.pyro_armed || contTestActive {
+        if let reading = device.pyroReading(channel: channel,
+                                            enabled: device.rocketConfig?.pyroTrigger(channel).enabled ?? false) {
             HStack {
                 Text("Continuity")
                 Spacer()
-                if device.contTestPending(channel: UInt8(channel)) {
-                    ProgressView().controlSize(.mini)
-                    Text("TESTING")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.secondary)
-                } else {
-                    PyroContinuityBadge(state: device.pyroContinuity(channel: channel),
-                                        font: .subheadline.weight(.semibold))
-                }
+                PyroContinuityBadge(reading: reading, font: .subheadline.weight(.semibold))
             }
+            .accessibilityElement(children: .combine)
         }
 
         let blocked = device.telemetry.pyro_armed
@@ -352,7 +339,7 @@ private struct PyroChannelTestControls: View {
         if !blocked {
             // Rail gate: with the FC powered off the OC refuses cmd 35/36
             // outright (a queued test would deliver its fire/ARM pulse at
-            // the next power-on), so don't offer buttons that can only be
+            // the next power-on), so don't offer a button that can only be
             // refused. #377: pwr_pin_on reads false until the first
             // telemetry frame, which fails safe to disabled here.
             let railOn = device.telemetry.pwr_pin_on
@@ -360,15 +347,6 @@ private struct PyroChannelTestControls: View {
             // would wait there and run later.
             let pathBlock = device.pyroPathBlock
             let canTest = railOn && pathBlock == nil
-            Button("Test Continuity") {
-                device.sendPyroContTest(channel: UInt8(channel))
-                contTestActive = true
-                // Auto-hide the readout after 5s, matching the dashboard.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                    contTestActive = false
-                }
-            }
-            .disabled(!canTest)
             Button(PyroChannelText.test) { onTestFire() }
                 .foregroundColor(canTest ? .orange : .secondary)
                 .disabled(!canTest)

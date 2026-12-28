@@ -159,6 +159,9 @@ public data class PinnedRow(
                 }
             }
             if (enabled.isEmpty()) return Slot("None Enabled")
+            if (!phase.inFlight && PadVerdict.noFlightBattery(t)) {
+                return Slot(PyroReading.NEEDS_BATTERY, StatusLevel.CAUTION)
+            }
             return Slot("${enabled.count { t.pyroHealth(it) == SensorHealth.OK }}/${enabled.size} CONT")
         }
 

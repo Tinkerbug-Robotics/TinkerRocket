@@ -133,12 +133,14 @@ struct PadVerdict: Equatable {
     /// The health dots under the verdict. For a pyro channel the board's own
     /// word is only that a charge is connected, by the settings it has. While
     /// those are not the rocket's, its dot is as red or orange as the verdict: a
-    /// green one beside "pyro not sent" read as good (user, 2026-12-28).
+    /// green one beside "pyro not sent" read as good (user, 2026-12-28). Nor is
+    /// it green on USB power alone, where the reading proves nothing.
     static func healthRows(_ t: TelemetryData, pyroSettings: PyroSettings) -> [TelemetryData.SensorHealthRow] {
         t.sensorHealthRows.map { row in
             guard row.name.hasPrefix("Pyro") else { return row }
             switch pyroSettings {
-            case .onBoard:                         return row
+            case .onBoard:
+                return row.state == .ok && noFlightBattery(t) ? .init(name: row.name, state: .degraded) : row
             case .sending where row.state == .bad: return row
             case .sending:                         return .init(name: row.name, state: .degraded)
             case .notSent:                         return .init(name: row.name, state: .bad)
@@ -248,12 +250,15 @@ struct PadVerdict: Equatable {
     /// A charge is wired to the channel and nothing will fire it. The board
     /// measures every channel, enabled or not.
     ///
-    /// On USB power alone every channel measures as connected, so it takes a
-    /// battery reading to believe one. A sim is flown on the bench.
+    /// A sim is flown on the bench.
     static func wiredNotEnabled(_ t: TelemetryData, channel: Int) -> Bool {
         t.hasSensorHealth && t.pyroHealth(channel: channel) == .na && t.pyroMeasuredContinuity(channel: channel) == .ok
-            && t.battHealth != .na && !t.sim_active
+            && !noFlightBattery(t) && !t.sim_active
     }
+
+    /// On USB power alone every channel measures as connected, so it takes a
+    /// battery reading to believe one.
+    static func noFlightBattery(_ t: TelemetryData) -> Bool { t.hasSensorHealth && t.battHealth == .na }
 
     /// Volts to a tenth, rounded down: 6.96 V must not read "7.0 V" beside a
     /// line saying it is under 7.0 V.
@@ -305,7 +310,7 @@ struct PadVerdict: Equatable {
                      "Check both leads and CMN. Not used? Set it to not enabled.")
             case .degraded:
                 wait("Pyro \(ch)", "CH\(ch) not read", "CH\(ch): continuity not read yet.",
-                     "Wait a second or tap Test Continuity.")
+                     "Wait a few seconds: the flight computer reads it by itself.")
             case .na where wiredNotEnabled(t, channel: ch):
                 stop("Pyro \(ch)", "CH\(ch) not enabled",
                      "CH\(ch) has a charge wired to it but is not enabled, so it will not fire.",

@@ -462,18 +462,18 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(labels(root).contains(PreflightChecklist.pyroNotKnown), "\(labels(root))")
         store.edit(atlas) { $0.pyro1Enabled = true }
         await settle()
-        XCTAssertTrue(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
+        XCTAssertTrue(labels(root).contains("Ch 1 not read"), "\(labels(root))")
 
         let boards = store.boards, none = "No pyro channels enabled"
         store.edit(atlas) { $0.pyro1Enabled = false }
         await settle()
         XCTAssertEqual(store.boards, boards)
-        XCTAssertFalse(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
+        XCTAssertFalse(labels(root).contains("Ch 1 not read"), "\(labels(root))")
         XCTAssertTrue(labels(root).contains(none), "\(labels(root))")
         XCTAssertEqual(preflight.config(for: list(atlas))?.notApplicable, [cont.id.uuidString: none])
         store.edit(atlas) { $0.pyro1Enabled = true }
         await settle()
-        XCTAssertTrue(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
+        XCTAssertTrue(labels(root).contains("Ch 1 not read"), "\(labels(root))")
         XCTAssertEqual(preflight.config(for: list(atlas))?.notApplicable, [:])
     }
 
@@ -1489,7 +1489,7 @@ final class BoardScreensTests: XCTestCase {
             PyroChannelsView(device: board, open: { opened.append($0) })
             TestingControlsView(device: board, activeSheet: .constant(nil))
         })
-        try await root.tap("CH 1, Disabled", disabled: true)
+        try await root.tap("CH 1, Not Read, Disabled", disabled: true)
         try await root.tap("Servo Test", disabled: true)
         await settle()
         XCTAssertEqual(opened, [])
@@ -1497,7 +1497,7 @@ final class BoardScreensTests: XCTestCase {
         rocket("Atlas", board: "BOARD1")
         await settle()
         try await root.tap("Servo Test")
-        try await root.tap("CH 1, Disabled")
+        try await root.tap("CH 1, Not Read, Disabled")
         XCTAssertEqual(opened, [1])
     }
 

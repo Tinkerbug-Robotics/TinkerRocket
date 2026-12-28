@@ -1154,7 +1154,7 @@ class PreflightTest {
         // ch3's bit clear: nobody has measured it, which is not an open
         // circuit.  The pyro cards read it the same way.
         assertEquals(
-            PreflightAutoStatus.Waiting("Ch 3 not tested"),
+            PreflightAutoStatus.Waiting("Ch 3 not read"),
             PreflightChecklist.autoStatus(
                 PreflightItemKind.PYRO_CONTINUITY, connectedCtx(ps = 0x002, profile = p),
             ),
@@ -1186,7 +1186,7 @@ class PreflightTest {
             ctx.copy(telemetry = ctx.telemetry.copy(sensorHealth = word))
 
         // Half heard: the health word, which carries continuity, has not
-        // come yet.  That is not "not tested".
+        // come yet.  That is not "not read".
         val half = connectedCtx(fs = 0x40, isRelay = true, profile = p)
         assertEquals(
             PreflightAutoStatus.Waiting("Waiting for telemetry"),
@@ -1201,12 +1201,12 @@ class PreflightTest {
         // The health word in, with nothing about pyro in it: nobody has tested.
         val bare = health(half, 1)
         assertEquals(
-            PreflightAutoStatus.Waiting("Ch 1, 2 not tested"),
+            PreflightAutoStatus.Waiting("Ch 1, 2 not read"),
             PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, bare),
         )
         assertTrue(PreflightChecklist.observe(listOf(cont), held, bare).isEmpty)
         assertEquals(
-            PreflightAutoState.Held(t0, "Ch 1, 2 not tested"),
+            PreflightAutoState.Held(t0, "Ch 1, 2 not read"),
             PreflightChecklist.autoState(cont, bare, held),
         )
 
@@ -2043,7 +2043,7 @@ class PreflightTest {
             PreflightChecklist.observe(listOf(cont), config, connectedCtx(ps = 0, profile = p)),
         )
         assertEquals(
-            PreflightAutoState.Pending("Ch 1 not tested"),
+            PreflightAutoState.Pending("Ch 1 not read"),
             PreflightChecklist.autoState(cont, connectedCtx(ps = 0, profile = p), config),
         )
         assertEquals(
@@ -2165,11 +2165,11 @@ class PreflightTest {
 
         val enabled = connectedCtx(ps = 0, profile = noPyro().copy(pyro1Enabled = true))
         assertEquals(
-            PreflightAutoStatus.Waiting("Ch 1 not tested"),
+            PreflightAutoStatus.Waiting("Ch 1 not read"),
             PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, enabled),
         )
         assertEquals(
-            PreflightAutoState.Pending("Ch 1 not tested"),
+            PreflightAutoState.Pending("Ch 1 not read"),
             PreflightChecklist.autoState(cont, enabled, config),
         )
         assertEquals(

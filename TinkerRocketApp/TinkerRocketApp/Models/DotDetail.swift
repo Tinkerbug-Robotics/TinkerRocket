@@ -83,6 +83,9 @@ struct DotDetail: Equatable {
         case ("Pyro", _):
             return ("No pyro channel is enabled. Many rockets fly that way.",
                     "To use one, enable it in Settings › Pyro Channels.")
+        case (let name, .degraded) where name.hasPrefix("Pyro "):
+            return ("On USB power alone every pyro channel reads as connected, so this says nothing about the charge.",
+                    "Connect the flight battery.")
         case ("Mag", .degraded):
             // Two things turn it orange (flight computer, SH_MAG_SHIFT): a field
             // whose strength is not the model's for this place, and no reading
@@ -113,6 +116,9 @@ struct DotDetail: Equatable {
         }
     }
 
+    private static let noBattery =
+        "Without the flight battery no channel can fire, and the board goes off when USB is unplugged."
+
     /// What the flight computer does without it. `itself`: one of the reasons
     /// is this dot's own.
     private static func flight(_ row: TelemetryData.SensorHealthRow, _ t: TelemetryData, _ known: PadVerdict.Known,
@@ -123,6 +129,7 @@ struct DotDetail: Equatable {
             return "The board fires no charge, so the parachute has to open some other way, such as the motor's ejection"
                 + " charge."
         case let name where name.hasPrefix("Pyro "):
+            if !itself && known.pyroSettings == .onBoard { return noBattery }
             return itself
                 ? "If this stays, CH\(name.dropFirst(5)) will not fire. If it opens a parachute, the rocket comes down"
                     + " without it."
@@ -143,7 +150,7 @@ struct DotDetail: Equatable {
                 return "Firing a channel can switch the board off, and the pack may be too low for it to come back on."
                     + " Later channels may then not fire, and the flight log may end there."
             case .na, .ok:
-                return "Without the flight battery no channel can fire, and the board goes off when USB is unplugged."
+                return noBattery
             }
         case "Storage":
             return "Launch, apogee and the channels work as usual. " + (row.state == .bad

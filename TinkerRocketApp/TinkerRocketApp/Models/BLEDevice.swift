@@ -1880,7 +1880,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // seconds). Until the fresh reading returns, the previously-cached
     // CONT/NO-CONT value would misleadingly display as if it were the
     // answer — the FC even re-reads the same pin, so an open channel can
-    // briefly show a stale "CONT" and a good one a stale "NO CONT". Track a
+    // briefly show a stale "CONT" and a good one a stale "OPEN". Track a
     // per-channel deadline so the UI can show "TESTING" during the window
     // instead of a value it can't yet trust.
     @Published private(set) var contTestPendingUntil: [UInt8: Date] = [:]
@@ -1961,10 +1961,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     }
 
     /// What the link can actually say about a pyro channel's continuity.
-    /// Distinguishing these four is the whole point: a red "NO CONT" must mean
+    /// Distinguishing these four is the whole point: a red "OPEN" must mean
     /// "we measured an open circuit", never "we have no measurement". Folding
     /// them into a Bool is what made a never-tested channel display a
-    /// confident red NO CONT on the LoRa path (bench 2026-08-17).
+    /// confident red "NO CONT" on the LoRa path (bench 2026-08-17).
     enum PyroContinuity: Equatable {
         case present      // measured: continuity OK
         case open         // measured: no continuity (fired, or nothing connected)

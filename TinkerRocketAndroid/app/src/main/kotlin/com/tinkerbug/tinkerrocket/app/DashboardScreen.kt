@@ -74,7 +74,6 @@ import com.tinkerbug.tinkerrocket.protocol.BatteryText
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
 import com.tinkerbug.tinkerrocket.protocol.PyroCardPolicy
-import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.SignalQuality
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.TrimAdvisory
@@ -108,6 +107,7 @@ import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.PowerOffPrompt
 import com.tinkerbug.tinkerrocket.session.PowerOffWatch
+import com.tinkerbug.tinkerrocket.session.PyroReading
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
@@ -832,13 +832,8 @@ private fun safingLine(phase: DisplayPhase, t: TelemetryData, relayed: Boolean, 
 }
 
 /**
- * Pyro tiles: iOS PyroChannelsView twin (2x2 grid).  Badge ladder per tile:
- * FIRED beats everything; the continuity badge shows while armed or for 5 s
- * after that tile's manual test (single-reveal state — a second tap MOVES the
- * reveal, the iOS quirk included); a TESTING spinner replaces it while cmd 35
- * round-trips BLE→OC→I2C→FC (#411).  The badge carries four states (#828): red
- * is a MEASURED open, and a channel nobody has tested reads NOT TESTED, not NO
- * CONT.  #297 fail-safe on a stale frame is NO DATA.
+ * Pyro tiles: iOS PyroChannelsView twin (2x2 grid).  Every tile shows its
+ * channel's continuity ([PyroReading]), with FIRED beside it once it has fired.
  *
  * On a base-station link too (#838 item 7), with continuity from the relayed
  * health scorecard: at the pad that is the only link there is.
@@ -875,33 +870,11 @@ private fun PyroCard(
     val liveConfig by session.rocketConfig.collectAsState()
     // The board's own, also once its link has dropped.
     val config = liveConfig ?: session.configBeforeDrop
-    val contPendingUntil by session.contTestPendingUntil.collectAsState()
-    var contTestChannel by remember { mutableStateOf(0) }
-    LaunchedEffect(contTestChannel) {
-        if (contTestChannel != 0) {
-            delay(5_000)
-            contTestChannel = 0
-        }
-    }
-    // TESTING ends on a clock edge, not a state change — tick until
-    // the newest window expires so the spinner swaps back to a badge.
-    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(contPendingUntil) {
-        // The state and the loop condition must read the SAME sample —
-        // sampling twice lets a deadline fall between them and strands
-        // the spinner on forever (nothing rewrites nowMs after exit).
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            if (contPendingUntil.values.none { it > nowMs }) break
-            delay(150)
-        }
-    }
     val units = LocalUnitSystem.current
     // No armed/fired bits exist on the relay path — the LoRa downlink
     // carries no pyro_status — so force them false rather than render
     // a zero as a reading (iOS relayMode does the same).
     val armed = PyroCardPolicy.armed(relay, telemetry.pyroArmed)
-    val inflight = telemetry.state == "INFLIGHT"
 
     // iOS pyroChannelConfig(_:): no readback yet → (false, 0, 0),
     // which renders "Disabled" until the cmd-20 burst lands (~1 s).
@@ -965,10 +938,7 @@ private fun PyroCard(
     }
 
     @Composable
-    fun tile(ch: Int, cont: Boolean, fired: Boolean, modifier: Modifier) {
-        // #828: `cont && live` collapsed "never measured" into the
-        // same red NO CONT as a measured open. The raw bit is still
-        // read for the legacy path inside pyroContinuityOf.
+    fun tile(ch: Int, fired: Boolean, modifier: Modifier) {
         val continuity = pyroContinuityOf(
             telemetry = telemetry,
             channel = ch,
@@ -987,33 +957,7 @@ private fun PyroCard(
                 UnitFormatter.pyroTrigger(mode, value, units)
             },
             fired = fired,
-            continuity = continuity,
-            // Always revealed on a relay: `armed` is unavailable there,
-            // so gating on it would hide the readout permanently — and
-            // the readout is the entire point of this card at the pad.
-            // Matches iOS `relayMode || armed || contTestChannel`.
-            revealed = PyroCardPolicy.revealed(relay, armed, contTestChannel, ch),
-            testing = (contPendingUntil[ch] ?: 0L) > nowMs,
-            // Rail gate matches the iOS tile: the OC refuses cmd 35
-            // rail-off (queued ARM pulse would deliver at power-on);
-            // this compact tile hides the button until power-on and
-            // the Settings twin carries the explanatory caption.
-            // #1650: on a relay the stand-back LoRa test (cmd 50 →
-            // inner 35, to the focused rocket). On both links offered
-            // only while a test would actually go out (iOS
-            // pyroCommandPathReady): on a relay, a focused rocket heard
-            // live within 3 s whose ID is not shared; on a direct link,
-            // a rocket heard within 3 s that sends no file. Read on
-            // every frame and on the 2 s age tick, so it drops when the
-            // rocket goes quiet.
-            showTestButton = PyroCardPolicy.showTestButton(
-                relay, armed, fired, inflight, telemetry.pwrPinOn,
-                pathReady = session.pyroCommandPathReady(),
-            ),
-            onTestContinuity = {
-                session.sendPyroContTest(ch)
-                contTestChannel = ch
-            },
+            reading = PyroReading.of(telemetry, ch, continuity, relayed = relay, enabled = enabled),
             modifier = modifier,
             // On a relay the tile opens the stand-back test fire, as on
             // iOS; the screen does the guarding. On the board's own link, or
@@ -1050,12 +994,12 @@ private fun PyroCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Fired bits are direct-link only, like armed.
-                tile(1, telemetry.pyro1Cont, PyroCardPolicy.fired(relay, telemetry.pyro1Fired), Modifier.weight(1f))
-                tile(2, telemetry.pyro2Cont, PyroCardPolicy.fired(relay, telemetry.pyro2Fired), Modifier.weight(1f))
+                tile(1, PyroCardPolicy.fired(relay, telemetry.pyro1Fired), Modifier.weight(1f))
+                tile(2, PyroCardPolicy.fired(relay, telemetry.pyro2Fired), Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                tile(3, telemetry.pyro3Cont, PyroCardPolicy.fired(relay, telemetry.pyro3Fired), Modifier.weight(1f))
-                tile(4, telemetry.pyro4Cont, PyroCardPolicy.fired(relay, telemetry.pyro4Fired), Modifier.weight(1f))
+                tile(3, PyroCardPolicy.fired(relay, telemetry.pyro3Fired), Modifier.weight(1f))
+                tile(4, PyroCardPolicy.fired(relay, telemetry.pyro4Fired), Modifier.weight(1f))
             }
             // #1231: one quiet line, only when the tiles are NOT
             // showing what the flight computer will fire on — or it
@@ -1474,25 +1418,16 @@ internal fun DiagStat(label: String, value: String, modifier: Modifier = Modifie
 }
 
 /**
- * iOS pyroTile twin.  Header: "CH n" + the badge ladder — FIRED beats the
- * continuity badge; CONT/NO CONT renders only while [revealed] (armed, or
- * the 5 s window after this tile's manual test); a TESTING spinner replaces
- * it while the cmd-35 round trip is pending.  [continuity] is the four-state
- * verdict (#828) — the caller resolves it with pyroContinuityOf, which folds
- * in the #297 live gate.  Below the header: the trigger text or
- * "Disabled".  Tap-to-configure stays iOS-only for now — Android edits pyro
- * config on the Settings screen.
+ * iOS pyroTile twin.  Header: "CH n", FIRED once it has fired, and at the other
+ * end the channel's continuity ([PyroReading]; null: the board does not read
+ * it now).  Below: the trigger text or "Disabled".
  */
 @Composable
 private fun PyroTile(
     ch: Int,
     text: String,
     fired: Boolean,
-    continuity: PyroContinuity,
-    revealed: Boolean,
-    testing: Boolean,
-    showTestButton: Boolean,
-    onTestContinuity: () -> Unit,
+    reading: PyroReading?,
     modifier: Modifier = Modifier,
     /** Opens the channel's page; on a relay the stand-back test fire (#1650, iOS relayMode onTest). */
     onTap: (() -> Unit)? = null,
@@ -1508,39 +1443,22 @@ private fun PyroTile(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         SideBySide {
-            Text("CH $ch", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = bold))
-            when {
-                fired -> Text(
-                    "FIRED",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = bold),
-                    modifier = Modifier
-                        .background(tr.pyroFired, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-                revealed && testing -> Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("CH $ch", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = bold))
+                if (fired) {
                     Text(
-                        "TESTING",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        "FIRED",
+                        color = Color.White,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = bold),
+                        modifier = Modifier
+                            .background(tr.pyroFired, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
-                revealed -> TrPyroContinuityBadge(state = continuity)
             }
+            reading?.let { TrPyroContinuityBadge(it) }
         }
         Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (showTestButton) {
-            Text(
-                "Test Continuity",
-                color = tr.accent,
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.clickable(onClick = onTestContinuity),
-            )
-        }
     }
 }
 

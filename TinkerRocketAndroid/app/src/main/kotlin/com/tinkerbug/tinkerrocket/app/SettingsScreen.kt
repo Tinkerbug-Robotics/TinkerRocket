@@ -1159,7 +1159,7 @@ fun SettingsScreen(
             channelPage?.open(ch, unitId.ifEmpty { null }, rocketId) { changedHere = changedHere + ConfigGroup.PYRO }
         }
         Caption(
-            "One shared arm switch closes briefly for each fire pulse. Test continuity " +
+            "One shared arm switch closes briefly for each fire pulse. Check continuity " +
                 "and test-fire before flight.",
         )
 

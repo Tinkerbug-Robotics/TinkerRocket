@@ -292,13 +292,36 @@ class PyroChannelScreenTest : BoardTestBench() {
         assertFalse(page.isOpen)
     }
 
-    /** Continuity and the test fire are on the page, with what is typed still there after the test. */
+    /** The flight computer reads every channel by itself, so nothing asks for it (owner, 2026-12-28). */
+    @Test
+    fun theReading_isAlwaysThere() {
+        val board = atlasWithItsBoard()!!
+        // Battery good, CH1 in use. Closed or open, closed, open and not read.
+        fun reads(ch1: Int, fired: Int = 0) = board.says(
+            """{"st":"READY","fs":16,"vol":7.9,"ps":$fired,"h":${1 shl 10 or (ch1 shl 12) or (ch1 shl 24) or (1 shl 26) or (3 shl 28)}}""",
+        )
+        reads(1)
+        showTiles(board)
+        assertEquals(listOf(2, 1, 1), listOf("CONT", "OPEN", "Not Read").map { count(it) })
+        // The lead comes off after a test fire.
+        reads(3, fired = 4)
+        compose.waitForIdle()
+        assertEquals(listOf(1, 2, 1, 1), listOf("CONT", "OPEN", "Not Read", "FIRED").map { count(it) })
+        assertEquals(0, count("Test Continuity"))
+
+        reads(1)
+        tap("CH 1")
+        assertEquals(listOf(1, 1, 1), listOf("Continuity", "CONT", PyroChannelText.TEST).map { count(it) })
+        assertEquals(0, count("Test Continuity"))
+    }
+
+    /** The reading and the test fire are on the page, with what is typed still there after the test. */
     @Test
     fun theTest_isOnThePage() {
         showTiles(atlasWithItsBoard()!!)
         tap("CH 1")
         fill("Altitude", "400")
-        compose.onNodeWithText("Test Continuity").performScrollTo().assertIsEnabled()
+        assertEquals(1, count("Continuity"))
         tap(PyroChannelText.TEST)
         assertEquals("the test fire is up", 0, count("CH1 · Atlas"))
         goBack()

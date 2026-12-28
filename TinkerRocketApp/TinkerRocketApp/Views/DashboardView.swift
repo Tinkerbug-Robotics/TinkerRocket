@@ -2684,7 +2684,6 @@ struct PyroChannelsView: View {
         + "or set them in its settings."
 
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
-    @State private var contTestChannel: Int = 0   // 0 = none, 1 = CH1, 2 = CH2
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -2700,17 +2699,18 @@ struct PyroChannelsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            // 2x2 grid for the 4 channels. The global "armed" bit (single
-            // shared ARM FET) drives the cont badge visibility for every tile.
+            // 2x2 grid for the 4 channels.
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
                     pyroTileForChannel(1)
                     pyroTileForChannel(2)
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     pyroTileForChannel(3)
                     pyroTileForChannel(4)
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             // #1231: one quiet line, only when the tiles are NOT showing what
@@ -2779,38 +2779,21 @@ struct PyroChannelsView: View {
 
     private func pyroTileForChannel(_ ch: Int) -> some View {
         let cfg = pyroChannelConfig(ch)
-        return pyroTile(
-            channel: ch,
-            enabled: cfg.enabled,
-            // No ps bits exist on a relay link — the BS never populates them,
-            // so armed/fired are structurally false there rather than "off".
-            armed: relayMode ? false : device.telemetry.pyro_armed,
-            // #297 fail-safe lives inside pyroContinuity: a non-live frame is
-            // .noData, never a held-over green. Four-state so an untested
-            // channel can't render as a measured open circuit.
-            continuity: device.pyroContinuity(channel: ch),
-            fired: relayMode ? false : device.telemetry.pyroFired(channel: ch),
-            mode: cfg.mode,
-            value: cfg.value)
-    }
-
-    func pyroTile(channel: Int, enabled: Bool, armed: Bool,
-                  continuity: BLEDevice.PyroContinuity, fired: Bool,
-                  mode: UInt8, value: Float) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // Tap to configure — or, on a relay link, to open the stand-back
-            // LoRa test. Configuring is not possible there: cmd 34 would go to
-            // the base station, which has no pyro config to set. Nor is it for
-            // a board in no rocket: it is the rocket's channels that are set.
-            Button {
-                open(channel)
-            } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("CH \(channel)")
+        // Whether it fired is not sent over LoRa.
+        let fired = !relayMode && device.telemetry.pyroFired(channel: ch)
+        // Tap to configure — or, on a relay link, to open the stand-back
+        // LoRa test. Configuring is not possible there: cmd 34 would go to
+        // the base station, which has no pyro config to set. Nor is it for
+        // a board in no rocket: it is the rocket's channels that are set.
+        return Button {
+            open(ch)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                SideBySide {
+                    HStack(spacing: 6) {
+                        Text("CH \(ch)")
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(.primary)
-                        Spacer()
                         if fired {
                             Text("FIRED")
                                 .font(.caption2.weight(.bold))
@@ -2819,69 +2802,27 @@ struct PyroChannelsView: View {
                                 .padding(.vertical, 2)
                                 .background(Color.orange)
                                 .cornerRadius(4)
-                        // Relay mode has no ARM bit to gate on, and the
-                        // four-state badge says "NOT TESTED" for itself, so
-                        // it is always shown there.
-                        } else if relayMode || armed || contTestChannel == channel {
-                            if device.contTestPending(channel: UInt8(channel)) {
-                                HStack(spacing: 4) {
-                                    ProgressView().controlSize(.mini)
-                                    Text("TESTING")
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundColor(.secondary)
-                                }
-                            } else {
-                                PyroContinuityBadge(state: continuity)
-                            }
                         }
                     }
-                    Text((relayMode && unknownConfigNote != nil) || (device.droppedAt != nil && !relayMode && config == nil)
-                         ? "Trigger unknown"
-                         : (enabled ? triggerDescription(mode: mode, value: value) : "Disabled"))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(!relayMode && store.rocketOfBoard(device.unitID) == nil)
-
-            // Test continuity button (only when not in flight, and only with
-            // the FC rail up — the OC refuses cmd 35 rail-off, since a queued
-            // test would deliver its ARM pulse at the next power-on — and not
-            // while the rocket sends a file or nothing (`pyroPathBlock`). The
-            // Settings twin shows the disabled state with a caption; this
-            // compact tile just hides the button until then.)
-            // Relay mode has no rail signal (pwr_pin_on never crosses LoRa) and
-            // no armed/fired bits, so it gates on the relay path being live
-            // instead; the rocket's own rail-off refusal is the backstop.
-            let canTest = relayMode
-                ? device.pyroCommandPathReady
-                : (!armed && !fired && device.telemetry.state != "INFLIGHT"
-                   && device.telemetry.pwr_pin_on && device.pyroPathBlock == nil)
-            if canTest {
-                Button {
-                    device.sendPyroContTest(channel: UInt8(channel))
-                    contTestChannel = channel
-                    // Auto-hide result after the round trip (longer on relay).
-                    let hide = relayMode ? BLEDevice.contTestPendingWindowRelay + 1 : 5
-                    DispatchQueue.main.asyncAfter(deadline: .now() + hide) {
-                        if contTestChannel == channel { contTestChannel = 0 }
+                } trailing: {
+                    if let reading = device.pyroReading(channel: ch, enabled: cfg.enabled) {
+                        PyroContinuityBadge(reading: reading)
                     }
-                } label: {
-                    Text("Test Continuity")
-                        .font(.caption2)
-                        .foregroundColor(.blue)
                 }
-                .buttonStyle(.plain)
-                // Test-fire lives behind the tile tap in relay mode (opens the
-                // slow-mo LoRa test); on a direct link it stays on the Pyro
-                // settings screen only, off the dashboard tile.
+                Text((relayMode && unknownConfigNote != nil) || (device.droppedAt != nil && !relayMode && config == nil)
+                     ? "Trigger unknown"
+                     : (cfg.enabled ? triggerDescription(mode: cfg.mode, value: cfg.value) : "Disabled"))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
+            .padding(10)
+            // As high as the one beside it, where that has two lines.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color(.systemGray5))
+            .cornerRadius(8)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemGray5))
-        .cornerRadius(8)
+        .buttonStyle(.plain)
+        .disabled(!relayMode && store.rocketOfBoard(device.unitID) == nil)
     }
 
     /// An ascent channel (staging, air start) shows its own trigger

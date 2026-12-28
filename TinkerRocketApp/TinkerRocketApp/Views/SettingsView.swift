@@ -616,7 +616,7 @@ struct RocketSettingsPage: View {
                 openChannel = OpenChannel(id: $0)
             }
             Section {
-                Text("One shared arm switch closes briefly for each fire pulse. Test continuity and test-fire before flight.")
+                Text("One shared arm switch closes briefly for each fire pulse. Check continuity and test-fire before flight.")
                     .font(.caption).foregroundColor(.secondary)
             }
         } else {

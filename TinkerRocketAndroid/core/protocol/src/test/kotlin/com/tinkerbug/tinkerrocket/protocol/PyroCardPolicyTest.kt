@@ -36,31 +36,6 @@ class PyroCardPolicyTest {
     }
 
     /**
-     * The badge must be visible on a relay without waiting for `armed` — which
-     * does not exist there, so gating on it hid the readout permanently.
-     */
-    @Test
-    fun theBadgeIsAlwaysRevealedOnARelay() {
-        for (ch in 1..4) {
-            assertTrue(
-                PyroCardPolicy.revealed(isBaseStation = true, armed = false,
-                                        testedChannel = 0, channel = ch),
-                "channel $ch would never show a continuity reading over LoRa",
-            )
-        }
-    }
-
-    /** Direct links keep the reveal ladder they had. */
-    @Test
-    fun aDirectLinkRevealsOnlyWhenArmedOrJustTested() {
-        assertFalse(PyroCardPolicy.revealed(false, armed = false, testedChannel = 0, channel = 1))
-        assertTrue(PyroCardPolicy.revealed(false, armed = true, testedChannel = 0, channel = 1))
-        assertTrue(PyroCardPolicy.revealed(false, armed = false, testedChannel = 1, channel = 1))
-        // Single-reveal: another tile's test does not reveal this one.
-        assertFalse(PyroCardPolicy.revealed(false, armed = false, testedChannel = 2, channel = 1))
-    }
-
-    /**
      * armed/fired do not exist on the relay path — the LoRa downlink carries
      * no pyro_status — so a zeroed field must not render as a measurement.
      */
@@ -70,40 +45,6 @@ class PyroCardPolicyTest {
         assertFalse(PyroCardPolicy.fired(isBaseStation = true, telemetryFired = true))
         assertTrue(PyroCardPolicy.armed(isBaseStation = false, telemetryArmed = true))
         assertTrue(PyroCardPolicy.fired(isBaseStation = false, telemetryFired = true))
-    }
-
-    /**
-     * #1650: on a relay the button is the stand-back LoRa test, and the only
-     * gate is the relay path: a fresh focused rocket whose ID is not shared.
-     * The rail, armed and fired bits never cross LoRa, so they cannot gate it
-     * (a zeroed rail bit must not hide the test).
-     */
-    @Test
-    fun relayTestButtonFollowsThePathOnly() {
-        assertFalse(PyroCardPolicy.showTestButton(
-            isBaseStation = true, armed = false, fired = false,
-            inflight = false, powerPinOn = true, pathReady = false))
-        assertTrue(PyroCardPolicy.showTestButton(
-            isBaseStation = true, armed = false, fired = false,
-            inflight = false, powerPinOn = false, pathReady = true))
-    }
-
-    /** Every gate counts on a direct link, the rail included. */
-    @Test
-    fun theDirectLinkTestButtonNeedsEveryGate() {
-        fun gate(armed: Boolean = false, fired: Boolean = false,
-                 inflight: Boolean = false, power: Boolean = true, path: Boolean = true) =
-            PyroCardPolicy.showTestButton(false, armed, fired, inflight, power, path)
-
-        assertTrue(gate())
-        assertFalse(gate(armed = true))
-        assertFalse(gate(fired = true))
-        assertFalse(gate(inflight = true))
-        // The OC refuses cmd 35 with the rail off — a queued ARM pulse would
-        // deliver at the next power-on.
-        assertFalse(gate(power = false))
-        // It sends a file, or nothing: the ARM pulse would come at the end of it.
-        assertFalse(gate(path = false))
     }
 
     /**

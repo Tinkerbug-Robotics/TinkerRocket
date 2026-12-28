@@ -78,6 +78,9 @@ public data class DotDetail(
         private fun words(row: SensorHealthRow, known: PadVerdict.Known): Pair<String, String> = when {
             row.name == "Pyro" -> "No pyro channel is enabled. Many rockets fly that way." to
                 "To use one, enable it in Settings › Pyro Channels."
+            row.name.startsWith("Pyro ") && row.state == SensorHealth.DEGRADED ->
+                "On USB power alone every pyro channel reads as connected, so this says nothing about the charge." to
+                    "Connect the flight battery."
             // Two things turn it orange (flight computer, SH_MAG_SHIFT): a field
             // whose strength is not the model's for this place, and no reading
             // for half a second. A calibration alone does not make it green.
@@ -101,6 +104,9 @@ public data class DotDetail(
             else -> "The board does not report it." to ""
         }
 
+        private const val NO_BATTERY =
+            "Without the flight battery no channel can fire, and the board goes off when USB is unplugged."
+
         /** What the flight computer does without it. [itself]: one of the reasons is this dot's own. */
         private fun flight(row: SensorHealthRow, t: TelemetryData, known: PadVerdict.Known, itself: Boolean): String {
             fun steering(sentence: String) = if (known.steers) " $sentence" else ""
@@ -121,8 +127,7 @@ public data class DotDetail(
                     row.state == SensorHealth.BAD ->
                         "Firing a channel can switch the board off, and the pack may be too low for it to come back on." +
                             " Later channels may then not fire, and the flight log may end there."
-                    else ->
-                        "Without the flight battery no channel can fire, and the board goes off when USB is unplugged."
+                    else -> NO_BATTERY
                 }
                 "Storage" -> "Launch, apogee and the channels work as usual. " +
                     if (row.state == SensorHealth.BAD) "The board keeps no log of the flight."
@@ -165,6 +170,8 @@ public data class DotDetail(
                 else -> if (!row.name.startsWith("Pyro ")) "" else if (itself) {
                     "If this stays, CH${row.name.removePrefix("Pyro ")} will not fire. If it opens a parachute, the rocket" +
                         " comes down without it."
+                } else if (known.pyroSettings == PadVerdict.PyroSettings.ON_BOARD) {
+                    NO_BATTERY
                 } else {
                     "The channels fire by the settings the board already has, which are not this rocket's."
                 }
