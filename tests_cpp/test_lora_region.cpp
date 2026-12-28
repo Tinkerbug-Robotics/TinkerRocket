@@ -58,7 +58,7 @@ TEST(LoraRegionTable, CodesRunOneToNAndIdsAreUnique)
         EXPECT_EQ(std::strlen(kLoraRegionProfiles[i].id), 2u);
         EXPECT_TRUE(ids.insert(kLoraRegionProfiles[i].id).second) << kLoraRegionProfiles[i].id;
     }
-    EXPECT_EQ(LORA_REGION_COUNT, 22);
+    EXPECT_EQ(LORA_REGION_COUNT, 23);
     EXPECT_EQ(loraRegionProfile(LORA_REGION_NONE), nullptr);
     EXPECT_EQ(loraRegionProfile(LORA_REGION_BORDER), nullptr);
     EXPECT_EQ(loraRegionProfile(LORA_REGION_COUNT + 1), nullptr);   // a newer build's region
@@ -82,11 +82,11 @@ TEST(LoraRegionTable, EveryRendezvousIsAFixedChannelTheRegionAllows)
     }
 }
 
-TEST(LoraRegionTable, SevenRendezvousChannels)
+TEST(LoraRegionTable, EightRendezvousChannels)
 {
     std::set<float> ch;
     for (const auto& p : kLoraRegionProfiles) ch.insert(p.rendezvous_mhz);
-    EXPECT_EQ(ch, (std::set<float>{922.5f, 919.75f, 916.0f, 869.525f, 868.95f, 868.3f, 866.5f}));
+    EXPECT_EQ(ch, (std::set<float>{922.5f, 919.75f, 916.0f, 912.6f, 869.525f, 868.95f, 868.3f, 866.5f}));
 }
 
 TEST(LoraRegionTable, PowerFiguresForA2dBiAntenna)
@@ -243,6 +243,57 @@ TEST(LoraRegionChannel, EuropeHoldsOneBw250Channel)
     EXPECT_FALSE(loraRegionChannelAllowed(eu, 869.55f, 250.0f));    // past 869.65 MHz
     EXPECT_FALSE(loraRegionChannelAllowed(eu, 869.525f, 500.0f));
     EXPECT_FALSE(loraRegionChannelAllowed(eu, 915.0f, 250.0f));     // today's channel
+}
+
+// IREC (2026-12-28): the 2027 band plan's Mode A, one fixed 500 kHz channel,
+// never hopping, whole inside one of its three ranges.
+TEST(LoraRegionChannel, IrecIsOneFixed500kHzChannelInsideOneRange)
+{
+    const auto* ic = prof("IC");
+    ASSERT_NE(ic, nullptr);
+    EXPECT_EQ(ic->n_hop_bands, 0);
+    EXPECT_EQ(ic->fixed_default_dbm, 22);
+    // Starts on the Pit channel, the only one allowed before one is assigned.
+    EXPECT_FLOAT_EQ(ic->rendezvous_mhz, 912.6f);
+    EXPECT_FLOAT_EQ(ic->rendezvous_bw_khz, 500.0f);
+    // Table 3-3: every COTS GPS channel, 913.4 to 924.6 MHz in 0.8 MHz steps.
+    for (int i = 0; i <= 14; i++)
+        EXPECT_TRUE(loraRegionChannelAllowed(ic, 913.4f + 0.8f * (float)i, 500.0f)) << i;
+    EXPECT_TRUE(loraRegionChannelAllowed(ic, 902.25f, 500.0f));     // the SRAD range's ends
+    EXPECT_TRUE(loraRegionChannelAllowed(ic, 911.75f, 500.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(ic, 912.0f, 500.0f));     // across SRAD and Pit
+    EXPECT_FALSE(loraRegionChannelAllowed(ic, 913.0f, 500.0f));     // across Pit and COTS GPS
+    EXPECT_FALSE(loraRegionChannelAllowed(ic, 925.0f, 500.0f));     // into Featherweight's own
+    EXPECT_FALSE(loraRegionChannelAllowed(ic, 925.6f, 500.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(ic, 926.8f, 500.0f));
+    // Narrower than 500 kHz needs a ham licence there.
+    EXPECT_FALSE(loraRegionChannelAllowed(ic, 918.2f, 250.0f));
+    EXPECT_FALSE(loraRegionChannelAllowed(ic, 918.2f, 125.0f));
+    // The other rows still take any bandwidth up to their widest.
+    for (const auto& p : kLoraRegionProfiles)
+        if (p.code != ic->code) EXPECT_EQ(p.min_bw_khz, 0) << p.id;
+}
+
+// No place on Earth is IREC: only the user picks it, and it holds against the
+// rocket's own fix in Texas until the user sets Automatic again.
+TEST(LoraRegionGrid, NoCellIsIrecAndTheOverrideHoldsAgainstAFix)
+{
+    const uint8_t ic = codeOf("IC");
+    for (double lat = -89.95; lat < 90.0; lat += 0.5)
+        for (double lon = -179.95; lon < 180.0; lon += 0.5)
+            ASSERT_NE(lookup(lat, lon), ic) << lat << ", " << lon;
+    const uint8_t us = lookup(31.05, -103.55);
+    EXPECT_EQ(us, codeOf("US"));
+
+    LoraRegionLatch l;
+    loraRegionLatchBoot(l, us, ic);
+    LoraRegionSource src = LoraRegionSource::None;
+    for (uint32_t t = 0; t <= 2 * LORA_REGION_FIX_SPAN_MS; t += 1000)
+        (void)loraRegionLatchOnFix(l, us, 1000 + t, false, false);
+    EXPECT_EQ(loraRegionEffective(l, &src), ic);
+    EXPECT_EQ(src, LoraRegionSource::Override);
+    ASSERT_TRUE(loraRegionLatchSetOverride(l, LORA_REGION_NONE, false));
+    EXPECT_EQ(loraRegionEffective(l, &src), us);
 }
 
 TEST(LoraRegionChannel, JapanAndKoreaChannelGrids)
@@ -888,18 +939,18 @@ TEST(LoraRegionFix, OnlyAGoodFixCounts) {
     EXPECT_FALSE(loraRegionFixIsGood(3, 9, 2.5f, 0.0, 0.0));         // null island
 }
 
-// The base station's sweep list: the seven rendezvous channels the regions use,
+// The base station's sweep list: the eight rendezvous channels the regions use,
 // once each, then the channel a rocket from before regions is on.
-TEST(LoraRendezvousPresets, SevenRegionChannelsAndTheOldOne) {
+TEST(LoraRendezvousPresets, EightRegionChannelsAndTheOldOne) {
     LoraRendezvousPreset ps[LORA_RENDEZVOUS_PRESETS_MAX];
     const uint8_t n = loraRendezvousPresets(ps, LORA_RENDEZVOUS_PRESETS_MAX);
-    ASSERT_EQ(n, 8u);
+    ASSERT_EQ(n, 9u);
     std::set<std::pair<int, int>> got;
     for (uint8_t i = 0; i < n; i++)
         got.insert({(int)lround(ps[i].mhz * 1000.0), (int)lround(ps[i].bw_khz)});
     const std::set<std::pair<int, int>> want = {
         {922500, 250}, {919750, 250}, {916000, 125}, {869525, 250},
-        {868950, 250}, {868300, 250}, {866500, 125}, {915000, 250}};
+        {868950, 250}, {868300, 250}, {866500, 125}, {912600, 500}, {915000, 250}};
     EXPECT_EQ(got, want);
     EXPECT_FLOAT_EQ(ps[n - 1].mhz, 915.0f);   // the no-region channel last
     // A short buffer is never overrun.

@@ -1815,6 +1815,10 @@ internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false
         // fix or phone set it).
         LoraRegion.profile(inUse)?.let { p ->
             LoraRegionText.limits(p, cfg.loraDutyPermille).forEach { SummaryRow(it.label, it.value) }
+            if (p.keepsChannel) {
+                SummaryRow(LoraRegionText.ROW_STARTS_ON, LoraRegionText.startsOn(p, cfg.loraKeptMHz))
+                Caption(LoraRegionText.startsOnNote(p, cfg.loraKeptMHz))
+            }
         }
         val duty = cfg.loraDutyPermille
         if (duty != null && duty > 0) {
