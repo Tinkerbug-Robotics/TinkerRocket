@@ -5,10 +5,13 @@ tests_cpp/test_sim_flag_run.cpp, test_arm_consent_policy.cpp and test_landed_loc
 CRC-escaping frame among them. The OC's main.cpp is not host-built, so these tests read the source:
 - each policy runs the frame's bit through SimFlagRun::step first and decides on its result alone;
 - processFrame feeds each policy once per NonSensorData frame, the frame's own bit, and nothing else steps or
-  resets them (a second call per frame would fill the run twice as fast);
+  resets them (a second call per frame would fill the run twice as fast), but for one place:
+- while a phone transfer keeps the stream from processFrame (#2157), servicePhoneIoTap feeds arm consent's latch
+  the frames of the pause. The I2S callback gives a buffer to one of the two, never both, and the tap has a time
+  filter of its own (PhoneIoLaunchWatch::Watch::fresh, host-tested in test_phone_io_launch_watch.cpp);
 - processFrame's time_us filter drops a re-delivered NonSensorData frame (the I2S DMA replays of #69) before
   either step, so one corrupted frame delivered again cannot fill the run;
-- arm consent's verdict reaches serviceArmConsent's decide() only from that step;
+- arm consent's verdict reaches serviceArmConsent's decide() only from processFrame's step;
 - ten frames is 20 ms at the FC's NonSensorData rate, far inside the sim's pad phase.
 """
 import os
@@ -90,7 +93,7 @@ def test_process_frame_feeds_each_policy_once_per_frame_with_its_own_bit():
     lockout = "LandedLockout::step(oc_landed_lockout, latest_rocket_state, " + FLAG + ");"
     assert src.count(consent) == 1
     assert src.count(lockout) == 1
-    assert src.count("ArmConsentPolicy::step(") == 1
+    assert src.count("ArmConsentPolicy::step(") == 2, "here, and in servicePhoneIoTap (its own test below)"
     assert src.count("LandedLockout::step(") == 1
     # both inside the NonSensorData branch, after this frame is copied in
     ns = src.index("else if (type == NON_SENSOR_MSG) {")
@@ -114,9 +117,44 @@ def test_a_re_delivered_frame_is_dropped_before_either_step():
     assert drop < src.index("ArmConsentPolicy::step(") and drop < src.index("LandedLockout::step(")
 
 
+def test_a_pauses_frames_reach_the_consent_latch_once_each_and_only_there():
+    src = code(read(MAIN))
+    tap = body(src, "static void servicePhoneIoTap() {")
+    crc = tap.index("if (!TR_I2C_Interface::unpackMessage(f.bytes, f.len, type, payload, sizeof(payload), "
+                    "payload_len, true) ||")
+    copy = tap.index("memcpy(&ns, payload, sizeof(ns));")
+    fresh = tap.index("if (!phone_io_watch.fresh(ns.time_us, now_ms)) continue;")
+    step = tap.index("(void)ArmConsentPolicy::step(arm_consent_sim_latch, inflight, "
+                     "nsFlagSet(ns.flags, NSF_SIM_ACTIVE));")
+    assert crc < copy < fresh < step, "a frame that failed the CRC, or was sent again, is not stepped"
+    assert "const bool inflight = ns.rocket_state == INFLIGHT;" in tap[fresh:step]
+    assert tap.count("ArmConsentPolicy::step(") == 1
+    # it changes the latch alone: state, verdict and lockout stay processFrame's
+    for name in ("latest_rocket_state", "latest_non_sensor", "arm_consent_inflight_is_sim", "LandedLockout",
+                 "serviceArmConsent", "processFrame"):
+        assert name not in tap, name
+    # on the task that runs processFrame for the stream, so the two never step it at once
+    assert src.count("servicePhoneIoTap();") == 1
+    task = body(src, "static void i2sParserTask(void *) {")
+    assert task.index("servicePhoneIoTap();") < task.index("parseRxStream();")
+
+
+def test_a_buffer_goes_to_the_tap_or_to_process_frame_never_both():
+    src = code(read(MAIN))
+    assert src.count("phone_io_tap.scan(") == 1
+    scan = src.index("phone_io_tap.scan(")
+    gate = src.rindex("if (i2s_ingest_paused) {", 0, scan)
+    paused = body(src[gate:], "if (i2s_ingest_paused) {")
+    assert "phone_io_tap.scan(" in paused and "rxPush(" not in paused
+    assert paused.endswith("return tap_wake == pdTRUE; }"), paused
+    assert src.index("rxPush(buf[i]);", scan) > gate + len(paused)
+    # and a pause starts from the last frame processFrame took
+    assert "phone_io_watch.begin(latest_non_sensor_valid, snapshotNonSensor().time_us);" in src
+
+
 def test_nothing_else_steps_or_resets_the_two_policies_state():
     src = code(read(MAIN))
-    assert src.count("arm_consent_sim_latch") == 2, "declared, then stepped"
+    assert src.count("arm_consent_sim_latch") == 3, "declared, then stepped in processFrame and servicePhoneIoTap"
     assert "static ArmConsentPolicy::SimFlightLatch arm_consent_sim_latch;" in src
     assert not re.search(r"\boc_landed_lockout\s*=[^=]", src)
     assert not re.search(r"\boc_landed_lockout\.(flag|prev|flight_was_sim|landed_was_sim|locked)\s*=[^=]", src)

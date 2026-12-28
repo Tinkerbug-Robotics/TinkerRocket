@@ -4,7 +4,8 @@ import XCTest
 /// Wire-format decode for the 0xCC RocketStorageStats frame. The payload passed
 /// to `decode` is the 15 bytes AFTER the discriminator byte, LE-packed, mirroring
 /// RocketStorageStatsData in RocketComputerTypes.h. Guards the flags byte in
-/// particular: bit0 = initialized, bit1 = auto-evicted (#315).
+/// particular: bit0 = initialized, bit1 = auto-evicted (#315), bit2 = blind
+/// launch (#1271), bit3 = hears a launch during a transfer (#2157 E5).
 final class RocketStorageStatsTests: XCTestCase {
 
     /// Build a 15-byte LE payload from the seven u16 fields + flags byte.
@@ -53,6 +54,22 @@ final class RocketStorageStatsTests: XCTestCase {
         XCTAssertEqual(flagsOf(0x03).0, true);  XCTAssertEqual(flagsOf(0x03).1, true)
         // Unknown high bits are ignored (forward-compatible wire format).
         XCTAssertEqual(flagsOf(0xFF).0, true);  XCTAssertEqual(flagsOf(0xFF).1, true)
+    }
+
+    func testTheLaunchFlagsAreTheirOwnBits() {
+        func decode(_ f: UInt8) -> RocketStorageStats? {
+            RocketStorageStats.decode(
+                frame(flightRegion: 1, used: 0, free: 1, bad: 0, system: 0,
+                      flightCount: 0, blockSizeKB: 256, flags: f))
+        }
+        XCTAssertEqual(decode(0x04)?.blindLaunch, true)
+        XCTAssertEqual(decode(0x04)?.hearsLaunch, false)
+        XCTAssertEqual(decode(0x08)?.blindLaunch, false)
+        XCTAssertEqual(decode(0x08)?.hearsLaunch, true)
+        // Firmware from before the flag: every bit it knew, and not this one.
+        XCTAssertEqual(decode(0x07)?.hearsLaunch, false)
+        // It does not wait for the flight log to come up.
+        XCTAssertEqual(decode(0x08)?.initialized, false)
     }
 
     func testShortFrameReturnsNil() {

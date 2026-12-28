@@ -1796,8 +1796,7 @@ struct StorageBarView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("A launch was not recorded")
                     .font(.subheadline).fontWeight(.medium)
-                Text("The rocket launched during a file transfer. "
-                     + "That flight's data can't be recovered.")
+                Text(TransferLaunchRisk.missedLaunchText(armNeedsConsent: device.armNeedsConsent))
                     .font(.caption).foregroundColor(.secondary)
                 Button("Acknowledge") {
                     device.sendRawCommand(73)

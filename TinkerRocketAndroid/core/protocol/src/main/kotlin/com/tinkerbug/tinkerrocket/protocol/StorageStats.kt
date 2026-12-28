@@ -14,7 +14,8 @@ package com.tinkerbug.tinkerrocket.protocol
  *   [0..1] u16 flight_region_blocks  [2..3] u16 used  [4..5] u16 free
  *   [6..7] u16 bad  [8..9] u16 system  [10..11] u16 flight_count
  *   [12..13] u16 block_size_kb
- *   [14] u8 flags(bit0=initialized, bit1=auto-evicted, bit2=blind-launch)
+ *   [14] u8 flags(bit0=initialized, bit1=auto-evicted, bit2=blind-launch,
+ *                 bit3=hears-launch)
  */
 public data class RocketStorageStats(
     val flightRegionBlocks: Int,
@@ -45,6 +46,12 @@ public data class RocketStorageStats(
      * `initialized` gate, because a failed log bring-up is when it matters most.
      */
     val blindLaunch: Boolean,
+    /**
+     * #2157 E5: this out computer hears a launch during a file transfer and ends
+     * the transfer (RSS_FLAG_HEARS_LAUNCH, bit3).  False on older firmware: see
+     * TransferLaunchRisk.  Like [blindLaunch], independent of [initialized].
+     */
+    val hearsLaunch: Boolean,
 ) {
     private val blockBytes: Long get() = blockSizeKb.toLong() * 1024
 
@@ -82,6 +89,7 @@ public data class RocketStorageStats(
                 initialized = (flags and 0x01) != 0,
                 autoEvicted = (flags and 0x02) != 0,
                 blindLaunch = (flags and 0x04) != 0,
+                hearsLaunch = (flags and 0x08) != 0,
             )
         }
     }

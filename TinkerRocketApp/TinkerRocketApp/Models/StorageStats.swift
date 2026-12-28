@@ -16,7 +16,8 @@ import Foundation
 ///   [0..1] u16 flight_region_blocks  [2..3] u16 used  [4..5] u16 free
 ///   [6..7] u16 bad  [8..9] u16 system  [10..11] u16 flight_count
 ///   [12..13] u16 block_size_kb
-///   [14] u8 flags(bit0=initialized, bit1=auto-evicted, bit2=blind-launch)
+///   [14] u8 flags(bit0=initialized, bit1=auto-evicted, bit2=blind-launch,
+///                 bit3=hears-launch)
 struct RocketStorageStats: Equatable {
     let flightRegionBlocks: Int
     let usedBlocks: Int
@@ -42,6 +43,10 @@ struct RocketStorageStats: Equatable {
     /// It is reported independently of `initialized`, so render it outside any
     /// `initialized` gate: a failed log bring-up is exactly when it matters most.
     let blindLaunch: Bool
+    /// #2157 E5: this out computer hears a launch during a file transfer and
+    /// ends the transfer (RSS_FLAG_HEARS_LAUNCH, bit3). False on older firmware:
+    /// see `TransferLaunchRisk`. Like `blindLaunch`, independent of `initialized`.
+    let hearsLaunch: Bool
 
     private var blockBytes: Int { blockSizeKB * 1024 }
     /// Full managed chip = flight region + fixed system overhead.
@@ -64,7 +69,8 @@ struct RocketStorageStats: Equatable {
             badBlocks: u16(6), systemBlocks: u16(8), flightCount: u16(10),
             blockSizeKB: u16(12), initialized: (bytes[14] & 0x01) != 0,
             autoEvicted: (bytes[14] & 0x02) != 0,
-            blindLaunch: (bytes[14] & 0x04) != 0)
+            blindLaunch: (bytes[14] & 0x04) != 0,
+            hearsLaunch: (bytes[14] & 0x08) != 0)
     }
 }
 

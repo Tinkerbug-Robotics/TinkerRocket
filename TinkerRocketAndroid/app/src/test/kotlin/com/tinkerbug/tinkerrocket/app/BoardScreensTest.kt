@@ -28,6 +28,7 @@ import com.tinkerbug.tinkerrocket.session.MagCalData
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.SettingsLimits
+import com.tinkerbug.tinkerrocket.session.TransferLaunchRisk
 import com.tinkerbug.tinkerrocket.session.UnassignReason
 import java.io.File
 import kotlin.coroutines.CoroutineContext
@@ -1075,6 +1076,7 @@ class BoardScreensTest : BoardTestBench() {
     fun afterADownloadThatFailed_filesWaitsForTheEndOfTheFile() {
         val board = Board("BOARD1")
         board.reports()
+        board.storage(HEARS_LAUNCH)
         board.lists("""[{"name":"flight.bin","size":2000}]""")
         show { FilesScreen(board.device, scope) }
         val download = compose.onNodeWithContentDescription("Download")
@@ -1090,6 +1092,69 @@ class BoardScreensTest : BoardTestBench() {
         board.sendsPiece(12, last = true)
         assertEquals(0, count(DeviceSession.SENDS_FILE_TEXT))
         download.assertIsEnabled()
+    }
+
+    /**
+     * #2157 E5: a board with older firmware does not hear a launch while it
+     * sends or deletes a file.  When the app says so, and the words, are tested
+     * in :core:session (TransferLaunchRiskTest).
+     */
+    @Test
+    fun aBoardThatWouldNotHearALaunch_asksFirst() {
+        val board = Board("BOARD1")
+        board.reports()
+        board.saysItIs("Beetle", fcBoard = "M3")
+        board.storage(0)
+        board.lists("""[{"name":"flight.bin","size":2000}]""")
+        show { FilesScreen(board.device, scope) }
+        val download = compose.onNodeWithContentDescription("Download")
+
+        download.performClick()
+        assertEquals(1, count(TransferLaunchRisk.DOWNLOAD_TITLE))
+        assertEquals(1, count(TransferLaunchRisk.downloadText(armNeedsConsent = true)))
+        assertEquals(0, board.sent(BleCommandId.FILE_DOWNLOAD).size)
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(0, count(TransferLaunchRisk.DOWNLOAD_TITLE))
+        assertEquals(0, board.sent(BleCommandId.FILE_DOWNLOAD).size)
+
+        compose.onNodeWithContentDescription("Delete").performClick()
+        assertEquals(1, count(TransferLaunchRisk.deleteText(armNeedsConsent = true), substring = true))
+        compose.onNodeWithText("Cancel").performClick()
+
+        download.performClick()
+        compose.onNodeWithText("Download").performClick()
+        assertEquals(0, count(TransferLaunchRisk.DOWNLOAD_TITLE))
+        assertEquals(1, board.sent(BleCommandId.FILE_DOWNLOAD).size)
+    }
+
+    @Test
+    fun aBoardThatHearsALaunch_startsTheDownloadAtOnce() {
+        val board = Board("BOARD1")
+        board.reports()
+        board.storage(HEARS_LAUNCH)
+        board.lists("""[{"name":"flight.bin","size":2000}]""")
+        show { FilesScreen(board.device, scope) }
+        compose.onNodeWithContentDescription("Delete").performClick()
+        assertEquals(1, count("Delete Flight?"))
+        assertEquals(0, count("Do not launch", substring = true))
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithContentDescription("Download").performClick()
+        assertEquals(0, count("Do not launch", substring = true))
+        assertEquals(1, board.sent(BleCommandId.FILE_DOWNLOAD).size)
+    }
+
+    /** The launch it did not hear (#1271): on a Beetle that was a flight without charges, too. */
+    @Test
+    fun aLaunchThatWasNotHeard_saysWhatItCost() {
+        val board = Board("BOARD1")
+        board.reports()
+        board.saysItIs("Mantis", fcBoard = "V9")
+        board.storage(BLIND_LAUNCH)
+        show { FilesScreen(board.device, scope) }
+        assertEquals(1, count(TransferLaunchRisk.missedLaunchText(armNeedsConsent = false)))
+        board.saysItIs("Beetle", fcBoard = "M3")
+        show { FilesScreen(board.device, scope) }
+        assertEquals(1, count(TransferLaunchRisk.missedLaunchText(armNeedsConsent = true)))
     }
 
     // ── The other settings ───────────────────────────────────────────────
@@ -1259,6 +1324,9 @@ class BoardScreensTest : BoardTestBench() {
     }
 
     private companion object {
+        /** RSS_FLAG_BLIND_LAUNCH and RSS_FLAG_HEARS_LAUNCH of a storage frame. */
+        const val BLIND_LAUNCH = 0x04
+        const val HEARS_LAUNCH = 0x08
         const val READING = "Reading this board's settings..."
         const val ARD1_IS_SYNCED = "Not synced while Board ARD1 is. Tap this board's rocket on the dashboard to sync it."
         const val SEND_ALL = "Send All Settings to Board"

@@ -505,6 +505,19 @@ public:
     [[nodiscard]] bool sendFileChunk(uint32_t offset, const uint8_t* data,
                                      size_t len, bool eof, bool abort = false);
 
+    // #2157 E5: a reason to stop WAITING in sendFileChunk. Its budget is up to
+    // 10 s on a slow link, and the out computer has to give a download up the
+    // moment the rocket launches. Asked before each wait (5 ms apart), on the
+    // caller's task; true ends the send, which returns false with the chunk
+    // unsent. A chunk the stack takes at once is never held back by it.
+    // nullptr (the default, and the base station) waits the budget out.
+    using SendStopFn = bool (*)();
+    void setFileSendStop(SendStopFn stop) { file_send_stop_ = stop; }
+
+    // #2157 E5: tell the app that a transfer was given up (EOF|ABORT), in one
+    // attempt that never waits. False when the stack had no room for it.
+    [[nodiscard]] bool trySendFileAbort(uint32_t offset);
+
     // Get the negotiated MTU (after connection established)
     // Returns 0 if not yet negotiated
     uint16_t getNegotiatedMTU() const { return negotiated_mtu_; }
@@ -599,6 +612,7 @@ private:
     static constexpr size_t MAX_DEVICE_NAME_LEN = 29;   // BLE adv name limit
     char device_name_[MAX_DEVICE_NAME_LEN + 1];          // mutable, null-terminated
 
+    SendStopFn file_send_stop_ = nullptr;   // #2157 E5
     XferStats xfer_{};        // #524 diagnostic, reset at each download
     uint32_t  xfer_burst_{0}; // current run of zero-wait sends
 
