@@ -1,15 +1,18 @@
 // #1716: the FC reads pad continuity once a second in READY and PRELAUNCH, and
-// a change stands only after two reads in a row agree on it.
+// a change stands only after two reads in a row agree on it. #2157: it carries
+// on after a channel has fired and after landing.
 
 #include <gtest/gtest.h>
 
 #include "pad_cont_policy.h"
 
 using PadCont::active;
+using PadCont::atRest;
 using PadCont::due;
 using PadCont::feed;
 using PadCont::kAgree;
 using PadCont::kPeriodMs;
+using PyroSequence::ChState;
 
 namespace {
 const RocketState kAll[] = {INITIALIZATION, READY, PRELAUNCH, INFLIGHT, LANDED, MAG_CALIBRATION};
@@ -31,31 +34,43 @@ TEST(PadCont, TheOwnersRate)
     EXPECT_EQ(kAgree, 2);
 }
 
-TEST(PadCont, ReadsOnlyInReadyAndPrelaunch)
+TEST(PadCont, ReadsOnThePadAndAfterLandingAndNowhereElse)
 {
     for (RocketState s : kAll)
-        EXPECT_EQ(active(s, false, false, false, true), s == READY || s == PRELAUNCH)
+        EXPECT_EQ(active(s, false, false, true), s == READY || s == PRELAUNCH || s == LANDED)
             << "state " << (int)s;
 }
 
 TEST(PadCont, NeverOnABoardThatNeedsTheArmToRead)
 {
     // V5: a read would raise the arm once a second
-    for (RocketState s : kAll) EXPECT_FALSE(active(s, true, false, false, true));
+    for (RocketState s : kAll) EXPECT_FALSE(active(s, true, false, true));
 }
 
-TEST(PadCont, NeverAfterTheLockout)
+TEST(PadCont, NeverWithTheArmUpOrAChannelNotAtRest)
 {
-    for (RocketState s : kAll) EXPECT_FALSE(active(s, false, true, false, true));
-}
-
-TEST(PadCont, NeverWithTheArmUpOrAChannelOutOfIdle)
-{
-    for (RocketState s : {READY, PRELAUNCH})
+    for (RocketState s : kAll)
     {
-        EXPECT_FALSE(active(s, false, false, true, true));
-        EXPECT_FALSE(active(s, false, false, false, false));
+        EXPECT_FALSE(active(s, false, true, true)) << "state " << (int)s;
+        EXPECT_FALSE(active(s, false, false, false)) << "state " << (int)s;
     }
+}
+
+TEST(PadCont, AFiredChannelIsAtRestAndOneOnItsWayToAPulseIsNot)
+{
+    // Done: a ground test or a simulated flight leaves a channel there, and it
+    // used to stop the reads of all four
+    EXPECT_TRUE(atRest(ChState::Idle));
+    EXPECT_TRUE(atRest(ChState::Done));
+    EXPECT_FALSE(atRest(ChState::Queued));
+    EXPECT_FALSE(atRest(ChState::ArmSettle));
+    EXPECT_FALSE(atRest(ChState::Firing));
+}
+
+TEST(PadCont, AChannelThatHoldsTheBusIsNeverAtRest)
+{
+    for (ChState s : {ChState::Idle, ChState::ArmSettle, ChState::Firing, ChState::Done, ChState::Queued})
+        EXPECT_FALSE(atRest(s) && PyroSequence::holdsBus(s)) << "channel state " << (int)s;
 }
 
 TEST(PadCont, TheFirstPassReadsAtOnceThenOnceASecond)
@@ -147,6 +162,46 @@ TEST(PadCont, TwoReaderReadsOverruleAOneShotRead)
     r.cont  = false;
     EXPECT_FALSE(r.read(true));
     EXPECT_TRUE(r.read(true));
+    EXPECT_TRUE(r.cont);
+}
+
+TEST(PadCont, AfterATestFireTheBurnedEmatchShowsOpenAndANewOneShowsClosed)
+{
+    Reported r;
+    r.known = true;                       // closed before the fire
+    r.cont  = true;
+    EXPECT_FALSE(r.read(false));          // may be only milliseconds after the pulse
+    EXPECT_TRUE(r.cont) << "one read so soon after the pulse is not enough";
+    EXPECT_TRUE(r.read(false));
+    EXPECT_FALSE(r.cont);
+    EXPECT_FALSE(r.read(true));           // a new e-match goes in
+    EXPECT_TRUE(r.read(true));
+    EXPECT_TRUE(r.cont);
+}
+
+TEST(PadCont, AFalseOpenRightAfterThePulseNeverShows)
+{
+    // the charge did not burn, and the first read lands on an unsettled node
+    Reported r;
+    r.known = true;
+    r.cont  = true;
+    EXPECT_FALSE(r.read(false));
+    for (int i = 0; i < 5; ++i) EXPECT_FALSE(r.read(true));
+    EXPECT_TRUE(r.cont);
+}
+
+TEST(PadCont, AReadBeforeATestFireNeverPairsWithTheFirstOneAfterIt)
+{
+    // the fire runs between two reads, so the reader sees no pause: main.cpp
+    // resets the runs itself at the end of the fire
+    Reported r;
+    r.known = true;
+    r.cont  = true;
+    EXPECT_FALSE(r.read(false));          // a stray open just before the fire
+    PadCont::reset(r.ch);                 // the fire
+    EXPECT_FALSE(r.read(false));          // milliseconds after the pulse, unsettled
+    EXPECT_TRUE(r.cont);
+    for (int i = 0; i < 5; ++i) EXPECT_FALSE(r.read(true));
     EXPECT_TRUE(r.cont);
 }
 

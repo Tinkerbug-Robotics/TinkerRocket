@@ -2179,13 +2179,14 @@ static void pyroPrelaunchContTest(uint32_t /*now_ms*/)
 }
 
 // #1716: the pad continuity reader (pad_cont_policy.h). Every pass; reads the
-// four CONT pins once a second in READY and PRELAUNCH, and a reading replaces
-// the reported one after PadCont::kAgree reads in a row agree on it. Before
-// this, outside a fire the pins were read only at the READY -> PRELAUNCH edge
-// and on the app's Test Continuity, and that one reading stood for the whole
-// pad wait. Runs at loop level, so it reads during ground and servo tests
-// too. Off on a board whose read needs the arm up (V5), after the lockout,
-// and while the arm is up or a channel has left Idle.
+// four CONT pins once a second in READY, PRELAUNCH and LANDED, and a reading
+// replaces the reported one after PadCont::kAgree reads in a row agree on it.
+// Before this, outside a fire the pins were read only at the READY ->
+// PRELAUNCH edge and on the app's Test Continuity, and that one reading stood
+// for the whole pad wait. Runs at loop level, so it reads during ground and
+// servo tests too. It carries on after a test fire and after landing (#2157).
+// Off on a board whose read needs the arm up (V5), and while the arm is up or
+// a channel is Queued, settling or firing.
 static PadCont::Channel pad_cont_ch[4];
 static bool     pad_cont_running = false;   // read on an earlier pass, not paused since
 static uint32_t pad_cont_last_ms = 0;
@@ -2193,16 +2194,15 @@ static uint32_t pad_cont_last_ms = 0;
 static void servicePadContinuity(uint32_t now_ms)
 {
     bool arm_up;
-    bool all_idle = true;
+    bool all_at_rest = true;
     portENTER_CRITICAL(&pyro_spinlock);
     arm_up = pyro_arm_pin_state;
     for (int i = 0; i < 4; ++i) {
-        if (pyro_ch[i].state != PyroChState::Idle) all_idle = false;
+        if (!PadCont::atRest(pyro_ch[i].state)) all_at_rest = false;
     }
     portEXIT_CRITICAL(&pyro_spinlock);
 
-    if (!PadCont::active(rocket_state, config::PYRO_CONT_NEEDS_ARM, post_flight_lockout,
-                         arm_up, all_idle)) {
+    if (!PadCont::active(rocket_state, config::PYRO_CONT_NEEDS_ARM, arm_up, all_at_rest)) {
         if (pad_cont_running) {
             for (int i = 0; i < 4; ++i) PadCont::reset(pad_cont_ch[i]);
             pad_cont_running = false;
@@ -16120,6 +16120,11 @@ static void loop_fc()
                         pyro_ch[idx].phase_start_ms = 0;
                         portEXIT_CRITICAL(&pyro_spinlock);
 
+                        // #2157: the fire ran inside one loop pass, so the pad
+                        // reader never saw it. A read from before the pulse must
+                        // not pair with the first one after it.
+                        for (int i = 0; i < 4; ++i) PadCont::reset(pad_cont_ch[i]);
+
                         // #263: restore the canonical low-driven safe state (the
                         // old path left the pads in INPUT_OUTPUT after the pulse).
                         safePyroOutputInit(arm_pin);
@@ -17563,9 +17568,9 @@ static void loop_fc()
             }
         }
 
-        // #1716: pad continuity, once a second in READY and PRELAUNCH. At
-        // loop level, not in the state machine, so it reads during ground and
-        // servo tests too.
+        // #1716: pad continuity, once a second in READY and PRELAUNCH, and
+        // after landing (#2157). At loop level, not in the state machine, so
+        // it reads during ground and servo tests too.
         servicePadContinuity(now_ms);
 
         TR_LP_LAP(GATES);
@@ -19059,9 +19064,9 @@ static void loop_fc()
         non_sensor_data.rocket_state = (uint8_t)rocket_state;
         // 4-channel pyro status byte: bit pairs (cont, fired) per channel.
         // CONT bits reflect the last known reading: the pad reader's (once a
-        // second in READY and PRELAUNCH, #1716), a CONT test's, the PRELAUNCH
-        // edge's, or a channel's ArmSettle read mid-fire. Channels never
-        // measured stay 0 — the apps show "not tested" until the first read.
+        // second in READY, PRELAUNCH and LANDED, #1716), a CONT test's, the
+        // PRELAUNCH edge's, or a channel's ArmSettle read mid-fire. Channels
+        // never measured stay 0 — the apps show "not tested" until the first read.
         {
             uint8_t ps = 0;
             static constexpr uint8_t CONT_BITS[4]  = {
