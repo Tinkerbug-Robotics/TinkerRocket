@@ -15,6 +15,10 @@ struct FileManagerView: View {
     @EnvironmentObject private var profileStore: RocketProfileStore
     @State private var fileToDelete: FileInfo?
     @State private var showDeleteConfirm = false
+    /// #2157 E5: a download the operator has to confirm first, because the board
+    /// would not hear a launch during it.
+    @State private var fileToDownload: FileInfo?
+    @State private var showDownloadWarning = false
 
     // Multi-select for bulk delete. `selection` holds file names (FileInfo.id),
     // so it survives paging — you can select across pages and the count in the
@@ -239,14 +243,11 @@ struct FileManagerView: View {
                                     },
                                     onDownload: {
                                         print("Download button tapped for: \(file.name)")
-
-                                        let rocket = profileStore.rocketName(ofBoard: device.unitID)
-                                        device.downloadAndCacheFlight(file.name, rocketProfile: rocket) { success in
-                                            if success {
-                                                print("[DOWNLOAD] Success: \(file.name)")
-                                            } else {
-                                                print("[DOWNLOAD] Failed: \(file.name)")
-                                            }
+                                        if device.warnsOfLaunchDuringTransfer {
+                                            fileToDownload = file
+                                            showDownloadWarning = true
+                                        } else {
+                                            download(file)
                                         }
                                     },
                                     device: device
@@ -255,6 +256,15 @@ struct FileManagerView: View {
                         }
                     }
                     .listStyle(InsetGroupedListStyle())
+                    .alert(TransferLaunchRisk.downloadTitle, isPresented: $showDownloadWarning) {
+                        Button("Download") {
+                            if let file = fileToDownload { download(file) }
+                            fileToDownload = nil
+                        }
+                        Button("Cancel", role: .cancel) { fileToDownload = nil }
+                    } message: {
+                        Text(TransferLaunchRisk.downloadText(armNeedsConsent: device.armNeedsConsent))
+                    }
                     .alert(device.isBaseStation ? "Delete LoRa Log?" : "Delete Flight?",
                            isPresented: $showDeleteConfirm) {
                         Button("Delete", role: .destructive) {
@@ -268,7 +278,7 @@ struct FileManagerView: View {
                         }
                     } message: {
                         if let file = fileToDelete {
-                            Text("Removes \"\(file.displayTitle)\" from the \(device.isBaseStation ? "base station" : "board"). This can't be undone.")
+                            Text("Removes \"\(file.displayTitle)\" from the \(device.isBaseStation ? "base station" : "board"). This can't be undone.\(deleteWarning)")
                         }
                     }
                     .alert("Delete \(selection.count) \(device.isBaseStation ? "LoRa Log" : "Flight")\(selection.count == 1 ? "" : "s")?",
@@ -276,7 +286,7 @@ struct FileManagerView: View {
                         Button("Delete", role: .destructive) { deleteSelected() }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("Removes \(selection.count) \(device.isBaseStation ? "log" : "flight")\(selection.count == 1 ? "" : "s") from the \(device.isBaseStation ? "base station" : "board"). This can't be undone.")
+                        Text("Removes \(selection.count) \(device.isBaseStation ? "log" : "flight")\(selection.count == 1 ? "" : "s") from the \(device.isBaseStation ? "base station" : "board"). This can't be undone.\(deleteWarning)")
                     }
 
                     // Pagination — numbered page navigator so many saved files
@@ -340,6 +350,20 @@ struct FileManagerView: View {
             // Rebuild download states from cache when file list updates
             device.rebuildDownloadStates(for: files.map { $0.name })
         }
+    }
+
+    private func download(_ file: FileInfo) {
+        let rocket = profileStore.rocketName(ofBoard: device.unitID)
+        device.downloadAndCacheFlight(file.name, rocketProfile: rocket) { success in
+            print("[DOWNLOAD] \(success ? "Success" : "Failed"): \(file.name)")
+        }
+    }
+
+    /// #2157 E5: under the question whether to delete, on a board that would
+    /// not hear a launch meanwhile.
+    private var deleteWarning: String {
+        guard device.warnsOfLaunchDuringTransfer else { return "" }
+        return "\n\n" + TransferLaunchRisk.deleteText(armNeedsConsent: device.armNeedsConsent)
     }
 
     private func toggleSelection(_ name: String) {

@@ -1,0 +1,54 @@
+{
+  "_comment": [
+    "What a file download or delete on a powered rocket costs if it launches meanwhile",
+    "(#2157 E5), consumed by BOTH app test suites:",
+    "  iOS     TinkerRocketAppTests/TransferLaunchRiskTests.swift  (TransferLaunchRisk)",
+    "  Android core/session  TransferLaunchRiskTest.kt             (TransferLaunchRisk)",
+    "",
+    "warns: does the app have to say 'do not launch' first? hearsLaunch is bit 3 of the",
+    "0xCC storage frame (RSS_FLAG_HEARS_LAUNCH), null while no frame has come. Firmware",
+    "that sets it ends the transfer at launch, so there is nothing to warn about.",
+    "",
+    "armNeedsConsent: do the charges of this board need the out computer's half of the",
+    "arm? True for every M (Beetle) and for V10 and later (Mantis), as config::",
+    "ARM_CONSENT_PIN has it. A board that has not said what it is counts as one that does.",
+    "",
+    "texts: what the screens say, with and without such an arm."
+  ],
+  "warns": [
+    {"name": "on the pad, older firmware",            "baseStation": false, "telemetry": true,  "railOn": true,  "state": "PRELAUNCH",      "hearsLaunch": false, "expect": true},
+    {"name": "ready, older firmware",                 "baseStation": false, "telemetry": true,  "railOn": true,  "state": "READY",          "hearsLaunch": false, "expect": true},
+    {"name": "still starting, older firmware",        "baseStation": false, "telemetry": true,  "railOn": true,  "state": "INITIALIZATION", "hearsLaunch": false, "expect": true},
+    {"name": "no storage frame yet",                  "baseStation": false, "telemetry": true,  "railOn": true,  "state": "PRELAUNCH",      "hearsLaunch": null,  "expect": true},
+    {"name": "on the pad, firmware that hears it",    "baseStation": false, "telemetry": true,  "railOn": true,  "state": "PRELAUNCH",      "hearsLaunch": true,  "expect": false},
+    {"name": "flight computer off",                   "baseStation": false, "telemetry": true,  "railOn": false, "state": "READY",          "hearsLaunch": false, "expect": false},
+    {"name": "landed: no launch until a power cycle", "baseStation": false, "telemetry": true,  "railOn": true,  "state": "LANDED",         "hearsLaunch": false, "expect": false},
+    {"name": "in flight: the board refuses it",       "baseStation": false, "telemetry": true,  "railOn": true,  "state": "INFLIGHT",       "hearsLaunch": false, "expect": false},
+    {"name": "nothing heard from the rocket yet",     "baseStation": false, "telemetry": false, "railOn": false, "state": "UNKNOWN",        "hearsLaunch": null,  "expect": false},
+    {"name": "a base station's own logs",             "baseStation": true,  "telemetry": true,  "railOn": true,  "state": "PRELAUNCH",      "hearsLaunch": null,  "expect": false}
+  ],
+  "armNeedsConsent": [
+    {"name": "Beetle V3, provisioned",             "revisions": {"fcBoard": "M3"}, "expect": true},
+    {"name": "Beetle by its firmware",             "revisions": {"fcFirmware": "ab12cd34-m2+20261201-0900", "ocFirmware": "ab12cd34-m3+20261201-0900"}, "expect": true},
+    {"name": "Mantis V10",                         "revisions": {"fcBoard": "V10"}, "expect": true},
+    {"name": "Mantis V11 by its out computer",     "revisions": {"ocFirmware": "ab12cd34-v11+20261201-0900"}, "expect": true},
+    {"name": "Mantis V9: the charges need no out computer", "revisions": {"fcBoard": "V9"}, "expect": false},
+    {"name": "V8 by its firmware",                 "revisions": {"fcFirmware": "ab12cd34-v8+20261201-0900"}, "expect": false},
+    {"name": "V9, asserted",                       "revisions": {"ocBoard": "V9 (asserted)"}, "expect": false},
+    {"name": "a revision outranks the firmware",   "revisions": {"fcBoard": "V9", "ocFirmware": "ab12cd34-v10+20261201-0900"}, "expect": false},
+    {"name": "a board that has not said",          "revisions": {}, "expect": true},
+    {"name": "a letter this app does not know",    "revisions": {"fcBoard": "X4"}, "expect": true}
+  ],
+  "texts": [
+    {"armNeedsConsent": true,
+     "downloadTitle": "Do not launch during the download",
+     "download": "The rocket is on, and this board's firmware can't hear a launch while it sends a file. If it launches, no charge can fire until the download ends, and the flight is not recorded. Updating the firmware removes this limit.",
+     "delete": "Do not launch until this is done: the board can't hear a launch meanwhile, and no charge can fire.",
+     "missedLaunch": "The rocket launched during a file transfer. No charge could fire until the transfer ended, so treat its charges as live. That flight's data can't be recovered."},
+    {"armNeedsConsent": false,
+     "downloadTitle": "Do not launch during the download",
+     "download": "The rocket is on, and this board's firmware can't hear a launch while it sends a file. If it launches, the flight is not recorded. Updating the firmware removes this limit.",
+     "delete": "Do not launch until this is done: the board can't hear a launch meanwhile, and the flight would not be recorded.",
+     "missedLaunch": "The rocket launched during a file transfer. That flight's data can't be recovered."}
+  ]
+}
