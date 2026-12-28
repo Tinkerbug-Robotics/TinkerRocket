@@ -44,6 +44,14 @@ public:
     struct TelemetryData
     {
         float soc;              // Battery state of charge %
+        // "btp": 0 = soc is a percentage; 1 = a LiFePO4 pack, 2 = the same on a
+        // board that does not start on one, and no "soc" goes out
+        // (BatteryType.h, battery::codeOf()).
+        uint8_t battery_code = 0;
+        // "slp": the run before this one ended with the board switching itself
+        // off to save a nearly empty LiPo (the out computer's
+        // pack_sleep_policy.h). Sent only while true.
+        bool battery_slept = false;
         float current;          // Battery current mA
         // #850: camera / servo high-side-switch load currents, AMPS (not mA —
         // these are load rails, not the battery shunt). NaN when the board has

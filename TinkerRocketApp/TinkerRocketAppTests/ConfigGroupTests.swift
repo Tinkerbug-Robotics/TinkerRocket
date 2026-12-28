@@ -153,8 +153,9 @@ final class ConfigGroupTests: XCTestCase {
         }
     }
 
-    func testABeetleHasFourOfTheGroups() {
-        XCTAssertEqual(ConfigGroup.ordered(ConfigGroup.applying(to: .beetle)), [.imuOrient, .imuRate, .gnssLog, .pyro])
+    func testABeetleHasFiveOfTheGroups() {
+        XCTAssertEqual(ConfigGroup.ordered(ConfigGroup.applying(to: .beetle)),
+                       [.imuOrient, .imuRate, .gnssLog, .battery, .pyro])
         XCTAssertEqual(ConfigGroup.applying(to: .mantis), Set(ConfigGroup.allCases))
         XCTAssertEqual(ConfigGroup.applying(to: nil), Set(ConfigGroup.allCases))
     }
@@ -243,7 +244,7 @@ final class ConfigGroupTests: XCTestCase {
                             ("imu_orient", ["set": 8]), ("config_servo", [:]), ("config_guid", [:]),
                             ("config_tilt", [:]), ("config_roll", [:])])
         device.receive(#"{"type":"config_region","lrg":1,"lrs":1,"lro":2,"lrf":1,"lrl":14,"lra":false,"lhp":10,"# +
-                       #""lhpa":true,"lrd":10,"lru":500,"lrr":1,"lrp":true,"lrh":3,"lrk":918.2}"#)
+                       #""lhpa":true,"lrd":10,"lru":500,"lrr":1,"lrp":true,"lrh":3,"lrk":918.2,"bty":-1}"#)
         let said = try fields(device), mainSaid = try fields(main)
         XCTAssertEqual(Set(said.keys.filter { said[$0] != mainSaid[$0] }), Set(said.keys).subtracting(ofTheMainReport))
 
@@ -264,6 +265,7 @@ final class ConfigGroupTests: XCTestCase {
             (.rollControl, [main]), (.rollProfile, [("config_roll", [:])]), (.flightStabilization, [("config_guid", [:])]),
             (.finLayout, [servo]), (.camera, [pyro]), (.imuOrient, [main, ("imu_orient", [:])]), (.imuRate, [main]),
             (.gnssLog, [main]), (.antennaOffset, [main]), (.pyro, [pyro]),
+            (.battery, [("config_region", ["bty": 1])]), (.battery, [("config_region", ["bty": -1]), main]),
             (.pyro, [("config_pyro", ["p1m": 2]), ("config_pyro_lim", [:])]),
             (.pyro, [("config_pyro", ["src": nil, "fnv": nil, "p4e": true])]),   // firmware that names no source
         ]
@@ -285,6 +287,7 @@ final class ConfigGroupTests: XCTestCase {
             (.gnssLog, [("config", ["glog": nil])]), (.gnssLog, [("config", ["glog": 7])]),
             (.antennaOffset, [("config", ["antsrc": "oc"])]), (.antennaOffset, [("config", ["antsrc": nil])]),
             (.antennaOffset, [("config", ["antk": nil])]),
+            (.battery, [main]), (.battery, [("config_region", ["bty": nil])]), (.battery, [("config_region", ["bty": 7])]),
             (.pyro, [("config_pyro", ["src": "oc", "fnv": nil, "p1e": true])]),
             (.pyro, [("config_pyro", ["fnv": false, "p1e": true])]), (.pyro, [("config_pyro", ["fnv": nil, "p1e": true])]),
             (.pyro, [("config_pyro", ["src": nil, "fnv": nil])]),
@@ -314,7 +317,7 @@ final class ConfigGroupTests: XCTestCase {
         }
         let beetle = BoardMove(owned: [.pid, .imuRate, .pyro], family: .beetle)
         XCTAssertEqual(beetle.sends, [.imuRate, .pyro])
-        XCTAssertEqual(beetle.reads, [.imuOrient, .gnssLog])
+        XCTAssertEqual(beetle.reads, [.imuOrient, .gnssLog, .battery])
         XCTAssertEqual(BoardMove(owned: [.pid], family: .beetle).sends, [], "nothing of it applies")
     }
 }

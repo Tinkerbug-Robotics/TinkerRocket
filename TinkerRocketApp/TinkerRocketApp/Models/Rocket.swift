@@ -102,6 +102,7 @@ nonisolated enum ConfigGroup: String, CaseIterable, Codable {
     case imuRate = "IMU_RATE"               // cmd 67
     case gnssLog = "GNSS_LOG"               // cmd 79
     case antennaOffset = "ANTENNA_OFFSET"   // cmd 81
+    case battery = "BATTERY"                // cmd 88
     case pyro = "PYRO"                      // cmd 34
 
     /// How the settings screen and the sync line name it.
@@ -120,6 +121,7 @@ nonisolated enum ConfigGroup: String, CaseIterable, Codable {
         case .imuRate: return "IMU rate"
         case .gnssLog: return "GNSS log"
         case .antennaOffset: return "GNSS antenna offset"
+        case .battery: return "Battery type"
         case .pyro: return "Pyro"
         }
     }
@@ -193,6 +195,8 @@ nonisolated enum ConfigGroup: String, CaseIterable, Codable {
             dst.antennaXMm = src.antennaXMm
             dst.antennaYMm = src.antennaYMm
             dst.antennaZMm = src.antennaZMm
+        case .battery:
+            dst.batteryType = src.batteryType
         case .pyro:
             dst.pyro1Enabled = src.pyro1Enabled
             dst.pyro1TriggerMode = src.pyro1TriggerMode
@@ -265,7 +269,7 @@ nonisolated enum ConfigGroup: String, CaseIterable, Codable {
     func applies(to family: BoardFamily?) -> Bool {
         guard family == .beetle else { return true }
         switch self {
-        case .imuOrient, .imuRate, .gnssLog, .pyro:
+        case .imuOrient, .imuRate, .gnssLog, .battery, .pyro:
             return true
         case .servo, .pid, .servoEnable, .gainSchedule, .rollControl, .rollProfile, .flightStabilization,
              .finLayout, .camera, .antennaOffset:

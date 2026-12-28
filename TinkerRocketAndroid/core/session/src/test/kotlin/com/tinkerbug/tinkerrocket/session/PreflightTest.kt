@@ -1091,6 +1091,14 @@ class PreflightTest {
                     PreflightChecklist.observe(listOf(cont), null, look(volts)), "$volts",
                 )
             }
+            // A LiFePO4 pack rests at about 6.6 V.
+            fun lifepo4(volts: Float): PreflightAutoStatus? = look(volts).let {
+                PreflightChecklist.autoStatus(
+                    PreflightItemKind.PYRO_CONTINUITY, it.copy(telemetry = it.telemetry.copy(batteryTypeCode = 1)),
+                )
+            }
+            assertEquals(PreflightAutoStatus.Satisfied, lifepo4(6.6f))
+            assertEquals(PreflightAutoStatus.Waiting("Needs the flight battery (6.4 V or more)"), lifepo4(5.2f))
             // Cut short to fit the link, with the voltage left out: not heard.
             // One that came is the board's word on any frame.
             fun cut(volts: Float?) =

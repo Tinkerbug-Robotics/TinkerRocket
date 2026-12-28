@@ -162,7 +162,11 @@ public const val FC_BOOT_SILENT_LABEL: String = "Waiting for flight computer\u20
  *    bitfields 0, dataStatus LIVE, u32/u16 conversions clamp into range.
  */
 public data class TelemetryData(
-    val soc: Float? = null,                   // Battery state of charge %
+    val soc: Float? = null,                   // Battery state of charge %, null for a LiFePO4 pack
+    /** "btp", in place of "soc": the pack is LiFePO4 ([BatteryCode]). */
+    val batteryTypeCode: Int? = null,
+    /** "slp": the board had switched itself off to save its LiPo. */
+    val batterySlept: Boolean = false,
     val current: Float? = null,               // "cur"  Battery current mA
     // #850: camera / servo high-side-switch load currents, AMPS (not mA — the
     // battery `current` above is the shunt; these are load rails). null means
@@ -535,7 +539,16 @@ public data class TelemetryData(
             // sign.  coerceIn still earns its place for a genuinely
             // out-of-range value.
             String.format(java.util.Locale.ROOT, "%.1f%%", it.coerceIn(0f, 100f) + 0f)
-        } ?: "—"
+        } ?: lifepo4Charge ?: "—"
+
+    /** The Charge reading of a LiFePO4 pack, which has no percentage. */
+    private val lifepo4Charge: String? get() = BatteryText.charge(batteryCode, voltage, battHealth)
+
+    /** What this frame says of the pack's type. */
+    public val batteryCode: BatteryCode get() = BatteryCode.of(batteryTypeCode) ?: BatteryCode.PERCENT
+
+    /** Neither a percentage nor, for a LiFePO4 pack, a voltage to judge it by. */
+    public val chargeUnknown: Boolean get() = if (batteryCode == BatteryCode.PERCENT) soc == null else voltage == null
 
     // ── Telemetry freshness (#95) ─────────────────────────────────────────
     public enum class DataStatus(public val raw: Int) {
@@ -733,7 +746,23 @@ public data class TelemetryData(
     public val holdupAdvisoryText: String? get() = holdupAdvisoryText(holdupState, scapVoltage)
 
     /** The pack is too high for the board: see the function of the same name. */
-    public val batteryHighAdvisoryText: String? get() = batteryHighAdvisoryText(battHealth, voltage, state)
+    public val batteryHighAdvisoryText: String?
+        get() =
+            // LiFePO4 on a board that does not start on one is BAD at any
+            // voltage: only from 8.8 V can it be the refusal as well.
+            if (batteryCode == BatteryCode.LIFEPO4_UNFIT && (voltage ?: 0f) < 8.8f) null
+            else batteryHighAdvisoryText(battHealth, voltage, state)
+
+    /**
+     * What the color of the battery does not say, or cannot while the flight
+     * computer is off.  [family]: the board's, where it is known.  Null:
+     * nothing to add.
+     */
+    public fun batteryAdvisoryText(family: BoardFamily?): String? {
+        val now = batteryHighAdvisoryText
+            ?: BatteryText.advisory(batteryCode, voltage, battHealth, state, flightComputerOff = !pwrPinOn, family)
+        return if (batterySlept) listOfNotNull(BatteryText.SLEPT, now).joinToString(" ") else now
+    }
 
     /** #1553: see [pyroFaultAdvisoryText]. */
     public val pyroFaultAdvisoryText: String? get() = pyroFaultAdvisoryText(pyroFaultTrips, pyroFaultPeakA)
@@ -814,13 +843,15 @@ public data class TelemetryData(
 
     // ── Go/no-go rollup (#303) ────────────────────────────────────────────
     public enum class FlightReadiness {
-        UNKNOWN, READY, CAUTION, NOT_READY, LANDED, LANDED_SIM, IN_FLIGHT;
+        UNKNOWN, READY, CAUTION, CHECK_BATTERY_TYPE, NOT_READY, LANDED, LANDED_SIM, IN_FLIGHT;
 
         public val label: String
             get() = when (this) {
                 UNKNOWN -> "Waiting for telemetry…"
                 READY -> "Ready to fly"
                 CAUTION -> "Not ready — check sensors"
+                // LiFePO4 is set, and the pack's voltage is too high for one.
+                CHECK_BATTERY_TYPE -> "Not ready: check battery type"
                 NOT_READY -> "Do not fly"
                 LANDED -> "Do not fly — LANDED: power-cycle to re-arm"
                 LANDED_SIM -> "Do not fly — the sim's LANDED: press Stop on the SIM banner to re-arm"
@@ -866,8 +897,12 @@ public data class TelemetryData(
             for (ch in 1..4) {
                 if (pyroHealth(ch) != SensorHealth.NA) mustBeOK.add(pyroHealth(ch))
             }
-            return if (mustBeOK.all { it == SensorHealth.OK }) FlightReadiness.READY
-            else FlightReadiness.CAUTION
+            return when {
+                mustBeOK.all { it == SensorHealth.OK } -> FlightReadiness.READY
+                battHealth == SensorHealth.DEGRADED && lifepo4Charge == BatteryText.CHECK_TYPE ->
+                    FlightReadiness.CHECK_BATTERY_TYPE
+                else -> FlightReadiness.CAUTION
+            }
         }
 
     // ── Logging indicator (#137) ──────────────────────────────────────────
@@ -1016,7 +1051,11 @@ public data class TelemetryData(
         public const val PACK_CELL_DELTA_NOTE_V: Float = 0.10f
 
         public fun decode(json: JsonObject): TelemetryData? = try {
-            decodeOrThrow(json)
+            decodeOrThrow(json).let {
+                // As a base station from before the setting relays the type.
+                val relayed = BatteryCode.ofSoc(it.soc?.toDouble())
+                if (relayed == BatteryCode.PERCENT) it else it.copy(soc = null, batteryTypeCode = relayed.raw)
+            }
         } catch (_: FrameTypeMismatch) {
             null
         }
@@ -1104,6 +1143,8 @@ public data class TelemetryData(
 
         private fun decodeOrThrow(json: JsonObject): TelemetryData = TelemetryData(
             soc = strictFloat(json, "soc"),
+            batteryTypeCode = flexInt(json, "btp"),
+            batterySlept = flexInt(json, "slp") == 1,
             current = strictFloat(json, "cur"),
             camCurrent = strictFloat(json, "ccur"),      // #850
             servoCurrent = strictFloat(json, "scur"),    // #850

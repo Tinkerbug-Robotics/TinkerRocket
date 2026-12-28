@@ -146,10 +146,10 @@ final class SettingsNavigationTests: XCTestCase {
         let opened = LinkedDevice(link)
         let root = await hostSettings(of: opened, fleet, store, syncer)
         // The General tab: the tab picker, the sync section, Rocket, Recovery, Calibration, IMU
-        // Mounting, IMU Logging Rate, GNSS Logging, GNSS Antenna Offset, Radio,
+        // Mounting, IMU Logging Rate, Battery, GNSS Logging, GNSS Antenna Offset, Radio,
         // Network (after the region, hidden here with no "lrg" readback),
         // then Firmware: Version, "Update firmware…".
-        try await open(row: IndexPath(item: 1, section: 11), expecting: "Firmware update", in: root)
+        try await open(row: IndexPath(item: 1, section: 12), expecting: "Firmware update", in: root)
 
         drop(opened, from: fleet)
         let rebuilt = LinkedDevice(link)
@@ -181,7 +181,7 @@ final class SettingsNavigationTests: XCTestCase {
         let syncer = ActiveRocketSyncer(), store = makeStoreWithBoard()
         let root = await hostSettings(of: oc, fleet, store, syncer)
         // The General tab, as above: Firmware follows Radio and Network.
-        try await open(row: IndexPath(item: 1, section: 11), expecting: "Firmware update", in: root)
+        try await open(row: IndexPath(item: 1, section: 12), expecting: "Firmware update", in: root)
 
         feed(oc, railOn: true, state: "INITIALIZATION")
         await settle(animation)

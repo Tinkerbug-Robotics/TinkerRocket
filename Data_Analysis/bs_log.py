@@ -178,7 +178,10 @@ def _unpack_slow(frame, row):
     row['temp'] = temp_x10 / 10.0
     row['voltage'] = _decode_voltage_2_10_01(frame[o + 7])
     (row['current'],) = struct.unpack_from('<h', frame, o + 8)
-    row['soc'] = struct.unpack_from('<b', frame, o + 10)[0]
+    soc = struct.unpack_from('<b', frame, o + 10)[0]
+    # -100 / -101: a LiFePO4 pack, which has no percentage (BatteryType.h).
+    # The CSV leaves the field empty, as the apps' does.
+    row['soc'] = None if soc < -99 else soc
     cam_ma, servo_ma = struct.unpack_from('<2H', frame, o + 11)
     row['cam_a'] = cam_ma / 1000.0
     row['servo_a'] = servo_ma / 1000.0

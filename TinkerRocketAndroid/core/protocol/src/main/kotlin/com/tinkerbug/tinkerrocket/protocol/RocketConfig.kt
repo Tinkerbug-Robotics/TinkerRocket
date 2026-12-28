@@ -200,6 +200,12 @@ public data class RocketConfig(
     /** The GNSS log setting, cmd 79: 0 detailed, 1 reduced (null = firmware
      *  that has no such setting). */
     val gnssLogSetting: Int? = null,            // u8?, "glog"
+    /** What the pack is, cmd 88: [BatteryType.raw].  A rocket sends it in
+     *  "config_region", which has the room (null = firmware that has no such
+     *  setting). */
+    val batteryType: Int? = null,               // "bty"
+    /** Nobody has set it on this board ("bty" -1): it judges the pack as a LiPo. */
+    val batteryTypeNeverSet: Boolean = false,
     /** The GNSS antenna offset, cmd 81, in the board's own axes (null =
      *  firmware that has no such setting, or a report missing a key or
      *  holding a value the firmware would refuse). */
@@ -795,8 +801,9 @@ public data class ConfigPyroMessage(
 /**
  * The LoRa region keys (lora-region-ble-protocol.md): a rocket's own
  * `"type":"config_region"` readback, sent right after `"config"`, and the same
- * keys inside a base station's `"config"`. [applyTo] replaces every region
- * field with what this frame says (an absent key reads as not reported: "lrf"
+ * keys inside a base station's `"config"`. The battery type rides in a
+ * rocket's frame too. [applyTo] replaces every one of these
+ * fields with what this frame says (an absent key reads as not reported: "lrf"
  * is absent until a good fix, "lrl" with no region) and edits nothing else. A
  * value out of range reads as not reported rather than as some region. iOS
  * `BLEDevice.decodeLoraRegion`.
@@ -816,7 +823,12 @@ public data class ConfigRegionMessage(
     val lhpa: Boolean? = null,
     val lrh: Long? = null,
     val lrk: Double? = null,
+    val bty: Long? = null,
 ) {
+    /** The battery type this frame gives; one this app does not know reads as not reported. */
+    private val battery: BatteryType?
+        get() = if (bty == NEVER_SET) BatteryType.LIPO else BatteryType.entries.firstOrNull { it.raw.toLong() == bty }
+
     /** Whether the frame carries any region key at all. */
     public val carriesAny: Boolean
         get() = lrg != null || lrs != null || lro != null || lrf != null || lrl != null ||
@@ -841,11 +853,16 @@ public data class ConfigRegionMessage(
         loraHopTxAuto = lhpa,
         loraRegionHeld = lrh?.takeIf { it in 1L..255L }?.toInt(),
         loraKeptMHz = lrk?.takeIf { it > 0.0 },
+        batteryType = battery?.raw,
+        batteryTypeNeverSet = bty == NEVER_SET,
     )
 
     private fun Long?.regionCode(): Int? = this?.takeIf { it in 0L..255L }?.toInt()
 
     public companion object {
+        /** "bty" of a board nobody has set a battery type on. */
+        private const val NEVER_SET = -1L
+
         public fun parse(json: JsonObject): ConfigRegionMessage = ConfigRegionMessage(
             lrg = JsonBridging.nsInt(json, "lrg"),
             lrs = JsonBridging.nsInt(json, "lrs"),
@@ -861,9 +878,10 @@ public data class ConfigRegionMessage(
             lhpa = JsonBridging.nsBool(json, "lhpa"),
             lrh = JsonBridging.nsInt(json, "lrh"),
             lrk = JsonBridging.nsDouble(json, "lrk"),
+            bty = JsonBridging.nsInt(json, "bty"),
         )
 
-        /** [into] with [from]'s region fields (none when [from] is null). */
+        /** [into] with [from]'s fields of this frame (none when [from] is null). */
         public fun carry(from: RocketConfig?, into: RocketConfig): RocketConfig = into.copy(
             loraRegion = from?.loraRegion,
             loraRegionSource = from?.loraRegionSource,
@@ -879,6 +897,8 @@ public data class ConfigRegionMessage(
             loraHopTxAuto = from?.loraHopTxAuto,
             loraRegionHeld = from?.loraRegionHeld,
             loraKeptMHz = from?.loraKeptMHz,
+            batteryType = from?.batteryType,
+            batteryTypeNeverSet = from?.batteryTypeNeverSet == true,
         )
     }
 }

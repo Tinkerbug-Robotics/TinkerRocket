@@ -529,7 +529,7 @@ struct RelayRocketSectionView: View {
                 // as the preflight and "LoRa off" lines: it never recolors
                 // the banner, and renders nothing while the stream is live.
                 StaleTelemetryAdvisoryRow(freshness: freshness, now: now)
-                BatteryHighAdvisoryRow(telemetry: remote.telemetry)
+                BatteryAdvisoryRow(telemetry: remote.telemetry, family: record?.boardFamily)
                     .opacity(freshness.cardOpacity)
                 // The same card stack the focused/direct dashboard renders.
                 // This branch used to hand-assemble a shorter list and had

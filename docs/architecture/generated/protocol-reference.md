@@ -279,7 +279,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 
 ### app to Out Computer
 
-68 commands.
+69 commands.
 
 | Cmd | Constant | Description |
 |-----|----------|-------------|
@@ -350,6 +350,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 85 | `LORA_CMD_SET_REGION` | LoRa region override: [code], 0 = Automatic. Works with the FC rail off: it is NVS, and the radio takes it… |
 | 86 | `BLE_CMD_SET_PHONE_REGION` | The phone's region from its own location: [code], 0 = none |
 | 87 | `LORA_CMD_SET_PAD_FULL_RATE` | Pad telemetry rate: [full], 1 = Full rate, 0 = Automatic |
+| 88 | `BLE_CMD_SET_BATTERY_TYPE` | What the pack is: [type], 0 = LiPo or Li-ion, 1 = LiFePO4 |
 | 200 |  | Bench-only: arm config-frame drops, see test_cfg_drop_count |
 
 > 8 of these have no comment in the dispatch and so no

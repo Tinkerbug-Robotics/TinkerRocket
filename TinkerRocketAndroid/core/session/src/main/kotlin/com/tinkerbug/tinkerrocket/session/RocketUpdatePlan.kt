@@ -1,7 +1,9 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.BatteryCode
 import com.tinkerbug.tinkerrocket.protocol.EspImage
 import com.tinkerbug.tinkerrocket.protocol.FirmwareBundle
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /*
@@ -52,13 +54,22 @@ public enum class RocketUpdateRefusal(public val raw: String) {
     LOW_BATTERY("lowBattery");
 
     /** Written for the person at the rocket. */
-    public fun message(soc: Float?): String = when (this) {
+    public fun message(
+        soc: Float?,
+        battery: BatteryCode = BatteryCode.PERCENT,
+        volts: Float? = null,
+    ): String = when (this) {
         NOT_CONNECTED -> "Connect to the board first."
         BASE_STATION -> "A base station has no flight computer to update with it."
         NO_TELEMETRY -> "Waiting for the board's first telemetry."
         IN_FLIGHT -> "The rocket reports that it is in flight."
         PYRO_ARMED -> "The pyro channels are armed. Disarm them first."
-        LOW_BATTERY -> {
+        LOW_BATTERY -> if (battery != BatteryCode.PERCENT) {
+            // A LiFePO4 pack has no percentage to go by.
+            val at = volts?.let { String.format(Locale.ROOT, "%.2f V", it) } ?: "low"
+            "The battery is at $at. Charge it above " +
+                String.format(Locale.ROOT, "%.1f V first.", battery.type.readyVolts)
+        } else {
             val pct = soc?.let { "${it.roundToInt()} %" } ?: "low"
             "The battery is at $pct. Charge it above " +
                 "${RocketUpdatePlan.MIN_BATTERY_PERCENT.toInt()} % first."
@@ -233,6 +244,8 @@ public object RocketUpdatePlan {
         state: String,
         pyroArmed: Boolean,
         soc: Float?,
+        battery: BatteryCode = BatteryCode.PERCENT,
+        volts: Float? = null,
     ): RocketUpdateRefusal? {
         if (!isConnected) return RocketUpdateRefusal.NOT_CONNECTED
         if (isBaseStation) return RocketUpdateRefusal.BASE_STATION
@@ -241,7 +254,9 @@ public object RocketUpdatePlan {
         // here keeps a run from starting only to fail at its first step.
         if (state == "INFLIGHT") return RocketUpdateRefusal.IN_FLIGHT
         if (pyroArmed) return RocketUpdateRefusal.PYRO_ARMED
-        if (soc != null && soc < MIN_BATTERY_PERCENT) return RocketUpdateRefusal.LOW_BATTERY
+        val low = if (battery != BatteryCode.PERCENT) volts != null && volts < battery.type.readyVolts
+        else soc != null && soc < MIN_BATTERY_PERCENT
+        if (low) return RocketUpdateRefusal.LOW_BATTERY
         return null
     }
 

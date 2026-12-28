@@ -31,7 +31,7 @@ enum SettingsLimits {
         case .flightStabilization: return flightStabilization(settings)
         case .antennaOffset:
             return settings.antennaOffset.isSendable ? nil : "Board X, Y and Z must be within 2000 mm either way"
-        case .servoEnable, .gainSchedule, .finLayout, .camera, .imuOrient, .imuRate, .gnssLog, .pyro:
+        case .servoEnable, .gainSchedule, .finLayout, .camera, .imuOrient, .imuRate, .gnssLog, .battery, .pyro:
             return nil
         }
     }

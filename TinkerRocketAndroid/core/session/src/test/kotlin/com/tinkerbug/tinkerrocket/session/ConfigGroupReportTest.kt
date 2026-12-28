@@ -75,6 +75,7 @@ class ConfigGroupReportTest {
             "the mounting" to (link(full.copy(imuOrientSetting = null)) to setOf(ConfigGroup.IMU_ORIENT)),
             "the IMU rate" to (link(full.copy(imuRateHz = null)) to setOf(ConfigGroup.IMU_RATE)),
             "the GNSS log setting" to (link(full.copy(gnssLogSetting = null)) to setOf(ConfigGroup.GNSS_LOG)),
+            "the battery type" to (link(full.copy(batteryType = null)) to setOf(ConfigGroup.BATTERY)),
             "its own antenna offset" to
                 (link(full.copy(antennaOffsetFromFlightComputer = false)) to setOf(ConfigGroup.ANTENNA_OFFSET)),
             "an antenna offset" to (

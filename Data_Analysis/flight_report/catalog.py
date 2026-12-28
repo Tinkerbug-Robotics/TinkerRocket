@@ -218,11 +218,26 @@ _P(
     unit="%",
     note=
         "Pack state of charge in percent, decoded from an int16 spanning a -25 to +125 % encodable "
-        "range. Computed on the OutComputer from bus voltage alone.",
+        "range. Computed on the OutComputer from bus voltage alone. A rocket set to a LiFePO4 pack logs "
+        "a negative raw value instead, which reads as no value here.",
     caution=
         "This is a piecewise-linear lookup of the same bus voltage against a 2S LiPo curve, not "
         "coulomb counting, so it sags and recovers with load. On any other supply it clamps: 5 V "
         "bench runs report a flat 0%.",
+    shown_in=()
+)
+_P(
+    "POWER.lifepo4", "LiFePO4 pack",
+    kind=KIND_BOOL,
+    note=
+        "True when the rocket's battery type was set to LiFePO4 (#2157): the OutComputer then logs a "
+        "negative raw value in the charge field, -1, or -2 on a board that needs more voltage than "
+        "such a pack rests at to start. The battery verdict in the health section goes by the limits "
+        "of that pack.",
+    caution=
+        "Derived by the parser from the charge field, not a logged field of its own. It says what was "
+        "set in the app, not what was plugged in. False also on logs from firmware without the "
+        "setting, whatever the pack.",
     shown_in=()
 )
 _P(

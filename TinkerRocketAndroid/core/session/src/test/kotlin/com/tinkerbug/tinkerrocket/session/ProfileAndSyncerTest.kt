@@ -672,7 +672,7 @@ class BoardSettingsSyncTest {
 
         val sent = r.sentCommandIds().toSet()
         // The fourteen config frames #915 removed from the connect path.
-        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 11, 34)) {
+        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 88, 11, 34)) {
             assertTrue(cmd !in sent, "cmd $cmd was pushed on connect (sent: $sent)")
         }
         // Cal is still READ (a question, not a write) — the app has none of it.
@@ -704,7 +704,7 @@ class BoardSettingsSyncTest {
 
         assertEquals(mine, r.store.activeId.value, "the board's own rocket wins")
         assertEquals(2, r.store.profiles.value.size, "nothing was created")
-        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 11, 34)) {
+        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 88, 11, 34)) {
             assertTrue(cmd !in r.sentCommandIds(), "making it active must not push cmd $cmd")
         }
     }
@@ -722,7 +722,7 @@ class BoardSettingsSyncTest {
         runCurrent()
 
         val sent = r.sentCommandIds().drop(before).toSet()
-        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34)) {
+        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 88, 34)) {
             assertTrue(cmd in sent, "cmd $cmd missing from Send All (sent: $sent)")
         }
         assertFalse(11 in sent, "cmd 11 (piezo sounds) is retired and must not be sent")
@@ -753,7 +753,7 @@ class BoardSettingsSyncTest {
         assertIs<ActiveRocketSyncer.SyncState.Idle>(r.syncer.syncState.value)
         // The session's own connect choreography still runs (cmd 20 etc.) —
         // only SETTINGS writes are forbidden on a BS link.
-        val settingsCmds = setOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 11, 34, 55, 61, 62, 63)
+        val settingsCmds = setOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 88, 11, 34, 55, 61, 62, 63)
         val sentAfter = r.sentCommandIds().drop(before)
         assertTrue(
             sentAfter.none { it in settingsCmds },
@@ -1555,7 +1555,7 @@ class BoardSettingsSyncTest {
         val frames = r.fw.commandFrames.drop(sent)
         assertTrue(frames.none { it[0].toInt() == BleCommandId.PYRO_CONFIG })
         assertEquals(
-            listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81),
+            listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 88),
             frames.map { it[0].toInt() }.filterNot { it == 61 || it == 63 }, "everything else still goes",
         )
         assertEquals(
@@ -1761,7 +1761,7 @@ class BoardSettingsSyncTest {
         assertTrue(r.store.profiles.value.isEmpty(), "no rocket is made for it")
         assertNull(r.store.activeProfile)
         val sent = r.sentCommandIds().toSet()
-        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34, 55, 62)) {
+        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 88, 34, 55, 62)) {
             assertTrue(cmd !in sent, "cmd $cmd sent to a board in no rocket")
         }
         // The one 61 and 63 are the session's connect-time calibration read
@@ -2261,7 +2261,7 @@ class BoardSettingsSyncTest {
         assertEquals(earlier.id, r.store.activeId.value)
         assertEquals(earlier.id, r.syncer.matchedRocketId.value)
         val sent = r.sentCommandIds().drop(afterFirst).toSet()
-        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34)) {
+        for (cmd in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 88, 34)) {
             assertTrue(cmd in sent, "cmd $cmd missing from the move's send (sent: $sent)")
         }
         assertEquals(0.5f, r.store.activeProfile?.pidKp, "that rocket's settings stand")

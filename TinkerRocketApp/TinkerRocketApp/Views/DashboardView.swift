@@ -906,7 +906,7 @@ struct ConnectedDashboardView: View {
             //     battery + power on button ---
             BatteryView(telemetry: device.telemetry, isBaseStation: false)
             // The best time to say it: before the rocket is powered on.
-            BatteryHighAdvisoryRow(telemetry: device.telemetry)
+            BatteryAdvisoryRow(telemetry: device.telemetry, family: device.boardFamily)
 
             if device.features.railCurrent,
                device.telemetry.cam_current != nil || device.telemetry.servo_current != nil {
@@ -1058,7 +1058,7 @@ struct ConnectedDashboardView: View {
                     .opacity(staleOpacity)
                 }
 
-                BatteryHighAdvisoryRow(telemetry: device.telemetry)
+                BatteryAdvisoryRow(telemetry: device.telemetry, family: device.boardFamily)
                     .opacity(staleOpacity)
 
                 // #1166: the hold-up supercap never charged — the out computer
@@ -1865,7 +1865,7 @@ struct HealthCardView: View {
         if Self.isHeld(staleAgeSec: staleAgeSec) { return .gray }
         switch telemetry.flightReadiness {
         case .ready:    return .green
-        case .caution:  return .orange
+        case .caution, .checkBatteryType: return .orange
         case .notReady, .landed, .landedSim: return .red
         case .inFlight: return .gray
         case .unknown:  return .gray
@@ -1875,7 +1875,7 @@ struct HealthCardView: View {
         if Self.isHeld(staleAgeSec: staleAgeSec) { return "hourglass" }
         switch telemetry.flightReadiness {
         case .ready:    return "checkmark.seal.fill"
-        case .caution:  return "exclamationmark.triangle.fill"
+        case .caution, .checkBatteryType: return "exclamationmark.triangle.fill"
         case .notReady, .landed, .landedSim: return "xmark.octagon.fill"
         case .inFlight: return "airplane"
         case .unknown:  return "hourglass"
@@ -2071,20 +2071,25 @@ struct SimModeBannerView: View {
     }
 }
 
-/// The pack is too high for this board (a 3S on the Beetle), so the out
-/// computer refuses fire tests. The battery dot is red but does not say which
-/// way. One quiet line, nothing when there is nothing to say, and never a
-/// recolour of the state banner; red, to match the battery it explains. Relayed
-/// rockets too: health and voltage both ride LoRa, and a base station's own
-/// frame has no health to be bad. Android twin: `BatteryHighAdvisory`.
-struct BatteryHighAdvisoryRow: View {
+/// What the battery's color does not say (`TelemetryData.batteryAdvisoryText`):
+/// the pack is too high for this board (a 3S on the Beetle), it is not of the
+/// type that is set, the board does not start on that type, or it is low while
+/// the flight computer is off and nothing judges it. Nothing when there is
+/// nothing to say, and never a recolour of the state banner; red, to match the
+/// battery it explains. Relayed rockets too: health, voltage and type all ride
+/// LoRa, and a base station's own frame has no rocket's pack in it. Android
+/// twin: `BatteryAdvisory`.
+struct BatteryAdvisoryRow: View {
     let telemetry: TelemetryData
+    /// The board's, where it is known.
+    var family: BoardFamily? = nil
 
     var body: some View {
-        if let text = telemetry.batteryHighAdvisoryText {
+        if let text = telemetry.batteryAdvisoryText(family: family) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle")
                 Text(text)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .font(.caption.weight(.semibold))
             .foregroundColor(.red)

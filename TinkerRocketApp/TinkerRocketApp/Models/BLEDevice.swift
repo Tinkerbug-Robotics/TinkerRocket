@@ -1649,6 +1649,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
     }
 
+    /// Battery type (cmd 88, 1 byte): `BatteryType`. The out computer keeps it
+    /// and judges the pack by it; the flight computer is not told.
+    func sendBatteryType(_ type: UInt8) {
+        sendRawCommand(88, payload: Data([type]))
+        if var cfg = rocketConfig, cfg.batteryType != nil {   // as sendGnssLogConfig
+            cfg.batteryType = type
+            cfg.batteryTypeNeverSet = false
+            rocketConfig = cfg
+        }
+    }
+
     /// GNSS antenna offset (cmd 81, 7 bytes): `[known u8][x_mm i16][y_mm i16]
     /// [z_mm i16]`, little-endian, in the flight computer board's own axes.
     /// Unknown goes out as known 0 with zeros. The FC refuses a component
@@ -3256,6 +3267,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 cfg.flightStabilizationTilt = existing.flightStabilizationTilt
                 cfg.rollWaypoints = existing.rollWaypoints
                 cfg.imuOrientSetting = existing.imuOrientSetting
+                cfg.batteryType = existing.batteryType   // "config_region"
+                cfg.batteryTypeNeverSet = existing.batteryTypeNeverSet
                 existing = cfg
             }
             settingsLink.noteMainReport()
@@ -3265,12 +3278,21 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
         // LoRa region readback: "type":"config_region", a rocket's region
         // keys in their own frame right after "config". Edits only the region
-        // fields (lora-region-ble-protocol.md).
+        // fields (lora-region-ble-protocol.md), and the battery type, which rides
+        // in it.
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            dict["type"] as? String == "config_region" {
             var cfg = self.rocketConfig ?? RocketConfig()
             Self.decodeLoraRegion(dict, into: &cfg)
             self.rocketConfig = cfg
+            // Only a setting this app knows, or -1 (nobody has set it): anything
+            // else reads as "not reported".
+            let bty = dict["bty"] as? Int
+            let type = bty == -1 ? BatteryType.lipo : bty.flatMap(UInt8.init(exactly:)).flatMap(BatteryType.init)
+            noteReadback {
+                $0.batteryType = type?.rawValue
+                $0.batteryTypeNeverSet = bty == -1
+            }
             return
         }
 

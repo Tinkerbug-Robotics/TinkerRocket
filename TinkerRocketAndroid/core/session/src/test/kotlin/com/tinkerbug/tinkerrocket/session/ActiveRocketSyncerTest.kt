@@ -2130,6 +2130,81 @@ class ActiveRocketSyncerTest {
         assertEquals("Sent the rocket's settings to this board: IMU mounting, Pyro.", SettingsExchange(sent = two).sentText)
     }
 
+    // ── The battery type, the out computer's own setting (#2157) ─────────
+
+    @Test
+    fun aRocketTakesTheBatteryTypeOfItsFirstBoard(): Unit = runTest {
+        for ((bty, type) in mapOf(1 to 1, 0 to 0, -1 to 0)) {
+            val rig = Rig(this, directory.resolve("$bty"))
+            rig.connect(battery(bty), NOTHING_STORED)
+            assertTrue(ConfigGroup.BATTERY in rig.settings.ownedGroups, "$bty")
+            assertEquals(type, rig.settings.batteryType, "$bty")
+            assertEquals(0, rig.sent(BATTERY), "$bty")
+            rig.disconnect()
+        }
+    }
+
+    /**
+     * Nobody has set it on the board: its LiPo is a default, and a rocket with
+     * a type of its own keeps that and sends it.
+     */
+    @Test
+    fun aBoardNobodySet_isSentTheRocketsBatteryType_once(): Unit = runTest {
+        val rig = Rig(this)
+        rig.connect(battery(1), NOTHING_STORED)
+        assertEquals(1, rig.settings.batteryType)
+        rig.takesAll()
+        rig.disconnect()
+
+        // Erased since.
+        rig.connect(battery(-1), NOTHING_STORED)
+        assertEquals(1, rig.settings.batteryType)
+        assertEquals(1, rig.sent(BATTERY))
+        rig.takesAll()
+        assertEquals(emptySet(), rig.owed)
+        rig.receive(battery(-1))   // the readback from before the write, once more
+        rig.hear(4 * TICK)
+        assertEquals(1, rig.sent(BATTERY))
+        assertEquals(SyncState.Synced, rig.state)
+        rig.disconnect()
+
+        rig.connect(battery(1), NOTHING_STORED)
+        assertEquals(0, rig.sent(BATTERY))
+        assertEquals(SyncState.Synced, rig.state)
+    }
+
+    /** Set to LiPo on the board, from another phone: that is a change. */
+    @Test
+    fun aBatteryTypeSetOnTheBoard_isTaken(): Unit = runTest {
+        val rig = Rig(this)
+        rig.connect(battery(1), NOTHING_STORED)
+        rig.disconnect()
+        rig.connect(battery(0), NOTHING_STORED)
+        assertEquals(0, rig.settings.batteryType)
+        assertEquals(0, rig.sent(BATTERY))
+    }
+
+    /** Old firmware is sent it and ignores it; updated, it is sent it again. */
+    @Test
+    fun firmwareThatLearnsTheBatteryType_isSentItAgain(): Unit = runTest {
+        val rig = Rig(this)
+        rig.edit { it.copy(batteryType = 1) }
+        rig.connect()
+        assertEquals(1, rig.sent(BATTERY))
+        rig.takesAll()
+        assertEquals(setOf(ConfigGroup.BATTERY), rig.store.tooOldFor(BOARD))
+        rig.disconnect()
+
+        rig.connect()
+        assertEquals(0, rig.sent(BATTERY))
+        assertEquals(1, rig.settings.batteryType)
+        rig.disconnect()
+
+        rig.connect(battery(-1), NOTHING_STORED)
+        assertEquals(1, rig.sent(BATTERY))
+        assertEquals(1, rig.settings.batteryType)
+    }
+
     private companion object {
         const val BOARD = "A1000001"
         const val OTHER = "B2000002"
@@ -2137,6 +2212,7 @@ class ActiveRocketSyncerTest {
         const val PID = 13
         const val CAMERA = 33
         const val ANTENNA = 81
+        const val BATTERY = 88
 
         /** What the flight computer gets of the out computer in one go of telemetry. */
         const val TICK = ActiveRocketSyncer.TAKE_MS
@@ -2153,6 +2229,9 @@ class ActiveRocketSyncerTest {
         const val MAIN = """{"type":"config","sb1":0,"shz":333,"smn":1000,"smx":2000,"kp":0.12,"ki":0.01,"kd":0.0,""" +
             """"pmn":-20.0,"pmx":20.0,"sen":true,"gs":true,"ac":false,"rdly":0,"rmspd":0.0,"rcap":0.0,"kpang":0.0,""" +
             """"iwind":-1.0,"ge":false,"camt":2,"irate":1920}"""
+
+        /** The battery type an out computer has: -1 when nobody has set it. */
+        fun battery(bty: Int) = """{"type":"config_region","lrg":0,"lrs":0,"lro":0,"lra":false,"lrd":0,"bty":$bty}"""
 
         /** A flight computer that was never sent a pyro config. */
         const val NOTHING_STORED = """{"type":"config_pyro","p1e":false,"p2e":false,"p3e":false,"p4e":false,""" +

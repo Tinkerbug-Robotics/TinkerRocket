@@ -766,7 +766,7 @@ enum PreflightChecklist {
             // On a frame cut short the voltage may be a key that did not fit:
             // not heard is not "no battery".
             if ctx.telemetry.tier1_trimmed, ctx.telemetry.voltage == nil { return unheard }
-            return .waiting(needsFlightBattery)
+            return .waiting(BatteryText.needsFlightBattery(ctx.telemetry.batteryCode.type))
         }
     }
 
@@ -785,15 +785,13 @@ enum PreflightChecklist {
     }
 
     /// Whether the board runs on its flight battery, by the voltage it
-    /// measures: USB is about 5 V, and under 7.0 V the board calls the pack
-    /// "do not fly" (`shBatteryState`).  By the voltage and not by that
+    /// measures: USB is about 5 V, and under 7.0 V (6.4 V for a LiFePO4 pack)
+    /// the board calls the pack "do not fly".  By the voltage and not by that
     /// verdict, which is also "bad" for a pack that is too high.  No reading
     /// is no battery.
     private static func onFlightBattery(_ t: TelemetryData) -> Bool {
-        (t.voltage ?? 0) >= flightBatteryVolts
+        (t.voltage ?? 0) >= t.batteryCode.type.minVolts
     }
-    static let flightBatteryVolts: Float = 7.0
-    static let needsFlightBattery = "Needs the flight battery (7.0 V or more)"
 
     /// The rocket's settings once its pyro channels are in them.  Before, they
     /// read as four channels off that nobody chose, which would tick the pyro

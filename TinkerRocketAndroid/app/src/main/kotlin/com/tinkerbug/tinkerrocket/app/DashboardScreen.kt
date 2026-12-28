@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
@@ -448,7 +449,7 @@ private fun DeviceDashboardContent(
             }
         }
 
-        BatteryHighAdvisory(telemetry)
+        BatteryAdvisory(telemetry, session.boardFamily)
 
         // #1166: the hold-up supercap never charged — the out computer says so
         // once V_SCAP has sat under its charged bar for the grace window.  Same
@@ -1749,7 +1750,8 @@ private fun ReadinessBanner(
     val held = ReadinessHold.isHeld(staleAgeSec)
     val color = if (held) tr.statusIdle else when (readiness) {
         TelemetryData.FlightReadiness.READY -> tr.statusOk
-        TelemetryData.FlightReadiness.CAUTION -> tr.statusWarn
+        TelemetryData.FlightReadiness.CAUTION,
+        TelemetryData.FlightReadiness.CHECK_BATTERY_TYPE -> tr.statusWarn
         TelemetryData.FlightReadiness.NOT_READY, TelemetryData.FlightReadiness.LANDED,
         TelemetryData.FlightReadiness.LANDED_SIM -> tr.statusBad
         TelemetryData.FlightReadiness.IN_FLIGHT -> tr.statusIdle
@@ -1757,7 +1759,8 @@ private fun ReadinessBanner(
     }
     val glyph = if (held) "…" else when (readiness) {
         TelemetryData.FlightReadiness.READY -> "✓"
-        TelemetryData.FlightReadiness.CAUTION -> "⚠"
+        TelemetryData.FlightReadiness.CAUTION,
+        TelemetryData.FlightReadiness.CHECK_BATTERY_TYPE -> "⚠"
         TelemetryData.FlightReadiness.NOT_READY, TelemetryData.FlightReadiness.LANDED,
         TelemetryData.FlightReadiness.LANDED_SIM -> "✕"
         TelemetryData.FlightReadiness.IN_FLIGHT -> "↑"
@@ -2057,16 +2060,18 @@ private data class StorageRow(
 )
 
 /**
- * The pack is too high for this board (a 3S on the Beetle), so the out computer
- * refuses fire tests. The battery dot is red but does not say which way. One
- * quiet line, nothing when there is nothing to say, and never a recolour of the
- * state banner; statusBad, to match the battery it explains. Relayed
- * rockets too: health and voltage both ride LoRa, and a base station's own
- * frame has no health to be bad. iOS twin: `BatteryHighAdvisoryRow`.
+ * What the battery's color does not say ([TelemetryData.batteryAdvisoryText]):
+ * the pack is too high for this board (a 3S on the Beetle), it is not of the
+ * type that is set, the board does not start on that type, or it is low while
+ * the flight computer is off and nothing judges it. Nothing when there is
+ * nothing to say, and never a recolour of the state banner; statusBad, to match
+ * the battery it explains. Relayed rockets too: health, voltage and type all
+ * ride LoRa, and a base station's own frame has no rocket's pack in it. [family]:
+ * the board's, where it is known. iOS twin: `BatteryAdvisoryRow`.
  */
 @Composable
-internal fun BatteryHighAdvisory(telemetry: TelemetryData, modifier: Modifier = Modifier) {
-    val text = telemetry.batteryHighAdvisoryText ?: return
+internal fun BatteryAdvisory(telemetry: TelemetryData, family: BoardFamily?, modifier: Modifier = Modifier) {
+    val text = telemetry.batteryAdvisoryText(family) ?: return
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Row(
         modifier.fillMaxWidth().padding(vertical = 4.dp),

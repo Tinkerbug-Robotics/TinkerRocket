@@ -620,7 +620,8 @@ public class CsvGenerator {
         // Power — %.3f V, %.1f mA, %.1f %
         values.add(power?.let { formatFixed(it.voltage, 3) } ?: "")
         values.add(power?.let { formatFixed(it.current, 1) } ?: "")
-        values.add(power?.let { formatFixed(it.soc, 1) } ?: "")
+        // LiFePO4: no charge.
+        values.add(power?.takeIf { BatteryCode.ofSoc(it.soc) == BatteryCode.PERCENT }?.let { formatFixed(it.soc, 1) } ?: "")
 
         // NonSensor
         // #514: quaternion first — the only unambiguous attitude here.  A zero

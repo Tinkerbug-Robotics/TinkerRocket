@@ -21,6 +21,7 @@
     {"group": "IMU_ORIENT", "set": {}, "reason": null},
     {"group": "IMU_RATE", "set": {}, "reason": null},
     {"group": "GNSS_LOG", "set": {}, "reason": null},
+    {"group": "BATTERY", "set": {}, "reason": null},
     {"group": "SERVO", "set": {"servoHz": 40}, "reason": null},
     {"group": "SERVO", "set": {"servoHz": 400}, "reason": null},
     {"group": "SERVO", "set": {"servoHz": 39}, "reason": "Frequency must be 40 to 400 Hz"},

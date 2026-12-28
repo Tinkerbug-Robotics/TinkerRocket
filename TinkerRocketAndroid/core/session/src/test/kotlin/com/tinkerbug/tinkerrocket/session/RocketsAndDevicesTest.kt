@@ -932,7 +932,7 @@ class RocketStoreTest {
         val phone = Phone()
         val store = phone.store
         val id = phone.rocketWithBoards()
-        val has = setOf(ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG)
+        val has = setOf(ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.BATTERY)
         assertEquals(has, store.sendAll("A", BoardFamily.BEETLE))
         assertEquals(has, store.ownedBy(id))
         assertEquals(has, store.owedTo("A"))
@@ -949,7 +949,9 @@ class RocketStoreTest {
     /** For the prompts. */
     @Test
     fun whatAMoveDoes_isSendWhatTheRocketOwns_andReadTheRest() {
-        val has = setOf(ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.PYRO)
+        val has = setOf(
+            ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.BATTERY, ConfigGroup.PYRO,
+        )
         val fresh = BoardMove(owned = emptySet(), family = BoardFamily.BEETLE)
         assertEquals(emptySet(), fresh.sends)
         assertEquals(has, fresh.reads)
@@ -1533,6 +1535,7 @@ class ConfigGroupsTest {
         "antennaXMm" to (ConfigGroup.ANTENNA_OFFSET to { p -> p.copy(antennaXMm = 10) }),
         "antennaYMm" to (ConfigGroup.ANTENNA_OFFSET to { p -> p.copy(antennaYMm = 10) }),
         "antennaZMm" to (ConfigGroup.ANTENNA_OFFSET to { p -> p.copy(antennaZMm = 10) }),
+        "batteryType" to (ConfigGroup.BATTERY to { p -> p.copy(batteryType = 1) }),
         "pyro1Enabled" to (ConfigGroup.PYRO to { p -> p.copy(pyro1Enabled = !p.pyro1Enabled) }),
         "pyro1TriggerMode" to (ConfigGroup.PYRO to { p -> p.copy(pyro1TriggerMode = 3) }),
         "pyro1TriggerValue" to (ConfigGroup.PYRO to { p -> p.copy(pyro1TriggerValue = 3f) }),
@@ -1841,6 +1844,7 @@ class ConfigGroupsTest {
                 put("antennaOffsetKnown", flag())
                 for (name in listOf("antennaXMm", "antennaYMm", "antennaZMm")) put(name, b.i16())
             }
+            ConfigGroup.BATTERY -> 88 to mapOf("batteryType" to b.u8())
             // PyroConfigFrame
             ConfigGroup.PYRO -> 34 to buildMap {
                 for (i in 1..4) {
@@ -1912,7 +1916,8 @@ class ConfigGroupsTest {
     fun everyGroupHasItsLabel() {
         val labels = listOf(
             "Servo", "PID gains", "Servo control", "Gain schedule", "Roll control", "Roll profile", "Flight stabilization",
-            "Fin layout", "Camera", "IMU mounting", "IMU rate", "GNSS log", "GNSS antenna offset", "Pyro",
+            "Fin layout", "Camera", "IMU mounting", "IMU rate", "GNSS log", "GNSS antenna offset", "Battery type",
+            "Pyro",
         )
         assertEquals(labels, ConfigGroup.entries.map { ConfigGroups.label(it) })
         assertEquals(labels.joinToString(), ConfigGroups.labels(ConfigGroup.entries.toSet()))
@@ -1923,9 +1928,12 @@ class ConfigGroupsTest {
     }
 
     @Test
-    fun aBeetle_hasFourOfTheGroups() {
+    fun aBeetle_hasFiveOfTheGroups() {
         assertEquals(
-            listOf(ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.PYRO),
+            listOf(
+                ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.BATTERY,
+                ConfigGroup.PYRO,
+            ),
             ConfigGroups.applyingTo(BoardFamily.BEETLE).toList(),
         )
         assertEquals(ConfigGroup.entries, ConfigGroups.applyingTo(BoardFamily.MANTIS).toList())
@@ -1955,6 +1963,7 @@ internal fun fullReport(p: RocketProfile): RocketConfig {
         flightStabilizationEnabled = p.flightStabilizationEnabled,
         cameraType = p.cameraType, cameraSource = CameraTypeSource.FLIGHT_COMPUTER,
         imuOrientSetting = p.imuOrientSetting, imuRateHz = p.imuRateHz, gnssLogSetting = p.gnssLogSetting,
+        batteryType = p.batteryType,
         antennaOffset = p.antennaOffset, antennaOffsetFromFlightComputer = true,
         servoExtras = RocketServoExtras(
             bias2 = p.servoBias2, bias3 = p.servoBias3, bias4 = p.servoBias4,
@@ -2016,7 +2025,7 @@ class RocketSyncTest {
         fun sent(): List<Int> = fw.commandFrames.map { it[0].toInt() }
 
         /** The settings commands among them. */
-        fun config(): List<Int> = sent().filter { it in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34) }
+        fun config(): List<Int> = sent().filter { it in listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 88, 34) }
         fun settings(): RocketProfile = store.settingsOf(rocket.id)!!
         val state get() = syncer.syncState.value
         val exchange get() = syncer.exchange.value
@@ -2158,7 +2167,7 @@ class RocketSyncTest {
         held = false
         r.syncer.refresh()
         runCurrent()
-        assertEquals(listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 34), r.config())
+        assertEquals(listOf(12, 13, 14, 22, 31, 26, 65, 66, 33, 64, 67, 79, 81, 88, 34), r.config())
         r.takesAll(this)
         assertEquals(ActiveRocketSyncer.SyncState.Synced, r.state)
     }

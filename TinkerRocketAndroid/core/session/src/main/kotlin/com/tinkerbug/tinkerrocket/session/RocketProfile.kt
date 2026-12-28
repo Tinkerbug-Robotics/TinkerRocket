@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
+import com.tinkerbug.tinkerrocket.protocol.BatteryType
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
@@ -114,6 +115,9 @@ public data class RocketProfile(
     // receiver's own microSD card keeps everything either way; no other
     // receiver has data this changes.
     val gnssLogSetting: Int = GNSS_LOG_DETAILED,
+    // What the rocket's pack is, cmd 88 (BatteryType). The out computer
+    // measures the pack, keeps this, and judges it by it.
+    val batteryType: Int = BatteryType.LIPO.raw,
     // GNSS antenna offset, cmd 81 (iOS antennaOffsetKnown / antennaX-Y-ZMm):
     // from the flight computer's IMU to the GNSS antenna's phase center, mm
     // along the BOARD's own axes (+X forward, +Y left, +Z up out of the
@@ -418,6 +422,7 @@ public object RocketProfileCodec {
         put("imuOrientSetting", JsonPrimitive(p.imuOrientSetting))
         put("imuRateHz", JsonPrimitive(p.imuRateHz))
         put("gnssLogSetting", JsonPrimitive(p.gnssLogSetting))
+        put("batteryType", JsonPrimitive(p.batteryType))
         put("antennaOffsetKnown", JsonPrimitive(p.antennaOffsetKnown))
         put("antennaXMm", JsonPrimitive(p.antennaXMm))
         put("antennaYMm", JsonPrimitive(p.antennaYMm))
@@ -586,6 +591,7 @@ public object RocketProfileCodec {
             // Neither setting reads as the default, as the firmware reads its NVS.
             gnssLogSetting = (o.int("gnssLogSetting") ?: d.gnssLogSetting)
                 .let { if (it == RocketProfile.GNSS_LOG_DETAILED || it == RocketProfile.GNSS_LOG_REDUCED) it else d.gnssLogSetting },
+            batteryType = (BatteryType.of(o.int("batteryType")) ?: BatteryType.LIPO).raw,
             antennaOffsetKnown = antenna.known,
             antennaXMm = antenna.xMm,
             antennaYMm = antenna.yMm,

@@ -661,7 +661,9 @@ nonisolated class CSVGenerator {
         // Power
         values.append(power.map { String(format: "%.3f", $0.voltage) } ?? "")
         values.append(power.map { String(format: "%.1f", $0.current) } ?? "")
-        values.append(power.map { String(format: "%.1f", $0.soc) } ?? "")
+        values.append(power.map {
+            BatteryCode.ofSoc(Float($0.soc)) == .percent ? String(format: "%.1f", $0.soc) : ""   // LiFePO4: no charge
+        } ?? "")
 
         // NonSensor
         // #514: quaternion first — it is the only unambiguous attitude here.

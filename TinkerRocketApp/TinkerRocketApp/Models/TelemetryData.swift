@@ -8,7 +8,11 @@
 import Foundation
 
 struct TelemetryData: Codable {
-    var soc: Float?                   // Battery state of charge %
+    var soc: Float?                   // Battery state of charge %, nil for a LiFePO4 pack
+    /// "btp", in place of "soc": the pack is LiFePO4 (`BatteryCode`).
+    var battery_type: Int?
+    /// "slp": the board had switched itself off to save its LiPo.
+    var battery_slept: Bool = false
     var current: Float?               // Battery current mA
     // #850: camera / servo high-side-switch load currents, AMPS (not mA — the
     // battery `current` above is the shunt; these are load rails). nil means
@@ -563,7 +567,27 @@ struct TelemetryData: Codable {
         return "Battery voltage too high. Use a 2S pack."
     }
     var batteryHighAdvisoryText: String? {
-        Self.batteryHighAdvisoryText(battery: battHealth, volts: voltage, state: state)
+        // LiFePO4 on a board that does not start on one is BAD at any voltage:
+        // only from 8.8 V can it be the refusal as well.
+        if batteryCode == .lifepo4Unfit, (voltage ?? 0) < 8.8 { return nil }
+        return Self.batteryHighAdvisoryText(battery: battHealth, volts: voltage, state: state)
+    }
+
+    /// What this frame says of the pack's type.
+    var batteryCode: BatteryCode { battery_type.flatMap(BatteryCode.init(rawValue:)) ?? .percent }
+
+    /// Neither a percentage nor, for a LiFePO4 pack, a voltage to judge it by.
+    var chargeUnknown: Bool { batteryCode == .percent ? soc == nil : voltage == nil }
+
+    /// What the color of the battery does not say, or cannot while the flight
+    /// computer is off. `family`: the board's, where it is known. nil: nothing
+    /// to add.
+    func batteryAdvisoryText(family: BoardFamily?) -> String? {
+        let now = batteryHighAdvisoryText
+            ?? BatteryText.advisory(code: batteryCode, volts: voltage, health: battHealth, state: state,
+                                    flightComputerOff: !pwr_pin_on, family: family)
+        guard battery_slept else { return now }
+        return [BatteryText.slept, now].compactMap { $0 }.joined(separator: " ")
     }
 
     /// #1553: the out computer dropped arm consent for 250 ms because the
@@ -672,11 +696,13 @@ struct TelemetryData: Codable {
     // said "Ready to fly". INFLIGHT reads "In flight" (grey, no alarm); any
     // other state, a state the firmware could not name ("UNKNOWN" received)
     // included, reads "Do not fly". No state received yet: the sensors alone.
-    enum FlightReadiness { case unknown, ready, caution, notReady, landed, landedSim, inFlight
+    enum FlightReadiness { case unknown, ready, caution, checkBatteryType, notReady, landed, landedSim, inFlight
         var label: String {
             switch self { case .unknown:   return "Waiting for telemetry…"
                           case .ready:     return "Ready to fly"
                           case .caution:   return "Not ready — check sensors"
+                          // LiFePO4 is set, and the pack's voltage is too high for one.
+                          case .checkBatteryType: return "Not ready: check battery type"
                           case .notReady:  return "Do not fly"
                           case .landed:    return "Do not fly — LANDED: power-cycle to re-arm"
                           case .landedSim: return "Do not fly — the sim's LANDED: press Stop on the SIM banner to re-arm"
@@ -699,7 +725,8 @@ struct TelemetryData: Codable {
         if storageHealth != .na { mustBeOK.append(storageHealth) }   // #281/#278: low/full space gates green
         if mountHealth != .na { mustBeOK.append(mountHealth) }       // #1755: amber at worst (not in hardFault)
         for ch in 1...4 where pyroHealth(channel: ch) != .na { mustBeOK.append(pyroHealth(channel: ch)) }
-        return mustBeOK.allSatisfy { $0 == .ok } ? .ready : .caution
+        if mustBeOK.allSatisfy({ $0 == .ok }) { return .ready }
+        return battHealth == .degraded && lifepo4Charge == BatteryText.checkType ? .checkBatteryType : .caution
     }
 
     // ── FC boot progress ──────────────────────────────────────────────────
@@ -848,6 +875,8 @@ struct TelemetryData: Codable {
     // Short JSON keys → Swift property names (saves ~150 bytes in BLE payload)
     enum CodingKeys: String, CodingKey {
         case soc
+        case battery_type = "btp"      // #2157
+        case battery_slept = "slp"     // #2157
         case current = "cur"
         case cam_current = "ccur"      // #850
         case servo_current = "scur"    // #850
@@ -943,6 +972,14 @@ struct TelemetryData: Codable {
             return nil
         }
         soc = try c.decodeIfPresent(Float.self, forKey: .soc)
+        battery_type = flexInt(.battery_type)
+        battery_slept = flexInt(.battery_slept) == 1
+        // As a base station from before the setting relays it.
+        let relayed = BatteryCode.ofSoc(soc)
+        if relayed != .percent {
+            soc = nil
+            battery_type = relayed.rawValue
+        }
         current = try c.decodeIfPresent(Float.self, forKey: .current)
         // #850: decodeIfPresent, so an absent key stays nil ("no monitor
         // fitted") rather than becoming 0 ("measured zero amps").
@@ -1067,7 +1104,12 @@ struct TelemetryData: Codable {
             // IEEE way to drop the sign.
             return String(format: "%.1f%%", min(100, max(0, soc)) + 0)
         }
-        return "N/A"
+        return lifepo4Charge ?? "N/A"
+    }
+
+    /// The Charge reading of a LiFePO4 pack, which has no percentage.
+    private var lifepo4Charge: String? {
+        BatteryText.charge(code: batteryCode, volts: voltage, health: battHealth)
     }
 
     /// #850: format a high-side-switch load current for display.

@@ -37,13 +37,13 @@ final class MoveQuestionTests: XCTestCase {
         }
         XCTAssertEqual(text(.existing(atlas), .beetle),
                        "Atlas's settings are sent to the board the next time it is connected and powered on: IMU "
-                           + "mounting, IMU rate, GNSS log. Pyro settings not sent: channel 1's trigger is outside "
+                           + "mounting, IMU rate, GNSS log, Battery type. Pyro settings not sent: channel 1's trigger is outside "
                            + "what the rocket accepts. Change it in the rocket's settings. Until then the board keeps "
                            + "its own, pyro channels included.")
         store.edit(atlas) { $0.pyro1TriggerValue = 2 }
         XCTAssertEqual(text(.existing(atlas), .beetle),
                        "Atlas's settings are sent to the board the next time it is connected and powered on: IMU "
-                           + "mounting, IMU rate, GNSS log, Pyro. Pyro: CH1 2.0s after apogee, CH2 off, CH3 off, CH4 "
+                           + "mounting, IMU rate, GNSS log, Battery type, Pyro. Pyro: CH1 2.0s after apogee, CH2 off, CH3 off, CH4 "
                            + "off.")
     }
 
