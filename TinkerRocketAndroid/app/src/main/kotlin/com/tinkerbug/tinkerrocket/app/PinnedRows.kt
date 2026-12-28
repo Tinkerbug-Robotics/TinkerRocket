@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dangerous
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Sensors
@@ -105,6 +106,7 @@ internal const val PINNED_ROWS_SHARE = 0.4f
  * @param hidden the ones the user took off the dashboard
  * @param voiceKey the rocket the voice callouts follow; null while they are off
  * @param cap how tall the rockets' rows may get
+ * @param onReasons a tap on the rocket on screen while its verdict has reasons
  */
 @Composable
 internal fun PinnedRows(
@@ -121,6 +123,7 @@ internal fun PinnedRows(
     cap: Dp,
     canAdd: Boolean,
     onAdd: () -> Unit,
+    onReasons: () -> Unit,
 ) {
     val rows = rememberNamedRows(fleet, displayed, station, rockets, syncer, phoneLocation)
     val heading = phoneLocation?.headingDeg?.collectAsState()?.value ?: 0.0
@@ -128,7 +131,10 @@ internal fun PinnedRows(
     var asking by remember { mutableStateOf<Pair<RocketSubject.Identity, String>?>(null) }
 
     fun tap(named: NamedRow) {
-        if (named.rocket.id == shown?.id) return
+        if (named.rocket.id == shown?.id) {
+            if (named.row.opensReasons) onReasons()
+            return
+        }
         if (fleet.tapOn(named.rocket) == RowTap.SELECT) return fleet.show(named.rocket)
         val followed = rows.firstOrNull {
             it.rocket.direct == null && it.rocket.key?.rocketId == station?.session?.focusRocketId?.value
@@ -152,6 +158,11 @@ internal fun PinnedRows(
                     RowOfRocket(
                         spoken = named.spoken(isShown, speaks, LocalUnitSystem.current),
                         isShown = isShown,
+                        tapLabel = when {
+                            !isShown -> "Show this rocket"
+                            named.row.opensReasons -> "Show every reason"
+                            else -> null
+                        },
                         onTap = { tap(named) },
                         onHide = named.rocket.key?.takeIf { !isShown }?.let { { fleet.hideRocket(it) } },
                         onDisconnect = named.rocket.direct?.let { { fleet.disconnect(it.deviceId) } },
@@ -303,12 +314,13 @@ private fun OneLine(text: String, style: TextStyle, modifier: Modifier = Modifie
 
 // ── The rockets ──────────────────────────────────────────────────────────
 
-/** One rocket's row: a tap shows it, a long press hides or disconnects it. */
+/** One rocket's row: a tap shows it, or why it is not ready; a long press hides or disconnects it. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RowOfRocket(
     spoken: String,
     isShown: Boolean,
+    tapLabel: String?,
     onTap: () -> Unit,
     onHide: (() -> Unit)?,
     onDisconnect: (() -> Unit)?,
@@ -321,7 +333,7 @@ private fun RowOfRocket(
             Modifier
                 .fillMaxWidth()
                 .combinedClickable(
-                    onClickLabel = if (isShown) null else "Show this rocket",
+                    onClickLabel = tapLabel,
                     onLongClickLabel = if (hasMenu) "More" else null,
                     onLongClick = if (hasMenu) ({ menu = true }) else null,
                     onClick = onTap,
@@ -436,10 +448,14 @@ private fun Headline(headline: PinnedRow.Headline, heading: Double) {
                 Icon(verdict.level.icon, null, Modifier.size(20.dp), tint = Color.White)
                 OneLine(verdict.headline, style.copy(color = Color.White), Modifier.weight(1f))
                 if (verdict.more > 0) {
-                    Text(
-                        "+${verdict.more}", color = Color.White, style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    // The arrow: a tap opens them, in Readiness below.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "+${verdict.more}", color = Color.White, style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(20.dp), tint = Color.White)
+                    }
                 }
             }
         }
@@ -621,16 +637,35 @@ private fun BaseLine(
         }
         return
     }
-    Row(baseLine, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.CellTower, null, Modifier.size(16.dp), tint = TrTheme.colors.rowCaution)
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                station.session.displayName, Modifier.weight(1f, fill = false), style = bold, maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Says()
+    // What it says goes on in a second line where the first is too narrow for
+    // the whole name beside it.
+    Layout(
+        modifier = baseLine,
+        content = {
+            Icon(Icons.Filled.CellTower, null, Modifier.size(16.dp), tint = TrTheme.colors.rowCaution)
+            Text(station.session.displayName, style = bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Says() }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                buttons()
+            }
+        },
+    ) { (iconPart, namePart, saysPart, buttonsPart), constraints ->
+        val gap = 10.dp.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val icon = iconPart.measure(loose)
+        val says = saysPart.measure(loose)
+        val end = buttonsPart.measure(loose)
+        val room = (constraints.maxWidth - icon.width - end.width - 2 * gap).coerceAtLeast(0)
+        val inOne = namePart.maxIntrinsicWidth(constraints.maxHeight) + gap + says.width <= room
+        val name = namePart.measure(loose.copy(maxWidth = if (inOne) room - gap - says.width else room))
+        val line = maxOf(constraints.minHeight, maxOf(name.height, end.height))
+        layout(constraints.maxWidth, if (inOne) line else line + says.height + 6.dp.roundToPx()) {
+            icon.placeRelative(0, (line - icon.height) / 2)
+            name.placeRelative(icon.width + gap, (line - name.height) / 2)
+            if (inOne) says.placeRelative(icon.width + name.width + 2 * gap, (line - says.height) / 2)
+            else says.placeRelative(0, line)
+            end.placeRelative(constraints.maxWidth - end.width, (line - end.height) / 2)
         }
-        buttons()
     }
 }
 

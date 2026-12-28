@@ -17,6 +17,8 @@ struct PinnedRowsView: View {
     var pageHeight: CGFloat = 0
     @EnvironmentObject private var store: RocketProfileStore
     @EnvironmentObject private var syncer: ActiveRocketSyncer
+    /// A tap on the rocket on screen while its verdict has reasons.
+    var onReasons: () -> Void = {}
     @Environment(\.voiceCalloutsOn) private var voiceOn
     @State private var rowsHeight: CGFloat = 0
     /// The rocket a tap asked about first (`RowTap.confirm`).
@@ -98,7 +100,7 @@ struct PinnedRowsView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(spoken(named, isShown: isShown))
         .accessibilityAddTraits(isShown ? .isSelected : [])
-        .accessibilityHint(isShown ? "" : "Shows this rocket")
+        .accessibilityHint(!isShown ? "Shows this rocket" : named.row.opensReasons ? "Shows every reason" : "")
         .contextMenu {
             if !isShown, let key = named.rocket.key {
                 Button { fleet.hiddenRocketKeys.insert(key) } label: { Label("Hide", systemImage: "eye.slash") }
@@ -115,7 +117,10 @@ struct PinnedRowsView: View {
     private func speaks(_ named: NamedRow) -> Bool { fleet.speaksFor(named.rocket, voiceOn: voiceOn) }
 
     private func tap(_ named: NamedRow, among rows: [NamedRow]) {
-        guard named.rocket.id != fleet.shownRocket?.id else { return }
+        guard named.rocket.id != fleet.shownRocket?.id else {
+            if named.row.opensReasons { onReasons() }
+            return
+        }
         guard fleet.tap(on: named.rocket) == .confirm else { return fleet.show(named.rocket) }
         let followed = rows.first {
             $0.rocket.key?.rocketID == fleet.foregroundBaseStation?.focusRocketID && $0.rocket.direct == nil
@@ -204,6 +209,7 @@ struct ShownRocketRow: View {
     var heading: Double = 0
     var speaks = false
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private var row: PinnedRow { named.row }
 
@@ -261,9 +267,17 @@ struct ShownRocketRow: View {
         case .verdict(let verdict):
             HStack(spacing: 8) {
                 Image(systemName: verdict.level.icon)
-                Text(verdict.headline).lineLimit(1).minimumScaleFactor(0.7)
+                // Larger text goes on in a second line.
+                Text(verdict.headline).lineLimit(textSize > .xLarge ? 2 : 1).minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
-                if verdict.more > 0 { Text("+\(verdict.more)").font(.subheadline.weight(.bold)) }
+                if verdict.more > 0 {
+                    // The arrow: a tap opens them, in Readiness below.
+                    HStack(spacing: 4) {
+                        Text("+\(verdict.more)")
+                        Image(systemName: "chevron.down").imageScale(.small)
+                    }
+                    .font(.subheadline.weight(.bold))
+                }
             }
             .font(.title3.weight(.bold))
             .foregroundColor(.white)
@@ -398,28 +412,30 @@ private extension View {
     }
 }
 
-/// The base station in one line: its battery, its own log, whether it hears the
-/// rocket that is on screen by its own link, and Add.
+/// The base station in one line, or two where that is too narrow for all of it:
+/// its battery, its own log, whether it hears the rocket that is on screen by
+/// its own link, and Add.
 struct BaseLineView: View {
     @ObservedObject var bs: BLEDevice
     @ObservedObject var fleet: BLEFleet
     @ObservedObject var locationManager: LocationManager
-    @Environment(\.dynamicTypeSize) private var textSize
-
-    /// Larger text takes two lines.
-    private var inTwo: Bool { textSize > .xLarge }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                Image(systemName: "antenna.radiowaves.left.and.right").foregroundColor(TRColor.rowCaution)
-                Text(bs.displayName).fontWeight(.bold).lineLimit(1)
-                if !inTwo { says }
+                name
+                says
                 Spacer(minLength: 0)
-                HiddenRocketsButton(fleet: fleet)
-                AddDeviceButton(fleet: fleet)
+                buttons
             }
-            if inTwo { HStack(spacing: 10) { says }.minimumScaleFactor(0.7).padding(.bottom, 6) }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 10) {
+                    name
+                    Spacer(minLength: 0)
+                    buttons
+                }
+                HStack(spacing: 10) { says }.minimumScaleFactor(0.7).padding(.bottom, 6)
+            }
         }
         .baseLine()
         // Phone GPS drives the direction-to-rocket arrow — only useful while a
@@ -444,15 +460,25 @@ struct BaseLineView: View {
     }
 
     @ViewBuilder
+    private var name: some View {
+        Image(systemName: "antenna.radiowaves.left.and.right").foregroundColor(TRColor.rowCaution)
+        Text(bs.displayName).fontWeight(.bold).lineLimit(1)
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        HiddenRocketsButton(fleet: fleet)
+        AddDeviceButton(fleet: fleet)
+    }
+
+    @ViewBuilder
     private var says: some View {
-        Text(bs.telemetry.bsSocDisplay).lineLimit(1).fixedSize(horizontal: !inTwo, vertical: false)
-        Text(bs.telemetry.bs_logging_active ? "Log On" : "Log Off")
-            .lineLimit(1).fixedSize(horizontal: !inTwo, vertical: false)
+        Text(bs.telemetry.bsSocDisplay).lineLimit(1)
+        Text(bs.telemetry.bs_logging_active ? "Log On" : "Log Off").lineLimit(1)
         // 1 Hz: a rocket it no longer hears publishes nothing.
         TimelineView(.periodic(from: .now, by: 1)) { context in
             if let heard = fleet.shownRocket?.heardSlot(by: bs, now: context.date) {
-                Text(heard.text).fontWeight(.semibold).foregroundColor(heard.level.textColor)
-                    .lineLimit(1).fixedSize(horizontal: !inTwo, vertical: false)
+                Text(heard.text).fontWeight(.semibold).foregroundColor(heard.level.textColor).lineLimit(1)
             }
         }
     }

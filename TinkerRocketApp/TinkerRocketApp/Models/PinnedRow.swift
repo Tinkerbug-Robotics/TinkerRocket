@@ -45,6 +45,12 @@ struct PinnedRow: Equatable {
     let headline: Headline
     /// Also when `headline` shows something else, for the cards under the row.
     let verdict: PadVerdict
+    /// Readiness has the reasons of the verdict on line 2: a tap on the row
+    /// goes there.
+    var opensReasons: Bool {
+        guard case .verdict(let shown) = headline else { return false }
+        return !shown.reasons.isEmpty && DashboardCard.order(in: phase).contains(.readiness)
+    }
     let pyro: Slot
     let battery: Slot
     let gnss: Slot

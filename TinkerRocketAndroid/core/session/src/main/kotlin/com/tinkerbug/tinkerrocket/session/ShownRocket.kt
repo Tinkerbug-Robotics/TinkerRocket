@@ -114,12 +114,12 @@ public fun RocketSubject.heardSlot(baseStation: FleetDevice<DeviceSession>, nowM
     val own = direct?.session ?: return null
     if (key == null || DisplayPhase.of(own.telemetry.value, relayed = false) == DisplayPhase.OFF) return null
     val remote = relays.firstOrNull { it.baseStation.deviceId == baseStation.deviceId }?.remote
-        ?: return PinnedRow.Slot("Doesn't Hear It", StatusLevel.CAUTION)
+        ?: return PinnedRow.Slot("Not Connected", StatusLevel.CAUTION)
     val gap = remote.padGapMs(baseStation.session.rocketConfig.value)
     return when (RocketFreshness.from(remote.lastSeenMs, nowMs, gap)) {
-        RocketFreshness.Live, is RocketFreshness.Paced -> PinnedRow.Slot("Hears It", StatusLevel.OK)
+        RocketFreshness.Live, is RocketFreshness.Paced -> PinnedRow.Slot("Connected", StatusLevel.OK)
         is RocketFreshness.Stale, is RocketFreshness.Lost ->
-            PinnedRow.Slot("Heard It ${RocketFreshness.ageText(nowMs - remote.lastSeenMs)} Ago", StatusLevel.CAUTION)
+            PinnedRow.Slot("Last Heard ${RocketFreshness.ageText(nowMs - remote.lastSeenMs)} Ago", StatusLevel.CAUTION)
     }
 }
 

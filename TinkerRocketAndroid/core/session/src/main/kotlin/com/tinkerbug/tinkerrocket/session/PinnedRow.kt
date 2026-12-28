@@ -46,6 +46,11 @@ public data class PinnedRow(
         public data class Recovery(val away: Away) : Headline
     }
 
+    /** Readiness has the reasons of the verdict on line 2: a tap on the row goes there. */
+    public val opensReasons: Boolean
+        get() = headline is Headline.Verdict && headline.verdict.reasons.isNotEmpty() &&
+            DashboardCard.READINESS in DashboardCard.order(phase)
+
     public companion object {
         /**
          * @param away the last fix as seen from the phone; null when either

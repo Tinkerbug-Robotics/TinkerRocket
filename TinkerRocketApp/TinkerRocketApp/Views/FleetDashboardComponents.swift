@@ -65,6 +65,21 @@ extension EnvironmentValues {
     }
 }
 
+// MARK: - The verdict's reasons
+
+private struct ReasonsAskedKey: EnvironmentKey {
+    static let defaultValue = 0
+}
+
+extension EnvironmentValues {
+    /// How often the verdict in the pinned row was tapped. With each, Readiness
+    /// opens every reason and the page goes to it.
+    var reasonsAsked: Int {
+        get { self[ReasonsAskedKey.self] }
+        set { self[ReasonsAskedKey.self] = newValue }
+    }
+}
+
 extension BLEFleet {
     /// The callouts are on and follow `subject`: the speaker marker's test.
     func speaksFor(_ subject: RocketSubject, voiceOn: Bool) -> Bool {

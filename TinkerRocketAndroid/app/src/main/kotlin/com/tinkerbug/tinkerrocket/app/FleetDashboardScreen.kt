@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -140,18 +141,20 @@ internal fun FleetDashboardContent(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val cap = maxHeight * PINNED_ROWS_SHARE
+        // Another rocket's cards start at the top.
+        val page = key(shown?.id) { rememberScrollState() }
+        val reasonsAsked = remember(page) { ReasonsAsked(page) }
         Column {
             PinnedRows(
                 fleet, displayed, shown, foreground, away, rockets, syncer, phoneLocation, voiceKey, checklists,
-                cap = cap, canAdd = bluetooth.canScan, onAdd = add,
+                cap = cap, canAdd = bluetooth.canScan, onAdd = add, onReasons = { reasonsAsked.times++ },
             )
-            // Another rocket's cards start at the top.
             key(shown?.id) {
                 Column(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(page)
                         .navigationBarsPadding()
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -167,12 +170,14 @@ internal fun FleetDashboardContent(
                             .map { AttentionNote(it, level = StatusLevel.STOP) },
                     )
                     val section = shown?.let { FleetDashboard.section(it, foreground, focus) }
-                    when (section) {
-                        is DashboardSection.Direct -> deviceContent(section.device, section)
-                        // It is the followed one: its frames are the base
-                        // station link's own telemetry.
-                        is DashboardSection.FocusedRelay -> deviceContent(section.baseStation, section)
-                        null -> deviceContent(foreground ?: activeDevice, null)
+                    CompositionLocalProvider(LocalReasonsAsked provides reasonsAsked) {
+                        when (section) {
+                            is DashboardSection.Direct -> deviceContent(section.device, section)
+                            // It is the followed one: its frames are the base
+                            // station link's own telemetry.
+                            is DashboardSection.FocusedRelay -> deviceContent(section.baseStation, section)
+                            null -> deviceContent(foreground ?: activeDevice, null)
+                        }
                     }
                 }
             }

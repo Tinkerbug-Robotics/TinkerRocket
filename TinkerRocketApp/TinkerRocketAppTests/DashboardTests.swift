@@ -282,6 +282,45 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(fleet.devices.first === station, "the other one stays")
     }
 
+    /// The "+1" of the verdict (user, 2026-12-28): a tap on it opens every
+    /// reason, and goes back up to them.
+    func testATapOnTheVerdictOpensItsReasons() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        let root = await host()
+        window?.frame.size.height = 760
+        let board = connect("TR-R-Test")
+        board.commandTap = { _, _ in }
+        report(board)
+        // No battery reading, and the EKF not settled yet. Old data has no
+        // reasons, so it keeps coming.
+        func says() { board.receive(#"{"st":"READY","fs":16,"nsat":12,"h":\#(0x100165)}"#) }
+        says()
+        await settle(0.5)
+        let reasons = PadVerdict.of(board.telemetry, relayed: false).reasons.map(\.long)
+        XCTAssertEqual(reasons.count, 2, "\(reasons)")
+        func said() -> [Bool] { reasons.map { reason in root.labels.contains { $0.contains(reason) } } }
+        XCTAssertEqual(said(), [true, false], "\(root.labels)")
+        XCTAssertTrue(root.labels.contains("1 More"), "\(root.labels)")
+
+        func scroll(_ view: UIView) -> UIScrollView? {
+            if let page = view as? UIScrollView, page.contentSize.height > page.bounds.height + 100 { return page }
+            return view.subviews.lazy.compactMap(scroll).first
+        }
+        let page = try XCTUnwrap(scroll(root.view))
+        let down = page.contentSize.height - page.bounds.height
+        page.setContentOffset(CGPoint(x: 0, y: down), animated: false)
+        says()
+        await settle()
+        try await root.tap("Atlas")
+        for _ in 0..<100 where !(said() == [true, true] && page.contentOffset.y < 100) {
+            says()
+            await settle(0.05)
+        }
+        XCTAssertEqual(said(), [true, true], "\(root.labels)")
+        XCTAssertLessThan(page.contentOffset.y, 100, "from \(down)")
+        XCTAssertFalse(root.labels.contains("1 More"))
+    }
+
     /// Power Off sends nothing until the question is answered, and the question
     /// names the rocket and what it is doing.
     func testPowerOffAsksFirst() async throws {
@@ -401,7 +440,7 @@ final class DashboardTests: XCTestCase {
         station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
         await settle()
         XCTAssertFalse(root.labels.contains("No base station connected"))
-        XCTAssertTrue(root.labels.isSuperset(of: ["Field Base", "Doesn't Hear It"]), "\(root.labels)")
+        XCTAssertTrue(root.labels.isSuperset(of: ["Field Base", "Not Connected"]), "\(root.labels)")
         try addIsUnderTheRow("beside a base station")
     }
 

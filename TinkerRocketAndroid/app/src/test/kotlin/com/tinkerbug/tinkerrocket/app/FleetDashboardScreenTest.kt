@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -23,6 +24,7 @@ import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.DashboardSection
+import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RowTap
 import org.junit.Assert.assertEquals
@@ -150,9 +152,9 @@ class FleetDashboardScreenTest : BoardTestBench() {
         val board = Board("BOARD1").also { it.reports() }
         board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
         showDashboard(board, station)
-        assertEquals(listOf(0, 1, 1), listOf("No base station connected", "Doesn't Hear It", "+ Add").map(::count))
+        assertEquals(listOf(0, 1, 1), listOf("No base station connected", "Not Connected", "+ Add").map(::count))
         station.hears(boardId = 1, name = "Bench 1")
-        assertEquals(listOf(1, 0), listOf("Hears It", "Doesn't Hear It").map(::count))
+        assertEquals(listOf(1, 0), listOf("Connected", "Not Connected").map(::count))
     }
 
     /** Two flight computers side by side: a tap brings the other one's cards, and its tools. */
@@ -186,6 +188,24 @@ class FleetDashboardScreenTest : BoardTestBench() {
     private fun answer(text: String) {
         compose.onNode(hasText(text) and hasAnyAncestor(isDialog())).performClick()
         compose.waitForIdle()
+    }
+
+    /** The "+1" of the verdict (user, 2026-12-28): a tap on it opens every reason, and goes back up to them. */
+    @Test
+    fun aTapOnTheVerdict_opensItsReasons() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        // No battery reading, and the EKF not settled yet.
+        board.saysNow("""{"st":"READY","fs":16,"nsat":12,"h":${0x100165}}""")
+        val reasons = PadVerdict.of(board.session.telemetry.value, relayed = false).reasons.map { it.long }
+        assertEquals(reasons.toString(), 2, reasons.size)
+        assertEquals(listOf(1, 0, 1), listOf(reasons[0], reasons[1], "1 More").map(::count))
+        compose.onNodeWithText("Power off").performScrollTo()
+        compose.onNodeWithText("Readiness").assertIsNotDisplayed()
+        row("Not ready").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(1, 1, 0), listOf(reasons[0], reasons[1], "1 More").map(::count))
+        listOf("Readiness", reasons[0], reasons[1]).forEach { compose.onNodeWithText(it).assertIsDisplayed() }
     }
 
     /** Power off sends nothing until the question is answered, and the question names the rocket and its state. */

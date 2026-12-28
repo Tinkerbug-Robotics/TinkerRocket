@@ -139,21 +139,22 @@ enum DashboardVisibility {
     }
 }
 
-/// Scrolls a page back to its `anchor` when `value` changes.
-private struct ScrollToTop<Value: Equatable>: ViewModifier {
-    let value: Value
+/// Where the connected page scrolls to by itself.
+enum DashboardAnchor: Hashable { case top, readiness }
 
-    init(on value: Value) { self.value = value }
+/// Scrolls a page to its `anchor` when `value` changes.
+private struct ScrollOnChange<Value: Equatable>: ViewModifier {
+    let value: Value
+    let anchor: DashboardAnchor
+    var animation: Animation?
 
     func body(content: Content) -> some View {
         ScrollViewReader { page in
-            content.onChange(of: value) { _ in page.scrollTo(ScrollToTop<Never>.anchor, anchor: .top) }
+            content.onChange(of: value) { _ in
+                withAnimation(animation) { page.scrollTo(anchor, anchor: .top) }
+            }
         }
     }
-}
-
-extension ScrollToTop where Value == Never {
-    static var anchor: String { "top" }
 }
 
 struct DashboardView: View {
@@ -165,6 +166,7 @@ struct DashboardView: View {
     @State private var activeSheet: DashboardSheet?
     /// For how much of the page the pinned rows may take. Zero until measured.
     @State private var pageHeight: CGFloat = 0
+    @State private var reasonsAsked = 0
     @State private var askingToDisconnect = false
 
     /// `fleet` is a seam for tests, which connect boards that are not there and
@@ -289,10 +291,13 @@ struct DashboardView: View {
                 }
                 .padding(.horizontal)
                 .padding(.vertical, fleet.isConnected ? 12 : nil)
-                .id(ScrollToTop.anchor)
+                .id(DashboardAnchor.top)
             }
             // Another rocket's cards start at their top.
-            .modifier(ScrollToTop(on: fleet.shownRocket?.id))
+            .modifier(ScrollOnChange(value: fleet.shownRocket?.id, anchor: .top))
+            // A tap on the verdict: its reasons, all of them.
+            .modifier(ScrollOnChange(value: reasonsAsked, anchor: .readiness, animation: .default))
+            .environment(\.reasonsAsked, reasonsAsked)
             // The rows that stay while the cards scroll.
             .safeAreaInset(edge: .top, spacing: 0) {
                 if fleet.isConnected {
@@ -300,7 +305,8 @@ struct DashboardView: View {
                         DashboardBar(fleet: fleet, flightAnnouncer: flightAnnouncer, locationManager: locationManager,
                                      activeSheet: $activeSheet, askingToDisconnect: $askingToDisconnect)
                             .zIndex(1)   // its shadow lies over the rows
-                        PinnedRowsView(fleet: fleet, locationManager: locationManager, pageHeight: pageHeight)
+                        PinnedRowsView(fleet: fleet, locationManager: locationManager, pageHeight: pageHeight,
+                                       onReasons: { reasonsAsked += 1 })
                             // Marks the rocket the callouts follow while voice is on.
                             .environment(\.voiceCalloutsOn, flightAnnouncer.isEnabled)
                     }
@@ -745,6 +751,7 @@ struct ConnectedDashboardView: View {
                     settingsLine
                 }
                 .opacity(fade)
+                .id(DashboardAnchor.readiness)
             case .flight:
                 FlightCard(telemetry: telemetry).opacity(fade)
             case .recovery:

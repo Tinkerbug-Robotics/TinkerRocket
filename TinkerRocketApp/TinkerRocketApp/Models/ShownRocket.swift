@@ -98,14 +98,14 @@ extension RocketSubject {
     func heardSlot(by baseStation: BLEDevice, now: Date) -> PinnedRow.Slot? {
         guard let direct, key != nil, DisplayPhase.of(direct.telemetry, relayed: false) != .off else { return nil }
         guard let relay = relays.first(where: { $0.baseStation === baseStation }) else {
-            return .init("Doesn't Hear It", .caution)
+            return .init("Not Connected", .caution)
         }
         switch RocketFreshness.from(lastSeen: relay.remote.lastSeen, now: now,
                                     padGapMs: relay.remote.padGapMs(baseStation: baseStation.rocketConfig)) {
-        case .live, .paced: return .init("Hears It", .ok)
+        case .live, .paced: return .init("Connected", .ok)
         case .stale, .lost:
             let age = RocketFreshness.ageText(now.timeIntervalSince(relay.remote.lastSeen))
-            return .init("Heard It \(age) Ago", .caution)
+            return .init("Last Heard \(age) Ago", .caution)
         }
     }
 }

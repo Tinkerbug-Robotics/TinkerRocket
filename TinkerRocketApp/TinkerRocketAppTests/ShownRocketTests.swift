@@ -208,14 +208,14 @@ final class ShownRocketTests: XCTestCase {
         func says(after: TimeInterval = 0) throws -> PinnedRow.Slot? {
             try subject(2).heardSlot(by: bs, now: Date().addingTimeInterval(after))
         }
-        XCTAssertEqual(try says(), .init("Doesn't Hear It", .caution))
+        XCTAssertEqual(try says(), .init("Not Connected", .caution))
         hears(bs, 1, "Booster")
-        XCTAssertEqual(try says(), .init("Doesn't Hear It", .caution), "it hears another one")
+        XCTAssertEqual(try says(), .init("Not Connected", .caution), "it hears another one")
         XCTAssertNil(try subject(1).heardSlot(by: bs, now: Date()), "its row is the base station's already")
         hears(bs, 2, "Dart")
-        XCTAssertEqual(try says(), .init("Hears It", .ok))
-        XCTAssertEqual(try says(after: 20.5), .init("Heard It 20 s Ago", .caution))
-        XCTAssertEqual(try says(after: 130), .init("Heard It 2 min Ago", .caution))
+        XCTAssertEqual(try says(), .init("Connected", .ok))
+        XCTAssertEqual(try says(after: 20.5), .init("Last Heard 20 s Ago", .caution))
+        XCTAssertEqual(try says(after: 130), .init("Last Heard 2 min Ago", .caution))
         // Off, it sends no telemetry.
         dart.receive(BoardPower.off.rawValue)
         XCTAssertNil(try says(after: 20))

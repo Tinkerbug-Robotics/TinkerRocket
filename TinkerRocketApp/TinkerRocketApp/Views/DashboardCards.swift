@@ -91,8 +91,9 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
     @ViewBuilder let settings: Settings
     /// All the reasons at once would push the Signal card off the first screen.
     /// The first is the one the row names, the dots have each one's subsystem,
-    /// and a tap on "3 More" opens the rest.
+    /// and a tap on "3 More" opens the rest, as one on the verdict does.
     @State private var showsAll = false
+    @Environment(\.reasonsAsked) private var reasonsAsked
 
     private var folded: Int { showsAll ? 0 : verdict.more }
 
@@ -142,6 +143,7 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
             settings
         }
         .dashboardCard()
+        .onChange(of: reasonsAsked) { _ in withAnimation { showsAll = true } }
     }
 }
 
