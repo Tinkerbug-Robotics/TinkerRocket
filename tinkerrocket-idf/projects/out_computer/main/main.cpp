@@ -123,6 +123,7 @@ static inline std::string itos(int v)
 #include <BleDownloadChunk.h>   // #1160 + nextSegment: what the download sends next, in what chunks
 #include <RocketComputerTypes.h>
 #include <LoraHopSchedule.h>   // several-rocket hopping: channel order + hop position
+#include <LoraKeptChannel.h>  // IREC: the assigned channel, saved through power-off
 #include <LoraRegionGrid.h>   // the region grid (68 kB flash): the rocket's own fix picks its LoRa band
 #include <RollProfileGate.h>    // #1115: shared roll-profile acceptance gate (host-tested)
 #include <PyroConfigGate.h>     // #1775: shared pyro trigger acceptance check (host-tested)
@@ -1905,6 +1906,7 @@ static bool    lora_tx_disabled   = false;
 // or 86 gives it a region): a base station never transmits there. The region picks the rendezvous preset, the hop table, the
 // default power (the region's limit) and the hourly airtime meter.
 static LoraRegionLatch  lora_region_latch;
+static LoraKeptChannel  lora_kept;                         // IREC's assigned channel (LoraKeptChannel.h)
 static bool             lora_region_booted      = false;   // NVS read once per power-on
 static Preferences      lora_region_prefs;                 // its own namespace: the "lora" one is wiped on a schema bump
 static LoraAirtimeMeter lora_airtime;                      // airtime per hour, where the region limits it
@@ -1953,6 +1955,7 @@ static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms, bool beacon = fal
 // The user's region override (BLE or relayed uplink cmd 85); defined with the
 // rest of the region code after the rendezvous section.
 static bool applyLoraRegionOverride(uint8_t code, const char* src);
+static void loraKeptOnUplink(bool heard_on_visit);
 // The user's pad rate override (BLE or relayed uplink cmd 87).
 static bool applyLoraPadFullRate(bool full, const char* src);
 
@@ -9372,7 +9375,7 @@ static void sendPyroConfigReadback()
 }
 
 // The LoRa region readback (lora-region-ble-protocol: lrg/lrs/lro/lrf/lrl/
-// lra/lrd/lru/lrp), a frame of its own in the config burst.
+// lra/lrd/lru/lrp/lrk), a frame of its own in the config burst.
 static void sendLoraRegionReadback()
 {
     String j = "{\"type\":\"config_region\"";
@@ -9404,6 +9407,14 @@ static void sendLoraRegionReadback()
             j += ",\"lhp\":"; j += itos(hopTxDbmNow());
             j += ",\"lhpa\":"; j += lora_hop_tx_picked_ ? "false" : "true";
             j += ",\"lrd\":"; j += itos(rp->duty_permille);
+            // IREC: the saved channel this rocket starts on (absent: none, so
+            // it starts on the region's rendezvous).
+            if (loraKeptInForce(lora_kept))
+            {
+                char mhz[16];
+                snprintf(mhz, sizeof(mhz), "%.3f", (double)lora_kept.mhz);
+                j += ",\"lrk\":"; j += mhz;
+            }
             // #2030: why the region in force still sends nothing (absent: it
             // sends). 1: the region needs listen before talk, which this
             // radio path cannot do; 2: a telemetry frame at this modulation
@@ -10757,6 +10768,7 @@ static void serviceLoRaUplink()
                     // Read before the command runs: a cmd 10 retunes the radio.
                     const bool heard_on_visit = rendezvousVisiting();
                     logUplinkRx(ls, cmd, LORA_UL_ACCEPTED);
+                    loraKeptOnUplink(heard_on_visit);
                     processUplinkCommand(cmd, &rx_buf[6], payload_len, pkt_rid, uplink_age_ms);
                     lora_uplink_rx_count++;
                     last_uplink_rx_ms = millis();
@@ -11038,6 +11050,31 @@ static void loraRegionSaveUsed()
     lora_region_latch.saved = save;
 }
 
+// IREC's assigned channel (LoraKeptChannel.h), in the region's own namespace.
+static void loraKeptWrite()
+{
+    if (lora_region_prefs.begin("lregion", false))
+    {
+        lora_region_prefs.putBytes("kept", &lora_kept, sizeof(lora_kept));
+        lora_region_prefs.end();
+    }
+}
+
+// An accepted uplink, before its command runs.  Heard on the session channel,
+// it proves the base station is on it too: in a region that keeps its channel,
+// save it.  Writes flash only when the channel is a new one.
+static void loraKeptOnUplink(bool heard_on_visit)
+{
+    const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
+    if (!rocketUplinkConfirmsChannel(heard_on_visit, lora_region_move_owed, in_flight)) return;
+    if (!loraKeepSession(lora_kept, lora_freq_mhz, lora_sf, lora_bw_khz, lora_cr)) return;
+    loraKeptWrite();
+    ESP_LOGW("OC", "[REGION] base station heard on %.3f MHz SF%u: saved, this rocket now starts "
+                   "here and no longer visits %.3f MHz",
+             (double)lora_kept.mhz, (unsigned)lora_kept.sf, (double)loraRendezvousMHz());
+    sendCurrentConfig();
+}
+
 // Once per power-on, before the #136 rendezvous reset: the region this board
 // used last and the user's override, from NVS.
 static void loraRegionBootLoad()
@@ -11049,6 +11086,8 @@ static void loraRegionBootLoad()
     {
         saved = lora_region_prefs.getUChar("saved", LORA_REGION_NONE);
         ovr   = lora_region_prefs.getUChar("ovr",   LORA_REGION_NONE);
+        LoraKeptChannel k;
+        if (lora_region_prefs.getBytes("kept", &k, sizeof(k)) == sizeof(k)) lora_kept = k;
         const bool stale_padfull = lora_region_prefs.isKey("padfull");
         lora_region_prefs.end();
         // #2032: Full rate lasts one power-on. Builds before it kept it in NVS,
@@ -11073,6 +11112,11 @@ static void loraRegionBootLoad()
              lora_region_latch.saved ? loraRegionId(lora_region_latch.saved) : "none",
              lora_region_latch.override_ ? loraRegionId(lora_region_latch.override_) : "Automatic",
              lora_pad_full_rate ? "Full" : "Automatic");
+    if (loraKeptInForce(lora_kept))
+    {
+        ESP_LOGI("CFG", "[REGION] boot: starting on the saved channel %.3f MHz SF%u BW%.0f",
+                 (double)lora_kept.mhz, (unsigned)lora_kept.sf, (double)lora_kept.bw_khz);
+    }
 }
 
 // Feed the latch from the FC's GNSS, once a second and only on a sample that
@@ -11178,6 +11222,7 @@ static bool applyLoraRegionOverride(uint8_t code, const char* src)
         lora_region_prefs.putUChar("ovr", code);
         lora_region_prefs.end();
     }
+    if (loraKeptOnUserRegion(lora_kept, code)) loraKeptWrite();
     ESP_LOGI("LORA", "%s region override: %s", src, code ? loraRegionId(code) : "Automatic");
     loraRegionApplyEffective(src);
     sendCurrentConfig();
@@ -11233,6 +11278,13 @@ static void serviceRocketRendezvous()
     if (freq_locked_for_flight || hop_active_)
     {
         rendezvousExit(freq_locked_for_flight ? "flight locked" : "hopping active");
+        return;
+    }
+    // IREC: on the saved assigned channel the rocket never leaves it (nothing
+    // may be sent on another one).  The base station starts there too.
+    if (rocketStaysOnKeptChannel(lora_kept, lora_freq_mhz, lora_sf, lora_bw_khz, lora_cr))
+    {
+        rendezvousExit("on the saved channel");
         return;
     }
 
@@ -13587,11 +13639,13 @@ void initPeripherals(bool restore_boot = false)
         }
         else
         {
-            lora_freq_mhz     = loraRendezvousMHz();
-            lora_sf           = LORA_FACTORY_RENDEZVOUS_SF;
-            lora_bw_khz       = loraRendezvousBwKHz();
-            lora_cr           = LORA_FACTORY_RENDEZVOUS_CR;
-            lora_tx_power     = loraRendezvousTxDbm();
+            // The rendezvous preset, or in IREC the saved assigned channel.
+            const LoraStartPreset start = loraStartPreset(lora_kept);
+            lora_freq_mhz     = start.mhz;
+            lora_sf           = start.sf;
+            lora_bw_khz       = start.bw_khz;
+            lora_cr           = start.cr;
+            lora_tx_power     = start.tx_dbm;
         }
 
         // Channel-set restore (#40 / #41 phase 3): skip-mask pushed by
@@ -14236,11 +14290,13 @@ static void setup_oc()
         }
         else
         {
-            lora_freq_mhz     = loraRendezvousMHz();
-            lora_sf           = LORA_FACTORY_RENDEZVOUS_SF;
-            lora_bw_khz       = loraRendezvousBwKHz();
-            lora_cr           = LORA_FACTORY_RENDEZVOUS_CR;
-            lora_tx_power     = loraRendezvousTxDbm();
+            // The rendezvous preset, or in IREC the saved assigned channel.
+            const LoraStartPreset start = loraStartPreset(lora_kept);
+            lora_freq_mhz     = start.mhz;
+            lora_sf           = start.sf;
+            lora_bw_khz       = start.bw_khz;
+            lora_cr           = start.cr;
+            lora_tx_power     = start.tx_dbm;
         }
 
         prefs.begin("servo", false);

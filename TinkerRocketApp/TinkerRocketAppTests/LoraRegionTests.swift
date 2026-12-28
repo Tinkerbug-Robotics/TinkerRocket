@@ -129,16 +129,18 @@ final class LoraRegionTests: XCTestCase {
         let codes = LoraRegion.pickerCodes
         XCTAssertEqual(codes.first, LoraRegion.none, "Automatic first")
         XCTAssertEqual(codes.count, 1 + LoraRegionTable.profiles.count)
-        XCTAssertEqual(LoraRegionTable.profiles.count, 22)
+        XCTAssertEqual(LoraRegionTable.profiles.count, 23)
         XCTAssertEqual(LoraRegionText.optionName(0), "Automatic")
         XCTAssertEqual(LoraRegionText.optionName(1), "United States")
+        XCTAssertEqual(LoraRegionText.optionName(23), "IREC")
     }
 
     func testCommandPayloadSendsOnlyCodesTheTableKnows() {
         XCTAssertEqual(LoraRegion.commandPayload(0), Data([0]))
         XCTAssertEqual(LoraRegion.commandPayload(9), Data([9]))
         XCTAssertEqual(LoraRegion.commandPayload(22), Data([22]))
-        XCTAssertEqual(LoraRegion.commandPayload(23), Data([0]))
+        XCTAssertEqual(LoraRegion.commandPayload(23), Data([23]))
+        XCTAssertEqual(LoraRegion.commandPayload(24), Data([0]))
         XCTAssertEqual(LoraRegion.commandPayload(255), Data([0]))
     }
 
@@ -153,6 +155,15 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertFalse(ok("EU", 869.55, 250), "spills past 869.65")
         XCTAssertFalse(ok("EU", 869.525, 500), "wider than EU allows")
         XCTAssertFalse(ok("EU", 915.0, 250))
+
+        // IREC: one 500 kHz channel, whole inside one of its three ranges.
+        for i in 0...14 { XCTAssertTrue(ok("IC", 913.4 + 0.8 * Double(i), 500), "COTS GPS channel \(i)") }
+        XCTAssertTrue(ok("IC", 912.6, 500), "the Pit channel")
+        XCTAssertTrue(ok("IC", 902.25, 500))
+        XCTAssertTrue(ok("IC", 911.75, 500))
+        for f in [912.0, 913.0, 925.0, 925.6, 926.8] { XCTAssertFalse(ok("IC", f, 500), "\(f)") }
+        XCTAssertFalse(ok("IC", 918.2, 250), "narrower than IREC allows")
+        XCTAssertFalse(ok("IC", 918.2, 125))
 
         XCTAssertTrue(ok("JP", 922.5, 250))
         XCTAssertTrue(ok("JP", 927.9, 250))
@@ -324,6 +335,28 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertTrue(BLEDevice.carriesLoraRegion(["lrh": 2]))
     }
 
+    /// "lrk" (IREC): the saved channel a board starts on; absent = none saved.
+    func testKeptChannelDecodesAndReads() {
+        var cfg = RocketConfig()
+        BLEDevice.decodeLoraRegion(["lrg": 23, "lrk": 918.2], into: &cfg)
+        XCTAssertEqual(cfg.loraKeptMHz, 918.2)
+        var next = RocketConfig()
+        BLEDevice.copyLoraRegion(from: cfg, into: &next)
+        XCTAssertEqual(next.loraKeptMHz, 918.2, "a config frame without region keys keeps it")
+        BLEDevice.decodeLoraRegion(["lrg": 23], into: &cfg)
+        XCTAssertNil(cfg.loraKeptMHz)
+        XCTAssertTrue(BLEDevice.carriesLoraRegion(["lrk": 918.2]))
+
+        let ic = profile("IC")
+        XCTAssertEqual(LoraRegionTable.profiles.filter(\.keepsChannel).map(\.id), ["IC"])
+        XCTAssertEqual(LoraRegionText.startsOn(ic, keptMHz: nil), "912.6 MHz")
+        XCTAssertEqual(LoraRegionText.startsOn(ic, keptMHz: 918.2), "918.2 MHz")
+        XCTAssertEqual(LoraRegionText.startsOnNote(ic, keptMHz: nil),
+                       "Change the channel on the base station. Once it hears the rocket there, both start on that channel.")
+        XCTAssertEqual(LoraRegionText.startsOnNote(ic, keptMHz: 918.2),
+                       "This board keeps its channel when it is switched off. To go back to 912.6 MHz, pick Automatic, then IREC.")
+    }
+
     // #2031: a fix good enough to name the country.
     func testPhoneRegionNeedsARecentFix() {
         XCTAssertTrue(LocationManager.regionFixUsable(accuracyM: 30, ageS: 5))
@@ -414,6 +447,10 @@ final class LoraRegionTests: XCTestCase {
         // A region that never hops has one line each. An airtime limit.
         XCTAssertEqual(lines("EU"), ["Band: 869.4\u{2013}869.65 MHz", "Bandwidth: Up to 250 kHz",
                                      "Power: Up to 22 dBm", "Airtime: Up to 10% of each hour"])
+        // IREC: three ranges, one bandwidth, never hopping.
+        XCTAssertEqual(lines("IC"), ["Band: 902\u{2013}912, 912\u{2013}913, 913\u{2013}925 MHz", "Bandwidth: 500 kHz",
+                                     "Power: Up to 22 dBm"])
+        XCTAssertEqual(LoraRegion.hopUnavailable(profile("IC"), bwKHz: 500), .region)
         // A channel grid, a longest send, and listening first.
         XCTAssertEqual(lines("JP"), ["Band: 922.3\u{2013}928.1 MHz", "Bandwidth: Up to 250 kHz",
                                      "Channels: Every 200 kHz from 922.5 MHz", "Power: Up to 13 dBm",

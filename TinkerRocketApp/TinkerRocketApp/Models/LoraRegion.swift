@@ -123,9 +123,10 @@ enum LoraRegion {
         guard let p else { return false }
         guard bwKHz > 0, freqMHz > 0, bwKHz.isFinite, freqMHz.isFinite else { return false }
         if bwKHz > Double(p.maxBwKHz) + 0.5 { return false }
+        if bwKHz < Double(p.minBwKHz) - 0.5 { return false }   // IREC: 500 kHz only
         let half = bwKHz / 2000.0
         var inside = false
-        for band in p.fixedBands.prefix(2) {
+        for band in p.fixedBands {
             let lo = band.loMHz + half
             let hi = band.hiMHz - half
             if lo > hi + edgeSlackMHz { continue }
@@ -330,7 +331,9 @@ enum LoraRegionText {
             }
         }
         add(rowBand, bandsText(p.fixedBands), hop: hopBw.map { _ in bandsText(p.hopBands) })
-        add(rowBandwidth, "Up to \(p.maxBwKHz) kHz", hop: hopBw.map { "Up to \($0) kHz" })
+        // IREC allows one bandwidth only: "500 kHz", not "Up to 500 kHz".
+        add(rowBandwidth, p.minBwKHz >= p.maxBwKHz ? "\(p.maxBwKHz) kHz" : "Up to \(p.maxBwKHz) kHz",
+            hop: hopBw.map { "Up to \($0) kHz" })
         if p.gridStepMHz > 0 {
             let stepKHz = Int((p.gridStepMHz * 1000).rounded())
             rows.append(Limit(label: rowChannels, value: "Every \(stepKHz) kHz from \(mhz(p.gridStartMHz)) MHz"))
@@ -358,6 +361,17 @@ enum LoraRegionText {
     /// "200 ms", "4 s".
     static func durationText(ms: Int) -> String {
         ms >= 1000 && ms % 1000 == 0 ? "\(ms / 1000) s" : "\(ms) ms"
+    }
+
+    /// IREC: the channel this board starts on, the saved one or the region's own.
+    static let rowStartsOn = "Starts on"
+    static func startsOn(_ p: LoraRegionProfile, keptMHz: Double?) -> String {
+        "\(mhz(keptMHz ?? p.rendezvousMHz)) MHz"
+    }
+    static func startsOnNote(_ p: LoraRegionProfile, keptMHz: Double?) -> String {
+        keptMHz == nil
+            ? "Change the channel on the base station. Once it hears the rocket there, both start on that channel."
+            : "This board keeps its channel when it is switched off. To go back to \(mhz(p.rendezvousMHz)) MHz, pick Automatic, then \(p.name)."
     }
 
     static let footer =

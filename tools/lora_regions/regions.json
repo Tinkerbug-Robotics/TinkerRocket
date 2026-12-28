@@ -15,7 +15,14 @@
     "code is the byte on the wire (slow frame, beacon, BLE): never renumber.",
     "0 = no region, 0xFF = border cell (grid only).",
     "countries are Natural Earth ADM0_A3 codes; europe_only keeps only the",
-    "parts of those countries inside Europe (not French Guiana, Reunion, ...)."
+    "parts of those countries inside Europe (not French Guiana, Reunion, ...).",
+    "",
+    "A row with no countries is an event's rules, not a country's (IREC). The",
+    "grid never holds it, so no fix or phone location picks it: only the user",
+    "does, in the app. min_bw_khz is the narrowest bandwidth a row allows.",
+    "keep_channel: the event assigns one channel for good, so both boards save",
+    "it and start on it (LoraKeptChannel.h). Every other row starts each",
+    "power-on on its rendezvous channel (#136)."
   ],
   "antenna_gain_dbi": 2.15,
   "module_min_dbm": -9,
@@ -243,6 +250,15 @@
       "fixed_limits": [{"mw": 500, "ref": "eirp"}],
       "duty_pct": 10, "max_bw_khz": 500,
       "source": "NBTC 920-925 MHz criteria (2017) and TS 1033-2560 (500 mW EIRP, 10% per hour)"
+    },
+    {
+      "code": 23, "id": "IC", "name": "IREC",
+      "countries": [],
+      "rendezvous_mhz": 912.6, "rendezvous_bw_khz": 500,
+      "fixed_bands": [[902.0, 912.0], [912.0, 913.0], [913.0, 925.0]],
+      "fixed_limits": [{"mw": 1000, "ref": "conducted"}],
+      "duty_pct": 0, "min_bw_khz": 500, "max_bw_khz": 500, "keep_channel": true,
+      "source": "ESRA 2027 IREC Frequency Band Plan REV P1, 3.3.1.1 Mode A and 3.3.2 (SRAD, Pit and COTS GPS ranges; starts on the Pit channel)"
     }
   ]
 }
