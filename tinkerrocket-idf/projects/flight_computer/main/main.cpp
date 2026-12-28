@@ -579,11 +579,15 @@ static bool gnss_started = false;
 // #557 GNSS-absent degraded flight.  A dead/deaf-UART module makes the GNSS
 // bring-up fail; the FC then flies without GNSS instead of hanging.
 //   gnss_absent_mode   — latched once at boot from the collector: the module
-//                        failed bring-up.  Makes the baro+IMU-only EKF init
-//                        ELIGIBLE (no fix will ever arrive).
+//                        failed bring-up (or is only logged by this image).
+//                        Makes the baro+IMU-only EKF init due at once (no fix
+//                        will ever arrive).
 //   gnss_absent_flight — set true when the EKF was actually initialized on the
-//                        degraded path this session.  Drives the SH_GNSS_ABSENT
-//                        telemetry flag and the launch-time flight stabilization force-off.
+//                        degraded path this session, whatever the reason: since
+//                        #1762 a receiver that answers but gives no usable fix
+//                        gets it too.  Drives the SH_GNSS_ABSENT telemetry flag
+//                        and the launch-time flight stabilization force-off; FC_STATUS_MSG's
+//                        no_gnss_why says which it is (nav_start::noGnssWhy).
 //                        Reset per sim run so a sim re-evaluates on the normal path.
 //   gnss_absent_dwell_ms — earliest millis() a degraded init may fire.  A short
 //                        settle after boot / sim-reset so an injected sim GNSS
@@ -601,6 +605,14 @@ static bool     gnss_absent_flight  = false;
 static uint32_t nav_last_usable_fix_ms = 0;
 static bool     nav_filter_on_fixes    = false;
 static uint32_t nav_reinit_ms          = 0;
+// millis() of the last thing the receiver itself sent, a fix or not, never a
+// sim's (0: nothing this boot): nav_start::noGnssWhy
+static uint32_t gnss_heard_ms          = 0;
+static void noteGnssHeard()
+{
+    const uint32_t m = millis();
+    gnss_heard_ms = m ? m : 1u;
+}
 static uint32_t gnss_absent_dwell_ms = 0;
 static bool ground_pressure_found = false;
 static GroundRefFreeze::State ground_ref_freeze;   // #1108
@@ -12572,6 +12584,10 @@ static void loop_fc()
         dbg_gnss_reads++;
         sensor_converter.convertGNSSData(gnss_data, gnss_latest_si);
         have_gnss_si = true;
+        // The u-blox, the mosaic-G5 and the PX1105R/PX100 send this every
+        // epoch, fix or not: the receiver answers (a sim makes its own)
+        if (!sensor_collector.isSimActive())
+            noteGnssHeard();
         // #1763: new GPS for the apogee and landing votes only with a usable
         // fix (gnss_fix_policy.h), the bar GnssAscentGate admits GNSS on.  Three
         // of the four drivers publish every epoch, fix or not; counted, a
@@ -12637,6 +12653,9 @@ static void loop_fc()
                         sensor_collector.getGNSSRtcmFrame(rtcm_frame, sizeof(rtcm_frame), frame_len, frame_us);
              i++)
         {
+            // The receiver answers: the one word the gnss-sdr-dev board gives
+            // without a fix, since its fix record holds only usable ones
+            noteGnssHeard();
 #if ((defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)) && !(defined(TR_BENCH_SDR_AID) && TR_BENCH_SDR_AID)
             sdrAidNoteBoardFrame(rtcm_frame, frame_len);   // the gnss-sdr-dev board's fix: the attitude's place
 #endif
@@ -13516,14 +13535,14 @@ static void loop_fc()
             {
                 // Gate 3: only init with high-quality GNSS (tight h_acc + low vel)
                 // Issue #216's MAG_CALIBRATION gate now lives one level up.
-                // #557: degraded init — when the GNSS module is absent (dead/
-                // deaf UART) initialize the EKF from baro + IMU only, so attitude
-                // + vertical velocity (hence the velocity/pitch apogee voters and
-                // roll control) still work.  Gated on initGyroN >= 8 (well-averaged
-                // stationary gyro-bias seed, same readiness the normal path needs),
-                // on never having seen a fix (!gnss_started — defers to the normal
-                // path if a real/sim fix ever arrives), and on a short settle so an
-                // injected sim fix wins first.
+                // #557: degraded init — without GNSS (a dead or deaf module, or,
+                // since #1762, one that gives no usable fix) initialize the EKF
+                // from baro + IMU only, so attitude + vertical velocity (hence the
+                // velocity/pitch apogee voters and roll control) still work.  Gated
+                // on initGyroN >= 8 (well-averaged stationary gyro-bias seed, same
+                // readiness the normal path needs), on no usable fix to start on or
+                // wait for, and on a short settle so an injected sim fix wins first
+                // (nav_start::degradedStartDue, below).
                 // #1784 (frame_restart_policy.h): after a frame change on the
                 // pad, the held fix, once it passed gate 3 and is fresh, the
                 // ring has refilled in the new frame and the rocket is at rest
@@ -19288,10 +19307,12 @@ static void loop_fc()
 
             // #557: GNSS-absent degraded-flight verdict (distinct from the fix
             // health at SH_GNSS above).  SH_BAD = the FC initialized the EKF on
-            // the baro+IMU-only path because the module failed bring-up; flight stabilization
-            // is off and there is no absolute position.  Rides sensor_health to
-            // the app on BOTH the direct-BLE and LoRa/BS-relay paths so the
-            // degraded banner shows regardless of transport.
+            // the baro+IMU-only path; flight stabilization is off and the filter
+            // has no absolute position.  Rides sensor_health to the app on BOTH
+            // the direct-BLE and LoRa/BS-relay paths so the degraded banner shows
+            // regardless of transport.  SH_BAD whatever the reason, a failed
+            // module or a working one without a fix (#1762): the apps read no
+            // other value.  The reason goes in FC_STATUS_MSG (no_gnss_why).
             sh = shSet(sh, SH_GNSS_ABSENT_SHIFT,
                        gnss_absent_flight ? SH_BAD : SH_NA);
 
@@ -19387,6 +19408,11 @@ static void loop_fc()
                     fc_status.baro_restarts_ok = (uint16_t)(br.restarts_ok > 0xFFFFu ? 0xFFFFu : br.restarts_ok);
                     fc_status.baro_chip_id     = br.chip_id;
                 }
+                // v7: why the filter is on a start without GNSS, beside the
+                // health word's SH_GNSS_ABSENT, which says only that it is
+                fc_status.no_gnss_why = nav_start::noGnssWhy(
+                    gnss_absent_flight, gnss_absent_mode, sensor_collector_hw.isGnssOnline(),
+                    sensor_collector_hw.gnssWantedThisBoot(), gnss_heard_ms, millis());
                 uint8_t fc_status_buf[sizeof(FcStatusData)];
                 memcpy(fc_status_buf, &fc_status, sizeof(fc_status_buf));
                 (void)enqueueI2STx(FC_STATUS_MSG,

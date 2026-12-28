@@ -91,6 +91,8 @@ def adv_name(d, ad) -> str:
 # by that name with a DIFFERENT layout, only 8 bits wide; "fs" is a BLE-only
 # packing built for the app.  Using the wrong table reads sim_active off
 # bs_logging_active and silently reports 0 through an entire sim flight.
+# Bit 10 is never sent (the apps' own past-apogee latch); bits 11-12 are a code,
+# not flags: why the navigation filter started without GNSS (FCS_NO_GNSS_WHY_*).
 NSF_BITS = {
     "LAUNCH": 0, "VEL_APOGEE": 1, "ALT_APOGEE": 2, "ALT_LANDED": 3,
     "PWR_PIN_ON": 4, "CAMERA_RECORDING": 5, "LOGGING_ACTIVE": 6,

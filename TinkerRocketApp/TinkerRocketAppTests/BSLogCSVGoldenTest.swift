@@ -98,7 +98,7 @@ final class BSLogCSVGoldenTest: XCTestCase {
             guard let firstSlow = rows.firstIndex(where: { $0.frame == "slow" }), firstSlow > 0 else {
                 return XCTFail("\(rel): a fast frame must lead the slow one")
             }
-            XCTAssertTrue(rows[..<firstSlow].allSatisfy { $0.gnssImu == 0 && $0.mount == 0 && $0.region == 0 },
+            XCTAssertTrue(rows[..<firstSlow].allSatisfy { $0.gnssImu == 0 && $0.mount == 0 && $0.noGnssWhy == 0 && $0.region == 0 },
                           "\(rel): nothing before the first slow frame")
             // Set by the slow frame and forward-filled onto the fast rows after it.
             let want = side.int("gnss_imu")
@@ -108,6 +108,10 @@ final class BSLogCSVGoldenTest: XCTestCase {
             let wantMount = side.int("mount")
             XCTAssertTrue(rows[firstSlow...].allSatisfy { $0.mount == wantMount },
                           "\(rel): mount \(wantMount) from the slow frame on")
+            // Bits 4-5 of it: why the filter started without GNSS.
+            let wantNoGnss = side.int("no_gnss_why")
+            XCTAssertTrue(rows[firstSlow...].allSatisfy { $0.noGnssWhy == wantNoGnss },
+                          "\(rel): no_gnss_why \(wantNoGnss) from the slow frame on")
             // v7: the region byte, 0 from a v5 rocket.
             let wantRegion = side.int("region")
             XCTAssertTrue(rows[firstSlow...].allSatisfy { $0.region == wantRegion },
@@ -131,7 +135,8 @@ final class BSLogCSVGoldenTest: XCTestCase {
             XCTAssertEqual(rows.count, 10, "\(rel): only the ten fast frames survive")
             XCTAssertTrue(rows.allSatisfy { $0.frame == "fast" }, rel)
             // Nothing from a skipped frame leaks into the forward-fill.
-            XCTAssertTrue(rows.allSatisfy { $0.camA == 0 && $0.maxAlt == 0 && $0.gnssImu == 0 && $0.mount == 0 }, rel)
+            XCTAssertTrue(rows.allSatisfy { $0.camA == 0 && $0.maxAlt == 0 && $0.gnssImu == 0 && $0.mount == 0
+                && $0.noGnssWhy == 0 }, rel)
             XCTAssertEqual(events.count, 1, rel)
             // The CSV still renders, header plus 10 rows plus the event.
             let csv = try BSLogCSVGenerator.writeCSV(bin)

@@ -3337,6 +3337,10 @@ static void buildBLETelemetry(const LoRaDataSI& lora, float rssi, float snr,
     // #1755: an AUTO mounting's pad confirmation, bits 2-3 of the same byte
     // (0 from a rocket without it, a manual code or off the pad: "mo" not sent).
     out.mount = lora.mount;
+    // Why its navigation filter started without GNSS, bits 4-5 of the same byte
+    // (0 from a rocket without it). Up to 3 s after the health word says that
+    // it did: that rides the FAST frame.
+    out.no_gnss_why = lora.no_gnss_why;
     // v7: the LoRa region the rocket transmits under (0 from a v6/v5 rocket:
     // "lrg" not sent).
     out.lora_region = lora.region;

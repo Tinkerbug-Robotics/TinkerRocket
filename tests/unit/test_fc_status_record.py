@@ -1,4 +1,4 @@
-"""The flight computer's status record (FC_STATUS_MSG, 0x92), v1 to v5.
+"""The flight computer's status record (FC_STATUS_MSG, 0x92), v1 to v7.
 
 v2 (#1409) appends scap_mv: the hold-up supercap voltage the Tinker-Mantis
 V10/V11 flight computer reads on its GPIO17, valid with FCS_SCAP_SENSE (0x04),
@@ -46,7 +46,7 @@ def v3(time_us: int, flags: int, scap_mv: int, i2s: int, gnss: int, raw: int, se
 
 def test_registered_with_every_firmware_size():
     assert pfd.MSG_FC_STATUS == 0x92
-    assert pfd.MSG_EXPECTED_LEN[0x92] == (5, 7, 23, 24, 26, 31)
+    assert pfd.MSG_EXPECTED_LEN[0x92] == (5, 7, 23, 24, 26, 31, 32)
     assert pfd.FCS_SCAP_SENSE == SENSE
     assert pfd.FCS_SCAP_NO_READING == 0xFFFF
 
@@ -218,6 +218,30 @@ def test_v6_counts_the_barometers_restarts(tmp_path):
     assert rows[2]["gnss_tracked"] == 7 and rows[2]["gnss_cn0_max"] == 42   # v6 keeps v5's tracking
 
 
+def v7(time_us: int, no_gnss_why: int) -> bytes:
+    return v6(time_us, 1, 1, 0x50) + bytes([no_gnss_why])
+
+
+def test_v7_says_why_the_filter_started_without_gnss(tmp_path):
+    # v7 appends one byte: FCS_NO_GNSS_WHY_*. The health word's GNSS-absent bit
+    # says only that it did, and since #1762 a working receiver indoors gets that
+    # bit as a dead one does; v1-v6 frames carry no reason.
+    p = tmp_path / "flight_fcs_v7.bin"
+    p.write_bytes(
+        frame(v6(1_000_000, 0, 0, 0))                     # an FC from before v7
+        + frame(v7(1_200_000, 0))                         # started on a fix, or not started yet
+        + frame(v7(1_400_000, 1))                         # the receiver does not answer
+        + frame(v7(1_600_000, 2))                         # it answers, with no usable fix
+        + frame(v7(1_800_000, 3))                         # left out of this boot
+        + b"\x00" * 16)
+    records, _stats, _config = pfd.parse_binary_file(str(p))
+    rows = records["FcStatus"]
+    assert [r["time_us"] for r in rows] == [1_000_000, 1_200_000, 1_400_000, 1_600_000, 1_800_000]
+    assert [r["no_gnss_why"] for r in rows] == [None, 0, 1, 2, 3]
+    assert rows[1]["baro_chip_id"] == 0x50 and rows[1]["baro_restarts"] == 1   # v7 keeps v6's counts
+    assert rows[1]["gnss_tracked"] == 7                                         # and v5's tracking
+
+
 def test_older_frames_have_no_tracking(tmp_path):
     p = tmp_path / "flight_fcs_old.bin"
     p.write_bytes(
@@ -231,6 +255,7 @@ def test_older_frames_have_no_tracking(tmp_path):
     assert len(rows) == 4
     assert all(r["gnss_tracked"] is None and r["gnss_cn0_max"] is None for r in rows)
     assert all(r["baro_restarts"] is None and r["baro_chip_id"] is None for r in rows)
+    assert all(r["no_gnss_why"] is None for r in rows)
 
 
 def row(t_s, i2s, gnss=0, raw=0, send=0):

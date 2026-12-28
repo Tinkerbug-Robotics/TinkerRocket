@@ -575,13 +575,14 @@ namespace {
 // `gnss_imu`: the gnss-sdr-dev board's IMU dot red with its reason ("gi",
 // "gw"); a V10 flying a PX100 or a u-blox sends neither. `region`: the LoRa
 // region ("lrg"), known from the last session before any fix. `af`: the log
-// file open, none in READY.
+// file open, none in READY. `fs`: the flight-status bits, 16 the power alone.
 struct V10Frame
 {
     bool        fix;
     bool        gnss_imu;
     bool        region;
     const char* af;
+    int         fs = 16;
 };
 
 // V10ReadyFrameWithTheGnssImuReasonFitsWhole's frame, whole by 3 B.
@@ -590,11 +591,14 @@ constexpr V10Frame kTightWithFix = {true, true, false, nullptr};
 constexpr V10Frame kPx100NoFix = {false, false, true, nullptr};
 // The same once a log file is open (PRELAUNCH on), named without a date.
 constexpr V10Frame kPx100NoFixLogging = {false, false, true, "/flight_001.bin"};
+// The reason for a start without GNSS in "fs" bits 11-12, at its widest: each
+// code prints four digits (2048, 4096, 6144) beside the two of a frame without.
+constexpr int kNoFixReason = 2 << 11;
 
 void packV10(TelemetryJsonPacker& pk, const V10Frame& f)
 {
     pk.addString("st", "READY");
-    pk.addInt("fs", 16);
+    pk.addInt("fs", f.fs);
     pk.addInt("ps", 0x0AA);
     pk.addInt("h", 1091445);
     pk.addUint("mo", 1);
@@ -819,6 +823,30 @@ TEST(TelemetryJsonPacker, AV10FrameWithALogOpenHasNoRoomForIt)
     EXPECT_FALSE(has(s, "\"gt\""));
     EXPECT_TRUE(has(s, ",\"hz\":10.3,\"af\":\"/flight_001.bin\"}")) << s;
     EXPECT_EQ(n, 499u) << s;
+}
+
+// Why the navigation filter started without GNSS goes in "fs" bits 11-12, in the
+// frames of a receiver with no fix: 2 B more, and both stay whole. The one with
+// a log open then has none left, which is why the reason has no key of its own.
+TEST(TelemetryJsonPacker, V10FramesWithNoFixCarryWhyWhole)
+{
+    for (const char* af : {(const char*)nullptr, "/flight_001.bin"})
+    {
+        V10Frame f = kPx100NoFix;
+        f.af = af;
+        f.fs = 16 | (af ? 0x40 : 0) | kNoFixReason;
+        char buf[640];
+        TelemetryJsonPacker pk(buf, sizeof(buf), 512 - 3);
+        packV10(pk, f);
+        ASSERT_FALSE(pk.dropped());
+        EXPECT_EQ(pk.addUintIfRoom("gt", kWidestGt), af == nullptr);   // "gt" as before it
+        const size_t n = pk.finish();
+        const std::string s(buf);
+        EXPECT_FALSE(pk.dropped());
+        EXPECT_FALSE(has(s, "\"tr\"")) << s;
+        EXPECT_TRUE(has(s, af ? ",\"fs\":4176," : ",\"fs\":4112,")) << s;
+        EXPECT_EQ(n, af ? 501u : 489u) << s;   // 501: the widest the window takes whole
+    }
 }
 
 // ── What "tr" says: 1 when the frame lost a Tier 1 field, 2 when Tier 1 went
