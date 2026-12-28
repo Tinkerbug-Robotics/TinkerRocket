@@ -13,13 +13,15 @@ public:
     // Reset all state (for sim restart without reboot)
     void reset();
 
-    // #1730: a launch detector is part way through its run (the accel count
-    // above 2 g, or the baro-only climb count) and launch has not latched.
-    // The FC holds its Out Computer poll while this is true, so no app
-    // command stalls the pass that would confirm launch.
+    // #1730: a launch detector is part way through its run (a push the
+    // accelerometer is counting speed over, or the baro-only climb count) and
+    // launch has not latched.  The FC holds its Out Computer poll while this
+    // is true, so no app command stalls the pass that would confirm launch.
+    // A push starts on the first sample above 2 g and outlasts it by up to
+    // LAUNCH_PUSH_GAP_MS (#2157), so a bump holds the poll that much longer.
     bool launchCounting() const
     {
-        return !launch_flag && (launch_count > 0 || launch_count_baro > 0);
+        return !launch_flag && (launch_run_ || launch_count_baro > 0);
     }
 
     // The apogee vote by sensor (owner's design, 2026-11-19).  The vote
@@ -114,14 +116,30 @@ public:
 
     bool launch_flag;
     // #1102: which detector latched launch_flag, and what the barometer claimed
-    // on that tick -- read at INFLIGHT entry for the log.  An AccelOnly latch
-    // with launch_baro_healthy == true is the blocked-static-port signature
-    // (sensor fresh and in range, altitude never moved).  Stays None when the
-    // caller sets launch_flag directly (reboot-recovery restore).  BaroOnly
-    // (#1108) is the IMU-stale path: a sustained barometric climb alone.
-    enum class LaunchPath : uint8_t { None = 0, BaroClimb = 1, AccelOnly = 2, BaroOnly = 3 };
+    // on that tick -- read at INFLIGHT entry for the log.  Stays None when the
+    // caller sets launch_flag directly (reboot-recovery restore).
+    //   Speed     (#2157) the primary: a push that held 2 g for 50 samples and
+    //             has gained LAUNCH_SPEED_MPS, by the accelerometer alone.
+    //   AccelOnly (#258/#1102) a quarter second of uninterrupted 3 g.
+    //   BaroOnly  (#1108) the IMU-stale path: a sustained barometric climb.
+    // 1 was BaroClimb, 2 g for 50 samples with the barometer's filtered rate
+    // above 1 m/s: retired by #2157, since lifting the rocket satisfies it.
+    // Neither accelerometer path consults the barometer, so a blocked static
+    // port no longer shows in the path: it shows as a healthy barometer whose
+    // rate (d_alt_est_) is still flat when an AccelOnly latch comes.
+    enum class LaunchPath : uint8_t { None = 0, AccelOnly = 2, BaroOnly = 3, Speed = 4 };
     LaunchPath launch_path;
     bool       launch_baro_healthy;
+    // #2157: the speed the accelerometer has counted over the push in
+    // progress, m/s; at the latch, what it had counted.  0 with no push.
+    float      launch_speed;
+    // #2157: something other than the launch call has shown the rocket
+    // flying: the barometer above 15 m for a quarter second, or the IMU's own
+    // estimate above 15 m and climbing faster than 10 m/s (by filter: the
+    // filter's height above 15 m), or a restored flight that had been there.
+    // Until then the pitch and GNSS apogee tests cast no vote
+    // (APOGEE_FLOWN_ALT_M in the .cpp).  Latched for the flight.
+    bool       flown_flag;
     bool alt_landed_flag;       // Voted master landed
     bool alt_apogee_flag;       // Test 2: baro altitude decreasing
     bool vel_u_apogee_flag;     // Test 1: EKF velocity negative
@@ -149,6 +167,16 @@ private:
 
     uint16_t launch_count;
     uint16_t launch_count_hi;   // #258 sustained-high-G counter for the accel-only launch fallback
+    // #2157: the push the primary launch test counts speed over.
+    bool     launch_run_;        // a push is in progress: it began above 2 g and has not ended
+    bool     launch_run_ok_;     // ...and it has held 2 g for the 50 samples
+    uint16_t launch_gap_ms_;     // how long the acceleration has been at or under the push bar
+    uint16_t launch_run_ms_;     // how long this push has lasted
+    bool     launch_clock_ok_;   // launch_last_ms_ holds the previous pass
+    uint32_t launch_last_ms_;    // millis() at the previous pass before launch
+    // #2157: the barometer's part of the flight evidence (flown_flag).
+    bool     flown_baro_above_;     // the filtered altitude is above the bar...
+    uint32_t flown_baro_since_ms_;  // ...and has been since this millis()
     uint16_t launch_count_baro; // #1108 sustained-climb counter for the baro-only launch fallback
     float    launch_baro_start_alt_;  // rate-gated raw altitude when the current baro-only run began
     uint32_t landing_check_time;

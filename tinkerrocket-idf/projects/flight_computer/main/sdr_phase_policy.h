@@ -42,9 +42,11 @@
 // second burn is reported as the coast it follows (the quiet loops).
 //
 // Why the cue: INFLIGHT comes only with the launch flag, which latches a
-// median 60 ms and at most 265 ms after the ignition on its barometer-
-// confirmed path, and 262-956 ms after it on the accel-only one (a blocked
-// static port: TR_KinematicChecks.cpp). Spec 2.5 sent none on the pad because
+// median 162 ms and at most 394 ms after the first sample over 2 g on the 50
+// logged boosts, once the accelerometer has counted 10 m/s (#2157,
+// TR_KinematicChecks.cpp; before it, a median 60 ms and at most 265 ms on a
+// barometer-confirmed path, 262-956 ms on the accel-only one behind a blocked
+// static port). Spec 2.5 sent none on the pad because
 // the board's own GPS decision would take the boost within 16 ms; rev 2.2
 // turned that decision off, so without the cue the board's quiet loops would
 // meet the whole ignition step, which they cannot follow (rx.h on
@@ -119,8 +121,10 @@ struct Flight
 // own first bar and count unit (TR_KinematicChecks: launch_count, one a
 // flight-logic tick at 1 kHz), then on for kHoldMs after the last tick of
 // such a run. The hold bridges a boost's brief dips under the bar until the
-// launch flag latches (at most 956 ms after the ignition, and that path
-// needs 250 ticks in a row over 3 g, which refresh it throughout); a run
+// launch flag latches (at most 394 ms after the first tick over 2 g on the 50
+// logged boosts, #2157). A motor that falls under 2 g for longer than kHoldMs
+// before it has given 10 m/s, a short spike and then a low-thrust tail, lets
+// the cue go before the launch, and the quiet loops have that stretch. A run
 // that never becomes a launch lets it go kHoldMs after.
 class IgnitionCue
 {

@@ -75,6 +75,8 @@ protected:
         kc.reset();
     }
 
+    // A 10 g boost: the launch detector wants 10 m/s counted by the
+    // accelerometer (#2157), which 2.5 g for 160 ms was not.
     void launch()
     {
         for (int i = 0; i < 80; i++)
@@ -82,7 +84,7 @@ protected:
             setMockMillis(i * 2);
             float pos[3] = {0, 0, 0.5f * i};
             float vel[3] = {0, 0, 10.0f};
-            kc.kinematicChecks(0.5f * i, 25.0f, pos, vel, 0.0f, true, 0.5f * i, false, 1.57f, false, false,
+            kc.kinematicChecks(0.5f * i, 100.0f, pos, vel, 0.0f, true, 0.5f * i, false, 1.57f, false, false,
                                0.0f, true, true, true, true);
         }
         ASSERT_TRUE(kc.launch_flag);
