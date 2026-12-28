@@ -503,7 +503,8 @@ case where the two ends disagree about what channel they are on:
   more than the scan range. Suppressed in flight. An uplink heard during a visit, other
   than a cmd 10, means the base station itself is on rendezvous (it restarted, and every
   power-on starts there), so the rocket makes rendezvous its session channel instead of
-  going back (`rocketAdoptRendezvousOnUplink`); a cmd 10 still names its own channel.
+  going back (`rocketAdoptRendezvousOnUplink`); a cmd 10 still names its own channel. On a
+  saved IREC channel there are no visits (`rocketStaysOnKeptChannel`): see below.
 - **Hop fallback** (#40/#41): the equivalent for the frequency-hopping mode.
 
 While hopping on a base station's transmit grid, a transmit pass that comes more than
@@ -545,6 +546,12 @@ flight token. That boot resumes the channel the base station last set with cmd 1
 in RTC memory (`lora_session_rtc`), because the lock re-latches on the first `INFLIGHT`
 frame and then refuses the cmd 10 that would move the rocket back. A normal boot wipes
 the record, so a restore only ever resumes a channel set since the last normal boot.
+
+**In IREC the assigned channel survives power-off (2026-12-28).** The rocket saves it (NVS
+`lregion`, key `kept`) on the first uplink it hears on the channel, not on a rendezvous
+visit and not in flight, starts on it from then on and stops the rendezvous visits. Until
+that uplink it keeps visiting, which is how a base station that rolled back finds it. Rules:
+`LoraKeptChannel.h`; the base station's side is in [Base Station](base-station.md).
 
 ### BLE
 

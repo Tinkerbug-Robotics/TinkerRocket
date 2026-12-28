@@ -244,7 +244,7 @@ final class ConfigGroupTests: XCTestCase {
                             ("imu_orient", ["set": 8]), ("config_servo", [:]), ("config_guid", [:]),
                             ("config_tilt", [:]), ("config_roll", [:])])
         device.receive(#"{"type":"config_region","lrg":1,"lrs":1,"lro":2,"lrf":1,"lrl":14,"lra":false,"lhp":10,"# +
-                       #""lhpa":true,"lrd":10,"lru":500,"lrr":1,"lrp":true,"lrh":3,"bty":-1}"#)
+                       #""lhpa":true,"lrd":10,"lru":500,"lrr":1,"lrp":true,"lrh":3,"lrk":918.2,"bty":-1}"#)
         let said = try fields(device), mainSaid = try fields(main)
         XCTAssertEqual(Set(said.keys.filter { said[$0] != mainSaid[$0] }), Set(said.keys).subtracting(ofTheMainReport))
 

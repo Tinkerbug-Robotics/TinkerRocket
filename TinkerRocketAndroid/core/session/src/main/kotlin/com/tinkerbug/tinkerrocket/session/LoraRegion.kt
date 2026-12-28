@@ -136,9 +136,10 @@ public object LoraRegion {
         if (p == null) return false
         if (!(bwKHz > 0.0 && freqMHz > 0.0 && bwKHz.isFinite() && freqMHz.isFinite())) return false
         if (bwKHz > p.maxBwKHz + 0.5) return false
+        if (bwKHz < p.minBwKHz - 0.5) return false // IREC: 500 kHz only
         val half = bwKHz / 2000.0
         var inside = false
-        for (band in p.fixedBands.take(2)) {
+        for (band in p.fixedBands) {
             val lo = band.loMHz + half
             val hi = band.hiMHz - half
             if (lo > hi + EDGE_SLACK_MHZ) continue
@@ -373,7 +374,12 @@ public object LoraRegionText {
             }
         }
         add(ROW_BAND, bandsText(p.fixedBands), hopBw?.let { bandsText(p.hopBands) })
-        add(ROW_BANDWIDTH, "Up to ${p.maxBwKHz} kHz", hopBw?.let { "Up to $it kHz" })
+        // IREC allows one bandwidth only: "500 kHz", not "Up to 500 kHz".
+        add(
+            ROW_BANDWIDTH,
+            if (p.minBwKHz >= p.maxBwKHz) "${p.maxBwKHz} kHz" else "Up to ${p.maxBwKHz} kHz",
+            hopBw?.let { "Up to $it kHz" },
+        )
         if (p.gridStepMHz > 0) {
             val stepKHz = Math.round(p.gridStepMHz * 1000).toInt()
             rows += Limit(ROW_CHANNELS, "Every $stepKHz kHz from ${mhz(p.gridStartMHz)} MHz")
@@ -394,6 +400,17 @@ public object LoraRegionText {
     /** "200 ms", "4 s". */
     public fun durationText(ms: Int): String =
         if (ms >= 1000 && ms % 1000 == 0) "${ms / 1000} s" else "$ms ms"
+
+    /** IREC: the channel this board starts on, the saved one or the region's own. */
+    public const val ROW_STARTS_ON: String = "Starts on"
+    public fun startsOn(p: LoraRegionProfile, keptMHz: Double?): String = "${mhz(keptMHz ?: p.rendezvousMHz)} MHz"
+    public fun startsOnNote(p: LoraRegionProfile, keptMHz: Double?): String =
+        if (keptMHz == null) {
+            "Change the channel on the base station. Once it hears the rocket there, both start on that channel."
+        } else {
+            "This board keeps its channel when it is switched off. " +
+                "To go back to ${mhz(p.rendezvousMHz)} MHz, pick Automatic, then ${p.name}."
+        }
 
     public const val FOOTER: String =
         "Automatic picks the region by location. The limits are those of the region in use."

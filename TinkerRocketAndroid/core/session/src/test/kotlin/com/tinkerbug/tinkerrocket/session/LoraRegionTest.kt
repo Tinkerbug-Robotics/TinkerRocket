@@ -141,9 +141,10 @@ class LoraRegionTest {
         val codes = LoraRegion.pickerCodes
         assertEquals(LoraRegion.NONE, codes.first(), "Automatic first")
         assertEquals(1 + LoraRegionTable.profiles.size, codes.size)
-        assertEquals(22, LoraRegionTable.profiles.size)
+        assertEquals(23, LoraRegionTable.profiles.size)
         assertEquals("Automatic", LoraRegionText.optionName(0))
         assertEquals("United States", LoraRegionText.optionName(1))
+        assertEquals("IREC", LoraRegionText.optionName(23))
     }
 
     @Test
@@ -151,7 +152,8 @@ class LoraRegionTest {
         assertEquals(0, LoraRegion.commandCode(0))
         assertEquals(9, LoraRegion.commandCode(9))
         assertEquals(22, LoraRegion.commandCode(22))
-        assertEquals(0, LoraRegion.commandCode(23))
+        assertEquals(23, LoraRegion.commandCode(23))
+        assertEquals(0, LoraRegion.commandCode(24))
         assertEquals(0, LoraRegion.commandCode(255))
         assertEquals(0, LoraRegion.commandCode(-1))
     }
@@ -166,6 +168,15 @@ class LoraRegionTest {
         assertFalse(ok("EU", 869.55, 250.0), "spills past 869.65")
         assertFalse(ok("EU", 869.525, 500.0), "wider than EU allows")
         assertFalse(ok("EU", 915.0, 250.0))
+
+        // IREC: one 500 kHz channel, whole inside one of its three ranges.
+        for (i in 0..14) assertTrue(ok("IC", 913.4 + 0.8 * i, 500.0), "COTS GPS channel $i")
+        assertTrue(ok("IC", 912.6, 500.0), "the Pit channel")
+        assertTrue(ok("IC", 902.25, 500.0))
+        assertTrue(ok("IC", 911.75, 500.0))
+        for (f in listOf(912.0, 913.0, 925.0, 925.6, 926.8)) assertFalse(ok("IC", f, 500.0), "$f")
+        assertFalse(ok("IC", 918.2, 250.0), "narrower than IREC allows")
+        assertFalse(ok("IC", 918.2, 125.0))
 
         assertTrue(ok("JP", 922.5, 250.0))
         assertTrue(ok("JP", 927.9, 250.0))
@@ -428,6 +439,12 @@ class LoraRegionTest {
             ),
             lines("EU"),
         )
+        // IREC: three ranges, one bandwidth, never hopping.
+        assertEquals(
+            listOf("Band: 902–912, 912–913, 913–925 MHz", "Bandwidth: 500 kHz", "Power: Up to 22 dBm"),
+            lines("IC"),
+        )
+        assertEquals(LoraRegion.HopUnavailable.Region, LoraRegion.hopUnavailable(profile("IC"), 500.0))
         // A channel grid, a longest send, and listening first.
         assertEquals(
             listOf(
@@ -468,6 +485,23 @@ class LoraRegionTest {
             "the case this guards: a region that allows more than the radio sends",
         )
         assertEquals("1500 ms", LoraRegionText.durationText(1500))
+    }
+
+    /** IREC: the channel a board starts on, and how to go back to the region's own. */
+    @Test
+    fun text_startsOn() {
+        val ic = profile("IC")
+        assertEquals(listOf("IC"), LoraRegionTable.profiles.filter { it.keepsChannel }.map { it.id })
+        assertEquals("912.6 MHz", LoraRegionText.startsOn(ic, null))
+        assertEquals("918.2 MHz", LoraRegionText.startsOn(ic, 918.2))
+        assertEquals(
+            "Change the channel on the base station. Once it hears the rocket there, both start on that channel.",
+            LoraRegionText.startsOnNote(ic, null),
+        )
+        assertEquals(
+            "This board keeps its channel when it is switched off. To go back to 912.6 MHz, pick Automatic, then IREC.",
+            LoraRegionText.startsOnNote(ic, 918.2),
+        )
     }
 
     /** The feature reports figures and how to stay within them; it makes no regulatory claims. */

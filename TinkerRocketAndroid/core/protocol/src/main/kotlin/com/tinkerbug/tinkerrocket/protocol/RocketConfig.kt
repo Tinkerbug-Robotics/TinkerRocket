@@ -266,6 +266,8 @@ public data class RocketConfig(
     val loraRocketRegion: Int? = null,          // "lrr", base station: what the latest rocket heard reports
     val loraPadFullRate: Boolean? = null,       // "lrp", rocket: pad rate override (cmd 87); true = Full rate
     val loraRegionHeld: Int? = null,            // "lrh" (#2030): 1 needs listen before talk, 2 frame too long; null = sends
+    /** "lrk": the saved channel this board starts on, MHz, in a region that keeps its channel (IREC); null = none saved. */
+    val loraKeptMHz: Double? = null,
     val pyro1Enabled: Boolean = false,          // "p1e" (config_pyro only)
     val pyro1TriggerMode: Int = 0,              // u8, "p1m"
     val pyro1TriggerValue: Float = 1.0f,        // "p1v"
@@ -495,6 +497,7 @@ public data class ConfigMessage(
     val lhp: Long? = null,
     val lhpa: Boolean? = null,
     val lrh: Long? = null,
+    val lrk: Double? = null,
 ) {
     /**
      * Port of the iOS `"type":"config"` handler (BLEDevice.parseTelemetryData):
@@ -621,7 +624,7 @@ public data class ConfigMessage(
             // it (with them, a Mantis board's config frame would pass the BLE
             // notify limit). So a config frame without them keeps the region
             // the last config_region gave, as the pyro fields are kept.
-            val region = ConfigRegionMessage(lrg, lrs, lro, lrf, lrl, lra, lrd, lru, lrr, lrp, lhp, lhpa, lrh)
+            val region = ConfigRegionMessage(lrg, lrs, lro, lrf, lrl, lra, lrd, lru, lrr, lrp, lhp, lhpa, lrh, lrk)
             if (region.carriesAny) region.applyTo(cfg) else ConfigRegionMessage.carry(previous, cfg)
         }
     }
@@ -684,6 +687,7 @@ public data class ConfigMessage(
             lhp = JsonBridging.nsInt(json, "lhp"),
             lhpa = JsonBridging.nsBool(json, "lhpa"),
             lrh = JsonBridging.nsInt(json, "lrh"),
+            lrk = JsonBridging.nsDouble(json, "lrk"),
         )
     }
 }
@@ -818,6 +822,7 @@ public data class ConfigRegionMessage(
     val lhp: Long? = null,
     val lhpa: Boolean? = null,
     val lrh: Long? = null,
+    val lrk: Double? = null,
     val bty: Long? = null,
 ) {
     /** The battery type this frame gives; one this app does not know reads as not reported. */
@@ -828,7 +833,7 @@ public data class ConfigRegionMessage(
     public val carriesAny: Boolean
         get() = lrg != null || lrs != null || lro != null || lrf != null || lrl != null ||
             lra != null || lrd != null || lru != null || lrr != null || lrp != null ||
-            lhp != null || lhpa != null || lrh != null
+            lhp != null || lhpa != null || lrh != null || lrk != null
 
     public fun applyTo(previous: RocketConfig?): RocketConfig = (previous ?: RocketConfig()).copy(
         loraRegion = lrg.regionCode(),
@@ -847,6 +852,7 @@ public data class ConfigRegionMessage(
         loraHopTxPower = lhp?.takeIf { it in -128L..127L }?.toInt(),
         loraHopTxAuto = lhpa,
         loraRegionHeld = lrh?.takeIf { it in 1L..255L }?.toInt(),
+        loraKeptMHz = lrk?.takeIf { it > 0.0 },
         batteryType = battery?.raw,
         batteryTypeNeverSet = bty == NEVER_SET,
     )
@@ -871,6 +877,7 @@ public data class ConfigRegionMessage(
             lhp = JsonBridging.nsInt(json, "lhp"),
             lhpa = JsonBridging.nsBool(json, "lhpa"),
             lrh = JsonBridging.nsInt(json, "lrh"),
+            lrk = JsonBridging.nsDouble(json, "lrk"),
             bty = JsonBridging.nsInt(json, "bty"),
         )
 
@@ -889,6 +896,7 @@ public data class ConfigRegionMessage(
             loraHopTxPower = from?.loraHopTxPower,
             loraHopTxAuto = from?.loraHopTxAuto,
             loraRegionHeld = from?.loraRegionHeld,
+            loraKeptMHz = from?.loraKeptMHz,
             batteryType = from?.batteryType,
             batteryTypeNeverSet = from?.batteryTypeNeverSet == true,
         )

@@ -898,6 +898,17 @@ target_include_directories(test_lora_rendezvous_policy PRIVATE
 target_link_libraries(test_lora_rendezvous_policy GTest::gtest_main)
 gtest_discover_tests(test_lora_rendezvous_policy)
 
+# ---------- test_lora_kept_channel ----------
+# IREC: the assigned channel is saved on both ends and survives power-off, and
+# the base station's silence recovery next to it. Header-only.
+add_executable(test_lora_kept_channel test_lora_kept_channel.cpp)
+target_include_directories(test_lora_kept_channel PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_kept_channel GTest::gtest_main)
+gtest_discover_tests(test_lora_kept_channel)
+
 # ---------- test_lora_modulation_policy (#1128) ----------
 # The LLCC68's SF-window-follows-bandwidth rule, which is what makes the order
 # of reconfigure()'s rollback part of its correctness. Header-only.
