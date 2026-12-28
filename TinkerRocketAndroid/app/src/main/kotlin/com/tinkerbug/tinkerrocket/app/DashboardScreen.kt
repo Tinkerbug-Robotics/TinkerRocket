@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryAlert
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.SignalCellularOff
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -39,6 +41,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -89,8 +92,11 @@ import com.tinkerbug.tinkerrocket.session.HeadingMath
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.LoraPadPacing
+import com.tinkerbug.tinkerrocket.session.NamedRow
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
+import com.tinkerbug.tinkerrocket.session.PowerOffPrompt
+import com.tinkerbug.tinkerrocket.session.PowerOffWatch
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
@@ -100,9 +106,9 @@ import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.StatusLevel
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.boardIdShared
-import com.tinkerbug.tinkerrocket.session.fliesWithoutPyro
 import com.tinkerbug.tinkerrocket.session.foregroundStation
 import com.tinkerbug.tinkerrocket.session.pyroSettings
+import com.tinkerbug.tinkerrocket.session.scopedRockets
 import com.tinkerbug.tinkerrocket.session.shownFreshness
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -353,7 +359,7 @@ private fun DeviceDashboardContent(
     val freshness = section?.subject?.shownFreshness(nowMs) ?: RocketFreshness.Live
     val verdict = PadVerdict.of(
         telemetry, relayed, freshness.staleAgeSec(nowMs),
-        profileStore.pyroSettings(unitId, syncState), profileStore.fliesWithoutPyro(unitId),
+        profileStore.pyroSettings(unitId, syncState),
     )
     val showValues = showValueViews(shownStatus)
     // The values fade with their age.
@@ -422,7 +428,15 @@ private fun DeviceDashboardContent(
             DashboardCard.RECORDING -> RecordingCard(session, telemetry, section)
             DashboardCard.SUMMARY -> if (showValues) FlightSummaryCard(telemetry, faded)
             DashboardCard.TOOLS -> Tools(phase)
-            DashboardCard.POWER -> if (!relayed) PowerButton(session, phase)
+            DashboardCard.POWER -> if (!relayed) {
+                PowerButton(session, telemetry, phase, freshness.staleAgeSec(nowMs), nowMs) {
+                    // What its row calls it, where there is room for one name.
+                    NamedRow.of(
+                        fleet.scopedRockets(), fleet.foregroundStation(), fleet.knownDevices.devices.value, profileStore,
+                        syncer, fixes, phone = null, nowMs,
+                    ).firstOrNull { it.rocket.direct?.session === session }?.shortName ?: session.displayName
+                }
+            }
             DashboardCard.DETAILS -> DetailsRow { onTool("details") }
         }
     }
@@ -637,24 +651,83 @@ private fun LineWithChevron(onOpen: () -> Unit, line: @Composable () -> Unit) = 
 
 /**
  * Direct links only: the power pin is an OC-local signal that the LoRa relay
- * does not carry.  The out computer refuses to cut the power in flight.
+ * does not carry.  Power off asks first ([PowerOffPrompt]), in the words of when
+ * it was tapped.
+ *
+ * @param staleAgeSec the age of [telemetry] while the stream is not live
+ * @param name what the rocket is called, asked when the question opens
  */
 @Composable
-private fun PowerButton(session: DeviceSession, phase: DisplayPhase) {
+private fun PowerButton(
+    session: DeviceSession,
+    telemetry: TelemetryData,
+    phase: DisplayPhase,
+    staleAgeSec: Double?,
+    nowMs: Long,
+    name: () -> String,
+) {
     val tr = TrTheme.colors
     val poweringOn by session.poweringOn.collectAsState()
+    // The board it was asked of, whatever is on screen by the time of the answer.
+    var asked by remember { mutableStateOf<Pair<DeviceSession, PowerOffPrompt>?>(null) }
+    asked?.let { (board, prompt) ->
+        PowerOffQuestion(prompt, onPowerOff = { board.beginPowerOff() }, onClose = { asked = null })
+    }
     if (phase == DisplayPhase.OFF) {
         Button(
             onClick = { session.beginPowerOn() }, Modifier.fillMaxWidth(), enabled = !poweringOn,
             colors = ButtonDefaults.buttonColors(containerColor = tr.verdictOk, contentColor = Color.White),
         ) { Text(if (poweringOn) "Powering on…" else "Power on") }
     } else {
-        Button(
-            onClick = { session.sendPowerState(railOn = false) }, Modifier.fillMaxWidth(), enabled = !phase.inFlight,
-            colors = ButtonDefaults.buttonColors(containerColor = tr.verdictStop, contentColor = Color.White),
-        ) { Text("Power off") }
+        val download by session.downloadState.collectAsState()
+        val sendsFile by session.sendsFile.collectAsState()
+        val transferring = download.active || sendsFile
+        val greyed = PowerOffPrompt.greyed(telemetry, staleAgeSec)
+        val state = session.powerOff.collectAsState().value.state(nowMs, transferring)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Button(
+                onClick = { asked = session to PowerOffPrompt(name(), telemetry, staleAgeSec, transferring) },
+                Modifier.fillMaxWidth(), enabled = greyed == null && state != PowerOffWatch.State.WAITING,
+                colors = ButtonDefaults.buttonColors(containerColor = tr.verdictStop, contentColor = Color.White),
+            ) {
+                Text(
+                    when {
+                        state != PowerOffWatch.State.WAITING -> "Power off"
+                        transferring -> "Powers off after the download"
+                        else -> "Powering off…"
+                    },
+                )
+            }
+            if (greyed != null) {
+                greyed.forEach {
+                    Text(
+                        it, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else if (state == PowerOffWatch.State.REFUSED) {
+                Text(
+                    PowerOffPrompt.refused(telemetry, staleAgeSec), style = MaterialTheme.typography.bodySmall,
+                    color = tr.verdictCaution,
+                )
+            }
+        }
     }
 }
+
+/** The question of Power off ([PowerOffPrompt]). */
+@Composable
+private fun PowerOffQuestion(prompt: PowerOffPrompt, onPowerOff: () -> Unit, onClose: () -> Unit) = AlertDialog(
+    onDismissRequest = onClose,
+    title = { Text(prompt.title) },
+    text = { Text(prompt.message, Modifier.verticalScroll(rememberScrollState())) },
+    confirmButton = {
+        TextButton(onClick = { onClose(); onPowerOff() }) {
+            Text("Power off", color = MaterialTheme.colorScheme.error)
+        }
+    },
+    dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+)
 
 /** Coming down and on the ground: what to know before anyone touches it. */
 private fun safingLine(phase: DisplayPhase, t: TelemetryData, relayed: Boolean, verdict: PadVerdict): String? = when {
@@ -2150,7 +2223,7 @@ internal fun ImuCard(
                 Text("IMU", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.titleMedium)
                 if (orientationName.isNotEmpty()) {
                     Text(
-                        "nose: $orientationName (${orientationMode.label})",
+                        "Nose: $orientationName (${orientationMode.label})",
                         style = caption,
                         color = if (orientationMode == IMUOrientationMode.AUTO_EXACT) {
                             com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.orientWarn

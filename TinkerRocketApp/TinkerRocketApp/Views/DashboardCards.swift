@@ -91,7 +91,7 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
     @ViewBuilder let settings: Settings
     /// All the reasons at once would push the Signal card off the first screen.
     /// The first is the one the row names, the dots have each one's subsystem,
-    /// and a tap on "3 more" opens the rest.
+    /// and a tap on "3 More" opens the rest.
     @State private var showsAll = false
 
     private var folded: Int { showsAll ? 0 : verdict.more }
@@ -101,7 +101,7 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Readiness").font(.headline)
                 if folded > 0 {
-                    Button("\(folded) more") { showsAll = true }
+                    Button("\(folded) More") { showsAll = true }
                         .font(.footnote.weight(.semibold))
                         .accessibilityHint("Shows the other reasons")
                 }
@@ -163,9 +163,9 @@ struct FlightCard: View {
             Text("Flight").font(.headline)
             HStack(alignment: .top) {
                 number("Altitude AGL", PinnedRow.Headline.altitudeText(telemetry.pressure_alt.map(Double.init)),
-                       "max \(PinnedRow.Headline.altitudeText(telemetry.max_alt_m.map(Double.init)))")
+                       "Max \(PinnedRow.Headline.altitudeText(telemetry.max_alt_m.map(Double.init)))")
                 Spacer(minLength: 8)
-                number("Vertical speed", rate, "max \(Self.topSpeedText(telemetry.max_speed_mps))")
+                number("Vertical speed", rate, "Max \(Self.topSpeedText(telemetry.max_speed_mps))")
             }
             FlightEventFlagsView(telemetry: telemetry)
         }
@@ -198,14 +198,20 @@ struct CoordinateLine<More: View>: View {
         let text = String(format: "%.6f, %.6f", coordinate.latitude, coordinate.longitude)
         VStack(alignment: .leading, spacing: 10) {
             Text(text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-            HStack(spacing: 10) {
-                Button("Copy") { UIPasteboard.general.string = text }
-                ShareLink(item: text) { Text("Share") }
-                more
+            // Under each other where large text leaves no room side by side.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { buttons(text).fixedSize() }
+                VStack(alignment: .leading, spacing: 10) { buttons(text) }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
+    }
+
+    @ViewBuilder private func buttons(_ text: String) -> some View {
+        Button("Copy") { UIPasteboard.general.string = text }
+        ShareLink(item: text) { Text("Share") }
+        more
     }
 }
 
@@ -222,12 +228,13 @@ struct RecoveryCard<Map: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Recovery").font(.headline)
-                Spacer(minLength: 8)
-                Text("last fix \(RocketFreshness.ageText(age)) ago")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundColor(age > RocketFreshness.lostAfter ? TRColor.rowStop : .secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    title
+                    Spacer(minLength: 8)
+                    lastFix
+                }
+                VStack(alignment: .leading, spacing: 4) { title; lastFix }
             }
             if let away {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -238,6 +245,14 @@ struct RecoveryCard<Map: View>: View {
             CoordinateLine(coordinate: fix.coordinate) { openMap }
         }
         .dashboardCard()
+    }
+
+    private var title: some View { Text("Recovery").font(.headline) }
+
+    private var lastFix: some View {
+        Text("Last Fix \(RocketFreshness.ageText(age)) Ago")
+            .font(.footnote.weight(.semibold))
+            .foregroundColor(age > RocketFreshness.lostAfter ? TRColor.rowStop : .secondary)
     }
 }
 
@@ -251,7 +266,7 @@ struct PositionCard: View {
 
     private var status: String {
         let slot = PinnedRow.gnssSlot(telemetry, phase: .onPad).text
-        let fixText = slot.hasPrefix("3D") ? "3D fix · \(telemetry.num_sats) satellites" : slot.prefix(1).uppercased() + slot.dropFirst()
+        let fixText = slot.hasPrefix("3D") ? "3D Fix · \(telemetry.num_sats) Satellites" : slot
         return [fixText, telemetry.gnss_h_acc_m.map { "±\(UnitFormatter.distance(Double($0)))" }, receiver]
             .compactMap { $0 }.joined(separator: " · ")
     }

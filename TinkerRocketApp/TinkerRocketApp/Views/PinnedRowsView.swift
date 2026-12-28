@@ -192,7 +192,7 @@ extension PinnedRow.Headline {
         case .verdict(let v): return v.headline
         case .flight(let altitude, let rate):
             return "\(Self.altitudeText(altitude)), \((rate ?? 0) < 0 ? "down" : "up") \(Self.rateText(rate))"
-        case .recovery(let away): return "\(Self.awayText(away)) to last fix"
+        case .recovery(let away): return "\(Self.awayText(away)) to Last Fix"
         }
     }
 }
@@ -286,7 +286,7 @@ struct ShownRocketRow: View {
                     .foregroundColor(TRColor.accent)
                     .rotationEffect(.degrees(away.bearingDeg - heading))
                 Text(PinnedRow.Headline.awayText(away)).font(.title3.weight(.bold)).monospacedDigit()
-                Text("to last fix").font(.subheadline).foregroundColor(.secondary)
+                Text("to Last Fix").font(.subheadline).foregroundColor(.secondary)
             }
             .font(.title3)
             .lineLimit(1).minimumScaleFactor(0.7)
@@ -363,7 +363,7 @@ private struct ListeningRow: View {
     private var text: String {
         guard let followed = bs.focusRocketID else { return "No rocket heard yet" }
         let name = knownDevices.heardName(networkID: bs.networkID, boardID: followed, name: nil)
-        return "\(name): not heard yet"
+        return "\(name): Not Heard Yet"
     }
 }
 
@@ -446,7 +446,7 @@ struct BaseLineView: View {
     @ViewBuilder
     private var says: some View {
         Text(bs.telemetry.bsSocDisplay).lineLimit(1).fixedSize(horizontal: !inTwo, vertical: false)
-        Text(bs.telemetry.bs_logging_active ? "log on" : "log off")
+        Text(bs.telemetry.bs_logging_active ? "Log On" : "Log Off")
             .lineLimit(1).fixedSize(horizontal: !inTwo, vertical: false)
         // 1 Hz: a rocket it no longer hears publishes nothing.
         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -469,8 +469,8 @@ struct HiddenRocketsButton: View {
 
     var body: some View {
         if !hidden.isEmpty {
-            Button("\(hidden.count) hidden") { fleet.hiddenRocketKeys.subtract(hidden) }
-                .accessibilityLabel("Show \(hidden.count) hidden")
+            Button("\(hidden.count) Hidden") { fleet.hiddenRocketKeys.subtract(hidden) }
+                .accessibilityLabel("Show \(hidden.count) Hidden")
         }
     }
 }

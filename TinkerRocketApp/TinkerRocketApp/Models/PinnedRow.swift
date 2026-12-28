@@ -53,21 +53,19 @@ struct PinnedRow: Equatable {
     /// - Parameter away: the last fix as seen from the phone, or nil when
     ///   either position is unknown.
     static func of(_ t: TelemetryData, relayed: Bool, freshness: RocketFreshness, now: Date = Date(),
-                   away: Away? = nil, pyroSettings: PadVerdict.PyroSettings = .onBoard,
-                   noPyroOnPurpose: Bool = false) -> PinnedRow {
+                   away: Away? = nil, pyroSettings: PadVerdict.PyroSettings = .onBoard) -> PinnedRow {
         let phase = DisplayPhase.of(t, relayed: relayed)
         let staleAge = freshness.staleAgeSec(now: now)
         // On the ground, or out of the radio's reach: someone will walk to it.
         var down = phase == .landed
         if case .lost = freshness, phase.inFlight { down = true }
         let verdict = PadVerdict.of(t, relayed: relayed, staleAgeSec: staleAge,
-                                    pyroSettings: pyroSettings, noPyroOnPurpose: noPyroOnPurpose)
+                                    pyroSettings: pyroSettings)
         return PinnedRow(phase: phase,
                          age: ageSlot(freshness, now: now),
                          headline: headline(t, phase: phase, down: down, away: away, verdict: verdict),
                          verdict: verdict,
-                         pyro: pyroSlot(t, phase: phase, relayed: relayed, held: staleAge != nil, down: down,
-                                        noPyroOnPurpose: noPyroOnPurpose),
+                         pyro: pyroSlot(t, phase: phase, relayed: relayed, held: staleAge != nil, down: down),
                          battery: batterySlot(t),
                          gnss: gnssSlot(t, phase: phase),
                          log: logSlot(t, phase: phase))
@@ -77,12 +75,12 @@ struct PinnedRow: Equatable {
 
     static func ageSlot(_ freshness: RocketFreshness, now: Date) -> Slot {
         switch freshness {
-        case .live:                return Slot("live")
+        case .live:                return Slot("Live")
         case .paced(let age, _):   return Slot(RocketFreshness.ageText(age))
-        case .stale(let age):      return Slot("\(RocketFreshness.ageText(age)) old", .caution)
-        case .lost(nil):           return Slot("not heard yet", .stop)
+        case .stale(let age):      return Slot("\(RocketFreshness.ageText(age)) Old", .caution)
+        case .lost(nil):           return Slot("Not Heard Yet", .stop)
         case .lost(let seen?):
-            return Slot("lost \(RocketFreshness.ageText(now.timeIntervalSince(seen)))", .stop)
+            return Slot("Lost \(RocketFreshness.ageText(now.timeIntervalSince(seen)))", .stop)
         }
     }
 
@@ -103,40 +101,38 @@ struct PinnedRow: Equatable {
     /// as continuity at all (#297); in flight it is the last reading, and the
     /// age on line 1 says so. `down`: someone will walk to it, and through the
     /// base station this row is all they have (owner, 2026-12-28).
-    static func pyroSlot(_ t: TelemetryData, phase: DisplayPhase, relayed: Bool, held: Bool, down: Bool,
-                         noPyroOnPurpose: Bool) -> Slot {
+    static func pyroSlot(_ t: TelemetryData, phase: DisplayPhase, relayed: Bool, held: Bool, down: Bool) -> Slot {
         let enabled = PadVerdict.enabledChannels(t)
         switch phase {
-        case .off:     return Slot("stored")
+        case .off:     return Slot("Stored")
         case .waiting: return Slot("—")
         case .descent, .landed:
-            if t.sim_active { return Slot("sim") }
+            if t.sim_active { return Slot("Sim") }
             if PadVerdict.firedUnknown(t, relayed: relayed) {
-                return down ? Slot("treat as live", .caution) : Slot("not sent")
+                return down ? Slot("Treat as Live", .caution) : Slot("Not Sent")
             }
-            if enabled.isEmpty { return Slot("none enabled") }
+            if enabled.isEmpty { return Slot("None Enabled") }
             if phase == .descent {
                 return Slot("\(enabled.filter { t.pyroFired(channel: $0) }.count)/\(enabled.count) FIRED")
             }
             if let live = PadVerdict.unfiredChannels(t, relayed: relayed).first {
-                return Slot("CH\(live) not fired", .stop)
+                return Slot("CH\(live) Not Fired", .stop)
             }
-            return Slot("locked")
+            return Slot("Locked")
         case .starting, .calibrating, .onPad, .boost, .coast, .unknown:
             break
         }
         guard t.hasSensorHealth else { return Slot("—") }
-        if held && !phase.inFlight { return Slot("no data") }
-        let pad = !phase.inFlight
-        if pad {
+        if held && !phase.inFlight { return Slot("No Data") }
+        if !phase.inFlight {
             for ch in enabled where t.pyroHealth(channel: ch) == .bad {
-                return Slot(t.pyroMeasuredContinuity(channel: ch) == .ok ? "CH\(ch) invalid" : "CH\(ch) OPEN", .stop)
+                return Slot(t.pyroMeasuredContinuity(channel: ch) == .ok ? "CH\(ch) Invalid" : "CH\(ch) OPEN", .stop)
             }
             if let ch = enabled.first(where: { t.pyroHealth(channel: $0) == .degraded }) {
-                return Slot("CH\(ch) not read", .caution)
+                return Slot("CH\(ch) Not Read", .caution)
             }
         }
-        if enabled.isEmpty { return Slot("none enabled", pad && !noPyroOnPurpose ? .caution : .neutral) }
+        if enabled.isEmpty { return Slot("None Enabled") }
         return Slot("\(enabled.filter { t.pyroHealth(channel: $0) == .ok }.count)/\(enabled.count) CONT")
     }
 
@@ -147,15 +143,15 @@ struct PinnedRow: Equatable {
 
     static func gnssSlot(_ t: TelemetryData, phase: DisplayPhase) -> Slot {
         if phase == .off || phase == .waiting { return Slot("—") }
-        if t.gnssAbsentMode { return Slot("no module", .caution) }
+        if t.gnssAbsentMode { return Slot("No Module", .caution) }
         let fix = t.num_sats > 0 ? "3D · \(t.num_sats)" : "3D"
         switch t.gnssHealth {
         case .ok:       return Slot(fix)
         case .degraded: return Slot(fix, .caution)
-        case .bad:      return Slot("no fix", .caution)
+        case .bad:      return Slot("No Fix", .caution)
         case .na:       // not reported: older firmware
             if t.num_sats > 0 { return Slot(fix) }
-            return t.num_sats_received ? Slot("no fix", .caution) : Slot("—")
+            return t.num_sats_received ? Slot("No Fix", .caution) : Slot("—")
         }
     }
 
@@ -164,14 +160,14 @@ struct PinnedRow: Equatable {
     static func logSlot(_ t: TelemetryData, phase: DisplayPhase) -> Slot {
         switch phase {
         case .off, .waiting: return Slot("—")
-        case .landed:        return Slot("ended")
+        case .landed:        return Slot("Ended")
         case .boost, .coast, .descent:
-            if t.rocketLoggingActive { return Slot("recording") }
-            return t.flags_received ? Slot("not recording", .stop) : Slot("—")
+            if t.rocketLoggingActive { return Slot("Recording") }
+            return t.flags_received ? Slot("Not Recording", .stop) : Slot("—")
         case .starting, .calibrating, .onPad, .unknown:
-            if t.storageHealth == .bad { return Slot("won't record", .stop) }
-            if t.rocketLoggingActive { return Slot("recording") }
-            return t.storageHealth == .degraded ? Slot("space low", .caution) : Slot("starts at launch")
+            if t.storageHealth == .bad { return Slot("Won't Record", .stop) }
+            if t.rocketLoggingActive { return Slot("Recording") }
+            return t.storageHealth == .degraded ? Slot("Space Low", .caution) : Slot("Starts at Launch")
         }
     }
 

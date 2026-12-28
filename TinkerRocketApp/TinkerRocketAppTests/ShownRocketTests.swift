@@ -208,14 +208,14 @@ final class ShownRocketTests: XCTestCase {
         func says(after: TimeInterval = 0) throws -> PinnedRow.Slot? {
             try subject(2).heardSlot(by: bs, now: Date().addingTimeInterval(after))
         }
-        XCTAssertEqual(try says(), .init("doesn't hear it", .caution))
+        XCTAssertEqual(try says(), .init("Doesn't Hear It", .caution))
         hears(bs, 1, "Booster")
-        XCTAssertEqual(try says(), .init("doesn't hear it", .caution), "it hears another one")
+        XCTAssertEqual(try says(), .init("Doesn't Hear It", .caution), "it hears another one")
         XCTAssertNil(try subject(1).heardSlot(by: bs, now: Date()), "its row is the base station's already")
         hears(bs, 2, "Dart")
-        XCTAssertEqual(try says(), .init("hears it", .ok))
-        XCTAssertEqual(try says(after: 20.5), .init("heard it 20 s ago", .caution))
-        XCTAssertEqual(try says(after: 130), .init("heard it 2 min ago", .caution))
+        XCTAssertEqual(try says(), .init("Hears It", .ok))
+        XCTAssertEqual(try says(after: 20.5), .init("Heard It 20 s Ago", .caution))
+        XCTAssertEqual(try says(after: 130), .init("Heard It 2 min Ago", .caution))
         // Off, it sends no telemetry.
         dart.receive(BoardPower.off.rawValue)
         XCTAssertNil(try says(after: 20))
@@ -246,7 +246,6 @@ final class ShownRocketTests: XCTestCase {
         let atlas = store.addRocket(name: "Atlas").id
         store.moveBoard("BOARD1", to: atlas)
         XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: nil), .onBoard, "nobody has set them")
-        XCTAssertFalse(store.fliesWithoutPyro("BOARD1"), "nobody chose that")
         store.edit(atlas) { $0.pyro1Enabled = true; $0.pyro1TriggerMode = 0; $0.pyro1TriggerValue = 2 }
         XCTAssertTrue(store.owed(to: "BOARD1").contains(.pyro))
         XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: nil), .notSent, "a base station can send it none")
@@ -255,8 +254,6 @@ final class ShownRocketTests: XCTestCase {
         // What the rocket would refuse is not on its way.
         store.edit(atlas) { $0.pyro1TriggerValue = 200 }
         XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: .sending([.pyro])), .notSent)
-        store.edit(atlas) { $0.pyro1Enabled = false }
-        XCTAssertTrue(store.fliesWithoutPyro("BOARD1"))
         XCTAssertEqual(store.pyroSettings(of: "BOARD9", state: nil), .onBoard, "a board in no rocket")
     }
 

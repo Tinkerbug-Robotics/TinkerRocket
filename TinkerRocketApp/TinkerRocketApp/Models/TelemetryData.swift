@@ -595,7 +595,8 @@ struct TelemetryData: Codable {
     var hasSensorHealth: Bool { sensor_health != 0 }
 
     // Rows for the pre-launch health card.  Core sensors always shown; a pyro
-    // channel appears only when configured for the flight (state != .na).
+    // channel appears only when configured for the flight (state != .na), and
+    // one grey "Pyro" stands for none of them (user, 2026-12-28).
     // `detail` is an optional plain-language line (VoiceOver hint).
     struct SensorHealthRow: Identifiable {
         let name: String; let state: SensorHealth; var detail: String? = nil
@@ -607,6 +608,7 @@ struct TelemetryData: Codable {
     var sensorHealthRows: [SensorHealthRow] {
         var rows = (1...4).filter { pyroHealth(channel: $0) != .na }
             .map { SensorHealthRow(name: "Pyro \($0)", state: pyroHealth(channel: $0)) }
+        if rows.isEmpty { rows.append(SensorHealthRow(name: "Pyro", state: .na)) }
         rows.append(SensorHealthRow(name: "Battery", state: battHealth))
         if storageHealth != .na {   // OC-reported only; absent on older firmware / BS self-frames
             rows.append(SensorHealthRow(name: "Storage", state: storageHealth))

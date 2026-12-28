@@ -86,7 +86,7 @@ final class DashboardTests: XCTestCase {
         await settle(0.5)
         XCTAssertTrue(syncer.isAttached(board))
         XCTAssertTrue(sent.contains(13), "its PID gains: \(sent)")
-        XCTAssertTrue(root.labels.contains { $0.hasPrefix("Atlas, Board A, On Pad, live") }, "\(root.labels)")
+        XCTAssertTrue(root.labels.contains { $0.hasPrefix("Atlas, Board A, On Pad, Live") }, "\(root.labels)")
     }
 
     /// While a firmware update runs on the board it is sent nothing. The board
@@ -282,6 +282,107 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(fleet.devices.first === station, "the other one stays")
     }
 
+    /// Power Off sends nothing until the question is answered, and the question
+    /// names the rocket and what it is doing.
+    func testPowerOffAsksFirst() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        let root = await host()
+        let board = connect("TR-R-Test")
+        var sent: [Data] = []
+        board.commandTap = { command, payload in if command == 8 { sent.append(payload) } }
+        report(board)
+        await settle()
+        func question(_ first: String, line: UInt = #line) async throws -> UIAlertController {
+            try await root.tap("Power Off")
+            let question = try await root.alert()
+            XCTAssertEqual(question.title, "Power off Atlas?", line: line)
+            XCTAssertEqual(question.message?.hasPrefix(first), true, question.message ?? "nil", line: line)
+            XCTAssertEqual(question.actions.map(\.title), ["Power Off", "Cancel"], line: line)
+            XCTAssertEqual(question.actions.map(\.style), [.destructive, .cancel], line: line)
+            return question
+        }
+
+        try await question("It is on and waiting for launch.").press("Cancel")
+        XCTAssertEqual(sent, [])
+        // It is asked on old data too, also when that says "in flight".
+        board.receive(#"{"st":"INFLIGHT","fs":17,"ds":1,"age":12000}"#)
+        await settle()
+        try await question("Last heard 12 s ago: in flight.").press("Cancel")
+        board.receive(#"{"st":"LANDED","fs":1617,"h":\#(0x5000)}"#)
+        await settle()
+        try await question("CH1 and CH2 did not fire.").press("Power Off")
+        XCTAssertEqual(sent, [Data([0])])
+        XCTAssertTrue(root.labels.contains("Powering off…"), "\(root.labels)")
+    }
+
+    /// In flight the board keeps its power on: the button says why.
+    func testPowerOffIsGreyedInFlight() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        let root = await host()
+        let board = connect("TR-R-Test")
+        var sent = 0
+        board.commandTap = { command, _ in if command == 8 { sent += 1 } }
+        report(board)
+        await settle()
+        try await root.tap("Power Off")
+        let asked = try await root.alert()
+
+        // Launched while the question stood.
+        board.receive(BoardPower.inFlight.rawValue)
+        try await asked.press("Power Off")
+        XCTAssertEqual(sent, 0)
+        try await root.tap("Power Off", disabled: true)
+        XCTAssertTrue(root.labels.contains("In flight. The board keeps its power on until it has landed."), "\(root.labels)")
+        board.receive(BoardPower.inSimulatedFlight.rawValue)
+        await settle()
+        try await root.tap("Power Off", disabled: true)
+        XCTAssertTrue(root.labels.contains("A simulated flight is running. Stop it first."), "\(root.labels)")
+    }
+
+    /// The link is gone by the time of the answer: nothing is sent, not even to
+    /// the board that is on screen by then.
+    func testPowerOffOfABoardThatDropped() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        let root = await host()
+        let board = connect("TR-R-Test")
+        report(board)
+        let other = connect("TR-R-Other")
+        report(other, uid: "BOARD2", name: "Board B", id: 2)
+        var sent = 0
+        for one in [board, other] { one.commandTap = { command, _ in if command == 8 { sent += 1 } } }
+        await settle()
+        fleet.show(try XCTUnwrap(fleet.rocket(on: board)))
+        await settle()
+        try await root.tap("Power Off")
+        let asked = try await root.alert()
+        XCTAssertEqual(asked.title, "Power off Atlas?")
+        fleet.linkDidDrop(try XCTUnwrap(board.peripheralID), name: "TR-R-Test") {}
+        await settle()
+        try await asked.press("Power Off")
+        XCTAssertEqual(sent, 0)
+    }
+
+    /// The board stayed on, and the button is there for another try.
+    func testPowerOffThatDidNotHappen() async throws {
+        let root = await host()
+        let board = connect("TR-R-Test")
+        var now = Date()
+        board.nowProvider = { now }
+        board.commandTap = { _, _ in }
+        report(board)
+        await settle()
+        try await root.tap("Power Off")
+        try await root.alert().press("Power Off")
+        for _ in 0..<4 {
+            now += 1
+            board.receive(BoardPower.on.rawValue)
+        }
+        await settle()
+        XCTAssertTrue(root.labels.contains { $0.hasPrefix("The rocket did not power off. It is still on.") }, "\(root.labels)")
+        try await root.tap("Power Off")
+        try await root.alert().press("Cancel")
+    }
+
     /// "+ Add" is under the rows whether or not a base station is connected.
     func testAddStaysAtTheTop() async throws {
         provision("BOARD1", in: rocket("Atlas"))
@@ -300,7 +401,7 @@ final class DashboardTests: XCTestCase {
         station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
         await settle()
         XCTAssertFalse(root.labels.contains("No base station connected"))
-        XCTAssertTrue(root.labels.isSuperset(of: ["Field Base", "doesn't hear it"]), "\(root.labels)")
+        XCTAssertTrue(root.labels.isSuperset(of: ["Field Base", "Doesn't Hear It"]), "\(root.labels)")
         try addIsUnderTheRow("beside a base station")
     }
 

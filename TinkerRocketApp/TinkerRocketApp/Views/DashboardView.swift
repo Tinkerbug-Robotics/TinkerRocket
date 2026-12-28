@@ -511,6 +511,30 @@ struct DisconnectQuestion: ViewModifier {
     }
 }
 
+/// The question of Power Off (`PowerOffPrompt`).
+struct PowerOffQuestion: ViewModifier {
+    /// The board it was asked of, whatever is on screen by the time of the
+    /// answer, and the words as they were then.
+    struct Asked {
+        let device: BLEDevice
+        let prompt: PowerOffPrompt
+        var isUp = true
+    }
+    @Binding var asked: Asked?
+
+    func body(content: Content) -> some View {
+        content.alert(asked?.prompt.title ?? "", isPresented: Binding { asked?.isUp ?? false } set: { asked?.isUp = $0 },
+                      presenting: asked) { asked in
+            Button("Power Off", role: .destructive) {
+                asked.device.beginPowerOff()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { asked in
+            Text(asked.prompt.message)
+        }
+    }
+}
+
 // MARK: - The connected dashboard
 
 /// Under the pinned rows: the cards of the one rocket on screen
@@ -600,6 +624,8 @@ struct ConnectedDashboardView: View {
     @EnvironmentObject private var syncer: ActiveRocketSyncer
     /// Channel whose stand-back LoRa test cover is up (BS links only).
     @State private var pyroTestChannel: Int?
+    /// The last question of Power Off.
+    @State private var asksPowerOff: PowerOffQuestion.Asked?
 
     private var telemetry: TelemetryData { device.telemetry }
     private var relayed: Bool { device.isBaseStation }
@@ -650,6 +676,7 @@ struct ConnectedDashboardView: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 VStack(spacing: 12) { cards(now: context.date) }
             }
+            .modifier(PowerOffQuestion(asked: $asksPowerOff))
         }
     }
 
@@ -701,8 +728,7 @@ struct ConnectedDashboardView: View {
         let fix = subject?.key.flatMap { fleet.lastValidRocketFixes[$0] } ?? device.lastValidRocketFix
         let verdict = PadVerdict.of(
             telemetry, relayed: relayed, staleAgeSec: subject?.shownFreshness(now: now).staleAgeSec(now: now),
-            pyroSettings: profileStore.pyroSettings(of: unitID, state: relayed ? nil : syncer.state(of: device)),
-            noPyroOnPurpose: profileStore.fliesWithoutPyro(unitID))
+            pyroSettings: profileStore.pyroSettings(of: unitID, state: relayed ? nil : syncer.state(of: device)))
 
         let fade = opacity(now: now)
         attention(phase)
@@ -763,7 +789,7 @@ struct ConnectedDashboardView: View {
                 TestingControlsView(device: device, activeSheet: $activeSheet,
                                     isLocked: phase == .off || phase.inFlight)
             case .power:
-                if !relayed { power(phase) }
+                if !relayed { power(phase, now: now) }
             case .details:
                 NavigationLink(destination: RocketDetailsView(device: device, fleet: fleet)) {
                     HStack {
@@ -981,7 +1007,7 @@ struct ConnectedDashboardView: View {
     }
 
     @ViewBuilder
-    private func power(_ phase: DisplayPhase) -> some View {
+    private func power(_ phase: DisplayPhase, now: Date) -> some View {
         if phase == .off {
             Button {
                 device.beginPowerOn()
@@ -1005,23 +1031,48 @@ struct ConnectedDashboardView: View {
             }
             .disabled(device.poweringOn)
         } else {
-            // The out computer refuses to cut the power in flight.
-            Button {
-                device.sendPowerState(railOn: false)
-            } label: {
-                HStack {
-                    Image(systemName: "bolt.slash.fill")
-                    Text("Power Off")
+            let age = subject?.shownFreshness(now: now).staleAgeSec(now: now)
+            let greyed = PowerOffPrompt.greyed(telemetry, staleAgeSec: age)
+            let state = device.powerOff.state(at: now, transferring: device.isBusyWithFile)
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    asksPowerOff = PowerOffQuestion.Asked(device: device, prompt: PowerOffPrompt(
+                        name: shownName(now: now), telemetry, staleAgeSec: age, transferring: device.isBusyWithFile))
+                } label: {
+                    HStack {
+                        if state == .waiting {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            Text(device.isBusyWithFile ? "Powers off after the download" : "Powering off…")
+                        } else {
+                            Image(systemName: "bolt.slash.fill")
+                            Text("Power Off")
+                        }
+                    }
+                    .font(.system(.body, design: .default).weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(state == .waiting ? Color.gray : greyed == nil ? Color.red : Color.red.opacity(0.4))
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
                 }
-                .font(.system(.body, design: .default).weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(phase.inFlight ? Color.red.opacity(0.4) : Color.red)
-                .foregroundColor(.white)
-                .cornerRadius(10)
+                .disabled(greyed != nil || state == .waiting)
+                if let greyed {
+                    ForEach(greyed, id: \.self) { Text($0).foregroundColor(.secondary) }
+                } else if state == .refused {
+                    Label(PowerOffPrompt.refused(telemetry, staleAgeSec: age), systemImage: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                }
             }
-            .disabled(phase.inFlight)
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// What the rocket's row calls it, where there is room for one name.
+    private func shownName(now: Date) -> String {
+        fleet.namedRows(store: profileStore, syncer: syncer, phone: nil, now: now)
+            .first { $0.rocket.id == subject?.id }?.shortName ?? device.displayName
     }
 
     /// Coming down and on the ground: what to know before anyone touches it.
@@ -2001,7 +2052,7 @@ struct IMUView: View {
                     .font(.headline)
                 Spacer()
                 if !orientationName.isEmpty {
-                    Text("nose: \(orientationName) (\(orientationMode.label))")
+                    Text("Nose: \(orientationName) (\(orientationMode.label))")
                         .font(.caption)
                         .foregroundColor(orientationMode == .autoExact ? .orange : .secondary)
                 }

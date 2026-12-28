@@ -261,15 +261,15 @@ class ShownRocketTest {
         settle()
         fun says(id: Int = 2, afterMs: Long = 0) =
             subject(id).heardSlot(fleet.devices.value.getValue("BASE"), now() + afterMs)
-        val not = PinnedRow.Slot("doesn't hear it", StatusLevel.CAUTION)
+        val not = PinnedRow.Slot("Doesn't Hear It", StatusLevel.CAUTION)
         assertEquals(not, says())
         bs.hears(1, "Booster")
         assertEquals(not, says(), "it hears another one")
         assertNull(says(id = 1), "its row is the base station's already")
         bs.hears(2, "Dart")
-        assertEquals(PinnedRow.Slot("hears it", StatusLevel.OK), says())
-        assertEquals(PinnedRow.Slot("heard it 20 s ago", StatusLevel.CAUTION), says(afterMs = 20_500))
-        assertEquals(PinnedRow.Slot("heard it 2 min ago", StatusLevel.CAUTION), says(afterMs = 130_000))
+        assertEquals(PinnedRow.Slot("Hears It", StatusLevel.OK), says())
+        assertEquals(PinnedRow.Slot("Heard It 20 s Ago", StatusLevel.CAUTION), says(afterMs = 20_500))
+        assertEquals(PinnedRow.Slot("Heard It 2 min Ago", StatusLevel.CAUTION), says(afterMs = 130_000))
         // Off, it sends no telemetry.
         dart.emitTelemetryJson("""{"st":"INITIALIZATION","fs":0}""")
         settle()
@@ -311,7 +311,6 @@ class ShownRocketTest {
         val atlas = store.addRocket("Atlas").id
         store.moveBoard("BOARD1", atlas)
         assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD1", null), "nobody has set them")
-        assertFalse(store.fliesWithoutPyro("BOARD1"), "nobody chose that")
         store.edit(atlas) { it.copy(pyro1Enabled = true, pyro1TriggerMode = 0, pyro1TriggerValue = 2f) }
         assertTrue(ConfigGroup.PYRO in store.owedTo("BOARD1"))
         val sending = SyncState.Sending(setOf(ConfigGroup.PYRO))
@@ -321,8 +320,6 @@ class ShownRocketTest {
         // What the rocket would refuse is not on its way.
         store.edit(atlas) { it.copy(pyro1TriggerValue = 200f) }
         assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", sending))
-        store.edit(atlas) { it.copy(pyro1Enabled = false) }
-        assertTrue(store.fliesWithoutPyro("BOARD1"))
         assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD9", null), "a board in no rocket")
     }
 

@@ -58,19 +58,18 @@ public data class PinnedRow(
             nowMs: Long,
             away: Away? = null,
             pyroSettings: PadVerdict.PyroSettings = PadVerdict.PyroSettings.ON_BOARD,
-            noPyroOnPurpose: Boolean = false,
         ): PinnedRow {
             val phase = DisplayPhase.of(t, relayed)
             val staleAge = freshness.staleAgeSec(nowMs)
             // On the ground, or out of the radio's reach: someone will walk to it.
             val down = phase == DisplayPhase.LANDED || (phase.inFlight && freshness is RocketFreshness.Lost)
-            val verdict = PadVerdict.of(t, relayed, staleAge, pyroSettings, noPyroOnPurpose)
+            val verdict = PadVerdict.of(t, relayed, staleAge, pyroSettings)
             return PinnedRow(
                 phase = phase,
                 age = ageSlot(freshness, nowMs),
                 headline = headline(t, phase, down, away, verdict),
                 verdict = verdict,
-                pyro = pyroSlot(t, phase, relayed, held = staleAge != null, down = down, noPyroOnPurpose = noPyroOnPurpose),
+                pyro = pyroSlot(t, phase, relayed, held = staleAge != null, down = down),
                 battery = batterySlot(t),
                 gnss = gnssSlot(t, phase),
                 log = logSlot(t, phase),
@@ -80,11 +79,11 @@ public data class PinnedRow(
         // ── Line 1 ───────────────────────────────────────────────────────
 
         private fun ageSlot(freshness: RocketFreshness, nowMs: Long): Slot = when (freshness) {
-            RocketFreshness.Live -> Slot("live")
+            RocketFreshness.Live -> Slot("Live")
             is RocketFreshness.Paced -> Slot(RocketFreshness.ageText(freshness.ageMs))
-            is RocketFreshness.Stale -> Slot("${RocketFreshness.ageText(freshness.ageMs)} old", StatusLevel.CAUTION)
+            is RocketFreshness.Stale -> Slot("${RocketFreshness.ageText(freshness.ageMs)} Old", StatusLevel.CAUTION)
             is RocketFreshness.Lost -> Slot(
-                freshness.lastSeenMs?.let { "lost ${RocketFreshness.ageText(nowMs - it)}" } ?: "not heard yet",
+                freshness.lastSeenMs?.let { "Lost ${RocketFreshness.ageText(nowMs - it)}" } ?: "Not Heard Yet",
                 StatusLevel.STOP,
             )
         }
@@ -118,36 +117,32 @@ public data class PinnedRow(
             relayed: Boolean,
             held: Boolean,
             down: Boolean,
-            noPyroOnPurpose: Boolean,
         ): Slot {
             val enabled = PadVerdict.enabledChannels(t)
-            if (phase == DisplayPhase.OFF) return Slot("stored")
+            if (phase == DisplayPhase.OFF) return Slot("Stored")
             if (phase == DisplayPhase.WAITING) return Slot("—")
             if (phase == DisplayPhase.DESCENT || phase == DisplayPhase.LANDED) {
-                if (t.simActive) return Slot("sim")
+                if (t.simActive) return Slot("Sim")
                 if (PadVerdict.firedUnknown(t, relayed)) {
-                    return if (down) Slot("treat as live", StatusLevel.CAUTION) else Slot("not sent")
+                    return if (down) Slot("Treat as Live", StatusLevel.CAUTION) else Slot("Not Sent")
                 }
-                if (enabled.isEmpty()) return Slot("none enabled")
+                if (enabled.isEmpty()) return Slot("None Enabled")
                 if (phase == DisplayPhase.DESCENT) return Slot("${enabled.count(t::pyroFired)}/${enabled.size} FIRED")
-                val live = PadVerdict.unfiredChannels(t, relayed).firstOrNull() ?: return Slot("locked")
-                return Slot("CH$live not fired", StatusLevel.STOP)
+                val live = PadVerdict.unfiredChannels(t, relayed).firstOrNull() ?: return Slot("Locked")
+                return Slot("CH$live Not Fired", StatusLevel.STOP)
             }
             if (!t.hasSensorHealth) return Slot("—")
-            if (held && !phase.inFlight) return Slot("no data")
-            val pad = !phase.inFlight
-            if (pad) {
+            if (held && !phase.inFlight) return Slot("No Data")
+            if (!phase.inFlight) {
                 enabled.firstOrNull { t.pyroHealth(it) == SensorHealth.BAD }?.let { ch ->
                     val invalid = t.pyroMeasuredContinuity(ch) == SensorHealth.OK
-                    return Slot(if (invalid) "CH$ch invalid" else "CH$ch OPEN", StatusLevel.STOP)
+                    return Slot(if (invalid) "CH$ch Invalid" else "CH$ch OPEN", StatusLevel.STOP)
                 }
                 enabled.firstOrNull { t.pyroHealth(it) == SensorHealth.DEGRADED }?.let { ch ->
-                    return Slot("CH$ch not read", StatusLevel.CAUTION)
+                    return Slot("CH$ch Not Read", StatusLevel.CAUTION)
                 }
             }
-            if (enabled.isEmpty()) {
-                return Slot("none enabled", if (pad && !noPyroOnPurpose) StatusLevel.CAUTION else StatusLevel.NEUTRAL)
-            }
+            if (enabled.isEmpty()) return Slot("None Enabled")
             return Slot("${enabled.count { t.pyroHealth(it) == SensorHealth.OK }}/${enabled.size} CONT")
         }
 
@@ -165,15 +160,15 @@ public data class PinnedRow(
 
         public fun gnssSlot(t: TelemetryData, phase: DisplayPhase): Slot {
             if (phase == DisplayPhase.OFF || phase == DisplayPhase.WAITING) return Slot("—")
-            if (t.gnssAbsentMode) return Slot("no module", StatusLevel.CAUTION)
+            if (t.gnssAbsentMode) return Slot("No Module", StatusLevel.CAUTION)
             val fix = if (t.numSats > 0) "3D · ${t.numSats}" else "3D"
             return when (t.gnssHealth) {
                 SensorHealth.OK -> Slot(fix)
                 SensorHealth.DEGRADED -> Slot(fix, StatusLevel.CAUTION)
-                SensorHealth.BAD -> Slot("no fix", StatusLevel.CAUTION)
+                SensorHealth.BAD -> Slot("No Fix", StatusLevel.CAUTION)
                 SensorHealth.NA -> when {   // not reported: older firmware
                     t.numSats > 0 -> Slot(fix)
-                    t.numSatsReceived -> Slot("no fix", StatusLevel.CAUTION)
+                    t.numSatsReceived -> Slot("No Fix", StatusLevel.CAUTION)
                     else -> Slot("—")
                 }
             }
@@ -185,16 +180,16 @@ public data class PinnedRow(
          */
         private fun logSlot(t: TelemetryData, phase: DisplayPhase): Slot = when {
             phase == DisplayPhase.OFF || phase == DisplayPhase.WAITING -> Slot("—")
-            phase == DisplayPhase.LANDED -> Slot("ended")
+            phase == DisplayPhase.LANDED -> Slot("Ended")
             phase.inFlight -> when {
-                t.rocketLoggingActive -> Slot("recording")
-                t.flagsReceived -> Slot("not recording", StatusLevel.STOP)
+                t.rocketLoggingActive -> Slot("Recording")
+                t.flagsReceived -> Slot("Not Recording", StatusLevel.STOP)
                 else -> Slot("—")
             }
-            t.storageHealth == SensorHealth.BAD -> Slot("won't record", StatusLevel.STOP)
-            t.rocketLoggingActive -> Slot("recording")
-            t.storageHealth == SensorHealth.DEGRADED -> Slot("space low", StatusLevel.CAUTION)
-            else -> Slot("starts at launch")
+            t.storageHealth == SensorHealth.BAD -> Slot("Won't Record", StatusLevel.STOP)
+            t.rocketLoggingActive -> Slot("Recording")
+            t.storageHealth == SensorHealth.DEGRADED -> Slot("Space Low", StatusLevel.CAUTION)
+            else -> Slot("Starts at Launch")
         }
     }
 }

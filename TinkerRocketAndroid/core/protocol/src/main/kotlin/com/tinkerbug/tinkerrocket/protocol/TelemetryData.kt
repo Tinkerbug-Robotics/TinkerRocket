@@ -744,7 +744,8 @@ public data class TelemetryData(
     )
 
     // Core sensors always shown; GNSS IMU, Mounting and Storage only when
-    // reported; a pyro channel only when configured for the flight (state != NA).
+    // reported; a pyro channel only when configured for the flight (state != NA),
+    // and one grey "Pyro" stands for none of them (user, 2026-12-28).
     // What is most often wrong comes first; the IMU and the barometer almost
     // never are, so they are last (user, 2026-12-28). PadVerdict gives its
     // reasons in the same order.
@@ -753,6 +754,7 @@ public data class TelemetryData(
             for (ch in 1..4) {
                 if (pyroHealth(ch) != SensorHealth.NA) add(SensorHealthRow("Pyro $ch", pyroHealth(ch)))
             }
+            if (isEmpty()) add(SensorHealthRow("Pyro", SensorHealth.NA))
             add(SensorHealthRow("Battery", battHealth))
             if (storageHealth != SensorHealth.NA) add(SensorHealthRow("Storage", storageHealth))
             add(SensorHealthRow("GNSS", gnssHealth))

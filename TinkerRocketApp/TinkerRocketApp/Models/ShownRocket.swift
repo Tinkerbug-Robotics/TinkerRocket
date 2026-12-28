@@ -98,14 +98,14 @@ extension RocketSubject {
     func heardSlot(by baseStation: BLEDevice, now: Date) -> PinnedRow.Slot? {
         guard let direct, key != nil, DisplayPhase.of(direct.telemetry, relayed: false) != .off else { return nil }
         guard let relay = relays.first(where: { $0.baseStation === baseStation }) else {
-            return .init("doesn't hear it", .caution)
+            return .init("Doesn't Hear It", .caution)
         }
         switch RocketFreshness.from(lastSeen: relay.remote.lastSeen, now: now,
                                     padGapMs: relay.remote.padGapMs(baseStation: baseStation.rocketConfig)) {
-        case .live, .paced: return .init("hears it", .ok)
+        case .live, .paced: return .init("Hears It", .ok)
         case .stale, .lost:
             let age = RocketFreshness.ageText(now.timeIntervalSince(relay.remote.lastSeen))
-            return .init("heard it \(age) ago", .caution)
+            return .init("Heard It \(age) Ago", .caution)
         }
     }
 }
@@ -126,12 +126,6 @@ extension RocketProfileStore {
         case .reading, .sending, .confirmingPyro: return .sending
         default:                                  return .notSent
         }
-    }
-
-    /// The board's rocket has all four channels switched off.
-    func fliesWithoutPyro(_ unitID: String) -> Bool {
-        guard let p = settings(of: rocketOfBoard(unitID)), p.owned.contains(.pyro) else { return false }
-        return !(p.pyro1Enabled || p.pyro2Enabled || p.pyro3Enabled || p.pyro4Enabled)
     }
 }
 
@@ -170,8 +164,7 @@ extension BLEFleet {
             let row = PinnedRow.of(
                 rocket.shownFrame(through: foregroundBaseStation), relayed: rocket.direct == nil,
                 freshness: rocket.shownFreshness(now: now), now: now, away: away,
-                pyroSettings: store.pyroSettings(of: unit, state: rocket.direct.map(syncer.state)),
-                noPyroOnPurpose: store.fliesWithoutPyro(unit))
+                pyroSettings: store.pyroSettings(of: unit, state: rocket.direct.map(syncer.state)))
             return NamedRow(rocket: rocket, name: names[i] ?? rocket.name,
                             board: names[i] == nil || names[i] == rocket.name ? nil : rocket.name,
                             isTwin: names[i] != nil && names.filter { $0 == names[i] }.count > 1, row: row)

@@ -121,6 +121,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // seconds-to-tens-of-seconds flushing the flight log before it acts on
     // cmd 8, during which the press otherwise looks lost.
     @Published var poweringOn = false
+    /// Whether the board did what the last Power Off asked (`beginPowerOff`).
+    @Published private(set) var powerOff = PowerOffWatch()
     @Published var connectedRSSI: Int?
     /// The board's settings as the screens show them: its readback, and what
     /// the app sent since.
@@ -643,6 +645,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         hasMoreFiles = false
         clearSimBanner()
         clearPoweringOn()
+        powerOff = PowerOffWatch()
         rocketConfig = nil
         // A board that never said which one it is leaves nothing: what was
         // open before stays so.
@@ -823,6 +826,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         let command = settingsLink.noteAnswer(failed: failed, at: nowProvider())
         // The request for a file did not get there: none will come.
         if failed && command == 4 && isDownloading { failDownload() }
+        if command == 8 && powerOff.isOpen { powerOff.answered(failed: failed, at: nowProvider()) }
         commandWriteAnswers.send()
     }
 
@@ -866,6 +870,18 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             DispatchQueue.main.async { self?.clearPoweringOn() }
         }
         sendPowerState(railOn: true)
+    }
+
+    /// Power Off from the dashboard, once the user has said yes
+    /// (`PowerOffPrompt`). Nothing is sent when the link is gone by then or the
+    /// rocket was launched while the question stood. The board says nothing
+    /// when it refuses, so `powerOff` watches what its frames say next. Commands
+    /// of the app's own, as in a firmware update, go through `sendPowerState`
+    /// alone.
+    func beginPowerOff() {
+        guard isConnected, PowerOffPrompt.greyed(telemetry, staleAgeSec: isSilent ? 0 : nil) == nil else { return }
+        powerOff.ask(at: nowProvider())
+        sendPowerState(railOn: false)
     }
 
     func clearPoweringOn() {
@@ -3697,6 +3713,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // every frame while already powered on.
             if newTelemetry.pwr_pin_on && self.poweringOn {
                 self.clearPoweringOn()
+            }
+            if self.powerOff.isOpen {
+                self.powerOff.frame(newTelemetry, transferring: self.isBusyWithFile, at: self.nowProvider())
             }
             // #1629: the flight computer answers the calibration reads; with
             // its rail off at connect they may never have reached it. Ask

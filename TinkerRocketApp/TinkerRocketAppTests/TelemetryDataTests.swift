@@ -342,7 +342,7 @@ final class TelemetryDataTests: XCTestCase {
         let t = try decode(health: pack(baro: .ok, imu: .ok, ekf: .ok, mag: .ok, gnss: .ok, batt: .ok))
         XCTAssertTrue(t.hasSensorHealth)
         XCTAssertEqual(t.flightReadiness, .ready)
-        XCTAssertEqual(t.sensorHealthRows.count, 6)            // 6 core, no pyros
+        XCTAssertEqual(t.sensorHealthRows.count, 7)            // 6 core + Pyro, none enabled
     }
 
     /// #1766: readiness is judged on the sensors only on the pad (READY,
@@ -415,7 +415,7 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertEqual(low.flightReadiness, .caution)
         let ok = try decode(health: pack(baro: .ok, imu: .ok, ekf: .ok, mag: .ok, gnss: .ok, batt: .ok, storage: .ok))
         XCTAssertEqual(ok.flightReadiness, .ready)
-        XCTAssertEqual(ok.sensorHealthRows.count, 7)         // 6 core + Storage
+        XCTAssertEqual(ok.sensorHealthRows.count, 8)         // 6 core + Pyro + Storage
         XCTAssertTrue(ok.sensorHealthRows.contains { $0.name == "Storage" })
         // N/A storage (older firmware / BS frame) is ignored: no row, still green.
         let naStor = try decode(health: pack(baro: .ok, imu: .ok, ekf: .ok, mag: .ok, gnss: .ok, batt: .ok))
@@ -506,7 +506,7 @@ final class TelemetryDataTests: XCTestCase {
         for gi in [nil, "0"] {
             let t = try decode(health: h, gi: gi)
             XCTAssertFalse(t.sensorHealthRows.contains { $0.name == "GNSS IMU" }, "gi \(gi ?? "absent")")
-            XCTAssertEqual(t.sensorHealthRows.count, 7, "6 core + Storage")
+            XCTAssertEqual(t.sensorHealthRows.count, 8, "6 core + Pyro + Storage")
         }
         let expected: [(String, TelemetryData.SensorHealth, String)] = [
             ("1", .ok, Self.gnssImuGreenLine),
@@ -516,7 +516,7 @@ final class TelemetryDataTests: XCTestCase {
         for (gi, state, detail) in expected {
             let t = try decode(health: h, gi: gi)
             XCTAssertEqual(t.sensorHealthRows.map(\.name),
-                           ["Battery", "Storage", "GNSS", "Mag", "EKF", "GNSS IMU", "IMU", "Baro"])
+                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "GNSS IMU", "IMU", "Baro"])
             let row = try XCTUnwrap(t.sensorHealthRows.first { $0.name == "GNSS IMU" })
             XCTAssertEqual(row.state, state)
             XCTAssertEqual(row.detail, detail)
@@ -692,7 +692,7 @@ final class TelemetryDataTests: XCTestCase {
         for mo in [nil, "0"] {
             let t = try decode(health: h, mo: mo)
             XCTAssertFalse(t.sensorHealthRows.contains { $0.name == "Mounting" }, "mo \(mo ?? "absent")")
-            XCTAssertEqual(t.sensorHealthRows.count, 7, "6 core + Storage")
+            XCTAssertEqual(t.sensorHealthRows.count, 8, "6 core + Pyro + Storage")
         }
         let expected: [(String, TelemetryData.SensorHealth, String)] = [
             ("1", .ok, Self.mountOkDetail),
@@ -701,13 +701,13 @@ final class TelemetryDataTests: XCTestCase {
         for (mo, state, detail) in expected {
             let t = try decode(health: h, mo: mo)
             XCTAssertEqual(t.sensorHealthRows.map(\.name),
-                           ["Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "IMU", "Baro"])
+                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "IMU", "Baro"])
             let row = try XCTUnwrap(t.sensorHealthRows.first { $0.name == "Mounting" })
             XCTAssertEqual(row.state, state)
             XCTAssertEqual(row.detail, detail)
             let withGi = try decode(health: h, gi: "1", mo: mo)
             XCTAssertEqual(withGi.sensorHealthRows.map(\.name),
-                           ["Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "GNSS IMU", "IMU", "Baro"])
+                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "GNSS IMU", "IMU", "Baro"])
         }
         XCTAssertEqual(TelemetryData.mountHealthDetail(.ok), Self.mountOkDetail)
         XCTAssertEqual(TelemetryData.mountHealthDetail(.degraded), Self.mountDegradedDetail)
@@ -742,12 +742,15 @@ final class TelemetryDataTests: XCTestCase {
     /// Unconfigured pyros (N/A) are ignored; configured ones add a card row.
     func testSensorHealthRows_OnlyConfiguredPyros() throws {
         let none = try decode(health: pack(baro: .ok, imu: .ok))
-        XCTAssertFalse(none.sensorHealthRows.contains { $0.name.hasPrefix("Pyro") })
+        // One grey dot for the four of them, first (user, 2026-12-28).
+        XCTAssertEqual(none.sensorHealthRows.first?.name, "Pyro")
+        XCTAssertEqual(none.sensorHealthRows.first?.state, .na)
+        XCTAssertEqual(none.sensorHealthRows.count, 1 + 6)
         let two = try decode(health: pack(baro: .ok, imu: .ok, p1: .ok, p3: .bad))
         XCTAssertEqual(two.sensorHealthRows.count, 6 + 2)
         XCTAssertTrue(two.sensorHealthRows.contains { $0.name == "Pyro 1" })
         XCTAssertTrue(two.sensorHealthRows.contains { $0.name == "Pyro 3" })
-        XCTAssertFalse(two.sensorHealthRows.contains { $0.name == "Pyro 2" })
+        XCTAssertFalse(two.sensorHealthRows.contains { $0.name == "Pyro 2" || $0.name == "Pyro" })
     }
 
     // MARK: - MTU trim flag (#282)

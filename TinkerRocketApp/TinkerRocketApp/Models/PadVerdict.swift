@@ -62,7 +62,8 @@ enum DisplayPhase: String, CaseIterable {
 ///
 /// It never says "ready" where `TelemetryData.flightReadiness` does not: the
 /// two read the same health bits, and this adds what those bits cannot say
-/// (no channel enabled, pyro settings the board does not have, a fault trip).
+/// (pyro settings the board does not have, a fault trip). No pyro channel enabled
+/// is no fault: many rockets fly that way (user, 2026-12-28).
 struct PadVerdict: Equatable {
 
     /// One thing that keeps the rocket from being ready. `short` is for the
@@ -94,11 +95,8 @@ struct PadVerdict: Equatable {
     ///     else nil. The verdict is held then, not repeated (#836).
     ///   - pyroSettings: of a relayed board only what this phone still owes it
     ///     (`RocketProfileStore.pyroSettings`): a base station cannot tell.
-    ///   - noPyroOnPurpose: the rocket's own settings have all four channels
-    ///     off, so flying without charges is what the user chose.
     static func of(_ t: TelemetryData, relayed: Bool, staleAgeSec: TimeInterval? = nil,
-                   pyroSettings: PyroSettings = .onBoard,
-                   noPyroOnPurpose: Bool = false) -> PadVerdict {
+                   pyroSettings: PyroSettings = .onBoard) -> PadVerdict {
         if let staleAgeSec {
             return plain(.neutral, staleAgeSec.isFinite
                 ? "Held — data \(RocketFreshness.ageText(staleAgeSec)) old"
@@ -123,12 +121,8 @@ struct PadVerdict: Equatable {
             guard t.hasSensorHealth else { return plain(.neutral, "Waiting for telemetry…") }
         }
 
-        let reasons = padReasons(t, relayed: relayed, pyroSettings: pyroSettings,
-                                 noPyroOnPurpose: noPyroOnPurpose)
-        guard let first = reasons.first else {
-            return plain(.ok, "Ready to fly",
-                         enabledChannels(t).isEmpty ? "No pyro channel is enabled, as this rocket is set up." : nil)
-        }
+        let reasons = padReasons(t, relayed: relayed, pyroSettings: pyroSettings)
+        guard let first = reasons.first else { return plain(.ok, "Ready to fly") }
         return PadVerdict(level: first.level,
                           headline: (first.level == .stop ? "Do not fly — " : "Not ready — ") + first.short,
                           detail: nil, reasons: reasons)
@@ -186,8 +180,7 @@ struct PadVerdict: Equatable {
 
     /// Red before orange, and each in the order of the health dots
     /// (`TelemetryData.sensorHealthRows`).
-    private static func padReasons(_ t: TelemetryData, relayed: Bool, pyroSettings: PyroSettings,
-                                   noPyroOnPurpose: Bool) -> [Reason] {
+    private static func padReasons(_ t: TelemetryData, relayed: Bool, pyroSettings: PyroSettings) -> [Reason] {
         var red: [Reason] = [], orange: [Reason] = []
         func stop(_ short: String, _ long: String) { red.append(Reason(level: .stop, short: short, long: long)) }
         func wait(_ short: String, _ long: String) {
@@ -196,8 +189,7 @@ struct PadVerdict: Equatable {
 
         // Pyro. A channel is also bad when its stored trigger is not one the
         // flight computer accepts; its measured continuity tells the two apart.
-        let enabled = enabledChannels(t)
-        for ch in enabled {
+        for ch in enabledChannels(t) {
             switch t.pyroHealth(channel: ch) {
             case .bad where t.pyroMeasuredContinuity(channel: ch) == .ok:
                 stop("CH\(ch) trigger invalid",
@@ -220,12 +212,6 @@ struct PadVerdict: Equatable {
         case .notSent:
             stop("pyro not sent", "The board does not have this rocket's pyro settings, so it may fire at the wrong"
                 + " moment or not at all.")
-        }
-        if enabled.isEmpty && !noPyroOnPurpose {
-            wait("no pyro enabled",
-                 "The flight computer has no pyro channel enabled, so it will fire nothing. For motor ejection, set"
-                     + " every channel to Disabled in Settings › Pyro and send that to the board. Otherwise enable your"
-                     + " channels.")
         }
 
         // Battery: 7.0 and 7.2 V are the firmware's own limits (shBatteryState).

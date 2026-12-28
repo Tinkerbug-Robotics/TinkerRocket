@@ -273,7 +273,7 @@ private fun NamedRow.spoken(isShown: Boolean, speaks: Boolean, units: UnitSystem
         is PinnedRow.Headline.Verdict -> h.verdict.headline
         is PinnedRow.Headline.Flight ->
             "${altitudeText(h.altitudeM, units)}, ${if ((h.rateMps ?: 0.0) < 0) "down" else "up"} ${rateText(h.rateMps, units)}"
-        is PinnedRow.Headline.Recovery -> "${h.away.text(units)} to last fix"
+        is PinnedRow.Headline.Recovery -> "${h.away.text(units)} to Last Fix"
     }
     val phase = row.phase.word.lowercase().replaceFirstChar(Char::uppercase)
     return buildList {
@@ -458,7 +458,7 @@ private fun Headline(headline: PinnedRow.Headline, heading: Double) {
             )
             Text(headline.away.text(units), style = style)
             Text(
-                "to last fix", style = MaterialTheme.typography.bodyMedium,
+                "to Last Fix", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -552,7 +552,7 @@ private fun ListeningRow(station: FleetDevice<DeviceSession>, knownDevices: Know
     ) {
         Icon(Icons.Filled.Sensors, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
-            followed?.let { "${KnownDeviceStore.heardName(known, identity.networkId, it, name = null)}: not heard yet" }
+            followed?.let { "${KnownDeviceStore.heardName(known, identity.networkId, it, name = null)}: Not Heard Yet" }
                 ?: "No rocket heard yet",
             style = MaterialTheme.typography.titleSmall,
         )
@@ -604,7 +604,7 @@ private fun BaseLine(
     @Composable
     fun Says() {
         Text(telemetry.bsSocDisplay, style = style, maxLines = 1)
-        Text(if (telemetry.bsLoggingActive) "log on" else "log off", style = style, maxLines = 1)
+        Text(if (telemetry.bsLoggingActive) "Log On" else "Log Off", style = style, maxLines = 1)
         heard?.let {
             Text(it.text, style = style.copy(fontWeight = FontWeight.SemiBold, color = it.level.textColor()), maxLines = 1)
         }
@@ -638,7 +638,7 @@ private fun BaseLine(
 @Composable
 internal fun HiddenRocketsButton(hidden: Int, onClick: () -> Unit) {
     if (hidden == 0) return
-    RowButton("$hidden hidden", TrTheme.colors.accent, onClickLabel = "Show $hidden hidden", onClick = onClick)
+    RowButton("$hidden Hidden", TrTheme.colors.accent, onClickLabel = "Show $hidden Hidden", onClick = onClick)
 }
 
 /**

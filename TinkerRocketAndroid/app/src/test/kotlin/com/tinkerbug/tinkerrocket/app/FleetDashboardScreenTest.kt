@@ -6,8 +6,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -128,9 +131,9 @@ class FleetDashboardScreenTest : BoardTestBench() {
         row("Bench 2").performTouchInput { longClick() }
         compose.onNodeWithText("Hide").performClick()
         assertEquals(listOf("Bench 1*"), rows())
-        compose.onNodeWithText("1 hidden").performClick()
+        compose.onNodeWithText("1 Hidden").performClick()
         assertEquals(listOf("Bench 1*", "Bench 2"), rows())
-        assertEquals(0, count("hidden", substring = true))
+        assertEquals(0, count("Hidden", substring = true))
     }
 
     @Test
@@ -138,7 +141,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
         showDashboard(station)
         assertEquals(emptyList<String>(), rows())
         assertEquals(listOf(1, 1), listOf("No rocket heard yet", "Searching for rocket…").map(::count))
-        assertEquals(listOf(1, 1), listOf("log off", "+ Add").map(::count))
+        assertEquals(listOf(1, 1), listOf("Log Off", "+ Add").map(::count))
     }
 
     /** On screen by its own link, and the radio is what will be left of it. */
@@ -147,9 +150,9 @@ class FleetDashboardScreenTest : BoardTestBench() {
         val board = Board("BOARD1").also { it.reports() }
         board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
         showDashboard(board, station)
-        assertEquals(listOf(0, 1, 1), listOf("No base station connected", "doesn't hear it", "+ Add").map(::count))
+        assertEquals(listOf(0, 1, 1), listOf("No base station connected", "Doesn't Hear It", "+ Add").map(::count))
         station.hears(boardId = 1, name = "Bench 1")
-        assertEquals(listOf(1, 0), listOf("hears it", "doesn't hear it").map(::count))
+        assertEquals(listOf(1, 0), listOf("Hears It", "Doesn't Hear It").map(::count))
     }
 
     /** Two flight computers side by side: a tap brings the other one's cards, and its tools. */
@@ -165,6 +168,95 @@ class FleetDashboardScreenTest : BoardTestBench() {
         assertEquals(listOf(false, true), rows().map { it.endsWith("*") })
         assertEquals("BOARD2", fleet.activeDeviceId.value)
         assertEquals(1, count("Current Rocket: Unassigned ›"))
+    }
+
+    /** What the board of a rocket called Atlas says now, on screen. */
+    private fun Board.saysNow(json: String) {
+        nowMs = System.currentTimeMillis()
+        says(json)
+        compose.waitForIdle()
+    }
+
+    private fun powerOff() {
+        compose.onNodeWithText("Power off").performScrollTo().performClick()
+        compose.waitForIdle()
+    }
+
+    /** The button of the question, which is over the one on the page. */
+    private fun answer(text: String) {
+        compose.onNode(hasText(text) and hasAnyAncestor(isDialog())).performClick()
+        compose.waitForIdle()
+    }
+
+    /** Power off sends nothing until the question is answered, and the question names the rocket and its state. */
+    @Test
+    fun powerOff_asksFirst() {
+        rocket("Atlas", board = "BOARD1")
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        fun asks(first: String) {
+            powerOff()
+            assertEquals(first, listOf(1, 1), listOf(count("Power off Atlas?"), count(first, substring = true)))
+        }
+        board.saysNow("""{"st":"READY","fs":16}""")
+        asks("It is on and waiting for launch.")
+        answer("Cancel")
+        assertEquals(0, count("Power off Atlas?"))
+        // Asked on old data too, also when that says "in flight".
+        board.saysNow("""{"st":"INFLIGHT","fs":17,"ds":1,"age":12000}""")
+        asks("Last heard 12 s ago: in flight.")
+        answer("Cancel")
+        assertEquals(emptyList<List<Byte>>(), board.sent(BleCommandId.POWER_TOGGLE))
+        board.saysNow("""{"st":"LANDED","fs":1617,"h":${0x5000}}""")
+        asks("CH1 and CH2 did not fire.")
+        answer("Power off")
+        assertEquals(listOf(listOf<Byte>(8, 0)), board.sent(BleCommandId.POWER_TOGGLE))
+        assertEquals(1, count("Powering off…"))
+    }
+
+    /** In flight the board keeps its power on: the button says why. */
+    @Test
+    fun powerOff_isGreyedInFlight() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        board.saysNow("""{"st":"READY","fs":16}""")
+        powerOff()
+        // Launched while the question stood.
+        board.saysNow("""{"st":"INFLIGHT","fs":17}""")
+        answer("Power off")
+        assertEquals(emptyList<List<Byte>>(), board.sent(BleCommandId.POWER_TOGGLE))
+        compose.onNodeWithText("Power off").performScrollTo().assertIsNotEnabled()
+        assertEquals(1, count("In flight. The board keeps its power on until it has landed."))
+        board.saysNow("""{"st":"INFLIGHT","fs":273}""")
+        compose.onNodeWithText("Power off").performScrollTo().assertIsNotEnabled()
+        assertEquals(1, count("A simulated flight is running. Stop it first."))
+    }
+
+    /** The board stayed on, and the button is there for another try. */
+    @Test
+    fun powerOff_thatDidNotHappen() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        board.saysNow("""{"st":"READY","fs":16}""")
+        powerOff()
+        answer("Power off")
+        val asked = nowMs
+        for (second in 1..4) {
+            nowMs = asked + second * 1000
+            board.says("""{"st":"READY","fs":16}""")
+        }
+        assertEquals(1, count("The rocket did not power off. It is still on. Wait a few seconds and try again."))
+        compose.onNodeWithText("Power off").performScrollTo().assertIsEnabled()
+    }
+
+    /** A rocket that flies without charges is ready like any other (user, 2026-12-28). */
+    @Test
+    fun noPyroChannelEnabled_isAGreyDot_andNoWarning() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        board.saysNow("""{"st":"READY","fs":16,"vol":8.1,"nsat":12,"h":${0x100555}}""")
+        row("Ready to fly").assertIsDisplayed()
+        assertEquals(1, count("Pyro") - 1)   // the dot, beside the name of the row's slot
     }
 
     /** What is said of one rocket never stands beside the other's cards. */

@@ -54,8 +54,9 @@ public enum class DisplayPhase(public val word: String) {
  * Whether the rocket may be flown, and why not.
  *
  * It never says "ready" where [TelemetryData.flightReadiness] does not: the two
- * read the same health bits, and this adds what those bits cannot say (no
- * channel enabled, pyro settings the board does not have, a fault trip).
+ * read the same health bits, and this adds what those bits cannot say (pyro
+ * settings the board does not have, a fault trip).  No pyro channel enabled is
+ * no fault: many rockets fly that way (user, 2026-12-28).
  *
  * iOS twin: PadVerdict.swift.  Both apps run the cases in
  * tests_cpp/fixtures/app_behavior/pinned_rows.json, words included.
@@ -90,15 +91,12 @@ public data class PadVerdict(
          * @param pyroSettings of a relayed board only what this phone still
          *   owes it ([RocketProfileStore.pyroSettings]): a base station cannot
          *   tell.
-         * @param noPyroOnPurpose the rocket's own settings have all four
-         *   channels off, so flying without charges is what the user chose.
          */
         public fun of(
             t: TelemetryData,
             relayed: Boolean,
             staleAgeSec: Double? = null,
             pyroSettings: PyroSettings = PyroSettings.ON_BOARD,
-            noPyroOnPurpose: Boolean = false,
         ): PadVerdict {
             if (staleAgeSec != null) {
                 return plain(StatusLevel.NEUTRAL, ReadinessHold.label(t.flightReadiness, staleAgeSec))
@@ -121,11 +119,8 @@ public data class PadVerdict(
                     if (!t.hasSensorHealth) return plain(StatusLevel.NEUTRAL, "Waiting for telemetry…")
             }
 
-            val reasons = padReasons(t, relayed, pyroSettings, noPyroOnPurpose)
-            val first = reasons.firstOrNull() ?: return plain(
-                StatusLevel.OK, "Ready to fly",
-                if (enabledChannels(t).isEmpty()) "No pyro channel is enabled, as this rocket is set up." else null,
-            )
+            val reasons = padReasons(t, relayed, pyroSettings)
+            val first = reasons.firstOrNull() ?: return plain(StatusLevel.OK, "Ready to fly")
             return PadVerdict(
                 level = first.level,
                 headline = (if (first.level == StatusLevel.STOP) "Do not fly — " else "Not ready — ") + first.short,
@@ -201,7 +196,6 @@ public data class PadVerdict(
             t: TelemetryData,
             relayed: Boolean,
             pyroSettings: PyroSettings,
-            noPyroOnPurpose: Boolean,
         ): List<Reason> {
             val red = mutableListOf<Reason>()
             val orange = mutableListOf<Reason>()
@@ -210,8 +204,7 @@ public data class PadVerdict(
 
             // Pyro. A channel is also bad when its stored trigger is not one the
             // flight computer accepts; its measured continuity tells the two apart.
-            val enabled = enabledChannels(t)
-            for (ch in enabled) {
+            for (ch in enabledChannels(t)) {
                 when (t.pyroHealth(ch)) {
                     SensorHealth.BAD -> if (t.pyroMeasuredContinuity(ch) == SensorHealth.OK) {
                         stop(
@@ -236,14 +229,6 @@ public data class PadVerdict(
                     "pyro not sent",
                     "The board does not have this rocket's pyro settings, so it may fire at the wrong moment or not" +
                         " at all.",
-                )
-            }
-            if (enabled.isEmpty() && !noPyroOnPurpose) {
-                wait(
-                    "no pyro enabled",
-                    "The flight computer has no pyro channel enabled, so it will fire nothing. For motor ejection," +
-                        " set every channel to Disabled in Settings › Pyro and send that to the board. Otherwise" +
-                        " enable your channels.",
                 )
             }
 

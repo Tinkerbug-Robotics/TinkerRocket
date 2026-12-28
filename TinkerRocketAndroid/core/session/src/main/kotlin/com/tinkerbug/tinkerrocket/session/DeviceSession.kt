@@ -677,6 +677,10 @@ public class DeviceSession(
     public val poweringOn: StateFlow<Boolean> = _poweringOn.asStateFlow()
     private var poweringOnJob: Job? = null
 
+    /** Whether the board did what the last Power off asked ([beginPowerOff]). */
+    private val _powerOff = MutableStateFlow(PowerOffWatch())
+    public val powerOff: StateFlow<PowerOffWatch> = _powerOff.asStateFlow()
+
     // ── Relayed rockets + focus (#390) ───────────────────────────────────
 
     private val _focusRocketId = MutableStateFlow<Int?>(null)
@@ -900,6 +904,7 @@ public class DeviceSession(
         _groundTestActive.value = false
         _startRefusal.value = null
         clearPoweringOnNow()
+        _powerOff.value = PowerOffWatch()
         _rocketConfig.value = null
         _settingsLink.value = SettingsLink()
         // iOS equivalent is implicit: BLEDevice is recreated per connection,
@@ -1165,6 +1170,7 @@ public class DeviceSession(
         // #159: the rocket finished flushing and powered on — drop the busy
         // state (guarded inside clearPoweringOn via StateFlow dedup).
         if (data.pwrPinOn && _poweringOn.value) clearPoweringOnNow()
+        _powerOff.value = _powerOff.value.frame(data, isBusyWithFile, clock())
         // #1629: the flight computer answers the calibration reads; with its
         // rail off at connect they may never have reached it.  Ask again when
         // it comes up, if anything is still unanswered.
@@ -2102,6 +2108,25 @@ public class DeviceSession(
                 clearPoweringOnNow()
             }
             writeCommand(Commands.powerState(railOn = true))
+        }
+    }
+
+    /**
+     * Power off from the dashboard, once the user has said yes
+     * ([PowerOffPrompt]).  Nothing is sent when the link is gone by then or the
+     * rocket was launched while the question stood.  The board says nothing
+     * when it refuses, so [powerOff] watches what its frames say next.  Commands
+     * of the app's own, as in a firmware update, go through [sendPowerState]
+     * alone.
+     */
+    public fun beginPowerOff() {
+        sessionScope.launch {
+            val heard = lastTelemetryAtMs
+            val age = if (heard == null || clock() - heard > RocketFreshness.STALE_AFTER_MS) 0.0 else null
+            if (!_isConnected.value || PowerOffPrompt.greyed(_telemetry.value, age) != null) return@launch
+            _powerOff.value = _powerOff.value.asked(clock())
+            val sent = writeCommand(Commands.powerState(railOn = false))
+            _powerOff.value = _powerOff.value.answered(failed = !sent, clock())
         }
     }
 

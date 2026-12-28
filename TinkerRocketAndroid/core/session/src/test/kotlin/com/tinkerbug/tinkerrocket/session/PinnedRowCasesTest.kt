@@ -18,6 +18,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import kotlin.math.roundToLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -56,7 +57,6 @@ class PinnedRowCasesTest {
                     "notSent" -> PadVerdict.PyroSettings.NOT_SENT
                     else -> fail("$name: pyroSettings")
                 },
-                noPyroOnPurpose = one.flag("noPyroOnPurpose"),
             )
             for ((key, want) in one.getValue("row").jsonObject) {
                 val got = value(key, row)
@@ -128,6 +128,50 @@ class PinnedRowCasesTest {
                 }
                 assertEquals(want, PadVerdict.of(t, relayed = true).level, "h=$h")
             }
+        }
+    }
+
+    /** What Power off asks, when it cannot be used, and what is said when the board stayed on. */
+    @Test
+    fun theQuestionOfPowerOff() {
+        val cases = file.getValue("powerOff").jsonArray.map { it.jsonObject }
+        if (cases.size < 31) fail("the file lost its cases")
+        for (one in cases) {
+            val name = one.text("name")
+            val nowMs = 2_000_000_000L
+            val t = telemetry(one)
+            val age = freshness(one["fresh"], nowMs).staleAgeSec(nowMs)
+            val prompt = PowerOffPrompt("Atlas", t, age, transferring = one.flag("transfer"))
+            assertEquals("Power off Atlas?", prompt.title)
+            assertEquals(plain(one.getValue("asks")), prompt.lines, name)
+            assertEquals(plain(one.getValue("greyed")), PowerOffPrompt.greyed(t, age), name)
+            assertEquals(one.text("refused"), PowerOffPrompt.refused(t, age), name)
+        }
+    }
+
+    /** Whether the board did it, by what it says next. */
+    @Test
+    fun theWatchOfPowerOff() {
+        val cases = file.getValue("powerOffWatch").jsonArray.map { it.jsonObject }
+        if (cases.size < 17) fail("the file lost its cases")
+        fun ms(time: JsonElement) = 2_000_000_000L + (time.jsonPrimitive.double * 1000).roundToLong()
+        for (one in cases) {
+            var watch = PowerOffWatch()
+            for (step in one.getValue("steps").jsonArray.map { it.jsonArray }) {
+                val now = ms(step[0])
+                val what = step[1].jsonPrimitive.content
+                val on = mapOf("on" to 0x10, "off" to 0, "camera" to 0x30, "file" to 0x10)
+                watch = when (what) {
+                    "ask" -> watch.asked(now)
+                    "answered", "failed" -> watch.answered(failed = what == "failed", now)
+                    else -> watch.frame(
+                        TelemetryData(flightStatusBits = on[what] ?: fail("unknown step $what")),
+                        transferring = what == "file", now,
+                    )
+                }
+            }
+            val state = watch.state(ms(one.getValue("until")), transferring = one.flag("transfer"))
+            assertEquals(one.text("state"), state.name.lowercase(), one.text("name"))
         }
     }
 

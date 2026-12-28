@@ -33,8 +33,7 @@ final class PinnedRowCasesTests: XCTestCase {
             let row = PinnedRow.of(
                 t, relayed: one["relayed"] as? Bool ?? false, freshness: try freshness(one["fresh"], now: now),
                 now: now, away: away,
-                pyroSettings: try XCTUnwrap(PadVerdict.PyroSettings(rawValue: one["pyroSettings"] as? String ?? "onBoard")),
-                noPyroOnPurpose: one["noPyroOnPurpose"] as? Bool ?? false)
+                pyroSettings: try XCTUnwrap(PadVerdict.PyroSettings(rawValue: one["pyroSettings"] as? String ?? "onBoard")))
 
             for (key, want) in try XCTUnwrap(one["row"] as? Object) {
                 XCTAssertEqual(try value(key, of: row), want as? NSObject, "\(name): \(key)")
@@ -101,6 +100,51 @@ final class PinnedRowCasesTests: XCTestCase {
                 default:        XCTFail("on the pad with a health word")
                 }
             }
+        }
+    }
+
+    /// What Power Off asks, when it cannot be used, and what is said when the
+    /// board stayed on.
+    func testTheQuestionOfPowerOff() throws {
+        let file = try fixture()
+        let cases = try XCTUnwrap(file["powerOff"] as? [Object])
+        XCTAssertGreaterThanOrEqual(cases.count, 31, "the file lost its cases")
+        for one in cases {
+            let name = try XCTUnwrap(one["name"] as? String)
+            let t = try telemetry(one, base: file)
+            let now = Date(timeIntervalSince1970: 2_000_000)
+            let age = try freshness(one["fresh"], now: now).staleAgeSec(now: now)
+            let prompt = PowerOffPrompt(name: "Atlas", t, staleAgeSec: age, transferring: one["transfer"] as? Bool ?? false)
+            XCTAssertEqual(prompt.title, "Power off Atlas?")
+            XCTAssertEqual(prompt.lines, one["asks"] as? [String], name)
+            XCTAssertEqual(PowerOffPrompt.greyed(t, staleAgeSec: age), one["greyed"] as? [String], name)
+            XCTAssertEqual(PowerOffPrompt.refused(t, staleAgeSec: age), one["refused"] as? String, name)
+        }
+    }
+
+    /// Whether the board did it, by what it says next.
+    func testTheWatchOfPowerOff() throws {
+        let cases = try XCTUnwrap(fixture()["powerOffWatch"] as? [Object])
+        XCTAssertGreaterThanOrEqual(cases.count, 17, "the file lost its cases")
+        func at(_ time: Any) throws -> Date {
+            Date(timeIntervalSince1970: 2_000_000 + (try XCTUnwrap(time as? NSNumber)).doubleValue)
+        }
+        for one in cases {
+            var watch = PowerOffWatch()
+            for step in try XCTUnwrap(one["steps"] as? [[Any]]) {
+                let now = try at(step[0]), what = try XCTUnwrap(step[1] as? String)
+                switch what {
+                case "ask":                watch.ask(at: now)
+                case "answered", "failed": watch.answered(failed: what == "failed", at: now)
+                case "on", "off", "camera", "file":
+                    var t = TelemetryData()
+                    t.flight_status_bits = ["on": 0x10, "off": 0, "camera": 0x30, "file": 0x10][what]!
+                    watch.frame(t, transferring: what == "file", at: now)
+                default:                   XCTFail("unknown step \(what)")
+                }
+            }
+            let state = watch.state(at: try at(XCTUnwrap(one["until"])), transferring: one["transfer"] as? Bool ?? false)
+            XCTAssertEqual(state.rawValue, one["state"] as? String, "\(one["name"] ?? "")")
         }
     }
 

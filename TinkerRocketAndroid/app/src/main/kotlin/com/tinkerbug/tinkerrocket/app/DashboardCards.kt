@@ -170,7 +170,7 @@ internal fun ReadinessCard(
 ) = RocketCard("", modifier) {
     // All the reasons at once would push the Signal card off the first screen.
     // The first is the one the row names, the dots have each one's subsystem,
-    // and a tap on "3 more" opens the rest.
+    // and a tap on "3 More" opens the rest.
     var showsAll by remember { mutableStateOf(false) }
     val folded = if (showsAll) 0 else verdict.more
     SideBySide {
@@ -178,7 +178,7 @@ internal fun ReadinessCard(
             Text("Readiness", style = MaterialTheme.typography.titleMedium)
             if (folded > 0) {
                 Text(
-                    "$folded more",
+                    "$folded More",
                     Modifier.clickable(onClickLabel = "Show the other reasons") { showsAll = true },
                     color = TrTheme.colors.accent, style = MaterialTheme.typography.labelLarge,
                 )
@@ -266,11 +266,11 @@ internal fun FlightCard(telemetry: TelemetryData, modifier: Modifier = Modifier)
     SideBySide {
         number(
             "Altitude AGL", altitudeText(telemetry.pressureAlt?.toDouble(), units),
-            "max ${altitudeText(telemetry.maxAltM?.toDouble(), units)}",
+            "Max ${altitudeText(telemetry.maxAltM?.toDouble(), units)}",
         )
         number(
             "Vertical speed", rate?.let { (if (it < 0) "−" else "+") + rateText(it, units) } ?: "—",
-            "max ${topSpeedText(telemetry.maxSpeedMps?.toDouble(), units)}",
+            "Max ${topSpeedText(telemetry.maxSpeedMps?.toDouble(), units)}",
         )
     }
     FlightFlags(telemetry)
@@ -324,7 +324,7 @@ internal fun RecoveryCard(
     SideBySide {
         Text("Recovery", style = MaterialTheme.typography.titleMedium)
         Text(
-            "last fix ${RocketFreshness.ageText(ageMs)} ago",
+            "Last Fix ${RocketFreshness.ageText(ageMs)} Ago",
             style = MaterialTheme.typography.labelLarge,
             color = if (ageMs > RocketFreshness.LOST_AFTER_MS) TrTheme.colors.rowStop
             else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -361,7 +361,7 @@ internal fun PositionCard(
     val accuracy = telemetry.gnssHAccM?.let { "±${UnitFormatter.distance(it.toDouble(), LocalUnitSystem.current)}" }
     Text(
         listOfNotNull(
-            if (slot.startsWith("3D")) "3D fix · ${telemetry.numSats} satellites" else slot.replaceFirstChar(Char::uppercase),
+            if (slot.startsWith("3D")) "3D Fix · ${telemetry.numSats} Satellites" else slot,
             accuracy, receiver,
         ).joinToString(" · "),
         style = MaterialTheme.typography.bodySmall,

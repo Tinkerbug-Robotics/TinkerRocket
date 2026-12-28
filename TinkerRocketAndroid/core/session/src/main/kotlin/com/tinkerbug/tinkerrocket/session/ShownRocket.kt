@@ -114,12 +114,12 @@ public fun RocketSubject.heardSlot(baseStation: FleetDevice<DeviceSession>, nowM
     val own = direct?.session ?: return null
     if (key == null || DisplayPhase.of(own.telemetry.value, relayed = false) == DisplayPhase.OFF) return null
     val remote = relays.firstOrNull { it.baseStation.deviceId == baseStation.deviceId }?.remote
-        ?: return PinnedRow.Slot("doesn't hear it", StatusLevel.CAUTION)
+        ?: return PinnedRow.Slot("Doesn't Hear It", StatusLevel.CAUTION)
     val gap = remote.padGapMs(baseStation.session.rocketConfig.value)
     return when (RocketFreshness.from(remote.lastSeenMs, nowMs, gap)) {
-        RocketFreshness.Live, is RocketFreshness.Paced -> PinnedRow.Slot("hears it", StatusLevel.OK)
+        RocketFreshness.Live, is RocketFreshness.Paced -> PinnedRow.Slot("Hears It", StatusLevel.OK)
         is RocketFreshness.Stale, is RocketFreshness.Lost ->
-            PinnedRow.Slot("heard it ${RocketFreshness.ageText(nowMs - remote.lastSeenMs)} ago", StatusLevel.CAUTION)
+            PinnedRow.Slot("Heard It ${RocketFreshness.ageText(nowMs - remote.lastSeenMs)} Ago", StatusLevel.CAUTION)
     }
 }
 
@@ -138,12 +138,6 @@ public fun RocketProfileStore.pyroSettings(unitId: String, state: SyncState?): P
         SyncState.Reading, is SyncState.Sending, SyncState.ConfirmingPyro -> PadVerdict.PyroSettings.SENDING
         else -> PadVerdict.PyroSettings.NOT_SENT
     }
-}
-
-/** The board's rocket has all four channels switched off. */
-public fun RocketProfileStore.fliesWithoutPyro(unitId: String): Boolean {
-    val settings = profileBoundTo(unitId)?.takeIf { ConfigGroup.PYRO in it.ownedGroups } ?: return false
-    return settings.pyroChannels.none { it.enabled }
 }
 
 /** The state of the flight computer on [session]; null while another one is synced. */
@@ -202,7 +196,6 @@ public data class NamedRow(
                     away = if (phone == null || fix == null || rocket.direct != null) null
                     else PinnedRow.Away.between(phone, fix),
                     pyroSettings = store.pyroSettings(units[i], rocket.direct?.let { syncer?.stateOf(it.session) }),
-                    noPyroOnPurpose = store.fliesWithoutPyro(units[i]),
                 )
                 NamedRow(
                     rocket, name = name ?: rocket.name, board = rocket.name.takeIf { name != null && name != it },
