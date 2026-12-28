@@ -111,10 +111,8 @@ final class SettingsNavigationTests: XCTestCase {
             .environmentObject(fleet)
             .environmentObject(store)
             .environmentObject(ActiveRocketSyncer()))
-        // Current Rocket, Network (after the region, hidden here with no "lrg"
-        // readback), Link Mode, Transmit Slots, LoRa Frequency, LoRa TX Power,
-        // then Firmware: Version, "Update firmware…", App build.
-        try await open(row: IndexPath(item: 1, section: 6), expecting: "Firmware update", in: root)
+        // Network, Channel, Power, then Firmware: Version, "Update firmware…", App build.
+        try await open(row: IndexPath(item: 1, section: 3), expecting: "Firmware update", in: root)
 
         drop(opened, from: fleet)
         await settle(animation)
@@ -147,7 +145,7 @@ final class SettingsNavigationTests: XCTestCase {
         let root = await hostSettings(of: opened, fleet, store, syncer)
         // The General tab: the tab picker, the sync section, Rocket, Recovery, Calibration, IMU
         // Mounting, IMU Logging Rate, Battery, GNSS Logging, GNSS Antenna Offset, Radio,
-        // Network (after the region, hidden here with no "lrg" readback),
+        // Network (before the region, hidden here with no "lrg" readback),
         // then Firmware: Version, "Update firmware…".
         try await open(row: IndexPath(item: 1, section: 12), expecting: "Firmware update", in: root)
 
@@ -208,7 +206,7 @@ final class SettingsNavigationTests: XCTestCase {
             .environmentObject(fleet)
             .environmentObject(store)
             .environmentObject(ActiveRocketSyncer()))
-        try await open(row: IndexPath(item: 1, section: 6), expecting: "Firmware update", in: root)
+        try await open(row: IndexPath(item: 1, section: 3), expecting: "Firmware update", in: root)
 
         let nav = try XCTUnwrap(navigation(root))
         DispatchQueue.main.async { _ = nav.popViewController(animated: true) }

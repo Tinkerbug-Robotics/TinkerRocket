@@ -677,7 +677,7 @@ that can't take settings in every text below that says when they are sent, and i
     deleted, "Calibrate the board's magnetometer again in <rocket>."
   - The rocket the board is already in: "<board> flies in this rocket now.", never a move message.
 - **Setup sheet.** "Rocket ID" is **Board ID**; "Another board on this network uses ID <n>"; "1–254, unique within
-  your network. With transmit slots on, each board gets its own slot." iOS heads a flight computer's sheet "New
+  your network." iOS heads a flight computer's sheet "New
   Beetle", "New Mantis" or "New Flight Computer" with the board icon (was "New Rocket" with an airplane). The rocket
   choice's caption is "The rocket this board flies in." followed by the move message for the choice (a new rocket only
   reads). Skip is unchanged (a new rocket named after the board).
@@ -741,12 +741,11 @@ that can't take settings in every text below that says when they are sent, and i
   what belongs to the board: Calibration, Radio, Network, Firmware. While the rocket does not own `PYRO` and the flight
   computer has said that it has no pyro settings stored, the pyro section has the button "Use These Pyro Settings" too,
   under "Not set yet: the flight computer has none stored. Changing one channel sets all four as shown."
-- **A base station's settings** show whether or not a rocket is active. "Current Rocket" there is about the board its
-  radio follows, looked up as for its strip (below): that board's rocket, or "Unassigned", or no name where the strip
-  has no line. Under it: "Settings are saved per rocket. To change them, disconnect and open the rocket under
-  Rockets." The Summary is that rocket's: Control mode, Camera, IMU mounting and Gain scheduling, each only when the
-  rocket has it set and the board has it. Android has Recovery and Notes below that: the active rocket's, whose
-  numbers the landing prediction uses, so their headings name it ("Recovery · <rocket>", "Notes · <rocket>").
+- **A base station's settings** show whether or not a rocket is active, and name none (user, 2026-12-28; before that
+  they began with "Current Rocket" and a Summary of that rocket's settings). At the end: "Settings are saved per
+  rocket. To change them, disconnect and open the rocket under Rockets." Android has Recovery and Notes above that:
+  the active rocket's, whose numbers the landing prediction uses, so their headings name it ("Recovery · <rocket>",
+  "Notes · <rocket>").
 - **The dashboard's pyro sheet** (iOS) starts from the rocket's pyro settings and saves with `edit`, `PYRO` as extra
   (saving states all four channels). It and the fin test do not open for an Unassigned board, and wait like the
   settings screen until the board is matched.

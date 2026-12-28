@@ -931,6 +931,8 @@ public class DeviceSession(
         clearPoweringOnNow()
         _powerOff.value = PowerOffWatch()
         _rocketConfig.value = null
+        endFrequencyMove()
+        transmitSlotsTurnedOn = false
         _settingsLink.value = SettingsLink()
         // iOS equivalent is implicit: BLEDevice is recreated per connection,
         // taking its contTestPendingUntil map with it.
@@ -1013,6 +1015,11 @@ public class DeviceSession(
             is TelemetryCharMessage.Config -> {
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
                 updateSettingsLink { it.withMainReport(msg.msg.applyTo(it.report)) }
+                // The base station is on the new channel: the move is over.
+                _frequencyMove.value?.let {
+                    if (ScanChannelPick.sameChannel(it.targetMHz, _rocketConfig.value?.loraFreqMHz)) endFrequencyMove()
+                }
+                turnTransmitSlotsOnIfOff()
                 // iOS calls triggerAutoChannelSelectIfNeeded() here — a
                 // deliberate no-op since #136; not ported.
             }
@@ -1243,6 +1250,7 @@ public class DeviceSession(
         }
         _identity.value = next
         recomputeEffective()
+        turnTransmitSlotsOnIfOff()   // its config came first, maybe before its type was known
         // #1629: a rocket's calibration is read once its role is known — a
         // base station has no sensors to calibrate and no handler for these.
         if (!calibrationRequested && next.deviceType == BleDeviceType.ROCKET) {
@@ -1932,25 +1940,24 @@ public class DeviceSession(
         return true
     }
 
+    /** Once per connection. */
+    private var transmitSlotsTurnedOn = false
+
     /**
-     * #1676 item 7: transmit slots on or off (cmd 82, iOS `sendLoRaTxSlots`).
+     * #1676 item 7: transmit slots (cmd 82): up to three rockets share one base
+     * station by each transmitting in its own third of the 500 ms period, on a
+     * fixed channel and while hopping. The base station runs them.
      *
-     * Base-station only, and only to a base station whose readback reports
-     * `lts` ([LoraTxSlots.supported]): firmware that predates the setting is
-     * never sent the command. Returns false without sending otherwise, so a
-     * caller that skips the UI gate still cannot send it. The base station
-     * saves the setting and answers with a config readback; the local echo
-     * (an EXISTING readback only, like [sendLoraHopDisabled]) keeps the switch
-     * honest until then.
+     * The app only turns them on (user 2026-12-28: no switch, always on): a
+     * base station that reports them off, from a switch the app once had, is
+     * told once per connection. The command stays for the bench. Firmware that
+     * reports no `lts` predates them and is never sent it. iOS
+     * `turnTransmitSlotsOnIfOff`.
      */
-    public fun sendLoraTxSlots(on: Boolean): Boolean {
-        if (!isBaseStation || !isConnected.value || !LoraTxSlots.supported(_rocketConfig.value)) return false
-        sendCommandFrame(Commands.loraTxSlots(on))
-        sessionScope.launch {
-            val cfg = _rocketConfig.value ?: return@launch
-            _rocketConfig.value = cfg.copy(loraTxSlots = on)
-        }
-        return true
+    private fun turnTransmitSlotsOnIfOff() {
+        if (!isBaseStation || _rocketConfig.value?.loraTxSlots != false || transmitSlotsTurnedOn) return
+        transmitSlotsTurnedOn = true
+        sendCommandFrame(Commands.loraTxSlots(true))
     }
 
     // ── LoRa region (cmds 85 and 86) ────────────────────────────────────
@@ -2078,8 +2085,9 @@ public class DeviceSession(
     /**
      * Move the link to [freqMHz] (cmd 10), keeping bandwidth, SF, CR and TX
      * power exactly as the base station reports them. iOS twin:
-     * `BLEDevice.autoApplyFrequency`. The Frequency Scan screen is the only
-     * caller; the user picks the channel there.
+     * `BLEDevice.autoApplyFrequency`. The user picks the channel on the
+     * Frequency Scan screen or types it in the base station's settings.
+     * [frequencyMove] follows what becomes of it.
      *
      * One cmd 10 to the base station is the whole job: the firmware relays it
      * to every tracked rocket on the OLD channel, switches, listens 5 s for
@@ -2102,7 +2110,35 @@ public class DeviceSession(
         // With a region in force, its own bands (LoRa band by region); else 902–928 MHz.
         if (!ScanChannelPick.fitsBand(freqMHz, bw, cfg.loraRegion ?: 0)) return false
         sendCommandFrame(Commands.loraConfig(freqMHz, bw, sf, cr, pwr))
+        _frequencyMove.value = FrequencyMove(freqMHz)
+        frequencyMoveJob?.cancel()
+        frequencyMoveJob = sessionScope.launch {
+            delay(FREQUENCY_MOVE_TIMEOUT_MS)
+            _frequencyMove.value = _frequencyMove.value?.copy(failed = true)
+        }
         return true
+    }
+
+    /**
+     * A frequency change that was sent, until the base station reports the new
+     * frequency, or [failed] once the time its transaction takes is over: the
+     * relay (3 s at most), then 5 s to hear every rocket on the new channel. It
+     * reports its channel after either end, but also at other times, so an old
+     * frequency in a report is no answer yet. iOS twin: `BLEDevice.FrequencyMove`.
+     */
+    public data class FrequencyMove(val targetMHz: Float, val failed: Boolean = false) {
+        /** [currentMHz]: the frequency that the base station reports. */
+        public fun text(currentMHz: Float?): String =
+            if (failed) ScanChannelPick.notSwitched(currentMHz) else ScanChannelPick.applyingText(targetMHz)
+    }
+
+    private val _frequencyMove = MutableStateFlow<FrequencyMove?>(null)
+    public val frequencyMove: StateFlow<FrequencyMove?> = _frequencyMove.asStateFlow()
+    private var frequencyMoveJob: Job? = null
+
+    private fun endFrequencyMove() {
+        frequencyMoveJob?.cancel()
+        _frequencyMove.value = null
     }
 
     /**
@@ -2947,6 +2983,9 @@ public class DeviceSession(
 
         /** iOS 180 s #159 power-on watchdog. */
         public const val POWER_ON_WATCHDOG_MS: Long = 180_000
+
+        /** The longest a frequency change takes ([FrequencyMove]), and a margin. iOS: 10 s. */
+        public const val FREQUENCY_MOVE_TIMEOUT_MS: Long = 10_000
 
         /** iOS 75 s #385 scan-result wedge timeout. */
         public const val SCAN_RESULT_TIMEOUT_MS: Long = 75_000

@@ -16,76 +16,97 @@ import Combine
 /// before regions has nothing to show or set.
 struct LoraRegionSection: View {
     @ObservedObject var device: BLEDevice
+
+    var body: some View {
+        if device.rocketConfig?.loraRegion != nil {
+            Section(header: Text(LoraRegionText.sectionTitle),
+                    footer: Text(LoraRegionText.footer)) {
+                LoraRegionRows(device: device)
+            }
+        }
+    }
+}
+
+/// The region's rows: a section of their own on a rocket's page
+/// (`LoraRegionSection`), and at the top of the Channel group on the base
+/// station's. A view of its own for the same reason (#361).
+struct LoraRegionRows: View {
+    @ObservedObject var device: BLEDevice
+    /// The base station's group, which also has the link mode, given here:
+    /// that mode's limits only, without the power's and "Starts on", which are
+    /// beside the power and the frequency there.
+    var hopping: Bool?
     @EnvironmentObject var fleet: BLEFleet
 
     var body: some View {
         if let cfg = device.rocketConfig, let inUse = cfg.loraRegion {
-            Section(header: Text(LoraRegionText.sectionTitle),
-                    footer: Text(LoraRegionText.footer)) {
-                // A page of its own, not a menu (user 2026-12-27: the list
-                // of regions could not be scrolled). Settings is redrawn with
-                // every frame the board sends, and each redraw rebuilds an
-                // open menu, which puts a list too long for the screen back
-                // at its top (seen in the simulator: scrolled, then back
-                // within a second, also with the picker kept out of the
-                // redraw). A pushed list keeps its place.
-                Picker(LoraRegionText.pickerLabel, selection: overrideBinding) {
-                    ForEach(LoraRegion.pickerCodes, id: \.self) { code in
-                        Text(LoraRegionText.optionName(code)).tag(code)
-                    }
+            // A page of its own, not a menu (user 2026-12-27: the list
+            // of regions could not be scrolled). Settings is redrawn with
+            // every frame the board sends, and each redraw rebuilds an
+            // open menu, which puts a list too long for the screen back
+            // at its top (seen in the simulator: scrolled, then back
+            // within a second, also with the picker kept out of the
+            // redraw). A pushed list keeps its place.
+            Picker(LoraRegionText.pickerLabel, selection: overrideBinding) {
+                ForEach(LoraRegion.pickerCodes, id: \.self) { code in
+                    Text(LoraRegionText.optionName(code)).tag(code)
                 }
-                .pickerStyle(.navigationLink)
-                .disabled(!device.isConnected || inFlight)
+            }
+            .pickerStyle(.navigationLink)
+            .disabled(!device.isConnected || inFlight)
 
+            // On the base station's page only where it says more than the pick.
+            if hopping == nil || inUse == LoraRegion.none || inUse != cfg.loraRegionOverride {
                 row(LoraRegionText.rowInUse,
                     LoraRegion.name(inUse)
                         ?? (inUse == LoraRegion.none ? LoraRegionText.noneInUse : LoraRegionText.newerRegion))
-                // What the region in use limits (user 2026-12-27: in place of
-                // which fix or phone set it).
-                if let p = LoraRegion.profile(inUse) {
-                    ForEach(LoraRegionText.limits(p, dutyPermille: cfg.loraDutyPermille), id: \.label) { limit in
-                        row(limit.label, limit.value)
-                    }
-                    if p.keepsChannel {
-                        row(LoraRegionText.rowStartsOn, LoraRegionText.startsOn(p, keptMHz: cfg.loraKeptMHz))
-                        Text(LoraRegionText.startsOnNote(p, keptMHz: cfg.loraKeptMHz))
-                            .font(.caption).foregroundColor(.secondary)
-                    }
+            }
+            // What the region in use limits (user 2026-12-27: in place of
+            // which fix or phone set it).
+            if let p = LoraRegion.profile(inUse) {
+                ForEach(LoraRegionText.limits(p, dutyPermille: cfg.loraDutyPermille, hopping: hopping),
+                        id: \.label) { limit in
+                    row(limit.label, limit.value)
                 }
-                if let duty = cfg.loraDutyPermille, duty > 0 {
-                    row(LoraRegionText.rowAirtime,
-                        LoraRegionText.airtimeText(usedMs: cfg.loraAirtimeUsedMs ?? 0, dutyPermille: duty))
+                if p.keepsChannel, hopping == nil {
+                    row(LoraRegionText.rowStartsOn, LoraRegionText.startsOn(p, keptMHz: cfg.loraKeptMHz))
+                    Text(LoraRegionText.startsOnNote(p, keptMHz: cfg.loraKeptMHz))
+                        .font(.caption).foregroundColor(.secondary)
                 }
-                // The pad rate override (cmd 87): a rocket that reports "lrp",
-                // in a region with an airtime limit, or with Full rate still on
-                // so it can be turned off anywhere.
-                if !device.isBaseStation, let full = cfg.loraPadFullRate,
-                   full || (cfg.loraDutyPermille ?? 0) > 0 {
-                    Toggle(LoraRegionText.padRateLabel, isOn: padFullRateBinding)
-                        .disabled(!device.isConnected || inFlight)
-                    Text(LoraRegionText.padRateNote(full: full, region: inUse,
-                                                    dutyPermille: cfg.loraDutyPermille ?? 0))
-                        .font(.caption).foregroundColor(full ? .orange : .secondary)
-                }
+            }
+            if let duty = cfg.loraDutyPermille, duty > 0 {
+                row(LoraRegionText.rowAirtime,
+                    LoraRegionText.airtimeText(usedMs: cfg.loraAirtimeUsedMs ?? 0, dutyPermille: duty))
+            }
+            // The pad rate override (cmd 87): a rocket that reports "lrp",
+            // in a region with an airtime limit, or with Full rate still on
+            // so it can be turned off anywhere.
+            if !device.isBaseStation, let full = cfg.loraPadFullRate,
+               full || (cfg.loraDutyPermille ?? 0) > 0 {
+                Toggle(LoraRegionText.padRateLabel, isOn: padFullRateBinding)
+                    .disabled(!device.isConnected || inFlight)
+                Text(LoraRegionText.padRateNote(full: full, region: inUse,
+                                                dutyPermille: cfg.loraDutyPermille ?? 0))
+                    .font(.caption).foregroundColor(full ? .orange : .secondary)
+            }
 
-                if inUse == LoraRegion.none {
-                    // #2035: once the rocket's own fix is outside the table,
-                    // only a pick helps.
-                    Text(!device.isBaseStation && cfg.loraRegionFix == 0
-                         ? LoraRegionText.transmitterOffPick : LoraRegionText.transmitterOff)
-                        .font(.caption).foregroundColor(.orange)
-                } else if let held = cfg.loraRegionHeld,
-                          let text = LoraRegionText.transmitHeld(held, regionName: LoraRegion.name(inUse) ?? "")  {
-                    Text(text).font(.caption).foregroundColor(.orange)
-                } else if device.isBaseStation, let rr = cfg.loraRocketRegion, rr != inUse,
-                          let rrName = LoraRegion.name(rr) {
-                    Text(LoraRegionText.rocketRegionDiffers(rocketRegionName: rrName))
-                        .font(.caption).foregroundColor(.orange)
-                } else if !device.isBaseStation, let warn = aboveLimitWarning(cfg, region: inUse) {
-                    // The base station shows this under its TX power control;
-                    // a rocket's power is set from there, so here it only reads.
-                    Text(warn).font(.caption).foregroundColor(.orange)
-                }
+            if inUse == LoraRegion.none {
+                // #2035: once the rocket's own fix is outside the table,
+                // only a pick helps.
+                Text(!device.isBaseStation && cfg.loraRegionFix == 0
+                     ? LoraRegionText.transmitterOffPick : LoraRegionText.transmitterOff)
+                    .font(.caption).foregroundColor(.orange)
+            } else if let held = cfg.loraRegionHeld,
+                      let text = LoraRegionText.transmitHeld(held, regionName: LoraRegion.name(inUse) ?? "")  {
+                Text(text).font(.caption).foregroundColor(.orange)
+            } else if device.isBaseStation, let rr = cfg.loraRocketRegion, rr != inUse,
+                      let rrName = LoraRegion.name(rr) {
+                Text(LoraRegionText.rocketRegionDiffers(rocketRegionName: rrName))
+                    .font(.caption).foregroundColor(.orange)
+            } else if !device.isBaseStation, let warn = aboveLimitWarning(cfg, region: inUse) {
+                // The base station shows this under its TX power control;
+                // a rocket's power is set from there, so here it only reads.
+                Text(warn).font(.caption).foregroundColor(.orange)
             }
         }
     }

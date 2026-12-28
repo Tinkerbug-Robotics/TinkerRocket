@@ -352,7 +352,8 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertEqual(LoraRegionText.startsOn(ic, keptMHz: nil), "912.6 MHz")
         XCTAssertEqual(LoraRegionText.startsOn(ic, keptMHz: 918.2), "918.2 MHz")
         XCTAssertEqual(LoraRegionText.startsOnNote(ic, keptMHz: nil),
-                       "Change the channel on the base station. Once it hears the rocket there, both start on that channel.")
+                       "Change the frequency in the base station\u{2019}s settings. Once it hears the rocket there, "
+                           + "both start on that channel.")
         XCTAssertEqual(LoraRegionText.startsOnNote(ic, keptMHz: 918.2),
                        "This board keeps its channel when it is switched off. To go back to 912.6 MHz, pick Automatic, then IREC.")
     }
@@ -461,6 +462,19 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertEqual(lines("EU", duty: 25).last, "Airtime: Up to 2.5% of each hour")
         XCTAssertEqual(lines("EU", duty: 0).last, "Power: Up to 22 dBm", "a board that applies no airtime limit")
         XCTAssertEqual(lines("US", duty: 100).last, "Airtime: Up to 10% of each hour")
+
+        // The base station's Channel group: the figures of the link mode beside
+        // them, and the power in its own group.
+        func channel(_ id: String, hopping: Bool) -> [String] {
+            LoraRegionText.limits(LoraRegion.profile(code(id))!, hopping: hopping).map { "\($0.label): \($0.value)" }
+        }
+        XCTAssertEqual(channel("HK", hopping: false).first, "Band: 919.5\u{2013}920 MHz")
+        XCTAssertEqual(channel("HK", hopping: true).first, "Band: 920\u{2013}925 MHz")
+        XCTAssertEqual(channel("AR", hopping: true), ["Band: 915\u{2013}928 MHz", "Bandwidth: Up to 125 kHz"])
+        XCTAssertEqual(channel("EU", hopping: false), ["Band: 869.4\u{2013}869.65 MHz", "Bandwidth: Up to 250 kHz",
+                                                       "Airtime: Up to 10% of each hour"])
+        XCTAssertEqual(LoraRegionText.regionLimit(profile("US"), hopping: false), "-4 dBm")
+        XCTAssertEqual(LoraRegionText.regionLimit(profile("US"), hopping: true), "22 dBm", "what the radio can send")
 
         // Every region: a band, a bandwidth and a power, and no line twice.
         for p in LoraRegionTable.profiles {

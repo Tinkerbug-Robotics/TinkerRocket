@@ -179,19 +179,22 @@ final class NetworkCopyTests: XCTestCase {
         }
     }
 
-    /// Base station: Region, then Network, then Link Mode and the rest.
-    func testBaseStation_NetworkFollowsTheRegion() throws {
-        let lora = try body(of: "loRaSections", in: try settingsSource())
-        try assertOrder(["LoraRegionSection(device: device)", "networkSection",
-                         "Section(header: Text(\"Link Mode\")", "Section(header: Text(\"LoRa TX Power\")"],
-                        in: lora, "loRaSections")
+    /// Base station: "let's put the network first" (user 2026-12-28), then the
+    /// channel (region, link mode, frequency and the scan), power and firmware.
+    func testBaseStation_NetworkComesFirst() throws {
+        let src = try settingsSource()
+        try assertOrder(["networkSection", "channelSection", "powerSection", "firmwareSection"],
+                        in: try body(of: "baseStationSections", in: src), "baseStationSections")
+        try assertOrder(["LoraRegionRows(device: device", "LoraRegionText.rowLinkMode", "LoraRegionText.rowFrequency",
+                         "\"Frequency Scan\""],
+                        in: try body(of: "channelSection", in: src), "channelSection")
     }
 
-    /// Rocket: the Radio switch, Region, then Network.
-    func testRocket_NetworkFollowsTheRegion() throws {
+    /// Rocket: the Radio switch, Network, then Region.
+    func testRocket_NetworkComesBeforeTheRegion() throws {
         let radio = try body(of: "radioSection", in: try settingsSource())
-        try assertOrder(["Toggle(\"LoRa Telemetry\"", "LoraRegionSection(device: device)",
-                         "networkSection"], in: radio, "radioSection")
+        try assertOrder(["Toggle(\"LoRa Telemetry\"", "networkSection",
+                         "LoraRegionSection(device: device)"], in: radio, "radioSection")
     }
 
     /// One Network section per layout: nothing else places it any more.
@@ -201,6 +204,6 @@ final class NetworkCopyTests: XCTestCase {
             let t = $0.trimmingCharacters(in: .whitespaces)
             return t == "networkSection" || t.hasPrefix("if !offline { networkSection")
         }
-        XCTAssertEqual(uses.count, 2, "networkSection belongs in loRaSections and radioSection only")
+        XCTAssertEqual(uses.count, 2, "networkSection belongs in baseStationSections and radioSection only")
     }
 }

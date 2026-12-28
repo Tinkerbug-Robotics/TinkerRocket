@@ -537,6 +537,8 @@ class MainActivity : ComponentActivity() {
                                             // be the only way forward for an FC that
                                             // cannot finish booting.
                                             onOpenFirmware = { tab = 0; openTool("ota", page.deviceId) },
+                                            // A base station's Channel group.
+                                            onOpenFrequencyScan = { tab = 0; openTool("scan", page.deviceId) },
                                             // #1629: and at the dashboard's six-face
                                             // accelerometer calibration, the same way.
                                             onOpenAccelCal = { tab = 0; openTool("accelcal", page.deviceId) },

@@ -213,6 +213,8 @@ private struct SettingsContent: View {
     private enum Screen: Hashable {
         case firmwareUpdate
         case network
+        case frequency
+        case frequencyScan
     }
 
     /// What was changed here since the rocket's settings were opened, for the
@@ -252,12 +254,6 @@ private struct SettingsContent: View {
     @State private var loraTxTouchedAt: Date?
     private static let loraTxHydrationHoldS: TimeInterval = 3.0
 
-    // Transmit slots (BS only, three rockets on one base station) — device
-    // state on the base station, hydrated from its "lts" readback with the
-    // same tap-hold as link mode. Defaults on, like the firmware.
-    @State private var txSlotsOn = true
-    @State private var txSlotsTouchedAt: Date?
-    private static let txSlotsHydrationHoldS: TimeInterval = 3.0
 
     @FocusState private var focusedField: EditField?
     @State private var lastFocusedField: EditField?
@@ -293,7 +289,6 @@ private struct SettingsContent: View {
         Binding(get: { shownTab }, set: { tab = $0 })
     }
 
-    private var currentFreqMHz: Float { device.rocketConfig?.loraFreqMHz ?? 915.0 }
 
     /// What this sheet may offer right now (SettingsAccess.swift has the rule
     /// and why).  The flight computer's settings need it running: with its rail
@@ -460,7 +455,6 @@ private struct SettingsContent: View {
                     rocketSettingsSections
                 } else if device.isBaseStation {
                     baseStationSections
-                    firmwareSection
                 } else if rocketId == nil && !device.unitID.isEmpty {
                     WhichRocketSection(device: device)
                     // What is the board's own, whichever rocket it goes in.
@@ -502,6 +496,8 @@ private struct SettingsContent: View {
                 switch screen {
                 case .firmwareUpdate: FirmwareUpdateView(device: device)
                 case .network: NetworkView(fleet: fleet)
+                case .frequency: FrequencyEntryView(device: device)
+                case .frequencyScan: FrequencyScanView(device: device, isPage: true)
                 }
             }
             .toolbar {
@@ -579,22 +575,27 @@ private struct SettingsContent: View {
                    loraTxTouchedAt.map({ Date().timeIntervalSince($0) > Self.loraTxHydrationHoldS }) ?? true {
                     loraTxOff = txd
                 }
-                if let lts = cfg.loraTxSlots,
-                   txSlotsTouchedAt.map({ Date().timeIntervalSince($0) > Self.txSlotsHydrationHoldS }) ?? true {
-                    txSlotsOn = lts
-                }
             }
         }
     }
 
-    // MARK: - Base station (read-only display)
+    // MARK: - Base station
 
+    /// The base station's own settings, and only those (user 2026-12-28: "the
+    /// items are not grouped logically. let's put the network first"): the
+    /// network, which decides whether two boards hear each other at all, then
+    /// the channel they meet on, the power, and the firmware. The rocket's are
+    /// not here, so a line says where they are. Transmit slots have no switch:
+    /// they are always on (`BLEDevice.turnTransmitSlotsOnIfOff`).
     @ViewBuilder
     private var baseStationSections: some View {
-        FollowedRocketSections(station: device, known: fleet.knownDevices)
-
-        // The network ID rides inside, right after the region.
-        loRaSections
+        networkSection
+        channelSection
+        powerSection
+        firmwareSection
+        Section {} footer: {
+            Text("Settings are saved per rocket. To change them, disconnect and open the rocket under Rockets.")
+        }
     }
 
     // #150: Network (restored from #136, with the drift bug fixed).  The
@@ -690,58 +691,73 @@ private struct SettingsContent: View {
         }
     }
 
+    /// Where the base station and its rockets talk: the region, which decides
+    /// the band and whether the transmitter runs at all, the link mode, and
+    /// the frequency with the two ways to change it.
+    private var channelSection: some View {
+        Section(header: Text(LoraRegionText.channelTitle), footer: channelFooter) {
+            LoraRegionRows(device: device, hopping: linkModeHopping)
+
+            // #150: Fixed vs Hopping.  Applies on change (no Apply button,
+            // #144); no control here takes the focus, which keeps the section
+            // safe next to live readback (#361): the frequency is typed on a
+            // page of its own.
+            VStack(alignment: .leading, spacing: 8) {
+                Text(LoraRegionText.rowLinkMode)
+                Picker(LoraRegionText.rowLinkMode, selection: linkModeBinding) {
+                    Text("Fixed Channel").tag(false)
+                    Text("Frequency Hopping").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .disabled(device.autoApplyRefusalReason() != nil ||
+                          (hopUnavailable && !linkModeHopping))
+                Text(linkModeNote).font(.caption).foregroundColor(.secondary)
+            }
+
+            // While hopping there is no one frequency, and the base station
+            // takes no other (it refuses cmd 10).
+            if let current = device.rocketConfig?.loraFreqMHz, !linkModeHopping {
+                NavigationLink(value: Screen.frequency) {
+                    summaryRow(LoraRegionText.rowFrequency, "\(ScanChannelPick.mhzText(current)) MHz")
+                }
+            } else {
+                summaryRow(LoraRegionText.rowFrequency, linkModeHopping ? LoraRegionText.frequencyHopping : "—")
+            }
+            if let move = device.frequencyMove, !linkModeHopping {
+                Text(move.text(currentMHz: device.rocketConfig?.loraFreqMHz))
+                    .font(.caption).foregroundColor(move.failed ? .orange : .secondary)
+            }
+            if let cfg = device.rocketConfig, let p = cfg.loraRegion.flatMap(LoraRegion.profile), p.keepsChannel {
+                VStack(alignment: .leading, spacing: 4) {
+                    // Written as the frequency above it is.
+                    summaryRow(LoraRegionText.rowStartsOn,
+                               "\(ScanChannelPick.mhzText(Float(cfg.loraKeptMHz ?? p.rendezvousMHz))) MHz")
+                    Text(LoraRegionText.startsOnBoth).font(.caption).foregroundColor(.secondary)
+                }
+            }
+            // Also on the dashboard, with the tests, and as there not in the
+            // air: the base station hears no rocket while it scans.
+            NavigationLink(value: Screen.frequencyScan) { Text("Frequency Scan") }
+                .disabled(!device.isConnected || device.telemetry.state == "INFLIGHT")
+        }
+    }
+
     @ViewBuilder
-    private var loRaSections: some View {
-        // The region decides the band, the power limit and whether the
-        // transmitter runs at all, so it comes first.
-        LoraRegionSection(device: device)
-
-        // The network ID decides whether two boards hear each other at all,
-        // so it sits with the radio settings, not under them (2026-12-11: a
-        // rocket on 153 and a base station on 240, and the user found the
-        // fix only by scrolling past every LoRa section).
-        networkSection
-
-        // #150: Fixed vs Hopping link-mode picker.  Applies on change (no
-        // Apply button, #144); non-focusable control keeps this section
-        // safe next to live readback (#361).
-        Section(header: Text("Link Mode"), footer: Text(linkModeFooter)) {
-            Picker("Link Mode", selection: linkModeBinding) {
-                Text("Fixed Channel").tag(false)
-                Text("Frequency Hopping").tag(true)
+    private var channelFooter: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            // WHY the link mode is locked, instead of greying it silently.
+            if let refusal = device.autoApplyRefusalReason() {
+                Text(refusal.rawValue).foregroundColor(.orange)
             }
-            .pickerStyle(.segmented)
-            .disabled(device.autoApplyRefusalReason() != nil ||
-                      (hopUnavailable && !linkModeHopping))
+            Text(LoraRegionText.channelFooter)
         }
+    }
 
-        // Three rockets, one base station: each rocket transmits in its own
-        // third of the 500 ms period. Next to link mode because it only
-        // applies in one of them: hidden while hopping, where the base station
-        // never assigns slots and the rocket refuses them. The setting is kept
-        // and shows again on Fixed Channel.
-        if device.isBaseStation && !linkModeHopping {
-            Section(header: Text("Transmit Slots"), footer: Text(txSlotsFooter)) {
-                Toggle("Transmit Slots", isOn: txSlotsBinding)
-                    .disabled(!txSlotsSupported || !device.isConnected)
-            }
-        }
-
-        Section(header: Text("LoRa Frequency"),
-                footer: Text("Both devices start on the factory channel and should report the same frequency.")) {
-            HStack {
-                Text("Current")
-                Spacer()
-                Text(String(format: "%.2f MHz", currentFreqMHz))
-                    .foregroundColor(.secondary)
-                    .font(.system(.body, design: .monospaced))
-            }
-        }
-
-        Section(header: Text("LoRa TX Power"), footer: txPowerFooter) {
+    private var powerSection: some View {
+        Section(header: Text(LoraRegionText.powerTitle), footer: txPowerFooter) {
             Stepper(value: $txPowerDbm, in: -9...22) {
                 HStack {
-                    Text("Power")
+                    Text(LoraRegionText.rowTransmitPower)
                     Spacer()
                     Text("\(txPowerDbm) dBm")
                         .foregroundColor(.secondary)
@@ -758,6 +774,10 @@ private struct SettingsContent: View {
             // readback carries both ("lpw" and "lhp").
             .onChange(of: linkModeHopping) { _ in
                 if let cfg = device.rocketConfig, let pwr = reportedTxPowerDbm(cfg) { txPowerDbm = pwr }
+            }
+            if let p = device.rocketConfig?.loraRegion.flatMap(LoraRegion.profile),
+               let limit = LoraRegionText.regionLimit(p, hopping: linkModeHopping) {
+                summaryRow(LoraRegionText.rowRegionLimit, limit)
             }
         }
     }
@@ -1416,7 +1436,7 @@ private struct SettingsContent: View {
     }
 
     /// "LoRa off": hold the rocket's transmitter silent.  Lives on General
-    /// (not in loRaSections, which is the base station's read-only view of
+    /// (not in channelSection, which is the base station's own view of
     /// frequency and power) because this one is a per-rocket operating
     /// decision the user makes at the pad.
     @ViewBuilder
@@ -1428,10 +1448,11 @@ private struct SettingsContent: View {
         }
         // The out computer's own setting, like the switch above, so it works
         // with the flight computer off.
-        LoraRegionSection(device: device)
-        // The out computer's own network ID, beside the region: both decide
-        // whether the base station hears this rocket at all.
+        // The out computer's own network ID and the region: both decide
+        // whether the base station hears this rocket at all. The network comes
+        // first, as on the base station's page.
         networkSection
+        LoraRegionSection(device: device)
     }
 
     /// True once a config readback has arrived AND it carried `ltxd`.  The two
@@ -2690,12 +2711,7 @@ private struct SettingsContent: View {
         (device.rocketConfig?.loraHopDwell ?? 1) == 0
     }
 
-    private var linkModeFooter: String {
-        // Surface WHY the picker is locked (same pattern as txPowerFooter)
-        // instead of greying silently.
-        if let refusal = device.autoApplyRefusalReason() {
-            return refusal.rawValue
-        }
+    private var linkModeNote: String {
         if hopUnavailable {
             // #2024: say which setting to change, or that the region never hops.
             let p = device.rocketConfig?.loraRegion.flatMap(LoraRegion.profile)
@@ -2705,37 +2721,6 @@ private struct SettingsContent: View {
         return linkModeHopping
             ? "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. This is the default."
             : "Stays on one channel."
-    }
-
-    /// The base station reported "lts", so its firmware takes the command.
-    /// Older firmware never gets it sent.
-    private var txSlotsSupported: Bool { device.rocketConfig?.loraTxSlots != nil }
-
-    private var txSlotsFooter: String {
-        if device.isConnected, device.rocketConfig != nil, !txSlotsSupported {
-            return "Update this base station\u{2019}s firmware to use transmit slots."
-        }
-        let when = "Works only on a fixed channel at SF8."
-        if txSlotsOn, let sf = device.rocketConfig?.loraSF, sf != 8 {
-            return "On, but inactive at SF\(sf). " + when
-        }
-        return txSlotsOn
-            ? "Each board (Board IDs 1-3) gets its own time slot, so up to three share the channel without colliding. " + when
-            : "Rockets transmit on their own timing. Fine for one; with several, packets collide. " + when
-    }
-
-    private var txSlotsBinding: Binding<Bool> {
-        Binding(
-            get: { txSlotsOn },
-            set: { newValue in
-                guard newValue != txSlotsOn else { return }
-                txSlotsOn = newValue
-                txSlotsTouchedAt = Date()   // hold off hydration (see onReceive)
-                if device.isConnected, txSlotsSupported {
-                    device.sendLoRaTxSlots(newValue)
-                }
-            }
-        )
     }
 
     private var linkModeBinding: Binding<Bool> {
@@ -2881,69 +2866,6 @@ private struct OpenedRocketNotes: View {
         }
         .font(.caption).foregroundColor(.secondary)
         .padding(.vertical, 2)
-    }
-}
-
-// MARK: - Over a base station
-
-/// The rocket of the board that the base station's radio follows, looked up as
-/// for the dashboard's strip (`KnownDeviceStore.followedBoard`), with no name
-/// where that has no line, and what the rocket has set of what that board has.
-/// Nothing here can be changed: no setting rides LoRa. What the base station
-/// hears redraws this view, not the fields below it. Android twin:
-/// SettingsScreen's FollowedRocketSections.
-private struct FollowedRocketSections: View {
-    @ObservedObject var station: BLEDevice
-    @ObservedObject var known: KnownDeviceStore
-    @EnvironmentObject var store: RocketProfileStore
-
-    var body: some View {
-        let board = known.followedBoard(of: station)
-        let rocket = board.flatMap { store.rocket(store.rocketOfBoard($0.unitID)) }
-        Section(header: Text("Current Rocket")) {
-            if board != nil {
-                HStack {
-                    Image("RocketIcon")
-                        .resizable().renderingMode(.template)
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 20, height: 20)
-                        .foregroundColor(.accentColor)
-                    Text(rocket?.name ?? BoardText.unassigned)
-                        .fontWeight(.semibold)
-                }
-            }
-            Text("Settings are saved per rocket. To change them, disconnect and open the rocket under Rockets.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
-
-        let rows = summary(of: store.settings(of: rocket?.id), on: board)
-        if !rows.isEmpty {
-            Section(header: Text("Summary")) {
-                ForEach(rows, id: \.label) { row in
-                    SideBySide { Text(row.label) } trailing: { Text(row.value).foregroundColor(.secondary) }
-                }
-            }
-        }
-    }
-
-    /// Only what the rocket has: the rest is a default that nobody set.
-    private func summary(of p: RocketProfile?, on board: KnownDevice?) -> [(label: String, value: String)] {
-        guard let p, let board else { return [] }
-        let shown = p.owned.intersection(AppFeatures(families: [board.boardFamily]).shownGroups)
-        var rows: [(label: String, value: String)] = []
-        if shown.isSuperset(of: [.flightStabilization, .rollControl]) { rows.append(("Control mode", p.controlModeLabel)) }
-        if shown.contains(.camera) { rows.append(("Camera", cameraLabel(p.cameraType))) }
-        if shown.contains(.imuOrient) {
-            rows.append(("IMU mounting", p.imuOrientSetting == 0xFF
-                ? "Auto" : "Nose \(FlightSettingsData.b2rName(code: p.imuOrientSetting))"))
-        }
-        if shown.contains(.gainSchedule) { rows.append(("Gain scheduling", p.gainScheduleEnabled ? "On" : "Off")) }
-        return rows
-    }
-
-    private func cameraLabel(_ t: UInt8) -> String {
-        switch t { case 1: return "GoPro"; case 2: return "RunCam"; default: return "None" }
     }
 }
 

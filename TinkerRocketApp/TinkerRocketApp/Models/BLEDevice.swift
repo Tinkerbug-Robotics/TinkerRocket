@@ -253,6 +253,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// the chart for review.
     private var pendingAutoApply: Bool = false
 
+    /// Once per connection (see `turnTransmitSlotsOnIfOff`).
+    private var transmitSlotsTurnedOn = false
+
     // MARK: - Device identity (populated from config_identity readback)
 
     /// e.g. "a1b2c3d4" (immutable hardware ID). `didSet`: with it the settings
@@ -675,6 +678,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // finish anyway.
         hasAutoSelectedChannel = false
         pendingAutoApply = false
+        frequencyMove = nil
+        transmitSlotsTurnedOn = false
         // Drop any cached mag-cal status so a stale REVIEW from a previous
         // session doesn't show up on reconnect (issue #96).  The FC
         // republishes IDLE on reconnect anyway.
@@ -1194,8 +1199,34 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // channel, and either commits or rolls back atomically.  The app
         // no longer has to coordinate the 2-step dance.
         sendLoRaConfig(freqMHz: freqMHz, bwKHz: bw, sf: sf, cr: cr, txPower: pwr)
+        frequencyMove = FrequencyMove(targetMHz: freqMHz)
+        frequencyMoveGeneration += 1
+        let mine = frequencyMoveGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + frequencyMoveTimeoutS) { [weak self] in
+            guard let self, self.frequencyMoveGeneration == mine, self.frequencyMove != nil else { return }
+            self.frequencyMove?.failed = true
+        }
         return true
     }
+
+    /// A frequency change that was sent, until the base station reports the new
+    /// frequency, or `failed` once the time its transaction takes is over: the
+    /// relay (3 s at most), then 5 s to hear every rocket on the new channel.
+    /// It reports its channel after either end, but also at other times, so an
+    /// old frequency in a report is no answer yet. Android twin:
+    /// `DeviceSession.frequencyMove`.
+    struct FrequencyMove: Equatable {
+        let targetMHz: Float
+        var failed = false
+
+        /// `currentMHz`: the frequency that the base station reports.
+        func text(currentMHz: Float?) -> String {
+            failed ? ScanChannelPick.notSwitched(currentMHz: currentMHz) : ScanChannelPick.applyingText(targetMHz)
+        }
+    }
+    @Published private(set) var frequencyMove: FrequencyMove?
+    private var frequencyMoveGeneration = 0
+    var frequencyMoveTimeoutS: TimeInterval = 10
 
     /// Relay a new LoRa TX-power value to every tracked rocket and apply
     /// the same power to this base station.  Keeps freq/SF/BW/CR from the
@@ -1256,8 +1287,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         payload.append(cr)
         payload.append(UInt8(bitPattern: txPower))
         sendRawCommand(10, payload: payload)
+        // Not the frequency: the base station may go back to the old one, and
+        // until it has said which, the app would name a channel nobody is on.
         if var cfg = rocketConfig {
-            cfg.loraFreqMHz = freqMHz
             cfg.loraSF = sf
             cfg.loraBwKHz = bwKHz
             cfg.loraCR = cr
@@ -1297,12 +1329,20 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Transmit slots (up to three rockets on one base station), BS BLE cmd 82
     /// (BLE_BS_CMD_SET_TX_SLOTS). The BASE STATION runs them: it times each
     /// rocket's frames and tells each one where to put its transmit grid
-    /// (uplink 82), slot (rid - 1) % 3 unless that slot is taken. 1 = run
-    /// slots (the default); 0 = stop, and release every rocket to free-running.
-    /// Desired-state, never a toggle (same reason as cmd 68). Rockets refuse a
-    /// slot while hopping, so slots only apply in fixed-frequency mode (at
-    /// SF8); the readback "lts" confirms. Not 70: that is OTA_BEGIN on BLE.
-    /// Settings sends it only to a base station that reports "lts".
+    /// (uplink 82), slot (rid - 1) % 3 unless that slot is taken, on a fixed
+    /// channel and while hopping. 1 = run slots (the default); 0 = stop, and
+    /// release every rocket to free-running. Not 70: that is OTA_BEGIN on BLE.
+    ///
+    /// The app only turns them on (user 2026-12-28: no switch, always on): a
+    /// base station that reports them off, from a switch the app once had, is
+    /// told once per connection. The command stays for the bench. Firmware that
+    /// reports no "lts" predates them and is never sent it.
+    private func turnTransmitSlotsOnIfOff() {
+        guard isBaseStation, rocketConfig?.loraTxSlots == false, !transmitSlotsTurnedOn else { return }
+        transmitSlotsTurnedOn = true
+        sendRawCommand(82, payload: Data([0x01]))
+    }
+
     static let loraRegionKeys = ["lrg", "lrs", "lro", "lrf", "lrl", "lra", "lrd", "lru", "lrr", "lrp",
                                  "lhp", "lhpa", "lrh", "lrk"]
 
@@ -1408,13 +1448,6 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         sendRawCommand(86, payload: LoraRegion.commandPayload(code))
     }
 
-    func sendLoRaTxSlots(_ on: Bool) {
-        sendRawCommand(82, payload: Data([on ? 0x01 : 0x00]))
-        if var cfg = rocketConfig {
-            cfg.loraTxSlots = on
-            rocketConfig = cfg
-        }
-    }
 
     /// #1176 step 6 — end a flight the rocket RESTORED after an in-flight
     /// reboot, without waiting for it to time itself out.
@@ -3317,6 +3350,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 existing = cfg
             }
             settingsLink.noteMainReport()
+            // The base station is on the new channel: the move is over.
+            if let move = frequencyMove, ScanChannelPick.sameChannel(move.targetMHz, frame.loraFreqMHz) {
+                frequencyMove = nil
+            }
+            turnTransmitSlotsOnIfOff()
             triggerAutoChannelSelectIfNeeded()
             return
         }
@@ -3522,6 +3560,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             if let rid = dict["rid"] as? Int { rocketID = UInt8(rid) }
             if let dt = dict["dt"] as? String {
                 deviceType = BLEDeviceType(rawValue: dt) ?? deviceType
+                turnTransmitSlotsOnIfOff()   // its config came first, maybe before its type was known
             }
             if let fw = dict["fw"] as? String { firmwareVersion = fw }
             print("[CFG] Identity: uid=\(unitID) name=\(unitName) nid=\(networkID) rid=\(rocketID) type=\(deviceType.rawValue) fw=\(firmwareVersion)")

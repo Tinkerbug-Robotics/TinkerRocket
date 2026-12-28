@@ -85,12 +85,12 @@ class LoraSectionsTest {
     )
 
     @Test
-    fun all_three_radio_sections_render() {
+    fun link_mode_frequency_and_power_render() {
         // The whole point of the change: this branch used to stop before them.
         compose.setContent { LoraSections(session(BleDeviceType.BASE_STATION)) }
         compose.onNodeWithText("Link Mode").assertIsDisplayed()
-        compose.onNodeWithText("LoRa Frequency").assertIsDisplayed()
-        compose.onNodeWithText("LoRa TX Power").assertIsDisplayed()
+        compose.onNodeWithText("Frequency").assertIsDisplayed()
+        compose.onNodeWithText("Transmit Power").assertIsDisplayed()
     }
 
     @Test
@@ -98,7 +98,7 @@ class LoraSectionsTest {
         // Twice, not once, and deliberately: Link Mode and TX Power are
         // separate controls that both went dead, and a reason printed under
         // only one of them leaves the other unexplained. iOS prints it in both
-        // footers for the same reason.
+        // footers for the same reason. The frequency is in Link Mode's group.
         compose.setContent { LoraSections(session(BleDeviceType.BASE_STATION)) }
         compose.onAllNodesWithText("Base station is not connected.")
             .assertCountEquals(2)
@@ -197,12 +197,11 @@ class LoraSectionsTest {
     }
 
     @Test
-    fun the_network_section_sits_with_the_lora_sections_before_link_mode() {
+    fun the_network_section_comes_before_the_channel() {
         // 2026-12-11: a rocket on network ID 153 and a base station on 240,
-        // and the fix sat below LoRa TX Power, the last section on the
-        // screen. The ID decides whether the two hear each other at all, so
-        // it now follows the region (hidden here: no "lrg" readback) and
-        // comes before Link Mode, as on iOS (SettingsView.loRaSections).
+        // and the fix sat below the power, the last section on the screen. The
+        // ID decides whether the two hear each other at all, so it comes
+        // first, as on iOS (SettingsView.baseStationSections).
         compose.setContent {
             Column {
                 LoraSections(
@@ -213,8 +212,8 @@ class LoraSectionsTest {
             }
         }
         val network = compose.onNodeWithText("Network").getUnclippedBoundsInRoot()
-        val linkMode = compose.onNodeWithText("Link Mode").getUnclippedBoundsInRoot()
-        assertTrue("Network must come before Link Mode", network.bottom <= linkMode.top)
+        val channel = compose.onNodeWithText("Channel").getUnclippedBoundsInRoot()
+        assertTrue("Network must come before Channel", network.bottom <= channel.top)
         compose.onNodeWithText("This device").assertIsDisplayed()
     }
 

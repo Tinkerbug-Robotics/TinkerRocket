@@ -319,11 +319,16 @@ enum LoraRegionText {
     /// that (user, 2026-12-27).
     /// `dutyPermille` is the board's own airtime figure ("lrd") where it
     /// reports one.
-    static func limits(_ p: LoraRegionProfile, dutyPermille: Int? = nil) -> [Limit] {
+    /// `hopping`: the base station's Channel group, which has the link mode
+    /// beside them. Only that mode's figures, and not the power, which has a
+    /// group of its own (user 2026-12-28).
+    static func limits(_ p: LoraRegionProfile, dutyPermille: Int? = nil, hopping link: Bool? = nil) -> [Limit] {
         let hopBw = LoraRegion.hopBandwidthKHz(p)
         var rows: [Limit] = []
         func add(_ label: String, _ one: String, hop: String?) {
-            if let hop, hop != one {
+            if let link {
+                rows.append(Limit(label: label, value: link ? hop ?? one : one))
+            } else if let hop, hop != one {
                 rows.append(Limit(label: "\(label), \(oneChannel)", value: one))
                 rows.append(Limit(label: "\(label), \(hopping)", value: hop))
             } else {
@@ -339,7 +344,7 @@ enum LoraRegionText {
             rows.append(Limit(label: rowChannels, value: "Every \(stepKHz) kHz from \(mhz(p.gridStartMHz)) MHz"))
         }
         func power(_ limitDbm: Int) -> String { "Up to \(min(limitDbm, LoraRegionTable.moduleMaxDbm)) dBm" }
-        add(rowPower, power(p.fixedLimitDbm), hop: hopBw.map { _ in power(p.hopLimitDbm) })
+        if link == nil { add(rowPower, power(p.fixedLimitDbm), hop: hopBw.map { _ in power(p.hopLimitDbm) }) }
         let duty = dutyPermille ?? p.dutyPermille
         if duty > 0 {
             rows.append(Limit(label: rowAirtimeLimit, value: "Up to \(percentText(dutyPermille: duty)) of each hour"))
@@ -370,12 +375,33 @@ enum LoraRegionText {
     }
     static func startsOnNote(_ p: LoraRegionProfile, keptMHz: Double?) -> String {
         keptMHz == nil
-            ? "Change the channel on the base station. Once it hears the rocket there, both start on that channel."
+            ? "Change the frequency in the base station\u{2019}s settings. Once it hears the rocket there, both start on that channel."
             : "This board keeps its channel when it is switched off. To go back to \(mhz(p.rendezvousMHz)) MHz, pick Automatic, then \(p.name)."
     }
 
     static let footer =
         "Automatic picks the region by location. The limits are those of the region in use."
+
+    // The base station's settings: its radio in two groups under the network
+    // (user 2026-12-28), "Channel" and "Power".
+    static let channelTitle = "Channel"
+    static let channelFooter =
+        "Automatic picks the region by location. Changes here move the base station and the rocket together."
+    static let rowLinkMode = "Link Mode"
+    static let rowFrequency = "Frequency"
+    /// In place of a frequency while the link hops.
+    static let frequencyHopping = "Hopping"
+    /// IREC, under "Starts on" there: both boards keep the channel.
+    static let startsOnBoth =
+        "The base station and the rocket start on the last frequency they used together."
+    static let powerTitle = "Power"
+    static let rowTransmitPower = "Transmit Power"
+    static let rowRegionLimit = "Region Limit"
+    /// The region's limit for the link mode on screen, and never more than the
+    /// radio can send, as in `limits`.
+    static func regionLimit(_ p: LoraRegionProfile, hopping: Bool) -> String? {
+        LoraRegion.limitDbm(p, hopping: hopping).map { "\(min($0, LoraRegionTable.moduleMaxDbm)) dBm" }
+    }
 
     /// lrg == 0: the device keeps its transmitter off.
     static let transmitterOff =
@@ -523,7 +549,7 @@ enum LoraRegionText {
         "No channel in this scan fits the \(regionName) bands at the current bandwidth. Scan \(mhz(loMHz))\u{2013}\(mhz(hiMHz)) MHz."
     }
 
-    private static func mhz(_ v: Double) -> String {
+    static func mhz(_ v: Double) -> String {
         v == v.rounded() ? String(format: "%.0f", v) : String(format: "%g", v)
     }
 }

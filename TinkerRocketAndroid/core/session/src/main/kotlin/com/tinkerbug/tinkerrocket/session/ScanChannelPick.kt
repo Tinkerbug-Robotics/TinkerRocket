@@ -3,6 +3,8 @@ package com.tinkerbug.tinkerrocket.session
 import com.tinkerbug.tinkerrocket.protocol.FrequencyScanSample
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToLong
 
 /**
@@ -184,6 +186,75 @@ public object ScanChannelPick {
         val p = LoraRegion.profile(region) ?: return NO_CHOICE
         val span = LoraRegion.fixedSpan(p) ?: return NO_CHOICE
         return LoraRegionText.scanNoChoice(p.name, span.first, span.second)
+    }
+
+    // ── A typed frequency (the base station's settings, user 2026-12-28) ──
+
+    /**
+     * "918.2", or "918,2" where the keyboard has a comma. To whole kHz, as the
+     * boards report it. Null: not a frequency.
+     */
+    public fun parseMHz(text: String): Float? {
+        val v = text.trim().replace(',', '.').toDoubleOrNull() ?: return null
+        if (!v.isFinite() || v <= 0.0 || v >= 10_000.0) return null
+        return ((v * 1000).roundToLong() / 1000.0).toFloat()
+    }
+
+    /**
+     * Where a channel's centre may be: each band of the region less half the
+     * bandwidth on either side, to the whole kHz inside it. Empty where the
+     * bandwidth is not allowed.
+     */
+    public fun centerRanges(bwKHz: Float, region: Int): List<ClosedFloatingPointRange<Double>> {
+        fun inside(lo: Double, hi: Double): ClosedFloatingPointRange<Double>? {
+            val first = ceil(lo * 1000 - 0.001) / 1000
+            val last = floor(hi * 1000 + 0.001) / 1000
+            return if (first <= last) first..last else null
+        }
+        val p = LoraRegion.profile(region)
+            ?: return listOfNotNull(centerRange(bwKHz)?.let { inside(it.start, it.endInclusive) })
+        val bw = bwKHz.toDouble()
+        if (!bw.isFinite() || bw <= 0.0 || bw > p.maxBwKHz + 0.5 || bw < p.minBwKHz - 0.5) return emptyList()
+        return p.fixedBands.mapNotNull { inside(it.loMHz + bw / 2000.0, it.hiMHz - bw / 2000.0) }
+    }
+
+    /** Under the field: "Frequencies for IREC at 500 kHz: 902.25–911.75, … MHz." */
+    public fun entryNote(bwKHz: Float, region: Int): String {
+        val p = LoraRegion.profile(region)
+        val place = p?.let { "for ${it.name} " } ?: ""
+        val ranges = centerRanges(bwKHz, region)
+        if (ranges.isEmpty()) return "No frequency ${place}fits at ${bwText(bwKHz)} kHz."
+        val list = ranges.joinToString(", ") {
+            "${LoraRegionText.mhz(it.start)}–${LoraRegionText.mhz(it.endInclusive)}"
+        }
+        val grid = if (p != null && p.gridStepMHz > 0) {
+            ", every ${(p.gridStepMHz * 1000).roundToLong()} kHz from ${LoraRegionText.mhz(p.gridStartMHz)} MHz"
+        } else {
+            ""
+        }
+        return "Frequencies ${place}at ${bwText(bwKHz)} kHz: $list MHz$grid."
+    }
+
+    /** Why the typed frequency can't be used; null: it can. */
+    public fun entryProblem(text: String, bwKHz: Float, region: Int, currentMHz: Float?): String? {
+        val f = parseMHz(text) ?: return "Enter a frequency in MHz, such as 915.5."
+        if (sameChannel(f, currentMHz)) return ALREADY_ON_CHANNEL
+        if (fitsBand(f, bwKHz, region)) return null
+        return "${mhzText(f)} MHz can’t be used ${LoraRegion.profile(region)?.let { "in ${it.name}" } ?: "here"}."
+    }
+
+    public fun switchLabel(freqMHz: Float): String = "Switch to ${mhzText(freqMHz)} MHz"
+
+    public const val SWITCH_HELP: String =
+        "The rocket and base station switch together. Both go back if the rocket doesn’t follow."
+
+    /**
+     * The base station's transaction ended without the move, or it never
+     * started one. [currentMHz] is what it reports it is on.
+     */
+    public fun notSwitched(currentMHz: Float?): String {
+        val still = currentMHz?.let { "still on ${mhzText(it)} MHz" } ?: "the frequency is the same as before"
+        return "Not switched: $still. Check that the rocket is on and in range, then try again."
     }
 
     /** "250", or "62.5" for a fractional bandwidth. */

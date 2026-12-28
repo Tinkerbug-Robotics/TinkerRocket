@@ -81,10 +81,9 @@ import com.tinkerbug.tinkerrocket.protocol.BatteryCode
 import com.tinkerbug.tinkerrocket.protocol.BatteryText
 import com.tinkerbug.tinkerrocket.protocol.BatteryType
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
-import com.tinkerbug.tinkerrocket.protocol.FlightSettingsData
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
-import com.tinkerbug.tinkerrocket.session.LoraTxSlots
+import com.tinkerbug.tinkerrocket.session.ScanChannelPick
 import com.tinkerbug.tinkerrocket.session.LoraRegion
 import com.tinkerbug.tinkerrocket.session.LoraRegionText
 import com.tinkerbug.tinkerrocket.session.LoraAutoApply
@@ -147,6 +146,8 @@ fun SettingsScreen(
     // off or not running, when an update may be the only way forward; null (the
     // default) leaves the button out, so existing call sites are unchanged.
     onOpenFirmware: (() -> Unit)? = null,
+    /** Opens the dashboard's Frequency Scan, from a base station's settings; null leaves the row out. */
+    onOpenFrequencyScan: (() -> Unit)? = null,
     // #1629: opens the dashboard's six-face accelerometer calibration, the
     // way onOpenFirmware opens its Firmware tool; null leaves the entry out.
     onOpenAccelCal: (() -> Unit)? = null,
@@ -476,13 +477,29 @@ fun SettingsScreen(
             )
         }
 
+        // ── A base station's own settings ────────────────────────────────
+        // And only those (user 2026-12-28: "the items are not grouped
+        // logically. let's put the network first"): network, channel, power,
+        // firmware, whether or not a rocket is active.  The rocket's are not
+        // here, so a line says where they are.  iOS `baseStationSections`.
+        //
+        // Base-station only on BOTH platforms, and not a style choice:
+        // rocket-side firmware rejects cmd 17 outright, and cmd 10 is the
+        // base station's transactional relay-and-verify path (#71).
+        if (session != null && connected && session.isBaseStation) {
+            LoraSections(session, network, knownDevices, store, onOpenFrequencyScan)
+            BaseStationFirmwareSection(session, onOpenFirmware)
+            // The active rocket's, whose numbers the landing prediction uses:
+            // Android only.
+            if (active != null && rocket != null) AppOnlySections(rocket, store, fleetScope, named = true)
+            Caption("Settings are saved per rocket. To change them, disconnect and open the rocket under Rockets.")
+            return@SettingsPage
+        }
+
         // ── The rocket these settings belong to ──────────────────────────
         // A board flies in one rocket; the Rockets screen is where rockets
         // are added, renamed and deleted.
-        val overBaseStation = session != null && connected && session.isBaseStation
-        if (overBaseStation) {
-            FollowedRocketSections(session, store, knownDevices)
-        } else if (active != null && rocket != null) {
+        if (active != null && rocket != null) {
             Section(if (rocketId == null) "Current Rocket" else "Rocket") {
                 Text(rocket.name, style = MaterialTheme.typography.titleSmall)
                 if (rocketId != null) {
@@ -512,31 +529,13 @@ fun SettingsScreen(
         // The rocket's own values (user 2026-11-30: moved up from below
         // the pyro channels, as iOS moved them to its General tab), under
         // the rocket they belong to, whatever the flight computer is doing.
-        // Over a base station it is the active one, whose numbers the landing
-        // prediction uses, and not always the one named above.
-        if (active != null && rocket != null) AppOnlySections(rocket, store, fleetScope, named = overBaseStation)
+        if (active != null && rocket != null) AppOnlySections(rocket, store, fleetScope, named = false)
 
         // #974: which build is this?  Deliberately ABOVE the guard for no
         // settings below — build provenance must be readable even with no
         // rocket to show, which is exactly the state someone is in when they
         // are trying to work out what is installed.
         BuildLine()
-
-        // The base station's own radio shows whether or not a rocket is active.
-        if (overBaseStation) {
-            // #624/#150: the base station's own radio. iOS shows these three
-            // in this order after the summary (SettingsView.loRaSections), and
-            // this branch used to stop right above here -- which is the whole
-            // of what the "settings structural split" turned out to be.
-            //
-            // Base-station only on BOTH platforms, and not a style choice:
-            // rocket-side firmware rejects cmd 17 outright, and cmd 10 is the
-            // base station's transactional relay-and-verify path (#71).
-            // The network ID rides inside, right after the region.
-            LoraSections(session, network, knownDevices, store)
-
-            return@SettingsPage
-        }
 
         if (active == null) {
             // A connected board has not said which it is yet: the sync line
@@ -573,7 +572,7 @@ fun SettingsScreen(
         // #624: iOS carries the Network section on the rocket General tab as
         // well as in the base-station branch, and for the same reason on both:
         // a drifted network ID is noticed while connected and must be fixable
-        // there. RadioSection puts it right after the region, as iOS does.
+        // there. RadioSection puts it before the region, as iOS does.
         if (session != null) {
             RadioSection(session, connected, haveConfig, loraTxDisabled, inflight, network, knownDevices, store)
         }
@@ -1484,6 +1483,15 @@ private fun FirmwareSection(onOpen: () -> Unit) = Section("Firmware") {
     )
 }
 
+/** iOS `firmwareSection` on a base station's settings. */
+@Composable
+private fun BaseStationFirmwareSection(session: DeviceSession, onOpen: (() -> Unit)?) = Section("Firmware") {
+    val identity by session.identity.collectAsState()
+    SummaryRow("Version", identity.firmwareVersion.ifEmpty { "(not reported)" })
+    if (onOpen != null) OutlinedButton(onClick = onOpen) { Text("Update firmware…") }
+    BuildLine()
+}
+
 /** A line of news with something to do about it. */
 @Composable
 private fun Banner(message: String, action: String, onAction: () -> Unit) {
@@ -1513,50 +1521,6 @@ private fun CalBanner(kind: String, advisory: CalAdvisory, onSave: () -> Unit) {
             onSave,
         )
     }
-}
-
-/**
- * Over the base station on [session]: the rocket of the board its radio follows,
- * looked up as for the dashboard's strip ([rememberFollowedBoard]), with no name
- * where that has no line, and what the rocket has set of what that board has.
- * Nothing here can be changed (#1038): the syncer sends nothing over the radio,
- * so an edit would look as if the board had taken it.  Pushing config over the BS
- * relay is a separate design question (BLE_BS_CMD_RELAY_TO_ROCKET exists).
- *
- * A child composable: what the base station hears recomposes this, and not the
- * fields under it.
- */
-@Composable
-private fun FollowedRocketSections(
-    session: DeviceSession,
-    store: RocketProfileStore,
-    known: com.tinkerbug.tinkerrocket.session.KnownDeviceStore?,
-) {
-    val board = known?.let { rememberFollowedBoard(session, it) }
-    val rocket = board?.let { rememberRocketOfBoard(store, it.unitID) }
-    Section("Current Rocket") {
-        if (board != null) Text(rocket?.name ?: BoardText.UNASSIGNED, style = MaterialTheme.typography.titleSmall)
-        Caption("Settings are saved per rocket. To change them, disconnect and open the rocket under Rockets.")
-    }
-    val settings = board?.let { rememberSettingsOfBoard(store, it.unitID) } ?: return
-    val shown = settings.ownedGroups intersect BoardText.shownGroups(currentEdition, listOf(board.boardFamily))
-    val rows = buildList {
-        // The control mode is made of two groups.
-        if (ConfigGroup.FLIGHT_STABILIZATION in shown && ConfigGroup.ROLL_CONTROL in shown) {
-            add("Control mode" to settings.controlModeLabel)
-        }
-        if (ConfigGroup.CAMERA in shown) {
-            add("Camera" to when (settings.cameraType) { 0 -> "None"; 1 -> "GoPro"; else -> "RunCam" })
-        }
-        if (ConfigGroup.IMU_ORIENT in shown) {
-            val code = settings.imuOrientSetting
-            add("IMU mounting" to if (code == 0xFF) "Auto" else "Nose ${FlightSettingsData.b2rName(code)}")
-        }
-        if (ConfigGroup.GAIN_SCHEDULE in shown) {
-            add("Gain scheduling" to if (settings.gainScheduleEnabled) "On" else "Off")
-        }
-    }
-    if (rows.isNotEmpty()) Section("Summary") { for ((label, value) in rows) SummaryRow(label, value) }
 }
 
 /**
@@ -1784,13 +1748,13 @@ private fun RadioSection(
         )
     }
     // The out computer's own setting, like the switch above, so it works with
-    // the flight computer off.
-    if (session != null) LoraRegionSection(session, inflight)
-    // The out computer's own network ID, beside the region: both decide
-    // whether the base station hears this rocket at all.
+    // the flight computer off, like its network ID: that and the region decide
+    // whether the base station hears this rocket at all. The network comes
+    // first, as on the base station's page.
     if (session != null && network != null && knownDevices != null) {
         NetworkSection(session, network, knownDevices, rockets)
     }
+    if (session != null) LoraRegionSection(session, inflight)
 }
 
 /**
@@ -1814,6 +1778,23 @@ internal val LocalLoraRegionPeers =
 @Composable
 internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false) {
     val config by session.rocketConfig.collectAsState()
+    if (config?.loraRegion == null) return
+    Section(LoraRegionText.SECTION_TITLE) {
+        LoraRegionRows(session, inflight)
+        Caption(LoraRegionText.FOOTER)
+    }
+}
+
+/**
+ * The region's rows: a section of their own on a rocket's page
+ * ([LoraRegionSection]), and at the top of the Channel group on the base
+ * station's, which also has the link mode and gives it here as [hopping]: that
+ * mode's limits only, without the power's and "Starts on", which are beside the
+ * power and the frequency there.
+ */
+@Composable
+private fun LoraRegionRows(session: DeviceSession, inflight: Boolean = false, hopping: Boolean? = null) {
+    val config by session.rocketConfig.collectAsState()
     val connected by session.isConnected.collectAsState()
     val peers = LocalLoraRegionPeers.current
     val cfg = config ?: return
@@ -1821,7 +1802,7 @@ internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false
     val bs = session.isBaseStation
     val warn = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn
 
-    Section(LoraRegionText.SECTION_TITLE) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val codes = LoraRegion.pickerCodes
         DropdownField(
             label = LoraRegionText.PICKER_LABEL,
@@ -1833,16 +1814,19 @@ internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false
             modifier = Modifier.fillMaxWidth(),
             enabled = connected && !(inflight && !bs),
         )
-        SummaryRow(
-            LoraRegionText.ROW_IN_USE,
-            LoraRegion.name(inUse)
-                ?: if (inUse == LoraRegion.NONE) LoraRegionText.NONE_IN_USE else LoraRegionText.NEWER_REGION,
-        )
+        // On the base station's page only where it says more than the pick.
+        if (hopping == null || inUse == LoraRegion.NONE || inUse != cfg.loraRegionOverride) {
+            SummaryRow(
+                LoraRegionText.ROW_IN_USE,
+                LoraRegion.name(inUse)
+                    ?: if (inUse == LoraRegion.NONE) LoraRegionText.NONE_IN_USE else LoraRegionText.NEWER_REGION,
+            )
+        }
         // What the region in use limits (user 2026-12-27: in place of which
         // fix or phone set it).
         LoraRegion.profile(inUse)?.let { p ->
-            LoraRegionText.limits(p, cfg.loraDutyPermille).forEach { SummaryRow(it.label, it.value) }
-            if (p.keepsChannel) {
+            LoraRegionText.limits(p, cfg.loraDutyPermille, hopping).forEach { SummaryRow(it.label, it.value) }
+            if (p.keepsChannel && hopping == null) {
                 SummaryRow(LoraRegionText.ROW_STARTS_ON, LoraRegionText.startsOn(p, cfg.loraKeptMHz))
                 Caption(LoraRegionText.startsOnNote(p, cfg.loraKeptMHz))
             }
@@ -1900,7 +1884,6 @@ internal fun LoraRegionSection(session: DeviceSession, inflight: Boolean = false
                 )
             }
         }
-        Caption(LoraRegionText.FOOTER)
     }
 }
 
@@ -2029,8 +2012,11 @@ private fun SummaryRow(label: String, value: String) {
 }
 
 /**
- * #624/#150: the base station's radio — link mode, the frequency it settled
- * on, and TX power. iOS twin: `SettingsView.loRaSections`.
+ * #624/#150: the base station's network and radio, in the order they matter
+ * (user 2026-12-28): the network, which decides whether two boards hear each
+ * other at all, the channel they meet on (region, link mode, frequency), and
+ * the power. iOS twins: `SettingsView.networkSection`, `channelSection` and
+ * `powerSection`.
  *
  * Everything here is DEVICE state (base-station NVS), never a rocket's setting,
  * so it is read from the config readback and written straight to the session.
@@ -2047,10 +2033,13 @@ internal fun LoraSections(
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
     /** For the Network page's list of boards ([NetworkSection]). */
     profiles: RocketProfileStore? = null,
+    onOpenFrequencyScan: (() -> Unit)? = null,
 ) {
     val config by session.rocketConfig.collectAsState()
     val connected by session.isConnected.collectAsState()
     val rockets by session.remoteRockets.collectAsState()
+    val move by session.frequencyMove.collectAsState()
+    val warn = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn
 
     // Recomputed whenever any input to the decision changes. The beacon age is
     // a clock read, so this is also refreshed by the readback and roster
@@ -2059,14 +2048,8 @@ internal fun LoraSections(
     val refusal = remember(config, connected, rockets) { session.loraApplyRefusal() }
     val hoppingAvailable = LoraAutoApply.hoppingAvailable(config)
 
-    // The region decides the band, the power limit and whether the
-    // transmitter runs at all, so it comes first.
-    LoraRegionSection(session)
-
-    // The network ID decides whether two boards hear each other at all, so it
-    // sits with the radio settings, not under them (2026-12-11: a rocket on
-    // 153 and a base station on 240, and the user found the fix only by
-    // scrolling past every LoRa section). iOS: SettingsView.loRaSections.
+    // First: 2026-12-11, a rocket on 153 and a base station on 240, and the
+    // user found the fix only by scrolling past every LoRa section.
     if (network != null && knownDevices != null) {
         NetworkSection(session, network, knownDevices, profiles)
     }
@@ -2088,7 +2071,13 @@ internal fun LoraSections(
         hopping = !reported
     }
 
-    Section("Link Mode") {
+    var typing by remember { mutableStateOf(false) }
+    val region = config?.loraRegion?.let { LoraRegion.profile(it) }
+
+    Section(LoraRegionText.CHANNEL_TITLE) {
+        LoraRegionRows(session, hopping = hopping)
+
+        Text(LoraRegionText.ROW_LINK_MODE)
         SegmentedPicker(
             options = listOf("Fixed Channel", "Frequency Hopping"),
             selected = if (hopping) 1 else 0,
@@ -2106,13 +2095,9 @@ internal fun LoraSections(
         }
         Caption(
             when {
-                refusal != null -> refusal.message
-                !hoppingAvailable && !hopping -> {
-                    // #2024: say which setting to change, or that the region never hops.
-                    val p = config?.loraRegion?.let { LoraRegion.profile(it) }
-                    LoraRegionText.hopUnavailable(
-                        LoraRegion.hopUnavailable(p, config?.loraBwKHz?.toDouble()), p?.name)
-                }
+                // #2024: say which setting to change, or that the region never hops.
+                !hoppingAvailable -> LoraRegionText.hopUnavailable(
+                    LoraRegion.hopUnavailable(region, config?.loraBwKHz?.toDouble()), region?.name)
                 hopping ->
                     "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. " +
                         "This is the default."
@@ -2120,56 +2105,39 @@ internal fun LoraSections(
                     "Stays on one channel."
             }
         )
-    }
 
-    // #1676 item 7: three rockets, one base station, each transmitting in its
-    // own third of the 500 ms period (cmd 82). Next to link mode because it
-    // applies in only one of them: hidden while hopping, where the base
-    // station assigns no slots and a rocket refuses one. The setting is kept
-    // and shows again on Fixed Channel. Same local echo and 3 s readback hold
-    // as the picker above. iOS SettingsView "Transmit Slots".
-    var slotsOn by remember { mutableStateOf(config?.loraTxSlots ?: LoraTxSlots.DEFAULT_ON) }
-    var slotsTouchedAtMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(config?.loraTxSlots) {
-        val reported = config?.loraTxSlots ?: return@LaunchedEffect
-        if (System.currentTimeMillis() - slotsTouchedAtMs > TX_SLOTS_HOLD_MS) slotsOn = reported
-    }
-    if (LoraTxSlots.shown(session.isBaseStation, hopping)) {
-        Section("Transmit Slots") {
-            ToggleRow(
-                "Transmit Slots",
-                slotsOn,
-                // Disabled until the base station reports "lts": older
-                // firmware is never sent the command.
-                enabled = connected && LoraTxSlots.supported(config),
-            ) { on ->
-                if (on != slotsOn && session.sendLoraTxSlots(on)) {
-                    slotsTouchedAtMs = System.currentTimeMillis()
-                    slotsOn = on
-                }
-            }
-            Caption(LoraTxSlots.footer(connected, config, slotsOn))
+        // While hopping there is no one frequency, and the base station takes
+        // no other (it refuses cmd 10).
+        val current = config?.loraFreqMHz
+        if (current != null && !hopping) {
+            ValueRow(LoraRegionText.ROW_FREQUENCY, "${ScanChannelPick.mhzText(current)} MHz") { typing = true }
+        } else {
+            SummaryRow(LoraRegionText.ROW_FREQUENCY, if (hopping) LoraRegionText.FREQUENCY_HOPPING else "—")
         }
-    }
-
-    Section("LoRa Frequency") {
-        // Read-only, as on iOS. The write path is a transaction across both
-        // ends and belongs with the scan that chooses the channel, not with a
-        // free-text field -- see the Frequency Scan tool.
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Current")
+        move?.takeIf { !hopping }?.let {
             Text(
-                config?.loraFreqMHz?.let { String.format("%.2f MHz", it) } ?: "—",
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                it.text(current),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (it.failed) warn else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Caption(
-            "Both devices start on the factory channel and should report the same frequency.",
-        )
-    }
+        if (region?.keepsChannel == true) {
+            // Written as the frequency above it is.
+            val start = (config?.loraKeptMHz ?: region.rendezvousMHz).toFloat()
+            SummaryRow(LoraRegionText.ROW_STARTS_ON, "${ScanChannelPick.mhzText(start)} MHz")
+            Caption(LoraRegionText.STARTS_ON_BOTH)
+        }
+        // Also on the dashboard, with the tests, and as there not in the air:
+        // the base station hears no rocket while it scans.
+        if (onOpenFrequencyScan != null) FrequencyScanRow(session, onOpenFrequencyScan)
 
-    Section("LoRa TX Power") {
+        // WHY the link mode is locked, instead of greying it silently.
+        if (refusal != null) Text(refusal.message, style = MaterialTheme.typography.bodySmall, color = warn)
+        Caption(LoraRegionText.CHANNEL_FOOTER)
+    }
+    if (typing) FrequencyDialog(session) { typing = false }
+
+    Section(LoraRegionText.POWER_TITLE) {
         // The power of the link mode on screen (decided 2026-12-11): hopping,
         // the hopping power ("lhp", cmd 18); Fixed Channel, "lpw" (cmd 10).
         // Every readback carries both, so a tap on Link Mode shows that
@@ -2182,7 +2150,7 @@ internal fun LoraSections(
         val hopPowerSupported = config?.loraHopTxPower != null
         val locked = refusal != null || (hopping && !hopPowerSupported)
         SideBySide {
-            Text("Power")
+            Text(LoraRegionText.ROW_TRANSMIT_POWER)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
                     onClick = { if (power > TX_POWER_MIN_DBM) power-- },
@@ -2212,6 +2180,9 @@ internal fun LoraSections(
             },
             enabled = !locked && power != reported,
         ) { Text(if (power == reported) "Applied" else "Apply $power dBm") }
+        region?.let { LoraRegionText.regionLimit(it, hopping) }?.let {
+            SummaryRow(LoraRegionText.ROW_REGION_LIMIT, it)
+        }
         Caption(
             when {
                 refusal != null -> refusal.message
@@ -2235,6 +2206,88 @@ internal fun LoraSections(
             )
         }
     }
+}
+
+/** A row that opens something: its label, what it is now, and the arrow. */
+@Composable
+private fun ValueRow(label: String, value: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.38f).padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) { SummaryRow(label, value) }
+        Chevron()
+    }
+}
+
+/** Of its own, so that what the board sends every second redraws this row and not the page. */
+@Composable
+private fun FrequencyScanRow(session: DeviceSession, onOpen: () -> Unit) {
+    val telemetry by session.telemetry.collectAsState()
+    val connected by session.isConnected.collectAsState()
+    ValueRow("Frequency Scan", "", enabled = connected && telemetry.state != "INFLIGHT", onClick = onOpen)
+}
+
+/**
+ * A frequency typed in, for one that a scan does not offer (user 2026-12-28:
+ * "there is no option to set the frequency"). It moves the base station and its
+ * rockets together, the same way as the Frequency Scan does; the row it opened
+ * from says how the move goes. What may be typed, and the words, are in
+ * [ScanChannelPick]. iOS twin: FrequencyEntryView, a page there.
+ */
+@Composable
+internal fun FrequencyDialog(session: DeviceSession, onClose: () -> Unit) {
+    val config by session.rocketConfig.collectAsState()
+    val connected by session.isConnected.collectAsState()
+    val rockets by session.remoteRockets.collectAsState()
+    val move by session.frequencyMove.collectAsState()
+    val warn = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn
+    var text by remember { mutableStateOf(config?.loraFreqMHz?.let(ScanChannelPick::mhzText) ?: "") }
+    val refusal = remember(config, connected, rockets) { session.loraApplyRefusal() }
+    val moving = move?.takeIf { !it.failed }
+    val region = config?.loraRegion ?: LoraRegion.NONE
+    val bw = config?.loraBwKHz
+    val typed = ScanChannelPick.parseMHz(text)
+    val problem = bw?.let { ScanChannelPick.entryProblem(text, it, region, config?.loraFreqMHz) }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(LoraRegionText.ROW_FREQUENCY) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Frequency in MHz") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                // The frequency in use is what the dialog opens on: no fault.
+                val fault = moving == null && (refusal != null || problem != ScanChannelPick.ALREADY_ON_CHANNEL)
+                (moving?.text(null) ?: refusal?.message ?: problem)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (fault) warn else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (bw != null) Caption(ScanChannelPick.entryNote(bw, region))
+                Caption(ScanChannelPick.SWITCH_HELP)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (typed != null && session.autoApplyFrequency(typed)) onClose() },
+                enabled = typed != null && problem == null && refusal == null && moving == null,
+            ) { Text(typed?.let(ScanChannelPick::switchLabel) ?: "Switch") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
 }
 
 /**
@@ -2404,8 +2457,6 @@ internal fun NetworkSection(
 /** #150: how long a link-mode tap outranks the config readback. iOS: 3.0 s. */
 private const val LINK_MODE_HOLD_MS = 3_000L
 
-/** #1676: the same hold for the Transmit Slots switch. iOS: 3.0 s. */
-private const val TX_SLOTS_HOLD_MS = 3_000L
 
 /** Firmware's accepted TX-power range, matching the iOS stepper bounds. */
 private const val TX_POWER_MIN_DBM = -9

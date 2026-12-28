@@ -44,9 +44,11 @@ OC share a port name.
 - 10 minutes. Expect: three phase clusters ~167 ms apart, near-zero loss, few adjusts.
 
 ## 4. Slots off, then on again
-- App: base-station settings → transmit slots off. The base station broadcasts a
+- The apps have no switch for the slots (2026-12-28) and turn them on again when they connect.
+  Send command 82 with payload 0 from the bench tool, no phone connected. The base station broadcasts a
   release; the rockets log `[SLOT] release`. 10 minutes: loss returns toward the
-  baseline. Turn slots back on; they re-lock within ~10 s.
+  baseline. Connect a phone to the base station: that turns
+  the slots back on, and they re-lock within ~10 s.
 
 ## 5. Commands per rocket
 - Camera and logging toggled from each rocket's own section change only that rocket.

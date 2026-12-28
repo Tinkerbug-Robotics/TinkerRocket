@@ -108,6 +108,13 @@ public class FakeFirmware(
      */
     public var txSlots: Boolean? = null
 
+    /**
+     * How long a base station's move to another LoRa config (cmd 10) takes
+     * until it reports it, the rocket following. null (the default) = it is
+     * never reported, as when the rocket does not follow.
+     */
+    public var loraMoveMs: Long? = null
+
     /** OC pushes the guid_target echo in the connect-time readback (#435). */
     public var pushEchoWithConfig: Boolean = true
 
@@ -553,6 +560,18 @@ public class FakeFirmware(
                 configJson = configJson?.replace(
                     Regex("\"lhd\":(true|false)"), "\"lhd\":$disabled",
                 )
+            }
+
+            // Frequency (f32) first, transmit power (i8) last.
+            BleCommandId.LORA_CONFIG -> loraMoveMs?.takeIf { payload.size == 11 }?.let { took ->
+                val mhz = Float.fromBits((0..3).fold(0) { v, i -> v or ((payload[i].toInt() and 0xFF) shl (8 * i)) })
+                scope.launch {
+                    delay(took)
+                    configJson = configJson
+                        ?.replace(Regex("\"lf\":[\\d.]+"), "\"lf\":$mhz")
+                        ?.replace(Regex("\"lpw\":-?\\d+"), "\"lpw\":${payload[10].toInt()}")
+                    configWithSlots()?.let { emitTelemetryJson(it) }
+                }
             }
 
             // The base station takes the hopping power (RAM only), reports it

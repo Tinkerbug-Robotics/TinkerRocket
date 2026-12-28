@@ -845,78 +845,24 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertFalse(root.labels.contains(BoardText.noRocket), "\(root.labels)")
     }
 
-    /// Its own settings show with and without an active rocket. Following no
-    /// board it names none, the active one neither.
-    func testABaseStationsSettingsNeedNoActiveRocket() async throws {
-        let station = BLEDevice(peripheral: nil, name: "TR-B-Test")
-        station.isConnected = true
+    /// Its own settings show with and without an active rocket, and they are all
+    /// that shows (user 2026-12-28): no rocket is named there, not that of the
+    /// board its radio follows either, and none of a rocket's settings.
+    func testABaseStationsSettingsAreItsOwn() async throws {
+        let fleet = fleet(knowing: [])
+        let station = try baseStationHearingBoardA(fleet)
         store.setActive(nil)
-        let root = await host(SettingsView(device: station))
-        let atlas = rocket("Atlas")
+        let root = await host(SettingsView(device: station).environmentObject(fleet))
+        let atlas = rocket("Atlas", board: "BOARD1")
         store.edit(atlas, own: Set(ConfigGroup.allCases)) { _ in }
         for active in [nil, atlas] {
             store.setActive(active)
             await settle()
-            XCTAssertTrue(root.labels.isSuperset(of: ["Current Rocket", Self.perRocket, "Network", "Firmware"]),
+            XCTAssertTrue(root.labels.isSuperset(of: ["Network", "Channel", "Power", "Firmware", Self.perRocket]),
                           "\(root.labels)")
-            XCTAssertTrue(root.labels.isDisjoint(with: ["Atlas", BoardText.unassigned, "Summary"]), "\(root.labels)")
+            XCTAssertTrue(root.labels.isDisjoint(with: ["Atlas", BoardText.unassigned, "Current Rocket", "Summary",
+                                                        "Control mode", "Camera", "Transmit Slots"]), "\(root.labels)")
         }
-    }
-
-    /// The rocket is that of the board its radio follows, as on the dashboard's
-    /// strip, whichever is active. Of its settings only what it has set and that
-    /// board has.
-    func testABaseStationsSettingsNameTheRocketOfTheBoardItFollows() async throws {
-        let fleet = fleet(knowing: [])
-        let station = try baseStationHearingBoardA(fleet)
-        let nike = rocket("Nike")
-        store.edit(nike, own: Set(ConfigGroup.allCases)) { _ in }
-        store.setActive(nike)
-        let root = await host(SettingsView(device: station).environmentObject(fleet))
-        /// The rocket named, and the labels of the Summary's rows.
-        func shown() async -> [String] {
-            await settle()
-            XCTAssertTrue(root.labels.contains(Self.perRocket), "\(root.labels)")
-            return ["Atlas", "Borealis", "Nike", BoardText.unassigned, "Summary", "Control mode", "Camera", "IMU mounting",
-                    "Gain scheduling"].filter(root.labels.contains)
-        }
-        var names = await shown()
-        XCTAssertEqual(names, [BoardText.unassigned])
-        let atlas = rocket("Atlas", board: "BOARD1")
-        names = await shown()
-        XCTAssertEqual(names, ["Atlas"], "nothing is set yet")
-
-        // The control mode is two groups.
-        var rows = ["Atlas"]
-        for (group, row) in [(.flightStabilization, nil), (.rollControl, "Control mode"), (.camera, "Camera"),
-                             (.imuOrient, "IMU mounting"), (.gainSchedule, "Gain scheduling")] as [(ConfigGroup, String?)] {
-            store.edit(atlas, own: [group]) { _ in }
-            if let row { rows += rows.count == 1 ? ["Summary", row] : [row] }
-            names = await shown()
-            XCTAssertEqual(names, rows, "\(group)")
-        }
-        XCTAssertTrue(root.labels.isSuperset(of: ["Null Roll", "RunCam", "Auto", "On"]), "\(root.labels)")
-        store.edit(atlas) { $0.imuOrientSetting = 4 }
-        await settle()
-        XCTAssertTrue(root.labels.contains("Nose -X"), "\(root.labels)")
-
-        // A Beetle has no fins and no camera.
-        fleet.knownDevices.deviceDidReportFlightComputer(unitID: "BOARD1", fcFirmware: "test", fcBoard: "M2", ocBoard: "M2")
-        names = await shown()
-        XCTAssertEqual(names, ["Atlas", "Summary", "IMU mounting"])
-
-        know("BOARD2", "Board B", id: 2, in: fleet)
-        rocket("Borealis", board: "BOARD2")
-        station.focusRocketID = 2
-        names = await shown()
-        XCTAssertEqual(names, ["Borealis"])
-        // Two of the phone's boards on its Board ID, both heard: either's.
-        know("BOARD3", "Board C", id: 2, in: fleet)
-        let heard = RemoteRocket(baseStationDeviceID: UUID(), rocketID: 2, unitName: "Board B")
-        heard.telemetry.duplicate_id = 1
-        station.remoteRockets.append(heard)
-        names = await shown()
-        XCTAssertEqual(names, [])
     }
 
     private static let perRocket = "Settings are saved per rocket. To change them, disconnect and open the rocket under"
@@ -1076,7 +1022,7 @@ final class BoardScreensTests: XCTestCase {
         let sheet = try XCTUnwrap(root.presentedViewController)
         XCTAssertTrue(sheet.labels.isSuperset(of: [
             "New Beetle", "Board ID", "The rocket this board flies in.",
-            "1–254, unique within your network. With transmit slots on, each board gets its own slot.",
+            "1–254, unique within your network.",
         ]), "\(sheet.labels)")
         try await sheet.tap("Save & Connect", disabled: true)
 

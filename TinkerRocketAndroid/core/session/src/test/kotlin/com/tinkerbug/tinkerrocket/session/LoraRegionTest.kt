@@ -487,6 +487,25 @@ class LoraRegionTest {
         assertEquals("1500 ms", LoraRegionText.durationText(1500))
     }
 
+    /**
+     * The base station's Channel group: the figures of the link mode beside
+     * them, and the power in its own group. iOS testTextLimits.
+     */
+    @Test
+    fun text_limitsOfOneLinkMode() {
+        fun channel(id: String, hopping: Boolean) =
+            LoraRegionText.limits(profile(id), hopping = hopping).map { "${it.label}: ${it.value}" }
+        assertEquals("Band: 919.5–920 MHz", channel("HK", hopping = false).first())
+        assertEquals("Band: 920–925 MHz", channel("HK", hopping = true).first())
+        assertEquals(listOf("Band: 915–928 MHz", "Bandwidth: Up to 125 kHz"), channel("AR", hopping = true))
+        assertEquals(
+            listOf("Band: 869.4–869.65 MHz", "Bandwidth: Up to 250 kHz", "Airtime: Up to 10% of each hour"),
+            channel("EU", hopping = false),
+        )
+        assertEquals("-4 dBm", LoraRegionText.regionLimit(profile("US"), hopping = false))
+        assertEquals("22 dBm", LoraRegionText.regionLimit(profile("US"), hopping = true), "what the radio can send")
+    }
+
     /** IREC: the channel a board starts on, and how to go back to the region's own. */
     @Test
     fun text_startsOn() {
@@ -495,7 +514,8 @@ class LoraRegionTest {
         assertEquals("912.6 MHz", LoraRegionText.startsOn(ic, null))
         assertEquals("918.2 MHz", LoraRegionText.startsOn(ic, 918.2))
         assertEquals(
-            "Change the channel on the base station. Once it hears the rocket there, both start on that channel.",
+            "Change the frequency in the base station’s settings. Once it hears the rocket there, both start on " +
+                "that channel.",
             LoraRegionText.startsOnNote(ic, null),
         )
         assertEquals(

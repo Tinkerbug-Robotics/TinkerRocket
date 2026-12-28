@@ -353,10 +353,7 @@ class BoardScreensTest : BoardTestBench() {
         showQuestions(board, inUse = setOf(7))
         assertEquals(1, count("New Beetle"))
         assertEquals("Bench 2", field("Name"))
-        assertEquals(
-            1,
-            count("1–254, unique within your network. With transmit slots on, each board gets its own slot."),
-        )
+        assertEquals(1, count("1–254, unique within your network."))
         fill("Board ID", "7")
         assertEquals(1, count("Another board on this network uses ID 7"))
 
@@ -701,49 +698,32 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(1, count("Saved to Atlas. Also sent to Bench 2 when it next connects."))
     }
 
-    /** Its radio is its own.  Of the active rocket there are the numbers that the landing prediction uses, with its name. */
+    /**
+     * Its own settings are all that shows (user 2026-12-28), network first: no
+     * rocket is named, not that of the board its radio follows either.  Of the
+     * active rocket there are the numbers that the landing prediction uses,
+     * with its name.
+     */
     @Test
-    fun theSettingsOfABaseStation_doNotNeedARocket() {
+    fun theSettingsOfABaseStation_areItsOwn() {
+        knows("BOARD2", "Main", fcBoard = "V10", boardId = 2)
         val station = Board("STATION", BleDeviceType.BASE_STATION)
-        station.saysItIsABaseStation()
+        station.saysItIsABaseStation(NETWORK)
+        station.hears(boardId = 2, name = "Main")
         showAllSettings(station)
         assertEquals(
             1, count("Settings are saved per rocket. To change them, disconnect and open the rocket under Rockets."),
         )
-        assertEquals(listOf("Current Rocket", "Network"), SECTIONS.filter { count(it) > 0 })
+        assertEquals(listOf("Network", "Firmware"), SECTIONS.filter { count(it) > 0 })
+        assertEquals(listOf(1, 1, 0), listOf(count("Channel"), count("Power"), count("Transmit Slots")))
 
-        store.setActive(rocket("Atlas"))
-        assertEquals(listOf(1, 1, 0), listOf(count("Recovery · Atlas"), count("Notes · Atlas"), count("Atlas")))
-        assertEquals(listOf("Current Rocket", "Network"), SECTIONS.filter { count(it) > 0 })
-    }
-
-    /** As the dashboard's strip says of it: nothing until it is one board's for sure.  Another rocket is active. */
-    @Test
-    fun theSettingsOfABaseStation_areAboutTheBoardItFollows() {
-        store.setActive(rocket("Atlas"))
         val borealis = rocket("Borealis")
-        knows("BOARD2", "Main", fcBoard = "V10", boardId = 2)
-        val station = Board("STATION", BleDeviceType.BASE_STATION)
-        station.saysItIsABaseStation(NETWORK)
-        showAllSettings(station)
-        fun names() = listOf("Unassigned", "Atlas", "Borealis").filter { count(it) > 0 }
-        assertEquals("it hears none yet", emptyList<String>(), names())
-        station.hears(boardId = 2, name = "Main")
-        assertEquals(listOf("Unassigned"), names())
+        store.edit(borealis, own = ConfigGroup.entries.toSet()) { it }
         store.moveBoard("BOARD2", borealis)
-        assertEquals(listOf("Borealis"), names())
-
-        knows("BOARD3", "Spare", fcBoard = "M2", boardId = 2)
-        assertEquals("the one with the name", listOf("Borealis"), names())
-        station.hears(boardId = 2, name = "Main", shared = true)
-        assertEquals("the name is now one board's, now the other's", emptyList<String>(), names())
-        assertEquals(1, count("Current Rocket"))
-
-        val other = Board("STATION2", BleDeviceType.BASE_STATION)
-        other.saysItIsABaseStation(NETWORK)
-        other.hears(boardId = 7, name = "Drawer")
-        showAllSettings(other)
-        assertEquals("not a board of this phone", emptyList<String>(), names())
+        store.setActive(rocket("Atlas"))
+        assertEquals(listOf(1, 1), listOf(count("Recovery · Atlas"), count("Notes · Atlas")))
+        assertEquals(emptyList<String>(), listOf("Atlas", "Borealis", "Unassigned", "Summary").filter { count(it) > 0 })
+        assertEquals(listOf("Network", "Firmware"), SECTIONS.filter { count(it) > 0 })
     }
 
     /** On a narrow phone: a flight computer's, and those of a base station that follows it. */
@@ -761,52 +741,6 @@ class BoardScreensTest : BoardTestBench() {
             show { TinkerRocketTheme { SettingsScreen(store, syncer, scope, shown.session, knownDevices = known) } }
             assertEquals(shown.unitId, emptyList<String>(), compose.cut() + compose.broken())
         }
-    }
-
-    /** What nobody has set in the rocket is a default of the app's, and what the board does not have is nothing to it. */
-    @Test
-    fun theSummaryOverABaseStation_isOfWhatTheRocketHasSet_andTheBoardHas() {
-        val atlas = rocket("Atlas")
-        store.edit(atlas, own = ConfigGroup.entries.toSet()) { it.copy(cameraType = 2) }
-        store.setActive(atlas)
-        knows("BOARD1", "Bench 2", fcBoard = "M2", boardId = 1)
-        knows("BOARD2", "Main", fcBoard = "V10", boardId = 2)
-        val station = Board("STATION", BleDeviceType.BASE_STATION)
-        station.saysItIsABaseStation(NETWORK)
-        station.hears(boardId = 2, name = "Main")
-        showAllSettings(station)
-        val all = listOf("Control mode", "Camera", "IMU mounting", "Gain scheduling")
-        fun rows() = all.filter { count(it) > 0 }.also { assertEquals("$it", if (it.isEmpty()) 0 else 1, count("Summary")) }
-        for ((set, rows) in listOf(
-            emptySet<ConfigGroup>() to emptyList(),
-            setOf(ConfigGroup.FLIGHT_STABILIZATION) to emptyList(),
-            setOf(ConfigGroup.ROLL_CONTROL) to emptyList(),
-            setOf(ConfigGroup.FLIGHT_STABILIZATION, ConfigGroup.ROLL_CONTROL) to listOf("Control mode"),
-            setOf(ConfigGroup.CAMERA) to listOf("Camera"),
-            setOf(ConfigGroup.IMU_ORIENT) to listOf("IMU mounting"),
-            setOf(ConfigGroup.GAIN_SCHEDULE) to listOf("Gain scheduling"),
-            ConfigGroup.entries.toSet() to all,
-        )) {
-            val rocket = rocket("Borealis")
-            store.edit(rocket, own = set) { it }
-            store.moveBoard("BOARD2", rocket)
-            // The store edition is for the Beetle only.
-            assertEquals("$set", rows.filter { currentEdition == AppEdition.DEV || it == "IMU mounting" }, rows())
-        }
-
-        val borealis = store.rocketOfBoard("BOARD2")!!.id
-        store.edit(borealis) { it.copy(cameraType = 1, imuOrientSetting = 4) }
-        assertEquals(
-            if (currentEdition == AppEdition.DEV) listOf("GoPro", "Nose -X") else listOf("Nose -X"),
-            listOf("GoPro", "Nose -X", "RunCam").filter { count(it) > 0 },
-        )
-
-        val beetles = Board("STATION2", BleDeviceType.BASE_STATION)
-        beetles.saysItIsABaseStation(NETWORK)
-        beetles.hears(boardId = 1, name = "Bench 2")
-        store.moveBoard("BOARD1", borealis)
-        showAllSettings(beetles)
-        assertEquals(listOf("IMU mounting"), rows())
     }
 
     /**

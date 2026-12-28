@@ -361,12 +361,18 @@ public object LoraRegionText {
      * that (user, 2026-12-27).
      * [dutyPermille] is the board's own airtime figure ("lrd") where it
      * reports one. iOS `LoraRegionText.limits`: same words.
+     *
+     * [hopping]: the base station's Channel group, which has the link mode
+     * beside them. Only that mode's figures, and not the power, which has a
+     * group of its own (user 2026-12-28).
      */
-    public fun limits(p: LoraRegionProfile, dutyPermille: Int? = null): List<Limit> {
+    public fun limits(p: LoraRegionProfile, dutyPermille: Int? = null, hopping: Boolean? = null): List<Limit> {
         val hopBw = LoraRegion.hopBandwidthKHz(p)
         val rows = mutableListOf<Limit>()
         fun add(label: String, one: String, hop: String?) {
-            if (hop != null && hop != one) {
+            if (hopping != null) {
+                rows += Limit(label, if (hopping) hop ?: one else one)
+            } else if (hop != null && hop != one) {
                 rows += Limit("$label, $ONE_CHANNEL", one)
                 rows += Limit("$label, $HOPPING", hop)
             } else {
@@ -385,7 +391,7 @@ public object LoraRegionText {
             rows += Limit(ROW_CHANNELS, "Every $stepKHz kHz from ${mhz(p.gridStartMHz)} MHz")
         }
         fun power(limitDbm: Int) = "Up to ${minOf(limitDbm, LoraRegionTable.MODULE_MAX_DBM)} dBm"
-        add(ROW_POWER, power(p.fixedLimitDbm), hopBw?.let { power(p.hopLimitDbm) })
+        if (hopping == null) add(ROW_POWER, power(p.fixedLimitDbm), hopBw?.let { power(p.hopLimitDbm) })
         val duty = dutyPermille ?: p.dutyPermille
         if (duty > 0) rows += Limit(ROW_AIRTIME_LIMIT, "Up to ${percentText(duty)} of each hour")
         if (p.maxSendMs > 0) rows += Limit(ROW_LONGEST_SEND, durationText(p.maxSendMs))
@@ -406,7 +412,8 @@ public object LoraRegionText {
     public fun startsOn(p: LoraRegionProfile, keptMHz: Double?): String = "${mhz(keptMHz ?: p.rendezvousMHz)} MHz"
     public fun startsOnNote(p: LoraRegionProfile, keptMHz: Double?): String =
         if (keptMHz == null) {
-            "Change the channel on the base station. Once it hears the rocket there, both start on that channel."
+            "Change the frequency in the base station’s settings. Once it hears the rocket there, both start on " +
+                "that channel."
         } else {
             "This board keeps its channel when it is switched off. " +
                 "To go back to ${mhz(p.rendezvousMHz)} MHz, pick Automatic, then ${p.name}."
@@ -414,6 +421,28 @@ public object LoraRegionText {
 
     public const val FOOTER: String =
         "Automatic picks the region by location. The limits are those of the region in use."
+
+    // The base station's settings: its radio in two groups under the network
+    // (user 2026-12-28), "Channel" and "Power".
+    public const val CHANNEL_TITLE: String = "Channel"
+    public const val CHANNEL_FOOTER: String =
+        "Automatic picks the region by location. Changes here move the base station and the rocket together."
+    public const val ROW_LINK_MODE: String = "Link Mode"
+    public const val ROW_FREQUENCY: String = "Frequency"
+    /** In place of a frequency while the link hops. */
+    public const val FREQUENCY_HOPPING: String = "Hopping"
+    /** IREC, under "Starts on" there: both boards keep the channel. */
+    public const val STARTS_ON_BOTH: String =
+        "The base station and the rocket start on the last frequency they used together."
+    public const val POWER_TITLE: String = "Power"
+    public const val ROW_TRANSMIT_POWER: String = "Transmit Power"
+    public const val ROW_REGION_LIMIT: String = "Region Limit"
+    /**
+     * The region's limit for the link mode on screen, and never more than the
+     * radio can send, as in [limits].
+     */
+    public fun regionLimit(p: LoraRegionProfile, hopping: Boolean): String? =
+        LoraRegion.limitDbm(p, hopping)?.let { "${minOf(it, LoraRegionTable.MODULE_MAX_DBM)} dBm" }
 
     /** lrg == 0: the device keeps its transmitter off. */
     public const val TRANSMITTER_OFF: String =
@@ -572,7 +601,7 @@ public object LoraRegionText {
         "No channel in this scan fits the $regionName bands at the current bandwidth. " +
             "Scan ${mhz(loMHz)}–${mhz(hiMHz)} MHz."
 
-    private fun mhz(v: Double): String =
+    internal fun mhz(v: Double): String =
         if (v == Math.rint(v)) String.format(Locale.ROOT, "%.0f", v)
         else v.toBigDecimal().stripTrailingZeros().toPlainString()
 }
