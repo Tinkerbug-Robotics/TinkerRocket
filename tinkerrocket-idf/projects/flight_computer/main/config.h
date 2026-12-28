@@ -1696,6 +1696,9 @@ struct config : board_pins
 
     // ### Indicators (pins in board header) ###
     static constexpr uint16_t BLUE_LED_FLASH_MS = 40;
+    // #2157: dark time between the two flashes of a waiting-for-launch beat
+    // (heartbeat_policy.h).
+    static constexpr uint16_t BLUE_LED_GAP_MS = 160;
     static constexpr uint32_t HEARTBEAT_INTERVAL_MS = 1000;
     // #1188: blue-LED half period of the "self-powered, nothing restored"
     // boot cue (boot_cue_policy.h). 250 ms is a 2 Hz square wave, which reads
