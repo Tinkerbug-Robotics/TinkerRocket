@@ -227,6 +227,20 @@ _P(
     shown_in=()
 )
 _P(
+    "POWER.lifepo4", "LiFePO4 pack",
+    kind=KIND_BOOL,
+    note=
+        "True when the rocket's battery type was set to LiFePO4 (#2157): the OutComputer then logs a "
+        "negative raw value in the charge field, -1, or -2 on a board that needs more voltage than "
+        "such a pack rests at to start. The battery verdict in the health section goes by the limits "
+        "of that pack.",
+    caution=
+        "Derived by the parser from the charge field, not a logged field of its own. It says what was "
+        "set in the app, not what was plugged in. False also on logs from firmware without the "
+        "setting, whatever the pack.",
+    shown_in=()
+)
+_P(
     "POWER.cam_a", "Camera rail current",
     unit="A",
     note=
