@@ -84,6 +84,7 @@ class CommandsGoldenTest {
         "cmd80_hgcal_49.bin",
         "cmd81_antenna_7.bin",
         "cmd83_sdralign_2.bin",
+        "cmd88_battery_1.bin",
     )
 
     @Test
@@ -512,6 +513,12 @@ class CommandsGoldenTest {
     fun `cmd79 gnss log`() {
         val s = side("cmd79_gnsslog_1.bin")
         assertMatchesFixture("cmd79_gnsslog_1.bin", Commands.gnssLog(s.i("setting")))
+    }
+
+    @Test
+    fun `cmd88 battery type`() {
+        val s = side("cmd88_battery_1.bin")
+        assertMatchesFixture("cmd88_battery_1.bin", Commands.batteryType(s.i("type")))
     }
 
     @Test

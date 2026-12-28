@@ -475,6 +475,7 @@ final class SettingsSyncTests: XCTestCase {
         rig = BoardRig()
         rig.rocket()
         rig.connectAndReport()
+        rig.report("config_region")
         XCTAssertEqual(rig.owned, all)
         XCTAssertEqual(rig.syncer.readGroups, ConfigGroup.allCases)
         XCTAssertEqual(rig.sent, [])
@@ -704,6 +705,7 @@ final class SettingsSyncTests: XCTestCase {
             $0.imuRateHz = 960
             $0.gnssLogSetting = RocketProfile.gnssLogReduced
             $0.antennaOffset = AntennaOffset(known: true, xMm: 1, yMm: 2, zMm: 3)
+            $0.batteryType = BatteryType.lifepo4.rawValue
             $0.pyro1Enabled = true
         }
         let before = rig.settings!
@@ -1554,6 +1556,7 @@ final class SettingsSyncTests: XCTestCase {
         rig.rocket("Atlas", own: all, delivered: true)
         rig.edit { $0.pidKp = 0.2 }
         rig.connectAndReport(["config": ["irate": 960]])
+        rig.report("config_region")
         rig.takeWrites()
         XCTAssertEqual(rig.syncer.readGroups, [.imuRate])
         XCTAssertFalse(rig.syncer.isFirstRead)

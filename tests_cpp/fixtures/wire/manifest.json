@@ -299,6 +299,10 @@
  "size": 2,
  "notes": "GnssLogConfigData; 0 detailed, 1 reduced"},
  {
+ "file": "commands/cmd88_battery_1.bin",
+ "size": 2,
+ "notes": "battery type: 0 LiPo or Li-ion, 1 LiFePO4; the out computer's own"},
+ {
  "file": "commands/cmd81_antenna_7.bin",
  "size": 8,
  "notes": "AntennaOffsetConfigData; known 0 unknown (all 0), 1 measured: board-frame mm, each within +-2000"},

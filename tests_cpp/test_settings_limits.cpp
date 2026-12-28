@@ -190,5 +190,5 @@ TEST(SettingsLimits, TheAppsRefuseWhatTheFlightComputerRefuses)
     // The table is there and was read: a format change must not empty the test.
     EXPECT_GE(refused, 60);
     EXPECT_GE(sent, 60);
-    EXPECT_EQ(groups.size(), 13u);
+    EXPECT_EQ(groups.size(), 14u);
 }

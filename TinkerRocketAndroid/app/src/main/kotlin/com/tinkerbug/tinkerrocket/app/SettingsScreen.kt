@@ -77,6 +77,9 @@ import com.tinkerbug.tinkerrocket.BuildConfig
 import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
 import com.tinkerbug.tinkerrocket.protocol.AppFeatures
+import com.tinkerbug.tinkerrocket.protocol.BatteryCode
+import com.tinkerbug.tinkerrocket.protocol.BatteryText
+import com.tinkerbug.tinkerrocket.protocol.BatteryType
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.FlightSettingsData
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
@@ -301,6 +304,20 @@ fun SettingsScreen(
                 ?: kotlinx.coroutines.flow.flowOf(null)
         f
     }.collectAsState(initial = null)
+    // The battery type the rocket reports ("bty", cmd 88): null on firmware that
+    // has no such setting. And what its telemetry says of the pack.
+    val reportedBattery: Int? by remember(session) {
+        val f: kotlinx.coroutines.flow.Flow<Int?> =
+            session?.rocketConfig
+                ?.map { it?.batteryType }
+                ?.distinctUntilChanged()
+                ?: kotlinx.coroutines.flow.flowOf(null)
+        f
+    }.collectAsState(initial = null)
+    val batteryCode by remember(session) {
+        session?.telemetry?.map { it.batteryCode }?.distinctUntilChanged()
+            ?: kotlinx.coroutines.flow.flowOf(BatteryCode.PERCENT)
+    }.collectAsState(initial = BatteryCode.PERCENT)
     // The GNSS antenna offset the rocket reports ("antk"/"antx"/"anty"/"antz",
     // cmd 81): null on firmware that has no such setting. A Pair, with
     // whether it is the flight computer's own report ("antsrc":"fc") rather
@@ -618,6 +635,12 @@ fun SettingsScreen(
             )
             Caption(imuRateCaption(active.imuRateHz, imuRateMaxHz, gnssLogHoldsImuAt4k))
         }
+
+        // ── Battery (iOS General-tab section, under the rate) ────────────
+        BatteryTypeSection(
+            active.batteryType, connected, haveConfig, reportedBattery != null, inflight,
+            if (connected) batteryCode else BatteryCode.PERCENT, features.board,
+        ) { v -> edit { it.copy(batteryType = v) } }
 
         // ── GNSS Logging (iOS General-tab section, under the rate) ───────
         // A Beetle's receiver is always its PX100, connected or not.
@@ -2953,6 +2976,39 @@ private fun imuRateCaption(rate: Int, maxHz: Int?, gnssLogHoldsImuAt4k: Boolean 
             "IMU samples logged per second (960, 1920, 3840 or 7680 Hz). Higher rates " +
                 "catch more shock and vibration and fill the log faster; control is " +
                 "unaffected. Applies on the pad, never mid-flight."
+    }
+}
+
+/**
+ * Battery type, cmd 88 (iOS General-tab "Battery" section): what the rocket's
+ * 2S pack is, which the board judges it by. Locked while flying, and until the
+ * rocket says it has the setting. [supported]: a readback carried it. [code]:
+ * what the connected board says of its pack.
+ */
+@Composable
+internal fun BatteryTypeSection(
+    setting: Int,
+    connected: Boolean,
+    haveConfig: Boolean,
+    supported: Boolean,
+    inflight: Boolean,
+    code: BatteryCode,
+    board: BoardFamily?,
+    onSelect: (Int) -> Unit,
+) {
+    val types = BatteryType.entries
+    val type = BatteryType.of(setting) ?: BatteryType.LIPO
+    Section("Battery") {
+        GatedControls(enabled = !connected || (supported && !inflight)) {
+            DropdownField("Battery Type", types.map { it.label }, types.indexOf(type), { onSelect(types[it].raw) })
+        }
+        Caption(
+            when {
+                connected && inflight -> "Locked while the rocket is flying."
+                connected && haveConfig && !supported -> "Update this board’s firmware to use this setting."
+                else -> BatteryText.settingCaption(type, code, board)
+            },
+        )
     }
 }
 

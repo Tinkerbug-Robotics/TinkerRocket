@@ -451,7 +451,8 @@ nonisolated final class BSLogCSVGenerator {
                     fmt(r.gyroX, 1), fmt(r.gyroY, 1), fmt(r.gyroZ, 1),
                     fmt(r.pressureAlt, 1), fmt(r.altRate, 1),
                     fmt(r.maxAlt, 1), fmt(r.maxSpeed, 1),
-                    fmt(r.voltage, 2), fmt(r.current, 0), fmt(r.soc, 1),
+                    fmt(r.voltage, 2), fmt(r.current, 0),
+                    BatteryCode.ofSoc(Float(r.soc)) == .percent ? fmt(r.soc, 1) : "",   // LiFePO4: no charge
                     fmt(r.camA, 3), fmt(r.servoA, 3),
                     fmt(roll, 1), fmt(pitch, 1), fmt(yaw, 1), fmt(r.speed, 1),
                     String(r.launch), String(r.velApo), String(r.altApo), String(r.landed),

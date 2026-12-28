@@ -33,7 +33,8 @@ public object SettingsLimits {
         ConfigGroup.ANTENNA_OFFSET ->
             if (settings.antennaOffset.isSendable) null else "Board X, Y and Z must be within 2000 mm either way"
         ConfigGroup.SERVO_ENABLE, ConfigGroup.GAIN_SCHEDULE, ConfigGroup.FIN_LAYOUT, ConfigGroup.CAMERA,
-        ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.PYRO,
+        ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.BATTERY,
+        ConfigGroup.PYRO,
         -> null
     }
 

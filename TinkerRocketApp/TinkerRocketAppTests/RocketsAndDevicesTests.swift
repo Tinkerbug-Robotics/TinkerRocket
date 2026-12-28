@@ -400,7 +400,7 @@ final class RocketsAndDevicesTests: XCTestCase {
         var d = try json(base)
         for (key, value) in d {
             switch key {
-            case "gnssLogSetting":
+            case "gnssLogSetting", "batteryType":
                 d[key] = (value as? Int) == 0 ? 1 : 0
             case "antennaOffsetKnown":
                 d[key] = true

@@ -365,6 +365,27 @@ fires its channels whatever the pack reads, so a current monitor that goes wrong
 costs nothing. Above about 12 V that puts pyro parts past their ratings. Other boards still
 treat a reading over 9 V as a failed one.
 
+**The pack is judged by its type (`BatteryType.h`, BLE command 88, #2157).** The OC measures the
+pack, so it keeps the setting in its own NVS and the FC is not told. 0 is a LiPo or Li-ion pack,
+the default: green from 7.2 V, red under 7.0 V. 1 is LiFePO4: green from 6.5 V, red under 6.4 V,
+and amber over 7.4 V, which no such pack reaches at rest. A LiFePO4 pack rests at about 6.6 V for
+most of its charge, so it has no percentage: `"btp"` goes out in place of `"soc"`, and the charge
+field on the radio and in the log takes a value no percentage uses (-100). A board whose pack
+switch needs more than 6.5 V to turn on (`PACK_ON_V` in the board header: the Beetle V3, every
+Mantis) calls a LiFePO4 pack bad at any voltage, `"btp":2` and -101. The limits and the apps'
+texts are in `tests_cpp/fixtures/app_behavior/battery_types.json`, which the firmware and both
+apps are tested against. The setting comes back as `"bty"` in the `config_region` frame, -1 on a
+board nobody has set.
+
+**A forgotten LiPo is saved by switching the board off (`pack_sleep_policy.h`, #2157).** Only on a
+board whose own pack switch opens under 6.3 V (`PACK_OFF_V`), too low for a LiPo: the Beetle V4,
+which has no board header here yet. On every board that has one the code compiles to nothing. With
+the rail off, no phone, no USB host, no update and no flight left open, a LiPo that reads under
+6.4 V for a minute puts the OC into deep sleep with nothing set to wake it. The battery (and USB)
+has to come off and back on. It then stays awake for ten minutes at least and sends `"slp":1` in
+that time, so the app can say why the board was gone. An FC left on is not covered: it takes the
+pack down to the switch.
+
 **After a reset of the OC in flight, the FC's snapshot comes back from RTC memory or the
 cut-off flight's NAND tail (#1717).** A booting FC asks the OC for its flight snapshot
 (`GET_FLIGHT_SNAPSHOT`), and the OC serves its RAM cache: the FC's newest frame, which

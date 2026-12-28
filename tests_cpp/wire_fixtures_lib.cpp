@@ -1295,6 +1295,9 @@ void buildCommands(Builder& b) {
           Json().u("cmd", 79).u("setting", GNSS_LOG_REDUCED).done(),
           "GnssLogConfigData; 0 detailed, 1 reduced");
 
+    b.add("commands", "cmd88_battery_1.bin", cmd(88, {1}),
+          Json().u("cmd", 88).u("type", 1).done(),
+          "battery type: 0 LiPo or Li-ion, 1 LiFePO4; the out computer's own");
     b.add("commands", "cmd81_antenna_7.bin", cmd(81, bytesOf(AntennaOffsetConfigData{1, 312, -25, 4})),
           Json().u("cmd", 81).u("known", 1).i("x_mm", 312).i("y_mm", -25).i("z_mm", 4).done(),
           "AntennaOffsetConfigData; known 0 unknown (all 0), 1 measured: board-frame mm, each within +-2000");

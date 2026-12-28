@@ -730,16 +730,16 @@ final class RocketProfileStoreTests: XCTestCase {
 
     func testSendAllToABeetleOwesOnlyWhatItHas() {
         let (store, id) = storeWithBoards()
-        XCTAssertEqual(store.sendAll(to: "A", family: .beetle), [.imuOrient, .imuRate, .gnssLog])
-        XCTAssertEqual(store.owned(by: id), [.imuOrient, .imuRate, .gnssLog])
+        XCTAssertEqual(store.sendAll(to: "A", family: .beetle), [.imuOrient, .imuRate, .gnssLog, .battery])
+        XCTAssertEqual(store.owned(by: id), [.imuOrient, .imuRate, .gnssLog, .battery])
 
         // A channel that is on, though the rocket does not own the group: a
         // board reported it without saying whose copy it is.
         var read = store.settings(of: id)!
         read.pyro1Enabled = true
         store.take(read, changed: [.pyro], vouched: [], from: "A")
-        XCTAssertEqual(store.sendAll(to: "A", family: .beetle), [.imuOrient, .imuRate, .gnssLog, .pyro])
-        XCTAssertEqual(store.owned(by: id), [.imuOrient, .imuRate, .gnssLog, .pyro])
+        XCTAssertEqual(store.sendAll(to: "A", family: .beetle), [.imuOrient, .imuRate, .gnssLog, .battery, .pyro])
+        XCTAssertEqual(store.owned(by: id), [.imuOrient, .imuRate, .gnssLog, .battery, .pyro])
     }
 
     // MARK: - Calibrations

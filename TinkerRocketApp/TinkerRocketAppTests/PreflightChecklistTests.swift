@@ -834,6 +834,15 @@ final class PreflightChecklistTests: XCTestCase {
                 XCTAssertEqual(PreflightChecklist.observe(items: [cont], config: nil, ctx: look(volts)),
                                PreflightObservation(verified: [cont.id]), "\(volts)")
             }
+            // A LiFePO4 pack rests at about 6.6 V.
+            func lifepo4(_ volts: Float) -> PreflightAutoContext {
+                var ctx = look(volts)
+                ctx.telemetry.battery_type = BatteryCode.lifepo4.rawValue
+                return ctx
+            }
+            XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: lifepo4(6.6)), .satisfied)
+            XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: lifepo4(5.2)),
+                           .waiting("Needs the flight battery (6.4 V or more)"))
             // Cut short to fit the link, with the voltage left out: not heard.
             // One that came is the board's word on any frame.
             func cut(_ volts: Float?) -> PreflightAutoContext {

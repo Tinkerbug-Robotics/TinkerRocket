@@ -405,6 +405,10 @@ public object Commands {
     public fun gnssLog(setting: Int): ByteArray =
         frame(BleCommandId.GNSS_LOG) { u8(setting) }
 
+    /** cmd 88 — battery type: `[type u8]` ([BatteryType.raw]). */
+    public fun batteryType(type: Int): ByteArray =
+        frame(BleCommandId.SET_BATTERY_TYPE) { u8(type) }
+
     /**
      * cmd 81 — GNSS antenna offset, 7 B: `[known u8][x_mm i16][y_mm i16]
      * [z_mm i16]`, in the flight computer board's own axes.  Unknown
