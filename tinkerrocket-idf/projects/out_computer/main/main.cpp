@@ -1723,6 +1723,12 @@ static std::atomic<uint16_t> fc_gnss_track{GNSS_TRACK_UNKNOWN};
 // or from an FC image from before it), for the apps' "Mounting" dot ("mo").
 // Written by processFrame, read by the telemetry builders (fcMountNow).
 static std::atomic<uint8_t> fc_mount{0};
+// Why the FC's navigation filter started without GNSS, from the same frame
+// (v7's no_gnss_why, an FCS_NO_GNSS_WHY_* code; 0 when it did not, or from an
+// FC image from before v7), for the apps ("fs" bits 11-12) and the LoRa SLOW
+// frame.  Written by processFrame, read by the telemetry builders
+// (fcNoGnssWhyNow).
+static std::atomic<uint8_t> fc_no_gnss_why{FCS_NO_GNSS_WHY_NONE};
 
 // The gnss-sdr-dev board's IMU aiding as the FC last reported it, while that
 // report is recent (as fcCameraEngagedNow, below); 0 (not sent to the apps) otherwise.
@@ -1761,6 +1767,16 @@ static uint8_t fcMountNow()
 {
     if ((millis() - fc_status_last_ms) >= 1500U) return 0;
     return fc_mount.load(std::memory_order_relaxed);
+}
+
+// Why the navigation filter started without GNSS as the FC last reported it,
+// while that report is recent; 0 (the apps then say no reason) otherwise.  It
+// goes with the health word's SH_GNSS_ABSENT, which rides another frame, so for
+// up to one FC_STATUS (200 ms) after a start one can be there without the other.
+static uint8_t fcNoGnssWhyNow()
+{
+    if ((millis() - fc_status_last_ms) >= 1500U) return FCS_NO_GNSS_WHY_NONE;
+    return fc_no_gnss_why.load(std::memory_order_relaxed);
 }
 static bool peripherals_initialized = false; // Deferred init for peripherals behind PWR_PIN
 // #1228: the flight-logger half of initPeripherals() has a life of its own.
@@ -7455,6 +7471,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             fc_gnss_imu_why.store(fcStatusGnssImuWhy(payload, payload_len), std::memory_order_relaxed);
             fc_gnss_track.store(fcStatusGnssTrack(payload, payload_len), std::memory_order_relaxed);
             fc_mount.store(fcStatusMount(payload, payload_len), std::memory_order_relaxed);
+            fc_no_gnss_why.store(fcStatusNoGnssWhy(payload, payload_len), std::memory_order_relaxed);
 
             // #1409: the hold-up cap, where the sense line is the FC's. A v1
             // frame (an FC image from before #1409) has none: ABSENT.
@@ -8609,6 +8626,9 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
     // #1755: and an AUTO mounting's pad confirmation, the apps' "Mounting"
     // dot (as "mo" on a direct link); bits 2-3 of the same status byte.
     lora.mount = fcMountNow();
+    // And why the navigation filter started without GNSS, which the FAST
+    // frame's health word reports without a reason; bits 4-5.
+    lora.no_gnss_why = fcNoGnssWhyNow();
     // v7: the region this rocket transmits under, for the base station to
     // follow and the apps to show.
     lora.region = g_lora_active_region;
@@ -12252,6 +12272,7 @@ static void printStats()
     ble_telem.gnss_imu = fcGnssImuNow();
     ble_telem.gnss_imu_why = fcGnssImuWhyNow();
     ble_telem.mount = fcMountNow();
+    ble_telem.no_gnss_why = fcNoGnssWhyNow();   // only here: the OFF frame's "h" never says GNSS-absent
     ble_telem.lora_region = g_lora_active_region;   // "lrg": the LoRa region this rocket transmits under
     fillModemTelem(ble_telem);
     fillPyroFaultTelem(ble_telem);   // #1553

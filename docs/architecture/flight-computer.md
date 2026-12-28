@@ -399,6 +399,21 @@ GpsInsEKF, a 15-state error-state EKF, fuses IMU, barometer, magnetometer, and G
 converted from the sensor library's FLU convention (X forward, Y left, Z up) to the
 filter's FRD (X forward, Y right, Z down) on the way in.
 
+**Either filter can start without GNSS, and the telemetry says why.** With no usable fix,
+the filter starts from the IMU and the barometer at a pad-relative 0 N 0 E, with GNSS held
+out and flight stabilization off (`nav_start_policy.h`): at once for a receiver that failed its
+bring-up, and since #1762 also for one that answers, 2 minutes after boot in `READY` or at
+once in `PRELAUNCH`. A usable fix that comes later on the pad starts it over. The health
+word's `SH_GNSS_ABSENT` is `SH_BAD` for every such start, because the apps in use read no
+other value of it. Which start it was travels beside it as one of four codes
+(`FCS_NO_GNSS_WHY_*`, `nav_start::noGnssWhy`): 0 none, or not known; 1 the receiver does not
+answer (it failed its bring-up, or has sent nothing for 30 s); 2 it answers with no usable
+fix; 3 it was left out of this boot, or this image only logs it. The code goes to the Out
+Computer in `FC_STATUS_MSG` v7, over LoRa in bits 4-5 of the slow frame's status byte, and
+to the apps in bits 11-12 of the Bluetooth key `fs`. Bit 10 of `fs` is never sent: both
+apps keep their own past-apogee latch there. The code has no key of its own because a frame
+without a fix can be 2 bytes short of trimming.
+
 These gates are worth knowing:
 
 - **The GNSS vertical is held out of the filter from launch until it qualifies**
