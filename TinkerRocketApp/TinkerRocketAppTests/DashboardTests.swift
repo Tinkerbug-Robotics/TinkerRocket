@@ -174,14 +174,38 @@ final class DashboardTests: XCTestCase {
         func texts(_ view: UIView) -> [String] {
             ((view as? UILabel)?.text).map { [$0] } ?? view.subviews.flatMap(texts)
         }
-        func menu() -> Bool {
+        func menu(_ log: String) -> Bool {
             let all = Set((window?.windowScene?.windows ?? []).flatMap(texts))
-            return all.isSuperset(of: ["Settings", "LoRa Logs"])
+            return all.isSuperset(of: ["Settings", "LoRa Logs", log])
         }
-        XCTAssertFalse(menu())
+        XCTAssertFalse(menu("Start Base Stn Log"))
         try await root.tap("Field Base")
-        for _ in 0..<60 where !menu() { await settle(0.05) }
-        XCTAssertTrue(menu())
+        for _ in 0..<60 where !menu("Start Base Stn Log") { await settle(0.05) }
+        XCTAssertTrue(menu("Start Base Stn Log"))
+        // The rocket's page has a button for the rocket's log only.
+        XCTAssertTrue(root.buttons.contains("Start Rocket Log"))
+        XCTAssertFalse(root.buttons.contains("Start Base Stn Log"))
+    }
+
+    /// The menu's word is the state the base station reported last.
+    func testTheMenuStopsALogThatRuns() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        fleet.knownDevices.markProvisioned("BASE1")
+        let root = await host()
+        report(connect("TR-R-Test"))
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
+        station.receive(#"{"soc":-1,"fs":128}"#)
+        await settle()
+        func texts(_ view: UIView) -> [String] {
+            ((view as? UILabel)?.text).map { [$0] } ?? view.subviews.flatMap(texts)
+        }
+        func menu() -> [String] {
+            (window?.windowScene?.windows ?? []).flatMap(texts).filter { $0.hasSuffix("Base Stn Log") }
+        }
+        try await root.tap("Field Base")
+        for _ in 0..<60 where menu().isEmpty { await settle(0.05) }
+        XCTAssertEqual(menu(), ["Stop Base Stn Log"])
     }
 
     /// Of a rocket that is only on the radio they do not open, and never the base

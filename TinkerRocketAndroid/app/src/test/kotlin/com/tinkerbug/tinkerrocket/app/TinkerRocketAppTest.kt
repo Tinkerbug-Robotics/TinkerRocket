@@ -274,6 +274,33 @@ class TinkerRocketAppTest {
         }
     }
 
+    /** The page is the rocket's, and so is its button: the base station's log is under its name (user, 2026-12-28). */
+    @Test
+    fun besideABaseStation_itsLogIsInTheMenuOfItsLine() {
+        rocket("Atlas", "BOARD1")
+        container.knownDevices.markProvisioned("STATION")
+        open {
+            val station = connect("bs:01", "STATION", type = "B")
+            val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
+            onFleet()
+            assertEquals(listOf(1, 0), listOf("Start rocket log", "Start base stn log").map(::count))
+            val name = session("bs:01").displayName
+
+            press(name)
+            press("Start base stn log")
+            waitFor("it is told") { Commands.bsLogging(true).toList() in station.written }
+            station.report("""{"soc":-1,"fs":128}""")
+            waitFor("it logs") { count("Log On") == 1 }
+
+            press(name)
+            press("Stop base stn log")
+            waitFor("it is told again") { Commands.bsLogging(false).toList() in station.written }
+            tap("Start rocket log")
+            waitFor("the rocket is told") { Commands.toggleLoggingWithState(true).toList() in board.written }
+            assertEquals("and only the rocket", false, Commands.toggleLoggingWithState(true).toList() in station.written)
+        }
+    }
+
     /** It makes that board the active device. */
     @Test
     fun theLineThatABoardsRadioIsOff_opensThatBoardsSettings() {
@@ -367,14 +394,14 @@ class TinkerRocketAppTest {
         open {
             val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
             compose.onNodeWithText("Mag cal").performSemanticsAction(SemanticsActions.OnClick)
-            assertEquals(0, count("Start logging"))
+            assertEquals(0, count("Start rocket log"))
             boardsAreNear = false
             board.drop()
             waitFor("it is gone") { container.fleet.lostLinks.value.size == 1 }
             compose.waitForIdle()
 
-            assertEquals(listOf(1, 1, 1, 0), listOf("Bluetooth", "Reconnect", "Start logging", "My Devices").map(::count))
-            for (button in listOf("Start logging", "Mag cal", "Power off")) {
+            assertEquals(listOf(1, 1, 1, 0), listOf("Bluetooth", "Reconnect", "Start rocket log", "My Devices").map(::count))
+            for (button in listOf("Start rocket log", "Mag cal", "Power off")) {
                 compose.onNodeWithText(button).assertIsNotEnabled()
             }
             for (icon in listOf("Files", "Settings")) compose.onNodeWithContentDescription(icon).assertIsNotEnabled()
@@ -390,8 +417,8 @@ class TinkerRocketAppTest {
             press("Reconnect")
             waitFor("it is back") { "aa:01" in container.fleet.devices.value }
             links.getValue("aa:01").report("""{"st":"READY","fs":16}""")
-            waitFor("it can be sent to") { count("Reconnect") == 0 && count("Start logging") == 1 }
-            compose.onNodeWithText("Start logging").assertIsEnabled()
+            waitFor("it can be sent to") { count("Reconnect") == 0 && count("Start rocket log") == 1 }
+            compose.onNodeWithText("Start rocket log").assertIsEnabled()
 
             boardsAreNear = false
             links.getValue("aa:01").drop()

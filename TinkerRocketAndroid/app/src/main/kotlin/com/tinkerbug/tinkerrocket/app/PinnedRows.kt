@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrShape
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BoardPage
@@ -701,7 +702,8 @@ private fun NoBaseLine(fleet: FleetManager<DeviceSession>, buttons: @Composable 
 /**
  * The base station in one line: its battery, its own log, whether it hears the
  * rocket that is on screen by its own link, and Add.  Its name opens its own
- * settings and logs: the bar's are the rocket's (user, 2026-12-28).
+ * settings and logs, and starts or stops its log: the bar and the page are the
+ * rocket's (user, 2026-12-28).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -728,7 +730,13 @@ private fun BaseLine(
     }
 
     BoardLine(
-        name = { icon -> BaseStationName(station.session.displayName, style.copy(fontWeight = FontWeight.Bold), icon, onPage) },
+        name = { icon ->
+            BaseStationName(
+                station.session.displayName, style.copy(fontWeight = FontWeight.Bold), icon, onPage,
+                logs = telemetry.bsLoggingActive,
+                onLog = { station.session.sendCommandFrame(Commands.bsLogging(it)) },
+            )
+        },
         says = { Says() }, buttons,
     )
 }
@@ -782,7 +790,10 @@ private fun BoardLine(
 }
 
 @Composable
-private fun BaseStationName(name: String, style: TextStyle, icon: Boolean, onPage: (BoardPage) -> Unit) {
+private fun BaseStationName(
+    name: String, style: TextStyle, icon: Boolean, onPage: (BoardPage) -> Unit,
+    logs: Boolean, onLog: (Boolean) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         Row(
@@ -801,6 +812,10 @@ private fun BaseStationName(name: String, style: TextStyle, icon: Boolean, onPag
             for ((text, page) in listOf("Settings" to BoardPage.SETTINGS, "LoRa Logs" to BoardPage.FILES)) {
                 DropdownMenuItem(text = { Text(text) }, onClick = { open = false; onPage(page) })
             }
+            DropdownMenuItem(
+                text = { Text(if (logs) "Stop base stn log" else "Start base stn log") },
+                onClick = { open = false; onLog(!logs) },
+            )
         }
     }
 }

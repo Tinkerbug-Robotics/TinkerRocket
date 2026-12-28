@@ -502,7 +502,7 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
 
         FlowRow(Modifier.greyedByDrop(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             if (showsCamera) StatusBadge("Camera", camera)
-            StatusBadge(if (relayed) "Rocket log" else "Logging", log)
+            StatusBadge("Rocket log", log)
             if (relayed) StatusBadge("Base stn log", baseLog)
         }
         if (telemetry.activeFile.isNotEmpty()) QuietText("File: ${telemetry.activeFile}")
@@ -520,22 +520,24 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
                 },
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Boards with a camera port only (AppFeatures.camera).
-            if (showsCamera) {
-                Button(
-                    onClick = { send?.invoke(Commands.cameraToggleWithState(!camera)) },
-                    enabled = canSend,
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (camera) "Stop camera" else "Start camera") }
-            }
+        // Boards with a camera port only (AppFeatures.camera).
+        if (showsCamera) {
             Button(
-                onClick = { send?.invoke(Commands.toggleLoggingWithState(!log)) },
+                onClick = { send?.invoke(Commands.cameraToggleWithState(!camera)) },
                 enabled = canSend,
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = tr.logging),
-            ) { Text(if (log) "Stop logging" else "Start logging") }
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (camera) "Stop camera" else "Start camera") }
         }
+        Button(
+            onClick = { send?.invoke(Commands.toggleLoggingWithState(!log)) },
+            enabled = canSend,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = tr.logging),
+            // Which of the two, also where the base station's has no button here
+            // (user, 2026-12-28).
+        ) { Text(if (log) "Stop rocket log" else "Start rocket log") }
+        // Beside a rocket on its own link it is in the menu of the base
+        // station's line (BaseStationName).
         if (relayed) {
             Button(
                 onClick = { session.sendCommandFrame(Commands.bsLogging(!baseLog)) },

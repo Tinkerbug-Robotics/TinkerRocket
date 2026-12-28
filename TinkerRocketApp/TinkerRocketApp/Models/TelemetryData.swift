@@ -1239,7 +1239,7 @@ struct TelemetryData: Codable {
     /// Only suppress the indicator during the post-flight drain window
     /// (state == LANDED).  Trust the flag in every other state — manual
     /// pre-flight bench-test logging from READY/PRELAUNCH is a real
-    /// scenario and the button label needs to flip to "Stop Logging"
+    /// scenario and the button label needs to flip to "Stop Rocket Log"
     /// when it succeeds (#137 originally over-gated this to INFLIGHT only).
     /// A stuck-true that survives the user resetting to READY is a genuine
     /// anomaly; surfacing it is more useful than hiding it.

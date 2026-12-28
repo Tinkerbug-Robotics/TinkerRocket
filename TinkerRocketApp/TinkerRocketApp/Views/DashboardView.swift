@@ -3313,7 +3313,7 @@ struct RecordingCard: View {
                     )
                 }
                 StatusBadge(
-                    label: relayed ? "Rocket Log" : "Logging",
+                    label: "Rocket Log",
                     active: telemetry.rocketLoggingActive
                 )
                 // Pre-#390 layout, restored by phone-test feedback: the BS
@@ -3415,9 +3415,9 @@ struct RecordingCard: View {
                 let active = telemetry.rocketLoggingActive
                 HStack {
                     Image(systemName: active ? "stop.circle.fill" : "record.circle")
-                    Text(relayed
-                         ? (active ? "Stop Rocket Log" : "Start Rocket Log")
-                         : (active ? "Stop Logging" : "Start Logging"))
+                    // Which of the two, also where the base station's has no
+                    // button here (user, 2026-12-28).
+                    Text(active ? "Stop Rocket Log" : "Start Rocket Log")
                 }
                 .frame(maxWidth: .infinity)
                 .padding()
@@ -3428,6 +3428,8 @@ struct RecordingCard: View {
             .disabled(relayed && device.focusRocketID == nil)
 
             // BS-only CSV logging (cmd 46) — never uplinks to the rocket.
+            // Beside a rocket on its own link it is in the menu of the base
+            // station's line (BaseLineView).
             if relayed {
                 Button(action: {
                     device.sendSetBSLogging(!telemetry.bs_logging_active)

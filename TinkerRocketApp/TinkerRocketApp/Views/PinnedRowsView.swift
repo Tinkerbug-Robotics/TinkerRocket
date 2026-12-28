@@ -583,8 +583,8 @@ private extension View {
 
 /// The base station in one line, or two where that is too narrow for all of it:
 /// its battery, its own log, whether it hears the rocket that is on screen by
-/// its own link, and Add. Its name opens its own settings and logs: the bar's are
-/// the rocket's (user, 2026-12-28).
+/// its own link, and Add. Its name opens its own settings and logs, and starts or
+/// stops its log: the bar and the page are the rocket's (user, 2026-12-28).
 struct BaseLineView: View {
     @ObservedObject var bs: BLEDevice
     @ObservedObject var fleet: BLEFleet
@@ -636,6 +636,11 @@ struct BaseLineView: View {
         Menu {
             Button { open(.settings) } label: { Label("Settings", systemImage: "gearshape") }
             Button { open(.files) } label: { Label("LoRa Logs", systemImage: "book") }
+            let logs = bs.telemetry.bs_logging_active
+            Button { bs.sendSetBSLogging(!logs) } label: {
+                Label(logs ? "Stop Base Stn Log" : "Start Base Stn Log",
+                      systemImage: logs ? "stop.circle" : "record.circle")
+            }
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: Self.icon).foregroundColor(TRColor.rowCaution)
