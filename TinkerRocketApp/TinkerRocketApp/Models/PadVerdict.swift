@@ -198,7 +198,7 @@ struct PadVerdict: Equatable {
     private static func startUpFailure(_ t: TelemetryData, relayed: Bool) -> String? {
         switch relayed ? nil : t.fcBootProgress?.knownStep {
         case .rescue:
-            return "The flight computer could not start and is waiting for new firmware. Update it in Settings › Update firmware."
+            return "The flight computer could not start and is waiting for new firmware. Update it in Settings › Firmware."
         case .noFlightLoop:
             return "The flight computer started, but the part that flies the rocket did not. It needs new firmware"
                 + " over USB."
@@ -289,7 +289,7 @@ struct PadVerdict: Equatable {
         if !relayed && known.updateUnfinished {
             wait(nil, "update not finished",
                  "A firmware update from this phone is not finished, so the board's two computers may not match.",
-                 "Finish it in Settings › Update firmware.")
+                 "Finish it in Settings › Firmware.")
         }
 
         // Pyro. A channel is also bad when its stored trigger is not one the
@@ -299,7 +299,7 @@ struct PadVerdict: Equatable {
             case .bad where t.pyroMeasuredContinuity(channel: ch) == .ok:
                 stop("Pyro \(ch)", "CH\(ch) trigger invalid",
                      "CH\(ch): the trigger stored on the flight computer is not valid, so the channel will not fire.",
-                     "Set it again in Settings › Pyro.")
+                     "Set it again in Settings › Pyro Channels.")
             case .bad:
                 stop("Pyro \(ch)", "CH\(ch) open", "CH\(ch) open: no continuity.",
                      "Check both leads and CMN. Not used? Set it to not enabled.")
@@ -309,7 +309,7 @@ struct PadVerdict: Equatable {
             case .na where wiredNotEnabled(t, channel: ch):
                 stop("Pyro \(ch)", "CH\(ch) not enabled",
                      "CH\(ch) has a charge wired to it but is not enabled, so it will not fire.",
-                     "Enable it in Settings › Pyro, or unplug the charge.")
+                     "Enable it in Settings › Pyro Channels, or unplug the charge.")
             case .ok, .na:
                 break
             }

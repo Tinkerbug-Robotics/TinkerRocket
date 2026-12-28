@@ -77,23 +77,23 @@ public data class DotDetail(
         /** Why and what to do, of a dot the verdict has no reason for. */
         private fun words(row: SensorHealthRow, known: PadVerdict.Known): Pair<String, String> = when {
             row.name == "Pyro" -> "No pyro channel is enabled. Many rockets fly that way." to
-                "To use one, enable it in Settings › Pyro."
+                "To use one, enable it in Settings › Pyro Channels."
             // Two things turn it orange (flight computer, SH_MAG_SHIFT): a field
             // whose strength is not the model's for this place, and no reading
             // for half a second. A calibration alone does not make it green.
             row.name == "Mag" && row.state == SensorHealth.DEGRADED -> when (known.magCalibrated) {
                 false -> "The board has no magnetometer calibration, so the flight computer does not trust its heading." to
-                    "Calibrate it in Settings › General › Magnetometer, with the rocket assembled as it will fly."
+                    "Calibrate it in Settings › Calibration › Magnetometer, with the rocket assembled as it will fly."
                 true -> "The board is calibrated, but the strength of the magnetic field it measures does not match" +
                     " Earth's field at this place, or its readings have stopped. Steel or a magnet nearby can cause" +
                     " that, and so can anything added to the rocket since it was calibrated." to
                     "Move the rocket away from cars, tools, steel tables and speakers, and watch this dot. If it stays" +
-                    " orange, calibrate again in Settings › General › Magnetometer, with the rocket assembled as it will" +
+                    " orange, calibrate again in Settings › Calibration › Magnetometer, with the rocket assembled as it will" +
                     " fly."
                 null -> "The strength of the magnetic field it measures does not match Earth's field at this place, or its" +
                     " readings have stopped. The board may not be calibrated, or steel or a magnet may be near." to
                     "Move the rocket away from cars, tools, steel tables and speakers, and watch this dot. If it stays" +
-                    " orange, calibrate it in Settings › General › Magnetometer, with the rocket assembled as it will fly."
+                    " orange, calibrate it in Settings › Calibration › Magnetometer, with the rocket assembled as it will fly."
             }
             row.name == "Mag" && row.state == SensorHealth.BAD -> "The magnetometer does not answer." to
                 "Power the rocket off and on. If the dot stays red, the board may have a fault."

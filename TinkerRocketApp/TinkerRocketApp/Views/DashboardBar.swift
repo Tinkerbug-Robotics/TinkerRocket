@@ -23,7 +23,6 @@ struct DashboardBar: View {
     @State private var asking: Asked?
 
     private struct Asked {
-        let page: BoardPage
         let prompt: RadioOnlyPrompt
         let baseStation: BLEDevice?
     }
@@ -38,8 +37,8 @@ struct DashboardBar: View {
     }
 
     var body: some View {
-        // The board whose files and settings these are: nil while the rocket on
-        // screen is only on the radio.
+        // The board whose files these are: nil while the rocket on screen is
+        // only on the radio.
         let gone = fleet.pageIsFromLostLink
         let board = gone ? nil : fleet.barDevice
         // Pick the rocket the board flies in, or edit the rockets (#132). A base
@@ -79,7 +78,7 @@ struct DashboardBar: View {
                 Button(RadioOnlyPrompt.connect) { fleet.startScanning(userInitiated: true) }
             }
             if let station = asked.baseStation {
-                Button(asked.prompt.baseStation) { activeSheet = .page(asked.page, of: station) }
+                Button(RadioOnlyPrompt.baseStation) { activeSheet = .files(station) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { asked in
@@ -87,12 +86,12 @@ struct DashboardBar: View {
         }
     }
 
-    /// A tap on `page` while the rocket on screen is only on the radio.
-    private func ask(for page: BoardPage) {
+    /// A tap on Files while the rocket on screen is only on the radio.
+    private func askForFiles() {
         let shown = fleet.shownRocket
         let row = fleet.namedRows(store: profileStore, syncer: syncer, phone: nil, now: Date())
             .first { $0.rocket.id == shown?.id }
-        asking = Asked(page: page, prompt: RadioOnlyPrompt(page, rocket: row?.name ?? shown?.name ?? "the rocket"),
+        asking = Asked(prompt: RadioOnlyPrompt(rocket: row?.name ?? shown?.name ?? "the rocket"),
                        baseStation: fleet.foregroundBaseStation)
     }
 
@@ -117,7 +116,7 @@ struct DashboardBar: View {
             if let board {
                 NavigationLink(destination: FileManagerView(device: board)) { book }
             } else {
-                Button { ask(for: .files) } label: { book }
+                Button(action: askForFiles) { book }
             }
         }
         .accessibilityLabel("Files")
@@ -142,11 +141,13 @@ struct DashboardBar: View {
         }
         .simultaneousGesture(LongPressGesture().onEnded { _ in flightAnnouncer.testVoice() })
         .accessibilityLabel(flightAnnouncer.isEnabled ? "Voice on" : "Voice off")
+        // One page for the rocket and the base station, whichever is connected.
+        let settings = fleet.settingsDevice
         Button {
-            if let board { activeSheet = .settings(board) } else { ask(for: .settings) }
+            if let settings { activeSheet = .settings(settings) }
         } label: { icon(Image(systemName: "gearshape"), slot) }
-            .accessibilityLabel("Settings")
-            .greyed(gone)
+            .accessibilityLabel(SettingsCopy.title)
+            .greyed(settings == nil)
     }
 
     private func icon(_ image: Image, _ slot: CGFloat) -> some View {

@@ -231,46 +231,46 @@ class TinkerRocketAppTest {
     }
 
     /**
-     * The bar's icons are those of the rocket on screen, also beside a base
-     * station that is the active device (user, 2026-12-28).  The base station's
-     * own open from its line, and leave the rocket on screen.
+     * The settings are one page for the rocket on screen and the base station
+     * (user, 2026-12-28), from the bar and from the base station's line, and
+     * leave the rocket on screen.  What only the radio has of it is not there.
      */
     @Test
-    fun besideABaseStation_theGearIsTheRocketsOnScreen_andTheLineTheBaseStations() {
+    fun besideABaseStation_theSettingsAreOnePageForBoth() {
         rocket("Atlas", "BOARD1")
         container.knownDevices.markProvisioned("STATION")
-        fun titles() = listOf(count("Rocket Settings"), count("Base Station Settings"))
+        val heard = SettingsCopy.notConnected(heard = true)
+        fun shown() = listOf("Settings", "Radio Link", "Current Rocket", heard).map(::count)
         open {
             val station = connect("bs:01", "STATION", type = "B")
             val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
             assertEquals("bs:01", container.fleet.activeDeviceId.value)
             icon("Settings")
-            assertEquals(listOf(1, 0), titles())
+            assertEquals(listOf(1, 1, 1, 0), shown())
             icon("Back to dashboard")
 
-            for ((item, page) in listOf("Settings" to "Base Station Settings", "LoRa Logs" to "LoRa Logs")) {
+            for ((item, page) in listOf("Settings" to listOf(1, 1, 1, 0), "LoRa Logs" to listOf(0, 0, 0, 0))) {
                 compose.onNodeWithText(container.fleet.devices.value.getValue("bs:01").session.displayName).performClick()
                 compose.waitForIdle()
                 compose.onNodeWithText(item).performClick()
-                assertEquals(page, listOf(1, 0), listOf(count(page), count("Rocket Settings")))
+                assertEquals(item, listOf(1, page), listOf(count(item), shown()))
                 assertEquals("the rocket stays on screen", "aa:01", container.fleet.activeDeviceId.value)
-                // From there the gear is the rocket's again.
-                icon("Settings")
-                assertEquals(listOf(1, 0), titles())
                 icon("Back to dashboard")
             }
 
             // Its link drops while its settings are open, and only the radio is left.
             icon("Settings")
+            tap("Sensors and Logging")
             station.report("""{"rid":1,"run":"Board ARD1","st":"READY","fs":64,"h":1}""")
             board.drop()
             waitFor("it is gone") { "aa:01" !in container.fleet.devices.value }
             onFleet()
-            assertEquals("back on the dashboard", listOf(0, 0), titles())
-            icon("Settings")
-            assertEquals(listOf(1, 1), listOf(count("Connect to Board ARD1?"), count("Base Station Settings")))
-            compose.onNodeWithText("Base Station Settings").performClick()
-            assertEquals(listOf(0, 1), titles())
+            assertEquals("the base station's are still there", listOf(1, 1, 0, 1), shown())
+            // Its files are not to be had.
+            icon("Files")
+            assertEquals(listOf(1, 1), listOf(count("Connect to Board ARD1?"), count("Base Station Logs")))
+            compose.onNodeWithText("Base Station Logs").performClick()
+            assertEquals(1, count("LoRa Logs"))
         }
     }
 
@@ -312,7 +312,7 @@ class TinkerRocketAppTest {
             board.report(FakeFirmware.DEFAULT_CONFIG_JSON.replace(""""ltxd":false""", """"ltxd":true"""))
             onFleet()
             tap("LoRa off — no telemetry downlink")
-            assertEquals(listOf(1, 1), listOf(count("Rocket Settings"), count("Board: Board ARD1")))
+            assertEquals(listOf(1, 1), listOf(count("Settings"), count("Board ARD1")))
         }
         assertEquals("aa:01", container.fleet.activeDeviceId.value)
     }
@@ -484,7 +484,8 @@ class TinkerRocketAppTest {
             onFleet { container.fleet.setActiveDevice("aa:01") }
             board.reportSettings()
             compose.onNodeWithContentDescription("Settings").performClick()
-            waitFor("the board's settings") { count("Manual") == 1 }
+            waitFor("the board's settings") { count("Sensors and Logging") == 1 }
+            tap("Sensors and Logging")
             tap("Manual")
             val note = "Saved to Atlas. Also sent to Board ARD2 once you tap its rocket on the dashboard."
             for (bar in listOf(0, 48, 24)) {
@@ -525,7 +526,7 @@ class TinkerRocketAppTest {
         }
         endsWith("Removes it from this app only.", "My Devices", "Main")
         endsWith("A board's rocket is picked on its page", "Rockets", "Atlas")
-        endsWith("One shared arm switch closes briefly", "Rockets", "Atlas", "Rocket Settings")
+        endsWith("One shared arm switch closes briefly", "Rockets", "Atlas", "Rocket Settings", "Pyro Channels")
         endsWith("Steps marked ⚡ are verified by the app", "Rockets", "Atlas", "13 steps")
         endsWith("currents and firmware", connected = true)
     }
@@ -674,7 +675,7 @@ class TinkerRocketAppTest {
         val borealis = rocket("Borealis")
         onFleet { container.profileStore.setActive(atlas) }
         open {
-            for (step in listOf("Rockets", "Borealis", "Rocket Settings", "Manual")) tap(step)
+            for (step in listOf("Rockets", "Borealis", "Rocket Settings", "Sensors and Logging", "Manual")) tap(step)
         }
         assertEquals(
             listOf(emptySet(), setOf(ConfigGroup.IMU_ORIENT)),

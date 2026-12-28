@@ -258,10 +258,9 @@ class RocketScreensTest : BoardTestBench() {
         val screens = listOf(
             listOf("← Back", "Atlas", "Rename") to { showPage(atlas, board) },
             listOf("Rocket Settings") to { showSettingsOf(atlas, board) },
-            listOf("Rocket Settings") to { showSettings(board) },
+            listOf("Settings") to { showSettings(board) },
             listOf("Settings") to { showSettings(inNone) },
-            // The active rocket's recovery numbers and notes are changed there.
-            listOf("Base Station Settings") to { showSettings(station) },
+            listOf("Settings") to { showSettings(board, station) },
         )
         fun timesSaid() = screens.map { (_, showIt) -> showIt(); count(UNSAVED) }
         assertEquals(listOf(0, 0, 0, 0, 0), timesSaid())
@@ -292,6 +291,7 @@ class RocketScreensTest : BoardTestBench() {
         val screens = listOf(4100 to { showSettingsOf(borealis, board) }, 4200 to { showPage(borealis, board) })
         for ((apogee, showIt) in screens) {
             showIt()
+            if (opens(RocketSettingsGroup.RECOVERY)) open(RocketSettingsGroup.RECOVERY)
             type("Apogee ft AGL", "$apogee")
             assertEquals(apogee.toDouble(), store.rocket(borealis)!!.apogeeAglFt, 0.0)
             assertEquals(before, store.rocket(atlas))
@@ -317,7 +317,9 @@ class RocketScreensTest : BoardTestBench() {
             ),
         )
         assertEquals(emptyList<String>(), OF_A_BOARD.filter { count(it) > 0 })
+        assertEquals(setOf(0), saidOnItsPages(OF_A_BOARD).values.toSet())
 
+        open(RocketSettingsGroup.SENSORS)
         tap("Manual")
         assertEquals(0, store.settingsOf(borealis)?.imuOrientSetting)
         assertEquals(before, store.settingsOf(atlas))
@@ -343,7 +345,9 @@ class RocketScreensTest : BoardTestBench() {
         assertEquals(1, count("Board ARD1 is connected: changes are sent to it now."))
         board.telemetry(railOn = false)
         assertEquals(1, count("Board ARD1 is connected but can't take changes yet. They are sent as soon as it can."))
+        open(RocketSettingsGroup.SENSORS)
         tap("Manual")
+        toFirstPage()
         assertEquals(1, count("Board ARD1: waiting to send IMU mounting."))
     }
 
@@ -424,6 +428,7 @@ class RocketScreensTest : BoardTestBench() {
         assertEquals(
             1, count(" They are read from the next board that connects in this rocket.", substring = true),
         )
+        open(RocketSettingsGroup.PYRO)
         assertEquals(
             1,
             count("Not set yet: the next board keeps its own channels. Changing one channel sets all four as shown."),
@@ -443,13 +448,14 @@ class RocketScreensTest : BoardTestBench() {
         knows("BOARD2", "Main", fcBoard = "V10")
         val atlas = rocket("Atlas", board = "BOARD1")
         showSettingsOf(atlas)
-        assertEquals(emptyList<String>(), NOT_A_BEETLES.filter { count(it) > 0 })
+        fun shown() = saidOnItsPages(NOT_A_BEETLES).filterValues { it > 0 }.keys.toList()
+        assertEquals(emptyList<String>(), shown())
 
         store.moveBoard("BOARD2", atlas)
         assertEquals(
             // The store edition is for the Beetle only.
             if (currentEdition == AppEdition.STORE) emptyList() else NOT_A_BEETLES,
-            NOT_A_BEETLES.filter { count(it) > 0 },
+            shown(),
         )
     }
 
@@ -475,6 +481,7 @@ class RocketScreensTest : BoardTestBench() {
         }
         for (rocket in listOf(beetle, mantis)) {
             showSettingsOf(rocket)
+            open(RocketSettingsGroup.SENSORS)
             assertEquals("pad auto-detect", listOf(0, 0), axes())
 
             store.edit(rocket) { it.copy(imuOrientSetting = 0) } // Manual, nose +X
@@ -498,15 +505,15 @@ class RocketScreensTest : BoardTestBench() {
         val board = connect("BOARD1")
         for (showThem in listOf({ showSettingsOf(atlas) }, { showSettings(board) })) {
             showThem()
-            for (line in listOf(
+            val lines = listOf(
                 servo, flightStabilization, "Kp, Ki and Kd can't be below 0. Not sent until it is changed.",
                 "Rate Cap must be above 0, up to 2000°/s. Not sent until it is changed.",
                 "Each Angle must be within 720° either way. Not sent until it is changed.",
                 "Board X, Y and Z must be within 2000 mm either way. Not sent until it is changed.",
-            )) {
-                assertEquals(line, 1, count(line))
-            }
+            )
+            for ((line, times) in saidOnItsPages(lines)) assertEquals(line, 1, times)
         }
+        open(RocketSettingsGroup.CONTROL)
 
         // Flight stabilization is off, and its fields are there to be changed all the same.
         type("Nav Gain (N)", "4")
@@ -536,6 +543,7 @@ class RocketScreensTest : BoardTestBench() {
         val notSent = " Not sent until it is changed."
         store.edit(atlas) { channel }
         showSettingsOf(atlas)
+        open(RocketSettingsGroup.PYRO)
         assertEquals(0, count(notSent, substring = true))
         for ((range, _) in taken) {
             assertEquals(range, lightColorScheme().onSurfaceVariant, compose.onNodeWithText(range).color())
@@ -554,6 +562,7 @@ class RocketScreensTest : BoardTestBench() {
     fun everyServo_canBePickedOnANarrowScreen() {
         if (currentEdition == AppEdition.STORE) return
         showSettingsOf(rocket("Atlas"))
+        open(RocketSettingsGroup.CONTROL)
         compose.onNodeWithText("Servo here").performScrollTo()
         val widths = (1..4).map { n ->
             compose.onAllNodes(hasText("$n") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)).fetchSemanticsNodes().single().size.width
@@ -581,6 +590,11 @@ class RocketScreensTest : BoardTestBench() {
         // The theme's text is larger than what stands in for it without one.
         show { TinkerRocketTheme { SettingsScreen(store, syncer, scope, rocketId = atlas) } }
         assertEquals(emptyList<String>(), compose.cut() + compose.broken())
+        for (group in RocketSettingsGroup.entries.filter(::opens)) {
+            open(group)
+            assertEquals(group.title, emptyList<String>(), compose.cut() + compose.broken())
+        }
+        open(RocketSettingsGroup.PYRO)
         // As they are drawn: one that is squeezed out has no width of its own.
         val switches = compose.onAllNodes(isToggleable()).fetchSemanticsNodes().map { it.layoutInfo.coordinates }
             .map { it.positionInRoot().x + it.size.width }
@@ -595,6 +609,7 @@ class RocketScreensTest : BoardTestBench() {
         if (currentEdition == AppEdition.STORE) return   // it shows none beside each other
         val atlas = rocket("Atlas")
         show { TinkerRocketTheme { SettingsScreen(store, syncer, scope, rocketId = atlas) } }
+        open(RocketSettingsGroup.CONTROL)
         fun lines(vararg labels: String): List<Int> {
             val tops = labels.map { compose.onNode(hasText(it) and hasSetTextAction()).getUnclippedBoundsInRoot().top }
             return tops.map(tops.distinct()::indexOf)
@@ -616,6 +631,7 @@ class RocketScreensTest : BoardTestBench() {
         val atlas = rocket("Atlas")
         store.updateRocket(atlas) { it.copy(notes = "wadding ".repeat(4_000)) }
         show { SettingsScreen(store, syncer, scope, rocketId = atlas) }
+        open(RocketSettingsGroup.RECOVERY)
         assertEquals(32_000, field("Notes")?.length)
     }
 
@@ -626,6 +642,7 @@ class RocketScreensTest : BoardTestBench() {
     fun aChangeElsewhere_doesNotTakeWhatIsBeingTyped() {
         val atlas = pyroRocket("Atlas")
         showSettingsOf(atlas)
+        open(RocketSettingsGroup.PYRO)
         fill("Delay", "2.5")
         store.edit(atlas) { it.copy(pyro1TriggerValue = 3f) }
         assertEquals("2.5", field("Delay"))
@@ -641,6 +658,7 @@ class RocketScreensTest : BoardTestBench() {
     fun aDelayInHundredths_isNotShownRounded() {
         val atlas = pyroRocket("Atlas")
         showSettingsOf(atlas)
+        open(RocketSettingsGroup.PYRO)
         type("Delay", "0.25")
         assertEquals(listOf(0.25f, "0.25"), listOf(store.settingsOf(atlas)?.pyro1TriggerValue, field("Delay")))
     }
@@ -651,6 +669,7 @@ class RocketScreensTest : BoardTestBench() {
         val atlas = pyroRocket("Atlas")
         val borealis = pyroRocket("Borealis")
         showSettingsOf(atlas)
+        open(RocketSettingsGroup.PYRO)
         fill("Delay", "2.5")
         showSettingsOf(borealis)
         assertEquals("1.0", field("Delay"))
@@ -665,6 +684,7 @@ class RocketScreensTest : BoardTestBench() {
         val atlas = pyroRocket("Atlas")
         store.edit(atlas) { it.copy(pyro1TriggerMode = PyroTriggerRule.MODE_ALTITUDE_ON_DESCENT, pyro1TriggerValue = 150f) }
         showSettingsOf(atlas)
+        open(RocketSettingsGroup.PYRO)
         fill("Altitude", "300")
         tap("Trigger: Altitude on descent")
         assertEquals(91.44f, store.settingsOf(atlas)?.pyro1TriggerValue)
@@ -678,6 +698,7 @@ class RocketScreensTest : BoardTestBench() {
             s.copy(rollWaypoints = listOf(0f, 10f, 20f).map { ProfileRollWaypoint(timeSeconds = 0f, angleDeg = it) })
         }
         showSettingsOf(atlas)
+        open(RocketSettingsGroup.CONTROL)
         val second = compose.onAllNodesWithText("Angle °")[1]
         second.performScrollTo().performTextReplacement("15")
         compose.onAllNodesWithText("✕")[0].performClick()

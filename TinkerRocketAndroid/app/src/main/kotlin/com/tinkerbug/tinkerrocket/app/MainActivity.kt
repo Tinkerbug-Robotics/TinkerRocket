@@ -26,9 +26,11 @@ import androidx.core.content.ContextCompat
 import com.tinkerbug.tinkerrocket.app.theme.TinkerRocketTheme
 import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.RadioOnlyPrompt
 import com.tinkerbug.tinkerrocket.session.barDevice
+import com.tinkerbug.tinkerrocket.session.settingsDevice
 import com.tinkerbug.tinkerrocket.session.foregroundStation
 import com.tinkerbug.tinkerrocket.session.nameIn
 import com.tinkerbug.tinkerrocket.session.pageIsFromLostLink
@@ -358,31 +360,43 @@ class MainActivity : ComponentActivity() {
                                 }
                                 tools.open(name, deviceId)
                             }
-                            // Whose files or settings are open: the board of the
-                            // rocket on screen, or the base station, from its own
-                            // line.  Kept as opened, whatever is on screen since.
+                            // Whose files are open, or the board the settings were
+                            // opened for: that of the rocket on screen, or the base
+                            // station, from its own line.  Kept as opened, whatever
+                            // is on screen since.
                             var pageOf by remember { mutableStateOf("") }
                             var fromLine by remember { mutableStateOf(false) }
                             val page = devices[pageOf]
+                            // The settings are one page for the rocket's board and
+                            // the base station: the one they were opened for, and
+                            // the other one if it is connected.
+                            val settingsBoard = page?.takeUnless { it.session.isBaseStation }
+                                ?: fleet.shownRocket()?.direct
+                            val settingsStation = page?.takeIf { it.session.isBaseStation }
+                                ?: fleet.foregroundStation()
                             fun openTab(to: Int, of: String = pageOf, line: Boolean = false) = toolLeave.leave {
                                 tools.close()
                                 pageOf = of
                                 fromLine = line
                                 tab = to
                             }
-                            val onBoardPage = BoardPage.entries.any { it.tab == tab }
-                            LaunchedEffect(onBoardPage, page == null) { if (onBoardPage && page == null) tab = 0 }
-                            // Of a rocket that is only on the radio, neither opens.
-                            var askingFor by remember { mutableStateOf<BoardPage?>(null) }
+                            val isGone = when (tab) {
+                                BoardPage.FILES.tab -> page == null
+                                BoardPage.SETTINGS.tab -> settingsBoard == null && settingsStation == null
+                                else -> false
+                            }
+                            LaunchedEffect(isGone) { if (isGone) tab = 0 }
+                            // The files of a rocket that is only on the radio do
+                            // not open.
+                            var asking by remember { mutableStateOf(false) }
                             var adding by remember { mutableStateOf(false) }
                             val bluetooth = rememberBluetoothAvailability()
                             fun openStations(page: BoardPage) {
                                 fleet.foregroundStation()?.let { openTab(page.tab, it.deviceId, line = true) }
                             }
-                            askingFor?.let { asked ->
-                                val prompt = remember(asked) {
+                            if (asking) {
+                                val prompt = remember {
                                     RadioOnlyPrompt(
-                                        asked,
                                         fleet.shownRocket()?.nameIn(
                                             container.profileStore, container.knownDevices.devices.value,
                                             System.currentTimeMillis(),
@@ -393,8 +407,8 @@ class MainActivity : ComponentActivity() {
                                     prompt,
                                     canConnect = bluetooth.canScan,
                                     onConnect = { fleet.scan(userInitiated = true); adding = true },
-                                    onBaseStation = { openStations(asked) },
-                                    onClose = { askingFor = null },
+                                    onBaseStation = { openStations(BoardPage.FILES) },
+                                    onClose = { asking = false },
                                 )
                             }
                             if (adding) {
@@ -413,11 +427,11 @@ class MainActivity : ComponentActivity() {
                                     // the tool and re-fire its entry command,
                                     // re-arming servo test after the stop went out.
                                     onTab = { to ->
-                                        val asked = BoardPage.entries.firstOrNull { it.tab == to }
-                                        val board = fleet.barDevice()
+                                        val isFiles = to == BoardPage.FILES.tab
+                                        val board = if (isFiles) fleet.barDevice() else fleet.settingsDevice()
                                         when {
-                                            asked == null -> openTab(to)
-                                            board == null -> askingFor = asked
+                                            BoardPage.entries.none { it.tab == to } -> openTab(to)
+                                            board == null -> asking = isFiles
                                             else -> {
                                                 // Of two flight computers, the one
                                                 // whose settings are open is synced.
@@ -430,6 +444,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     lit = tab.takeUnless { fromLine },
                                     pageIsLost = pageIsLost,
+                                    hasSettings = fleet.settingsDevice() != null,
                                     boards = devices.values,
                                     onDisconnect = {
                                         // The last one: the page closes, so
@@ -510,7 +525,12 @@ class MainActivity : ComponentActivity() {
                                     )
                                     // The Settings tab opens the Reverse Drift Cast in
                                     // place, from the Flight stabilization section's row.
-                                    else -> if (page != null) androidx.compose.runtime.key(page.deviceId) {
+                                    else -> if (!isGone) {
+                                      // The board a dashboard tool is opened for.
+                                      fun open(tool: String, on: FleetDevice<DeviceSession>?) {
+                                          tab = 0
+                                          on?.let { openTool(tool, it.deviceId) }
+                                      }
                                       DashboardSettingsTab(container) { openReverseDriftCast ->
                                       // A LoRa region override also goes to every
                                       // other connected board.
@@ -524,30 +544,32 @@ class MainActivity : ComponentActivity() {
                                             store = container.profileStore,
                                             syncer = container.syncer,
                                             fleetScope = container.fleetScope,
-                                            session = page.session,
+                                            session = settingsBoard?.session,
+                                            station = settingsStation?.session,
                                             // #624: lets the Network section fix a
                                             // drifted device ID without first
                                             // disconnecting to reach My Devices.
                                             network = container.networkStore,
                                             knownDevices = container.knownDevices,
                                             links = rememberBoardLinks(fleet),
-                                            // While the flight computer is off or not
-                                            // running, Settings points at the
-                                            // dashboard's Firmware tool: an update may
-                                            // be the only way forward for an FC that
+                                            // Each board's row opens the dashboard's
+                                            // Firmware tool, also while the flight
+                                            // computer is off or not running: an update
+                                            // may be the only way forward for an FC that
                                             // cannot finish booting.
-                                            onOpenFirmware = { tab = 0; openTool("ota", page.deviceId) },
-                                            // A base station's Channel group.
-                                            onOpenFrequencyScan = { tab = 0; openTool("scan", page.deviceId) },
+                                            onOpenFirmware = { board ->
+                                                open("ota", devices.values.firstOrNull { it.session === board })
+                                            },
+                                            onOpenFrequencyScan = { open("scan", settingsStation) },
                                             // #1629: and at the dashboard's six-face
                                             // accelerometer calibration, the same way.
-                                            onOpenAccelCal = { tab = 0; openTool("accelcal", page.deviceId) },
+                                            onOpenAccelCal = { open("accelcal", settingsBoard) },
                                             // ...and the other two, so Settings lists all
                                             // three calibrations as iOS does.
-                                            onOpenMagCal = { tab = 0; openTool("magcal", page.deviceId) },
-                                            onOpenGyroCal = { tab = 0; openTool("sensorcal", page.deviceId) },
+                                            onOpenMagCal = { open("magcal", settingsBoard) },
+                                            onOpenGyroCal = { open("sensorcal", settingsBoard) },
                                             // #1650: a direct link's Test Pyro Channel.
-                                            onOpenPyroTest = { ch -> tab = 0; openTool(pyroTestTool(ch), page.deviceId) },
+                                            onOpenPyroTest = { ch -> open(pyroTestTool(ch), settingsBoard) },
                                             onOpenReverseDriftCast = openReverseDriftCast,
                                             // An unfinished whole-rocket update locks
                                             // the flight computer's settings.

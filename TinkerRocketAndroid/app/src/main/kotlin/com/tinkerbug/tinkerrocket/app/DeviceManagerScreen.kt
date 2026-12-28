@@ -82,13 +82,33 @@ internal object NetworkCopy {
     const val DEVICE_MISMATCH_WARNING: String =
         "This device is on a different network ID and can't hear your other devices."
 
-    /** The footer of a device's Settings ▸ Network section (iOS `settingsFooter`). */
-    fun settingsFooter(mismatch: Boolean): String =
-        if (mismatch) {
-            "$DEVICE_MISMATCH_WARNING Tap \"Set device to …\" to move it to your network."
-        } else {
-            "$SAME_NETWORK_EXPLAINER $COLLISION_HINT"
-        }
+    /**
+     * The footer of Settings ▸ Network: which of the connected boards are on
+     * another network ID than the app's (iOS `settingsFooter`).
+     */
+    fun settingsFooter(rocketIsOff: Boolean, stationIsOff: Boolean): String = when {
+        rocketIsOff && stationIsOff ->
+            "The rocket and the base station are not on your network ID. " +
+                "Tap \"Set Rocket to …\" and \"Set Base Station to …\" to move them to it."
+        rocketIsOff ->
+            "The rocket is on a different network ID and can't hear your other devices. " +
+                "Tap \"Set Rocket to …\" to move it to your network."
+        stationIsOff ->
+            "The base station is on a different network ID and can't hear your other devices. " +
+                "Tap \"Set Base Station to …\" to move it to your network."
+        else -> "$SAME_NETWORK_EXPLAINER $COLLISION_HINT"
+    }
+
+    /** The button there that does it. [board]: "Rocket" or "Base Station". */
+    fun moveBoard(board: String, name: String, id: Int): String =
+        "Set $board to " + if (name.isEmpty()) "ID $id" else "\"$name\" (ID $id)"
+
+    /** The app's network there: "Tinkerbug · 153". */
+    fun nameAndId(name: String, id: Int): String = when {
+        id <= 0 -> name.ifEmpty { NOT_SET }
+        name.isEmpty() -> "ID $id"
+        else -> "$name · $id"
+    }
 
     // ── The Network page (user 2026-12-27) ──────────────────────────────
     //
@@ -98,7 +118,7 @@ internal object NetworkCopy {
     // names in `NetworkCopy`, same words.
 
     /** The row that opens the page. */
-    const val CHANGE_NETWORK: String = "Change network"
+    const val CHANGE_NETWORK: String = "Change Network"
 
     /** What to do about another flyer's network with the same ID, wherever the row that opens the page is. */
     const val COLLISION_HINT: String =
@@ -106,9 +126,9 @@ internal object NetworkCopy {
     const val PAGE_TITLE: String = "Network"
     const val ROW_NAME: String = "Name"
     const val ROW_ID: String = "ID"
-    const val NOT_SET: String = "Not set"
-    const val YOUR_NETWORK: String = "Your network"
-    const val THIS_DEVICE: String = "This device"
+    const val NOT_SET: String = "Not Set"
+    const val YOUR_NETWORK: String = "Your Network"
+    const val THIS_DEVICE: String = "This Device"
     const val CHANGE_NAME_OR_ID: String = "Change name or ID…"
     const val PICK_ANOTHER_ID: String = "Pick another ID"
     const val ID_INVALID: String = "The ID is a number from 1 to 255."
@@ -174,7 +194,7 @@ internal object NetworkCopy {
      * traffic (#390, #1650), so that reads as information. With no rocket
      * heard it is the fault the counter exists for, and the line names both
      * IDs and the fix: the 2026-12-11 bench (rocket 153, base station 240)
-     * found "Set device to …" only by searching for it.
+     * found the button that moves a board only by searching for it.
      *
      * [baseId] is this base station's own network ID (0 before its identity
      * readback); [appId] the app's network ID (onboarding / My Devices, 0 =
@@ -206,12 +226,12 @@ internal object NetworkCopy {
         when {
             appId <= 0 -> text.append(" Give all your devices one network in My Devices.")
             baseId > 0 && baseId != appId -> text.append(
-                " To move this base station to ID $appId, tap \"Set device to …\" in " +
+                " To move this base station to ID $appId, tap \"Set Base Station to …\" in " +
                     "Settings ▸ Network, or $moveAll",
             )
             else -> text.append(
                 " Connect to ${if (heard == null) "the" else "that"} board and tap " +
-                    "\"Set device to …\" in its Settings ▸ Network, or $moveAll",
+                    "\"Set Rocket to …\" in Settings ▸ Network, or $moveAll",
             )
         }
         return text.toString() to true

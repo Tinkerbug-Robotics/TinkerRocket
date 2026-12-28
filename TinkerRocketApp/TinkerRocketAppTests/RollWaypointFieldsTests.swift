@@ -50,7 +50,7 @@ final class RollWaypointFieldsTests: XCTestCase {
 
     /// The decimal pad has a comma in many countries.
     func testACommaIsADecimalPoint() async throws {
-        let root = try await openControlTab()
+        let root = try await openControlPage()
         try await enter("5,5", over: "3.75", in: root)
         XCTAssertEqual(waypoints, [[1.25, 45], [5.5, 90]])
         try await enter("-12,5", over: "90", in: root)
@@ -59,7 +59,7 @@ final class RollWaypointFieldsTests: XCTestCase {
 
     /// No number: the waypoint keeps its own, and the field shows it again.
     func testAFieldThatIsNoNumberChangesNothing() async throws {
-        let root = try await openControlTab()
+        let root = try await openControlPage()
         for text in ["", "2.5.1", "nan"] {
             try await enter(text, over: "3.75", in: root)
             XCTAssertEqual(waypoints, [[1.25, 45], [3.75, 90]], text)
@@ -72,7 +72,7 @@ final class RollWaypointFieldsTests: XCTestCase {
     /// Put in order, the waypoints would be another profile than the one on the
     /// screen. It is kept, and not sent.
     func testATimeOutOfOrderStaysWhereItIs() async throws {
-        let root = try await openControlTab()
+        let root = try await openControlPage()
         try await enter("0.5", over: "3.75", in: root)
         XCTAssertEqual(waypoints, [[1.25, 45], [0.5, 90]])
         let settings = try XCTUnwrap(store.settings(of: atlas))
@@ -83,26 +83,20 @@ final class RollWaypointFieldsTests: XCTestCase {
 
     // MARK: - The screen
 
-    /// The settings of Atlas with nothing connected, on the tab with the roll
+    /// The settings of Atlas with nothing connected, the page with the roll
     /// profile.
-    private func openControlTab() async throws -> UIViewController {
+    private func openControlPage() async throws -> UIViewController {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let w = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
         w.frame = CGRect(x: 0, y: 0, width: 390, height: 3200)
-        let root = UIHostingController(rootView: SettingsView(
-            device: BLEDevice(peripheral: nil, name: "TR-R-Test"), rocketId: atlas)
+        let root = UIHostingController(rootView: RocketSettingsPage(
+            group: .control, device: BLEDevice(peripheral: nil, name: "TR-R-Test"), openedRocketId: atlas, unitID: "")
             .environmentObject(store)
             .environmentObject(ActiveRocketSyncer())
             .environmentObject(BLEFleet()))
         w.rootViewController = root
         w.makeKeyAndVisible()
         window = w
-        await settle(0.5)
-        let tabs = try XCTUnwrap(views(UISegmentedControl.self, in: root.view).first, "no tabs")
-        tabs.selectedSegmentIndex = try XCTUnwrap((0..<tabs.numberOfSegments).first {
-            tabs.titleForSegment(at: $0) == "Control"
-        }, "no Control tab")
-        tabs.sendActions(for: .valueChanged)
         await settle(0.5)
         return root
     }

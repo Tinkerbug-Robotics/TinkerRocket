@@ -223,7 +223,7 @@ public data class PadVerdict(
             when (if (relayed) null else t.fcBootStep) {
                 FcBootStep.RESCUE ->
                     "The flight computer could not start and is waiting for new firmware. Update it in Settings ›" +
-                        " Update firmware."
+                        " Firmware."
                 FcBootStep.NO_FLIGHT_LOOP ->
                     "The flight computer started, but the part that flies the rocket did not. It needs new firmware" +
                         " over USB."
@@ -333,7 +333,7 @@ public data class PadVerdict(
                 wait(
                     null, "update not finished",
                     "A firmware update from this phone is not finished, so the board's two computers may not match.",
-                    "Finish it in Settings › Update firmware.",
+                    "Finish it in Settings › Firmware.",
                 )
             }
 
@@ -345,7 +345,7 @@ public data class PadVerdict(
                         stop(
                             "Pyro $ch", "CH$ch trigger invalid",
                             "CH$ch: the trigger stored on the flight computer is not valid, so the channel will not fire.",
-                            "Set it again in Settings › Pyro.",
+                            "Set it again in Settings › Pyro Channels.",
                         )
                     } else {
                         stop(
@@ -362,7 +362,7 @@ public data class PadVerdict(
                         stop(
                             "Pyro $ch", "CH$ch not enabled",
                             "CH$ch has a charge wired to it but is not enabled, so it will not fire.",
-                            "Enable it in Settings › Pyro, or unplug the charge.",
+                            "Enable it in Settings › Pyro Channels, or unplug the charge.",
                         )
                     }
                     SensorHealth.OK -> {}

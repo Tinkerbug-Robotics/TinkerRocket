@@ -223,27 +223,30 @@ final class ShownRocketTests: XCTestCase {
         XCTAssertNil(try says(after: 20))
     }
 
-    /// The bar's files and settings are the rocket's on screen.
+    /// The bar's files are the rocket's on screen. The settings are one page for
+    /// it and the base station, with whichever is connected.
     func testTheBarIsTheRocketsOnScreen() throws {
         let bs = station()
         XCTAssertTrue(fleet.barDevice === bs, "no rocket is on screen")
+        XCTAssertTrue(fleet.settingsDevice === bs)
         hears(bs, 1, "Booster")
         XCTAssertEqual(shown, 1)
         XCTAssertNil(fleet.barDevice, "only on the radio")
+        XCTAssertTrue(fleet.settingsDevice === bs)
         let dart = board(2, "Dart")
         fleet.show(try subject(2))
         XCTAssertTrue(fleet.barDevice === dart)
+        XCTAssertTrue(fleet.settingsDevice === dart)
         XCTAssertTrue(fleet.mapDevice === bs, "the map keeps the link that outlasts it")
         fleet.show(try subject(1))
         XCTAssertNil(fleet.barDevice)
     }
 
     func testTheRadioOnlyQuestion() {
-        let files = RadioOnlyPrompt(.files, rocket: "Atlas"), settings = RadioOnlyPrompt(.settings, rocket: "Atlas")
+        let files = RadioOnlyPrompt(rocket: "Atlas")
         XCTAssertEqual(files.title, "Connect to Atlas?")
-        XCTAssertEqual(settings.message, "The app only has Atlas over the radio. Its settings open once its board is connected by Bluetooth.")
-        XCTAssertTrue(files.message.contains("Its flights open"))
-        XCTAssertEqual([files.baseStation, settings.baseStation], ["Base Station Logs", "Base Station Settings"])
+        XCTAssertEqual(files.message, "The app only has Atlas over the radio. Its flights open once its board is connected by Bluetooth.")
+        XCTAssertEqual(RadioOnlyPrompt.baseStation, "Base Station Logs")
     }
 
     func testTheQuestionNamesEachBoard() {

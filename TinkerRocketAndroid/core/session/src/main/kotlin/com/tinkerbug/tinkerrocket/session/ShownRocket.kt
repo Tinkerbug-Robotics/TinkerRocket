@@ -56,8 +56,8 @@ public fun FleetManager<DeviceSession>.hasLostRow(link: LostLink<DeviceSession>)
         .any { it.lost?.deviceId == link.deviceId }
 
 /**
- * The board that page is from has dropped: its files and settings are not to be
- * had, over the radio either.
+ * The board that page is from has dropped: its files are not to be had, over the
+ * radio either.
  */
 public fun FleetManager<DeviceSession>.pageIsFromLostLink(): Boolean {
     val shown = shownRocket()
@@ -66,7 +66,7 @@ public fun FleetManager<DeviceSession>.pageIsFromLostLink(): Boolean {
 }
 
 /**
- * The board whose files and settings the top bar opens: that of the rocket on
+ * The board whose files the top bar opens: that of the rocket on
  * screen (user, 2026-12-28), null where the app only has it over the radio
  * ([RadioOnlyPrompt]).  With no rocket on screen the base station's, which are
  * always in its own line as well.
@@ -75,6 +75,15 @@ public fun FleetManager<DeviceSession>.barDevice(): FleetDevice<DeviceSession>? 
     val shown = shownRocket() ?: return foregroundStation() ?: activeDeviceId.value?.let { devices.value[it] }
     return shown.direct
 }
+
+/**
+ * The board the top bar's Settings open for: that of the rocket on screen, else
+ * the base station's.  Either way they are the one page for both.  Null: neither
+ * is connected.
+ */
+public fun FleetManager<DeviceSession>.settingsDevice(): FleetDevice<DeviceSession>? =
+    shownRocket()?.direct ?: foregroundStation()
+        ?: activeDeviceId.value?.takeIf { shownRocket() == null }?.let { devices.value[it] }
 
 /** What a tap on [rocket]'s row does. */
 public fun FleetManager<DeviceSession>.tapOn(rocket: RocketSubject): RowTap {

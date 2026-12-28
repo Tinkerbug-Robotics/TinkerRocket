@@ -35,11 +35,11 @@ class BaseStationSettingsTest : BoardTestBench() {
     private fun code(id: String) = LoraRegionTable.profiles.first { it.id == id }.code
 
     /** A base station on a fixed channel that heard a rocket just now. */
-    private fun station(region: String, bwKHz: Double = 250.0): Board {
+    private fun station(region: String, automatic: Boolean = false, bwKHz: Double = 250.0): Board {
         val station = Board("STATION", BleDeviceType.BASE_STATION)
         station.saysItIsABaseStation(NETWORK)
         station.reports(915.0, bwKHz)
-        station.says("""{"type":"config_region","lrg":${code(region)},"lro":${code(region)}}""")
+        station.says("""{"type":"config_region","lrg":${code(region)},"lro":${if (automatic) 0 else code(region)}}""")
         station.hears(boardId = 2, name = "Main")
         return station
     }
@@ -52,41 +52,59 @@ class BaseStationSettingsTest : BoardTestBench() {
     private fun showStation(station: Board) = show {
         TinkerRocketTheme {
             SettingsScreen(
-                store, syncer, scope, station.session, knownDevices = known, onOpenFrequencyScan = { scans++ },
+                store, syncer, scope, station = station.session, knownDevices = known, onOpenFrequencyScan = { scans++ },
             )
         }
     }
 
-    /** The limits of the link mode on screen, each beside what it limits, and the groups in their order. */
+    /** Hopping there is no one frequency, and nothing to type. */
     @Test
-    fun theChannelAndThePower_showTheLimitsOfTheLinkMode() {
+    fun theRows_followTheLinkMode() {
         val station = station("US")
         showStation(station)
-        for (text in listOf("Link Mode", "Frequency", "915.00 MHz", "Band", "902–928 MHz", "Region Limit")) {
+        for (text in listOf("Region", "United States", "915.00 MHz", "-4 dBm", SettingsCopy.RADIO_LINK_FOOTER)) {
             assertEquals(text, 1, count(text))
         }
-        assertEquals(1, count("Region: United States"))
-        assertEquals("the power, and its limit", 2, count("-4 dBm"))
-        for (text in listOf(LoraRegionText.ROW_IN_USE, LoraRegionText.ROW_STARTS_ON, "Power, hopping", "Hopping")) {
+        for (text in listOf(LoraRegionText.ROW_BAND, "LoRa Telemetry", SettingsCopy.CONNECT_BASE_STATION)) {
             assertEquals(text, 0, count(text))
         }
-        val tops = listOf("Channel", "Band", "Link Mode", "Frequency", "Frequency Scan", "Power")
+        val tops = listOf(SettingsCopy.RADIO_LINK, "Region", "Link Mode", "Frequency", "Frequency Scan", "Power")
             .map { compose.onNodeWithText(it).getUnclippedBoundsInRoot().top }
         assertEquals(tops.sorted(), tops)
         compose.onNodeWithText("Frequency Scan").performScrollTo().performClick()
         assertEquals(1, scans)
 
         station.reports(915.0, fixed = false)
-        assertEquals(listOf(1, 0, 1), listOf(count("Hopping"), count("915.00 MHz"), count("22 dBm")))
+        assertEquals(listOf(1, 0), listOf(count("Hopping"), count("915.00 MHz")))
+    }
+
+    /** The limits are on the region's page, those of both link modes.  Picked by Automatic, the one in use is named. */
+    @Test
+    fun theRegionsPage_hasItsLimits() {
+        showStation(station("US", automatic = true))
+        openRegion("Automatic (United States)")
+        for (text in listOf(
+            "In Use", "United States", "902–928 MHz", "Power, One Channel", "Up to -4 dBm", "Power, Hopping", "Up to 22 dBm",
+        )) {
+            assertEquals(text, 1, count(text))
+        }
+        compose.onNodeWithText("← Back").performClick()
+        assertEquals(1, count("915.00 MHz"))
+    }
+
+    private fun openRegion(says: String) {
+        compose.onNodeWithText(says).performScrollTo().performClick()
+        compose.waitForIdle()
     }
 
     /** IREC keeps the channel through power-off, on both boards. */
     @Test
     fun irec_saysWhereBothBoardsStart() {
         showStation(station("IC", bwKHz = 500.0))
+        openRegion("IREC")
         assertEquals(
             listOf(1, 1, 1),
-            listOf(LoraRegionText.ROW_STARTS_ON, "912.60 MHz", LoraRegionText.STARTS_ON_BOTH).map { count(it) },
+            listOf(LoraRegionText.ROW_STARTS_ON, "912.6 MHz", LoraRegionText.STARTS_ON_BOTH).map { count(it) },
         )
     }
 
@@ -121,7 +139,7 @@ class BaseStationSettingsTest : BoardTestBench() {
         station.reports(915.0)
         showStation(station)
         compose.onNodeWithText("915.00 MHz").performScrollTo().performClick()
-        assertEquals("in the Channel group, the Power group and here", 3, count(station.session.loraApplyRefusal()!!.message))
+        assertEquals("on the page and here", 2, count(station.session.loraApplyRefusal()!!.message))
         compose.onNodeWithText("Switch to 915.00 MHz").assertIsNotEnabled()
     }
 
@@ -132,5 +150,7 @@ class BaseStationSettingsTest : BoardTestBench() {
         showStation(station("IC", bwKHz = 500.0))
         assertEquals(emptyList<String>(), compose.cut() + compose.broken())
         assertEquals(1, count("915.00 MHz"))
+        openRegion("IREC")
+        assertEquals(emptyList<String>(), compose.cut() + compose.broken())
     }
 }

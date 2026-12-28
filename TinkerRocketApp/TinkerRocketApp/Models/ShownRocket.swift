@@ -28,7 +28,7 @@ extension BLEFleet {
         return rockets.first { $0.direct != nil } ?? rockets.first { $0.lost != nil }
     }
 
-    /// The board whose files and settings the top bar opens: that of the rocket
+    /// The board whose files the top bar opens: that of the rocket
     /// on screen (user, 2026-12-28), nil where the app only has it over the radio
     /// (`RadioOnlyPrompt`).  With no rocket on screen the base station's, which
     /// are always in its own line as well.
@@ -37,7 +37,15 @@ extension BLEFleet {
         return shown.direct
     }
 
-    /// The board that page is from has dropped: its files and settings are not
+    /// The board the top bar's Settings open for: that of the rocket on screen,
+    /// else the base station's.  Either way they are the one page for both
+    /// (`SettingsView`).  nil: neither is connected.
+    var settingsDevice: BLEDevice? {
+        guard let shown = shownRocket else { return foregroundBaseStation ?? activeDevice }
+        return shown.direct ?? foregroundBaseStation
+    }
+
+    /// The board that page is from has dropped: its files are not
     /// to be had, over the radio either.
     var pageIsFromLostLink: Bool {
         guard let shown = shownRocket else { return shownBaseStation?.droppedAt != nil }

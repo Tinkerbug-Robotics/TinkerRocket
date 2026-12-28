@@ -58,8 +58,9 @@ import com.tinkerbug.tinkerrocket.session.UnitSystem
  * and the first button does double duty: from a tab or a tool a chevron goes
  * back to the dashboard, on the dashboard a ✕ disconnects.  The ✕ asks first
  * and names each board (iOS has the same ✕); with every link dropped already it
- * just closes the page.  Files and Settings are those of the rocket on screen
- * ([com.tinkerbug.tinkerrocket.session.barDevice]).
+ * just closes the page.  Files are those of the rocket on screen
+ * ([com.tinkerbug.tinkerrocket.session.barDevice]); Settings are one page for it
+ * and the base station.
  *
  * Seven buttons: each gives a little on a screen too narrow for them at full
  * size ([connectedTopBarSlot]), or the last one, Settings, would be squeezed
@@ -79,8 +80,10 @@ fun ConnectedTopBar(
     onCloseTool: () -> Unit = {},
     /** The icon that is lit; none for a page of the base station's own, opened from its line. */
     lit: Int? = tab,
-    /** The board on screen dropped: it has no files or settings to open. */
+    /** The board on screen dropped: it has no files to open. */
     pageIsLost: Boolean = false,
+    /** A board is connected whose settings can be opened. */
+    hasSettings: Boolean = !pageIsLost,
 ) {
     var asking by remember { mutableStateOf(false) }
     if (asking) DisconnectQuestion(boards, onDisconnect, onDisconnectAll, onClose = { asking = false })
@@ -126,7 +129,7 @@ fun ConnectedTopBar(
             onTab(DRIFT_PREDICTION_TAB)
         }
         VoiceIconButton(container, size = slot)
-        TabIcon(Icons.Filled.Settings, "Settings", active = lit == 3, enabled = !pageIsLost) { onTab(3) }
+        TabIcon(Icons.Filled.Settings, SettingsCopy.TITLE, active = lit == 3, enabled = hasSettings) { onTab(3) }
     }
     }
     }
@@ -164,7 +167,7 @@ private fun DisconnectQuestion(
     )
 }
 
-/** The question of the bar's Files and Settings for a rocket that is only on the radio ([RadioOnlyPrompt]). */
+/** The question of the bar's Files for a rocket that is only on the radio ([RadioOnlyPrompt]). */
 @Composable
 internal fun RadioOnlyQuestion(
     prompt: RadioOnlyPrompt,
@@ -183,14 +186,14 @@ internal fun RadioOnlyQuestion(
         confirmButton = {
             Column(horizontalAlignment = Alignment.End) {
                 if (canConnect) Choice(RadioOnlyPrompt.CONNECT, onConnect)
-                Choice(prompt.baseStation, onBaseStation)
+                Choice(RadioOnlyPrompt.BASE_STATION, onBaseStation)
                 Choice("Cancel")
             }
         },
     )
 }
 
-/** The connected bar's tab of a page that belongs to one board. */
+/** The connected bar's tab of a page in the menu of the base station's line. */
 internal val BoardPage.tab: Int get() = if (this == BoardPage.FILES) 1 else 3
 
 /** The connected bar's tab for Drift Prediction (0 dashboard, 1 files, 2 map, 3 settings). */

@@ -82,7 +82,7 @@ struct DotDetail: Equatable {
         switch (row.name, row.state) {
         case ("Pyro", _):
             return ("No pyro channel is enabled. Many rockets fly that way.",
-                    "To use one, enable it in Settings › Pyro.")
+                    "To use one, enable it in Settings › Pyro Channels.")
         case ("Mag", .degraded):
             // Two things turn it orange (flight computer, SH_MAG_SHIFT): a field
             // whose strength is not the model's for this place, and no reading
@@ -90,18 +90,18 @@ struct DotDetail: Equatable {
             switch known.magCalibrated {
             case false?:
                 return ("The board has no magnetometer calibration, so the flight computer does not trust its heading.",
-                        "Calibrate it in Settings › General › Magnetometer, with the rocket assembled as it will fly.")
+                        "Calibrate it in Settings › Calibration › Magnetometer, with the rocket assembled as it will fly.")
             case true?:
                 return ("The board is calibrated, but the strength of the magnetic field it measures does not match"
                             + " Earth's field at this place, or its readings have stopped. Steel or a magnet nearby can cause"
                             + " that, and so can anything added to the rocket since it was calibrated.",
                         "Move the rocket away from cars, tools, steel tables and speakers, and watch this dot. If it stays"
-                            + " orange, calibrate again in Settings › General › Magnetometer, with the rocket assembled as it will fly.")
+                            + " orange, calibrate again in Settings › Calibration › Magnetometer, with the rocket assembled as it will fly.")
             case nil:
                 return ("The strength of the magnetic field it measures does not match Earth's field at this place, or its"
                             + " readings have stopped. The board may not be calibrated, or steel or a magnet may be near.",
                         "Move the rocket away from cars, tools, steel tables and speakers, and watch this dot. If it stays"
-                            + " orange, calibrate it in Settings › General › Magnetometer, with the rocket assembled as it will fly.")
+                            + " orange, calibrate it in Settings › Calibration › Magnetometer, with the rocket assembled as it will fly.")
             }
         case ("Mag", .bad):
             return ("The magnetometer does not answer.",

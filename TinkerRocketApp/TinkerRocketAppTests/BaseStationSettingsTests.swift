@@ -2,9 +2,9 @@
 //  BaseStationSettingsTests.swift
 //  TinkerRocketAppTests
 //
-//  The base station's settings as they are drawn (user 2026-12-28): the network
-//  first, then the channel with a frequency that can be typed in, the power,
-//  and the firmware. Which rocket is not shown there is in BoardScreensTests.
+//  Settings, Radio Link, as it is drawn with the base station connected (user
+//  2026-12-28): the region, the link mode, a frequency that can be typed in and
+//  the power. The page with both boards on it is in BoardScreensTests.
 //
 
 import SwiftUI
@@ -39,36 +39,43 @@ final class BaseStationSettingsTests: XCTestCase {
 
     // MARK: - Tests
 
-    /// The limits of the link mode on screen, each beside what it limits.
-    func testTheChannelAndThePowerShowTheLimitsOfTheLinkMode() async throws {
+    /// Hopping there is no one frequency, and nothing to type.
+    func testTheRowsFollowTheLinkMode() async throws {
         let station = station(region: "US")
         let root = await host(station)
         var shown = root.labels
-        XCTAssertTrue(shown.isSuperset(of: ["Channel", "Region", "Link Mode", "Frequency, 915.00 MHz", "Frequency Scan",
-                                            "Band", "902\u{2013}928 MHz", "Power", "Region Limit", "-4 dBm"]), "\(shown)")
-        XCTAssertTrue(shown.isDisjoint(with: [LoraRegionText.rowInUse, LoraRegionText.rowStartsOn, "Power, one channel",
-                                              "Power, hopping", LoraRegionText.frequencyHopping]), "\(shown)")
+        XCTAssertTrue(shown.isSuperset(of: ["Radio Link", "Region, United States", "Frequency, 915.00 MHz",
+                                            "Frequency Scan", SettingsCopy.radioLinkFooter]), "\(shown)")
+        XCTAssertTrue(shown.contains { $0.hasPrefix("Link Mode") }, "\(shown)")
+        XCTAssertTrue(shown.isDisjoint(with: [LoraRegionText.rowBand, "LoRa Telemetry", SettingsCopy.connectBaseStation]),
+                      "\(shown)")
 
         report(station, #""lf":915.0,"lsf":8,"lbw":250.0,"lcr":5,"lpw":-4,"lhd":false"#)
         await settle()
         shown = root.labels
-        XCTAssertTrue(shown.isSuperset(of: [LoraRegionText.frequencyHopping, "22 dBm"]), "\(shown)")
+        XCTAssertFalse(shown.contains("Frequency, 915.00 MHz"), "\(shown)")
         XCTAssertFalse(root.buttons.contains { $0.hasPrefix("Frequency,") }, "no one frequency to change: \(root.buttons)")
     }
 
-    /// Picked by Automatic, the region in use is another thing than the pick.
-    func testTheRegionInUseIsNamedUnderAutomatic() async throws {
-        let shown = await host(station(region: "US", automatic: true)).labels
-        XCTAssertTrue(shown.isSuperset(of: [LoraRegionText.rowInUse, "United States"]), "\(shown)")
+    /// The limits are on the region's page, those of both link modes. Picked by
+    /// Automatic, the region in use is named beside it.
+    func testTheRegionsPageHasItsLimits() async throws {
+        let root = await host(station(region: "US", automatic: true))
+        try await root.tap("Region, Automatic (United States)")
+        await settle(0.6)
+        XCTAssertTrue(root.labels.isSuperset(of: ["In Use", "United States", "Band", "902\u{2013}928 MHz",
+                                                  "Power, One Channel", "Up to -4 dBm", "Power, Hopping", "Up to 22 dBm"]),
+                      "\(root.labels)")
     }
 
     /// IREC keeps the channel through power-off, on both boards.
     func testIrecSaysWhereBothBoardsStart() async throws {
-        let station = station(region: "IC", bwKHz: 500)
-        let shown = await host(station).labels
-        XCTAssertTrue(shown.isSuperset(of: ["Starts on", "912.60 MHz", LoraRegionText.startsOnBoth]), "\(shown)")
+        let root = await host(station(region: "IC", bwKHz: 500))
+        try await root.tap("Region, IREC")
+        await settle(0.6)
+        XCTAssertTrue(root.labels.isSuperset(of: ["Starts On", "912.6 MHz", LoraRegionText.startsOnBoth]), "\(root.labels)")
         let ic = try XCTUnwrap(LoraRegion.profile(code("IC")))
-        XCTAssertFalse(shown.contains(LoraRegionText.startsOnNote(ic, keptMHz: nil)), "it says to go to this page")
+        XCTAssertFalse(root.labels.contains(LoraRegionText.startsOnNote(ic, keptMHz: nil)), "it is connected")
     }
 
     func testAFrequencyIsTypedAndTheMoveIsFollowed() async throws {
@@ -95,7 +102,7 @@ final class BaseStationSettingsTests: XCTestCase {
         try await root.tap("Switch to 918.20 MHz")
         await settle(0.8)
         XCTAssertEqual(sent.count, 1)
-        XCTAssertTrue(root.labels.isSuperset(of: ["Channel", "Applying 918.20 MHz…"]), "back on the page: \(root.labels)")
+        XCTAssertTrue(root.labels.isSuperset(of: ["Radio Link", "Applying 918.20 MHz…"]), "back on the page: \(root.labels)")
 
         report(station, #""lf":918.2,"lsf":8,"lbw":500.0,"lcr":5,"lpw":12,"lhd":true"#)
         await settle()

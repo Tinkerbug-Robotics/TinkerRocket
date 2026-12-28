@@ -2,81 +2,193 @@
 //  SettingsView.swift
 //  TinkerRocketApp
 //
-//  A rocket's settings (issues #132, #915): those of the rocket the connected
-//  board flies in, or of a rocket opened from its page.  An edit here is an
-//  explicit user act: it is saved to the rocket (`RocketProfileStore.edit`),
-//  and the syncer sends it to the rocket's boards, the connected one at once.
-//  Nothing here sends a setting itself.
+//  Settings: one page for the boards that are connected (SettingsHome), and
+//  under it a page for each part of a rocket's settings (issues #132, #915):
+//  those of the rocket the connected board flies in, or of a rocket opened from
+//  its page.  An edit here is an explicit user act: it is saved to the rocket
+//  (`RocketProfileStore.edit`), and the syncer sends it to the rocket's boards,
+//  the connected one at once.  Nothing here sends a setting itself.
 //
-//  LoRa frequency / TX power stay device/BS-side (not a rocket's) and are
-//  shown here read-only / BS-only.
+//  The radio both boards share is not a rocket's: RadioLinkSection.
 //
 
 import SwiftUI
 import Combine
 
 struct SettingsView: View {
-    /// The device Settings was opened on. Only its peripheral is used; the
-    /// screen itself runs on the fleet's live instance (see body).
+    /// The board Settings was opened for, the rocket's or the base station.
+    /// Only its peripheral is used; the screen itself runs on the fleet's live
+    /// instance (see `boards`).
     let device: BLEDevice
     /// Edit THIS rocket's settings (docs/plans/rockets-and-devices.md), opened
     /// from its page. `device` is then a stand-in that is never connected.
-    /// nil: the settings of the rocket the connected board flies in.
+    /// nil: the settings of what is connected.
     var rocketId: UUID? = nil
     @EnvironmentObject var fleet: BLEFleet   // injected by DashboardView
 
+    /// The boards the page is about.
+    private struct Boards: Equatable {
+        var rocket: BLEDevice?
+        var station: BLEDevice?
+    }
+    /// Those it has been about: they stay on it when their link drops.
+    @State private var seen = Boards()
+    /// In the place of the one that is not connected.
+    @StateObject private var noRocket = BLEDevice(peripheral: nil, name: "TR-R-Offline")
+    @StateObject private var noStation = BLEDevice(peripheral: nil, name: "TR-B-Offline")
+
+    /// The rocket's board and the base station, both on one page (user,
+    /// 2026-12-28): the one Settings was opened for, and the other one if it is
+    /// connected, or as soon as it is.
+    ///
     /// BLEFleet replaces the BLEDevice on every disconnect/reconnect, and an
     /// out-computer flash ends in the OC's reboot. Held directly, the opened
-    /// instance went dead: the Version row kept the old firmware, "Update
-    /// firmware…" stayed disabled, and no edit reached the board until Settings
+    /// instance went dead: the firmware row kept the old version, the update
+    /// stayed disabled, and no edit reached the board until Settings
     /// was reopened (2026-10-16). Resolved here, like FirmwareUpdateView does,
-    /// so that it holds for whoever presents this.
+    /// so that it holds for whoever presents this. The page does not lose a
+    /// board that restarts, either.
+    private var boards: Boards {
+        guard rocketId == nil else { return Boards(rocket: device) }
+        let live = fleet.liveDevice(for: device)
+        // A rebuilt device may not know what it is until its identity readback.
+        if device.isBaseStation || live.isBaseStation {
+            let rocket = seen.rocket.flatMap { $0.isBaseStation ? nil : fleet.liveDevice(for: $0) }
+            return Boards(rocket: rocket ?? fleet.shownRocket?.direct, station: live)
+        }
+        return Boards(rocket: live, station: seen.station.map(fleet.liveDevice) ?? fleet.foregroundBaseStation)
+    }
+
     var body: some View {
-        SettingsContent(device: rocketId == nil ? fleet.liveDevice(for: device) : device,
-                        openedRocketId: rocketId)
+        let boards = boards
+        SettingsHome(device: boards.rocket ?? noRocket, station: boards.station ?? noStation,
+                     hasRocket: boards.rocket != nil, hasStation: boards.station != nil, openedRocketId: rocketId)
+            .onAppear { seen = boards }
+            .onChange(of: boards) { seen = $0 }
     }
 }
 
-private struct SettingsContent: View {
-    /// The fleet's live instance, swapped in by SettingsView after a
-    /// reconnect. The @State below (tab, the LoRa switches) survives the swap;
-    /// only what is read off the device changes. The fields go until the board
-    /// is read again, and the one being typed in is saved then, as when it is
-    /// left.
-    @ObservedObject var device: BLEDevice
+/// Whose settings these are, and what may be changed now: for the page of
+/// Settings and the pages under it.
+@MainActor
+struct RocketSettingsScope {
+    /// The rocket's board, or a stand-in that is never connected.
+    let device: BLEDevice
     /// See SettingsView.rocketId.
     let openedRocketId: UUID?
-    @EnvironmentObject var store: RocketProfileStore
-    @EnvironmentObject var syncer: ActiveRocketSyncer
-    @EnvironmentObject var fleet: BLEFleet
-    @Environment(\.dismiss) var dismiss
-    /// Whole-rocket updates started on this phone: an unfinished one locks
-    /// the flight computer's settings (SettingsAccess.firmwareUpdating).
-    @ObservedObject private var rocketUpdates = RocketUpdateStore.shared
+    /// The connected board: also while the device a reconnect rebuilt has yet
+    /// to say which one it is.
+    let unitID: String
+    let store: RocketProfileStore
+    let syncer: ActiveRocketSyncer
+    let fleet: BLEFleet
 
     /// Opened from a rocket's page: device-state sections hide.
-    private var offline: Bool { openedRocketId != nil }
+    var offline: Bool { openedRocketId != nil }
 
     /// The rocket whose settings these are. nil: the connected board is in
-    /// none (or a base station).
-    private var rocketId: UUID? { openedRocketId ?? store.rocketOfBoard(unitID) }
+    /// none.
+    var rocketId: UUID? { openedRocketId ?? store.rocketOfBoard(unitID) }
 
-    /// The connected board. After a reconnect the rebuilt device says only a
-    /// moment later which one it is: the same one.
-    private var unitID: String { device.unitID.isEmpty ? lastUnitID : device.unitID }
-    @State private var lastUnitID = ""
+    /// The rocket these settings belong to (recovery lives on it).
+    var rocket: Rocket? { store.rocket(rocketId) }
+
+    /// Convenience: the rocket's settings, or a throwaway default so getters
+    /// have something to read while there is no rocket.  Writes always go
+    /// through `edit`, which then does nothing.
+    var profile: RocketProfile { store.settings(of: rocketId) ?? RocketProfile.makeDefault(name: "") }
 
     /// The boards these settings are for: the connected one, or all that fly
     /// in the rocket.
-    private var boards: [String] { openedRocketId.map(store.boards(in:)) ?? [unitID] }
+    var boards: [String] { openedRocketId.map(store.boards(in:)) ?? [unitID] }
 
     /// What the board has, or the boards of a rocket opened from its page
     /// (AppEdition.swift). After a reconnect, what My Devices has of the board
     /// until it says which one it is.
-    private var features: AppFeatures {
+    var features: AppFeatures {
         offline || device.unitID.isEmpty
             ? AppFeatures(families: fleet.knownDevices.families(boards)) : device.features
     }
+
+    /// What Settings may offer right now (SettingsAccess.swift has the rule
+    /// and why).  The flight computer's settings need it running: with its rail
+    /// off or its boot unfinished, the OC's #366 queue HOLDS the writes and
+    /// drains them much later, out of order, or not at all.  The out computer's
+    /// own settings and the firmware update never go through the flight
+    /// computer, so they stay — above all the update, which is how a flight
+    /// computer that cannot finish booting gets a working image.
+    var access: SettingsAccess {
+        SettingsAccess.evaluate(isConnected: device.isConnected,
+                                isBaseStation: device.isBaseStation,
+                                hasReceivedTelemetry: device.hasReceivedTelemetry,
+                                pwrPinOn: device.telemetry.pwr_pin_on,
+                                state: device.telemetry.state,
+                                bootStepReported: device.telemetry.fc_boot_step != nil,
+                                firmwareUpdateHeld: RocketUpdateStore.shared.holdsSettings(
+                                    unitID: device.unitID,
+                                    runningOC: device.firmwareVersion,
+                                    runningFC: device.fcFirmwareVersion))
+    }
+
+    /// Whether the rocket's settings can be shown as the connected board's.
+    /// Until it is matched they may still change to what it reports. With the
+    /// link gone they are the rocket's to edit, sent when a board is back.
+    var ready: Bool {
+        rocketId != nil && access.allowsFlightComputerSettings
+            && (!device.isConnected || syncer.isMatched(device))
+    }
+
+    /// The same for the pyro channels: the limits of one that fires on the way
+    /// up may come after the rest.
+    var pyroReady: Bool { offline || !device.isConnected || syncer.isPyroMatched(device) }
+}
+
+/// The pages of a rocket's settings, in the order of their rows.
+enum RocketSettingsGroup: CaseIterable {
+    case pyro, recovery, calibration, battery, sensors, control, camera
+
+    var title: String {
+        switch self {
+        case .pyro:        return "Pyro Channels"
+        case .recovery:    return "Recovery"
+        case .calibration: return "Calibration"
+        case .battery:     return "Battery"
+        case .sensors:     return "Sensors and Logging"
+        case .control:     return "Control"
+        case .camera:      return "Camera"
+        }
+    }
+}
+
+/// One of them. It holds what is typed in it, and saves that when the page is
+/// left.
+struct RocketSettingsPage: View {
+    let group: RocketSettingsGroup
+    /// The fleet's live instance, swapped in by SettingsView after a
+    /// reconnect. The @State below survives the swap; only what is read off
+    /// the device changes. The fields go until the board is read again, and
+    /// the one being typed in is saved then, as when it is left.
+    @ObservedObject var device: BLEDevice
+    /// See SettingsView.rocketId and RocketSettingsScope.unitID.
+    let openedRocketId: UUID?
+    let unitID: String
+    @EnvironmentObject var store: RocketProfileStore
+    @EnvironmentObject var syncer: ActiveRocketSyncer
+    @EnvironmentObject var fleet: BLEFleet
+    /// Whole-rocket updates started on this phone: an unfinished one locks
+    /// the flight computer's settings (SettingsAccess.firmwareUpdating).
+    @ObservedObject private var rocketUpdates = RocketUpdateStore.shared
+
+    private var scope: RocketSettingsScope {
+        RocketSettingsScope(device: device, openedRocketId: openedRocketId, unitID: unitID,
+                            store: store, syncer: syncer, fleet: fleet)
+    }
+    private var offline: Bool { scope.offline }
+    private var rocketId: UUID? { scope.rocketId }
+    private var rocket: Rocket? { scope.rocket }
+    private var profile: RocketProfile { scope.profile }
+    private var features: AppFeatures { scope.features }
+
 
     // App-wide display-unit preference (#160).  The picker lives on the
     // dashboard (front screen); this is read here only to show/edit the pyro
@@ -209,14 +321,6 @@ private struct SettingsContent: View {
         var id: Int { channel }
     }
 
-    /// Screens pushed by value rather than by destination (see body).
-    private enum Screen: Hashable {
-        case firmwareUpdate
-        case network
-        case frequency
-        case frequencyScan
-    }
-
     /// What was changed here since the rocket's settings were opened, for the
     /// note about its other boards.
     @State private var changedHere: Set<ConfigGroup> = []
@@ -229,109 +333,8 @@ private struct SettingsContent: View {
     @State private var finApplied = false
     @State private var pyroApplied = false
 
-    // LoRa TX power (BS only) — hydrated from rocketConfig, debounced send.
-    @State private var txPowerDbm: Int = 12
-    @State private var txPowerSendWork: DispatchWorkItem?
-
-    // #150: link mode (BS only) — device state, NOT a rocket's setting.  The
-    // picker pushes cmd 17 on change; hydration from the lhd readback
-    // snaps it back if the firmware refuses (e.g. lhdw == 0).
-    @State private var linkModeHopping = false
-    // A hop DISABLE commits ~1.5 s after the tap (the BS drains its uplink
-    // retries on the hop channel first) — readbacks arriving inside that
-    // window still say "hopping" and would flip the picker back against
-    // the user's tap.  Hold hydration briefly after a tap; the commit
-    // readback lands after the hold and settles the true state.
-    @State private var linkModeTouchedAt: Date?
-    private static let linkModeHydrationHoldS: TimeInterval = 3.0
-
-    // "LoRa off" — device state (rocket NVS), NOT a rocket's setting, so it
-    // hydrates from the ltxd readback exactly like link mode above.  Same
-    // tap-hold trick for the same reason: the firmware answers with a full
-    // config readback, and one already in flight when the toggle is tapped
-    // would flip it back under the user's finger.
-    @State private var loraTxOff = false
-    @State private var loraTxTouchedAt: Date?
-    private static let loraTxHydrationHoldS: TimeInterval = 3.0
-
-
     @FocusState private var focusedField: EditField?
     @State private var lastFocusedField: EditField?
-
-    // Settings are grouped into tabs (one panel at a time) on phone screens
-    // (#132 / #147).  Switching a tab flushes the leaving tab's pending edit.
-    // General is first + the default landing tab — it's where active rocket
-    // info and calibration live, which most users want on entry.
-    @State private var tab: SettingsTab = .general
-    private enum SettingsTab: String, CaseIterable {
-        case general = "General"
-        case control = "Control"
-        case camera = "Camera"
-        case pyro = "Pyro"
-    }
-
-    /// The tabs this rocket has (AppEdition.swift): no Control tab without
-    /// fin servos, no Camera tab without a camera port — the Beetle has
-    /// neither, and the store edition shows neither.
-    private func tabShown(_ t: SettingsTab) -> Bool {
-        switch t {
-        case .control: return features.finControl
-        case .camera:  return features.camera
-        case .general, .pyro: return true
-        }
-    }
-    private var visibleTabs: [SettingsTab] { SettingsTab.allCases.filter(tabShown) }
-    /// The tab on screen. A rocket's identity arrives after the sheet opens,
-    /// so a tab picked before it can turn out to be one this board lacks:
-    /// that lands on General rather than on a tab with no button.
-    private var shownTab: SettingsTab { tabShown(tab) ? tab : .general }
-    private var shownTabBinding: Binding<SettingsTab> {
-        Binding(get: { shownTab }, set: { tab = $0 })
-    }
-
-
-    /// What this sheet may offer right now (SettingsAccess.swift has the rule
-    /// and why).  The flight computer's settings need it running: with its rail
-    /// off or its boot unfinished, the OC's #366 queue HOLDS the writes and
-    /// drains them much later, out of order, or not at all.  The out computer's
-    /// own settings and the firmware update never go through the flight
-    /// computer, so they stay — above all the update, which is how a flight
-    /// computer that cannot finish booting gets a working image.
-    private var access: SettingsAccess {
-        SettingsAccess.evaluate(isConnected: device.isConnected,
-                                isBaseStation: device.isBaseStation,
-                                hasReceivedTelemetry: device.hasReceivedTelemetry,
-                                pwrPinOn: device.telemetry.pwr_pin_on,
-                                state: device.telemetry.state,
-                                bootStepReported: device.telemetry.fc_boot_step != nil,
-                                firmwareUpdateHeld: rocketUpdates.holdsSettings(
-                                    unitID: device.unitID,
-                                    runningOC: device.firmwareVersion,
-                                    runningFC: device.fcFirmwareVersion))
-    }
-
-    /// Convenience: the rocket's settings, or a throwaway default so getters
-    /// have something to read while there is no rocket.  Writes always go
-    /// through `edit`, which then does nothing.
-    private var profile: RocketProfile { store.settings(of: rocketId) ?? RocketProfile.makeDefault(name: "") }
-
-    /// The rocket these settings belong to (recovery lives on it).
-    private var rocket: Rocket? { store.rocket(rocketId) }
-
-    /// Editing a rocket shows its name as the title; otherwise generic.
-    private var navTitle: String { rocket?.name ?? (device.isBaseStation ? "Base Station Settings" : "Settings") }
-
-    /// Whether the rocket's settings can be shown as the connected board's.
-    /// Until it is matched they may still change to what it reports. With the
-    /// link gone they are the rocket's to edit, sent when a board is back.
-    private var settingsReady: Bool {
-        rocketId != nil && access.allowsFlightComputerSettings
-            && (!device.isConnected || syncer.isMatched(device))
-    }
-
-    /// The same for the pyro channels: the limits of one that fires on the way
-    /// up may come after the rest.
-    private var pyroReady: Bool { offline || !device.isConnected || syncer.isPyroMatched(device) }
 
     // MARK: - Focus-driven self-apply (#144)
 
@@ -430,396 +433,93 @@ private struct SettingsContent: View {
     }
 
     var body: some View {
-        // A NavigationStack, with the firmware screen pushed by value. The
-        // Form below picks its layout from the device, and that changes while
-        // the firmware screen is up: a reconnect hands Settings a rebuilt
-        // BLEDevice, which may read `.unknown` until its identity readback or
-        // report the rail off in its first frame, and a flight computer flash
-        // reboots the FC, whose settings are swapped out until it runs again.
-        // A destination link is popped when its row moves to another branch of
-        // the Form (seen in the simulator, 2026-10-16); a value on the stack
-        // is not. The firmware flow always meets one of these: every flash
-        // ends in a reboot.
-        NavigationStack {
-            Form {
-                if !device.isBaseStation { ChangesUnsavedSection() }
-                // Firmware update is the device's. A base station and a board
-                // in no rocket have no tab bar, so they each carry a
-                // single firmwareSection here. With a rocket's settings it
-                // lives inside generalSections so it shows on the General tab
-                // only, not duplicated across every tab (#314).
-                if offline && rocket == nil {
-                    Text("This rocket was deleted.").foregroundColor(.secondary)
-                } else if let openedRocketId {
-                    Section { OpenedRocketNotes(rocketId: openedRocketId, boards: boards, owned: profile.owned) }
-                    rocketSettingsSections
-                } else if device.isBaseStation {
-                    baseStationSections
-                } else if rocketId == nil && !device.unitID.isEmpty {
-                    WhichRocketSection(device: device)
-                    // What is the board's own, whichever rocket it goes in.
-                    switch access {
-                    case .full, .rocketOff: calibrationSection
-                    case .firmwareUpdating: FirmwareUpdateHeldSection()
-                    case .flightComputerNotRunning: FlightComputerNotRunningSection(device: device)
-                    }
-                    radioSection
-                    firmwareSection
-                } else if settingsReady {
-                    rocketSettingsSections
-                } else {
-                    // Swap the flight computer's sections out rather than
-                    // covering the sheet: firmwareSection lives inside
-                    // rocketSettingsSections (#314), and the full-sheet
-                    // "Initializing…" overlay this replaces took Firmware Update
-                    // down with it, so an FC stuck in its boot locked out its
-                    // own fix. What the out computer answers by itself stays.
-                    RocketSyncSection(device: device)
-                    switch access {
-                    case .firmwareUpdating: FirmwareUpdateHeldSection()
-                    case .rocketOff: rocketOffSection
-                    case .flightComputerNotRunning: FlightComputerNotRunningSection(device: device)
-                    // Not matched yet: the sync section says it is being read.
-                    case .full: EmptyView()
-                    }
-                    // Nothing below goes through the flight computer: the out
-                    // computer's own radio and network ID (radioSection carries
-                    // both), the firmware update, and the descent profile,
-                    // which never leaves the app.
-                    radioSection
-                    firmwareSection
-                    if rocket != nil { recoverySection }
+        Form {
+            ChangesUnsavedSection()
+            // Each page's content behind its own AnyView. Without that, this
+            // property's type holds every page's whole view tree, and on an
+            // iPhone the Swift runtime overflowed the main thread's stack
+            // working out that type: the app crashed on opening Settings once
+            // #1938 added the pyro channels' ascent rows. The simulator's main
+            // thread has a bigger stack, so it didn't show there.
+            if offline && rocket == nil {
+                DeletedRocketNote()
+            } else if group == .recovery {
+                // The descent profile never leaves the app.
+                recoverySection
+            } else if group == .calibration {
+                switch scope.access {
+                case .full, .rocketOff: calibrationSection
+                case .firmwareUpdating, .flightComputerNotRunning: SettingsLockedNotice(access: scope.access, device: device)
                 }
-            }
-            .navigationTitle(navTitle)
-            .navigationDestination(for: Screen.self) { screen in
-                switch screen {
-                case .firmwareUpdate: FirmwareUpdateView(device: device)
-                case .network: NetworkView(fleet: fleet)
-                case .frequency: FrequencyEntryView(device: device)
-                case .frequencyScan: FrequencyScanView(device: device, isPage: true)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Done") {
-                        UIApplication.shared.sendAction(
-                            #selector(UIResponder.resignFirstResponder),
-                            to: nil, from: nil, for: nil)
-                    }
-                }
-            }
-            // In view on every tab, under the field that was just left.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let savedNote, focusedField == nil {
-                    Text(savedNote)
-                        .font(.caption).foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal).padding(.vertical, 10)
-                        .background(.bar)
-                }
-            }
-            .onChange(of: savedNote) {
-                if let note = $0 { UIAccessibility.post(notification: .announcement, argument: note) }
-            }
-            .onAppear { fillAll() }
-            .onReceive(device.$unitID) { if !$0.isEmpty { lastUnitID = $0 } }
-            // Test Pyro Channel (from the Pyro tab) presents the same full-screen
-            // test-fire flow the dashboard uses.
-            .fullScreenCover(item: $pyroTest) { run in
-                PyroTestView(device: run.device, channel: run.channel)
-            }
-            // Another rocket: what is half typed was for the one before.
-            .onChange(of: rocketId) { _ in
-                lastFocusedField = nil
-                focusedField = nil
-                changedHere = []
-                fillAll()
-            }
-            // The board was read, an edit saved, or Drift Cast changed the
-            // recovery: the fields follow, but for the group being typed in.
-            .onChange(of: store.settings(of: rocketId)) { _ in fillUntouched() }
-            .onChange(of: rocket) { _ in fillUntouched() }
-            // Leaving a tab commits its pending text edit; refilling then snaps
-            // any unparseable input back to the last saved (valid) value.
-            .onChange(of: tab) { _ in
-                flushPendingEdits()
-                fillAll()
-            }
-            .onChange(of: focusedField) { handleFocusChange($0) }
-            // Flipping the unit picker reformats the altitude pyro field from
-            // the canonical (metres) stored value into the new unit.  Refill
-            // (not flush) so a mid-edit value isn't re-parsed in the wrong unit.
-            .onChange(of: unitSystem) { _ in fill(.pyro) }
-            .onDisappear { flushPendingEdits() }
-            .onReceive(device.$rocketConfig.compactMap { $0 }) { cfg in
-                // Only device-owned LoRa state is hydrated from readback here:
-                // every other setting is the rocket's, which the syncer reads.
-                // #150: skip lhd hydration inside the post-tap hold window
-                // (see linkModeTouchedAt) so mid-drain readbacks can't flip
-                // the picker against the user's tap.
-                if let hd = cfg.loraHopDisabled,
-                   linkModeTouchedAt.map({ Date().timeIntervalSince($0) > Self.linkModeHydrationHoldS }) ?? true {
-                    linkModeHopping = !hd
-                }
-                // The power of the link mode on screen (hopping: "lhp").
-                if let pwr = reportedTxPowerDbm(cfg) { txPowerDbm = pwr }
-                // Same hold rule for the "LoRa off" switch.  nil (firmware
-                // without the setting) leaves the switch showing ON rather
-                // than inventing an OFF the rocket never reported.
-                if let txd = cfg.loraTxDisabled,
-                   loraTxTouchedAt.map({ Date().timeIntervalSince($0) > Self.loraTxHydrationHoldS }) ?? true {
-                    loraTxOff = txd
-                }
-            }
-        }
-    }
-
-    // MARK: - Base station
-
-    /// The base station's own settings, and only those (user 2026-12-28: "the
-    /// items are not grouped logically. let's put the network first"): the
-    /// network, which decides whether two boards hear each other at all, then
-    /// the channel they meet on, the power, and the firmware. The rocket's are
-    /// not here, so a line says where they are. Transmit slots have no switch:
-    /// they are always on (`BLEDevice.turnTransmitSlotsOnIfOff`).
-    @ViewBuilder
-    private var baseStationSections: some View {
-        networkSection
-        channelSection
-        powerSection
-        firmwareSection
-        Section {} footer: {
-            Text("Settings are saved per rocket. To change them, disconnect and open the rocket under Rockets.")
-        }
-    }
-
-    // #150: Network (restored from #136, with the drift bug fixed).  The
-    // app stores the human-friendly name; the DEVICE's readback nid
-    // (config_identity) is the truth about what's on the air.  The old UI
-    // displayed only the app-local @AppStorage copy, which is exactly what
-    // made the #133 nid drift undebuggable — hence the mismatch badge and
-    // one-tap sync against the readback.
-    @ViewBuilder
-    private var networkSection: some View {
-        Section(header: Text("Network"), footer: Text(networkFooter)) {
-            HStack {
-                Text(NetworkCopy.yourNetwork)
-                Spacer()
-                Text(appNetworkName.isEmpty ? NetworkCopy.notSet : appNetworkName)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.trailing)
-                Text("ID: \(appNetworkID)")
-                    .foregroundColor(.secondary)
-                    .font(.system(.body, design: .monospaced))
-            }
-            HStack {
-                Text(NetworkCopy.thisDevice)
-                Spacer()
-                if deviceNidMismatch {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
-                }
-                Text("ID: \(device.networkID)")
-                    .foregroundColor(deviceNidMismatch ? .orange : .secondary)
-                    .font(.system(.body, design: .monospaced))
-            }
-            if deviceNidMismatch {
-                Button("Set device to \"\(appNetworkName)\" (ID \(appNetworkID))") {
-                    // Route through the known-device registry (the single
-                    // writer for identity edits) so the My Devices record
-                    // updates immediately, not only via the readback echo.
-                    if let store = device.fleet?.knownDevices {
-                        store.setNetworkID(UInt8(clamping: appNetworkID),
-                                           for: device.unitID, pusher: device)
-                    } else {
-                        device.sendSetNetworkID(UInt8(clamping: appNetworkID))
-                    }
-                }
-                .disabled(!device.isConnected)
-            }
-            // The page where the name and the ID are changed and every board
-            // is listed (NetworkView). Always here, so the screen that shows a
-            // network problem leads to the fix. By value: see `Screen`.
-            NavigationLink(value: Screen.network) {
-                Label(NetworkCopy.changeNetwork, systemImage: "pencil")
-            }
-        }
-    }
-
-    // Firmware update entry. Shown for any connected device (#8): Phase 2
-    // shipped it BS-only; Phase 3 added the Out Computer firmware side, so the
-    // entry is no longer gated on isBaseStation. (The connected device is
-    // always a BS or OC — the FC has no BLE radio. Phase 4 will add an
-    // FC-relay target picker when connected to an OC.)
-    @ViewBuilder
-    private var firmwareSection: some View {
-        Section(header: Text("Firmware")) {
-            HStack {
-                Text("Version")
-                Spacer()
-                Text(device.firmwareVersion.isEmpty ? "(not reported)" : device.firmwareVersion)
-                    .font(.body.monospaced())
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            // By value, so a reconnect that changes the Form's layout can't
-            // pop the screen mid-update (see body).
-            NavigationLink(value: Screen.firmwareUpdate) {
-                Label("Update firmware…", systemImage: "arrow.up.circle")
-            }
-            .disabled(!device.isConnected)
-
-            // #974: the firmware version above traces a board to its source;
-            // this does the same for the app.  Sits beside it deliberately —
-            // when a flight looks wrong, "which builds produced this?" is one
-            // question, not two.
-            HStack {
-                Text("App build")
-                Spacer()
-                Text(AppBuildStamp.description)
-                    .font(.body.monospaced())
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        }
-    }
-
-    /// Where the base station and its rockets talk: the region, which decides
-    /// the band and whether the transmitter runs at all, the link mode, and
-    /// the frequency with the two ways to change it.
-    private var channelSection: some View {
-        Section(header: Text(LoraRegionText.channelTitle), footer: channelFooter) {
-            LoraRegionRows(device: device, hopping: linkModeHopping)
-
-            // #150: Fixed vs Hopping.  Applies on change (no Apply button,
-            // #144); no control here takes the focus, which keeps the section
-            // safe next to live readback (#361): the frequency is typed on a
-            // page of its own.
-            VStack(alignment: .leading, spacing: 8) {
-                Text(LoraRegionText.rowLinkMode)
-                Picker(LoraRegionText.rowLinkMode, selection: linkModeBinding) {
-                    Text("Fixed Channel").tag(false)
-                    Text("Frequency Hopping").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .disabled(device.autoApplyRefusalReason() != nil ||
-                          (hopUnavailable && !linkModeHopping))
-                Text(linkModeNote).font(.caption).foregroundColor(.secondary)
-            }
-
-            // While hopping there is no one frequency, and the base station
-            // takes no other (it refuses cmd 10).
-            if let current = device.rocketConfig?.loraFreqMHz, !linkModeHopping {
-                NavigationLink(value: Screen.frequency) {
-                    summaryRow(LoraRegionText.rowFrequency, "\(ScanChannelPick.mhzText(current)) MHz")
+            } else if scope.ready {
+                switch group {
+                case .pyro:    AnyView(pyroSections)
+                case .battery: AnyView(batteryTypeSection)
+                case .sensors: AnyView(sensorsSections)
+                case .control: AnyView(controlSections)
+                case .camera:  AnyView(cameraSections)
+                case .recovery, .calibration: EmptyView()
                 }
             } else {
-                summaryRow(LoraRegionText.rowFrequency, linkModeHopping ? LoraRegionText.frequencyHopping : "—")
+                // The flight computer's settings go while it does not run: it
+                // restarted, or the board is being read again.
+                RocketSyncSection(device: device)
+                SettingsLockedNotice(access: scope.access, device: device)
             }
-            if let move = device.frequencyMove, !linkModeHopping {
-                Text(move.text(currentMHz: device.rocketConfig?.loraFreqMHz))
-                    .font(.caption).foregroundColor(move.failed ? .orange : .secondary)
-            }
-            if let cfg = device.rocketConfig, let p = cfg.loraRegion.flatMap(LoraRegion.profile), p.keepsChannel {
-                VStack(alignment: .leading, spacing: 4) {
-                    // Written as the frequency above it is.
-                    summaryRow(LoraRegionText.rowStartsOn,
-                               "\(ScanChannelPick.mhzText(Float(cfg.loraKeptMHz ?? p.rendezvousMHz))) MHz")
-                    Text(LoraRegionText.startsOnBoth).font(.caption).foregroundColor(.secondary)
+        }
+        .navigationTitle(group.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil, from: nil, for: nil)
                 }
             }
-            // Also on the dashboard, with the tests, and as there not in the
-            // air: the base station hears no rocket while it scans.
-            NavigationLink(value: Screen.frequencyScan) { Text("Frequency Scan") }
-                .disabled(!device.isConnected || device.telemetry.state == "INFLIGHT")
         }
-    }
-
-    @ViewBuilder
-    private var channelFooter: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // WHY the link mode is locked, instead of greying it silently.
-            if let refusal = device.autoApplyRefusalReason() {
-                Text(refusal.rawValue).foregroundColor(.orange)
-            }
-            Text(LoraRegionText.channelFooter)
-        }
-    }
-
-    private var powerSection: some View {
-        Section(header: Text(LoraRegionText.powerTitle), footer: txPowerFooter) {
-            Stepper(value: $txPowerDbm, in: -9...22) {
-                HStack {
-                    Text(LoraRegionText.rowTransmitPower)
-                    Spacer()
-                    Text("\(txPowerDbm) dBm")
-                        .foregroundColor(.secondary)
-                        .font(.system(.body, design: .monospaced))
-                }
-            }
-            // While hopping a change goes as cmd 18 (decided 2026-12-11),
-            // which works mid-hop; base station firmware from before it
-            // reports no "lhp" and keeps power locked while hopping (cmd 10 is
-            // refused mid-hop and would snap back).
-            .disabled(device.autoApplyRefusalReason() != nil || (linkModeHopping && !hopPowerSupported))
-            .onChange(of: txPowerDbm) { scheduleTxPowerSend($0) }
-            // A tap on Link Mode shows that mode's power at once: every
-            // readback carries both ("lpw" and "lhp").
-            .onChange(of: linkModeHopping) { _ in
-                if let cfg = device.rocketConfig, let pwr = reportedTxPowerDbm(cfg) { txPowerDbm = pwr }
-            }
-            if let p = device.rocketConfig?.loraRegion.flatMap(LoraRegion.profile),
-               let limit = LoraRegionText.regionLimit(p, hopping: linkModeHopping) {
-                summaryRow(LoraRegionText.rowRegionLimit, limit)
+        // In view under the field that was just left.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let savedNote, focusedField == nil {
+                Text(savedNote)
+                    .font(.caption).foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal).padding(.vertical, 10)
+                    .background(.bar)
             }
         }
-    }
-
-    // MARK: - Rocket settings
-
-    @ViewBuilder
-    private var rocketSettingsSections: some View {
-        Section {
-            Picker("Group", selection: shownTabBinding) {
-                ForEach(visibleTabs, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
+        .onChange(of: savedNote) {
+            if let note = $0 { UIAccessibility.post(notification: .announcement, argument: note) }
         }
-
-        // Each tab's content behind its own AnyView. Without that, this
-        // property's type holds every tab's whole view tree, and on an iPhone
-        // the Swift runtime overflowed the main thread's stack working out
-        // that type: the app crashed on opening Settings once #1938 added the
-        // pyro channels' ascent rows. The simulator's main thread has a
-        // bigger stack, so it didn't show there.
-        switch shownTab {
-        case .control:  AnyView(controlSections)
-        case .camera:   AnyView(cameraSections)
-        case .pyro:     AnyView(pyroSections)
-        case .general:  AnyView(generalTab)
+        // Coming back to a page snaps any unparseable input to the last saved
+        // (valid) value: leaving it saved the rest.
+        .onAppear { fillAll() }
+        .onDisappear { flushPendingEdits() }
+        // Test Pyro Channel presents the same full-screen test-fire flow the
+        // dashboard uses.
+        .fullScreenCover(item: $pyroTest) { run in
+            PyroTestView(device: run.device, channel: run.channel)
         }
+        // Another rocket: what is half typed was for the one before.
+        .onChange(of: rocketId) { _ in
+            lastFocusedField = nil
+            focusedField = nil
+            changedHere = []
+            fillAll()
+        }
+        // The board was read, an edit saved, or Drift Cast changed the
+        // recovery: the fields follow, but for the group being typed in.
+        .onChange(of: store.settings(of: rocketId)) { _ in fillUntouched() }
+        .onChange(of: rocket) { _ in fillUntouched() }
+        .onChange(of: focusedField) { handleFocusChange($0) }
+        // Flipping the unit picker reformats the altitude pyro field from
+        // the canonical (metres) stored value into the new unit.  Refill
+        // (not flush) so a mid-edit value isn't re-parsed in the wrong unit.
+        .onChange(of: unitSystem) { _ in fill(.pyro) }
     }
 
-    @ViewBuilder
-    private var generalTab: some View {
-        // The sync section (status, calibration prompts, Send All): here
-        // since the Rockets screen became only the picker (2026-12-05).
-        // General is where the landing tab and the calibrations are.
-        if !offline { RocketSyncSection(device: device) }
-        // #150: the network surface must exist on ROCKETS too — the
-        // cmd-41 sync only reaches the device the app is connected
-        // to, so a drifted rocket nid would otherwise be visible only
-        // as the BS's rising drop counter, with no in-app fix. It is in
-        // radioSection, beside the region (generalSections, connected).
-        generalSections
-    }
+    // MARK: - Control
 
     @ViewBuilder
     private var controlSections: some View {
@@ -940,7 +640,7 @@ private struct SettingsContent: View {
 
     @ViewBuilder
     private var pyroSections: some View {
-        if pyroReady {
+        if scope.pyroReady {
             // Four channels off that nobody set are only the default, and
             // nothing else here can say that they are what the rocket's boards
             // are to have.
@@ -953,7 +653,7 @@ private struct SettingsContent: View {
                     }
                 }
             }
-            // One AnyView per channel, for the reason in rocketSettingsSections.
+            // One AnyView per channel, for the reason in `body`.
             AnyView(pyroChannelSection(1))
             AnyView(pyroChannelSection(2))
             AnyView(pyroChannelSection(3))
@@ -1040,7 +740,7 @@ private struct SettingsContent: View {
                 // and min climb rate when the delay runs out, and delay
                 // until (its predicted tilt and max delay).
                 if ascent {
-                    // Its own type, behind an AnyView: see rocketSettingsSections.
+                    // Its own type, behind an AnyView: see `body`.
                     AnyView(pyroAscentRows(ch, wireMode: wireMode))
                 }
             }
@@ -1337,23 +1037,9 @@ private struct SettingsContent: View {
         }
     }
 
+    /// What the board senses with, and what it logs of it.
     @ViewBuilder
-    private var generalSections: some View {
-        Section("Rocket") {
-            summaryRow(offline ? "Rocket" : "Current Rocket", profile.name)
-            if !boards.isEmpty {
-                summaryRow(boards.count == 1 ? "Board" : "Boards",
-                           boards.map(fleet.knownDevices.boardName).joined(separator: ", "))
-            }
-        }
-
-        // The rocket's own values (user 2026-11-30: moved here from the Pyro
-        // tab), under the rocket they belong to.
-        recoverySection
-
-        // Calibration acts on the connected board itself: not offline.
-        if !offline { calibrationSection }
-
+    private var sensorsSections: some View {
         Section("IMU Mounting") {
             Picker("Mode", selection: orientModeBinding) {
                 Text("Manual").tag(0)
@@ -1408,8 +1094,6 @@ private struct SettingsContent: View {
                 .font(.caption).foregroundColor(.secondary)
         }
 
-        batteryTypeSection
-
         // Not for a u-blox: it sends no raw data, so the setting does nothing.
         if GnssLogCopy.showsSection(receiver: device.isConnected ? device.fcGnss : nil) {
             gnssLogSection
@@ -1419,78 +1103,12 @@ private struct SettingsContent: View {
         if features.antennaOffsetSetting {
             antennaOffsetSection
         }
-
-        // The radio and the firmware are the connected board's own state.
-        if !offline {
-            radioSection
-
-            // Device-level firmware update lives on the General tab only (#314).
-            firmwareSection
-        }
     }
 
     /// #1629: what THIS flight computer holds, read from the board (never the
     /// app's copy). Each status row opens its calibration.
     private var calibrationSection: some View {
         Section("Calibration") { BoardCalibrationRows(device: device) }
-    }
-
-    /// "LoRa off": hold the rocket's transmitter silent.  Lives on General
-    /// (not in channelSection, which is the base station's own view of
-    /// frequency and power) because this one is a per-rocket operating
-    /// decision the user makes at the pad.
-    @ViewBuilder
-    private var radioSection: some View {
-        Section(header: Text("Radio"), footer: Text(radioFooter)) {
-            Toggle("LoRa Telemetry", isOn: loraTxBinding)
-                .disabled(!device.isConnected || !radioSettingSupported ||
-                          device.telemetry.state == "INFLIGHT")
-        }
-        // The out computer's own setting, like the switch above, so it works
-        // with the flight computer off.
-        // The out computer's own network ID and the region: both decide
-        // whether the base station hears this rocket at all. The network comes
-        // first, as on the base station's page.
-        networkSection
-        LoraRegionSection(device: device)
-    }
-
-    /// True once a config readback has arrived AND it carried `ltxd`.  The two
-    /// halves are distinct: no readback yet means "don't know", a readback
-    /// without the key means "this firmware can't do it".  Both leave the
-    /// switch inert, but only the second is worth telling the user about.
-    private var radioSettingSupported: Bool {
-        device.rocketConfig?.loraTxDisabled != nil
-    }
-
-    private var radioFooter: String {
-        if device.telemetry.state == "INFLIGHT" {
-            return "Locked while the rocket is flying, so you don\u{2019}t lose tracking."
-        }
-        if device.isConnected, device.rocketConfig != nil, !radioSettingSupported {
-            return "Update this board\u{2019}s firmware to turn the radio off."
-        }
-        return loraTxOff
-            ? "The rocket transmits nothing, so there is no tracking in flight. It still listens, so the base station can turn it back on."
-            : "Sends telemetry to the base station at 2 Hz. Turn it off to stay silent."
-    }
-
-    private var loraTxBinding: Binding<Bool> {
-        Binding(
-            // Inverted: the switch reads "LoRa Telemetry", the wire says
-            // "disabled".  Presented the positive way round so ON always
-            // means "the radio is doing something", never the reverse.
-            get: { !loraTxOff },
-            set: { newValue in
-                let wantOff = !newValue
-                guard wantOff != loraTxOff else { return }
-                loraTxOff = wantOff
-                loraTxTouchedAt = Date()
-                if device.isConnected {
-                    device.sendLoRaTxDisabled(wantOff)
-                }
-            }
-        )
     }
 
     // Board→rocket orientation: 0xFF = pad auto-detect, else code = axis*4 + clock.
@@ -2220,21 +1838,6 @@ private struct SettingsContent: View {
         }
     }
 
-    private var rocketOffSection: some View {
-        Section {
-            VStack(spacing: 12) {
-                Image(systemName: "power")
-                    .font(.system(size: 40)).foregroundColor(.secondary)
-                Text("Rocket is off").font(.title3.bold())
-                Text("Most settings are on the flight computer, which is off. Power on the rocket to change them. The radio, network ID and firmware below still work.")
-                    .font(.subheadline).foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-        }
-    }
-
     // MARK: - Edits
 
     /// Save an edit to the rocket: the syncer sends it to the rocket's boards.
@@ -2686,153 +2289,6 @@ private struct SettingsContent: View {
         edit($rollControlApplied) { $0.rollWaypoints = rollWaypoints.map(\.waypoint) }
         fill(.rollWaypoints)
     }
-
-    // MARK: - LoRa TX power (base station only)
-
-    // #150: network identity (app side; onboarding writes these).
-    @AppStorage("networkName") private var appNetworkName: String = ""
-    @AppStorage("networkID") private var appNetworkID: Int = 0
-
-    private var deviceNidMismatch: Bool {
-        // unitID empty = no config_identity readback yet — don't render
-        // "identity unknown" as a confident mismatch at ID 0.
-        appNetworkID > 0 && !device.unitID.isEmpty &&
-        device.networkID != UInt8(clamping: appNetworkID)
-    }
-
-    private var networkFooter: String {
-        NetworkCopy.settingsFooter(mismatch: deviceNidMismatch)
-    }
-
-    // #150: hopping is unavailable when the firmware reports dwell 0 for
-    // the current modulation (a packet wouldn't fit the FCC occupancy
-    // window).  nil (pre-#150 firmware) is treated as available.
-    private var hopUnavailable: Bool {
-        (device.rocketConfig?.loraHopDwell ?? 1) == 0
-    }
-
-    private var linkModeNote: String {
-        if hopUnavailable {
-            // #2024: say which setting to change, or that the region never hops.
-            let p = device.rocketConfig?.loraRegion.flatMap(LoraRegion.profile)
-            let bw = device.rocketConfig?.loraBwKHz.map(Double.init)
-            return LoraRegionText.hopUnavailable(LoraRegion.hopUnavailable(p, bwKHz: bw), regionName: p?.name)
-        }
-        return linkModeHopping
-            ? "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. This is the default."
-            : "Stays on one channel."
-    }
-
-    private var linkModeBinding: Binding<Bool> {
-        Binding(
-            get: { linkModeHopping },
-            set: { newValue in
-                guard newValue != linkModeHopping else { return }
-                linkModeHopping = newValue
-                linkModeTouchedAt = Date()   // #150: hold off hydration (see onReceive)
-                if device.isConnected {
-                    device.sendLoRaHopDisabled(!newValue)
-                }
-            }
-        )
-    }
-
-    private func scheduleTxPowerSend(_ newValue: Int) {
-        txPowerSendWork?.cancel()
-        let work = DispatchWorkItem {
-            let current = device.rocketConfig.flatMap(reportedTxPowerDbm) ?? Int.min
-            guard newValue != current else { return }
-            // Hopping: the hopping power (cmd 18). Fixed Channel: cmd 10, the
-            // base station's transaction.
-            if linkModeHopping {
-                device.autoApplyHopTxPower(Int8(newValue))
-            } else {
-                device.autoApplyTxPower(Int8(newValue))
-            }
-        }
-        txPowerSendWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
-    }
-
-    /// The power the board reports for the link mode on screen.
-    private func reportedTxPowerDbm(_ cfg: RocketConfig) -> Int? {
-        LoraRegion.reportedPowerDbm(txPowerDbm: cfg.loraTxPower.map(Int.init),
-                                    hopTxPowerDbm: cfg.loraHopTxPower, hopping: linkModeHopping)
-    }
-
-    /// The base station takes the hopping power (it reports "lhp").
-    private var hopPowerSupported: Bool { device.rocketConfig?.loraHopTxPower != nil }
-
-    @ViewBuilder
-    private var txPowerFooter: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let refusal = device.autoApplyRefusalReason() {
-                Text(refusal.rawValue).foregroundColor(.orange)
-            } else if linkModeHopping && !hopPowerSupported {
-                Text(LoraRegionText.powerHoppingNeedsUpdate).foregroundColor(.orange)
-            } else {
-                Text(txPowerFooterText)
-            }
-            // LoRa region: a warning, never a block. The user can still go above.
-            if let warn = txPowerRegionWarning {
-                Text(warn).foregroundColor(.orange)
-            }
-            if let warn = oneChannelWarning {
-                Text(warn).foregroundColor(.orange)
-            }
-        }
-    }
-
-    /// #2025: hopping in a region whose one-channel limit is under this
-    /// radio's lowest setting (Mexico, Argentina). In place of `powerHopping`.
-    private var oneChannelWarning: String? {
-        guard linkModeHopping, let code = device.rocketConfig?.loraRegion,
-              let p = LoraRegion.profile(code), LoraRegion.oneChannelAboveLimit(p, hopping: true) else { return nil }
-        return LoraRegionText.oneChannelAboveLimit(regionName: p.name,
-                                                   oneChannelDbm: LoraRegion.startDbm(p, hopping: false),
-                                                   limitDbm: p.fixedLimitDbm)
-    }
-
-    /// Where the power starts, and for hopping what stays on one channel and
-    /// where a change goes (decided 2026-12-11). Android: the same words.
-    private var txPowerFooterText: String {
-        var lines: [String] = []
-        if !linkModeHopping { lines.append(LoraRegionText.powerFixed) }
-        if let code = device.rocketConfig?.loraRegion, let p = LoraRegion.profile(code),
-           let limit = LoraRegion.limitDbm(p, hopping: linkModeHopping) {
-            lines.append(LoraRegionText.powerStart(regionName: p.name, hopping: linkModeHopping,
-                                                   startDbm: LoraRegion.startDbm(p, hopping: linkModeHopping),
-                                                   limitDbm: limit))
-            if linkModeHopping && !LoraRegion.oneChannelAboveLimit(p, hopping: true) {
-                lines.append(LoraRegionText.powerHopping(oneChannelDbm: LoraRegion.startDbm(p, hopping: false)))
-            }
-        }
-        if linkModeHopping { lines.append(LoraRegionText.powerHopChange) }
-        return lines.joined(separator: " ")
-    }
-
-    /// The pick (or the power in use) against the region's limit for the link
-    /// mode in use. nil with no region, or under the limit. The device's own
-    /// figures count only while it reports the mode on screen (a tap on Link
-    /// Mode shows the other mode before the readback).
-    private var txPowerRegionWarning: String? {
-        guard let cfg = device.rocketConfig, let code = cfg.loraRegion,
-              let p = LoraRegion.profile(code) else { return nil }
-        let sameMode = cfg.loraHopDisabled.map { $0 != linkModeHopping } ?? true
-        guard let limit = (sameMode ? cfg.loraPowerLimitDbm : nil)
-                ?? LoraRegion.limitDbm(p, hopping: linkModeHopping) else { return nil }
-        guard LoraRegion.powerAboveLimit(pickDbm: txPowerDbm,
-                                         reportedDbm: reportedTxPowerDbm(cfg),
-                                         reportedAbove: sameMode ? cfg.loraPowerAboveLimit : nil,
-                                         limitDbm: limit) else { return nil }
-        // #2021: where hopping needs another bandwidth first (Argentina at
-        // 250 kHz), the advice says so.
-        let bw = cfg.loraBwKHz.map(Double.init)
-        return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
-                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping, bwKHz: bw),
-                                         hopBandwidthKHz: bw.flatMap { LoraRegion.hopBandwidthNeeded(p, bwKHz: $0) })
-    }
-
 }
 
 // MARK: - A rocket opened from its page
@@ -2841,7 +2297,7 @@ private struct SettingsContent: View {
 /// a board's own, and what each of its boards waits for. Whether a change goes
 /// out now follows a connected board's telemetry, which is why this is a view of
 /// its own (#361).
-private struct OpenedRocketNotes: View {
+struct OpenedRocketNotes: View {
     let rocketId: UUID
     let boards: [String]
     let owned: Set<ConfigGroup>
@@ -3053,7 +2509,7 @@ struct FirmwareUpdateHeldSection: View {
                 Text("Firmware update not finished").font(.title3.bold())
                     .multilineTextAlignment(.center)
                 Text("The out computer and the flight computer may be on different firmware. "
-                     + "Their settings unlock once both are updated: open Firmware below "
+                     + "Their settings unlock once both are updated: open Firmware in Settings "
                      + "and finish the update. Don't fly the rocket like this.")
                     .font(.subheadline).foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -3115,15 +2571,15 @@ struct FlightComputerNotRunningSection: View {
 
     static func explanation(_ boot: TelemetryData.FcBootProgress?) -> String {
         guard let boot else {
-            return "The flight computer hasn't reported yet. Its settings unlock once it's running. The radio, network ID and firmware below still work."
+            return "The flight computer hasn't reported yet. Its settings unlock once it's running. The radio, network ID and firmware still work."
         }
         if boot.isNoFlightLoop {
-            return "Its flight loop didn't start: this firmware leaves it too little memory. A power cycle won't help, and the app's update can't reach it. Flash a different image over USB. The radio and network ID below still work."
+            return "Its flight loop didn't start: this firmware leaves it too little memory. A power cycle won't help, and the app's update can't reach it. Flash a different image over USB. The radio and network ID still work."
         }
         if boot.isRescue {
-            return "Its last boots failed, so it started only what a firmware update needs. Update the flight computer from Firmware below, or power-cycle the rocket to try a normal boot."
+            return "Its last boots failed, so it started only what a firmware update needs. Update the flight computer from Firmware in Settings, or power-cycle the rocket to try a normal boot."
         }
-        return "Its settings unlock once it finishes starting. The radio, network ID and firmware below still work. If it's stuck, try a flight computer update; it shows whether the flight computer answered."
+        return "Its settings unlock once it finishes starting. The radio, network ID and firmware still work. If it's stuck, try a flight computer update; it shows whether the flight computer answered."
     }
 }
 

@@ -607,12 +607,12 @@ that can't take settings in every text below that says when they are sent, and i
   follows once a new one is connected. Footer: "Connect to a board or base station and set it up to add it here."
 - **The network, and its page (user, 2026-12-27).** The app's network is a name and an ID from 1 to 255: the boards
   use the ID, and the name is the app's label for it. First launch takes the ID from the name, as before. My Devices'
-  Network section shows "Name" and "ID", the row **Change network**, and, while a listed device differs, "Move all
+  Network section shows "Name" and "ID", the row **Change Network**, and, while a listed device differs, "Move all
   devices to ID <n>" over "<n> device(s) … on a different network ID and can't hear the others. Connected ones move
-  now; the rest at their next connect." A connected device's Settings ▸ Network shows "Your network" with the name
-  and ID (the row had no label), "This device", "Set device to …" while the two differ, and **Change network**
-  always. Its footer: "Devices only hear each other on the same network ID. If another flyer at the field uses the
-  same ID, pick another under Change network." A device's page in My Devices says "Your network" where it said "App
+  now; the rest at their next connect." Settings ▸ Network shows "Your Network" with the name
+  and ID, the ID of each connected board ("Rocket", "Base Station"; one page for both since 2026-12-28), "Set Rocket
+  to …" and "Set Base Station to …" while one differs, and **Change Network** always. Its footer: "Devices only hear each other on the same network ID. If another flyer at the field uses the
+  same ID, pick another under Change Network." A device's page in My Devices says "Your Network" where it said "App
   network". Both rows open the **Network** page (iOS `NetworkView`, pushed; Android `NetworkPage`, in place of My
   Devices, and as a full-screen dialog over Settings, which keeps its place):
   - **Name** and **ID**, and "Change name or ID…": a name field, an ID field for numbers, "Pick another ID" (a random

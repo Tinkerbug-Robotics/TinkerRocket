@@ -130,7 +130,7 @@ calibration replaces it, as it does today.
 
 ## How to calibrate
 
-In the app: Settings → General → Calibration → Accelerometer Calibration (Six
+In the app: Settings → Calibration → Accelerometer Calibration (Six
 Faces). Or use `tools/accel_cal_six_face.py` from the Terminal panel; the
 phone app must be disconnected.
 

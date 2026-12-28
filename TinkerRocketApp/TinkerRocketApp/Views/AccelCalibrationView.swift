@@ -3,7 +3,7 @@
 //  TinkerRocketApp
 //
 //  The low-g accelerometer's six-face calibration (#1629), opened from
-//  Settings → General → Calibration. On a still pad the flight computer finds
+//  Settings → Calibration. On a still pad the flight computer finds
 //  level from gravity, and a small accelerometer offset looks just like a
 //  small tilt; with GNSS correcting the attitude in flight, that false tilt
 //  becomes a heading error in the boost. Turning each board axis straight up

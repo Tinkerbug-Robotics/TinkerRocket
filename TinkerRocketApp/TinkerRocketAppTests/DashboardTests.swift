@@ -157,7 +157,8 @@ final class DashboardTests: XCTestCase {
         try await root.tap("Settings")
         await waitForSheet("Send All Settings to Board", on: root)
         let sheet = try XCTUnwrap(root.presentedViewController)
-        XCTAssertTrue(sheet.labels.isSuperset(of: ["Board", "Calibration", "Network", "Radio"]), "\(sheet.labels)")
+        XCTAssertTrue(sheet.labels.isSuperset(of: ["Board", "Calibration", "Network", "Radio Link",
+                                                      "Rocket, Not Reported", "Base Station, Not Reported"]), "\(sheet.labels)")
         XCTAssertEqual(fleet.openedLink, board.peripheralID)
     }
 
@@ -208,8 +209,9 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(menu(), ["Stop Base Stn Log"])
     }
 
-    /// Of a rocket that is only on the radio they do not open, and never the base
-    /// station's in their place: they say why, and offer both.
+    /// Of a rocket that is only on the radio the files do not open, and never the
+    /// base station's in their place: it says why, and offers both. The settings
+    /// are one page for the two, with what is connected.
     func testARocketOnTheRadioAsksToBeConnected() async throws {
         provision("BOARD1", in: rocket("Atlas"))
         fleet.knownDevices.deviceDidReportIdentity(unitID: "BOARD1", name: "Board A", deviceType: .rocket, networkID: 5,
@@ -224,18 +226,19 @@ final class DashboardTests: XCTestCase {
         station.receive(#"{"rid":1,"run":"Board A","st":"READY","fs":64,"h":1}"#)
         await settle()
         XCTAssertNil(fleet.barDevice)
-        for (icon, what, stations, sheet) in [("Files", "flights", "Base Station Logs", "LoRa Logs"),
-                                              ("Settings", "settings", "Base Station Settings", "Base Station Settings")] {
-            try await root.tap(icon)
-            let question = try await root.alert()
-            XCTAssertEqual(question.title, "Connect to Atlas?")
-            XCTAssertEqual(question.message?.contains("Its \(what) open once"), true, question.message ?? "nil")
-            XCTAssertEqual(question.actions.map(\.title).filter { $0 != RadioOnlyPrompt.connect }, [stations, "Cancel"])
-            try await question.press(stations)
-            await waitForSheet(sheet, on: root)
-            try await XCTUnwrap(root.presentedViewController).tap("Done")
-            for _ in 0..<100 where root.presentedViewController != nil { await settle(0.05) }
-        }
+        try await root.tap("Files")
+        let question = try await root.alert()
+        XCTAssertEqual(question.title, "Connect to Atlas?")
+        XCTAssertEqual(question.message?.contains("Its flights open once"), true, question.message ?? "nil")
+        XCTAssertEqual(question.actions.map(\.title).filter { $0 != RadioOnlyPrompt.connect }, ["Base Station Logs", "Cancel"])
+        try await question.press("Base Station Logs")
+        await waitForSheet("LoRa Logs", on: root)
+        try await XCTUnwrap(root.presentedViewController).tap("Done")
+        for _ in 0..<100 where root.presentedViewController != nil { await settle(0.05) }
+
+        try await root.tap("Settings")
+        await waitForSheet(SettingsCopy.notConnected(heard: true), on: root)
+        XCTAssertTrue(try XCTUnwrap(root.presentedViewController).labels.contains("Base Station, Not Reported"))
     }
 
     /// Of two boards connected directly the one on screen is synced, and the

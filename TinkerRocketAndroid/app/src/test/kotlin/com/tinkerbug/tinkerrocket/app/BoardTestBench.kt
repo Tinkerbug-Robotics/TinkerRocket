@@ -12,11 +12,16 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
@@ -52,6 +57,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 
 /** What the app says of the pyro channels it does not send, when the first one's trigger is out of range. */
@@ -316,7 +322,39 @@ abstract class BoardTestBench {
         compose.waitForIdle()
     }
 
-    protected fun showSettings(board: Board) = show { SettingsScreen(store, syncer, scope, board.session) }
+    /** The Settings page: the rocket's board and the base station, whichever of them is connected. */
+    protected fun showSettings(board: Board?, station: Board? = null) = show {
+        SettingsScreen(store, syncer, scope, board?.session, station?.session, knownDevices = known)
+    }
+
+    /** Opens a page of the rocket's settings, from their first one or from another. */
+    internal fun open(group: RocketSettingsGroup) {
+        toFirstPage()
+        compose.onNodeWithText(group.title).performScrollTo().performClick()
+        assertEquals("${group.title} did not open", 1, count("← Back"))
+    }
+
+    /** Whether there is a row for it that opens.  On the first page. */
+    internal fun opens(group: RocketSettingsGroup): Boolean =
+        compose.onAllNodes(hasText(group.title) and hasClickAction() and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+
+    protected fun toFirstPage() {
+        if (count("← Back") > 0) compose.onNodeWithText("← Back").performScrollTo().performClick()
+        compose.waitForIdle()
+    }
+
+    /** How often each of them is said on the rocket's pages, all of them opened. */
+    protected fun saidOnItsPages(texts: List<String>): Map<String, Int> {
+        val said = texts.associateWith { 0 }.toMutableMap()
+        for (group in RocketSettingsGroup.entries) {
+            toFirstPage()
+            if (!opens(group)) continue
+            open(group)
+            for (text in texts) said[text] = said.getValue(text) + count(text)
+        }
+        toFirstPage()
+        return said
+    }
 
     /** One on which these are connected; the first is the active one. */
     protected fun fleetOf(vararg boards: Board): FleetManager<DeviceSession> {
