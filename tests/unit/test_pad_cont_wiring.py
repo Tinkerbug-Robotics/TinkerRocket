@@ -48,10 +48,10 @@ def test_the_loop_runs_the_reader_every_pass_outside_the_state_machine():
 
 def test_the_reader_is_gated_by_the_policy():
     fn = reader()
-    assert re.search(r"PadCont::active\(rocket_state,\s*config::PYRO_CONT_NEEDS_ARM,\s*post_flight_lockout,\s*"
-                     r"arm_up,\s*all_idle\)", fn)
+    assert re.search(r"PadCont::active\(rocket_state,\s*config::PYRO_CONT_NEEDS_ARM,\s*arm_up,\s*all_at_rest\)", fn)
     assert re.search(r"arm_up\s*=\s*pyro_arm_pin_state;", fn)
-    assert re.search(r"if \(pyro_ch\[i\]\.state != PyroChState::Idle\) all_idle = false;", fn)
+    # #2157: a fired channel (Done) must not stop the reads of all four
+    assert re.search(r"if \(!PadCont::atRest\(pyro_ch\[i\]\.state\)\) all_at_rest = false;", fn)
     assert re.search(r"PadCont::due\(pad_cont_running,\s*now_ms,\s*pad_cont_last_ms\)", fn)
 
 
@@ -60,6 +60,17 @@ def test_a_pause_resets_every_channel_run():
     paused = fn[fn.index("PadCont::active("):fn.index("PadCont::due(")]
     assert re.search(r"for \(int i = 0; i < 4; \+\+i\) PadCont::reset\(pad_cont_ch\[i\]\);", paused)
     assert re.search(r"pad_cont_running = false;", paused)
+
+
+def test_a_test_fire_resets_every_channel_run():
+    # #2157: the fire runs inside one loop pass, so the reader sees no pause.
+    # Without this a read from before the pulse pairs with the first after it.
+    src = code(read())
+    i = src.index("else if (out_pending_command == PYRO_FIRE_TEST)")
+    handler = src[i:src.index("else if (out_pending_command ==", i + 10)]
+    reset = re.search(r"for \(int i = 0; i < 4; \+\+i\) PadCont::reset\(pad_cont_ch\[i\]\);", handler)
+    assert reset
+    assert reset.start() > handler.index("gpio_set_level(fire_pin, 0);")
 
 
 def test_the_reader_reads_bare_and_never_touches_the_arm():
