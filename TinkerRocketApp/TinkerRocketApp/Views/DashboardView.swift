@@ -148,19 +148,15 @@ enum DashboardVisibility {
 }
 
 /// Where the connected page scrolls to by itself.
-enum DashboardAnchor: Hashable { case top, readiness }
+enum DashboardAnchor: Hashable { case top }
 
-/// Scrolls a page to its `anchor` when `value` changes.
-private struct ScrollOnChange<Value: Equatable>: ViewModifier {
+/// Scrolls a page to its top when `value` changes.
+private struct ScrollToTopOnChange<Value: Equatable>: ViewModifier {
     let value: Value
-    let anchor: DashboardAnchor
-    var animation: Animation?
 
     func body(content: Content) -> some View {
         ScrollViewReader { page in
-            content.onChange(of: value) { _ in
-                withAnimation(animation) { page.scrollTo(anchor, anchor: .top) }
-            }
+            content.onChange(of: value) { _ in page.scrollTo(DashboardAnchor.top, anchor: .top) }
         }
     }
 }
@@ -174,7 +170,6 @@ struct DashboardView: View {
     @State private var activeSheet: DashboardSheet?
     /// For how much of the page the pinned rows may take. Zero until measured.
     @State private var pageHeight: CGFloat = 0
-    @State private var reasonsAsked = 0
     @State private var askingToDisconnect = false
 
     /// `fleet` is a seam for tests, which connect boards that are not there and
@@ -302,10 +297,7 @@ struct DashboardView: View {
                 .id(DashboardAnchor.top)
             }
             // Another rocket's cards start at their top.
-            .modifier(ScrollOnChange(value: fleet.shownRocket?.id, anchor: .top))
-            // A tap on the verdict: its reasons, all of them.
-            .modifier(ScrollOnChange(value: reasonsAsked, anchor: .readiness, animation: .default))
-            .environment(\.reasonsAsked, reasonsAsked)
+            .modifier(ScrollToTopOnChange(value: fleet.shownRocket?.id))
             // The rows that stay while the cards scroll.
             .safeAreaInset(edge: .top, spacing: 0) {
                 if fleet.isConnected {
@@ -314,7 +306,6 @@ struct DashboardView: View {
                                      activeSheet: $activeSheet, askingToDisconnect: $askingToDisconnect)
                             .zIndex(1)   // its shadow lies over the rows
                         PinnedRowsView(fleet: fleet, locationManager: locationManager, pageHeight: pageHeight,
-                                       onReasons: { reasonsAsked += 1 },
                                        onBaseStation: { activeSheet = .page($0, of: $1) })
                             // Marks the rocket the callouts follow while voice is on.
                             .environment(\.voiceCalloutsOn, flightAnnouncer.isEnabled)
@@ -771,7 +762,6 @@ struct ConnectedDashboardView: View {
                     settingsLine
                 }
                 .opacity(fade)
-                .id(DashboardAnchor.readiness)
             case .flight:
                 FlightCard(telemetry: telemetry).opacity(fade)
             case .recovery:
@@ -877,7 +867,7 @@ struct ConnectedDashboardView: View {
             ActiveRocketHeader(device: device)
         }
 
-        // #557: the FC lost its GNSS module and is flying a baro+IMU-only
+        // #557: the FC started its navigation without GNSS, on a baro+IMU-only
         // degraded path — no absolute position/track, flight stabilization off
         // (recovery is unaffected).  Shown on the pad too, so the operator sees
         // it before launching.  Rides sensor_health, so it appears on both the

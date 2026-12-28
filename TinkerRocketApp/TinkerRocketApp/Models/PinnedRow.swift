@@ -45,11 +45,11 @@ struct PinnedRow: Equatable {
     let headline: Headline
     /// Also when `headline` shows something else, for the cards under the row.
     let verdict: PadVerdict
-    /// Readiness has the reasons of the verdict on line 2: a tap on the row
-    /// goes there.
+    /// The verdict is on line 2 and has reasons: a tap on the row opens them
+    /// right under it.
     var opensReasons: Bool {
         guard case .verdict(let shown) = headline else { return false }
-        return !shown.reasons.isEmpty && DashboardCard.order(in: phase).contains(.readiness)
+        return !shown.reasons.isEmpty
     }
     let pyro: Slot
     let battery: Slot
@@ -150,10 +150,10 @@ struct PinnedRow: Equatable {
 
     static func gnssSlot(_ t: TelemetryData, phase: DisplayPhase) -> Slot {
         if phase == .off || phase == .waiting { return Slot("—") }
-        if t.gnssAbsentMode { return Slot("No Module", .caution) }
         let fix = t.num_sats > 0 ? "3D · \(t.num_sats)" : "3D"
         switch t.gnssHealth {
-        case .ok:       return Slot(fix)
+        // The navigation filter started without GNSS and has not taken this fix.
+        case .ok:       return Slot(fix, t.gnssAbsentMode ? .caution : .neutral)
         case .degraded: return Slot(fix, .caution)
         case .bad:      return Slot("No Fix", .caution)
         case .na:       // not reported: older firmware

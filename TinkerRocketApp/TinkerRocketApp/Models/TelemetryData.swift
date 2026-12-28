@@ -360,9 +360,11 @@ struct TelemetryData: Codable {
     var storageHealth: SensorHealth { shState(20) }   // #281/#278: flight-log NAND — BAD = full/failing, won't record
     // #557: GNSS-absent degraded flight (shift 22) — DISTINCT from gnssHealth
     // (fix health, shift 8).  .bad = the FC initialized the EKF on the baro+IMU
-    // path because the module failed bring-up (dead/deaf UART), so there is no
-    // absolute position and flight stabilization is off.  Rides sensor_health, so it reaches
-    // the app on both the direct-BLE and base-station-relay paths.
+    // path, so there is no absolute position and flight stabilization is off.
+    // It does not say why: the module failed bring-up (dead/deaf UART), or, since
+    // #1762, a working one gave no usable fix within 2 minutes of the start.
+    // Never call it a missing module (user, 2026-12-28).  Rides sensor_health, so
+    // it reaches the app on both the direct-BLE and base-station-relay paths.
     var gnssAbsentMode: Bool { shState(22) == .bad }
 
     // The GNSS board's own IMU ("gi"): whether that board's tracking loops are

@@ -335,7 +335,7 @@ final class DashboardTests: XCTestCase {
     }
 
     /// The "+1" of the verdict (user, 2026-12-28): a tap on it opens every
-    /// reason, and goes back up to them.
+    /// reason right there, however far down the page is, and the next closes them.
     func testATapOnTheVerdictOpensItsReasons() async throws {
         provision("BOARD1", in: rocket("Atlas"))
         let root = await host()
@@ -363,35 +363,41 @@ final class DashboardTests: XCTestCase {
         page.setContentOffset(CGPoint(x: 0, y: down), animated: false)
         says()
         await settle()
-        try await root.tap("Atlas")
-        for _ in 0..<100 where !(said() == [true, true] && page.contentOffset.y < 100) {
-            says()
-            await settle(0.05)
+        func row() -> [Bool] {
+            let spoken = root.labels.first { $0.hasPrefix("Atlas") && $0.contains("Not ready") } ?? ""
+            return reasons.map(spoken.contains)
         }
-        XCTAssertEqual(said(), [true, true], "\(root.labels)")
-        XCTAssertLessThan(page.contentOffset.y, 100, "from \(down)")
-        XCTAssertFalse(root.labels.contains("1 More"))
+        XCTAssertEqual(row(), [false, false], "\(root.labels)")
+        for open in [true, false] {
+            try await root.tap("Atlas")
+            for _ in 0..<100 where row() != [open, open] { says(); await settle(0.05) }
+            XCTAssertEqual(row(), [open, open], "\(root.labels)")
+            XCTAssertGreaterThan(page.contentOffset.y, down / 2, "the page stays where it was")
+            XCTAssertTrue(root.labels.contains("1 More"), "Readiness has its own")
+        }
     }
 
     /// Over the radio a green verdict says what nobody can check there. One
-    /// with a reason leaves the room to the Signal card until it is opened.
+    /// with a reason leaves the room to the Signal card until Readiness is
+    /// opened.
     func testOverTheRadioWhatIsNotCheckedIsSaid() async throws {
         let root = await host()
         window?.frame.size.height = 900
         let station = connect("TR-B-Test")
         station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
-        func hears(_ more: String = "") {
-            station.receive(#"{"rid":1,"run":"Board A","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":\#(0x100555)\#(more)}"#)
+        func hears(_ health: Int = 0x100555, _ more: String = "") {
+            station.receive(#"{"rid":1,"run":"Board A","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":\#(health)\#(more)}"#)
         }
         func said(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
         hears()
         for _ in 0..<100 where !said(PadVerdict.notOverRadio) { hears(); await settle(0.05) }
         XCTAssertTrue(said("Ready to fly") && said(PadVerdict.notOverRadio), "\(root.labels)")
-        for _ in 0..<100 where !said("two boards, one ID") { hears(#","dup":1"#); await settle(0.05) }
+        func hearsTwo() { hears(0x100655, #","dup":1"#) }   // and a weak fix
+        for _ in 0..<100 where !said("two boards, one ID") { hearsTwo(); await settle(0.05) }
         XCTAssertTrue(said("two boards, one ID"), "\(root.labels)")
         XCTAssertFalse(said(PadVerdict.notOverRadio), "\(root.labels)")
-        try await root.tap("Board A")
-        for _ in 0..<100 where !said(PadVerdict.notOverRadio) { hears(#","dup":1"#); await settle(0.05) }
+        try await root.tap("1 More")
+        for _ in 0..<100 where !said(PadVerdict.notOverRadio) { hearsTwo(); await settle(0.05) }
         XCTAssertTrue(said(PadVerdict.notOverRadio), "\(root.labels)")
     }
 

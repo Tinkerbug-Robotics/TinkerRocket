@@ -3,7 +3,6 @@ package com.tinkerbug.tinkerrocket.app
 import android.content.ClipData
 import android.content.Intent
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,11 +32,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,8 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -156,12 +150,16 @@ internal fun AttentionCard(notes: List<AttentionNote>) {
 
 // ── On the pad ───────────────────────────────────────────────────────────
 
-/** The verdict in the pinned row was tapped: Readiness opens every reason, and the [page] goes to it. */
-internal class ReasonsAsked(val page: ScrollState) {
-    var times by mutableIntStateOf(0)
-}
-
-internal val LocalReasonsAsked = compositionLocalOf<ReasonsAsked?> { null }
+/**
+ * One thing that keeps the rocket from being ready, in a sentence: under the
+ * verdict in the pinned row, and in Readiness.
+ */
+@Composable
+internal fun ReasonLine(reason: PadVerdict.Reason) =
+    Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(reason.level.icon, null, Modifier.size(16.dp), tint = reason.level.textColor())
+        Text(reason.long, style = MaterialTheme.typography.bodySmall)
+    }
 
 /**
  * Why the verdict in the pinned row is what it is: every reason in a sentence,
@@ -185,17 +183,10 @@ internal fun ReadinessCard(
 ) {
     // All the reasons at once would push the Signal card off the first screen.
     // The first is the one the row names, the dots have each one's subsystem,
-    // and a tap on "3 More" opens the rest, as one on the verdict does.
+    // and a tap on "3 More" opens the rest. A tap on the verdict in the pinned
+    // row opens them there.
     var showsAll by remember { mutableStateOf(false) }
-    val asked = LocalReasonsAsked.current
-    val before = remember { asked?.times ?: 0 }
-    var top by remember { mutableIntStateOf(0) }
-    LaunchedEffect(asked?.times) {
-        if (asked == null || asked.times == before) return@LaunchedEffect
-        showsAll = true
-        asked.page.animateScrollTo(top)
-    }
-    RocketCard("", modifier.onGloballyPositioned { top = it.positionInParent().y.roundToInt() }) {
+    RocketCard("", modifier) {
         val folded = if (showsAll) 0 else verdict.more
         SideBySide {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -217,12 +208,7 @@ internal fun ReadinessCard(
         } else if (verdict.level == StatusLevel.NEUTRAL) {
             QuietText(verdict.headline)
         }
-        verdict.reasons.dropLast(folded).forEach { reason ->
-            Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(reason.level.icon, null, Modifier.size(16.dp), tint = reason.level.textColor())
-                Text(reason.long, style = MaterialTheme.typography.bodySmall)
-            }
-        }
+        verdict.reasons.dropLast(folded).forEach { ReasonLine(it) }
         if (showsDots && telemetry.hasSensorHealth) {
             HealthDots(telemetry, pyroSettings)
             // It matters under a green verdict. Beside a reason it would push

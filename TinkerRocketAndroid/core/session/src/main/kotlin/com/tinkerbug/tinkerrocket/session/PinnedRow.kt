@@ -46,10 +46,9 @@ public data class PinnedRow(
         public data class Recovery(val away: Away) : Headline
     }
 
-    /** Readiness has the reasons of the verdict on line 2: a tap on the row goes there. */
+    /** The verdict is on line 2 and has reasons: a tap on the row opens them right under it. */
     public val opensReasons: Boolean
-        get() = headline is Headline.Verdict && headline.verdict.reasons.isNotEmpty() &&
-            DashboardCard.READINESS in DashboardCard.order(phase)
+        get() = headline is Headline.Verdict && headline.verdict.reasons.isNotEmpty()
 
     public companion object {
         /**
@@ -167,10 +166,10 @@ public data class PinnedRow(
 
         public fun gnssSlot(t: TelemetryData, phase: DisplayPhase): Slot {
             if (phase == DisplayPhase.OFF || phase == DisplayPhase.WAITING) return Slot("—")
-            if (t.gnssAbsentMode) return Slot("No Module", StatusLevel.CAUTION)
             val fix = if (t.numSats > 0) "3D · ${t.numSats}" else "3D"
             return when (t.gnssHealth) {
-                SensorHealth.OK -> Slot(fix)
+                // The navigation filter started without GNSS and has not taken this fix.
+                SensorHealth.OK -> Slot(fix, if (t.gnssAbsentMode) StatusLevel.CAUTION else StatusLevel.NEUTRAL)
                 SensorHealth.DEGRADED -> Slot(fix, StatusLevel.CAUTION)
                 SensorHealth.BAD -> Slot("No Fix", StatusLevel.CAUTION)
                 SensorHealth.NA -> when {   // not reported: older firmware

@@ -384,9 +384,9 @@ private fun DeviceDashboardContent(
     // The board is in no rocket: what to do about it comes before the rest.
     if (!relayed && phase != DisplayPhase.OFF && identity.unitId.isNotEmpty() && rocket == null) Header()
     // #1082: the flight computer's "GNSS absent, flying degraded" verdict
-    // (sensor_health bit 22, #557).  It is NOT the GNSS fix dot: a dead module
-    // looks there like a receiver still hunting satellites, "wait longer"
-    // rather than "this flight has no position".
+    // (sensor_health bit 22, #557).  It is NOT the GNSS fix dot: that one looks
+    // the same while the filter still waits for a fix, "wait longer" rather than
+    // "this flight has no position".
     if (phase != DisplayPhase.OFF && showValues && telemetry.gnssAbsentMode) GnssAbsentBanner()
     AttentionCard(
         attentionNotes(

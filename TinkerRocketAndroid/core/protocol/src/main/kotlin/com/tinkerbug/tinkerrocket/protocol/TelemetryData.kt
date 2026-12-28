@@ -666,7 +666,10 @@ public data class TelemetryData(
 
     // #557: GNSS-absent degraded flight (shift 22) — DISTINCT from gnssHealth
     // (fix health, shift 8).  BAD (0b11) = FC initialized the EKF on the
-    // baro+IMU path (dead/deaf module): no absolute position, flight stabilization off.
+    // baro+IMU path: no absolute position, flight stabilization off.  It does not
+    // say why: a dead/deaf module, or, since #1762, a working one that gave no
+    // usable fix within 2 minutes of the start.  Never call it a missing module
+    // (user, 2026-12-28).
     public val gnssAbsentMode: Boolean get() = shState(22) == SensorHealth.BAD
 
     /** The GNSS board's IMU ([gnssImuState]); absent or unknown values read NA. */

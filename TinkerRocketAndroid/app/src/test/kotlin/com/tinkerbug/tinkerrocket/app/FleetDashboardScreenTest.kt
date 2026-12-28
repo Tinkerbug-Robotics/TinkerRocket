@@ -193,7 +193,10 @@ class FleetDashboardScreenTest : BoardTestBench() {
         compose.waitForIdle()
     }
 
-    /** The "+1" of the verdict (user, 2026-12-28): a tap on it opens every reason, and goes back up to them. */
+    /**
+     * The "+1" of the verdict (user, 2026-12-28): a tap on it opens every
+     * reason right there, however far down the page is, and the next closes them.
+     */
     @Test
     fun aTapOnTheVerdict_opensItsReasons() {
         val board = Board("BOARD1").also { it.reports() }
@@ -205,15 +208,26 @@ class FleetDashboardScreenTest : BoardTestBench() {
         assertEquals(listOf(1, 0, 1), listOf(reasons[0], reasons[1], "1 More").map(::count))
         compose.onNodeWithText("Power off").performScrollTo()
         compose.onNodeWithText("Readiness").assertIsNotDisplayed()
-        row("Not ready").performClick()
-        compose.waitForIdle()
-        assertEquals(listOf(1, 1, 0), listOf(reasons[0], reasons[1], "1 More").map(::count))
-        listOf("Readiness", reasons[0], reasons[1]).forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+        tap("Not ready")
+        assertEquals("the first is in Readiness as well", listOf(2, 1, 1), listOf(reasons[0], reasons[1], "1 More").map(::count))
+        row(reasons[0]).assertIsDisplayed()
+        row(reasons[1]).assertIsDisplayed()
+        compose.onNodeWithText("Readiness").assertIsNotDisplayed()
+        tap("Not ready")
+        assertEquals(listOf(1, 0, 1), listOf(reasons[0], reasons[1], "1 More").map(::count))
+
+        // Another rocket's are its own to open.
+        tap("Not ready")
+        val other = Board("BOARD2").also { it.reports() }
+        showDashboard(board, other)
+        tap(other.session.displayName)
+        tap(board.session.displayName)
+        assertEquals(0, count(reasons[1]))
     }
 
     /**
      * Over the radio a green verdict says what nobody can check there. One
-     * with a reason leaves the room to the Signal card until it is opened.
+     * with a reason leaves the room to the Signal card until Readiness is opened.
      */
     @Test
     fun overTheRadio_whatIsNotCheckedIsSaid() {
@@ -224,11 +238,12 @@ class FleetDashboardScreenTest : BoardTestBench() {
         showDashboard(station)
         row("Ready to fly").assertIsDisplayed()
         assertEquals(1, count(PadVerdict.NOT_OVER_RADIO))
-        hears(0x100555, more = ""","dup":1""")
+        // And a weak fix.
+        hears(0x100655, more = ""","dup":1""")
         compose.waitForIdle()
         row("two boards, one ID").assertIsDisplayed()
         assertEquals(0, count(PadVerdict.NOT_OVER_RADIO))
-        row("two boards, one ID").performClick()
+        compose.onNodeWithText("1 More").performClick()
         compose.waitForIdle()
         assertEquals(1, count(PadVerdict.NOT_OVER_RADIO))
 

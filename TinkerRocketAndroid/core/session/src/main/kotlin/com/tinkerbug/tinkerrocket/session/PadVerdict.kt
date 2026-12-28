@@ -362,13 +362,19 @@ public data class PadVerdict(
 
             // In order of cause: the navigation filter waits for the fix.
             if (t.gnssHealth != SensorHealth.OK) {
-                if (t.gnssAbsentMode) {
-                    wait("no GNSS module", "The flight computer cannot hear its GNSS module.")
-                } else if (t.gnssHealth == SensorHealth.DEGRADED) {
+                if (t.gnssHealth == SensorHealth.DEGRADED) {
                     wait("GNSS fix weak", "The GNSS fix is weak or has stopped updating. Give it open sky.")
                 } else {
-                    val count = if (t.numSatsReceived) ", ${t.numSats} satellites in use." else "."
-                    wait("no GNSS fix", "GNSS: no fix yet$count Give it open sky.")
+                    val count = t.gnssTrackingLine
+                        ?: if (t.numSatsReceived) "${t.numSats} satellites in use" else null
+                    // The flight computer has given up waiting. What a receiver
+                    // tracks proves that it answers; without that nobody can tell.
+                    val faulty = t.gnssAbsentMode && t.gnssTrackingLine == null
+                    wait(
+                        "no GNSS fix",
+                        "GNSS: no fix yet${count?.let { ", $it" }.orEmpty()}. Give it open sky." +
+                            if (faulty) " If that does not help, the module may be faulty." else "",
+                    )
                 }
             }
             when (t.ekfHealth) {

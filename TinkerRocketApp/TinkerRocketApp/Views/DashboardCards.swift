@@ -77,6 +77,21 @@ struct AttentionCard: View {
 
 // MARK: - On the pad
 
+/// One thing that keeps the rocket from being ready, in a sentence: under the
+/// verdict in the pinned row, and in Readiness.
+struct ReasonLine: View {
+    let reason: PadVerdict.Reason
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: reason.level.icon).foregroundColor(reason.level.textColor)
+            Text(reason.long).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.footnote)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Why the verdict in the pinned row is what it is: every reason in a sentence,
 /// the subsystems' dots, the checklist's count and whether the board has its
 /// rocket's settings. The verdict itself is not said again.
@@ -93,9 +108,9 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
     @ViewBuilder let settings: Settings
     /// All the reasons at once would push the Signal card off the first screen.
     /// The first is the one the row names, the dots have each one's subsystem,
-    /// and a tap on "3 More" opens the rest, as one on the verdict does.
+    /// and a tap on "3 More" opens the rest. A tap on the verdict in the pinned
+    /// row opens them there.
     @State private var showsAll = false
-    @Environment(\.reasonsAsked) private var reasonsAsked
 
     private var folded: Int { showsAll ? 0 : verdict.more }
 
@@ -117,14 +132,7 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
             } else if verdict.level == .neutral {
                 Text(verdict.headline).font(.footnote).foregroundColor(.secondary)
             }
-            ForEach(verdict.reasons.dropLast(folded), id: \.long) { reason in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: reason.level.icon).foregroundColor(reason.level.textColor)
-                    Text(reason.long).fixedSize(horizontal: false, vertical: true)
-                }
-                .font(.footnote)
-                .accessibilityElement(children: .combine)
-            }
+            ForEach(verdict.reasons.dropLast(folded), id: \.long) { ReasonLine(reason: $0) }
             if showsDots && telemetry.hasSensorHealth {
                 HealthDotRow(rows: PadVerdict.healthRows(telemetry, pyroSettings: pyroSettings))
                 // The GNSS board's IMU, while its dot is amber or red: why, in
@@ -152,7 +160,6 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
             settings
         }
         .dashboardCard()
-        .onChange(of: reasonsAsked) { _ in withAnimation { showsAll = true } }
     }
 }
 

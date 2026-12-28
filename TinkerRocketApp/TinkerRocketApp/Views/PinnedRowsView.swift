@@ -17,12 +17,12 @@ struct PinnedRowsView: View {
     var pageHeight: CGFloat = 0
     @EnvironmentObject private var store: RocketProfileStore
     @EnvironmentObject private var syncer: ActiveRocketSyncer
-    /// A tap on the rocket on screen while its verdict has reasons.
-    var onReasons: () -> Void = {}
     /// A page of the base station's own, from its line.
     var onBaseStation: (BoardPage, BLEDevice) -> Void = { _, _ in }
     @Environment(\.voiceCalloutsOn) private var voiceOn
     @State private var rowsHeight: CGFloat = 0
+    /// A tap on the rocket on screen opened its verdict's reasons.
+    @State private var showsReasons = false
     /// The rocket a tap asked about first (`RowTap.confirm`).
     @State private var asking: Question?
 
@@ -33,11 +33,15 @@ struct PinnedRowsView: View {
 
     /// Of the page. With more rockets the rows scroll.
     static let mostOfThePage: CGFloat = 0.4
+    /// While the reasons are open.
+    static let mostWithReasons: CGFloat = 0.6
 
     /// The page's bars stop growing as well.
     static let largestText = DynamicTypeSize.accessibility1
 
-    private var cap: CGFloat { pageHeight > 0 ? pageHeight * Self.mostOfThePage : .infinity }
+    private var cap: CGFloat {
+        pageHeight > 0 ? pageHeight * (showsReasons ? Self.mostWithReasons : Self.mostOfThePage) : .infinity
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -58,6 +62,7 @@ struct PinnedRowsView: View {
         // on the first screen.
         .dynamicTypeSize(...Self.largestText)
         .background(Color(.systemBackground))
+        .onChange(of: fleet.shownRocket?.id) { _ in showsReasons = false }
         .alert(RowTap.confirmTitle, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                presenting: asking) { question in
             Button("Switch") {
@@ -92,7 +97,8 @@ struct PinnedRowsView: View {
         Button { tap(named, among: rows) } label: {
             Group {
                 if isShown {
-                    ShownRocketRow(named: named, heading: locationManager.heading, speaks: speaks(named))
+                    ShownRocketRow(named: named, heading: locationManager.heading, speaks: speaks(named),
+                                   showsReasons: showsReasons)
                 } else {
                     OtherRocketRow(named: named, speaks: speaks(named))
                 }
@@ -102,7 +108,7 @@ struct PinnedRowsView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(spoken(named, isShown: isShown))
         .accessibilityAddTraits(isShown ? .isSelected : [])
-        .accessibilityHint(!isShown ? "Shows this rocket" : named.row.opensReasons ? "Shows every reason" : "")
+        .accessibilityHint(hint(named, isShown: isShown))
         .contextMenu {
             if !isShown, let key = named.rocket.key {
                 Button { fleet.hiddenRocketKeys.insert(key) } label: { Label("Hide", systemImage: "eye.slash") }
@@ -116,11 +122,17 @@ struct PinnedRowsView: View {
         .background(ChecklistRecorder(rocket: named.rocket, fleet: fleet))
     }
 
+    private func hint(_ named: NamedRow, isShown: Bool) -> String {
+        guard isShown else { return "Shows this rocket" }
+        guard named.row.opensReasons else { return "" }
+        return showsReasons ? "Hides the reasons" : "Shows every reason"
+    }
+
     private func speaks(_ named: NamedRow) -> Bool { fleet.speaksFor(named.rocket, voiceOn: voiceOn) }
 
     private func tap(_ named: NamedRow, among rows: [NamedRow]) {
         guard named.rocket.id != fleet.shownRocket?.id else {
-            if named.row.opensReasons { onReasons() }
+            if named.row.opensReasons { withAnimation { showsReasons.toggle() } }
             return
         }
         guard fleet.tap(on: named.rocket) == .confirm else { return fleet.show(named.rocket) }
@@ -137,6 +149,7 @@ struct PinnedRowsView: View {
         let row = named.row
         var parts: [String?] = [named.name, named.board, row.phase.word.capitalized, row.age.text, row.headline.spoken]
         if isShown {
+            if showsReasons && row.opensReasons { parts += row.verdict.reasons.map(\.long) }
             parts += PinnedRow.slotNames.enumerated().map { "\($1) \(row.slots[$0].text)" }
         }
         if speaks(named) { parts.append("Voice callouts") }
@@ -210,6 +223,8 @@ struct ShownRocketRow: View {
     /// Which way the phone points, for the arrow to the last fix.
     var heading: Double = 0
     var speaks = false
+    /// Under the verdict, every reason of it.
+    var showsReasons = false
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -231,6 +246,13 @@ struct ShownRocketRow: View {
                     .lineLimit(1).fixedSize()
             }
             headline.frame(minHeight: 32)
+            if showsReasons && row.opensReasons {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(row.verdict.reasons, id: \.long) { ReasonLine(reason: $0) }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 0) {
                     ForEach(row.slots.indices, id: \.self) { i in
@@ -272,11 +294,11 @@ struct ShownRocketRow: View {
                 // Larger text goes on in a second line.
                 Text(verdict.headline).lineLimit(textSize > .xLarge ? 2 : 1).minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
-                if verdict.more > 0 {
-                    // The arrow: a tap opens them, in Readiness below.
+                if row.opensReasons {
+                    // The arrow: a tap opens them, right here under the bar.
                     HStack(spacing: 4) {
-                        Text("+\(verdict.more)")
-                        Image(systemName: "chevron.down").imageScale(.small)
+                        if verdict.more > 0 { Text("+\(verdict.more)") }
+                        Image(systemName: showsReasons ? "chevron.up" : "chevron.down").imageScale(.small)
                     }
                     .font(.subheadline.weight(.bold))
                 }

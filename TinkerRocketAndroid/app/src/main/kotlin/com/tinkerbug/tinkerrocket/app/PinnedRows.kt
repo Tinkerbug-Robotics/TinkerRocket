@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dangerous
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Sensors
@@ -100,14 +101,16 @@ import kotlin.math.abs
  */
 
 /** Of the page. With more rockets the rows scroll. */
-internal const val PINNED_ROWS_SHARE = 0.4f
+private const val PINNED_ROWS_SHARE = 0.4f
+
+/** While the reasons of the verdict are open. */
+private const val PINNED_ROWS_SHARE_WITH_REASONS = 0.6f
 
 /**
  * @param displayed the rockets with a row ([com.tinkerbug.tinkerrocket.session.FleetDashboard.displayed])
  * @param hidden the ones the user took off the dashboard
  * @param voiceKey the rocket the voice callouts follow; null while they are off
- * @param cap how tall the rockets' rows may get
- * @param onReasons a tap on the rocket on screen while its verdict has reasons
+ * @param pageHeight for how tall the rockets' rows may get
  */
 @Composable
 internal fun PinnedRows(
@@ -121,20 +124,21 @@ internal fun PinnedRows(
     phoneLocation: PhoneLocationManager?,
     voiceKey: RocketKey?,
     checklists: DashboardChecklists?,
-    cap: Dp,
+    pageHeight: Dp,
     canAdd: Boolean,
     onAdd: () -> Unit,
-    onReasons: () -> Unit,
     onBaseStation: (BoardPage) -> Unit,
 ) {
     val rows = rememberNamedRows(fleet, displayed, station, rockets, syncer, phoneLocation)
     val heading = phoneLocation?.headingDeg?.collectAsState()?.value ?: 0.0
     /** The rocket a tap asked about first ([RowTap.CONFIRM]), and the question. */
     var asking by remember { mutableStateOf<Pair<RocketSubject.Identity, String>?>(null) }
+    /** A tap on the rocket on screen opened its verdict's reasons. */
+    var showsReasons by remember(shown?.id) { mutableStateOf(false) }
 
     fun tap(named: NamedRow) {
         if (named.rocket.id == shown?.id) {
-            if (named.row.opensReasons) onReasons()
+            if (named.row.opensReasons) showsReasons = !showsReasons
             return
         }
         if (fleet.tapOn(named.rocket) == RowTap.SELECT) return fleet.show(named.rocket)
@@ -148,6 +152,7 @@ internal fun PinnedRows(
         )
     }
 
+    val cap = pageHeight * if (showsReasons) PINNED_ROWS_SHARE_WITH_REASONS else PINNED_ROWS_SHARE
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.heightIn(max = cap).verticalScroll(rememberScrollState())) {
             val listening = shown == null && station != null
@@ -158,18 +163,18 @@ internal fun PinnedRows(
                     val isShown = named.rocket.id == shown?.id
                     val speaks = voiceKey != null && named.rocket.key == voiceKey
                     RowOfRocket(
-                        spoken = named.spoken(isShown, speaks, LocalUnitSystem.current),
+                        spoken = named.spoken(isShown, speaks, showsReasons, LocalUnitSystem.current),
                         isShown = isShown,
                         tapLabel = when {
                             !isShown -> "Show this rocket"
-                            named.row.opensReasons -> "Show every reason"
+                            named.row.opensReasons -> if (showsReasons) "Hide the reasons" else "Show every reason"
                             else -> null
                         },
                         onTap = { tap(named) },
                         onHide = named.rocket.key?.takeIf { !isShown }?.let { { fleet.hideRocket(it) } },
                         onDisconnect = named.rocket.direct?.let { { fleet.disconnect(it.deviceId) } },
                     ) {
-                        if (isShown) ShownRocketRow(named, heading, speaks) else OtherRocketRow(named, speaks)
+                        if (isShown) ShownRocketRow(named, heading, speaks, showsReasons) else OtherRocketRow(named, speaks)
                     }
                     // Another rocket's board can pass a check while this one
                     // is on screen.
@@ -281,7 +286,7 @@ private val PinnedRow.slots: List<Pair<String, PinnedRow.Slot>>
     get() = listOf("Pyro" to pyro, "Battery" to battery, "GNSS" to gnss, "Log" to log)
 
 /** The whole row for a screen reader. */
-private fun NamedRow.spoken(isShown: Boolean, speaks: Boolean, units: UnitSystem): String {
+private fun NamedRow.spoken(isShown: Boolean, speaks: Boolean, showsReasons: Boolean, units: UnitSystem): String {
     val headline = when (val h = row.headline) {
         is PinnedRow.Headline.Verdict -> h.verdict.headline
         is PinnedRow.Headline.Flight ->
@@ -295,6 +300,7 @@ private fun NamedRow.spoken(isShown: Boolean, speaks: Boolean, units: UnitSystem
         add(phase)
         add(row.age.text)
         add(headline)
+        if (isShown && showsReasons && row.opensReasons) row.verdict.reasons.forEach { add(it.long) }
         if (isShown) row.slots.forEach { (label, slot) -> add("$label ${slot.text}") }
         if (speaks) add("Voice callouts")
     }.joinToString(", ")
@@ -356,15 +362,29 @@ private fun RowOfRocket(
     }
 }
 
-/** The three lines of the rocket whose cards are below. [heading]: which way the phone points. */
+/**
+ * The three lines of the rocket whose cards are below. [heading]: which way the
+ * phone points; [showsReasons]: every reason of the verdict stands under it.
+ */
 @Composable
-internal fun ShownRocketRow(named: NamedRow, heading: Double = 0.0, speaks: Boolean = false) {
+internal fun ShownRocketRow(
+    named: NamedRow,
+    heading: Double = 0.0,
+    speaks: Boolean = false,
+    showsReasons: Boolean = false,
+) {
     Column(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 5.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         TitleLine(named, named.name, named.board, speaks)
-        Headline(named.row.headline, heading)
+        Headline(named.row, heading, showsReasons)
+        if (showsReasons && named.row.opensReasons) {
+            Column(
+                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) { named.row.verdict.reasons.forEach { ReasonLine(it) } }
+        }
         SlotLine(named.row.slots)
     }
 }
@@ -430,12 +450,12 @@ private fun TitleLine(
 /** Line 2, 32 dp tall: the verdict in its colour, the climb, or the way to the rocket. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Headline(headline: PinnedRow.Headline, heading: Double) {
+private fun Headline(row: PinnedRow, heading: Double, showsReasons: Boolean) {
     val units = LocalUnitSystem.current
     val style = MaterialTheme.typography.titleLarge.copy(
         fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface,
     )
-    when (headline) {
+    when (val headline = row.headline) {
         is PinnedRow.Headline.Verdict -> {
             val verdict = headline.verdict
             Row(
@@ -449,14 +469,19 @@ private fun Headline(headline: PinnedRow.Headline, heading: Double) {
             ) {
                 Icon(verdict.level.icon, null, Modifier.size(20.dp), tint = Color.White)
                 OneLine(verdict.headline, style.copy(color = Color.White), Modifier.weight(1f))
-                if (verdict.more > 0) {
-                    // The arrow: a tap opens them, in Readiness below.
+                if (row.opensReasons) {
+                    // The arrow: a tap opens them, right here under the bar.
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "+${verdict.more}", color = Color.White, style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
+                        if (verdict.more > 0) {
+                            Text(
+                                "+${verdict.more}", color = Color.White, style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Icon(
+                            if (showsReasons) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null,
+                            Modifier.size(20.dp), tint = Color.White,
                         )
-                        Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(20.dp), tint = Color.White)
                     }
                 }
             }

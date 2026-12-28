@@ -322,13 +322,15 @@ struct PadVerdict: Equatable {
 
         // In order of cause: the navigation filter waits for the fix.
         if t.gnssHealth != .ok {
-            if t.gnssAbsentMode {
-                wait("no GNSS module", "The flight computer cannot hear its GNSS module.")
-            } else if t.gnssHealth == .degraded {
+            if t.gnssHealth == .degraded {
                 wait("GNSS fix weak", "The GNSS fix is weak or has stopped updating. Give it open sky.")
             } else {
-                wait("no GNSS fix", (t.num_sats_received
-                    ? "GNSS: no fix yet, \(t.num_sats) satellites in use." : "GNSS: no fix yet.") + " Give it open sky.")
+                let count = t.gnssTrackingLine ?? (t.num_sats_received ? "\(t.num_sats) satellites in use" : nil)
+                // The flight computer has given up waiting. What a receiver
+                // tracks proves that it answers; without that nobody can tell.
+                let faulty = t.gnssAbsentMode && t.gnssTrackingLine == nil
+                wait("no GNSS fix", "GNSS: no fix yet" + (count.map { ", \($0)" } ?? "") + ". Give it open sky."
+                    + (faulty ? " If that does not help, the module may be faulty." : ""))
             }
         }
         switch t.ekfHealth {
