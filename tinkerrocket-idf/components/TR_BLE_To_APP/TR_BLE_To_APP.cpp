@@ -1387,6 +1387,10 @@ bool TR_BLE_To_APP::isConnected() const
 // it. Waiting is safe here: the OC pauses I2S ingest and I2C service for the whole
 // transfer (beginPhoneIO), so there is no time-critical polling to protect.
 //
+// Except for a launch (#2157 E5). The task that waits here is the one that
+// raises the out computer's pyro consent, so a file chunk can be told to stop
+// waiting: setFileSendStop().
+//
 // Retry PACING matters as much as the budget. A blocked notification can only
 // clear when the controller drains, and the controller only drains at a
 // connection event — every ~30 ms. Retrying every 2 ms therefore made ~15
@@ -1420,11 +1424,16 @@ static constexpr uint32_t NOTIFY_RELIABLE_EVENTS        = 8;      // events wort
 static constexpr uint32_t NOTIFY_RELIABLE_MIN_BUDGET_MS = 500;
 static constexpr uint32_t NOTIFY_RELIABLE_MAX_BUDGET_MS = 10000;  // a stuck link is still a bug
 
+// #2157 E5: notify_data() gave up because its caller's stop said so. Clear of
+// the BLE_HS_* codes, which are positive.
+static constexpr int NOTIFY_STOPPED = -1;
+
 static int notify_data(uint16_t conn_handle, uint16_t attr_handle,
                        const uint8_t* data, size_t len,
                        int max_retries = NOTIFY_BEST_EFFORT_RETRIES,
                        int retry_delay_ms = NOTIFY_BEST_EFFORT_DELAY_MS,
-                       int* attempts_out = nullptr)  // #524: how long we were blocked
+                       int* attempts_out = nullptr,  // #524: how long we were blocked
+                       TR_BLE_To_APP::SendStopFn stop = nullptr)  // #2157 E5
 {
     for (int attempt = 0; attempt < max_retries; attempt++)
     {
@@ -1435,6 +1444,7 @@ static int notify_data(uint16_t conn_handle, uint16_t attr_handle,
             // Out of mbufs — wait for BLE controller to drain and retry
             if (attempt < max_retries - 1)
             {
+                if (stop != nullptr && stop()) return NOTIFY_STOPPED;
                 vTaskDelay(pdMS_TO_TICKS(retry_delay_ms));
                 continue;
             }
@@ -1449,6 +1459,7 @@ static int notify_data(uint16_t conn_handle, uint16_t attr_handle,
             // Controller queue full — wait and retry
             if (attempt < max_retries - 1)
             {
+                if (stop != nullptr && stop()) return NOTIFY_STOPPED;
                 vTaskDelay(pdMS_TO_TICKS(retry_delay_ms));
                 continue;
             }
@@ -1985,7 +1996,11 @@ bool TR_BLE_To_APP::sendFileChunk(uint32_t offset, const uint8_t* data,
                                chunk_buffer_, packet_size,
                                (int)(budget_ms / NOTIFY_RELIABLE_DELAY_MS),
                                NOTIFY_RELIABLE_DELAY_MS,
-                               &attempts);
+                               &attempts, file_send_stop_);
+
+    // #2157 E5: the caller wants out now, and logs why. Nothing below is worth
+    // the time: a zero-attempt stop is no sample of the queue either.
+    if (rc == NOTIFY_STOPPED) return false;
 
     // #524 diagnostic. A run of zero-wait sends is the controller queue emptying
     // into us; its length is the queue depth in chunks. See XferStats.
@@ -2034,6 +2049,22 @@ bool TR_BLE_To_APP::sendFileChunk(uint32_t offset, const uint8_t* data,
                  (unsigned long)offset, (unsigned)len, eof ? "true" : "false");
     }
     return true;
+}
+
+// #2157 E5. Not sendFileChunk with a small budget: that one asks the stop
+// function, which is still saying "stop" when this is wanted.
+bool TR_BLE_To_APP::trySendFileAbort(uint32_t offset)
+{
+    if (!device_connected_) return false;
+    // offset(4, LE) + length(2) = 0 + flags(1): sendFileChunk's empty EOF|ABORT.
+    const uint8_t pkt[7] = {
+        (uint8_t)(offset >> 0),  (uint8_t)(offset >> 8),
+        (uint8_t)(offset >> 16), (uint8_t)(offset >> 24),
+        0, 0, (uint8_t)(kChunkFlagEof | kChunkFlagAbort),
+    };
+    struct os_mbuf* om = ble_hs_mbuf_from_flat(pkt, sizeof(pkt));
+    if (om == nullptr) return false;
+    return ble_gatts_notify_custom(conn_handle_, file_transfer_val_handle_, om) == 0;
 }
 
 // ============================================================================

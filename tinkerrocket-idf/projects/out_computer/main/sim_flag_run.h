@@ -41,8 +41,10 @@
 // gate, the blind-window check and the telemetry. None of them changes
 // consent or a deployment.
 //
-// Every frame is fed in arrival order, once (processFrame). Pure, so
-// tests_cpp/test_sim_flag_run.cpp can run the issue's frame through it.
+// Every frame is fed in arrival order, once: by processFrame, and for arm
+// consent, while a phone transfer keeps the stream from processFrame, by
+// servicePhoneIoTap, behind the same filter (#2157, phone_io_launch_watch.h).
+// Pure, so tests_cpp/test_sim_flag_run.cpp can run the issue's frame through it.
 
 namespace SimFlagRun {
 

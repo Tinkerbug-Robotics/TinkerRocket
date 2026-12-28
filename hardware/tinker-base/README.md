@@ -6,8 +6,8 @@
 > full `base-station`, is now in [`../legacy/`](../legacy/base-station/).
 
 A reduced-feature ground station. **"Mini" means fewer features, not a smaller
-board** — the outline is still base-station's 30.27 × 90.50 mm. Nothing here is
-trying to shrink; it is trying to do less.
+board** — the outline is still base-station's 30.27 × 90.50 mm (the V3 in work is 92.50 mm
+long, for its through-hole antenna jack). Nothing here is trying to shrink; it is trying to do less.
 
 The current board is the **V2**, ordered on 2026-12-11 (`tinker-base-v2.0.0`). The first
 V2 board ran on 2026-12-24. V1 was ordered on 2026-09-29 (`tinker-base-v1.0.0`)
@@ -198,11 +198,12 @@ Two things were deliberately left behind at the fork:
 
 ## Status
 
-**2026-12-26: V3 in work; `J8` is not placed yet.** The title blocks on all four sheets and on the
-PCB say V3, so the silkscreen (`Base Station ${REVISION}`) reads V3 for the next order. The V2 stays
-at its tag. V3 has two changes so far: the LoRa antenna connector, and the 32 kHz crystal with its
-load caps is gone (2026-12-27). The firmware never used that crystal, so the V2 firmware build
-(`-DTR_BS_BOARD=5`) fits it.
+**2026-12-27: V3 in work; `J8` is placed and the radio sits left of it.** The title blocks on all
+four sheets and on the PCB say V3, so the silkscreen (`Base Station ${REVISION}`) reads V3 for the
+next order. The V2 stays at its tag. V3 has three changes so far, in work since 2026-12-26: the LoRa
+antenna connector, the top of the board re-laid out around it, and the 32 kHz crystal with its load
+caps gone. The firmware never used that crystal, so the V2 firmware build (`-DTR_BS_BOARD=5`) fits
+it.
 
 - **`J8` is a right-angle through-hole SMA jack**: Shenzhen Yiwei SMA.F.RA.TH.PCB (AliExpress item
   2251832748605113), in place of the edge-launch CON-SMA-EDGE-S. It is the Beetle V4's `J8`: the
@@ -211,16 +212,34 @@ load caps is gone (2026-12-27). The firmware never used that crystal, so the V2 
   center pin and a 6.0 x 6.0 x 9.5 mm body. The Beetle's README gives the drawing and the hole sizes.
   The nearest board edge is 3.95 mm in front of the center pin: that leaves the front leg pads
   0.3 mm from the edge.
-- **`J8` is parked off the board**, on the front, at (62.885, 97.6): 6 mm above the top edge on its
-  old center line, jack pointing away from the board. It does not drop into the old place. The legs
-  need about 7.6 mm of board behind the edge, and the edge-launch part used about 3.8 mm. A trial
-  with the front pads at the 0.3 mm edge clearance (center pin at y = 107.6) shorts nothing, but:
-  the body covers `L5` and overlaps the corner of `U16`'s outline by 0.7 x 1.3 mm; the center pin's
-  pad is 0.05 mm from the ground via at (61.63, 107.4); and the rear legs come through the back at
-  the end of `BT2`'s outline (legs to y = 110.6, where the holder's outline starts).
-- The old RF track still ends at (62.885, 109.675) and the old pads' stitching vias are still there.
-  The drawing shows no standoff under the metal body, so with the body on the front the F.Cu line
-  to the pin would run under it with only solder mask between.
+- **`J8` sits at (63.09, 106.21) on the front, jack pointing off the top edge** (the owner's
+  2026-12-27 placement), and the top edge moved up 2.0 mm for it: the outline is 30.27 × 92.50 mm
+  (V2: 30.27 × 90.50 mm). The front leg pads are 0.92 mm from the new edge. The rear legs stop
+  1.4 mm short of `BT2`'s outline on the back.
+- **The four mounting holes are a true rectangle**, 24.56 × 87.02 mm, each 2.74 mm from the top or
+  bottom edge: `H1` (50.34, 104.38), `H3` (74.90, 104.38), `H4` (50.34, 191.40) and `H2`
+  (74.90, 191.40). Against the V2, `H1` and `H3` moved up 2.02 mm into the corners, `H3` moved
+  0.07 mm left and `H2` moved down 0.4 mm; `H4` did not move. The hole pattern is no longer the V2's.
+- **The radio `U16` is left of the jack**, at (53.95, 113.8), turned so its antenna pad faces the
+  top edge. The board edge and `J8` fix it left and right. It was placed below `H1`'s old spot, so
+  there is about 2 mm of free board above it now. The antenna line is 8.2 mm of 0.36 mm F.Cu from
+  pad 6 to the center pin, with `L5` on the line 2.3 mm from the pad and ground vias beside it.
+  The last 2 mm of the line and the pin's pad are under the jack's metal body: the drawing shows
+  no standoff, so only solder mask separates the line from it. `C22` and `C20` sit beside the
+  supply pad with two vias to the +3V3 plane, and `R6` is below the module. Nothing is routed under
+  the module on F.Cu; the owner's stitching puts four ground vias under its top right corner. On
+  B.Cu the link between its two `L_DI02` pads crosses under it and `L_RXEN` runs down its right edge.
+- **The radio's lines to `U3`:** `L_BUSY`, `L_MISO`, `L_MOSI`, `L_CS` and `L_SCK` leave the left
+  pads, run down the board edge on F.Cu (0.4 mm from the edge), turn east below the module and
+  drop to B.Cu at five vias. `L_DI01`, `L_RST` and `L_RXEN` go straight to B.Cu. All eight rejoin
+  the V2's B.Cu runs between y = 125 and 128; below that nothing changed. The GPIO map is the V2's.
+- **The cell protection parts took the radio's old place**, right of the cell's negative tab:
+  `Q1`–`Q3` (turned half a turn as a group, with their tracks and ground vias), `U14`, `C33`,
+  `R55` and `R57`. The `B-` pour on F.Cu is redrawn from `BT2`'s pad N to the three FET sources,
+  and `VCC` reaches `R55` on a 0.2 mm F.Cu track up from `S1`.
+- `FID2` moved to (54.4, 105.6); the radio covers its old place. The 27 ground vias that the
+  jack's pads, the new antenna line or the moved parts covered are gone, and the owner re-stitched
+  the ground around the jack, the antenna line and the FETs by hand (294 vias on the board).
 - **`Y1`, `C2` and `C4` are gone** (2026-12-27): the 32.768 kHz crystal (ABS07-32.768KHZ-T) and its
   two 22 pF load caps. The base station firmware runs the RTC on the internal RC oscillator
   (`CONFIG_RTC_CLK_SRC_INT_RC`) and takes the Bluetooth low-power clock from the 40 MHz crystal `Y2`,
@@ -234,8 +253,11 @@ load caps is gone (2026-12-27). The firmware never used that crystal, so the V2 
   ones being `J8`'s 5 unconnected items and 1 dangling track; schematic parity is clean. With `Y1`,
   `C2` and `C4` out: 91 parts, 100 nets (two of them now the open pins); ERC loses 15 warnings and
   gains none; DRC goes from 33 items to 28, the five gone being silkscreen overlaps at the removed
-  parts; schematic parity is clean.
-- Not done: `FABRICATION-NOTES.md` still describes the V2 and its edge-launch `J8`.
+  parts; schematic parity is clean. With `J8` placed and the top re-laid out (2026-12-27): DRC has
+  0 errors and 0 unconnected items, and 20 warnings that were there before the re-layout
+  (17 silkscreen, 2 for text on the back, 1 for the logo's library); schematic parity is clean.
+- Not done: `FABRICATION-NOTES.md` still describes the V2 and its edge-launch `J8`, and nobody has
+  checked the new placement on a board or against the enclosure.
 
 **2026-12-24: the first V2 board runs** (`44:7B:30:D6:F5:10`), on `base_station` built from main
 `48b9c730` with `-DTR_BS_BOARD=5`. It arrived blank and was flashed over USB.
