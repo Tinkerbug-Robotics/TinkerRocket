@@ -42,9 +42,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DisconnectPrompt
 import com.tinkerbug.tinkerrocket.session.FleetDevice
+import com.tinkerbug.tinkerrocket.session.RadioOnlyPrompt
 import com.tinkerbug.tinkerrocket.session.UnitSystem
 
 /**
@@ -55,7 +57,8 @@ import com.tinkerbug.tinkerrocket.session.UnitSystem
  * stay Android — the icons select tabs in place rather than pushing screens —
  * and the first button does double duty: from a tab or a tool a chevron goes
  * back to the dashboard, on the dashboard a ✕ disconnects.  The ✕ asks first
- * and names each board (iOS has the same ✕).
+ * and names each board (iOS has the same ✕).  Files and Settings are those of
+ * the rocket on screen ([com.tinkerbug.tinkerrocket.session.barDevice]).
  *
  * Seven buttons: each gives a little on a screen too narrow for them at full
  * size ([connectedTopBarSlot]), or the last one, Settings, would be squeezed
@@ -73,6 +76,8 @@ fun ConnectedTopBar(
     container: AppContainer,
     toolOpen: Boolean = false,
     onCloseTool: () -> Unit = {},
+    /** The icon that is lit; none for a page of the base station's own, opened from its line. */
+    lit: Int? = tab,
 ) {
     var asking by remember { mutableStateOf(false) }
     if (asking) DisconnectQuestion(boards, onDisconnect, onDisconnectAll, onClose = { asking = false })
@@ -107,13 +112,13 @@ fun ConnectedTopBar(
         }
         UnitsMenuButton(unitStore)
         Spacer(Modifier.weight(1f))
-        TabIcon(Icons.AutoMirrored.Filled.MenuBook, "Files", active = tab == 1) { onTab(1) }
-        TabIcon(Icons.Filled.Map, "Map", active = tab == 2) { onTab(2) }
-        TabIcon(Icons.Filled.Air, DRIFT_PREDICTION_TITLE, active = tab == DRIFT_PREDICTION_TAB) {
+        TabIcon(Icons.AutoMirrored.Filled.MenuBook, "Files", active = lit == 1) { onTab(1) }
+        TabIcon(Icons.Filled.Map, "Map", active = lit == 2) { onTab(2) }
+        TabIcon(Icons.Filled.Air, DRIFT_PREDICTION_TITLE, active = lit == DRIFT_PREDICTION_TAB) {
             onTab(DRIFT_PREDICTION_TAB)
         }
         VoiceIconButton(container, size = slot)
-        TabIcon(Icons.Filled.Settings, "Settings", active = tab == 3) { onTab(3) }
+        TabIcon(Icons.Filled.Settings, "Settings", active = lit == 3) { onTab(3) }
     }
     }
     }
@@ -150,6 +155,35 @@ private fun DisconnectQuestion(
         dismissButton = if (boards.size > 1) null else ({ TextButton(onClick = onClose) { Text("Cancel") } }),
     )
 }
+
+/** The question of the bar's Files and Settings for a rocket that is only on the radio ([RadioOnlyPrompt]). */
+@Composable
+internal fun RadioOnlyQuestion(
+    prompt: RadioOnlyPrompt,
+    canConnect: Boolean,
+    onConnect: () -> Unit,
+    onBaseStation: () -> Unit,
+    onClose: () -> Unit,
+) {
+    @Composable
+    fun Choice(text: String, onClick: () -> Unit = {}) = TextButton(onClick = { onClose(); onClick() }) { Text(text) }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(prompt.title) },
+        text = { Text(prompt.message) },
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                if (canConnect) Choice(RadioOnlyPrompt.CONNECT, onConnect)
+                Choice(prompt.baseStation, onBaseStation)
+                Choice("Cancel")
+            }
+        },
+    )
+}
+
+/** The connected bar's tab of a page that belongs to one board. */
+internal val BoardPage.tab: Int get() = if (this == BoardPage.FILES) 1 else 3
 
 /** The connected bar's tab for Drift Prediction (0 dashboard, 1 files, 2 map, 3 settings). */
 internal const val DRIFT_PREDICTION_TAB: Int = 4

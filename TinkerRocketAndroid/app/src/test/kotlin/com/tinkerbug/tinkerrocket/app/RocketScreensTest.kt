@@ -261,7 +261,7 @@ class RocketScreensTest : BoardTestBench() {
             listOf("Rocket Settings") to { showSettings(board) },
             listOf("Settings") to { showSettings(inNone) },
             // The active rocket's recovery numbers and notes are changed there.
-            listOf("Settings") to { showSettings(station) },
+            listOf("Base Station Settings") to { showSettings(station) },
         )
         fun timesSaid() = screens.map { (_, showIt) -> showIt(); count(UNSAVED) }
         assertEquals(listOf(0, 0, 0, 0, 0), timesSaid())

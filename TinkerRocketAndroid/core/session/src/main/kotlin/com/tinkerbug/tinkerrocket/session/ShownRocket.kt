@@ -30,6 +30,17 @@ public fun FleetManager<DeviceSession>.shownRocket(): RocketSubject? {
     )
 }
 
+/**
+ * The board whose files and settings the top bar opens: that of the rocket on
+ * screen (user, 2026-12-28), null where the app only has it over the radio
+ * ([RadioOnlyPrompt]).  With no rocket on screen the base station's, which are
+ * always in its own line as well.
+ */
+public fun FleetManager<DeviceSession>.barDevice(): FleetDevice<DeviceSession>? {
+    val shown = shownRocket() ?: return foregroundStation() ?: activeDeviceId.value?.let { devices.value[it] }
+    return shown.direct
+}
+
 /** What a tap on [rocket]'s row does. */
 public fun FleetManager<DeviceSession>.tapOn(rocket: RocketSubject): RowTap {
     val bs = foregroundStation()?.takeIf(rocket::isHeardBy) ?: return RowTap.SELECT
@@ -205,6 +216,10 @@ public data class NamedRow(
         }
     }
 }
+
+/** The rocket its board flies in, or the board while it is in none. */
+public fun RocketSubject.nameIn(store: RocketProfileStore, known: List<KnownDevice>, nowMs: Long): String =
+    store.rocketOfBoard(unitId(known, nowMs))?.name ?: name
 
 /** The hardware ID of its board; empty while nothing says which one it is. */
 public fun RocketSubject.unitId(known: List<KnownDevice>, nowMs: Long): String =

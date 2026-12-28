@@ -24,9 +24,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.tinkerbug.tinkerrocket.app.theme.TinkerRocketTheme
+import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.RadioOnlyPrompt
+import com.tinkerbug.tinkerrocket.session.barDevice
+import com.tinkerbug.tinkerrocket.session.foregroundStation
+import com.tinkerbug.tinkerrocket.session.nameIn
 import com.tinkerbug.tinkerrocket.session.rocketIdsInUse
+import com.tinkerbug.tinkerrocket.session.shownRocket
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -336,6 +342,48 @@ class MainActivity : ComponentActivity() {
                                 }
                                 tools.open(name, deviceId)
                             }
+                            // Whose files or settings are open: the board of the
+                            // rocket on screen, or the base station, from its own
+                            // line.  Kept as opened, whatever is on screen since.
+                            var pageOf by remember { mutableStateOf("") }
+                            var fromLine by remember { mutableStateOf(false) }
+                            val page = devices[pageOf]
+                            fun openTab(to: Int, of: String = pageOf, line: Boolean = false) = toolLeave.leave {
+                                tools.close()
+                                pageOf = of
+                                fromLine = line
+                                tab = to
+                            }
+                            val onBoardPage = BoardPage.entries.any { it.tab == tab }
+                            LaunchedEffect(onBoardPage, page == null) { if (onBoardPage && page == null) tab = 0 }
+                            // Of a rocket that is only on the radio, neither opens.
+                            var askingFor by remember { mutableStateOf<BoardPage?>(null) }
+                            var adding by remember { mutableStateOf(false) }
+                            val bluetooth = rememberBluetoothAvailability()
+                            fun openStations(page: BoardPage) {
+                                fleet.foregroundStation()?.let { openTab(page.tab, it.deviceId, line = true) }
+                            }
+                            askingFor?.let { asked ->
+                                val prompt = remember(asked) {
+                                    RadioOnlyPrompt(
+                                        asked,
+                                        fleet.shownRocket()?.nameIn(
+                                            container.profileStore, container.knownDevices.devices.value,
+                                            System.currentTimeMillis(),
+                                        ) ?: "the rocket",
+                                    )
+                                }
+                                RadioOnlyQuestion(
+                                    prompt,
+                                    canConnect = bluetooth.canScan,
+                                    onConnect = { fleet.scan(userInitiated = true); adding = true },
+                                    onBaseStation = { openStations(asked) },
+                                    onClose = { askingFor = null },
+                                )
+                            }
+                            if (adding) {
+                                AddDevice(fleet, container.profileStore, bluetooth, onClose = { adding = false })
+                            }
                             androidx.compose.foundation.layout.Column {
                                 // iOS toolbar arrangement (design pass):
                                 // chevron + units | book · map · voice · gear.
@@ -348,7 +396,23 @@ class MainActivity : ComponentActivity() {
                                     // otherwise returning to tab 0 would re-enter
                                     // the tool and re-fire its entry command,
                                     // re-arming servo test after the stop went out.
-                                    onTab = { toolLeave.leave { tools.close(); tab = it } },
+                                    onTab = { to ->
+                                        val asked = BoardPage.entries.firstOrNull { it.tab == to }
+                                        val board = fleet.barDevice()
+                                        when {
+                                            asked == null -> openTab(to)
+                                            board == null -> askingFor = asked
+                                            else -> {
+                                                // Of two flight computers, the one
+                                                // whose settings are open is synced.
+                                                if (!board.session.isBaseStation && board.deviceId != device.deviceId) {
+                                                    fleet.setActiveDevice(board.deviceId)
+                                                }
+                                                openTab(to, board.deviceId)
+                                            }
+                                        }
+                                    },
+                                    lit = tab.takeUnless { fromLine },
                                     boards = devices.values,
                                     onDisconnect = {
                                         fleet.disconnect(it)
@@ -390,21 +454,22 @@ class MainActivity : ComponentActivity() {
                                         // open tool.
                                         onOpenSettings = { id ->
                                             if (id != device.deviceId) fleet.setActiveDevice(id)
-                                            tools.close()
-                                            tab = 3
+                                            openTab(BoardPage.SETTINGS.tab, id)
                                         },
+                                        onBaseStation = { openStations(it) },
                                         // The Recovery card's "Open map", as above.
                                         onOpenMap = { id ->
                                             if (id != device.deviceId) fleet.setActiveDevice(id)
-                                            tools.close()
-                                            tab = 2
+                                            openTab(2)
                                         },
                                     ) }
-                                    1 -> FilesScreen(
-                                        device = device,
-                                        fleetScope = container.fleetScope,
-                                        profileStore = container.profileStore,
-                                    )
+                                    1 -> if (page != null) {
+                                        FilesScreen(
+                                            device = page,
+                                            fleetScope = container.fleetScope,
+                                            profileStore = container.profileStore,
+                                        )
+                                    }
                                     2 -> MapTab(
                                         container = container,
                                         session = device.session,
@@ -424,7 +489,8 @@ class MainActivity : ComponentActivity() {
                                     )
                                     // The Settings tab opens the Reverse Drift Cast in
                                     // place, from the Flight stabilization section's row.
-                                    else -> DashboardSettingsTab(container) { openReverseDriftCast ->
+                                    else -> if (page != null) androidx.compose.runtime.key(page.deviceId) {
+                                      DashboardSettingsTab(container) { openReverseDriftCast ->
                                       // A LoRa region override also goes to every
                                       // other connected board.
                                       androidx.compose.runtime.CompositionLocalProvider(
@@ -437,7 +503,7 @@ class MainActivity : ComponentActivity() {
                                             store = container.profileStore,
                                             syncer = container.syncer,
                                             fleetScope = container.fleetScope,
-                                            session = device.session,
+                                            session = page.session,
                                             // #624: lets the Network section fix a
                                             // drifted device ID without first
                                             // disconnecting to reach My Devices.
@@ -449,21 +515,22 @@ class MainActivity : ComponentActivity() {
                                             // dashboard's Firmware tool: an update may
                                             // be the only way forward for an FC that
                                             // cannot finish booting.
-                                            onOpenFirmware = { tab = 0; openTool("ota") },
+                                            onOpenFirmware = { tab = 0; openTool("ota", page.deviceId) },
                                             // #1629: and at the dashboard's six-face
                                             // accelerometer calibration, the same way.
-                                            onOpenAccelCal = { tab = 0; openTool("accelcal") },
+                                            onOpenAccelCal = { tab = 0; openTool("accelcal", page.deviceId) },
                                             // ...and the other two, so Settings lists all
                                             // three calibrations as iOS does.
-                                            onOpenMagCal = { tab = 0; openTool("magcal") },
-                                            onOpenGyroCal = { tab = 0; openTool("sensorcal") },
+                                            onOpenMagCal = { tab = 0; openTool("magcal", page.deviceId) },
+                                            onOpenGyroCal = { tab = 0; openTool("sensorcal", page.deviceId) },
                                             // #1650: a direct link's Test Pyro Channel.
-                                            onOpenPyroTest = { ch -> tab = 0; openTool(pyroTestTool(ch)) },
+                                            onOpenPyroTest = { ch -> tab = 0; openTool(pyroTestTool(ch), page.deviceId) },
                                             onOpenReverseDriftCast = openReverseDriftCast,
                                             // An unfinished whole-rocket update locks
                                             // the flight computer's settings.
                                             rocketUpdates = container.rocketUpdates,
                                         )
+                                      }
                                       }
                                     }
                                 }

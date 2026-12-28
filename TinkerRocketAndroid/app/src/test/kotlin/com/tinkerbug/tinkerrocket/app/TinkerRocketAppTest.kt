@@ -218,7 +218,52 @@ class TinkerRocketAppTest {
         assertEquals(960, container.profileStore.settingsOf(comet)?.imuRateHz)
     }
 
-    /** The gear's settings are the active device's: the base station's until then. */
+    /**
+     * The bar's icons are those of the rocket on screen, also beside a base
+     * station that is the active device (user, 2026-12-28).  The base station's
+     * own open from its line, and leave the rocket on screen.
+     */
+    @Test
+    fun besideABaseStation_theGearIsTheRocketsOnScreen_andTheLineTheBaseStations() {
+        rocket("Atlas", "BOARD1")
+        container.knownDevices.markProvisioned("STATION")
+        fun titles() = listOf(count("Rocket Settings"), count("Base Station Settings"))
+        fun icon(name: String) = compose.onNodeWithContentDescription(name).performClick().also { compose.waitForIdle() }
+        open {
+            val station = connect("bs:01", "STATION", type = "B")
+            val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
+            assertEquals("bs:01", container.fleet.activeDeviceId.value)
+            icon("Settings")
+            assertEquals(listOf(1, 0), titles())
+            icon("Back to dashboard")
+
+            for ((item, page) in listOf("Settings" to "Base Station Settings", "LoRa Logs" to "LoRa Logs")) {
+                compose.onNodeWithText(container.fleet.devices.value.getValue("bs:01").session.displayName).performClick()
+                compose.waitForIdle()
+                compose.onNodeWithText(item).performClick()
+                assertEquals(page, listOf(1, 0), listOf(count(page), count("Rocket Settings")))
+                assertEquals("the rocket stays on screen", "aa:01", container.fleet.activeDeviceId.value)
+                // From there the gear is the rocket's again.
+                icon("Settings")
+                assertEquals(listOf(1, 0), titles())
+                icon("Back to dashboard")
+            }
+
+            // Its link drops while its settings are open, and only the radio is left.
+            icon("Settings")
+            station.report("""{"rid":1,"run":"Board ARD1","st":"READY","fs":64,"h":1}""")
+            board.drop()
+            waitFor("it is gone") { "aa:01" !in container.fleet.devices.value }
+            onFleet()
+            assertEquals("back on the dashboard", listOf(0, 0), titles())
+            icon("Settings")
+            assertEquals(listOf(1, 1), listOf(count("Connect to Board ARD1?"), count("Base Station Settings")))
+            compose.onNodeWithText("Base Station Settings").performClick()
+            assertEquals(listOf(0, 1), titles())
+        }
+    }
+
+    /** It makes that board the active device. */
     @Test
     fun theLineThatABoardsRadioIsOff_opensThatBoardsSettings() {
         rocket("Atlas", "BOARD1")

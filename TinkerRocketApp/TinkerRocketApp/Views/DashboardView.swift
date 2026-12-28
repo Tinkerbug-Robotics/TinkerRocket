@@ -22,6 +22,8 @@ struct IdentifiableInt: Identifiable {
 enum DashboardSheet: Identifiable {
     case simulator(BLEDevice)
     case settings(BLEDevice)
+    /// A base station's logs, from its line: the bar's Files are the rocket's.
+    case files(BLEDevice)
     case servoTest(BLEDevice)
     /// Drift Prediction. `rocket` is the one it opens on: nil from the front
     /// page (the rocket last used there), and from a connected page the
@@ -34,6 +36,7 @@ enum DashboardSheet: Identifiable {
         switch self {
         case .simulator(let d):     return "simulator-\(d.peripheralID?.uuidString ?? "")"
         case .settings(let d):      return "settings-\(d.peripheralID?.uuidString ?? "")"
+        case .files(let d):         return "files-\(d.peripheralID?.uuidString ?? "")"
         case .servoTest(let d):     return "servoTest-\(d.peripheralID?.uuidString ?? "")"
         case .driftCast:            return "driftCast"
         case .frequencyScan(let d): return "frequencyScan-\(d.peripheralID?.uuidString ?? "")"
@@ -41,11 +44,15 @@ enum DashboardSheet: Identifiable {
         }
     }
 
+    static func page(_ page: BoardPage, of device: BLEDevice) -> DashboardSheet {
+        page == .files ? .files(device) : .settings(device)
+    }
+
     /// The link it works on, nil with none: its device's, or for a checklist
     /// the one that speaks for its board now.
     func link(in fleet: BLEFleet, store: RocketProfileStore) -> UUID? {
         switch self {
-        case .simulator(let d), .settings(let d), .servoTest(let d), .frequencyScan(let d):
+        case .simulator(let d), .settings(let d), .files(let d), .servoTest(let d), .frequencyScan(let d):
             return d.peripheralID
         case .preflight(let list):
             return fleet.link(to: list, in: store)?.device.peripheralID
@@ -71,6 +78,7 @@ enum DashboardSheet: Identifiable {
         switch self {
         case .simulator(let d):     return .simulator(fleet.liveDevice(for: d))
         case .settings(let d):      return .settings(fleet.liveDevice(for: d))
+        case .files(let d):         return .files(fleet.liveDevice(for: d))
         case .servoTest(let d):     return .servoTest(fleet.liveDevice(for: d))
         case .driftCast:            return self      // a rocket, not a link
         case .frequencyScan(let d): return .frequencyScan(fleet.liveDevice(for: d))
@@ -82,13 +90,13 @@ enum DashboardSheet: Identifiable {
 extension BLEFleet {
     /// The rocket Drift Prediction opens on from a connected page (user,
     /// 2026-12-27, "the rocket that is active"): the one whose cards are on
-    /// screen (`shownRocket`), else the one the board on the toolbar's link
+    /// screen (`shownRocket`), else the one the board on the map's link
     /// flies in (`RocketProfileStore.rocketNamed`). Where the app cannot name that
     /// rocket (the board is in none, or a base station hears a board My
     /// Devices does not have), the active rocket. nil with neither: the
     /// screen then picks as it does from the front page.
     func driftPredictionRocket(in store: RocketProfileStore) -> UUID? {
-        (shownRocket?.direct ?? toolbarDevice).flatMap { store.rocketNamed(by: BoardLink($0), in: self)?.rocketId }
+        (shownRocket?.direct ?? mapDevice).flatMap { store.rocketNamed(by: BoardLink($0), in: self)?.rocketId }
             ?? store.activeRocket?.id
     }
 }
@@ -306,7 +314,8 @@ struct DashboardView: View {
                                      activeSheet: $activeSheet, askingToDisconnect: $askingToDisconnect)
                             .zIndex(1)   // its shadow lies over the rows
                         PinnedRowsView(fleet: fleet, locationManager: locationManager, pageHeight: pageHeight,
-                                       onReasons: { reasonsAsked += 1 })
+                                       onReasons: { reasonsAsked += 1 },
+                                       onBaseStation: { activeSheet = .page($0, of: $1) })
                             // Marks the rocket the callouts follow while voice is on.
                             .environment(\.voiceCalloutsOn, flightAnnouncer.isEnabled)
                     }
@@ -391,6 +400,13 @@ struct DashboardView: View {
                     SimulationView(device: device)
                 case .settings(let device):
                     SettingsView(device: device)
+                case .files(let device):
+                    NavigationView {
+                        FileManagerView(device: device).toolbar {
+                            ToolbarItem(placement: .navigationBarTrailing) { Button("Done") { activeSheet = nil } }
+                        }
+                    }
+                    .navigationViewStyle(.stack)
                 case .servoTest(let device):
                     ServoTestSheet(device: device)
                 case .frequencyScan(let device):
@@ -784,15 +800,6 @@ struct ConnectedDashboardView: View {
                     FlightSummaryView(telemetry: telemetry).opacity(fade)
                 }
             case .tools:
-                // The toolbar's gear is another device's: a base station's, or
-                // that of the other flight computer.
-                if !relayed && fleet.toolbarDevice !== device {
-                    Button { activeSheet = .settings(device) } label: {
-                        Label("Board Settings", systemImage: "gearshape")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .dashboardCard()
-                }
                 TestingControlsView(device: device, activeSheet: $activeSheet,
                                     isLocked: phase == .off || phase.inFlight)
             case .power:

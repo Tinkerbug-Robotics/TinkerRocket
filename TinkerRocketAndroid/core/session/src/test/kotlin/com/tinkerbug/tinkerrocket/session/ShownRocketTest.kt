@@ -276,6 +276,34 @@ class ShownRocketTest {
         assertNull(says(afterMs = 20_000))
     }
 
+    /** The bar's files and settings are the rocket's on screen. */
+    @Test
+    fun theBar_isTheRocketsOnScreen() = bench {
+        val bs = station()
+        assertEquals("BASE", fleet.barDevice()?.deviceId, "no rocket is on screen")
+        bs.hears(1, "Booster")
+        assertEquals(1, shown)
+        assertNull(fleet.barDevice(), "only on the radio")
+        board(2, "Dart")
+        show(2)
+        assertEquals("BOARD2", fleet.barDevice()?.deviceId)
+        show(1)
+        assertNull(fleet.barDevice())
+    }
+
+    @Test
+    fun theRadioOnlyQuestion() {
+        val files = RadioOnlyPrompt(BoardPage.FILES, "Atlas")
+        val settings = RadioOnlyPrompt(BoardPage.SETTINGS, "Atlas")
+        assertEquals("Connect to Atlas?", files.title)
+        assertEquals(
+            "The app only has Atlas over the radio. Its settings open once its board is connected by Bluetooth.",
+            settings.message,
+        )
+        assertTrue("Its flights open" in files.message)
+        assertEquals(listOf("Base Station Logs", "Base Station Settings"), listOf(files.baseStation, settings.baseStation))
+    }
+
     @Test
     fun theQuestion_namesEachBoard() {
         val one = DisconnectPrompt(listOf("Beetle"))

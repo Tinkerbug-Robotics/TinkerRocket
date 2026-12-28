@@ -19,6 +19,8 @@ struct PinnedRowsView: View {
     @EnvironmentObject private var syncer: ActiveRocketSyncer
     /// A tap on the rocket on screen while its verdict has reasons.
     var onReasons: () -> Void = {}
+    /// A page of the base station's own, from its line.
+    var onBaseStation: (BoardPage, BLEDevice) -> Void = { _, _ in }
     @Environment(\.voiceCalloutsOn) private var voiceOn
     @State private var rowsHeight: CGFloat = 0
     /// The rocket a tap asked about first (`RowTap.confirm`).
@@ -46,7 +48,7 @@ struct PinnedRowsView: View {
             }
             Divider()
             if let bs = fleet.foregroundBaseStation {
-                BaseLineView(bs: bs, fleet: fleet, locationManager: locationManager)
+                BaseLineView(bs: bs, fleet: fleet, locationManager: locationManager) { onBaseStation($0, bs) }
             } else {
                 NoBaseLineView(fleet: fleet)
             }
@@ -414,15 +416,17 @@ private extension View {
 
 /// The base station in one line, or two where that is too narrow for all of it:
 /// its battery, its own log, whether it hears the rocket that is on screen by
-/// its own link, and Add.
+/// its own link, and Add. Its name opens its own settings and logs: the bar's are
+/// the rocket's (user, 2026-12-28).
 struct BaseLineView: View {
     @ObservedObject var bs: BLEDevice
     @ObservedObject var fleet: BLEFleet
     @ObservedObject var locationManager: LocationManager
+    let open: (BoardPage) -> Void
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 name
                 says
                 Spacer(minLength: 0)
@@ -459,10 +463,23 @@ struct BaseLineView: View {
         .phoneRegionReport(bs, locationManager)
     }
 
-    @ViewBuilder
     private var name: some View {
-        Image(systemName: "antenna.radiowaves.left.and.right").foregroundColor(TRColor.rowCaution)
-        Text(bs.displayName).fontWeight(.bold).lineLimit(1)
+        Menu {
+            Button { open(.settings) } label: { Label("Settings", systemImage: "gearshape") }
+            Button { open(.files) } label: { Label("LoRa Logs", systemImage: "book") }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "antenna.radiowaves.left.and.right").foregroundColor(TRColor.rowCaution)
+                HStack(spacing: 3) {
+                    Text(bs.displayName).fontWeight(.bold).lineLimit(1)
+                    Image(systemName: "chevron.down").imageScale(.small)
+                }
+            }
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(bs.displayName)
+        .accessibilityHint("Its settings and logs")
     }
 
     @ViewBuilder

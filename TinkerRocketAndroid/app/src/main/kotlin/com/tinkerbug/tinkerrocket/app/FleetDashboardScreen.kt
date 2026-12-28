@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
+import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
@@ -76,6 +77,8 @@ internal fun FleetDashboardContent(
     /** The pre-flight checklists of the boards on it; null: shown without. */
     checklists: DashboardChecklists? = null,
     syncer: ActiveRocketSyncer? = null,
+    /** Open a page of the base station's own, from its line. */
+    onBaseStation: (BoardPage) -> Unit = {},
 ) {
     val devices by fleet.devices.collectAsState()
     // Rebuilt on every connect, drop, identity readback and relayed-roster
@@ -148,6 +151,7 @@ internal fun FleetDashboardContent(
             PinnedRows(
                 fleet, displayed, shown, foreground, away, rockets, syncer, phoneLocation, voiceKey, checklists,
                 cap = cap, canAdd = bluetooth.canScan, onAdd = add, onReasons = { reasonsAsked.times++ },
+                onBaseStation = onBaseStation,
             )
             key(shown?.id) {
                 Column(

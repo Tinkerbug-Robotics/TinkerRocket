@@ -174,7 +174,7 @@ final class RocketPickerTests: XCTestCase {
     func testAQuestionAboutOneBoardIsNotLeftForTheNext() async throws {
         struct Toolbar: View {
             @EnvironmentObject var fleet: BLEFleet
-            var body: some View { RocketProfileView(device: fleet.toolbarDevice) }
+            var body: some View { RocketProfileView(device: fleet.barDevice) }
         }
         let setup = makeBoardInRocket()
         let link = UUID(), other = LinkedDevice(link)

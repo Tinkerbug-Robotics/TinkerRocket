@@ -3,7 +3,7 @@
 //  TinkerRocketApp
 //
 //  The top of the connected dashboard: ✕ and units, then the screens and
-//  switches of the board. Its own and not the navigation bar's: iOS folds the
+//  switches of the rocket on screen. Its own and not the navigation bar's: iOS folds the
 //  icons there into one "…" as soon as they do not fit, the gear with them, at
 //  a width that changes with the iOS version and the phone's text size, and its
 //  "…" opens nothing (user, 2026-12-28, iOS 27). Android twin: ConnectedTopBar.kt.
@@ -18,6 +18,15 @@ struct DashboardBar: View {
     @Binding var activeSheet: DashboardSheet?
     @Binding var askingToDisconnect: Bool
     @EnvironmentObject private var profileStore: RocketProfileStore
+    @EnvironmentObject private var syncer: ActiveRocketSyncer
+    /// What was tapped of a rocket that is only on the radio.
+    @State private var asking: Asked?
+
+    private struct Asked {
+        let page: BoardPage
+        let prompt: RadioOnlyPrompt
+        let baseStation: BLEDevice?
+    }
 
     static let height: CGFloat = 44
     private static let gap: CGFloat = 8
@@ -29,11 +38,14 @@ struct DashboardBar: View {
     }
 
     var body: some View {
-        // The board whose files and settings these are (#390): the foreground
-        // base station when one is connected, else the board on screen.
-        let device = fleet.toolbarDevice
+        // The board whose files and settings these are: nil while the rocket on
+        // screen is only on the radio.
+        let board = fleet.barDevice
+        // Pick the rocket the board flies in, or edit the rockets (#132). A base
+        // station flies in none.
+        let flies = board?.isBaseStation == false
         GeometryReader { bar in
-            let slot = Self.slot(icons: device?.isBaseStation == true ? 7 : 8, width: bar.size.width)
+            let slot = Self.slot(icons: flies ? 8 : 7, width: bar.size.width)
             HStack(spacing: 0) {
                 HStack(spacing: 0) {
                     // Not an arrow, which reads as "back": this drops the link
@@ -44,9 +56,11 @@ struct DashboardBar: View {
                 }
                 .modifier(BarPlate())
                 Spacer(minLength: 0)
-                if let device {
-                    HStack(spacing: 0) { screens(of: device, slot) }.modifier(BarPlate())
+                HStack(spacing: 0) {
+                    if let board, flies { rockets(of: board, slot) }
+                    screens(of: board, slot)
                 }
+                .modifier(BarPlate())
             }
         }
         .frame(height: Self.height)
@@ -55,33 +69,62 @@ struct DashboardBar: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .padding(.horizontal, 16)
         .padding(.vertical, 4)
+        .alert(asking?.prompt.title ?? "", isPresented: Binding { asking != nil } set: { if !$0 { asking = nil } },
+               presenting: asking) { asked in
+            if fleet.bluetoothAvailability.canScan {
+                Button(RadioOnlyPrompt.connect) { fleet.startScanning(userInitiated: true) }
+            }
+            if let station = asked.baseStation {
+                Button(asked.prompt.baseStation) { activeSheet = .page(asked.page, of: station) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { asked in
+            Text(asked.prompt.message)
+        }
+    }
+
+    /// A tap on `page` while the rocket on screen is only on the radio.
+    private func ask(for page: BoardPage) {
+        let shown = fleet.shownRocket
+        let row = fleet.namedRows(store: profileStore, syncer: syncer, phone: nil, now: Date())
+            .first { $0.rocket.id == shown?.id }
+        asking = Asked(page: page, prompt: RadioOnlyPrompt(page, rocket: row?.name ?? shown?.name ?? "the rocket"),
+                       baseStation: fleet.foregroundBaseStation)
+    }
+
+    private func rockets(of board: BLEDevice, _ slot: CGFloat) -> some View {
+        NavigationLink(destination: RocketProfileView(device: board)) {
+            Image("RocketIcon")
+                .resizable()
+                .renderingMode(.template)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 22, height: 22)
+                .frame(width: slot, height: Self.height)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Rockets")
     }
 
     @ViewBuilder
-    private func screens(of device: BLEDevice, _ slot: CGFloat) -> some View {
-        // Pick the rocket the board flies in, or edit the rockets (#132). A base
-        // station flies in none.
-        if !device.isBaseStation {
-            NavigationLink(destination: RocketProfileView(device: device)) {
-                Image("RocketIcon")
-                    .resizable()
-                    .renderingMode(.template)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 22, height: 22)
-                    .frame(width: slot, height: Self.height)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Rockets")
-        }
+    private func screens(of board: BLEDevice?, _ slot: CGFloat) -> some View {
         // The flights stored on the board.
-        NavigationLink(destination: FileManagerView(device: device)) { icon(Image(systemName: "book.fill"), slot) }
-            .accessibilityLabel("Files")
-        NavigationLink(destination: MapView(device: device, locationManager: locationManager,
-                                            landingPredictor: fleet.landingPredictor, fleet: fleet,
-                                            landingLog: fleet.landingLog)) {
-            icon(Image(systemName: "map.fill"), slot)
+        Group {
+            let book = icon(Image(systemName: "book.fill"), slot)
+            if let board {
+                NavigationLink(destination: FileManagerView(device: board)) { book }
+            } else {
+                Button { ask(for: .files) } label: { book }
+            }
         }
-        .accessibilityLabel("Map")
+        .accessibilityLabel("Files")
+        if let link = fleet.mapDevice {
+            NavigationLink(destination: MapView(device: link, locationManager: locationManager,
+                                                landingPredictor: fleet.landingPredictor, fleet: fleet,
+                                                landingLog: fleet.landingLog)) {
+                icon(Image(systemName: "map.fill"), slot)
+            }
+            .accessibilityLabel("Map")
+        }
         // For the rocket this page is about (user, 2026-12-27): the front page's
         // button is out of reach while connected.
         Button { activeSheet = .driftCast(rocket: fleet.driftPredictionRocket(in: profileStore)) } label: {
@@ -94,7 +137,9 @@ struct DashboardBar: View {
         }
         .simultaneousGesture(LongPressGesture().onEnded { _ in flightAnnouncer.testVoice() })
         .accessibilityLabel(flightAnnouncer.isEnabled ? "Voice on" : "Voice off")
-        Button { activeSheet = .settings(device) } label: { icon(Image(systemName: "gearshape"), slot) }
+        Button {
+            if let board { activeSheet = .settings(board) } else { ask(for: .settings) }
+        } label: { icon(Image(systemName: "gearshape"), slot) }
             .accessibilityLabel("Settings")
     }
 

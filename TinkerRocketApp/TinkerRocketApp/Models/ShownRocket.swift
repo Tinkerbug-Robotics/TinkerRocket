@@ -24,6 +24,15 @@ extension BLEFleet {
         return foregroundBaseStation.flatMap(rocket) ?? scopedRockets.first { $0.direct != nil }
     }
 
+    /// The board whose files and settings the top bar opens: that of the rocket
+    /// on screen (user, 2026-12-28), nil where the app only has it over the radio
+    /// (`RadioOnlyPrompt`).  With no rocket on screen the base station's, which
+    /// are always in its own line as well.
+    var barDevice: BLEDevice? {
+        guard let shown = shownRocket else { return mapDevice }
+        return shown.direct
+    }
+
     /// The rocket whose frames are `device`'s own telemetry: the board itself,
     /// or the one the base station follows, once it has heard it.
     func rocket(on device: BLEDevice) -> RocketSubject? {

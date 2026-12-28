@@ -244,10 +244,11 @@ class BLEFleet: NSObject, ObservableObject {
         return baseStations.first
     }
 
-    /// #390: the link the toolbar's screens (files, map, settings) open on —
-    /// the foreground base station when one is connected, since it is the
-    /// session's infrastructure, else the active link.
-    var toolbarDevice: BLEDevice? {
+    /// #390: the link the map draws and the landing predictor listens to — the
+    /// foreground base station when one is connected, since it is the session's
+    /// infrastructure and outlasts a rocket's own link at launch, else the
+    /// active link.  Files and Settings are `barDevice`'s.
+    var mapDevice: BLEDevice? {
         foregroundBaseStation ?? activeDevice
     }
 
@@ -592,11 +593,11 @@ class BLEFleet: NSObject, ObservableObject {
     }
 
     /// Point the landing predictor at the link the map draws
-    /// (`toolbarDevice`), whether or not the map is on screen; with no link,
+    /// (`mapDevice`), whether or not the map is on screen; with no link,
     /// unsubscribe and keep the pin and the winds.  `attach` is a no-op for
     /// the link it already follows and resets only for another device.
     func routeLandingPredictor() {
-        if let device = toolbarDevice {
+        if let device = mapDevice {
             landingPredictor.attach(device: device)
         } else {
             landingPredictor.detach()
@@ -624,7 +625,7 @@ class BLEFleet: NSObject, ObservableObject {
     private func recordLinksForAudio(voice: BLEDevice?) {
         guard let audioEvents else { return }
         let links = "callouts follow \(voice?.displayName ?? "no base station"); "
-            + "on screen \(toolbarDevice?.displayName ?? "nothing"); "
+            + "on screen \(mapDevice?.displayName ?? "nothing"); "
             + "\(devices.count) linked"
         guard links != lastAudioLinks else { return }
         lastAudioLinks = links

@@ -397,7 +397,11 @@ fun SettingsScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) TextButton(onClick = onBack) { Text("← Back") }
             Text(
-                if (unassigned || session?.isBaseStation == true) "Settings" else "Rocket Settings",
+                when {
+                    session?.isBaseStation == true -> "Base Station Settings"
+                    unassigned -> "Settings"
+                    else -> "Rocket Settings"
+                },
                 style = MaterialTheme.typography.titleLarge,
             )
         }

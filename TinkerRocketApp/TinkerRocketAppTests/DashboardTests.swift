@@ -139,27 +139,79 @@ final class DashboardTests: XCTestCase {
         }
     }
 
-    /// The toolbar's gear is the base station's beside a board connected
-    /// directly, which has a button for its settings among its cards.
+    /// The bar's icons are those of the rocket on screen, also beside a base
+    /// station (user, 2026-12-28, who could not find the rocket's settings).
     func testTheBoardsSettingsOpenBesideABaseStation() async throws {
         provision("BOARD1", in: rocket("Atlas"))
         let root = await host()
         let board = connect("TR-R-Test")
         report(board)
         await settle()
-        XCTAssertTrue(fleet.toolbarDevice === board)
-        XCTAssertFalse(root.buttons.contains("Board Settings"), "the gear is its own: \(root.buttons)")
+        XCTAssertTrue(fleet.barDevice === board)
 
         let station = connect("TR-B-Test")
         station.receive(report: "config_identity", ["uid": "BASE1", "dt": "B"])
         await settle()
-        XCTAssertTrue(fleet.toolbarDevice === station)
-        try await root.tap("Board Settings")
+        XCTAssertTrue(fleet.barDevice === board)
+        XCTAssertTrue(fleet.mapDevice === station)
+        try await root.tap("Settings")
         await waitForSheet("Send All Settings to Board", on: root)
         let sheet = try XCTUnwrap(root.presentedViewController)
         XCTAssertTrue(sheet.labels.isSuperset(of: ["Board", "Calibration", "Network", "Radio"]), "\(sheet.labels)")
         XCTAssertEqual(fleet.openedLink, board.peripheralID)
-        XCTAssertTrue(fleet.toolbarDevice === station)
+    }
+
+    /// Its own open from its line's name, whatever rocket is on screen.
+    func testTheBaseStationsNameOpensItsOwn() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        fleet.knownDevices.markProvisioned("BASE1")
+        let root = await host()
+        report(connect("TR-R-Test"))
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
+        await settle()
+        // The menu is the system's, in a view of its own over the page.
+        func texts(_ view: UIView) -> [String] {
+            ((view as? UILabel)?.text).map { [$0] } ?? view.subviews.flatMap(texts)
+        }
+        func menu() -> Bool {
+            let all = Set((window?.windowScene?.windows ?? []).flatMap(texts))
+            return all.isSuperset(of: ["Settings", "LoRa Logs"])
+        }
+        XCTAssertFalse(menu())
+        try await root.tap("Field Base")
+        for _ in 0..<60 where !menu() { await settle(0.05) }
+        XCTAssertTrue(menu())
+    }
+
+    /// Of a rocket that is only on the radio they do not open, and never the base
+    /// station's in their place: they say why, and offer both.
+    func testARocketOnTheRadioAsksToBeConnected() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        fleet.knownDevices.deviceDidReportIdentity(unitID: "BOARD1", name: "Board A", deviceType: .rocket, networkID: 5,
+                                                   rocketID: 1, pusher: nil)
+        fleet.knownDevices.markProvisioned("BASE1")
+        let root = await host()
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
+        await settle()
+        XCTAssertTrue(fleet.barDevice === station, "no rocket is on screen")
+
+        station.receive(#"{"rid":1,"run":"Board A","st":"READY","fs":64,"h":1}"#)
+        await settle()
+        XCTAssertNil(fleet.barDevice)
+        for (icon, what, stations, sheet) in [("Files", "flights", "Base Station Logs", "LoRa Logs"),
+                                              ("Settings", "settings", "Base Station Settings", "Base Station Settings")] {
+            try await root.tap(icon)
+            let question = try await root.alert()
+            XCTAssertEqual(question.title, "Connect to Atlas?")
+            XCTAssertEqual(question.message?.contains("Its \(what) open once"), true, question.message ?? "nil")
+            XCTAssertEqual(question.actions.map(\.title).filter { $0 != RadioOnlyPrompt.connect }, [stations, "Cancel"])
+            try await question.press(stations)
+            await waitForSheet(sheet, on: root)
+            try await XCTUnwrap(root.presentedViewController).tap("Done")
+            for _ in 0..<100 where root.presentedViewController != nil { await settle(0.05) }
+        }
     }
 
     /// Of two boards connected directly the one on screen is synced, and the
@@ -177,11 +229,11 @@ final class DashboardTests: XCTestCase {
         second.receive(#"{"st":"READY","fs":80}"#)
         await settle()
         XCTAssertTrue(syncer.isAttached(first))
-        XCTAssertTrue(fleet.toolbarDevice === first)
+        XCTAssertTrue(fleet.barDevice === first)
 
         XCTAssertTrue(root.labels.contains("Checklist 0/1"), "\(root.labels)")
         try await root.tap("Atlas, Board B")
-        XCTAssertTrue(fleet.toolbarDevice === second)
+        XCTAssertTrue(fleet.barDevice === second)
         try await root.tap("Checklist complete")
         await waitForSheet("All 1 steps complete", on: root)
         XCTAssertTrue(syncer.isAttached(second))
@@ -189,11 +241,11 @@ final class DashboardTests: XCTestCase {
         try await XCTUnwrap(root.presentedViewController).tap("Close")
         await settle(0.5)
         XCTAssertNil(root.presentedViewController)
-        XCTAssertTrue(fleet.toolbarDevice === second, "it stays the active one")
+        XCTAssertTrue(fleet.barDevice === second, "it stays the active one")
 
         try await root.tap("Atlas, Board A")
         XCTAssertTrue(syncer.isAttached(first))
-        XCTAssertTrue(fleet.toolbarDevice === first)
+        XCTAssertTrue(fleet.barDevice === first)
     }
 
     // MARK: - Drift Prediction from a connected page (user, 2026-12-27)
@@ -231,7 +283,7 @@ final class DashboardTests: XCTestCase {
         let station = connect("TR-B-Test")
         station.receive(report: "config_identity", ["uid": "BASE1", "dt": "B"])
         await settle()
-        XCTAssertTrue(fleet.toolbarDevice === station)
+        XCTAssertTrue(fleet.barDevice === station)
         XCTAssertEqual(fleet.driftPredictionRocket(in: store), atlas, "it has heard no board yet")
 
         station.receive(#"{"rid":1,"run":"Board A","st":"READY","fs":64,"h":1}"#)
@@ -451,7 +503,8 @@ final class DashboardTests: XCTestCase {
         provision("BOARD1", in: rocket("Atlas"))
         fleet.knownDevices.markProvisioned("BASE1")
         let root = await host()
-        report(connect("TR-R-Test"))
+        let board = connect("TR-R-Test")
+        report(board)
         await settle()
         func check(_ names: [String], line: UInt = #line) async throws {
             for (width, text): (CGFloat, UIContentSizeCategory) in [
@@ -478,7 +531,10 @@ final class DashboardTests: XCTestCase {
         let station = connect("TR-B-Test")
         station.receive(report: "config_identity", ["uid": "BASE1", "dt": "B"])
         await settle()
-        XCTAssertTrue(fleet.toolbarDevice === station)
+        try await check(["Disconnect", "Display Units", "Rockets"] + screens)
+        fleet.linkDidDrop(try XCTUnwrap(board.peripheralID), name: "TR-R-Test") {}
+        await settle()
+        XCTAssertTrue(fleet.barDevice === station)
         XCTAssertFalse(root.buttons.contains("Rockets"))
         try await check(["Disconnect", "Display Units"] + screens)
     }

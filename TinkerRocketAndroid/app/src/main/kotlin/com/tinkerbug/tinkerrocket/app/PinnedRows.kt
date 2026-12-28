@@ -69,6 +69,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrShape
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DriftCast
 import com.tinkerbug.tinkerrocket.session.FleetDevice
@@ -124,6 +125,7 @@ internal fun PinnedRows(
     canAdd: Boolean,
     onAdd: () -> Unit,
     onReasons: () -> Unit,
+    onBaseStation: (BoardPage) -> Unit,
 ) {
     val rows = rememberNamedRows(fleet, displayed, station, rockets, syncer, phoneLocation)
     val heading = phoneLocation?.headingDeg?.collectAsState()?.value ?: 0.0
@@ -180,7 +182,7 @@ internal fun PinnedRows(
             HiddenRocketsButton(hidden.size) { hidden.forEach(fleet::unhideRocket) }
             AddDeviceButton(canAdd, onAdd)
         }
-        if (station != null) BaseLine(station, shown, buttons) else NoBaseLine(fleet, buttons)
+        if (station != null) BaseLine(station, shown, onBaseStation, buttons) else NoBaseLine(fleet, buttons)
         HorizontalDivider()
     }
 
@@ -601,13 +603,15 @@ private fun NoBaseLine(fleet: FleetManager<DeviceSession>, buttons: @Composable 
 
 /**
  * The base station in one line: its battery, its own log, whether it hears the
- * rocket that is on screen by its own link, and Add.
+ * rocket that is on screen by its own link, and Add.  Its name opens its own
+ * settings and logs: the bar's are the rocket's (user, 2026-12-28).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BaseLine(
     station: FleetDevice<DeviceSession>,
     shown: RocketSubject?,
+    onPage: (BoardPage) -> Unit,
     buttons: @Composable () -> Unit,
 ) {
     val telemetry by station.session.telemetry.collectAsState()
@@ -631,7 +635,7 @@ private fun BaseLine(
         FlowRow(
             baseLine, horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(station.session.displayName, style = bold)
+            BaseStationName(station.session.displayName, bold, icon = false, onPage)
             Says()
             buttons()
         }
@@ -642,29 +646,50 @@ private fun BaseLine(
     Layout(
         modifier = baseLine,
         content = {
-            Icon(Icons.Filled.CellTower, null, Modifier.size(16.dp), tint = TrTheme.colors.rowCaution)
-            Text(station.session.displayName, style = bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BaseStationName(station.session.displayName, bold, icon = true, onPage)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Says() }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 buttons()
             }
         },
-    ) { (iconPart, namePart, saysPart, buttonsPart), constraints ->
+    ) { (namePart, saysPart, buttonsPart), constraints ->
         val gap = 10.dp.roundToPx()
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val icon = iconPart.measure(loose)
         val says = saysPart.measure(loose)
         val end = buttonsPart.measure(loose)
-        val room = (constraints.maxWidth - icon.width - end.width - 2 * gap).coerceAtLeast(0)
+        val room = (constraints.maxWidth - end.width - gap).coerceAtLeast(0)
         val inOne = namePart.maxIntrinsicWidth(constraints.maxHeight) + gap + says.width <= room
         val name = namePart.measure(loose.copy(maxWidth = if (inOne) room - gap - says.width else room))
         val line = maxOf(constraints.minHeight, maxOf(name.height, end.height))
         layout(constraints.maxWidth, if (inOne) line else line + says.height + 6.dp.roundToPx()) {
-            icon.placeRelative(0, (line - icon.height) / 2)
-            name.placeRelative(icon.width + gap, (line - name.height) / 2)
-            if (inOne) says.placeRelative(icon.width + name.width + 2 * gap, (line - says.height) / 2)
+            name.placeRelative(0, (line - name.height) / 2)
+            if (inOne) says.placeRelative(name.width + gap, (line - says.height) / 2)
             else says.placeRelative(0, line)
             end.placeRelative(constraints.maxWidth - end.width, (line - end.height) / 2)
+        }
+    }
+}
+
+@Composable
+private fun BaseStationName(name: String, style: TextStyle, icon: Boolean, onPage: (BoardPage) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.clickable(onClickLabel = "Its settings and logs") { open = true }.heightIn(min = 32.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon) {
+                Icon(
+                    Icons.Filled.CellTower, null, Modifier.padding(end = 10.dp).size(16.dp), tint = TrTheme.colors.rowCaution,
+                )
+            }
+            Text(name, Modifier.weight(1f, fill = false), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(16.dp), tint = style.color)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for ((text, page) in listOf("Settings" to BoardPage.SETTINGS, "LoRa Logs" to BoardPage.FILES)) {
+                DropdownMenuItem(text = { Text(text) }, onClick = { open = false; onPage(page) })
+            }
         }
     }
 }

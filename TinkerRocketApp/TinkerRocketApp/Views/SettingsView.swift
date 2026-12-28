@@ -324,7 +324,7 @@ private struct SettingsContent: View {
     private var rocket: Rocket? { store.rocket(rocketId) }
 
     /// Editing a rocket shows its name as the title; otherwise generic.
-    private var navTitle: String { rocket?.name ?? "Settings" }
+    private var navTitle: String { rocket?.name ?? (device.isBaseStation ? "Base Station Settings" : "Settings") }
 
     /// Whether the rocket's settings can be shown as the connected board's.
     /// Until it is matched they may still change to what it reports. With the

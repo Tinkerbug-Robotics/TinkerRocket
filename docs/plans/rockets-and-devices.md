@@ -753,10 +753,9 @@ that can't take settings in every text below that says when they are sent, and i
   still opens the picker. Android puts the same two lines at the top of the direct link's header ("Current Rocket:
   <name> ›", then the board, then "Network <n> · Board ID <n> · fw …"). The header of a collapsed section says
   "Current Rocket: <name>" too, as for a board heard through a base station. A section that was collapsed beside
-  another, of whatever kind, opens once it is the only one: nothing on it would open it any more. iOS's gear is that of
-  the base station in front, or else of the active one of two boards; the section of every other board that is connected
-  directly then has a row "Board Settings" under its card. (Android's gear is that of the active device, which a tap in
-  the section changes; its lines "LoRa off" and "not calibrated" open that board's settings.)
+  another, of whatever kind, opens once it is the only one: nothing on it would open it any more. The gear is that
+  of the rocket on screen (2026-12-28, #2157; before, iOS's was the base station's, with a row "Board Settings" for the
+  board's own); the base station's settings open from its name in its line.
 - **A board heard through a base station** is called by the name it sends; until that has come, by its record's name
   in My Devices, and where there is no record, or two that fit, "Board ID <n>". Its section's header says, under the
   name, "Current Rocket: <name>" or "Current Rocket: Unassigned": the rocket of the board that the one lookup finds

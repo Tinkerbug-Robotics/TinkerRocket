@@ -1203,7 +1203,7 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(syncer.isAttached(first))
         _ = await host(NavigationStack { RocketProfileView(device: second) }.environmentObject(fleet))
         XCTAssertTrue(syncer.isAttached(second))
-        XCTAssertTrue(fleet.toolbarDevice === second, "and the toolbar's screens are its own")
+        XCTAssertTrue(fleet.barDevice === second, "and the toolbar's screens are its own")
     }
 
     // MARK: - Pyro

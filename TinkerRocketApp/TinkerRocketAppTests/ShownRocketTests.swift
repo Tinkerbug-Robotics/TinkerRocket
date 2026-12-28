@@ -221,6 +221,29 @@ final class ShownRocketTests: XCTestCase {
         XCTAssertNil(try says(after: 20))
     }
 
+    /// The bar's files and settings are the rocket's on screen.
+    func testTheBarIsTheRocketsOnScreen() throws {
+        let bs = station()
+        XCTAssertTrue(fleet.barDevice === bs, "no rocket is on screen")
+        hears(bs, 1, "Booster")
+        XCTAssertEqual(shown, 1)
+        XCTAssertNil(fleet.barDevice, "only on the radio")
+        let dart = board(2, "Dart")
+        fleet.show(try subject(2))
+        XCTAssertTrue(fleet.barDevice === dart)
+        XCTAssertTrue(fleet.mapDevice === bs, "the map keeps the link that outlasts it")
+        fleet.show(try subject(1))
+        XCTAssertNil(fleet.barDevice)
+    }
+
+    func testTheRadioOnlyQuestion() {
+        let files = RadioOnlyPrompt(.files, rocket: "Atlas"), settings = RadioOnlyPrompt(.settings, rocket: "Atlas")
+        XCTAssertEqual(files.title, "Connect to Atlas?")
+        XCTAssertEqual(settings.message, "The app only has Atlas over the radio. Its settings open once its board is connected by Bluetooth.")
+        XCTAssertTrue(files.message.contains("Its flights open"))
+        XCTAssertEqual([files.baseStation, settings.baseStation], ["Base Station Logs", "Base Station Settings"])
+    }
+
     func testTheQuestionNamesEachBoard() {
         let one = DisconnectPrompt(names: ["Beetle"])
         XCTAssertEqual([one.title] + one.buttons, ["Disconnect Beetle?", "Disconnect"])

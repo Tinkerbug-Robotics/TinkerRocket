@@ -79,6 +79,7 @@ import com.tinkerbug.tinkerrocket.protocol.showValueViews
 import com.tinkerbug.tinkerrocket.session.AccelSixFace
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.DashboardCard
 import com.tinkerbug.tinkerrocket.session.DashboardSection
@@ -129,6 +130,8 @@ fun DashboardScreen(
     container: AppContainer? = null,
     tool: String? = null,
     onTool: (String?) -> Unit = {},
+    /** Open a page of the base station's own, from its line. */
+    onBaseStation: (BoardPage) -> Unit = {},
     /** Open [tool] on another device: MainActivity makes it active first. */
     onToolFor: (tool: String, deviceId: String) -> Unit = { t, _ -> onTool(t) },
     /**
@@ -245,6 +248,7 @@ fun DashboardScreen(
         voiceOn = voiceOn,
         checklists = checklists,
         syncer = syncer,
+        onBaseStation = onBaseStation,
         deviceContent = { d, section ->
             DeviceDashboardContent(
                 fleet = fleet,
