@@ -106,9 +106,15 @@ through the registry, which is the single writer either way.
 
 ## Terminology (both platforms)
 
-"Rocket power" (not "FC power"), "cont / open / fired". Voice and logs use the
-state strings verbatim from firmware (READY, PRELAUNCH, INFLIGHT, LANDED… —
-there is no DESCENT state; descent is INFLIGHT + the apogee flag, a lesson the virtual rocket's announcer outage
+The words are fixed in [glossary.md](glossary.md): one word and one exact
+meaning per idea, for both apps, the voice and the guides. Look a word up
+there before writing a string, and add a line there before inventing one. It
+replaces the rules that stood here ("Rocket power", "Rockets via base
+station", "focused").
+
+Code, logs and files keep the state strings verbatim from firmware (READY,
+PRELAUNCH, INFLIGHT, LANDED… — there is no DESCENT state; descent is
+INFLIGHT + the apogee flag, a lesson the virtual rocket's announcer outage
 taught on 2026-07-30).
 
 ## Back-port queue (Android → iOS)

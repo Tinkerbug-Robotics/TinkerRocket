@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Replay the launch latch over logged boosts: primary vs accel-only fallback (#1102).
 
-The FC latches launch either on accel + a baro-confirmed climb (primary) or on
+Until #2157 the FC latched launch either on accel + a baro-confirmed climb
+(the primary every logged flight here flew with) or on
 LAUNCH_ACCEL_FALLBACK_COUNT uninterrupted flight-loop samples above
 LAUNCH_ACCEL_FALLBACK_MS2 (the #258 fallback, ungated from baro health in
-#1102).  This script answers, per logged flight:
+#1102).  Since #2157 the primary is 10 m/s of speed counted by the
+accelerometer in one push, with no barometer in it; --baro-only's "as flown"
+column replays whatever detector this tree holds and names the path it took.
+This script answers, per logged flight:
 
   * when the FC's own primary latched (the NonSensor launch flag), relative to
     the first sustained >20 m/s2 sample;
@@ -55,7 +59,8 @@ _REPO = _HERE.parent
 _KIN_DIR = _REPO / "tinkerrocket-idf" / "components" / "TR_KinematicChecks"
 _SHIM_DIR = _REPO / "tests_cpp" / "host_shim"
 _SHIM_SRC = _HERE / "_launch_detect_shim.cpp"
-PATH_NAMES = {0: "none", 1: "baro-climb", 2: "accel-only", 3: "baro-only"}
+# 1 was baro-climb (2 g for 50 samples with a barometric climb), retired by #2157.
+PATH_NAMES = {0: "none", 1: "baro-climb", 2: "accel-only", 3: "baro-only", 4: "speed"}
 
 DEFAULT_ROOT = Path.home() / "Documents" / "Hobbies" / "ModelRockets" / "TestFlights"
 

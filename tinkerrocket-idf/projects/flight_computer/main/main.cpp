@@ -11594,24 +11594,36 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     ESP_LOGI(TAG, "[STATE] %s -> INFLIGHT (ground_p=%.0f)",
                   from_state, (double)ground_pressure_pa);
     // #1102: which detector latched, and what the barometer claimed on that
-    // tick.  An accel-only latch with a HEALTHY barometer means it was fresh
-    // and in range but never saw the climb -- the blocked-static-port
-    // signature.  Apogee then rests on the EKF/GNSS/pitch voters and the main
-    // on the GNSS backstop (#834), so say so where the operator can read it.
+    // tick.  Neither accelerometer path consults the barometer (#2157), so
+    // the blocked-static-port signature is no longer the path: it is a
+    // HEALTHY barometer whose filtered rate is still flat when the accel-only
+    // fallback latches, a quarter second into the thrust.  Apogee then rests
+    // on the IMU and GNSS voters and the main on the GNSS backstop (#834), so
+    // say so where the operator can read it.  The speed path can latch before
+    // a good port's rate has moved, so there the rate is only reported.
     switch (kinematics.launch_path)
     {
-        case TR_KinematicChecks::LaunchPath::BaroClimb:
-            ESP_LOGI(TAG, "[LAUNCH] latched by accel + baro-confirmed climb");
+        case TR_KinematicChecks::LaunchPath::Speed:
+            ESP_LOGI(TAG, "[LAUNCH] latched on speed gained: %.1f m/s by the accelerometer "
+                          "(barometer %s, rate %+.1f m/s)",
+                     (double)kinematics.launch_speed,
+                     kinematics.launch_baro_healthy ? "healthy" : "UNHEALTHY",
+                     (double)kinematics.d_alt_est_);
             break;
         case TR_KinematicChecks::LaunchPath::AccelOnly:
-            if (kinematics.launch_baro_healthy)
-                ESP_LOGW(TAG, "[LAUNCH] latched by the accel-only fallback with a "
-                              "HEALTHY barometer that showed no climb -- suspect a "
-                              "blocked/taped static port (#1102); recovery will run "
-                              "on the baro-independent paths only");
-            else
+            if (!kinematics.launch_baro_healthy)
                 ESP_LOGW(TAG, "[LAUNCH] latched by the accel-only fallback, "
                               "barometer UNHEALTHY (dead or stale, #258)");
+            else if (kinematics.d_alt_est_ > 1.0f)
+                ESP_LOGI(TAG, "[LAUNCH] latched by the accel-only fallback (3 g for 250 ms, "
+                              "%.1f m/s counted); barometer healthy, rate %+.1f m/s",
+                         (double)kinematics.launch_speed, (double)kinematics.d_alt_est_);
+            else
+                ESP_LOGW(TAG, "[LAUNCH] latched by the accel-only fallback with a "
+                              "HEALTHY barometer that showed no climb (rate %+.1f m/s) -- "
+                              "suspect a blocked/taped static port (#1102); recovery will "
+                              "run on the baro-independent paths only",
+                         (double)kinematics.d_alt_est_);
             break;
         case TR_KinematicChecks::LaunchPath::BaroOnly:
             ESP_LOGW(TAG, "[LAUNCH] latched by the baro-only fallback with the IMU "
@@ -17806,11 +17818,12 @@ static void loop_fc()
                     // the same call #382 makes from READY and #363 makes from an
                     // active ground test, for the same reason.
                     //
-                    // Safe against a false positive on the pad: with the baro dead
-                    // the primary detector cannot fire (it requires baro-confirmed
-                    // climb), so the only way here is the #258 accel-only fallback
-                    // — ~250 ms of UNINTERRUPTED >3 g.  That is a strictly harder
-                    // bar than the escape READY already has.  And entering INFLIGHT
+                    // Safe against a false positive on the pad: the two ways here
+                    // are the detector's own, 10 m/s of speed counted by the
+                    // accelerometer in one push (#2157) or the #258 accel-only
+                    // fallback — ~250 ms of UNINTERRUPTED >3 g.  The barometer is
+                    // in neither, so a dead one changes nothing, and it is the
+                    // same bar READY and PRELAUNCH have.  And entering INFLIGHT
                     // arms nothing by itself: enterInflight() leaves ARM low and
                     // every channel Idle until a trigger fires.
                     ESP_LOGW(TAG, "[STATE] LAUNCH FROM INITIALIZATION — init gates "
