@@ -41,7 +41,7 @@ class PinnedRowCasesTest {
     @Test
     fun everyCaseOfTheSharedFile() {
         val cases = file.getValue("cases").jsonArray.map { it.jsonObject }
-        if (cases.size < 75) fail("the file lost its cases")
+        if (cases.size < 89) fail("the file lost its cases")
         assertEquals(file.text("notOverRadio"), PadVerdict.NOT_OVER_RADIO)
         val failures = mutableListOf<String>()
         for (one in cases) {
@@ -60,6 +60,7 @@ class PinnedRowCasesTest {
                     sharesId = one.flag("sharesID"),
                     updateUnfinished = one.flag("updateUnfinished"),
                 ),
+                powerOffSent = one.flag("powerOffSent"),
             )
             for ((key, want) in one.getValue("row").jsonObject) {
                 val got = value(key, row)
@@ -156,8 +157,37 @@ class PinnedRowCasesTest {
             assertEquals(plain(want), got.map { it.name.lowercase() }, word)
             assertEquals(got.distinct(), got, word)
             val signal = got.indexOf(DashboardCard.SIGNAL)
-            if (phase(word) != DisplayPhase.OFF) assertEquals(DashboardCard.PYRO, got[signal + 1], word)
+            if (signal >= 0) assertEquals(DashboardCard.PYRO, got[signal + 1], word)
         }
+        val without = orders.keys.map(::phase).filter { DashboardCard.SIGNAL !in DashboardCard.order(it) }
+        assertEquals(setOf(DisplayPhase.OFF, DisplayPhase.POWER_OFF_SENT), without.toSet())
+    }
+
+    /** How long the app looks for a board whose link dropped, and what it calls that. */
+    @Test
+    fun aLostLink() {
+        val cases = file.getValue("linkLoss").jsonArray.map { it.jsonObject }
+        if (cases.size < 9) fail("the file lost its cases")
+        fun ms(sec: JsonElement) = (sec.jsonPrimitive.double * 1000).roundToLong()
+        for (one in cases) {
+            val got = LinkLoss.looksForMs(
+                isBaseStation = one.flag("base"), onDashboard = one.flag("onDashboard"),
+                poweringOff = one.flag("poweringOff"),
+                earlierDropsMs = one["droppedSecAgo"]?.jsonArray?.map(::ms).orEmpty(),
+            )
+            assertEquals(one.getValue("looksForSec").takeIf { it != JsonNull }?.let(::ms), got, one.text("name"))
+        }
+        val words = file.getValue("linkWords").jsonObject
+        for (pair in words.getValue("lost").jsonArray.map { it.jsonArray }) {
+            assertEquals(pair[1].jsonPrimitive.content, LinkLoss.lostText(ms(pair[0])))
+        }
+        for ((key, text) in mapOf(
+            "looking" to LinkLoss.LOOKING, "reconnect" to LinkLoss.RECONNECT, "stop" to LinkLoss.STOP,
+            "notSeenOff" to LinkLoss.NOT_SEEN_OFF, "treatAsArmed" to LinkLoss.TREAT_AS_ARMED, "safe" to LinkLoss.SAFE,
+        )) assertEquals(words.text(key), text, key)
+        assertEquals(
+            plain(words.getValue("spoken")), listOf(LinkLoss.BASE_STATION_LOST_SPOKEN, LinkLoss.BASE_STATION_BACK_SPOKEN),
+        )
     }
 
     /**

@@ -182,8 +182,8 @@ struct DashboardView: View {
     var body: some View {
         NavigationView {
             ScrollView {
-                VStack(spacing: fleet.isConnected ? 12 : 20) {
-                    if fleet.isConnected {
+                VStack(spacing: fleet.showsDashboard ? 12 : 20) {
+                    if fleet.showsDashboard {
                         ConnectedFleetView(
                             fleet: fleet,
                             locationManager: locationManager,
@@ -293,14 +293,14 @@ struct DashboardView: View {
                     }
                 }
                 .padding(.horizontal)
-                .padding(.vertical, fleet.isConnected ? 12 : nil)
+                .padding(.vertical, fleet.showsDashboard ? 12 : nil)
                 .id(DashboardAnchor.top)
             }
             // Another rocket's cards start at their top.
             .modifier(ScrollToTopOnChange(value: fleet.shownRocket?.id))
             // The rows that stay while the cards scroll.
             .safeAreaInset(edge: .top, spacing: 0) {
-                if fleet.isConnected {
+                if fleet.showsDashboard {
                     VStack(spacing: 0) {
                         DashboardBar(fleet: fleet, flightAnnouncer: flightAnnouncer, locationManager: locationManager,
                                      activeSheet: $activeSheet, askingToDisconnect: $askingToDisconnect)
@@ -314,9 +314,9 @@ struct DashboardView: View {
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
-            .navigationTitle(fleet.isConnected ? "" : "TinkerRocket")
-            // Connected, the page has a bar of its own (`DashboardBar`).
-            .toolbar(fleet.isConnected ? .hidden : .automatic, for: .navigationBar)
+            .navigationTitle(fleet.showsDashboard ? "" : "TinkerRocket")
+            // The dashboard has a bar of its own (`DashboardBar`).
+            .toolbar(fleet.showsDashboard ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) { UnitsMenu() }
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -342,12 +342,14 @@ struct DashboardView: View {
         .onChange(of: fleet.isConnected) { connected in
             attachActiveDevice()
             if !connected { askingToDisconnect = false }
-            if !connected && !fleet.isScanning {
-                fleet.startScanning()
-            }
             // Phone-location lifecycle is driven from ConnectedDashboardView,
             // which observes the device — fleet.isConnected flips before the
             // device's type resolves, so it's the wrong signal to gate on here.
+        }
+        // The front page looks for boards by itself. Not after a drop: the
+        // dashboard is still there, with what the board said last.
+        .onChange(of: fleet.showsDashboard) { shows in
+            if !shows && !fleet.isScanning { fleet.startScanning() }
         }
         // #375: the syncer/announcer used to attach only on the fleet's 0→1
         // connection edge, but the real lifecycle is per-BLEDevice — every
@@ -426,7 +428,7 @@ struct DashboardView: View {
             // #394: only present the "Add Device" sheet for an explicit user
             // scan, not for a background reconnect/auto-scan that happens to
             // land while connected (which popped the sheet unsolicited).
-            get: { fleet.userInitiatedScan && fleet.isConnected },
+            get: { fleet.userInitiatedScan && fleet.showsDashboard },
             set: { if !$0 { fleet.stopScanning() } }
         )) {
             NavigationView {
@@ -510,8 +512,13 @@ struct DisconnectQuestion: ViewModifier {
         content.alert(prompt.title, isPresented: $isAsking) {
             ForEach(Array(zip(boards, prompt.buttons)), id: \.0.id) { board, label in
                 Button(label, role: .destructive) {
+                    // The last one: the page closes, so nothing goes on looking
+                    // for a board that dropped, either.
+                    if boards.count == 1 { fleet.forgetLostLinks() }
                     // It may have dropped while the question stood.
-                    if fleet.devices.contains(where: { $0 === board }) { fleet.disconnect(board) }
+                    if fleet.devices.contains(where: { $0 === board }) || fleet.lostLink(of: board) != nil {
+                        fleet.disconnect(board)
+                    }
                 }
             }
             if let all = prompt.all {
@@ -568,28 +575,32 @@ struct ConnectedFleetView: View {
     }
 
     var body: some View {
-        if fleet.baseStations.count > 1 {
+        if fleet.pairs.count > 1 {
             PairSwitcherView(fleet: fleet)
         }
 
         AttentionCard(notes: warnings)
 
         if let shown = fleet.shownRocket {
-            if let direct = shown.direct {
+            if let lost = shown.lost {
+                ConnectedDashboardView(device: lost, fleet: fleet, locationManager: locationManager,
+                                       activeSheet: $activeSheet)
+                    .id(shown.id)
+            } else if let direct = shown.direct {
                 ConnectedDashboardView(device: direct, fleet: fleet, locationManager: locationManager,
                                        activeSheet: $activeSheet)
                     .id(shown.id)
                     // The phone's LoRa region (cmd 86) to a rocket on its own
                     // link; only with location already allowed.
                     .phoneRegionReport(direct, locationManager)
-            } else if let bs = fleet.foregroundBaseStation {
+            } else if let bs = fleet.shownBaseStation {
                 // It is the followed one: its frames are the base station
                 // link's own telemetry.
                 ConnectedDashboardView(device: bs, fleet: fleet, locationManager: locationManager,
                                        activeSheet: $activeSheet)
                     .id(shown.id)
             }
-        } else if let bs = fleet.foregroundBaseStation {
+        } else if let bs = fleet.shownBaseStation {
             ConnectedDashboardView(device: bs, fleet: fleet, locationManager: locationManager,
                                    activeSheet: $activeSheet)
         }
@@ -643,6 +654,9 @@ struct ConnectedDashboardView: View {
     private var telemetry: TelemetryData { device.telemetry }
     private var relayed: Bool { device.isBaseStation }
     private var subject: RocketSubject? { fleet.rocket(on: device) }
+    /// The link of `device` dropped by itself: these are its last values, and
+    /// nothing can be sent.
+    private var lost: LostLink? { fleet.lostLink(of: device) }
     /// The board's hardware ID: a relayed one's from My Devices, "" while that
     /// has none for sure.
     private var unitID: String {
@@ -650,7 +664,10 @@ struct ConnectedDashboardView: View {
     }
 
     var body: some View {
-        if device.deviceType == .unknown {
+        if lost != nil && (device.deviceType == .unknown || (!relayed && device.lastTelemetryAt == nil)) {
+            // Dropped before it said anything: there is nothing to show.
+            EmptyView()
+        } else if device.deviceType == .unknown {
             // --- Role not yet known (#330): neutral "identifying" state.
             //     The connected-device view used to fail *open* to the rocket
             //     Power-On screen for anything not positively a base station,
@@ -659,7 +676,7 @@ struct ConnectedDashboardView: View {
             //     Drive the screen off a *positive* role instead, with an
             //     explicit identifying state for the unresolved case.
             IdentifyingDeviceView(deviceName: device.displayName)
-        } else if !relayed && !device.hasReceivedTelemetry {
+        } else if !relayed && !device.hasReceivedTelemetry && lost == nil {
             // --- Power state unknown (#377): same fail-to-positive principle
             //     as #330 above, applied to power. A fresh/reconnected
             //     BLEDevice's zeroed TelemetryData reads pwr_pin_on == false,
@@ -708,7 +725,7 @@ struct ConnectedDashboardView: View {
     /// of it, or the board's answer when asked; nil while neither has said.
     private var magCalibrated: Bool? {
         if profileStore.calibrations(of: unitID).mag != nil { return true }
-        guard !relayed else { return nil }
+        guard !relayed, lost == nil else { return nil }
         if device.magCalStatus?.subType == .applied { return true }
         return syncer.isAttached(device) && syncer.magCalAdvisory == .missing ? false : nil
     }
@@ -730,26 +747,29 @@ struct ConnectedDashboardView: View {
     /// A base station that has yet to hear the rocket it follows.
     @ViewBuilder
     private var searching: some View {
-        if let scanDetail = BaseScanCopy.detail(secondsLeft: telemetry.bs_scan_s) {
+        if lost != nil {
+            EmptyView()
+        } else if let scanDetail = BaseScanCopy.detail(secondsLeft: telemetry.bs_scan_s) {
             BaseScanBanner(detail: scanDetail)
         } else {
             SearchingBanner()
         }
         signal(fix: device.lastValidRocketFix, now: Date())
         // Keep the base station's own battery: a live indicator.
-        BSOnlyBatteryView(telemetry: telemetry)
-        RecordingCard(device: device)
-        TestingControlsView(device: device, activeSheet: $activeSheet)
+        BSOnlyBatteryView(telemetry: telemetry).opacity(lost == nil ? 1 : 0.5)
+        RecordingCard(device: device).greyed(lost != nil)
+        TestingControlsView(device: device, activeSheet: $activeSheet).greyed(lost != nil)
     }
 
     // MARK: The cards
 
     @ViewBuilder
     private func cards(now: Date) -> some View {
-        let phase = DisplayPhase.of(telemetry, relayed: relayed)
+        let phase = lost?.poweringOff == true ? .powerOffSent : DisplayPhase.of(telemetry, relayed: relayed)
+        let gone = lost != nil
         let fix = subject?.key.flatMap { fleet.lastValidRocketFixes[$0] } ?? device.lastValidRocketFix
         let pyroSettings = profileStore.pyroSettings(of: unitID, frame: telemetry,
-                                                     state: relayed ? nil : syncer.state(of: device))
+                                                     state: relayed || gone ? nil : syncer.state(of: device))
         let known = PadVerdict.Known(
             pyroSettings: pyroSettings,
             sharesID: subject.map { RocketLink.sharesID($0, now: now) } ?? false,
@@ -761,11 +781,11 @@ struct ConnectedDashboardView: View {
             known: known)
 
         let fade = opacity(now: now)
-        attention(phase)
+        if phase != .powerOffSent { attention(phase).disabled(gone) }
         ForEach(DashboardCard.order(in: phase), id: \.self) { card in
             switch card {
             case .rocket:
-                ActiveRocketHeader(device: device)
+                ActiveRocketHeader(device: device).greyed(gone)
             case .readiness:
                 ReadinessCard(telemetry: telemetry, verdict: verdict, relayed: relayed, known: known,
                               showsDots: DashboardVisibility.showValueViews(dataStatus),
@@ -777,20 +797,30 @@ struct ConnectedDashboardView: View {
                 .opacity(fade)
             case .flight:
                 FlightCard(telemetry: telemetry).opacity(fade)
+                    .overlay(alignment: .topTrailing) {
+                        if gone {
+                            Text("Last Values").font(.footnote.weight(.semibold)).foregroundColor(TRColor.rowCaution)
+                                .padding(.horizontal, 16).padding(.vertical, 14)
+                        }
+                    }
             case .recovery:
                 if let fix {
-                    RecoveryCard(fix: fix, away: relayed ? locationManager.userLocation.map {
+                    RecoveryCard(fix: fix, away: relayed || gone ? locationManager.userLocation.map {
                         PinnedRow.Away(from: $0, to: fix.coordinate)
                     } : nil, now: now) { mapLink }
                 }
             case .signal:
                 signal(fix: fix, now: now)
             case .pyro:
-                pyro(phase, verdict: verdict)
+                if phase == .powerOffSent {
+                    PyroNotKnownCard()
+                } else {
+                    pyro(phase, verdict: verdict,
+                         isLive: !gone && subject?.shownFreshness(now: now).staleAgeSec(now: now) == nil).greyed(gone)
+                }
             case .position:
                 if DashboardVisibility.showValueViews(dataStatus) {
-                    PositionCard(telemetry: telemetry, fix: fix, receiver: relayed ? nil : device.fcGnss)
-                        .opacity(fade)
+                    PositionCard(telemetry: telemetry, fix: fix, receiver: relayed ? nil : device.fcGnss, fade: fade)
                 }
             case .battery:
                 BatteryView(telemetry: telemetry, isBaseStation: relayed).opacity(fade)
@@ -801,7 +831,7 @@ struct ConnectedDashboardView: View {
                     RailPowerView(telemetry: telemetry).opacity(fade)
                 }
             case .recording:
-                RecordingCard(device: device)
+                RecordingCard(device: device).greyed(gone)
             case .summary:
                 if DashboardVisibility.showValueViews(dataStatus) {
                     FlightSummaryView(telemetry: telemetry).opacity(fade)
@@ -809,8 +839,9 @@ struct ConnectedDashboardView: View {
             case .tools:
                 TestingControlsView(device: device, activeSheet: $activeSheet,
                                     isLocked: phase == .off || phase.inFlight)
+                    .greyed(gone)
             case .power:
-                if !relayed { power(phase, now: now) }
+                if !relayed { power(phase, now: now).greyed(gone) }
             case .details:
                 NavigationLink(destination: RocketDetailsView(device: device, fleet: fleet)) {
                     HStack {
@@ -972,7 +1003,9 @@ struct ConnectedDashboardView: View {
     /// Whether the board has its rocket's settings, and the way to them.
     @ViewBuilder
     private var settingsLine: some View {
-        if !relayed {
+        if lost != nil {
+            EmptyView()
+        } else if !relayed {
             if !needsRocket {
                 NavigationLink(destination: RocketProfileView(device: device)) {
                     row { SyncStatusRow(state: syncer.state(of: device)) }
@@ -1021,7 +1054,8 @@ struct ConnectedDashboardView: View {
             rocketFix: fix,
             trackingHealthy: dataStatus == .live,
             baseNetworkID: device.unitID.isEmpty ? 0 : Int(device.networkID),
-            gnssDetail: relayed ? nil : device
+            gnssDetail: relayed ? nil : device,
+            isLost: lost != nil
         )
     }
 
@@ -1111,10 +1145,13 @@ struct ConnectedDashboardView: View {
     }
 
     @ViewBuilder
-    private func pyro(_ phase: DisplayPhase, verdict: PadVerdict) -> some View {
+    private func pyro(_ phase: DisplayPhase, verdict: PadVerdict, isLive: Bool) -> some View {
         let title = phase == .descent || phase == .landed ? "Pyro & Safing" : nil
         if !relayed {
-            PyroChannelsView(device: device, title: title, safing: safing(phase, verdict))
+            // Said only of live Bluetooth data (docs/glossary.md).
+            let safe = phase == .off && isLive
+            PyroChannelsView(device: device, title: safe ? "Pyro SAFE" : title, note: safe ? LinkLoss.safe : nil,
+                             safing: safing(phase, verdict))
         } else {
             // Same cards on a base-station link, driven by the relay: no
             // armed/fired bits exist on this path, continuity comes from
@@ -2585,6 +2622,8 @@ struct PyroChannelsView: View {
     var relayMode: Bool = false
     /// In place of "Pyro Channels", once the charges have had their chance.
     var title: String? = nil
+    /// What that title means.
+    var note: String? = nil
     /// What to know before anyone touches the rocket.
     var safing: String? = nil
     /// Trigger config source for relay mode; nil = read the device readback.
@@ -2611,6 +2650,9 @@ struct PyroChannelsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title ?? (relayMode ? "Pyro Channels (via LoRa)" : "Pyro Channels"))
                 .font(.headline)
+            if let note {
+                Text(note).font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let safing {
                 Text(safing)
                     .font(.subheadline.weight(.semibold))
@@ -2656,10 +2698,13 @@ struct PyroChannelsView: View {
         }
     }
 
+    /// The board's own, also once its link has dropped.
+    private var config: RocketConfig? { device.rocketConfig ?? device.configBeforeDrop }
+
     /// #1231 provenance advisory.  nil = the tiles are the flight computer's
     /// own stored configuration, which needs no caption.
     private var pyroProvenanceNote: String? {
-        guard let cfg = device.rocketConfig else { return nil }
+        guard let cfg = config else { return nil }
         switch cfg.pyroSource {
         case .flightComputer:
             // It is the rocket's channels that are set: a board in none has no
@@ -2680,7 +2725,7 @@ struct PyroChannelsView: View {
     /// config_pyro readback and every channel would otherwise read "Disabled".
     private func pyroChannelConfig(_ ch: Int) -> (enabled: Bool, mode: UInt8, value: Float) {
         if let provider = configProvider { return provider(ch) }
-        guard let cfg = device.rocketConfig else { return (false, 0, 0) }
+        guard let cfg = config else { return (false, 0, 0) }
         switch ch {
         case 1: return (cfg.pyro1Enabled, cfg.pyro1TriggerMode, cfg.pyro1TriggerValue)
         case 2: return (cfg.pyro2Enabled, cfg.pyro2TriggerMode, cfg.pyro2TriggerValue)
@@ -2753,7 +2798,7 @@ struct PyroChannelsView: View {
                             }
                         }
                     }
-                    Text(relayMode && unknownConfigNote != nil
+                    Text((relayMode && unknownConfigNote != nil) || (device.droppedAt != nil && !relayMode && config == nil)
                          ? "Trigger unknown"
                          : (enabled ? triggerDescription(mode: mode, value: value) : "Disabled"))
                         .font(.caption)
@@ -3673,6 +3718,8 @@ struct SignalStrengthView: View {
     var baseNetworkID: Int = 0
     /// When set (a direct link), the GNSS bar opens this rocket's GNSS page.
     var gnssDetail: BLEDevice? = nil
+    /// The link dropped: the bars are of before. The arrow still points.
+    var isLost = false
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     /// The app's network (onboarding / My Devices): which side the netid-drops
     /// line tells the user to move.
@@ -3741,37 +3788,40 @@ struct SignalStrengthView: View {
                     }
                 }
 
-                // LoRa RSSI (with a base station — continuous RX from rocket)
-                if locationManager != nil {
+                Group {
+                    // LoRa RSSI (with a base station — continuous RX from rocket)
+                    if locationManager != nil {
+                        ThermometerIndicator(
+                            fillFraction: loraFill,
+                            fillColor: loraColor,
+                            label: "LoRa",
+                            valueText: loraText,
+                            minWidthText: Self.loraMinWidthText(hopping: radio?.hop_channel != nil)
+                        )
+                    }
+
+                    // GNSS Satellites: on a direct link, a tap opens the GNSS page
+                    if let gnssDetail {
+                        NavigationLink {
+                            GnssStatusView(device: gnssDetail)
+                        } label: {
+                            gnssIndicator(opensDetail: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens the GNSS page")
+                    } else {
+                        gnssIndicator(opensDetail: false)
+                    }
+
+                    // BLE RSSI
                     ThermometerIndicator(
-                        fillFraction: loraFill,
-                        fillColor: loraColor,
-                        label: "LoRa",
-                        valueText: loraText,
-                        minWidthText: Self.loraMinWidthText(hopping: radio?.hop_channel != nil)
+                        fillFraction: bleFill,
+                        fillColor: bleColor,
+                        label: "BLE",
+                        valueText: bleText
                     )
                 }
-
-                // GNSS Satellites: on a direct link, a tap opens the GNSS page
-                if let gnssDetail {
-                    NavigationLink {
-                        GnssStatusView(device: gnssDetail)
-                    } label: {
-                        gnssIndicator(opensDetail: true)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens the GNSS page")
-                } else {
-                    gnssIndicator(opensDetail: false)
-                }
-
-                // BLE RSSI
-                ThermometerIndicator(
-                    fillFraction: bleFill,
-                    fillColor: bleColor,
-                    label: "BLE",
-                    valueText: bleText
-                )
+                .opacity(isLost ? 0.5 : 1)
             }
 
             // #150: network-id mismatch drops — the failure that used to be

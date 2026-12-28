@@ -2,8 +2,8 @@
  "_comment": [
   "What a rocket's pinned row and its verdict say, and what Power Off asks, consumed by BOTH app test suites:",
   "  iOS     TinkerRocketAppTests/PinnedRowCasesTests.swift  (PinnedRow.of, PadVerdict.of, RowTap.of,",
-  "                                                           PowerOffPrompt, PowerOffWatch)",
-  "  Android core/session  PinnedRowCasesTest.kt             (the same five)",
+  "                                                           PowerOffPrompt, PowerOffWatch, LinkLoss)",
+  "  Android core/session  PinnedRowCasesTest.kt             (the same six)",
   "Changing one platform's rule or words without the other's fails that platform's build.",
   "",
   "A case's frame is `frame` below with the case's own keys over it (null takes a key out), in the",
@@ -30,7 +30,12 @@
   "greyed: why the button cannot be used, null while it can; refused: what is said when the board stayed on.",
   "powerOffWatch: [seconds, what] in order, then the state at `until`. What: ask, answered or failed (the",
   "write), on or off (a frame with that power state), camera or file (on, with a camera recording or a file",
-  "on its way)."
+  "on its way).",
+  "powerOffSent on a case: the link dropped after a confirmed Power Off, and nobody has seen what came of it.",
+  "",
+  "linkLoss: for how long the app looks by itself for a board whose link just dropped (LinkLoss.looksFor), null: not",
+  "at all. onDashboard: it is the base station of the page. droppedSecAgo: this board's drops before this one.",
+  "linkWords: what the dashboard and the voice say of it; lost: [seconds since the drop, text]."
  ],
  "frame": {"st": "PRELAUNCH", "fs": 16, "vol": 7.9, "nsat": 14},
  "health": {"baro": "ok", "imu": "ok", "ekf": "ok", "mag": "ok", "gnss": "ok", "batt": "ok", "storage": "ok", "absent": "na",
@@ -199,7 +204,7 @@
   {"name": "nothing received yet", "frame": {"st": null, "fs": null, "vol": null, "nsat": null}, "health": "none",
    "row": {"phase": "WAITING", "verdict": "Waiting for telemetry…", "level": "neutral", "pyro": ["—", "neutral"], "battery": ["—", "neutral"], "gnss": ["—", "neutral"], "log": ["—", "neutral"]}},
   {"name": "switched off", "frame": {"fs": 0, "st": "PRELAUNCH"},
-   "row": {"phase": "OFF", "verdict": "Flight computer off", "level": "neutral", "detail": "The flight computer is off, so no channel can fire.", "pyro": ["Stored", "neutral"], "battery": ["7.9 V", "neutral"], "gnss": ["—", "neutral"], "log": ["—", "neutral"]},
+   "row": {"phase": "OFF", "verdict": "Flight computer off", "level": "neutral", "detail": "The flight computer is off, so no channel can fire.", "pyro": ["SAFE", "neutral"], "battery": ["7.9 V", "neutral"], "gnss": ["—", "neutral"], "log": ["—", "neutral"]},
    "reasons": []},
   {"name": "starting, Bluetooth's word", "frame": {"st": "INITIALIZATION"}, "row": {"phase": "STARTING", "verdict": "Not ready — starting", "level": "caution", "detail": null}},
   {"name": "starting, the Tinker Base's word", "relayed": true, "frame": {"st": "INIT"}, "row": {"phase": "STARTING", "verdict": "Not ready — starting", "level": "caution"}},
@@ -225,6 +230,9 @@
    "row": {"age": ["8 s Old", "caution"], "line2": "flight", "altitudeM": 860.0, "rateMps": 20.0, "pyro": ["2/2 CONT", "neutral"]}},
   {"name": "down and out of range", "relayed": true, "fresh": {"lost": 185}, "away": [560, 45], "frame": {"st": "INFLIGHT", "fs": 1601},
    "row": {"phase": "DESCENT", "age": ["Lost 3 min", "stop"], "line2": "recovery", "pyro": ["Treat as Live", "caution"], "log": ["Recording", "neutral"]}},
+  {"name": "off by an old frame: another phone may have powered it on since", "fresh": {"stale": 12}, "frame": {"fs": 0}, "row": {"phase": "OFF", "verdict": "Held — data 12 s old", "pyro": ["Not Known", "caution"]}},
+  {"name": "Power Off confirmed and the link gone: nobody has seen it off", "fresh": {"stale": 9}, "powerOffSent": true, "row": {"phase": "—", "age": ["9 s Old", "caution"], "line2": "verdict", "verdict": "Power Off Sent", "level": "caution", "more": 0, "pyro": ["Not Known", "caution"], "battery": ["—", "neutral"], "gnss": ["—", "neutral"], "log": ["—", "neutral"]}, "reasons": []},
+  {"name": "the same a minute on, of a rocket that had landed", "fresh": {"lost": 75}, "powerOffSent": true, "away": [130, 45], "frame": {"st": "LANDED", "fs": 1617}, "row": {"phase": "—", "age": ["Lost 1 min", "stop"], "line2": "verdict", "verdict": "Power Off Sent", "pyro": ["Not Known", "caution"]}},
   {"name": "lost in flight, the phone's place unknown", "relayed": true, "fresh": {"lost": 185}, "frame": {"st": "INFLIGHT", "fs": 1601}, "row": {"line2": "flight"}},
   {"name": "landed, both charges fired", "away": [560, 45], "frame": {"st": "LANDED", "fs": 1681, "ps": 20},
    "row": {"phase": "LANDED", "line2": "recovery", "verdict": "Do not fly — LANDED", "level": "caution", "detail": "Do not fly — LANDED: power-cycle to re-arm", "pyro": ["Locked", "neutral"], "log": ["Ended", "neutral"]},
@@ -324,7 +332,8 @@
   "boost": ["flight", "signal", "pyro", "position", "battery", "recording", "tools", "power", "details"],
   "coast": ["flight", "signal", "pyro", "position", "battery", "recording", "tools", "power", "details"],
   "descent": ["recovery", "signal", "pyro", "summary", "battery", "position", "recording", "tools", "power", "details"],
-  "landed": ["recovery", "signal", "pyro", "summary", "battery", "position", "recording", "tools", "power", "details"]
+  "landed": ["recovery", "signal", "pyro", "summary", "battery", "position", "recording", "tools", "power", "details"],
+  "powerOffSent": ["pyro", "details"]
  },
  "powerOff": [
   {"name": "on the pad, two charges connected",
@@ -408,5 +417,26 @@
   {"name": "asked again after a refusal", "steps": [[0, "ask"], [0.1, "answered"], [2, "on"], [4, "on"], [20, "ask"]], "until": 20, "state": "waiting"},
   {"name": "a refusal is over with the power", "steps": [[0, "ask"], [0.1, "answered"], [2, "on"], [4, "on"], [30, "off"]], "until": 30, "state": "idle"},
   {"name": "nobody asked", "steps": [[1, "on"], [2, "on"], [9, "on"]], "until": 9, "state": "idle"}
- ]
+ ],
+ "linkLoss": [
+  {"name": "a rocket stays down until the flier connects again", "base": false, "onDashboard": true, "looksForSec": null},
+  {"name": "a rocket after a confirmed Power Off", "base": false, "onDashboard": true, "poweringOff": true, "looksForSec": 30},
+  {"name": "the same with another rocket on screen", "base": false, "onDashboard": false, "poweringOff": true, "looksForSec": 30},
+  {"name": "the base station on the dashboard", "base": true, "onDashboard": true, "looksForSec": 120},
+  {"name": "a base station that is not on it", "base": true, "onDashboard": false, "looksForSec": null},
+  {"name": "its second drop in five minutes", "base": true, "onDashboard": true, "droppedSecAgo": [40], "looksForSec": 120},
+  {"name": "its third", "base": true, "onDashboard": true, "droppedSecAgo": [240, 40], "looksForSec": null},
+  {"name": "the third when the first is five minutes back", "base": true, "onDashboard": true, "droppedSecAgo": [300, 40], "looksForSec": 120},
+  {"name": "a rocket that dropped twice before Power Off", "base": false, "onDashboard": true, "poweringOff": true, "droppedSecAgo": [60, 40], "looksForSec": 30}
+ ],
+ "linkWords": {
+  "lost": [[0, "Lost 0 s"], [8.9, "Lost 8 s"], [75, "Lost 1 min"]],
+  "looking": "Looking…",
+  "reconnect": "Reconnect",
+  "stop": "Stop",
+  "notSeenOff": "The board restarts to power off, which ends the connection. The app has not seen the flight computer off yet.",
+  "treatAsArmed": "Treat as armed.",
+  "safe": "The flight computer is off, so no channel can fire. The battery is still connected.",
+  "spoken": ["Base station disconnected", "Base station connected"]
+ }
 }

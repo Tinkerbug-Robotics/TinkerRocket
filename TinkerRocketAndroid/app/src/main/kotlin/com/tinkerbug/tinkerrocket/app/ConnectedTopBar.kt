@@ -57,8 +57,9 @@ import com.tinkerbug.tinkerrocket.session.UnitSystem
  * stay Android — the icons select tabs in place rather than pushing screens —
  * and the first button does double duty: from a tab or a tool a chevron goes
  * back to the dashboard, on the dashboard a ✕ disconnects.  The ✕ asks first
- * and names each board (iOS has the same ✕).  Files and Settings are those of
- * the rocket on screen ([com.tinkerbug.tinkerrocket.session.barDevice]).
+ * and names each board (iOS has the same ✕); with every link dropped already it
+ * just closes the page.  Files and Settings are those of the rocket on screen
+ * ([com.tinkerbug.tinkerrocket.session.barDevice]).
  *
  * Seven buttons: each gives a little on a screen too narrow for them at full
  * size ([connectedTopBarSlot]), or the last one, Settings, would be squeezed
@@ -78,6 +79,8 @@ fun ConnectedTopBar(
     onCloseTool: () -> Unit = {},
     /** The icon that is lit; none for a page of the base station's own, opened from its line. */
     lit: Int? = tab,
+    /** The board on screen dropped: it has no files or settings to open. */
+    pageIsLost: Boolean = false,
 ) {
     var asking by remember { mutableStateOf(false) }
     if (asking) DisconnectQuestion(boards, onDisconnect, onDisconnectAll, onClose = { asking = false })
@@ -100,25 +103,30 @@ fun ConnectedTopBar(
                 when {
                     toolOpen -> onCloseTool()
                     tab != 0 -> onTab(0)
+                    boards.isEmpty() -> onDisconnectAll()
                     else -> asking = true
                 }
             },
         ) {
             Icon(
                 if (back) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.Filled.Close,
-                contentDescription = if (back) "Back to dashboard" else "Disconnect",
+                contentDescription = when {
+                    back -> "Back to dashboard"
+                    boards.isEmpty() -> "Close"
+                    else -> "Disconnect"
+                },
                 tint = TrTheme.colors.savedFlights,
             )
         }
         UnitsMenuButton(unitStore)
         Spacer(Modifier.weight(1f))
-        TabIcon(Icons.AutoMirrored.Filled.MenuBook, "Files", active = lit == 1) { onTab(1) }
+        TabIcon(Icons.AutoMirrored.Filled.MenuBook, "Files", active = lit == 1, enabled = !pageIsLost) { onTab(1) }
         TabIcon(Icons.Filled.Map, "Map", active = lit == 2) { onTab(2) }
         TabIcon(Icons.Filled.Air, DRIFT_PREDICTION_TITLE, active = lit == DRIFT_PREDICTION_TAB) {
             onTab(DRIFT_PREDICTION_TAB)
         }
         VoiceIconButton(container, size = slot)
-        TabIcon(Icons.Filled.Settings, "Settings", active = lit == 3) { onTab(3) }
+        TabIcon(Icons.Filled.Settings, "Settings", active = lit == 3, enabled = !pageIsLost) { onTab(3) }
     }
     }
     }
@@ -204,13 +212,12 @@ private fun TabIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     active: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick) {
-        Icon(
-            icon, contentDescription = label,
-            tint = if (active) TrTheme.colors.savedFlights else MaterialTheme.colorScheme.onSurface,
-        )
+    IconButton(onClick = onClick, enabled = enabled) {
+        val tint = if (active) TrTheme.colors.savedFlights else MaterialTheme.colorScheme.onSurface
+        Icon(icon, contentDescription = label, tint = if (enabled) tint else tint.copy(alpha = 0.38f))
     }
 }
 

@@ -22,13 +22,9 @@ struct PairSwitcherView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ForEach(fleet.baseStations, id: \.peripheral?.identifier) { bs in
-                let isForeground = bs === fleet.foregroundBaseStation
-                Button {
-                    fleet.foregroundBSID = bs.peripheral?.identifier
-                    // Its rocket's cards, not those of a board on its own link.
-                    if let id = bs.peripheralID { fleet.activeDeviceID = id }
-                } label: {
+            ForEach(fleet.pairs, id: \.peripheralID) { bs in
+                let isForeground = bs === fleet.shownBaseStation
+                Button { fleet.showPair(bs) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "antenna.radiowaves.left.and.right")
                             .font(.caption)

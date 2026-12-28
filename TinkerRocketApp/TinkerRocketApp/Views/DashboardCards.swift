@@ -75,6 +75,27 @@ struct AttentionCard: View {
     }
 }
 
+extension View {
+    /// Of a board whose link dropped: what stands there is as it was, and
+    /// nothing can be sent.
+    func greyed(_ isGreyed: Bool) -> some View {
+        disabled(isGreyed).opacity(isGreyed ? 0.5 : 1)
+    }
+}
+
+/// After a confirmed Power Off, until live Bluetooth data says how it went.
+struct PyroNotKnownCard: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Pyro NOT KNOWN").font(.headline)
+            Text(LinkLoss.treatAsArmed).font(.subheadline.weight(.semibold)).foregroundColor(TRColor.rowCaution)
+            Text(LinkLoss.notSeenOff).font(.footnote).foregroundColor(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .dashboardCard()
+    }
+}
+
 // MARK: - On the pad
 
 /// The subsystems' dots, the checklist's count and whether the board has its
@@ -319,6 +340,9 @@ struct PositionCard: View {
     /// The receiver the flight computer found ("u-blox", "mosaic-G5"): a V9
     /// finds its receiver at boot, and this is how the pad sees which.
     var receiver: String?
+    /// How much the receiver's own words fade with age. The last position does
+    /// not: it is still the one to walk to.
+    var fade = 1.0
 
     private var status: String {
         let slot = PinnedRow.gnssSlot(telemetry, phase: .onPad).text
@@ -330,10 +354,11 @@ struct PositionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Position").font(.headline)
-            Text(status).font(.footnote)
+            Text(status).font(.footnote).opacity(fade)
             // Before the first fix: what the receiver hears ("gt").
             if let line = telemetry.gnssTrackingLine {
                 Text(line).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .opacity(fade)
             }
             if let fix { CoordinateLine(coordinate: fix.coordinate) { EmptyView() } }
         }

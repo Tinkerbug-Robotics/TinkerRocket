@@ -17,17 +17,52 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 public fun FleetManager<DeviceSession>.foregroundStation(): FleetDevice<DeviceSession>? =
     FleetDashboard.foregroundBaseStation(devices.value.values, foregroundBSID.value)
 
-/** The rockets of the foreground pair and the direct links, as they stand now. */
-public fun FleetManager<DeviceSession>.scopedRockets(): List<RocketSubject> = FleetDashboard.scoped(
-    RocketRoster.build(devices.value.values, knownDevices.devices.value), foregroundStation(),
-)
+/** The base station of the page, also once its link has dropped ([FleetDashboard.shownBaseStation]). */
+public fun FleetManager<DeviceSession>.shownStation(): FleetDevice<DeviceSession>? =
+    FleetDashboard.shownBaseStation(devices.value.values, foregroundBSID.value, lostLinks.value, heldId.value)
+
+/** Every rocket the links know, with those that dropped. */
+public fun FleetManager<DeviceSession>.roster(): List<RocketSubject> =
+    RocketRoster.build(devices.value.values, knownDevices.devices.value, lostLinks.value)
+
+/** The rockets of the pair on screen and the direct links, as they stand now. */
+public fun FleetManager<DeviceSession>.scopedRockets(): List<RocketSubject> =
+    FleetDashboard.scoped(roster(), shownStation())
 
 /** The rocket whose cards are on the dashboard ([FleetDashboard.shown]). */
 public fun FleetManager<DeviceSession>.shownRocket(): RocketSubject? {
-    val station = foregroundStation()
+    val station = shownStation()
     return FleetDashboard.shown(
-        scopedRockets(), activeDeviceId.value?.let { devices.value[it] }, station, station?.session?.focusRocketId?.value,
+        scopedRockets(), activeDeviceId.value?.let { devices.value[it] }, station,
+        station?.session?.focusRocketId?.value, heldId.value,
     )
+}
+
+/**
+ * The board whose values the page shows.  What [FleetManager] is given for
+ * `onScreen`.
+ */
+public fun FleetManager<DeviceSession>.pageDeviceId(): String? {
+    val shown = shownRocket()
+    return (shown?.direct ?: shown?.lost ?: shownStation())?.deviceId
+}
+
+/**
+ * Whether the rocket of [link] still has its row by that link.  What
+ * [FleetManager] is given for `hasRow`.
+ */
+public fun FleetManager<DeviceSession>.hasLostRow(link: LostLink<DeviceSession>): Boolean =
+    RocketRoster.build(devices.value.values, knownDevices.devices.value, listOf(link))
+        .any { it.lost?.deviceId == link.deviceId }
+
+/**
+ * The board that page is from has dropped: its files and settings are not to be
+ * had, over the radio either.
+ */
+public fun FleetManager<DeviceSession>.pageIsFromLostLink(): Boolean {
+    val shown = shownRocket()
+    val stationLost = shownStation()?.session?.droppedAtMs != null
+    return if (shown == null) stationLost else shown.lost != null || shown.direct == null && stationLost
 }
 
 /**
@@ -43,6 +78,7 @@ public fun FleetManager<DeviceSession>.barDevice(): FleetDevice<DeviceSession>? 
 
 /** What a tap on [rocket]'s row does. */
 public fun FleetManager<DeviceSession>.tapOn(rocket: RocketSubject): RowTap {
+    if (rocket.lost != null) return RowTap.SELECT
     val bs = foregroundStation()?.takeIf(rocket::isHeardBy) ?: return RowTap.SELECT
     val target = rocket.key?.rocketId ?: return RowTap.SELECT
     val followed = bs.session.focusRocketId.value
@@ -62,9 +98,40 @@ public fun FleetManager<DeviceSession>.tapOn(rocket: RocketSubject): RowTap {
  */
 public fun FleetManager<DeviceSession>.show(rocket: RocketSubject) {
     rocket.key?.takeIf { it in hiddenRocketKeys.value }?.let(::unhideRocket)
+    // Its link dropped, or that of the base station that heard it: the last
+    // values, and the base station is told whom to follow once it is back.
+    val own = if (rocket.direct != null) null
+    else rocket.lost ?: shownStation()?.takeIf { it.session.droppedAtMs != null && rocket.isHeardBy(it) }
+    hold(own?.deviceId)
+    if (own != null) {
+        if (own.session.isBaseStation) rocket.key?.rocketId?.let { own.follow(it) }
+        return
+    }
     val bs = foregroundStation()?.takeIf(rocket::isHeardBy)
     (rocket.direct ?: bs)?.deviceId?.takeIf { it != activeDeviceId.value }?.let(::setActiveDevice)
     rocket.key?.rocketId?.let { bs?.follow(it) }
+}
+
+/**
+ * The dropped link of [rocket] to put under its row: while nothing newer was
+ * heard of it, and as long as the app looks for it, also when a base station
+ * hears it meanwhile, so that Stop is there.
+ */
+public fun RocketSubject.lostLink(among: List<LostLink<DeviceSession>>): LostLink<DeviceSession>? {
+    lost?.let { own -> return among.firstOrNull { it.deviceId == own.deviceId } }
+    if (direct != null || key == null) return null
+    return among.firstOrNull {
+        val board = it.device.session.identity.value
+        it.isLooking && !it.device.session.isBaseStation && RocketKey(board.networkId ?: 0, board.rocketId ?: 0) == key
+    }
+}
+
+/** A base station's pair: its rocket's cards, not those of a board on its own link. */
+public fun FleetManager<DeviceSession>.showPair(deviceId: String) {
+    hold(deviceId)
+    if (heldId.value != null) return
+    setForegroundBS(deviceId)
+    setActiveDevice(deviceId)
 }
 
 /**
@@ -79,7 +146,7 @@ public fun FleetManager<DeviceSession>.baseStationTakingOver(dropped: FleetDevic
     val identity = dropped.session.identity.value
     val key = RocketKey(identity.networkId ?: 0, identity.rocketId ?: return null)
     val rocket = scopedRockets().firstOrNull { it.key == key && it.isHeardBy(bs) } ?: return null
-    if (tapOn(rocket) != RowTap.SELECT) return null
+    if (tapOn(rocket.copy(lost = null)) != RowTap.SELECT) return null
     bs.follow(key.rocketId)
     return bs.deviceId
 }
@@ -98,7 +165,7 @@ public fun RocketSubject.isHeardBy(baseStation: FleetDevice<DeviceSession>): Boo
  * station on screen, else of the one that heard it last.
  */
 public fun RocketSubject.shownFrame(through: FleetDevice<DeviceSession>?): TelemetryData {
-    direct?.let { return it.session.telemetry.value }
+    (direct ?: lost)?.let { return it.session.telemetry.value }
     val relay = relays.firstOrNull { it.baseStation.deviceId == through?.deviceId } ?: freshestRelay
     return relay?.remote?.telemetry ?: TelemetryData()
 }
@@ -213,6 +280,7 @@ public data class NamedRow(
             fixes: Map<RocketKey, LastValidRocketFix>,
             phone: Pair<Double, Double>?,
             nowMs: Long,
+            lost: List<LostLink<DeviceSession>> = emptyList(),
         ): List<NamedRow> {
             val units = rockets.map { it.unitId(known, nowMs) }
             val names = units.map { store.rocketOfBoard(it)?.name }
@@ -221,7 +289,7 @@ public data class NamedRow(
                 val fix = rocket.key?.let(fixes::get)
                 val frame = rocket.shownFrame(through)
                 val row = PinnedRow.of(
-                    frame, relayed = rocket.direct == null,
+                    frame, relayed = rocket.direct == null && rocket.lost == null,
                     freshness = rocket.shownFreshness(nowMs), nowMs = nowMs,
                     // On its own link it is next to the phone, and whether a
                     // charge is still live matters more than where it is.
@@ -232,6 +300,7 @@ public data class NamedRow(
                         sharesId = FleetDashboard.sharesId(rocket, nowMs),
                         updateUnfinished = rocket.direct?.let { syncer?.settingsHold?.invoke(it.session) } == true,
                     ),
+                    powerOffSent = lost.any { it.deviceId == rocket.lost?.deviceId && it.poweringOff },
                 )
                 NamedRow(
                     rocket, name = name ?: rocket.name, board = rocket.name.takeIf { name != null && name != it },
@@ -248,4 +317,4 @@ public fun RocketSubject.nameIn(store: RocketProfileStore, known: List<KnownDevi
 
 /** The hardware ID of its board; empty while nothing says which one it is. */
 public fun RocketSubject.unitId(known: List<KnownDevice>, nowMs: Long): String =
-    direct?.session?.identity?.value?.unitId ?: FirmwareStamp.record(this, known, nowMs)?.unitID.orEmpty()
+    (direct ?: lost)?.session?.identity?.value?.unitId ?: FirmwareStamp.record(this, known, nowMs)?.unitID.orEmpty()

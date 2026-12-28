@@ -623,6 +623,12 @@ final class DashboardTests: XCTestCase {
         try await check(["Disconnect", "Display Units", "Rockets"] + screens)
         fleet.linkDidDrop(try XCTUnwrap(board.peripheralID), name: "TR-R-Test") {}
         await settle()
+        // Greyed: they are the dropped board's, until its page is left.
+        XCTAssertTrue(fleet.pageIsFromLostLink)
+        XCTAssertFalse(root.buttons.contains("Rockets"))
+        try await check(["Disconnect", "Display Units"] + screens)
+        fleet.forgetLostLinks()
+        await settle()
         XCTAssertTrue(fleet.barDevice === station)
         XCTAssertFalse(root.buttons.contains("Rockets"))
         try await check(["Disconnect", "Display Units"] + screens)

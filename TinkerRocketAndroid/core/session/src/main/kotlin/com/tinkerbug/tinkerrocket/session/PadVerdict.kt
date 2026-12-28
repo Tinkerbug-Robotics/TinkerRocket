@@ -28,10 +28,19 @@ public enum class DisplayPhase(public val word: String) {
     COAST("COAST"),
     DESCENT("DESCENT"),
     LANDED("LANDED"),
-    UNKNOWN("UNKNOWN");
+    UNKNOWN("UNKNOWN"),
+
+    /**
+     * Not from a frame: the link dropped after a confirmed Power off, and nobody
+     * has seen what came of it ([LostLink.poweringOff]).
+     */
+    POWER_OFF_SENT("—");
 
     /** In the air, from launch to landing. */
     public val inFlight: Boolean get() = this == BOOST || this == COAST || this == DESCENT
+
+    /** There is no flight computer to speak for its readings. */
+    internal val saysNothing: Boolean get() = this == OFF || this == WAITING || this == POWER_OFF_SENT
 
     public companion object {
         /**
@@ -147,6 +156,9 @@ public data class PadVerdict(
          * @param staleAgeSec age of the newest frame while the stream is not
          *   live, else null. The verdict is held then, not repeated (#836).
          */
+        internal val powerOffSent: PadVerdict =
+            plain(StatusLevel.CAUTION, LinkLoss.POWER_OFF_SENT, LinkLoss.NOT_SEEN_OFF)
+
         public fun of(
             t: TelemetryData,
             relayed: Boolean,
@@ -174,6 +186,7 @@ public data class PadVerdict(
                 DisplayPhase.UNKNOWN -> return plain(
                     StatusLevel.STOP, "Do not fly — state unknown", "The rocket reports a state this app does not know.",
                 )
+                DisplayPhase.POWER_OFF_SENT -> return powerOffSent
                 DisplayPhase.WAITING, DisplayPhase.ON_PAD ->
                     if (!t.hasSensorHealth) return waiting
             }

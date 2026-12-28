@@ -31,6 +31,7 @@ import com.tinkerbug.tinkerrocket.session.RadioOnlyPrompt
 import com.tinkerbug.tinkerrocket.session.barDevice
 import com.tinkerbug.tinkerrocket.session.foregroundStation
 import com.tinkerbug.tinkerrocket.session.nameIn
+import com.tinkerbug.tinkerrocket.session.pageIsFromLostLink
 import com.tinkerbug.tinkerrocket.session.rocketIdsInUse
 import com.tinkerbug.tinkerrocket.session.shownRocket
 import kotlinx.coroutines.launch
@@ -203,11 +204,11 @@ class MainActivity : ComponentActivity() {
 
                     val devices by fleet.devices.collectAsState()
                     val active by fleet.activeDeviceId.collectAsState()
-                    val activeDevice = active?.let { devices[it] }
+                    val connectedDevice = active?.let { devices[it] }
 
                     BoardQuestions(
                         connected = devices.values,
-                        active = activeDevice,
+                        active = connectedDevice,
                         syncer = container.syncer,
                         rockets = container.profileStore,
                         knownDevices = container.knownDevices,
@@ -231,6 +232,20 @@ class MainActivity : ComponentActivity() {
                     val otaInFlight = otaCandidate?.takeIf {
                         otaState !is com.tinkerbug.tinkerrocket.session.OtaSession.State.Idle
                     }
+
+                    // The dashboard stays when a board's link drops: what it
+                    // said last, until the flier closes the page (owner,
+                    // 2026-12-28).  A flash outranks it, unless that ended well
+                    // and the board dropped later.
+                    val lostLinks by fleet.lostLinks.collectAsState()
+                    val heldId by fleet.heldId.collectAsState()
+                    val updateHolds = connectedDevice == null && otaInFlight != null &&
+                        otaState !is com.tinkerbug.tinkerrocket.session.OtaSession.State.Verified
+                    val lostDevice = (lostLinks.firstOrNull { it.deviceId == heldId }
+                        ?: lostLinks.lastOrNull()?.takeIf { connectedDevice == null })
+                        ?.device?.takeUnless { updateHolds }
+                    val activeDevice = lostDevice ?: connectedDevice
+                    val pageIsLost = fleet.pageIsFromLostLink()
 
                     // Voice and settings sync for the REAL fleet are bound at
                     // process scope in AppContainer, not here: a LaunchedEffect
@@ -294,6 +309,7 @@ class MainActivity : ComponentActivity() {
                         dashboardChecklist.holdsTheScreen(activeDevice) -> DashboardToolHost(
                             checklist = dashboardChecklist,
                             activeDevice = activeDevice,
+                            isLost = lostDevice != null,
                             checklistScreen = { list, onBack ->
                                 // The same screen the Preflight Checklist page
                                 // opens, on whichever link speaks for the
@@ -327,8 +343,8 @@ class MainActivity : ComponentActivity() {
                             // (OtaProgressScreen stands in meanwhile); its
                             // screen comes back with the device, the run
                             // still going (docs/plans/rocket-firmware-bundle.md).
-                            LaunchedEffect(device.deviceId) {
-                                if (container.rocketUpdateRunning(device.deviceId)) {
+                            LaunchedEffect(device.deviceId, lostDevice != null) {
+                                if (lostDevice == null && container.rocketUpdateRunning(device.deviceId)) {
                                     tools.open("ota", device.deviceId)
                                 }
                             }
@@ -413,8 +429,13 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     lit = tab.takeUnless { fromLine },
+                                    pageIsLost = pageIsLost,
                                     boards = devices.values,
                                     onDisconnect = {
+                                        // The last one: the page closes, so
+                                        // nothing goes on looking for a board
+                                        // that dropped, either.
+                                        if (devices.size == 1) fleet.forgetLostLinks()
                                         fleet.disconnect(it)
                                         demoFleet = null
                                     },

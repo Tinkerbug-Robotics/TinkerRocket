@@ -38,7 +38,8 @@ final class PinnedRowCasesTests: XCTestCase {
                 known: .init(
                     pyroSettings: pyroSettings,
                     sharesID: one["sharesID"] as? Bool ?? false,
-                    updateUnfinished: one["updateUnfinished"] as? Bool ?? false))
+                    updateUnfinished: one["updateUnfinished"] as? Bool ?? false),
+                powerOffSent: one["powerOffSent"] as? Bool ?? false)
 
             for (key, want) in try XCTUnwrap(one["row"] as? Object) {
                 XCTAssertEqual(try value(key, of: row), want as? NSObject, "\(name): \(key)")
@@ -192,6 +193,31 @@ final class PinnedRowCasesTests: XCTestCase {
             let state = watch.state(at: try at(XCTUnwrap(one["until"])), transferring: one["transfer"] as? Bool ?? false)
             XCTAssertEqual(state.rawValue, one["state"] as? String, "\(one["name"] ?? "")")
         }
+    }
+
+    /// For how long the app looks by itself for a board whose link dropped, and
+    /// the words for it.
+    func testALostLink() throws {
+        let file = try fixture()
+        let cases = try XCTUnwrap(file["linkLoss"] as? [Object])
+        XCTAssertGreaterThanOrEqual(cases.count, 9, "the file lost its cases")
+        for one in cases {
+            let sec = LinkLoss.looksFor(isBaseStation: try XCTUnwrap(one["base"] as? Bool),
+                                        onDashboard: try XCTUnwrap(one["onDashboard"] as? Bool),
+                                        poweringOff: one["poweringOff"] as? Bool ?? false,
+                                        earlierDrops: (one["droppedSecAgo"] as? [NSNumber] ?? []).map(\.doubleValue))
+            XCTAssertEqual(sec, (one["looksForSec"] as? NSNumber)?.doubleValue, "\(one["name"] ?? "")")
+        }
+        let words = try XCTUnwrap(file["linkWords"] as? Object)
+        for pair in try XCTUnwrap(words["lost"] as? [[Any]]) {
+            XCTAssertEqual(LinkLoss.lostText(try XCTUnwrap(pair[0] as? NSNumber).doubleValue), pair[1] as? String)
+        }
+        for (key, text) in ["looking": LinkLoss.looking, "reconnect": LinkLoss.reconnect, "stop": LinkLoss.stop,
+                            "notSeenOff": LinkLoss.notSeenOff, "treatAsArmed": LinkLoss.treatAsArmed,
+                            "safe": LinkLoss.safe] {
+            XCTAssertEqual(text, words[key] as? String, key)
+        }
+        XCTAssertEqual([LinkLoss.baseStationLostSpoken, LinkLoss.baseStationBackSpoken], words["spoken"] as? [String])
     }
 
     // MARK: - Reading a case

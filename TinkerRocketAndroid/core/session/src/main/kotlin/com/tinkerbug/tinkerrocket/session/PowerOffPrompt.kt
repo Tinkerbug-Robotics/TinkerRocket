@@ -110,7 +110,7 @@ public class PowerOffPrompt(name: String, t: TelemetryData, staleAgeSec: Double?
             DisplayPhase.BOOST, DisplayPhase.COAST, DisplayPhase.DESCENT ->
                 if (t.simActive) "A simulated flight is running." else "It is in flight."
             DisplayPhase.WAITING, DisplayPhase.OFF, DisplayPhase.STARTING, DisplayPhase.CALIBRATING,
-            DisplayPhase.UNKNOWN,
+            DisplayPhase.UNKNOWN, DisplayPhase.POWER_OFF_SENT,
             -> "It is on."
         }
 
@@ -122,7 +122,7 @@ public class PowerOffPrompt(name: String, t: TelemetryData, staleAgeSec: Double?
                 DisplayPhase.BOOST, DisplayPhase.COAST, DisplayPhase.DESCENT -> "in flight$sim"
                 DisplayPhase.STARTING -> "starting"
                 DisplayPhase.CALIBRATING -> "calibrating"
-                DisplayPhase.WAITING, DisplayPhase.OFF, DisplayPhase.UNKNOWN -> "on"
+                DisplayPhase.WAITING, DisplayPhase.OFF, DisplayPhase.UNKNOWN, DisplayPhase.POWER_OFF_SENT -> "on"
             }
         }
 

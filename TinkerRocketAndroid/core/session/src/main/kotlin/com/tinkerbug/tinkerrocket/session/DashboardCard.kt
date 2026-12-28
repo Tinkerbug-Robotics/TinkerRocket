@@ -22,6 +22,7 @@ public enum class DashboardCard {
                 listOf(FLIGHT, SIGNAL, PYRO, POSITION, BATTERY, RECORDING, TOOLS, POWER, DETAILS)
             DisplayPhase.DESCENT, DisplayPhase.LANDED ->
                 listOf(RECOVERY, SIGNAL, PYRO, SUMMARY, BATTERY, POSITION, RECORDING, TOOLS, POWER, DETAILS)
+            DisplayPhase.POWER_OFF_SENT -> listOf(PYRO, DETAILS)
         }
     }
 }

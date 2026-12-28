@@ -63,8 +63,17 @@ class BLEFleet: NSObject, ObservableObject {
         return devices.first { $0.unitID == unitID }
     }
 
-    /// Which device the dashboard is currently showing.
+    /// Which connected device the dashboard is showing (`shownRocket`).
     @Published var activeDeviceID: UUID?
+
+    /// The boards whose link dropped by itself, the last one last (`LostLink`).
+    /// They are not among `devices`: nothing is sent to them, and voice and the
+    /// settings sync leave them alone.
+    @Published private(set) var lostLinks: [LostLink] = []
+
+    /// The one of them that still has the dashboard, instead of a connected
+    /// board: it was on screen when it dropped, and gets the screen back.
+    @Published var heldLinkID: UUID?
 
     /// Latest usable rocket GPS fix per rocket.  Lives on the fleet
     /// (not on a BLEDevice) because BLEFleet destroys+recreates a
@@ -227,6 +236,23 @@ class BLEFleet: NSObject, ObservableObject {
         !devices.isEmpty
     }
 
+    /// The dashboard is up: a board is connected, or one dropped and its last
+    /// values are there until the flier closes the page.
+    var showsDashboard: Bool { isConnected || !lostLinks.isEmpty }
+
+    func lostLink(of device: BLEDevice?) -> LostLink? {
+        lostLinks.first { $0.device === device }
+    }
+
+    var heldDevice: BLEDevice? { lostLinks.first { $0.id == heldLinkID }?.device }
+
+    /// The base station of the page: `foregroundBaseStation`, or the one whose
+    /// link dropped. Only to show it: commands and voice go by the former.
+    var shownBaseStation: BLEDevice? {
+        if let held = heldDevice, held.isBaseStation { return held }
+        return foregroundBaseStation ?? lostLinks.last { $0.device.isBaseStation }?.device
+    }
+
     // MARK: - Rocket roster (#390)
 
     /// Connected base-station links.
@@ -238,7 +264,7 @@ class BLEFleet: NSObject, ObservableObject {
     /// while that BS is still connected, else the first connected BS.
     var foregroundBaseStation: BLEDevice? {
         if let id = foregroundBSID,
-           let bs = baseStations.first(where: { $0.peripheral?.identifier == id }) {
+           let bs = baseStations.first(where: { $0.peripheralID == id }) {
             return bs
         }
         return baseStations.first
@@ -247,14 +273,17 @@ class BLEFleet: NSObject, ObservableObject {
     /// #390: the link the map draws and the landing predictor listens to — the
     /// foreground base station when one is connected, since it is the session's
     /// infrastructure and outlasts a rocket's own link at launch, else the
-    /// active link.  Files and Settings are `barDevice`'s.
+    /// active link.  When that drops with the page still on it, or with
+    /// nothing else connected, it stays: the map keeps its last fix, and the
+    /// predictor its prediction.  Files and Settings are `barDevice`'s.
     var mapDevice: BLEDevice? {
-        foregroundBaseStation ?? activeDevice
+        if let held = heldDevice, held.isBaseStation { return held }
+        return foregroundBaseStation ?? activeDevice ?? heldDevice ?? lostLinks.last?.device
     }
 
     /// Every rocket currently known, merged across links (#390).
     var rockets: [RocketSubject] {
-        RocketRoster.build(devices: devices, knownDevices: knownDevices)
+        RocketRoster.build(devices: devices, lost: lostLinks, knownDevices: knownDevices)
     }
 
     /// The roster minus rockets the user hid — what the dashboard shows.
@@ -269,9 +298,9 @@ class BLEFleet: NSObject, ObservableObject {
     /// carries, plus anything directly connected (an explicit user action
     /// always shows), plus identifying links.
     var scopedRockets: [RocketSubject] {
-        let foreground = foregroundBaseStation
+        let foreground = shownBaseStation
         return rockets.filter { subject in
-            if subject.direct != nil { return true }
+            if subject.direct != nil || subject.lost != nil { return true }
             guard let fg = foreground else { return false }
             return subject.relays.contains { $0.baseStation === fg }
         }
@@ -354,7 +383,12 @@ class BLEFleet: NSObject, ObservableObject {
     // board, which was confusing. So an unexpected drop no longer starts a
     // reconnect, and no scan or parked connect brings the board back.
     //
-    // The one exception is a deliberate flow: a firmware update of the board's
+    // Two exceptions, both with an end (owner, 2026-12-28, `LinkLoss`): the
+    // restart that a confirmed Power Off causes, and the base station on the
+    // dashboard. Those are pending connects (`look(for:until:)`), as is what
+    // the Reconnect button starts.
+    //
+    // And one deliberate flow: a firmware update of the board's
     // own computer reboots it, and the update waits up to 60 s for the board to
     // come back to confirm the new version (OTASession, step 7/8). That drop,
     // and only while the update is still waiting, takes the reboot reconnect
@@ -397,7 +431,8 @@ class BLEFleet: NSObject, ObservableObject {
     /// drop differ only in the status line and in the scan list being cleared.
     /// The ledger still decides that, and it keeps a user disconnect from ever
     /// taking the reboot reconnect.
-    private var userInitiatedDisconnects = UserDisconnectLedger()
+    /// Not private: a test has no peripheral to disconnect.
+    var userInitiatedDisconnects = UserDisconnectLedger()
     // #571: ALL peripherals handed back by CoreBluetooth state restoration —
     // a BS + direct-rocket session restores two, and keeping only .first
     // silently lost the second (it never reappeared because the restored
@@ -688,6 +723,17 @@ class BLEFleet: NSObject, ObservableObject {
         rebootReconnectExpected = { [weak self] id in
             self?.otaSessions[id]?.awaitsRebootReconnect ?? false
         }
+        requestLink = { [weak self] device in
+            guard let self, let peripheral = device.peripheral else { return }
+            // Retained as any other connect (#173).
+            self.connectingPeripherals[peripheral.identifier] = peripheral
+            // Off: asked again once it is on (centralManagerDidUpdateState).
+            if self.centralManager.state == .poweredOn { self.centralManager.connect(peripheral, options: nil) }
+        }
+        cancelLink = { [weak self] device in
+            guard let self, let peripheral = device.peripheral, self.centralManager.state == .poweredOn else { return }
+            self.centralManager.cancelPeripheralConnection(peripheral)
+        }
         centralManager = CBCentralManager(
             delegate: self,
             queue: nil,
@@ -698,6 +744,117 @@ class BLEFleet: NSObject, ObservableObject {
 
     override convenience init() {
         self.init(knownDevices: KnownDeviceStore(), landingLog: LandingLog())
+        lookLimitStore = .standard
+    }
+
+    // MARK: - Boards whose link dropped
+
+    /// The clock of the limits below: the wall's, which goes on while the app
+    /// sleeps. A seam for the tests.
+    var nowProvider: () -> Date = { Date() }
+
+    /// Asks iOS for the link of a dropped board. It has no timeout and holds
+    /// while the app sleeps. A seam, with the next: a CBPeripheral cannot be
+    /// built in a test.
+    var requestLink: (BLEDevice) -> Void = { _ in }
+    /// Takes that back, or ends a link that came too late.
+    var cancelLink: (BLEDevice) -> Void = { _ in }
+
+    /// When each base station dropped lately (`LinkLoss.looksFor`).
+    private var baseStationDrops: [UUID: [Date]] = [:]
+    private var lookTimers: [UUID: Timer] = [:]
+
+    /// The limits on disk, by peripheral: iOS may close the app while it
+    /// sleeps, keep the pending connect, and start the app again with the link.
+    /// nil in tests, which must not write the app's own defaults.
+    private var lookLimitStore: UserDefaults?
+    private static let lookLimitsKey = "bleLookingUntil"
+    private var lookLimits: [String: Double] {
+        get { lookLimitStore?.dictionary(forKey: Self.lookLimitsKey) as? [String: Double] ?? [:] }
+        set { lookLimitStore?.set(newValue, forKey: Self.lookLimitsKey) }
+    }
+
+    /// Reconnect was tapped: look for the board until it connects or the flier
+    /// stops it.
+    func look(for id: UUID) { look(for: id, until: nil) }
+
+    private func look(for id: UUID, until limit: Date?) {
+        guard let i = lostLinks.firstIndex(where: { $0.id == id }) else { return }
+        endLookTimer(id)
+        lostLinks[i].looking = limit.map(LostLink.Looking.until) ?? .untilFound
+        if let limit {
+            lookLimits[id.uuidString] = limit.timeIntervalSince1970
+            lookTimers[id] = Timer.scheduledTimer(withTimeInterval: limit.timeIntervalSince(nowProvider()),
+                                                  repeats: false) { [weak self] _ in
+                // The phone's clock may have been set back in between.
+                self?.endOverdueLooks(at: max(limit, self?.nowProvider() ?? limit))
+            }
+        }
+        requestLink(lostLinks[i].device)
+    }
+
+    /// At a limit, and when the app wakes up past one.
+    func endOverdueLooks(at now: Date) {
+        for link in lostLinks where link.isLooking && link.isTooLate(at: now) { stopLooking(for: link.id) }
+    }
+
+    func stopLooking(for id: UUID) {
+        guard let i = lostLinks.firstIndex(where: { $0.id == id }), lostLinks[i].isLooking else { return }
+        endLookTimer(id)
+        lostLinks[i].looking = .ended
+        connectingPeripherals[id] = nil
+        cancelLink(lostLinks[i].device)
+    }
+
+    private func endLookTimer(_ id: UUID) {
+        lookTimers.removeValue(forKey: id)?.invalidate()
+        if lookLimits[id.uuidString] != nil { lookLimits[id.uuidString] = nil }
+    }
+
+    /// The flier is done with it: nothing looks for it or shows it any more.
+    func forget(_ id: UUID) {
+        stopLooking(for: id)
+        lostLinks.removeAll { $0.id == id }
+        if heldLinkID == id { heldLinkID = nil }
+    }
+
+    func forgetLostLinks() { lostLinks.map(\.id).forEach(forget) }
+
+    /// A dropped rocket that a base station took over, and nobody looks for:
+    /// its old values are not to come back when that base station goes too.
+    private func forgetTakenOver() {
+        let shown = rockets.compactMap(\.lost)
+        for link in lostLinks where !link.device.isBaseStation && !link.isLooking
+            && !shown.contains(where: { $0 === link.device }) { forget(link.id) }
+    }
+
+    /// The link of `device` dropped by itself: the dashboard keeps it, and the
+    /// app looks for it where `LinkLoss` says so.
+    private func keep(_ device: BLEDevice, link id: UUID, at now: Date, wasOnScreen: Bool, wasBaseOfPage: Bool,
+                      wasPoweringOff: Bool) {
+        lostLinks.removeAll { $0.id == id }
+        lostLinks.append(LostLink(id: id, device: device, droppedAt: now, poweringOff: wasPoweringOff))
+        let isBase = device.isBaseStation
+        // A base station still hears that rocket, which goes on from there.
+        guard isBase || wasPoweringOff || rockets.contains(where: { $0.lost === device }) else {
+            lostLinks.removeLast()
+            return
+        }
+        // A rocket leaves the page to a board that is still connected, as it
+        // always has; its own row stays. Not when the flier has just asked it to
+        // power off, and a base station's page is the flight.
+        if wasOnScreen, isBase || wasPoweringOff || devices.isEmpty { heldLinkID = id }
+
+        let earlier = (baseStationDrops[id] ?? []).map { now.timeIntervalSince($0) }
+        if isBase {
+            baseStationDrops[id] = (baseStationDrops[id] ?? [])
+                .filter { now.timeIntervalSince($0) < LinkLoss.dropsWithinSec } + [now]
+        }
+        if let sec = LinkLoss.looksFor(isBaseStation: isBase, onDashboard: wasBaseOfPage,
+                                       poweringOff: wasPoweringOff && !device.comesBackFromPowerOff,
+                                       earlierDrops: earlier) {
+            look(for: id, until: now.addingTimeInterval(sec))
+        }
     }
 
     // MARK: - Scanning
@@ -748,10 +905,17 @@ class BLEFleet: NSObject, ObservableObject {
         statusMessage = "Connecting to \(device.name)..."
         // Retain the peripheral for the duration of the connect (#173).
         connectingPeripherals[device.peripheral.identifier] = device.peripheral
+        // By hand, so whatever the app was doing about it is over.
+        if let i = lostLinks.firstIndex(where: { $0.id == device.peripheral.identifier }) {
+            endLookTimer(device.peripheral.identifier)
+            lostLinks[i].looking = .untilFound
+        }
         centralManager.connect(device.peripheral, options: nil)
     }
 
     func disconnect(_ device: BLEDevice) {
+        // It dropped by itself while the flier was asked.
+        if let lost = lostLink(of: device) { return forget(lost.id) }
         // Virtual rocket: no peripheral, no CoreBluetooth teardown — stop
         // the driver and remove directly (the didDisconnect path can never
         // fire for it).
@@ -769,8 +933,9 @@ class BLEFleet: NSObject, ObservableObject {
         }
     }
 
-    /// Disconnect all devices (convenience for single-device mode).
+    /// Disconnect all devices, and be done with those that dropped.
     func disconnectAll() {
+        forgetLostLinks()
         if let v = virtualDriver {
             v.stop()
             v.device.onDisconnect()
@@ -893,7 +1058,6 @@ extension BLEFleet: CBCentralManagerDelegate {
             // #571: resume every restored peripheral that is still connected.
             // Those links never dropped: iOS kept them up while the app was
             // relaunched, so resuming them is not a reconnect.
-            var resumedAny = false
             var anyNotConnected = false
             for p in restoredPeripherals {
                 guard p.state == .connected else {
@@ -908,6 +1072,13 @@ extension BLEFleet: CBCentralManagerDelegate {
                     anyNotConnected = true
                     continue
                 }
+                // The app had stopped looking for it by the time it came
+                // (`lookLimits`).
+                if let limit = lookLimits[p.identifier.uuidString], nowProvider().timeIntervalSince1970 > limit {
+                    central.cancelPeripheralConnection(p)
+                    anyNotConnected = true
+                    continue
+                }
                 print("[BLE] Restored peripheral still connected — resuming \(p.name ?? "unknown")")
                 let device = BLEDevice(peripheral: p, name: p.name ?? "Restored")
                 // #290: mirror the didConnect path. Without the fleet backref,
@@ -918,15 +1089,20 @@ extension BLEFleet: CBCentralManagerDelegate {
                 device.onConnect()
                 devices.append(device)
                 if activeDeviceID == nil { activeDeviceID = p.identifier }
-                resumedAny = true
             }
             restoredPeripherals = []
+            // Bluetooth was off and is back: what the app was looking for it
+            // still is. Any other limit on disk was an earlier launch's.
+            endOverdueLooks(at: nowProvider())
+            let looking = Set(lostLinks.filter(\.isLooking).map(\.id.uuidString))
+            lookLimits = lookLimits.filter { looking.contains($0.key) }
+            for link in lostLinks where link.isLooking { requestLink(link.device) }
             // Scan when anything is missing: nothing restored at all, or a
             // restored link that didn't survive the relaunch. The scan only
             // fills the list; connecting is the user's tap. (When every
             // restored link resumed, behave as before — no scan while
             // connected.)
-            if !resumedAny || anyNotConnected {
+            if !showsDashboard || anyNotConnected {
                 startScanning()
             }
         default:
@@ -1034,9 +1210,18 @@ extension BLEFleet {
     /// A link came up: the user's own connect, a still-pending connect from
     /// before, or the reboot reconnect of a firmware update.
     func linkDidConnect(_ device: BLEDevice, link id: UUID, name: String) {
+        let lost = lostLinks.first { $0.id == id }
+        if let lost, lost.isTooLate(at: nowProvider()) {
+            // iOS held the pending connect while the app slept.
+            if lost.isLooking { stopLooking(for: id) } else { cancelLink(device) }
+            return
+        }
         // A reboot reconnect that landed is over; for any other connect this
         // clears nothing.
         endRebootReconnect(id)
+        // The same board, by its peripheral: a renamed one's name does not say
+        // which kind it is.
+        if let lost, device.deviceType == .unknown { device.deviceType = lost.device.deviceType }
         // Connection resolved — the BLEDevice now owns the peripheral (#173).
         connectingPeripherals[id] = nil
         // Any pending user-disconnect marker for this peripheral is now stale:
@@ -1046,33 +1231,59 @@ extension BLEFleet {
         adopt(device, peripheralID: id)
         device.onConnect()
         devices.append(device)
+        if let lost {
+            endLookTimer(id)
+            lostLinks.removeAll { $0.id == id }
+            if lost.poweringOff { device.awaitPowerOff() }
+        }
 
         // A board that connects never takes the dashboard from one already on
         // it: it becomes active only when nothing is, or when it is back from a
-        // restart with its settings or tools still open.
-        if activeDeviceID == nil {
+        // restart with its settings or tools still open.  One that dropped while
+        // it was on screen, and still is, goes on where it was.
+        if heldLinkID == id {
+            heldLinkID = nil
+            activeDeviceID = id
+            if device.isBaseStation, foregroundBaseStation !== device { foregroundBSID = id }
+        } else if activeDeviceID == nil {
             activeDeviceID = id
         } else if openedLink == id {
             makeActive(device)
         }
 
         statusMessage = "Connected to \(name)"
+        if lost != nil, device === voiceDevice { flightAnnouncer?.baseStation(isConnected: true) }
     }
 
     /// A link ended. A board that dropped stays disconnected until the user
     /// connects to it again (owner's rule, 2026-12-04): no reconnect, no scan,
-    /// no parked connect. The one exception is the reboot a firmware update of
-    /// that board causes, while the update still waits for it; `reconnect`
-    /// starts that.
+    /// no parked connect. The exceptions are the two of `LinkLoss` (`keep`), and
+    /// the reboot a firmware update of that board causes, while the update still
+    /// waits for it; `reconnect` starts that.
     ///
     /// The other boards are left alone: only this link's device, observer and
     /// pending connect go, and the active board changes only when it is the
     /// one that dropped (it then falls to the base station that still hears its
     /// rocket, else to the next connected board, or none).
     func linkDidDrop(_ id: UUID, name: String, reconnect: () -> Void) {
+        forgetTakenOver()
         let dropped = device(forLink: id)
-        let shown = shownRocket.flatMap { $0.direct === dropped ? $0.key : nil }
-        dropped?.onDisconnect()
+        let onScreen = shownRocket
+        let shown = onScreen.flatMap { $0.direct === dropped ? $0.key : nil }
+        let wasOnScreen = heldDevice?.isBaseStation != true && onScreen?.lost == nil
+            && dropped === (onScreen?.direct ?? foregroundBaseStation)
+        let wasBaseOfPage = dropped === shownBaseStation, wasVoice = dropped === voiceDevice
+        let wasPoweringOff = dropped?.isPoweringOff == true
+        let byUser = userInitiatedDisconnects.consume(id)
+        let restarts = !byUser && rebootReconnectExpected(id)
+        let now = nowProvider()
+        if byUser || restarts {
+            dropped?.onDisconnect()
+            // The board no longer has the announcer: the routing took it away.
+            if wasVoice { flightAnnouncer?.reset() }
+        } else {
+            dropped?.onDrop(at: now)
+        }
         devices.removeAll { $0.peripheralID == id }
         // No longer connecting/connected — drop the strong ref (#173).
         connectingPeripherals[id] = nil
@@ -1082,7 +1293,7 @@ extension BLEFleet {
             activeDeviceID = (baseStation(takingOver: shown) ?? devices.first)?.peripheralID
         }
 
-        if userInitiatedDisconnects.consume(id) {
+        if byUser {
             endRebootReconnect(id)
             statusMessage = "Disconnected"
             discoveredDevices = []
@@ -1096,14 +1307,21 @@ extension BLEFleet {
         // reboot reconnect's watchdog cancelled, or a restored one). There is
         // no drop to report, and a running reboot reconnect has already taken
         // its next step.
-        guard dropped != nil else { return }
+        guard let dropped else { return }
 
-        if rebootReconnectExpected(id) {
+        if restarts {
             reconnect()
             return
         }
         endRebootReconnect(id)
         statusMessage = "Disconnected from \(name)"
+        keep(dropped, link: id, at: now, wasOnScreen: wasOnScreen, wasBaseOfPage: wasBaseOfPage,
+             wasPoweringOff: wasPoweringOff)
+        if wasVoice {
+            // Another base station speaks from here on, of another flight.
+            if voiceDevice != nil { flightAnnouncer?.reset() }
+            flightAnnouncer?.baseStation(isConnected: false)
+        }
     }
 
     /// A connect attempt failed. Only a running reboot reconnect tries again;
@@ -1119,6 +1337,13 @@ extension BLEFleet {
         // still waits.
         if reconnectAttempts[id] != nil {
             reconnect()
+        } else if lostLinks.contains(where: { $0.id == id && $0.isLooking }) {
+            // What looks for a dropped board goes on looking, a little later: a
+            // failure can come back at once.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, let link = self.lostLinks.first(where: { $0.id == id }), link.isLooking else { return }
+                self.requestLink(link.device)
+            }
         }
     }
 

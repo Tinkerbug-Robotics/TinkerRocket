@@ -459,6 +459,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// the frame-carried status, worsened by the app-computed focused-rocket
     /// age when that is staler (never improved — a BS-reported STALE stays).
     var effectiveDataStatus: TelemetryData.DataStatus {
+        if droppedAt != nil, telemetry.data_status != .syncing { return .stale }
         guard isBaseStation, telemetry.data_status != .syncing,
               let age = focusedRelayAgeMs, age > Self.relayStaleThresholdMs
         else { return telemetry.data_status }
@@ -620,6 +621,23 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         UIApplication.shared.isIdleTimerDisabled = true
         peripheral?.discoverServices([serviceUUID])
         startRSSITimer()
+    }
+
+    /// When this link dropped by itself (`BLEFleet.lostLinks`), nil for any
+    /// other. The dashboard goes on showing what it said last.
+    private(set) var droppedAt: Date?
+    /// The pyro triggers for those cards: the drop clears `rocketConfig`.
+    private(set) var configBeforeDrop: RocketConfig?
+
+    /// `onDisconnect`, for a link that dropped by itself. Voice keeps the state
+    /// of the flight, which a disconnect of the user's clears: the base station
+    /// may be back in seconds, and a launch position taken again in the air
+    /// would make every spoken distance wrong. A new flight clears it anyway.
+    func onDrop(at now: Date) {
+        droppedAt = now
+        configBeforeDrop = rocketConfig
+        flightAnnouncer = nil
+        onDisconnect()
     }
 
     func onDisconnect() {
@@ -880,8 +898,25 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// alone.
     func beginPowerOff() {
         guard isConnected, PowerOffPrompt.greyed(telemetry, staleAgeSec: isSilent ? 0 : nil) == nil else { return }
+        comesBackFromPowerOff = false
         powerOff.ask(at: nowProvider())
         sendPowerState(railOn: false)
+    }
+
+    private(set) var comesBackFromPowerOff = false
+
+    /// Power Off was confirmed, and what came of it has not been seen.
+    var isPoweringOff: Bool {
+        powerOff.state(at: nowProvider(), transferring: isBusyWithFile) == .waiting
+    }
+
+    /// The board is back after a confirmed Power Off took its link: its frames
+    /// say whether it did it. Once: `comesBackFromPowerOff` keeps a second drop
+    /// from starting the wait again.
+    func awaitPowerOff() {
+        comesBackFromPowerOff = true
+        powerOff.ask(at: nowProvider())
+        powerOff.answered(failed: false, at: nowProvider())
     }
 
     func clearPoweringOn() {
@@ -3693,11 +3728,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 // rocket is the one on screen, which is usually but not always
                 // the focused one (VoiceRocketPolicy).
                 if let announcer = self.flightAnnouncer, rocketID == self.voiceRocketID {
-                    if let following = self.voiceStreamRocketID, following != rocketID {
+                    if let following = self.voiceStreamRocketID ?? announcer.streamRocketID, following != rocketID {
                         print("[VOICE] callouts move from rocket \(following) to rocket \(rocketID)")
                         announcer.followStream(baseline: priorFrame)
                     }
                     self.voiceStreamRocketID = rocketID
+                    announcer.streamRocketID = rocketID
                     announcer.processTelemetry(newTelemetry)
                 }
                 return

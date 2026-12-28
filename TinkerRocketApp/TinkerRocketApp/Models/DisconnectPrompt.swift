@@ -15,7 +15,7 @@ struct DisconnectPrompt: Equatable {
     /// The button that drops all of them, with two or more.
     let all: String?
 
-    static let message = "The app does not reconnect by itself."
+    static let message = "It stays disconnected until you connect it again."
 
     init(names: [String]) {
         if names.count == 1 {

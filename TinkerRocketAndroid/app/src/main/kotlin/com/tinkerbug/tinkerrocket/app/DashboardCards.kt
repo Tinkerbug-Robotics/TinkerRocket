@@ -56,9 +56,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.app.theme.LocalLinkDropped
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrCompactButton
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.app.theme.greyedByDrop
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
@@ -74,6 +76,7 @@ import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
+import com.tinkerbug.tinkerrocket.session.LinkLoss
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
@@ -117,8 +120,8 @@ internal fun RocketCard(
 
 /** What a card says beside its numbers. */
 @Composable
-private fun QuietText(text: String) = Text(
-    text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun QuietText(text: String, modifier: Modifier = Modifier) = Text(
+    text, modifier, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
 )
 
 // ── Warnings ─────────────────────────────────────────────────────────────
@@ -147,14 +150,15 @@ internal fun AttentionCard(notes: List<AttentionNote>) {
     ) {
         notes.forEach { note ->
             val color = note.level.textColor()
+            val open = note.open?.takeUnless { LocalLinkDropped.current }
             Row(
-                (note.open?.let { Modifier.clickable(onClick = it) } ?: Modifier.semantics(mergeDescendants = true) {})
+                (open?.let { Modifier.clickable(onClick = it) } ?: Modifier.semantics(mergeDescendants = true) {})
                     .fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(note.icon, null, Modifier.size(18.dp), tint = color)
                 Text(note.text, Modifier.weight(1f), color = color, style = MaterialTheme.typography.labelLarge)
-                if (note.open != null) Icon(Icons.Filled.ChevronRight, null, Modifier.size(18.dp), tint = color)
+                if (open != null) Icon(Icons.Filled.ChevronRight, null, Modifier.size(18.dp), tint = color)
             }
         }
     }
@@ -324,10 +328,24 @@ internal fun rememberMagCalibrated(
 
 // ── In the air ───────────────────────────────────────────────────────────
 
-/** Boost and coast: the two numbers that matter, large, with their highest. */
+/**
+ * Boost and coast: the two numbers that matter, large, with their highest.
+ * [isLast]: the link dropped, so none follow.
+ */
 @Composable
-internal fun FlightCard(telemetry: TelemetryData, modifier: Modifier = Modifier) = RocketCard("Flight", modifier, 10.dp) {
+internal fun FlightCard(telemetry: TelemetryData, modifier: Modifier = Modifier, isLast: Boolean = false) = RocketCard(
+    if (isLast) "" else "Flight", modifier, 10.dp,
+) {
     val units = LocalUnitSystem.current
+    if (isLast) {
+        SideBySide {
+            Text("Flight", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Last Values", color = TrTheme.colors.rowCaution, fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
 
     @Composable
     fun number(label: String, value: String, most: String) = Column(
@@ -374,11 +392,11 @@ private fun CoordinateLine(fix: LastValidRocketFix, more: @Composable () -> Unit
     ) {
         TrCompactButton("Copy", TrTheme.colors.accent, {
             scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Position", text))) }
-        })
+        }, needsLink = false)
         TrCompactButton("Share", TrTheme.colors.accent, {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
             context.startActivity(Intent.createChooser(send, null))
-        })
+        }, needsLink = false)
         more()
     }
 }
@@ -418,21 +436,22 @@ internal fun RecoveryCard(
             )
         }
     }
-    CoordinateLine(fix) { TrCompactButton("Open map", TrTheme.colors.accent, onOpenMap) }
+    CoordinateLine(fix) { TrCompactButton("Open map", TrTheme.colors.accent, onOpenMap, needsLink = false) }
 }
 
 /**
  * The receiver's own word on its fix, and the last position.  [receiver]: the
  * one the flight computer found ("u-blox", "mosaic-G5"): a V9 finds its
- * receiver at boot, and this is how the pad sees which.
+ * receiver at boot, and this is how the pad sees which.  Only its own words
+ * are [faded] with age: the last position is still the one to walk to.
  */
 @Composable
 internal fun PositionCard(
     telemetry: TelemetryData,
     fix: LastValidRocketFix?,
     receiver: String?,
-    modifier: Modifier = Modifier,
-) = RocketCard("Position", modifier) {
+    faded: Modifier = Modifier,
+) = RocketCard("Position") {
     val slot = PinnedRow.gnssSlot(telemetry, DisplayPhase.ON_PAD).text
     val accuracy = telemetry.gnssHAccM?.let { "±${UnitFormatter.distance(it.toDouble(), LocalUnitSystem.current)}" }
     Text(
@@ -440,10 +459,10 @@ internal fun PositionCard(
             if (slot.startsWith("3D")) "3D Fix · ${telemetry.numSats} Satellites" else slot,
             accuracy, receiver,
         ).joinToString(" · "),
-        style = MaterialTheme.typography.bodySmall,
+        faded, style = MaterialTheme.typography.bodySmall,
     )
     // Before the first fix: what the receiver hears ("gt").
-    telemetry.gnssTrackingLine?.let { QuietText(it) }
+    telemetry.gnssTrackingLine?.let { QuietText(it, faded) }
     fix?.let { CoordinateLine(it) }
 }
 
@@ -479,8 +498,9 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
         val camera = telemetry.cameraRecording
         val log = telemetry.rocketLoggingActive
         val baseLog = telemetry.bsLoggingActive
+        val canSend = send != null && !LocalLinkDropped.current
 
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        FlowRow(Modifier.greyedByDrop(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             if (showsCamera) StatusBadge("Camera", camera)
             StatusBadge(if (relayed) "Rocket log" else "Logging", log)
             if (relayed) StatusBadge("Base stn log", baseLog)
@@ -488,7 +508,7 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
         if (telemetry.activeFile.isNotEmpty()) QuietText("File: ${telemetry.activeFile}")
         // The base station closes its log after a silence: an imminent close is
         // exactly what the operator needs to catch mid-flight.
-        val remaining = telemetry.bsLogSilenceRemainingS
+        val remaining = telemetry.bsLogSilenceRemainingS.takeUnless { LocalLinkDropped.current }
         if (relayed && baseLog && remaining != null) {
             Text(
                 String.format(Locale.ROOT, "Auto-close in %d:%02d", remaining / 60, remaining % 60),
@@ -505,13 +525,13 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
             if (showsCamera) {
                 Button(
                     onClick = { send?.invoke(Commands.cameraToggleWithState(!camera)) },
-                    enabled = send != null,
+                    enabled = canSend,
                     modifier = Modifier.weight(1f),
                 ) { Text(if (camera) "Stop camera" else "Start camera") }
             }
             Button(
                 onClick = { send?.invoke(Commands.toggleLoggingWithState(!log)) },
-                enabled = send != null,
+                enabled = canSend,
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(containerColor = tr.logging),
             ) { Text(if (log) "Stop logging" else "Start logging") }
@@ -520,6 +540,7 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
             Button(
                 onClick = { session.sendCommandFrame(Commands.bsLogging(!baseLog)) },
                 modifier = Modifier.fillMaxWidth(),
+                enabled = !LocalLinkDropped.current,
             ) { Text(if (baseLog) "Stop base stn log" else "Start base stn log") }
         }
     }
@@ -538,6 +559,18 @@ private fun StatusBadge(label: String, active: Boolean) {
             color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+// ── After Power off ──────────────────────────────────────────────────────
+
+/** After a confirmed Power off, until live Bluetooth data says how it went. */
+@Composable
+internal fun PyroNotKnownCard() = RocketCard("Pyro NOT KNOWN", spacing = 6.dp) {
+    Text(
+        LinkLoss.TREAT_AS_ARMED, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+        color = TrTheme.colors.rowCaution,
+    )
+    QuietText(LinkLoss.NOT_SEEN_OFF)
 }
 
 // ── Details ──────────────────────────────────────────────────────────────
@@ -622,9 +655,10 @@ private fun LinkAndFirmware(
     val identity by session.identity.collectAsState()
     val config by session.rocketConfig.collectAsState()
     val focus by session.focusRocketId.collectAsState()
-    val subject = RocketRoster.build(devices.values, known).firstOrNull { rocket ->
+    val lost by fleet.lostLinks.collectAsState()
+    val subject = RocketRoster.build(devices.values, known, lost).firstOrNull { rocket ->
         if (relayed) rocket.relays.any { it.baseStation.deviceId == device.deviceId && it.remote.rocketId == focus }
-        else rocket.direct?.deviceId == device.deviceId
+        else (rocket.direct ?: rocket.lost)?.deviceId == device.deviceId
     }
     // A relayed board's record is from its last Bluetooth link.
     val record = subject?.takeIf { relayed }?.let { FirmwareStamp.record(it, known, nowMs) }

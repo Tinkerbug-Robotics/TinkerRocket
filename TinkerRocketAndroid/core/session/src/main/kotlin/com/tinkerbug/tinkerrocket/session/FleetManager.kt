@@ -14,8 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.min
 
 /**
@@ -81,6 +83,12 @@ public class FleetManager<S : Any>(
      * one already out of [devices].
      */
     private val takeOver: FleetManager<S>.(dropped: FleetDevice<S>) -> String? = { null },
+    /** The board whose values the dashboard shows. */
+    private val onScreen: FleetManager<S>.() -> String? = { heldId.value ?: activeDeviceId.value },
+    /** Whether a dropped rocket has its row: no base station has heard it since. */
+    private val hasRow: FleetManager<S>.(LostLink<S>) -> Boolean = { true },
+    /** The base station that speaks dropped by itself, or is back. */
+    private val onVoiceLink: (isConnected: Boolean) -> Unit = {},
 ) {
 
     // ------------------------------------------------------------- published
@@ -136,8 +144,8 @@ public class FleetManager<S : Any>(
      * reconnect starts, so during an update's reboot the fleet looks empty
      * while the update still needs the process alive to see the board return.
      *
-     * An ordinary drop no longer reconnects, so after one this is true only if
-     * another device is still connected.
+     * A board that dropped counts while the app looks for it ([lookFor]),
+     * without a gap at the drop; one that just stays down does not.
      */
     public val linkActive: StateFlow<Boolean> = _linkActive.asStateFlow()
 
@@ -152,13 +160,28 @@ public class FleetManager<S : Any>(
      */
     private fun refreshLinkActive() {
         val laddering = reconnectJobs.values.any { it.isActive }
-        _linkActive.value = _devices.value.isNotEmpty() || laddering
+        _linkActive.value = _devices.value.isNotEmpty() || laddering || lookJobs.values.any { it.isActive }
         _reconnecting.value = laddering   // #1088
     }
 
-    /** Which device the dashboard is currently showing. */
+    /** Which connected device the dashboard is showing ([FleetDashboard.shown]). */
     private val _activeDeviceId = MutableStateFlow<String?>(null)
     public val activeDeviceId: StateFlow<String?> = _activeDeviceId.asStateFlow()
+
+    /**
+     * The boards whose link dropped by itself, the last one last.  They are not
+     * among [devices]: nothing is sent to them, and voice and the settings sync
+     * leave them alone.
+     */
+    private val _lostLinks = MutableStateFlow<List<LostLink<S>>>(emptyList())
+    public val lostLinks: StateFlow<List<LostLink<S>>> = _lostLinks.asStateFlow()
+
+    /**
+     * The one of them that still has the dashboard, instead of a connected
+     * board: it was on screen when it dropped, and gets the screen back.
+     */
+    private val _heldId = MutableStateFlow<String?>(null)
+    public val heldId: StateFlow<String?> = _heldId.asStateFlow()
 
     /**
      * Latest usable rocket GPS fix per rocket (#140).  Lives on the fleet
@@ -238,8 +261,17 @@ public class FleetManager<S : Any>(
     private val reconnectJobs = mutableMapOf<String, Job>()
     private val connectJobs = mutableMapOf<String, Job>()
 
+    /** What looks for a dropped board ([lookFor]).  [connect] ends one from the caller's thread. */
+    private val lookJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    /** When each base station dropped lately ([LinkLoss.looksForMs]). */
+    private val baseStationDrops = mutableMapOf<String, List<Long>>()
+
     public companion object {
         public const val SCAN_TIMEOUT_MS: Long = 15_000
+
+        /** Before the next attempt of [lookFor]: a failure can come at once. */
+        public const val LOOK_AGAIN_MS: Long = 1_000
 
         /** [statusMessage] while there is nothing to say of a scan or a connection. */
         private const val NOTHING_YET = "Not connected"
@@ -435,6 +467,7 @@ public class FleetManager<S : Any>(
         // two concurrent tryConnects for one device would race adoption
         // (Phase 2 review).
         reconnectJobs.remove(deviceId)?.cancel()
+        stopLooking(deviceId)
         refreshLinkActive()
         // A failed connect is the user's to retry: no ladder follows it.
         connectJobs[deviceId] = scope.launch {
@@ -450,7 +483,8 @@ public class FleetManager<S : Any>(
      * docs/android-parity-ledger.md, iOS global-flag divergence).
      */
     public fun disconnect(deviceId: String) {
-        val dev = _devices.value[deviceId] ?: return
+        // It may have dropped by itself while the flier was asked.
+        val dev = _devices.value[deviceId] ?: return forget(deviceId)
         pendingUserDisconnects.add(deviceId)
         dev.transport.disconnect()
     }
@@ -478,8 +512,100 @@ public class FleetManager<S : Any>(
         refreshLinkActive()
     }
 
-    /** Disconnect all devices (convenience for single-device mode). */
+    // ── Boards whose link dropped ────────────────────────────────────────
+
+    /**
+     * Reconnect was tapped: look for the board until it connects or the flier
+     * stops it.
+     */
+    public fun lookFor(deviceId: String) {
+        scope.launch { lookFor(deviceId, limitMs = null) }
+    }
+
+    /**
+     * A direct attempt first, which is quick while the board is near, then the
+     * kind that waits for it (`autoConnect = true`, with no timeout of its own).
+     * The no-auto-reconnect rule had taken that kind out of the app; it is back
+     * for the two exceptions of [LinkLoss] and for the Reconnect button.
+     */
+    private fun lookFor(deviceId: String, limitMs: Long?) {
+        val link = _lostLinks.value.firstOrNull { it.deviceId == deviceId } ?: return
+        lookJobs.remove(deviceId)?.cancel()
+        setLooking(deviceId, true)
+        val endsAtMs = limitMs?.let { nowMillis() + it }
+        // A timer stands still while the phone sleeps: the clock decides, too.
+        val inTime = { endsAtMs == null || nowMillis() < endsAtMs }
+        val job = scope.launch {
+            val look: suspend CoroutineScope.() -> Boolean = look@{
+                var waits = false
+                while (inTime()) {
+                    if (tryConnect(deviceId, link.device.advertisedName, autoConnect = waits, stillWanted = inTime)) {
+                        return@look true
+                    }
+                    waits = true
+                    kotlinx.coroutines.delay(LOOK_AGAIN_MS)
+                }
+                false
+            }
+            val found = if (limitMs == null) look() else withTimeoutOrNull(limitMs, look) == true
+            if (!found) setLooking(deviceId, false)
+        }
+        lookJobs[deviceId] = job
+        // Counted from here on: at a drop this comes before [linkActive] is
+        // worked out again, so the foreground service never sees a gap.
+        job.invokeOnCompletion { refreshLinkActive() }
+        refreshLinkActive()
+    }
+
+    public fun stopLooking(deviceId: String) {
+        val job = lookJobs.remove(deviceId) ?: return
+        job.cancel()
+        setLooking(deviceId, false)
+        refreshLinkActive()
+    }
+
+    private fun setLooking(deviceId: String, looking: Boolean): Unit = _lostLinks.update { links ->
+        links.map { if (it.deviceId == deviceId) it.copy(isLooking = looking) else it }
+    }
+
+    private fun dropLost(deviceId: String): Unit =
+        _lostLinks.update { links -> links.filterNot { it.deviceId == deviceId } }
+
+    /** The flier is done with it: nothing looks for it or shows it any more. */
+    public fun forget(deviceId: String) {
+        stopLooking(deviceId)
+        dropLost(deviceId)
+        if (_heldId.value == deviceId) _heldId.value = null
+    }
+
+    public fun forgetLostLinks() {
+        _lostLinks.value.forEach { forget(it.deviceId) }
+    }
+
+    /**
+     * A dropped rocket that a base station took over, and nobody looks for: its
+     * old values are not to come back when that base station goes too.
+     */
+    private fun forgetTakenOver() {
+        _lostLinks.value.filter { !it.device.isBaseStation && !it.isLooking && !hasRow(it) }
+            .forEach { forget(it.deviceId) }
+    }
+
+    /** The dropped board that has the page from now on; null: the connected ones have it. */
+    public fun hold(deviceId: String?) {
+        _heldId.value = deviceId?.takeIf { id -> _lostLinks.value.any { it.deviceId == id } }
+    }
+
+    /** The base station of the page: [foregroundBaseStation], or the one whose link dropped.  Only to show it. */
+    public fun shownBaseStation(): FleetDevice<S>? {
+        val lost = _lostLinks.value.filter { it.device.isBaseStation }
+        return (lost.firstOrNull { it.deviceId == _heldId.value })?.device
+            ?: foregroundBaseStation() ?: lost.lastOrNull()?.device
+    }
+
+    /** Disconnect all devices, and be done with those that dropped. */
     public fun disconnectAll() {
+        forgetLostLinks()
         for (dev in _devices.value.values) {
             pendingUserDisconnects.add(dev.deviceId)
             dev.transport.disconnect()
@@ -490,13 +616,15 @@ public class FleetManager<S : Any>(
      * Create a transport, connect it, and adopt the session on success.
      * Returns false on failure (the caller decides retry policy).
      *
-     * Always a direct connect (`autoConnect = false`). The background
-     * `autoConnect = true` kind was used only by the reconnect endgame and the
-     * cold-start resume, both removed with the no-auto-reconnect rule: a
-     * parked connect is exactly what brings a dropped board back on its own.
+     * A direct connect (`autoConnect = false`) but for [lookFor]: the background
+     * kind is exactly what brings a dropped board back on its own.
+     *
+     * @param stillWanted asked once the link is up; false gives it back
      */
-    private suspend fun tryConnect(deviceId: String, name: String): Boolean {
-        val transport = transportFactory.create(deviceId, autoConnect = false)
+    private suspend fun tryConnect(
+        deviceId: String, name: String, autoConnect: Boolean = false, stillWanted: () -> Boolean = { true },
+    ): Boolean {
+        val transport = transportFactory.create(deviceId, autoConnect)
         // Disconnect watcher: registered UNDISPATCHED *before* connect() so a
         // drop in the connect window can never be missed — transport.events
         // has NO replay guarantee (BleTransport contract; Phase 2 review).
@@ -509,8 +637,14 @@ public class FleetManager<S : Any>(
         }
         return try {
             transport.connect()
-            adopt(deviceId, name, transport)
-            true
+            if (stillWanted()) {
+                adopt(deviceId, name, transport)
+                true
+            } else {
+                watcher.cancel()
+                transport.disconnect()
+                false
+            }
         } catch (_: Exception) {
             watcher.cancel()
             false
@@ -542,8 +676,12 @@ public class FleetManager<S : Any>(
         //      (BleDeviceType.fromName — regression-pinned oddities and all).
         // The config_identity readback's "dt" overrides everything ~1 s
         // later via [onIdentityReadback].
+        // Before all of them: what the board had said itself, if it only
+        // dropped.
+        val lost = _lostLinks.value.firstOrNull { it.deviceId == deviceId }
         val discovered = _discoveredDevices.value.firstOrNull { it.deviceId == deviceId }
-        val deviceType = discovered?.knownType
+        val deviceType = lost?.device?.deviceType?.takeIf { it != BleDeviceType.UNKNOWN }
+            ?: discovered?.knownType
             ?: knownDevices.deviceTypeForAdvertisedName(advertisedName)
             ?: BleDeviceType.fromName(advertisedName)
 
@@ -567,21 +705,34 @@ public class FleetManager<S : Any>(
             transport = transport,
             deviceType = deviceType,
         )
+        if (lost?.poweringOff == true) sessionFactory.awaitPowerOff(session)
         _devices.value = LinkedHashMap(_devices.value).also { it[deviceId] = device }
         refreshLinkActive()
         // A board that connects never takes the dashboard from one already on
-        // it: it becomes active only when nothing is.
-        if (_activeDeviceId.value == null) _activeDeviceId.value = deviceId
+        // it: it becomes active only when nothing is.  One that dropped while it
+        // was on screen, and still is, goes on where it was.
+        if (_heldId.value == deviceId) {
+            _activeDeviceId.value = deviceId
+            if (device.isBaseStation && foregroundBaseStation()?.deviceId != deviceId) _foregroundBSID.value = deviceId
+            _heldId.value = null
+        } else if (_activeDeviceId.value == null) {
+            _activeDeviceId.value = deviceId
+        }
+        if (lost != null) dropLost(deviceId)
         _statusMessage.value = "Connected to $advertisedName"
+        if (lost != null && voiceDevice()?.deviceId == deviceId) onVoiceLink(true)
     }
 
     /**
      * A link ended.  A board that dropped stays disconnected until the user
      * connects to it again (owner's rule, 2026-12-04): with one board on a good
      * link and another on an intermittent one, the old reconnect ladder kept
-     * reviving the flaky one.  No reconnect, no scan, no parked connect.
+     * reviving the flaky one.  No reconnect, no scan, no parked connect.  Two
+     * exceptions, both with an end (owner, 2026-12-28, [LinkLoss]): the restart
+     * that a confirmed Power off causes, and the base station on the dashboard
+     * ([keep]).
      *
-     * The one exception is a deliberate flow: a firmware update of the board's
+     * And one deliberate flow: a firmware update of the board's
      * own computer reboots it and waits for it to come back
      * ([OtaSession] step 6), so that drop — and only while
      * [rebootReconnectExpected] says the update still waits — takes the
@@ -598,15 +749,24 @@ public class FleetManager<S : Any>(
         // Only the transport actually adopted for this device may act; a
         // ghost's own cleanup is just its watcher ending (Phase 2 review).
         if (dev != null && dev.transport !== transport) return
+        forgetTakenOver()
+        val byUser = pendingUserDisconnects.remove(deviceId)
+        val restarts = !byUser && rebootReconnectExpected(deviceId)
+        var spoke = false
         if (dev != null) {
-            sessionFactory.close(dev.session)
+            if (byUser || restarts) {
+                sessionFactory.close(dev.session)
+            } else {
+                spoke = voiceDevice()?.deviceId == deviceId
+                keep(dev)
+            }
             _devices.value = LinkedHashMap(_devices.value).also { it.remove(deviceId) }
         }
         if (_activeDeviceId.value == deviceId) {
             _activeDeviceId.value = dev?.let { takeOver(this, it) } ?: _devices.value.keys.firstOrNull()
         }
 
-        if (pendingUserDisconnects.remove(deviceId)) {
+        if (byUser) {
             reconnectJobs.remove(deviceId)?.cancel()
             // The user walked away from THIS device — but another may still be
             // connected, so recompute rather than clearing.
@@ -621,12 +781,46 @@ public class FleetManager<S : Any>(
         // already owns what happens next). There is no drop to report.
         if (dev == null) return
 
-        if (rebootReconnectExpected(deviceId)) {
+        if (restarts) {
             launchReconnectLadder(deviceId, dev.advertisedName)
             return
         }
         refreshLinkActive()
         _statusMessage.value = "Disconnected from ${dev.advertisedName}"
+        if (spoke) onVoiceLink(false)
+    }
+
+    /**
+     * The link of [dev] dropped by itself: the dashboard keeps it, and the app
+     * looks for it where [LinkLoss] says so.  [dev] is still among [devices], so
+     * that no page sees neither.
+     */
+    private fun keep(dev: FleetDevice<S>) {
+        val id = dev.deviceId
+        val now = nowMillis()
+        val wasOnScreen = onScreen(this) == id
+        val wasBaseOfPage = shownBaseStation()?.deviceId == id
+        val poweringOff = sessionFactory.isPoweringOff(dev.session)
+        val once = !sessionFactory.comesBackFromPowerOff(dev.session)
+        sessionFactory.drop(dev.session, now)
+
+        val link = LostLink(dev, droppedAtMs = now, poweringOff = poweringOff)
+        // A base station still hears that rocket, which goes on from there.
+        if (!dev.isBaseStation && !poweringOff && !hasRow(this, link)) return
+        _lostLinks.update { links -> links.filterNot { it.deviceId == id } + link }
+        // A rocket leaves the page to a board that is still connected, as it
+        // always has; its own row stays.  Not when the flier has just asked it to
+        // power off, and a base station's page is the flight.
+        if (wasOnScreen && (dev.isBaseStation || poweringOff || _devices.value.size == 1)) _heldId.value = id
+
+        val earlier = baseStationDrops[id].orEmpty()
+        if (dev.isBaseStation) {
+            baseStationDrops[id] = earlier.filter { now - it < LinkLoss.DROPS_WITHIN_MS } + now
+        }
+        LinkLoss.looksForMs(
+            isBaseStation = dev.isBaseStation, onDashboard = wasBaseOfPage, poweringOff = poweringOff && once,
+            earlierDropsMs = earlier.map { now - it },
+        )?.let { lookFor(id, limitMs = it) }
     }
 
     // ----------------------------------------------------- reconnect ladder
@@ -693,6 +887,8 @@ public class FleetManager<S : Any>(
     }
 
     public fun setActiveDevice(deviceId: String?) {
+        // One whose link has dropped only has its last values on the page.
+        if (deviceId != null && deviceId !in _devices.value) return
         _activeDeviceId.value = deviceId
     }
 
@@ -995,6 +1191,21 @@ public interface FleetSessionFactory<S : Any> {
      * process (#838 item 6, where this was implemented as `= Unit`).
      */
     public fun close(session: S)
+
+    /**
+     * [close], for a link that dropped by itself: the dashboard goes on showing
+     * what [session] said last ([LostLink]).
+     */
+    public fun drop(session: S, nowMs: Long): Unit = close(session)
+
+    /** Power off was confirmed on it, and what came of it has not been seen. */
+    public fun isPoweringOff(session: S): Boolean = false
+
+    /** This link is the one that came back after such a drop. */
+    public fun comesBackFromPowerOff(session: S): Boolean = false
+
+    /** The board is back after a confirmed Power off took its link: its frames say whether it did it. */
+    public fun awaitPowerOff(session: S) {}
 }
 
 /**

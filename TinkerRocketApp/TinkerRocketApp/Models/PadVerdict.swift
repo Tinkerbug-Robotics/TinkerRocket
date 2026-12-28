@@ -22,6 +22,9 @@ enum StatusLevel: String {
 /// the app's rules keep the firmware's own state words.
 enum DisplayPhase: String, CaseIterable {
     case waiting, off, starting, calibrating, onPad, boost, coast, descent, landed, unknown
+    /// Not from a frame: the link dropped after a confirmed Power Off, and
+    /// nobody has seen what came of it (`LostLink.poweringOff`).
+    case powerOffSent
 
     /// `relayed`: heard through a base station. The power state is not sent
     /// over LoRa, so only a direct link can say a rocket is off.
@@ -51,6 +54,7 @@ enum DisplayPhase: String, CaseIterable {
         case .descent:     return "DESCENT"
         case .landed:      return "LANDED"
         case .unknown:     return "UNKNOWN"
+        case .powerOffSent: return "—"
         }
     }
 
@@ -139,6 +143,8 @@ struct PadVerdict: Equatable {
         }
     }
 
+    static let powerOffSent = plain(.caution, LinkLoss.powerOffSent, LinkLoss.notSeenOff)
+
     /// - Parameter staleAgeSec: age of the newest frame while the stream is
     ///   not live, else nil. The verdict is held then, not repeated (#836).
     static func of(_ t: TelemetryData, relayed: Bool, staleAgeSec: TimeInterval? = nil,
@@ -166,6 +172,8 @@ struct PadVerdict: Equatable {
         case .unknown:
             return plain(.stop, "Do not fly — state unknown",
                          "The rocket reports a state this app does not know.")
+        case .powerOffSent:
+            return powerOffSent
         case .waiting, .onPad:
             guard t.hasSensorHealth else { return waiting }
         }

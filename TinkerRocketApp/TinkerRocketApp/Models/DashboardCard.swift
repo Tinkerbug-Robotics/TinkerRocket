@@ -22,6 +22,8 @@ enum DashboardCard: String, CaseIterable {
             return [.rocket, .battery, .power, .pyro, .tools, .details]
         case .waiting, .starting, .calibrating, .onPad, .unknown:
             return [.readiness, .signal, .pyro, .position, .battery, .recording, .summary, .tools, .power, .details]
+        case .powerOffSent:
+            return [.pyro, .details]
         case .boost, .coast:
             return [.flight, .signal, .pyro, .position, .battery, .recording, .tools, .power, .details]
         case .descent, .landed:

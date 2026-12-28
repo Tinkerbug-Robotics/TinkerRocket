@@ -58,6 +58,7 @@ exactly one of the five lines in the first table shows.
 | Bluetooth | The phone's direct connection to a board or a base station. | BLE, Direct BLE, "directly" | Signal bar, row, sentences |
 | radio | The long-range link between a rocket and a base station. "LoRa" only where a setting is named. | via LoRa, VIA LoRa, relay | Row, pyro card, guides |
 | connected | This phone has a Bluetooth connection to it. | linked, "Direct" | My Devices, row |
+| Lost 8 s / Looking… | The Bluetooth connection to a board dropped by itself, that long ago; the app is trying to connect again. The time is the connection's, the row's age is the data's. | disconnected, link lost, Reconnecting | Row |
 | hears | The base station is receiving that rocket's radio packets. | tracked; "follows up to three" | Row, guides |
 | followed | The one rocket the base station's radio is pointed at. Commands go only to it. | Follow, Focus, focused, selected, "Current Rocket" in that sense | Row-tap question, pyro test, guides |
 | meeting channel | The fixed radio channel where a rocket and a base station find each other before hopping starts. | factory channel | Settings, guides |

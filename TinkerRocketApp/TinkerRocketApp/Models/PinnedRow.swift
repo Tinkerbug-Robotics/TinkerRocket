@@ -56,10 +56,20 @@ struct PinnedRow: Equatable {
     let gnss: Slot
     let log: Slot
 
-    /// - Parameter away: the last fix as seen from the phone, or nil when
-    ///   either position is unknown.
+    /// - Parameters:
+    ///   - away: the last fix as seen from the phone, or nil when either
+    ///     position is unknown.
+    ///   - powerOffSent: the link dropped after a confirmed Power Off, and
+    ///     nobody has seen what came of it (`LostLink.poweringOff`). The last
+    ///     frame is of before, so none of it is said.
     static func of(_ t: TelemetryData, relayed: Bool, freshness: RocketFreshness, now: Date = Date(),
-                   away: Away? = nil, known: PadVerdict.Known = .init()) -> PinnedRow {
+                   away: Away? = nil, known: PadVerdict.Known = .init(), powerOffSent: Bool = false) -> PinnedRow {
+        if powerOffSent {
+            let sent = PadVerdict.powerOffSent
+            return PinnedRow(phase: .powerOffSent, age: ageSlot(freshness, now: now), headline: .verdict(sent),
+                             verdict: sent, pyro: Slot("Not Known", .caution), battery: Slot("—"), gnss: Slot("—"),
+                             log: Slot("—"))
+        }
         let phase = DisplayPhase.of(t, relayed: relayed)
         let staleAge = freshness.staleAgeSec(now: now)
         // On the ground, or out of the radio's reach: someone will walk to it.
@@ -109,8 +119,10 @@ struct PinnedRow: Equatable {
     static func pyroSlot(_ t: TelemetryData, phase: DisplayPhase, relayed: Bool, held: Bool, down: Bool) -> Slot {
         let enabled = PadVerdict.enabledChannels(t)
         switch phase {
-        case .off:     return Slot("Stored")
-        case .waiting: return Slot("—")
+        // SAFE is only said of live Bluetooth data (docs/glossary.md): once the
+        // link is gone, another phone can power it on.
+        case .off:     return held ? Slot("Not Known", .caution) : Slot("SAFE")
+        case .waiting, .powerOffSent: return Slot("—")
         case .descent, .landed:
             if t.sim_active { return Slot("Sim") }
             if PadVerdict.firedUnknown(t, relayed: relayed) {
@@ -156,7 +168,7 @@ struct PinnedRow: Equatable {
     }
 
     static func gnssSlot(_ t: TelemetryData, phase: DisplayPhase) -> Slot {
-        if phase == .off || phase == .waiting { return Slot("—") }
+        if phase == .off || phase == .waiting || phase == .powerOffSent { return Slot("—") }
         let fix = t.num_sats > 0 ? "3D · \(t.num_sats)" : "3D"
         switch t.gnssHealth {
         // The navigation filter started without GNSS and has not taken this fix.
@@ -173,7 +185,7 @@ struct PinnedRow: Equatable {
     /// recording" is right and says when it will be.
     static func logSlot(_ t: TelemetryData, phase: DisplayPhase) -> Slot {
         switch phase {
-        case .off, .waiting: return Slot("—")
+        case .off, .waiting, .powerOffSent: return Slot("—")
         case .landed:        return Slot("Ended")
         case .boost, .coast, .descent:
             if t.rocketLoggingActive { return Slot("Recording") }

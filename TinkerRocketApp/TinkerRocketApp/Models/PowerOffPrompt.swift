@@ -99,7 +99,7 @@ struct PowerOffPrompt: Equatable {
                                      : "It has landed and locked its channels."
         case .boost, .coast, .descent:
             return t.sim_active ? "A simulated flight is running." : "It is in flight."
-        case .waiting, .off, .starting, .calibrating, .unknown:
+        case .waiting, .off, .starting, .calibrating, .unknown, .powerOffSent:
             return "It is on."
         }
     }
@@ -112,7 +112,7 @@ struct PowerOffPrompt: Equatable {
         case .boost, .coast, .descent:           return "in flight" + sim
         case .starting:                          return "starting"
         case .calibrating:                       return "calibrating"
-        case .waiting, .off, .unknown:           return "on"
+        case .waiting, .off, .unknown, .powerOffSent: return "on"
         }
     }
 

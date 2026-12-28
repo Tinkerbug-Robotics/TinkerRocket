@@ -62,7 +62,15 @@ public data class PinnedRow(
             nowMs: Long,
             away: Away? = null,
             known: PadVerdict.Known = PadVerdict.Known(),
+            powerOffSent: Boolean = false,
         ): PinnedRow {
+            if (powerOffSent) {
+                val sent = PadVerdict.powerOffSent
+                return PinnedRow(
+                    DisplayPhase.POWER_OFF_SENT, ageSlot(freshness, nowMs), Headline.Verdict(sent), sent,
+                    pyro = Slot("Not Known", StatusLevel.CAUTION), battery = Slot("—"), gnss = Slot("—"), log = Slot("—"),
+                )
+            }
             val phase = DisplayPhase.of(t, relayed)
             val staleAge = freshness.staleAgeSec(nowMs)
             // On the ground, or out of the radio's reach: someone will walk to it.
@@ -123,8 +131,10 @@ public data class PinnedRow(
             down: Boolean,
         ): Slot {
             val enabled = PadVerdict.enabledChannels(t)
-            if (phase == DisplayPhase.OFF) return Slot("Stored")
-            if (phase == DisplayPhase.WAITING) return Slot("—")
+            // SAFE is only said of live Bluetooth data (docs/glossary.md): once
+            // the link is gone, another phone can power it on.
+            if (phase == DisplayPhase.OFF) return if (held) Slot("Not Known", StatusLevel.CAUTION) else Slot("SAFE")
+            if (phase.saysNothing) return Slot("—")
             if (phase == DisplayPhase.DESCENT || phase == DisplayPhase.LANDED) {
                 if (t.simActive) return Slot("Sim")
                 if (PadVerdict.firedUnknown(t, relayed)) {
@@ -172,7 +182,7 @@ public data class PinnedRow(
         }
 
         public fun gnssSlot(t: TelemetryData, phase: DisplayPhase): Slot {
-            if (phase == DisplayPhase.OFF || phase == DisplayPhase.WAITING) return Slot("—")
+            if (phase.saysNothing) return Slot("—")
             val fix = if (t.numSats > 0) "3D · ${t.numSats}" else "3D"
             return when (t.gnssHealth) {
                 // The navigation filter started without GNSS and has not taken this fix.
@@ -192,7 +202,7 @@ public data class PinnedRow(
          * recording" is right and says when it will be.
          */
         private fun logSlot(t: TelemetryData, phase: DisplayPhase): Slot = when {
-            phase == DisplayPhase.OFF || phase == DisplayPhase.WAITING -> Slot("—")
+            phase.saysNothing -> Slot("—")
             phase == DisplayPhase.LANDED -> Slot("Ended")
             phase.inFlight -> when {
                 t.rocketLoggingActive -> Slot("Recording")

@@ -49,6 +49,7 @@ import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
 import com.tinkerbug.tinkerrocket.session.StatusLevel
+import com.tinkerbug.tinkerrocket.session.showPair
 import kotlinx.coroutines.delay
 
 /**
@@ -62,7 +63,7 @@ import kotlinx.coroutines.delay
  * (`:core:session`), where they are tested.
  *
  * @param activeDevice rendered alone when the roster has nothing to show yet
- *   (a link whose session has not come up).
+ *   (a link whose session has not come up), or as its drop left it.
  */
 @Composable
 internal fun FleetDashboardContent(
@@ -80,10 +81,16 @@ internal fun FleetDashboardContent(
     onBaseStation: (BoardPage) -> Unit = {},
 ) {
     val devices by fleet.devices.collectAsState()
+    val lost by fleet.lostLinks.collectAsState()
+    val heldId by fleet.heldId.collectAsState()
     // Rebuilt on every connect, drop, identity readback and relayed-roster
     // change, which are also everything the base-station picks below read.
-    val roster by remember(devices) { FleetDashboard.rosterFlow(devices.values, fleet.knownDevices) }.collectAsState(
-        initial = remember(devices) { RocketRoster.build(devices.values, fleet.knownDevices.devices.value) },
+    val roster by remember(devices, lost) {
+        FleetDashboard.rosterFlow(devices.values, fleet.knownDevices, lost)
+    }.collectAsState(
+        initial = remember(devices, lost) {
+            RocketRoster.build(devices.values, fleet.knownDevices.devices.value, lost)
+        },
     )
     val foregroundId by fleet.foregroundBSID.collectAsState()
     val activeId by fleet.activeDeviceId.collectAsState()
@@ -95,10 +102,13 @@ internal fun FleetDashboardContent(
     if (adding) AddDevice(fleet, rockets, bluetooth, onClose = { adding = false })
     val add = { fleet.scan(userInitiated = true); adding = true }
 
+    // The page's, also once its link has dropped; [foreground] is the one that
+    // takes commands and speaks.
+    val station = FleetDashboard.shownBaseStation(devices.values, foregroundId, lost, heldId)
     val foreground = FleetDashboard.foregroundBaseStation(devices.values, foregroundId)
-    val focus = foreground?.session?.focusRocketId?.collectAsState()?.value
-    val scoped = FleetDashboard.scoped(roster, foreground)
-    val shown = FleetDashboard.shown(scoped, activeId?.let { devices[it] }, foreground, focus)
+    val focus = station?.session?.focusRocketId?.collectAsState()?.value
+    val scoped = FleetDashboard.scoped(roster, station)
+    val shown = FleetDashboard.shown(scoped, activeId?.let { devices[it] }, station, focus, heldId)
     val displayed = FleetDashboard.displayed(scoped, hidden, shown)
     val away = (scoped - displayed.toSet()).mapNotNull { it.key }
     // The rocket the callouts follow: the computer on screen, usually the
@@ -147,7 +157,7 @@ internal fun FleetDashboardContent(
         val page = key(shown?.id) { rememberScrollState() }
         Column {
             PinnedRows(
-                fleet, displayed, shown, foreground, away, rockets, syncer, phoneLocation, voiceKey, checklists,
+                fleet, displayed, shown, station, away, rockets, syncer, phoneLocation, voiceKey, checklists, lost,
                 pageHeight = pageHeight, canAdd = bluetooth.canScan, onAdd = add, onBaseStation = onBaseStation,
             )
             key(shown?.id) {
@@ -160,8 +170,9 @@ internal fun FleetDashboardContent(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    val stations = FleetDashboard.baseStations(devices.values)
-                    if (stations.size > 1) PairSwitcher(stations, foreground) { fleet.setForegroundBS(it) }
+                    val stations = FleetDashboard.baseStations(devices.values) +
+                        lost.map { it.device }.filter { it.session.isBaseStation }
+                    if (stations.size > 1) PairSwitcher(stations, station, fleet::showPair)
                     // A Board ID that looks like two boards. Said of every
                     // rocket with a row: it blocks that one's pyro test,
                     // whichever is on screen.
@@ -170,13 +181,13 @@ internal fun FleetDashboardContent(
                         displayed.mapNotNull { FleetDashboard.duplicateIdWarning(it, now) }
                             .map { AttentionNote(it, level = StatusLevel.STOP) },
                     )
-                    val section = shown?.let { FleetDashboard.section(it, foreground, focus) }
+                    val section = shown?.let { FleetDashboard.section(it, station, focus) }
                     when (section) {
                         is DashboardSection.Direct -> deviceContent(section.device, section)
                         // It is the followed one: its frames are the base
                         // station link's own telemetry.
                         is DashboardSection.FocusedRelay -> deviceContent(section.baseStation, section)
-                        null -> deviceContent(foreground ?: activeDevice, null)
+                        null -> deviceContent(station ?: activeDevice, null)
                     }
                 }
             }
@@ -201,8 +212,8 @@ internal fun rememberNowMs(periodMs: Long = 1_000): Long {
 
 /**
  * Which base station's pair (the BS and the rockets it carries) the dashboard
- * foregrounds; only with two or more connected.  A pure view change: both
- * links keep streaming, and voice follows the pick (#1098).
+ * foregrounds; only with two or more, connected or dropped.  A pure view
+ * change: both links keep streaming, and voice follows the pick (#1098).
  */
 @Composable
 private fun PairSwitcher(

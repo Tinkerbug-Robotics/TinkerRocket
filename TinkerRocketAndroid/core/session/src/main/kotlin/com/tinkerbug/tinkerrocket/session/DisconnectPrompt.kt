@@ -18,6 +18,6 @@ public class DisconnectPrompt(names: List<String>) {
     public val all: String? = if (names.size == 1) null else "Disconnect all"
 
     public companion object {
-        public const val MESSAGE: String = "The app does not reconnect by itself."
+        public const val MESSAGE: String = "It stays disconnected until you connect it again."
     }
 }

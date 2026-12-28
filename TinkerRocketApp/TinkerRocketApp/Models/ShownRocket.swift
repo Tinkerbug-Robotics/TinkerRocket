@@ -18,10 +18,14 @@ extension BLEFleet {
     /// The active board when it is connected directly, else the rocket the
     /// base station follows.  There is no choice of its own to keep in step:
     /// through a base station the cards, the arrow, the pyro test and the
-    /// radio are always the same rocket's.
+    /// radio are always the same rocket's.  A board whose link dropped while it
+    /// was on screen keeps the page (`heldDevice`).
     var shownRocket: RocketSubject? {
+        if let held = heldDevice, let own = rocket(on: held) { return own }
         if let active = activeDevice, !active.isBaseStation, let own = rocket(on: active) { return own }
-        return foregroundBaseStation.flatMap(rocket) ?? scopedRockets.first { $0.direct != nil }
+        if let followed = shownBaseStation.flatMap(rocket) { return followed }
+        let rockets = scopedRockets
+        return rockets.first { $0.direct != nil } ?? rockets.first { $0.lost != nil }
     }
 
     /// The board whose files and settings the top bar opens: that of the rocket
@@ -33,17 +37,26 @@ extension BLEFleet {
         return shown.direct
     }
 
+    /// The board that page is from has dropped: its files and settings are not
+    /// to be had, over the radio either.
+    var pageIsFromLostLink: Bool {
+        guard let shown = shownRocket else { return shownBaseStation?.droppedAt != nil }
+        return shown.lost != nil || (shown.direct == nil && shownBaseStation?.droppedAt != nil)
+    }
+
     /// The rocket whose frames are `device`'s own telemetry: the board itself,
     /// or the one the base station follows, once it has heard it.
     func rocket(on device: BLEDevice) -> RocketSubject? {
-        guard device.isBaseStation else { return scopedRockets.first { $0.direct === device } }
+        guard device.isBaseStation else {
+            return scopedRockets.first { ($0.direct ?? $0.lost) === device }
+        }
         guard let followed = device.focusRocketID else { return nil }
         return scopedRockets.first { $0.key?.rocketID == followed && $0.isHeard(by: device) }
     }
 
     /// What a tap on `rocket`'s row does (`RowTap`).
     func tap(on rocket: RocketSubject) -> RowTap {
-        guard let bs = foregroundBaseStation, rocket.isHeard(by: bs),
+        guard rocket.lost == nil, let bs = foregroundBaseStation, rocket.isHeard(by: bs),
               let target = rocket.key?.rocketID, let followed = bs.focusRocketID, followed != target,
               let left = bs.remoteRockets.first(where: { $0.rocketID == followed })
         else { return .select }
@@ -57,11 +70,45 @@ extension BLEFleet {
     /// Voice and the arrow follow the radio.
     func show(_ rocket: RocketSubject) {
         if let key = rocket.key, hiddenRocketKeys.contains(key) { hiddenRocketKeys.remove(key) }
+        // Its link dropped, or that of the base station that heard it: the last
+        // values, and the base station is told whom to follow once it is back.
+        if let own = lostLink(of: rocket.lost ?? shownBaseStation), rocket.direct == nil,
+           rocket.lost != nil || rocket.isHeard(by: own.device) {
+            heldLinkID = own.id
+            if own.device.isBaseStation, let target = rocket.key?.rocketID, own.device.focusRocketID != target {
+                setFocus(baseStation: own.device, rocketID: target)
+            }
+            return
+        }
+        heldLinkID = nil
         let bs = foregroundBaseStation.flatMap { rocket.isHeard(by: $0) ? $0 : nil }
         if let id = (rocket.direct ?? bs)?.peripheralID, activeDeviceID != id { activeDeviceID = id }
         if let bs, let target = rocket.key?.rocketID, bs.focusRocketID != target {
             setFocus(baseStation: bs, rocketID: target)
         }
+    }
+
+    /// The dropped link of `rocket` to put under its row: while nothing newer
+    /// was heard of it, and as long as the app looks for it, also when a base
+    /// station hears it meanwhile, so that Stop is there.
+    func lostLink(ofRow rocket: RocketSubject) -> LostLink? {
+        if let own = lostLink(of: rocket.lost) { return own }
+        guard rocket.direct == nil, let key = rocket.key else { return nil }
+        return lostLinks.first {
+            $0.isLooking && !$0.device.isBaseStation
+                && RocketKey(networkID: $0.device.networkID, rocketID: $0.device.rocketID) == key
+        }
+    }
+
+    /// The base stations of the page, with those whose link dropped.
+    var pairs: [BLEDevice] { baseStations + lostLinks.map(\.device).filter(\.isBaseStation) }
+
+    /// Its pair: its rocket's cards, not those of a board on its own link.
+    func showPair(_ bs: BLEDevice) {
+        if let lost = lostLink(of: bs) { return heldLinkID = lost.id }
+        heldLinkID = nil
+        foregroundBSID = bs.peripheralID
+        if let id = bs.peripheralID { activeDeviceID = id }
     }
 
     /// The Bluetooth link of the rocket on screen has gone, as it does at every
@@ -70,7 +117,7 @@ extension BLEFleet {
     /// go of another rocket in the air (`RowTap`).
     func baseStation(takingOver key: RocketKey?) -> BLEDevice? {
         guard let bs = foregroundBaseStation, let key, key.networkID == bs.networkID,
-              let rocket = scopedRockets.first(where: { $0.key == key && $0.isHeard(by: bs) }),
+              let rocket = rockets.first(where: { $0.key == key && $0.isHeard(by: bs) }),
               tap(on: rocket) == .select else { return nil }
         if bs.focusRocketID != key.rocketID { setFocus(baseStation: bs, rocketID: key.rocketID) }
         return bs
@@ -85,7 +132,7 @@ extension RocketSubject {
     /// The frames the dashboard shows of it: its own link's, else those of the
     /// base station on screen, else of the one that heard it last.
     func shownFrame(through baseStation: BLEDevice?) -> TelemetryData {
-        if let direct { return direct.telemetry }
+        if let own = direct ?? lost { return own.telemetry }
         return (relays.first { $0.baseStation === baseStation } ?? freshestRelay)?.remote.telemetry ?? TelemetryData()
     }
 
@@ -173,24 +220,26 @@ extension BLEFleet {
     func namedRows(store: RocketProfileStore, syncer: ActiveRocketSyncer, phone: CLLocationCoordinate2D?,
                    now: Date) -> [NamedRow] {
         let rockets = dashboardRockets
-        let units = rockets.map { $0.direct?.unitID ?? knownDevices.heardBoard($0, now: now)?.unitID ?? "" }
+        let units = rockets.map { ($0.direct ?? $0.lost)?.unitID ?? knownDevices.heardBoard($0, now: now)?.unitID ?? "" }
         let names = units.map { store.rocket(store.rocketOfBoard($0))?.name }
         return rockets.indices.map { i in
             let rocket = rockets[i], unit = units[i]
             // On its own link it is next to the phone, and whether a charge is
             // still live matters more than where it is.
+            let dropped = lostLink(of: rocket.lost)
             let away = rocket.direct != nil ? nil : phone.flatMap { phone in
                 rocket.key.flatMap { lastValidRocketFixes[$0] }.map { fix in
                     PinnedRow.Away(from: phone, to: fix.coordinate)
                 }
             }
-            let frame = rocket.shownFrame(through: foregroundBaseStation)
+            let frame = rocket.shownFrame(through: shownBaseStation)
             let row = PinnedRow.of(
-                frame, relayed: rocket.direct == nil,
+                frame, relayed: rocket.direct == nil && dropped == nil,
                 freshness: rocket.shownFreshness(now: now), now: now, away: away,
                 known: .init(pyroSettings: store.pyroSettings(of: unit, frame: frame, state: rocket.direct.map(syncer.state)),
                              sharesID: RocketLink.sharesID(rocket, now: now),
-                             updateUnfinished: rocket.direct.map(syncer.settingsHold) ?? false))
+                             updateUnfinished: rocket.direct.map(syncer.settingsHold) ?? false),
+                powerOffSent: dropped?.poweringOff == true)
             return NamedRow(rocket: rocket, name: names[i] ?? rocket.name,
                             board: names[i] == nil || names[i] == rocket.name ? nil : rocket.name,
                             isTwin: names[i] != nil && names.filter { $0 == names[i] }.count > 1, row: row)

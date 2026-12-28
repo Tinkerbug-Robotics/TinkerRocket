@@ -51,8 +51,12 @@ struct PinnedRowsView: View {
                 rows(now: context.date)
             }
             Divider()
-            if let bs = fleet.foregroundBaseStation {
-                BaseLineView(bs: bs, fleet: fleet, locationManager: locationManager) { onBaseStation($0, bs) }
+            if let bs = fleet.shownBaseStation {
+                if let lost = fleet.lostLink(of: bs) {
+                    LostLinkLine(link: lost, fleet: fleet, name: bs.displayName, icon: BaseLineView.icon)
+                } else {
+                    BaseLineView(bs: bs, fleet: fleet, locationManager: locationManager) { onBaseStation($0, bs) }
+                }
             } else {
                 NoBaseLineView(fleet: fleet)
             }
@@ -77,14 +81,46 @@ struct PinnedRowsView: View {
     private func rows(now: Date) -> some View {
         let rows = fleet.namedRows(store: store, syncer: syncer, phone: locationManager.userLocation, now: now)
         let shown = fleet.shownRocket?.id
-        return ScrollView {
+        // The last one's stands under the rows, where it does not scroll away.
+        let last = rows.last.flatMap { $0.rocket.id == shown ? fleet.lostLink(ofRow: $0.rocket) : nil }
+        return VStack(spacing: 0) {
+            scrolling(rows, shown: shown)
+            if let last { bluetoothLine(last) }
+        }
+    }
+
+    private func bluetoothLine(_ lost: LostLink) -> some View {
+        LostLinkLine(link: lost, fleet: fleet, name: "Bluetooth", icon: "iphone.radiowaves.left.and.right", adds: false)
+    }
+
+    private func scrolling(_ rows: [NamedRow], shown: RocketSubject.ID?) -> some View {
+        ScrollView {
             VStack(spacing: 0) {
-                if shown == nil, let bs = fleet.foregroundBaseStation {
+                if shown == nil, let bs = fleet.shownBaseStation {
                     ListeningRow(bs: bs, knownDevices: fleet.knownDevices)
                 }
                 ForEach(rows, id: \.rocket.id) { named in
                     if named.rocket.id != rows.first?.rocket.id || shown == nil { Divider() }
-                    button(named, isShown: named.rocket.id == shown, among: rows)
+                    let isShown = named.rocket.id == shown
+                    if let lost = fleet.lostLink(ofRow: named.rocket) {
+                        if isShown {
+                            button(named, isShown: true, among: rows)
+                            if named.rocket.id != rows.last?.rocket.id { bluetoothLine(lost) }
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 0) {
+                                    button(named, isShown: false, among: rows, lost: lost)
+                                    LookButton(link: lost, fleet: fleet).padding(.trailing, 16)
+                                }
+                                VStack(spacing: 0) {
+                                    button(named, isShown: false, among: rows)
+                                    bluetoothLine(lost)
+                                }
+                            }
+                        }
+                    } else {
+                        button(named, isShown: isShown, among: rows)
+                    }
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
@@ -93,14 +129,15 @@ struct PinnedRowsView: View {
         .scrollDisabled(rowsHeight <= cap)
     }
 
-    private func button(_ named: NamedRow, isShown: Bool, among rows: [NamedRow]) -> some View {
+    /// - Parameter lost: its dropped link, to say in the row itself.
+    private func button(_ named: NamedRow, isShown: Bool, among rows: [NamedRow], lost: LostLink? = nil) -> some View {
         Button { tap(named, among: rows) } label: {
             Group {
                 if isShown {
                     ShownRocketRow(named: named, heading: locationManager.heading, speaks: speaks(named),
                                    showsReasons: showsReasons)
                 } else {
-                    OtherRocketRow(named: named, speaks: speaks(named))
+                    OtherRocketRow(named: named, speaks: speaks(named), lost: lost)
                 }
             }
             .contentShape(Rectangle())
@@ -116,6 +153,11 @@ struct PinnedRowsView: View {
             if let direct = named.rocket.direct {
                 Button(role: .destructive) { fleet.disconnect(direct) } label: {
                     Label("Disconnect", systemImage: "xmark.circle")
+                }
+            }
+            if let lost = fleet.lostLink(of: named.rocket.lost) {
+                Button(role: .destructive) { fleet.forget(lost.id) } label: {
+                    Label("Remove", systemImage: "xmark.circle")
                 }
             }
         }
@@ -147,7 +189,9 @@ struct PinnedRowsView: View {
 
     private func spoken(_ named: NamedRow, isShown: Bool) -> String {
         let row = named.row
-        var parts: [String?] = [named.name, named.board, row.phase.word.capitalized, row.age.text, row.headline.spoken]
+        var parts: [String?] = [named.name, named.board, row.phase == .powerOffSent ? nil : row.phase.word.capitalized,
+                                row.age.text, row.headline.spoken]
+        if named.rocket.lost != nil { parts.append("Bluetooth Lost") }
         if isShown {
             if showsReasons && row.opensReasons { parts += row.verdict.reasons.map(\.long) }
             parts += PinnedRow.slotNames.enumerated().map { "\($1) \(row.slots[$0].text)" }
@@ -343,9 +387,13 @@ struct ShownRocketRow: View {
 private struct OtherRocketRow: View {
     let named: NamedRow
     let speaks: Bool
+    /// Its own link, which dropped.
+    var lost: LostLink?
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     private var row: PinnedRow { named.row }
+
+    private var age: PinnedRow.Slot { lost?.state(at: Date()) ?? row.age }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -354,9 +402,9 @@ private struct OtherRocketRow: View {
             if speaks { SpeakerMark() }
             Spacer(minLength: 0)
             headline.font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
-            Text(row.age.text)
+            Text(age.text)
                 .font(.footnote.weight(.semibold)).monospacedDigit()
-                .foregroundColor(row.age.level.textColor)
+                .foregroundColor(age.level.textColor)
                 .lineLimit(1).fixedSize()
         }
         .padding(.horizontal, 16)
@@ -412,6 +460,96 @@ private struct ListeningRow: View {
     }
 }
 
+// MARK: - A dropped link
+
+/// Under what a board said last, its link: since when it is gone, and
+/// Reconnect; while the app looks for it, that, and Stop (owner, 2026-12-28).
+struct LostLinkLine: View {
+    let link: LostLink
+    @ObservedObject var fleet: BLEFleet
+    let name: String
+    let icon: String
+    /// The base station's line is where Add is.
+    var adds = true
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                title
+                state
+                Spacer(minLength: 0)
+                buttons
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    title
+                    Spacer(minLength: 0)
+                    state
+                }
+                .padding(.top, 6)
+                HStack(spacing: 16) {
+                    Spacer(minLength: 0)
+                    buttons
+                }
+            }
+        }
+        .baseLine()
+    }
+
+    private var title: some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+            Text(name).fontWeight(.bold).lineLimit(1)
+        }
+    }
+
+    private var state: some View {
+        // 1 Hz: nothing else redraws it.
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let state = link.state(at: context.date)
+            Text(state.text).fontWeight(.semibold).monospacedDigit().foregroundColor(state.level.textColor).lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        LookButton(link: link, fleet: fleet)
+        if adds {
+            HiddenRocketsButton(fleet: fleet)
+            AddDeviceButton(fleet: fleet)
+        }
+    }
+}
+
+extension LostLink {
+    func state(at now: Date) -> PinnedRow.Slot {
+        isLooking ? .init(LinkLoss.looking, .caution)
+                  : .init(LinkLoss.lostText(now.timeIntervalSince(droppedAt)), .stop)
+    }
+}
+
+/// Reconnect, or Stop while the app looks for the board.
+private struct LookButton: View {
+    let link: LostLink
+    @ObservedObject var fleet: BLEFleet
+
+    var body: some View {
+        // Bluetooth is off: Stop still works.
+        let can = link.isLooking || fleet.bluetoothAvailability.canScan
+        Button {
+            if link.isLooking { fleet.stopLooking(for: link.id) } else { fleet.look(for: link.id) }
+        } label: {
+            Text(link.isLooking ? LinkLoss.stop : LinkLoss.reconnect)
+                .font(.footnote.weight(.bold)).lineLimit(1).fixedSize()
+                .frame(minHeight: 32).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(can ? TRColor.accent : .secondary)
+        .disabled(!can)
+        .accessibilityLabel("\(link.isLooking ? LinkLoss.stop : LinkLoss.reconnect) \(link.device.displayName)")
+    }
+}
+
 // MARK: - The base station's line
 
 /// Where the base station's line will be: Add is how it gets there while the
@@ -452,6 +590,8 @@ struct BaseLineView: View {
     @ObservedObject var fleet: BLEFleet
     @ObservedObject var locationManager: LocationManager
     let open: (BoardPage) -> Void
+
+    static let icon = "antenna.radiowaves.left.and.right"
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -498,7 +638,7 @@ struct BaseLineView: View {
             Button { open(.files) } label: { Label("LoRa Logs", systemImage: "book") }
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: "antenna.radiowaves.left.and.right").foregroundColor(TRColor.rowCaution)
+                Image(systemName: Self.icon).foregroundColor(TRColor.rowCaution)
                 HStack(spacing: 3) {
                     Text(bs.displayName).fontWeight(.bold).lineLimit(1)
                     Image(systemName: "chevron.down").imageScale(.small)

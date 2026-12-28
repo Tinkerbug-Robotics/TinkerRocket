@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.app
 
 import android.Manifest
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.os.Looper
 import androidx.compose.ui.layout.boundsInWindow
@@ -8,7 +9,12 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isNotSelected
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -46,6 +52,7 @@ import java.net.SocketAddress
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -86,11 +93,11 @@ class TinkerRocketAppTest {
     @get:Rule val compose = createEmptyComposeRule()
 
     /** A board's link.  What it was sent waits until the session listens. */
-    private class Link : BleTransport {
+    private class Link(private val isNear: () -> Boolean) : BleTransport {
         private val fromBoard = MutableSharedFlow<TransportEvent>(replay = 64)
         val written = CopyOnWriteArrayList<List<Byte>>()
         override val events: Flow<TransportEvent> = fromBoard
-        override suspend fun connect() = Unit
+        override suspend fun connect() { while (!isNear()) delay(20) }
         override suspend fun requestMtu(target: Int): Int = 185
         override suspend fun enableNotifications(char: TrCharacteristic) = Unit
         override suspend fun write(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean) {
@@ -119,12 +126,17 @@ class TinkerRocketAppTest {
     private val container = app.container
     private val links = mutableMapOf<String, Link>()
 
+    /** A connect waits until they are. */
+    @Volatile private var boardsAreNear = true
+
     @Before fun setUp() {
         container.testTransports = object : TransportFactory {
-            override fun create(deviceId: String, autoConnect: Boolean) = Link().also { links[deviceId] = it }
+            override fun create(deviceId: String, autoConnect: Boolean) =
+                Link { boardsAreNear }.also { links[deviceId] = it }
         }
         container.networkStore.setNetwork("Backyard")
         shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        shadowOf(app.getSystemService(BluetoothManager::class.java).adapter).setEnabled(true)
     }
 
     /** On the thread that the fleet and the store are changed on, and after what is waiting there. */
@@ -228,7 +240,6 @@ class TinkerRocketAppTest {
         rocket("Atlas", "BOARD1")
         container.knownDevices.markProvisioned("STATION")
         fun titles() = listOf(count("Rocket Settings"), count("Base Station Settings"))
-        fun icon(name: String) = compose.onNodeWithContentDescription(name).performClick().also { compose.waitForIdle() }
         open {
             val station = connect("bs:01", "STATION", type = "B")
             val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
@@ -283,7 +294,8 @@ class TinkerRocketAppTest {
      * Two boards in one rocket have a checklist each.  A tap on a board's row
      * brings the line of its own, and has the board synced from then on:
      * "Board settings confirmed" is about it.  The list is not a link's: it
-     * stays when its board's link drops, and when no board is left, until Back.
+     * stays when its board's link drops, and when no board is left, until Back,
+     * to the dashboard with what the boards said last.
      */
     @Test
     fun theDashboardsChecklist_syncsTheBoardItIsOpenedFrom_andOutlivesItsLink() {
@@ -324,7 +336,114 @@ class TinkerRocketAppTest {
             tap("Remove the pin")
             assertEquals(1, container.preflightStore.configs.value[backup]?.checked?.size)
             tap("← Back")
-            assertEquals("the front page", listOf(0, 1), listOf(count("Remove the pin"), count("My Devices")))
+            assertEquals("the dashboard", listOf(0, 0, 2), listOf(count("Remove the pin"), count("My Devices"), count("Reconnect")))
+            icon("Close")
+            assertEquals("the front page", listOf(1, 0), listOf(count("My Devices"), count("Reconnect")))
+        }
+    }
+
+    private fun icon(name: String) {
+        compose.onNodeWithContentDescription(name).performClick()
+        compose.waitForIdle()
+        onFleet()
+    }
+
+    /** A button of the lines that do not scroll. */
+    private fun press(text: String) {
+        compose.onNodeWithText(text).performClick()
+        compose.waitForIdle()
+        onFleet()
+        compose.waitForIdle()
+    }
+
+    /**
+     * The dashboard stays when the link drops, with what the board said last,
+     * and nothing on it can be sent (owner, 2026-12-28).  A tool closes: it has
+     * nothing left to talk to.
+     */
+    @Test
+    fun aRocketThatDrops_keepsItsPage_untilItIsBackOrThePageIsClosed() {
+        rocket("Atlas", "BOARD1")
+        open {
+            val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
+            compose.onNodeWithText("Mag cal").performSemanticsAction(SemanticsActions.OnClick)
+            assertEquals(0, count("Start logging"))
+            boardsAreNear = false
+            board.drop()
+            waitFor("it is gone") { container.fleet.lostLinks.value.size == 1 }
+            compose.waitForIdle()
+
+            assertEquals(listOf(1, 1, 1, 0), listOf("Bluetooth", "Reconnect", "Start logging", "My Devices").map(::count))
+            for (button in listOf("Start logging", "Mag cal", "Power off")) {
+                compose.onNodeWithText(button).assertIsNotEnabled()
+            }
+            for (icon in listOf("Files", "Settings")) compose.onNodeWithContentDescription(icon).assertIsNotEnabled()
+            assertEquals("a rocket stays down", false, container.fleet.linkActive.value)
+
+            press("Reconnect")
+            assertEquals(listOf(1, 1, 0), listOf("Looking…", "Stop", "Reconnect").map(::count))
+            assertEquals(true, container.fleet.linkActive.value)
+            press("Stop")
+            assertEquals(listOf(0, 0, 1), listOf("Looking…", "Stop", "Reconnect").map(::count))
+
+            boardsAreNear = true
+            press("Reconnect")
+            waitFor("it is back") { "aa:01" in container.fleet.devices.value }
+            links.getValue("aa:01").report("""{"st":"READY","fs":16}""")
+            waitFor("it can be sent to") { count("Reconnect") == 0 && count("Start logging") == 1 }
+            compose.onNodeWithText("Start logging").assertIsEnabled()
+
+            boardsAreNear = false
+            links.getValue("aa:01").drop()
+            waitFor("it is gone again") { container.fleet.lostLinks.value.size == 1 }
+            icon("Close")
+            assertEquals(listOf(1, 0), listOf("My Devices", "Reconnect").map(::count))
+        }
+    }
+
+    /** The app looks for it by itself; the flight stays on screen. */
+    @Test
+    fun theBaseStationThatDrops_isLookedFor_andItsRocketStaysOnScreen() {
+        container.knownDevices.markProvisioned("STATION")
+        open {
+            val station = connect("bs:01", "STATION", type = "B")
+            station.report(
+                """{"rid":1,"run":"Board ARD1","st":"INFLIGHT","fs":64,"h":1,"palt":412,"nsat":12,"lat":34.5,"lon":-116.9}""",
+            )
+            onFleet()
+            boardsAreNear = false
+            station.drop()
+            waitFor("it is gone") { container.fleet.lostLinks.value.size == 1 }
+            assertEquals(listOf(1, 1, 1), listOf("Looking…", "Stop", "Last Values").map(::count))
+            // To walk to, with no link at all.
+            for (button in listOf("Copy", "Share")) compose.onNodeWithText(button).assertIsEnabled()
+            assertEquals("the service stays for it", true, container.fleet.linkActive.value)
+            press("Stop")
+            assertEquals(listOf(1, 1), listOf("Reconnect", "Last Values").map(::count))
+        }
+    }
+
+    /** The board restarts to power off: OFF is only said once it says so itself. */
+    @Test
+    fun afterPowerOff_thePyroIsNotKnownUntilTheBoardIsBack() {
+        rocket("Atlas", "BOARD1")
+        open {
+            val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
+            tap("Power off")
+            compose.onNode(hasText("Power off") and hasAnyAncestor(isDialog())).performClick()
+            compose.waitForIdle()
+            boardsAreNear = false
+            board.drop()
+            waitFor("it is gone") { container.fleet.lostLinks.value.size == 1 }
+            assertEquals(
+                listOf(1, 1, 1, 0),
+                listOf("Pyro NOT KNOWN", "Treat as armed.", "Looking…", "Pyro SAFE").map(::count),
+            )
+            boardsAreNear = true
+            waitFor("it is back") { "aa:01" in container.fleet.devices.value }
+            links.getValue("aa:01").report("""{"st":"INIT","fs":0}""")
+            waitFor("it says that it is off") { count("Pyro SAFE") == 1 }
+            assertEquals(listOf(0, 0), listOf("Pyro NOT KNOWN", "Looking…").map(::count))
         }
     }
 

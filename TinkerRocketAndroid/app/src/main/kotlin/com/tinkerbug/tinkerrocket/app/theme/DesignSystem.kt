@@ -24,8 +24,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -74,7 +76,20 @@ fun TrActionButton(
     }
 }
 
-/** iOS scan-style compact button (tighter padding, semantic fill). */
+/**
+ * The link of the board whose page this is has dropped: what stands there is as
+ * it was, and nothing can be sent, so its buttons are greyed out.
+ */
+val LocalLinkDropped = compositionLocalOf { false }
+
+/** What stands there with such a button in it. */
+@Composable
+fun Modifier.greyedByDrop(): Modifier = if (LocalLinkDropped.current) alpha(0.5f) else this
+
+/**
+ * iOS scan-style compact button (tighter padding, semantic fill).  One that
+ * works without the board's link, such as Copy, says so: [needsLink].
+ */
 @Composable
 fun TrCompactButton(
     text: String,
@@ -82,14 +97,16 @@ fun TrCompactButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    needsLink: Boolean = true,
 ) {
+    val can = enabled && !(needsLink && LocalLinkDropped.current)
     Box(
         modifier
             .background(
-                if (enabled) color else color.copy(alpha = 0.5f),
+                if (can) color else color.copy(alpha = 0.5f),
                 RoundedCornerShape(TrShape.radiusButton),
             )
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = can, onClick = onClick)
             .padding(horizontal = TrSpacing.compactPadH, vertical = TrSpacing.compactPadV),
         contentAlignment = Alignment.Center,
     ) {

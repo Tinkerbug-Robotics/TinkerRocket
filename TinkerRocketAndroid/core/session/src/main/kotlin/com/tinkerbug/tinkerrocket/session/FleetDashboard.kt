@@ -27,12 +27,13 @@ public object FleetDashboard {
     public fun rosterFlow(
         devices: Collection<FleetDevice<DeviceSession>>,
         known: KnownDeviceStore,
+        lost: List<LostLink<DeviceSession>> = emptyList(),
     ): Flow<List<RocketSubject>> {
-        if (devices.isEmpty()) return flowOf(emptyList())
+        if (devices.isEmpty() && lost.isEmpty()) return flowOf(emptyList())
         val inputs: List<Flow<Any?>> = devices.flatMap { d ->
             listOf(d.session.isConnected, d.session.identity, d.session.remoteRockets)
         } + known.devices
-        return combine(inputs) { RocketRoster.build(devices, known.devices.value) }
+        return combine(inputs) { RocketRoster.build(devices, known.devices.value, lost) }
     }
 
     /** Connected base-station links, in connection order. */
@@ -51,12 +52,27 @@ public object FleetDashboard {
         return stations.firstOrNull { it.deviceId == foregroundBSID } ?: stations.firstOrNull()
     }
 
+    /**
+     * The base station of the page: [foregroundBaseStation], or the one whose
+     * link dropped.  Only to show it: commands and voice go by the former.
+     */
+    public fun shownBaseStation(
+        devices: Collection<FleetDevice<DeviceSession>>,
+        foregroundBSID: String?,
+        lost: List<LostLink<DeviceSession>>,
+        heldId: String?,
+    ): FleetDevice<DeviceSession>? {
+        val stations = lost.map { it.device }.filter { it.session.isBaseStation }
+        return stations.firstOrNull { it.deviceId == heldId }
+            ?: foregroundBaseStation(devices, foregroundBSID) ?: stations.lastOrNull()
+    }
+
     /** iOS `scopedRockets`: the foreground pair's rockets; an explicit direct connection always shows. */
     public fun scoped(
         roster: List<RocketSubject>,
         foreground: FleetDevice<DeviceSession>?,
     ): List<RocketSubject> = roster.filter { s ->
-        s.direct != null || (foreground != null && s.isHeardBy(foreground))
+        s.direct != null || s.lost != null || (foreground != null && s.isHeardBy(foreground))
     }
 
     /**
@@ -77,18 +93,28 @@ public object FleetDashboard {
      * keep in step: through a base station the cards, the arrow, the pyro test
      * and the radio are always the same rocket's.
      *
-     * @param foreground from [foregroundBaseStation]
+     * @param foreground from [shownBaseStation]
      * @param focusRocketId the rocket [foreground]'s radio follows
+     * @param heldId the board whose link dropped while it was on screen
+     *   ([FleetManager.heldId]), which keeps the page
      */
     public fun shown(
         scoped: List<RocketSubject>,
         active: FleetDevice<DeviceSession>?,
         foreground: FleetDevice<DeviceSession>?,
         focusRocketId: Int?,
-    ): RocketSubject? =
-        active?.let { a -> scoped.firstOrNull { it.direct?.deviceId == a.deviceId } }
-            ?: scoped.firstOrNull { it.isFollowed(foreground, focusRocketId) }
+        heldId: String? = null,
+    ): RocketSubject? {
+        fun followed() = scoped.firstOrNull { it.isFollowed(foreground, focusRocketId) }
+        if (heldId != null) {
+            scoped.firstOrNull { it.lost?.deviceId == heldId }?.let { return it }
+            if (heldId == foreground?.deviceId) followed()?.let { return it }
+        }
+        return active?.let { a -> scoped.firstOrNull { it.direct?.deviceId == a.deviceId } }
+            ?: followed()
             ?: scoped.firstOrNull { it.direct != null }
+            ?: scoped.firstOrNull { it.lost != null }
+    }
 
     /**
      * The link whose own telemetry is [shown]'s, and where its commands go;
@@ -100,6 +126,8 @@ public object FleetDashboard {
         focusRocketId: Int?,
     ): DashboardSection? = when {
         shown.direct != null -> DashboardSection.Direct(shown, shown.direct)
+        // Its last values. Its session is closed, so nothing is written.
+        shown.lost != null -> DashboardSection.Direct(shown, shown.lost)
         foreground != null && focusRocketId != null && shown.isFollowed(foreground, focusRocketId) ->
             DashboardSection.FocusedRelay(shown, foreground, focusRocketId)
         else -> null

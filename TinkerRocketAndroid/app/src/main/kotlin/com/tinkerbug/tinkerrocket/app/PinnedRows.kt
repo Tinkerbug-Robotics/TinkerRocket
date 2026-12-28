@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dangerous
@@ -72,10 +73,13 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.DisplayPhase
 import com.tinkerbug.tinkerrocket.session.DriftCast
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+import com.tinkerbug.tinkerrocket.session.LinkLoss
+import com.tinkerbug.tinkerrocket.session.LostLink
 import com.tinkerbug.tinkerrocket.session.NamedRow
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
@@ -87,6 +91,7 @@ import com.tinkerbug.tinkerrocket.session.StatusLevel
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.UnitSystem
 import com.tinkerbug.tinkerrocket.session.heardSlot
+import com.tinkerbug.tinkerrocket.session.lostLink
 import com.tinkerbug.tinkerrocket.session.scopedRockets
 import com.tinkerbug.tinkerrocket.session.show
 import com.tinkerbug.tinkerrocket.session.tapOn
@@ -110,7 +115,10 @@ private const val PINNED_ROWS_SHARE_WITH_REASONS = 0.6f
 /**
  * @param displayed the rockets with a row ([com.tinkerbug.tinkerrocket.session.FleetDashboard.displayed])
  * @param hidden the ones the user took off the dashboard
+ * @param station the page's base station, also once its link has dropped
  * @param voiceKey the rocket the voice callouts follow; null while they are off
+ * @param lost the links that dropped: each says so, with Reconnect, or Stop
+ *   while the app looks for the board (owner, 2026-12-28)
  * @param pageHeight for how tall the rockets' rows may get
  */
 @Composable
@@ -125,12 +133,13 @@ internal fun PinnedRows(
     phoneLocation: PhoneLocationManager?,
     voiceKey: RocketKey?,
     checklists: DashboardChecklists?,
+    lost: List<LostLink<DeviceSession>>,
     pageHeight: Dp,
     canAdd: Boolean,
     onAdd: () -> Unit,
     onBaseStation: (BoardPage) -> Unit,
 ) {
-    val rows = rememberNamedRows(fleet, displayed, station, rockets, syncer, phoneLocation)
+    val rows = rememberNamedRows(fleet, displayed, station, rockets, syncer, phoneLocation, lost)
     val heading = phoneLocation?.headingDeg?.collectAsState()?.value ?: 0.0
     /** The rocket a tap asked about first ([RowTap.CONFIRM]), and the question. */
     var asking by remember { mutableStateOf<Pair<RocketSubject.Identity, String>?>(null) }
@@ -153,6 +162,16 @@ internal fun PinnedRows(
         )
     }
 
+    @Composable
+    fun Look(link: LostLink<DeviceSession>) = LookButton(
+        link, canAdd, onLook = { fleet.lookFor(link.deviceId) }, onStop = { fleet.stopLooking(link.deviceId) },
+    )
+
+    @Composable
+    fun Bluetooth(link: LostLink<DeviceSession>) = LostLine(link, "Bluetooth", Icons.Filled.Bluetooth) { Look(link) }
+
+    // The last one's stands under the rows, where it does not scroll away.
+    val underRows = rows.lastOrNull()?.rocket?.takeIf { it.id == shown?.id }?.lostLink(lost)
     val cap = pageHeight * if (showsReasons) PINNED_ROWS_SHARE_WITH_REASONS else PINNED_ROWS_SHARE
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.heightIn(max = cap).verticalScroll(rememberScrollState())) {
@@ -163,7 +182,9 @@ internal fun PinnedRows(
                     if (i > 0 || listening) HorizontalDivider()
                     val isShown = named.rocket.id == shown?.id
                     val speaks = voiceKey != null && named.rocket.key == voiceKey
-                    RowOfRocket(
+                    val link = named.rocket.lostLink(lost)
+                    @Composable
+                    fun Row() = RowOfRocket(
                         spoken = named.spoken(isShown, speaks, showsReasons, LocalUnitSystem.current),
                         isShown = isShown,
                         tapLabel = when {
@@ -174,8 +195,16 @@ internal fun PinnedRows(
                         onTap = { tap(named) },
                         onHide = named.rocket.key?.takeIf { !isShown }?.let { { fleet.hideRocket(it) } },
                         onDisconnect = named.rocket.direct?.let { { fleet.disconnect(it.deviceId) } },
+                        onRemove = named.rocket.lost?.let { { fleet.forget(it.deviceId) } },
                     ) {
-                        if (isShown) ShownRocketRow(named, heading, speaks, showsReasons) else OtherRocketRow(named, speaks)
+                        if (isShown) ShownRocketRow(named, heading, speaks, showsReasons)
+                        else OtherRocketRow(named, speaks, link)
+                    }
+                    if (link != null && !isShown) {
+                        BesideOrBelow({ Row() }) { Look(link) }
+                    } else {
+                        Row()
+                        if (link != null && underRows == null) Bluetooth(link)
                     }
                     // Another rocket's board can pass a check while this one
                     // is on screen.
@@ -183,12 +212,21 @@ internal fun PinnedRows(
                 }
             }
         }
+        if (underRows != null) Bluetooth(underRows)
         HorizontalDivider()
         val buttons = @Composable {
             HiddenRocketsButton(hidden.size) { hidden.forEach(fleet::unhideRocket) }
             AddDeviceButton(canAdd, onAdd)
         }
-        if (station != null) BaseLine(station, shown, onBaseStation, buttons) else NoBaseLine(fleet, buttons)
+        val stationLost = lost.firstOrNull { it.deviceId == station?.deviceId }
+        when {
+            station == null -> NoBaseLine(fleet, buttons)
+            stationLost != null -> LostLine(stationLost, station.session.displayName, Icons.Filled.CellTower) {
+                Look(stationLost)
+                buttons()
+            }
+            else -> BaseLine(station, shown, onBaseStation, buttons)
+        }
         HorizontalDivider()
     }
 
@@ -221,6 +259,7 @@ private fun rememberNamedRows(
     rockets: RocketProfileStore,
     syncer: ActiveRocketSyncer?,
     phoneLocation: PhoneLocationManager?,
+    lost: List<LostLink<DeviceSession>>,
 ): List<NamedRow> {
     val known by fleet.knownDevices.devices.collectAsState()
     val fixes by fleet.lastValidRocketFixes.collectAsState()
@@ -236,7 +275,7 @@ private fun rememberNamedRows(
         rocket.direct?.let { key(it.deviceId) { it.session.telemetry.collectAsState().value } }
     }
     return NamedRow.of(
-        displayed, station, known, rockets, syncer, fixes, phone?.let { it.lat to it.lon }, rememberNowMs(),
+        displayed, station, known, rockets, syncer, fixes, phone?.let { it.lat to it.lon }, rememberNowMs(), lost,
     )
 }
 
@@ -298,9 +337,10 @@ private fun NamedRow.spoken(isShown: Boolean, speaks: Boolean, showsReasons: Boo
     return buildList {
         add(name)
         board?.let(::add)
-        add(phase)
+        if (row.phase != DisplayPhase.POWER_OFF_SENT) add(phase)
         add(row.age.text)
         add(headline)
+        if (rocket.lost != null) add("Bluetooth Lost")
         if (isShown && showsReasons && row.opensReasons) row.verdict.reasons.forEach { add(it.long) }
         if (isShown) row.slots.forEach { (label, slot) -> add("$label ${slot.text}") }
         if (speaks) add("Voice callouts")
@@ -323,7 +363,10 @@ private fun OneLine(text: String, style: TextStyle, modifier: Modifier = Modifie
 
 // ── The rockets ──────────────────────────────────────────────────────────
 
-/** One rocket's row: a tap shows it, or why it is not ready; a long press hides or disconnects it. */
+/**
+ * One rocket's row: a tap shows it, or why it is not ready; a long press hides
+ * or disconnects it, or takes one off whose link has dropped.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RowOfRocket(
@@ -333,10 +376,11 @@ private fun RowOfRocket(
     onTap: () -> Unit,
     onHide: (() -> Unit)?,
     onDisconnect: (() -> Unit)?,
+    onRemove: (() -> Unit)?,
     content: @Composable () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
-    val hasMenu = onHide != null || onDisconnect != null
+    val hasMenu = onHide != null || onDisconnect != null || onRemove != null
     Box {
         Box(
             Modifier
@@ -353,13 +397,30 @@ private fun RowOfRocket(
             onHide?.let {
                 DropdownMenuItem(text = { Text("Hide") }, onClick = { menu = false; it() })
             }
-            onDisconnect?.let {
+            for ((text, action) in listOf("Disconnect" to onDisconnect, "Remove" to onRemove)) {
+                if (action == null) continue
                 DropdownMenuItem(
-                    text = { Text("Disconnect", color = TrTheme.colors.statusBad) },
-                    onClick = { menu = false; it() },
+                    text = { Text(text, color = TrTheme.colors.statusBad) },
+                    onClick = { menu = false; action() },
                 )
             }
         }
+    }
+}
+
+/** [button] in the line of [row] where the whole of that fits beside it, else under it. */
+@Composable
+private fun BesideOrBelow(row: @Composable () -> Unit, button: @Composable () -> Unit) = Layout(
+    content = { Box { row() }; Box { button() } },
+) { (rowPart, buttonPart), constraints ->
+    val width = constraints.maxWidth
+    val margin = 16.dp.roundToPx()
+    val end = buttonPart.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    val beside = rowPart.maxIntrinsicWidth(Constraints.Infinity) + end.width + margin <= width
+    val main = rowPart.measure(Constraints.fixedWidth(if (beside) width - end.width - margin else width))
+    layout(width, if (beside) maxOf(main.height, end.height) else main.height + end.height) {
+        main.placeRelative(0, 0)
+        end.placeRelative(width - margin - end.width, if (beside) (main.height - end.height) / 2 else main.height)
     }
 }
 
@@ -405,6 +466,7 @@ private fun TitleLine(
     name: String,
     board: String?,
     speaks: Boolean,
+    age: PinnedRow.Slot = named.row.age,
     middle: (@Composable () -> Unit)? = null,
 ) {
     val row = named.row
@@ -420,8 +482,8 @@ private fun TitleLine(
 
     @Composable
     fun Age() = Text(
-        row.age.text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-        color = row.age.level.textColor(), maxLines = 1,
+        age.text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+        color = age.level.textColor(), maxLines = 1,
     )
 
     if (textIsLarge()) {
@@ -561,16 +623,18 @@ private fun SlotLine(slots: List<Pair<String, PinnedRow.Slot>>) {
     }
 }
 
-/** Any other rocket, in one line. */
+/** Any other rocket, in one line.  [lost]: its own link, which dropped. */
 @Composable
-private fun OtherRocketRow(named: NamedRow, speaks: Boolean) {
+private fun OtherRocketRow(named: NamedRow, speaks: Boolean, lost: LostLink<DeviceSession>?) {
     val units = LocalUnitSystem.current
     val style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
     Box(
         Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 16.dp, vertical = 4.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        TitleLine(named, named.shortName, board = null, speaks) {
+        TitleLine(
+            named, named.shortName, board = null, speaks, age = lost?.state(rememberNowMs()) ?: named.row.age,
+        ) {
             when (val headline = named.row.headline) {
                 is PinnedRow.Headline.Verdict -> {
                     val level = headline.verdict.level
@@ -663,24 +727,38 @@ private fun BaseLine(
         }
     }
 
-    val bold = style.copy(fontWeight = FontWeight.Bold)
+    BoardLine(
+        name = { icon -> BaseStationName(station.session.displayName, style.copy(fontWeight = FontWeight.Bold), icon, onPage) },
+        says = { Says() }, buttons,
+    )
+}
+
+/**
+ * A board in one line.  What it says goes on in a second one where the first is
+ * too narrow for the whole name beside it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BoardLine(
+    name: @Composable (icon: Boolean) -> Unit,
+    says: @Composable () -> Unit,
+    buttons: @Composable () -> Unit,
+) {
     if (textIsLarge()) {
         FlowRow(
             baseLine, horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            BaseStationName(station.session.displayName, bold, icon = false, onPage)
-            Says()
+            name(false)
+            says()
             buttons()
         }
         return
     }
-    // What it says goes on in a second line where the first is too narrow for
-    // the whole name beside it.
     Layout(
         modifier = baseLine,
         content = {
-            BaseStationName(station.session.displayName, bold, icon = true, onPage)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Says() }
+            name(true)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { says() }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 buttons()
             }
@@ -725,6 +803,48 @@ private fun BaseStationName(name: String, style: TextStyle, icon: Boolean, onPag
             }
         }
     }
+}
+
+/**
+ * Under what a board said last, its link: since when it is gone, and Reconnect;
+ * while the app looks for it, that, and Stop (owner, 2026-12-28).
+ */
+@Composable
+private fun LostLine(
+    link: LostLink<DeviceSession>, name: String, icon: ImageVector, buttons: @Composable () -> Unit,
+) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, color = quiet)
+    val state = link.state(rememberNowMs())
+    BoardLine(
+        name = { withIcon ->
+            Row(Modifier.heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (withIcon) Icon(icon, null, Modifier.padding(end = 10.dp).size(16.dp), tint = quiet)
+                Text(
+                    name, style = style.copy(fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        says = {
+            Text(
+                state.text, maxLines = 1,
+                style = style.copy(fontWeight = FontWeight.SemiBold, color = state.level.textColor()),
+            )
+        },
+        buttons,
+    )
+}
+
+/** Reconnect, or Stop while the app looks for the board.  With Bluetooth off only Stop works. */
+@Composable
+private fun LookButton(link: LostLink<DeviceSession>, canLook: Boolean, onLook: () -> Unit, onStop: () -> Unit) {
+    val can = link.isLooking || canLook
+    RowButton(
+        if (link.isLooking) LinkLoss.STOP else LinkLoss.RECONNECT,
+        if (can) TrTheme.colors.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+        onClickLabel = if (link.isLooking) "Stop looking for this board" else "Look for this board until it is back",
+        enabled = can, onClick = if (link.isLooking) onStop else onLook,
+    )
 }
 
 /** Brings back the rows that were hidden. */

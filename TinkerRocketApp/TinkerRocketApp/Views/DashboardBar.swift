@@ -40,7 +40,8 @@ struct DashboardBar: View {
     var body: some View {
         // The board whose files and settings these are: nil while the rocket on
         // screen is only on the radio.
-        let board = fleet.barDevice
+        let gone = fleet.pageIsFromLostLink
+        let board = gone ? nil : fleet.barDevice
         // Pick the rocket the board flies in, or edit the rockets (#132). A base
         // station flies in none.
         let flies = board?.isBaseStation == false
@@ -49,16 +50,19 @@ struct DashboardBar: View {
             HStack(spacing: 0) {
                 HStack(spacing: 0) {
                     // Not an arrow, which reads as "back": this drops the link
-                    // on screen, so it asks first.
-                    Button { askingToDisconnect = true } label: { icon(Image(systemName: "xmark"), slot) }
-                        .accessibilityLabel("Disconnect")
+                    // on screen, so it asks first.  With every link dropped
+                    // already, it just closes the page.
+                    Button {
+                        if fleet.isConnected { askingToDisconnect = true } else { fleet.forgetLostLinks() }
+                    } label: { icon(Image(systemName: "xmark"), slot) }
+                        .accessibilityLabel(fleet.isConnected ? "Disconnect" : "Close")
                     UnitsMenu { icon($0, slot) }
                 }
                 .modifier(BarPlate())
                 Spacer(minLength: 0)
                 HStack(spacing: 0) {
                     if let board, flies { rockets(of: board, slot) }
-                    screens(of: board, slot)
+                    screens(of: board, slot, gone: gone)
                 }
                 .modifier(BarPlate())
             }
@@ -106,7 +110,7 @@ struct DashboardBar: View {
     }
 
     @ViewBuilder
-    private func screens(of board: BLEDevice?, _ slot: CGFloat) -> some View {
+    private func screens(of board: BLEDevice?, _ slot: CGFloat, gone: Bool) -> some View {
         // The flights stored on the board.
         Group {
             let book = icon(Image(systemName: "book.fill"), slot)
@@ -117,6 +121,7 @@ struct DashboardBar: View {
             }
         }
         .accessibilityLabel("Files")
+        .greyed(gone)
         if let link = fleet.mapDevice {
             NavigationLink(destination: MapView(device: link, locationManager: locationManager,
                                                 landingPredictor: fleet.landingPredictor, fleet: fleet,
@@ -141,6 +146,7 @@ struct DashboardBar: View {
             if let board { activeSheet = .settings(board) } else { ask(for: .settings) }
         } label: { icon(Image(systemName: "gearshape"), slot) }
             .accessibilityLabel("Settings")
+            .greyed(gone)
     }
 
     private func icon(_ image: Image, _ slot: CGFloat) -> some View {

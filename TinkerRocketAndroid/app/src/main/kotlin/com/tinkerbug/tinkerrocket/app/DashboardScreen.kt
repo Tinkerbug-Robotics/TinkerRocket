@@ -43,6 +43,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,11 +62,13 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.app.theme.LocalLinkDropped
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrCard
 import com.tinkerbug.tinkerrocket.app.theme.TrCompactButton
 import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.app.theme.greyedByDrop
 import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
 import com.tinkerbug.tinkerrocket.protocol.PyroCardPolicy
@@ -93,7 +96,9 @@ import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.HeadingMath
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
+import com.tinkerbug.tinkerrocket.session.LinkLoss
 import com.tinkerbug.tinkerrocket.session.LoraPadPacing
+import com.tinkerbug.tinkerrocket.session.LostLink
 import com.tinkerbug.tinkerrocket.session.NamedRow
 import com.tinkerbug.tinkerrocket.session.DotDetail
 import com.tinkerbug.tinkerrocket.session.PadVerdict
@@ -114,6 +119,7 @@ import com.tinkerbug.tinkerrocket.session.pyroSettings
 import com.tinkerbug.tinkerrocket.session.scopedRockets
 import com.tinkerbug.tinkerrocket.session.radioFrame
 import com.tinkerbug.tinkerrocket.session.shownFreshness
+import com.tinkerbug.tinkerrocket.session.shownStation
 import java.util.Locale
 import kotlinx.coroutines.delay
 
@@ -279,6 +285,9 @@ fun DashboardScreen(
  *
  * [section] is the rocket, and where the Recording card's commands go; null for
  * a base station that has yet to hear the one it follows.
+ *
+ * Of a board whose link has dropped these are its last values, and nothing can
+ * be sent ([LocalLinkDropped]).
  */
 @Composable
 private fun DeviceDashboardContent(
@@ -295,11 +304,38 @@ private fun DeviceDashboardContent(
     onOpenSettings: () -> Unit,
     onOpenMap: () -> Unit,
 ) {
+    val lost = fleet.lostLinks.collectAsState().value.firstOrNull { it.device.session === device.session }
+    CompositionLocalProvider(LocalLinkDropped provides (lost != null)) {
+        DeviceCards(
+            fleet, device, section, lost, demo, syncer, phoneLocation, profileStore, checklists, canUpdateFirmware,
+            onTool, onOpenSettings, onOpenMap,
+        )
+    }
+}
+
+@Composable
+private fun DeviceCards(
+    fleet: FleetManager<DeviceSession>,
+    device: FleetDevice<DeviceSession>,
+    section: DashboardSection?,
+    lost: LostLink<DeviceSession>?,
+    demo: Boolean,
+    syncer: ActiveRocketSyncer?,
+    phoneLocation: PhoneLocationManager?,
+    profileStore: RocketProfileStore,
+    checklists: DashboardChecklists?,
+    canUpdateFirmware: Boolean,
+    onTool: (String?) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenMap: () -> Unit,
+) {
     val session = device.session
     val relayed = session.isBaseStation
     val telemetry by session.telemetry.collectAsState()
     val hasTelemetry by session.hasReceivedTelemetry.collectAsState()
-    if (!relayed && !hasTelemetry) return WaitingForTelemetry()
+    val gone = lost != null
+    if (!relayed && gone && session.lastTelemetryAtMs == null) return // It had yet to say anything.
+    if (!relayed && !gone && !hasTelemetry) return WaitingForTelemetry()
 
     val identity by session.identity.collectAsState()
     val dataStatus by session.effectiveDataStatus.collectAsState()
@@ -340,6 +376,7 @@ private fun DeviceDashboardContent(
         // Reads the LATCHED fix, never per-frame lat/lon: relay frames
         // frequently arrive without them (#140).
         rocketFix = fix,
+        isLost = gone,
     )
 
     @Composable
@@ -351,31 +388,32 @@ private fun DeviceDashboardContent(
     // A base station that has yet to hear the rocket it follows.  See
     // showStateBanner for both meanings of SYNCING.
     if ((relayed && section == null) || !showStateBanner(shownStatus, relayed)) {
-        BaseScanCopy.detail(telemetry.bsScanS)?.let { BaseScanBanner(it) } ?: SearchingBanner()
+        if (!gone) BaseScanCopy.detail(telemetry.bsScanS)?.let { BaseScanBanner(it) } ?: SearchingBanner()
         Signal()
         // #1047: the base station's own battery is a true live reading; the
         // rocket half of the frame is a zero-init struct, so its row goes.
-        BatteryCard(telemetry, relayed, showRocketRow = false)
+        BatteryCard(telemetry, relayed, Modifier.greyedByDrop(), showRocketRow = false)
         RecordingCard(session, telemetry, section)
         Tools(null)
         return
     }
 
-    val phase = DisplayPhase.of(telemetry, relayed)
+    val phase = if (lost?.poweringOff == true) DisplayPhase.POWER_OFF_SENT else DisplayPhase.of(telemetry, relayed)
     // The board's hardware ID: a relayed one's from My Devices, "" while that
     // has none for sure.
     val unitId = if (relayed) rememberFollowedBoard(session, fleet.knownDevices)?.unitID.orEmpty() else identity.unitId
     val rocket = rememberRocketOfBoard(profileStore, unitId)
     // Collected so that the verdict follows them.
     rememberSettingsOfBoard(profileStore, unitId)
-    val syncState = if (relayed || syncer == null) null else rememberSyncState(syncer, session, fleet.knownDevices)
+    val syncState = if (relayed || gone || syncer == null) null
+    else rememberSyncState(syncer, session, fleet.knownDevices)
     val freshness = section?.subject?.shownFreshness(nowMs) ?: RocketFreshness.Live
     val pyroSettings = profileStore.pyroSettings(unitId, telemetry, syncState)
     val known = PadVerdict.Known(
         pyroSettings,
         sharesId = section?.subject?.let { FleetDashboard.sharesId(it, nowMs) } == true,
         updateUnfinished = syncer?.settingsHold?.invoke(session) == true,
-        magCalibrated = rememberMagCalibrated(profileStore, unitId, session, syncer, relayed),
+        magCalibrated = rememberMagCalibrated(profileStore, unitId, session, syncer, relayed || gone),
         steers = features.finControl,
     )
     val verdict = PadVerdict.of(telemetry, relayed, freshness.staleAgeSec(nowMs), known)
@@ -389,23 +427,25 @@ private fun DeviceDashboardContent(
     @Composable
     fun Header() = BoardHeader(session, rocket, syncer, fleet.knownDevices, demo, onOpenRocket = { onTool("rockets") })
 
-    AttentionBanners(session, telemetry, phase, features)
-    // The board is in no rocket: what to do about it comes before the rest.
-    if (!relayed && phase != DisplayPhase.OFF && identity.unitId.isNotEmpty() && rocket == null) Header()
-    // #1082: the flight computer's "GNSS absent, flying degraded" verdict
-    // (sensor_health bit 22, #557).  It is NOT the GNSS fix dot: that one looks
-    // the same while the filter still waits for a fix, "wait longer" rather than
-    // "this flight has no position".
-    if (phase != DisplayPhase.OFF && showValues && telemetry.gnssAbsentMode) GnssAbsentBanner()
-    AttentionCard(
-        attentionNotes(
-            fleet, session, section, telemetry, phase, nowMs,
-            reasonsShown = DashboardCard.READINESS in order && telemetry.hasSensorHealth,
-            // Readiness says it on the pad.
-            pacing = pacing.takeIf { DashboardCard.READINESS !in order },
-            onOpenSettings = onOpenSettings,
-        ),
-    )
+    if (phase != DisplayPhase.POWER_OFF_SENT) {
+        AttentionBanners(session, telemetry, phase, features)
+        // The board is in no rocket: what to do about it comes before the rest.
+        if (!relayed && phase != DisplayPhase.OFF && identity.unitId.isNotEmpty() && rocket == null) Header()
+        // #1082: the flight computer's "GNSS absent, flying degraded" verdict
+        // (sensor_health bit 22, #557).  It is NOT the GNSS fix dot: that one
+        // looks the same while the filter still waits for a fix, "wait longer"
+        // rather than "this flight has no position".
+        if (phase != DisplayPhase.OFF && showValues && telemetry.gnssAbsentMode) GnssAbsentBanner()
+        AttentionCard(
+            attentionNotes(
+                fleet, session, section, telemetry, phase, nowMs,
+                reasonsShown = DashboardCard.READINESS in order && telemetry.hasSensorHealth,
+                // Readiness says it on the pad.
+                pacing = pacing.takeIf { DashboardCard.READINESS !in order },
+                onOpenSettings = onOpenSettings,
+            ),
+        )
+    }
 
     for (card in order) key(card) {
         when (card) {
@@ -421,20 +461,26 @@ private fun DeviceDashboardContent(
                     )
                 },
             )
-            DashboardCard.FLIGHT -> FlightCard(telemetry, faded)
+            DashboardCard.FLIGHT -> FlightCard(telemetry, faded, isLast = gone)
             DashboardCard.RECOVERY -> if (fix != null) {
-                val phone = phoneLocation?.takeIf { relayed }?.location?.collectAsState()?.value
+                val phone = phoneLocation?.takeIf { relayed || gone }?.location?.collectAsState()?.value
                 RecoveryCard(
                     fix, phone?.let { PinnedRow.Away.between(it.lat to it.lon, fix) }, nowMs, onOpenMap = onOpenMap,
                 )
             }
             DashboardCard.SIGNAL -> Signal()
-            DashboardCard.PYRO -> PyroCard(
-                session, telemetry, dataStatus, phase, profileStore, fleet.knownDevices, inRocket = rocket != null,
-                safing = safingLine(phase, telemetry, relayed, verdict), onTool = onTool,
-            )
+            DashboardCard.PYRO -> if (phase == DisplayPhase.POWER_OFF_SENT) {
+                PyroNotKnownCard()
+            } else {
+                PyroCard(
+                    session, telemetry, dataStatus, phase, profileStore, fleet.knownDevices, inRocket = rocket != null,
+                    safing = safingLine(phase, telemetry, relayed, verdict), onTool = onTool,
+                    // Said only of live Bluetooth data (docs/glossary.md).
+                    isSafe = phase == DisplayPhase.OFF && !gone && freshness.staleAgeSec(nowMs) == null,
+                )
+            }
             DashboardCard.POSITION -> if (showValues) {
-                PositionCard(telemetry, fix, receiver = if (relayed) null else identity.fcGnss, modifier = faded)
+                PositionCard(telemetry, fix, receiver = if (relayed) null else identity.fcGnss, faded)
             }
             DashboardCard.BATTERY -> {
                 BatteryCard(telemetry, relayed, faded)
@@ -451,7 +497,7 @@ private fun DeviceDashboardContent(
                 PowerButton(session, telemetry, phase, freshness.staleAgeSec(nowMs), nowMs) {
                     // What its row calls it, where there is room for one name.
                     NamedRow.of(
-                        fleet.scopedRockets(), fleet.foregroundStation(), fleet.knownDevices.devices.value, profileStore,
+                        fleet.scopedRockets(), fleet.shownStation(), fleet.knownDevices.devices.value, profileStore,
                         syncer, fixes, phone = null, nowMs,
                     ).firstOrNull { it.rocket.direct?.session === session }?.shortName ?: session.displayName
                 }
@@ -617,8 +663,9 @@ private fun attentionNotes(
         // missing, and it must not look like a dead rocket.
         if (trimmed) add(AttentionNote(TrimAdvisory.TEXT, Icons.Filled.SignalCellularAlt))
         // #1676 item 5: the units on the dashboard run different commits.
-        val roster = RocketRoster.build(devices.values, known)
-        val station = fleet.foregroundStation()
+        val lost by fleet.lostLinks.collectAsState()
+        val roster = RocketRoster.build(devices.values, known, lost)
+        val station = fleet.shownStation()
         val rows = FleetDashboard.displayed(FleetDashboard.scoped(roster, station), hidden, section?.subject)
         FirmwareStamp.mismatchLine(FirmwareStamp.units(station, rows, known, nowMs))?.let { add(AttentionNote(it)) }
     }
@@ -636,7 +683,7 @@ private fun SettingsLine(
     features: AppFeatures,
     onOpenRocket: () -> Unit,
 ) {
-    if (rocket == null) return
+    if (rocket == null || LocalLinkDropped.current) return
     val settings = rememberSettingsOfBoard(profileStore, unitId)
     if (!session.isBaseStation) {
         if (syncState != null) LineWithChevron(onOpenRocket) { SyncStateLine(syncState) }
@@ -694,19 +741,23 @@ private fun PowerButton(
     }
     if (phase == DisplayPhase.OFF) {
         Button(
-            onClick = { session.beginPowerOn() }, Modifier.fillMaxWidth(), enabled = !poweringOn,
+            onClick = { session.beginPowerOn() }, Modifier.fillMaxWidth(),
+            enabled = !poweringOn && !LocalLinkDropped.current,
             colors = ButtonDefaults.buttonColors(containerColor = tr.verdictOk, contentColor = Color.White),
         ) { Text(if (poweringOn) "Powering on…" else "Power on") }
     } else {
         val download by session.downloadState.collectAsState()
         val sendsFile by session.sendsFile.collectAsState()
         val transferring = download.active || sendsFile
-        val greyed = PowerOffPrompt.greyed(telemetry, staleAgeSec)
+        val dropped = LocalLinkDropped.current
+        // Its own line says why nothing can be sent.
+        val greyed = if (dropped) null else PowerOffPrompt.greyed(telemetry, staleAgeSec)
         val state = session.powerOff.collectAsState().value.state(nowMs, transferring)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Button(
                 onClick = { asked = session to PowerOffPrompt(name(), telemetry, staleAgeSec, transferring) },
-                Modifier.fillMaxWidth(), enabled = greyed == null && state != PowerOffWatch.State.WAITING,
+                Modifier.fillMaxWidth(),
+                enabled = !dropped && greyed == null && state != PowerOffWatch.State.WAITING,
                 colors = ButtonDefaults.buttonColors(containerColor = tr.verdictStop, contentColor = Color.White),
             ) {
                 Text(
@@ -768,7 +819,8 @@ private fun safingLine(phase: DisplayPhase, t: TelemetryData, relayed: Boolean, 
  * health scorecard: at the pad that is the only link there is.
  *
  * [safing]: what to know before anyone touches the rocket, once the charges
- * have had their chance.
+ * have had their chance.  [isSafe]: live data says that the flight computer is
+ * off.
  */
 @Composable
 private fun PyroCard(
@@ -781,6 +833,7 @@ private fun PyroCard(
     knownDevices: KnownDeviceStore,
     inRocket: Boolean,
     safing: String?,
+    isSafe: Boolean,
     onTool: (String?) -> Unit,
 ) {
     val connected by session.isConnected.collectAsState()
@@ -790,7 +843,10 @@ private fun PyroCard(
     // rocket's own age stamp.
     val telemetryAgeMs by session.telemetryAgeMs.collectAsState()
     val relay = session.isBaseStation
-    val config by session.rocketConfig.collectAsState()
+    val dropped = LocalLinkDropped.current
+    val liveConfig by session.rocketConfig.collectAsState()
+    // The board's own, also once its link has dropped.
+    val config = liveConfig ?: session.configBeforeDrop
     val contPendingUntil by session.contTestPendingUntil.collectAsState()
     var contTestChannel by remember { mutableStateOf(0) }
     LaunchedEffect(contTestChannel) {
@@ -861,7 +917,7 @@ private fun PyroCard(
     } else {
         null to null
     }
-    val settingsKnown = !relay || profile != null
+    val settingsKnown = if (relay) profile != null else config != null || !dropped
     fun channelConfig(ch: Int): Triple<Boolean, Int, Float> {
         profile?.let { p ->
             return when (ch) {
@@ -899,7 +955,7 @@ private fun PyroCard(
         val (enabled, mode, value) = channelConfig(ch)
         PyroTile(
             ch = ch,
-            text = PyroCardPolicy.tileText(relay, settingsKnown, enabled) {
+            text = PyroCardPolicy.tileText(relay || dropped, settingsKnown, enabled) {
                 UnitFormatter.pyroTrigger(mode, value, units)
             },
             fired = fired,
@@ -934,17 +990,28 @@ private fun PyroCard(
             // On a relay the tile opens the stand-back test fire, as on
             // iOS; the screen does the guarding. A direct link's test
             // fire is under Settings, off the dashboard.
-            onTap = if (relay) ({ onTool(pyroTestTool(ch)) }) else null,
+            onTap = if (relay && !dropped) ({ onTool(pyroTestTool(ch)) }) else null,
         )
     }
 
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth().greyedByDrop()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val landing = phase == DisplayPhase.DESCENT || phase == DisplayPhase.LANDED
             Text(
-                if (!landing) PyroCardPolicy.title(relay, armed) else if (armed) "Pyro & Safing — ARMED" else "Pyro & Safing",
+                when {
+                    isSafe -> "Pyro SAFE"
+                    !landing -> PyroCardPolicy.title(relay, armed)
+                    armed -> "Pyro & Safing — ARMED"
+                    else -> "Pyro & Safing"
+                },
                 style = MaterialTheme.typography.titleMedium,
             )
+            if (isSafe) {
+                Text(
+                    LinkLoss.SAFE, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (safing != null) {
                 Text(safing, style = MaterialTheme.typography.titleSmall, color = TrTheme.colors.rowStop)
             }
@@ -1095,11 +1162,12 @@ private fun BoardHeader(
     val identified = identity.unitId.isNotEmpty()
     val card = BoardText.card(identified, identity.unitName, identity.unitId, session.boardFamily, rocket?.name)
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(Modifier.fillMaxWidth()) {
+    val dropped = LocalLinkDropped.current
+    Column(Modifier.fillMaxWidth().greyedByDrop()) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpenRocket)
+                .clickable(enabled = !dropped, onClick = onOpenRocket)
                 .heightIn(min = 48.dp),
             verticalArrangement = Arrangement.Center,
         ) {
@@ -1122,7 +1190,9 @@ private fun BoardHeader(
         // #375: "connected but not yet read or sent" must never render as
         // silent nothing — this line is always on the header, but for a board
         // in no rocket, of which the lines above say it.
-        if (syncer != null && card.hint == null) SyncStateLine(rememberSyncState(syncer, session, knownDevices))
+        if (syncer != null && card.hint == null && !dropped) {
+            SyncStateLine(rememberSyncState(syncer, session, knownDevices))
+        }
     }
 }
 
@@ -1859,8 +1929,11 @@ internal fun SignalCard(
     /** With a base station: the way to the rocket's last fix ([rocketFix]), the recovery walk. */
     phoneLocation: PhoneLocationManager? = null,
     rocketFix: LastValidRocketFix? = null,
+    /** The link dropped: the bars are of before.  The arrow still points. */
+    isLost: Boolean = false,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    val bar = Modifier.alpha(if (isLost) 0.5f else 1f)
     Card(Modifier.fillMaxWidth()) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1887,6 +1960,7 @@ internal fun SignalCard(
                         value = loraValueText(lora, radio?.hopChannel),
                         label = "LoRa",
                         minWidthText = loraMinWidthText(hopping = radio?.hopChannel != null),
+                        modifier = bar,
                     )
                 }
                 SignalBar(
@@ -1894,13 +1968,15 @@ internal fun SignalCard(
                     quality = SignalQuality.forSatCount(telemetry.numSats),
                     value = "${telemetry.numSats}",
                     label = "GNSS",
-                    onClick = onGnssOpen,
+                    onClick = onGnssOpen?.takeUnless { isLost },
+                    modifier = bar,
                 )
                 SignalBar(
                     fraction = SignalQuality.bleFill(bleRssi),
                     quality = SignalQuality.forBleRssi(bleRssi),
                     value = bleRssi?.let { "$it" } ?: "——",
                     label = "BLE",
+                    modifier = bar,
                 )
             }
 
@@ -1998,6 +2074,7 @@ internal fun SignalBar(
      * ThermometerIndicator.opensDetail.
      */
     onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val fill = when (quality) {
@@ -2030,9 +2107,9 @@ internal fun SignalBar(
     // that ever moves — the opaque-token alternative would not.
     Column(
         modifier = if (onClick != null) {
-            Modifier.clickable(onClickLabel = "Open the $label page", onClick = onClick)
+            modifier.clickable(onClickLabel = "Open the $label page", onClick = onClick)
         } else {
-            Modifier
+            modifier
         },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
