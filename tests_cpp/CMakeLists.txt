@@ -2131,6 +2131,18 @@ target_include_directories(test_pack_overvoltage_policy PRIVATE
 target_link_libraries(test_pack_overvoltage_policy GTest::gtest_main)
 gtest_discover_tests(test_pack_overvoltage_policy)
 
+# ---------- test_pack_sleep_policy (#2157) ----------
+# When the out computer switches itself off to save a LiPo that nobody uses, on
+# a board whose own pack switch opens too late for one. Load-bearing rows: never
+# with the flight computer on, a flight not over, a phone or USB. Pure header in
+# the OC project.
+add_executable(test_pack_sleep_policy test_pack_sleep_policy.cpp)
+target_include_directories(test_pack_sleep_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_pack_sleep_policy GTest::gtest_main)
+gtest_discover_tests(test_pack_sleep_policy)
+
 # ---------- test_power_off_policy (2026-12-22) ----------
 # The order of a commanded power-off and the pads driven low after it, against
 # each board's own config.h: the Tinker-Beetle's NAND loses its supply with the

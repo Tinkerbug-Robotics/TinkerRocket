@@ -77,6 +77,7 @@ static inline std::string itos(int v)
 #include <esp_rtc_time.h>         // #1717: esp_rtc_get_time_us, the RTC copy's age
 #include <esp_system.h>           // esp_reset_reason
 #include <esp_random.h>           // esp_random: transmit-slot phase on a release
+#include <driver/usb_serial_jtag.h>  // whether a computer is on the USB port
 #include <esp_adc/adc_oneshot.h>  // #850: camera/servo IMON reads
 #include <esp_adc/adc_cali.h>
 #include <esp_adc/adc_cali_scheme.h>
@@ -94,6 +95,7 @@ static inline std::string itos(int v)
 #include "power_off_policy.h"         // the power-off order, and the pads it drives low
 #include "pack_overvoltage_policy.h"  // a pack over 9 V on the Beetle: report it, refuse fire tests
 #include "BatteryType.h"              // what the 2S pack is, and how each kind is judged (cmd 88)
+#include "pack_sleep_policy.h"        // #2157: when this computer switches itself off to save a LiPo
 #include "arm_consent_policy.h"       // #1168: when the OC gives its half of the Beetle's pyro arm
 #include "pyro_fault_trip_policy.h"   // #1553: drop that consent on a shorted e-match mid-pulse
 #include "snapshot_answer_policy.h"   // when the OC may answer the FC's snapshot ask with "no flight"
@@ -3668,6 +3670,13 @@ static bool packRefusesFireTest()
 // its default is not taken for the rocket's own choice.
 static uint8_t cfg_battery_type     = battery::LIPO;
 static bool    cfg_battery_type_set = false;
+
+// pack_sleep_policy.h: the run before this one ended in enterPackSleep(). Kept
+// in NVS (only a battery that comes off and on again wakes the board, and RTC
+// memory does not outlive that) until a phone has been told.
+static bool             pack_slept_last_run = false;
+static bool             pack_slept_untold   = false;
+static PackSleep::Watch pack_sleep_watch;
 
 // The battery's health for both downlinks: battery::state(), or bad while the
 // pack is too high.
@@ -11752,7 +11761,15 @@ static void printStats()
         ble_telem.bs_voltage = NAN;
         ble_telem.bs_current = NAN;
         ble_telem.pwr_pin_on = false;
+        ble_telem.battery_slept = PackSleep::tells(pack_slept_last_run, esp_timer_get_time() / 1000);   // "slp"
         ble_app.sendTelemetry(ble_telem);
+        if (ble_telem.battery_slept && pack_slept_untold && ble_app.isConnected() && ble_app.isReadyForNotify())
+        {
+            pack_slept_untold = false;   // told: not again at the next boot
+            prefs.begin("battery", false);
+            prefs.remove("slept");
+            prefs.end();
+        }
         // OC boots into low-power mode, so this is the path that runs right
         // after a post-OTA reboot + app reconnect — the critical place to
         // validate the new image. Gate on a live connection so we only cancel
@@ -12551,9 +12568,13 @@ static void loadCachedPeripheralConfigFromNvs()
         cfg_battery_type_set = battery::valid(nvs_type);
         if (cfg_battery_type_set) cfg_battery_type = nvs_type;
     }
+    pack_slept_last_run = pack_slept_untold = prefs.getUChar("slept", 0) != 0;
     prefs.end();
     ESP_LOGI("CFG", "NVS battery type: %s%s", battery::name(cfg_battery_type),
              cfg_battery_type_set ? "" : " (never set)");
+    if (pack_slept_last_run)
+        ESP_LOGW("PWR", "the last run ended with this board switching itself off: the LiPo was under %.1f V",
+                 (double)PackSleep::kSleepBelowV);
 
     // Load the cached GNSS antenna offset, readback only (the FC applies its own).
     prefs.begin("antenna", false);
@@ -14822,6 +14843,55 @@ static void executePowerOff()
     // not reached
 }
 
+// Switch this board off to save a nearly empty LiPo (pack_sleep_policy.h): deep
+// sleep with nothing set to wake it. Only the battery, and USB where it is
+// plugged in, coming off and on again brings it back, as a cold boot. The rail
+// is already down, so the log is closed and the flight computer is off. Does
+// not return.
+static void enterPackSleep(float volts)
+{
+    ESP_LOGE("PWR", "LiPo at %.2f V, under %.1f V, and nobody is using this board: switching it off to "
+                    "save the pack. Unplug the battery and plug in a charged one to go on",
+             (double)volts, (double)PackSleep::kSleepBelowV);
+    prefs.begin("battery", false);
+    prefs.putUChar("slept", 1);
+    prefs.end();
+    // The current monitor stays on its supply and draws more than this chip
+    // does asleep. Mode 0 of its configuration register: power-down.
+    if (ina230_ok) ina230.writeRegister(INA230_Reg::CONFIGURATION, 0x0000);
+
+    // Every pad keeps its level in deep sleep, so the rail's enable stays low
+    // and does not float; the same for the other enables. Power coming back
+    // releases them.
+    digitalWrite(config::PWR_PIN, LOW);
+    for (const int pin : {config::PWR_PIN, config::GPS_PWR_PIN, config::ARM_CONSENT_PIN})
+        if (pin >= 0) gpio_hold_en((gpio_num_t)pin);
+    gpio_deep_sleep_hold_en();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    vTaskDelay(pdMS_TO_TICKS(100));   // the log line above
+    esp_deep_sleep_start();
+}
+
+// Every pass with the rail off (loop_oc).
+static void servicePackSleep()
+{
+    if constexpr (PackSleep::boardNeedsIt(config::PACK_OFF_V))
+    {
+        PackSleep::Inputs in;
+        in.lipo          = cfg_battery_type == battery::LIPO;
+        in.rail_on       = pwr_pin_on;
+        in.consent_up    = arm_consent_pin_level;
+        in.flight_open   = boot_token_valid && boot_token.state == FlightTokenPolicy::kTokInflight;
+        in.phone         = ble_app.isConnected();
+        in.usb           = usb_serial_jtag_is_connected();
+        in.updating      = ble_app.isOtaActive() || g_ota_pending_verify;
+        in.volts_valid   = latest_power_valid;
+        in.volts         = latest_power_bus_v;
+        in.since_boot_ms = esp_timer_get_time() / 1000;
+        if (PackSleep::due(pack_sleep_watch, in)) enterPackSleep(in.volts);
+    }
+}
+
 // The OTA reboot's camera hold (loop_oc): on the first due pass with the FC
 // reporting its camera engaged, send it a stop; then hold until the FC reports
 // the camera off or POWER_OFF_CAMERA_WAIT_MS runs out.
@@ -15386,6 +15456,7 @@ static void loop_oc()
                 }
             }
         }
+        servicePackSleep();
 
         // Yield to FreeRTOS.  This was delay(1000) for power; a 1 s loop period
         // let a connect-time command burst overwrite the then-single-slot BLE

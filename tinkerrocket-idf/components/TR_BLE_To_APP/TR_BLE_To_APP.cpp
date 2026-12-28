@@ -2262,6 +2262,7 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     else                        addFloat("soc", data.soc, 1);
     addFloat("cur", data.current, 1);
     addFloat("vol", data.voltage, 2);
+    if (data.battery_slept) addUint("slp", 1);
 
     // Tier 1 is over. If ANY of it was dropped, stop here — do not let Tiers 2
     // and 3 backfill the space it could not use.

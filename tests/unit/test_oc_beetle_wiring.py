@@ -8,7 +8,8 @@ host-built, so these tests read the source:
   - the release page names that board and that flag;
   - the LoRa receive enable reaches the radio driver;
   - a power-off takes its order and its driven-low pads from power_off_policy.h;
-  - a pack over 9 V is reported, vetoes arm consent, and refuses both fire-test commands.
+  - a pack over 9 V is reported, vetoes arm consent, and refuses both fire-test commands;
+  - the board switches itself off to save a LiPo only when pack_sleep_policy.h says so, asked with every field set.
 """
 import os
 import re
@@ -104,8 +105,10 @@ def test_the_power_off_takes_its_order_from_the_policy():
 
 
 def test_nothing_else_drops_the_rail_in_a_running_session():
-    # one write in setup_oc (the pin's first level) and one in the power-off
-    assert MAIN.count("digitalWrite(config::PWR_PIN, LOW);") == 2
+    # one write in setup_oc (the pin's first level), one in the power-off, and one before the pack sleep, where the
+    # rail is down already
+    assert MAIN.count("digitalWrite(config::PWR_PIN, LOW);") == 3
+    assert "digitalWrite(config::PWR_PIN, LOW);" in body(MAIN, "static void enterPackSleep(float volts)")
 
 
 def test_the_beetle_takes_consent_back_before_it_waits_for_the_log():
@@ -150,6 +153,49 @@ def test_a_board_nobody_set_says_so():
     refusal = apply.index("if (!battery::valid(type) || in_flight)")
     assert refusal < apply.index("return;") < apply.index("cfg_battery_type = type;")
     assert "config_readback_dirty = true;" in apply[refusal:apply.index("return;")]
+
+
+# ── Switching itself off to save a LiPo (pack_sleep_policy.h) ────────────────
+
+def test_the_board_switches_itself_off_only_by_the_policy():
+    """And only from the branch the main loop takes with the rail off."""
+    assert MAIN.count("esp_deep_sleep_start();") == 1
+    assert "esp_deep_sleep_start();" in body(MAIN, "static void enterPackSleep(float volts)")
+    assert len(re.findall(r"\benterPackSleep\(", MAIN)) == 2, "its definition and one call"
+    service = body(MAIN, "static void servicePackSleep()")
+    # built in only where the board's own switch opens too low for a LiPo
+    assert service.strip().startswith("if constexpr (PackSleep::boardNeedsIt(config::PACK_OFF_V)) {")
+    assert service.rstrip().endswith("if (PackSleep::due(pack_sleep_watch, in)) enterPackSleep(in.volts); }")
+    loop = body(MAIN, "static void loop_oc()")
+    assert MAIN.count("servicePackSleep();") == 1
+    call = loop.index("servicePackSleep();")
+    rail = "if (pwr_pin_on)"
+    branch = loop[loop.rindex(rail, 0, call):loop.index(rail, call)]
+    assert "servicePackSleep();" in body(branch.replace(body(branch, rail), ""), rail + " {} else")
+
+
+def test_every_reason_to_stay_awake_is_asked():
+    """A field left at its default would read as "no phone", "no update" and so on."""
+    service = body(MAIN, "static void servicePackSleep()")
+    header = code(read(OC, "main", "pack_sleep_policy.h"))
+    fields = re.findall(r"\b(?:bool|float|uint64_t) (\w+) = [^;]+;", body(header, "struct Inputs"))
+    assert len(fields) == 10
+    for field in fields:
+        assert service.count("in.%s = " % field) == 1, field
+
+
+def test_the_sleep_is_told_once_and_the_rail_stays_down():
+    sleep = body(MAIN, "static void enterPackSleep(float volts)")
+    order = ['prefs.putUChar("slept", 1);', "gpio_hold_en(", "gpio_deep_sleep_hold_en();",
+             "esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);", "esp_deep_sleep_start();"]
+    at = [sleep.index(step) for step in order]
+    assert at == sorted(at)
+    assert MAIN.count('prefs.remove("slept");') == 1
+    # cleared only behind a frame that went to a connected phone
+    clear = MAIN.index('prefs.remove("slept");')
+    before = MAIN[clear - 400:clear]
+    assert "ble_app.sendTelemetry(ble_telem);" in before
+    assert "ble_app.isConnected() && ble_app.isReadyForNotify()" in before
 
 
 def test_consent_and_both_fire_tests_ask_the_verdict():
