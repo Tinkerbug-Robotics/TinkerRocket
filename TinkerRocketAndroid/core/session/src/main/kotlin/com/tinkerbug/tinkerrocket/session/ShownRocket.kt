@@ -139,14 +139,20 @@ public fun RocketSubject.heardSlot(baseStation: FleetDevice<DeviceSession>, nowM
 /**
  * Whether the board has the pyro settings of its rocket.  [state] is the sync
  * state of its own link; null when it is heard through a base station, which
- * can send it none.  A rocket with no channel enabled misses nothing (owner,
- * 2026-12-28).
+ * can send it none.
+ *
+ * A rocket with no channel enabled misses nothing, unless the board still has
+ * one enabled by its newest [frame]: it would fire that one by the old settings
+ * (owner, 2026-12-28).
  */
-public fun RocketProfileStore.pyroSettings(unitId: String, state: SyncState?): PadVerdict.PyroSettings {
+public fun RocketProfileStore.pyroSettings(
+    unitId: String,
+    frame: TelemetryData,
+    state: SyncState?,
+): PadVerdict.PyroSettings {
     val settings = profileBoundTo(unitId)
-    if (settings == null || ConfigGroup.PYRO !in owedTo(unitId) ||
-        PreflightChecklist.enabledPyroChannels(settings).isEmpty()
-    ) {
+    if (settings == null || ConfigGroup.PYRO !in owedTo(unitId)) return PadVerdict.PyroSettings.ON_BOARD
+    if (PreflightChecklist.enabledPyroChannels(settings).isEmpty() && PadVerdict.enabledChannels(frame).isEmpty()) {
         return PadVerdict.PyroSettings.ON_BOARD
     }
     if (SettingsLimits.notSentText(ConfigGroup.PYRO, settings) != null) return PadVerdict.PyroSettings.NOT_SENT
@@ -204,15 +210,16 @@ public data class NamedRow(
             return rockets.mapIndexed { i, rocket ->
                 val name = names[i]
                 val fix = rocket.key?.let(fixes::get)
+                val frame = rocket.shownFrame(through)
                 val row = PinnedRow.of(
-                    rocket.shownFrame(through), relayed = rocket.direct == null,
+                    frame, relayed = rocket.direct == null,
                     freshness = rocket.shownFreshness(nowMs), nowMs = nowMs,
                     // On its own link it is next to the phone, and whether a
                     // charge is still live matters more than where it is.
                     away = if (phone == null || fix == null || rocket.direct != null) null
                     else PinnedRow.Away.between(phone, fix),
                     known = PadVerdict.Known(
-                        store.pyroSettings(units[i], rocket.direct?.let { syncer?.stateOf(it.session) }),
+                        store.pyroSettings(units[i], frame, rocket.direct?.let { syncer?.stateOf(it.session) }),
                         sharesId = FleetDashboard.sharesId(rocket, nowMs),
                         updateUnfinished = rocket.direct?.let { syncer?.settingsHold?.invoke(it.session) } == true,
                     ),

@@ -364,7 +364,7 @@ private fun DeviceDashboardContent(
     val verdict = PadVerdict.of(
         telemetry, relayed, freshness.staleAgeSec(nowMs),
         PadVerdict.Known(
-            profileStore.pyroSettings(unitId, syncState),
+            profileStore.pyroSettings(unitId, telemetry, syncState),
             sharesId = section?.subject?.let { FleetDashboard.sharesId(it, nowMs) } == true,
             updateUnfinished = syncer?.settingsHold?.invoke(session) == true,
         ),

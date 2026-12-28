@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 import kotlinx.coroutines.flow.Flow
@@ -337,23 +338,28 @@ class ShownRocketTest {
     fun whetherTheBoardHasThePyroSettings() {
         val store = profiles()
         val atlas = store.addRocket("Atlas").id
+        var frame = TelemetryData()
         store.moveBoard("BOARD1", atlas)
-        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD1", null), "nobody has set them")
+        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD1", frame, null), "nobody has set them")
         store.edit(atlas) { it.copy(pyro1Enabled = true, pyro1TriggerMode = 0, pyro1TriggerValue = 2f) }
         assertTrue(ConfigGroup.PYRO in store.owedTo("BOARD1"))
         val sending = SyncState.Sending(setOf(ConfigGroup.PYRO))
-        assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", null), "a base station can send it none")
-        assertEquals(PadVerdict.PyroSettings.SENDING, store.pyroSettings("BOARD1", sending))
-        assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", SyncState.Failed("")))
+        assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", frame, null), "a base station can send it none")
+        assertEquals(PadVerdict.PyroSettings.SENDING, store.pyroSettings("BOARD1", frame, sending))
+        assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", frame, SyncState.Failed("")))
         // What the rocket would refuse is not on its way.
         store.edit(atlas) { it.copy(pyro1TriggerValue = 200f) }
-        assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", sending))
-        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD9", null), "a board in no rocket")
+        assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", frame, sending))
+        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD9", frame, null), "a board in no rocket")
         // A rocket that flies without charges misses nothing.
         store.edit(atlas) { it.copy(pyro1Enabled = false) }
         assertTrue(ConfigGroup.PYRO in store.owedTo("BOARD1"))
-        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD1", null))
-        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD1", sending))
+        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD1", frame, null))
+        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD1", frame, sending))
+        // The board still has channel 2 enabled, and would fire it.
+        frame = TelemetryData(sensorHealth = 1 shl 14)
+        assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", frame, null))
+        assertEquals(PadVerdict.PyroSettings.SENDING, store.pyroSettings("BOARD1", frame, sending))
     }
 
     /**

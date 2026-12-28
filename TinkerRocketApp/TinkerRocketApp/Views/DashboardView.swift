@@ -750,7 +750,8 @@ struct ConnectedDashboardView: View {
         let fix = subject?.key.flatMap { fleet.lastValidRocketFixes[$0] } ?? device.lastValidRocketFix
         let verdict = PadVerdict.of(
             telemetry, relayed: relayed, staleAgeSec: subject?.shownFreshness(now: now).staleAgeSec(now: now),
-            known: .init(pyroSettings: profileStore.pyroSettings(of: unitID, state: relayed ? nil : syncer.state(of: device)),
+            known: .init(pyroSettings: profileStore.pyroSettings(of: unitID, frame: telemetry,
+                                                                 state: relayed ? nil : syncer.state(of: device)),
                          sharesID: subject.map { RocketLink.sharesID($0, now: now) } ?? false,
                          updateUnfinished: syncer.settingsHold(device)))
 

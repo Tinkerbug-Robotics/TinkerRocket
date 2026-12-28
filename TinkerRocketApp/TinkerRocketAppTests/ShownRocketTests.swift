@@ -267,22 +267,27 @@ final class ShownRocketTests: XCTestCase {
 
     func testWhetherTheBoardHasThePyroSettings() {
         let atlas = store.addRocket(name: "Atlas").id
+        var frame = TelemetryData()
         store.moveBoard("BOARD1", to: atlas)
-        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: nil), .onBoard, "nobody has set them")
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", frame: frame, state: nil), .onBoard, "nobody has set them")
         store.edit(atlas) { $0.pyro1Enabled = true; $0.pyro1TriggerMode = 0; $0.pyro1TriggerValue = 2 }
         XCTAssertTrue(store.owed(to: "BOARD1").contains(.pyro))
-        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: nil), .notSent, "a base station can send it none")
-        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: .sending([.pyro])), .sending)
-        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: .failed("")), .notSent)
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", frame: frame, state: nil), .notSent, "a base station can send it none")
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", frame: frame, state: .sending([.pyro])), .sending)
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", frame: frame, state: .failed("")), .notSent)
         // What the rocket would refuse is not on its way.
         store.edit(atlas) { $0.pyro1TriggerValue = 200 }
-        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: .sending([.pyro])), .notSent)
-        XCTAssertEqual(store.pyroSettings(of: "BOARD9", state: nil), .onBoard, "a board in no rocket")
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", frame: frame, state: .sending([.pyro])), .notSent)
+        XCTAssertEqual(store.pyroSettings(of: "BOARD9", frame: frame, state: nil), .onBoard, "a board in no rocket")
         // A rocket that flies without charges misses nothing.
         store.edit(atlas) { $0.pyro1Enabled = false }
         XCTAssertTrue(store.owed(to: "BOARD1").contains(.pyro))
-        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: nil), .onBoard)
-        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: .sending([.pyro])), .onBoard)
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", frame: frame, state: nil), .onBoard)
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", frame: frame, state: .sending([.pyro])), .onBoard)
+        // The board still has channel 2 enabled, and would fire it.
+        frame.sensor_health = 1 << 14
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", frame: frame, state: nil), .notSent)
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", frame: frame, state: .sending([.pyro])), .sending)
     }
 
     /// What no frame says: two boards on one Board ID, of a rocket on the

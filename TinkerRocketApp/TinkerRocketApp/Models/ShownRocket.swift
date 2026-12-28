@@ -125,11 +125,17 @@ extension RocketProfileStore {
 
     /// Whether the board has the pyro settings of its rocket. `state` is the
     /// sync state of its own link; nil when it is heard through a base station,
-    /// which can send it none. A rocket with no channel enabled misses nothing
-    /// (owner, 2026-12-28).
-    func pyroSettings(of unitID: String, state: ActiveRocketSyncer.SyncState?) -> PadVerdict.PyroSettings {
-        guard owed(to: unitID).contains(.pyro), let settings = settings(of: rocketOfBoard(unitID)),
-              !PreflightChecklist.enabledPyroChannels(settings).isEmpty else {
+    /// which can send it none.
+    ///
+    /// A rocket with no channel enabled misses nothing, unless the board still
+    /// has one enabled by its newest `frame`: it would fire that one by the old
+    /// settings (owner, 2026-12-28).
+    func pyroSettings(of unitID: String, frame: TelemetryData,
+                      state: ActiveRocketSyncer.SyncState?) -> PadVerdict.PyroSettings {
+        guard owed(to: unitID).contains(.pyro), let settings = settings(of: rocketOfBoard(unitID)) else {
+            return .onBoard
+        }
+        if PreflightChecklist.enabledPyroChannels(settings).isEmpty && PadVerdict.enabledChannels(frame).isEmpty {
             return .onBoard
         }
         if SettingsLimits.notSentText(.pyro, settings) != nil { return .notSent }
@@ -172,10 +178,11 @@ extension BLEFleet {
                     PinnedRow.Away(from: phone, to: fix.coordinate)
                 }
             }
+            let frame = rocket.shownFrame(through: foregroundBaseStation)
             let row = PinnedRow.of(
-                rocket.shownFrame(through: foregroundBaseStation), relayed: rocket.direct == nil,
+                frame, relayed: rocket.direct == nil,
                 freshness: rocket.shownFreshness(now: now), now: now, away: away,
-                known: .init(pyroSettings: store.pyroSettings(of: unit, state: rocket.direct.map(syncer.state)),
+                known: .init(pyroSettings: store.pyroSettings(of: unit, frame: frame, state: rocket.direct.map(syncer.state)),
                              sharesID: RocketLink.sharesID(rocket, now: now),
                              updateUnfinished: rocket.direct.map(syncer.settingsHold) ?? false))
             return NamedRow(rocket: rocket, name: names[i] ?? rocket.name,
