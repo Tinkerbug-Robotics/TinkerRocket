@@ -126,11 +126,20 @@ public fun RocketSubject.heardSlot(baseStation: FleetDevice<DeviceSession>, nowM
     if (key == null || DisplayPhase.of(own.telemetry.value, relayed = false) == DisplayPhase.OFF) return null
     val remote = relays.firstOrNull { it.baseStation.deviceId == baseStation.deviceId }?.remote
         ?: return PinnedRow.Slot("Not Connected", StatusLevel.CAUTION)
+    if (radioFrame(baseStation, nowMs) != null) return PinnedRow.Slot("Connected", StatusLevel.OK)
+    return PinnedRow.Slot("Last Heard ${RocketFreshness.ageText(nowMs - remote.lastSeenMs)} Ago", StatusLevel.CAUTION)
+}
+
+/**
+ * The newest frame [baseStation] has of it over the radio, null once that is
+ * old: how well it is received, also while its own link has the page.
+ */
+public fun RocketSubject.radioFrame(baseStation: FleetDevice<DeviceSession>, nowMs: Long): TelemetryData? {
+    val remote = relays.firstOrNull { it.baseStation.deviceId == baseStation.deviceId }?.remote ?: return null
     val gap = remote.padGapMs(baseStation.session.rocketConfig.value)
     return when (RocketFreshness.from(remote.lastSeenMs, nowMs, gap)) {
-        RocketFreshness.Live, is RocketFreshness.Paced -> PinnedRow.Slot("Connected", StatusLevel.OK)
-        is RocketFreshness.Stale, is RocketFreshness.Lost ->
-            PinnedRow.Slot("Last Heard ${RocketFreshness.ageText(nowMs - remote.lastSeenMs)} Ago", StatusLevel.CAUTION)
+        RocketFreshness.Live, is RocketFreshness.Paced -> remote.telemetry
+        is RocketFreshness.Stale, is RocketFreshness.Lost -> null
     }
 }
 

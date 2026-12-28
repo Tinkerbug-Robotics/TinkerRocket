@@ -71,7 +71,7 @@ enum DisplayPhase: String, CaseIterable {
 struct PadVerdict: Equatable {
 
     /// One thing that keeps the rocket from being ready. `short` is for the
-    /// pinned row, `long` for the Readiness card under it.
+    /// bar in the pinned row, `long` for the list that opens under it.
     struct Reason: Equatable {
         let level: StatusLevel
         let short: String

@@ -34,10 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -151,20 +148,9 @@ internal fun AttentionCard(notes: List<AttentionNote>) {
 // ── On the pad ───────────────────────────────────────────────────────────
 
 /**
- * One thing that keeps the rocket from being ready, in a sentence: under the
- * verdict in the pinned row, and in Readiness.
- */
-@Composable
-internal fun ReasonLine(reason: PadVerdict.Reason) =
-    Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(reason.level.icon, null, Modifier.size(16.dp), tint = reason.level.textColor())
-        Text(reason.long, style = MaterialTheme.typography.bodySmall)
-    }
-
-/**
- * Why the verdict in the pinned row is what it is: every reason in a sentence,
- * the subsystems' dots, the checklist's count and whether the board has its
- * rocket's settings.  The verdict itself is not said again.
+ * The subsystems' dots, the checklist's count and whether the board has its
+ * rocket's settings.  The verdict and its reasons are in the pinned row, and are
+ * not said again (user, 2026-12-28).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -181,39 +167,19 @@ internal fun ReadinessCard(
     checklist: @Composable () -> Unit = {},
     settings: @Composable () -> Unit = {},
 ) {
-    // All the reasons at once would push the Signal card off the first screen.
-    // The first is the one the row names, the dots have each one's subsystem,
-    // and a tap on "3 More" opens the rest. A tap on the verdict in the pinned
-    // row opens them there.
-    var showsAll by remember { mutableStateOf(false) }
     RocketCard("", modifier) {
-        val folded = if (showsAll) 0 else verdict.more
         SideBySide {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Readiness", style = MaterialTheme.typography.titleMedium)
-                if (folded > 0) {
-                    Text(
-                        "$folded More",
-                        Modifier.clickable(onClickLabel = "Show the other reasons") { showsAll = true },
-                        color = TrTheme.colors.accent, style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-            }
+            Text("Readiness", style = MaterialTheme.typography.titleMedium)
             checklist()
         }
         BootProgressLine(telemetry)
-        val detail = verdict.detail
-        if (detail != null) {
-            Text(detail, style = MaterialTheme.typography.bodySmall)
-        } else if (verdict.level == StatusLevel.NEUTRAL) {
-            QuietText(verdict.headline)
-        }
-        verdict.reasons.dropLast(folded).forEach { ReasonLine(it) }
+        // What the row has no room for: of a start-up that failed, what to do.
+        verdict.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (showsDots && telemetry.hasSensorHealth) {
             HealthDots(telemetry, pyroSettings)
-            // It matters under a green verdict. Beside a reason it would push
-            // the Signal card off the first screen.
-            if (relayed && (verdict.reasons.isEmpty() || showsAll)) QuietText(PadVerdict.NOT_OVER_RADIO)
+            // It matters under a green verdict. Until then there are reasons to
+            // see to first.
+            if (relayed && verdict.reasons.isEmpty()) QuietText(PadVerdict.NOT_OVER_RADIO)
         }
         if (pacing != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

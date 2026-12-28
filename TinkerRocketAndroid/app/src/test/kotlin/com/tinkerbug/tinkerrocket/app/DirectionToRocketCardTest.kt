@@ -46,7 +46,7 @@ class DirectionToRocketCardTest {
         val manager = PhoneLocationManager(app)
         compose.setContent {
             SignalCard(
-                TelemetryData(), bleRssi = null, isBaseStation = true, trackingHealthy = true, phoneLocation = manager,
+                TelemetryData(), radio = null, bleRssi = null, isBaseStation = true, trackingHealthy = true, phoneLocation = manager,
             )
         }
     }

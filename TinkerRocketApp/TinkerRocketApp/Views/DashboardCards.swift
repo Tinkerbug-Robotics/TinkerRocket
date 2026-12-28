@@ -77,24 +77,9 @@ struct AttentionCard: View {
 
 // MARK: - On the pad
 
-/// One thing that keeps the rocket from being ready, in a sentence: under the
-/// verdict in the pinned row, and in Readiness.
-struct ReasonLine: View {
-    let reason: PadVerdict.Reason
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: reason.level.icon).foregroundColor(reason.level.textColor)
-            Text(reason.long).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-        }
-        .font(.footnote)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// Why the verdict in the pinned row is what it is: every reason in a sentence,
-/// the subsystems' dots, the checklist's count and whether the board has its
-/// rocket's settings. The verdict itself is not said again.
+/// The subsystems' dots, the checklist's count and whether the board has its
+/// rocket's settings. The verdict and its reasons are in the pinned row, and are
+/// not said again (user, 2026-12-28).
 struct ReadinessCard<Checklist: View, Settings: View>: View {
     let telemetry: TelemetryData
     let verdict: PadVerdict
@@ -106,33 +91,19 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
     var pacing: String?
     @ViewBuilder let checklist: Checklist
     @ViewBuilder let settings: Settings
-    /// All the reasons at once would push the Signal card off the first screen.
-    /// The first is the one the row names, the dots have each one's subsystem,
-    /// and a tap on "3 More" opens the rest. A tap on the verdict in the pinned
-    /// row opens them there.
-    @State private var showsAll = false
-
-    private var folded: Int { showsAll ? 0 : verdict.more }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Readiness").font(.headline)
-                if folded > 0 {
-                    Button("\(folded) More") { showsAll = true }
-                        .font(.footnote.weight(.semibold))
-                        .accessibilityHint("Shows the other reasons")
-                }
                 Spacer(minLength: 8)
                 checklist
             }
             BootProgressLine(state: telemetry.state, boot: telemetry.fcBootProgress)
+            // What the row has no room for: of a start-up that failed, what to do.
             if let detail = verdict.detail {
                 Text(detail).font(.footnote).fixedSize(horizontal: false, vertical: true)
-            } else if verdict.level == .neutral {
-                Text(verdict.headline).font(.footnote).foregroundColor(.secondary)
             }
-            ForEach(verdict.reasons.dropLast(folded), id: \.long) { ReasonLine(reason: $0) }
             if showsDots && telemetry.hasSensorHealth {
                 HealthDotRow(rows: PadVerdict.healthRows(telemetry, pyroSettings: pyroSettings))
                 // The GNSS board's IMU, while its dot is amber or red: why, in
@@ -144,9 +115,9 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
                         .foregroundColor(telemetry.gnssImuHealth == .bad ? .red : .orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                // It matters under a green verdict. Beside a reason it would
-                // push the Signal card off the first screen.
-                if relayed && (verdict.reasons.isEmpty || showsAll) {
+                // It matters under a green verdict. Until then there are
+                // reasons to see to first.
+                if relayed && verdict.reasons.isEmpty {
                     Text(PadVerdict.notOverRadio)
                         .font(.caption).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

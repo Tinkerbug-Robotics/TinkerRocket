@@ -160,6 +160,24 @@ class FleetDashboardScreenTest : BoardTestBench() {
         assertEquals(listOf(1, 0), listOf("Connected", "Not Connected").map(::count))
     }
 
+    /** So the Signal card has the LoRa bar and the way to it as well (user, 2026-12-28). */
+    @Test
+    fun withABaseStation_theSignalCardHasTheRadioOfTheRocketOnScreen() {
+        val board = Board("BOARD1").also { it.reports() }
+        board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
+        val radio = listOf("LoRa", "-71")
+        showDashboard(board)
+        assertEquals(listOf(0, 0), radio.map(::count))
+        showDashboard(board, station)
+        assertEquals("not heard yet", listOf(1, 0), radio.map(::count))
+        station.says("""{"rid":1,"run":"Bench 1","st":"READY","rssi":-71}""")
+        compose.waitForIdle()
+        assertEquals(listOf(1, 1), radio.map(::count))
+        station.says("""{"rid":2,"run":"Bench 2","st":"READY","rssi":-88}""")
+        compose.waitForIdle()
+        assertEquals("another rocket's", listOf(1, 1, 0), (radio + "-88").map(::count))
+    }
+
     /** Two flight computers side by side: a tap brings the other one's cards, and its tools. */
     @Test
     fun ofTwoBoardsConnectedDirectly_aTapShowsTheOther() {
@@ -205,16 +223,16 @@ class FleetDashboardScreenTest : BoardTestBench() {
         board.saysNow("""{"st":"READY","fs":16,"nsat":12,"h":${0x100165}}""")
         val reasons = PadVerdict.of(board.session.telemetry.value, relayed = false).reasons.map { it.long }
         assertEquals(reasons.toString(), 2, reasons.size)
-        assertEquals(listOf(1, 0, 1), listOf(reasons[0], reasons[1], "1 More").map(::count))
+        assertEquals(listOf(0, 0), reasons.map(::count))
         compose.onNodeWithText("Power off").performScrollTo()
         compose.onNodeWithText("Readiness").assertIsNotDisplayed()
         tap("Not ready")
-        assertEquals("the first is in Readiness as well", listOf(2, 1, 1), listOf(reasons[0], reasons[1], "1 More").map(::count))
+        assertEquals("at the bar, and not in Readiness as well", listOf(1, 1), reasons.map(::count))
         row(reasons[0]).assertIsDisplayed()
         row(reasons[1]).assertIsDisplayed()
         compose.onNodeWithText("Readiness").assertIsNotDisplayed()
         tap("Not ready")
-        assertEquals(listOf(1, 0, 1), listOf(reasons[0], reasons[1], "1 More").map(::count))
+        assertEquals(listOf(0, 0), reasons.map(::count))
 
         // Another rocket's are its own to open.
         tap("Not ready")
@@ -226,8 +244,8 @@ class FleetDashboardScreenTest : BoardTestBench() {
     }
 
     /**
-     * Over the radio a green verdict says what nobody can check there. One
-     * with a reason leaves the room to the Signal card until Readiness is opened.
+     * Over the radio, beside a green verdict, Readiness says what nobody can
+     * check there. With a reason there is something else to see to first.
      */
     @Test
     fun overTheRadio_whatIsNotCheckedIsSaid() {
@@ -238,14 +256,10 @@ class FleetDashboardScreenTest : BoardTestBench() {
         showDashboard(station)
         row("Ready to fly").assertIsDisplayed()
         assertEquals(1, count(PadVerdict.NOT_OVER_RADIO))
-        // And a weak fix.
-        hears(0x100655, more = ""","dup":1""")
+        hears(0x100555, more = ""","dup":1""")
         compose.waitForIdle()
         row("two boards, one ID").assertIsDisplayed()
         assertEquals(0, count(PadVerdict.NOT_OVER_RADIO))
-        compose.onNodeWithText("1 More").performClick()
-        compose.waitForIdle()
-        assertEquals(1, count(PadVerdict.NOT_OVER_RADIO))
 
         val board = Board("BOARD2").also { it.reports() }
         showDashboard(board)
@@ -358,7 +372,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
         }
     }
 
-    /** A 3S pack fits the plug: said once, on the pad and with the flight computer off. */
+    /** A 3S pack fits the plug: said once, at the bar on the pad and as a note with the flight computer off. */
     @Test
     fun aPackOfTooManyCells_isSaidWhereverItIsSeen() {
         rocket("Atlas", board = "BOARD1")
@@ -366,6 +380,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
         showDashboard(board)
         for (railOn in listOf(true, false)) {
             board.says("""{"st":"READY","fs":${if (railOn) 16 else 0},"h":${3 shl 10},"vol":12.3}""")
+            if (railOn) tap("battery too high")
             assertEquals("on: $railOn", 1, count("Battery voltage too high. Use a 2S pack."))
             board.says("""{"st":"READY","fs":${if (railOn) 16 else 0},"h":${3 shl 10},"vol":6.4}""")
             assertEquals("flat, on: $railOn", 0, count("Use a 2S pack", substring = true))

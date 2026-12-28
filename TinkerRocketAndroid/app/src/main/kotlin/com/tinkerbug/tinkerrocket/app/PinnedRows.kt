@@ -383,7 +383,14 @@ internal fun ShownRocketRow(
             Column(
                 Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) { named.row.verdict.reasons.forEach { ReasonLine(it) } }
+            ) {
+                named.row.verdict.reasons.forEach { reason ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(reason.level.icon, null, Modifier.size(16.dp), tint = reason.level.textColor())
+                        Text(reason.long, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
         }
         SlotLine(named.row.slots)
     }

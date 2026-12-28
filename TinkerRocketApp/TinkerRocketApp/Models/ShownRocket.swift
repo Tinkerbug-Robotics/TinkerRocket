@@ -106,15 +106,21 @@ extension RocketSubject {
     /// one it is, or the rocket is off and sends no telemetry.
     func heardSlot(by baseStation: BLEDevice, now: Date) -> PinnedRow.Slot? {
         guard let direct, key != nil, DisplayPhase.of(direct.telemetry, relayed: false) != .off else { return nil }
-        guard let relay = relays.first(where: { $0.baseStation === baseStation }) else {
+        guard let remote = relays.first(where: { $0.baseStation === baseStation })?.remote else {
             return .init("Not Connected", .caution)
         }
-        switch RocketFreshness.from(lastSeen: relay.remote.lastSeen, now: now,
-                                    padGapMs: relay.remote.padGapMs(baseStation: baseStation.rocketConfig)) {
-        case .live, .paced: return .init("Connected", .ok)
-        case .stale, .lost:
-            let age = RocketFreshness.ageText(now.timeIntervalSince(relay.remote.lastSeen))
-            return .init("Last Heard \(age) Ago", .caution)
+        if radioFrame(by: baseStation, now: now) != nil { return .init("Connected", .ok) }
+        return .init("Last Heard \(RocketFreshness.ageText(now.timeIntervalSince(remote.lastSeen))) Ago", .caution)
+    }
+
+    /// The newest frame `baseStation` has of it over the radio, nil once that is
+    /// old: how well it is received, also while its own link has the page.
+    func radioFrame(by baseStation: BLEDevice, now: Date) -> TelemetryData? {
+        guard let remote = relays.first(where: { $0.baseStation === baseStation })?.remote else { return nil }
+        switch RocketFreshness.from(lastSeen: remote.lastSeen, now: now,
+                                    padGapMs: remote.padGapMs(baseStation: baseStation.rocketConfig)) {
+        case .live, .paced: return remote.telemetry
+        case .stale, .lost: return nil
         }
     }
 }

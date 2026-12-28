@@ -16,6 +16,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -271,6 +272,9 @@ class ShownRocketTest {
         assertEquals(PinnedRow.Slot("Connected", StatusLevel.OK), says())
         assertEquals(PinnedRow.Slot("Last Heard 20 s Ago", StatusLevel.CAUTION), says(afterMs = 20_500))
         assertEquals(PinnedRow.Slot("Last Heard 2 min Ago", StatusLevel.CAUTION), says(afterMs = 130_000))
+        fun frame(afterMs: Long) = subject(2).radioFrame(fleet.devices.value.getValue("BASE"), now() + afterMs)
+        assertNotNull(frame(0))
+        assertNull(frame(20_500), "old")
         // Off, it sends no telemetry.
         dart.emitTelemetryJson("""{"st":"INITIALIZATION","fs":0}""")
         settle()

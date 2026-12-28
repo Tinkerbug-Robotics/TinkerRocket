@@ -110,6 +110,7 @@ import com.tinkerbug.tinkerrocket.session.boardIdShared
 import com.tinkerbug.tinkerrocket.session.foregroundStation
 import com.tinkerbug.tinkerrocket.session.pyroSettings
 import com.tinkerbug.tinkerrocket.session.scopedRockets
+import com.tinkerbug.tinkerrocket.session.radioFrame
 import com.tinkerbug.tinkerrocket.session.shownFreshness
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -319,15 +320,21 @@ private fun DeviceDashboardContent(
     val fix = section?.subject?.key?.let(fixes::get) ?: linkFix?.takeIf { !relayed || it.rocketId == focus }
     val rssi by session.connectedRssi.collectAsState()
 
+    // With a base station connected the radio and the way to the rocket are in
+    // it on its own link too (user, 2026-12-28): they are what is left of it once
+    // the phone is out of Bluetooth range.
+    val station = if (relayed) null else fleet.foregroundStation()
+
     @Composable
     fun Signal() = SignalCard(
-        telemetry, rssi, relayed,
+        telemetry, if (relayed) telemetry else station?.let { section?.subject?.radioFrame(it, nowMs) }, rssi, relayed,
         trackingHealthy = shownStatus == TelemetryData.DataStatus.LIVE,
         baseNetworkId = if (identity.unitId.isEmpty()) 0 else identity.networkId,
         // A direct link: the GNSS bar opens the GNSS page.  A base station
         // relays no 0xD0 frame, so its bar opens nothing.
         onGnssOpen = if (relayed) null else ({ onTool("gnss") }),
-        phoneLocation = phoneLocation.takeIf { relayed },
+        showsRadio = relayed || station != null,
+        phoneLocation = phoneLocation.takeIf { relayed || station != null },
         // Reads the LATCHED fix, never per-frame lat/lon: relay frames
         // frequently arrive without them (#140).
         rocketFix = fix,
@@ -1175,7 +1182,7 @@ private fun DirectionToRocket(
     if (phone == null || fix == null) {
         Icon(Icons.Filled.LocationOff, null, Modifier.size(44.dp), tint = quiet)
         Text(
-            if (phone == null) "Getting phone location…" else "Waiting for rocket GPS",
+            if (phone == null) "Getting phone location…" else "Waiting for rocket GNSS",
             style = MaterialTheme.typography.bodySmall, color = quiet, textAlign = center,
         )
         return@Column
@@ -1797,7 +1804,7 @@ internal fun FlightSummaryCard(telemetry: TelemetryData, modifier: Modifier = Mo
 }
 
 /**
- * iOS SignalStrengthView twin: vertical bars for LoRa (BS links), GNSS
+ * iOS SignalStrengthView twin: vertical bars for LoRa (with a base station), GNSS
  * satellites, and BLE RSSI, value labels underneath.
  *
  * Fill fraction AND colour both come from [SignalQuality], which holds iOS's
@@ -1809,7 +1816,13 @@ internal fun FlightSummaryCard(telemetry: TelemetryData, modifier: Modifier = Mo
 @Composable
 internal fun SignalCard(
     telemetry: TelemetryData,
+    /**
+     * The rocket's newest frame over the radio, for the LoRa bar: [telemetry]
+     * itself through a base station, null while none hears the rocket.
+     */
+    radio: TelemetryData?,
     bleRssi: Int?,
+    /** The frames are a base station's. */
     isBaseStation: Boolean,
     /** The base station is hearing its rocket live (iOS `trackingHealthy`). */
     trackingHealthy: Boolean,
@@ -1817,7 +1830,9 @@ internal fun SignalCard(
     baseNetworkId: Int = 0,
     /** When set (a direct link), a tap on the GNSS bar opens the GNSS page. */
     onGnssOpen: (() -> Unit)? = null,
-    /** A base station's: the way to the rocket's last fix ([rocketFix]), the recovery walk. */
+    /** A base station is connected. */
+    showsRadio: Boolean = isBaseStation,
+    /** With a base station: the way to the rocket's last fix ([rocketFix]), the recovery walk. */
     phoneLocation: PhoneLocationManager? = null,
     rocketFix: LastValidRocketFix? = null,
 ) {
@@ -1840,14 +1855,14 @@ internal fun SignalCard(
                         phoneLocation, rocketFix, (telemetry.gnssAlt ?: telemetry.pressureAlt)?.toDouble(),
                     )
                 }
-                if (isBaseStation) {
-                    val lora = telemetry.rssi
+                if (showsRadio) {
+                    val lora = radio?.rssi
                     SignalBar(
                         fraction = SignalQuality.loraFill(lora),
                         quality = SignalQuality.forLoraRssi(lora),
-                        value = loraValueText(lora, telemetry.hopChannel),
+                        value = loraValueText(lora, radio?.hopChannel),
                         label = "LoRa",
-                        minWidthText = loraMinWidthText(hopping = telemetry.hopChannel != null),
+                        minWidthText = loraMinWidthText(hopping = radio?.hopChannel != null),
                     )
                 }
                 SignalBar(

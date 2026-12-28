@@ -216,6 +216,8 @@ final class ShownRocketTests: XCTestCase {
         XCTAssertEqual(try says(), .init("Connected", .ok))
         XCTAssertEqual(try says(after: 20.5), .init("Last Heard 20 s Ago", .caution))
         XCTAssertEqual(try says(after: 130), .init("Last Heard 2 min Ago", .caution))
+        XCTAssertNotNil(try subject(2).radioFrame(by: bs, now: Date()))
+        XCTAssertNil(try subject(2).radioFrame(by: bs, now: Date().addingTimeInterval(20.5)), "old")
         // Off, it sends no telemetry.
         dart.receive(BoardPower.off.rawValue)
         XCTAssertNil(try says(after: 20))

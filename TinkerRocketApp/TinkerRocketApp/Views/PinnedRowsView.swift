@@ -248,7 +248,14 @@ struct ShownRocketRow: View {
             headline.frame(minHeight: 32)
             if showsReasons && row.opensReasons {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(row.verdict.reasons, id: \.long) { ReasonLine(reason: $0) }
+                    ForEach(row.verdict.reasons, id: \.long) { reason in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: reason.level.icon).foregroundColor(reason.level.textColor)
+                            Text(reason.long).multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.footnote)
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)

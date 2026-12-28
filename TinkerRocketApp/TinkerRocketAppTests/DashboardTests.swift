@@ -351,8 +351,8 @@ final class DashboardTests: XCTestCase {
         let reasons = PadVerdict.of(board.telemetry, relayed: false).reasons.map(\.long)
         XCTAssertEqual(reasons.count, 2, "\(reasons)")
         func said() -> [Bool] { reasons.map { reason in root.labels.contains { $0.contains(reason) } } }
-        XCTAssertEqual(said(), [true, false], "\(root.labels)")
-        XCTAssertTrue(root.labels.contains("1 More"), "\(root.labels)")
+        XCTAssertTrue(root.labels.contains("Readiness"), "\(root.labels)")
+        XCTAssertEqual(said(), [false, false], "\(root.labels)")
 
         func scroll(_ view: UIView) -> UIScrollView? {
             if let page = view as? UIScrollView, page.contentSize.height > page.bounds.height + 100 { return page }
@@ -373,32 +373,59 @@ final class DashboardTests: XCTestCase {
             for _ in 0..<100 where row() != [open, open] { says(); await settle(0.05) }
             XCTAssertEqual(row(), [open, open], "\(root.labels)")
             XCTAssertGreaterThan(page.contentOffset.y, down / 2, "the page stays where it was")
-            XCTAssertTrue(root.labels.contains("1 More"), "Readiness has its own")
         }
     }
 
-    /// Over the radio a green verdict says what nobody can check there. One
-    /// with a reason leaves the room to the Signal card until Readiness is
-    /// opened.
+    /// The radio is what is left of a rocket once the phone is out of Bluetooth
+    /// range, so its Signal tile has it as soon as a base station is connected
+    /// (user, 2026-12-28).
+    func testWithABaseStationTheSignalTileHasTheRadioOfTheRocketOnScreen() async throws {
+        let root = await host()
+        window?.frame.size.height = 1200
+        let board = connect("TR-R-Test")
+        board.commandTap = { _, _ in }
+        report(board)
+        func shows(_ texts: [String]) async -> [Bool] {
+            var has: [Bool] = []
+            for _ in 0..<30 {
+                board.receive(#"{"st":"READY","fs":16,"vol":8.1,"nsat":12,"h":\#(0x100555)}"#)
+                await settle(0.05)
+                has = texts.map(root.labels.contains)
+                if !has.contains(false) { break }
+            }
+            return has
+        }
+        var has = await shows(["BLE", "LoRa"])
+        XCTAssertEqual(has, [true, false], "\(root.labels)")
+
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
+        has = await shows(["BLE", "LoRa", "Not Connected"])
+        XCTAssertEqual(has, [true, true, true], "\(root.labels)")
+        station.receive(#"{"rid":2,"run":"Board B","st":"READY","rssi":-88}"#)
+        station.receive(#"{"rid":1,"run":"Board A","st":"READY","rssi":-71}"#)
+        has = await shows(["BLE", "LoRa", "-71"])
+        XCTAssertEqual(has, [true, true, true], "\(root.labels)")
+        XCTAssertFalse(root.labels.contains("-88"), "another rocket's")
+    }
+
+    /// Over the radio, beside a green verdict, Readiness says what nobody can
+    /// check there. With a reason there is something else to see to first.
     func testOverTheRadioWhatIsNotCheckedIsSaid() async throws {
         let root = await host()
         window?.frame.size.height = 900
         let station = connect("TR-B-Test")
         station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
-        func hears(_ health: Int = 0x100555, _ more: String = "") {
-            station.receive(#"{"rid":1,"run":"Board A","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":\#(health)\#(more)}"#)
+        func hears(_ more: String = "") {
+            station.receive(#"{"rid":1,"run":"Board A","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":\#(0x100555)\#(more)}"#)
         }
         func said(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
         hears()
         for _ in 0..<100 where !said(PadVerdict.notOverRadio) { hears(); await settle(0.05) }
         XCTAssertTrue(said("Ready to fly") && said(PadVerdict.notOverRadio), "\(root.labels)")
-        func hearsTwo() { hears(0x100655, #","dup":1"#) }   // and a weak fix
-        for _ in 0..<100 where !said("two boards, one ID") { hearsTwo(); await settle(0.05) }
+        for _ in 0..<100 where !said("two boards, one ID") { hears(#","dup":1"#); await settle(0.05) }
         XCTAssertTrue(said("two boards, one ID"), "\(root.labels)")
         XCTAssertFalse(said(PadVerdict.notOverRadio), "\(root.labels)")
-        try await root.tap("1 More")
-        for _ in 0..<100 where !said(PadVerdict.notOverRadio) { hearsTwo(); await settle(0.05) }
-        XCTAssertTrue(said(PadVerdict.notOverRadio), "\(root.labels)")
     }
 
     /// Power Off sends nothing until the question is answered, and the question

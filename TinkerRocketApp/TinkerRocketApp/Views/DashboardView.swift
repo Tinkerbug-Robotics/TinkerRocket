@@ -726,7 +726,7 @@ struct ConnectedDashboardView: View {
         } else {
             SearchingBanner()
         }
-        signal
+        signal(fix: device.lastValidRocketFix, now: Date())
         // Keep the base station's own battery: a live indicator.
         BSOnlyBatteryView(telemetry: telemetry)
         RecordingCard(device: device)
@@ -771,7 +771,7 @@ struct ConnectedDashboardView: View {
                     } : nil, now: now) { mapLink }
                 }
             case .signal:
-                signal
+                signal(fix: fix, now: now)
             case .pyro:
                 pyro(phase, verdict: verdict)
             case .position:
@@ -994,13 +994,18 @@ struct ConnectedDashboardView: View {
         .contentShape(Rectangle())
     }
 
-    private var signal: some View {
-        SignalStrengthView(
+    /// With a base station connected the radio and the way to the rocket are in
+    /// it on its own link too (user, 2026-12-28): they are what is left of it
+    /// once the phone is out of Bluetooth range.
+    private func signal(fix: LastValidRocketFix?, now: Date) -> some View {
+        let station = relayed ? nil : fleet.foregroundBaseStation
+        return SignalStrengthView(
             telemetry: telemetry,
+            radio: relayed ? telemetry : station.flatMap { subject?.radioFrame(by: $0, now: now) },
             bleRSSI: device.connectedRSSI,
             isBaseStation: relayed,
-            locationManager: relayed ? locationManager : nil,
-            rocketFix: relayed ? device.lastValidRocketFix : nil,
+            locationManager: relayed || station != nil ? locationManager : nil,
+            rocketFix: fix,
             trackingHealthy: dataStatus == .live,
             baseNetworkID: device.unitID.isEmpty ? 0 : Int(device.networkID),
             gnssDetail: relayed ? nil : device
@@ -3614,8 +3619,13 @@ extension View {
 
 struct SignalStrengthView: View {
     let telemetry: TelemetryData
+    /// The rocket's newest frame over the radio, for the LoRa bar: `telemetry`
+    /// itself through a base station, nil while none hears the rocket.
+    let radio: TelemetryData?
     let bleRSSI: Int?
+    /// The frames are a base station's.
     let isBaseStation: Bool
+    /// Set while a base station is connected: the arrow, and the LoRa bar.
     var locationManager: LocationManager? = nil
     var rocketFix: LastValidRocketFix? = nil
     /// #390: true while the BS is live-tracking its focused rocket — the
@@ -3637,12 +3647,12 @@ struct SignalStrengthView: View {
                 .font(.headline)
 
             HStack(spacing: 30) {
-                // Direction arrow (base station only). Uses the latched
+                // Direction arrow (with a base station). Uses the latched
                 // lastValidRocketFix (same source as MapView) rather than
                 // telemetry.latitude — relay frames frequently arrive with
                 // lat/lon = nil (#140), so reading the live frame left the
                 // arrow blank on almost every render.
-                if isBaseStation, let locMgr = locationManager,
+                if let locMgr = locationManager,
                    let fix = rocketFix,
                    let phoneLoc = locMgr.userLocation {
 
@@ -3679,29 +3689,29 @@ struct SignalStrengthView: View {
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
-                } else if isBaseStation, let locMgr = locationManager {
+                } else if let locMgr = locationManager {
                     // Say why the arrow is hidden instead of showing nothing.
                     // "phone" = app hasn't received a phone location yet (NOT a
-                    // signal-quality problem); "rocket" = no GPS fix latched yet.
+                    // signal-quality problem); "rocket" = no GNSS fix latched yet.
                     VStack(spacing: 6) {
                         Image(systemName: "location.slash")
                             .font(.system(size: 44))
                             .foregroundColor(.secondary)
-                        Text(locMgr.userLocation == nil ? "Getting phone\nlocation…" : "Waiting for\nrocket GPS")
+                        Text(locMgr.userLocation == nil ? "Getting phone\nlocation…" : "Waiting for\nrocket GNSS")
                             .font(.caption2)
                             .multilineTextAlignment(.center)
                             .foregroundColor(.secondary)
                     }
                 }
 
-                // LoRa RSSI (base station only — continuous RX from rocket)
-                if isBaseStation {
+                // LoRa RSSI (with a base station — continuous RX from rocket)
+                if locationManager != nil {
                     ThermometerIndicator(
                         fillFraction: loraFill,
                         fillColor: loraColor,
                         label: "LoRa",
                         valueText: loraText,
-                        minWidthText: Self.loraMinWidthText(hopping: telemetry.hop_channel != nil)
+                        minWidthText: Self.loraMinWidthText(hopping: radio?.hop_channel != nil)
                     )
                 }
 
@@ -3777,7 +3787,7 @@ struct SignalStrengthView: View {
     // MARK: - LoRa RSSI mapping (-130 to -30 dBm)
 
     private var loraText: String {
-        Self.loraValueText(rssi: telemetry.rssi, hopChannel: telemetry.hop_channel)
+        Self.loraValueText(rssi: radio?.rssi, hopChannel: radio?.hop_channel)
     }
 
     static func loraValueText(rssi: Float?, hopChannel: Int?) -> String {
@@ -3803,12 +3813,12 @@ struct SignalStrengthView: View {
     }
 
     private var loraFill: Double {
-        guard let rssi = telemetry.rssi else { return 0 }
+        guard let rssi = radio?.rssi else { return 0 }
         return max(0, min(1, (Double(rssi) + 130) / 100.0))
     }
 
     private var loraColor: Color {
-        guard let rssi = telemetry.rssi else { return .gray }
+        guard let rssi = radio?.rssi else { return .gray }
         if rssi > -70 { return .green }
         if rssi > -90 { return .yellow }
         if rssi > -110 { return .orange }
