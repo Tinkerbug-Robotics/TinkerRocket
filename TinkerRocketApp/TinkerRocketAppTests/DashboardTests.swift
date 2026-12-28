@@ -255,6 +255,55 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(fleet.driftPredictionRocket(in: store))
     }
 
+    /// The ✕ is where a back arrow would be: a tap on it drops nothing yet.
+    func testTheCrossAsksWhichBoardToDisconnect() async throws {
+        fleet.knownDevices.markProvisioned("BASE1")
+        let root = await host()
+        fleet.startVirtualRocket()
+        await settle()
+        let rocket = try XCTUnwrap(fleet.devices.first)
+        try await root.tap("Disconnect")
+        var question = try await root.alert()
+        XCTAssertEqual(question.title, "Disconnect \(rocket.displayName)?")
+        XCTAssertEqual(question.actions.map(\.title), ["Disconnect", "Cancel"])
+        try await question.press("Cancel")
+        XCTAssertTrue(fleet.devices.contains { $0 === rocket })
+
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
+        await settle()
+        try await root.tap("Disconnect")
+        question = try await root.alert()
+        let one = "Disconnect \(rocket.displayName)"
+        XCTAssertEqual(question.title, "Disconnect?")
+        XCTAssertEqual(question.actions.map(\.title), [one, "Disconnect Field Base", "Disconnect all", "Cancel"])
+        try await question.press(one)
+        XCTAssertEqual(fleet.devices.count, 1)
+        XCTAssertTrue(fleet.devices.first === station, "the other one stays")
+    }
+
+    /// "+ Add" is under the rows whether or not a base station is connected.
+    func testAddStaysAtTheTop() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        fleet.knownDevices.markProvisioned("BASE1")
+        let root = await host()
+        report(connect("TR-R-Test"))
+        await settle()
+        func addIsUnderTheRow(_ what: String, line: UInt = #line) throws {
+            let row = try root.element("Atlas").accessibilityFrame, add = try root.element("Add").accessibilityFrame
+            XCTAssertTrue((0..<24).contains(add.minY - row.maxY), "\(what): \(row), \(add)", line: line)
+        }
+        XCTAssertTrue(root.labels.contains("No base station connected"), "\(root.labels)")
+        try addIsUnderTheRow("a board alone")
+
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
+        await settle()
+        XCTAssertFalse(root.labels.contains("No base station connected"))
+        XCTAssertTrue(root.labels.isSuperset(of: ["Field Base", "doesn't hear it"]), "\(root.labels)")
+        try addIsUnderTheRow("beside a base station")
+    }
+
     /// iOS folds the toolbar's icons into one "More" button when they do not
     /// fit, the gear with them. Six icons (a board's own link) and five (a
     /// base station's) stay out on every width a phone on iOS 26 has.

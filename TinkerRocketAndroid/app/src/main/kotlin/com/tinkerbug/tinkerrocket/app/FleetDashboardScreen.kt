@@ -174,13 +174,6 @@ internal fun FleetDashboardContent(
                         is DashboardSection.FocusedRelay -> deviceContent(section.baseStation, section)
                         null -> deviceContent(foreground ?: activeDevice, null)
                     }
-                    // With a base station its own pinned line has these.
-                    if (foreground == null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                            AddDeviceButton(bluetooth.canScan, add)
-                            HiddenRocketsButton(away.size) { away.forEach(fleet::unhideRocket) }
-                        }
-                    }
                 }
             }
         }

@@ -95,7 +95,7 @@ enum DashboardToolbar {
 
     /// The spacing at which `icons` icons fit on a page `pageWidth` wide (0:
     /// not measured yet). Measured on iOS 26.5, where the row folds once the
-    /// page is narrower than 122 pt (the back chevron and ruler, the two
+    /// page is narrower than 122 pt (the ✕ and ruler, the two
     /// capsules and the margins) plus 38 pt an icon plus the spacing; 4 pt are
     /// left spare. DashboardTests holds it to the phones' widths.
     static func spacing(icons: Int, pageWidth: CGFloat) -> CGFloat {
@@ -193,6 +193,7 @@ struct DashboardView: View {
     /// The page's size, for the toolbar's spacing (`DashboardToolbar`) and how
     /// much of the page the pinned rows may take. Zero until it is measured.
     @State private var pageSize = CGSize.zero
+    @State private var askingToDisconnect = false
 
 
     /// `fleet` is a seam for tests, which connect boards that are not there and
@@ -360,13 +361,18 @@ struct DashboardView: View {
             .navigationTitle(fleet.isConnected ? "" : "TinkerRocket")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    HStack(spacing: 16) {
+                    // The ✕ is wider than the back arrow the icons on the
+                    // right were measured beside (`DashboardToolbar`).
+                    HStack(spacing: 8) {
                         if fleet.isConnected {
+                            // Not an arrow, which reads as "back": this
+                            // drops the link on screen, so it asks first.
                             Button {
-                                fleet.disconnectAll()
+                                askingToDisconnect = true
                             } label: {
-                                Image(systemName: "chevron.backward")
+                                Image(systemName: "xmark")
                             }
+                            .accessibilityLabel("Disconnect")
                         }
                         unitsMenu
                     }
@@ -443,6 +449,7 @@ struct DashboardView: View {
             }
         }
         .navigationViewStyle(.stack)
+        .modifier(DisconnectQuestion(isAsking: $askingToDisconnect, fleet: fleet))
         // The pushed screens need the fleet too, not only the dashboard sheet
         // (attached outside this modifier, it injects its own below).
         // RocketProfileView, reached from the rocket icon and the rocket card,
@@ -455,6 +462,7 @@ struct DashboardView: View {
         }
         .onChange(of: fleet.isConnected) { connected in
             attachActiveDevice()
+            if !connected { askingToDisconnect = false }
             if !connected && !fleet.isScanning {
                 fleet.startScanning()
             }
@@ -605,6 +613,31 @@ struct DashboardView: View {
     }
 }
 
+/// The question of the dashboard's ✕ (`DisconnectPrompt`).
+struct DisconnectQuestion: ViewModifier {
+    @Binding var isAsking: Bool
+    @ObservedObject var fleet: BLEFleet
+
+    func body(content: Content) -> some View {
+        let boards = fleet.devices
+        let prompt = DisconnectPrompt(names: boards.map(\.displayName))
+        content.alert(prompt.title, isPresented: $isAsking) {
+            ForEach(Array(zip(boards, prompt.buttons)), id: \.0.id) { board, label in
+                Button(label, role: .destructive) {
+                    // It may have dropped while the question stood.
+                    if fleet.devices.contains(where: { $0 === board }) { fleet.disconnect(board) }
+                }
+            }
+            if let all = prompt.all {
+                Button(all, role: .destructive) { fleet.disconnectAll() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(DisconnectPrompt.message)
+        }
+    }
+}
+
 // MARK: - The connected dashboard
 
 /// Under the pinned rows: the cards of the one rocket on screen
@@ -649,15 +682,6 @@ struct ConnectedFleetView: View {
         } else if let bs = fleet.foregroundBaseStation {
             ConnectedDashboardView(device: bs, fleet: fleet, locationManager: locationManager,
                                    activeSheet: $activeSheet)
-        }
-
-        if fleet.foregroundBaseStation == nil {
-            // With a base station its own pinned line has these.
-            HStack(spacing: 20) {
-                AddDeviceButton(fleet: fleet)
-                HiddenRocketsButton(fleet: fleet)
-            }
-            .font(.subheadline)
         }
     }
 }

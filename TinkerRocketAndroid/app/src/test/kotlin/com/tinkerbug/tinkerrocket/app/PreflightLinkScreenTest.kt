@@ -473,7 +473,7 @@ class PreflightLinkScreenTest {
                 ) { device, tools ->
                     if (tools.tool != null) {
                         DashboardScreen(
-                            fleet = fleet, device = device, onDisconnect = {}, syncer = syncer,
+                            fleet = fleet, device = device, syncer = syncer,
                             profileStore = profiles, tool = tools.tool, onTool = { tools.open(it, device.deviceId) },
                         )
                     } else {

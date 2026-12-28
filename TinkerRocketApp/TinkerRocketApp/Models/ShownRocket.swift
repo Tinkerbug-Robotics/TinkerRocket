@@ -89,6 +89,25 @@ extension RocketSubject {
         guard link == .live, direct.telemetry.data_status == .stale else { return link }
         return .stale(age: max(Double(direct.telemetry.data_age_ms) / 1000, RocketFreshness.staleAfter))
     }
+
+    /// Whether `baseStation` hears it too, for the base station's line while the
+    /// rocket is on screen by its own link: it is all that is left of the rocket
+    /// once the phone is out of Bluetooth range. nil where there is nothing to
+    /// say: its row is the base station's already, the board has not said which
+    /// one it is, or the rocket is off and sends no telemetry.
+    func heardSlot(by baseStation: BLEDevice, now: Date) -> PinnedRow.Slot? {
+        guard let direct, key != nil, DisplayPhase.of(direct.telemetry, relayed: false) != .off else { return nil }
+        guard let relay = relays.first(where: { $0.baseStation === baseStation }) else {
+            return .init("doesn't hear it", .caution)
+        }
+        switch RocketFreshness.from(lastSeen: relay.remote.lastSeen, now: now,
+                                    padGapMs: relay.remote.padGapMs(baseStation: baseStation.rocketConfig)) {
+        case .live, .paced: return .init("hears it", .ok)
+        case .stale, .lost:
+            let age = RocketFreshness.ageText(now.timeIntervalSince(relay.remote.lastSeen))
+            return .init("heard it \(age) ago", .caution)
+        }
+    }
 }
 
 // MARK: - What a row is made from

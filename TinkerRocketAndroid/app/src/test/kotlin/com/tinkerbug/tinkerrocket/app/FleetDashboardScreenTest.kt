@@ -141,6 +141,17 @@ class FleetDashboardScreenTest : BoardTestBench() {
         assertEquals(listOf(1, 1), listOf("log off", "+ Add").map(::count))
     }
 
+    /** On screen by its own link, and the radio is what will be left of it. */
+    @Test
+    fun theBaseStationsLine_saysWhetherItHearsTheRocketOnScreen() {
+        val board = Board("BOARD1").also { it.reports() }
+        board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
+        showDashboard(board, station)
+        assertEquals(listOf(0, 1, 1), listOf("No base station connected", "doesn't hear it", "+ Add").map(::count))
+        station.hears(boardId = 1, name = "Bench 1")
+        assertEquals(listOf(1, 0), listOf("hears it", "doesn't hear it").map(::count))
+    }
+
     /** Two flight computers side by side: a tap brings the other one's cards, and its tools. */
     @Test
     fun ofTwoBoardsConnectedDirectly_aTapShowsTheOther() {
@@ -149,7 +160,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
         val fleet = showDashboard(first, second)
         assertEquals(listOf(true, false), rows().map { it.endsWith("*") })
         assertEquals(0, count("Current Rocket: Unassigned ›"))
-        assertEquals("no base station has the line for it", 1, count("+ Add"))
+        assertEquals(listOf(1, 1), listOf("No base station connected", "+ Add").map(::count))
         tap(second.session.displayName)
         assertEquals(listOf(false, true), rows().map { it.endsWith("*") })
         assertEquals("BOARD2", fleet.activeDeviceId.value)

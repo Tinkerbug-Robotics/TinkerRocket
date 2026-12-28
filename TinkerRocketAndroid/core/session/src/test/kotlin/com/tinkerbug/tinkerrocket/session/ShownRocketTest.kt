@@ -249,6 +249,43 @@ class ShownRocketTest {
         assertEquals(1, followed)
     }
 
+    /**
+     * Before the phone walks away from a rocket on its own link: the base
+     * station's line says whether the radio will carry it.
+     */
+    @Test
+    fun whetherTheBaseStationHearsTheRocketOnItsOwnLink() = bench {
+        val bs = station()
+        val dart = board(2, "Dart")
+        dart.emitTelemetryJson("""{"st":"READY","fs":16}""")
+        settle()
+        fun says(id: Int = 2, afterMs: Long = 0) =
+            subject(id).heardSlot(fleet.devices.value.getValue("BASE"), now() + afterMs)
+        val not = PinnedRow.Slot("doesn't hear it", StatusLevel.CAUTION)
+        assertEquals(not, says())
+        bs.hears(1, "Booster")
+        assertEquals(not, says(), "it hears another one")
+        assertNull(says(id = 1), "its row is the base station's already")
+        bs.hears(2, "Dart")
+        assertEquals(PinnedRow.Slot("hears it", StatusLevel.OK), says())
+        assertEquals(PinnedRow.Slot("heard it 20 s ago", StatusLevel.CAUTION), says(afterMs = 20_500))
+        assertEquals(PinnedRow.Slot("heard it 2 min ago", StatusLevel.CAUTION), says(afterMs = 130_000))
+        // Off, it sends no telemetry.
+        dart.emitTelemetryJson("""{"st":"INITIALIZATION","fs":0}""")
+        settle()
+        assertNull(says(afterMs = 20_000))
+    }
+
+    @Test
+    fun theQuestion_namesEachBoard() {
+        val one = DisconnectPrompt(listOf("Beetle"))
+        assertEquals(listOf("Disconnect Beetle?", "Disconnect"), listOf(one.title) + one.buttons)
+        assertNull(one.all)
+        val two = DisconnectPrompt(listOf("Beetle", "Field Base"))
+        assertEquals(listOf("Disconnect?", "Disconnect Beetle", "Disconnect Field Base"), listOf(two.title) + two.buttons)
+        assertEquals("Disconnect all", two.all)
+    }
+
     // ── What a row is made from ──────────────────────────────────────────
 
     /**

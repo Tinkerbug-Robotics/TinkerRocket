@@ -98,7 +98,7 @@ class TinkerRocketAppTest {
         }
         override suspend fun read(char: TrCharacteristic): ByteArray = ByteArray(0)
         override suspend fun readRssi(): Int = -60
-        override fun disconnect() = Unit
+        override fun disconnect() = drop()
 
         fun report(json: String) {
             fromBoard.tryEmit(TransportEvent.Notification(TrCharacteristic.TELEMETRY, json.encodeToByteArray()))
@@ -336,7 +336,7 @@ class TinkerRocketAppTest {
         endsWith("A board's rocket is picked on its page", "Rockets", "Atlas")
         endsWith("One shared arm switch closes briefly", "Rockets", "Atlas", "Rocket Settings")
         endsWith("Steps marked ⚡ are verified by the app", "Rockets", "Atlas", "13 steps")
-        endsWith("+ Add", connected = true)
+        endsWith("currents and firmware", connected = true)
     }
 
     /** As the phone says how high its bars are, in pixels, which are dp here. */
@@ -416,6 +416,34 @@ class TinkerRocketAppTest {
         waitFor("it follows the board") { opensOn() == zeus }
         assertEquals("the Virtual Rocket's flights are nobody's", atlas,
             driftPredictionRocket(session("bs:01"), container.profileStore, container.knownDevices, isVirtual = true))
+    }
+
+    /** The ✕ is where the back arrow is on the other tabs: a tap on it drops nothing yet. */
+    @Test
+    fun theCross_asksWhichBoardToDisconnect() {
+        rocket("Atlas", "BOARD1")
+        container.knownDevices.markProvisioned("STATION")
+        fun connected() = container.fleet.devices.value.keys
+        fun cross() = compose.onNodeWithContentDescription("Disconnect").performClick()
+        open {
+            for ((id, board, type) in listOf(Triple("aa:01", "BOARD1", "R"), Triple("bs:01", "STATION", "B"))) {
+                connect(id, board, type).report("""{"type":"config_identity","uid":"$board","un":"The $board"}""")
+                waitFor("$id has its name") { session(id).displayName == "The $board" }
+            }
+            val names = listOf("aa:01", "bs:01").map { "Disconnect ${session(it).displayName}" }
+            cross()
+            assertEquals(listOf(1, 1, 1, 1), (names + "Disconnect all" + "Cancel").map(::count))
+            compose.onNodeWithText("Cancel").performClick()
+            assertEquals(setOf("aa:01", "bs:01"), connected())
+            cross()
+            compose.onNodeWithText(names[0]).performClick()
+            waitFor("the board is gone, and only it") { connected() == setOf("bs:01") }
+            // One board: it is in the title.
+            cross()
+            assertEquals(listOf(1, 0), listOf("${names[1]}?", "Disconnect all").map(::count))
+            compose.onNodeWithText("Disconnect").performClick()
+            waitFor("none is left") { connected().isEmpty() }
+        }
     }
 
     /**

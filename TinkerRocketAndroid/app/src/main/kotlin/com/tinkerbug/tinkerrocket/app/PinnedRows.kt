@@ -67,6 +67,7 @@ import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrShape
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
+import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DriftCast
 import com.tinkerbug.tinkerrocket.session.FleetDevice
@@ -81,6 +82,7 @@ import com.tinkerbug.tinkerrocket.session.RowTap
 import com.tinkerbug.tinkerrocket.session.StatusLevel
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.UnitSystem
+import com.tinkerbug.tinkerrocket.session.heardSlot
 import com.tinkerbug.tinkerrocket.session.scopedRockets
 import com.tinkerbug.tinkerrocket.session.show
 import com.tinkerbug.tinkerrocket.session.tapOn
@@ -162,12 +164,12 @@ internal fun PinnedRows(
                 }
             }
         }
-        if (station != null) {
-            HorizontalDivider()
-            BaseLine(
-                station, hidden.size, onUnhide = { hidden.forEach(fleet::unhideRocket) }, canAdd = canAdd, onAdd = onAdd,
-            )
+        HorizontalDivider()
+        val buttons = @Composable {
+            HiddenRocketsButton(hidden.size) { hidden.forEach(fleet::unhideRocket) }
+            AddDeviceButton(canAdd, onAdd)
         }
+        if (station != null) BaseLine(station, shown, buttons) else NoBaseLine(fleet, buttons)
         HorizontalDivider()
     }
 
@@ -559,47 +561,67 @@ private fun ListeningRow(station: FleetDevice<DeviceSession>, knownDevices: Know
 
 // ── The base station ─────────────────────────────────────────────────────
 
-/** The base station in one line: its battery, its own log, and Add. */
+private val baseLine = Modifier.fillMaxWidth().heightIn(min = 32.dp).padding(horizontal = 16.dp)
+
+/**
+ * Where the base station's line will be: Add is how it gets there while the
+ * rocket's board stays connected.
+ */
+@Composable
+private fun NoBaseLine(fleet: FleetManager<DeviceSession>, buttons: @Composable () -> Unit) {
+    val devices by fleet.devices.collectAsState()
+    // A board that has yet to say what it is may be one.
+    val known = devices.values.map { it.session.identity.collectAsState().value.deviceType != BleDeviceType.UNKNOWN }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(baseLine, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.CellTower, null, Modifier.size(16.dp), tint = quiet)
+        Text(
+            if (known.all { it }) "No base station connected" else "", Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, color = quiet),
+        )
+        buttons()
+    }
+}
+
+/**
+ * The base station in one line: its battery, its own log, whether it hears the
+ * rocket that is on screen by its own link, and Add.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BaseLine(
     station: FleetDevice<DeviceSession>,
-    hidden: Int,
-    onUnhide: () -> Unit,
-    canAdd: Boolean,
-    onAdd: () -> Unit,
+    shown: RocketSubject?,
+    buttons: @Composable () -> Unit,
 ) {
     val telemetry by station.session.telemetry.collectAsState()
     // Its name comes with the identity.
     station.session.identity.collectAsState().value
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, color = quiet)
+    val heard = shown?.heardSlot(station, rememberNowMs())
 
     @Composable
     fun Says() {
         Text(telemetry.bsSocDisplay, style = style, maxLines = 1)
         Text(if (telemetry.bsLoggingActive) "log on" else "log off", style = style, maxLines = 1)
+        heard?.let {
+            Text(it.text, style = style.copy(fontWeight = FontWeight.SemiBold, color = it.level.textColor()), maxLines = 1)
+        }
     }
 
-    @Composable
-    fun Buttons() {
-        HiddenRocketsButton(hidden, onUnhide)
-        AddDeviceButton(canAdd, onAdd)
-    }
-
-    val line = Modifier.fillMaxWidth().heightIn(min = 32.dp).padding(horizontal = 16.dp)
     val bold = style.copy(fontWeight = FontWeight.Bold)
     if (textIsLarge()) {
         FlowRow(
-            line, horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically,
+            baseLine, horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(station.session.displayName, style = bold)
             Says()
-            Buttons()
+            buttons()
         }
         return
     }
-    Row(line, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(baseLine, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Filled.CellTower, null, Modifier.size(16.dp), tint = TrTheme.colors.rowCaution)
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
@@ -608,7 +630,7 @@ private fun BaseLine(
             )
             Says()
         }
-        Buttons()
+        buttons()
     }
 }
 

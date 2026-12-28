@@ -349,8 +349,13 @@ class MainActivity : ComponentActivity() {
                                     // the tool and re-fire its entry command,
                                     // re-arming servo test after the stop went out.
                                     onTab = { toolLeave.leave { tools.close(); tab = it } },
+                                    boards = devices.values,
                                     onDisconnect = {
-                                        fleet.disconnect(device.deviceId)
+                                        fleet.disconnect(it)
+                                        demoFleet = null
+                                    },
+                                    onDisconnectAll = {
+                                        fleet.disconnectAll()
                                         demoFleet = null
                                     },
                                     unitStore = container.units,
@@ -393,10 +398,6 @@ class MainActivity : ComponentActivity() {
                                             if (id != device.deviceId) fleet.setActiveDevice(id)
                                             tools.close()
                                             tab = 2
-                                        },
-                                        onDisconnect = {
-                                            fleet.disconnect(device.deviceId)
-                                            demoFleet = null
                                         },
                                     ) }
                                     1 -> FilesScreen(

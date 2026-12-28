@@ -354,7 +354,7 @@ abstract class BoardTestBench {
             val devices by fleet.devices.collectAsState()
             val id by fleet.activeDeviceId.collectAsState()
             DashboardScreen(
-                fleet, devices[id] ?: active.device, onDisconnect = {}, syncer = syncer, profileStore = store,
+                fleet, devices[id] ?: active.device, syncer = syncer, profileStore = store,
                 onOpenSettings = { boardSettingsOpened += it },
             )
         }

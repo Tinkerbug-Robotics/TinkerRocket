@@ -30,6 +30,9 @@ struct PinnedRowsView: View {
     /// Of the page. With more rockets the rows scroll.
     static let mostOfThePage: CGFloat = 0.4
 
+    /// The page's bars stop growing as well.
+    static let largestText = DynamicTypeSize.accessibility1
+
     private var cap: CGFloat { pageHeight > 0 ? pageHeight * Self.mostOfThePage : .infinity }
 
     var body: some View {
@@ -39,12 +42,17 @@ struct PinnedRowsView: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 rows(now: context.date)
             }
+            Divider()
             if let bs = fleet.foregroundBaseStation {
-                Divider()
                 BaseLineView(bs: bs, fleet: fleet, locationManager: locationManager)
+            } else {
+                NoBaseLineView(fleet: fleet)
             }
             Divider()
         }
+        // Larger, a line no longer fits the width, and the rows are all there is
+        // on the first screen.
+        .dynamicTypeSize(...Self.largestText)
         .background(Color(.systemBackground))
         .alert(RowTap.confirmTitle, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                presenting: asking) { question in
@@ -361,26 +369,59 @@ private struct ListeningRow: View {
 
 // MARK: - The base station's line
 
-/// The base station in one line: its battery, its own log, and Add.
-struct BaseLineView: View {
-    @ObservedObject var bs: BLEDevice
+/// Where the base station's line will be: Add is how it gets there while the
+/// rocket's board stays connected.
+private struct NoBaseLineView: View {
     @ObservedObject var fleet: BLEFleet
-    @ObservedObject var locationManager: LocationManager
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "antenna.radiowaves.left.and.right").foregroundColor(TRColor.rowCaution)
-            Text(bs.displayName).fontWeight(.bold).lineLimit(1)
-            Text(bs.telemetry.bsSocDisplay).lineLimit(1).fixedSize()
-            Text(bs.telemetry.bs_logging_active ? "log on" : "log off").lineLimit(1).fixedSize()
+            Image(systemName: "antenna.radiowaves.left.and.right.slash")
+            // A board that has yet to say what it is may be one.
+            if !fleet.devices.contains(where: { $0.deviceType == .unknown }) {
+                Text("No base station connected").lineLimit(1)
+            }
             Spacer(minLength: 0)
             HiddenRocketsButton(fleet: fleet)
             AddDeviceButton(fleet: fleet)
         }
-        .font(.footnote)
-        .foregroundColor(.secondary)
-        .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: 32)
+        .baseLine()
+    }
+}
+
+private extension View {
+    func baseLine() -> some View {
+        font(.footnote)
+            .foregroundColor(.secondary)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 32)
+    }
+}
+
+/// The base station in one line: its battery, its own log, whether it hears the
+/// rocket that is on screen by its own link, and Add.
+struct BaseLineView: View {
+    @ObservedObject var bs: BLEDevice
+    @ObservedObject var fleet: BLEFleet
+    @ObservedObject var locationManager: LocationManager
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    /// Larger text takes two lines.
+    private var inTwo: Bool { textSize > .xLarge }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "antenna.radiowaves.left.and.right").foregroundColor(TRColor.rowCaution)
+                Text(bs.displayName).fontWeight(.bold).lineLimit(1)
+                if !inTwo { says }
+                Spacer(minLength: 0)
+                HiddenRocketsButton(fleet: fleet)
+                AddDeviceButton(fleet: fleet)
+            }
+            if inTwo { HStack(spacing: 10) { says }.minimumScaleFactor(0.7).padding(.bottom, 6) }
+        }
+        .baseLine()
         // Phone GPS drives the direction-to-rocket arrow — only useful while a
         // base station is relaying positions.
         .onAppear {
@@ -400,6 +441,20 @@ struct BaseLineView: View {
         }
         // The phone's LoRa region (cmd 86), looked up on the phone.
         .phoneRegionReport(bs, locationManager)
+    }
+
+    @ViewBuilder
+    private var says: some View {
+        Text(bs.telemetry.bsSocDisplay).lineLimit(1).fixedSize(horizontal: !inTwo, vertical: false)
+        Text(bs.telemetry.bs_logging_active ? "log on" : "log off")
+            .lineLimit(1).fixedSize(horizontal: !inTwo, vertical: false)
+        // 1 Hz: a rocket it no longer hears publishes nothing.
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            if let heard = fleet.shownRocket?.heardSlot(by: bs, now: context.date) {
+                Text(heard.text).fontWeight(.semibold).foregroundColor(heard.level.textColor)
+                    .lineLimit(1).fixedSize(horizontal: !inTwo, vertical: false)
+            }
+        }
     }
 }
 

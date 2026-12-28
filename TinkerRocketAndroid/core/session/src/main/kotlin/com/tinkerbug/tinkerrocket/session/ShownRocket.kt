@@ -103,6 +103,26 @@ public fun RocketSubject.shownFreshness(nowMs: Long): RocketFreshness {
     return RocketFreshness.Stale(maxOf(frame.dataAgeMs.toLong(), RocketFreshness.STALE_AFTER_MS))
 }
 
+/**
+ * Whether [baseStation] hears it too, for the base station's line while the
+ * rocket is on screen by its own link: it is all that is left of the rocket once
+ * the phone is out of Bluetooth range.  Null where there is nothing to say: its
+ * row is the base station's already, the board has not said which one it is, or
+ * the rocket is off and sends no telemetry.
+ */
+public fun RocketSubject.heardSlot(baseStation: FleetDevice<DeviceSession>, nowMs: Long): PinnedRow.Slot? {
+    val own = direct?.session ?: return null
+    if (key == null || DisplayPhase.of(own.telemetry.value, relayed = false) == DisplayPhase.OFF) return null
+    val remote = relays.firstOrNull { it.baseStation.deviceId == baseStation.deviceId }?.remote
+        ?: return PinnedRow.Slot("doesn't hear it", StatusLevel.CAUTION)
+    val gap = remote.padGapMs(baseStation.session.rocketConfig.value)
+    return when (RocketFreshness.from(remote.lastSeenMs, nowMs, gap)) {
+        RocketFreshness.Live, is RocketFreshness.Paced -> PinnedRow.Slot("hears it", StatusLevel.OK)
+        is RocketFreshness.Stale, is RocketFreshness.Lost ->
+            PinnedRow.Slot("heard it ${RocketFreshness.ageText(nowMs - remote.lastSeenMs)} ago", StatusLevel.CAUTION)
+    }
+}
+
 // ── What a row is made from ──────────────────────────────────────────────
 
 /**

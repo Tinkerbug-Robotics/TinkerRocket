@@ -200,6 +200,36 @@ final class ShownRocketTests: XCTestCase {
         XCTAssertEqual(bs.focusRocketID, 1)
     }
 
+    /// Before the phone walks away from a rocket on its own link: the base
+    /// station's line says whether the radio will carry it.
+    func testWhetherTheBaseStationHearsTheRocketOnItsOwnLink() throws {
+        let bs = station()
+        let dart = board(2, "Dart")
+        func says(after: TimeInterval = 0) throws -> PinnedRow.Slot? {
+            try subject(2).heardSlot(by: bs, now: Date().addingTimeInterval(after))
+        }
+        XCTAssertEqual(try says(), .init("doesn't hear it", .caution))
+        hears(bs, 1, "Booster")
+        XCTAssertEqual(try says(), .init("doesn't hear it", .caution), "it hears another one")
+        XCTAssertNil(try subject(1).heardSlot(by: bs, now: Date()), "its row is the base station's already")
+        hears(bs, 2, "Dart")
+        XCTAssertEqual(try says(), .init("hears it", .ok))
+        XCTAssertEqual(try says(after: 20.5), .init("heard it 20 s ago", .caution))
+        XCTAssertEqual(try says(after: 130), .init("heard it 2 min ago", .caution))
+        // Off, it sends no telemetry.
+        dart.receive(BoardPower.off.rawValue)
+        XCTAssertNil(try says(after: 20))
+    }
+
+    func testTheQuestionNamesEachBoard() {
+        let one = DisconnectPrompt(names: ["Beetle"])
+        XCTAssertEqual([one.title] + one.buttons, ["Disconnect Beetle?", "Disconnect"])
+        XCTAssertNil(one.all)
+        let two = DisconnectPrompt(names: ["Beetle", "Field Base"])
+        XCTAssertEqual([two.title] + two.buttons, ["Disconnect?", "Disconnect Beetle", "Disconnect Field Base"])
+        XCTAssertEqual(two.all, "Disconnect all")
+    }
+
     // MARK: - What a row is made from
 
     /// An out computer that goes on sending while its flight computer is silent

@@ -116,7 +116,6 @@ fun DashboardScreen(
     fleet: FleetManager<DeviceSession>,
     /** The active device: tools open on it. */
     device: FleetDevice<DeviceSession>,
-    onDisconnect: () -> Unit,
     demo: Boolean = false,
     syncer: ActiveRocketSyncer? = null,
     phoneLocation: PhoneLocationManager? = null,
