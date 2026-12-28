@@ -75,12 +75,13 @@ def test_the_session_branch_takes_the_record_and_the_other_takes_rendezvous():
         for field, rtc in (("lora_freq_mhz", "freq_mhz"), ("lora_sf", "sf"), ("lora_bw_khz", "bw_khz"),
                            ("lora_cr", "cr"), ("lora_tx_power", "tx_dbm")):
             assert re.search(field + r" = lora_session_rtc\." + rtc + ";", session), (field, session)
-        # The rendezvous is the LoRa region's (frequency, bandwidth, power), at
-        # the fleet's SF and CR; the region is loaded before the choice.
-        for field, preset in (("lora_freq_mhz", r"loraRendezvousMHz\(\)"), ("lora_sf", "LORA_FACTORY_RENDEZVOUS_SF"),
-                              ("lora_bw_khz", r"loraRendezvousBwKHz\(\)"), ("lora_cr", "LORA_FACTORY_RENDEZVOUS_CR"),
-                              ("lora_tx_power", r"loraRendezvousTxDbm\(\)")):
-            assert re.search(field + r" = " + preset + ";", rendezvous), (field, rendezvous)
+        # The LoRa region's rendezvous preset, or in IREC the saved channel:
+        # loraStartPreset decides (LoraKeptChannel.h, host-tested in
+        # test_lora_kept_channel); the region is loaded before the choice.
+        assert "LoraStartPreset start = loraStartPreset(lora_kept);" in rendezvous, rendezvous
+        for field, preset in (("lora_freq_mhz", "mhz"), ("lora_sf", "sf"), ("lora_bw_khz", "bw_khz"),
+                              ("lora_cr", "cr"), ("lora_tx_power", "tx_dbm")):
+            assert re.search(field + r" = start\." + preset + ";", rendezvous), (field, rendezvous)
         assert body.index("loraRegionBootLoad();") < m.start(), "region loaded before the rendezvous choice"
 
 

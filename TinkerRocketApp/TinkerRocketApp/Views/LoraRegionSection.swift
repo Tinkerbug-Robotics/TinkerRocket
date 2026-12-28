@@ -46,6 +46,11 @@ struct LoraRegionSection: View {
                     ForEach(LoraRegionText.limits(p, dutyPermille: cfg.loraDutyPermille), id: \.label) { limit in
                         row(limit.label, limit.value)
                     }
+                    if p.keepsChannel {
+                        row(LoraRegionText.rowStartsOn, LoraRegionText.startsOn(p, keptMHz: cfg.loraKeptMHz))
+                        Text(LoraRegionText.startsOnNote(p, keptMHz: cfg.loraKeptMHz))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
                 }
                 if let duty = cfg.loraDutyPermille, duty > 0 {
                     row(LoraRegionText.rowAirtime,

@@ -418,6 +418,9 @@ struct RocketConfig {
     /// region needs listen before talk, which this radio can't do; 2 a frame
     /// is longer than the region's longest send. nil: it sends.
     var loraRegionHeld: Int? = nil
+    /// "lrk": the saved channel this board starts on, MHz, in a region that
+    /// keeps its channel (IREC). nil: none saved, it starts on the region's own.
+    var loraKeptMHz: Double? = nil
     var pyro1Enabled: Bool = false
     var pyro1TriggerMode: UInt8 = 0
     var pyro1TriggerValue: Float = 1.0
