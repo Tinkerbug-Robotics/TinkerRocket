@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData.NoGnssReason
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData.SensorHealth
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData.SensorHealthRow
 
@@ -126,13 +127,18 @@ public data class DotDetail(
                 "Storage" -> "Launch, apogee and the channels work as usual. " +
                     if (row.state == SensorHealth.BAD) "The board keeps no log of the flight."
                     else "Only the end of a long flight's log may be missing."
-                "GNSS" -> if (row.state == SensorHealth.DEGRADED) {
-                    "The position can be wrong, and so can the place the app leads you to after landing. Launch is found" +
-                        " without GNSS, and apogee by the barometer and the IMU as well."
-                } else {
-                    "Launch and apogee are found by the barometer and the IMU. But until there is a fix the app has no" +
-                        " position, so it cannot lead you to the rocket after landing." +
-                        steering("Flight stabilization stays off.")
+                "GNSS" -> {
+                    // Neither gets a fix by waiting.
+                    val gone = t.noGnssReason == NoGnssReason.NO_ANSWER || t.noGnssReason == NoGnssReason.LEFT_OUT
+                    if (row.state == SensorHealth.DEGRADED && !gone) {
+                        "The position can be wrong, and so can the place the app leads you to after landing. Launch is" +
+                            " found without GNSS, and apogee by the barometer and the IMU as well."
+                    } else {
+                        "Launch and apogee are found by the barometer and the IMU. But " +
+                            (if (gone) "" else "until there is a fix ") +
+                            "the app has no position, so it cannot lead you to the rocket after landing." +
+                            steering("Flight stabilization stays off.")
+                    }
                 }
                 "Mag" ->
                     "You can fly like this: launch, apogee and the channels do not use the magnetometer. The direction the" +

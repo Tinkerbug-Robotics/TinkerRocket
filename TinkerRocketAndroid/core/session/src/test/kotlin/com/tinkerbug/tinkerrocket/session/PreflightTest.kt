@@ -932,6 +932,29 @@ class PreflightTest {
     }
 
     /**
+     * Waiting brings no fix from a module that does not answer, or that the
+     * flight computer left out: the row says so.  One that answers reads as
+     * before.  iOS twin: testGnssFixRowSaysWhyNoneWillCome.
+     */
+    @Test
+    fun gnssFix_rowSaysWhyNoneWillCome() {
+        for ((code, text) in listOf(
+            1 to TelemetryData.NoGnssReason.NO_ANSWER.text, 2 to "No fix (0 sats)",
+            3 to TelemetryData.NoGnssReason.LEFT_OUT.text,
+        )) {
+            val ctx = connectedCtx(lat = 0.0, lon = 0.0).let {
+                it.copy(
+                    telemetry = it.telemetry.copy(
+                        numSats = 0, sensorHealth = it.telemetry.sensorHealth or (3 shl 22),
+                        flightStatusBits = it.telemetry.flightStatusBits or (code shl 11),
+                    ),
+                )
+            }
+            assertEquals(PreflightAutoStatus.Pending(text), PreflightChecklist.autoStatus(PreflightItemKind.GNSS_FIX, ctx))
+        }
+    }
+
+    /**
      * Before the first fix the count of satellites in the fix is 0 whatever
      * the receiver hears. Where the rocket says what it tracks ("gt"), the row
      * says so; the bar for the check itself does not move. iOS twin:

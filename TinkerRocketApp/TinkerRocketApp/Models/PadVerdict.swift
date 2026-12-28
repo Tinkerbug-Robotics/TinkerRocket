@@ -365,14 +365,24 @@ struct PadVerdict: Equatable {
 
         // In order of cause: the navigation filter waits for the fix.
         if t.gnssHealth != .ok {
-            if t.gnssHealth == .degraded {
+            let reason = t.noGnssReason
+            if reason == .noAnswer {
+                wait("GNSS", "GNSS not answering", "The GNSS module does not answer the flight computer.",
+                     "Restart the flight computer. If that does not help, the module may be faulty or unplugged.")
+            } else if reason == .leftOut {
+                wait("GNSS", "GNSS off", "The flight computer started without its GNSS module, as it does after a crash.",
+                     "Restart the flight computer.")
+            } else if t.gnssHealth == .degraded {
                 wait("GNSS", "GNSS fix weak", "The GNSS fix is weak or has stopped updating.", "Give it open sky.")
             } else {
                 let count = t.gnssTrackingLine ?? (t.num_sats_received ? "\(t.num_sats) satellites in use" : nil)
-                // The flight computer has given up waiting. What a receiver
-                // tracks proves that it answers; without that nobody can tell.
-                let faulty = t.gnssAbsentMode && t.gnssTrackingLine == nil
-                wait("GNSS", "no GNSS fix", "GNSS: no fix yet" + (count.map { ", \($0)" } ?? "") + ".",
+                // The flight computer has given up waiting and does not say why
+                // (older firmware). What a receiver tracks proves that it
+                // answers; without that nobody can tell.
+                let faulty = t.gnssAbsentMode && reason == nil && t.gnssTrackingLine == nil
+                wait("GNSS", "no GNSS fix",
+                     (reason == .noFix ? "The GNSS module answers but has no fix yet" : "GNSS: no fix yet")
+                         + (count.map { ", \($0)" } ?? "") + ".",
                      "Give it open sky." + (faulty ? " If that does not help, the module may be faulty." : ""))
             }
         }

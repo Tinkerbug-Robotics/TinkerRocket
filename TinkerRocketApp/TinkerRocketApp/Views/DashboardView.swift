@@ -923,7 +923,7 @@ struct ConnectedDashboardView: View {
         // it before launching.  Rides sensor_health, so it appears on both the
         // direct-BLE and base-station-relay links.
         if phase != .off, DashboardVisibility.showValueViews(dataStatus), telemetry.gnssAbsentMode {
-            GnssAbsentBannerView()
+            GnssAbsentBannerView(reason: telemetry.noGnssReason)
         }
 
         AttentionCard(notes: notes(phase))
@@ -1537,6 +1537,9 @@ struct SimModeBannerView: View {
 // — it reflects a hardware condition the operator can't toggle), modeled on
 // SimModeBannerView.  Driven by the FC's SH_GNSS_ABSENT verdict in sensor_health.
 struct GnssAbsentBannerView: View {
+    /// Why, where the rocket says: in the air the verdict gives no reasons.
+    var reason: TelemetryData.NoGnssReason?
+
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
@@ -1546,7 +1549,8 @@ struct GnssAbsentBannerView: View {
                     .font(.system(size: 20, weight: .bold, design: .monospaced))
             }
             .foregroundColor(.orange)
-            Text("No position, landing prediction or flight stabilization. "
+            Text((reason.map { $0.text + ". " } ?? "")
+                 + "No position, landing prediction or flight stabilization. "
                  + "Apogee, deployment and landing detection still work.")
                 .font(.caption)
                 .foregroundColor(.secondary)

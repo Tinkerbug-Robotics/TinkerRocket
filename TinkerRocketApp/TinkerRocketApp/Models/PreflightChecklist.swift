@@ -703,6 +703,7 @@ enum PreflightChecklist {
                 return .satisfied
             }
             if relayHalfHeard(ctx) || positionUnheard(t) { return unheard }
+            if let why = t.noGnssReason, why != .noFix { return .pending(why.text) }
             // With "gt" the line also says what the receiver tracks, so
             // "0 sats" before the first fix no longer reads as a dead antenna.
             return .pending("No fix (\(t.satsNoFixText))")

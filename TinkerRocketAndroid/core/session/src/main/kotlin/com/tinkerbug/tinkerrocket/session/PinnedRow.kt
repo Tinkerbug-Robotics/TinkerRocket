@@ -185,6 +185,10 @@ public data class PinnedRow(
         public fun gnssSlot(t: TelemetryData, phase: DisplayPhase): Slot {
             if (phase.saysNothing) return Slot("—")
             val fix = if (t.numSats > 0) "3D · ${t.numSats}" else "3D"
+            if (t.gnssHealth != SensorHealth.OK) {
+                if (t.noGnssReason == TelemetryData.NoGnssReason.NO_ANSWER) return Slot("No Answer", StatusLevel.CAUTION)
+                if (t.noGnssReason == TelemetryData.NoGnssReason.LEFT_OUT) return Slot("Off", StatusLevel.CAUTION)
+            }
             return when (t.gnssHealth) {
                 // The navigation filter started without GNSS and has not taken this fix.
                 SensorHealth.OK -> Slot(fix, if (t.gnssAbsentMode) StatusLevel.CAUTION else StatusLevel.NEUTRAL)

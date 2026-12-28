@@ -637,21 +637,29 @@ public data class TelemetryData(
      * Why the flight computer started its navigation filter without GNSS: its
      * FCS_NO_GNSS_WHY_* code (RocketComputerTypes.h), in fs bits 11-12.
      */
-    public enum class NoGnssReason(public val raw: Int) {
+    public enum class NoGnssReason(
+        public val raw: Int,
+        /**
+         * For the banner and the checklist.  A fix can still come once the
+         * filter has started without one, and in flight it is held out, so of
+         * [NO_FIX] this says only how it started.
+         */
+        public val text: String,
+    ) {
         /**
          * The receiver does not answer: it failed its bring-up, or it has sent
          * nothing for 30 s.  The only one that means a faulty or unplugged module.
          */
-        NO_ANSWER(1),
+        NO_ANSWER(1, "The GNSS module does not answer"),
 
         /** The receiver answers and has given no usable fix. */
-        NO_FIX(2),
+        NO_FIX(2, "There was no GNSS fix in time"),
 
         /**
          * The flight computer left the receiver out of this boot (after a crash
          * restart), or its image only logs it.  Says nothing about the module.
          */
-        LEFT_OUT(3),
+        LEFT_OUT(3, "The flight computer started without its GNSS module"),
     }
 
     /**

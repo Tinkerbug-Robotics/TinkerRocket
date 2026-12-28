@@ -22,8 +22,10 @@ final class PinnedRowCasesTests: XCTestCase {
     func testTheSharedCases() throws {
         let file = try fixture()
         let cases = try XCTUnwrap(file["cases"] as? [Object])
-        XCTAssertGreaterThanOrEqual(cases.count, 97, "the file lost its cases")
+        XCTAssertGreaterThanOrEqual(cases.count, 103, "the file lost its cases")
         XCTAssertEqual(PadVerdict.notOverRadio, file["notOverRadio"] as? String)
+        XCTAssertEqual(["noAnswer": TelemetryData.NoGnssReason.noAnswer.text, "noFix": TelemetryData.NoGnssReason.noFix.text,
+                        "leftOut": TelemetryData.NoGnssReason.leftOut.text], file["noGnss"] as? [String: String])
         for one in cases {
             let name = try XCTUnwrap(one["name"] as? String)
             let t = try telemetry(one, base: file)
@@ -67,7 +69,7 @@ final class PinnedRowCasesTests: XCTestCase {
     func testTheSharedDots() throws {
         let file = try fixture()
         let dots = try XCTUnwrap(file["dots"] as? [Object])
-        XCTAssertGreaterThanOrEqual(dots.count, 29, "the file lost its dots")
+        XCTAssertGreaterThanOrEqual(dots.count, 32, "the file lost its dots")
         for one in dots {
             let name = try XCTUnwrap(one["name"] as? String)
             let t = try telemetry(one, base: file)

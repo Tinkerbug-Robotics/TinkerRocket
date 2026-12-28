@@ -518,6 +518,7 @@ public object PreflightChecklist {
                 if (noFrame != null) return PreflightAutoStatus.Waiting(noFrame)
                 val lat = t.latitude
                 val lon = t.longitude
+                val why = t.noGnssReason
                 // Same usability bar as the map's latched fix (LastValidRocketFix):
                 // a real position and enough satellites for a 3D solution.
                 if (lat != null && lon != null && !(lat == 0.0 && lon == 0.0) &&
@@ -526,6 +527,8 @@ public object PreflightChecklist {
                     PreflightAutoStatus.Satisfied
                 } else if (relayHalfHeard(ctx) || positionUnheard(t)) {
                     unheard
+                } else if (why != null && why != TelemetryData.NoGnssReason.NO_FIX) {
+                    PreflightAutoStatus.Pending(why.text)
                 } else {
                     // With "gt" the line also says what the receiver tracks, so
                     // "0 sats" before the first fix no longer reads as a dead antenna.

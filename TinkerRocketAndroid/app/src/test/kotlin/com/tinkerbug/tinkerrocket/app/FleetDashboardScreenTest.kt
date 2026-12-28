@@ -388,6 +388,22 @@ class FleetDashboardScreenTest : BoardTestBench() {
         }
     }
 
+    /** The banner over the cards says why there is no GNSS where the rocket does, in the air as well. */
+    @Test
+    fun theNoGnssBanner_saysWhy() {
+        rocket("Atlas", board = "BOARD1")
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        for ((why, text) in listOf(null to "No position, landing prediction") +
+            TelemetryData.NoGnssReason.entries.map { it to "${it.text}. No position, landing prediction" }) {
+            for ((state, fs) in listOf("PRELAUNCH" to 16, "INFLIGHT" to 17)) {
+                board.says("""{"st":"$state","fs":${fs or ((why?.raw ?: 0) shl 11)},"nsat":0,"h":${(3 shl 8) or (3 shl 22)}}""")
+                assertEquals("$state $why", 1, count("NO GNSS — DEGRADED FLIGHT"))
+                assertEquals("$state $why", 1, count(text, substring = true))
+            }
+        }
+    }
+
     /** What the battery's color does not say of a pack by its type (BatteryText.advisory): once, wherever it is seen. */
     @Test
     fun aPackOfTheWrongType_isSaidWhereverItIsSeen() {

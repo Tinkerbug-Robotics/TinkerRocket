@@ -171,6 +171,10 @@ struct PinnedRow: Equatable {
     static func gnssSlot(_ t: TelemetryData, phase: DisplayPhase) -> Slot {
         if phase == .off || phase == .waiting || phase == .powerOffSent { return Slot("—") }
         let fix = t.num_sats > 0 ? "3D · \(t.num_sats)" : "3D"
+        if t.gnssHealth != .ok {
+            if t.noGnssReason == .noAnswer { return Slot("No Answer", .caution) }
+            if t.noGnssReason == .leftOut { return Slot("Off", .caution) }
+        }
         switch t.gnssHealth {
         // The navigation filter started without GNSS and has not taken this fix.
         case .ok:       return Slot(fix, t.gnssAbsentMode ? .caution : .neutral)

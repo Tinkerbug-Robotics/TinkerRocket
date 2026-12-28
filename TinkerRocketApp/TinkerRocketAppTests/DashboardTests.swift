@@ -400,6 +400,25 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    /// The banner over the cards says why there is no GNSS where the rocket
+    /// does, in the air as well.
+    func testTheNoGnssBannerSaysWhy() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        let root = await host()
+        let board = connect("TR-R-Test")
+        report(board)
+        for (why, says) in [(0, ""), (1, "The GNSS module does not answer. "), (2, "There was no GNSS fix in time. "),
+                            (3, "The flight computer started without its GNSS module. ")] {
+            for (state, fs) in [("PRELAUNCH", 16), ("INFLIGHT", 17)] {
+                let banner = says + "No position, landing prediction or flight stabilization. Apogee, deployment and"
+                    + " landing detection still work."
+                let frame = #"{"st":"\#(state)","fs":\#(fs | why << 11),"nsat":0,"h":\#(3 << 8 | 3 << 22)}"#
+                for _ in 0..<40 where !root.labels.contains(banner) { board.receive(frame); await settle(0.05) }
+                XCTAssertTrue(root.labels.contains(banner), "\(state) \(why): \(root.labels)")
+            }
+        }
+    }
+
     /// What the battery's color does not say of a pack by its type
     /// (`BatteryText.advisory`): once, wherever it is seen.
     func testAPackOfTheWrongTypeIsSaidWhereverItIsSeen() async throws {

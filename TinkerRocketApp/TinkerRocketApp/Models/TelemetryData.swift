@@ -274,6 +274,17 @@ struct TelemetryData: Codable {
         /// The flight computer left the receiver out of this boot (after a crash
         /// restart), or its image only logs it.  Says nothing about the module.
         case leftOut = 3
+
+        /// For the banner and the checklist. A fix can still come once the
+        /// filter has started without one, and in flight it is held out, so of
+        /// `noFix` this says only how it started.
+        var text: String {
+            switch self {
+            case .noAnswer: return "The GNSS module does not answer"
+            case .noFix:    return "There was no GNSS fix in time"
+            case .leftOut:  return "The flight computer started without its GNSS module"
+            }
+        }
     }
     /// The reason behind `gnssAbsentMode`, or nil: not in that mode, or the
     /// rocket does not say (firmware from before it on any board of the link, or

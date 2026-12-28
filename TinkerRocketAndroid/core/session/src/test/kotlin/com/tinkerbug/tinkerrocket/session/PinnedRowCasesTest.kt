@@ -42,8 +42,10 @@ class PinnedRowCasesTest {
     @Test
     fun everyCaseOfTheSharedFile() {
         val cases = file.getValue("cases").jsonArray.map { it.jsonObject }
-        if (cases.size < 97) fail("the file lost its cases")
+        if (cases.size < 103) fail("the file lost its cases")
         assertEquals(file.text("notOverRadio"), PadVerdict.NOT_OVER_RADIO)
+        val noGnss = file.getValue("noGnss").jsonObject
+        assertEquals(listOf("noAnswer", "noFix", "leftOut").map { noGnss.text(it) }, TelemetryData.NoGnssReason.entries.map { it.text })
         val failures = mutableListOf<String>()
         for (one in cases) {
             val name = one.text("name")
@@ -89,7 +91,7 @@ class PinnedRowCasesTest {
     @Test
     fun everyDotOfTheSharedFile() {
         val dots = file.getValue("dots").jsonArray.map { it.jsonObject }
-        if (dots.size < 29) fail("the file lost its dots")
+        if (dots.size < 32) fail("the file lost its dots")
         for (one in dots) {
             val name = one.text("name")
             val t = telemetry(one)

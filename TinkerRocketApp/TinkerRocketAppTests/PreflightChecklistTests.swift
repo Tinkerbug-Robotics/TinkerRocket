@@ -730,6 +730,19 @@ final class PreflightChecklistTests: XCTestCase {
         XCTAssertEqual(PreflightChecklist.autoStatus(.gnssFix, in: fix), .satisfied)
     }
 
+    /// Waiting brings no fix from a module that does not answer, or that the
+    /// flight computer left out: the row says so. One that answers reads as
+    /// before.
+    func testGnssFixRowSaysWhyNoneWillCome() {
+        for (code, text) in [(1, TelemetryData.NoGnssReason.noAnswer.text), (2, "No fix (0 sats)"),
+                             (3, TelemetryData.NoGnssReason.leftOut.text)] {
+            var ctx = connectedCtx(sats: 0, lat: 0, lon: 0)
+            ctx.telemetry.sensor_health = ctx.telemetry.sensor_health | 3 << 22
+            ctx.telemetry.flight_status_bits |= code << 11
+            XCTAssertEqual(PreflightChecklist.autoStatus(.gnssFix, in: ctx), .pending(text))
+        }
+    }
+
     // #2019: a rocket with no LoRa region sends nothing, in flight too.
     func testLoraRegionWaitsWhileTheRocketHasNone() {
         var direct = connectedCtx()

@@ -150,12 +150,15 @@ struct DotDetail: Equatable {
                 ? "The board keeps no log of the flight."
                 : "Only the end of a long flight's log may be missing.")
         case "GNSS":
-            return row.state == .degraded
-                ? "The position can be wrong, and so can the place the app leads you to after landing. Launch is found"
+            // Neither gets a fix by waiting.
+            let gone = t.noGnssReason == .noAnswer || t.noGnssReason == .leftOut
+            if row.state == .degraded && !gone {
+                return "The position can be wrong, and so can the place the app leads you to after landing. Launch is found"
                     + " without GNSS, and apogee by the barometer and the IMU as well."
-                : "Launch and apogee are found by the barometer and the IMU. But until there is a fix the app has no"
-                    + " position, so it cannot lead you to the rocket after landing."
-                    + steering("Flight stabilization stays off.")
+            }
+            return "Launch and apogee are found by the barometer and the IMU. But " + (gone ? "" : "until there is a fix ")
+                + "the app has no position, so it cannot lead you to the rocket after landing."
+                + steering("Flight stabilization stays off.")
         case "Mag":
             return "You can fly like this: launch, apogee and the channels do not use the magnetometer. The direction the"
                 + " rocket points can be wrong in the app and the flight log."

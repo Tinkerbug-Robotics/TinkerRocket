@@ -440,7 +440,9 @@ private fun DeviceCards(
         // (sensor_health bit 22, #557).  It is NOT the GNSS fix dot: that one
         // looks the same while the filter still waits for a fix, "wait longer"
         // rather than "this flight has no position".
-        if (phase != DisplayPhase.OFF && showValues && telemetry.gnssAbsentMode) GnssAbsentBanner()
+        if (phase != DisplayPhase.OFF && showValues && telemetry.gnssAbsentMode) {
+            GnssAbsentBanner(telemetry.noGnssReason)
+        }
         AttentionCard(
             attentionNotes(
                 fleet, session, section, telemetry, family, phase, nowMs,
@@ -1692,9 +1694,11 @@ private data class StorageRow(
  * kept identical to iOS so an operator reading either phone is told the same
  * thing — including the second half, which is the part that stops this reading
  * as "abort": apogee, deployment and landing detection are all unaffected.
+ * It begins with the [reason], where the rocket says: in the air the verdict
+ * gives none.
  */
 @Composable
-private fun GnssAbsentBanner() {
+private fun GnssAbsentBanner(reason: TelemetryData.NoGnssReason?) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Column(
         Modifier
@@ -1721,7 +1725,8 @@ private fun GnssAbsentBanner() {
             )
         }
         Text(
-            "No position, landing prediction or flight stabilization. " +
+            reason?.let { "${it.text}. " }.orEmpty() +
+                "No position, landing prediction or flight stabilization. " +
                 "Apogee, deployment and landing detection still work.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

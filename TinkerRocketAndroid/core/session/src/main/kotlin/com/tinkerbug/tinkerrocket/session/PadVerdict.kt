@@ -6,6 +6,7 @@ import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.FcBootStep
 import com.tinkerbug.tinkerrocket.protocol.ReadinessHold
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData.NoGnssReason
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData.SensorHealth
 import com.tinkerbug.tinkerrocket.protocol.formatFixed
 import com.tinkerbug.tinkerrocket.protocol.mountHealthDetail
@@ -427,16 +428,31 @@ public data class PadVerdict(
 
             // In order of cause: the navigation filter waits for the fix.
             if (t.gnssHealth != SensorHealth.OK) {
-                if (t.gnssHealth == SensorHealth.DEGRADED) {
+                val reason = t.noGnssReason
+                if (reason == NoGnssReason.NO_ANSWER) {
+                    wait(
+                        "GNSS", "GNSS not answering", "The GNSS module does not answer the flight computer.",
+                        "Restart the flight computer. If that does not help, the module may be faulty or unplugged.",
+                    )
+                } else if (reason == NoGnssReason.LEFT_OUT) {
+                    wait(
+                        "GNSS", "GNSS off",
+                        "The flight computer started without its GNSS module, as it does after a crash.",
+                        "Restart the flight computer.",
+                    )
+                } else if (t.gnssHealth == SensorHealth.DEGRADED) {
                     wait("GNSS", "GNSS fix weak", "The GNSS fix is weak or has stopped updating.", "Give it open sky.")
                 } else {
                     val count = t.gnssTrackingLine
                         ?: if (t.numSatsReceived) "${t.numSats} satellites in use" else null
-                    // The flight computer has given up waiting. What a receiver
-                    // tracks proves that it answers; without that nobody can tell.
-                    val faulty = t.gnssAbsentMode && t.gnssTrackingLine == null
+                    // The flight computer has given up waiting and does not say
+                    // why (older firmware). What a receiver tracks proves that it
+                    // answers; without that nobody can tell.
+                    val faulty = t.gnssAbsentMode && reason == null && t.gnssTrackingLine == null
                     wait(
-                        "GNSS", "no GNSS fix", "GNSS: no fix yet${count?.let { ", $it" }.orEmpty()}.",
+                        "GNSS", "no GNSS fix",
+                        (if (reason == NoGnssReason.NO_FIX) "The GNSS module answers but has no fix yet" else "GNSS: no fix yet") +
+                            count?.let { ", $it" }.orEmpty() + ".",
                         "Give it open sky." + if (faulty) " If that does not help, the module may be faulty." else "",
                     )
                 }
