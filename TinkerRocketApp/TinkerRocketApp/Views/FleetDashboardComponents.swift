@@ -92,12 +92,15 @@ extension BLEFleet {
 
 enum RocketLink {
 
-    /// The warning for a Board ID that looks like two boards — the base
-    /// station's "dup", or the relayed name alternating — or nil.
+    /// Its Board ID looks like two boards: the base station's "dup", or the
+    /// relayed name alternating.
+    static func sharesID(_ subject: RocketSubject, now: Date = Date()) -> Bool {
+        subject.relays.contains { $0.remote.duplicateIDSuspected(now: now) }
+    }
+
+    /// The warning for such a Board ID, or nil.
     static func duplicateIDWarning(for subject: RocketSubject, now: Date = Date()) -> String? {
-        guard let key = subject.key,
-              subject.relays.contains(where: { $0.remote.duplicateIDSuspected(now: now) })
-        else { return nil }
+        guard let key = subject.key, sharesID(subject, now: now) else { return nil }
         return "Two boards may be using board ID \(key.rocketID), so pyro testing is blocked. "
             + "Disconnect, then give one a different ID in My Devices."
     }

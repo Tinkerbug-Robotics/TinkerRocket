@@ -75,7 +75,7 @@ final class StaleTelemetryTreatmentTests: XCTestCase {
     /// The verdict of a rocket on the pad whose newest frame is that old.
     private func verdict(baro: Int = 1, staleAgeSec: TimeInterval?) -> PadVerdict {
         var t = TelemetryData()
-        t.state = "READY"
+        t.state = "PRELAUNCH"
         // Everything OK, channel 1 enabled and with continuity.
         t.sensor_health = baro | (1 << 2) | (1 << 4) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 20)
         return PadVerdict.of(t, relayed: true, staleAgeSec: staleAgeSec)

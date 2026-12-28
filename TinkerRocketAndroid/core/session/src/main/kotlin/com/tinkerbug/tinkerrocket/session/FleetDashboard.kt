@@ -148,13 +148,16 @@ public object FleetDashboard {
     }
 
     /**
-     * The warning while this rocket's board ID looks shared by two
-     * boards (the base station's "dup", or the relayed name alternating), or
-     * null.
+     * This rocket's board ID looks shared by two boards: the base station's
+     * "dup", or the relayed name alternating.
      */
+    public fun sharesId(subject: RocketSubject, nowMs: Long): Boolean =
+        subject.relays.any { it.remote.duplicateIdSuspected(nowMs) }
+
+    /** The warning for such a board ID, or null. */
     public fun duplicateIdWarning(subject: RocketSubject, nowMs: Long): String? {
         val key = subject.key ?: return null
-        if (subject.relays.none { it.remote.duplicateIdSuspected(nowMs) }) return null
+        if (!sharesId(subject, nowMs)) return null
         return "Two boards may be using board ID ${key.rocketId}, so pyro testing is blocked. " +
             "Disconnect, then give one a different ID in My Devices."
     }

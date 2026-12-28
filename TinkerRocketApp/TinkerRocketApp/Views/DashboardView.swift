@@ -750,7 +750,9 @@ struct ConnectedDashboardView: View {
         let fix = subject?.key.flatMap { fleet.lastValidRocketFixes[$0] } ?? device.lastValidRocketFix
         let verdict = PadVerdict.of(
             telemetry, relayed: relayed, staleAgeSec: subject?.shownFreshness(now: now).staleAgeSec(now: now),
-            pyroSettings: profileStore.pyroSettings(of: unitID, state: relayed ? nil : syncer.state(of: device)))
+            known: .init(pyroSettings: profileStore.pyroSettings(of: unitID, state: relayed ? nil : syncer.state(of: device)),
+                         sharesID: subject.map { RocketLink.sharesID($0, now: now) } ?? false,
+                         updateUnfinished: syncer.settingsHold(device)))
 
         let fade = opacity(now: now)
         attention(phase)
@@ -759,7 +761,7 @@ struct ConnectedDashboardView: View {
             case .rocket:
                 ActiveRocketHeader(device: device)
             case .readiness:
-                ReadinessCard(telemetry: telemetry, verdict: verdict,
+                ReadinessCard(telemetry: telemetry, verdict: verdict, relayed: relayed,
                               showsDots: DashboardVisibility.showValueViews(dataStatus),
                               pacing: pacing) {
                     checklist

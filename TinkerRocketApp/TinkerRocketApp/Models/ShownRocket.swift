@@ -125,9 +125,11 @@ extension RocketProfileStore {
 
     /// Whether the board has the pyro settings of its rocket. `state` is the
     /// sync state of its own link; nil when it is heard through a base station,
-    /// which can send it none.
+    /// which can send it none. A rocket with no channel enabled misses nothing
+    /// (owner, 2026-12-28).
     func pyroSettings(of unitID: String, state: ActiveRocketSyncer.SyncState?) -> PadVerdict.PyroSettings {
-        guard owed(to: unitID).contains(.pyro), let settings = settings(of: rocketOfBoard(unitID)) else {
+        guard owed(to: unitID).contains(.pyro), let settings = settings(of: rocketOfBoard(unitID)),
+              !PreflightChecklist.enabledPyroChannels(settings).isEmpty else {
             return .onBoard
         }
         if SettingsLimits.notSentText(.pyro, settings) != nil { return .notSent }
@@ -173,7 +175,9 @@ extension BLEFleet {
             let row = PinnedRow.of(
                 rocket.shownFrame(through: foregroundBaseStation), relayed: rocket.direct == nil,
                 freshness: rocket.shownFreshness(now: now), now: now, away: away,
-                pyroSettings: store.pyroSettings(of: unit, state: rocket.direct.map(syncer.state)))
+                known: .init(pyroSettings: store.pyroSettings(of: unit, state: rocket.direct.map(syncer.state)),
+                             sharesID: RocketLink.sharesID(rocket, now: now),
+                             updateUnfinished: rocket.direct.map(syncer.settingsHold) ?? false))
             return NamedRow(rocket: rocket, name: names[i] ?? rocket.name,
                             board: names[i] == nil || names[i] == rocket.name ? nil : rocket.name,
                             isTwin: names[i] != nil && names.filter { $0 == names[i] }.count > 1, row: row)

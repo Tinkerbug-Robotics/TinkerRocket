@@ -139,11 +139,16 @@ public fun RocketSubject.heardSlot(baseStation: FleetDevice<DeviceSession>, nowM
 /**
  * Whether the board has the pyro settings of its rocket.  [state] is the sync
  * state of its own link; null when it is heard through a base station, which
- * can send it none.
+ * can send it none.  A rocket with no channel enabled misses nothing (owner,
+ * 2026-12-28).
  */
 public fun RocketProfileStore.pyroSettings(unitId: String, state: SyncState?): PadVerdict.PyroSettings {
     val settings = profileBoundTo(unitId)
-    if (settings == null || ConfigGroup.PYRO !in owedTo(unitId)) return PadVerdict.PyroSettings.ON_BOARD
+    if (settings == null || ConfigGroup.PYRO !in owedTo(unitId) ||
+        PreflightChecklist.enabledPyroChannels(settings).isEmpty()
+    ) {
+        return PadVerdict.PyroSettings.ON_BOARD
+    }
     if (SettingsLimits.notSentText(ConfigGroup.PYRO, settings) != null) return PadVerdict.PyroSettings.NOT_SENT
     return when (state) {
         SyncState.Reading, is SyncState.Sending, SyncState.ConfirmingPyro -> PadVerdict.PyroSettings.SENDING
@@ -206,7 +211,11 @@ public data class NamedRow(
                     // charge is still live matters more than where it is.
                     away = if (phone == null || fix == null || rocket.direct != null) null
                     else PinnedRow.Away.between(phone, fix),
-                    pyroSettings = store.pyroSettings(units[i], rocket.direct?.let { syncer?.stateOf(it.session) }),
+                    known = PadVerdict.Known(
+                        store.pyroSettings(units[i], rocket.direct?.let { syncer?.stateOf(it.session) }),
+                        sharesId = FleetDashboard.sharesId(rocket, nowMs),
+                        updateUnfinished = rocket.direct?.let { syncer?.settingsHold?.invoke(it.session) } == true,
+                    ),
                 )
                 NamedRow(
                     rocket, name = name ?: rocket.name, board = rocket.name.takeIf { name != null && name != it },

@@ -83,6 +83,7 @@ struct AttentionCard: View {
 struct ReadinessCard<Checklist: View, Settings: View>: View {
     let telemetry: TelemetryData
     let verdict: PadVerdict
+    var relayed = false
     /// The values are the rocket's (`DashboardVisibility.showValueViews`).
     var showsDots = true
     /// Between the frames of a rocket that spaces them out on the ground.
@@ -132,6 +133,13 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
                     Text(line)
                         .font(.caption)
                         .foregroundColor(telemetry.gnssImuHealth == .bad ? .red : .orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                // It matters under a green verdict. Beside a reason it would
+                // push the Signal card off the first screen.
+                if relayed && (verdict.reasons.isEmpty || showsAll) {
+                    Text(PadVerdict.notOverRadio)
+                        .font(.caption).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

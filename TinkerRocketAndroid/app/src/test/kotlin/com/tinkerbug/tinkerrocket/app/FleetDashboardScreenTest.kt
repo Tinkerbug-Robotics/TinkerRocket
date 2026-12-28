@@ -208,6 +208,34 @@ class FleetDashboardScreenTest : BoardTestBench() {
         listOf("Readiness", reasons[0], reasons[1]).forEach { compose.onNodeWithText(it).assertIsDisplayed() }
     }
 
+    /**
+     * Over the radio a green verdict says what nobody can check there. One
+     * with a reason leaves the room to the Signal card until it is opened.
+     */
+    @Test
+    fun overTheRadio_whatIsNotCheckedIsSaid() {
+        fun hears(health: Int, more: String = "") = station.says(
+            """{"rid":1,"run":"Main Mantis","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":$health$more}""",
+        )
+        hears(0x100555)
+        showDashboard(station)
+        row("Ready to fly").assertIsDisplayed()
+        assertEquals(1, count(PadVerdict.NOT_OVER_RADIO))
+        hears(0x100555, more = ""","dup":1""")
+        compose.waitForIdle()
+        row("two boards, one ID").assertIsDisplayed()
+        assertEquals(0, count(PadVerdict.NOT_OVER_RADIO))
+        row("two boards, one ID").performClick()
+        compose.waitForIdle()
+        assertEquals(1, count(PadVerdict.NOT_OVER_RADIO))
+
+        val board = Board("BOARD2").also { it.reports() }
+        showDashboard(board)
+        board.saysNow("""{"st":"PRELAUNCH","fs":16,"vol":8.1,"nsat":12,"h":${0x100555}}""")
+        row("Ready to fly").assertIsDisplayed()
+        assertEquals("Bluetooth carries them", 0, count(PadVerdict.NOT_OVER_RADIO))
+    }
+
     /** Power off sends nothing until the question is answered, and the question names the rocket and its state. */
     @Test
     fun powerOff_asksFirst() {
@@ -274,7 +302,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
     fun noPyroChannelEnabled_isAGreyDot_andNoWarning() {
         val board = Board("BOARD1").also { it.reports() }
         showDashboard(board)
-        board.saysNow("""{"st":"READY","fs":16,"vol":8.1,"nsat":12,"h":${0x100555}}""")
+        board.saysNow("""{"st":"PRELAUNCH","fs":16,"vol":8.1,"nsat":12,"h":${0x100555}}""")
         row("Ready to fly").assertIsDisplayed()
         assertEquals(1, count("Pyro") - 1)   // the dot, beside the name of the row's slot
     }

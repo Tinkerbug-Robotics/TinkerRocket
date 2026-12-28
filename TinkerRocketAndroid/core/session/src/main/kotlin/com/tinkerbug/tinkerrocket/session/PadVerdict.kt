@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.FcBootStep
 import com.tinkerbug.tinkerrocket.protocol.ReadinessHold
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData.SensorHealth
@@ -53,10 +54,14 @@ public enum class DisplayPhase(public val word: String) {
 /**
  * Whether the rocket may be flown, and why not.
  *
+ * What each colour means (owner, 2026-12-28, #2157).  Red: a charge may not
+ * fire or the flight computer cannot fly the rocket, and waiting will not fix
+ * it.  Orange: still coming, weak, or up to the flier.  Green only on live
+ * data in PRELAUNCH, with nothing red or orange.  No pyro channel enabled is
+ * no fault: many rockets fly that way.
+ *
  * It never says "ready" where [TelemetryData.flightReadiness] does not: the two
- * read the same health bits, and this adds what those bits cannot say (pyro
- * settings the board does not have, a fault trip).  No pyro channel enabled is
- * no fault: many rockets fly that way (user, 2026-12-28).
+ * read the same health bits, and this adds what those bits cannot say.
  *
  * iOS twin: PadVerdict.swift.  Both apps run the cases in
  * tests_cpp/fixtures/app_behavior/pinned_rows.json, words included.
@@ -78,6 +83,19 @@ public data class PadVerdict(
     /** Whether the board has the pyro settings of its rocket. */
     public enum class PyroSettings { ON_BOARD, SENDING, NOT_SENT }
 
+    /** What the phone knows of the board and none of its frames says. */
+    public data class Known(
+        /**
+         * Of a relayed board only what this phone still owes it
+         * ([RocketProfileStore.pyroSettings]): a base station cannot tell.
+         */
+        val pyroSettings: PyroSettings = PyroSettings.ON_BOARD,
+        /** The base station may be hearing two boards on its Board ID. */
+        val sharesId: Boolean = false,
+        /** A firmware update this phone started has yet to reach both of its computers. */
+        val updateUnfinished: Boolean = false,
+    )
+
     /** The headline without its reason, for a row with one line. */
     public val brief: String get() = headline.substringBefore(" — ")
 
@@ -85,42 +103,49 @@ public data class PadVerdict(
     public val more: Int get() = maxOf(0, reasons.size - 1)
 
     public companion object {
+        /** Under the health dots of a relayed rocket: what no reason can name there. */
+        public const val NOT_OVER_RADIO: String =
+            "Not checked over the radio: pyro fault protection, hold-up backup, calibration."
+
         /**
          * @param staleAgeSec age of the newest frame while the stream is not
          *   live, else null. The verdict is held then, not repeated (#836).
-         * @param pyroSettings of a relayed board only what this phone still
-         *   owes it ([RocketProfileStore.pyroSettings]): a base station cannot
-         *   tell.
          */
         public fun of(
             t: TelemetryData,
             relayed: Boolean,
             staleAgeSec: Double? = null,
-            pyroSettings: PyroSettings = PyroSettings.ON_BOARD,
+            known: Known = Known(),
         ): PadVerdict {
             if (staleAgeSec != null) {
                 return plain(StatusLevel.NEUTRAL, ReadinessHold.label(t.flightReadiness, staleAgeSec))
             }
-            when (DisplayPhase.of(t, relayed)) {
+            val phase = DisplayPhase.of(t, relayed)
+            val waiting = plain(StatusLevel.NEUTRAL, "Waiting for telemetry…")
+            when (phase) {
                 DisplayPhase.OFF -> return plain(
                     StatusLevel.NEUTRAL, "Flight computer off", "The flight computer is off, so no channel can fire.",
                 )
                 DisplayPhase.BOOST, DisplayPhase.COAST, DisplayPhase.DESCENT ->
                     return plain(StatusLevel.NEUTRAL, "In flight")
                 DisplayPhase.LANDED -> return landed(t, relayed)
-                DisplayPhase.STARTING -> return plain(StatusLevel.STOP, "Do not fly — starting")
+                DisplayPhase.STARTING ->
+                    return startUpFailure(t, relayed)?.let { plain(StatusLevel.STOP, "Do not fly — start-up failed", it) }
+                        ?: plain(StatusLevel.CAUTION, "Not ready — starting")
                 DisplayPhase.CALIBRATING -> return plain(
-                    StatusLevel.STOP, "Do not fly — calibrating", "The magnetometer calibration is running.",
+                    StatusLevel.CAUTION, "Not ready — calibrating", "The magnetometer calibration is running.",
                 )
                 DisplayPhase.UNKNOWN -> return plain(
                     StatusLevel.STOP, "Do not fly — state unknown", "The rocket reports a state this app does not know.",
                 )
                 DisplayPhase.WAITING, DisplayPhase.ON_PAD ->
-                    if (!t.hasSensorHealth) return plain(StatusLevel.NEUTRAL, "Waiting for telemetry…")
+                    if (!t.hasSensorHealth) return waiting
             }
 
-            val reasons = padReasons(t, relayed, pyroSettings)
-            val first = reasons.firstOrNull() ?: return plain(StatusLevel.OK, "Ready to fly")
+            val reasons = padReasons(t, relayed, known)
+            // With no state in the frame nothing says it is in PRELAUNCH.
+            val first = reasons.firstOrNull()
+                ?: return if (phase == DisplayPhase.WAITING) waiting else plain(StatusLevel.OK, "Ready to fly")
             return PadVerdict(
                 level = first.level,
                 headline = (if (first.level == StatusLevel.STOP) "Do not fly — " else "Not ready — ") + first.short,
@@ -131,6 +156,21 @@ public data class PadVerdict(
 
         private fun plain(level: StatusLevel, headline: String, detail: String? = null) =
             PadVerdict(level, headline, detail, emptyList())
+
+        /**
+         * Why the flight computer will not finish starting, or null while it
+         * may. Its boot steps are not sent over LoRa.
+         */
+        private fun startUpFailure(t: TelemetryData, relayed: Boolean): String? =
+            when (if (relayed) null else t.fcBootStep) {
+                FcBootStep.RESCUE ->
+                    "The flight computer could not start and is waiting for new firmware. Update it in Settings ›" +
+                        " Update firmware."
+                FcBootStep.NO_FLIGHT_LOOP ->
+                    "The flight computer started, but the part that flies the rocket did not. It needs new firmware" +
+                        " over USB."
+                else -> null
+            }
 
         // ── After landing ────────────────────────────────────────────────
 
@@ -181,6 +221,18 @@ public data class PadVerdict(
             (1..4).filter { t.pyroHealth(it) != SensorHealth.NA }
 
         /**
+         * A charge is wired to the channel and nothing will fire it. The board
+         * measures every channel, enabled or not.
+         *
+         * On USB power alone every channel measures as connected, so it takes a
+         * battery reading to believe one. A sim is flown on the bench.
+         */
+        public fun wiredNotEnabled(t: TelemetryData, channel: Int): Boolean =
+            t.hasSensorHealth && t.pyroHealth(channel) == SensorHealth.NA &&
+                t.pyroMeasuredContinuity(channel) == SensorHealth.OK &&
+                t.battHealth != SensorHealth.NA && !t.simActive
+
+        /**
          * Volts to a tenth, rounded down: 6.96 V must not read "7.0 V" beside a
          * line saying it is under 7.0 V.
          */
@@ -189,22 +241,40 @@ public data class PadVerdict(
         // ── On the pad ───────────────────────────────────────────────────
 
         /**
-         * Red before orange, and each in the order of the health dots
-         * (`TelemetryData.sensorHealthRows`).
+         * Red before orange. Each begins with what makes the rest doubtful, and
+         * goes on in the order of the health dots (`TelemetryData.sensorHealthRows`).
          */
-        private fun padReasons(
-            t: TelemetryData,
-            relayed: Boolean,
-            pyroSettings: PyroSettings,
-        ): List<Reason> {
+        private fun padReasons(t: TelemetryData, relayed: Boolean, known: Known): List<Reason> {
             val red = mutableListOf<Reason>()
             val orange = mutableListOf<Reason>()
             fun stop(short: String, long: String) { red += Reason(StatusLevel.STOP, short, long) }
             fun wait(short: String, long: String) { orange += Reason(StatusLevel.CAUTION, short, long) }
 
+            if (t.simActive) {
+                wait(
+                    "simulation running",
+                    "A simulation is running, so these readings are not the rocket's own. Press Stop on the SIM banner" +
+                        " before you fly.",
+                )
+            }
+            if (relayed && known.sharesId) {
+                wait(
+                    "two boards, one ID",
+                    "Two boards may be using the same board ID, so these readings may come from either one. Give one of" +
+                        " them a different ID in My Devices.",
+                )
+            }
+            if (!relayed && known.updateUnfinished) {
+                wait(
+                    "update not finished",
+                    "A firmware update from this phone is not finished, so the board's two computers may not match." +
+                        " Finish it in Settings › Update firmware.",
+                )
+            }
+
             // Pyro. A channel is also bad when its stored trigger is not one the
             // flight computer accepts; its measured continuity tells the two apart.
-            for (ch in enabledChannels(t)) {
+            for (ch in 1..4) {
                 when (t.pyroHealth(ch)) {
                     SensorHealth.BAD -> if (t.pyroMeasuredContinuity(ch) == SensorHealth.OK) {
                         stop(
@@ -213,15 +283,25 @@ public data class PadVerdict(
                                 " fire. Set it again in Settings › Pyro.",
                         )
                     } else {
-                        stop("CH$ch open", "CH$ch open: no continuity. Check both igniter leads and CMN.")
+                        stop(
+                            "CH$ch open",
+                            "CH$ch open: no continuity. Check both leads and CMN. Not used? Set it to not enabled.",
+                        )
                     }
                     SensorHealth.DEGRADED ->
                         wait("CH$ch not read", "CH$ch: continuity not read yet. Wait a second or tap Test Continuity.")
-                    SensorHealth.OK, SensorHealth.NA -> {}
+                    SensorHealth.NA -> if (wiredNotEnabled(t, ch)) {
+                        stop(
+                            "CH$ch not enabled",
+                            "CH$ch has a charge wired to it but is not enabled, so it will not fire. Enable it in" +
+                                " Settings › Pyro, or unplug the charge.",
+                        )
+                    }
+                    SensorHealth.OK -> {}
                 }
             }
             if (!relayed) t.pyroFaultAdvisoryText?.let { stop("pyro fault trip", it) }
-            when (pyroSettings) {
+            when (known.pyroSettings) {
                 PyroSettings.ON_BOARD -> {}
                 PyroSettings.SENDING ->
                     wait("sending pyro settings", "The rocket's pyro settings are on their way to the board.")
@@ -249,10 +329,10 @@ public data class PadVerdict(
             }
 
             when (t.storageHealth) {
-                SensorHealth.BAD -> stop(
-                    "log storage",
-                    "Flight log storage is full or not working, so this flight would not be recorded. Delete old" +
-                        " flights in Files. If it stays red, power the rocket off and on.",
+                SensorHealth.BAD -> wait(
+                    "won't be recorded",
+                    "Flight log storage is full or not working, so this flight won't be recorded. Delete old flights in" +
+                        " Files. If that does not help, restart the flight computer.",
                 )
                 SensorHealth.DEGRADED -> wait(
                     "log storage low",
@@ -294,6 +374,14 @@ public data class PadVerdict(
                 } else if (health != SensorHealth.OK) {
                     wait("$name not ready", "The $name is not ready yet. If this stays, power the rocket off and on.")
                 }
+            }
+            // What it waits for is mostly a reason of its own, a fix above all.
+            if (red.isEmpty() && orange.isEmpty() && t.state == "READY") {
+                wait(
+                    "finishing checks",
+                    "The flight computer is finishing its checks, which takes a few seconds after a good GNSS fix. If it" +
+                        " stays, restart it.",
+                )
             }
             return red + orange
         }

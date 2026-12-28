@@ -32,7 +32,7 @@ class ShownRocketTest {
     // ── Setup ────────────────────────────────────────────────────────────
 
     /** A fleet as the app makes it, over boards that only say who they are. */
-    private inner class Bench(private val test: TestScope) {
+    private inner class Bench(val test: TestScope) {
         val known = KnownDeviceStore(InMemoryKnownStorage())
         private val boards = mutableMapOf<String, FakeFirmware>()
         val fleet: FleetManager<DeviceSession>
@@ -349,6 +349,39 @@ class ShownRocketTest {
         store.edit(atlas) { it.copy(pyro1TriggerValue = 200f) }
         assertEquals(PadVerdict.PyroSettings.NOT_SENT, store.pyroSettings("BOARD1", sending))
         assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD9", null), "a board in no rocket")
+        // A rocket that flies without charges misses nothing.
+        store.edit(atlas) { it.copy(pyro1Enabled = false) }
+        assertTrue(ConfigGroup.PYRO in store.owedTo("BOARD1"))
+        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD1", null))
+        assertEquals(PadVerdict.PyroSettings.ON_BOARD, store.pyroSettings("BOARD1", sending))
+    }
+
+    /**
+     * What no frame says: two boards on one Board ID, of a rocket on the
+     * radio, and a firmware update left unfinished, of one on its own link.
+     */
+    @Test
+    fun theVerdict_hasWhatThePhoneKnowsOfTheBoard() = bench {
+        val store = profiles()
+        val syncer = ActiveRocketSyncer(test.backgroundScope)
+        fun reasons() = NamedRow.of(
+            fleet.scopedRockets(), through = fleet.foregroundStation(), known = known.devices.value, store = store,
+            syncer = syncer, fixes = emptyMap(), phone = null, nowMs = now(),
+        ).first().row.verdict.reasons.map { it.short }
+        val frame = """"st":"PRELAUNCH","fs":16,"vol":8.1,"nsat":12,"h":${0x100555}"""
+        val bs = station()
+        syncer.settingsHold = { true }
+        bs.emitTelemetryJson("""{"rid":1,"run":"Main",$frame}""")
+        settle()
+        assertEquals(emptyList(), reasons())
+        bs.emitTelemetryJson("""{"rid":1,"run":"Main","dup":1,$frame}""")
+        settle()
+        assertEquals(listOf("two boards, one ID"), reasons())
+        board(1, "Main").emitTelemetryJson("{$frame}")
+        settle()
+        assertEquals(listOf("update not finished"), reasons())
+        syncer.settingsHold = { false }
+        assertEquals(emptyList(), reasons())
     }
 
     /** Two boards in one rocket: the row with one name to show has the board's. */

@@ -60,10 +60,14 @@ enum DisplayPhase: String, CaseIterable {
 
 /// Whether the rocket may be flown, and why not.
 ///
+/// What each colour means (owner, 2026-12-28, #2157). Red: a charge may not
+/// fire or the flight computer cannot fly the rocket, and waiting will not fix
+/// it. Orange: still coming, weak, or up to the flier. Green only on live data
+/// in PRELAUNCH, with nothing red or orange. No pyro channel enabled is no
+/// fault: many rockets fly that way.
+///
 /// It never says "ready" where `TelemetryData.flightReadiness` does not: the
-/// two read the same health bits, and this adds what those bits cannot say
-/// (pyro settings the board does not have, a fault trip). No pyro channel enabled
-/// is no fault: many rockets fly that way (user, 2026-12-28).
+/// two read the same health bits, and this adds what those bits cannot say.
 struct PadVerdict: Equatable {
 
     /// One thing that keeps the rocket from being ready. `short` is for the
@@ -76,6 +80,18 @@ struct PadVerdict: Equatable {
 
     /// Whether the board has the pyro settings of its rocket.
     enum PyroSettings: String { case onBoard, sending, notSent }
+
+    /// What the phone knows of the board and none of its frames says.
+    struct Known: Equatable {
+        /// Of a relayed board only what this phone still owes it
+        /// (`RocketProfileStore.pyroSettings`): a base station cannot tell.
+        var pyroSettings: PyroSettings = .onBoard
+        /// The base station may be hearing two boards on its Board ID.
+        var sharesID = false
+        /// A firmware update this phone started has yet to reach both of its
+        /// computers.
+        var updateUnfinished = false
+    }
 
     let level: StatusLevel
     let headline: String
@@ -90,19 +106,21 @@ struct PadVerdict: Equatable {
     /// The count beside the headline: reasons it does not name.
     var more: Int { max(0, reasons.count - 1) }
 
-    /// - Parameters:
-    ///   - staleAgeSec: age of the newest frame while the stream is not live,
-    ///     else nil. The verdict is held then, not repeated (#836).
-    ///   - pyroSettings: of a relayed board only what this phone still owes it
-    ///     (`RocketProfileStore.pyroSettings`): a base station cannot tell.
+    /// Under the health dots of a relayed rocket: what no reason can name there.
+    static let notOverRadio = "Not checked over the radio: pyro fault protection, hold-up backup, calibration."
+
+    /// - Parameter staleAgeSec: age of the newest frame while the stream is
+    ///   not live, else nil. The verdict is held then, not repeated (#836).
     static func of(_ t: TelemetryData, relayed: Bool, staleAgeSec: TimeInterval? = nil,
-                   pyroSettings: PyroSettings = .onBoard) -> PadVerdict {
+                   known: Known = Known()) -> PadVerdict {
         if let staleAgeSec {
             return plain(.neutral, staleAgeSec.isFinite
                 ? "Held — data \(RocketFreshness.ageText(staleAgeSec)) old"
                 : "Held — no telemetry received")
         }
-        switch DisplayPhase.of(t, relayed: relayed) {
+        let phase = DisplayPhase.of(t, relayed: relayed)
+        let waiting = plain(.neutral, "Waiting for telemetry…")
+        switch phase {
         case .off:
             return plain(.neutral, "Flight computer off",
                          "The flight computer is off, so no channel can fire.")
@@ -111,18 +129,20 @@ struct PadVerdict: Equatable {
         case .landed:
             return landed(t, relayed: relayed)
         case .starting:
-            return plain(.stop, "Do not fly — starting")
+            return startUpFailure(t, relayed: relayed).map { plain(.stop, "Do not fly — start-up failed", $0) }
+                ?? plain(.caution, "Not ready — starting")
         case .calibrating:
-            return plain(.stop, "Do not fly — calibrating", "The magnetometer calibration is running.")
+            return plain(.caution, "Not ready — calibrating", "The magnetometer calibration is running.")
         case .unknown:
             return plain(.stop, "Do not fly — state unknown",
                          "The rocket reports a state this app does not know.")
         case .waiting, .onPad:
-            guard t.hasSensorHealth else { return plain(.neutral, "Waiting for telemetry…") }
+            guard t.hasSensorHealth else { return waiting }
         }
 
-        let reasons = padReasons(t, relayed: relayed, pyroSettings: pyroSettings)
-        guard let first = reasons.first else { return plain(.ok, "Ready to fly") }
+        let reasons = padReasons(t, relayed: relayed, known: known)
+        // With no state in the frame nothing says it is in PRELAUNCH.
+        guard let first = reasons.first else { return phase == .waiting ? waiting : plain(.ok, "Ready to fly") }
         return PadVerdict(level: first.level,
                           headline: (first.level == .stop ? "Do not fly — " : "Not ready — ") + first.short,
                           detail: nil, reasons: reasons)
@@ -130,6 +150,20 @@ struct PadVerdict: Equatable {
 
     private static func plain(_ level: StatusLevel, _ headline: String, _ detail: String? = nil) -> PadVerdict {
         PadVerdict(level: level, headline: headline, detail: detail, reasons: [])
+    }
+
+    /// Why the flight computer will not finish starting, or nil while it may.
+    /// Its boot steps are not sent over LoRa.
+    private static func startUpFailure(_ t: TelemetryData, relayed: Bool) -> String? {
+        switch relayed ? nil : t.fcBootProgress?.knownStep {
+        case .rescue:
+            return "The flight computer could not start and is waiting for new firmware. Update it in Settings › Update firmware."
+        case .noFlightLoop:
+            return "The flight computer started, but the part that flies the rocket did not. It needs new firmware"
+                + " over USB."
+        default:
+            return nil
+        }
     }
 
     // MARK: - After landing
@@ -170,6 +204,16 @@ struct PadVerdict: Equatable {
         (1...4).filter { t.pyroHealth(channel: $0) != .na }
     }
 
+    /// A charge is wired to the channel and nothing will fire it. The board
+    /// measures every channel, enabled or not.
+    ///
+    /// On USB power alone every channel measures as connected, so it takes a
+    /// battery reading to believe one. A sim is flown on the bench.
+    static func wiredNotEnabled(_ t: TelemetryData, channel: Int) -> Bool {
+        t.hasSensorHealth && t.pyroHealth(channel: channel) == .na && t.pyroMeasuredContinuity(channel: channel) == .ok
+            && t.battHealth != .na && !t.sim_active
+    }
+
     /// Volts to a tenth, rounded down: 6.96 V must not read "7.0 V" beside a
     /// line saying it is under 7.0 V.
     static func voltsText(_ volts: Float) -> String {
@@ -178,33 +222,49 @@ struct PadVerdict: Equatable {
 
     // MARK: - On the pad
 
-    /// Red before orange, and each in the order of the health dots
-    /// (`TelemetryData.sensorHealthRows`).
-    private static func padReasons(_ t: TelemetryData, relayed: Bool, pyroSettings: PyroSettings) -> [Reason] {
+    /// Red before orange. Each begins with what makes the rest doubtful, and
+    /// goes on in the order of the health dots (`TelemetryData.sensorHealthRows`).
+    private static func padReasons(_ t: TelemetryData, relayed: Bool, known: Known) -> [Reason] {
         var red: [Reason] = [], orange: [Reason] = []
         func stop(_ short: String, _ long: String) { red.append(Reason(level: .stop, short: short, long: long)) }
         func wait(_ short: String, _ long: String) {
             orange.append(Reason(level: .caution, short: short, long: long))
         }
 
+        if t.sim_active {
+            wait("simulation running", "A simulation is running, so these readings are not the rocket's own. Press Stop on"
+                + " the SIM banner before you fly.")
+        }
+        if relayed && known.sharesID {
+            wait("two boards, one ID", "Two boards may be using the same board ID, so these readings may come from either"
+                + " one. Give one of them a different ID in My Devices.")
+        }
+        if !relayed && known.updateUnfinished {
+            wait("update not finished", "A firmware update from this phone is not finished, so the board's two computers"
+                + " may not match. Finish it in Settings › Update firmware.")
+        }
+
         // Pyro. A channel is also bad when its stored trigger is not one the
         // flight computer accepts; its measured continuity tells the two apart.
-        for ch in enabledChannels(t) {
+        for ch in 1...4 {
             switch t.pyroHealth(channel: ch) {
             case .bad where t.pyroMeasuredContinuity(channel: ch) == .ok:
                 stop("CH\(ch) trigger invalid",
                      "CH\(ch): the trigger stored on the flight computer is not valid, so the channel will not fire."
                          + " Set it again in Settings › Pyro.")
             case .bad:
-                stop("CH\(ch) open", "CH\(ch) open: no continuity. Check both igniter leads and CMN.")
+                stop("CH\(ch) open", "CH\(ch) open: no continuity. Check both leads and CMN. Not used? Set it to not enabled.")
             case .degraded:
                 wait("CH\(ch) not read", "CH\(ch): continuity not read yet. Wait a second or tap Test Continuity.")
+            case .na where wiredNotEnabled(t, channel: ch):
+                stop("CH\(ch) not enabled", "CH\(ch) has a charge wired to it but is not enabled, so it will not fire."
+                    + " Enable it in Settings › Pyro, or unplug the charge.")
             case .ok, .na:
                 break
             }
         }
         if !relayed, let fault = t.pyroFaultAdvisoryText { stop("pyro fault trip", fault) }
-        switch pyroSettings {
+        switch known.pyroSettings {
         case .onBoard:
             break
         case .sending:
@@ -235,8 +295,8 @@ struct PadVerdict: Equatable {
 
         switch t.storageHealth {
         case .bad:
-            stop("log storage", "Flight log storage is full or not working, so this flight would not be recorded. Delete"
-                + " old flights in Files. If it stays red, power the rocket off and on.")
+            wait("won't be recorded", "Flight log storage is full or not working, so this flight won't be recorded. Delete"
+                + " old flights in Files. If that does not help, restart the flight computer.")
         case .degraded:
             wait("log storage low", "Flight log storage is low, so a long flight's log could be cut short. Download and"
                 + " delete old flights in Files.")
@@ -275,6 +335,11 @@ struct PadVerdict: Equatable {
             } else {
                 wait("\(name) not ready", "The \(name) is not ready yet. If this stays, power the rocket off and on.")
             }
+        }
+        // What it waits for is mostly a reason of its own, a fix above all.
+        if red.isEmpty && orange.isEmpty && t.state == "READY" {
+            wait("finishing checks", "The flight computer is finishing its checks, which takes a few seconds after a good"
+                + " GNSS fix. If it stays, restart it.")
         }
         return red + orange
     }

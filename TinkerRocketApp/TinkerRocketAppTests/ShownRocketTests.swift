@@ -278,6 +278,32 @@ final class ShownRocketTests: XCTestCase {
         store.edit(atlas) { $0.pyro1TriggerValue = 200 }
         XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: .sending([.pyro])), .notSent)
         XCTAssertEqual(store.pyroSettings(of: "BOARD9", state: nil), .onBoard, "a board in no rocket")
+        // A rocket that flies without charges misses nothing.
+        store.edit(atlas) { $0.pyro1Enabled = false }
+        XCTAssertTrue(store.owed(to: "BOARD1").contains(.pyro))
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: nil), .onBoard)
+        XCTAssertEqual(store.pyroSettings(of: "BOARD1", state: .sending([.pyro])), .onBoard)
+    }
+
+    /// What no frame says: two boards on one Board ID, of a rocket on the
+    /// radio, and a firmware update left unfinished, of one on its own link.
+    func testTheVerdictHasWhatThePhoneKnowsOfTheBoard() throws {
+        let syncer = ActiveRocketSyncer()
+        func reasons() -> [String] {
+            fleet.namedRows(store: store, syncer: syncer, phone: nil, now: Date()).first?.row.verdict.reasons.map(\.short) ?? []
+        }
+        let frame = #""st":"PRELAUNCH","fs":16,"vol":8.1,"nsat":12,"h":\#(0x100555)"#
+        let bs = station()
+        syncer.settingsHold = { _ in true }
+        bs.receive("{\"rid\":1,\"run\":\"Main\",\(frame)}")
+        XCTAssertEqual(reasons(), [])
+        bs.receive("{\"rid\":1,\"run\":\"Main\",\"dup\":1,\(frame)}")
+        XCTAssertEqual(reasons(), ["two boards, one ID"])
+        let main = board(1, "Main")
+        main.receive("{\(frame)}")
+        XCTAssertEqual(reasons(), ["update not finished"])
+        syncer.settingsHold = { _ in false }
+        XCTAssertEqual(reasons(), [])
     }
 
     /// Two boards in one rocket: the row with one name to show has the board's.

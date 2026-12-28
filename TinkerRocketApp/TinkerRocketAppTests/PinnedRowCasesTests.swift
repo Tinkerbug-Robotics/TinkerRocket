@@ -22,7 +22,8 @@ final class PinnedRowCasesTests: XCTestCase {
     func testTheSharedCases() throws {
         let file = try fixture()
         let cases = try XCTUnwrap(file["cases"] as? [Object])
-        XCTAssertGreaterThanOrEqual(cases.count, 54, "the file lost its cases")
+        XCTAssertGreaterThanOrEqual(cases.count, 75, "the file lost its cases")
+        XCTAssertEqual(PadVerdict.notOverRadio, file["notOverRadio"] as? String)
         for one in cases {
             let name = try XCTUnwrap(one["name"] as? String)
             let t = try telemetry(one, base: file)
@@ -33,7 +34,10 @@ final class PinnedRowCasesTests: XCTestCase {
             let row = PinnedRow.of(
                 t, relayed: one["relayed"] as? Bool ?? false, freshness: try freshness(one["fresh"], now: now),
                 now: now, away: away,
-                pyroSettings: try XCTUnwrap(PadVerdict.PyroSettings(rawValue: one["pyroSettings"] as? String ?? "onBoard")))
+                known: .init(
+                    pyroSettings: try XCTUnwrap(PadVerdict.PyroSettings(rawValue: one["pyroSettings"] as? String ?? "onBoard")),
+                    sharesID: one["sharesID"] as? Bool ?? false,
+                    updateUnfinished: one["updateUnfinished"] as? Bool ?? false))
 
             for (key, want) in try XCTUnwrap(one["row"] as? Object) {
                 XCTAssertEqual(try value(key, of: row), want as? NSObject, "\(name): \(key)")
@@ -74,9 +78,11 @@ final class PinnedRowCasesTests: XCTestCase {
         }
     }
 
-    /// Whatever the health word says, the verdict is never better than the
-    /// rollup the rest of the app reads, and a row that says ready is ready.
-    func testTheVerdictIsNeverBetterThanTheRollup() throws {
+    /// Whatever the health word says, a row that says ready is ready by the
+    /// rollup the rest of the app reads. The verdict is milder than that in one
+    /// thing, a log that cannot record, and only it knows READY from PRELAUNCH
+    /// (owner, 2026-12-28).
+    func testTheVerdictAgainstTheRollup() throws {
         let states = ["na", "ok", "degraded", "bad"]
         let items = ["baro", "imu", "ekf", "gnss", "batt", "storage", "pyro1"]
         for state in ["READY", "PRELAUNCH"] {
@@ -94,9 +100,11 @@ final class PinnedRowCasesTests: XCTestCase {
                 t.sensor_health = try word(health)
                 let level = PadVerdict.of(t, relayed: true).level
                 switch t.flightReadiness {
-                case .ready:    XCTAssertEqual(level, .ok, "\(health)")
-                case .caution:  XCTAssertEqual(level, .caution, "\(health)")
-                case .notReady: XCTAssertEqual(level, .stop, "\(health)")
+                case .ready:    XCTAssertEqual(level, state == "READY" ? .caution : .ok, "\(state) \(health)")
+                case .caution:  XCTAssertEqual(level, .caution, "\(state) \(health)")
+                case .notReady:
+                    let onlyTheLog = [t.baroHealth, t.imuHealth, t.battHealth, t.pyroHealth(channel: 1)].allSatisfy { $0 != .bad }
+                    XCTAssertEqual(level, onlyTheLog ? .caution : .stop, "\(state) \(health)")
                 default:        XCTFail("on the pad with a health word")
                 }
             }

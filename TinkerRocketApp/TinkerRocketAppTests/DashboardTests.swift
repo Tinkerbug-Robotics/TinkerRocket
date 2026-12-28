@@ -373,6 +373,28 @@ final class DashboardTests: XCTestCase {
         XCTAssertFalse(root.labels.contains("1 More"))
     }
 
+    /// Over the radio a green verdict says what nobody can check there. One
+    /// with a reason leaves the room to the Signal card until it is opened.
+    func testOverTheRadioWhatIsNotCheckedIsSaid() async throws {
+        let root = await host()
+        window?.frame.size.height = 900
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
+        func hears(_ more: String = "") {
+            station.receive(#"{"rid":1,"run":"Board A","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":\#(0x100555)\#(more)}"#)
+        }
+        func said(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
+        hears()
+        for _ in 0..<100 where !said(PadVerdict.notOverRadio) { hears(); await settle(0.05) }
+        XCTAssertTrue(said("Ready to fly") && said(PadVerdict.notOverRadio), "\(root.labels)")
+        for _ in 0..<100 where !said("two boards, one ID") { hears(#","dup":1"#); await settle(0.05) }
+        XCTAssertTrue(said("two boards, one ID"), "\(root.labels)")
+        XCTAssertFalse(said(PadVerdict.notOverRadio), "\(root.labels)")
+        try await root.tap("Board A")
+        for _ in 0..<100 where !said(PadVerdict.notOverRadio) { hears(#","dup":1"#); await settle(0.05) }
+        XCTAssertTrue(said(PadVerdict.notOverRadio), "\(root.labels)")
+    }
+
     /// Power Off sends nothing until the question is answered, and the question
     /// names the rocket and what it is doing.
     func testPowerOffAsksFirst() async throws {

@@ -62,13 +62,13 @@ public data class PinnedRow(
             freshness: RocketFreshness,
             nowMs: Long,
             away: Away? = null,
-            pyroSettings: PadVerdict.PyroSettings = PadVerdict.PyroSettings.ON_BOARD,
+            known: PadVerdict.Known = PadVerdict.Known(),
         ): PinnedRow {
             val phase = DisplayPhase.of(t, relayed)
             val staleAge = freshness.staleAgeSec(nowMs)
             // On the ground, or out of the radio's reach: someone will walk to it.
             val down = phase == DisplayPhase.LANDED || (phase.inFlight && freshness is RocketFreshness.Lost)
-            val verdict = PadVerdict.of(t, relayed, staleAge, pyroSettings)
+            val verdict = PadVerdict.of(t, relayed, staleAge, known)
             return PinnedRow(
                 phase = phase,
                 age = ageSlot(freshness, nowMs),
@@ -139,7 +139,9 @@ public data class PinnedRow(
             if (!t.hasSensorHealth) return Slot("—")
             if (held && !phase.inFlight) return Slot("No Data")
             if (!phase.inFlight) {
-                enabled.firstOrNull { t.pyroHealth(it) == SensorHealth.BAD }?.let { ch ->
+                for (ch in 1..4) {
+                    if (PadVerdict.wiredNotEnabled(t, ch)) return Slot("CH$ch Not Enabled", StatusLevel.STOP)
+                    if (t.pyroHealth(ch) != SensorHealth.BAD) continue
                     val invalid = t.pyroMeasuredContinuity(ch) == SensorHealth.OK
                     return Slot(if (invalid) "CH$ch Invalid" else "CH$ch OPEN", StatusLevel.STOP)
                 }
@@ -191,7 +193,7 @@ public data class PinnedRow(
                 t.flagsReceived -> Slot("Not Recording", StatusLevel.STOP)
                 else -> Slot("—")
             }
-            t.storageHealth == SensorHealth.BAD -> Slot("Won't Record", StatusLevel.STOP)
+            t.storageHealth == SensorHealth.BAD -> Slot("Won't Record", StatusLevel.CAUTION)
             t.rocketLoggingActive -> Slot("Recording")
             t.storageHealth == SensorHealth.DEGRADED -> Slot("Space Low", StatusLevel.CAUTION)
             else -> Slot("Starts at Launch")

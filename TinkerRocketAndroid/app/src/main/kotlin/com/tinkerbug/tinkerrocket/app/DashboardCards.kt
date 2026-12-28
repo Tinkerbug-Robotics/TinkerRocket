@@ -174,6 +174,7 @@ internal fun ReadinessCard(
     telemetry: TelemetryData,
     verdict: PadVerdict,
     modifier: Modifier = Modifier,
+    relayed: Boolean = false,
     /** The values are the rocket's (`showValueViews`). */
     showsDots: Boolean = true,
     /** Between the frames of a rocket that spaces them out on the ground. */
@@ -221,7 +222,12 @@ internal fun ReadinessCard(
                 Text(reason.long, style = MaterialTheme.typography.bodySmall)
             }
         }
-        if (showsDots && telemetry.hasSensorHealth) HealthDots(telemetry)
+        if (showsDots && telemetry.hasSensorHealth) {
+            HealthDots(telemetry)
+            // It matters under a green verdict. Beside a reason it would push
+            // the Signal card off the first screen.
+            if (relayed && (verdict.reasons.isEmpty() || showsAll)) QuietText(PadVerdict.NOT_OVER_RADIO)
+        }
         if (pacing != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Filled.Timer, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

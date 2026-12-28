@@ -363,7 +363,11 @@ private fun DeviceDashboardContent(
     val freshness = section?.subject?.shownFreshness(nowMs) ?: RocketFreshness.Live
     val verdict = PadVerdict.of(
         telemetry, relayed, freshness.staleAgeSec(nowMs),
-        profileStore.pyroSettings(unitId, syncState),
+        PadVerdict.Known(
+            profileStore.pyroSettings(unitId, syncState),
+            sharesId = section?.subject?.let { FleetDashboard.sharesId(it, nowMs) } == true,
+            updateUnfinished = syncer?.settingsHold?.invoke(session) == true,
+        ),
     )
     val showValues = showValueViews(shownStatus)
     // The values fade with their age.
@@ -397,7 +401,7 @@ private fun DeviceDashboardContent(
         when (card) {
             DashboardCard.ROCKET -> Header()
             DashboardCard.READINESS -> ReadinessCard(
-                telemetry, verdict, faded, showsDots = showValues, pacing = pacing,
+                telemetry, verdict, faded, relayed = relayed, showsDots = showValues, pacing = pacing,
                 checklist = { checklists?.Line(BoardLink(device)) },
                 settings = {
                     SettingsLine(

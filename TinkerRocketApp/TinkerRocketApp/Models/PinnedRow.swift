@@ -59,14 +59,13 @@ struct PinnedRow: Equatable {
     /// - Parameter away: the last fix as seen from the phone, or nil when
     ///   either position is unknown.
     static func of(_ t: TelemetryData, relayed: Bool, freshness: RocketFreshness, now: Date = Date(),
-                   away: Away? = nil, pyroSettings: PadVerdict.PyroSettings = .onBoard) -> PinnedRow {
+                   away: Away? = nil, known: PadVerdict.Known = .init()) -> PinnedRow {
         let phase = DisplayPhase.of(t, relayed: relayed)
         let staleAge = freshness.staleAgeSec(now: now)
         // On the ground, or out of the radio's reach: someone will walk to it.
         var down = phase == .landed
         if case .lost = freshness, phase.inFlight { down = true }
-        let verdict = PadVerdict.of(t, relayed: relayed, staleAgeSec: staleAge,
-                                    pyroSettings: pyroSettings)
+        let verdict = PadVerdict.of(t, relayed: relayed, staleAgeSec: staleAge, known: known)
         return PinnedRow(phase: phase,
                          age: ageSlot(freshness, now: now),
                          headline: headline(t, phase: phase, down: down, away: away, verdict: verdict),
@@ -131,7 +130,9 @@ struct PinnedRow: Equatable {
         guard t.hasSensorHealth else { return Slot("—") }
         if held && !phase.inFlight { return Slot("No Data") }
         if !phase.inFlight {
-            for ch in enabled where t.pyroHealth(channel: ch) == .bad {
+            for ch in 1...4 {
+                if PadVerdict.wiredNotEnabled(t, channel: ch) { return Slot("CH\(ch) Not Enabled", .stop) }
+                guard t.pyroHealth(channel: ch) == .bad else { continue }
                 return Slot(t.pyroMeasuredContinuity(channel: ch) == .ok ? "CH\(ch) Invalid" : "CH\(ch) OPEN", .stop)
             }
             if let ch = enabled.first(where: { t.pyroHealth(channel: $0) == .degraded }) {
@@ -171,7 +172,7 @@ struct PinnedRow: Equatable {
             if t.rocketLoggingActive { return Slot("Recording") }
             return t.flags_received ? Slot("Not Recording", .stop) : Slot("—")
         case .starting, .calibrating, .onPad, .unknown:
-            if t.storageHealth == .bad { return Slot("Won't Record", .stop) }
+            if t.storageHealth == .bad { return Slot("Won't Record", .caution) }
             if t.rocketLoggingActive { return Slot("Recording") }
             return t.storageHealth == .degraded ? Slot("Space Low", .caution) : Slot("Starts at Launch")
         }

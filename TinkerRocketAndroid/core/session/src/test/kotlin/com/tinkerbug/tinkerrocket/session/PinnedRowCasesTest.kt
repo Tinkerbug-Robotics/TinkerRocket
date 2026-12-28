@@ -40,7 +40,8 @@ class PinnedRowCasesTest {
     @Test
     fun everyCaseOfTheSharedFile() {
         val cases = file.getValue("cases").jsonArray.map { it.jsonObject }
-        if (cases.size < 54) fail("the file lost its cases")
+        if (cases.size < 75) fail("the file lost its cases")
+        assertEquals(file.text("notOverRadio"), PadVerdict.NOT_OVER_RADIO)
         val failures = mutableListOf<String>()
         for (one in cases) {
             val name = one.text("name")
@@ -51,12 +52,16 @@ class PinnedRowCasesTest {
                 freshness = freshness(one["fresh"], nowMs),
                 nowMs = nowMs,
                 away = one["away"]?.jsonArray?.map { it.jsonPrimitive.double }?.let { PinnedRow.Away(it[0], it[1]) },
-                pyroSettings = when (one.text("pyroSettings")) {
-                    null -> PadVerdict.PyroSettings.ON_BOARD
-                    "sending" -> PadVerdict.PyroSettings.SENDING
-                    "notSent" -> PadVerdict.PyroSettings.NOT_SENT
-                    else -> fail("$name: pyroSettings")
-                },
+                known = PadVerdict.Known(
+                    pyroSettings = when (one.text("pyroSettings")) {
+                        null -> PadVerdict.PyroSettings.ON_BOARD
+                        "sending" -> PadVerdict.PyroSettings.SENDING
+                        "notSent" -> PadVerdict.PyroSettings.NOT_SENT
+                        else -> fail("$name: pyroSettings")
+                    },
+                    sharesId = one.flag("sharesID"),
+                    updateUnfinished = one.flag("updateUnfinished"),
+                ),
             )
             for ((key, want) in one.getValue("row").jsonObject) {
                 val got = value(key, row)
@@ -109,11 +114,13 @@ class PinnedRowCasesTest {
     }
 
     /**
-     * Whatever the health word says, the verdict is never better than the
-     * rollup the rest of the app reads, and a row that says ready is ready.
+     * Whatever the health word says, a row that says ready is ready by the
+     * rollup the rest of the app reads. The verdict is milder than that in one
+     * thing, a log that cannot record, and only it knows READY from PRELAUNCH
+     * (owner, 2026-12-28).
      */
     @Test
-    fun theVerdictIsNeverBetterThanTheRollup() {
+    fun theVerdictAgainstTheRollup() {
         val shifts = listOf(0, 2, 4, 8, 10, 20, 12)   // baro, IMU, EKF, GNSS, battery, storage, pyro 1
         for (state in listOf("READY", "PRELAUNCH")) {
             for (n in 0 until (1 shl (2 * shifts.size))) {
@@ -121,12 +128,16 @@ class PinnedRowCasesTest {
                 shifts.forEachIndexed { i, shift -> h = h or (((n shr (2 * i)) and 3) shl shift) }
                 val t = TelemetryData(state = state, stateReceived = true, voltage = 7.9f, sensorHealth = h)
                 val want = when (t.flightReadiness) {
-                    FlightReadiness.READY -> StatusLevel.OK
+                    FlightReadiness.READY -> if (state == "READY") StatusLevel.CAUTION else StatusLevel.OK
                     FlightReadiness.CAUTION -> StatusLevel.CAUTION
-                    FlightReadiness.NOT_READY -> StatusLevel.STOP
+                    FlightReadiness.NOT_READY -> {
+                        val onlyTheLog = listOf(t.baroHealth, t.imuHealth, t.battHealth, t.pyroHealth(1))
+                            .none { it == TelemetryData.SensorHealth.BAD }
+                        if (onlyTheLog) StatusLevel.CAUTION else StatusLevel.STOP
+                    }
                     else -> fail("on the pad with a health word")
                 }
-                assertEquals(want, PadVerdict.of(t, relayed = true).level, "h=$h")
+                assertEquals(want, PadVerdict.of(t, relayed = true).level, "$state h=$h")
             }
         }
     }
