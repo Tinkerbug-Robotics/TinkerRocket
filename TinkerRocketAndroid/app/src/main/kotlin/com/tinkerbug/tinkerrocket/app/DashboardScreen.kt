@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -94,6 +95,7 @@ import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.LoraPadPacing
 import com.tinkerbug.tinkerrocket.session.NamedRow
+import com.tinkerbug.tinkerrocket.session.DotDetail
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.PowerOffPrompt
@@ -369,14 +371,14 @@ private fun DeviceDashboardContent(
     val syncState = if (relayed || syncer == null) null else rememberSyncState(syncer, session, fleet.knownDevices)
     val freshness = section?.subject?.shownFreshness(nowMs) ?: RocketFreshness.Live
     val pyroSettings = profileStore.pyroSettings(unitId, telemetry, syncState)
-    val verdict = PadVerdict.of(
-        telemetry, relayed, freshness.staleAgeSec(nowMs),
-        PadVerdict.Known(
-            pyroSettings,
-            sharesId = section?.subject?.let { FleetDashboard.sharesId(it, nowMs) } == true,
-            updateUnfinished = syncer?.settingsHold?.invoke(session) == true,
-        ),
+    val known = PadVerdict.Known(
+        pyroSettings,
+        sharesId = section?.subject?.let { FleetDashboard.sharesId(it, nowMs) } == true,
+        updateUnfinished = syncer?.settingsHold?.invoke(session) == true,
+        magCalibrated = rememberMagCalibrated(profileStore, unitId, session, syncer, relayed),
+        steers = features.finControl,
     )
+    val verdict = PadVerdict.of(telemetry, relayed, freshness.staleAgeSec(nowMs), known)
     val showValues = showValueViews(shownStatus)
     // The values fade with their age.
     val faded = Modifier.alpha(
@@ -409,7 +411,7 @@ private fun DeviceDashboardContent(
         when (card) {
             DashboardCard.ROCKET -> Header()
             DashboardCard.READINESS -> ReadinessCard(
-                telemetry, verdict, faded, relayed = relayed, pyroSettings = pyroSettings, showsDots = showValues,
+                telemetry, verdict, faded, relayed = relayed, known = known, showsDots = showValues,
                 pacing = pacing,
                 checklist = { checklists?.Line(BoardLink(device)) },
                 settings = {
@@ -1253,15 +1255,20 @@ private fun FlagChip(label: String, on: Boolean) {
  * left exactly as they were. `internal` for the module's Compose tests.
  */
 @Composable
-internal fun HealthDot(name: String, state: TelemetryData.SensorHealth, detail: String? = null) {
+internal fun HealthDot(
+    name: String,
+    state: TelemetryData.SensorHealth,
+    detail: String? = null,
+    /** A dot that is not green: why ([com.tinkerbug.tinkerrocket.session.DotDetail]). */
+    onTap: (() -> Unit)? = null,
+) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
-    val color = when (state) {
-        TelemetryData.SensorHealth.OK -> tr.statusOk
-        TelemetryData.SensorHealth.DEGRADED -> tr.statusWarn
-        TelemetryData.SensorHealth.BAD -> tr.statusBad
-        else -> tr.statusIdle
-    }
-    val a11y = if (detail != null) {
+    val color = healthColor(state)
+    val a11y = if (onTap != null) {
+        Modifier
+            .clickable(onClickLabel = "Show why, and what it means for the flight", role = Role.Button, onClick = onTap)
+            .semantics(mergeDescendants = true) { stateDescription = DotDetail.word(state) }
+    } else if (detail != null) {
         Modifier.semantics(mergeDescendants = true) { stateDescription = detail }
     } else {
         Modifier
@@ -1272,8 +1279,25 @@ internal fun HealthDot(name: String, state: TelemetryData.SensorHealth, detail: 
             color = color,
             style = MaterialTheme.typography.titleMedium,
         )
-        Text(name, style = MaterialTheme.typography.labelSmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(name, style = MaterialTheme.typography.labelSmall)
+            // As on the Signal card's GNSS bar: a tap opens more.
+            if (onTap != null) {
+                Icon(
+                    Icons.Filled.ChevronRight, null, Modifier.size(12.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
+}
+
+@Composable
+internal fun healthColor(state: TelemetryData.SensorHealth): Color = when (state) {
+    TelemetryData.SensorHealth.OK -> TrTheme.colors.statusOk
+    TelemetryData.SensorHealth.DEGRADED -> TrTheme.colors.statusWarn
+    TelemetryData.SensorHealth.BAD -> TrTheme.colors.statusBad
+    TelemetryData.SensorHealth.NA -> TrTheme.colors.statusIdle
 }
 
 /** While the base station runs a noise scan ("bscn"): calm, not a warning. Words: [BaseScanCopy]. */

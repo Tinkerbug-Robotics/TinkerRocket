@@ -152,10 +152,17 @@ public data class PinnedRow(
             return Slot("${enabled.count { t.pyroHealth(it) == SensorHealth.OK }}/${enabled.size} CONT")
         }
 
+        /**
+         * The charge in percent (user, 2026-12-28); the volts while the rocket
+         * sends none, and where a percentage would mislead: a pack too high for
+         * the board would read 100%, and no pack at all 0%.
+         */
         private fun batterySlot(t: TelemetryData): Slot {
             val volts = t.voltage ?: return Slot("—")
+            val noPack = t.hasSensorHealth && t.battHealth == SensorHealth.NA
+            val soc = t.soc?.takeIf { it.isFinite() && !noPack && t.batteryHighAdvisoryText == null }
             return Slot(
-                PadVerdict.voltsText(volts),
+                soc?.let(PadVerdict::percentText) ?: PadVerdict.voltsText(volts),
                 when (t.battHealth) {
                     SensorHealth.BAD -> StatusLevel.STOP
                     SensorHealth.DEGRADED -> StatusLevel.CAUTION

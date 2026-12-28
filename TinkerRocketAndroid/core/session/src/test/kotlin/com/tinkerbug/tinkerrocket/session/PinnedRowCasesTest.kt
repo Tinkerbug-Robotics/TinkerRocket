@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData.FlightReadiness
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData.SensorHealth
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -47,12 +48,7 @@ class PinnedRowCasesTest {
             val name = one.text("name")
             val nowMs = 2_000_000_000L
             val t = telemetry(one)
-            val pyroSettings = when (one.text("pyroSettings")) {
-                null -> PadVerdict.PyroSettings.ON_BOARD
-                "sending" -> PadVerdict.PyroSettings.SENDING
-                "notSent" -> PadVerdict.PyroSettings.NOT_SENT
-                else -> fail("$name: pyroSettings")
-            }
+            val pyroSettings = pyroSettings(one)
             val row = PinnedRow.of(
                 t,
                 relayed = one.flag("relayed"),
@@ -84,6 +80,46 @@ class PinnedRowCasesTest {
             }
         }
         if (failures.isNotEmpty()) fail("${failures.size} differences:\n" + failures.joinToString("\n"))
+    }
+
+    /** What a tap on a dot that is not green opens. */
+    @Test
+    fun everyDotOfTheSharedFile() {
+        val dots = file.getValue("dots").jsonArray.map { it.jsonObject }
+        if (dots.size < 26) fail("the file lost its dots")
+        for (one in dots) {
+            val name = one.text("name")
+            val t = telemetry(one)
+            val known = PadVerdict.Known(
+                pyroSettings(one),
+                magCalibrated = one["magCalibrated"]?.jsonPrimitive?.boolean,
+                steers = one.flag("steers"),
+            )
+            val row = assertNotNull(
+                PadVerdict.healthRows(t, known.pyroSettings).firstOrNull { it.name == one.text("dot") }, name,
+            )
+            val page = DotDetail.of(row, t, one.flag("relayed"), known)
+            assertEquals(
+                plain(one.getValue("page")),
+                listOf(page.title, page.why, page.fix, DotDetail.flightTitle(row.state), page.flight), name,
+            )
+            assertEquals(row.state != SensorHealth.OK, DotDetail.opens(row), name)
+        }
+        // No dot of any case opens an empty page.
+        for (one in file.getValue("cases").jsonArray.map { it.jsonObject }) {
+            val t = telemetry(one)
+            for (row in PadVerdict.healthRows(t, PadVerdict.PyroSettings.ON_BOARD).filter(DotDetail::opens)) {
+                val page = DotDetail.of(row, t, relayed = false, PadVerdict.Known())
+                if (page.why.isEmpty() || page.flight.isEmpty()) fail("${one.text("name")}: ${row.name}")
+            }
+        }
+    }
+
+    private fun pyroSettings(one: JsonObject) = when (one.text("pyroSettings")) {
+        null -> PadVerdict.PyroSettings.ON_BOARD
+        "sending" -> PadVerdict.PyroSettings.SENDING
+        "notSent" -> PadVerdict.PyroSettings.NOT_SENT
+        else -> fail("${one.text("name")}: pyroSettings")
     }
 
     @Test

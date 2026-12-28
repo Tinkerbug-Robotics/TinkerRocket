@@ -84,13 +84,22 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
     let telemetry: TelemetryData
     let verdict: PadVerdict
     var relayed = false
-    var pyroSettings = PadVerdict.PyroSettings.onBoard
+    var known = PadVerdict.Known()
     /// The values are the rocket's (`DashboardVisibility.showValueViews`).
     var showsDots = true
     /// Between the frames of a rocket that spaces them out on the ground.
     var pacing: String?
     @ViewBuilder let checklist: Checklist
     @ViewBuilder let settings: Settings
+
+    /// The dot whose page is open, by its name: the page follows the dot, so it
+    /// shows when what was done about it helped.
+    private struct Asked: Identifiable { let id: String }
+    @State private var asked: Asked?
+
+    private var rows: [TelemetryData.SensorHealthRow] {
+        PadVerdict.healthRows(telemetry, pyroSettings: known.pyroSettings)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -105,7 +114,7 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
                 Text(detail).font(.footnote).fixedSize(horizontal: false, vertical: true)
             }
             if showsDots && telemetry.hasSensorHealth {
-                HealthDotRow(rows: PadVerdict.healthRows(telemetry, pyroSettings: pyroSettings))
+                HealthDotRow(rows: rows) { asked = Asked(id: $0) }
                 // The GNSS board's IMU, while its dot is amber or red: why, in
                 // one line under the dots ("gw"; without it, the colour's own
                 // line). The same sentence is the dot's VoiceOver hint.
@@ -131,6 +140,64 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
             settings
         }
         .dashboardCard()
+        .sheet(item: $asked) { dot in
+            // A channel's own row goes when it is not enabled any more.
+            let row = rows.first { $0.name == dot.id } ?? .init(name: dot.id, state: .ok)
+            DotDetailSheet(state: row.state,
+                           detail: DotDetail.of(row, in: telemetry, relayed: relayed, known: known))
+        }
+    }
+}
+
+/// Why a health dot is not green, what to do, and what it means for the flight.
+struct DotDetailSheet: View {
+    let state: TelemetryData.SensorHealth
+    let detail: DotDetail
+    @Environment(\.dismiss) private var dismiss
+    /// As tall as what it says: what it means for the flight is at the end, and
+    /// half a screen cuts it off.
+    @State private var height: CGFloat = 480
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Circle().fill(HealthDotRow.color(for: state)).frame(width: 16, height: 16)
+                        Text(detail.title).font(.title3.weight(.bold))
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(detail.title), \(DotDetail.word(state))")
+                    .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    Button("Done") { dismiss() }.fontWeight(.semibold)
+                }
+                part(DotDetail.whyTitle, detail.why)
+                part(DotDetail.fixTitle, detail.fix)
+                part(DotDetail.flightTitle(state), detail.flight)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.top, 26)
+            .padding(.bottom, 12)
+            .background(GeometryReader { text in
+                Color.clear
+                    .onAppear { height = text.size.height }
+                    .onChange(of: text.size.height) { height = $0 }
+            })
+        }
+        .presentationDetents([.height(height)])
+        .presentationDragIndicator(.visible)
+    }
+
+    @ViewBuilder
+    private func part(_ title: String, _ text: String) -> some View {
+        if !text.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(text).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 

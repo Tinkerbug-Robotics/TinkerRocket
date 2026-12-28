@@ -704,6 +704,15 @@ struct ConnectedDashboardView: View {
         device.focusedPadPacing != nil ? .live : device.effectiveDataStatus
     }
 
+    /// Whether the board has a magnetometer calibration: this phone's own copy
+    /// of it, or the board's answer when asked; nil while neither has said.
+    private var magCalibrated: Bool? {
+        if profileStore.calibrations(of: unitID).mag != nil { return true }
+        guard !relayed else { return nil }
+        if device.magCalStatus?.subType == .applied { return true }
+        return syncer.isAttached(device) && syncer.magCalAdvisory == .missing ? false : nil
+    }
+
     /// The values fade with their age.
     private func opacity(now: Date) -> Double {
         min(dataStatus == .stale ? 0.5 : 1, subject?.shownFreshness(now: now).cardOpacity ?? 1)
@@ -741,11 +750,15 @@ struct ConnectedDashboardView: View {
         let fix = subject?.key.flatMap { fleet.lastValidRocketFixes[$0] } ?? device.lastValidRocketFix
         let pyroSettings = profileStore.pyroSettings(of: unitID, frame: telemetry,
                                                      state: relayed ? nil : syncer.state(of: device))
+        let known = PadVerdict.Known(
+            pyroSettings: pyroSettings,
+            sharesID: subject.map { RocketLink.sharesID($0, now: now) } ?? false,
+            updateUnfinished: syncer.settingsHold(device),
+            magCalibrated: magCalibrated,
+            steers: device.features.finControl)
         let verdict = PadVerdict.of(
             telemetry, relayed: relayed, staleAgeSec: subject?.shownFreshness(now: now).staleAgeSec(now: now),
-            known: .init(pyroSettings: pyroSettings,
-                         sharesID: subject.map { RocketLink.sharesID($0, now: now) } ?? false,
-                         updateUnfinished: syncer.settingsHold(device)))
+            known: known)
 
         let fade = opacity(now: now)
         attention(phase)
@@ -754,7 +767,7 @@ struct ConnectedDashboardView: View {
             case .rocket:
                 ActiveRocketHeader(device: device)
             case .readiness:
-                ReadinessCard(telemetry: telemetry, verdict: verdict, relayed: relayed, pyroSettings: pyroSettings,
+                ReadinessCard(telemetry: telemetry, verdict: verdict, relayed: relayed, known: known,
                               showsDots: DashboardVisibility.showValueViews(dataStatus),
                               pacing: pacing) {
                     checklist
@@ -1303,8 +1316,10 @@ func hopBadge(isBaseStation: Bool, hopModeOn: Bool,
 /// it directly.
 struct HealthDotRow: View {
     let rows: [TelemetryData.SensorHealthRow]
+    /// A tap on a dot that is not green, by the row's name: why (`DotDetail`).
+    var onTap: ((String) -> Void)?
 
-    private func color(for state: TelemetryData.SensorHealth) -> Color {
+    static func color(for state: TelemetryData.SensorHealth) -> Color {
         switch state {
         case .ok:       return .green
         case .degraded: return .orange
@@ -1334,6 +1349,32 @@ struct HealthDotRow: View {
         }
     }
 
+    private func dot(_ row: TelemetryData.SensorHealthRow, opens: Bool) -> some View {
+        VStack(spacing: 3) {
+            Circle()
+                .fill(Self.color(for: row.state))
+                .frame(width: 12, height: 12)
+            HStack(spacing: 2) {
+                Text(row.name)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    // "GNSS IMU" is the longest name; at six to a
+                    // line on a narrow phone it would truncate to
+                    // "GNSS…" beside the GNSS dot.  Shrink first.
+                    .minimumScaleFactor(0.7)
+                // As on the Signal card's GNSS bar: a tap opens more.
+                if opens {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        // A finger's height, without moving the lines apart.
+        .contentShape(Rectangle().inset(by: -5))
+    }
+
     var body: some View {
         // Deliberately NOT lazy and no longer inside a ScrollView: both make
         // ImageRenderer draw this empty, which is what left the clipping
@@ -1343,21 +1384,17 @@ struct HealthDotRow: View {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(line) { row in
-                        VStack(spacing: 3) {
-                            Circle()
-                                .fill(color(for: row.state))
-                                .frame(width: 12, height: 12)
-                            Text(row.name)
-                                .font(.caption2)
-                                .lineLimit(1)
-                                // "GNSS IMU" is the longest name; at six to a
-                                // line on a narrow phone it would truncate to
-                                // "GNSS…" beside the GNSS dot.  Shrink first.
-                                .minimumScaleFactor(0.7)
+                        if let onTap, DotDetail.opens(row) {
+                            Button(action: { onTap(row.name) }) { dot(row, opens: true) }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(row.name)
+                                .accessibilityValue(DotDetail.word(row.state))
+                                .accessibilityHint("Shows why, and what it means for the flight")
+                        } else {
+                            dot(row, opens: false)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityHint(row.detail ?? "")
                         }
-                        .frame(maxWidth: .infinity)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityHint(row.detail ?? "")
                     }
                 }
             }

@@ -143,9 +143,16 @@ struct PinnedRow: Equatable {
         return Slot("\(enabled.filter { t.pyroHealth(channel: $0) == .ok }.count)/\(enabled.count) CONT")
     }
 
+    /// The charge in percent (user, 2026-12-28); the volts while the rocket
+    /// sends none, and where a percentage would mislead: a pack too high for the
+    /// board would read 100%, and no pack at all 0%.
     static func batterySlot(_ t: TelemetryData) -> Slot {
         guard let volts = t.voltage else { return Slot("—") }
-        return Slot(PadVerdict.voltsText(volts), level(of: t.battHealth))
+        let noPack = t.hasSensorHealth && t.battHealth == .na
+        guard let soc = t.soc, soc.isFinite, !noPack, t.batteryHighAdvisoryText == nil else {
+            return Slot(PadVerdict.voltsText(volts), level(of: t.battHealth))
+        }
+        return Slot(PadVerdict.percentText(soc), level(of: t.battHealth))
     }
 
     static func gnssSlot(_ t: TelemetryData, phase: DisplayPhase) -> Slot {

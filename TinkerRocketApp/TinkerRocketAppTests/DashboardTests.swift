@@ -376,6 +376,40 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    /// A tap on a dot that is not green says why, and what it means for the
+    /// flight. The page follows the dot (user, 2026-12-28).
+    func testATapOnADotSaysWhy() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        let root = await host()
+        let board = connect("TR-R-Test")
+        board.commandTap = { _, _ in }
+        report(board)
+        // Everything green but the Mag.
+        func says(mag: Int) { board.receive(#"{"st":"PRELAUNCH","fs":16,"vol":7.9,"nsat":12,"h":\#(0x101515 | mag << 6)}"#) }
+        says(mag: 2)
+        await settle(0.5)
+        XCTAssertTrue(root.buttons.contains("Mag"), "\(root.buttons)")
+        XCTAssertFalse(root.buttons.contains("Baro"), "a green dot has nothing to say")
+        try await root.tap("Mag")
+        await waitForSheet(DotDetail.whyTitle, on: root)
+        let sheet = try XCTUnwrap(root.presentedViewController)
+        func page() -> DotDetail {
+            let row = board.telemetry.sensorHealthRows.first { $0.name == "Mag" }!
+            return DotDetail.of(row, in: board.telemetry, relayed: false, known: .init(steers: true))
+        }
+        let orange = page()
+        for text in [orange.why, orange.fix, "If You Fly Anyway", "Magnetometer, Orange"] {
+            XCTAssertTrue(sheet.labels.contains(text), "no \(text) in \(sheet.labels)")
+        }
+        XCTAssertTrue(sheet.labels.contains { $0.hasPrefix("You can fly like this") }, "\(sheet.labels)")
+        for _ in 0..<100 where !sheet.labels.contains("It is good now.") { says(mag: 1); await settle(0.05) }
+        XCTAssertTrue(sheet.labels.contains("Magnetometer, Good"), "\(sheet.labels)")
+        XCTAssertFalse(sheet.labels.contains("If You Fly Anyway"))
+        try await sheet.tap("Done")
+        for _ in 0..<100 where root.presentedViewController != nil { await settle(0.05) }
+        XCTAssertFalse(root.buttons.contains("Mag"), "\(root.buttons)")
+    }
+
     /// The radio is what is left of a rocket once the phone is out of Bluetooth
     /// range, so its Signal tile has it as soon as a base station is connected
     /// (user, 2026-12-28).

@@ -519,7 +519,7 @@ struct BaseLineView: View {
 
     @ViewBuilder
     private var says: some View {
-        Text(bs.telemetry.bsSocDisplay).lineLimit(1)
+        Text(bs.telemetry.bs_soc.map(PadVerdict.percentText) ?? "N/A").lineLimit(1)
         Text(bs.telemetry.bs_logging_active ? "Log On" : "Log Off").lineLimit(1)
         // 1 Hz: a rocket it no longer hears publishes nothing.
         TimelineView(.periodic(from: .now, by: 1)) { context in

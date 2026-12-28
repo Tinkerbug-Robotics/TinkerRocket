@@ -76,9 +76,20 @@ public data class PadVerdict(
 ) {
     /**
      * One thing that keeps the rocket from being ready. [short] is for the
-     * pinned row, [long] for the Readiness card under it.
+     * pinned row, [long] for the list that opens under it, and [why] and [fix]
+     * apart for the page of the health dot it is [about] ([DotDetail]).
      */
-    public data class Reason(val level: StatusLevel, val short: String, val long: String)
+    public data class Reason(
+        val level: StatusLevel,
+        val short: String,
+        val why: String,
+        /** What to do, or "" where nothing can be done or [why] says it. */
+        val fix: String = "",
+        /** The name of the dot it colours, "Pyro" for every channel's. */
+        val about: String? = null,
+    ) {
+        public val long: String get() = if (fix.isEmpty()) why else "$why $fix"
+    }
 
     /** Whether the board has the pyro settings of its rocket. */
     public enum class PyroSettings { ON_BOARD, SENDING, NOT_SENT }
@@ -94,6 +105,13 @@ public data class PadVerdict(
         val sharesId: Boolean = false,
         /** A firmware update this phone started has yet to reach both of its computers. */
         val updateUnfinished: Boolean = false,
+        /** Whether the board has a magnetometer calibration, null while nobody has said. */
+        val magCalibrated: Boolean? = null,
+        /**
+         * The rocket steers with fins ([AppFeatures.finControl]), so what keeps
+         * flight stabilization off is worth saying.
+         */
+        val steers: Boolean = false,
     )
 
     /** The headline without its reason, for a row with one line. */
@@ -212,8 +230,8 @@ public data class PadVerdict(
                 listOf(
                     Reason(
                         StatusLevel.STOP, "CH$live not fired",
-                        "$names did not fire: the charge may still be live. Keep clear of it, and power the rocket" +
-                            " off before you touch it.",
+                        "$names did not fire: the charge may still be live.",
+                        "Keep clear of it, and power the rocket off before you touch it.",
                     ),
                 ),
             )
@@ -256,37 +274,44 @@ public data class PadVerdict(
          */
         public fun voltsText(volts: Float): String = formatFixed(floor(volts.toDouble() * 10 + 0.01) / 10, 1) + " V"
 
+        /** A battery's charge for a row, whole and rounded down as the volts are. */
+        public fun percentText(soc: Float): String = "${soc.coerceIn(0f, 100f).toInt()}%"
+
         // ── On the pad ───────────────────────────────────────────────────
 
         /**
          * Red before orange. Each begins with what makes the rest doubtful, and
          * goes on in the order of the health dots (`TelemetryData.sensorHealthRows`).
          */
-        private fun padReasons(t: TelemetryData, relayed: Boolean, known: Known): List<Reason> {
+        internal fun padReasons(t: TelemetryData, relayed: Boolean, known: Known): List<Reason> {
             val red = mutableListOf<Reason>()
             val orange = mutableListOf<Reason>()
-            fun stop(short: String, long: String) { red += Reason(StatusLevel.STOP, short, long) }
-            fun wait(short: String, long: String) { orange += Reason(StatusLevel.CAUTION, short, long) }
+            fun stop(about: String?, short: String, why: String, fix: String = "") {
+                red += Reason(StatusLevel.STOP, short, why, fix, about)
+            }
+            fun wait(about: String?, short: String, why: String, fix: String = "") {
+                orange += Reason(StatusLevel.CAUTION, short, why, fix, about)
+            }
 
             if (t.simActive) {
                 wait(
-                    "simulation running",
-                    "A simulation is running, so these readings are not the rocket's own. Press Stop on the SIM banner" +
-                        " before you fly.",
+                    null, "simulation running",
+                    "A simulation is running, so these readings are not the rocket's own.",
+                    "Press Stop on the SIM banner before you fly.",
                 )
             }
             if (relayed && known.sharesId) {
                 wait(
-                    "two boards, one ID",
-                    "Two boards may be using the same board ID, so these readings may come from either one. Give one of" +
-                        " them a different ID in My Devices.",
+                    null, "two boards, one ID",
+                    "Two boards may be using the same board ID, so these readings may come from either one.",
+                    "Give one of them a different ID in My Devices.",
                 )
             }
             if (!relayed && known.updateUnfinished) {
                 wait(
-                    "update not finished",
-                    "A firmware update from this phone is not finished, so the board's two computers may not match." +
-                        " Finish it in Settings › Update firmware.",
+                    null, "update not finished",
+                    "A firmware update from this phone is not finished, so the board's two computers may not match.",
+                    "Finish it in Settings › Update firmware.",
                 )
             }
 
@@ -296,35 +321,38 @@ public data class PadVerdict(
                 when (t.pyroHealth(ch)) {
                     SensorHealth.BAD -> if (t.pyroMeasuredContinuity(ch) == SensorHealth.OK) {
                         stop(
-                            "CH$ch trigger invalid",
-                            "CH$ch: the trigger stored on the flight computer is not valid, so the channel will not" +
-                                " fire. Set it again in Settings › Pyro.",
+                            "Pyro $ch", "CH$ch trigger invalid",
+                            "CH$ch: the trigger stored on the flight computer is not valid, so the channel will not fire.",
+                            "Set it again in Settings › Pyro.",
                         )
                     } else {
                         stop(
-                            "CH$ch open",
-                            "CH$ch open: no continuity. Check both leads and CMN. Not used? Set it to not enabled.",
+                            "Pyro $ch", "CH$ch open", "CH$ch open: no continuity.",
+                            "Check both leads and CMN. Not used? Set it to not enabled.",
                         )
                     }
                     SensorHealth.DEGRADED ->
-                        wait("CH$ch not read", "CH$ch: continuity not read yet. Wait a second or tap Test Continuity.")
+                        wait(
+                            "Pyro $ch", "CH$ch not read", "CH$ch: continuity not read yet.",
+                            "Wait a second or tap Test Continuity.",
+                        )
                     SensorHealth.NA -> if (wiredNotEnabled(t, ch)) {
                         stop(
-                            "CH$ch not enabled",
-                            "CH$ch has a charge wired to it but is not enabled, so it will not fire. Enable it in" +
-                                " Settings › Pyro, or unplug the charge.",
+                            "Pyro $ch", "CH$ch not enabled",
+                            "CH$ch has a charge wired to it but is not enabled, so it will not fire.",
+                            "Enable it in Settings › Pyro, or unplug the charge.",
                         )
                     }
                     SensorHealth.OK -> {}
                 }
             }
-            if (!relayed) t.pyroFaultAdvisoryText?.let { stop("pyro fault trip", it) }
+            if (!relayed) t.pyroFaultAdvisoryText?.let { stop(null, "pyro fault trip", it) }
             when (known.pyroSettings) {
                 PyroSettings.ON_BOARD -> {}
                 PyroSettings.SENDING ->
-                    wait("sending pyro settings", "The rocket's pyro settings are on their way to the board.")
+                    wait("Pyro", "sending pyro settings", "The rocket's pyro settings are on their way to the board.")
                 PyroSettings.NOT_SENT -> stop(
-                    "pyro not sent",
+                    "Pyro", "pyro not sent",
                     "The board does not have this rocket's pyro settings, so it may fire at the wrong moment or not" +
                         " at all.",
                 )
@@ -334,28 +362,31 @@ public data class PadVerdict(
             val volts = t.voltage?.let(::voltsText)
             when (t.battHealth) {
                 SensorHealth.OK -> {}
-                SensorHealth.BAD -> t.batteryHighAdvisoryText?.let { stop("battery too high", it) } ?: stop(
-                    "battery ${volts ?: "low"}",
-                    (volts?.let { "Battery $it, " } ?: "The battery is ") +
-                        "under the 7.0 V minimum. Charge or change the pack.",
+                SensorHealth.BAD -> t.batteryHighAdvisoryText?.let { stop("Battery", "battery too high", it) } ?: stop(
+                    "Battery", "battery ${volts ?: "low"}",
+                    (volts?.let { "Battery $it, " } ?: "The battery is ") + "under the 7.0 V minimum.",
+                    "Charge or change the pack.",
                 )
                 SensorHealth.DEGRADED -> wait(
-                    "battery ${volts ?: "low"}",
+                    "Battery", "battery ${volts ?: "low"}",
                     (volts?.let { "Battery $it is" } ?: "The battery is") + " low. Ready starts at 7.2 V.",
+                    "Charge or change the pack.",
                 )
-                SensorHealth.NA -> wait("no battery reading", "No battery voltage yet. Connect the flight battery.")
+                SensorHealth.NA -> wait(
+                    "Battery", "no battery reading", "No battery voltage yet.", "Connect the flight battery.",
+                )
             }
 
             when (t.storageHealth) {
                 SensorHealth.BAD -> wait(
-                    "won't be recorded",
-                    "Flight log storage is full or not working, so this flight won't be recorded. Delete old flights in" +
-                        " Files. If that does not help, restart the flight computer.",
+                    "Storage", "won't be recorded",
+                    "Flight log storage is full or not working, so this flight won't be recorded.",
+                    "Delete old flights in Files. If that does not help, restart the flight computer.",
                 )
                 SensorHealth.DEGRADED -> wait(
-                    "log storage low",
-                    "Flight log storage is low, so a long flight's log could be cut short. Download and delete old" +
-                        " flights in Files.",
+                    "Storage", "log storage low",
+                    "Flight log storage is low, so a long flight's log could be cut short.",
+                    "Download and delete old flights in Files.",
                 )
                 SensorHealth.OK, SensorHealth.NA -> {}
             }
@@ -363,7 +394,7 @@ public data class PadVerdict(
             // In order of cause: the navigation filter waits for the fix.
             if (t.gnssHealth != SensorHealth.OK) {
                 if (t.gnssHealth == SensorHealth.DEGRADED) {
-                    wait("GNSS fix weak", "The GNSS fix is weak or has stopped updating. Give it open sky.")
+                    wait("GNSS", "GNSS fix weak", "The GNSS fix is weak or has stopped updating.", "Give it open sky.")
                 } else {
                     val count = t.gnssTrackingLine
                         ?: if (t.numSatsReceived) "${t.numSats} satellites in use" else null
@@ -371,40 +402,44 @@ public data class PadVerdict(
                     // tracks proves that it answers; without that nobody can tell.
                     val faulty = t.gnssAbsentMode && t.gnssTrackingLine == null
                     wait(
-                        "no GNSS fix",
-                        "GNSS: no fix yet${count?.let { ", $it" }.orEmpty()}. Give it open sky." +
-                            if (faulty) " If that does not help, the module may be faulty." else "",
+                        "GNSS", "no GNSS fix", "GNSS: no fix yet${count?.let { ", $it" }.orEmpty()}.",
+                        "Give it open sky." + if (faulty) " If that does not help, the module may be faulty." else "",
                     )
                 }
             }
             when (t.ekfHealth) {
                 SensorHealth.OK -> {}
                 SensorHealth.DEGRADED ->
-                    wait("nav settling", "The navigation filter is still settling. Keep the rocket still.")
+                    wait("EKF", "nav settling", "The navigation filter is still settling.", "Keep the rocket still.")
                 SensorHealth.BAD, SensorHealth.NA ->
-                    wait("nav starting", "The navigation filter has not started. It needs a GNSS fix first.")
+                    wait("EKF", "nav starting", "The navigation filter has not started. It needs a GNSS fix first.")
             }
             if (t.mountHealth != SensorHealth.NA && t.mountHealth != SensorHealth.OK) {
-                wait("mounting not confirmed", mountHealthDetail(t.mountHealth).orEmpty())
+                wait("Mounting", "mounting not confirmed", mountHealthDetail(t.mountHealth).orEmpty())
             }
 
             // Almost never wrong, so last.
-            for ((name, health) in listOf("IMU" to t.imuHealth, "barometer" to t.baroHealth)) {
+            for ((dot, name, health) in listOf(
+                Triple("IMU", "IMU", t.imuHealth), Triple("Baro", "barometer", t.baroHealth),
+            )) {
                 if (health == SensorHealth.BAD) {
                     stop(
-                        "$name failed",
-                        "The $name is not reporting. Power the rocket off and on. Do not fly if it stays red.",
+                        dot, "$name failed", "The $name is not reporting.",
+                        "Power the rocket off and on. Do not fly if it stays red.",
                     )
                 } else if (health != SensorHealth.OK) {
-                    wait("$name not ready", "The $name is not ready yet. If this stays, power the rocket off and on.")
+                    wait(
+                        dot, "$name not ready", "The $name is not ready yet.",
+                        "If this stays, power the rocket off and on.",
+                    )
                 }
             }
             // What it waits for is mostly a reason of its own, a fix above all.
             if (red.isEmpty() && orange.isEmpty() && t.state == "READY") {
                 wait(
-                    "finishing checks",
-                    "The flight computer is finishing its checks, which takes a few seconds after a good GNSS fix. If it" +
-                        " stays, restart it.",
+                    null, "finishing checks",
+                    "The flight computer is finishing its checks, which takes a few seconds after a good GNSS fix.",
+                    "If it stays, restart it.",
                 )
             }
             return red + orange

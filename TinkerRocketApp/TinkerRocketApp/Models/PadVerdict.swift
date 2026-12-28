@@ -71,11 +71,19 @@ enum DisplayPhase: String, CaseIterable {
 struct PadVerdict: Equatable {
 
     /// One thing that keeps the rocket from being ready. `short` is for the
-    /// bar in the pinned row, `long` for the list that opens under it.
+    /// bar in the pinned row, `long` for the list that opens under it, and
+    /// `why` and `fix` apart for the page of the health dot it is `about`
+    /// (`DotDetail`).
     struct Reason: Equatable {
         let level: StatusLevel
         let short: String
-        let long: String
+        let why: String
+        /// What to do, or "" where nothing can be done or `why` says it.
+        var fix = ""
+        /// The name of the dot it colours, "Pyro" for every channel's.
+        var about: String?
+
+        var long: String { fix.isEmpty ? why : why + " " + fix }
     }
 
     /// Whether the board has the pyro settings of its rocket.
@@ -91,6 +99,12 @@ struct PadVerdict: Equatable {
         /// A firmware update this phone started has yet to reach both of its
         /// computers.
         var updateUnfinished = false
+        /// Whether the board has a magnetometer calibration, nil while nobody
+        /// has said.
+        var magCalibrated: Bool?
+        /// The rocket steers with fins (`AppFeatures.finControl`), so what
+        /// keeps flight stabilization off is worth saying.
+        var steers = false
     }
 
     let level: StatusLevel
@@ -197,8 +211,8 @@ struct PadVerdict: Equatable {
         let names = unfired.map { "CH\($0)" }.joined(separator: ", ")
         return PadVerdict(level: .stop, headline: "Do not fly — CH\(live) not fired", detail: lock, reasons: [
             Reason(level: .stop, short: "CH\(live) not fired",
-                   long: "\(names) did not fire: the charge may still be live. Keep clear of it, and power the rocket"
-                       + " off before you touch it."),
+                   why: "\(names) did not fire: the charge may still be live.",
+                   fix: "Keep clear of it, and power the rocket off before you touch it."),
         ])
     }
 
@@ -236,28 +250,35 @@ struct PadVerdict: Equatable {
         String(format: "%.1f V", (Double(volts) * 10 + 0.01).rounded(.down) / 10)
     }
 
+    /// A battery's charge for a row, whole and rounded down as the volts are.
+    static func percentText(_ soc: Float) -> String { "\(Int(min(100, max(0, soc))))%" }
+
     // MARK: - On the pad
 
     /// Red before orange. Each begins with what makes the rest doubtful, and
     /// goes on in the order of the health dots (`TelemetryData.sensorHealthRows`).
-    private static func padReasons(_ t: TelemetryData, relayed: Bool, known: Known) -> [Reason] {
+    static func padReasons(_ t: TelemetryData, relayed: Bool, known: Known) -> [Reason] {
         var red: [Reason] = [], orange: [Reason] = []
-        func stop(_ short: String, _ long: String) { red.append(Reason(level: .stop, short: short, long: long)) }
-        func wait(_ short: String, _ long: String) {
-            orange.append(Reason(level: .caution, short: short, long: long))
+        func stop(_ about: String?, _ short: String, _ why: String, _ fix: String = "") {
+            red.append(Reason(level: .stop, short: short, why: why, fix: fix, about: about))
+        }
+        func wait(_ about: String?, _ short: String, _ why: String, _ fix: String = "") {
+            orange.append(Reason(level: .caution, short: short, why: why, fix: fix, about: about))
         }
 
         if t.sim_active {
-            wait("simulation running", "A simulation is running, so these readings are not the rocket's own. Press Stop on"
-                + " the SIM banner before you fly.")
+            wait(nil, "simulation running", "A simulation is running, so these readings are not the rocket's own.",
+                 "Press Stop on the SIM banner before you fly.")
         }
         if relayed && known.sharesID {
-            wait("two boards, one ID", "Two boards may be using the same board ID, so these readings may come from either"
-                + " one. Give one of them a different ID in My Devices.")
+            wait(nil, "two boards, one ID",
+                 "Two boards may be using the same board ID, so these readings may come from either one.",
+                 "Give one of them a different ID in My Devices.")
         }
         if !relayed && known.updateUnfinished {
-            wait("update not finished", "A firmware update from this phone is not finished, so the board's two computers"
-                + " may not match. Finish it in Settings › Update firmware.")
+            wait(nil, "update not finished",
+                 "A firmware update from this phone is not finished, so the board's two computers may not match.",
+                 "Finish it in Settings › Update firmware.")
         }
 
         // Pyro. A channel is also bad when its stored trigger is not one the
@@ -265,29 +286,32 @@ struct PadVerdict: Equatable {
         for ch in 1...4 {
             switch t.pyroHealth(channel: ch) {
             case .bad where t.pyroMeasuredContinuity(channel: ch) == .ok:
-                stop("CH\(ch) trigger invalid",
-                     "CH\(ch): the trigger stored on the flight computer is not valid, so the channel will not fire."
-                         + " Set it again in Settings › Pyro.")
+                stop("Pyro \(ch)", "CH\(ch) trigger invalid",
+                     "CH\(ch): the trigger stored on the flight computer is not valid, so the channel will not fire.",
+                     "Set it again in Settings › Pyro.")
             case .bad:
-                stop("CH\(ch) open", "CH\(ch) open: no continuity. Check both leads and CMN. Not used? Set it to not enabled.")
+                stop("Pyro \(ch)", "CH\(ch) open", "CH\(ch) open: no continuity.",
+                     "Check both leads and CMN. Not used? Set it to not enabled.")
             case .degraded:
-                wait("CH\(ch) not read", "CH\(ch): continuity not read yet. Wait a second or tap Test Continuity.")
+                wait("Pyro \(ch)", "CH\(ch) not read", "CH\(ch): continuity not read yet.",
+                     "Wait a second or tap Test Continuity.")
             case .na where wiredNotEnabled(t, channel: ch):
-                stop("CH\(ch) not enabled", "CH\(ch) has a charge wired to it but is not enabled, so it will not fire."
-                    + " Enable it in Settings › Pyro, or unplug the charge.")
+                stop("Pyro \(ch)", "CH\(ch) not enabled",
+                     "CH\(ch) has a charge wired to it but is not enabled, so it will not fire.",
+                     "Enable it in Settings › Pyro, or unplug the charge.")
             case .ok, .na:
                 break
             }
         }
-        if !relayed, let fault = t.pyroFaultAdvisoryText { stop("pyro fault trip", fault) }
+        if !relayed, let fault = t.pyroFaultAdvisoryText { stop(nil, "pyro fault trip", fault) }
         switch known.pyroSettings {
         case .onBoard:
             break
         case .sending:
-            wait("sending pyro settings", "The rocket's pyro settings are on their way to the board.")
+            wait("Pyro", "sending pyro settings", "The rocket's pyro settings are on their way to the board.")
         case .notSent:
-            stop("pyro not sent", "The board does not have this rocket's pyro settings, so it may fire at the wrong"
-                + " moment or not at all.")
+            stop("Pyro", "pyro not sent", "The board does not have this rocket's pyro settings, so it may fire at the"
+                + " wrong moment or not at all.")
         }
 
         // Battery: 7.0 and 7.2 V are the firmware's own limits (shBatteryState).
@@ -297,25 +321,29 @@ struct PadVerdict: Equatable {
             break
         case .bad:
             if let high = t.batteryHighAdvisoryText {
-                stop("battery too high", high)
+                stop("Battery", "battery too high", high)
             } else {
-                stop(volts.map { "battery \($0)" } ?? "battery low",
-                     (volts.map { "Battery \($0), " } ?? "The battery is ") + "under the 7.0 V minimum. Charge or change the pack.")
+                stop("Battery", volts.map { "battery \($0)" } ?? "battery low",
+                     (volts.map { "Battery \($0), " } ?? "The battery is ") + "under the 7.0 V minimum.",
+                     "Charge or change the pack.")
             }
         case .degraded:
-            wait(volts.map { "battery \($0)" } ?? "battery low",
-                 (volts.map { "Battery \($0) is" } ?? "The battery is") + " low. Ready starts at 7.2 V.")
+            wait("Battery", volts.map { "battery \($0)" } ?? "battery low",
+                 (volts.map { "Battery \($0) is" } ?? "The battery is") + " low. Ready starts at 7.2 V.",
+                 "Charge or change the pack.")
         case .na:
-            wait("no battery reading", "No battery voltage yet. Connect the flight battery.")
+            wait("Battery", "no battery reading", "No battery voltage yet.", "Connect the flight battery.")
         }
 
         switch t.storageHealth {
         case .bad:
-            wait("won't be recorded", "Flight log storage is full or not working, so this flight won't be recorded. Delete"
-                + " old flights in Files. If that does not help, restart the flight computer.")
+            wait("Storage", "won't be recorded",
+                 "Flight log storage is full or not working, so this flight won't be recorded.",
+                 "Delete old flights in Files. If that does not help, restart the flight computer.")
         case .degraded:
-            wait("log storage low", "Flight log storage is low, so a long flight's log could be cut short. Download and"
-                + " delete old flights in Files.")
+            wait("Storage", "log storage low",
+                 "Flight log storage is low, so a long flight's log could be cut short.",
+                 "Download and delete old flights in Files.")
         case .ok, .na:
             break
         }
@@ -323,41 +351,43 @@ struct PadVerdict: Equatable {
         // In order of cause: the navigation filter waits for the fix.
         if t.gnssHealth != .ok {
             if t.gnssHealth == .degraded {
-                wait("GNSS fix weak", "The GNSS fix is weak or has stopped updating. Give it open sky.")
+                wait("GNSS", "GNSS fix weak", "The GNSS fix is weak or has stopped updating.", "Give it open sky.")
             } else {
                 let count = t.gnssTrackingLine ?? (t.num_sats_received ? "\(t.num_sats) satellites in use" : nil)
                 // The flight computer has given up waiting. What a receiver
                 // tracks proves that it answers; without that nobody can tell.
                 let faulty = t.gnssAbsentMode && t.gnssTrackingLine == nil
-                wait("no GNSS fix", "GNSS: no fix yet" + (count.map { ", \($0)" } ?? "") + ". Give it open sky."
-                    + (faulty ? " If that does not help, the module may be faulty." : ""))
+                wait("GNSS", "no GNSS fix", "GNSS: no fix yet" + (count.map { ", \($0)" } ?? "") + ".",
+                     "Give it open sky." + (faulty ? " If that does not help, the module may be faulty." : ""))
             }
         }
         switch t.ekfHealth {
         case .ok:
             break
         case .degraded:
-            wait("nav settling", "The navigation filter is still settling. Keep the rocket still.")
+            wait("EKF", "nav settling", "The navigation filter is still settling.", "Keep the rocket still.")
         case .bad, .na:
-            wait("nav starting", "The navigation filter has not started. It needs a GNSS fix first.")
+            wait("EKF", "nav starting", "The navigation filter has not started. It needs a GNSS fix first.")
         }
         if t.mountHealth != .na && t.mountHealth != .ok {
-            wait("mounting not confirmed", TelemetryData.mountHealthDetail(t.mountHealth) ?? "")
+            wait("Mounting", "mounting not confirmed", TelemetryData.mountHealthDetail(t.mountHealth) ?? "")
         }
 
         // Almost never wrong, so last.
-        for (name, health) in [("IMU", t.imuHealth), ("barometer", t.baroHealth)] where health != .ok {
+        for (dot, name, health) in [("IMU", "IMU", t.imuHealth), ("Baro", "barometer", t.baroHealth)]
+        where health != .ok {
             if health == .bad {
-                stop("\(name) failed", "The \(name) is not reporting. Power the rocket off and on. Do not fly if it"
-                    + " stays red.")
+                stop(dot, "\(name) failed", "The \(name) is not reporting.",
+                     "Power the rocket off and on. Do not fly if it stays red.")
             } else {
-                wait("\(name) not ready", "The \(name) is not ready yet. If this stays, power the rocket off and on.")
+                wait(dot, "\(name) not ready", "The \(name) is not ready yet.",
+                     "If this stays, power the rocket off and on.")
             }
         }
         // What it waits for is mostly a reason of its own, a fix above all.
         if red.isEmpty && orange.isEmpty && t.state == "READY" {
-            wait("finishing checks", "The flight computer is finishing its checks, which takes a few seconds after a good"
-                + " GNSS fix. If it stays, restart it.")
+            wait(nil, "finishing checks", "The flight computer is finishing its checks, which takes a few seconds after"
+                + " a good GNSS fix.", "If it stays, restart it.")
         }
         return red + orange
     }

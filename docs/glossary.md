@@ -68,7 +68,7 @@ exactly one of the five lines in the first table shows.
 
 | Word | Exact meaning | Replaces | Where |
 |---|---|---|---|
-| Readiness | The card with a dot for each sensor and subsystem, the checklist, and whether the board has the rocket's settings. Whether it can fly, and why not, is in the rocket's row. | Sensor Health | Dashboard |
+| Readiness | The card with a dot for each sensor and subsystem, the checklist, and whether the board has the rocket's settings. A tap on a dot that is not green says why. Whether it can fly, and why not, is in the rocket's row. | Sensor Health | Dashboard |
 | Ready to fly / Not ready / Do not fly | Every required check is good, on the pad / something is still coming, weak or up to the flier, starting and calibrating included / a charge may not fire or the flight computer cannot fly the rocket, and waiting will not fix it. After landing the verdict is "Do not fly" too, until a restart. | (kept) | Row |
 | Nav | The flight computer's navigation filter: its running estimate of position, speed and attitude. "Navigation filter" in sentences. | EKF | Readiness dot, reasons, guides |
 | ON PAD, BOOST, COAST, DESCENT, LANDED (and OFF, STARTING, CALIBRATING) | The phase words on screen. The firmware's READY, PRELAUNCH and INFLIGHT stay in code, logs and files. | PRELAUNCH banner, INFLIGHT, INITIALIZATION, "pad-ready", "READY or PRELAUNCH" | Dashboard, sentences, guides |

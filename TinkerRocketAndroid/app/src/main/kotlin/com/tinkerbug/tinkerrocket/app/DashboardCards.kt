@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -27,21 +29,29 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -50,10 +60,14 @@ import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrCompactButton
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.Commands
+import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.CalAdvisory
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DisplayPhase
+import com.tinkerbug.tinkerrocket.session.DotDetail
 import com.tinkerbug.tinkerrocket.session.DriftCast
 import com.tinkerbug.tinkerrocket.session.FirmwareStamp
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
@@ -63,6 +77,7 @@ import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
+import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
 import com.tinkerbug.tinkerrocket.session.StatusLevel
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
@@ -159,7 +174,7 @@ internal fun ReadinessCard(
     verdict: PadVerdict,
     modifier: Modifier = Modifier,
     relayed: Boolean = false,
-    pyroSettings: PadVerdict.PyroSettings = PadVerdict.PyroSettings.ON_BOARD,
+    known: PadVerdict.Known = PadVerdict.Known(),
     /** The values are the rocket's (`showValueViews`). */
     showsDots: Boolean = true,
     /** Between the frames of a rocket that spaces them out on the ground. */
@@ -176,7 +191,7 @@ internal fun ReadinessCard(
         // What the row has no room for: of a start-up that failed, what to do.
         verdict.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (showsDots && telemetry.hasSensorHealth) {
-            HealthDots(telemetry, pyroSettings)
+            HealthDots(telemetry, relayed, known)
             // It matters under a green verdict. Until then there are reasons to
             // see to first.
             if (relayed && verdict.reasons.isEmpty()) QuietText(PadVerdict.NOT_OVER_RADIO)
@@ -203,8 +218,17 @@ private const val HEALTH_DOTS_PER_LINE = 6
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HealthDots(telemetry: TelemetryData, pyroSettings: PadVerdict.PyroSettings) {
-    val rows = PadVerdict.healthRows(telemetry, pyroSettings)
+private fun HealthDots(telemetry: TelemetryData, relayed: Boolean, known: PadVerdict.Known) {
+    val rows = PadVerdict.healthRows(telemetry, known.pyroSettings)
+    // The dot whose page is open, by its name: the page follows the dot, so it
+    // shows when what was done about it helped.
+    var asked by rememberSaveable { mutableStateOf<String?>(null) }
+    asked?.let { name ->
+        // A channel's own row goes when it is not enabled any more.
+        val row = rows.firstOrNull { it.name == name }
+            ?: TelemetryData.SensorHealthRow(name, TelemetryData.SensorHealth.OK)
+        DotDetailSheet(row.state, DotDetail.of(row, telemetry, relayed, known)) { asked = null }
+    }
     val lines = ((rows.size + HEALTH_DOTS_PER_LINE - 1) / HEALTH_DOTS_PER_LINE).coerceAtLeast(1)
     val perLine = ((rows.size + lines - 1) / lines).coerceAtLeast(1)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -213,7 +237,9 @@ private fun HealthDots(telemetry: TelemetryData, pyroSettings: PadVerdict.PyroSe
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                line.forEach { row -> HealthDot(row.name, row.state, row.detail) }
+                line.forEach { row ->
+                    HealthDot(row.name, row.state, row.detail, if (DotDetail.opens(row)) ({ asked = row.name }) else null)
+                }
             }
         }
     }
@@ -225,6 +251,74 @@ private fun HealthDots(telemetry: TelemetryData, pyroSettings: PadVerdict.PyroSe
             color = if (telemetry.gnssImuHealth == TelemetryData.SensorHealth.BAD) TrTheme.colors.rowStop
             else TrTheme.colors.rowCaution,
         )
+    }
+}
+
+/** Why a health dot is not green, what to do, and what it means for the flight. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DotDetailSheet(state: TelemetryData.SensorHealth, detail: DotDetail, onDismiss: () -> Unit) =
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        // All of it at once: what it means for the flight is at the end.
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) { DotDetailPage(state, detail) }
+
+@Composable
+internal fun DotDetailPage(state: TelemetryData.SensorHealth, detail: DotDetail) = Column(
+    Modifier
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+    verticalArrangement = Arrangement.spacedBy(16.dp),
+) {
+    Row(
+        Modifier.semantics(mergeDescendants = true) {
+            heading()
+            stateDescription = DotDetail.word(state)
+        },
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(16.dp).background(healthColor(state), CircleShape))
+        Text(detail.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+    }
+    for ((title, text) in listOf(
+        DotDetail.WHY_TITLE to detail.why,
+        DotDetail.FIX_TITLE to detail.fix,
+        DotDetail.flightTitle(state) to detail.flight,
+    )) {
+        if (text.isEmpty()) continue
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            Text(text, style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+}
+
+/**
+ * Whether the board has a magnetometer calibration: this phone's own copy of it,
+ * or the board's answer when asked; null while neither has said.
+ */
+@Composable
+internal fun rememberMagCalibrated(
+    profileStore: RocketProfileStore,
+    unitId: String,
+    session: DeviceSession,
+    syncer: ActiveRocketSyncer?,
+    relayed: Boolean,
+): Boolean? {
+    val boards by profileStore.boards.collectAsState()
+    val status by session.magCalStatus.collectAsState()
+    val advisory = syncer?.magCalAdvisory?.collectAsState()?.value
+    val attached = syncer?.attachedTo?.collectAsState()?.value === session
+    return when {
+        boards[unitId]?.magCal != null -> true
+        relayed -> null
+        status?.subType == MagCalSubType.APPLIED -> true
+        attached && advisory == CalAdvisory.Missing -> false
+        else -> null
     }
 }
 

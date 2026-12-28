@@ -77,6 +77,7 @@ import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.NamedRow
+import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
@@ -655,7 +656,7 @@ private fun BaseLine(
 
     @Composable
     fun Says() {
-        Text(telemetry.bsSocDisplay, style = style, maxLines = 1)
+        Text(telemetry.bsSoc?.let(PadVerdict::percentText) ?: "—", style = style, maxLines = 1)
         Text(if (telemetry.bsLoggingActive) "Log On" else "Log Off", style = style, maxLines = 1)
         heard?.let {
             Text(it.text, style = style.copy(fontWeight = FontWeight.SemiBold, color = it.level.textColor()), maxLines = 1)

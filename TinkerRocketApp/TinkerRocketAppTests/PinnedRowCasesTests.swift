@@ -57,6 +57,35 @@ final class PinnedRowCasesTests: XCTestCase {
         }
     }
 
+    /// What a tap on a dot that is not green opens.
+    func testTheSharedDots() throws {
+        let file = try fixture()
+        let dots = try XCTUnwrap(file["dots"] as? [Object])
+        XCTAssertGreaterThanOrEqual(dots.count, 26, "the file lost its dots")
+        for one in dots {
+            let name = try XCTUnwrap(one["name"] as? String)
+            let t = try telemetry(one, base: file)
+            let known = PadVerdict.Known(
+                pyroSettings: try XCTUnwrap(PadVerdict.PyroSettings(rawValue: one["pyroSettings"] as? String ?? "onBoard")),
+                magCalibrated: one["magCalibrated"] as? Bool, steers: one["steers"] as? Bool ?? false)
+            let dot = one["dot"] as? String
+            let row = try XCTUnwrap(
+                PadVerdict.healthRows(t, pyroSettings: known.pyroSettings).first { $0.name == dot }, name)
+            let page = DotDetail.of(row, in: t, relayed: one["relayed"] as? Bool ?? false, known: known)
+            let want = try XCTUnwrap(one["page"] as? [String])
+            XCTAssertEqual([page.title, page.why, page.fix, DotDetail.flightTitle(row.state), page.flight], want, name)
+            XCTAssertEqual(DotDetail.opens(row), row.state != .ok, name)
+        }
+        // No dot of any case opens an empty page.
+        for one in try XCTUnwrap(file["cases"] as? [Object]) {
+            let t = try telemetry(one, base: file)
+            for row in PadVerdict.healthRows(t, pyroSettings: .onBoard) where DotDetail.opens(row) {
+                let page = DotDetail.of(row, in: t, relayed: false, known: .init())
+                XCTAssertFalse(page.why.isEmpty || page.flight.isEmpty, "\(one["name"] ?? ""): \(row.name)")
+            }
+        }
+    }
+
     func testTheSharedTaps() throws {
         let taps = try XCTUnwrap(fixture()["taps"] as? [Object])
         XCTAssertGreaterThanOrEqual(taps.count, 9, "the file lost its taps")
