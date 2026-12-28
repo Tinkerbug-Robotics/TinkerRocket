@@ -280,6 +280,14 @@ class AccelCalReadoutTest {
             "To measure Y–Z 45°: lay it flat, either side up, then raise either side about 45°.",
             AccelCalReadout.placement(Pose.YZ),
         )
+        assertEquals(
+            listOf(
+                "The Beetle on its side, its SMA end raised 45° from the table.",
+                "The Beetle flat, front up, its SMA end raised 45° from the table.",
+                "The Beetle flat, front up, its left side raised 45° from the table.",
+            ),
+            Pose.entries.map { AccelCalReadout.picture(it) },
+        )
         val on = AccelSixFace.PoseReading(Pose.XY, listOf(43.2, 46.1, -1.6), 2.3)
         val low = AccelSixFace.PoseReading(Pose.XY, listOf(72.0, -15.4, 3.0), 28.0)
         val leaning = AccelSixFace.PoseReading(Pose.YZ, listOf(-14.0, 40.0, -44.0), 14.0)

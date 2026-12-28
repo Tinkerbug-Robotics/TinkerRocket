@@ -242,6 +242,13 @@ public object AccelCalReadout {
         Pose.YZ -> "Flat, one side raised 45°"
     }
 
+    /** What [pose]'s picture of the Beetle shows, for TalkBack. */
+    public fun picture(pose: Pose): String = when (pose) {
+        Pose.XY -> "The Beetle on its side, its SMA end raised 45° from the table."
+        Pose.XZ -> "The Beetle flat, front up, its SMA end raised 45° from the table."
+        Pose.YZ -> "The Beetle flat, front up, its left side raised 45° from the table."
+    }
+
     /** A tapped pose row's line: how to place the board for [pose]. */
     public fun placement(pose: Pose): String = "To measure ${pose.label}: " + when (pose) {
         Pose.XY -> "stand it on its left or right side, then raise either end about 45°."
