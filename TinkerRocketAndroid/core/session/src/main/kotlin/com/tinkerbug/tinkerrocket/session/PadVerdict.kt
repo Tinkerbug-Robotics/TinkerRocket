@@ -108,6 +108,24 @@ public data class PadVerdict(
             "Not checked over the radio: pyro fault protection, hold-up backup, calibration."
 
         /**
+         * The health dots under the verdict.  For a pyro channel the board's
+         * own word is only that a charge is connected, by the settings it has.
+         * While those are not the rocket's, its dot is as red or orange as the
+         * verdict: a green one beside "pyro not sent" read as good (user,
+         * 2026-12-28).
+         */
+        public fun healthRows(t: TelemetryData, pyroSettings: PyroSettings): List<TelemetryData.SensorHealthRow> =
+            t.sensorHealthRows.map { row ->
+                when {
+                    !row.name.startsWith("Pyro") -> row
+                    pyroSettings == PyroSettings.NOT_SENT -> row.copy(state = SensorHealth.BAD)
+                    pyroSettings == PyroSettings.SENDING && row.state != SensorHealth.BAD ->
+                        row.copy(state = SensorHealth.DEGRADED)
+                    else -> row
+                }
+            }
+
+        /**
          * @param staleAgeSec age of the newest frame while the stream is not
          *   live, else null. The verdict is held then, not repeated (#836).
          */

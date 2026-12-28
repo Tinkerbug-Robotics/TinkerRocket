@@ -84,6 +84,7 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
     let telemetry: TelemetryData
     let verdict: PadVerdict
     var relayed = false
+    var pyroSettings = PadVerdict.PyroSettings.onBoard
     /// The values are the rocket's (`DashboardVisibility.showValueViews`).
     var showsDots = true
     /// Between the frames of a rocket that spaces them out on the ground.
@@ -125,7 +126,7 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
                 .accessibilityElement(children: .combine)
             }
             if showsDots && telemetry.hasSensorHealth {
-                HealthDotRow(rows: telemetry.sensorHealthRows)
+                HealthDotRow(rows: PadVerdict.healthRows(telemetry, pyroSettings: pyroSettings))
                 // The GNSS board's IMU, while its dot is amber or red: why, in
                 // one line under the dots ("gw"; without it, the colour's own
                 // line). The same sentence is the dot's VoiceOver hint.

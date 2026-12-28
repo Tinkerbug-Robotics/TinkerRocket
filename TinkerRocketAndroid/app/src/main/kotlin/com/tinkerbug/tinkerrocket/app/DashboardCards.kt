@@ -175,6 +175,7 @@ internal fun ReadinessCard(
     verdict: PadVerdict,
     modifier: Modifier = Modifier,
     relayed: Boolean = false,
+    pyroSettings: PadVerdict.PyroSettings = PadVerdict.PyroSettings.ON_BOARD,
     /** The values are the rocket's (`showValueViews`). */
     showsDots: Boolean = true,
     /** Between the frames of a rocket that spaces them out on the ground. */
@@ -223,7 +224,7 @@ internal fun ReadinessCard(
             }
         }
         if (showsDots && telemetry.hasSensorHealth) {
-            HealthDots(telemetry)
+            HealthDots(telemetry, pyroSettings)
             // It matters under a green verdict. Beside a reason it would push
             // the Signal card off the first screen.
             if (relayed && (verdict.reasons.isEmpty() || showsAll)) QuietText(PadVerdict.NOT_OVER_RADIO)
@@ -250,8 +251,8 @@ private const val HEALTH_DOTS_PER_LINE = 6
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HealthDots(telemetry: TelemetryData) {
-    val rows = telemetry.sensorHealthRows
+private fun HealthDots(telemetry: TelemetryData, pyroSettings: PadVerdict.PyroSettings) {
+    val rows = PadVerdict.healthRows(telemetry, pyroSettings)
     val lines = ((rows.size + HEALTH_DOTS_PER_LINE - 1) / HEALTH_DOTS_PER_LINE).coerceAtLeast(1)
     val perLine = ((rows.size + lines - 1) / lines).coerceAtLeast(1)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

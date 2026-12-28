@@ -46,19 +46,21 @@ class PinnedRowCasesTest {
         for (one in cases) {
             val name = one.text("name")
             val nowMs = 2_000_000_000L
+            val t = telemetry(one)
+            val pyroSettings = when (one.text("pyroSettings")) {
+                null -> PadVerdict.PyroSettings.ON_BOARD
+                "sending" -> PadVerdict.PyroSettings.SENDING
+                "notSent" -> PadVerdict.PyroSettings.NOT_SENT
+                else -> fail("$name: pyroSettings")
+            }
             val row = PinnedRow.of(
-                telemetry(one),
+                t,
                 relayed = one.flag("relayed"),
                 freshness = freshness(one["fresh"], nowMs),
                 nowMs = nowMs,
                 away = one["away"]?.jsonArray?.map { it.jsonPrimitive.double }?.let { PinnedRow.Away(it[0], it[1]) },
                 known = PadVerdict.Known(
-                    pyroSettings = when (one.text("pyroSettings")) {
-                        null -> PadVerdict.PyroSettings.ON_BOARD
-                        "sending" -> PadVerdict.PyroSettings.SENDING
-                        "notSent" -> PadVerdict.PyroSettings.NOT_SENT
-                        else -> fail("$name: pyroSettings")
-                    },
+                    pyroSettings = pyroSettings,
                     sharesId = one.flag("sharesID"),
                     updateUnfinished = one.flag("updateUnfinished"),
                 ),
@@ -70,6 +72,15 @@ class PinnedRowCasesTest {
             one["reasons"]?.let { want ->
                 val got = row.verdict.reasons.map { listOf(it.level.name.lowercase(), it.short, it.long) }
                 if (got != plain(want)) failures += "$name: reasons\n  expected ${plain(want)}\n  got      $got"
+            }
+            one["pyroDots"]?.let { want ->
+                val rows = PadVerdict.healthRows(t, pyroSettings)
+                val count = want.jsonArray.size
+                val got = rows.take(count).map { listOf(it.name, it.state.name.lowercase()) }
+                if (got != plain(want)) failures += "$name: pyroDots\n  expected ${plain(want)}\n  got      $got"
+                // The other dots keep the board's own word.
+                assertEquals(t.sensorHealthRows.map { it.name }, rows.map { it.name }, name)
+                assertEquals(t.sensorHealthRows.drop(count), rows.drop(count), name)
             }
         }
         if (failures.isNotEmpty()) fail("${failures.size} differences:\n" + failures.joinToString("\n"))

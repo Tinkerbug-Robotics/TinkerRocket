@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -20,8 +21,10 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.PadVerdict
@@ -234,6 +237,27 @@ class FleetDashboardScreenTest : BoardTestBench() {
         board.saysNow("""{"st":"PRELAUNCH","fs":16,"vol":8.1,"nsat":12,"h":${0x100555}}""")
         row("Ready to fly").assertIsDisplayed()
         assertEquals("Bluetooth carries them", 0, count(PadVerdict.NOT_OVER_RADIO))
+    }
+
+    /** Green says only that a charge is connected, and read as good beside "pyro not sent" (user, 2026-12-28). */
+    @Test
+    fun whileTheBoardLacksItsRocketsPyroSettings_thePyroDotIsRed() {
+        val atlas = rocket("Atlas", board = "BOARD1")
+        knows("BOARD1", "Bench 1", fcBoard = "V10")
+        store.edit(atlas) { it.copy(pyro1Enabled = true) }
+        store.delivered("BOARD1", setOf(ConfigGroup.PYRO))
+        station.says("""{"rid":1,"run":"Bench 1","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":${0x100555 or (1 shl 12)}}""")
+        showDashboard(station)
+        /** Pyro 1 and Battery. */
+        fun dots() = List(2) { compose.onAllNodesWithText("●", useUnmergedTree = true)[it].color() }
+        val (good, bad) = TrColorsLight.statusOk to TrColorsLight.statusBad
+        row("Ready to fly").assertIsDisplayed()
+        assertEquals(listOf(good, good), dots())
+        // Its board still has the channel enabled.
+        store.edit(atlas) { it.copy(pyro1Enabled = false) }
+        compose.waitForIdle()
+        row("pyro not sent").assertIsDisplayed()
+        assertEquals(listOf(bad, good), dots())
     }
 
     /** Power off sends nothing until the question is answered, and the question names the rocket and its state. */

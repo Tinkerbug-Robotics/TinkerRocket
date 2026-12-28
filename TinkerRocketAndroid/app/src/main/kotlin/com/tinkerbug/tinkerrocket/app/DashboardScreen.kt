@@ -361,10 +361,11 @@ private fun DeviceDashboardContent(
     rememberSettingsOfBoard(profileStore, unitId)
     val syncState = if (relayed || syncer == null) null else rememberSyncState(syncer, session, fleet.knownDevices)
     val freshness = section?.subject?.shownFreshness(nowMs) ?: RocketFreshness.Live
+    val pyroSettings = profileStore.pyroSettings(unitId, telemetry, syncState)
     val verdict = PadVerdict.of(
         telemetry, relayed, freshness.staleAgeSec(nowMs),
         PadVerdict.Known(
-            profileStore.pyroSettings(unitId, telemetry, syncState),
+            pyroSettings,
             sharesId = section?.subject?.let { FleetDashboard.sharesId(it, nowMs) } == true,
             updateUnfinished = syncer?.settingsHold?.invoke(session) == true,
         ),
@@ -401,7 +402,8 @@ private fun DeviceDashboardContent(
         when (card) {
             DashboardCard.ROCKET -> Header()
             DashboardCard.READINESS -> ReadinessCard(
-                telemetry, verdict, faded, relayed = relayed, showsDots = showValues, pacing = pacing,
+                telemetry, verdict, faded, relayed = relayed, pyroSettings = pyroSettings, showsDots = showValues,
+                pacing = pacing,
                 checklist = { checklists?.Line(BoardLink(device)) },
                 settings = {
                     SettingsLine(

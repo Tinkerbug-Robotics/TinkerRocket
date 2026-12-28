@@ -748,10 +748,11 @@ struct ConnectedDashboardView: View {
     private func cards(now: Date) -> some View {
         let phase = DisplayPhase.of(telemetry, relayed: relayed)
         let fix = subject?.key.flatMap { fleet.lastValidRocketFixes[$0] } ?? device.lastValidRocketFix
+        let pyroSettings = profileStore.pyroSettings(of: unitID, frame: telemetry,
+                                                     state: relayed ? nil : syncer.state(of: device))
         let verdict = PadVerdict.of(
             telemetry, relayed: relayed, staleAgeSec: subject?.shownFreshness(now: now).staleAgeSec(now: now),
-            known: .init(pyroSettings: profileStore.pyroSettings(of: unitID, frame: telemetry,
-                                                                 state: relayed ? nil : syncer.state(of: device)),
+            known: .init(pyroSettings: pyroSettings,
                          sharesID: subject.map { RocketLink.sharesID($0, now: now) } ?? false,
                          updateUnfinished: syncer.settingsHold(device)))
 
@@ -762,7 +763,7 @@ struct ConnectedDashboardView: View {
             case .rocket:
                 ActiveRocketHeader(device: device)
             case .readiness:
-                ReadinessCard(telemetry: telemetry, verdict: verdict, relayed: relayed,
+                ReadinessCard(telemetry: telemetry, verdict: verdict, relayed: relayed, pyroSettings: pyroSettings,
                               showsDots: DashboardVisibility.showValueViews(dataStatus),
                               pacing: pacing) {
                     checklist

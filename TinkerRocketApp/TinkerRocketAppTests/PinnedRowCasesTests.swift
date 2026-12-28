@@ -31,11 +31,12 @@ final class PinnedRowCasesTests: XCTestCase {
             let away = (one["away"] as? [NSNumber]).map {
                 PinnedRow.Away(distanceM: $0[0].doubleValue, bearingDeg: $0[1].doubleValue)
             }
+            let pyroSettings = try XCTUnwrap(PadVerdict.PyroSettings(rawValue: one["pyroSettings"] as? String ?? "onBoard"))
             let row = PinnedRow.of(
                 t, relayed: one["relayed"] as? Bool ?? false, freshness: try freshness(one["fresh"], now: now),
                 now: now, away: away,
                 known: .init(
-                    pyroSettings: try XCTUnwrap(PadVerdict.PyroSettings(rawValue: one["pyroSettings"] as? String ?? "onBoard")),
+                    pyroSettings: pyroSettings,
                     sharesID: one["sharesID"] as? Bool ?? false,
                     updateUnfinished: one["updateUnfinished"] as? Bool ?? false))
 
@@ -44,6 +45,14 @@ final class PinnedRowCasesTests: XCTestCase {
             }
             if let reasons = one["reasons"] as? [[String]] {
                 XCTAssertEqual(row.verdict.reasons.map { [$0.level.rawValue, $0.short, $0.long] }, reasons, name)
+            }
+            if let dots = one["pyroDots"] as? [[String]] {
+                let rows = PadVerdict.healthRows(t, pyroSettings: pyroSettings)
+                XCTAssertEqual(rows.prefix(dots.count).map { [$0.name, String(describing: $0.state)] }, dots, name)
+                // The other dots keep the board's own word.
+                XCTAssertEqual(rows.map(\.name), t.sensorHealthRows.map(\.name), name)
+                XCTAssertEqual(rows.dropFirst(dots.count).map(\.state),
+                               t.sensorHealthRows.dropFirst(dots.count).map(\.state), name)
             }
         }
     }

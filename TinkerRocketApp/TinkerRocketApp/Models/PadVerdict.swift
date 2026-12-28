@@ -109,6 +109,22 @@ struct PadVerdict: Equatable {
     /// Under the health dots of a relayed rocket: what no reason can name there.
     static let notOverRadio = "Not checked over the radio: pyro fault protection, hold-up backup, calibration."
 
+    /// The health dots under the verdict. For a pyro channel the board's own
+    /// word is only that a charge is connected, by the settings it has. While
+    /// those are not the rocket's, its dot is as red or orange as the verdict: a
+    /// green one beside "pyro not sent" read as good (user, 2026-12-28).
+    static func healthRows(_ t: TelemetryData, pyroSettings: PyroSettings) -> [TelemetryData.SensorHealthRow] {
+        t.sensorHealthRows.map { row in
+            guard row.name.hasPrefix("Pyro") else { return row }
+            switch pyroSettings {
+            case .onBoard:                         return row
+            case .sending where row.state == .bad: return row
+            case .sending:                         return .init(name: row.name, state: .degraded)
+            case .notSent:                         return .init(name: row.name, state: .bad)
+            }
+        }
+    }
+
     /// - Parameter staleAgeSec: age of the newest frame while the stream is
     ///   not live, else nil. The verdict is held then, not repeated (#836).
     static func of(_ t: TelemetryData, relayed: Bool, staleAgeSec: TimeInterval? = nil,
