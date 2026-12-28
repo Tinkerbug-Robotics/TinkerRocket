@@ -30,7 +30,6 @@ import androidx.compose.material.icons.outlined._3dRotation
 import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -72,15 +71,12 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.BuildConfig
-import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
 import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.protocol.BatteryCode
 import com.tinkerbug.tinkerrocket.protocol.BatteryText
 import com.tinkerbug.tinkerrocket.protocol.BatteryType
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
-import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
-import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ScanChannelPick
 import com.tinkerbug.tinkerrocket.session.LoraRegion
 import com.tinkerbug.tinkerrocket.session.LoraRegionText
@@ -104,8 +100,6 @@ import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.appliesTo
 import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.settingsAccess
-import com.tinkerbug.tinkerrocket.session.pyroPathBlockFlow
-import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -161,9 +155,6 @@ fun SettingsScreen(
     // all three as iOS does; null leaves each entry out.
     onOpenMagCal: (() -> Unit)? = null,
     onOpenGyroCal: (() -> Unit)? = null,
-    // #1650: opens the dashboard's test-fire screen for a pyro channel; null
-    // leaves the Test Pyro Channel button out.
-    onOpenPyroTest: ((Int) -> Unit)? = null,
     /**
      * The rocket whose settings to edit, from its page
      * (docs/plans/rockets-and-devices.md, "Screens").  They are the rocket's
@@ -1128,11 +1119,9 @@ fun SettingsScreen(
             }
         }
 
-        // ── Pyro (config only — ARMING stays an explicit dashboard action).
-        //    iOS form: one section per channel, trigger picker + unit-aware
-        //    value + continuity test controls.  As the syncer sends an edit
-        //    it shows it in the rocketConfig mirror too, so the dashboard
-        //    tiles update without a readback. ──────────────────────────────
+        // ── Pyro: a row for each channel, which opens its page
+        //    (PyroChannelScreen.kt).  A channel changes only on Save there, not
+        //    as it is typed like the rest of these settings. ────────────────
         if (group != RocketSettingsGroup.PYRO) return@SettingsPage
         if (!pyroReady) {
             Section("Pyro Channels") { Caption(ActiveRocketSyncer.SyncState.Reading.text.orEmpty()) }
@@ -1158,182 +1147,17 @@ fun SettingsScreen(
                 }) { Text("Use These Pyro Settings") }
             }
         }
-        PyroChannelSection(
-            1, active.pyro1Enabled, active.pyro1TriggerMode, active.pyro1TriggerValue,
-            active.pyro1MaxTiltDeg, active.pyro1MaxTiltEverDeg,
-            active.pyro1MinHeightM, active.pyro1MinClimbMps,
-            active.pyro1UntilTiltOn, active.pyro1UntilTiltDeg, active.pyro1UntilMaxDelayS, session,
-            onTestFire = onOpenPyroTest,
-            onEnabled = { v ->
-                edit { it.copy(pyro1Enabled = v) }
-            },
-            onMode = { v ->
-                edit { it.copy(pyro1TriggerMode = v) }
-            },
-            onValue = { v ->
-                edit { it.copy(pyro1TriggerValue = v) }
-            },
-            onTilt = { v ->
-                edit { it.copy(pyro1MaxTiltDeg = v) }
-            },
-            onTiltEver = { v ->
-                edit { it.copy(pyro1MaxTiltEverDeg = v) }
-            },
-            onMinHeight = { v ->
-                edit { it.copy(pyro1MinHeightM = v) }
-            },
-            onMinClimb = { v ->
-                edit { it.copy(pyro1MinClimbMps = v) }
-            },
-            onUntilOn = { v ->
-                edit {
-                    it.copy(
-                        pyro1UntilTiltOn = v,
-                        pyro1UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
-                            v, it.pyro1UntilMaxDelayS, it.pyro1TriggerValue,
-                        ),
-                    )
-                }
-            },
-            onUntilTilt = { v ->
-                edit { it.copy(pyro1UntilTiltDeg = v) }
-            },
-            onUntilMax = { v ->
-                edit { it.copy(pyro1UntilMaxDelayS = v) }
-            },
-        )
-        PyroChannelSection(
-            2, active.pyro2Enabled, active.pyro2TriggerMode, active.pyro2TriggerValue,
-            active.pyro2MaxTiltDeg, active.pyro2MaxTiltEverDeg,
-            active.pyro2MinHeightM, active.pyro2MinClimbMps,
-            active.pyro2UntilTiltOn, active.pyro2UntilTiltDeg, active.pyro2UntilMaxDelayS, session,
-            onTestFire = onOpenPyroTest,
-            onEnabled = { v ->
-                edit { it.copy(pyro2Enabled = v) }
-            },
-            onMode = { v ->
-                edit { it.copy(pyro2TriggerMode = v) }
-            },
-            onValue = { v ->
-                edit { it.copy(pyro2TriggerValue = v) }
-            },
-            onTilt = { v ->
-                edit { it.copy(pyro2MaxTiltDeg = v) }
-            },
-            onTiltEver = { v ->
-                edit { it.copy(pyro2MaxTiltEverDeg = v) }
-            },
-            onMinHeight = { v ->
-                edit { it.copy(pyro2MinHeightM = v) }
-            },
-            onMinClimb = { v ->
-                edit { it.copy(pyro2MinClimbMps = v) }
-            },
-            onUntilOn = { v ->
-                edit {
-                    it.copy(
-                        pyro2UntilTiltOn = v,
-                        pyro2UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
-                            v, it.pyro2UntilMaxDelayS, it.pyro2TriggerValue,
-                        ),
-                    )
-                }
-            },
-            onUntilTilt = { v ->
-                edit { it.copy(pyro2UntilTiltDeg = v) }
-            },
-            onUntilMax = { v ->
-                edit { it.copy(pyro2UntilMaxDelayS = v) }
-            },
-        )
-        PyroChannelSection(
-            3, active.pyro3Enabled, active.pyro3TriggerMode, active.pyro3TriggerValue,
-            active.pyro3MaxTiltDeg, active.pyro3MaxTiltEverDeg,
-            active.pyro3MinHeightM, active.pyro3MinClimbMps,
-            active.pyro3UntilTiltOn, active.pyro3UntilTiltDeg, active.pyro3UntilMaxDelayS, session,
-            onTestFire = onOpenPyroTest,
-            onEnabled = { v ->
-                edit { it.copy(pyro3Enabled = v) }
-            },
-            onMode = { v ->
-                edit { it.copy(pyro3TriggerMode = v) }
-            },
-            onValue = { v ->
-                edit { it.copy(pyro3TriggerValue = v) }
-            },
-            onTilt = { v ->
-                edit { it.copy(pyro3MaxTiltDeg = v) }
-            },
-            onTiltEver = { v ->
-                edit { it.copy(pyro3MaxTiltEverDeg = v) }
-            },
-            onMinHeight = { v ->
-                edit { it.copy(pyro3MinHeightM = v) }
-            },
-            onMinClimb = { v ->
-                edit { it.copy(pyro3MinClimbMps = v) }
-            },
-            onUntilOn = { v ->
-                edit {
-                    it.copy(
-                        pyro3UntilTiltOn = v,
-                        pyro3UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
-                            v, it.pyro3UntilMaxDelayS, it.pyro3TriggerValue,
-                        ),
-                    )
-                }
-            },
-            onUntilTilt = { v ->
-                edit { it.copy(pyro3UntilTiltDeg = v) }
-            },
-            onUntilMax = { v ->
-                edit { it.copy(pyro3UntilMaxDelayS = v) }
-            },
-        )
-        PyroChannelSection(
-            4, active.pyro4Enabled, active.pyro4TriggerMode, active.pyro4TriggerValue,
-            active.pyro4MaxTiltDeg, active.pyro4MaxTiltEverDeg,
-            active.pyro4MinHeightM, active.pyro4MinClimbMps,
-            active.pyro4UntilTiltOn, active.pyro4UntilTiltDeg, active.pyro4UntilMaxDelayS, session,
-            onTestFire = onOpenPyroTest,
-            onEnabled = { v ->
-                edit { it.copy(pyro4Enabled = v) }
-            },
-            onMode = { v ->
-                edit { it.copy(pyro4TriggerMode = v) }
-            },
-            onValue = { v ->
-                edit { it.copy(pyro4TriggerValue = v) }
-            },
-            onTilt = { v ->
-                edit { it.copy(pyro4MaxTiltDeg = v) }
-            },
-            onTiltEver = { v ->
-                edit { it.copy(pyro4MaxTiltEverDeg = v) }
-            },
-            onMinHeight = { v ->
-                edit { it.copy(pyro4MinHeightM = v) }
-            },
-            onMinClimb = { v ->
-                edit { it.copy(pyro4MinClimbMps = v) }
-            },
-            onUntilOn = { v ->
-                edit {
-                    it.copy(
-                        pyro4UntilTiltOn = v,
-                        pyro4UntilMaxDelayS = PyroTriggerRule.untilMaxDelayOnSwitch(
-                            v, it.pyro4UntilMaxDelayS, it.pyro4TriggerValue,
-                        ),
-                    )
-                }
-            },
-            onUntilTilt = { v ->
-                edit { it.copy(pyro4UntilTiltDeg = v) }
-            },
-            onUntilMax = { v ->
-                edit { it.copy(pyro4UntilMaxDelayS = v) }
-            },
-        )
+        val channelPage = LocalPyroChannelPage.current
+        PyroChannelRows(
+            active.pyroChannels,
+            rememberPyroDelivery(
+                store, syncer, knownDevices, active.id,
+                boards = if (board != null) listOf(unitId) else boardsIn(active.id, boards).keys.toList(),
+                links = if (board != null) mapOf(unitId to board).filterValues { connected } else links,
+            ),
+        ) { ch ->
+            channelPage?.open(ch, unitId.ifEmpty { null }, rocketId) { changedHere = changedHere + ConfigGroup.PYRO }
+        }
         Caption(
             "One shared arm switch closes briefly for each fire pulse. Test continuity " +
                 "and test-fire before flight.",
@@ -1402,7 +1226,7 @@ private fun FirmwareRow(name: String, board: DeviceSession, onOpen: ((DeviceSess
 
 /** Rows that open pages, under the section that says whose they are. */
 @Composable
-private fun Rows(content: @Composable () -> Unit) {
+internal fun Rows(content: @Composable () -> Unit) {
     Card { Column(Modifier.fillMaxWidth().padding(12.dp)) { content() } }
 }
 
@@ -1488,7 +1312,7 @@ private fun RocketNotes(
 
 /** Under the values of a section, when the rocket would refuse them ([SettingsLimits.refusedText]). */
 @Composable
-private fun RefusedLine(text: String?) {
+internal fun RefusedLine(text: String?) {
     if (text != null) {
         Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
@@ -1500,11 +1324,6 @@ internal fun ChangesUnsavedLine(store: RocketProfileStore) {
     val unsaved by store.changesUnsaved.collectAsState()
     if (unsaved) RefusedLine(BoardText.CHANGES_UNSAVED)
 }
-
-/** What a pyro channel's field takes, gray; in red, with what comes of it, while what it holds is not [accepted]. */
-@Composable
-private fun RangeLine(range: String, accepted: Boolean) =
-    if (accepted) Caption(range) else RefusedLine("$range Not sent until it is changed.")
 
 /** Whether the rocket would refuse [g] for the values [taken] over into settings it takes. */
 private fun refusedFor(g: ConfigGroup, taken: RocketProfile.() -> RocketProfile): Boolean =
@@ -2116,13 +1935,13 @@ internal fun BoardCalibrationRows(
 }
 
 @Composable
-private fun SummaryRow(label: String, value: String) {
+private fun SummaryRow(label: String, value: String, refused: Boolean = false) {
     SideBySide {
         Text(label, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium)
         Text(
             value,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (refused) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -2297,15 +2116,17 @@ internal fun RadioLinkSection(
     if (typing) FrequencyDialog(session) { typing = false }
 }
 
-/** A row that opens something: its label, what it is now, and the arrow. */
+/** A row that opens something: its label, what it is now ([refused]: in red), and the arrow. */
 @Composable
-private fun ValueRow(label: String, value: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun ValueRow(
+    label: String, value: String, enabled: Boolean = true, refused: Boolean = false, onClick: () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
             .alpha(if (enabled) 1f else 0.38f).padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f)) { SummaryRow(label, value) }
+        Box(Modifier.weight(1f)) { SummaryRow(label, value, refused) }
         Chevron()
     }
 }
@@ -2644,7 +2465,7 @@ private fun Chevron() = Icon(
 )
 
 @Composable
-private fun ToggleRow(
+internal fun ToggleRow(
     label: String,
     value: Boolean,
     enabled: Boolean = true,
@@ -2756,340 +2577,12 @@ private fun NumField(
 
 /** What the value in the field beside it counts in.  Large text wraps, so that the value has room. */
 @Composable
-private fun ValueUnit(text: String) = Text(
+internal fun ValueUnit(text: String) = Text(
     text,
     Modifier.widthIn(max = 120.dp),
     style = MaterialTheme.typography.bodySmall,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
 )
-
-/** The trigger menu, in `PyroTriggerMode` order: index = mode. */
-private val PYRO_TRIGGER_LABELS = listOf(
-    "Time after apogee", "Altitude on descent", "Time after launch", "Time after burnout",
-)
-
-/**
- * iOS Pyro-tab channel section: Enabled toggle; when enabled, the trigger
- * picker + unit-aware value field (canonical storage: seconds for modes 0, 2
- * and 3, METERS for mode 1 — entered/shown in the display unit, #160) + the
- * iOS explainer caption; for an ascent mode (staging, air start) the two
- * tilt limits too (since launch, then when it fires), the two floors (min
- * height, min climb rate) and the "Delay until predicted tilt" toggle with,
- * while it is on, its predicted tilt and max delay; then the continuity test
- * controls.
- */
-@Composable
-private fun PyroChannelSection(
-    channel: Int,
-    enabled: Boolean,
-    mode: Int,
-    value: Float,
-    maxTiltDeg: Int,
-    maxTiltEverDeg: Int,
-    minHeightM: Float,
-    minClimbMps: Float,
-    untilTiltOn: Boolean,
-    untilTiltDeg: Int,
-    untilMaxDelayS: Float,
-    session: DeviceSession?,
-    onTestFire: ((Int) -> Unit)?,
-    onEnabled: (Boolean) -> Unit,
-    onMode: (Int) -> Unit,
-    onValue: (Float) -> Unit,
-    onTilt: (Int) -> Unit,
-    onTiltEver: (Int) -> Unit,
-    onMinHeight: (Float) -> Unit,
-    onMinClimb: (Float) -> Unit,
-    onUntilOn: (Boolean) -> Unit,
-    onUntilTilt: (Int) -> Unit,
-    onUntilMax: (Float) -> Unit,
-) {
-    Section("Pyro Channel $channel") {
-        ToggleRow("Enabled", enabled, onChange = onEnabled)
-        if (enabled) {
-            // Seconds for every mode but altitude on descent.
-            val isTime = PyroTriggerRule.isTime(mode)
-            val ascent = PyroTriggerRule.isAscent(mode)
-            // Four triggers no longer fit a segmented row (the #1485 rate
-            // menu's reason), so a menu. Re-picking the same one sends
-            // nothing, as the segmented row did.
-            DropdownField(
-                "Trigger", PYRO_TRIGGER_LABELS, mode,
-                { if (it != mode) onMode(it) }, Modifier.fillMaxWidth(),
-            )
-            val units = com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem.current
-            val imperial = units == com.tinkerbug.tinkerrocket.session.UnitSystem.IMPERIAL
-            // An ascent delay is read back to 0.01 s, so it is shown so.
-            val display =
-                if (ascent) String.format(Locale.ROOT, "%.2f", value)
-                else if (isTime) PyroTriggerRule.delayText(value)
-                else String.format(
-                    Locale.ROOT, "%.0f",
-                    UnitFormatter.altitudeValue(value.toDouble(), units),
-                )
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                NumField(PyroTriggerRule.valueLabel(mode, untilTiltOn), display, Modifier.weight(1f)) { s ->
-                    // #1775: an entry that is not a finite number ("NaN"
-                    // parses) leaves the saved value as it is, as an
-                    // unparseable one always did. A finite one the rocket
-                    // would refuse is stored, so the field and the settings
-                    // agree: the range caption below turns red, and the
-                    // syncer sends no pyro config until it passes.
-                    PyroTriggerRule.entry(s)?.let { v ->
-                        onValue(
-                            if (isTime) v
-                            else UnitFormatter.altitudeToMeters(v.toDouble(), units).toFloat(),
-                        )
-                    }
-                }
-                ValueUnit(
-                    when (mode) {
-                        PyroTriggerRule.MODE_TIME_AFTER_APOGEE -> "s after apogee"
-                        PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "s after launch"
-                        PyroTriggerRule.MODE_TIME_AFTER_BURNOUT -> "s after burnout"
-                        else -> "${UnitFormatter.altitudeUnit(units)} on descent"
-                    },
-                )
-            }
-            // The help and the range read as one caption (owner, 2026-12-06),
-            // as on iOS.
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Caption(PyroTriggerRule.triggerHelp(mode, untilTiltOn))
-                // #1775: red, and the pyro config held back by the syncer,
-                // while this channel's saved trigger is one the rocket
-                // refuses: a channel switched to altitude before its value is set,
-                // or a value typed outside the range.
-                RangeLine(PyroTriggerRule.rangeText(mode, imperial), PyroTriggerRule.acceptsValue(mode, value))
-            }
-            if (ascent) {
-                // The two tilt limits, whole degrees. An entry that is not
-                // one stores nothing, and one the rocket refuses is stored
-                // and shown red, as the delay is (#1775): the syncer sends no
-                // pyro config until both pass.
-                // 1. Since launch, latched: one moment past it after launch
-                //    and the channel never fires that flight. Its range
-                //    starts at the tilt when it fires, as entered.
-                NumField(
-                    "Max tilt since launch (°)", maxTiltEverDeg.toString(), Modifier.fillMaxWidth(),
-                    keyboard = KeyboardType.Number,
-                ) { s ->
-                    PyroTriggerRule.tiltEntry(s)?.let(onTiltEver)
-                }
-                RangeLine(
-                    PyroTriggerRule.tiltEverRangeText(maxTiltDeg),
-                    PyroTriggerRule.acceptsTiltEver(maxTiltEverDeg, maxTiltDeg),
-                )
-                // 2. When it fires: read when the delay runs out (and while
-                //    the channel waits its turn); over it then, the channel
-                //    never fires that flight.
-                NumField(
-                    "Max tilt when it fires (°)", maxTiltDeg.toString(), Modifier.fillMaxWidth(),
-                    keyboard = KeyboardType.Number,
-                ) { s ->
-                    PyroTriggerRule.tiltEntry(s)?.let(onTilt)
-                }
-                RangeLine(PyroTriggerRule.tiltRangeText(), PyroTriggerRule.acceptsTilt(maxTiltDeg))
-                // 3, 4. The floors, read when the delay runs out. Stored in
-                // meters and m/s, shown in whole display units; NumField
-                // commits only changed text, so a value left as loaded keeps
-                // the stored one (15 m shown as 49 ft stays 15 m).
-                NumField(
-                    "Min height above pad (${if (imperial) "ft" else "m"})",
-                    PyroTriggerRule.minHeightText(minHeightM, imperial), Modifier.fillMaxWidth(),
-                ) { s ->
-                    PyroTriggerRule.floorEntry(s, imperial)?.let(onMinHeight)
-                }
-                RangeLine(PyroTriggerRule.minHeightRangeText(imperial), PyroTriggerRule.acceptsMinHeight(minHeightM))
-                NumField(
-                    "Min climb rate (${if (imperial) "ft/s" else "m/s"})",
-                    PyroTriggerRule.minClimbText(minClimbMps, imperial), Modifier.fillMaxWidth(),
-                ) { s ->
-                    PyroTriggerRule.floorEntry(s, imperial)?.let(onMinClimb)
-                }
-                RangeLine(PyroTriggerRule.minClimbRangeText(imperial), PyroTriggerRule.acceptsMinClimb(minClimbMps))
-                // 5. Delay until predicted tilt, off by default: the delay
-                //    becomes the earliest it fires, and from then it waits
-                //    for the predicted tilt, or the max delay. Its two
-                //    fields show only while it is on, and are kept while it
-                //    is off. Each is stored as entered and shown red when
-                //    the rocket refuses it, as the fields above are.
-                ToggleRow("Delay until predicted tilt", untilTiltOn, onChange = onUntilOn)
-                if (untilTiltOn) {
-                    NumField(
-                        "Predicted tilt (°)", untilTiltDeg.toString(), Modifier.fillMaxWidth(),
-                        keyboard = KeyboardType.Number,
-                    ) { s ->
-                        PyroTriggerRule.tiltEntry(s)?.let(onUntilTilt)
-                    }
-                    // The help and the range read as one caption (owner,
-                    // 2026-12-06), as on iOS.
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Caption(PyroTriggerRule.UNTIL_TILT_CAPTION)
-                        // Up to the tilt when it fires, as entered.
-                        RangeLine(
-                            PyroTriggerRule.untilTiltRangeText(maxTiltDeg),
-                            PyroTriggerRule.acceptsUntilTilt(untilTiltDeg, maxTiltDeg),
-                        )
-                    }
-                    // Shown and entered as the Delay is, on the Delay's clock.
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        NumField(
-                            "Max delay", String.format(Locale.ROOT, "%.2f", untilMaxDelayS), Modifier.weight(1f),
-                        ) { s ->
-                            PyroTriggerRule.entry(s)?.let(onUntilMax)
-                        }
-                        ValueUnit(
-                            if (mode == PyroTriggerRule.MODE_TIME_AFTER_LAUNCH) "s after launch" else "s after burnout",
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Caption(PyroTriggerRule.UNTIL_MAX_DELAY_CAPTION)
-                        RangeLine(
-                            PyroTriggerRule.untilMaxDelayRangeText(value),
-                            PyroTriggerRule.acceptsUntilMaxDelay(untilMaxDelayS, value),
-                        )
-                    }
-                }
-                Caption(PyroTriggerRule.ASCENT_EXPLANATION)
-            }
-        }
-        session?.let { PyroTestControls(it, channel, onTestFire) }
-    }
-}
-
-/**
- * iOS PyroChannelTestControls twin — a CHILD composable so telemetry-rate
- * recomposition stays contained (the #361 keyboard fix; the Settings screen
- * itself reads no telemetry).  Direct connected rocket links only.  Test
- * Pyro Channel opens the full-screen test fire (#1650, [onTestFire]); a
- * base station's test fire opens from the dashboard's relay pyro tiles.
- */
-@Composable
-private fun PyroTestControls(session: DeviceSession, channel: Int, onTestFire: ((Int) -> Unit)?) {
-    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
-    if (session.isBaseStation) return
-    val connected by session.isConnected.collectAsState()
-    if (!connected) return
-
-    val armed by remember(session) {
-        session.telemetry.map { it.pyroArmed }.distinctUntilChanged()
-    }.collectAsState(initial = false)
-    val fired by remember(session, channel) {
-        session.telemetry.map { it.pyroFired(channel) }.distinctUntilChanged()
-    }.collectAsState(initial = false)
-    // #828: was `telemetry.pyroCont(channel)` ANDed with a LIVE check and
-    // drawn green/red. That collapse cannot express "never measured this
-    // session", so an untested channel rendered as a confident MEASURED open
-    // — read by an operator as a dead igniter or a spent charge, on a channel
-    // that is in fact live. The flow already folds in connection and the #297
-    // live gate, and emits only when the verdict changes.
-    val continuity by remember(session, channel) {
-        session.pyroContinuityFlow(channel)
-    }.collectAsState(initial = PyroContinuity.NO_DATA)
-    val inflight by remember(session) {
-        session.telemetry.map { it.state == "INFLIGHT" }.distinctUntilChanged()
-    }.collectAsState(initial = false)
-    val contPendingUntil by session.contTestPendingUntil.collectAsState()
-
-    // iOS contTestActive: a 5 s reveal window after a manual test, so the
-    // readout is visible even while unarmed.
-    var contTestActive by remember { mutableStateOf(false) }
-    LaunchedEffect(contTestActive) {
-        if (contTestActive) {
-            delay(5_000)
-            contTestActive = false
-        }
-    }
-    // TESTING ends on a clock edge — tick until the window expires.
-    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(contPendingUntil) {
-        // The state and the loop condition must read the SAME sample —
-        // sampling twice lets the deadline fall between them and strands the
-        // spinner on forever (nothing rewrites nowMs once the loop exits).
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            if ((contPendingUntil[channel] ?: 0L) <= nowMs) break
-            delay(150)
-        }
-    }
-    val testing = (contPendingUntil[channel] ?: 0L) > nowMs
-
-    if (armed || contTestActive) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Continuity", style = MaterialTheme.typography.bodyLarge)
-            if (testing) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
-                    Text(
-                        "TESTING",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            } else {
-                TrPyroContinuityBadge(
-                    state = continuity,
-                    dotSize = 8.dp,
-                    // This row sits beside a bodyLarge label, so it overrides
-                    // the badge's compact default rather than forking it.
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        }
-    }
-    val blocked = armed || fired || inflight
-    if (!blocked) {
-        // Rail gate (iOS PyroChannelTestControls twin): with the FC powered
-        // off the OC refuses cmd 35 outright — a queued test would deliver
-        // its ARM pulse at the next power-on — so don't offer a button that
-        // can only be refused.  pwrPinOn reads false until the first
-        // telemetry frame, which fails safe to disabled (#377).
-        val railOn by remember(session) {
-            session.telemetry.map { it.pwrPinOn }.distinctUntilChanged()
-        }.collectAsState(initial = false)
-        // Nor while the rocket sends a file, or nothing at all: a test would
-        // wait there and run later.
-        val pathBlock by remember(session) { session.pyroPathBlockFlow() }
-            .collectAsState(initial = session.pyroPathBlock())
-        val canTest = railOn && pathBlock == null
-        TextButton(
-            enabled = canTest,
-            onClick = {
-                session.sendPyroContTest(channel)
-                contTestActive = true
-            },
-        ) { Text("Test Continuity") }
-        // Same gates: the OC refuses cmd 36 with the rail off, since a queued
-        // fire would go off at the next power-on.
-        if (onTestFire != null) {
-            TextButton(enabled = canTest, onClick = { onTestFire(channel) }) {
-                Text("Test Pyro Channel", color = if (canTest) tr.statusWarn else Color.Unspecified)
-            }
-        }
-        if (!canTest) {
-            Text(
-                pathBlock?.text ?: "Power on the rocket to test.",
-                style = MaterialTheme.typography.bodySmall,
-                color = tr.statusWarn,
-            )
-        }
-    }
-}
 
 /** Logging-rate choices in picker order (iOS `RocketProfile.imuRateChoices`). */
 private val IMU_RATE_CHOICES: List<Pair<String, Int>> = listOf(
@@ -3515,11 +3008,10 @@ private fun Caption(text: String) {
 
 /**
  * iOS wheel/menu Picker analog: labeled dropdown.  Opening it leaves the field
- * being typed in: what is typed there was meant for the choice so far (a pyro
- * channel's value, before another trigger).
+ * being typed in: what is typed there was meant for the choice so far.
  */
 @Composable
-private fun DropdownField(
+internal fun DropdownField(
     label: String,
     options: List<String>,
     selected: Int,

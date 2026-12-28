@@ -13,9 +13,11 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isNotSelected
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -33,6 +36,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.protocol.Commands
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
@@ -40,6 +44,7 @@ import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
+import com.tinkerbug.tinkerrocket.session.PyroChannelText
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.TransportEvent
 import com.tinkerbug.tinkerrocket.session.TransportFactory
@@ -505,6 +510,9 @@ class TinkerRocketAppTest {
         onFleet {
             val list = ChecklistId(atlas, "BOARD1")
             container.preflightStore.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), list)
+            container.profileStore.edit(atlas) {
+                it.copy(pyro1Enabled = true, pyro1TriggerMode = PyroTriggerRule.MODE_TIME_AFTER_BURNOUT, pyro1UntilTiltOn = true)
+            }
             repeat(12) { container.preflightStore.addStep(PreflightItem(title = "Step $it"), list) }
             container.knownDevices.deviceDidReportIdentity(
                 "BOARD1", "Main", BleDeviceType.ROCKET, 5, rocketID = 1, pusher = null,
@@ -526,9 +534,45 @@ class TinkerRocketAppTest {
         }
         endsWith("Removes it from this app only.", "My Devices", "Main")
         endsWith("A board's rocket is picked on its page", "Rockets", "Atlas")
-        endsWith("One shared arm switch closes briefly", "Rockets", "Atlas", "Rocket Settings", "Pyro Channels")
+        endsWith(PyroTriggerRule.ASCENT_EXPLANATION, "Rockets", "Atlas", "Rocket Settings", "Pyro Channels", "CH1")
         endsWith("Steps marked ⚡ are verified by the app", "Rockets", "Atlas", "13 steps")
         endsWith("currents and firmware", connected = true)
+    }
+
+    /** Turning the phone builds every screen anew, and the dashboard's tools and Settings close with their link. */
+    @Test
+    fun aPyroChannelBeingEdited_outlivesATurnedPhoneAndItsLink() {
+        val atlas = rocket("Atlas", "BOARD1")
+        fun typed() = compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes()
+            .map { it.config[SemanticsProperties.EditableText].text }
+        open { activity ->
+            connect("aa:01", "BOARD1").reportSettings()
+            compose.onNodeWithContentDescription("Settings").performClick()
+            waitFor("the board's settings") { count("Pyro Channels") == 1 }
+            tap("Pyro Channels")
+            tap("CH1")
+            waitFor("the page is filled") { count("Enabled") == 1 }
+            assertEquals("Settings are not read out under it", 0, count("Pyro Channels"))
+            compose.onNode(isToggleable()).performClick()
+            compose.onNode(hasSetTextAction()).performTextReplacement("2.5")
+            compose.waitForIdle()
+
+            activity.recreate()
+            compose.waitForIdle()
+            assertEquals(listOf("2.5"), typed())
+            links.getValue("aa:01").drop()
+            waitFor("the page says so") { count(PyroChannelText.notConnected("Board ARD1")) == 1 }
+            assertEquals(listOf("2.5"), typed())
+
+            activity.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            compose.waitForIdle()
+            assertEquals(1, count("Save changes to CH1?"))
+            press("Keep Editing")
+            press("Save")
+            assertEquals(0, count("Enabled"))
+        }
+        val channel = container.profileStore.settingsOf(atlas)!!.pyroChannels[0]
+        assertEquals(true to 2.5f, channel.enabled to channel.value)
     }
 
     /** As the phone says how high its bars are, in pixels, which are dp here. */

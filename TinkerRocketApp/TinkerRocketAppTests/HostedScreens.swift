@@ -78,10 +78,30 @@ extension UIViewController {
         return alertNow != nil
     }
 
-    private var alertNow: UIAlertController? {
+    private var alertNow: UIAlertController? { topSheet as? UIAlertController }
+
+    /// Opens a pyro channel's page from its row in Settings, and waits until it
+    /// is up and filled.
+    func openChannel(_ channel: Int) async throws -> UIViewController {
+        try await tap(PyroChannelText.title(channel))
+        for _ in 0..<60 {
+            if let page = topSheet, !page.isBeingPresented, page.labels.contains("Enabled") { return page }
+            await settle(0.1)
+        }
+        return try XCTUnwrap(nil, "no page: \(topSheet?.labels ?? [])")
+    }
+
+    /// What is presented over the screen, the last one.
+    var topSheet: UIViewController? {
         var top = presentedViewController
         while let next = top?.presentedViewController { top = next }
-        return top as? UIAlertController
+        return top
+    }
+
+    func waitForNoSheet(line: UInt = #line) async {
+        for _ in 0..<60 where presentedViewController != nil { await settle(0.1) }
+        XCTAssertNil(presentedViewController, "\(topSheet?.labels ?? [])", line: line)
+        await settle()
     }
 
     /// The items of the screen's one menu, in order, and which are checked.

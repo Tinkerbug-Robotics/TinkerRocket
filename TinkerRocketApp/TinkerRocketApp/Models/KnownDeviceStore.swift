@@ -189,6 +189,14 @@ final class KnownDeviceStore: ObservableObject {
             .map(\.effectiveRocketID))
     }
 
+    /// The same boards with their names, for the box a Board ID is typed in.
+    func boardIDs(networkID: UInt8, excluding unitID: String) -> [(id: UInt8, name: String)] {
+        devices.filter {
+            $0.unitID != unitID && $0.deviceType != .baseStation && $0.effectiveNetworkID == networkID
+                && $0.effectiveRocketID > 0
+        }.map { ($0.effectiveRocketID, $0.listName.isEmpty ? $0.unitID : $0.listName) }
+    }
+
     /// Lowest rocket ID from 1 that neither another known rocket on the
     /// network nor `alsoInUse` (the rockets the fleet can hear right now)
     /// holds.

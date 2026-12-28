@@ -352,7 +352,7 @@ nonisolated enum BoardText {
     private static func names(_ groups: Set<ConfigGroup>) -> String { ConfigGroup.names(ConfigGroup.ordered(groups)) }
 
     /// "A", "A and B", "A, B and C".
-    private static func listed(_ names: [String]) -> String {
+    static func listed(_ names: [String]) -> String {
         guard names.count > 1, let last = names.last else { return names.first ?? "" }
         return "\(names.dropLast().joined(separator: ", ")) and \(last)"
     }

@@ -206,6 +206,12 @@ control writes through as soon as it changes. If you add a setting, wire it the 
 — a control that waits for a confirmation step is inconsistent with every other control
 on the screen, and the user will assume it took effect.
 
+Two exceptions, by the owner's decision of 2026-12-28 (#2157), change only on Save: **a
+pyro channel**, Enabled included (`PyroChannelView`, a page with Cancel and Save), and
+**the Board ID** (`BoardIDBox` in `DeviceManagerView`). Both keep what is typed in a draft
+that never reaches the store (`PyroChannelDraft`, `BoardIDDraft`), and the pyro page asks
+before a change is lost. Do not add a third without a decision of the same kind.
+
 **Never read live telemetry inside a `Form` section that holds a focused `TextField`
 (#361).** The section re-renders on every telemetry frame, which drops the keyboard
 mid-entry and makes the field feel frozen. Keep live readback and text entry in separate

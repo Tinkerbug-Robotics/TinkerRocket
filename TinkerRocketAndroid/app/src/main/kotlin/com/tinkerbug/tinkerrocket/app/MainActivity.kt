@@ -106,6 +106,13 @@ class MainActivity : ComponentActivity() {
         saveRocketsAgain()
     }
 
+    // The app was swiped away, as the process can outlive: it starts at the
+    // front page the next time, not on a pyro channel. A turned phone keeps it.
+    override fun onDestroy() {
+        if (isFinishing) (application as TinkerRocketApp).container.pyroChannelPage.close()
+        super.onDestroy()
+    }
+
     private fun saveRocketsAgain() {
         val container = (application as TinkerRocketApp).container
         container.fleetScope.launch {
@@ -181,8 +188,13 @@ class MainActivity : ComponentActivity() {
                     com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem provides unitSystem,
                     com.tinkerbug.tinkerrocket.app.theme.LocalAppNetworkId provides appNetworkId,
                     LocalOfflineTileCache provides container.tileCache,   // #1092 item 1
+                    LocalPyroChannelPage provides container.pyroChannelPage,
                 ) {
-                Surface(Modifier.fillMaxSize().statusBarsPadding()) {
+                var demoFleet by remember {
+                    mutableStateOf<FleetManager<DeviceSession>?>(null)
+                }
+                val fleet = demoFleet ?: container.fleet
+                Surface(Modifier.fillMaxSize().statusBarsPadding().coveredBy(container.pyroChannelPage)) {
                     // Where an opened .trfw waits, said over whatever screen is
                     // up (iOS RocketPackageOpening's alert).
                     RocketPackageNotice(container.rocketPackages)
@@ -199,11 +211,6 @@ class MainActivity : ComponentActivity() {
                         return@Surface
                     }
                     val granted by permissionsGranted
-                    var demoFleet by remember {
-                        mutableStateOf<FleetManager<DeviceSession>?>(null)
-                    }
-                    val fleet = demoFleet ?: container.fleet
-
                     val devices by fleet.devices.collectAsState()
                     val active by fleet.activeDeviceId.collectAsState()
                     val connectedDevice = active?.let { devices[it] }
@@ -568,8 +575,6 @@ class MainActivity : ComponentActivity() {
                                             // three calibrations as iOS does.
                                             onOpenMagCal = { open("magcal", settingsBoard) },
                                             onOpenGyroCal = { open("sensorcal", settingsBoard) },
-                                            // #1650: a direct link's Test Pyro Channel.
-                                            onOpenPyroTest = { ch -> open(pyroTestTool(ch), settingsBoard) },
                                             onOpenReverseDriftCast = openReverseDriftCast,
                                             // An unfinished whole-rocket update locks
                                             // the flight computer's settings.
@@ -688,6 +693,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                PyroChannelPageHost(
+                    container.pyroChannelPage, container.profileStore, container.syncer, container.knownDevices,
+                    container.fleetScope, rememberBoardLinks(fleet),
+                )
                 }
             }
         }

@@ -37,6 +37,7 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
     /// that rocket's link itself on every render (PreflightLinkTests).
     private let deviceSheets: [(name: String, open: (BLEDevice) -> DashboardSheet)] = [
         ("settings", DashboardSheet.settings),
+        ("pyroChannel", { .pyroChannel(2, $0, unitID: "BOARD1") }),
         ("files", DashboardSheet.files),
         ("simulator", DashboardSheet.simulator),
         ("servoTest", DashboardSheet.servoTest),
@@ -45,7 +46,7 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
 
     private func device(of sheet: DashboardSheet) -> BLEDevice? {
         switch sheet {
-        case .settings(let d), .files(let d), .simulator(let d), .servoTest(let d),
+        case .settings(let d), .pyroChannel(_, let d, _), .files(let d), .simulator(let d), .servoTest(let d),
              .frequencyScan(let d):
             return d
         case .driftCast, .preflight:

@@ -207,6 +207,32 @@ extension RocketProfileStore {
     }
 }
 
+extension RocketProfileStore {
+    /// Where `rocketId`'s pyro settings are on the way to `boards`. nil: there
+    /// is nothing to say of it, as while nobody has set them. `link`: a board's
+    /// own, while it is connected.
+    func pyroDelivery(of rocketId: UUID, to boards: [String], link: (String) -> BLEDevice?, syncer: ActiveRocketSyncer,
+                      name: (String) -> String) -> PyroDelivery? {
+        guard let settings = settings(of: rocketId), settings.owned.contains(.pyro) else { return nil }
+        let waiting = boards.filter { owed(to: $0).contains(.pyro) }
+        if waiting.isEmpty {
+            let reports = boards.compactMap { link($0)?.rocketConfig }
+            return !reports.isEmpty && reports.allSatisfy {
+                $0.pyroSource == .flightComputer && $0.pyroStoredOnFlightComputer == true
+            } ? .onBoard : nil
+        }
+        if let why = SettingsLimits.notSentText(.pyro, settings) { return .refused(why) }
+        guard let board = waiting.lazy.compactMap(link).first else { return .waiting(PyroDelivery.saved(for: waiting.map(name))) }
+        let state = syncer.state(of: board)
+        switch state {
+        case .waitingForPower, .waitingInFlight, .waitingForDownload, .otherBoard, .failed:
+            return state.text.map { .waiting($0) }
+        case .idle, .reading, .needsRocket, .sending, .confirmingPyro, .synced:
+            return .sending
+        }
+    }
+}
+
 /// One rocket's row: what it is called and what it says.
 struct NamedRow {
     let rocket: RocketSubject

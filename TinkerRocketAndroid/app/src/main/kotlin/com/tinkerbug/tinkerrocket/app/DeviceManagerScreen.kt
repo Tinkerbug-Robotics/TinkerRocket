@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Memory
@@ -40,11 +41,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.AppNetwork
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BoardCalibration
+import com.tinkerbug.tinkerrocket.session.BoardIdDraft
+import com.tinkerbug.tinkerrocket.session.BoardIdText
 import com.tinkerbug.tinkerrocket.session.BoardQuestion
 import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.ConfigGroups
@@ -597,6 +601,7 @@ private fun KnownDeviceDetail(
     val devices by store.devices.collectAsState()
     val rec = devices.firstOrNull { it.unitID == unitID }
     var showRename by remember { mutableStateOf(false) }
+    var showBoardId by remember { mutableStateOf(false) }
     var showForget by remember { mutableStateOf(false) }
 
     Column(
@@ -651,32 +656,20 @@ private fun KnownDeviceDetail(
         if (rec.deviceType == BleDeviceType.ROCKET) {
             Card {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Board ID", style = MaterialTheme.typography.titleMedium)
+                    Text(BoardIdText.TITLE, style = MaterialTheme.typography.titleMedium)
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            if (rec.effectiveRocketID > 0) {
-                                "ID: ${rec.effectiveRocketID}" +
-                                    if (rec.pendingRocketID != null) "  (queued)" else ""
-                            } else {
-                                "ID: not set"
-                            },
+                            BoardIdText.label(rec.effectiveRocketID, queued = rec.pendingRocketID != null),
                             style = MaterialTheme.typography.bodyLarge,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = { bumpRocketId(rec, -1, store, fleetScope, pusher) }) { Text("−") }
-                            OutlinedButton(onClick = { bumpRocketId(rec, +1, store, fleetScope, pusher) }) { Text("+") }
-                        }
+                        OutlinedButton(onClick = { showBoardId = true }) { Text(BoardIdText.CHANGE) }
                     }
                     Text(
-                        if (connected) {
-                            "1–254, unique within your network."
-                        } else {
-                            "1–254, unique within your network. Changes apply at the next connect."
-                        },
+                        if (connected) BoardIdText.UNIQUE else "${BoardIdText.UNIQUE} ${BoardIdText.LATER}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -809,6 +802,18 @@ private fun KnownDeviceDetail(
             dismissButton = { TextButton(onClick = { showRename = false }) { Text("Cancel") } },
         )
     }
+    if (showBoardId && rec != null) {
+        val others = devices.filter {
+            it.unitID != unitID && it.deviceType != BleDeviceType.BASE_STATION &&
+                it.effectiveNetworkID == rec.effectiveNetworkID && it.effectiveRocketID > 0
+        }
+        BoardIdDialog(
+            current = rec.effectiveRocketID,
+            others = others.map { it.effectiveRocketID to it.effectiveName },
+            connected = connected,
+            onClose = { showBoardId = false },
+        ) { id -> fleetScope.launch { store.setRocketId(id, unitID, pusher(unitID)) } }
+    }
     if (showForget && rec != null) {
         AlertDialog(
             onDismissRequest = { showForget = false },
@@ -881,18 +886,45 @@ private fun CurrentRocketCard(
 }
 
 /**
- * iOS bumpRocketID verbatim: unset (0) becomes 1 on the first tap in either
- * direction; thereafter steps clamp to the firmware's 1–254.
+ * A Board ID typed in, which changes only on Save (owner, 2026-12-28).
+ * [others]: the ID and the name of each other board on its network.  iOS twin:
+ * BoardIDBox.
  */
-private fun bumpRocketId(
-    rec: KnownDevice,
-    delta: Int,
-    store: KnownDeviceStore,
-    fleetScope: CoroutineScope,
-    pusher: (String) -> DeviceSession?,
+@Composable
+private fun BoardIdDialog(
+    current: Int, others: List<Pair<Int, String>>, connected: Boolean, onClose: () -> Unit, onSave: (Int) -> Unit,
 ) {
-    val current = rec.effectiveRocketID
-    val next = if (current == 0) 1 else (current + delta).coerceIn(1, 254)
-    if (next == current) return
-    fleetScope.launch { store.setRocketId(next, rec.unitID, pusher(rec.unitID)) }
+    var draft by remember {
+        mutableStateOf(BoardIdDraft.of(current, KnownDeviceStore.lowestFreeRocketID(others.map { it.first }.toSet())))
+    }
+    val (line, refused) = draft.caption(connected)
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(BoardIdText.TITLE) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = draft.text,
+                    onValueChange = { draft = draft.copy(text = it) },
+                    singleLine = true,
+                    isError = refused,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                Text(
+                    line, style = MaterialTheme.typography.bodySmall,
+                    color = if (refused) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                draft.takenBy(others)?.let {
+                    Text(
+                        it, style = MaterialTheme.typography.bodySmall,
+                        color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = draft.canSave, onClick = { draft.value?.let(onSave); onClose() }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
 }

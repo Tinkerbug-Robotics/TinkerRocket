@@ -481,7 +481,14 @@ private fun DeviceCards(
             } else {
                 PyroCard(
                     session, telemetry, dataStatus, phase, profileStore, fleet.knownDevices, inRocket = rocket != null,
-                    safing = safingLine(phase, telemetry, relayed, verdict), onTool = onTool,
+                    safing = safingLine(phase, telemetry, relayed, verdict), syncer = syncer, onTool = onTool,
+                    onChannel = LocalPyroChannelPage.current?.let { page ->
+                        { ch ->
+                            // The page is synced over this link.
+                            fleet.setActiveDevice(device.deviceId)
+                            page.open(ch, identity.unitId)
+                        }
+                    },
                     // Said only of live Bluetooth data (docs/glossary.md).
                     isSafe = phase == DisplayPhase.OFF && !gone && freshness.staleAgeSec(nowMs) == null,
                 )
@@ -844,7 +851,10 @@ private fun PyroCard(
     inRocket: Boolean,
     safing: String?,
     isSafe: Boolean,
+    syncer: ActiveRocketSyncer?,
     onTool: (String?) -> Unit,
+    /** Opens a channel's page, over the board's own link. */
+    onChannel: ((Int) -> Unit)?,
 ) {
     val connected by session.isConnected.collectAsState()
     val identity by session.identity.collectAsState()
@@ -998,9 +1008,14 @@ private fun PyroCard(
             },
             modifier = modifier,
             // On a relay the tile opens the stand-back test fire, as on
-            // iOS; the screen does the guarding. A direct link's test
-            // fire is under Settings, off the dashboard.
-            onTap = if (relay && !dropped) ({ onTool(pyroTestTool(ch)) }) else null,
+            // iOS; the screen does the guarding. On the board's own link, or
+            // once that has dropped, the channel's page, unless the board is
+            // in no rocket: it is the rocket's channels that are set.
+            onTap = when {
+                relay -> if (dropped) null else ({ onTool(pyroTestTool(ch)) })
+                inRocket && identity.unitId.isNotEmpty() -> onChannel?.let { { it(ch) } }
+                else -> null
+            },
         )
     }
 
@@ -1047,7 +1062,32 @@ private fun PyroCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (!relay && inRocket && syncer != null) {
+                PendingPyroSettings(session, identity.unitId, connected && !dropped, telemetry, profileStore, syncer, knownDevices)
+            }
         }
+    }
+}
+
+/** Pyro settings of its rocket that the board [unitId] does not have yet. */
+@Composable
+private fun PendingPyroSettings(
+    session: DeviceSession,
+    unitId: String,
+    connected: Boolean,
+    telemetry: TelemetryData,
+    store: RocketProfileStore,
+    syncer: ActiveRocketSyncer,
+    known: KnownDeviceStore,
+) {
+    val boards by store.boards.collectAsState()
+    val rocketId = boards[unitId]?.rocketId ?: return
+    val delivery = rememberPyroDelivery(
+        store, syncer, known, rocketId, listOf(unitId), if (connected) mapOf(unitId to session) else emptyMap(),
+    )
+    val state = rememberSyncState(syncer, session, known)
+    if (delivery != null && store.pyroSettings(unitId, telemetry, state) != PadVerdict.PyroSettings.ON_BOARD) {
+        PyroDeliveryLine(delivery)
     }
 }
 
@@ -1446,7 +1486,7 @@ private fun PyroTile(
     showTestButton: Boolean,
     onTestContinuity: () -> Unit,
     modifier: Modifier = Modifier,
-    /** #1650: a relay tile's tap opens the stand-back test fire (iOS relayMode onTest). */
+    /** Opens the channel's page; on a relay the stand-back test fire (#1650, iOS relayMode onTest). */
     onTap: (() -> Unit)? = null,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors

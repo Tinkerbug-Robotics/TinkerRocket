@@ -304,7 +304,12 @@ final class RocketPagesTests: XCTestCase {
         ]), "\(root.labels)")
 
         try await root.open(.pyro)
-        try await root.turn("Enabled", on: false)
+        let channel = try await root.openChannel(1)
+        try await channel.turn("Enabled", on: false)
+        XCTAssertEqual(rockets.settings(of: atlas)?.pyro1Enabled, true)
+        try await channel.tap("Save")
+        await root.waitForNoSheet()
+        XCTAssertTrue(root.labels.contains(PyroDelivery.saved(for: ["Bench 2"])), "\(root.labels)")
         let settings = try XCTUnwrap(rockets.settings(of: atlas))
         XCTAssertFalse(settings.pyro1Enabled)
         XCTAssertEqual(rockets.owed(to: bench), [.pyro])
@@ -325,8 +330,13 @@ final class RocketPagesTests: XCTestCase {
         let root = await host(RocketSettingsHost(rocketId: atlas))
         XCTAssertTrue(root.labels.contains("Bench 2 is connected: changes are sent to it now."), "\(root.labels)")
         try await root.open(.pyro)
-        try await root.turn("Enabled", on: true)
+        let channel = try await root.openChannel(1)
+        try await channel.turn("Enabled", on: true)
+        XCTAssertFalse(written.contains(34), "\(written)")
+        try await channel.tap("Save")
+        await root.waitForNoSheet()
         XCTAssertTrue(written.contains(34), "\(written)")
+        XCTAssertTrue(root.labels.contains(PyroDelivery.sending.text), "\(root.labels)")
 
         try await root.goBack()
         connected.receive(BoardPower.off.rawValue)
@@ -484,7 +494,9 @@ final class RocketPagesTests: XCTestCase {
         let other = await host(RocketSettingsHost(rocketId: atlas))
         try await other.open(.pyro)
         XCTAssertTrue(other.labels.contains(note), "\(other.labels)")
-        try await other.turn("Enabled", on: true)
+        let page = try await other.openChannel(1)
+        try await page.tap("Save")
+        await other.waitForNoSheet()
         XCTAssertEqual(rockets.owned(by: atlas), [.pyro])
         XCTAssertFalse(other.labels.contains(note), "\(other.labels)")
     }
@@ -506,7 +518,10 @@ final class RocketPagesTests: XCTestCase {
             XCTAssertEqual(root.labels.contains(flightStabilization), isTheBoards)
             XCTAssertFalse(root.labels.contains { $0.contains("unverified") }, "\(root.labels)")
             try await root.open(.pyro)
-            XCTAssertEqual(root.labels.contains("Test Pyro Channel"), isTheBoards)
+            let page = try await root.openChannel(1)
+            XCTAssertEqual(page.labels.contains(PyroChannelText.test), isTheBoards)
+            page.dismiss(animated: false)
+            await root.waitForNoSheet()
         }
     }
 
@@ -521,20 +536,17 @@ final class RocketPagesTests: XCTestCase {
 
     /// Opened again, a delay after apogee shows as it was typed.
     func testADelayWithTwoDecimalsShowsBoth() async throws {
-        var root = await host(RocketSettingsHost(rocketId: borealis))
+        let root = await host(RocketSettingsHost(rocketId: borealis))
         try await root.open(.pyro)
-        try await root.turn("Enabled", on: true)
-        XCTAssertEqual(rockets.settings(of: borealis)?.pyro1TriggerValue, 1)
-        try await root.type("0.25", over: "1.0")
+        var page = try await root.openChannel(1)
+        try await page.turn("Enabled", on: true)
+        try await page.type("0.25", over: "1.0")
+        try await page.tap("Save")
+        await root.waitForNoSheet()
         XCTAssertEqual(rockets.settings(of: borealis)?.pyro1TriggerValue, 0.25)
-        root = await host(RocketSettingsHost(rocketId: borealis))
-        try await root.open(.pyro)
-        XCTAssertTrue(root.fields.contains("0.25"), "\(root.fields)")
-
-        let connected = connect(backup, "Backup", "V10")
-        await settle()
-        let sheet = await host(PyroConfigSheet(device: connected, channel: 1))
-        XCTAssertTrue(sheet.fields.contains("0.25"), "\(sheet.fields)")
+        XCTAssertTrue(root.labels.contains("CH1, 0.25s after apogee"), "\(root.labels)")
+        page = try await root.openChannel(1)
+        XCTAssertEqual(page.fields, ["0.25"])
     }
 
     // MARK: - What can't be saved
@@ -658,9 +670,9 @@ final class RocketPagesTests: XCTestCase {
         XCTAssertTrue(board.contains("Waiting to send: IMU rate. \(why)"), "\(board)")
     }
 
-    /// Each pyro value has the range that the rocket accepts under it, and with a
-    /// value outside it that this is not sent. Not on the dashboard's sheet,
-    /// which does not save such a value.
+    /// Under each number of a channel that fires on the way up is the range that
+    /// the rocket accepts. A channel it would refuse is said in Settings: none is
+    /// sent then.
     func testAPyroValueTheRocketWouldRefuseSaysSo() async throws {
         rockets.edit(borealis) {
             $0.pyro1Enabled = true
@@ -668,33 +680,25 @@ final class RocketPagesTests: XCTestCase {
             $0.pyro1TriggerValue = 5
             $0.pyro1UntilOn = true
         }
-        let accepted = try XCTUnwrap(rockets.settings(of: borealis))
-        let ranges: [(String, (inout RocketProfile) -> Void)] = [
-            ("The rocket accepts 0 to 60 s.", { $0.pyro1TriggerValue = 61; $0.pyro1UntilOn = false }),
-            ("The rocket accepts 20 to 90\u{00B0}.", { $0.pyro1MaxTiltEverDeg = 19 }),
-            ("The rocket accepts 1 to 45\u{00B0}.", { $0.pyro1MaxTiltDeg = 46 }),
-            (PyroTriggerRule.minHeightRangeText(unitSystem: .imperial), { $0.pyro1AscentMinHeightM = 2 }),
-            (PyroTriggerRule.minClimbRangeText(unitSystem: .imperial), { $0.pyro1AscentMinClimbMps = 2 }),
-            ("The rocket accepts 1 to 20\u{00B0}.", { $0.pyro1UntilTiltDeg = 21 }),
-            ("The rocket accepts 5.00 to 60.00 s.", { $0.pyro1UntilMaxDelayS = 4 }),
-        ]
         let root = await host(RocketSettingsHost(rocketId: borealis))
         try await root.open(.pyro)
-        XCTAssertTrue(root.labels.isSuperset(of: ranges.map(\.0)), "\(root.labels)")
-        XCTAssertFalse(root.labels.contains { $0.contains("Not sent") }, "\(root.labels)")
-        for (range, change) in ranges {
-            rockets.edit(borealis) { $0 = accepted; change(&$0) }
-            await settle()
-            XCTAssertEqual(root.labels.filter { $0.contains("Not sent") }, ["\(range) Not sent until it is changed."])
-        }
+        let saved = PyroDelivery.saved(for: ["Backup"]), refused = PyroTriggerRule.notSentText(channel: 1)
+        XCTAssertTrue(root.labels.contains(saved), "\(root.labels)")
+        let page = try await root.openChannel(1)
+        XCTAssertTrue(page.labels.isSuperset(of: [
+            "The rocket accepts 0 to 60 s.", "The rocket accepts 20 to 90\u{00B0}.", "The rocket accepts 1 to 45\u{00B0}.",
+            PyroTriggerRule.minHeightRangeText(unitSystem: .imperial), PyroTriggerRule.minClimbRangeText(unitSystem: .imperial),
+            "The rocket accepts 1 to 20\u{00B0}.", "The rocket accepts 5.00 to 60.00 s.",
+        ]), "\(page.labels)")
+        try await page.type("61", over: "5.00")
+        try await page.tap("Save", disabled: true)
+        page.dismiss(animated: false)
+        await root.waitForNoSheet()
 
-        rockets.edit(borealis) { $0 = accepted }
-        let connected = connect(backup, "Backup", "V10")
+        rockets.edit(borealis) { $0.pyro1TriggerValue = 61 }
         await settle()
-        let sheet = await host(PyroConfigSheet(device: connected, channel: 1))
-        try await sheet.type("61", over: "5.00")
-        XCTAssertTrue(sheet.labels.contains("The rocket accepts 0 to 60 s."), "\(sheet.labels)")
-        XCTAssertFalse(sheet.labels.contains { $0.contains("Not sent") }, "\(sheet.labels)")
+        XCTAssertTrue(root.labels.contains(refused), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(saved), "\(root.labels)")
     }
 
     /// The mode's section shows. The other's does while the rocket would refuse

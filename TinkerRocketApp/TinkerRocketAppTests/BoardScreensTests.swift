@@ -626,7 +626,10 @@ final class BoardScreensTests: XCTestCase {
         try await root.turn("Velocity Gain Scheduling", on: false)
         XCTAssertEqual(saved(), ["Saved to Atlas. Also sent to Twin when it next connects."])
         try await root.open(.pyro)
-        try await root.turn("Enabled", on: true)
+        let page = try await root.openChannel(1)
+        try await page.turn("Enabled", on: true)
+        try await page.tap("Save")
+        await root.waitForNoSheet()
         XCTAssertEqual(saved(), ["Saved to Atlas. Also sent to Twin and Spare when they next connect."])
 
         // One board is synced at a time: the next one waits, connected or not.
@@ -1212,9 +1215,9 @@ final class BoardScreensTests: XCTestCase {
             .prefix(3).map { $0.text ?? "" }
     }
 
-    func testThePyroSheetWaitsForTheLimits() async throws {
+    func testAPyroChannelWaitsForTheLimits() async throws {
         let board = await stagingBoard()
-        let root = await host(PyroConfigSheet(device: board, channel: 1))
+        let root = await host(PyroChannelView(device: board, openedRocketId: nil, unitID: "BOARD1", channel: 1))
         XCTAssertTrue(labels(root).contains(ActiveRocketSyncer.readingText), "\(labels(root))")
         XCTAssertEqual(delayAndTilts(root), [])
 
@@ -1224,9 +1227,9 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// Firmware from before they were reported: the rocket keeps its own.
-    func testThePyroSheetOpensOnceTheWaitForTheLimitsIsOver() async throws {
+    func testAPyroChannelOpensOnceTheWaitForTheLimitsIsOver() async throws {
         let board = await stagingBoard()
-        let root = await host(PyroConfigSheet(device: board, channel: 1))
+        let root = await host(PyroChannelView(device: board, openedRocketId: nil, unitID: "BOARD1", channel: 1))
         for _ in 0..<3 {
             XCTAssertEqual(delayAndTilts(root), [])
             now += 1.25
@@ -1241,12 +1244,11 @@ final class BoardScreensTests: XCTestCase {
         let root = await host(SettingsView(device: board))
         try await root.open(.pyro)
         XCTAssertTrue(labels(root).contains(ActiveRocketSyncer.readingText), "\(labels(root))")
-        XCTAssertFalse(labels(root).contains("Pyro Channel 1"), "\(labels(root))")
+        XCTAssertFalse(labels(root).contains("CH1, 1.50s after launch"), "\(labels(root))")
 
         board.receive(report: "config_pyro_lim", ["p1te": 50])
         await settle()
-        XCTAssertTrue(labels(root).contains("Pyro Channel 1"), "\(labels(root))")
-        XCTAssertEqual(delayAndTilts(root), ["1.50", "50", "25"])
+        XCTAssertTrue(labels(root).contains("CH1, 1.50s after launch"), "\(labels(root))")
     }
 
     /// A flight computer that has no pyro settings stored brings the rocket
@@ -1266,7 +1268,7 @@ final class BoardScreensTests: XCTestCase {
         }
         let root = await host(SettingsView(device: board))
         try await root.open(.pyro)
-        XCTAssertTrue(root.labels.contains("Pyro Channel 1"), "\(root.labels)")
+        XCTAssertTrue(root.labels.contains("CH1, Disabled"), "\(root.labels)")
         let offer: Set = ["Not set yet: the flight computer has none stored. Changing one channel sets all four as"
                           + " shown.", "Use These Pyro Settings"]
         XCTAssertTrue(root.labels.isDisjoint(with: offer), "\(root.labels)")
@@ -1281,17 +1283,20 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// Of two flight computers, the one whose channel is opened is synced: the
-    /// sheet waits for that.
-    func testOpeningThePyroSheetOfABoardAttachesIt() async throws {
+    /// page waits for that.
+    func testOpeningAPyroChannelOfABoardAttachesIt() async throws {
         let fleet = fleet(knowing: ["BOARD1", "BOARD2"])
         rocket("Atlas", board: "BOARD1")
         rocket("Borealis", board: "BOARD2")
         let first = connect("TR-R-Test", to: fleet), second = connect("TR-R-Test", to: fleet)
         report(first)
-        report(second, uid: "BOARD2", pyro: ["p1v": 2.5])
+        report(second, uid: "BOARD2", pyro: ["p1e": true, "p1v": 2.5])
         await settle()
         XCTAssertTrue(syncer.isAttached(first))
-        let root = await host(PyroConfigSheet(device: second, channel: 1))
+        let root = await host(PyroChannelView(device: second, openedRocketId: nil, unitID: "BOARD2", channel: 1))
+        XCTAssertEqual(delayAndTilts(root), [], "\(root.labels)")
+        // As the dashboard does for the sheet it opens.
+        fleet.openedLink = DashboardSheet.pyroChannel(1, second, unitID: "BOARD2").link(in: fleet, store: store)
         await settle()
         XCTAssertTrue(syncer.isAttached(second))
         XCTAssertEqual(delayAndTilts(root), ["2.5"], "\(root.labels)")
@@ -1299,14 +1304,14 @@ final class BoardScreensTests: XCTestCase {
 
     /// A flight computer that has none stored reports none. Save states all four
     /// channels as they are shown, and they are the rocket's from then on.
-    func testSavingThePyroSheetSetsAllFourChannels() async throws {
+    func testSavingAPyroChannelSetsAllFour() async throws {
         let board = board()
         let atlas = rocket("Atlas", board: "BOARD1")
         syncer.attach(device: board, store: store)
         report(board, pyro: ["fnv": false])
         await settle()
         XCTAssertFalse(store.owned(by: atlas).contains(.pyro))
-        let root = await host(PyroConfigSheet(device: board, channel: 1))
+        let root = await host(PyroChannelView(device: board, openedRocketId: nil, unitID: "BOARD1", channel: 1))
         try await root.tap("Save")
         XCTAssertTrue(store.owned(by: atlas).contains(.pyro))
     }
@@ -1475,25 +1480,25 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// Both are about its rocket's settings.
-    func testABoardInNoRocketHasNoPyroSheetAndNoFinTest() async throws {
+    func testABoardInNoRocketOpensNoPyroChannelAndNoFinTest() async throws {
         let board = board()
+        var opened: [Int] = []
         board.fcBoardRev = "V10"
         report(board)
         let root = await host(ScrollView {
-            PyroChannelsView(device: board)
+            PyroChannelsView(device: board, open: { opened.append($0) })
             TestingControlsView(device: board, activeSheet: .constant(nil))
         })
         try await root.tap("CH 1, Disabled", disabled: true)
         try await root.tap("Servo Test", disabled: true)
         await settle()
-        XCTAssertNil(root.presentedViewController)
+        XCTAssertEqual(opened, [])
 
         rocket("Atlas", board: "BOARD1")
         await settle()
         try await root.tap("Servo Test")
         try await root.tap("CH 1, Disabled")
-        await settle()
-        XCTAssertNotNil(root.presentedViewController)
+        XCTAssertEqual(opened, [1])
     }
 
     /// What is applied after a run is kept with the rocket the board is in. What
@@ -1931,7 +1936,7 @@ final class BoardScreensTests: XCTestCase {
     func testTheNoteOfAFlightComputerWithNoPyroConfig() async throws {
         let board = board()
         report(board, pyro: ["fnv": false])
-        let root = await host(PyroChannelsView(device: board))
+        let root = await host(PyroChannelsView(device: board, open: { _ in }))
         let note = "Flight computer has no deployment settings. Set a channel to store them."
         XCTAssertFalse(root.labels.contains(note), "\(root.labels)")
         rocket("Atlas", board: "BOARD1")

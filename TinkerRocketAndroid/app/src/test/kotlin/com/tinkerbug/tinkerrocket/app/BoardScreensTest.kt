@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.app
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
@@ -897,7 +898,7 @@ class BoardScreensTest : BoardTestBench() {
         open(RocketSettingsGroup.SENSORS)
         assertEquals(1, count("IMU Mounting"))
         open(RocketSettingsGroup.PYRO)
-        assertEquals(1, count("Pyro Channel 1"))
+        assertEquals(1, count("CH1"))
     }
 
     /** Its sliders run over the rocket's fin travel, which the board may not have yet.  The fins then go where they are. */
@@ -983,19 +984,31 @@ class BoardScreensTest : BoardTestBench() {
     private fun delayAndTilts() =
         listOf(field("Delay"), field("Max tilt since launch (°)"), field("Max tilt when it fires (°)"))
 
+    /** Channel 1's page, opened from the tile of [board] before it has reported the limits. */
+    private fun showChannel1(board: Board) = show {
+        PyroChannelPageHost(
+            remember { PyroChannelPage().also { it.open(1, board.unitId) } }, store, syncer, known, scope,
+            mapOf(board.unitId to board.session),
+        )
+    }
+
     @Test
     fun thePyroFields_waitForTheLimits() {
         val board = stagingBoard()
         showSettings(board)
         assertTrue("the other settings are there", opens(RocketSettingsGroup.SENSORS))
         open(RocketSettingsGroup.PYRO)
+        assertEquals(listOf(1, 0), listOf(count(READING), count("CH1")))
+        showChannel1(board)
         assertEquals(1, count(READING))
-        assertEquals(0, count("Pyro Channel 1"))
         assertEquals(listOf(null, null, null), delayAndTilts())
 
         board.reportsLimits(tilt = 50)
         assertEquals(listOf("1.50", "50", "25"), delayAndTilts())
         assertEquals(0, count(READING))
+        showSettings(board)
+        open(RocketSettingsGroup.PYRO)
+        assertEquals(listOf(0, 1), listOf(count(READING), count("CH1")))
     }
 
     /**
@@ -1036,8 +1049,7 @@ class BoardScreensTest : BoardTestBench() {
     @Test
     fun thePyroFields_openOnceTheWaitForTheLimitsIsOver() {
         val board = stagingBoard()
-        showSettings(board)
-        open(RocketSettingsGroup.PYRO)
+        showChannel1(board)
         repeat(3) {
             assertEquals(1, count(READING))
             assertEquals(listOf(null, null, null), delayAndTilts())

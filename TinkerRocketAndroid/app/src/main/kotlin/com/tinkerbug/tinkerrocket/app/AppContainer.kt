@@ -93,6 +93,9 @@ class AppContainer(app: Application) {
         logError = { text, e -> Log.e("RocketProfileStore", text, e) },
     )
 
+    /** The pyro channel being edited: here, so that a turned phone or a dropped link does not lose it. */
+    val pyroChannelPage = PyroChannelPage()
+
     init {
         // Before the first board connects: a list of My Devices that could not
         // be read would be written with that board alone.

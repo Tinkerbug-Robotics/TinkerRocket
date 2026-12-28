@@ -10,7 +10,6 @@ import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -30,7 +29,7 @@ import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
-import com.tinkerbug.tinkerrocket.session.RocketProfile
+import com.tinkerbug.tinkerrocket.session.PyroChannelText
 import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -523,38 +522,6 @@ class RocketScreensTest : BoardTestBench() {
         assertEquals(0, count(servo))
     }
 
-    /** Under each field of a channel stands what it takes: gray, or red with what comes of a value it does not take. */
-    @Test
-    fun aPyroValueOutOfRange_saysThatItIsNotSent() {
-        val atlas = rocket("Atlas")
-        val channel = store.settingsOf(atlas)!!.copy(
-            pyro1Enabled = true, pyro1TriggerMode = PyroTriggerRule.MODE_TIME_AFTER_LAUNCH, pyro1TriggerValue = 2f,
-            pyro1UntilTiltOn = true,
-        )
-        val taken = listOf<Pair<String, (RocketProfile) -> RocketProfile>>(
-            "The rocket accepts 0 to 60 s." to { it.copy(pyro1TriggerValue = -1f) },
-            "The rocket accepts 20 to 90°." to { it.copy(pyro1MaxTiltEverDeg = 5) },
-            "The rocket accepts 1 to 45°." to { it.copy(pyro1MaxTiltDeg = 50) },
-            "The rocket accepts 10 to 32808 ft." to { it.copy(pyro1MinHeightM = 1f) },
-            "The rocket accepts 10 to 3280 ft/s." to { it.copy(pyro1MinClimbMps = 1f) },
-            "The rocket accepts 1 to 20°." to { it.copy(pyro1UntilTiltDeg = 0) },
-            "The rocket accepts 2 to 60 s." to { it.copy(pyro1UntilMaxDelayS = 1f) },
-        )
-        val notSent = " Not sent until it is changed."
-        store.edit(atlas) { channel }
-        showSettingsOf(atlas)
-        open(RocketSettingsGroup.PYRO)
-        assertEquals(0, count(notSent, substring = true))
-        for ((range, _) in taken) {
-            assertEquals(range, lightColorScheme().onSurfaceVariant, compose.onNodeWithText(range).color())
-        }
-        for ((range, change) in taken) {
-            store.edit(atlas) { change(channel) }
-            assertEquals(1, count(notSent, substring = true))
-            assertEquals(range, lightColorScheme().error, compose.onNodeWithText(range + notSent).color())
-        }
-    }
-
     /** The buttons for the servo behind a fin, 1 to 4, don't fit beside their label. */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)   // text as wide as it is
@@ -594,11 +561,6 @@ class RocketScreensTest : BoardTestBench() {
             open(group)
             assertEquals(group.title, emptyList<String>(), compose.cut() + compose.broken())
         }
-        open(RocketSettingsGroup.PYRO)
-        // As they are drawn: one that is squeezed out has no width of its own.
-        val switches = compose.onAllNodes(isToggleable()).fetchSemanticsNodes().map { it.layoutInfo.coordinates }
-            .map { it.positionInRoot().x + it.size.width }
-        assertEquals("$switches", 1, switches.toSet().size)
     }
 
     /** As many in a line as the widest value or label leaves room for, and as many in the next. */
@@ -637,57 +599,34 @@ class RocketScreensTest : BoardTestBench() {
 
     // ── What is being typed ──────────────────────────────────────────────
 
-    /** The settings can change at any moment: a board is read, or the rocket is edited elsewhere. */
+    /** The rocket's numbers can change at any moment: it is edited elsewhere. */
     @Test
     fun aChangeElsewhere_doesNotTakeWhatIsBeingTyped() {
-        val atlas = pyroRocket("Atlas")
+        val atlas = rocket("Atlas")
+        fun apogee() = store.rockets.value.single { it.id == atlas }.apogeeAglFt
         showSettingsOf(atlas)
-        open(RocketSettingsGroup.PYRO)
-        fill("Delay", "2.5")
-        store.edit(atlas) { it.copy(pyro1TriggerValue = 3f) }
-        assertEquals("2.5", field("Delay"))
-        type("Delay", "2.5")
-        assertEquals(2.5f, store.settingsOf(atlas)?.pyro1TriggerValue)
+        open(RocketSettingsGroup.RECOVERY)
+        fill(APOGEE, "2500")
+        store.updateRocket(atlas) { it.copy(apogeeAglFt = 3_000.0) }
+        assertEquals("2500", field(APOGEE))
+        type(APOGEE, "2500")
+        assertEquals(2_500.0, apogee(), 0.0)
 
-        store.edit(atlas) { it.copy(pyro1TriggerValue = 4f) }
-        assertEquals("not typed in, it shows what is saved", "4.0", field("Delay"))
-    }
-
-    /** It is sent as it was typed. */
-    @Test
-    fun aDelayInHundredths_isNotShownRounded() {
-        val atlas = pyroRocket("Atlas")
-        showSettingsOf(atlas)
-        open(RocketSettingsGroup.PYRO)
-        type("Delay", "0.25")
-        assertEquals(listOf(0.25f, "0.25"), listOf(store.settingsOf(atlas)?.pyro1TriggerValue, field("Delay")))
+        store.updateRocket(atlas) { it.copy(apogeeAglFt = 4_000.0) }
+        assertEquals("not typed in, it shows what is saved", "4000", field(APOGEE))
     }
 
     /** As in a connected board's settings, when the board is put in another rocket meanwhile. */
     @Test
     fun whatWasTyped_goesInTheRocketItWasTypedFor() {
-        val atlas = pyroRocket("Atlas")
-        val borealis = pyroRocket("Borealis")
-        showSettingsOf(atlas)
-        open(RocketSettingsGroup.PYRO)
-        fill("Delay", "2.5")
-        showSettingsOf(borealis)
-        assertEquals("1.0", field("Delay"))
-        assertEquals(
-            listOf(2.5f, 1f), listOf(atlas, borealis).map { store.settingsOf(it)?.pyro1TriggerValue },
-        )
-    }
-
-    /** The feet typed for one trigger are no seconds for the next. */
-    @Test
-    fun whatWasTyped_goesInBeforeAnotherTriggerIsPicked() {
-        val atlas = pyroRocket("Atlas")
-        store.edit(atlas) { it.copy(pyro1TriggerMode = PyroTriggerRule.MODE_ALTITUDE_ON_DESCENT, pyro1TriggerValue = 150f) }
-        showSettingsOf(atlas)
-        open(RocketSettingsGroup.PYRO)
-        fill("Altitude", "300")
-        tap("Trigger: Altitude on descent")
-        assertEquals(91.44f, store.settingsOf(atlas)?.pyro1TriggerValue)
+        val both = listOf("Atlas", "Borealis").map { rocket(it) }
+        both.forEach { id -> store.updateRocket(id) { it.copy(apogeeAglFt = 1_000.0) } }
+        showSettingsOf(both[0])
+        open(RocketSettingsGroup.RECOVERY)
+        fill(APOGEE, "2500")
+        showSettingsOf(both[1])
+        assertEquals("1000", field(APOGEE))
+        assertEquals(listOf(2_500.0, 1_000.0), both.map { id -> store.rockets.value.single { it.id == id }.apogeeAglFt })
     }
 
     @Test
@@ -709,9 +648,10 @@ class RocketScreensTest : BoardTestBench() {
     private companion object {
         /** What is a board's own, or done to one. */
         val OF_A_BOARD = listOf(
-            "Calibration", "Radio", "Network", "Firmware", "Rocket is off", "Test Continuity", "Test Pyro Channel", "+10°",
+            "Calibration", "Radio", "Network", "Firmware", "Rocket is off", "Test Continuity", PyroChannelText.TEST, "+10°",
         )
         val NOT_A_BEETLES = listOf("GNSS Antenna Offset", "Camera", "Servo control", "Flight stabilization")
+        const val APOGEE = "Apogee ft AGL"
         const val UNSAVED = "The last change is not saved on this phone. Check its free storage."
     }
 }
