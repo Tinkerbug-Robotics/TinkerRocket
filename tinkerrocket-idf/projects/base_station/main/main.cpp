@@ -80,6 +80,7 @@
 #include <RocketComputerTypes.h>
 #include <LoraRegionGrid.h>   // shared with the rocket; the base station takes its region from the rocket
 #include "bs_region_follow.h"      // #2004: rockets that disagree never flip the region
+#include "BatteryType.h"          // the charge field's codes for a pack with no percentage
 #include <UplinkAddressPolicy.h>   // #1724: never relay a pyro test to every rocket
 #include <PyroTestAgePolicy.h>     // a pyro test that waited too long is refused, not sent late
 #include <JsonEscape.h>           // #1155 item 4: unit name in the identity readback
@@ -3288,6 +3289,7 @@ static void buildBLETelemetry(const LoRaDataSI& lora, float rssi, float snr,
 
     // Power
     out.soc = lora.soc;
+    out.battery_code = battery::codeOf(lora.soc);   // "btp"
     out.current = lora.current;
     out.voltage = lora.voltage;
     // #850: the camera / servo rail currents ride the SLOW frame and land in
@@ -3499,11 +3501,18 @@ static void printTelemetry(const LoRaDataSI& data, float rssi, float snr,
     else
         snprintf(hop_str, sizeof(hop_str), "%u", (unsigned)data.next_channel_idx);
 
+    // A LiFePO4 pack sends no percentage (BatteryType.h).
+    char charge_str[12];
+    if (battery::codeOf(data.soc) != battery::CODE_NONE)
+        snprintf(charge_str, sizeof(charge_str), "LiFePO4");
+    else
+        snprintf(charge_str, sizeof(charge_str), "%.0f%%", (double)data.soc);
+
     // #504: spd= used to be fed data.max_speed, so a landed rocket read 99 m/s —
     // alarming to watch, and flatly contradicted by the CSV (speed=1.0,
     // max_speed=99.0). Print the live speed under spd=, and keep the peak under
     // its own max= label, which is what you actually want side by side on the bench.
-    ESP_LOGI(TAG, "[RX] %s | alt=%.0fm spd=%.1fm/s max=%.1fm/s | %.0fdBm SNR=%.1f | sats=%u | %.2fV %.0f%% | nextCh=%s",
+    ESP_LOGI(TAG, "[RX] %s | alt=%.0fm spd=%.1fm/s max=%.1fm/s | %.0fdBm SNR=%.1f | sats=%u | %.2fV %s | nextCh=%s",
              rocketStateToString(data.rocket_state),
              (double)data.pressure_alt,
              (double)data.speed,
@@ -3512,7 +3521,7 @@ static void printTelemetry(const LoRaDataSI& data, float rssi, float snr,
              (double)snr,
              (unsigned)data.num_sats,
              (double)data.voltage,
-             (double)data.soc,
+             charge_str,
              hop_str);
 }
 

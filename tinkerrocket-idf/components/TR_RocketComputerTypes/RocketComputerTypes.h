@@ -578,6 +578,11 @@ static constexpr uint8_t BLE_CMD_SET_PHONE_REGION   = 86;
 // straight to a rocket, or relayed by the base station as an uplink). Refused
 // in flight; NVS. Not a toggle.
 static constexpr uint8_t LORA_CMD_SET_PAD_FULL_RATE = 87;  // uplink + rocket BLE cmd: [full], 1 = Full rate, 0 = Automatic
+// What the rocket's pack is (BatteryType.h): payload [type], 0 = LiPo or
+// Li-ion (default), 1 = LiFePO4. The out computer measures the pack, so it
+// keeps the setting (NVS) and relays nothing. Refused in flight, so a pack
+// cannot change its verdict in the air. Rocket BLE only. Not a toggle.
+static constexpr uint8_t BLE_CMD_SET_BATTERY_TYPE   = 88;
 // Transmit slots (up to three rockets on one base station).  The BASE STATION
 // runs them: it times each rocket's frames on its own clock and tells each
 // rocket where to put its transmit grid, so slot k (0..2) starts k * 500/3 ms
@@ -1743,7 +1748,8 @@ typedef struct __attribute__((packed))
     uint32_t time_us;
     uint16_t voltage_raw; // (V / 10.0) * 65535        → 0..10 V
     int16_t  current_raw; // (mA / 10000.0) * 32767   → -10000..+10000 mA
-    int16_t  soc_raw;     // (soc + 25) * (32767/150) → -25..+125 %
+    int16_t  soc_raw;     // (soc + 25) * (32767/150) → -25..+125 %; negative = no percentage (BatteryType.h):
+                          // -1 a LiFePO4 pack, -2 the same on a board that does not start on one
 
     // --- v2 (#850): high-side-switch load currents, milliamps, OC-measured ---
     // Straight mA, NOT a scaled raw — one encoding shared by both channels so
@@ -3465,9 +3471,11 @@ static inline uint32_t shSet(uint32_t field, uint8_t shift, SensorHealthState st
 static inline uint8_t shGet(uint32_t field, uint8_t shift) {
     return (uint8_t)((field >> shift) & 0x3u);
 }
-// Battery verdict from pack voltage (2S Li-ion).  The OC owns this — the FC
-// never reads the pack — so both OC downlink paths (LoRa relay + direct BLE)
-// classify here to keep the thresholds in one place.  NaN/implausible -> NA.
+// Battery verdict from pack voltage (2S LiPo or Li-ion; battery::state() in
+// BatteryType.h asks here for that type and has a LiFePO4 pack's own lines).
+// The OC owns this — the FC never reads the pack — so both OC downlink paths
+// (LoRa relay + direct BLE) classify here to keep the thresholds in one place.
+// NaN/implausible -> NA.
 //
 // Thresholds (#1029, 2026-09-12).  The eFuse's UVLO re-enables only above
 // ~6.96 V on the mini (R44/R45/R85 on the TPS2596 EN/UVLO pin) and 6.91 V on
@@ -3854,7 +3862,7 @@ typedef struct __attribute__((packed))
     int16_t temp_x10;        // degC * 10
     uint8_t voltage_u8;      // encodeVoltage_2_10_01()
     int16_t current_ma;      // mA
-    int8_t  soc_i8;          // -128..127
+    int8_t  soc_i8;          // percent, -25..125; -100 / -101 = a LiFePO4 pack (BatteryType.h)
 
     // #850: high-side-switch load currents, milliamps. 0 on any board without
     // the TPS22811 monitors fitted (V7/V8, mini) — the ground renders a
@@ -3970,7 +3978,7 @@ typedef struct
     float   temp;                   // 0.1 deg      : -40 to 200
     float   voltage;                // 0.1          : 3 to 10
     float   current;                // 1 mA         : -10000 to 10000
-    float   soc;                    // 1%           : -25 to 125
+    float   soc;                    // 1%           : -25 to 125, or a LiFePO4 pack's code (BatteryType.h)
     // #850: high-side-switch load currents, AMPS, carried on the SLOW frame.
     // 0 on any board without the TPS22811 monitors fitted (V7/V8, mini). The
     // base station forwards these to the app, which renders "no monitor" from

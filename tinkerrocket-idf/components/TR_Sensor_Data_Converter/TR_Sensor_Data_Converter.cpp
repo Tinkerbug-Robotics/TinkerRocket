@@ -1,5 +1,6 @@
 
 #include <TR_Sensor_Data_Converter.h>
+#include <BatteryType.h>
 
 SensorConverter::SensorConverter()
 {
@@ -222,6 +223,9 @@ float SensorConverter::decodeCurrentFromInt(int16_t raw)
 
 float SensorConverter::decodeSOCFromInt(int16_t raw)
 {
+    // A percentage is never negative here: those raws say what the pack is
+    // instead (BatteryType.h, "The charge field").
+    if (raw < 0) return battery::socForCode((uint8_t)-raw);
     return ((float)raw * 150.0f / 32767.0f) - 25.0f;
 }
 
@@ -239,6 +243,7 @@ int16_t SensorConverter::encodeCurrent(float current_ma)
 
 int16_t SensorConverter::encodeSOC(float soc_pct)
 {
+    if (const uint8_t code = battery::codeOf(soc_pct)) return (int16_t)-(int16_t)code;
     soc_pct = clampf(soc_pct, -25.0f, 125.0f);
     return (int16_t)lroundf((soc_pct + 25.0f) * (32767.0f / 150.0f));
 }
@@ -700,7 +705,9 @@ void SensorConverter::packLoRaSlow(const LoRaDataSI& in, LoRaSlowData& out)
         out.current_ma = (int16_t)lroundf(c);
     }
     {
-        float s = clampf(in.soc, -25.f, 125.f);
+        // A battery-type code goes as it is (BatteryType.h, "The charge field").
+        float s = battery::codeOf(in.soc) ? battery::socForCode(battery::codeOf(in.soc))
+                                          : clampf(in.soc, -25.f, 125.f);
         int val = (int)lroundf(s);
         if (val < -128) val = -128;
         if (val > 127)  val = 127;

@@ -130,7 +130,7 @@ def _fast_frame(seq, *, palt=1234, sats=11):
 
 
 def _slow_frame(seq, *, cam_ma=1480, servo_ma=340, volt_u8=187, gnss_imu=0, mount=0, region=1,
-                v5=False, v6=False):
+                soc=79, v5=False, v6=False):
     size = (bs_log.SIZE_OF_LORA_SLOW_V5 if v5 else
             bs_log.SIZE_OF_LORA_SLOW_V6 if v6 else bs_log.SIZE_OF_LORA_SLOW)
     version = (bs_log.LORA_PROTO_VERSION_V5 if v5 else
@@ -147,7 +147,7 @@ def _slow_frame(seq, *, cam_ma=1480, servo_ma=340, volt_u8=187, gnss_imu=0, moun
     struct.pack_into('<h', b, o + 5, 215)             # temp x10
     b[o + 7] = volt_u8
     struct.pack_into('<h', b, o + 8, -450)            # current mA
-    struct.pack_into('<b', b, o + 10, 79)             # soc
+    struct.pack_into('<b', b, o + 10, soc)            # soc
     struct.pack_into('<2H', b, o + 11, cam_ma, servo_ma)
     return bytes(b)
 
@@ -202,6 +202,17 @@ def test_forward_fill_across_frame_types(tmp_path):
     assert rows[2]['pressure_alt'] == 1500
     assert rows[2]['cam_a'] == pytest.approx(1.48)
     assert rows[2]['soc'] == 79
+
+
+@pytest.mark.parametrize('soc', [-100, -101])
+def test_a_lifepo4_pack_leaves_the_charge_empty(tmp_path, soc):
+    """It has no percentage: the frame says what the pack is instead (BatteryType.h)."""
+    p = tmp_path / 'lora_soc.bin'
+    _write_log(p, [_rx_record(100, _slow_frame(0, soc=soc))])
+    rows, _, _ = bs_log.read_bs_log(p)
+    assert rows[0]['soc'] is None
+    header, line = bs_log.rows_to_csv(rows).splitlines()[:2]
+    assert dict(zip(header.split(','), line.split(',')))['soc'] == ''
 
 
 def test_gap_is_computed_from_seq(tmp_path):

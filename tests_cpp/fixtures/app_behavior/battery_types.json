@@ -1,0 +1,55 @@
+{
+  "_comment": [
+    "How a 2S pack is judged, per battery type (issue 2157, owner 2026-12-28). Consumed by tests_cpp/test_battery_type.cpp",
+    "(BatteryType.h) and by both apps' BatteryType tests, so firmware, iOS and Android cannot drift apart.",
+    "One case per line: the C++ test reads the file line by line.",
+    "type: the setting, 0 LiPo or Li-ion (default), 1 LiFePO4. pack_on: the voltage the board's pack switch turns on at;",
+    "  6.96 a Beetle V3, 6.26 a Beetle V4 (calculated), 6.91 a Mantis, 0 not on record.",
+    "code: what the charge field says, 0 a percentage, 1 a LiFePO4 pack, 2 a LiFePO4 pack on a board that does not start on one.",
+    "  Bluetooth sends it as 'btp'; the radio and the log send soc -100 and -101.",
+    "states: the health the out computer puts on both downlinks. percent: the LiPo charge. charge: the app's Charge reading",
+    "  for a LiFePO4 pack; state null = no health in the frame (flight computer off)."
+  ],
+  "types": [
+    {"type": 0, "name": "LiPo or Li-ion", "ready": 7.2, "min": 7.0, "check_type": null},
+    {"type": 1, "name": "LiFePO4", "ready": 6.5, "min": 6.4, "check_type": 7.4}
+  ],
+  "states": [
+    {"type": 0, "pack_on": 6.96, "volts": 8.4, "state": "OK", "code": 0},
+    {"type": 0, "pack_on": 6.96, "volts": 7.21, "state": "OK", "code": 0},
+    {"type": 0, "pack_on": 6.96, "volts": 7.19, "state": "DEGRADED", "code": 0},
+    {"type": 0, "pack_on": 6.96, "volts": 7.01, "state": "DEGRADED", "code": 0},
+    {"type": 0, "pack_on": 6.96, "volts": 6.99, "state": "BAD", "code": 0},
+    {"type": 0, "pack_on": 6.96, "volts": 0.5, "state": "NA", "code": 0},
+    {"type": 0, "pack_on": 6.26, "volts": 7.21, "state": "OK", "code": 0},
+    {"type": 0, "pack_on": 6.26, "volts": 6.99, "state": "BAD", "code": 0},
+    {"type": 0, "pack_on": 6.26, "volts": 6.6, "state": "BAD", "code": 0},
+    {"type": 1, "pack_on": 6.26, "volts": 8.4, "state": "DEGRADED", "code": 1},
+    {"type": 1, "pack_on": 6.26, "volts": 7.41, "state": "DEGRADED", "code": 1},
+    {"type": 1, "pack_on": 6.26, "volts": 7.39, "state": "OK", "code": 1},
+    {"type": 1, "pack_on": 6.26, "volts": 6.6, "state": "OK", "code": 1},
+    {"type": 1, "pack_on": 6.26, "volts": 6.51, "state": "OK", "code": 1},
+    {"type": 1, "pack_on": 6.26, "volts": 6.49, "state": "DEGRADED", "code": 1},
+    {"type": 1, "pack_on": 6.26, "volts": 6.41, "state": "DEGRADED", "code": 1},
+    {"type": 1, "pack_on": 6.26, "volts": 6.39, "state": "BAD", "code": 1},
+    {"type": 1, "pack_on": 6.26, "volts": 0.5, "state": "NA", "code": 1},
+    {"type": 1, "pack_on": 6.96, "volts": 7.21, "state": "BAD", "code": 2},
+    {"type": 1, "pack_on": 6.96, "volts": 6.6, "state": "BAD", "code": 2},
+    {"type": 1, "pack_on": 6.91, "volts": 6.6, "state": "BAD", "code": 2},
+    {"type": 1, "pack_on": 0, "volts": 6.6, "state": "BAD", "code": 2},
+    {"type": 1, "pack_on": 6.96, "volts": 0.5, "state": "NA", "code": 2}
+  ],
+  "percent": [
+    {"volts": 8.5, "percent": 100.0},
+    {"volts": 8.4, "percent": 100.0},
+    {"volts": 7.8, "percent": 75.0},
+    {"volts": 7.7, "percent": 62.5},
+    {"volts": 7.6, "percent": 50.0},
+    {"volts": 7.4, "percent": 25.0},
+    {"volts": 7.2, "percent": 17.5},
+    {"volts": 7.0, "percent": 10.0},
+    {"volts": 6.8, "percent": 5.0},
+    {"volts": 6.6, "percent": 0.0},
+    {"volts": 6.0, "percent": 0.0}
+  ]
+}

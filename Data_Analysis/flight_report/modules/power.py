@@ -343,6 +343,8 @@ def analyze(flight: Flight) -> AnalysisResult:
     joules, mah = energy_used(t, v, i)
     metrics["Energy used"] = q(mah, "mAh", 1, suffix=f" ({joules:.0f} J)")
 
+    if (recs.get("POWER") or [{}])[-1].get("lifepo4"):
+        metrics["Battery type"] = "LiFePO4 (no charge in percent: its voltage barely moves with it)"
     soc = s.get("soc")
     if soc is not None and soc.size and np.isfinite(soc).all() and float(np.max(soc)) > 0.5:
         metrics["State of charge"] = (f"{float(soc[0]):.0f} % → {float(soc[-1]):.0f} % "

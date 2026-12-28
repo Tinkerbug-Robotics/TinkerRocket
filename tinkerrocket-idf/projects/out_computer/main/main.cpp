@@ -93,6 +93,7 @@ static inline std::string itos(int v)
 #include "fc_reboot_display_policy.h" // an FC-only reboot on the ground reads as a fresh boot
 #include "power_off_policy.h"         // the power-off order, and the pads it drives low
 #include "pack_overvoltage_policy.h"  // a pack over 9 V on the Beetle: report it, refuse fire tests
+#include "BatteryType.h"              // what the 2S pack is, and how each kind is judged (cmd 88)
 #include "arm_consent_policy.h"       // #1168: when the OC gives its half of the Beetle's pyro arm
 #include "pyro_fault_trip_policy.h"   // #1553: drop that consent on a shorted e-match mid-pulse
 #include "snapshot_answer_policy.h"   // when the OC may answer the FC's snapshot ask with "no flight"
@@ -3661,13 +3662,20 @@ static bool packRefusesFireTest()
     return config::OVERVOLTAGE_REFUSES_FIRE_TEST && pack_overvoltage.refuse;
 }
 
-// The battery's health for both downlinks: shBatteryState(), or bad while the
+// What the pack is (BLE cmd 88, BatteryType.h). This computer measures the pack,
+// so the setting stops here: nothing goes to the FC. A board nobody set judges
+// the pack as a LiPo and says in the readback that nobody set it ("bty":-1), so
+// its default is not taken for the rocket's own choice.
+static uint8_t cfg_battery_type     = battery::LIPO;
+static bool    cfg_battery_type_set = false;
+
+// The battery's health for both downlinks: battery::state(), or bad while the
 // pack is too high.
 static SensorHealthState ocBatteryState(float volts)
 {
     if (config::OVERVOLTAGE_REFUSES_FIRE_TEST && PackOvervoltage::showBad(pack_overvoltage, volts))
         return SH_BAD;
-    return shBatteryState(volts);
+    return battery::state(cfg_battery_type, volts, config::PACK_ON_V);
 }
 
 // The voltage to show on the direct link: the measured one where the record's
@@ -3707,19 +3715,6 @@ static bool commitPowerSample(float bus_v, float current_a)
     }
     consec_bad = 0;
 
-    // 2S LiPo voltage-to-SOC lookup (linear interp): 8.40V=100% ... 6.60V=0%.
-    static constexpr float SOC_V[] = { 6.60f, 7.00f, 7.40f, 7.60f, 7.80f, 8.40f };
-    static constexpr float SOC_P[] = { 0.0f,  10.0f, 25.0f, 50.0f, 75.0f, 100.0f };
-    float soc_pct = 0.0f;
-    if (bus_v <= SOC_V[0])      soc_pct = SOC_P[0];
-    else if (bus_v >= SOC_V[5]) soc_pct = SOC_P[5];
-    else for (int i = 0; i < 5; i++)
-        if (bus_v <= SOC_V[i + 1])
-        {
-            soc_pct = SOC_P[i] + (bus_v - SOC_V[i]) / (SOC_V[i + 1] - SOC_V[i]) * (SOC_P[i + 1] - SOC_P[i]);
-            break;
-        }
-
     POWERDataSI psi = {};
     // FC timebase if available (aligns power with the sensor logs); else OC micros().
     psi.time_us = (latest_non_sensor_valid && latest_non_sensor.time_us != 0)
@@ -3728,7 +3723,8 @@ static bool commitPowerSample(float bus_v, float current_a)
     psi.voltage = bus_v;
     // Negative = discharging; the INA shunt reads load current positive, so invert.
     psi.current = -current_a * 1000.0f;
-    psi.soc     = soc_pct;
+    // The charge in percent, or for a LiFePO4 pack the value that says so.
+    psi.soc     = battery::chargeField(cfg_battery_type, bus_v, config::PACK_ON_V);
     // #850: the two high-side-switch load currents ride the same sample so
     // they land in the same logged frame. NaN on boards without the monitors;
     // packPowerData encodes that as 0.
@@ -9372,7 +9368,8 @@ static void sendPyroConfigReadback()
 }
 
 // The LoRa region readback (lora-region-ble-protocol: lrg/lrs/lro/lrf/lrl/
-// lra/lrd/lru/lrp), a frame of its own in the config burst.
+// lra/lrd/lru/lrp), a frame of its own in the config burst. The battery type
+// ("bty") rides in it.
 static void sendLoraRegionReadback()
 {
     String j = "{\"type\":\"config_region\"";
@@ -9422,6 +9419,13 @@ static void sendLoraRegionReadback()
             }
         }
     }
+    // What the pack is (cmd 88): 0 LiPo or Li-ion, 1 LiFePO4, -1 nobody has set
+    // it on this board. Not a region key: it rides here because the main frame
+    // has no room, and an app that predates it would show a frame type of its
+    // own as blank telemetry (see config_pyro's camera keys). Absent from
+    // firmware with no such setting, which the apps read as "this rocket cannot
+    // change it".
+    j += ",\"bty\":"; j += itos(cfg_battery_type_set ? (int)cfg_battery_type : -1);
     j += "}";
     enqueueConfigReadback(j);
 }
@@ -9571,6 +9575,32 @@ static void sendCurrentConfig()
     sendImuOrientation();
     sendGuidTarget();
     sendConfigExtras();   // #915
+}
+
+// BLE cmd 88. The next power sample, at most a second away, is judged by the
+// new type. Refused in flight, so one flight's log and verdict have one type;
+// the readback puts back what the rocket holds after any refusal.
+static void applyBatteryType(uint8_t type)
+{
+    const bool in_flight = latest_rocket_state == INFLIGHT;
+    if (!battery::valid(type) || in_flight)
+    {
+        ESP_LOGW("BLE", "battery type %u refused (%s)", (unsigned)type, in_flight ? "in flight" : "no such type");
+        config_readback_dirty = true;
+        return;
+    }
+    const bool changed = !cfg_battery_type_set || type != cfg_battery_type;
+    cfg_battery_type     = type;
+    cfg_battery_type_set = true;
+    if (changed)
+    {
+        prefs.begin("battery", false);
+        prefs.putUChar("type", cfg_battery_type);
+        prefs.end();
+    }
+    ESP_LOGI("BLE", "battery type: %s%s", battery::name(type), changed ? "" : " (as it was)");
+    if (type == battery::LIFEPO4 && !battery::startsOnLiFePO4(config::PACK_ON_V))
+        ESP_LOGW("PWR", "this board's pack switch needs more than a LiFePO4 pack rests at: the battery reads bad");
 }
 
 // Cache servo config to NVS (mirrors what FlightComputer stores)
@@ -11666,6 +11696,7 @@ static void printStats()
             POWERDataSI p = {};
             sensor_converter.convertPowerData(latest_power_raw, p);
             ble_telem.soc = p.soc;
+            ble_telem.battery_code = battery::codeOf(p.soc);   // "btp"
             ble_telem.current = p.current;
             ble_telem.voltage = ocBatteryVolts(p.voltage);
             ble_telem.cam_current   = p.cam_current;    // #850
@@ -12234,6 +12265,7 @@ static void printStats()
         POWERDataSI p = {};
         sensor_converter.convertPowerData(latest_power_raw, p);
         ble_telem.soc = p.soc;
+        ble_telem.battery_code = battery::codeOf(p.soc);   // "btp"
         ble_telem.current = p.current;
         ble_telem.voltage = ocBatteryVolts(p.voltage);
         // #850: the rail currents ride the same INA230 sample as the pack, on
@@ -12511,6 +12543,17 @@ static void loadCachedPeripheralConfigFromNvs()
     }
     prefs.end();
     ESP_LOGI("CFG", "NVS GNSS log: %s", gnssLogName(cfg_gnss_log));
+
+    // What the pack is (cmd 88): kept and applied here.
+    prefs.begin("battery", false);
+    {
+        const uint8_t nvs_type = prefs.getUChar("type", 0xFF);
+        cfg_battery_type_set = battery::valid(nvs_type);
+        if (cfg_battery_type_set) cfg_battery_type = nvs_type;
+    }
+    prefs.end();
+    ESP_LOGI("CFG", "NVS battery type: %s%s", battery::name(cfg_battery_type),
+             cfg_battery_type_set ? "" : " (never set)");
 
     // Load the cached GNSS antenna offset, readback only (the FC applies its own).
     prefs.begin("antenna", false);
@@ -17045,6 +17088,15 @@ static void loop_oc()
             if (ble_app.getCommandPayloadLength() >= 1)
             {
                 (void)applyLoraPadFullRate(payload[0] != 0, "BLE");
+            }
+        }
+        else if (ble_cmd == BLE_CMD_SET_BATTERY_TYPE)
+        {
+            // What the pack is: [type], 0 = LiPo or Li-ion, 1 = LiFePO4.
+            const uint8_t* payload = ble_app.getCommandPayload();
+            if (ble_app.getCommandPayloadLength() >= 1)
+            {
+                applyBatteryType(payload[0]);
             }
         }
         else if (ble_cmd == BLE_CMD_SET_PHONE_REGION)

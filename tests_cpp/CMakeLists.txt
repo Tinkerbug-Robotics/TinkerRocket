@@ -588,6 +588,25 @@ target_compile_definitions(test_sensor_data_converter PRIVATE TR_BOARD_V9=1)
 target_link_libraries(test_sensor_data_converter GTest::gtest_main)
 gtest_discover_tests(test_sensor_data_converter)
 
+# ---------- test_battery_type (#2157) ----------
+# How a 2S pack is judged per battery type, against the table both apps are
+# tested with, and the charge field through the flight log and the radio.
+add_executable(test_battery_type test_battery_type.cpp
+    ${LIB_DIR}/TR_Sensor_Data_Converter/TR_Sensor_Data_Converter.cpp
+    ${LIB_DIR}/TR_Orientation/TR_Orientation.cpp
+)
+target_include_directories(test_battery_type PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_Sensor_Data_Converter
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/TR_Orientation
+)
+target_compile_definitions(test_battery_type PRIVATE
+    TR_BATTERY_TYPES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/app_behavior/battery_types.json"
+)
+target_link_libraries(test_battery_type GTest::gtest_main)
+gtest_discover_tests(test_battery_type)
+
 # ---------- test_mag_frame_<BOARD> (#1589, #1590) ----------
 # Each board's magnetometer, chip counts to board frame through the real
 # converter at that board's MAG_ROT_Z_DEG_*, against the measured matrix.

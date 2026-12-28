@@ -1833,8 +1833,15 @@ def decode_current(raw_i16):
     """Decode battery current from int16 to mA."""
     return (float(raw_i16) / 32767.0) * 10000.0
 
+def is_lifepo4(raw_i16):
+    """A negative raw charge says the pack is a LiFePO4 one (BatteryType.h):
+    -1, or -2 on a board that does not start on one."""
+    return raw_i16 < 0
+
 def decode_soc(raw_i16):
-    """Decode battery SOC from int16 to %."""
+    """Decode battery SOC from int16 to %. A LiFePO4 pack logs none: NaN."""
+    if is_lifepo4(raw_i16):
+        return float("nan")
     return (float(raw_i16) * 150.0 / 32767.0) - 25.0
 
 def pressure_to_altitude(p_pa, p0=101325.0):
@@ -2436,6 +2443,7 @@ def parse_binary_file(filepath):
                         "voltage":  decode_voltage(fields[1]),
                         "current":  decode_current(fields[2]),
                         "soc":      decode_soc(fields[3]),
+                        "lifepo4":  is_lifepo4(fields[3]),
                         "cam_a":    (fields[4] / 1000.0) if v2 else None,
                         "servo_a":  (fields[5] / 1000.0) if v2 else None,
                     })

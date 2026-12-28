@@ -218,7 +218,8 @@ _P(
     unit="%",
     note=
         "Pack state of charge in percent, decoded from an int16 spanning a -25 to +125 % encodable "
-        "range. Computed on the OutComputer from bus voltage alone.",
+        "range. Computed on the OutComputer from bus voltage alone. A rocket set to a LiFePO4 pack logs "
+        "a negative raw value instead, which reads as no value here.",
     caution=
         "This is a piecewise-linear lookup of the same bus voltage against a 2S LiPo curve, not "
         "coulomb counting, so it sags and recovers with load. On any other supply it clamps: 5 V "

@@ -126,8 +126,30 @@ def test_a_high_reading_goes_to_the_policy_before_it_can_be_a_failed_read():
 
 def test_both_downlinks_show_the_high_pack_as_bad():
     assert MAIN.count("SH_BATT_SHIFT, ocBatteryState(") == 2
-    assert MAIN.count("shBatteryState(") == 1, "called only from ocBatteryState()"
+    assert MAIN.count("battery::state(") == 1, "called only from ocBatteryState()"
+    assert "shBatteryState(" not in MAIN, "battery::state() asks it, for a LiPo"
     assert MAIN.count("ble_telem.voltage = ocBatteryVolts(p.voltage);") == 2
+
+
+# ── Battery type (cmd 88, BatteryType.h) ─────────────────────────────────────
+
+def test_the_battery_type_judges_every_sample_and_both_downlinks():
+    assert "return battery::state(cfg_battery_type, volts, config::PACK_ON_V);" in body(
+        MAIN, "static SensorHealthState ocBatteryState(float volts)")
+    commit = body(MAIN, "static bool commitPowerSample(float bus_v, float current_a)")
+    assert "battery::chargeField(cfg_battery_type, bus_v, config::PACK_ON_V)" in commit
+    # the flight computer off, and on: each direct-link frame names the type
+    assert MAIN.count("ble_telem.battery_code = battery::codeOf(p.soc);") == MAIN.count("ble_telem.soc = p.soc;") == 2
+
+
+def test_a_board_nobody_set_says_so():
+    """Its default would otherwise turn a rocket's LiFePO4 back into a LiPo."""
+    assert "itos(cfg_battery_type_set ? (int)cfg_battery_type : -1)" in body(
+        MAIN, "static void sendLoraRegionReadback()")
+    apply = body(MAIN, "static void applyBatteryType(uint8_t type)")
+    refusal = apply.index("if (!battery::valid(type) || in_flight)")
+    assert refusal < apply.index("return;") < apply.index("cfg_battery_type = type;")
+    assert "config_readback_dirty = true;" in apply[refusal:apply.index("return;")]
 
 
 def test_consent_and_both_fire_tests_ask_the_verdict():
