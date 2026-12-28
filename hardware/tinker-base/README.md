@@ -265,10 +265,8 @@ it.
   parts; schematic parity is clean. With `J8` placed and the top re-laid out (2026-12-27): DRC has
   0 errors and 0 unconnected items, and 20 warnings that were there before the re-layout
   (17 silkscreen, 2 for text on the back, 1 for the logo's library); schematic parity is clean.
-  With `J8` on the back and its legs cleared (2026-12-28): the same 20 warnings, 0 unconnected items
-  and clean schematic parity, plus 2 errors from a stale pour: the ground via at (55.08, 182.45) is
-  newer than the last fill, so the stored +3V3 plane on In2 still covers it. **Refill the zones
-  before plotting.** A refilled copy has 0 errors.
+  With `J8` on the back, its legs cleared and the zones refilled (2026-12-28): the same 20 warnings,
+  0 errors, 0 unconnected items and clean schematic parity.
 - Not done: `FABRICATION-NOTES.md` still describes the V2 and its edge-launch `J8`, and nobody has
   checked the new placement on a board or against the enclosure.
 

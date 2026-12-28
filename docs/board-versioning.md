@@ -231,8 +231,9 @@ is now 28 items (five silkscreen overlaps went with the parts), with 0 parity is
 jack moved to the back for the case, so its legs are soldered on the front. The radio `U16` moved down
 4.0 mm, and `L5`, `Q1`–`Q3` and the `U14` group moved away too: the nearest part is now 2.7 mm from a
 leg's pad (it was 0.5 mm). The antenna line is 12.2 mm (it was 8.2 mm), and the owner re-routed the
-radio's lines on B.Cu. The outline and the mounting holes did not change. The stored pours are older
-than the last vias: refill the zones before plotting (`hardware/tinker-base/README.md`, *Status*).
+radio's lines on B.Cu. The outline and the mounting holes did not change. DRC has 0 errors, 0
+unconnected items and 0 parity issues, and the same 20 warnings (`hardware/tinker-base/README.md`,
+*Status*).
 
 **2026-12-27 — the Beetle V4 has `FL3` and `J8` placed; its layout is not finished.** The owner's
 save places and routes both parts. The top edge moved out 2.8 mm for the through-hole jack, so the
