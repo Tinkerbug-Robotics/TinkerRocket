@@ -304,52 +304,73 @@ final class DashboardTests: XCTestCase {
         try addIsUnderTheRow("beside a base station")
     }
 
-    /// iOS folds the toolbar's icons into one "More" button when they do not
-    /// fit, the gear with them. Six icons (a board's own link) and five (a
-    /// base station's) stay out on every width a phone on iOS 26 has.
-    func testTheToolbarIsNotFoldedAway() async throws {
+    /// Every icon is out, whole, and wide enough to tap, on every phone and at
+    /// every text size. In the navigation bar iOS folded them into a "…" that
+    /// opened nothing (user, 2026-12-28).
+    func testTheBarsIconsAreAllOutOnEveryPhone() async throws {
         provision("BOARD1", in: rocket("Atlas"))
         fleet.knownDevices.markProvisioned("BASE1")
         let root = await host()
-        let board = connect("TR-R-Test")
-        report(board)
+        report(connect("TR-R-Test"))
         await settle()
-        let widths: [CGFloat] = [375, 390, 393, 402, 414, 430, 440]
-        func check(_ what: String, line: UInt = #line) async {
-            for width in widths {
-                // Past the width and back, so that the bar lays itself out anew.
-                for w in [width + 1, width] {
-                    window?.frame = CGRect(x: 0, y: 0, width: w, height: 2400)
-                    await settle(0.3)
+        func check(_ names: [String], line: UInt = #line) async throws {
+            for (width, text): (CGFloat, UIContentSizeCategory) in [
+                (375, .large), (440, .large), (440, .extraLarge), (402, .extraExtraExtraLarge),
+                (375, .accessibilityExtraExtraExtraLarge),
+            ] {
+                let window = try XCTUnwrap(window)
+                window.frame = CGRect(x: 0, y: 0, width: width, height: 2400)
+                window.traitOverrides.preferredContentSizeCategory = text
+                await settle(0.3)
+                let frames = try names.map { try root.element($0).accessibilityFrame }
+                for (i, frame) in frames.enumerated() {
+                    XCTAssertTrue(frame.minX >= 15.5 && frame.maxX <= width - 15.5 && frame.width >= 40 && frame.height >= 44,
+                                  "\(names[i]) at \(width) pt, \(text.rawValue): \(frame)", line: line)
+                    if i > 0 { XCTAssertLessThanOrEqual(frames[i - 1].maxX, frame.minX + 0.5, names[i], line: line) }
                 }
-                XCTAssertFalse(root.buttons.contains("More"), "\(what) folded at \(width) pt", line: line)
-                XCTAssertTrue(root.buttons.isSuperset(of: [DriftPredictionView.title, "gearshape"]),
-                              "\(what) at \(width) pt: \(root.buttons)", line: line)
             }
         }
-        await check("a board's six icons")
+        // As this simulator's last test left it.
+        let voice = root.buttons.contains("Voice on") ? "Voice on" : "Voice off"
+        let screens = ["Files", "Map", DriftPredictionView.title, voice, "Settings"]
+        try await check(["Disconnect", "Display Units", "Rockets"] + screens)
 
         let station = connect("TR-B-Test")
         station.receive(report: "config_identity", ["uid": "BASE1", "dt": "B"])
         await settle()
         XCTAssertTrue(fleet.toolbarDevice === station)
-        await check("a base station's five icons")
+        XCTAssertFalse(root.buttons.contains("Rockets"))
+        try await check(["Disconnect", "Display Units"] + screens)
     }
 
-    func testTheToolbarsSpacingGivesWayToThePage() {
-        // Six icons: the usual spacing only on the widest phone.
-        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 440), 16)
-        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 402), 9)
-        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 390), 7)
-        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 375), 4)
-        // Five: as it was, but for the narrowest.
-        for width: CGFloat in [390, 393, 402, 430, 440, 1024] {
-            XCTAssertEqual(DashboardToolbar.spacing(icons: 5, pageWidth: width), 16, "\(width)")
+    func testTheBarsIconsShareTheWidth() {
+        XCTAssertEqual(DashboardBar.slot(icons: 8, width: 440 - 32), 48)
+        XCTAssertEqual(DashboardBar.slot(icons: 8, width: 375 - 32), 335 / 8)
+        XCTAssertEqual(DashboardBar.slot(icons: 7, width: 375 - 32), 335 / 7)
+        XCTAssertEqual(DashboardBar.slot(icons: 8, width: 0), 0)
+    }
+
+    /// The dashboard's own bar takes the place of the navigation bar there only:
+    /// a page opened from it has its Back button.
+    func testAPageOpenedFromTheBarHasItsBackButton() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        let root = await host()
+        func bar() -> UINavigationController? {
+            func find(_ c: UIViewController) -> UINavigationController? {
+                c as? UINavigationController ?? c.children.lazy.compactMap(find).first
+            }
+            return find(root)
         }
-        XCTAssertEqual(DashboardToolbar.spacing(icons: 5, pageWidth: 375), 14)
-        // Never under the least, and the least while the page is not measured.
-        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 320), DashboardToolbar.leastSpacing)
-        XCTAssertEqual(DashboardToolbar.spacing(icons: 6, pageWidth: 0), DashboardToolbar.leastSpacing)
+        XCTAssertEqual(bar()?.isNavigationBarHidden, false, "the front page")
+        report(connect("TR-R-Test"))
+        await settle()
+        XCTAssertEqual(bar()?.isNavigationBarHidden, true)
+        try await root.tap("Files")
+        await settle(0.6)
+        XCTAssertEqual(bar()?.viewControllers.count, 2)
+        XCTAssertEqual(bar()?.isNavigationBarHidden, false)
+        try await root.goBack()
+        XCTAssertEqual(bar()?.isNavigationBarHidden, true)
     }
 
     // MARK: - Setup

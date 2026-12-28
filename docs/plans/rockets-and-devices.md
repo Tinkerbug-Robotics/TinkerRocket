@@ -1575,16 +1575,16 @@ button stays.
   it.
 - iOS: a sheet over the dashboard, as from the front page (`DashboardSheet.driftCast(rocket:)`). Android: a tab of
   the connected bar (`DRIFT_PREDICTION_TAB`); Done and Back return to the dashboard, still connected.
-- **The toolbar has to hold one more icon.** iOS: the icons on the right are one toolbar item, and iOS 26 folds an
-  item that does not fit into a "More" button, all of them at once, the gear too. Measured in the simulator (iOS
-  26.5), six icons (a board's own link: rocket, book, map, wind, speaker, gear) at the usual 16 pt spacing fit only
-  a 440 pt page, and a base station's five not a 375 pt one. So the spacing gives way to the page's width
-  (`DashboardToolbar.spacing`: 16 pt where there is room, down to 4 pt at 375 pt with six icons). Android: seven
-  48 dp buttons need 344 dp; on a narrower screen each takes an equal share (`connectedTopBarSlot`), or Settings
-  would be squeezed out.
+- **The toolbar has to hold one more icon.** iOS folds navigation bar icons that do not fit into one "…" button, all
+  of them at once, the gear too, and that "…" opened nothing (user, 2026-12-28). When they fit depends on the
+  page's width, the iOS version and the phone's text size: a spacing measured on iOS 26 at the usual text size
+  folded on iOS 27 one text size up, on the widest phone. So since 2026-12-28 the connected dashboard has a bar of
+  its own (`DashboardBar`) and hides the navigation bar: up to eight icons, 48 pt each where there is room, else an
+  equal share. Android: seven 48 dp buttons need 344 dp; on a narrower screen each takes an equal share
+  (`connectedTopBarSlot`), or Settings would be squeezed out.
 
 Tests: iOS `DashboardTests` (the icon opens the screen on the board's rocket and on the rocket a base station
-follows; the fall-backs; the toolbar is not folded at 375 to 440 pt, with six icons and with five), Android
+follows; the fall-backs; every icon of the bar is out at 375 to 440 pt and up to the largest text), Android
 `TinkerRocketAppTest` (the same three, on a 320 dp screen).
 
 ### Rocket page and settings

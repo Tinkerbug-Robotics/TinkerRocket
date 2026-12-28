@@ -79,32 +79,6 @@ enum DashboardSheet: Identifiable {
     }
 }
 
-/// The connected toolbar's icons on the right: book, map, wind, speaker and
-/// gear, and before them the rocket on a board's own link.
-///
-/// They are one toolbar item, and iOS 26 folds an item that does not fit into
-/// a "More" button: all the icons gone at once, the gear with them. At the
-/// usual spacing six fit only on the widest phones (440 pt), and the five of
-/// a base station not on a 375 pt one, so the spacing gives way to the page.
-enum DashboardToolbar {
-    /// Between two icons where there is room.
-    static let usualSpacing: CGFloat = 16
-    /// Under this the icons run together; the row folds on a page too narrow
-    /// for it (under 375 pt with six icons, which no phone on iOS 26 is).
-    static let leastSpacing: CGFloat = 4
-
-    /// The spacing at which `icons` icons fit on a page `pageWidth` wide (0:
-    /// not measured yet). Measured on iOS 26.5, where the row folds once the
-    /// page is narrower than 122 pt (the ✕ and ruler, the two
-    /// capsules and the margins) plus 38 pt an icon plus the spacing; 4 pt are
-    /// left spare. DashboardTests holds it to the phones' widths.
-    static func spacing(icons: Int, pageWidth: CGFloat) -> CGFloat {
-        guard icons > 1, pageWidth > 0 else { return leastSpacing }
-        let room = pageWidth - 126 - 38 * CGFloat(icons)
-        return min(usualSpacing, max(leastSpacing, (room / CGFloat(icons - 1)).rounded(.down)))
-    }
-}
-
 extension BLEFleet {
     /// The rocket Drift Prediction opens on from a connected page (user,
     /// 2026-12-27, "the rocket that is active"): the one whose cards are on
@@ -188,46 +162,16 @@ struct DashboardView: View {
     @StateObject private var locationManager = LocationManager()
     @EnvironmentObject private var profileStore: RocketProfileStore
     @EnvironmentObject private var syncer: ActiveRocketSyncer
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
     @State private var activeSheet: DashboardSheet?
-    /// The page's size, for the toolbar's spacing (`DashboardToolbar`) and how
-    /// much of the page the pinned rows may take. Zero until it is measured.
-    @State private var pageSize = CGSize.zero
+    /// For how much of the page the pinned rows may take. Zero until measured.
+    @State private var pageHeight: CGFloat = 0
     @State private var askingToDisconnect = false
-
 
     /// `fleet` is a seam for tests, which connect boards that are not there and
     /// must not write the real registry. The app's own is made here, once for
     /// as long as the view is on screen.
     init(fleet: @autoclosure @escaping () -> BLEFleet = BLEFleet()) {
         _fleet = StateObject(wrappedValue: fleet())
-    }
-
-    /// Toolbar speaker icon — color reflects audio session readiness so the
-    /// operator can verify voice is alive at a glance before launch:
-    ///   gray   = voice off
-    ///   green  = voice on, audio session active (READY)
-    ///   orange = voice on, session not active (probably interrupted)
-    ///   red    = last session call returned an error
-    private var voiceIconName: String {
-        flightAnnouncer.isEnabled ? "speaker.wave.2.fill" : "speaker.slash"
-    }
-    private var voiceIconColor: Color {
-        guard flightAnnouncer.isEnabled else { return .gray }
-        if flightAnnouncer.lastSessionError != nil { return .red }
-        return flightAnnouncer.audioSessionActive ? .green : .orange
-    }
-
-    /// App-wide display-unit picker (#160).  Lives on the front screen so it's
-    /// reachable whether or not a rocket is connected; the choice is global.
-    private var unitsMenu: some View {
-        Menu {
-            Picker("Display Units", selection: $unitSystem) {
-                ForEach(UnitSystem.allCases) { Text($0.label).tag($0) }
-            }
-        } label: {
-            Image(systemName: "ruler")
-        }
     }
 
     var body: some View {
@@ -352,99 +296,28 @@ struct DashboardView: View {
             // The rows that stay while the cards scroll.
             .safeAreaInset(edge: .top, spacing: 0) {
                 if fleet.isConnected {
-                    PinnedRowsView(fleet: fleet, locationManager: locationManager, pageHeight: pageSize.height)
-                        // Marks the rocket the callouts follow while voice is on.
-                        .environment(\.voiceCalloutsOn, flightAnnouncer.isEnabled)
+                    VStack(spacing: 0) {
+                        DashboardBar(fleet: fleet, flightAnnouncer: flightAnnouncer, locationManager: locationManager,
+                                     activeSheet: $activeSheet, askingToDisconnect: $askingToDisconnect)
+                            .zIndex(1)   // its shadow lies over the rows
+                        PinnedRowsView(fleet: fleet, locationManager: locationManager, pageHeight: pageHeight)
+                            // Marks the rocket the callouts follow while voice is on.
+                            .environment(\.voiceCalloutsOn, flightAnnouncer.isEnabled)
+                    }
+                    .background(Color(.systemBackground))
                 }
             }
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { pageSize = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
             .navigationTitle(fleet.isConnected ? "" : "TinkerRocket")
+            // Connected, the page has a bar of its own (`DashboardBar`).
+            .toolbar(fleet.isConnected ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    // The ✕ is wider than the back arrow the icons on the
-                    // right were measured beside (`DashboardToolbar`).
-                    HStack(spacing: 8) {
-                        if fleet.isConnected {
-                            // Not an arrow, which reads as "back": this
-                            // drops the link on screen, so it asks first.
-                            Button {
-                                askingToDisconnect = true
-                            } label: {
-                                Image(systemName: "xmark")
-                            }
-                            .accessibilityLabel("Disconnect")
-                        }
-                        unitsMenu
-                    }
-                }
-
+                ToolbarItem(placement: .navigationBarLeading) { UnitsMenu() }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    // #390: toolbar screens (files/map/settings) target the
-                    // foreground base station when one is connected — it is
-                    // the session's infrastructure — else the first link.
-                    if let device = fleet.toolbarDevice {
-                        HStack(spacing: DashboardToolbar.spacing(icons: device.isBaseStation ? 5 : 6,
-                                                                 pageWidth: pageSize.width)) {
-                            // Rocket icon → pick the rocket the board flies in,
-                            // or edit the rockets (#132). A base station flies in
-                            // none.
-                            if !device.isBaseStation {
-                                NavigationLink(destination: RocketProfileView(device: device)) {
-                                    Image("RocketIcon")
-                                        .resizable()
-                                        .renderingMode(.template)
-                                        .aspectRatio(contentMode: .fit)
-                                        .frame(width: 22, height: 22)
-                                }
-                            }
-
-                            // Book icon → stored flights on the rocket (where the
-                            // rocket icon used to go).
-                            NavigationLink(destination: FileManagerView(device: device)) {
-                                Image(systemName: "book.fill")
-                            }
-
-                            NavigationLink(destination: MapView(device: device, locationManager: locationManager,
-                                                                landingPredictor: fleet.landingPredictor,
-                                                                fleet: fleet,
-                                                                landingLog: fleet.landingLog)) {
-                                Image(systemName: "map.fill")
-                            }
-
-                            // Wind icon → Drift Prediction for the rocket this
-                            // page is about (user, 2026-12-27): the front
-                            // page's button is out of reach while connected.
-                            Button {
-                                activeSheet = .driftCast(rocket: fleet.driftPredictionRocket(in: profileStore))
-                            } label: {
-                                Image(systemName: "wind")
-                            }
-                            .accessibilityLabel(DriftPredictionView.title)
-
-                            Button {
-                                flightAnnouncer.isEnabled.toggle()
-                            } label: {
-                                Image(systemName: voiceIconName)
-                                    .foregroundColor(voiceIconColor)
-                            }
-                            .simultaneousGesture(
-                                LongPressGesture().onEnded { _ in
-                                    flightAnnouncer.testVoice()
-                                }
-                            )
-
-                            Button {
-                                activeSheet = .settings(device)
-                            } label: {
-                                Image(systemName: "gearshape")
-                            }
-                        }
-                    } else {
-                        Image("Small Tinkerbug Robotics Logo Vertical")
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(height: 30)
-                    }
+                    Image("Small Tinkerbug Robotics Logo Vertical")
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(height: 30)
                 }
             }
         }
