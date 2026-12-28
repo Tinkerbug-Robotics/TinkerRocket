@@ -21,6 +21,18 @@ Active experiments (all behind no flag — edit to disable):
 Run replay_kinematic_checks.py after editing to validate against
 known flights before porting any change back to C++ source.
 
+Copied from the C++ as it stands, not an experiment (#2157):
+  - Launch is called on speed gained: a push that begins above 2 g, has
+    held 2 g for 50 consecutive samples, and has added 10 m/s by the
+    accelerometer.  The barometer has no part in it.  The 3 g / 250-sample
+    fallback is copied too.  The barometer-only path for a dead IMU is not:
+    this copy has no IMU-health input.
+  - The pitch and GNSS apogee tests wait for evidence of flight
+    (``flown_flag``): the barometer's filtered height over 15 m for 250 ms,
+    or the navigation filter's height over 15 m.  The C++ takes the IMU's
+    own height and climb rate where it flies by sensor; this copy has no
+    such input and always reads the filter's position.
+
 C++ line references appear as ``# TRKC.cpp:NN`` for cross-reference.
 """
 from __future__ import annotations
@@ -34,6 +46,31 @@ LANDING_IMPACT_G       = 15.0
 LANDING_IMPACT_ALT_M   = 20.0
 LANDING_IMPACT_COUNT   = 5
 G_MS2                  = 9.80665
+
+# Launch detection (#2157; the same names and values as TR_KinematicChecks.cpp).
+# A push begins on the first sample above LAUNCH_ACCEL_MS2 and goes on while
+# the accelerometer stays above LAUNCH_PUSH_MS2, dips of LAUNCH_PUSH_GAP_MS or
+# less forgiven.  It is a launch when the speed it has added, the sum of
+# (|a| - g) dt, passes LAUNCH_SPEED_MPS in a push that also held
+# LAUNCH_ACCEL_MS2 for LAUNCH_ACCEL_COUNT consecutive samples.
+LAUNCH_ACCEL_MS2            = 20.0     # ~2 g
+LAUNCH_ACCEL_COUNT          = 50
+LAUNCH_SPEED_MPS            = 10.0
+LAUNCH_PUSH_MS2             = 12.0     # ~1.2 g
+LAUNCH_PUSH_GAP_MS          = 20
+LAUNCH_PUSH_MAX_MS          = 3000     # a push older than this is forgotten
+LAUNCH_SPEED_DT_MAX_MS      = 10       # the most time one sample is credited with
+LAUNCH_ACCEL_FALLBACK_MS2   = 30.0     # ~3 g
+LAUNCH_ACCEL_FALLBACK_COUNT = 250
+# LaunchPath (TR_KinematicChecks.h).  1 was the barometric climb, retired in
+# #2157; 3 is the barometer-only path, which this copy does not have.
+LAUNCH_PATH_NONE       = 0
+LAUNCH_PATH_ACCEL_ONLY = 2
+LAUNCH_PATH_SPEED      = 4
+
+# Evidence of flight (#2157): what the pitch and GNSS apogee tests wait for.
+APOGEE_FLOWN_ALT_M   = 15.0
+APOGEE_FLOWN_BARO_MS = 250
 
 # CHANGED (1): Baro rate-gate.
 # 300 m/s headroom above max plausible rocket dynamic (~200 m/s peak
@@ -118,6 +155,9 @@ class KinematicChecks:
 
     # ── Public output flags / values ──────────────────────────────────
     launch_flag: bool = False
+    launch_path: int = LAUNCH_PATH_NONE
+    launch_speed: float = 0.0          # m/s added by the push now running
+    flown_flag: bool = False           # evidence of flight, latched (#2157)
     alt_landed_flag: bool = False
     alt_apogee_flag: bool = False      # Test 2: baro altitude decreasing
     vel_u_apogee_flag: bool = False    # Test 1: EKF velocity negative
@@ -138,6 +178,15 @@ class KinematicChecks:
 
     # ── Private state ─────────────────────────────────────────────────
     launch_count: int = 0
+    launch_count_hi: int = 0
+    launch_run_: bool = False          # a push is running
+    launch_run_ok_: bool = False       # ...and has held 2 g for 50 samples
+    launch_run_ms_: int = 0
+    launch_gap_ms_: int = 0
+    launch_last_ms_: int = 0
+    launch_clock_ok_: bool = False
+    flown_baro_above_: bool = False
+    flown_baro_since_ms_: int = 0
     landing_check_time: int = 0
     landing_look_back_alt: float = 0.0
     landing_check_dt: int = 1000
@@ -197,7 +246,19 @@ class KinematicChecks:
         self.gps_apogee_flag = False
         self.pitch_apogee_flag = False
         self.apogee_flag = False
+        self.launch_path = LAUNCH_PATH_NONE
         self.launch_count = 0
+        self.launch_count_hi = 0
+        self.launch_speed = 0.0
+        self.launch_run_ = False
+        self.launch_run_ok_ = False
+        self.launch_gap_ms_ = 0
+        self.launch_run_ms_ = 0
+        self.launch_clock_ok_ = False
+        self.launch_last_ms_ = 0
+        self.flown_flag = False
+        self.flown_baro_above_ = False
+        self.flown_baro_since_ms_ = 0
         self.max_altitude = 0.0
         self.max_speed = 0.0
         self.landing_check_time = 0
@@ -291,18 +352,81 @@ class KinematicChecks:
         # TRKC.cpp:105 KF predict (every call) / update (when new_baro).
         self._update_alt_kf(pressure_altitude, new_baro)
 
-        # TRKC.cpp:112 ─ Launch detection
+        # ─ Launch detection (TRKC.cpp, #2157): speed gained over a push ─
         if not self.launch_flag:
-            if acc_mag > 20.0:
+            # The time this sample is credited with.  The C++ reads millis();
+            # a replay's clock is now_ms.
+            dt_ms = (now_ms - self.launch_last_ms_) if self.launch_clock_ok_ else 0
+            dt_ms = max(0, min(dt_ms, LAUNCH_SPEED_DT_MAX_MS))
+            self.launch_last_ms_ = now_ms
+            self.launch_clock_ok_ = True
+
+            # The push goes on above LAUNCH_PUSH_MS2, or under it for no
+            # longer than LAUNCH_PUSH_GAP_MS.
+            if acc_mag > LAUNCH_PUSH_MS2:
+                self.launch_gap_ms_ = 0
+            elif self.launch_gap_ms_ <= LAUNCH_PUSH_GAP_MS:
+                self.launch_gap_ms_ += dt_ms
+            if self.launch_run_:
+                if self.launch_run_ms_ <= LAUNCH_PUSH_MAX_MS:
+                    self.launch_run_ms_ += dt_ms
+                if (self.launch_gap_ms_ > LAUNCH_PUSH_GAP_MS
+                        or self.launch_run_ms_ > LAUNCH_PUSH_MAX_MS):
+                    self.launch_run_ = False
+                    self.launch_run_ok_ = False
+                    self.launch_speed = 0.0
+            if not self.launch_run_ and acc_mag > LAUNCH_ACCEL_MS2:
+                self.launch_run_ = True
+                self.launch_run_ok_ = False
+                self.launch_run_ms_ = 0
+                self.launch_gap_ms_ = 0
+                self.launch_speed = 0.0
+            if self.launch_run_:
+                self.launch_speed += (acc_mag - G_MS2) * (dt_ms * 0.001)
+
+            if acc_mag > LAUNCH_ACCEL_MS2:
                 self.launch_count += 1
-                if self.launch_count > 50 and self.d_alt_est_ > 1.0:
-                    self.launch_flag = True
+                if self.launch_count > LAUNCH_ACCEL_COUNT:
+                    self.launch_run_ok_ = True
+                if acc_mag > LAUNCH_ACCEL_FALLBACK_MS2:
+                    self.launch_count_hi += 1
+                else:
+                    self.launch_count_hi = 0
             else:
                 self.launch_count = 0
+                self.launch_count_hi = 0
+
+            if (self.launch_run_ and self.launch_run_ok_
+                    and self.launch_speed > LAUNCH_SPEED_MPS):
+                self.launch_flag = True
+                self.launch_path = LAUNCH_PATH_SPEED
+            elif self.launch_count_hi > LAUNCH_ACCEL_FALLBACK_COUNT:
+                self.launch_flag = True
+                self.launch_path = LAUNCH_PATH_ACCEL_ONLY
+            # Not copied: the barometer-only path for a dead IMU (no
+            # IMU-health input here).
 
         # TRKC.cpp:133 ─ max_altitude with 50 m spike-reject window
         if self.max_altitude == 0.0 or abs(self.alt_est - self.max_altitude) < 50.0:
             self.max_altitude = max(self.max_altitude, self.alt_est)
+
+        # ─ Evidence of flight (TRKC.cpp, #2157) ─
+        # Latched by the barometer's filtered height over APOGEE_FLOWN_ALT_M
+        # for APOGEE_FLOWN_BARO_MS unbroken, or by the navigation filter's
+        # height over it.  (The C++ uses the IMU's own height and climb rate
+        # where it flies by sensor, and asks that the filter be healthy;
+        # this copy has neither input.)
+        if self.launch_flag and not self.flown_flag:
+            if baro_healthy and self.alt_est > APOGEE_FLOWN_ALT_M:
+                if not self.flown_baro_above_:
+                    self.flown_baro_above_ = True
+                    self.flown_baro_since_ms_ = now_ms
+                elif now_ms - self.flown_baro_since_ms_ >= APOGEE_FLOWN_BARO_MS:
+                    self.flown_flag = True
+            else:
+                self.flown_baro_above_ = False
+            if position[2] > APOGEE_FLOWN_ALT_M:
+                self.flown_flag = True
 
         # ── CHANGED (5): Landing voting system (#166) ────────────────
         # Fast path: high-G impact gated on apogee + ground proximity.
@@ -500,7 +624,8 @@ class KinematicChecks:
             # gate (that lag is the bug); fresh-fix gated; post-burnout only.
             # GnssAscentGate: and only once GNSS has been admitted; until then
             # the counter is held at zero (TRKC.cpp, Test 3).
-            if not gnss_may_vote:
+            # #2157: nor before there is evidence of flight.
+            if not gnss_may_vote or not self.flown_flag:
                 self.gps_apogee_count_ = 0
                 self.gps_apogee_flag = False
             elif new_gps and self.gps_available_:
@@ -517,9 +642,14 @@ class KinematicChecks:
                     self.gps_apogee_flag = False
 
             # ─ Test 4: Pitch (CHANGED (4): leaky counter) ─
-            pitch_pass = pitch_rad < -0.087
+            # #2157: only with evidence of flight; a nose below the horizon
+            # needs no flight.  Until then the counter is held at zero.
+            pitch_may_vote = self.flown_flag
+            pitch_pass = pitch_may_vote and pitch_rad < -0.087
             self.last_pitch_pass = pitch_pass
-            if pitch_pass:
+            if not pitch_may_vote:
+                self.pitch_apogee_count_ = 0
+            elif pitch_pass:
                 self.pitch_apogee_count_ = min(APOGEE_COUNT_MAX,
                                                 self.pitch_apogee_count_ + 1)
             else:
