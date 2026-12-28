@@ -19,9 +19,10 @@
 //  `region` byte at offset 23: the LoRa region the rocket transmits under);
 //  v6, whose SLOW frame is 23 bytes (v5's 22 plus a `status` byte at offset
 //  22: bits 0-1 the gnss-sdr-dev board's IMU aiding, bits 2-3 an AUTO
-//  mounting's pad confirmation, #1755); and v5, whose SLOW frame is 22 bytes
-//  with no status (read as 0). The FAST frame is 55 bytes in all three. The
-//  status and region bytes reach `Row.gnssImu`, `Row.mount` and `Row.region`
+//  mounting's pad confirmation, #1755, bits 4-5 why the navigation filter
+//  started without GNSS); and v5, whose SLOW frame is 22 bytes with no status
+//  (read as 0). The FAST frame is 55 bytes in all three. The status and region
+//  bytes reach `Row.gnssImu`, `Row.mount`, `Row.noGnssWhy` and `Row.region`
 //  only; the CSV layout is the same for every version.
 //
 //  `ecefToGeodetic` and `eulerFromQuat` are deliberately literal transcriptions
@@ -71,6 +72,8 @@ nonisolated final class BSLogCSVGenerator {
     private static let loRaSlowGnssImuMask = 0x03   // status bits 0-1
     private static let loRaSlowMountShift = 2       // status bits 2-3 (#1755)
     private static let loRaSlowMountMask = 0x0C
+    private static let loRaSlowNoGnssShift = 4      // status bits 4-5
+    private static let loRaSlowNoGnssMask = 0x30
 
     private static let loRaHdrLen = 7
     private static let bsRxHdrLen = 12
@@ -158,6 +161,10 @@ nonisolated final class BSLogCSVGenerator {
         /// #1755: status bits 2-3, an AUTO mounting's pad confirmation, a SensorHealth
         /// value (0 from a v5 rocket or one from before it). No CSV column.
         var mount = 0
+        /// Status bits 4-5: why the rocket's navigation filter started without GNSS, an
+        /// FCS_NO_GNSS_WHY_* code (`TelemetryData.NoGnssReason`; 0 it did not, or from a
+        /// rocket from before it). No CSV column.
+        var noGnssWhy = 0
         /// v7: the LoRa region the rocket transmits under, a LoraRegion code (0 from a
         /// v6 or v5 rocket: not reported). No CSV column.
         var region = 0
@@ -252,6 +259,7 @@ nonisolated final class BSLogCSVGenerator {
         r.servoA = Double(u16(f, o + 13)) / 1000.0
         r.gnssImu = f.count >= sizeOfLoRaSlowV6 ? u8(f, o + 15) & loRaSlowGnssImuMask : 0
         r.mount = f.count >= sizeOfLoRaSlowV6 ? (u8(f, o + 15) & loRaSlowMountMask) >> loRaSlowMountShift : 0
+        r.noGnssWhy = f.count >= sizeOfLoRaSlowV6 ? (u8(f, o + 15) & loRaSlowNoGnssMask) >> loRaSlowNoGnssShift : 0
         r.region = f.count == sizeOfLoRaSlow ? u8(f, o + 16) : 0
     }
 

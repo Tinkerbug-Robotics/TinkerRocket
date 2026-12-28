@@ -263,6 +263,29 @@ struct TelemetryData: Codable {
     static let pastApogeeBit = 0x400
     var past_apogee: Bool       { (flight_status_bits & Self.pastApogeeBit) != 0 }
 
+    /// Why the flight computer started its navigation filter without GNSS: its
+    /// FCS_NO_GNSS_WHY_* code (RocketComputerTypes.h), in fs bits 11-12.
+    enum NoGnssReason: Int {
+        /// The receiver does not answer: it failed its bring-up, or it has sent
+        /// nothing for 30 s.  The only one that means a faulty or unplugged module.
+        case noAnswer = 1
+        /// The receiver answers and has given no usable fix.
+        case noFix = 2
+        /// The flight computer left the receiver out of this boot (after a crash
+        /// restart), or its image only logs it.  Says nothing about the module.
+        case leftOut = 3
+    }
+    /// The reason behind `gnssAbsentMode`, or nil: not in that mode, or the
+    /// rocket does not say (firmware from before it on any board of the link, or
+    /// not known yet).  Nil in that mode is not "the module is fine".  It can
+    /// come later than the mode itself: up to 3 s on a base-station link (the
+    /// LoRa slow frame), a fraction of a second on a direct one.  It can also
+    /// change while the mode lasts, when the receiver goes silent or starts to
+    /// answer.  Android twin: `noGnssReason`.
+    var noGnssReason: NoGnssReason? {
+        gnssAbsentMode ? NoGnssReason(rawValue: (flight_status_bits >> 11) & 0x3) : nil
+    }
+
     // Source rocket identity (base station relay only, nil for direct BLE)
     var source_rocket_id: Int?        // rocket_id from LoRa header
     var source_unit_name: String?     // rocket unit name from LoRa beacon
@@ -364,9 +387,11 @@ struct TelemetryData: Codable {
     var storageHealth: SensorHealth { shState(20) }   // #281/#278: flight-log NAND — BAD = full/failing, won't record
     // #557: GNSS-absent degraded flight (shift 22) — DISTINCT from gnssHealth
     // (fix health, shift 8).  .bad = the FC initialized the EKF on the baro+IMU
-    // path because the module failed bring-up (dead/deaf UART), so there is no
-    // absolute position and flight stabilization is off.  Rides sensor_health, so it reaches
-    // the app on both the direct-BLE and base-station-relay paths.
+    // path, so there is no absolute position and flight stabilization is off.
+    // It does not say why: the module failed bring-up (dead/deaf UART), or, since
+    // #1762, a working one gave no usable fix within 2 minutes of the start.
+    // Never call it a missing module (user, 2026-12-28).  Rides sensor_health, so
+    // it reaches the app on both the direct-BLE and base-station-relay paths.
     var gnssAbsentMode: Bool { shState(22) == .bad }
 
     // The GNSS board's own IMU ("gi"): whether that board's tracking loops are

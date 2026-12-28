@@ -633,6 +633,43 @@ public data class TelemetryData(
     // version does send it, this reads through unchanged.
     public val pastApogee: Boolean get() = (flightStatusBits and PAST_APOGEE_BIT) != 0
 
+    /**
+     * Why the flight computer started its navigation filter without GNSS: its
+     * FCS_NO_GNSS_WHY_* code (RocketComputerTypes.h), in fs bits 11-12.
+     */
+    public enum class NoGnssReason(public val raw: Int) {
+        /**
+         * The receiver does not answer: it failed its bring-up, or it has sent
+         * nothing for 30 s.  The only one that means a faulty or unplugged module.
+         */
+        NO_ANSWER(1),
+
+        /** The receiver answers and has given no usable fix. */
+        NO_FIX(2),
+
+        /**
+         * The flight computer left the receiver out of this boot (after a crash
+         * restart), or its image only logs it.  Says nothing about the module.
+         */
+        LEFT_OUT(3),
+    }
+
+    /**
+     * The reason behind [gnssAbsentMode], or null: not in that mode, or the
+     * rocket does not say (firmware from before it on any board of the link, or
+     * not known yet).  Null in that mode is not "the module is fine".  It can
+     * come later than the mode itself: up to 3 s on a base-station link (the
+     * LoRa slow frame), a fraction of a second on a direct one.  It can also
+     * change while the mode lasts, when the receiver goes silent or starts to
+     * answer.  iOS twin: `noGnssReason`.
+     */
+    public val noGnssReason: NoGnssReason?
+        get() {
+            if (!gnssAbsentMode) return null
+            val raw = (flightStatusBits shr 11) and 0x3
+            return NoGnssReason.entries.firstOrNull { it.raw == raw }
+        }
+
     // ── Pyro status bitfield ("ps") ───────────────────────────────────────
     public val pyroArmed: Boolean get() = (pyroStatusBits and 0x001) != 0
     public val pyro1Cont: Boolean get() = (pyroStatusBits and 0x002) != 0
@@ -679,7 +716,10 @@ public data class TelemetryData(
 
     // #557: GNSS-absent degraded flight (shift 22) — DISTINCT from gnssHealth
     // (fix health, shift 8).  BAD (0b11) = FC initialized the EKF on the
-    // baro+IMU path (dead/deaf module): no absolute position, flight stabilization off.
+    // baro+IMU path: no absolute position, flight stabilization off.  It does not
+    // say why: a dead/deaf module, or, since #1762, a working one that gave no
+    // usable fix within 2 minutes of the start.  Never call it a missing module
+    // (user, 2026-12-28).
     public val gnssAbsentMode: Boolean get() = shState(22) == SensorHealth.BAD
 
     /** The GNSS board's IMU ([gnssImuState]); absent or unknown values read NA. */

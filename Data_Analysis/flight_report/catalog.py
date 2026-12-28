@@ -1488,6 +1488,21 @@ _P(
         "live one.",
 )
 _P(
+    "FcStatus.no_gnss_why", "Why the filter started without GNSS",
+    kind=KIND_ENUM,
+    note=
+        "FcStatusData v7: the reason behind NonSensor.health_gnss_absent (FCS_NO_GNSS_WHY_*). 0 the "
+        "filter did not start without GNSS, or the reason is not known yet (under 30 s after boot); 1 "
+        "the receiver does not answer: it failed its bring-up, or it has sent nothing for 30 s; 2 it "
+        "answers and gave no usable fix; 3 left out of this boot (after a crash restart), or this image "
+        "only logs it.",
+    caution=
+        "None on images before v7, where health_gnss_absent stands alone. It follows the receiver while "
+        "the start without GNSS lasts, so 2 can turn into 1 when the receiver goes silent, and back. 2 "
+        "does not say why there was no fix: a roof, a poor antenna and a receiver still searching all "
+        "read 2.",
+)
+_P(
     "FcStatus.mount", "AUTO mounting confirmed on the pad",
     kind=KIND_ENUM,
     note=
@@ -1626,8 +1641,9 @@ _P(
     "NonSensor.health_gnss_absent", "Health: GNSS-absent mode",
     kind=KIND_ENUM,
     note=
-        "Set to bad when the FC committed to the baro+IMU-only EKF path because the GNSS module "
-        "failed bring-up.",
+        "Set to bad when the FC committed to the baro+IMU-only EKF path: the GNSS module failed "
+        "bring-up or, since #1762, a working one gave no usable fix (2 minutes after boot in READY, at "
+        "once in PRELAUNCH). FcStatus.no_gnss_why says which.",
     caution=
         "Inverted against the rest of the family: 3 means the degraded mode is ACTIVE, 0 means normal "
         "(not \"no verdict\"), 1 and 2 never occur. At 3 there is no absolute position at all.",

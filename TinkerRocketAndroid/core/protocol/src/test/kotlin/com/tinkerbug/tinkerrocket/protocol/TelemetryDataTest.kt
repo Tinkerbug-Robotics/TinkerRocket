@@ -399,6 +399,64 @@ class TelemetryDataTest {
         assertFalse(decodeHealth(0).gnssAbsentMode)
     }
 
+    // ── Why the navigation filter started without GNSS (fs bits 11-12) ────
+
+    /** GNSS-absent mode as the firmware sends it: BAD at shift 22. */
+    private val absentHealth = 3 shl 22
+
+    private fun decodeWhy(fs: Int, health: Int): TelemetryData = decodeOk("""{"fs":$fs,"h":$health}""")
+
+    /**
+     * The raw "fs" numbers of TR_BLE_To_APP.cpp (code << 11), pinned here apart
+     * from the shift in the code.  The same numbers are in the iOS test and in
+     * tests/unit/test_no_gnss_why_wiring.py.
+     */
+    @Test
+    fun `each no-GNSS reason code decodes`() {
+        assertEquals(TelemetryData.NoGnssReason.NO_ANSWER, decodeWhy(2048, absentHealth).noGnssReason)
+        assertEquals(TelemetryData.NoGnssReason.NO_FIX, decodeWhy(4096, absentHealth).noGnssReason)
+        assertEquals(TelemetryData.NoGnssReason.LEFT_OUT, decodeWhy(6144, absentHealth).noGnssReason)
+        // Beside every flag the firmware sends (bits 0-9), and the apps' own bit 10.
+        assertEquals(TelemetryData.NoGnssReason.NO_FIX, decodeWhy(4096 or 0x3FF, absentHealth).noGnssReason)
+        assertEquals(TelemetryData.NoGnssReason.NO_FIX, decodeWhy(4096 or 0x7FF, absentHealth).noGnssReason)
+        assertNull(decodeWhy(0x7FF, absentHealth).noGnssReason)
+    }
+
+    /**
+     * Older firmware sends the mode and no reason, and the mode itself reads the
+     * same with every reason: an app that shows its banner on it goes on doing so.
+     */
+    @Test
+    fun `the no-GNSS reason is null without a code and the mode stays`() {
+        val older = decodeHealth(absentHealth)      // no "fs" at all
+        assertTrue(older.gnssAbsentMode)
+        assertNull(older.noGnssReason)
+        for (fs in listOf(0, 16, 2048, 4096, 6144)) assertTrue(decodeWhy(fs, absentHealth).gnssAbsentMode, "fs $fs")
+    }
+
+    /** The code means nothing outside the mode (a filter that started on a fix). */
+    @Test
+    fun `the no-GNSS reason is null outside the mode`() {
+        for (fs in listOf(2048, 4096, 6144)) {
+            assertNull(decodeWhy(fs, 0).noGnssReason, "fs $fs")
+            assertNull(decodeWhy(fs, 2 shl 22).noGnssReason, "fs $fs")
+        }
+    }
+
+    /** Bit 10 is the app's own past-apogee latch, and the flags keep their meaning beside a code. */
+    @Test
+    fun `the no-GNSS reason touches no other flag`() {
+        for (fs in listOf(2048, 4096, 6144)) {
+            val t = decodeWhy(fs, absentHealth)
+            assertFalse(t.pastApogee, "fs $fs")
+            assertFalse(
+                t.launchFlag || t.velApo || t.altApo || t.landedFlag || t.pwrPinOn || t.cameraRecording ||
+                    t.loggingActive || t.bsLoggingActive || t.simActive || t.burnoutFlag,
+                "fs $fs",
+            )
+        }
+    }
+
     @Test
     fun `missing h key means no scorecard and unknown readiness`() {
         val t = decodeOk("{}")

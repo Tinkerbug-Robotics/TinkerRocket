@@ -2188,6 +2188,14 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     //   b2  alt_apogee_flag       b6  logging_active
     //   b3  alt_landed_flag       b7  bs_logging_active
     //   b8  sim_active (#393)     b9  burnout_flag (#191)
+    //   b10 NEVER sent: both apps keep their own "past apogee" latch in it
+    //       (pastApogeeBit, #968), and one that reads it set takes the flight
+    //       for past apogee
+    //   b11-12 no_gnss_why, a 2-bit code
+    // no_gnss_why sits here and not in a key of its own because the frame it is
+    // for has no room: a V10's with a log open and no fix is 2 B short of
+    // trimming (test_telemetry_json_packer), and two more digits are what this
+    // costs.
     {
         uint16_t fs = (data.launch_flag        ? 0x001 : 0)
                     | (data.vel_u_apogee_flag  ? 0x002 : 0)
@@ -2198,7 +2206,8 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
                     | (data.logging_active     ? 0x040 : 0)
                     | (data.bs_logging_active  ? 0x080 : 0)
                     | (data.sim_active         ? 0x100 : 0)
-                    | (data.burnout_flag       ? 0x200 : 0);
+                    | (data.burnout_flag       ? 0x200 : 0)
+                    | ((data.no_gnss_why & 0x3u) << 11);
         addInt("fs", fs);
     }
 

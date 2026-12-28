@@ -54,6 +54,8 @@ LORA_FRAME_SLOW = 0x1
 LORA_SLOW_GNSS_IMU_MASK = 0x03   # LoRaSlowData.status bits 0-1, a SensorHealthState
 LORA_SLOW_MOUNT_SHIFT = 2        # LoRaSlowData.status bits 2-3 (#1755), another
 LORA_SLOW_MOUNT_MASK = 0x0C
+LORA_SLOW_NO_GNSS_SHIFT = 4      # LoRaSlowData.status bits 4-5, an FCS_NO_GNSS_WHY_* code
+LORA_SLOW_NO_GNSS_MASK = 0x30
 
 # LoRaFrameHeader: network_id, rocket_id, next_channel_idx, seq, ver_type, flags_state
 FMT_LORA_HDR = '<BBBHBB'
@@ -193,6 +195,11 @@ def _unpack_slow(frame, row):
     # 0 from a v5 frame too.
     row['mount'] = ((frame[o + 15] & LORA_SLOW_MOUNT_MASK) >> LORA_SLOW_MOUNT_SHIFT
                     if len(frame) >= SIZE_OF_LORA_SLOW_V6 else 0)
+    # why its navigation filter started without GNSS (0 it did not, not known,
+    # or a rocket from before it, 1 the receiver does not answer, 2 it answers
+    # with no usable fix, 3 left out of this boot); 0 from a v5 frame too.
+    row['no_gnss_why'] = ((frame[o + 15] & LORA_SLOW_NO_GNSS_MASK) >> LORA_SLOW_NO_GNSS_SHIFT
+                          if len(frame) >= SIZE_OF_LORA_SLOW_V6 else 0)
     # v7: the LoRa region the rocket transmits under (LoraRegion.h codes;
     # 0 from a v6 or v5 frame: not reported).
     row['region'] = frame[o + 16] if len(frame) == SIZE_OF_LORA_SLOW else 0

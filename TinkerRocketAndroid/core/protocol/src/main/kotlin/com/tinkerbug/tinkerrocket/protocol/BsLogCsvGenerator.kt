@@ -30,10 +30,11 @@ import kotlin.math.withSign
  * `region` byte at offset 23: the LoRa region the rocket transmits under);
  * v6, whose SLOW frame is 23 bytes (v5's 22 plus a `status` byte at offset 22:
  * bits 0-1 the gnss-sdr-dev board's IMU aiding, bits 2-3 an AUTO mounting's
- * pad confirmation, #1755); and v5, whose SLOW frame is 22 bytes with no
- * status (read as 0).  The FAST frame is 55 bytes in all three.  The status
- * and region bytes reach [Row.gnssImu], [Row.mount] and [Row.region] only; the
- * CSV layout is the same for every version.
+ * pad confirmation, #1755, bits 4-5 why the navigation filter started without
+ * GNSS); and v5, whose SLOW frame is 22 bytes with no status (read as 0).  The
+ * FAST frame is 55 bytes in all three.  The status and region bytes reach
+ * [Row.gnssImu], [Row.mount], [Row.noGnssWhy] and [Row.region] only; the CSV
+ * layout is the same for every version.
  *
  * Ports of [ecefToGeodetic] and [eulerFromQuat] are deliberately literal
  * transcriptions of `TR_Coordinates::ecefToGeodetic` and
@@ -72,6 +73,8 @@ public class BsLogCsvGenerator {
         internal const val LORA_SLOW_GNSS_IMU_MASK = 0x03   // status bits 0-1
         internal const val LORA_SLOW_MOUNT_SHIFT = 2        // status bits 2-3 (#1755)
         internal const val LORA_SLOW_MOUNT_MASK = 0x0C
+        internal const val LORA_SLOW_NO_GNSS_SHIFT = 4      // status bits 4-5
+        internal const val LORA_SLOW_NO_GNSS_MASK = 0x30
 
         internal const val LORA_HDR_LEN = 7
         internal const val BS_RX_HDR_LEN = 12
@@ -194,6 +197,12 @@ public class BsLogCsvGenerator {
         var gnssImu = 0
         /** #1755: status bits 2-3, an AUTO mounting's pad confirmation (0 from a v5 rocket or one from before it).  No CSV column. */
         var mount = 0
+        /**
+         * Status bits 4-5: why the rocket's navigation filter started without GNSS, an
+         * FCS_NO_GNSS_WHY_* code ([TelemetryData.NoGnssReason]; 0 it did not, or from a
+         * rocket from before it).  No CSV column.
+         */
+        var noGnssWhy = 0
         /** v7: the LoRa region the rocket transmits under, a LoraRegion code (0 from a v6 or v5 rocket).  No CSV column. */
         var region = 0
 
@@ -213,7 +222,7 @@ public class BsLogCsvGenerator {
             r.maxAlt = maxAlt; r.maxSpeed = maxSpeed
             r.voltage = voltage; r.current = current; r.soc = soc
             r.camA = camA; r.servoA = servoA; r.gnssImu = gnssImu; r.mount = mount
-            r.region = region
+            r.noGnssWhy = noGnssWhy; r.region = region
             return r
         }
     }
@@ -304,6 +313,7 @@ public class BsLogCsvGenerator {
         r.servoA = u16(f, o + 13) / 1000.0
         r.gnssImu = if (f.size >= SIZE_OF_LORA_SLOW_V6) u8(f, o + 15) and LORA_SLOW_GNSS_IMU_MASK else 0
         r.mount = if (f.size >= SIZE_OF_LORA_SLOW_V6) (u8(f, o + 15) and LORA_SLOW_MOUNT_MASK) shr LORA_SLOW_MOUNT_SHIFT else 0
+        r.noGnssWhy = if (f.size >= SIZE_OF_LORA_SLOW_V6) (u8(f, o + 15) and LORA_SLOW_NO_GNSS_MASK) shr LORA_SLOW_NO_GNSS_SHIFT else 0
         r.region = if (f.size == SIZE_OF_LORA_SLOW) u8(f, o + 16) else 0
     }
 
