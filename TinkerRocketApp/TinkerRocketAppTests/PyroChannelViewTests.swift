@@ -69,6 +69,30 @@ final class PyroChannelViewTests: XCTestCase {
 
     // MARK: - From the tile
 
+    /// The flight computer reads every channel by itself, so nothing asks for it
+    /// (owner, 2026-12-28).
+    func testTheReadingIsAlwaysThere() async throws {
+        let board = connect()
+        let root = await dashboard()
+        // Battery good, CH2 in use. Closed, closed, open and not read.
+        let word: (_ ch2: Int) -> Int = { 1 << 10 | $0 << 14 | 1 << 24 | $0 << 26 | 3 << 28 }
+        board.receive(#"{"st":"READY","fs":16,"vol":7.9,"h":\#(word(1))}"#)
+        await settle(0.5)
+        XCTAssertTrue(root.labels.isSuperset(of: ["CH 1, CONT, Disabled", "CH 2, CONT, 300ft on descent",
+                                                  "CH 3, OPEN, Disabled", "CH 4, Not Read, Disabled"]), "\(root.labels)")
+        // The lead comes off after a test fire.
+        board.receive(#"{"st":"READY","fs":16,"vol":7.9,"ps":16,"h":\#(word(3))}"#)
+        await settle(0.5)
+        XCTAssertTrue(root.labels.contains("CH 2, FIRED, OPEN, 300ft on descent"), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains("Test Continuity"), "\(root.labels)")
+
+        board.receive(#"{"st":"READY","fs":16,"vol":7.9,"h":\#(word(1))}"#)
+        await settle(0.5)
+        let page = try await openTile(on: root)
+        XCTAssertTrue(page.labels.isSuperset(of: ["Continuity, CONT", PyroChannelText.test]), "\(page.labels)")
+        XCTAssertFalse(page.labels.contains("Test Continuity"), "\(page.labels)")
+    }
+
     /// The case the page is for: another trigger, and the old number does not
     /// go to the rocket in the new unit.
     func testAnotherTriggerIsSentOnlyOnSave() async throws {
@@ -93,10 +117,10 @@ final class PyroChannelViewTests: XCTestCase {
         XCTAssertTrue(channel2.enabled)
 
         // The tile has the board's setting until the board reports the new one.
-        XCTAssertTrue(root.labels.isSuperset(of: ["CH 2, 300ft on descent", PyroDelivery.sending.text]), "\(root.labels)")
+        XCTAssertTrue(root.labels.isSuperset(of: ["CH 2, Not Read, 300ft on descent", PyroDelivery.sending.text]), "\(root.labels)")
         await report(board)
         await settle(0.5)
-        XCTAssertTrue(root.labels.contains("CH 2, 1.5s after apogee"), "\(root.labels)")
+        XCTAssertTrue(root.labels.contains("CH 2, Not Read, 1.5s after apogee"), "\(root.labels)")
         XCTAssertFalse(root.labels.contains(PyroDelivery.sending.text), "\(root.labels)")
     }
 

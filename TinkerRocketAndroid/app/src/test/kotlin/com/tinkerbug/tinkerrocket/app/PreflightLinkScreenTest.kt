@@ -1643,18 +1643,18 @@ class PreflightLinkScreenTest {
         showChecklist(alphas, null, board)
         setPyro1(alpha.id)
         compose.waitForIdle()
-        shows("Ch 1 not tested")
+        shows("Ch 1 not read")
         assertEquals(emptyMap<String, String>(), notApplicable(alphas))
 
         val boards = profiles.boards.value
         profiles.edit(alpha.id) { it.copy(pyro1Enabled = false) }
         compose.waitForIdle()
         assertEquals(boards, profiles.boards.value)
-        assertEquals(0, count("Ch 1 not tested"))
+        assertEquals(0, count("Ch 1 not read"))
         assertEquals(mapOf(key(cont) to "No pyro channels enabled"), notApplicable(alphas))
         profiles.edit(alpha.id) { it.copy(pyro1Enabled = true) }
         compose.waitForIdle()
-        shows("Ch 1 not tested")
+        shows("Ch 1 not read")
         assertEquals(emptyMap<String, String>(), notApplicable(alphas))
     }
 

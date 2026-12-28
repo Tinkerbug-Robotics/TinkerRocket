@@ -148,7 +148,8 @@ public data class PadVerdict(
          * own word is only that a charge is connected, by the settings it has.
          * While those are not the rocket's, its dot is as red or orange as the
          * verdict: a green one beside "pyro not sent" read as good (user,
-         * 2026-12-28).
+         * 2026-12-28).  Nor is it green on USB power alone, where the reading
+         * proves nothing.
          */
         public fun healthRows(t: TelemetryData, pyroSettings: PyroSettings): List<TelemetryData.SensorHealthRow> =
             t.sensorHealthRows.map { row ->
@@ -157,6 +158,7 @@ public data class PadVerdict(
                     pyroSettings == PyroSettings.NOT_SENT -> row.copy(state = SensorHealth.BAD)
                     pyroSettings == PyroSettings.SENDING && row.state != SensorHealth.BAD ->
                         row.copy(state = SensorHealth.DEGRADED)
+                    row.state == SensorHealth.OK && noFlightBattery(t) -> row.copy(state = SensorHealth.DEGRADED)
                     else -> row
                 }
             }
@@ -282,13 +284,19 @@ public data class PadVerdict(
          * A charge is wired to the channel and nothing will fire it. The board
          * measures every channel, enabled or not.
          *
-         * On USB power alone every channel measures as connected, so it takes a
-         * battery reading to believe one. A sim is flown on the bench.
+         * A sim is flown on the bench.
          */
         public fun wiredNotEnabled(t: TelemetryData, channel: Int): Boolean =
             t.hasSensorHealth && t.pyroHealth(channel) == SensorHealth.NA &&
                 t.pyroMeasuredContinuity(channel) == SensorHealth.OK &&
-                t.battHealth != SensorHealth.NA && !t.simActive
+                !noFlightBattery(t) && !t.simActive
+
+        /**
+         * On USB power alone every channel measures as connected, so it takes a
+         * battery reading to believe one.
+         */
+        public fun noFlightBattery(t: TelemetryData): Boolean =
+            t.hasSensorHealth && t.battHealth == SensorHealth.NA
 
         /**
          * Volts to a tenth, rounded down: 6.96 V must not read "7.0 V" beside a
@@ -356,7 +364,7 @@ public data class PadVerdict(
                     SensorHealth.DEGRADED ->
                         wait(
                             "Pyro $ch", "CH$ch not read", "CH$ch: continuity not read yet.",
-                            "Wait a second or tap Test Continuity.",
+                            "Wait a few seconds: the flight computer reads it by itself.",
                         )
                     SensorHealth.NA -> if (wiredNotEnabled(t, ch)) {
                         stop(

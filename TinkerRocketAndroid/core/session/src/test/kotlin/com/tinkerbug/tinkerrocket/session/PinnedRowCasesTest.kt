@@ -4,6 +4,7 @@ import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData.FlightReadiness
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData.SensorHealth
+import com.tinkerbug.tinkerrocket.protocol.pyroContinuityOf
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -11,6 +12,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.doubleOrNull
@@ -42,7 +44,7 @@ class PinnedRowCasesTest {
     @Test
     fun everyCaseOfTheSharedFile() {
         val cases = file.getValue("cases").jsonArray.map { it.jsonObject }
-        if (cases.size < 103) fail("the file lost its cases")
+        if (cases.size < 105) fail("the file lost its cases")
         assertEquals(file.text("notOverRadio"), PadVerdict.NOT_OVER_RADIO)
         val noGnss = file.getValue("noGnss").jsonObject
         assertEquals(listOf("noAnswer", "noFix", "leftOut").map { noGnss.text(it) }, TelemetryData.NoGnssReason.entries.map { it.text })
@@ -91,7 +93,7 @@ class PinnedRowCasesTest {
     @Test
     fun everyDotOfTheSharedFile() {
         val dots = file.getValue("dots").jsonArray.map { it.jsonObject }
-        if (dots.size < 32) fail("the file lost its dots")
+        if (dots.size < 33) fail("the file lost its dots")
         for (one in dots) {
             val name = one.text("name")
             val t = telemetry(one)
@@ -118,6 +120,27 @@ class PinnedRowCasesTest {
                 val page = DotDetail.of(row, t, relayed = false, PadVerdict.Known())
                 if (page.why.isEmpty() || page.flight.isEmpty()) fail("${one.text("name")}: ${row.name}")
             }
+        }
+    }
+
+    /** What the four pyro tiles say of the charge circuit. */
+    @Test
+    fun everyTileOfTheSharedFile() {
+        val tiles = file.getValue("tiles").jsonArray.map { it.jsonObject }
+        if (tiles.size < 15) fail("the file lost its tiles")
+        for (one in tiles) {
+            val t = telemetry(one)
+            val relayed = one.flag("relayed")
+            val enabled = one["enabled"]?.jsonArray?.map { it.jsonPrimitive.int }.orEmpty()
+            val got = (1..4).map { ch ->
+                val continuity = pyroContinuityOf(
+                    t, ch, isConnected = !one.flag("old"), dataStatus = TelemetryData.DataStatus.LIVE,
+                    isBaseStation = relayed, telemetryAgeMs = 0,
+                )
+                PyroReading.of(t, ch, continuity, relayed, enabled = ch in enabled)
+                    ?.let { listOf(it.text, it.tone.name.lowercase(), it.measured) }
+            }
+            assertEquals(plain(one.getValue("tile")), got, one.text("name"))
         }
     }
 
@@ -320,7 +343,7 @@ class PinnedRowCasesTest {
     private fun plain(e: JsonElement): Any? = when (e) {
         is JsonNull -> null
         is JsonArray -> e.map(::plain)
-        is JsonPrimitive -> if (e.isString) e.content else e.double
+        is JsonPrimitive -> if (e.isString) e.content else e.booleanOrNull ?: e.double
         is JsonObject -> fail("an object in an expected value")
     }
 

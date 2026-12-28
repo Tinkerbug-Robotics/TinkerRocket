@@ -22,7 +22,7 @@ final class PinnedRowCasesTests: XCTestCase {
     func testTheSharedCases() throws {
         let file = try fixture()
         let cases = try XCTUnwrap(file["cases"] as? [Object])
-        XCTAssertGreaterThanOrEqual(cases.count, 103, "the file lost its cases")
+        XCTAssertGreaterThanOrEqual(cases.count, 105, "the file lost its cases")
         XCTAssertEqual(PadVerdict.notOverRadio, file["notOverRadio"] as? String)
         XCTAssertEqual(["noAnswer": TelemetryData.NoGnssReason.noAnswer.text, "noFix": TelemetryData.NoGnssReason.noFix.text,
                         "leftOut": TelemetryData.NoGnssReason.leftOut.text], file["noGnss"] as? [String: String])
@@ -69,7 +69,7 @@ final class PinnedRowCasesTests: XCTestCase {
     func testTheSharedDots() throws {
         let file = try fixture()
         let dots = try XCTUnwrap(file["dots"] as? [Object])
-        XCTAssertGreaterThanOrEqual(dots.count, 32, "the file lost its dots")
+        XCTAssertGreaterThanOrEqual(dots.count, 33, "the file lost its dots")
         for one in dots {
             let name = try XCTUnwrap(one["name"] as? String)
             let t = try telemetry(one, base: file)
@@ -91,6 +91,29 @@ final class PinnedRowCasesTests: XCTestCase {
             for row in PadVerdict.healthRows(t, pyroSettings: .onBoard) where DotDetail.opens(row) {
                 let page = DotDetail.of(row, in: t, relayed: false, known: .init())
                 XCTAssertFalse(page.why.isEmpty || page.flight.isEmpty, "\(one["name"] ?? ""): \(row.name)")
+            }
+        }
+    }
+
+    /// What the four pyro tiles say of the charge circuit.
+    func testTheSharedTiles() throws {
+        let file = try fixture()
+        let tiles = try XCTUnwrap(file["tiles"] as? [Object])
+        XCTAssertGreaterThanOrEqual(tiles.count, 15, "the file lost its tiles")
+        for one in tiles {
+            let name = try XCTUnwrap(one["name"] as? String)
+            let t = try telemetry(one, base: file)
+            let relayed = one["relayed"] as? Bool ?? false
+            let enabled = one["enabled"] as? [Int] ?? []
+            let want = try XCTUnwrap(one["tile"] as? [Any])
+            XCTAssertEqual(want.count, 4, name)
+            for (i, said) in want.enumerated() {
+                let continuity = one["old"] as? Bool ?? false
+                    ? .noData : t.pyroContinuity(channel: i + 1, viaRelay: relayed)
+                let got = PyroReading.of(t, channel: i + 1, continuity: continuity, relayed: relayed,
+                                         enabled: enabled.contains(i + 1))
+                XCTAssertEqual(got.map { [$0.text, $0.tone.rawValue, $0.measured] as NSArray }, said as? NSArray,
+                               "\(name): CH\(i + 1)")
             }
         }
     }

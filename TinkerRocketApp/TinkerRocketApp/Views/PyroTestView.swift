@@ -336,7 +336,7 @@ struct PyroTestView: View {
                     // Stand-back confirmation on the LoRa path: the uplink is
                     // blind (#285) and the downlink has no fired bit, so
                     // re-test continuity — a fired charge burns the match
-                    // open (CONT → NO CONT). CONT still present is the one
+                    // open (CONT → OPEN). CONT still present is the one
                     // answer that must reach the operator before anyone
                     // approaches. The done screen renders the verdict.
                     // Latch check: if focus re-pinned to a different rocket
@@ -797,51 +797,55 @@ extension Optional where Wrapped == VideoOutcome {
 
 // MARK: - Continuity Badge (shared by the test view and the pyro cards)
 
-/// Renders the four continuity states distinguishably. Red is reserved for a
-/// MEASURED open circuit; the absence of a reading is grey and says so.
+/// A channel's continuity. Red is reserved for a MEASURED open circuit; the
+/// absence of a reading is grey and says so.
 struct PyroContinuityBadge: View {
-    let state: BLEDevice.PyroContinuity
-    var dotSize: CGFloat = 8
-    /// Test view draws on a dark camera background; the cards on systemGray5.
-    var onDark: Bool = false
-    /// Default suits the compact tiles. A Settings List row sits next to a
-    /// body-size label, so it overrides this rather than forking the badge.
-    var font: Font = .caption2.weight(.bold)
+    private let text: String
+    private let color: Color
+    /// Only a real measurement gets a filled status dot; an absent reading gets
+    /// a hollow one, so the two never look alike.
+    private let measured: Bool
+    private let dotSize: CGFloat
+    private let font: Font
 
-    private var color: Color {
-        switch state {
-        case .present:  return .green
-        case .open:     return .red
-        case .untested: return onDark ? .white.opacity(0.7) : .secondary
-        case .noData:   return onDark ? .white.opacity(0.5) : Color(.tertiaryLabel)
+    /// On a tile and on a channel's page. The default font suits the compact
+    /// tiles; a row beside a body-size label has its own.
+    init(reading: PyroReading, font: Font = .caption2.weight(.bold)) {
+        text = reading.text
+        switch reading.tone {
+        case .good:    color = .green
+        case .bad:     color = .red
+        case .caution: color = .orange
+        case .quiet:   color = .secondary
         }
+        measured = reading.measured
+        dotSize = 8
+        self.font = font
     }
 
-    private var label: String {
+    /// On the test screen: the measurement itself.
+    init(state: BLEDevice.PyroContinuity, dotSize: CGFloat = 8) {
         switch state {
-        case .present:  return "CONT"
-        case .open:     return "NO CONT"
-        case .untested: return "NOT TESTED"
-        case .noData:   return "NO DATA"
+        case .present:  (text, color) = (PyroReading.closed, .green)
+        case .open:     (text, color) = (PyroReading.open, .red)
+        case .untested: (text, color) = (PyroReading.notRead, .secondary)
+        case .noData:   (text, color) = (PyroReading.notRead, Color(.tertiaryLabel))
         }
+        measured = state == .present || state == .open
+        self.dotSize = dotSize
+        font = .caption2.weight(.bold)
     }
 
     var body: some View {
         HStack(spacing: 4) {
-            // Only a real measurement gets a filled status dot; an absent
-            // reading gets a hollow one, so the two never look alike.
             Group {
-                switch state {
-                case .present, .open:
-                    Circle().fill(color)
-                default:
-                    Circle().strokeBorder(color, lineWidth: 1.5)
-                }
+                if measured { Circle().fill(color) } else { Circle().strokeBorder(color, lineWidth: 1.5) }
             }
             .frame(width: dotSize, height: dotSize)
-            Text(label)
+            Text(text)
                 .font(font)
                 .foregroundColor(color)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

@@ -660,7 +660,7 @@ final class PreflightChecklistTests: XCTestCase {
         let held = runConfig(verified: [cont])
 
         // Half heard: the health word, which carries continuity, has not come.
-        // That is not "not tested".
+        // That is not "not read".
         let bare = connectedCtx(fs: 0x40, isRelay: true, profile: p)
         XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: bare),
                        .waiting("Waiting for telemetry"))
@@ -672,10 +672,10 @@ final class PreflightChecklistTests: XCTestCase {
         var untested = bare
         untested.telemetry.sensor_health = 1
         XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: untested),
-                       .waiting("Ch 1, 2 not tested"))
+                       .waiting("Ch 1, 2 not read"))
         XCTAssertTrue(PreflightChecklist.observe(items: [cont], config: held, ctx: untested).isEmpty)
         XCTAssertEqual(PreflightChecklist.autoState(cont, in: untested, config: held),
-                       .held(since: t0, note: "Ch 1, 2 not tested"))
+                       .held(since: t0, note: "Ch 1, 2 not read"))
 
         // Continuity does ride LoRa, in the health word: both measured good.
         var good = bare
@@ -806,7 +806,7 @@ final class PreflightChecklistTests: XCTestCase {
         // circuit.  The pyro cards read it the same way.
         XCTAssertEqual(PreflightChecklist.autoStatus(
             .pyroContinuity, in: connectedCtx(ps: 0x002, profile: p)),
-            .waiting("Ch 3 not tested"))
+            .waiting("Ch 3 not read"))
         // A measured open is the rocket's word, whatever the old bit says:
         // ch1 good (1 << 24), ch3 open (3 << 28).
         var measured = connectedCtx(ps: 0x002 | 0x020, profile: p)
@@ -1372,7 +1372,7 @@ final class PreflightChecklistTests: XCTestCase {
                                                   ctx: connectedCtx(ps: 0, profile: p)),
                        PreflightObservation(applicable: [cont.id]))
         XCTAssertEqual(PreflightChecklist.autoState(cont, in: connectedCtx(ps: 0, profile: p), config: config),
-                       .pending("Ch 1 not tested"))
+                       .pending("Ch 1 not read"))
         XCTAssertEqual(PreflightChecklist.observe(items: [cont], config: config,
                                                   ctx: connectedCtx(ps: 0x002, profile: p)),
                        PreflightObservation(verified: [cont.id]))
@@ -1467,9 +1467,9 @@ final class PreflightChecklistTests: XCTestCase {
         p.pyro1Enabled = true
         let now = connectedCtx(ps: 0, profile: p)
         XCTAssertEqual(PreflightChecklist.autoStatus(.pyroContinuity, in: now),
-                       .waiting("Ch 1 not tested"))
+                       .waiting("Ch 1 not read"))
         XCTAssertEqual(PreflightChecklist.autoState(cont, in: now, config: config),
-                       .pending("Ch 1 not tested"))
+                       .pending("Ch 1 not read"))
         XCTAssertEqual(PreflightChecklist.observe(items: [cont], config: config, ctx: now),
                        PreflightObservation(applicable: [cont.id]))
         XCTAssertFalse(PreflightChecklist.progress(items: [cont], config: config, ctx: now).isComplete)

@@ -1139,7 +1139,7 @@ Android only: a session marks telemetry as received a moment before it publishes
 collects the two apart. `preflightFrame` therefore never counts the frame a session starts with as heard.
 
 **Pyro continuity** is read the way the pyro cards read it, on either link: the measured bits in the health
-word, which do ride LoRa. A channel nobody has tested is "Ch 2 not tested" (`waiting`), not open; only a
+word, which do ride LoRa. A channel that was not read yet is "Ch 2 not read" (`waiting`), not open; only a
 measured open takes a tick off, and it is read from set bits alone, so a cut frame cannot invent one.
 
 **It is ticked only on the flight battery** (user, 2026-12-25). With USB power alone the hardware shows continuity on
@@ -1159,7 +1159,7 @@ when the run holds nothing for it, never takes a tick off, and never hides a lap
 **A step that does not apply or can't be checked** (no pyro channels enabled, no camera on this board, a base station
 that cannot check it) is recorded in the run with its reason (`notApplicable`), so it still counts with the link gone
 and in a list that has flown. The record is dropped as soon as it is out of date: the rocket reports the step as not
-met, or a link that can check the step waits on it (a pyro channel enabled since and not tested yet; a direct link
+met, or a link that can check the step waits on it (a pyro channel enabled since and not read yet; a direct link
 where there was a base station). The row then reads what it is waiting for and no longer counts. Two waits are the
 exception, since they say nothing about whether the step applies: the LoRa region's, which comes before the board's
 settings are read, and the pyro steps' while the rocket's pyro settings are not known ("Pyro settings not known yet":

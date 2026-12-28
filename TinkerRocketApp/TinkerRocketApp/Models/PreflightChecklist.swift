@@ -743,10 +743,10 @@ enum PreflightChecklist {
             }
             if let noFrame { return .waiting(noFrame) }
             // Through a base station continuity rides the health word, which
-            // has not come yet: not heard is not "not tested".
+            // has not come yet: not heard is not "not read".
             if relayHalfHeard(ctx) { return unheard }
             // The same reading as the pyro cards, on either link, and a
-            // channel nobody has tested is not an open one.  Only a measured
+            // channel that was not read is not an open one.  Only a measured
             // open is the rocket saying the step is not met, and it is read
             // from set bits alone, so a frame cut short cannot invent one.
             let read = channels.map {
@@ -756,9 +756,9 @@ enum PreflightChecklist {
             if !open.isEmpty {
                 return .pending("Ch \(open.map(String.init).joined(separator: ", ")) open")
             }
-            let untested = read.filter { $0.1 != .present }.map(\.0)
-            if !untested.isEmpty {
-                return .waiting("Ch \(untested.map(String.init).joined(separator: ", ")) not tested")
+            let unread = read.filter { $0.1 != .present }.map(\.0)
+            if !unread.isEmpty {
+                return .waiting("Ch \(unread.map(String.init).joined(separator: ", ")) not read")
             }
             // On USB power alone the hardware shows continuity on every
             // channel, wired or not, so "present" is worth nothing without

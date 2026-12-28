@@ -152,6 +152,7 @@ struct PinnedRow: Equatable {
             }
         }
         if enabled.isEmpty { return Slot("None Enabled") }
+        if !phase.inFlight && PadVerdict.noFlightBattery(t) { return Slot(PyroReading.needsBattery, .caution) }
         return Slot("\(enabled.filter { t.pyroHealth(channel: $0) == .ok }.count)/\(enabled.count) CONT")
     }
 
