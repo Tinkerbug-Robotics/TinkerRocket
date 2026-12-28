@@ -62,6 +62,7 @@
 #include <esp_attr.h>            // RTC_NOINIT_ATTR for the #848 power-hold latch flag
 #include "pwr_hold_policy.h"     // #848: boot reconciliation decision table
 #include "boot_cue_policy.h"     // #1188: boot LED cue decision table
+#include "heartbeat_policy.h"    // #2157: blue flashes per heartbeat
 #include "runcam_probe_policy.h" // CENJARS 11-01: the RunCam readiness probe never waits on the loop
 #include "gopro_close_policy.h"  // 2026-12-04: GoPro presses closed on the camera rail's current
 #include "pwr_hold_release_policy.h" // #1137 item 9: the LANDED hold-release test
@@ -1226,8 +1227,7 @@ static float nvsTuning(Preferences& p, const char* key, float dflt, bool (*ok)(f
     return dflt;
 }
 static uint32_t last_heartbeat_ms = 0;
-static bool blue_led_flash_active = false;
-static uint32_t blue_led_flash_end_ms = 0;
+static HeartbeatPolicy::Flasher blue_led_flasher;
 
 // --- Pyro channel state ---
 // New PCB: single PYRO_ARM_PIN drives all four channels' upstream FET. (V5
@@ -6559,26 +6559,21 @@ static void startRawShadow()
 static inline void triggerBlueLedFlash(uint32_t now_ms)
 {
     if (boot_cue_active != BootCuePolicy::Cue::None) return;   // #1188: the cue owns blue
-    gpio_set_level((gpio_num_t)(config::BLUE_LED_PIN), 1);
-    blue_led_flash_active = true;
-    blue_led_flash_end_ms = now_ms + (uint32_t)config::BLUE_LED_FLASH_MS;
+    blue_led_flasher.start(now_ms, HeartbeatPolicy::flashesFor(rocket_state));
+    gpio_set_level((gpio_num_t)(config::BLUE_LED_PIN), blue_led_flasher.lit() ? 1 : 0);
 }
 
 static inline void serviceBlueLedFlash(uint32_t now_ms)
 {
-    if (!blue_led_flash_active)
+    if (!blue_led_flasher.step(now_ms, config::BLUE_LED_FLASH_MS, config::BLUE_LED_GAP_MS))
     {
         return;
     }
-    if ((int32_t)(now_ms - blue_led_flash_end_ms) >= 0)
+    // A flash armed just before a cue took the pin (the end-of-setup
+    // flash, typically) must not switch the cue's blue off.
+    if (boot_cue_active == BootCuePolicy::Cue::None)
     {
-        // A flash armed just before a cue took the pin (the end-of-setup
-        // flash, typically) must not switch the cue's blue off.
-        if (boot_cue_active == BootCuePolicy::Cue::None)
-        {
-            gpio_set_level((gpio_num_t)(config::BLUE_LED_PIN), 0);
-        }
-        blue_led_flash_active = false;
+        gpio_set_level((gpio_num_t)(config::BLUE_LED_PIN), blue_led_flasher.lit() ? 1 : 0);
     }
 }
 
@@ -6622,7 +6617,7 @@ static void serviceBootCue(uint32_t now_ms)
                 // Hand the pin back in the heartbeat's idle state. A flash it
                 // tried to arm while the cue held the pin was never shown.
                 gpio_set_level((gpio_num_t)(config::BLUE_LED_PIN), 0);
-                blue_led_flash_active = false;
+                blue_led_flasher.stop();
                 break;
         }
         boot_cue_active = cue;
@@ -8138,7 +8133,8 @@ static inline void serviceHeartbeat(uint32_t now_ms)
     // triggers.  So after touchdown the airframe went completely dark, and
     // LANDED is terminal (post_flight_lockout re-asserts it every pass), so it
     // stayed dark until a reboot — precisely when someone is out in a field
-    // looking for it.
+    // looking for it.  The state only picks how many flashes a beat has
+    // (#2157, heartbeat_policy.h): two while waiting for launch, never none.
     triggerBlueLedFlash(now_ms);
 }
 
