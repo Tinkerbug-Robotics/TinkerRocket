@@ -99,6 +99,7 @@ import com.tinkerbug.tinkerrocket.session.HeadingMath
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.LinkLoss
+import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.LoraPadPacing
 import com.tinkerbug.tinkerrocket.session.LostLink
 import com.tinkerbug.tinkerrocket.session.NamedRow
@@ -117,6 +118,7 @@ import com.tinkerbug.tinkerrocket.session.StatusLevel
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.boardIdShared
 import com.tinkerbug.tinkerrocket.session.foregroundStation
+import com.tinkerbug.tinkerrocket.session.loraDot
 import com.tinkerbug.tinkerrocket.session.pyroSettings
 import com.tinkerbug.tinkerrocket.session.scopedRockets
 import com.tinkerbug.tinkerrocket.session.radioFrame
@@ -363,11 +365,15 @@ private fun DeviceCards(
     // With a base station connected the radio and the way to the rocket are in
     // it on its own link too (user, 2026-12-28): they are what is left of it once
     // the phone is out of Bluetooth range.
-    val station = if (relayed) null else fleet.foregroundStation()
+    // The LoRa bar and dot are about this one's radio.
+    val station = if (relayed) device.takeUnless { gone } else fleet.foregroundStation()
 
     @Composable
     fun Signal() = SignalCard(
-        telemetry, if (relayed) telemetry else station?.let { section?.subject?.radioFrame(it, nowMs) }, rssi, relayed,
+        telemetry,
+        // Of a base station whose link dropped the last value, as the rest.
+        radio = if (relayed && gone) telemetry else station?.let { section?.subject?.radioFrame(it, nowMs) },
+        rssi, relayed,
         trackingHealthy = shownStatus == TelemetryData.DataStatus.LIVE,
         baseNetworkId = if (identity.unitId.isEmpty()) 0 else identity.networkId,
         // A direct link: the GNSS bar opens the GNSS page.  A base station
@@ -458,7 +464,9 @@ private fun DeviceCards(
         when (card) {
             DashboardCard.ROCKET -> Header()
             DashboardCard.READINESS -> ReadinessCard(
-                telemetry, verdict, faded, relayed = relayed, known = known, showsDots = showValues,
+                telemetry, verdict, faded, relayed = relayed, known = known,
+                lora = station?.let { section?.subject?.loraDot(it, nowMs) ?: LoraDot.NotIdentified },
+                showsDots = showValues,
                 pacing = pacing,
                 checklist = { checklists?.Line(BoardLink(device)) },
                 settings = {

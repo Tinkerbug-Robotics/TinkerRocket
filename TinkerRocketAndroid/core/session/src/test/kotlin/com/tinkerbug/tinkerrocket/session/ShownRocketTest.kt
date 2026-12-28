@@ -282,6 +282,64 @@ class ShownRocketTest {
     }
 
     /**
+     * The LoRa dot, the base station's line and the LoRa bar never contradict
+     * each other: the dot is green exactly while the line says "Connected" and
+     * the bar has a frame.
+     */
+    @Test
+    fun theLoraDot_agreesWithTheLineAndTheBar() = bench {
+        val bs = station()
+        val dart = board(2, "Dart")
+        dart.emitTelemetryJson("""{"st":"READY","fs":16}""")
+        settle()
+        fun dot(id: Int = 2, afterMs: Long = 0): LoraDot {
+            val base = fleet.devices.value.getValue("BASE")
+            val rocket = subject(id)
+            val dot = rocket.loraDot(base, now() + afterMs)
+            assertEquals(rocket.radioFrame(base, now() + afterMs) != null, dot == LoraDot.Hears, "$dot")
+            rocket.heardSlot(base, now() + afterMs)?.let {
+                assertEquals(it.level == StatusLevel.OK, dot == LoraDot.Hears, "${it.text}, $dot")
+            }
+            return dot
+        }
+        fun lastHeardSec(dot: LoraDot) = (dot as? LoraDot.LastHeard)?.let { it.agoMs / 1000 }
+
+        assertEquals(LoraDot.NeverHeard, dot())
+        bs.hears(1, "Booster")
+        assertEquals(LoraDot.NeverHeard, dot(), "it hears another one")
+        // On the radio alone, where the line has nothing to say.
+        assertEquals(LoraDot.Hears, dot(id = 1))
+        assertEquals(20, lastHeardSec(dot(id = 1, afterMs = 20_500)))
+
+        bs.hears(2, "Dart")
+        assertEquals(LoraDot.Hears, dot())
+        assertEquals(LoraDot.Hears, dot(afterMs = 2000))
+        assertEquals(20, lastHeardSec(dot(afterMs = 20_500)))
+
+        // Switched off, it is not heard any more: a few seconds later for all three.
+        dart.emitTelemetryJson("""{"type":"config","ltxd":true}""")
+        settle()
+        assertEquals(LoraDot.Hears, dot())
+        assertEquals(LoraDot.SwitchedOff, dot(afterMs = 4000))
+        dart.emitTelemetryJson("""{"type":"config","ltxd":false}""")
+        settle()
+        assertEquals(4, lastHeardSec(dot(afterMs = 4000)))
+
+        // While it looks for noise it hears none, and nobody can say.
+        bs.emitTelemetryJson("""{"st":"READY","bscn":12}""")
+        settle()
+        assertEquals(LoraDot.Scanning, dot(afterMs = 20_000))
+        bs.emitTelemetryJson("""{"st":"READY"}""")
+        settle()
+        assertEquals(20, lastHeardSec(dot(afterMs = 20_000)))
+
+        // Off, it sends no telemetry.
+        dart.emitTelemetryJson("""{"st":"INITIALIZATION","fs":0}""")
+        settle()
+        assertEquals(LoraDot.FlightComputerOff, dot(afterMs = 20_000))
+    }
+
+    /**
      * The bar's files are the rocket's on screen.  The settings are one page for
      * it and the base station, and open while either is connected.
      */

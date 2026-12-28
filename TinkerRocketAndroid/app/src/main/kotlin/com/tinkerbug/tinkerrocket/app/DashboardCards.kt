@@ -77,6 +77,7 @@ import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.LinkLoss
+import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
@@ -179,6 +180,8 @@ internal fun ReadinessCard(
     modifier: Modifier = Modifier,
     relayed: Boolean = false,
     known: PadVerdict.Known = PadVerdict.Known(),
+    /** Null: no base station is connected, and the card has no LoRa dot. */
+    lora: LoraDot? = null,
     /** The values are the rocket's (`showValueViews`). */
     showsDots: Boolean = true,
     /** Between the frames of a rocket that spaces them out on the ground. */
@@ -195,7 +198,7 @@ internal fun ReadinessCard(
         // What the row has no room for: of a start-up that failed, what to do.
         verdict.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (showsDots && telemetry.hasSensorHealth) {
-            HealthDots(telemetry, relayed, known)
+            HealthDots(telemetry, relayed, known, lora)
             // It matters under a green verdict. Until then there are reasons to
             // see to first.
             if (relayed && verdict.reasons.isEmpty()) QuietText(PadVerdict.NOT_OVER_RADIO)
@@ -222,12 +225,18 @@ private const val HEALTH_DOTS_PER_LINE = 6
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HealthDots(telemetry: TelemetryData, relayed: Boolean, known: PadVerdict.Known) {
-    val rows = PadVerdict.healthRows(telemetry, known.pyroSettings)
+private fun HealthDots(telemetry: TelemetryData, relayed: Boolean, known: PadVerdict.Known, lora: LoraDot?) {
+    val board = PadVerdict.healthRows(telemetry, known.pyroSettings)
+    val rows = lora?.among(board) ?: board
     // The dot whose page is open, by its name: the page follows the dot, so it
     // shows when what was done about it helped.
     var asked by rememberSaveable { mutableStateOf<String?>(null) }
     asked?.let { name ->
+        if (name == LoraDot.NAME) {
+            val radio = lora ?: LoraDot.NoBaseStation
+            DotDetailSheet(radio.state, radio.detail) { asked = null }
+            return@let
+        }
         // A channel's own row goes when it is not enabled any more.
         val row = rows.firstOrNull { it.name == name }
             ?: TelemetryData.SensorHealthRow(name, TelemetryData.SensorHealth.OK)

@@ -802,6 +802,7 @@ struct ConnectedDashboardView: View {
                 ActiveRocketHeader(device: device).greyed(gone)
             case .readiness:
                 ReadinessCard(telemetry: telemetry, verdict: verdict, relayed: relayed, known: known,
+                              lora: loraDot(now: now),
                               showsDots: DashboardVisibility.showValueViews(dataStatus),
                               pacing: pacing) {
                     checklist
@@ -1057,14 +1058,24 @@ struct ConnectedDashboardView: View {
         .contentShape(Rectangle())
     }
 
+    /// The connected base station whose radio the LoRa bar and dot are about.
+    private var radioStation: BLEDevice? {
+        relayed ? (lost == nil ? device : nil) : fleet.foregroundBaseStation
+    }
+
+    private func loraDot(now: Date) -> LoraDot? {
+        radioStation.map { subject?.loraDot(by: $0, now: now) ?? .notIdentified }
+    }
+
     /// With a base station connected the radio and the way to the rocket are in
     /// it on its own link too (user, 2026-12-28): they are what is left of it
     /// once the phone is out of Bluetooth range.
     private func signal(fix: LastValidRocketFix?, now: Date) -> some View {
-        let station = relayed ? nil : fleet.foregroundBaseStation
+        let station = radioStation
         return SignalStrengthView(
             telemetry: telemetry,
-            radio: relayed ? telemetry : station.flatMap { subject?.radioFrame(by: $0, now: now) },
+            // Of a base station whose link dropped the last value, as the rest.
+            radio: relayed && lost != nil ? telemetry : station.flatMap { subject?.radioFrame(by: $0, now: now) },
             bleRSSI: device.connectedRSSI,
             isBaseStation: relayed,
             locationManager: relayed || station != nil ? locationManager : nil,
@@ -1390,14 +1401,24 @@ struct HealthDotRow: View {
     /// hint it could scroll.  That is bad here specifically because this row
     /// answers "WHY does the banner say Do not fly": the verdict was on
     /// screen while the red dot explaining it was not.  Six keeps a line
-    /// legible on the narrowest supported phone.
-    private static let maxPerLine = 6
+    /// legible on the narrowest supported phone.  At the accessibility text
+    /// sizes it is two: with more, a name is cut to its first letter.
+    static func maxPerLine(at size: DynamicTypeSize) -> Int { size.isAccessibilitySize ? 2 : 6 }
+
+    /// How far a name shrinks before it is cut: not under about 7.5 pt.
+    static func smallestScale(at size: DynamicTypeSize) -> CGFloat { size > .large ? 0.5 : 0.7 }
+
+    static let gap: CGFloat = 14
+
+    @Environment(\.dynamicTypeSize) private var textSize
 
     /// Split into balanced lines rather than filling the first and orphaning
     /// a remainder — 9 dots read better as 5+4 than 6+3.
-    private var lines: [[TelemetryData.SensorHealthRow]] {
-        guard rows.count > Self.maxPerLine else { return [rows] }
-        let lineCount = Int(ceil(Double(rows.count) / Double(Self.maxPerLine)))
+    static func lines(_ rows: [TelemetryData.SensorHealthRow],
+                      at size: DynamicTypeSize) -> [[TelemetryData.SensorHealthRow]] {
+        let most = maxPerLine(at: size)
+        guard rows.count > most else { return [rows] }
+        let lineCount = Int(ceil(Double(rows.count) / Double(most)))
         let perLine = Int(ceil(Double(rows.count) / Double(lineCount)))
         return stride(from: 0, to: rows.count, by: perLine).map {
             Array(rows[$0 ..< min($0 + perLine, rows.count)])
@@ -1416,7 +1437,7 @@ struct HealthDotRow: View {
                     // "GNSS IMU" is the longest name; at six to a
                     // line on a narrow phone it would truncate to
                     // "GNSS…" beside the GNSS dot.  Shrink first.
-                    .minimumScaleFactor(0.7)
+                    .minimumScaleFactor(Self.smallestScale(at: textSize))
                 // As on the Signal card's GNSS bar: a tap opens more.
                 if opens {
                     Image(systemName: "chevron.right")
@@ -1436,8 +1457,8 @@ struct HealthDotRow: View {
         // above untested — the render test targets this view directly and so
         // never saw the container that was hiding a dot.
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                HStack(alignment: .top, spacing: 14) {
+            ForEach(Array(Self.lines(rows, at: textSize).enumerated()), id: \.offset) { _, line in
+                HStack(alignment: .top, spacing: Self.gap) {
                     ForEach(line) { row in
                         if let onTap, DotDetail.opens(row) {
                             Button(action: { onTap(row.name) }) { dot(row, opens: true) }

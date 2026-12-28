@@ -106,6 +106,8 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
     let verdict: PadVerdict
     var relayed = false
     var known = PadVerdict.Known()
+    /// nil: no base station is connected, and the card has no LoRa dot.
+    var lora: LoraDot?
     /// The values are the rocket's (`DashboardVisibility.showValueViews`).
     var showsDots = true
     /// Between the frames of a rocket that spaces them out on the ground.
@@ -119,7 +121,8 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
     @State private var asked: Asked?
 
     private var rows: [TelemetryData.SensorHealthRow] {
-        PadVerdict.healthRows(telemetry, pyroSettings: known.pyroSettings)
+        let board = PadVerdict.healthRows(telemetry, pyroSettings: known.pyroSettings)
+        return lora?.among(board) ?? board
     }
 
     var body: some View {
@@ -162,10 +165,15 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
         }
         .dashboardCard()
         .sheet(item: $asked) { dot in
-            // A channel's own row goes when it is not enabled any more.
-            let row = rows.first { $0.name == dot.id } ?? .init(name: dot.id, state: .ok)
-            DotDetailSheet(state: row.state,
-                           detail: DotDetail.of(row, in: telemetry, relayed: relayed, known: known))
+            if dot.id == LoraDot.name {
+                let radio = lora ?? .noBaseStation
+                DotDetailSheet(state: radio.state, detail: radio.detail)
+            } else {
+                // A channel's own row goes when it is not enabled any more.
+                let row = rows.first { $0.name == dot.id } ?? .init(name: dot.id, state: .ok)
+                DotDetailSheet(state: row.state,
+                               detail: DotDetail.of(row, in: telemetry, relayed: relayed, known: known))
+            }
         }
     }
 }

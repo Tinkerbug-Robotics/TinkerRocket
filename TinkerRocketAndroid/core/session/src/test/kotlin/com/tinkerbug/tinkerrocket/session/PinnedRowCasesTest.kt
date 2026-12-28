@@ -121,6 +121,41 @@ class PinnedRowCasesTest {
         }
     }
 
+    /** The LoRa dot, which is of the links: its colour and what a tap on it opens. */
+    @Test
+    fun everyLoraDotOfTheSharedFile() {
+        val cases = file.getValue("lora").jsonArray.map { it.jsonObject }
+        if (cases.size < 9) fail("the file lost its LoRa dots")
+        for (one in cases) {
+            val name = one.text("name")
+            val dot = when (one.text("link")) {
+                "hears" -> LoraDot.Hears
+                "lastHeard" -> LoraDot.LastHeard((one.getValue("sec").jsonPrimitive.double * 1000).toLong())
+                "neverHeard" -> LoraDot.NeverHeard
+                "switchedOff" -> LoraDot.SwitchedOff
+                "scanning" -> LoraDot.Scanning
+                "flightComputerOff" -> LoraDot.FlightComputerOff
+                "notIdentified" -> LoraDot.NotIdentified
+                "noBaseStation" -> LoraDot.NoBaseStation
+                else -> fail("$name: link")
+            }
+            assertEquals(one.text("dot"), dot.state.name.lowercase(), name)
+            val page = dot.detail
+            assertEquals(
+                plain(one.getValue("page")),
+                listOf(page.title, page.why, page.fix, DotDetail.flightTitle(dot.state), page.flight), name,
+            )
+        }
+        // Right after GNSS, and the other dots keep their word.
+        val rows = telemetry(JsonObject(emptyMap())).sensorHealthRows
+        val all = LoraDot.NeverHeard.among(rows)
+        assertEquals(
+            listOf("Pyro 1", "Pyro 2", "Battery", "Storage", "GNSS", "LoRa", "Mag", "EKF", "IMU", "Baro"),
+            all.map { it.name },
+        )
+        assertEquals(rows, all.filter { it.name != "LoRa" })
+    }
+
     private fun family(one: JsonObject) = one.text("family")?.let { BoardFamily.valueOf(it.uppercase()) }
 
     private fun pyroSettings(one: JsonObject) = when (one.text("pyroSettings")) {

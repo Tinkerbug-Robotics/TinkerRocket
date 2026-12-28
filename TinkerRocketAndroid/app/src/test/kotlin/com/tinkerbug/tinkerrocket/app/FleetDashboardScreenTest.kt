@@ -1,5 +1,10 @@
 package com.tinkerbug.tinkerrocket.app
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -28,6 +33,7 @@ import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.DashboardSection
+import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RowTap
@@ -177,6 +183,69 @@ class FleetDashboardScreenTest : BoardTestBench() {
         station.says("""{"rid":2,"run":"Bench 2","st":"READY","rssi":-88}""")
         compose.waitForIdle()
         assertEquals("another rocket's", listOf(1, 1, 0), (radio + "-88").map(::count))
+    }
+
+    /**
+     * While a base station is connected Readiness has a LoRa dot: whether that
+     * hears the rocket on screen (user, 2026-12-28).  It never changes the
+     * verdict, and its page stays right when the base station goes.
+     */
+    @Test
+    fun withABaseStation_readinessHasALoraDot() {
+        val board = Board("BOARD1").also { it.reports() }
+        board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
+        /** Everything green, over the rocket's own link. */
+        fun green() = board.saysNow("""{"st":"PRELAUNCH","fs":16,"vol":7.9,"nsat":12,"h":${0x101555}}""")
+        fun hears(id: Int) {
+            station.saysNow("""{"rid":$id,"run":"Bench $id","st":"PRELAUNCH","rssi":-71}""")
+            green()
+        }
+        val dot = hasText(LoraDot.NAME) and hasClickAction()
+        fun opens() = compose.onAllNodes(dot).fetchSemanticsNodes().size
+
+        green()
+        showDashboard(board)
+        row("Ready to fly").assertIsDisplayed()
+        assertEquals("no base station", 0, count("LoRa"))
+
+        showDashboard(board, station)
+        green()
+        assertEquals("the dot and the bar", 2, count("LoRa"))
+        assertEquals(1, opens())
+        row("Ready to fly").assertIsDisplayed()
+        hears(2)
+        assertEquals("another rocket's", 1, opens())
+
+        compose.onNode(dot).performScrollTo().performClick()
+        compose.waitForIdle()
+        val never = LoraDot.NeverHeard.detail
+        assertEquals(
+            listOf(1, 1, 1, 1, 1),
+            listOf("Radio Link", never.why, never.fix, "If You Fly Anyway", never.flight).map(::count),
+        )
+        hears(1)
+        assertEquals("the page follows the dot", listOf(1, 0), listOf("It is good now.", "If You Fly Anyway").map(::count))
+        assertEquals("a green dot has nothing to say", 0, opens())
+        // Not "good now" of a link nobody can see.
+        showDashboard(board)
+        green()
+        assertEquals(listOf(0, 0), listOf("LoRa", "It is good now.").map(::count))
+        row("Ready to fly").assertIsDisplayed()
+    }
+
+    /** Through the base station the bar is empty once the rocket is not heard, as the dot says. */
+    @Test
+    fun throughTheBaseStation_theDotAndTheBarSayWhenItIsNotHeard() {
+        station.saysNow("""{"rid":1,"run":"Bench 1","st":"PRELAUNCH","vol":7.9,"nsat":12,"rssi":-71,"h":${0x101555}}""")
+        showDashboard(station)
+        assertEquals(listOf(2, 1), listOf("LoRa", "-71").map(::count))
+        assertEquals(0, compose.onAllNodes(hasText(LoraDot.NAME) and hasClickAction()).fetchSemanticsNodes().size)
+        // The base station goes on sending the last frame, with its age.
+        nowMs = System.currentTimeMillis() - 20_000
+        station.says("""{"rid":1,"run":"Bench 1","st":"PRELAUNCH","vol":7.9,"nsat":12,"rssi":-71,"h":${0x101555}}""")
+        showDashboard(station)
+        assertEquals(listOf(2, 0), listOf("LoRa", "-71").map(::count))
+        assertEquals(1, compose.onAllNodes(hasText(LoraDot.NAME) and hasClickAction()).fetchSemanticsNodes().size)
     }
 
     /** Two flight computers side by side: a tap brings the other one's cards, and its tools. */
@@ -496,6 +565,34 @@ class FleetDashboardScreenTest : BoardTestBench() {
                 assertEquals("$state, ${active.first.unitId}", emptyList<String>(), compose.cut())
             }
         }
+    }
+
+    /** The most dots there can be, on the narrowest phone, at any text size. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w320dp-h640dp")
+    fun fourteenDots_fitTheNarrowestPhone() = fourteenDotsFit()
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w320dp-h640dp", fontScale = 2f)
+    fun fourteenDots_fitTheNarrowestPhone_inTheLargestText() = fourteenDotsFit()
+
+    private fun fourteenDotsFit() {
+        val health = 0x100555 or (0xAA shl 12)   // four channels, none measured
+        val t = requireNotNull(TelemetryData.decode("""{"st":"PRELAUNCH","fs":16,"h":$health,"gi":2,"mo":2}"""))
+        show {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                ReadinessCard(t, PadVerdict.of(t, relayed = false), lora = LoraDot.NeverHeard)
+            }
+        }
+        val names = LoraDot.NeverHeard.among(t.sensorHealthRows).map { it.name }
+        assertEquals(14, names.size)
+        assertEquals(names.map { 1 }, names.map(::count))
+        assertEquals(emptyList<String>(), compose.cut())
+        assertEquals(emptyList<String>(), compose.broken())
+        val card = compose.onRoot().getUnclippedBoundsInRoot().right - 16.dp
+        for (name in names) assertTrue(name, compose.onNodeWithText(name).getUnclippedBoundsInRoot().right <= card)
     }
 
     /** And the Details page, of a rocket that has landed with all that a board can say. */

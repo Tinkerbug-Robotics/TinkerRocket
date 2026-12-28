@@ -154,6 +154,51 @@ final class BackportRenderTests: XCTestCase {
         _ = try render(readiness(t), name: "health_card_mounting")
     }
 
+    /// The LoRa dot on top of those: fourteen, the most there can be, still in
+    /// three lines.
+    func testHealthCard_withABaseStation_rendersFourteenDots() throws {
+        let h = 1 | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10) |
+            (2 << 12) | (2 << 14) | (2 << 16) | (2 << 18) | (1 << 20)
+        let t = try JSONDecoder().decode(
+            TelemetryData.self, from: "{\"h\":\(h),\"gi\":2,\"mo\":2}".data(using: .utf8)!)
+        let rows = LoraDot.neverHeard.among(t.sensorHealthRows)
+        XCTAssertEqual(rows.map(\.name), ["Pyro 1", "Pyro 2", "Pyro 3", "Pyro 4", "Battery", "Storage",
+                                          "GNSS", "LoRa", "Mag", "EKF", "Mounting", "GNSS IMU", "IMU", "Baro"])
+        let without = try render(HealthDotRow(rows: t.sensorHealthRows), name: "health_dot_row_13")
+        let with = try render(HealthDotRow(rows: rows), name: "health_dot_row_14_lora")
+        XCTAssertEqual(with.height, without.height, "a line more")
+    }
+
+    /// On a 320 pt phone every dot's name can be read whole at every text
+    /// size, with the arrow of a dot that is not green: the fourteen dots, and
+    /// the ten of a rocket with two pyros.
+    func testHealthCard_everyNameFitsAtEveryTextSize() throws {
+        let sizes: [(DynamicTypeSize, UIContentSizeCategory)] = [
+            (.xSmall, .extraSmall), (.small, .small), (.medium, .medium), (.large, .large), (.xLarge, .extraLarge),
+            (.xxLarge, .extraExtraLarge), (.xxxLarge, .extraExtraExtraLarge), (.accessibility1, .accessibilityMedium),
+            (.accessibility2, .accessibilityLarge), (.accessibility3, .accessibilityExtraLarge),
+            (.accessibility4, .accessibilityExtraExtraLarge), (.accessibility5, .accessibilityExtraExtraExtraLarge)]
+        XCTAssertEqual(sizes.map(\.0), DynamicTypeSize.allCases)
+        let most = ["Pyro 1", "Pyro 2", "Pyro 3", "Pyro 4", "Battery", "Storage", "GNSS", "LoRa", "Mag", "EKF",
+                    "Mounting", "GNSS IMU", "IMU", "Baro"]
+        let usual = ["Pyro 1", "Pyro 2", "Battery", "Storage", "GNSS", "LoRa", "Mag", "EKF", "IMU", "Baro"]
+        let card: CGFloat = 320 - 4 * 16   // the page's edges and the card's
+        for (size, category) in sizes {
+            let font = UIFont.preferredFont(forTextStyle: .caption2,
+                                            compatibleWith: UITraitCollection(preferredContentSizeCategory: category))
+            for names in [most, usual] {
+                for line in HealthDotRow.lines(names.map { .init(name: $0, state: .degraded) }, at: size) {
+                    let room = (card - HealthDotRow.gap * CGFloat(line.count - 1)) / CGFloat(line.count)
+                    for row in line {
+                        let name = (row.name as NSString).size(withAttributes: [.font: font]).width
+                        let needs = name * HealthDotRow.smallestScale(at: size) + 2 + 6   // and the arrow
+                        XCTAssertLessThanOrEqual(needs, room, "\(row.name) at \(size), \(line.count) to a line")
+                    }
+                }
+            }
+        }
+    }
+
     /// How tall `text` sets on its own in the reason line's caption style, at
     /// the card's inner width in `render`: 390 pt less the card's 16 pt
     /// padding each side.

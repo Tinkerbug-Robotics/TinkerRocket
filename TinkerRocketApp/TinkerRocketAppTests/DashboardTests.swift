@@ -517,6 +517,66 @@ final class DashboardTests: XCTestCase {
         XCTAssertFalse(root.labels.contains("-88"), "another rocket's")
     }
 
+    /// While a base station is connected Readiness has a LoRa dot: whether that
+    /// hears the rocket on screen (user, 2026-12-28). It never changes the
+    /// verdict, and its page stays right when the base station goes.
+    func testWithABaseStationReadinessHasALoraDot() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        let root = await host()
+        window?.frame.size.height = 1200
+        let board = connect("TR-R-Test")
+        board.commandTap = { _, _ in }
+        report(board)
+        /// Everything green, over the rocket's own link.
+        func shows(_ what: () -> Bool) async -> Bool {
+            for _ in 0..<60 {
+                board.receive(#"{"st":"PRELAUNCH","fs":16,"vol":7.9,"nsat":12,"h":\#(0x101555)}"#)
+                await settle(0.05)
+                if what() { return true }
+            }
+            return false
+        }
+        func ready() -> Bool { root.labels.contains { $0.contains("Ready to fly") } }
+        var ok = await shows { ready() && root.labels.contains("GNSS") }
+        XCTAssertTrue(ok, "\(root.labels)")
+        // Neither the dot nor the Signal card's bar of that name.
+        XCTAssertFalse(root.labels.contains("LoRa"), "no base station: \(root.labels)")
+
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
+        ok = await shows { root.buttons.contains("LoRa") }
+        XCTAssertTrue(ok, "it is not heard: \(root.buttons)")
+        XCTAssertTrue(ready(), "\(root.labels)")
+        // Another rocket's frames are not this one's.
+        station.receive(#"{"rid":2,"run":"Board B","st":"READY","rssi":-88}"#)
+        ok = await shows { root.labels.contains { $0.hasPrefix("Board B, ") } }
+        XCTAssertTrue(ok, "\(root.labels)")
+        XCTAssertTrue(root.buttons.contains("LoRa"), "\(root.buttons)")
+        XCTAssertFalse(root.labels.contains("-88"), "\(root.labels)")
+
+        try await root.tap("LoRa")
+        await waitForSheet(DotDetail.whyTitle, on: root)
+        let sheet = try XCTUnwrap(root.presentedViewController)
+        let never = LoraDot.neverHeard.detail
+        for text in [never.why, never.fix, "If You Fly Anyway", never.flight, "Radio Link, Orange"] {
+            XCTAssertTrue(sheet.labels.contains(text), "no \(text) in \(sheet.labels)")
+        }
+        ok = await shows {
+            station.receive(#"{"rid":1,"run":"Board A","st":"PRELAUNCH","rssi":-71}"#)
+            return sheet.labels.contains("Radio Link, Good")
+        }
+        XCTAssertTrue(ok, "\(sheet.labels)")
+        XCTAssertFalse(root.buttons.contains("LoRa"), "a green dot has nothing to say")
+        // Not "good now" of a link nobody can see.
+        fleet.linkDidDrop(station.peripheralID!, name: "Field Base") {}
+        ok = await shows { sheet.labels.contains(LoraDot.noBaseStation.detail.why) }
+        XCTAssertTrue(ok, "\(sheet.labels)")
+        try await sheet.tap("Done")
+        ok = await shows { root.presentedViewController == nil && !root.labels.contains("LoRa") }
+        XCTAssertTrue(ok, "\(root.labels)")
+        XCTAssertTrue(ready(), "\(root.labels)")
+    }
+
     /// Over the radio, beside a green verdict, Readiness says what nobody can
     /// check there. With a reason there is something else to see to first.
     func testOverTheRadioWhatIsNotCheckedIsSaid() async throws {

@@ -95,6 +95,30 @@ final class PinnedRowCasesTests: XCTestCase {
         }
     }
 
+    /// The LoRa dot, which is of the links: its colour and what a tap on it opens.
+    func testTheSharedLoraDot() throws {
+        let cases = try XCTUnwrap(fixture()["lora"] as? [Object])
+        XCTAssertGreaterThanOrEqual(cases.count, 9, "the file lost its LoRa dots")
+        for one in cases {
+            let name = try XCTUnwrap(one["name"] as? String)
+            let dots: [String: LoraDot] = [
+                "hears": .hears, "lastHeard": .lastHeard(secAgo: (one["sec"] as? NSNumber)?.doubleValue ?? .nan),
+                "neverHeard": .neverHeard, "switchedOff": .switchedOff, "scanning": .scanning,
+                "flightComputerOff": .flightComputerOff, "notIdentified": .notIdentified, "noBaseStation": .noBaseStation,
+            ]
+            let dot = try XCTUnwrap(dots[one["link"] as? String ?? ""], name)
+            XCTAssertEqual(String(describing: dot.state), one["dot"] as? String, name)
+            let page = dot.detail
+            XCTAssertEqual([page.title, page.why, page.fix, DotDetail.flightTitle(dot.state), page.flight],
+                           one["page"] as? [String], name)
+        }
+        // Right after GNSS, and the other dots keep their word.
+        let rows = try telemetry([:], base: fixture()).sensorHealthRows
+        let all = LoraDot.neverHeard.among(rows)
+        XCTAssertEqual(all.map(\.name), ["Pyro 1", "Pyro 2", "Battery", "Storage", "GNSS", "LoRa", "Mag", "EKF", "IMU", "Baro"])
+        XCTAssertEqual(all.filter { $0.name != "LoRa" }.map(\.state), rows.map(\.state))
+    }
+
     func testTheSharedTaps() throws {
         let taps = try XCTUnwrap(fixture()["taps"] as? [Object])
         XCTAssertGreaterThanOrEqual(taps.count, 9, "the file lost its taps")

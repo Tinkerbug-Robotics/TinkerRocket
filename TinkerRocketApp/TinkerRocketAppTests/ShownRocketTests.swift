@@ -223,6 +223,63 @@ final class ShownRocketTests: XCTestCase {
         XCTAssertNil(try says(after: 20))
     }
 
+    /// The LoRa dot, the base station's line and the LoRa bar never contradict
+    /// each other: the dot is green exactly while the line says "Connected" and
+    /// the bar has a frame.
+    func testTheLoraDotAgreesWithTheLineAndTheBar() throws {
+        let bs = station()
+        let dart = board(2, "Dart")
+        func dot(_ id: UInt8 = 2, after: TimeInterval = 0) throws -> LoraDot {
+            let rocket = try subject(id), now = Date().addingTimeInterval(after)
+            let dot = rocket.loraDot(by: bs, now: now), hears = rocket.radioFrame(by: bs, now: now) != nil
+            if let line = rocket.heardSlot(by: bs, now: now) {
+                XCTAssertEqual(line.level == .ok, dot == .hears, "\(line.text), \(dot)")
+                XCTAssertEqual(hears, dot == .hears, "\(dot)")
+            }
+            return dot
+        }
+        func lastHeard(_ dot: LoraDot) -> Int? { if case .lastHeard(let sec) = dot { return Int(sec) } else { return nil } }
+
+        XCTAssertEqual(try dot(), .neverHeard)
+        hears(bs, 1, "Booster")
+        XCTAssertEqual(try dot(), .neverHeard, "it hears another one")
+        // On the radio alone, where the line has nothing to say.
+        XCTAssertEqual(try dot(1), .hears)
+        XCTAssertEqual(lastHeard(try dot(1, after: 20.5)), 20)
+
+        hears(bs, 2, "Dart")
+        XCTAssertEqual(try dot(), .hears)
+        XCTAssertEqual(try dot(after: 2), .hears)
+        XCTAssertEqual(lastHeard(try dot(after: 20.5)), 20)
+
+        // Switched off, it is not heard any more: a few seconds later for all three.
+        dart.receive(report: "config", ["ltxd": true])
+        XCTAssertEqual(try dot(), .hears)
+        XCTAssertEqual(try dot(after: 4), .switchedOff)
+        dart.receive(report: "config", ["ltxd": false])
+        XCTAssertEqual(lastHeard(try dot(after: 4)), 4)
+
+        // While it looks for noise it hears none, and nobody can say.
+        bs.receive(#"{"st":"READY","bscn":12}"#)
+        XCTAssertEqual(try dot(after: 20), .scanning)
+        bs.receive(#"{"st":"READY"}"#)
+        XCTAssertEqual(lastHeard(try dot(after: 20)), 20)
+
+        // Off, it sends no telemetry.
+        dart.receive(BoardPower.off.rawValue)
+        XCTAssertEqual(try dot(after: 20), .flightComputerOff)
+    }
+
+    /// Before it has said which one it is, nobody can say whether it is heard.
+    func testTheLoraDotOfABoardThatHasNotSaidWhichItIs() throws {
+        let bs = station()
+        let new = connect("TR-R-Test")
+        new.receive(BoardPower.on.rawValue)
+        let rocket = try XCTUnwrap(fleet.scopedRockets.first { $0.direct === new })
+        XCTAssertNil(rocket.heardSlot(by: bs, now: Date()))
+        XCTAssertEqual(rocket.loraDot(by: bs, now: Date()), .notIdentified)
+    }
+
     /// The bar's files are the rocket's on screen. The settings are one page for
     /// it and the base station, with whichever is connected.
     func testTheBarIsTheRocketsOnScreen() throws {
