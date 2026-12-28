@@ -745,31 +745,27 @@ public data class TelemetryData(
 
     // Core sensors always shown; GNSS IMU, Mounting and Storage only when
     // reported; a pyro channel only when configured for the flight (state != NA).
+    // What is most often wrong comes first; the IMU and the barometer almost
+    // never are, so they are last (user, 2026-12-28). PadVerdict gives its
+    // reasons in the same order.
     public val sensorHealthRows: List<SensorHealthRow>
-        get() {
-            val rows = mutableListOf(
-                SensorHealthRow("Baro", baroHealth),
-                SensorHealthRow("IMU", imuHealth),
-                SensorHealthRow("EKF", ekfHealth),
-                SensorHealthRow("GNSS", gnssHealth),
-                SensorHealthRow("Battery", battHealth),
-                SensorHealthRow("Mag", magHealth),
-            )
-            if (gnssImuHealth != SensorHealth.NA) {   // "gi": absent from older firmware / a v5 rocket or BS
-                rows.add(SensorHealthRow("GNSS IMU", gnssImuHealth, gnssImuHealthDetail(gnssImuHealth, gnssImuWhy)))
-            }
-            if (mountHealth != SensorHealth.NA) {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
-                rows.add(SensorHealthRow("Mounting", mountHealth, mountHealthDetail(mountHealth)))
-            }
-            if (storageHealth != SensorHealth.NA) {
-                rows.add(SensorHealthRow("Storage", storageHealth))
-            }
+        get() = buildList {
             for (ch in 1..4) {
-                if (pyroHealth(ch) != SensorHealth.NA) {
-                    rows.add(SensorHealthRow("Pyro $ch", pyroHealth(ch)))
-                }
+                if (pyroHealth(ch) != SensorHealth.NA) add(SensorHealthRow("Pyro $ch", pyroHealth(ch)))
             }
-            return rows
+            add(SensorHealthRow("Battery", battHealth))
+            if (storageHealth != SensorHealth.NA) add(SensorHealthRow("Storage", storageHealth))
+            add(SensorHealthRow("GNSS", gnssHealth))
+            add(SensorHealthRow("Mag", magHealth))
+            add(SensorHealthRow("EKF", ekfHealth))
+            if (mountHealth != SensorHealth.NA) {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
+                add(SensorHealthRow("Mounting", mountHealth, mountHealthDetail(mountHealth)))
+            }
+            if (gnssImuHealth != SensorHealth.NA) {   // "gi": absent from older firmware / a v5 rocket or BS
+                add(SensorHealthRow("GNSS IMU", gnssImuHealth, gnssImuHealthDetail(gnssImuHealth, gnssImuWhy)))
+            }
+            add(SensorHealthRow("IMU", imuHealth))
+            add(SensorHealthRow("Baro", baroHealth))
         }
 
     // ── Go/no-go rollup (#303) ────────────────────────────────────────────

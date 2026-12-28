@@ -580,9 +580,8 @@ class TelemetryDataTest {
         )
         for ((gi, state, detail) in expected) {
             val t = decodeHealth(h, gi)
-            // Right after Mag, its advisory sibling.
             assertEquals(
-                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Storage"),
+                listOf("Battery", "Storage", "GNSS", "Mag", "EKF", "GNSS IMU", "IMU", "Baro"),
                 t.sensorHealthRows.map { it.name },
             )
             val row = t.sensorHealthRows.single { it.name == "GNSS IMU" }
@@ -666,7 +665,7 @@ class TelemetryDataTest {
         // Still the only row with a line of its own, in the same place.
         assertTrue(red.sensorHealthRows.filter { it.name != "GNSS IMU" }.all { it.detail == null })
         assertEquals(
-            listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Storage"),
+            listOf("Battery", "Storage", "GNSS", "Mag", "EKF", "GNSS IMU", "IMU", "Baro"),
             red.sensorHealthRows.map { it.name },
         )
         // The function itself, by colour, with and without a reason.
@@ -764,16 +763,15 @@ class TelemetryDataTest {
             Triple("2", SH.DEGRADED, mountDegradedDetail),
         )) {
             val t = decodeMount(h, mo)
-            // After the GNSS board's IMU, before Storage.
             assertEquals(
-                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "Mounting", "Storage"),
+                listOf("Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "IMU", "Baro"),
                 t.sensorHealthRows.map { it.name },
             )
             val row = t.sensorHealthRows.single { it.name == "Mounting" }
             assertEquals(state, row.state)
             assertEquals(detail, row.detail)
             assertEquals(
-                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Mounting", "Storage"),
+                listOf("Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "GNSS IMU", "IMU", "Baro"),
                 decodeMount(h, mo, gi = "1").sensorHealthRows.map { it.name },
             )
         }

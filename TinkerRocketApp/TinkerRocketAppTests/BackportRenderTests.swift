@@ -82,7 +82,7 @@ final class BackportRenderTests: XCTestCase {
 
         XCTAssertEqual(
             t.sensorHealthRows.map(\.name),
-            ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "Storage", "Pyro 1"],
+            ["Pyro 1", "Battery", "Storage", "GNSS", "Mag", "EKF", "IMU", "Baro"],
             "row set drives the dot row; pin it so a rename shows up here"
         )
     }
@@ -108,7 +108,7 @@ final class BackportRenderTests: XCTestCase {
         let names = t.sensorHealthRows.map(\.name)
         XCTAssertEqual(
             names,
-            ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "Storage", "Pyro 1", "Pyro 2"],
+            ["Pyro 1", "Pyro 2", "Battery", "Storage", "GNSS", "Mag", "EKF", "IMU", "Baro"],
             "both configured pyros must produce a row"
         )
         XCTAssertEqual(names.count, 9, "nine dots — one more than fits a line")
@@ -121,7 +121,7 @@ final class BackportRenderTests: XCTestCase {
         t.sensor_health = 1 | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10) |
             (2 << 12) | (2 << 14) | (2 << 16) | (2 << 18) | (1 << 20)
         let names = t.sensorHealthRows.map(\.name)
-        XCTAssertEqual(names.suffix(4), ["Pyro 1", "Pyro 2", "Pyro 3", "Pyro 4"])
+        XCTAssertEqual(names.prefix(4), ["Pyro 1", "Pyro 2", "Pyro 3", "Pyro 4"])
         XCTAssertEqual(names.count, 11)
         _ = try render(HealthDotRow(rows: t.sensorHealthRows), name: "health_dot_row_11")
     }
@@ -134,8 +134,8 @@ final class BackportRenderTests: XCTestCase {
         let t = try JSONDecoder().decode(
             TelemetryData.self, from: "{\"h\":\(h),\"gi\":2}".data(using: .utf8)!)
         let names = t.sensorHealthRows.map(\.name)
-        XCTAssertEqual(names, ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU",
-                               "Storage", "Pyro 1", "Pyro 2", "Pyro 3", "Pyro 4"])
+        XCTAssertEqual(names, ["Pyro 1", "Pyro 2", "Pyro 3", "Pyro 4", "Battery", "Storage",
+                               "GNSS", "Mag", "EKF", "GNSS IMU", "IMU", "Baro"])
         _ = try render(HealthDotRow(rows: t.sensorHealthRows), name: "health_dot_row_12_gnss_imu")
         _ = try render(readiness(t), name: "health_card_gnss_imu")
     }
@@ -148,8 +148,8 @@ final class BackportRenderTests: XCTestCase {
         let t = try JSONDecoder().decode(
             TelemetryData.self, from: "{\"h\":\(h),\"gi\":2,\"mo\":2}".data(using: .utf8)!)
         let names = t.sensorHealthRows.map(\.name)
-        XCTAssertEqual(names, ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Mounting",
-                               "Storage", "Pyro 1", "Pyro 2", "Pyro 3", "Pyro 4"])
+        XCTAssertEqual(names, ["Pyro 1", "Pyro 2", "Pyro 3", "Pyro 4", "Battery", "Storage",
+                               "GNSS", "Mag", "EKF", "Mounting", "GNSS IMU", "IMU", "Baro"])
         _ = try render(HealthDotRow(rows: t.sensorHealthRows), name: "health_dot_row_13_mounting")
         _ = try render(readiness(t), name: "health_card_mounting")
     }

@@ -174,6 +174,13 @@ public data class PadVerdict(
             if (relayed || t.simActive || t.state != "LANDED") emptyList()
             else enabledChannels(t).filter { !t.pyroFired(it) }
 
+        /**
+         * Heard over the radio, so nobody can say which of its charges fired.
+         * Not of a rocket that flew without any.
+         */
+        public fun firedUnknown(t: TelemetryData, relayed: Boolean): Boolean =
+            relayed && !t.simActive && !(t.hasSensorHealth && enabledChannels(t).isEmpty())
+
         /** The channels the flight computer has enabled for this flight. */
         public fun enabledChannels(t: TelemetryData): List<Int> =
             (1..4).filter { t.pyroHealth(it) != SensorHealth.NA }
@@ -186,6 +193,10 @@ public data class PadVerdict(
 
         // ── On the pad ───────────────────────────────────────────────────
 
+        /**
+         * Red before orange, and each in the order of the health dots
+         * (`TelemetryData.sensorHealthRows`).
+         */
         private fun padReasons(
             t: TelemetryData,
             relayed: Boolean,
@@ -266,17 +277,6 @@ public data class PadVerdict(
                 SensorHealth.OK, SensorHealth.NA -> {}
             }
 
-            for ((name, health) in listOf("barometer" to t.baroHealth, "IMU" to t.imuHealth)) {
-                if (health == SensorHealth.BAD) {
-                    stop(
-                        "$name failed",
-                        "The $name is not reporting. Power the rocket off and on. Do not fly if it stays red.",
-                    )
-                } else if (health != SensorHealth.OK) {
-                    wait("$name not ready", "The $name is not ready yet. If this stays, power the rocket off and on.")
-                }
-            }
-
             // In order of cause: the navigation filter waits for the fix.
             if (t.gnssHealth != SensorHealth.OK) {
                 if (t.gnssAbsentMode) {
@@ -297,6 +297,18 @@ public data class PadVerdict(
             }
             if (t.mountHealth != SensorHealth.NA && t.mountHealth != SensorHealth.OK) {
                 wait("mounting not confirmed", mountHealthDetail(t.mountHealth).orEmpty())
+            }
+
+            // Almost never wrong, so last.
+            for ((name, health) in listOf("IMU" to t.imuHealth, "barometer" to t.baroHealth)) {
+                if (health == SensorHealth.BAD) {
+                    stop(
+                        "$name failed",
+                        "The $name is not reporting. Power the rocket off and on. Do not fly if it stays red.",
+                    )
+                } else if (health != SensorHealth.OK) {
+                    wait("$name not ready", "The $name is not ready yet. If this stays, power the rocket off and on.")
+                }
             }
             return red + orange
         }

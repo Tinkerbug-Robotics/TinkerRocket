@@ -165,6 +165,12 @@ struct PadVerdict: Equatable {
         return enabledChannels(t).filter { !t.pyroFired(channel: $0) }
     }
 
+    /// Heard over the radio, so nobody can say which of its charges fired. Not
+    /// of a rocket that flew without any.
+    static func firedUnknown(_ t: TelemetryData, relayed: Bool) -> Bool {
+        relayed && !t.sim_active && !(t.hasSensorHealth && enabledChannels(t).isEmpty)
+    }
+
     /// The channels the flight computer has enabled for this flight.
     static func enabledChannels(_ t: TelemetryData) -> [Int] {
         (1...4).filter { t.pyroHealth(channel: $0) != .na }
@@ -178,6 +184,8 @@ struct PadVerdict: Equatable {
 
     // MARK: - On the pad
 
+    /// Red before orange, and each in the order of the health dots
+    /// (`TelemetryData.sensorHealthRows`).
     private static func padReasons(_ t: TelemetryData, relayed: Bool, pyroSettings: PyroSettings,
                                    noPyroOnPurpose: Bool) -> [Reason] {
         var red: [Reason] = [], orange: [Reason] = []
@@ -250,15 +258,6 @@ struct PadVerdict: Equatable {
             break
         }
 
-        for (name, health) in [("barometer", t.baroHealth), ("IMU", t.imuHealth)] where health != .ok {
-            if health == .bad {
-                stop("\(name) failed", "The \(name) is not reporting. Power the rocket off and on. Do not fly if it"
-                    + " stays red.")
-            } else {
-                wait("\(name) not ready", "The \(name) is not ready yet. If this stays, power the rocket off and on.")
-            }
-        }
-
         // In order of cause: the navigation filter waits for the fix.
         if t.gnssHealth != .ok {
             if t.gnssAbsentMode {
@@ -280,6 +279,16 @@ struct PadVerdict: Equatable {
         }
         if t.mountHealth != .na && t.mountHealth != .ok {
             wait("mounting not confirmed", TelemetryData.mountHealthDetail(t.mountHealth) ?? "")
+        }
+
+        // Almost never wrong, so last.
+        for (name, health) in [("IMU", t.imuHealth), ("barometer", t.baroHealth)] where health != .ok {
+            if health == .bad {
+                stop("\(name) failed", "The \(name) is not reporting. Power the rocket off and on. Do not fly if it"
+                    + " stays red.")
+            } else {
+                wait("\(name) not ready", "The \(name) is not ready yet. If this stays, power the rocket off and on.")
+            }
         }
         return red + orange
     }

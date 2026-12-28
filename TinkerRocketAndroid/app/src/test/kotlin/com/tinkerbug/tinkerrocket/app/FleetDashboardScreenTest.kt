@@ -182,6 +182,27 @@ class FleetDashboardScreenTest : BoardTestBench() {
         }
     }
 
+    /**
+     * After landing the radio is the only link: the card says what to do with
+     * the charges, and sends nobody back to Bluetooth for a trigger.
+     */
+    @Test
+    fun aLandedRocketOverTheRadio_asksForNoBluetooth() {
+        val twoCharges = 5 shl 12   // the health word: channels 1 and 2 enabled
+        val noCharge = 1
+        for ((frame, said, asks) in listOf(
+            Triple(""""st":"PRELAUNCH","h":$twoCharges""", 0, 1),
+            Triple(""""st":"INFLIGHT","fs":1601,"h":$twoCharges""", 1, 0),
+            Triple(""""st":"LANDED","fs":1601,"h":$twoCharges""", 1, 0),
+            Triple(""""st":"LANDED","fs":1601,"h":$noCharge""", 0, 0),
+        )) {
+            station.says("""{"rid":1,"run":"Bench 1",$frame}""")
+            showDashboard(station)
+            assertEquals(frame, said, count("Cannot tell which charges fired. Treat all as live."))
+            assertEquals(frame, asks, count("Bluetooth", substring = true))
+        }
+    }
+
     /** The base station hears nothing while it scans. */
     @Test
     fun theFrequencyScan_isNotOfferedWhileTheRocketIsInTheAir() {

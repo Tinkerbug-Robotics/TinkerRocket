@@ -1130,7 +1130,9 @@ struct ConnectedDashboardView: View {
     /// Coming down and on the ground: what to know before anyone touches it.
     private func safing(_ phase: DisplayPhase, _ verdict: PadVerdict) -> String? {
         guard phase == .descent || phase == .landed, !telemetry.sim_active else { return nil }
-        if relayed { return "Cannot tell which charges fired. Treat all as live." }
+        if PadVerdict.firedUnknown(telemetry, relayed: relayed) {
+            return "Cannot tell which charges fired. Treat all as live."
+        }
         return verdict.reasons.first?.long
     }
 
@@ -2640,7 +2642,9 @@ struct PyroChannelsView: View {
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
-            if relayMode, let unknownConfigNote {
+            // Not once the charges have had their chance (`title`): nobody
+            // goes back to Bluetooth for a trigger then (owner, 2026-12-28).
+            if relayMode, title == nil, let unknownConfigNote {
                 Text(unknownConfigNote)
                     .font(.caption2)
                     .foregroundColor(.secondary)

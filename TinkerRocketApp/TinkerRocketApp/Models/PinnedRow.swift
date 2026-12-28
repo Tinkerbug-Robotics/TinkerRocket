@@ -57,13 +57,16 @@ struct PinnedRow: Equatable {
                    noPyroOnPurpose: Bool = false) -> PinnedRow {
         let phase = DisplayPhase.of(t, relayed: relayed)
         let staleAge = freshness.staleAgeSec(now: now)
+        // On the ground, or out of the radio's reach: someone will walk to it.
+        var down = phase == .landed
+        if case .lost = freshness, phase.inFlight { down = true }
         let verdict = PadVerdict.of(t, relayed: relayed, staleAgeSec: staleAge,
                                     pyroSettings: pyroSettings, noPyroOnPurpose: noPyroOnPurpose)
         return PinnedRow(phase: phase,
                          age: ageSlot(freshness, now: now),
-                         headline: headline(t, phase: phase, freshness: freshness, away: away, verdict: verdict),
+                         headline: headline(t, phase: phase, down: down, away: away, verdict: verdict),
                          verdict: verdict,
-                         pyro: pyroSlot(t, phase: phase, relayed: relayed, held: staleAge != nil,
+                         pyro: pyroSlot(t, phase: phase, relayed: relayed, held: staleAge != nil, down: down,
                                         noPyroOnPurpose: noPyroOnPurpose),
                          battery: batterySlot(t),
                          gnss: gnssSlot(t, phase: phase),
@@ -85,11 +88,9 @@ struct PinnedRow: Equatable {
 
     // MARK: - Line 2
 
-    private static func headline(_ t: TelemetryData, phase: DisplayPhase, freshness: RocketFreshness,
+    private static func headline(_ t: TelemetryData, phase: DisplayPhase, down: Bool,
                                  away: Away?, verdict: PadVerdict) -> Headline {
-        var lost = false
-        if case .lost = freshness { lost = true }
-        if let away, phase == .landed || (phase.inFlight && lost) { return .recovery(away) }
+        if let away, down { return .recovery(away) }
         if phase.inFlight {
             return .flight(altitudeM: t.pressure_alt.map(Double.init), rateMps: t.altitude_rate.map(Double.init))
         }
@@ -100,8 +101,9 @@ struct PinnedRow: Equatable {
 
     /// `held`: the newest frame is old. On the pad an old reading is not shown
     /// as continuity at all (#297); in flight it is the last reading, and the
-    /// age on line 1 says so.
-    static func pyroSlot(_ t: TelemetryData, phase: DisplayPhase, relayed: Bool, held: Bool,
+    /// age on line 1 says so. `down`: someone will walk to it, and through the
+    /// base station this row is all they have (owner, 2026-12-28).
+    static func pyroSlot(_ t: TelemetryData, phase: DisplayPhase, relayed: Bool, held: Bool, down: Bool,
                          noPyroOnPurpose: Bool) -> Slot {
         let enabled = PadVerdict.enabledChannels(t)
         switch phase {
@@ -109,7 +111,9 @@ struct PinnedRow: Equatable {
         case .waiting: return Slot("—")
         case .descent, .landed:
             if t.sim_active { return Slot("sim") }
-            if relayed { return Slot("not sent") }
+            if PadVerdict.firedUnknown(t, relayed: relayed) {
+                return down ? Slot("treat as live", .caution) : Slot("not sent")
+            }
             if enabled.isEmpty { return Slot("none enabled") }
             if phase == .descent {
                 return Slot("\(enabled.filter { t.pyroFired(channel: $0) }.count)/\(enabled.count) FIRED")

@@ -660,7 +660,7 @@ private fun PowerButton(session: DeviceSession, phase: DisplayPhase) {
 /** Coming down and on the ground: what to know before anyone touches it. */
 private fun safingLine(phase: DisplayPhase, t: TelemetryData, relayed: Boolean, verdict: PadVerdict): String? = when {
     phase != DisplayPhase.DESCENT && phase != DisplayPhase.LANDED || t.simActive -> null
-    relayed -> "Cannot tell which charges fired. Treat all as live."
+    PadVerdict.firedUnknown(t, relayed) -> "Cannot tell which charges fired. Treat all as live."
     else -> verdict.reasons.firstOrNull()?.long
 }
 
@@ -868,9 +868,11 @@ private fun PyroCard(
             }
             // #1231: one quiet line, only when the tiles are NOT
             // showing what the flight computer will fire on — or it
-            // holds nothing at all.  iOS PyroChannelsView twin.
+            // holds nothing at all.  iOS PyroChannelsView twin.  On a relay
+            // not once the charges have had their chance: nobody goes back to
+            // Bluetooth for a trigger then (owner, 2026-12-28).
             (PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn, inRocket = inRocket)
-                ?: PyroCardPolicy.unboundNote(relay, settingsKnown, notSent))?.let { note ->
+                ?: if (landing) null else PyroCardPolicy.unboundNote(relay, settingsKnown, notSent))?.let { note ->
                 Text(
                     note,
                     style = MaterialTheme.typography.labelSmall,

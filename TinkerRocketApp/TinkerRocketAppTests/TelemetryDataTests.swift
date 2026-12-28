@@ -516,7 +516,7 @@ final class TelemetryDataTests: XCTestCase {
         for (gi, state, detail) in expected {
             let t = try decode(health: h, gi: gi)
             XCTAssertEqual(t.sensorHealthRows.map(\.name),
-                           ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Storage"])
+                           ["Battery", "Storage", "GNSS", "Mag", "EKF", "GNSS IMU", "IMU", "Baro"])
             let row = try XCTUnwrap(t.sensorHealthRows.first { $0.name == "GNSS IMU" })
             XCTAssertEqual(row.state, state)
             XCTAssertEqual(row.detail, detail)
@@ -701,13 +701,13 @@ final class TelemetryDataTests: XCTestCase {
         for (mo, state, detail) in expected {
             let t = try decode(health: h, mo: mo)
             XCTAssertEqual(t.sensorHealthRows.map(\.name),
-                           ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "Mounting", "Storage"])
+                           ["Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "IMU", "Baro"])
             let row = try XCTUnwrap(t.sensorHealthRows.first { $0.name == "Mounting" })
             XCTAssertEqual(row.state, state)
             XCTAssertEqual(row.detail, detail)
             let withGi = try decode(health: h, gi: "1", mo: mo)
             XCTAssertEqual(withGi.sensorHealthRows.map(\.name),
-                           ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Mounting", "Storage"])
+                           ["Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "GNSS IMU", "IMU", "Baro"])
         }
         XCTAssertEqual(TelemetryData.mountHealthDetail(.ok), Self.mountOkDetail)
         XCTAssertEqual(TelemetryData.mountHealthDetail(.degraded), Self.mountDegradedDetail)

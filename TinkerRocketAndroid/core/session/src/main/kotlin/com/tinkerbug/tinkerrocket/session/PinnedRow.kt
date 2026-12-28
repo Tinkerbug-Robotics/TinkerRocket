@@ -62,13 +62,15 @@ public data class PinnedRow(
         ): PinnedRow {
             val phase = DisplayPhase.of(t, relayed)
             val staleAge = freshness.staleAgeSec(nowMs)
+            // On the ground, or out of the radio's reach: someone will walk to it.
+            val down = phase == DisplayPhase.LANDED || (phase.inFlight && freshness is RocketFreshness.Lost)
             val verdict = PadVerdict.of(t, relayed, staleAge, pyroSettings, noPyroOnPurpose)
             return PinnedRow(
                 phase = phase,
                 age = ageSlot(freshness, nowMs),
-                headline = headline(t, phase, freshness, away, verdict),
+                headline = headline(t, phase, down, away, verdict),
                 verdict = verdict,
-                pyro = pyroSlot(t, phase, relayed, held = staleAge != null, noPyroOnPurpose = noPyroOnPurpose),
+                pyro = pyroSlot(t, phase, relayed, held = staleAge != null, down = down, noPyroOnPurpose = noPyroOnPurpose),
                 battery = batterySlot(t),
                 gnss = gnssSlot(t, phase),
                 log = logSlot(t, phase),
@@ -92,12 +94,11 @@ public data class PinnedRow(
         private fun headline(
             t: TelemetryData,
             phase: DisplayPhase,
-            freshness: RocketFreshness,
+            down: Boolean,
             away: Away?,
             verdict: PadVerdict,
         ): Headline = when {
-            away != null && (phase == DisplayPhase.LANDED || (phase.inFlight && freshness is RocketFreshness.Lost)) ->
-                Headline.Recovery(away)
+            away != null && down -> Headline.Recovery(away)
             phase.inFlight -> Headline.Flight(t.pressureAlt?.toDouble(), t.altitudeRate?.toDouble())
             else -> Headline.Verdict(verdict)
         }
@@ -107,13 +108,16 @@ public data class PinnedRow(
         /**
          * [held]: the newest frame is old. On the pad an old reading is not
          * shown as continuity at all (#297); in flight it is the last reading,
-         * and the age on line 1 says so.
+         * and the age on line 1 says so. [down]: someone will walk to it, and
+         * through the base station this row is all they have (owner,
+         * 2026-12-28).
          */
         private fun pyroSlot(
             t: TelemetryData,
             phase: DisplayPhase,
             relayed: Boolean,
             held: Boolean,
+            down: Boolean,
             noPyroOnPurpose: Boolean,
         ): Slot {
             val enabled = PadVerdict.enabledChannels(t)
@@ -121,7 +125,9 @@ public data class PinnedRow(
             if (phase == DisplayPhase.WAITING) return Slot("—")
             if (phase == DisplayPhase.DESCENT || phase == DisplayPhase.LANDED) {
                 if (t.simActive) return Slot("sim")
-                if (relayed) return Slot("not sent")
+                if (PadVerdict.firedUnknown(t, relayed)) {
+                    return if (down) Slot("treat as live", StatusLevel.CAUTION) else Slot("not sent")
+                }
                 if (enabled.isEmpty()) return Slot("none enabled")
                 if (phase == DisplayPhase.DESCENT) return Slot("${enabled.count(t::pyroFired)}/${enabled.size} FIRED")
                 val live = PadVerdict.unfiredChannels(t, relayed).firstOrNull() ?: return Slot("locked")

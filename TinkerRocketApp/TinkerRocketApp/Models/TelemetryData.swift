@@ -601,29 +601,29 @@ struct TelemetryData: Codable {
         let name: String; let state: SensorHealth; var detail: String? = nil
         var id: String { name }
     }
+    /// What is most often wrong comes first; the IMU and the barometer almost
+    /// never are, so they are last (user, 2026-12-28). `PadVerdict` gives its
+    /// reasons in the same order.
     var sensorHealthRows: [SensorHealthRow] {
-        var rows = [
-            SensorHealthRow(name: "Baro",    state: baroHealth),
-            SensorHealthRow(name: "IMU",     state: imuHealth),
-            SensorHealthRow(name: "EKF",     state: ekfHealth),
-            SensorHealthRow(name: "GNSS",    state: gnssHealth),
-            SensorHealthRow(name: "Battery", state: battHealth),
-            SensorHealthRow(name: "Mag",     state: magHealth),
-        ]
-        if gnssImuHealth != .na {   // "gi": absent from older firmware / a v5 rocket or BS
-            rows.append(SensorHealthRow(name: "GNSS IMU", state: gnssImuHealth,
-                                        detail: Self.gnssImuHealthDetail(gnssImuHealth, why: gnss_imu_why)))
+        var rows = (1...4).filter { pyroHealth(channel: $0) != .na }
+            .map { SensorHealthRow(name: "Pyro \($0)", state: pyroHealth(channel: $0)) }
+        rows.append(SensorHealthRow(name: "Battery", state: battHealth))
+        if storageHealth != .na {   // OC-reported only; absent on older firmware / BS self-frames
+            rows.append(SensorHealthRow(name: "Storage", state: storageHealth))
         }
+        rows += [SensorHealthRow(name: "GNSS", state: gnssHealth),
+                 SensorHealthRow(name: "Mag",  state: magHealth),
+                 SensorHealthRow(name: "EKF",  state: ekfHealth)]
         if mountHealth != .na {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
             rows.append(SensorHealthRow(name: "Mounting", state: mountHealth,
                                         detail: Self.mountHealthDetail(mountHealth)))
         }
-        if storageHealth != .na {   // OC-reported only; absent on older firmware / BS self-frames
-            rows.append(SensorHealthRow(name: "Storage", state: storageHealth))
+        if gnssImuHealth != .na {   // "gi": absent from older firmware / a v5 rocket or BS
+            rows.append(SensorHealthRow(name: "GNSS IMU", state: gnssImuHealth,
+                                        detail: Self.gnssImuHealthDetail(gnssImuHealth, why: gnss_imu_why)))
         }
-        for ch in 1...4 where pyroHealth(channel: ch) != .na {
-            rows.append(SensorHealthRow(name: "Pyro \(ch)", state: pyroHealth(channel: ch)))
-        }
+        rows += [SensorHealthRow(name: "IMU",  state: imuHealth),
+                 SensorHealthRow(name: "Baro", state: baroHealth)]
         return rows
     }
 

@@ -1617,6 +1617,29 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertFalse(root.labels.contains { $0.contains("not sent") }, "\(root.labels)")
     }
 
+    /// After landing the radio is the only link: the card says what to do with
+    /// the charges, and sends nobody back to Bluetooth for a trigger.
+    func testALandedRocketOverTheRadioAsksForNoBluetooth() async throws {
+        let fleet = fleet(knowing: ["BOARD1"])
+        rocket("Atlas", board: "BOARD1")
+        let station = try baseStationHearingBoardA(fleet)
+        let live = "Cannot tell which charges fired. Treat all as live."
+        let twoCharges = 5 << 12, noCharge = 1   // the health word: channels 1 and 2 enabled, or none
+        for (state, flags, health, said, asks) in [("PRELAUNCH", 0, twoCharges, false, true),
+                                                   ("INFLIGHT", 1601, twoCharges, true, false),
+                                                   ("LANDED", 1601, twoCharges, true, false),
+                                                   ("LANDED", 1601, noCharge, false, false)] {
+            station.receive(#"{"rid":1,"run":"Board A","st":"\#(state)","fs":\#(flags),"h":\#(health)}"#)
+            let root = await host(ScrollView {
+                ConnectedDashboardView(device: station, fleet: fleet, locationManager: LocationManager(),
+                                       activeSheet: .constant(nil))
+            }, height: 2400)
+            let labels = root.labels
+            XCTAssertEqual(labels.contains(live), said, "\(state) \(health): \(labels)")
+            XCTAssertEqual(labels.contains { $0.contains("Bluetooth") }, asks, "\(state) \(health): \(labels)")
+        }
+    }
+
     /// The base station hears nothing while it scans.
     func testTheFrequencyScanIsNotOfferedWhileTheRocketIsInTheAir() async throws {
         let fleet = fleet(knowing: ["BOARD1"])
