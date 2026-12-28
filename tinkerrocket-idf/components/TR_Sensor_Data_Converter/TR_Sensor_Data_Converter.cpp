@@ -1,5 +1,6 @@
 
 #include <TR_Sensor_Data_Converter.h>
+#include <BatteryType.h>
 
 SensorConverter::SensorConverter()
 {
@@ -222,6 +223,9 @@ float SensorConverter::decodeCurrentFromInt(int16_t raw)
 
 float SensorConverter::decodeSOCFromInt(int16_t raw)
 {
+    // A percentage is never negative here: those raws say what the pack is
+    // instead (BatteryType.h, "The charge field").
+    if (raw < 0) return battery::socForCode((uint8_t)-raw);
     return ((float)raw * 150.0f / 32767.0f) - 25.0f;
 }
 
@@ -239,6 +243,7 @@ int16_t SensorConverter::encodeCurrent(float current_ma)
 
 int16_t SensorConverter::encodeSOC(float soc_pct)
 {
+    if (const uint8_t code = battery::codeOf(soc_pct)) return (int16_t)-(int16_t)code;
     soc_pct = clampf(soc_pct, -25.0f, 125.0f);
     return (int16_t)lroundf((soc_pct + 25.0f) * (32767.0f / 150.0f));
 }
@@ -700,7 +705,9 @@ void SensorConverter::packLoRaSlow(const LoRaDataSI& in, LoRaSlowData& out)
         out.current_ma = (int16_t)lroundf(c);
     }
     {
-        float s = clampf(in.soc, -25.f, 125.f);
+        // A battery-type code goes as it is (BatteryType.h, "The charge field").
+        float s = battery::codeOf(in.soc) ? battery::socForCode(battery::codeOf(in.soc))
+                                          : clampf(in.soc, -25.f, 125.f);
         int val = (int)lroundf(s);
         if (val < -128) val = -128;
         if (val > 127)  val = 127;
@@ -712,11 +719,12 @@ void SensorConverter::packLoRaSlow(const LoRaDataSI& in, LoRaSlowData& out)
     out.cam_ma   = encodeRailMilliamps(in.cam_current);
     out.servo_ma = encodeRailMilliamps(in.servo_current);
 
-    // v6: the gnss-sdr-dev board's IMU aiding (a SensorHealthState), and
-    // (#1755) an AUTO mounting's pad confirmation (another); the spare bits
-    // stay 0.
+    // v6: the gnss-sdr-dev board's IMU aiding (a SensorHealthState), (#1755)
+    // an AUTO mounting's pad confirmation (another), and why the navigation
+    // filter started without GNSS (FCS_NO_GNSS_WHY_*); the spare bits stay 0.
     out.status = (uint8_t)((in.gnss_imu & LORA_SLOW_GNSS_IMU_MASK)
-                         | ((in.mount << LORA_SLOW_MOUNT_SHIFT) & LORA_SLOW_MOUNT_MASK));
+                         | ((in.mount << LORA_SLOW_MOUNT_SHIFT) & LORA_SLOW_MOUNT_MASK)
+                         | ((in.no_gnss_why << LORA_SLOW_NO_GNSS_SHIFT) & LORA_SLOW_NO_GNSS_MASK));
 
     // v7: the LoRa region the rocket transmits under.
     out.region = in.region;
@@ -738,10 +746,12 @@ void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
     out.servo_current = (float)in.servo_ma * 0.001f;
 
     // v6. A v5 frame (a rocket from before it) reaches here through
-    // unpackLoRaSlowV5Bytes with the byte 0: no board reported, and no
-    // mounting state; a v6 rocket from before #1755 sends bits 2-3 as 0 too.
+    // unpackLoRaSlowV5Bytes with the byte 0: no board reported, no mounting
+    // state and no reason; a rocket from before #1755 sends bits 2-3 as 0 too,
+    // and one from before no_gnss_why bits 4-5.
     out.gnss_imu = (uint8_t)(in.status & LORA_SLOW_GNSS_IMU_MASK);
     out.mount    = (uint8_t)((in.status & LORA_SLOW_MOUNT_MASK) >> LORA_SLOW_MOUNT_SHIFT);
+    out.no_gnss_why = (uint8_t)((in.status & LORA_SLOW_NO_GNSS_MASK) >> LORA_SLOW_NO_GNSS_SHIFT);
 
     // v7. A v6 or v5 frame reaches here with the byte 0: no region reported.
     out.region   = in.region;

@@ -348,6 +348,13 @@ struct RocketConfig {
     /// The GNSS log setting ("glog", cmd 79): `RocketProfile.gnssLogDetailed`
     /// or `.gnssLogReduced`. nil = firmware that has no such setting.
     var gnssLogSetting: UInt8? = nil
+
+    /// What the pack is ("bty", cmd 88): `BatteryType`. A rocket sends it in
+    /// "config_region", which has the room. nil = firmware that has no such
+    /// setting.
+    var batteryType: UInt8? = nil
+    /// Nobody has set it on this board ("bty" -1): it judges the pack as a LiPo.
+    var batteryTypeNeverSet = false
     /// The GNSS antenna offset ("antk"/"antx"/"anty"/"antz", cmd 81), in the
     /// board's own axes. nil = firmware that has no such setting, or a report
     /// missing a key or holding a value the firmware would refuse.
@@ -418,6 +425,9 @@ struct RocketConfig {
     /// region needs listen before talk, which this radio can't do; 2 a frame
     /// is longer than the region's longest send. nil: it sends.
     var loraRegionHeld: Int? = nil
+    /// "lrk": the saved channel this board starts on, MHz, in a region that
+    /// keeps its channel (IREC). nil: none saved, it starts on the region's own.
+    var loraKeptMHz: Double? = nil
     var pyro1Enabled: Bool = false
     var pyro1TriggerMode: UInt8 = 0
     var pyro1TriggerValue: Float = 1.0

@@ -70,6 +70,8 @@ import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.app.theme.greyedByDrop
 import com.tinkerbug.tinkerrocket.protocol.AppFeatures
+import com.tinkerbug.tinkerrocket.protocol.BatteryText
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
 import com.tinkerbug.tinkerrocket.protocol.PyroCardPolicy
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
@@ -401,7 +403,9 @@ private fun DeviceCards(
     val phase = if (lost?.poweringOff == true) DisplayPhase.POWER_OFF_SENT else DisplayPhase.of(telemetry, relayed)
     // The board's hardware ID: a relayed one's from My Devices, "" while that
     // has none for sure.
-    val unitId = if (relayed) rememberFollowedBoard(session, fleet.knownDevices)?.unitID.orEmpty() else identity.unitId
+    val followed = if (relayed) rememberFollowedBoard(session, fleet.knownDevices) else null
+    val unitId = if (relayed) followed?.unitID.orEmpty() else identity.unitId
+    val family = if (relayed) followed?.boardFamily else session.boardFamily
     val rocket = rememberRocketOfBoard(profileStore, unitId)
     // Collected so that the verdict follows them.
     rememberSettingsOfBoard(profileStore, unitId)
@@ -415,6 +419,7 @@ private fun DeviceCards(
         updateUnfinished = syncer?.settingsHold?.invoke(session) == true,
         magCalibrated = rememberMagCalibrated(profileStore, unitId, session, syncer, relayed || gone),
         steers = features.finControl,
+        family = family,
     )
     val verdict = PadVerdict.of(telemetry, relayed, freshness.staleAgeSec(nowMs), known)
     val showValues = showValueViews(shownStatus)
@@ -438,7 +443,7 @@ private fun DeviceCards(
         if (phase != DisplayPhase.OFF && showValues && telemetry.gnssAbsentMode) GnssAbsentBanner()
         AttentionCard(
             attentionNotes(
-                fleet, session, section, telemetry, phase, nowMs,
+                fleet, session, section, telemetry, family, phase, nowMs,
                 reasonsShown = DashboardCard.READINESS in order && telemetry.hasSensorHealth,
                 // Readiness says it on the pad.
                 pacing = pacing.takeIf { DashboardCard.READINESS !in order },
@@ -605,6 +610,7 @@ private fun attentionNotes(
     session: DeviceSession,
     section: DashboardSection?,
     telemetry: TelemetryData,
+    family: BoardFamily?,
     phase: DisplayPhase,
     nowMs: Long,
     reasonsShown: Boolean,
@@ -625,10 +631,12 @@ private fun attentionNotes(
         if (!relayed && !reasonsShown) {
             telemetry.pyroFaultAdvisoryText?.let { add(AttentionNote(it, level = StatusLevel.STOP)) }
         }
-        // The pack is too high for this board (a 3S on the Beetle), so the out
-        // computer refuses fire tests.  The best time to say it: before the
-        // rocket is powered on.
-        if (!reasonsShown) telemetry.batteryHighAdvisoryText?.let { add(AttentionNote(it, level = StatusLevel.STOP)) }
+        // What the battery's color does not say.  The best time for it: before
+        // the rocket is powered on, when nothing judges the pack.  That the
+        // board had switched itself off is no reason of the verdict.
+        val battery = if (reasonsShown) BatteryText.SLEPT.takeIf { telemetry.batterySlept }
+        else telemetry.batteryAdvisoryText(family)
+        battery?.let { add(AttentionNote(it, level = StatusLevel.STOP)) }
         if (!relayed) {
             // A muted rocket looks exactly like a working one from a directly
             // connected phone, right up until it flies and there is no

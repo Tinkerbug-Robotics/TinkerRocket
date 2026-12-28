@@ -48,6 +48,7 @@ exactly one of the five lines in the first table shows.
 | flight computer | The part of the board that Power On switches: sensors, flight logic and the pyro channels. GNSS and the radio come on with it. | "Rocket power"; "Power on the rocket"; "Power on the board"; FC | Power dialogs, verdict, settings, guides |
 | out computer | The part that is on whenever a battery is connected. It runs Bluetooth, the radio and logging. | OC | Firmware update, guides |
 | Power On / Power Off | The two buttons that switch the flight computer. Power On makes the board ARMED, Power Off makes it SAFE. | "Rocket power" card | Dashboard, guides |
+| battery type: LiPo or Li-ion, LiFePO4 | What the pack is made of, set for the rocket. The board judges its voltage by it. "Pack" is the plain noun in a sentence. | (new) | Settings, verdict, guides |
 | Tinker Base; base station | Product name in titles and guides; "base station" in sentences and speech. | Base Stn, Base | Everywhere |
 | Tinker Rocket | The app. | TinkerRocket | Titles, guides |
 
@@ -74,6 +75,7 @@ exactly one of the five lines in the first table shows.
 | Nav | The flight computer's navigation filter: its running estimate of position, speed and attitude. "Navigation filter" in sentences. | EKF | Readiness dot, reasons, guides |
 | ON PAD, BOOST, COAST, DESCENT, LANDED (and OFF, STARTING, CALIBRATING) | The phase words on screen. The firmware's READY, PRELAUNCH and INFLIGHT stay in code, logs and files. | PRELAUNCH banner, INFLIGHT, INITIALIZATION, "pad-ready", "READY or PRELAUNCH" | Dashboard, sentences, guides |
 | AGL | Height above the pad by barometer, zeroed on the pad. Every height is AGL unless it says otherwise. | Unlabelled "Altitude", "above pad", "up" | Flight card, pyro triggers; guides say "above the pad (AGL)" at first use |
+| Charge: OK / Low / Empty / Check Type | The Charge reading for a LiFePO4 pack, which has no percentage: 6.5 V or more / 6.4 to 6.5 V / under 6.4 V / over 7.4 V, so not a LiFePO4 pack. | (new) | Battery card |
 | above you | The rocket's height relative to the phone (bearing card only). | Up / Down | Bearing card |
 | restart | Power Off, then Power On. | power-cycle, reboot, "off and on" | Verdicts, refusals, guides |
 | Preflight | One spelling. | Pre-flight | Checklist |

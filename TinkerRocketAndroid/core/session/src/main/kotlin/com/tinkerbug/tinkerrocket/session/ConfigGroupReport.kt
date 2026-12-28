@@ -56,6 +56,7 @@ internal fun SettingsLink.hasAllOf(group: ConfigGroup, settings: RocketProfile):
     ConfigGroup.FLIGHT_STABILIZATION -> report?.flightStabilizationTilt != null
     ConfigGroup.GNSS_LOG -> report?.gnssLogSetting != null
     ConfigGroup.ANTENNA_OFFSET -> report?.antennaOffset != null
+    ConfigGroup.BATTERY -> report?.batteryType != null
     ConfigGroup.PYRO ->
         pyroLimitsReportedAt != null || settings.pyroChannels.none { PyroTriggerRule.isAscent(it.mode) }
     else -> true
@@ -202,6 +203,11 @@ private fun SettingsLink.partsOf(group: ConfigGroup): List<ReportedPart?> {
         ConfigGroup.ANTENNA_OFFSET -> listOf(
             cfg.antennaOffset?.takeIf { cfg.antennaOffsetFromFlightComputer }.part { withAntennaOffset(it) },
         )
+        // The out computer's own setting, not a copy.  A board nobody has set
+        // vouches for the default it judges the pack by: a rocket with no
+        // battery type of its own takes that.  One that has another keeps it,
+        // and the board is sent it (ActiveRocketSyncer.neverGivenBatteryType).
+        ConfigGroup.BATTERY -> listOf(cfg.batteryType.part { copy(batteryType = it) })
         ConfigGroup.PYRO -> listOf(
             cfg.takeIf { pyroReportedAt != null }.part { withPyroChannels(it.pyroChannels(over = pyroChannels)) },
         )

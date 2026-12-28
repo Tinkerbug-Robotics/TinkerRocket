@@ -109,6 +109,9 @@ struct PadVerdict: Equatable {
         /// The rocket steers with fins (`AppFeatures.finControl`), so what
         /// keeps flight stabilization off is worth saying.
         var steers = false
+        /// What the board is, nil while that is not known: a Beetle V3 needs
+        /// more volts to start than a LiFePO4 pack has.
+        var family: BoardFamily?
     }
 
     let level: StatusLevel
@@ -322,22 +325,26 @@ struct PadVerdict: Equatable {
                 + " wrong moment or not at all.")
         }
 
-        // Battery: 7.0 and 7.2 V are the firmware's own limits (shBatteryState).
-        let volts = t.voltage.map(voltsText)
+        // Battery, by the limits of its type (`BatteryType`, the firmware's own).
+        let volts = t.voltage.map(voltsText), type = t.batteryCode.type
         switch t.battHealth {
         case .ok:
             break
         case .bad:
             if let high = t.batteryHighAdvisoryText {
                 stop("Battery", "battery too high", high)
+            } else if t.batteryCode == .lifepo4Unfit {
+                stop("Battery", "wrong battery type", BatteryText.unfit(family: known.family))
             } else {
                 stop("Battery", volts.map { "battery \($0)" } ?? "battery low",
-                     (volts.map { "Battery \($0), " } ?? "The battery is ") + "under the 7.0 V minimum.",
+                     (volts.map { "Battery \($0), " } ?? "The battery is ") + "under the \(voltsText(type.minVolts)) minimum.",
                      "Charge or change the pack.")
             }
+        case .degraded where t.isNotItsBatteryType:
+            wait("Battery", "check battery type", BatteryText.notLifepo4, BatteryText.checkTheType)
         case .degraded:
             wait("Battery", volts.map { "battery \($0)" } ?? "battery low",
-                 (volts.map { "Battery \($0) is" } ?? "The battery is") + " low. Ready starts at 7.2 V.",
+                 (volts.map { "Battery \($0) is" } ?? "The battery is") + " low. Ready starts at \(voltsText(type.readyVolts)).",
                  "Charge or change the pack.")
         case .na:
             wait("Battery", "no battery reading", "No battery voltage yet.", "Connect the flight battery.")

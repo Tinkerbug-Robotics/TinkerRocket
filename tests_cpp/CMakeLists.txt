@@ -588,6 +588,25 @@ target_compile_definitions(test_sensor_data_converter PRIVATE TR_BOARD_V9=1)
 target_link_libraries(test_sensor_data_converter GTest::gtest_main)
 gtest_discover_tests(test_sensor_data_converter)
 
+# ---------- test_battery_type (#2157) ----------
+# How a 2S pack is judged per battery type, against the table both apps are
+# tested with, and the charge field through the flight log and the radio.
+add_executable(test_battery_type test_battery_type.cpp
+    ${LIB_DIR}/TR_Sensor_Data_Converter/TR_Sensor_Data_Converter.cpp
+    ${LIB_DIR}/TR_Orientation/TR_Orientation.cpp
+)
+target_include_directories(test_battery_type PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_Sensor_Data_Converter
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/TR_Orientation
+)
+target_compile_definitions(test_battery_type PRIVATE
+    TR_BATTERY_TYPES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/app_behavior/battery_types.json"
+)
+target_link_libraries(test_battery_type GTest::gtest_main)
+gtest_discover_tests(test_battery_type)
+
 # ---------- test_mag_frame_<BOARD> (#1589, #1590) ----------
 # Each board's magnetometer, chip counts to board frame through the real
 # converter at that board's MAG_ROT_Z_DEG_*, against the measured matrix.
@@ -878,6 +897,17 @@ target_include_directories(test_lora_rendezvous_policy PRIVATE
 )
 target_link_libraries(test_lora_rendezvous_policy GTest::gtest_main)
 gtest_discover_tests(test_lora_rendezvous_policy)
+
+# ---------- test_lora_kept_channel ----------
+# IREC: the assigned channel is saved on both ends and survives power-off, and
+# the base station's silence recovery next to it. Header-only.
+add_executable(test_lora_kept_channel test_lora_kept_channel.cpp)
+target_include_directories(test_lora_kept_channel PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_kept_channel GTest::gtest_main)
+gtest_discover_tests(test_lora_kept_channel)
 
 # ---------- test_lora_modulation_policy (#1128) ----------
 # The LLCC68's SF-window-follows-bandwidth rule, which is what makes the order
@@ -2112,6 +2142,18 @@ target_include_directories(test_pack_overvoltage_policy PRIVATE
 target_link_libraries(test_pack_overvoltage_policy GTest::gtest_main)
 gtest_discover_tests(test_pack_overvoltage_policy)
 
+# ---------- test_pack_sleep_policy (#2157) ----------
+# When the out computer switches itself off to save a LiPo that nobody uses, on
+# a board whose own pack switch opens too late for one. Load-bearing rows: never
+# with the flight computer on, a flight not over, a phone or USB. Pure header in
+# the OC project.
+add_executable(test_pack_sleep_policy test_pack_sleep_policy.cpp)
+target_include_directories(test_pack_sleep_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_pack_sleep_policy GTest::gtest_main)
+gtest_discover_tests(test_pack_sleep_policy)
+
 # ---------- test_power_off_policy (2026-12-22) ----------
 # The order of a commanded power-off and the pads driven low after it, against
 # each board's own config.h: the Tinker-Beetle's NAND loses its supply with the
@@ -2212,15 +2254,16 @@ target_link_libraries(test_pyro_sequence_policy pyro_timing_fc GTest::gtest_main
 gtest_discover_tests(test_pyro_sequence_policy)
 
 # ---------- test_pad_cont_policy (#1716) ----------
-# Pad continuity: the FC reads the four pins once a second in READY and
-# PRELAUNCH, never on V5 (its read raises the arm), after the post-flight
-# lockout, or with the arm up or a channel out of Idle. A change stands after
-# two reads in a row agree, so one spike never flips a channel, and the
-# one-shot reads (the PRELAUNCH edge, Test Continuity) still land at once.
+# Pad continuity: the FC reads the four pins once a second in READY, PRELAUNCH
+# and LANDED, never on V5 (its read raises the arm), or with the arm up or a
+# channel Queued, settling or firing. A fired channel does not stop it (#2157).
+# A change stands after two reads in a row agree, so one spike never flips a
+# channel, and the one-shot reads (the PRELAUNCH edge, Test Continuity) still
+# land at once.
 add_executable(test_pad_cont_policy test_pad_cont_policy.cpp)
 target_include_directories(test_pad_cont_policy PRIVATE
     ${LIB_DIR}/TR_RocketComputerTypes
-    ${LIB_DIR}/../projects/flight_computer/main   # pad_cont_policy.h only
+    ${LIB_DIR}/../projects/flight_computer/main   # pad_cont_policy.h, pyro_sequence_policy.h
 )
 target_link_libraries(test_pad_cont_policy GTest::gtest_main)
 gtest_discover_tests(test_pad_cont_policy)

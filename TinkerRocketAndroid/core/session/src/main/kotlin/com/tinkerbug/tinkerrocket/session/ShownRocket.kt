@@ -299,6 +299,8 @@ public data class NamedRow(
                         store.pyroSettings(units[i], frame, rocket.direct?.let { syncer?.stateOf(it.session) }),
                         sharesId = FleetDashboard.sharesId(rocket, nowMs),
                         updateUnfinished = rocket.direct?.let { syncer?.settingsHold?.invoke(it.session) } == true,
+                        family = rocket.direct?.session?.boardFamily
+                            ?: known.firstOrNull { it.unitID == units[i] }?.boardFamily,
                     ),
                     powerOffSent = lost.any { it.deviceId == rocket.lost?.deviceId && it.poweringOff },
                 )

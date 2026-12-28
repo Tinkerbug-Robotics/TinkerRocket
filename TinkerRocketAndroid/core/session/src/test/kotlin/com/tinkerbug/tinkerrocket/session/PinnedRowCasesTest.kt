@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData.FlightReadiness
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData.SensorHealth
@@ -41,7 +42,7 @@ class PinnedRowCasesTest {
     @Test
     fun everyCaseOfTheSharedFile() {
         val cases = file.getValue("cases").jsonArray.map { it.jsonObject }
-        if (cases.size < 89) fail("the file lost its cases")
+        if (cases.size < 97) fail("the file lost its cases")
         assertEquals(file.text("notOverRadio"), PadVerdict.NOT_OVER_RADIO)
         val failures = mutableListOf<String>()
         for (one in cases) {
@@ -59,6 +60,7 @@ class PinnedRowCasesTest {
                     pyroSettings = pyroSettings,
                     sharesId = one.flag("sharesID"),
                     updateUnfinished = one.flag("updateUnfinished"),
+                    family = family(one),
                 ),
                 powerOffSent = one.flag("powerOffSent"),
             )
@@ -87,7 +89,7 @@ class PinnedRowCasesTest {
     @Test
     fun everyDotOfTheSharedFile() {
         val dots = file.getValue("dots").jsonArray.map { it.jsonObject }
-        if (dots.size < 26) fail("the file lost its dots")
+        if (dots.size < 29) fail("the file lost its dots")
         for (one in dots) {
             val name = one.text("name")
             val t = telemetry(one)
@@ -95,6 +97,7 @@ class PinnedRowCasesTest {
                 pyroSettings(one),
                 magCalibrated = one["magCalibrated"]?.jsonPrimitive?.boolean,
                 steers = one.flag("steers"),
+                family = family(one),
             )
             val row = assertNotNull(
                 PadVerdict.healthRows(t, known.pyroSettings).firstOrNull { it.name == one.text("dot") }, name,
@@ -115,6 +118,8 @@ class PinnedRowCasesTest {
             }
         }
     }
+
+    private fun family(one: JsonObject) = one.text("family")?.let { BoardFamily.valueOf(it.uppercase()) }
 
     private fun pyroSettings(one: JsonObject) = when (one.text("pyroSettings")) {
         null -> PadVerdict.PyroSettings.ON_BOARD

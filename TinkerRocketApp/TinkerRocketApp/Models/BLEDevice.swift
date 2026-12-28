@@ -1304,7 +1304,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// SF8); the readback "lts" confirms. Not 70: that is OTA_BEGIN on BLE.
     /// Settings sends it only to a base station that reports "lts".
     static let loraRegionKeys = ["lrg", "lrs", "lro", "lrf", "lrl", "lra", "lrd", "lru", "lrr", "lrp",
-                                 "lhp", "lhpa", "lrh"]
+                                 "lhp", "lhpa", "lrh", "lrk"]
 
     /// Whether a readback carries any LoRa region key at all.
     static func carriesLoraRegion(_ dict: [String: Any]) -> Bool {
@@ -1327,6 +1327,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         cfg.loraRocketRegion = existing.loraRocketRegion
         cfg.loraPadFullRate = existing.loraPadFullRate
         cfg.loraRegionHeld = existing.loraRegionHeld
+        cfg.loraKeptMHz = existing.loraKeptMHz
     }
 
     /// The LoRa region keys of a readback (lora-region-ble-protocol.md): a
@@ -1352,6 +1353,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         cfg.loraRocketRegion = code("lrr")
         cfg.loraPadFullRate = dict["lrp"] as? Bool
         cfg.loraRegionHeld = (dict["lrh"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+        cfg.loraKeptMHz = (dict["lrk"] as? Double).flatMap { $0 > 0 ? $0 : nil }
     }
 
     /// An override picked on `first`'s settings, sent to `first` and then to
@@ -1688,6 +1690,17 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // ignores the command, and the screen must keep saying so.
         if var cfg = rocketConfig, cfg.gnssLogSetting != nil {
             cfg.gnssLogSetting = setting
+            rocketConfig = cfg
+        }
+    }
+
+    /// Battery type (cmd 88, 1 byte): `BatteryType`. The out computer keeps it
+    /// and judges the pack by it; the flight computer is not told.
+    func sendBatteryType(_ type: UInt8) {
+        sendRawCommand(88, payload: Data([type]))
+        if var cfg = rocketConfig, cfg.batteryType != nil {   // as sendGnssLogConfig
+            cfg.batteryType = type
+            cfg.batteryTypeNeverSet = false
             rocketConfig = cfg
         }
     }
@@ -3299,6 +3312,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 cfg.flightStabilizationTilt = existing.flightStabilizationTilt
                 cfg.rollWaypoints = existing.rollWaypoints
                 cfg.imuOrientSetting = existing.imuOrientSetting
+                cfg.batteryType = existing.batteryType   // "config_region"
+                cfg.batteryTypeNeverSet = existing.batteryTypeNeverSet
                 existing = cfg
             }
             settingsLink.noteMainReport()
@@ -3308,12 +3323,21 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
         // LoRa region readback: "type":"config_region", a rocket's region
         // keys in their own frame right after "config". Edits only the region
-        // fields (lora-region-ble-protocol.md).
+        // fields (lora-region-ble-protocol.md), and the battery type, which rides
+        // in it.
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            dict["type"] as? String == "config_region" {
             var cfg = self.rocketConfig ?? RocketConfig()
             Self.decodeLoraRegion(dict, into: &cfg)
             self.rocketConfig = cfg
+            // Only a setting this app knows, or -1 (nobody has set it): anything
+            // else reads as "not reported".
+            let bty = dict["bty"] as? Int
+            let type = bty == -1 ? BatteryType.lipo : bty.flatMap(UInt8.init(exactly:)).flatMap(BatteryType.init)
+            noteReadback {
+                $0.batteryType = type?.rawValue
+                $0.batteryTypeNeverSet = bty == -1
+            }
             return
         }
 

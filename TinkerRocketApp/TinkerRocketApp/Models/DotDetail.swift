@@ -132,9 +132,13 @@ struct DotDetail: Equatable {
                 return "The board is built for a 2S pack. Firing a channel from a higher one can damage it."
             }
             switch row.state {
+            case .degraded where t.isNotItsBatteryType:
+                return "The board goes by the limits of a LiFePO4 pack, so this pack can run nearly empty and still read"
+                    + " OK."
             case .degraded:
-                return "Little is left in the pack, and it falls further while the rocket waits. Under 7.0 V, firing a"
-                    + " channel can switch the board off for the rest of the flight."
+                return "Little is left in the pack, and it falls further while the rocket waits. Under"
+                    + " \(PadVerdict.voltsText(t.batteryCode.type.minVolts)), firing a channel can switch the board off for"
+                    + " the rest of the flight."
             case .bad:
                 return "Firing a channel can switch the board off, and the pack may be too low for it to come back on."
                     + " Later channels may then not fire, and the flight log may end there."

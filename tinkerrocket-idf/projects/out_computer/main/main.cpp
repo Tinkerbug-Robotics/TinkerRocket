@@ -77,6 +77,7 @@ static inline std::string itos(int v)
 #include <esp_rtc_time.h>         // #1717: esp_rtc_get_time_us, the RTC copy's age
 #include <esp_system.h>           // esp_reset_reason
 #include <esp_random.h>           // esp_random: transmit-slot phase on a release
+#include <driver/usb_serial_jtag.h>  // whether a computer is on the USB port
 #include <esp_adc/adc_oneshot.h>  // #850: camera/servo IMON reads
 #include <esp_adc/adc_cali.h>
 #include <esp_adc/adc_cali_scheme.h>
@@ -93,6 +94,8 @@ static inline std::string itos(int v)
 #include "fc_reboot_display_policy.h" // an FC-only reboot on the ground reads as a fresh boot
 #include "power_off_policy.h"         // the power-off order, and the pads it drives low
 #include "pack_overvoltage_policy.h"  // a pack over 9 V on the Beetle: report it, refuse fire tests
+#include "BatteryType.h"              // what the 2S pack is, and how each kind is judged (cmd 88)
+#include "pack_sleep_policy.h"        // #2157: when this computer switches itself off to save a LiPo
 #include "arm_consent_policy.h"       // #1168: when the OC gives its half of the Beetle's pyro arm
 #include "pyro_fault_trip_policy.h"   // #1553: drop that consent on a shorted e-match mid-pulse
 #include "snapshot_answer_policy.h"   // when the OC may answer the FC's snapshot ask with "no flight"
@@ -123,6 +126,7 @@ static inline std::string itos(int v)
 #include <BleDownloadChunk.h>   // #1160 + nextSegment: what the download sends next, in what chunks
 #include <RocketComputerTypes.h>
 #include <LoraHopSchedule.h>   // several-rocket hopping: channel order + hop position
+#include <LoraKeptChannel.h>  // IREC: the assigned channel, saved through power-off
 #include <LoraRegionGrid.h>   // the region grid (68 kB flash): the rocket's own fix picks its LoRa band
 #include <RollProfileGate.h>    // #1115: shared roll-profile acceptance gate (host-tested)
 #include <PyroConfigGate.h>     // #1775: shared pyro trigger acceptance check (host-tested)
@@ -1723,6 +1727,12 @@ static std::atomic<uint16_t> fc_gnss_track{GNSS_TRACK_UNKNOWN};
 // or from an FC image from before it), for the apps' "Mounting" dot ("mo").
 // Written by processFrame, read by the telemetry builders (fcMountNow).
 static std::atomic<uint8_t> fc_mount{0};
+// Why the FC's navigation filter started without GNSS, from the same frame
+// (v7's no_gnss_why, an FCS_NO_GNSS_WHY_* code; 0 when it did not, or from an
+// FC image from before v7), for the apps ("fs" bits 11-12) and the LoRa SLOW
+// frame.  Written by processFrame, read by the telemetry builders
+// (fcNoGnssWhyNow).
+static std::atomic<uint8_t> fc_no_gnss_why{FCS_NO_GNSS_WHY_NONE};
 
 // The gnss-sdr-dev board's IMU aiding as the FC last reported it, while that
 // report is recent (as fcCameraEngagedNow, below); 0 (not sent to the apps) otherwise.
@@ -1761,6 +1771,16 @@ static uint8_t fcMountNow()
 {
     if ((millis() - fc_status_last_ms) >= 1500U) return 0;
     return fc_mount.load(std::memory_order_relaxed);
+}
+
+// Why the navigation filter started without GNSS as the FC last reported it,
+// while that report is recent; 0 (the apps then say no reason) otherwise.  It
+// goes with the health word's SH_GNSS_ABSENT, which rides another frame, so for
+// up to one FC_STATUS (200 ms) after a start one can be there without the other.
+static uint8_t fcNoGnssWhyNow()
+{
+    if ((millis() - fc_status_last_ms) >= 1500U) return FCS_NO_GNSS_WHY_NONE;
+    return fc_no_gnss_why.load(std::memory_order_relaxed);
 }
 static bool peripherals_initialized = false; // Deferred init for peripherals behind PWR_PIN
 // #1228: the flight-logger half of initPeripherals() has a life of its own.
@@ -1905,6 +1925,7 @@ static bool    lora_tx_disabled   = false;
 // or 86 gives it a region): a base station never transmits there. The region picks the rendezvous preset, the hop table, the
 // default power (the region's limit) and the hourly airtime meter.
 static LoraRegionLatch  lora_region_latch;
+static LoraKeptChannel  lora_kept;                         // IREC's assigned channel (LoraKeptChannel.h)
 static bool             lora_region_booted      = false;   // NVS read once per power-on
 static Preferences      lora_region_prefs;                 // its own namespace: the "lora" one is wiped on a schema bump
 static LoraAirtimeMeter lora_airtime;                      // airtime per hour, where the region limits it
@@ -1953,6 +1974,7 @@ static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms, bool beacon = fal
 // The user's region override (BLE or relayed uplink cmd 85); defined with the
 // rest of the region code after the rendezvous section.
 static bool applyLoraRegionOverride(uint8_t code, const char* src);
+static void loraKeptOnUplink(bool heard_on_visit);
 // The user's pad rate override (BLE or relayed uplink cmd 87).
 static bool applyLoraPadFullRate(bool full, const char* src);
 
@@ -3661,13 +3683,27 @@ static bool packRefusesFireTest()
     return config::OVERVOLTAGE_REFUSES_FIRE_TEST && pack_overvoltage.refuse;
 }
 
-// The battery's health for both downlinks: shBatteryState(), or bad while the
+// What the pack is (BLE cmd 88, BatteryType.h). This computer measures the pack,
+// so the setting stops here: nothing goes to the FC. A board nobody set judges
+// the pack as a LiPo and says in the readback that nobody set it ("bty":-1), so
+// its default is not taken for the rocket's own choice.
+static uint8_t cfg_battery_type     = battery::LIPO;
+static bool    cfg_battery_type_set = false;
+
+// pack_sleep_policy.h: the run before this one ended in enterPackSleep(). Kept
+// in NVS (only a battery that comes off and on again wakes the board, and RTC
+// memory does not outlive that) until a phone has been told.
+static bool             pack_slept_last_run = false;
+static bool             pack_slept_untold   = false;
+static PackSleep::Watch pack_sleep_watch;
+
+// The battery's health for both downlinks: battery::state(), or bad while the
 // pack is too high.
 static SensorHealthState ocBatteryState(float volts)
 {
     if (config::OVERVOLTAGE_REFUSES_FIRE_TEST && PackOvervoltage::showBad(pack_overvoltage, volts))
         return SH_BAD;
-    return shBatteryState(volts);
+    return battery::state(cfg_battery_type, volts, config::PACK_ON_V);
 }
 
 // The voltage to show on the direct link: the measured one where the record's
@@ -3707,19 +3743,6 @@ static bool commitPowerSample(float bus_v, float current_a)
     }
     consec_bad = 0;
 
-    // 2S LiPo voltage-to-SOC lookup (linear interp): 8.40V=100% ... 6.60V=0%.
-    static constexpr float SOC_V[] = { 6.60f, 7.00f, 7.40f, 7.60f, 7.80f, 8.40f };
-    static constexpr float SOC_P[] = { 0.0f,  10.0f, 25.0f, 50.0f, 75.0f, 100.0f };
-    float soc_pct = 0.0f;
-    if (bus_v <= SOC_V[0])      soc_pct = SOC_P[0];
-    else if (bus_v >= SOC_V[5]) soc_pct = SOC_P[5];
-    else for (int i = 0; i < 5; i++)
-        if (bus_v <= SOC_V[i + 1])
-        {
-            soc_pct = SOC_P[i] + (bus_v - SOC_V[i]) / (SOC_V[i + 1] - SOC_V[i]) * (SOC_P[i + 1] - SOC_P[i]);
-            break;
-        }
-
     POWERDataSI psi = {};
     // FC timebase if available (aligns power with the sensor logs); else OC micros().
     psi.time_us = (latest_non_sensor_valid && latest_non_sensor.time_us != 0)
@@ -3728,7 +3751,8 @@ static bool commitPowerSample(float bus_v, float current_a)
     psi.voltage = bus_v;
     // Negative = discharging; the INA shunt reads load current positive, so invert.
     psi.current = -current_a * 1000.0f;
-    psi.soc     = soc_pct;
+    // The charge in percent, or for a LiFePO4 pack the value that says so.
+    psi.soc     = battery::chargeField(cfg_battery_type, bus_v, config::PACK_ON_V);
     // #850: the two high-side-switch load currents ride the same sample so
     // they land in the same logged frame. NaN on boards without the monitors;
     // packPowerData encodes that as 0.
@@ -7455,6 +7479,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             fc_gnss_imu_why.store(fcStatusGnssImuWhy(payload, payload_len), std::memory_order_relaxed);
             fc_gnss_track.store(fcStatusGnssTrack(payload, payload_len), std::memory_order_relaxed);
             fc_mount.store(fcStatusMount(payload, payload_len), std::memory_order_relaxed);
+            fc_no_gnss_why.store(fcStatusNoGnssWhy(payload, payload_len), std::memory_order_relaxed);
 
             // #1409: the hold-up cap, where the sense line is the FC's. A v1
             // frame (an FC image from before #1409) has none: ABSENT.
@@ -8609,6 +8634,9 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
     // #1755: and an AUTO mounting's pad confirmation, the apps' "Mounting"
     // dot (as "mo" on a direct link); bits 2-3 of the same status byte.
     lora.mount = fcMountNow();
+    // And why the navigation filter started without GNSS, which the FAST
+    // frame's health word reports without a reason; bits 4-5.
+    lora.no_gnss_why = fcNoGnssWhyNow();
     // v7: the region this rocket transmits under, for the base station to
     // follow and the apps to show.
     lora.region = g_lora_active_region;
@@ -9372,7 +9400,8 @@ static void sendPyroConfigReadback()
 }
 
 // The LoRa region readback (lora-region-ble-protocol: lrg/lrs/lro/lrf/lrl/
-// lra/lrd/lru/lrp), a frame of its own in the config burst.
+// lra/lrd/lru/lrp/lrk), a frame of its own in the config burst. The battery
+// type ("bty") rides in it.
 static void sendLoraRegionReadback()
 {
     String j = "{\"type\":\"config_region\"";
@@ -9404,6 +9433,14 @@ static void sendLoraRegionReadback()
             j += ",\"lhp\":"; j += itos(hopTxDbmNow());
             j += ",\"lhpa\":"; j += lora_hop_tx_picked_ ? "false" : "true";
             j += ",\"lrd\":"; j += itos(rp->duty_permille);
+            // IREC: the saved channel this rocket starts on (absent: none, so
+            // it starts on the region's rendezvous).
+            if (loraKeptInForce(lora_kept))
+            {
+                char mhz[16];
+                snprintf(mhz, sizeof(mhz), "%.3f", (double)lora_kept.mhz);
+                j += ",\"lrk\":"; j += mhz;
+            }
             // #2030: why the region in force still sends nothing (absent: it
             // sends). 1: the region needs listen before talk, which this
             // radio path cannot do; 2: a telemetry frame at this modulation
@@ -9422,6 +9459,13 @@ static void sendLoraRegionReadback()
             }
         }
     }
+    // What the pack is (cmd 88): 0 LiPo or Li-ion, 1 LiFePO4, -1 nobody has set
+    // it on this board. Not a region key: it rides here because the main frame
+    // has no room, and an app that predates it would show a frame type of its
+    // own as blank telemetry (see config_pyro's camera keys). Absent from
+    // firmware with no such setting, which the apps read as "this rocket cannot
+    // change it".
+    j += ",\"bty\":"; j += itos(cfg_battery_type_set ? (int)cfg_battery_type : -1);
     j += "}";
     enqueueConfigReadback(j);
 }
@@ -9571,6 +9615,32 @@ static void sendCurrentConfig()
     sendImuOrientation();
     sendGuidTarget();
     sendConfigExtras();   // #915
+}
+
+// BLE cmd 88. The next power sample, at most a second away, is judged by the
+// new type. Refused in flight, so one flight's log and verdict have one type;
+// the readback puts back what the rocket holds after any refusal.
+static void applyBatteryType(uint8_t type)
+{
+    const bool in_flight = latest_rocket_state == INFLIGHT;
+    if (!battery::valid(type) || in_flight)
+    {
+        ESP_LOGW("BLE", "battery type %u refused (%s)", (unsigned)type, in_flight ? "in flight" : "no such type");
+        config_readback_dirty = true;
+        return;
+    }
+    const bool changed = !cfg_battery_type_set || type != cfg_battery_type;
+    cfg_battery_type     = type;
+    cfg_battery_type_set = true;
+    if (changed)
+    {
+        prefs.begin("battery", false);
+        prefs.putUChar("type", cfg_battery_type);
+        prefs.end();
+    }
+    ESP_LOGI("BLE", "battery type: %s%s", battery::name(type), changed ? "" : " (as it was)");
+    if (type == battery::LIFEPO4 && !battery::startsOnLiFePO4(config::PACK_ON_V))
+        ESP_LOGW("PWR", "this board's pack switch needs more than a LiFePO4 pack rests at: the battery reads bad");
 }
 
 // Cache servo config to NVS (mirrors what FlightComputer stores)
@@ -10757,6 +10827,7 @@ static void serviceLoRaUplink()
                     // Read before the command runs: a cmd 10 retunes the radio.
                     const bool heard_on_visit = rendezvousVisiting();
                     logUplinkRx(ls, cmd, LORA_UL_ACCEPTED);
+                    loraKeptOnUplink(heard_on_visit);
                     processUplinkCommand(cmd, &rx_buf[6], payload_len, pkt_rid, uplink_age_ms);
                     lora_uplink_rx_count++;
                     last_uplink_rx_ms = millis();
@@ -11038,6 +11109,31 @@ static void loraRegionSaveUsed()
     lora_region_latch.saved = save;
 }
 
+// IREC's assigned channel (LoraKeptChannel.h), in the region's own namespace.
+static void loraKeptWrite()
+{
+    if (lora_region_prefs.begin("lregion", false))
+    {
+        lora_region_prefs.putBytes("kept", &lora_kept, sizeof(lora_kept));
+        lora_region_prefs.end();
+    }
+}
+
+// An accepted uplink, before its command runs.  Heard on the session channel,
+// it proves the base station is on it too: in a region that keeps its channel,
+// save it.  Writes flash only when the channel is a new one.
+static void loraKeptOnUplink(bool heard_on_visit)
+{
+    const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
+    if (!rocketUplinkConfirmsChannel(heard_on_visit, lora_region_move_owed, in_flight)) return;
+    if (!loraKeepSession(lora_kept, lora_freq_mhz, lora_sf, lora_bw_khz, lora_cr)) return;
+    loraKeptWrite();
+    ESP_LOGW("OC", "[REGION] base station heard on %.3f MHz SF%u: saved, this rocket now starts "
+                   "here and no longer visits %.3f MHz",
+             (double)lora_kept.mhz, (unsigned)lora_kept.sf, (double)loraRendezvousMHz());
+    sendCurrentConfig();
+}
+
 // Once per power-on, before the #136 rendezvous reset: the region this board
 // used last and the user's override, from NVS.
 static void loraRegionBootLoad()
@@ -11049,6 +11145,8 @@ static void loraRegionBootLoad()
     {
         saved = lora_region_prefs.getUChar("saved", LORA_REGION_NONE);
         ovr   = lora_region_prefs.getUChar("ovr",   LORA_REGION_NONE);
+        LoraKeptChannel k;
+        if (lora_region_prefs.getBytes("kept", &k, sizeof(k)) == sizeof(k)) lora_kept = k;
         const bool stale_padfull = lora_region_prefs.isKey("padfull");
         lora_region_prefs.end();
         // #2032: Full rate lasts one power-on. Builds before it kept it in NVS,
@@ -11073,6 +11171,11 @@ static void loraRegionBootLoad()
              lora_region_latch.saved ? loraRegionId(lora_region_latch.saved) : "none",
              lora_region_latch.override_ ? loraRegionId(lora_region_latch.override_) : "Automatic",
              lora_pad_full_rate ? "Full" : "Automatic");
+    if (loraKeptInForce(lora_kept))
+    {
+        ESP_LOGI("CFG", "[REGION] boot: starting on the saved channel %.3f MHz SF%u BW%.0f",
+                 (double)lora_kept.mhz, (unsigned)lora_kept.sf, (double)lora_kept.bw_khz);
+    }
 }
 
 // Feed the latch from the FC's GNSS, once a second and only on a sample that
@@ -11178,6 +11281,7 @@ static bool applyLoraRegionOverride(uint8_t code, const char* src)
         lora_region_prefs.putUChar("ovr", code);
         lora_region_prefs.end();
     }
+    if (loraKeptOnUserRegion(lora_kept, code)) loraKeptWrite();
     ESP_LOGI("LORA", "%s region override: %s", src, code ? loraRegionId(code) : "Automatic");
     loraRegionApplyEffective(src);
     sendCurrentConfig();
@@ -11233,6 +11337,13 @@ static void serviceRocketRendezvous()
     if (freq_locked_for_flight || hop_active_)
     {
         rendezvousExit(freq_locked_for_flight ? "flight locked" : "hopping active");
+        return;
+    }
+    // IREC: on the saved assigned channel the rocket never leaves it (nothing
+    // may be sent on another one).  The base station starts there too.
+    if (rocketStaysOnKeptChannel(lora_kept, lora_freq_mhz, lora_sf, lora_bw_khz, lora_cr))
+    {
+        rendezvousExit("on the saved channel");
         return;
     }
 
@@ -11666,6 +11777,7 @@ static void printStats()
             POWERDataSI p = {};
             sensor_converter.convertPowerData(latest_power_raw, p);
             ble_telem.soc = p.soc;
+            ble_telem.battery_code = battery::codeOf(p.soc);   // "btp"
             ble_telem.current = p.current;
             ble_telem.voltage = ocBatteryVolts(p.voltage);
             ble_telem.cam_current   = p.cam_current;    // #850
@@ -11721,7 +11833,15 @@ static void printStats()
         ble_telem.bs_voltage = NAN;
         ble_telem.bs_current = NAN;
         ble_telem.pwr_pin_on = false;
+        ble_telem.battery_slept = PackSleep::tells(pack_slept_last_run, esp_timer_get_time() / 1000);   // "slp"
         ble_app.sendTelemetry(ble_telem);
+        if (ble_telem.battery_slept && pack_slept_untold && ble_app.isConnected() && ble_app.isReadyForNotify())
+        {
+            pack_slept_untold = false;   // told: not again at the next boot
+            prefs.begin("battery", false);
+            prefs.remove("slept");
+            prefs.end();
+        }
         // OC boots into low-power mode, so this is the path that runs right
         // after a post-OTA reboot + app reconnect — the critical place to
         // validate the new image. Gate on a live connection so we only cancel
@@ -12234,6 +12354,7 @@ static void printStats()
         POWERDataSI p = {};
         sensor_converter.convertPowerData(latest_power_raw, p);
         ble_telem.soc = p.soc;
+        ble_telem.battery_code = battery::codeOf(p.soc);   // "btp"
         ble_telem.current = p.current;
         ble_telem.voltage = ocBatteryVolts(p.voltage);
         // #850: the rail currents ride the same INA230 sample as the pack, on
@@ -12252,6 +12373,7 @@ static void printStats()
     ble_telem.gnss_imu = fcGnssImuNow();
     ble_telem.gnss_imu_why = fcGnssImuWhyNow();
     ble_telem.mount = fcMountNow();
+    ble_telem.no_gnss_why = fcNoGnssWhyNow();   // only here: the OFF frame's "h" never says GNSS-absent
     ble_telem.lora_region = g_lora_active_region;   // "lrg": the LoRa region this rocket transmits under
     fillModemTelem(ble_telem);
     fillPyroFaultTelem(ble_telem);   // #1553
@@ -12511,6 +12633,21 @@ static void loadCachedPeripheralConfigFromNvs()
     }
     prefs.end();
     ESP_LOGI("CFG", "NVS GNSS log: %s", gnssLogName(cfg_gnss_log));
+
+    // What the pack is (cmd 88): kept and applied here.
+    prefs.begin("battery", false);
+    {
+        const uint8_t nvs_type = prefs.getUChar("type", 0xFF);
+        cfg_battery_type_set = battery::valid(nvs_type);
+        if (cfg_battery_type_set) cfg_battery_type = nvs_type;
+    }
+    pack_slept_last_run = pack_slept_untold = prefs.getUChar("slept", 0) != 0;
+    prefs.end();
+    ESP_LOGI("CFG", "NVS battery type: %s%s", battery::name(cfg_battery_type),
+             cfg_battery_type_set ? "" : " (never set)");
+    if (pack_slept_last_run)
+        ESP_LOGW("PWR", "the last run ended with this board switching itself off: the LiPo was under %.1f V",
+                 (double)PackSleep::kSleepBelowV);
 
     // Load the cached GNSS antenna offset, readback only (the FC applies its own).
     prefs.begin("antenna", false);
@@ -13587,11 +13724,13 @@ void initPeripherals(bool restore_boot = false)
         }
         else
         {
-            lora_freq_mhz     = loraRendezvousMHz();
-            lora_sf           = LORA_FACTORY_RENDEZVOUS_SF;
-            lora_bw_khz       = loraRendezvousBwKHz();
-            lora_cr           = LORA_FACTORY_RENDEZVOUS_CR;
-            lora_tx_power     = loraRendezvousTxDbm();
+            // The rendezvous preset, or in IREC the saved assigned channel.
+            const LoraStartPreset start = loraStartPreset(lora_kept);
+            lora_freq_mhz     = start.mhz;
+            lora_sf           = start.sf;
+            lora_bw_khz       = start.bw_khz;
+            lora_cr           = start.cr;
+            lora_tx_power     = start.tx_dbm;
         }
 
         // Channel-set restore (#40 / #41 phase 3): skip-mask pushed by
@@ -14236,11 +14375,13 @@ static void setup_oc()
         }
         else
         {
-            lora_freq_mhz     = loraRendezvousMHz();
-            lora_sf           = LORA_FACTORY_RENDEZVOUS_SF;
-            lora_bw_khz       = loraRendezvousBwKHz();
-            lora_cr           = LORA_FACTORY_RENDEZVOUS_CR;
-            lora_tx_power     = loraRendezvousTxDbm();
+            // The rendezvous preset, or in IREC the saved assigned channel.
+            const LoraStartPreset start = loraStartPreset(lora_kept);
+            lora_freq_mhz     = start.mhz;
+            lora_sf           = start.sf;
+            lora_bw_khz       = start.bw_khz;
+            lora_cr           = start.cr;
+            lora_tx_power     = start.tx_dbm;
         }
 
         prefs.begin("servo", false);
@@ -14777,6 +14918,55 @@ static void executePowerOff()
     vTaskDelay(pdMS_TO_TICKS(100));   // let rail drop, caps discharge
     esp_restart();
     // not reached
+}
+
+// Switch this board off to save a nearly empty LiPo (pack_sleep_policy.h): deep
+// sleep with nothing set to wake it. Only the battery, and USB where it is
+// plugged in, coming off and on again brings it back, as a cold boot. The rail
+// is already down, so the log is closed and the flight computer is off. Does
+// not return.
+static void enterPackSleep(float volts)
+{
+    ESP_LOGE("PWR", "LiPo at %.2f V, under %.1f V, and nobody is using this board: switching it off to "
+                    "save the pack. Unplug the battery and plug in a charged one to go on",
+             (double)volts, (double)PackSleep::kSleepBelowV);
+    prefs.begin("battery", false);
+    prefs.putUChar("slept", 1);
+    prefs.end();
+    // The current monitor stays on its supply and draws more than this chip
+    // does asleep. Mode 0 of its configuration register: power-down.
+    if (ina230_ok) ina230.writeRegister(INA230_Reg::CONFIGURATION, 0x0000);
+
+    // Every pad keeps its level in deep sleep, so the rail's enable stays low
+    // and does not float; the same for the other enables. Power coming back
+    // releases them.
+    digitalWrite(config::PWR_PIN, LOW);
+    for (const int pin : {config::PWR_PIN, config::GPS_PWR_PIN, config::ARM_CONSENT_PIN})
+        if (pin >= 0) gpio_hold_en((gpio_num_t)pin);
+    gpio_deep_sleep_hold_en();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    vTaskDelay(pdMS_TO_TICKS(100));   // the log line above
+    esp_deep_sleep_start();
+}
+
+// Every pass with the rail off (loop_oc).
+static void servicePackSleep()
+{
+    if constexpr (PackSleep::boardNeedsIt(config::PACK_OFF_V))
+    {
+        PackSleep::Inputs in;
+        in.lipo          = cfg_battery_type == battery::LIPO;
+        in.rail_on       = pwr_pin_on;
+        in.consent_up    = arm_consent_pin_level;
+        in.flight_open   = boot_token_valid && boot_token.state == FlightTokenPolicy::kTokInflight;
+        in.phone         = ble_app.isConnected();
+        in.usb           = usb_serial_jtag_is_connected();
+        in.updating      = ble_app.isOtaActive() || g_ota_pending_verify;
+        in.volts_valid   = latest_power_valid;
+        in.volts         = latest_power_bus_v;
+        in.since_boot_ms = esp_timer_get_time() / 1000;
+        if (PackSleep::due(pack_sleep_watch, in)) enterPackSleep(in.volts);
+    }
 }
 
 // The OTA reboot's camera hold (loop_oc): on the first due pass with the FC
@@ -15343,6 +15533,7 @@ static void loop_oc()
                 }
             }
         }
+        servicePackSleep();
 
         // Yield to FreeRTOS.  This was delay(1000) for power; a 1 s loop period
         // let a connect-time command burst overwrite the then-single-slot BLE
@@ -17045,6 +17236,15 @@ static void loop_oc()
             if (ble_app.getCommandPayloadLength() >= 1)
             {
                 (void)applyLoraPadFullRate(payload[0] != 0, "BLE");
+            }
+        }
+        else if (ble_cmd == BLE_CMD_SET_BATTERY_TYPE)
+        {
+            // What the pack is: [type], 0 = LiPo or Li-ion, 1 = LiFePO4.
+            const uint8_t* payload = ble_app.getCommandPayload();
+            if (ble_app.getCommandPayloadLength() >= 1)
+            {
+                applyBatteryType(payload[0]);
             }
         }
         else if (ble_cmd == BLE_CMD_SET_PHONE_REGION)

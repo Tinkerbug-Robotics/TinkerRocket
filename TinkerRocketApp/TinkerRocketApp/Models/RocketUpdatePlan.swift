@@ -55,13 +55,17 @@ nonisolated enum RocketUpdateRefusal: String, Equatable {
     case lowBattery
 
     /// Written for the person at the rocket.
-    func message(soc: Float?) -> String {
+    func message(soc: Float?, battery: BatteryCode = .percent, volts: Float? = nil) -> String {
         switch self {
         case .notConnected: return "Connect to the board first."
         case .baseStation:  return "A base station has no flight computer to update with it."
         case .noTelemetry:  return "Waiting for the board's first telemetry."
         case .inFlight:     return "The rocket reports that it is in flight."
         case .pyroArmed:    return "The pyro channels are armed. Disarm them first."
+        case .lowBattery where battery != .percent:
+            // A LiFePO4 pack has no percentage to go by.
+            return "The battery is at " + (volts.map { String(format: "%.2f V", $0) } ?? "low")
+                + String(format: ". Charge it above %.1f V first.", battery.type.readyVolts)
         case .lowBattery:
             let pct = soc.map { "\(Int($0.rounded())) %" } ?? "low"
             return "The battery is at \(pct). Charge it above "
@@ -206,7 +210,9 @@ nonisolated enum RocketUpdatePlan {
                              hasTelemetry: Bool,
                              state: String,
                              pyroArmed: Bool,
-                             soc: Float?) -> RocketUpdateRefusal? {
+                             soc: Float?,
+                             battery: BatteryCode = .percent,
+                             volts: Float? = nil) -> RocketUpdateRefusal? {
         guard isConnected else { return .notConnected }
         guard !isBaseStation else { return .baseStation }
         guard hasTelemetry else { return .noTelemetry }
@@ -214,7 +220,9 @@ nonisolated enum RocketUpdatePlan {
         // here keeps a run from starting only to fail at its first step.
         if state == "INFLIGHT" { return .inFlight }
         if pyroArmed { return .pyroArmed }
-        if let soc, soc < minBatteryPercent { return .lowBattery }
+        if battery != .percent {
+            if let volts, volts < battery.type.readyVolts { return .lowBattery }
+        } else if let soc, soc < minBatteryPercent { return .lowBattery }
         return nil
     }
 

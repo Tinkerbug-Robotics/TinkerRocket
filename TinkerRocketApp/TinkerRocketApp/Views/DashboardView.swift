@@ -721,6 +721,11 @@ struct ConnectedDashboardView: View {
         device.focusedPadPacing != nil ? .live : device.effectiveDataStatus
     }
 
+    /// What the board is; a relayed one's from My Devices.
+    private var family: BoardFamily? {
+        relayed ? fleet.knownDevices.device(for: unitID)?.boardFamily : device.boardFamily
+    }
+
     /// Whether the board has a magnetometer calibration: this phone's own copy
     /// of it, or the board's answer when asked; nil while neither has said.
     private var magCalibrated: Bool? {
@@ -775,7 +780,8 @@ struct ConnectedDashboardView: View {
             sharesID: subject.map { RocketLink.sharesID($0, now: now) } ?? false,
             updateUnfinished: syncer.settingsHold(device),
             magCalibrated: magCalibrated,
-            steers: device.features.finControl)
+            steers: device.features.finControl,
+            family: family)
         let verdict = PadVerdict.of(
             telemetry, relayed: relayed, staleAgeSec: subject?.shownFreshness(now: now).staleAgeSec(now: now),
             known: known)
@@ -939,8 +945,11 @@ struct ConnectedDashboardView: View {
         if !relayed, !reasonsShown, let text = telemetry.pyroFaultAdvisoryText {
             notes.append(AttentionNote(text: text, icon: "bolt.trianglebadge.exclamationmark", level: .stop))
         }
-        // The best time to say it: before the rocket is powered on.
-        if !reasonsShown, let text = telemetry.batteryHighAdvisoryText {
+        // What the battery's color does not say. The best time for it: before
+        // the rocket is powered on, when nothing judges the pack. That the board
+        // had switched itself off is no reason of the verdict.
+        if let text = reasonsShown ? (telemetry.battery_slept ? BatteryText.slept : nil)
+            : telemetry.batteryAdvisoryText(family: family) {
             notes.append(AttentionNote(text: text, level: .stop))
         }
         if !relayed {
@@ -1524,12 +1533,9 @@ struct SimModeBannerView: View {
     }
 }
 
-/// The pack is too high for this board (a 3S on the Beetle), so the out
-/// computer refuses fire tests. The battery dot is red but does not say which
-/// way. One quiet line, nothing when there is nothing to say, and never a
-/// recolour of the state banner; red, to match the battery it explains. Relayed
-/// rockets too: health and voltage both ride LoRa, and a base station's own
-/// frame has no health to be bad. Android twin: `BatteryHighAdvisory`.
+// #557: GNSS-absent degraded-flight warning.  Passive/informational (no control
+// — it reflects a hardware condition the operator can't toggle), modeled on
+// SimModeBannerView.  Driven by the FC's SH_GNSS_ABSENT verdict in sensor_health.
 struct GnssAbsentBannerView: View {
     var body: some View {
         VStack(spacing: 6) {

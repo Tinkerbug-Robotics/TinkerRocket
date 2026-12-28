@@ -212,34 +212,43 @@ it.
   center pin and a 6.0 x 6.0 x 9.5 mm body. The Beetle's README gives the drawing and the hole sizes.
   The nearest board edge is 3.95 mm in front of the center pin: that leaves the front leg pads
   0.3 mm from the edge.
-- **`J8` sits at (63.09, 106.21) on the front, jack pointing off the top edge** (the owner's
-  2026-12-27 placement), and the top edge moved up 2.0 mm for it: the outline is 30.27 × 92.50 mm
-  (V2: 30.27 × 90.50 mm). The front leg pads are 0.92 mm from the new edge. The rear legs stop
-  1.4 mm short of `BT2`'s outline on the back.
+- **`J8` sits at (63.09, 106.21) on the back, jack pointing off the top edge** (the owner's
+  2026-12-27 placement, moved to the back on 2026-12-28 for the case), and the top edge moved up
+  2.0 mm for it: the outline is 30.27 × 92.50 mm (V2: 30.27 × 90.50 mm). The front leg pads are
+  0.92 mm from the new edge. The jack's body stops 1.4 mm short of `BT2`'s outline, and its barrel
+  axis is 6.5 mm behind the board.
+- **`J8` is soldered on the front, with room round its legs for a hot iron** (2026-12-28). From the
+  edge of the leg pads, the nearest parts are `Q1` pin 4 at 2.7 mm, `L5` at 3.0 mm and the edge of
+  `U16`'s own board at 3.2 mm. `BT2`'s pad N (`B-`) is 2.3 mm from both rear legs; the holder fixes
+  it. The legs stand about 1.9 mm out of the front.
 - **The four mounting holes are a true rectangle**, 24.56 × 87.02 mm, each 2.74 mm from the top or
   bottom edge: `H1` (50.34, 104.38), `H3` (74.90, 104.38), `H4` (50.34, 191.40) and `H2`
   (74.90, 191.40). Against the V2, `H1` and `H3` moved up 2.02 mm into the corners, `H3` moved
   0.07 mm left and `H2` moved down 0.4 mm; `H4` did not move. The hole pattern is no longer the V2's.
-- **The radio `U16` is left of the jack**, at (53.95, 113.8), turned so its antenna pad faces the
-  top edge. The board edge and `J8` fix it left and right. It was placed below `H1`'s old spot, so
-  there is about 2 mm of free board above it now. The antenna line is 8.2 mm of 0.36 mm F.Cu from
-  pad 6 to the center pin, with `L5` on the line 2.3 mm from the pad and ground vias beside it.
-  The last 2 mm of the line and the pin's pad are under the jack's metal body: the drawing shows
-  no standoff, so only solder mask separates the line from it. `C22` and `C20` sit beside the
-  supply pad with two vias to the +3V3 plane, and `R6` is below the module. Nothing is routed under
-  the module on F.Cu; the owner's stitching puts four ground vias under its top right corner. On
-  B.Cu the link between its two `L_DI02` pads crosses under it and `L_RXEN` runs down its right edge.
+- **The radio `U16` is below and left of the jack**, at (53.95, 117.8), turned so its antenna pad
+  faces the top edge. It moved down 4.0 mm on 2026-12-28, away from `J8`'s legs. The antenna line is
+  12.2 mm of 0.36 mm F.Cu from pad 6 to the center pin, with `L5` on the line 2.2 mm from the pad and
+  ground vias beside it. With `J8` on the back, no part of the line is under the jack's metal body;
+  under the body on B.Cu there is only ground. `C22` and `C20` sit beside the supply pad with two
+  vias to the +3V3 plane, and `R6` is right of the module. Nothing is routed under the module on
+  F.Cu; the owner's stitching puts three ground vias under its top right corner. On B.Cu the link
+  between its two `L_DI02` pads crosses under it and `L_RXEN` runs down its right edge.
 - **The radio's lines to `U3`:** `L_BUSY`, `L_MISO`, `L_MOSI`, `L_CS` and `L_SCK` leave the left
   pads, run down the board edge on F.Cu (0.4 mm from the edge), turn east below the module and
-  drop to B.Cu at five vias. `L_DI01`, `L_RST` and `L_RXEN` go straight to B.Cu. All eight rejoin
-  the V2's B.Cu runs between y = 125 and 128; below that nothing changed. The GPIO map is the V2's.
+  drop to B.Cu at five vias. `L_DI01`, `L_RST` and `L_RXEN` go straight to B.Cu. All eight run down
+  B.Cu side by side (the owner's 2026-12-28 routing). Six rejoin the V2's runs by y = 132; `L_CS`
+  and `L_SCK`, which had their own run further right, rejoin theirs at y = 143 and 145. The GPIO map
+  is the V2's.
 - **The cell protection parts took the radio's old place**, right of the cell's negative tab:
   `Q1`–`Q3` (turned half a turn as a group, with their tracks and ground vias), `U14`, `C33`,
-  `R55` and `R57`. The `B-` pour on F.Cu is redrawn from `BT2`'s pad N to the three FET sources,
-  and `VCC` reaches `R55` on a 0.2 mm F.Cu track up from `S1`.
+  `R55` and `R57`. On 2026-12-28 the FETs moved a further 1.8 mm down and 0.5 mm right, and the
+  `U14` group 1.8 mm down and 0.3 mm left, away from `J8`'s legs. The `B-` pour on F.Cu is redrawn
+  from `BT2`'s pad N to the three FET sources, and `VCC` reaches `R55` on a 0.2 mm F.Cu track up
+  from `S1`.
 - `FID2` moved to (54.4, 105.6); the radio covers its old place. The 27 ground vias that the
   jack's pads, the new antenna line or the moved parts covered are gone, and the owner re-stitched
-  the ground around the jack, the antenna line and the FETs by hand (294 vias on the board).
+  the ground around the jack, the antenna line and the FETs by hand, and again after the 2026-12-28
+  moves (326 vias on the board).
 - **`Y1`, `C2` and `C4` are gone** (2026-12-27): the 32.768 kHz crystal (ABS07-32.768KHZ-T) and its
   two 22 pF load caps. The base station firmware runs the RTC on the internal RC oscillator
   (`CONFIG_RTC_CLK_SRC_INT_RC`) and takes the Bluetooth low-power clock from the 40 MHz crystal `Y2`,
@@ -256,6 +265,8 @@ it.
   parts; schematic parity is clean. With `J8` placed and the top re-laid out (2026-12-27): DRC has
   0 errors and 0 unconnected items, and 20 warnings that were there before the re-layout
   (17 silkscreen, 2 for text on the back, 1 for the logo's library); schematic parity is clean.
+  With `J8` on the back, its legs cleared and the zones refilled (2026-12-28): the same 20 warnings,
+  0 errors, 0 unconnected items and clean schematic parity.
 - Not done: `FABRICATION-NOTES.md` still describes the V2 and its edge-launch `J8`, and nobody has
   checked the new placement on a board or against the enclosure.
 

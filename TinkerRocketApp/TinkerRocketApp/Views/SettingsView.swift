@@ -1388,6 +1388,8 @@ private struct SettingsContent: View {
                 .font(.caption).foregroundColor(.secondary)
         }
 
+        batteryTypeSection
+
         // Not for a u-blox: it sends no raw data, so the setting does nothing.
         if GnssLogCopy.showsSection(receiver: device.isConnected ? device.fcGnss : nil) {
             gnssLogSection
@@ -1551,6 +1553,43 @@ private struct SettingsContent: View {
         Binding(
             get: { profile.imuRateHz },
             set: { hz in edit { $0.imuRateHz = hz } })
+    }
+
+    // MARK: Battery type (cmd 88)
+
+    /// What the rocket's 2S pack is: the board judges it by this.
+    @ViewBuilder
+    private var batteryTypeSection: some View {
+        Section(header: Text("Battery"), footer: Text(batteryTypeFooter)) {
+            Picker("Battery Type", selection: batteryTypeBinding) {
+                ForEach(BatteryType.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
+            }
+            .pickerStyle(.menu)
+            .disabled(device.isConnected
+                      && (!batteryTypeSupported || device.telemetry.state == "INFLIGHT"))
+        }
+    }
+
+    /// True once a readback carried "bty": without it the firmware has no such
+    /// setting, and takes every pack for a LiPo.
+    private var batteryTypeSupported: Bool { device.rocketConfig?.batteryType != nil }
+
+    private var batteryTypeFooter: String {
+        if device.isConnected {
+            if device.telemetry.state == "INFLIGHT" { return "Locked while the rocket is flying." }
+            if device.rocketConfig != nil, !batteryTypeSupported {
+                return "Update this board\u{2019}s firmware to use this setting."
+            }
+        }
+        return BatteryText.settingFooter(BatteryType(rawValue: profile.batteryType) ?? .lipo,
+                                         code: device.isConnected ? device.telemetry.batteryCode : .percent,
+                                         family: features.board)
+    }
+
+    private var batteryTypeBinding: Binding<UInt8> {
+        Binding(
+            get: { profile.batteryType },
+            set: { type in edit { $0.batteryType = type } })
     }
 
     // MARK: GNSS log (cmd 79)

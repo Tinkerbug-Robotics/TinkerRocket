@@ -226,6 +226,10 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     static let gnssLogDetailed: UInt8 = 0
     static let gnssLogReduced: UInt8 = 1
 
+    /// What the rocket's pack is (BLE cmd 88, `BatteryType`). The out computer
+    /// measures the pack, keeps this, and judges it by it.
+    var batteryType: UInt8 = BatteryType.lipo.rawValue
+
     /// GNSS antenna offset (BLE cmd 81): from the flight computer's IMU to
     /// the GNSS antenna's phase center, in millimeters along the BOARD's own
     /// axes (+X forward, +Y left, +Z up out of the component side — the axes
@@ -444,7 +448,7 @@ struct RocketProfile: Codable, Equatable, Identifiable {
         case pnTargetAltM, pnTargetMode, pnTargetE, pnTargetN, pnKpPos, pnKdVel
         case pnFlightStabilizationLaw = "pnGuidanceLaw"
         case pnTiltLimitBoostDeg, pnTiltLimitCoastDeg, cameraType, imuOrientSetting, imuRateHz
-        case gnssLogSetting, antennaOffsetKnown, antennaXMm, antennaYMm, antennaZMm, servoBias1
+        case gnssLogSetting, batteryType, antennaOffsetKnown, antennaXMm, antennaYMm, antennaZMm, servoBias1
         case servoBias2, servoBias3, servoBias4, servoHz, servoMinUs, servoMaxUs, finTravelDeg
         case finRingMode, finServoAtSlot, finReverse, finRollReverse, pidKp, pidKi, pidKd
         case pidMinCmd, pidMaxCmd, integralSepThreshold, rollWaypoints, pyro1Enabled, pyro1TriggerMode
@@ -553,6 +557,8 @@ extension RocketProfile {
         // firmware reads its NVS.
         let gnssLog = try c.decodeIfPresent(UInt8.self, forKey: .gnssLogSetting) ?? defaults.gnssLogSetting
         gnssLogSetting = gnssLog <= RocketProfile.gnssLogReduced ? gnssLog : defaults.gnssLogSetting
+        let battery = try c.decodeIfPresent(UInt8.self, forKey: .batteryType) ?? defaults.batteryType
+        batteryType = BatteryType(rawValue: battery) != nil ? battery : defaults.batteryType
         // The antenna offset reads as one value: a profile from before the
         // setting, or one holding anything the firmware would refuse (a
         // component outside ±2000 mm, a wrong type), reads as Unknown rather

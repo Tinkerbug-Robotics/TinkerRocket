@@ -188,7 +188,14 @@ struct RocketUpdateSection: View {
                                       hasTelemetry: device.hasReceivedTelemetry,
                                       state: device.telemetry.state,
                                       pyroArmed: device.telemetry.pyro_armed,
-                                      soc: device.telemetry.soc)
+                                      soc: device.telemetry.soc,
+                                      battery: device.telemetry.batteryCode,
+                                      volts: device.telemetry.voltage)
+    }
+
+    private func message(of refusal: RocketUpdateRefusal) -> String {
+        refusal.message(soc: device.telemetry.soc, battery: device.telemetry.batteryCode,
+                        volts: device.telemetry.voltage)
     }
 
     // MARK: - Blocks
@@ -205,7 +212,7 @@ struct RocketUpdateSection: View {
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             if let r = refusal {
-                Text(r.message(soc: device.telemetry.soc)).font(.footnote).foregroundColor(.red)
+                Text(message(of: r)).font(.footnote).foregroundColor(.red)
             }
             HStack {
                 Button {
@@ -315,9 +322,9 @@ struct RocketUpdateSection: View {
                 imageRows("Out computer", pair.ocImage, pair.ocVerdict)
                 imageRows("Flight computer", pair.fcImage, pair.fcVerdict)
                 if let r = refusal {
-                    Text(r.message(soc: device.telemetry.soc))
+                    Text(message(of: r))
                         .font(.footnote).foregroundColor(.red)
-                } else if device.telemetry.soc == nil {
+                } else if device.telemetry.chargeUnknown {
                     Text("The battery's charge is not reported. Make sure it is charged.")
                         .font(.footnote).foregroundColor(.orange)
                 }

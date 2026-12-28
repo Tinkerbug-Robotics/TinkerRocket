@@ -400,6 +400,34 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    /// What the battery's color does not say of a pack by its type
+    /// (`BatteryText.advisory`): once, wherever it is seen.
+    func testAPackOfTheWrongTypeIsSaidWhereverItIsSeen() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        let root = await host()
+        let board = connect("TR-R-Test")
+        report(board)
+        board.fcBoardRev = "M3"
+        func count(_ text: String) -> Int { root.labels.filter { $0.contains(text) }.count }
+        func says(_ json: String) async { board.receive(json); await settle(0.5) }
+
+        await says(#"{"st":"READY","fs":0,"h":0,"vol":6.6,"btp":2}"#)
+        let unfit = "This Beetle needs about 7.0 V to start"
+        XCTAssertEqual(count(unfit), 1, "\(root.labels)")
+        await says(#"{"st":"READY","fs":16,"h":\#(3 << 10),"vol":6.6,"btp":2}"#)
+        XCTAssertEqual(count(unfit), 0, "\(root.labels)")
+        XCTAssertEqual(count("Do not fly — wrong battery type"), 1, "\(root.labels)")
+
+        // With the flight computer off nothing judges the pack: the app does.
+        await says(#"{"st":"READY","fs":0,"h":0,"vol":6.97,"soc":10}"#)
+        XCTAssertEqual(count("Battery 6.9 V is low. Charge it or unplug it."), 1, "\(root.labels)")
+        // Why the board was gone, also once it is on with a full pack.
+        for fs in [0, 16] {
+            await says(#"{"st":"READY","fs":\#(fs),"h":\#(1 << 10),"vol":8.3,"soc":98,"slp":1}"#)
+            XCTAssertEqual(count(BatteryText.slept), 1, "fs \(fs): \(root.labels)")
+        }
+    }
+
     /// A tap on a dot that is not green says why, and what it means for the
     /// flight. The page follows the dot (user, 2026-12-28).
     func testATapOnADotSaysWhy() async throws {

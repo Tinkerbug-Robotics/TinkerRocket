@@ -264,6 +264,15 @@ public object BleCommandId {
     public const val SET_LORA_PAD_FULL_RATE: Int = 87
 
     /**
+     * The battery type, `[type u8]` ([BatteryType]: 0 LiPo or Li-ion, 1
+     * LiFePO4). The out computer measures the pack, so it keeps the setting in
+     * its NVS, judges the pack by it and reports it as `bty` in the
+     * `config_region` readback; the flight computer is not told. Refused in
+     * flight. Firmware that predates it ignores it. iOS `sendBatteryType`.
+     */
+    public const val SET_BATTERY_TYPE: Int = 88
+
+    /**
      * The commands that stay in the out computer.  It acknowledges every other
      * one at once too, but keeps it in memory and hands the flight computer
      * about one a second: how long a setting takes to get there depends on how

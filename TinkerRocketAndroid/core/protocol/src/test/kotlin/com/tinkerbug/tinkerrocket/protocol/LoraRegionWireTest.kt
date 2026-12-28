@@ -159,6 +159,18 @@ class LoraRegionWireTest {
         assertNull(none.loraRegion, "omitted when 0")
     }
 
+    /** "lrk" (IREC): the saved channel a board starts on; absent = none saved. */
+    @Test
+    fun keptChannelDecodesAndAConfigFrameKeepsIt() {
+        val kept = ConfigRegionMessage.parse(Json.parseToJsonElement("""{"lrk":918.200}""").jsonObject)
+        assertEquals(true, kept.carriesAny)
+        val cfg = kept.applyTo(null)
+        assertEquals(918.2, cfg.loraKeptMHz)
+        assertEquals(918.2, ConfigRegionMessage.carry(cfg, RocketConfig()).loraKeptMHz)
+        val none = ConfigRegionMessage.parse(Json.parseToJsonElement("""{"lrg":23}""").jsonObject).applyTo(cfg)
+        assertNull(none.loraKeptMHz)
+    }
+
     /** "lrh" (#2030): why a board with a region sends nothing; absent = it sends. */
     @Test
     fun heldReasonDecodesAndAConfigFrameKeepsIt() {

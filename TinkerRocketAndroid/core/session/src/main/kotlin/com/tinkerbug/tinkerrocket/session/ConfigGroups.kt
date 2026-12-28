@@ -43,6 +43,7 @@ public object ConfigGroups {
         ConfigGroup.IMU_RATE -> "IMU rate"
         ConfigGroup.GNSS_LOG -> "GNSS log"
         ConfigGroup.ANTENNA_OFFSET -> "GNSS antenna offset"
+        ConfigGroup.BATTERY -> "Battery type"
         ConfigGroup.PYRO -> "Pyro"
     }
 
@@ -95,6 +96,7 @@ public object ConfigGroups {
         ConfigGroup.ANTENNA_OFFSET ->
             a.antennaOffsetKnown == b.antennaOffsetKnown && a.antennaXMm == b.antennaXMm &&
                 a.antennaYMm == b.antennaYMm && a.antennaZMm == b.antennaZMm
+        ConfigGroup.BATTERY -> a.batteryType == b.batteryType
         ConfigGroup.PYRO -> a.pyroChannels == b.pyroChannels
     }
 
@@ -138,6 +140,7 @@ public object ConfigGroups {
         ConfigGroup.PYRO -> a.pyroChannels.zip(b.pyroChannels).all { (x, y) -> sameOnWire(x, y) }
         ConfigGroup.SERVO_ENABLE, ConfigGroup.GAIN_SCHEDULE, ConfigGroup.FIN_LAYOUT, ConfigGroup.CAMERA,
         ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.ANTENNA_OFFSET,
+        ConfigGroup.BATTERY,
         -> same(a, b, g)
     }
 
@@ -246,6 +249,7 @@ public object ConfigGroups {
             antennaOffsetKnown = from.antennaOffsetKnown, antennaXMm = from.antennaXMm,
             antennaYMm = from.antennaYMm, antennaZMm = from.antennaZMm,
         )
+        ConfigGroup.BATTERY -> to.copy(batteryType = from.batteryType)
         ConfigGroup.PYRO -> to.withPyroChannels(from.pyroChannels)
     }
 
@@ -306,10 +310,11 @@ public object ConfigGroups {
         ConfigGroup.CAMERA -> Commands.cameraConfig(p.cameraType)
         ConfigGroup.IMU_ORIENT -> Commands.imuOrient(p.imuOrientSetting)
         ConfigGroup.IMU_RATE -> Commands.imuRate(p.imuRateHz)
-        // An out computer without cmd 79 ignores it, and one without cmd 81
-        // the offset.
+        // An out computer without cmd 79 ignores it, one without cmd 81 the
+        // offset, and one without cmd 88 the battery type.
         ConfigGroup.GNSS_LOG -> Commands.gnssLog(p.gnssLogSetting)
         ConfigGroup.ANTENNA_OFFSET -> Commands.antennaOffset(p.antennaOffset)
+        ConfigGroup.BATTERY -> Commands.batteryType(p.batteryType)
         // The ascent settings ride along whatever a channel's mode (cmd 34's
         // tail); the rule and the rocket read them only for an ascent mode,
         // and delay until only while it is on (off, the frame carries 0 and 0).
@@ -335,7 +340,7 @@ public object ConfigGroups {
  * not known.
  */
 public fun ConfigGroup.appliesTo(family: BoardFamily?): Boolean = when (this) {
-    ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.PYRO -> true
+    ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.BATTERY, ConfigGroup.PYRO -> true
     ConfigGroup.SERVO, ConfigGroup.PID, ConfigGroup.SERVO_ENABLE, ConfigGroup.GAIN_SCHEDULE,
     ConfigGroup.ROLL_CONTROL, ConfigGroup.ROLL_PROFILE, ConfigGroup.FLIGHT_STABILIZATION, ConfigGroup.FIN_LAYOUT,
     ConfigGroup.CAMERA, ConfigGroup.ANTENNA_OFFSET,

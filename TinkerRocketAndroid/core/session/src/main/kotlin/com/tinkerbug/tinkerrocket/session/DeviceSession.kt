@@ -1024,8 +1024,8 @@ public class DeviceSession(
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
                 updateSettingsLink { it.withPyroLimitsReport(msg.msg.applyTo(it.report)) }
             }
-            is TelemetryCharMessage.ConfigRegion ->
-                _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
+            // The battery type rides in it, so the settings sync hears it too.
+            is TelemetryCharMessage.ConfigRegion -> onReport { msg.msg.applyTo(it) }
             // #915: a malformed frame leaves the group as it was — "not
             // reported" — rather than applying half of it as verified.
             is TelemetryCharMessage.ConfigServo -> msg.extras?.let { e -> onReport { it.copy(servoExtras = e) } }

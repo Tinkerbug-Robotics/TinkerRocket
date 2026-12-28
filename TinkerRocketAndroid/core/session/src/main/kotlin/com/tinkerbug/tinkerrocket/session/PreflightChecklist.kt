@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.BatteryText
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
@@ -608,7 +609,7 @@ public object PreflightChecklist {
                     // On a frame cut short the voltage may be a key that did
                     // not fit: not heard is not "no battery".
                     t.tier1Trimmed && t.voltage == null -> unheard
-                    else -> PreflightAutoStatus.Waiting(NEEDS_FLIGHT_BATTERY)
+                    else -> PreflightAutoStatus.Waiting(BatteryText.needsFlightBattery(t.batteryCode.type))
                 }
             }
         }
@@ -663,13 +664,13 @@ public object PreflightChecklist {
 
     /**
      * Whether the board runs on its flight battery, by the voltage it
-     * measures: USB is about 5 V, and under 7.0 V the board calls the pack
-     * "do not fly" (`shBatteryState`).  By the voltage and not by that
+     * measures: USB is about 5 V, and under 7.0 V (6.4 V for a LiFePO4 pack)
+     * the board calls the pack "do not fly".  By the voltage and not by that
      * verdict, which is also "bad" for a pack that is too high.  No reading
      * is no battery.
      */
     private fun onFlightBattery(t: TelemetryData): Boolean =
-        (t.voltage ?: 0f) >= FLIGHT_BATTERY_VOLTS
+        (t.voltage ?: 0f) >= t.batteryCode.type.minVolts
 
     /**
      * The rocket's pyro settings are not set yet (they are read from its next
@@ -752,8 +753,6 @@ public object PreflightChecklist {
     public const val PYRO_NOT_SET: String = "Pyro channels not set. Set them in the rocket's settings."
     /** A step this link never carries (CannotCheck). */
     public const val NEEDS_DIRECT_LINK: String = "Can't be checked over a base station"
-    public const val FLIGHT_BATTERY_VOLTS: Float = 7.0f
-    public const val NEEDS_FLIGHT_BATTERY: String = "Needs the flight battery (7.0 V or more)"
     public const val NOT_GOOD_AT_LIFTOFF: String = "Not good at liftoff"
     /** A step that came off, on a look that cannot say what is wrong now. */
     public const val NOT_GOOD_WHEN_LAST_SEEN: String = "Not good when last seen"

@@ -70,6 +70,23 @@ final class LoraRegionSectionTests: XCTestCase {
         XCTAssertFalse(shown.contains("Airtime used"), "\(shown)")
     }
 
+    /// IREC keeps its channel through power-off: the section says which one.
+    func testIrecShowsTheChannelTheBoardStartsOn() async throws {
+        let device = rocket(region: "IC", dutyPermille: 0, airtimeUsedMs: 0)
+        let ic = try XCTUnwrap(LoraRegion.profile(code("IC")))
+        var shown = await host(device).labels
+        for text in ["500 kHz", LoraRegionText.rowStartsOn, "912.6 MHz", LoraRegionText.startsOnNote(ic, keptMHz: nil)] {
+            XCTAssertTrue(shown.contains(text), "no \(text) in \(shown)")
+        }
+        device.rocketConfig?.loraKeptMHz = 918.2
+        shown = await host(device).labels
+        for text in ["918.2 MHz", LoraRegionText.startsOnNote(ic, keptMHz: 918.2)] {
+            XCTAssertTrue(shown.contains(text), "no \(text) in \(shown)")
+        }
+        let us = await host(rocket(region: "US", dutyPermille: 0, airtimeUsedMs: 0)).labels
+        XCTAssertFalse(us.contains(LoraRegionText.rowStartsOn), "only where the channel is kept: \(us)")
+    }
+
     func testWithNoRegionInUseThereAreNoLimits() async throws {
         let shown = await host(rocket(region: nil, dutyPermille: 0, airtimeUsedMs: 0)).labels
         XCTAssertTrue(shown.contains(LoraRegionText.noneInUse), "\(shown)")
@@ -88,7 +105,7 @@ final class LoraRegionSectionTests: XCTestCase {
 
         try await root.tap(LoraRegionText.pickerLabel)
         let page = root.buttons
-        XCTAssertEqual(LoraRegion.pickerCodes.count, 23, "Automatic and 22 regions")
+        XCTAssertEqual(LoraRegion.pickerCodes.count, 24, "Automatic and 23 regions")
         for option in LoraRegion.pickerCodes.map(LoraRegionText.optionName) {
             XCTAssertTrue(page.contains(option), "no \(option) on the page: \(page)")
         }

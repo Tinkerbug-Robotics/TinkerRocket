@@ -31,7 +31,7 @@ extension ConfigGroup {
     static let ofCommand: [UInt8: ConfigGroup] = [
         12: .servo, 13: .pid, 14: .servoEnable, 22: .gainSchedule, 31: .rollControl, 26: .rollProfile,
         65: .flightStabilization, 66: .finLayout, 33: .camera, 64: .imuOrient, 67: .imuRate, 79: .gnssLog,
-        81: .antennaOffset, 34: .pyro,
+        81: .antennaOffset, 88: .battery, 34: .pyro,
     ]
 }
 
@@ -59,6 +59,9 @@ extension BLEDevice {
                         "camt": 2, "camsrc": "fc"],
         "config_pyro_lim": ["p1te": 60, "p1h": 15.0, "p1c": 15.0, "p1ut": 0, "p1um": 10.0, "src": "fc"],
         "config_identity": ["un": "Board A", "nid": 5, "rid": 1, "dt": "R"],
+        // Its battery type is not in `reportAll`: the tests that are about it
+        // report it, to all others the board has firmware from before it.
+        "config_region": ["lrg": 0, "lrs": 0, "lro": 0, "lra": false, "lrd": 0, "bty": -1],
         "imu_orient": ["code": 0, "mode": 0, "name": "+X", "set": 255],
         "config_servo": ["sb2": 0, "sb3": 0, "sb4": 0, "fmn": -60.0, "fmx": 60.0, "faz": [0.0, 90.0, 180.0, 270.0],
                          "frv": 0, "frrv": 0],

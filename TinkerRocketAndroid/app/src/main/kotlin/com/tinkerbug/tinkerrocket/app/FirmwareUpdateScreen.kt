@@ -32,14 +32,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.protocol.BatteryCode
 import com.tinkerbug.tinkerrocket.protocol.FirmwareImage
 import com.tinkerbug.tinkerrocket.protocol.FirmwareRepository
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FirmwareCache
 import com.tinkerbug.tinkerrocket.session.FirmwareCatalogSession
 import com.tinkerbug.tinkerrocket.session.HttpFirmwareFetch
 import com.tinkerbug.tinkerrocket.session.OtaReconnectHint
 import com.tinkerbug.tinkerrocket.session.OtaSession
+import com.tinkerbug.tinkerrocket.session.RocketUpdateRefusal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -995,7 +998,22 @@ internal fun pickRocketPair(datas: List<ByteArray>, identity: DeviceIdentity, so
 }
 
 /** What a start refusal reads off the telemetry, so the card does not recompose per frame. */
-private data class RocketStartGate(val state: String, val pyroArmed: Boolean, val soc: Float?)
+private data class RocketStartGate(
+    val state: String,
+    val pyroArmed: Boolean,
+    val soc: Float?,
+    val battery: BatteryCode = BatteryCode.PERCENT,
+    /** Of a LiFePO4 pack, which has no percentage; null for any other. */
+    val volts: Float? = null,
+) {
+    constructor(t: TelemetryData) : this(
+        t.state, t.pyroArmed, t.soc, t.batteryCode, t.voltage.takeIf { t.batteryCode != BatteryCode.PERCENT },
+    )
+
+    val chargeUnknown: Boolean get() = if (battery == BatteryCode.PERCENT) soc == null else volts == null
+
+    fun message(refusal: RocketUpdateRefusal): String = refusal.message(soc, battery, volts)
+}
 
 /**
  * "Update the board": pick the out computer's and the flight computer's images
@@ -1026,7 +1044,7 @@ internal fun RocketUpdateCard(
     val connected by session.isConnected.collectAsState()
     val hasTelemetry by session.hasReceivedTelemetry.collectAsState()
     val gate by remember(session) {
-        session.telemetry.map { RocketStartGate(it.state, it.pyroArmed, it.soc) }.distinctUntilChanged()
+        session.telemetry.map { RocketStartGate(it) }.distinctUntilChanged()
     }.collectAsState(initial = RocketStartGate("UNKNOWN", false, null))
     val records by store.records.collectAsState()
     var confirmingStart by remember { mutableStateOf(false) }
@@ -1046,6 +1064,8 @@ internal fun RocketUpdateCard(
         state = gate.state,
         pyroArmed = gate.pyroArmed,
         soc = gate.soc,
+        battery = gate.battery,
+        volts = gate.volts,
     )
     val running = RocketUpdateSession.isRunning(phase)
 
@@ -1099,7 +1119,7 @@ internal fun RocketUpdateCard(
                     )
                     refusal?.let {
                         Text(
-                            it.message(gate.soc),
+                            gate.message(it),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -1120,8 +1140,8 @@ internal fun RocketUpdateCard(
             when (val p = phase) {
                 is RocketUpdateSession.Phase.Idle -> RocketPickBlock(
                     pick = pick,
-                    refusal = refusal?.message(gate.soc),
-                    socUnknown = gate.soc == null,
+                    refusal = refusal?.let { gate.message(it) },
+                    socUnknown = gate.chargeUnknown,
                     onChoosePair = onChoosePair,
                     onUpdate = { confirmingStart = true },
                     release = {

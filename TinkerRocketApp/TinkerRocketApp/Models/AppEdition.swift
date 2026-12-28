@@ -160,7 +160,7 @@ nonisolated struct AppFeatures: Equatable {
                 return finControl
             case .camera: return camera
             case .antennaOffset: return antennaOffsetSetting
-            case .imuOrient, .imuRate, .gnssLog, .pyro: return true
+            case .imuOrient, .imuRate, .gnssLog, .battery, .pyro: return true
             }
         })
     }

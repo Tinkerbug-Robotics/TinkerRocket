@@ -407,6 +407,11 @@ final class ActiveRocketSyncer: ObservableObject {
             store.owe(learned, to: unitID)
         }
 
+        // Nor is a battery type nobody has set on the board a change made on it.
+        if applying.contains(.battery), Self.neverGiven(rocket, report, device.settingsLink) {
+            store.owe([.battery], to: unitID)
+        }
+
         read(applying.subtracting(store.owed(to: unitID)), from: report, answered: answered, into: rocket,
              device: device, store: store, applying: applying)
         guard canTake, answered || device.settingsLink.waitUsedUp else { return }
@@ -429,6 +434,7 @@ final class ActiveRocketSyncer: ObservableObject {
         return groups.intersection(rocket.owned).contains { g in
             guard link.sent[g] == nil, link.failed[g] == nil else { return false }
             if g == .pyro { return true }
+            if g == .battery { return false }   // the out computer's own
             if tooOldFor.contains(g) { return false }
             // A part that has not been reported stays as the settings the report
             // is laid over, so it is the same in both and says nothing.
@@ -438,6 +444,15 @@ final class ActiveRocketSyncer: ObservableObject {
             return zip(g.partsSameOnWire(overFactory, factory), g.partsSameOnWire(overRocket, rocket))
                 .contains { $0 && !$1 }
         }
+    }
+
+    /// Whether the board has never been given a battery type while its rocket
+    /// has one that is not the default: a board that was erased, say. One that
+    /// was sent it on this connection has it, whatever an older report says.
+    private static func neverGiven(_ rocket: RocketProfile, _ report: RocketConfig, _ link: SettingsLink) -> Bool {
+        report.batteryTypeNeverSet && rocket.owned.contains(.battery)
+            && rocket.batteryType != BatteryType.lipo.rawValue
+            && link.sent[.battery] == nil && link.failed[.battery] == nil
     }
 
     /// The groups the board only ever reports from the out computer's copy.
@@ -762,6 +777,8 @@ final class ActiveRocketSyncer: ObservableObject {
             device.sendGnssLogConfig(profile.gnssLogSetting)   // an out computer without cmd 79 ignores it
         case .antennaOffset:
             device.sendAntennaOffsetConfig(profile.antennaOffset)   // and one without cmd 81 this
+        case .battery:
+            device.sendBatteryType(profile.batteryType)             // and one without cmd 88 this
         case .pyro:
             device.sendPyroConfig(channels: pyroChannels(profile))
         }

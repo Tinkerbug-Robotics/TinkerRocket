@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.BatteryType
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.Klobuchar
@@ -126,6 +127,8 @@ public class ActiveRocketSyncer(
         GNSS_LOG,
         // cmd 81, after the GNSS log as on iOS.
         ANTENNA_OFFSET,
+        // cmd 88: the out computer's own.
+        BATTERY,
         PYRO,
         ;
 
@@ -442,6 +445,10 @@ public class ActiveRocketSyncer(
             return st.unassignBoard(now.unitId, UnassignReason.ERASED)
         }
         sendWhatFirmwareLacked(s, st, now, tooOldFor)
+        // Nor is a battery type nobody has set on the board a change made on it.
+        if (neverGivenBatteryType(s.settingsLink.value, now.settings!!)) {
+            st.owe(now.unitId, setOf(ConfigGroup.BATTERY))
+        }
         read(s, st, now)
         // Opened again, the app would go by the file.  A board that was sent
         // what the file does not say it is owed would be read, and what it was
@@ -462,10 +469,19 @@ public class ActiveRocketSyncer(
     ): Boolean {
         if (link.storedAtFirstAnswer != false) return false
         return (groups intersect settings.ownedGroups).any { g ->
-            g !in link.sent &&
+            g !in link.sent && g != ConfigGroup.BATTERY &&   // the out computer's own
                 (g == ConfigGroup.PYRO || g !in tooOldFor && link.vouches(g) && link.backAtDefault(g, settings))
         }
     }
+
+    /**
+     * Whether the board has never been given a battery type while its rocket
+     * has one that is not the default: a board that was erased, say.  One that
+     * was sent it on this connection has it, whatever an older report says.
+     */
+    private fun neverGivenBatteryType(link: SettingsLink, settings: RocketProfile): Boolean =
+        link.report?.batteryTypeNeverSet == true && ConfigGroup.BATTERY in settings.ownedGroups &&
+            settings.batteryType != BatteryType.LIPO.raw && ConfigGroup.BATTERY !in link.sent
 
     /**
      * The board was sent these when its firmware was [tooOldFor] them, and now

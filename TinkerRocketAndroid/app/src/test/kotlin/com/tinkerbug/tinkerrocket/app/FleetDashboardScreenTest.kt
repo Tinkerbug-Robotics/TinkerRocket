@@ -22,6 +22,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
+import com.tinkerbug.tinkerrocket.protocol.BatteryText
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
@@ -384,6 +385,30 @@ class FleetDashboardScreenTest : BoardTestBench() {
             assertEquals("on: $railOn", 1, count("Battery voltage too high. Use a 2S pack."))
             board.says("""{"st":"READY","fs":${if (railOn) 16 else 0},"h":${3 shl 10},"vol":6.4}""")
             assertEquals("flat, on: $railOn", 0, count("Use a 2S pack", substring = true))
+        }
+    }
+
+    /** What the battery's color does not say of a pack by its type (BatteryText.advisory): once, wherever it is seen. */
+    @Test
+    fun aPackOfTheWrongType_isSaidWhereverItIsSeen() {
+        rocket("Atlas", board = "BOARD1")
+        val board = Board("BOARD1").also { it.reports(); it.saysItIs("Beetle 1", fcBoard = "M3") }
+        showDashboard(board)
+        val unfit = "This Beetle needs about 7.0 V to start"
+        board.says("""{"st":"READY","fs":0,"h":0,"vol":6.6,"btp":2}""")
+        assertEquals(1, count(unfit, substring = true))
+        board.says("""{"st":"READY","fs":16,"h":${3 shl 10},"vol":6.6,"btp":2}""")
+        assertEquals("closed", 0, count(unfit, substring = true))
+        tap("wrong battery type")
+        assertEquals("at the bar", 1, count(unfit, substring = true))
+
+        // With the flight computer off nothing judges the pack: the app does.
+        board.says("""{"st":"READY","fs":0,"h":0,"vol":6.97,"soc":10}""")
+        assertEquals(1, count("Battery 6.9 V is low. Charge it or unplug it."))
+        // Why the board was gone, also once it is on with a full pack.
+        for (fs in listOf(0, 16)) {
+            board.says("""{"st":"READY","fs":$fs,"h":${1 shl 10},"vol":8.3,"soc":98,"slp":1}""")
+            assertEquals("fs $fs", 1, count(BatteryText.SLEPT))
         }
     }
 

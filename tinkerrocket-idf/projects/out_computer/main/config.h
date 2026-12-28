@@ -222,6 +222,10 @@ static_assert(board_pins::INA_ALERT_DRIVES_ARM_TRIP,
 // the refusal is only whole with that pin (pack_overvoltage_policy.h).
 static_assert(!board_pins::OVERVOLTAGE_REFUSES_FIRE_TEST || board_pins::ARM_CONSENT_PIN >= 0,
               "OVERVOLTAGE_REFUSES_FIRE_TEST needs the consent stage it takes back (ARM_CONSENT_PIN)");
+// Both or neither, and in the order a switch with hysteresis has them.
+static_assert((board_pins::PACK_ON_V == 0.0f && board_pins::PACK_OFF_V == 0.0f) ||
+                  (board_pins::PACK_OFF_V > 5.0f && board_pins::PACK_ON_V > board_pins::PACK_OFF_V),
+              "PACK_ON_V / PACK_OFF_V: the pack switch's own two voltages, or 0 and 0 when they are not on record");
 #if TR_BOARD_M2
 // U11 and U16 are both on V_MCU_SWTCH, which PWR_PIN drops. false here would
 // cut the NAND's power with the flight log still open (power_off_policy.h).

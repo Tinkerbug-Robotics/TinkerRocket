@@ -296,7 +296,7 @@ MSG_EXPECTED_LEN = {
     MSG_MMC5983MA:         16,
     MSG_IIS2MDC:           10,   # IIS2MDCData (new PCB rev)
     MSG_SNAPSHOT:          224,  # FlightSnapshotData (v2-v5 are all 224 B; version gates meaning, not size)
-    MSG_FC_STATUS:        (5, 7, 23, 24, 26, 31),  # FcStatusData v1: u32 time_us + u8 flags (#1154 item 4) / v2: + u16 scap_mv (#1409) / v3: + 4 x u32 drop counts (#1800) / v4: + u8 gnss_imu_why / v5: + u8 gnss_tracked, u8 gnss_cn0_max / v6: + u16 baro_restarts, u16 baro_restarts_ok, u8 baro_chip_id
+    MSG_FC_STATUS:        (5, 7, 23, 24, 26, 31, 32),  # FcStatusData v1: u32 time_us + u8 flags (#1154 item 4) / v2: + u16 scap_mv (#1409) / v3: + 4 x u32 drop counts (#1800) / v4: + u8 gnss_imu_why / v5: + u8 gnss_tracked, u8 gnss_cn0_max / v6: + u16 baro_restarts, u16 baro_restarts_ok, u8 baro_chip_id / v7: + u8 no_gnss_why
     MSG_NON_SENSOR:        None,  # 42 (legacy) or 43 (with pyro_status byte)
     MSG_POWER:            (10, 14),  # #850: v2 appends cam_ma + servo_ma
     MSG_START_LOGGING:     None,  # variable / no payload
@@ -1733,8 +1733,10 @@ SH_FIELDS = {
     # #281/#278 — BAD means the NAND will not record the flight.
     "health_storage": 20,
     # #557: DISTINCT from health_gnss.  This reports that the FC committed to the
-    # baro+IMU-only EKF path because the module failed bring-up, so there is no
-    # absolute position at all.  SH_BAD = degraded mode active, SH_NA = normal.
+    # baro+IMU-only EKF path, so there is no absolute position at all.  SH_BAD =
+    # degraded mode active, SH_NA = normal.  It does not say why: the module failed
+    # bring-up, or (since #1762) a working one gave no usable fix.
+    # FcStatus.no_gnss_why does.
     "health_gnss_absent": 22,
     # Bench 2026-08-17: MEASURED continuity, reported for every channel whether or
     # not it is configured — the ungated twin of health_pyroN above.  SH_NA = never
@@ -1833,8 +1835,15 @@ def decode_current(raw_i16):
     """Decode battery current from int16 to mA."""
     return (float(raw_i16) / 32767.0) * 10000.0
 
+def is_lifepo4(raw_i16):
+    """A negative raw charge says the pack is a LiFePO4 one (BatteryType.h):
+    -1, or -2 on a board that does not start on one."""
+    return raw_i16 < 0
+
 def decode_soc(raw_i16):
-    """Decode battery SOC from int16 to %."""
+    """Decode battery SOC from int16 to %. A LiFePO4 pack logs none: NaN."""
+    if is_lifepo4(raw_i16):
+        return float("nan")
     return (float(raw_i16) * 150.0 / 32767.0) - 25.0
 
 def pressure_to_altitude(p_pa, p0=101325.0):
@@ -2436,11 +2445,12 @@ def parse_binary_file(filepath):
                         "voltage":  decode_voltage(fields[1]),
                         "current":  decode_current(fields[2]),
                         "soc":      decode_soc(fields[3]),
+                        "lifepo4":  is_lifepo4(fields[3]),
                         "cam_a":    (fields[4] / 1000.0) if v2 else None,
                         "servo_a":  (fields[5] / 1000.0) if v2 else None,
                     })
 
-            elif msg_type == MSG_FC_STATUS and msg_len in (5, 7, 23, 24, 26, 31):
+            elif msg_type == MSG_FC_STATUS and msg_len in (5, 7, 23, 24, 26, 31, 32):
                 # #1154 item 4: the FC's ACTUAL camera state, as distinct from
                 # the out computer's camera_recording_requested, which is only
                 # what it last asked for. The two disagreeing is the whole
@@ -2520,6 +2530,12 @@ def parse_binary_file(filepath):
                     "baro_restarts": baro_restarts,
                     "baro_restarts_ok": baro_restarts_ok,
                     "baro_chip_id": baro_chip_id,
+                    # v7: why the navigation filter started without GNSS
+                    # (FCS_NO_GNSS_WHY_*), beside NonSensor.health_gnss_absent:
+                    # 0 it did not or not known yet, 1 the receiver does not
+                    # answer, 2 it answers with no usable fix, 3 left out of
+                    # this boot. None on v1-v6 frames
+                    "no_gnss_why": payload[31] if msg_len >= 32 else None,
                 })
             elif msg_type == MSG_SNAPSHOT and msg_len == SNAPSHOT_LEN:
                 # #752: the FC's crash-recovery snapshot, 10 Hz through INFLIGHT.

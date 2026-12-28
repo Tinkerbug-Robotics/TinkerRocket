@@ -1,5 +1,8 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.BatteryCode
+import com.tinkerbug.tinkerrocket.protocol.BatteryText
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.FcBootStep
 import com.tinkerbug.tinkerrocket.protocol.ReadinessHold
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
@@ -121,6 +124,11 @@ public data class PadVerdict(
          * flight stabilization off is worth saying.
          */
         val steers: Boolean = false,
+        /**
+         * What the board is, null while that is not known: a Beetle V3 needs
+         * more volts to start than a LiFePO4 pack has.
+         */
+        val family: BoardFamily? = null,
     )
 
     /** The headline without its reason, for a row with one line. */
@@ -371,20 +379,33 @@ public data class PadVerdict(
                 )
             }
 
-            // Battery: 7.0 and 7.2 V are the firmware's own limits (shBatteryState).
+            // Battery, by the limits of its type (BatteryType, the firmware's own).
             val volts = t.voltage?.let(::voltsText)
+            val type = t.batteryCode.type
+            val tooHigh = t.batteryHighAdvisoryText
             when (t.battHealth) {
                 SensorHealth.OK -> {}
-                SensorHealth.BAD -> t.batteryHighAdvisoryText?.let { stop("Battery", "battery too high", it) } ?: stop(
-                    "Battery", "battery ${volts ?: "low"}",
-                    (volts?.let { "Battery $it, " } ?: "The battery is ") + "under the 7.0 V minimum.",
-                    "Charge or change the pack.",
-                )
-                SensorHealth.DEGRADED -> wait(
-                    "Battery", "battery ${volts ?: "low"}",
-                    (volts?.let { "Battery $it is" } ?: "The battery is") + " low. Ready starts at 7.2 V.",
-                    "Charge or change the pack.",
-                )
+                SensorHealth.BAD -> when {
+                    tooHigh != null -> stop("Battery", "battery too high", tooHigh)
+                    t.batteryCode == BatteryCode.LIFEPO4_UNFIT ->
+                        stop("Battery", "wrong battery type", BatteryText.unfit(known.family))
+                    else -> stop(
+                        "Battery", "battery ${volts ?: "low"}",
+                        (volts?.let { "Battery $it, " } ?: "The battery is ") +
+                            "under the ${voltsText(type.minVolts)} minimum.",
+                        "Charge or change the pack.",
+                    )
+                }
+                SensorHealth.DEGRADED -> if (t.isNotItsBatteryType) {
+                    wait("Battery", "check battery type", BatteryText.NOT_LIFEPO4, BatteryText.CHECK_THE_TYPE)
+                } else {
+                    wait(
+                        "Battery", "battery ${volts ?: "low"}",
+                        (volts?.let { "Battery $it is" } ?: "The battery is") +
+                            " low. Ready starts at ${voltsText(type.readyVolts)}.",
+                        "Charge or change the pack.",
+                    )
+                }
                 SensorHealth.NA -> wait(
                     "Battery", "no battery reading", "No battery voltage yet.", "Connect the flight battery.",
                 )

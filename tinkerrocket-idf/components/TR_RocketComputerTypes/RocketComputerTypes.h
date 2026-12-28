@@ -578,6 +578,11 @@ static constexpr uint8_t BLE_CMD_SET_PHONE_REGION   = 86;
 // straight to a rocket, or relayed by the base station as an uplink). Refused
 // in flight; NVS. Not a toggle.
 static constexpr uint8_t LORA_CMD_SET_PAD_FULL_RATE = 87;  // uplink + rocket BLE cmd: [full], 1 = Full rate, 0 = Automatic
+// What the rocket's pack is (BatteryType.h): payload [type], 0 = LiPo or
+// Li-ion (default), 1 = LiFePO4. The out computer measures the pack, so it
+// keeps the setting (NVS) and relays nothing. Refused in flight, so a pack
+// cannot change its verdict in the air. Rocket BLE only. Not a toggle.
+static constexpr uint8_t BLE_CMD_SET_BATTERY_TYPE   = 88;
 // Transmit slots (up to three rockets on one base station).  The BASE STATION
 // runs them: it times each rocket's frames on its own clock and tells each
 // rocket where to put its transmit grid, so slot k (0..2) starts k * 500/3 ms
@@ -1743,7 +1748,8 @@ typedef struct __attribute__((packed))
     uint32_t time_us;
     uint16_t voltage_raw; // (V / 10.0) * 65535        → 0..10 V
     int16_t  current_raw; // (mA / 10000.0) * 32767   → -10000..+10000 mA
-    int16_t  soc_raw;     // (soc + 25) * (32767/150) → -25..+125 %
+    int16_t  soc_raw;     // (soc + 25) * (32767/150) → -25..+125 %; negative = no percentage (BatteryType.h):
+                          // -1 a LiFePO4 pack, -2 the same on a board that does not start on one
 
     // --- v2 (#850): high-side-switch load currents, milliamps, OC-measured ---
     // Straight mA, NOT a scaled raw — one encoding shared by both channels so
@@ -2118,6 +2124,11 @@ static_assert(sizeof(FcBootStatusData) == 4,
 // say whether it converts again and the ID whether it answered at all. Each
 // count saturates at 65535. Log-only. 5 bytes at 5 Hz (test_i2s_link_budget).
 // v1-v5 frames stay valid: no counts.
+//
+// v7 appends `no_gnss_why`: why the navigation filter is on a start without
+// GNSS (SH_GNSS_ABSENT_SHIFT's state, which only says that it is), one
+// FCS_NO_GNSS_WHY_* code (below), 0 while it is not. `flags` is full. 1 byte
+// at 5 Hz. v1-v6 frames stay valid: no reason.
 typedef struct __attribute__((packed))
 {
     uint32_t time_us;   // FC clock at send — same micros() origin as every
@@ -2135,15 +2146,17 @@ typedef struct __attribute__((packed))
     uint16_t baro_restarts;    // v6: soft resets sent a silent barometer, since boot (saturates)
     uint16_t baro_restarts_ok; // v6: of them, the chip answered its init and took its configuration
     uint8_t  baro_chip_id;     // v6: the chip ID the last restart read back (0: none yet)
+    uint8_t  no_gnss_why;      // v7: why the filter started without GNSS (FCS_NO_GNSS_WHY_*; 0 it did not)
 } FcStatusData;
-static_assert(sizeof(FcStatusData) == 31,
-              "FcStatusData must be 31 bytes");
+static_assert(sizeof(FcStatusData) == 32,
+              "FcStatusData must be 32 bytes");
 static constexpr size_t FC_STATUS_V1_SIZE = 5;    // time_us + flags, before #1409
 static constexpr size_t FC_STATUS_V2_SIZE = 7;    // + scap_mv, before #1800
 static constexpr size_t FC_STATUS_V3_SIZE = 23;   // + the four drop counts (#1800)
 static constexpr size_t FC_STATUS_V4_SIZE = 24;   // + gnss_imu_why
 static constexpr size_t FC_STATUS_V5_SIZE = 26;   // + gnss_tracked, gnss_cn0_max
 static constexpr size_t FC_STATUS_V6_SIZE = 31;   // + the barometer's restarts
+static constexpr size_t FC_STATUS_V7_SIZE = 32;   // + no_gnss_why
 static_assert(FC_STATUS_V1_SIZE == offsetof(FcStatusData, scap_mv),
               "FcStatusData v2 only appends: v1 is its first FC_STATUS_V1_SIZE bytes");
 static_assert(FC_STATUS_V2_SIZE == offsetof(FcStatusData, i2s_drops),
@@ -2160,6 +2173,9 @@ static_assert(FC_STATUS_V5_SIZE == offsetof(FcStatusData, gnss_cn0_max) + sizeof
 static_assert(FC_STATUS_V5_SIZE == offsetof(FcStatusData, baro_restarts) &&
               FC_STATUS_V6_SIZE == offsetof(FcStatusData, baro_chip_id) + sizeof(uint8_t),
               "FcStatusData v6 appends the barometer's restarts after v5 and ends at baro_chip_id: a v7 only appends");
+static_assert(FC_STATUS_V6_SIZE == offsetof(FcStatusData, no_gnss_why) &&
+              FC_STATUS_V7_SIZE == offsetof(FcStatusData, no_gnss_why) + sizeof(uint8_t),
+              "FcStatusData v7 appends no_gnss_why after v6 and ends there: a v8 only appends");
 
 // A decoder's side (the host tests; the OC passes the frame through to its log
 // and reads none of these): v3's drop counts, false for a v1 or v2 frame (an
@@ -2278,6 +2294,31 @@ static inline uint16_t fcStatusGnssTrack(const uint8_t* payload, size_t len)
     const uint8_t sats = payload[offsetof(FcStatusData, gnss_tracked)];
     if (sats == 0xFFu) return GNSS_TRACK_UNKNOWN;
     return gnssTrackWord(sats, payload[offsetof(FcStatusData, gnss_cn0_max)]);
+}
+
+// v7's no_gnss_why: why the navigation filter is on a start without GNSS, the
+// state SH_GNSS_ABSENT_SHIFT reports without a reason. Decided by
+// nav_start::noGnssWhy (flight_computer main/nav_start_policy.h) from what the
+// flight computer hears now, so it can change while the start stands.
+//
+// Two bits wide everywhere after the flight computer: LoRaSlowData.status bits
+// 4-5 over LoRa, bits 11-12 of the apps' "fs" over Bluetooth. All four values
+// are taken, so a fifth reason needs a wider field in both.
+static constexpr uint8_t FCS_NO_GNSS_WHY_NONE      = 0;   // no such start, not known yet, or an image before v7
+static constexpr uint8_t FCS_NO_GNSS_WHY_NO_ANSWER = 1;   // the receiver does not answer: it failed its bring-up
+                                                          // (dead or deaf UART), or went silent since
+static constexpr uint8_t FCS_NO_GNSS_WHY_NO_FIX    = 2;   // the receiver answers, and gave no usable fix
+static constexpr uint8_t FCS_NO_GNSS_WHY_LEFT_OUT  = 3;   // this boot does not use it: left out after a crash
+                                                          // restart, or one this image only logs
+static constexpr uint8_t FCS_NO_GNSS_WHY_COUNT     = 4;
+// The out computer's side: v7's reason in an FC_STATUS_MSG payload; 0 for a
+// v1-v6 frame (an FC image from before v7), and for a value past the two bits
+// that carry it on.
+static inline uint8_t fcStatusNoGnssWhy(const uint8_t* payload, size_t len)
+{
+    if (payload == nullptr || len < FC_STATUS_V7_SIZE) return FCS_NO_GNSS_WHY_NONE;
+    const uint8_t why = payload[offsetof(FcStatusData, no_gnss_why)];
+    return why < FCS_NO_GNSS_WHY_COUNT ? why : FCS_NO_GNSS_WHY_NONE;
 }
 
 // Bits 5-6 (#1755): on AUTO board-to-rocket mounting, whether a still pad
@@ -3432,12 +3473,20 @@ static constexpr uint8_t SH_PYRO_SHIFT[4] = { 12, 14, 16, 18 };
 // — the silent failure mode that lost the 2026-06-25 guided flight.
 static constexpr uint8_t SH_STORAGE_SHIFT = 20;
 // #557: GNSS-absent degraded flight mode.  DISTINCT from SH_GNSS (shift 8,
-// which reports fix health): this reports that the FC committed to the
-// baro+IMU-only EKF path because the module failed bring-up (dead/deaf UART),
-// so there is no absolute position, flight stabilization is forced off, and roll control is
-// rate-null only.  Encoded SH_BAD = degraded mode active, SH_NA = normal.  Rides
-// the existing sensor_health carrier to the app on BOTH the direct-BLE and
-// LoRa/BS-relay paths (BLE JSON key "h") — no new wire field needed.
+// which reports fix health): this reports that the FC started its navigation
+// filter on the barometer and the IMU alone, so the filter has no absolute
+// position, flight stabilization is forced off, and roll control is rate-null
+// only.  Encoded SH_BAD = degraded mode active, SH_NA = normal.  Rides the
+// existing sensor_health carrier to the app on BOTH the direct-BLE and
+// LoRa/BS-relay paths (BLE JSON key "h").
+//
+// It does NOT say that the module is missing.  Until #1762 only a receiver that
+// failed its bring-up got this start; since then one that answers but gives no
+// usable fix gets it too (2 min after boot in READY, at once in PRELAUNCH:
+// nav_start_policy.h).  Why is FC_STATUS_MSG v7's no_gnss_why
+// (FCS_NO_GNSS_WHY_*).  The value stays SH_BAD for every reason: the apps show
+// their banner for SH_BAD alone, so another value would hide it on every phone
+// whose app is from before the reason.
 static constexpr uint8_t SH_GNSS_ABSENT_SHIFT = 22;
 // Per pyro channel, MEASURED continuity — reported for EVERY channel whether or
 // not it is configured for flight.  Distinct from SH_PYRO_SHIFT above, which is
@@ -3465,9 +3514,11 @@ static inline uint32_t shSet(uint32_t field, uint8_t shift, SensorHealthState st
 static inline uint8_t shGet(uint32_t field, uint8_t shift) {
     return (uint8_t)((field >> shift) & 0x3u);
 }
-// Battery verdict from pack voltage (2S Li-ion).  The OC owns this — the FC
-// never reads the pack — so both OC downlink paths (LoRa relay + direct BLE)
-// classify here to keep the thresholds in one place.  NaN/implausible -> NA.
+// Battery verdict from pack voltage (2S LiPo or Li-ion; battery::state() in
+// BatteryType.h asks here for that type and has a LiFePO4 pack's own lines).
+// The OC owns this — the FC never reads the pack — so both OC downlink paths
+// (LoRa relay + direct BLE) classify here to keep the thresholds in one place.
+// NaN/implausible -> NA.
 //
 // Thresholds (#1029, 2026-09-12).  The eFuse's UVLO re-enables only above
 // ~6.96 V on the mini (R44/R45/R85 on the TPS2596 EN/UVLO pin) and 6.91 V on
@@ -3854,7 +3905,7 @@ typedef struct __attribute__((packed))
     int16_t temp_x10;        // degC * 10
     uint8_t voltage_u8;      // encodeVoltage_2_10_01()
     int16_t current_ma;      // mA
-    int8_t  soc_i8;          // -128..127
+    int8_t  soc_i8;          // percent, -25..125; -100 / -101 = a LiFePO4 pack (BatteryType.h)
 
     // #850: high-side-switch load currents, milliamps. 0 on any board without
     // the TPS22811 monitors fitted (V7/V8, mini) — the ground renders a
@@ -3867,7 +3918,9 @@ typedef struct __attribute__((packed))
     // the apps' "GNSS IMU" dot on a relayed link; bits 2-3 (#1755) whether a
     // still pad window confirmed an AUTO mounting recently (FCS_MOUNT_*, a
     // SensorHealthState; 0 = a manual code, off the pad, or a rocket without
-    // it), the apps' "Mounting" dot; bits 4-7 spare (0).
+    // it), the apps' "Mounting" dot; bits 4-5 why the navigation filter
+    // started without GNSS (FCS_NO_GNSS_WHY_*; 0 = it did not, or a rocket
+    // without it); bits 6-7 spare (0).
     uint8_t  status;
 
     // v7: the LoRa region the rocket transmits under (LoraRegionProfile::code;
@@ -3882,6 +3935,8 @@ static_assert(sizeof(LoRaSlowData) == 24, "LoRaSlowData must be 24 bytes");
 static constexpr uint8_t LORA_SLOW_GNSS_IMU_MASK = 0x03u;   // LoRaSlowData.status bits 0-1
 static constexpr uint8_t LORA_SLOW_MOUNT_SHIFT   = 2;       // LoRaSlowData.status bits 2-3 (#1755)
 static constexpr uint8_t LORA_SLOW_MOUNT_MASK    = (uint8_t)(0x3u << LORA_SLOW_MOUNT_SHIFT);
+static constexpr uint8_t LORA_SLOW_NO_GNSS_SHIFT = 4;       // LoRaSlowData.status bits 4-5 (FCS_NO_GNSS_WHY_*)
+static constexpr uint8_t LORA_SLOW_NO_GNSS_MASK  = (uint8_t)(0x3u << LORA_SLOW_NO_GNSS_SHIFT);
 
 // The two frames MUST agree on the shared prefix, or dispatch reads garbage.
 static_assert(offsetof(LoRaFastData, hdr) == 0, "header must lead the fast frame");
@@ -3970,7 +4025,7 @@ typedef struct
     float   temp;                   // 0.1 deg      : -40 to 200
     float   voltage;                // 0.1          : 3 to 10
     float   current;                // 1 mA         : -10000 to 10000
-    float   soc;                    // 1%           : -25 to 125
+    float   soc;                    // 1%           : -25 to 125, or a LiFePO4 pack's code (BatteryType.h)
     // #850: high-side-switch load currents, AMPS, carried on the SLOW frame.
     // 0 on any board without the TPS22811 monitors fitted (V7/V8, mini). The
     // base station forwards these to the app, which renders "no monitor" from
@@ -4002,6 +4057,8 @@ typedef struct
                                     // IMU aiding, a SensorHealthState (0 = not reported)
     uint8_t mount;                  // SLOW status bits 2-3 (#1755): an AUTO mounting's
                                     // pad confirmation, a SensorHealthState (0 = not reported)
+    uint8_t no_gnss_why;            // SLOW status bits 4-5: why the navigation filter started
+                                    // without GNSS, FCS_NO_GNSS_WHY_* (0 = not reported)
     uint8_t region;                 // v7 SLOW byte 23: the LoRa region the rocket transmits
                                     // under (LoraRegion.h; 0 = not reported, a v6/v5 rocket)
 } LoRaDataSI;

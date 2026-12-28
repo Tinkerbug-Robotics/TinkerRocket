@@ -123,10 +123,12 @@ One group per configuration command, the same names on both platforms:
 | `IMU_RATE` | 67 | `imuRateHz` | yes |
 | `GNSS_LOG` | 79 | `gnssLogSetting` | yes |
 | `ANTENNA_OFFSET` | 81 | `antennaOffsetKnown`, `antennaXMm`, `antennaYMm`, `antennaZMm` | no |
+| `BATTERY` | 88 | `batteryType` (0 LiPo or Li-ion, 1 LiFePO4) | yes |
 | `PYRO` | 34 | every `pyro1-4*` field | yes |
 
 Sent in this order. Android takes iOS's visible names (Servo, PID gains, Servo control, Gain schedule, Roll control,
-Roll profile, Flight stabilization, Fin layout, Camera, IMU mounting, IMU rate, GNSS log, GNSS antenna offset, Pyro).
+Roll profile, Flight stabilization, Fin layout, Camera, IMU mounting, IMU rate, GNSS log, GNSS antenna offset, Battery
+type, Pyro).
 
 Two ways to compare a group in two records, both pure, both ignoring roll waypoint ids and the legacy waypoint mode:
 **the same** (exactly equal; what an edit changed) and **the same on the wire** (equal at the precision the board
@@ -179,6 +181,7 @@ twins). Never before the flight computer has *answered* on this connection (*Whe
 | `CAMERA` | the flight computer's own camera type |
 | `IMU_ORIENT`, `IMU_RATE`, `GNSS_LOG` | a value is there |
 | `ANTENNA_OFFSET` | the flight computer's own offset |
+| `BATTERY` | `bty` is there (in the `config_region` report). -1, nobody has set it on this board, counts as LiPo |
 | `PYRO` | `src` is `fc` and the flight computer has it stored (`fnv` true); with a channel that fires on the way up, its limits have come too (`config_pyro_lim`, `src` `fc`) or the wait for them is over (*The waits*). On firmware that names no source: at least one channel on. Never the out computer's copy, and never "nothing stored" (four channels off is then only the default) |
 
 ### What a rocket would refuse
@@ -438,6 +441,9 @@ the active rocket is R;  A = the groups that apply to b
    NEWER FIRMWARE?  g in A, owned by R, not owed, that b's firmware was too old for, and b reports all of it now:
         owe it to b, as if it had not been sent          -- sent again, not read (*Firmware updates*)
 
+   NEVER GIVEN?  BATTERY in A, owned by R, not LiPo, not sent on this connection, and b says nobody has set it (-1):
+        owe it to b                                      -- sent, not read
+
 2. READ
      PYRO confirmed, and a later report of the flight computer's differs from it: no longer confirmed or written
      for g in A, not owed:
@@ -509,6 +515,9 @@ it a board or a rocket ended up with wrong settings:
 - *A pyro report must come after the write was taken:* the one in hand can match by chance.
 - *The limits of a channel that fires on the way up:* they come in a frame of their own; channels that match say nothing
   about the tilt a stage may light at.
+- *The battery type is the out computer's own setting,* so it says nothing of an erased flight computer and step 1
+  leaves it out. A board nobody has set judges its pack as a LiPo and says so with -1: a rocket with no battery type
+  takes that, and one that has LiFePO4 keeps it and sends it.
 - *Erased is asked about:* otherwise four channels off would be read into the rocket and sent to its other boards.
 - *A value the flight computer would refuse is owed, not read as held:* the out computer reports its copy unchecked.
 - *What is read after a failed write is owed:* the write may have got there with only its acknowledgement lost, and the

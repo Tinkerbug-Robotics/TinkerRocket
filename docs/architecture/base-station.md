@@ -245,7 +245,9 @@ mechanisms, each catching a different failure:
   within the last two minutes is still being searched for (`bs_hop_follow::kLostHoldMs`):
   the hop follow's search needs the hop channels and the session channel, and on the hop
   bench of 2026-12-11 recovery took the radio 3 s after the lost rocket's last frame and
-  its rendezvous visits came during the scan.
+  its rendezvous visits came during the scan. On a saved IREC channel the rocket does not
+  come to the rendezvous, so Phase A is a 10 s look with 30 s at home before each
+  (`bsRecoveryMayStart` in `LoraKeptChannel.h`).
 - **Transactional reconfigure** — changing frequency is a two-sided commit. The Base
   Station does not simply retune and hope; it confirms the rocket followed, and rolls
   back to the old frequency if not.
@@ -363,6 +365,15 @@ alone is found on rendezvous by silence recovery and moved back to
 the session channel; a Base Station that restarts alone stays on rendezvous, and the
 rocket, hearing it there on a rendezvous visit, stays too (see the out computer's
 rendezvous section).
+
+**IREC is the exception (2026-12-28).** The event assigns one channel and nothing may be
+sent on another one afterwards, so in that region both ends save the channel (NVS
+`lregion`, key `kept`; rules in `LoraKeptChannel.h`) and start on it. The Base Station
+saves on the commit of a cmd 10; the rocket on the first uplink it hears on the new channel
+after that, because it cannot tell a commit from a rollback. Picking another region or
+Automatic forgets it. A replacement Base Station, with nothing saved, does not find a
+rocket that has a channel saved: pick that channel in the app, or set the rocket to
+Automatic and back to IREC. The readback key is `lrk` (MHz; absent: none saved).
 
 **Identity NVS migrates; LoRa NVS wipes.** The two namespaces version separately and on
 purpose. Wiping identity is what caused the #133-era regression: the Base Station came

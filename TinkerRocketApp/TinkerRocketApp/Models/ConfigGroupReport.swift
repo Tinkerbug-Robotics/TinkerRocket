@@ -56,7 +56,7 @@ extension ConfigGroup {
             return [zip(ActiveRocketSyncer.pyroChannels(a), ActiveRocketSyncer.pyroChannels(b))
                 .allSatisfy { Self.sameOnWire($0, $1) }]
         case .servoEnable, .gainSchedule, .finLayout, .camera, .imuOrient, .imuRate, .gnssLog,
-             .antennaOffset:
+             .antennaOffset, .battery:
             return [self.same(a, b)]
         }
     }
@@ -218,6 +218,9 @@ extension RocketConfig {
         case .antennaOffset:
             guard antennaOffsetFromFlightComputer, let antennaOffset else { return nil }
             p.antennaOffset = antennaOffset
+        case .battery:
+            guard let batteryType else { return nil }
+            p.batteryType = batteryType
         case .pyro:
             guard link.pyroReportedAt != nil else { return nil }
             let own = ActiveRocketSyncer.pyroChannels(settings)
@@ -253,6 +256,7 @@ extension RocketConfig {
         case .flightStabilization: return flightStabilizationTilt != nil
         case .gnssLog: return gnssLogSetting != nil
         case .antennaOffset: return antennaOffset != nil
+        case .battery: return batteryType != nil
         case .pyro:
             return pyroLimitsSource == .flightComputer
                 || !ActiveRocketSyncer.pyroChannels(settings).contains { PyroTriggerRule.isAscent($0.mode) }
@@ -293,6 +297,12 @@ extension RocketConfig {
             return gnssLogSetting != nil
         case .antennaOffset:
             return antennaOffsetFromFlightComputer && antennaOffset != nil
+        case .battery:
+            // The out computer's own setting, not a copy. A board nobody has
+            // set vouches for the default it judges the pack by: a rocket with
+            // no battery type of its own takes that. One that has another keeps
+            // it, and the board is sent it (`ActiveRocketSyncer.neverGiven`).
+            return batteryType != nil
         case .pyro:
             // Never the out computer's copy, and never "nothing stored": four
             // channels off is then only the default. Nor an ascent channel

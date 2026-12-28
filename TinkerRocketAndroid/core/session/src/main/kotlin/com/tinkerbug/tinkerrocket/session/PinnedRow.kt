@@ -164,8 +164,9 @@ public data class PinnedRow(
 
         /**
          * The charge in percent (user, 2026-12-28); the volts while the rocket
-         * sends none, and where a percentage would mislead: a pack too high for
-         * the board would read 100%, and no pack at all 0%.
+         * sends none (a LiFePO4 pack has none), and where a percentage would
+         * mislead: a pack too high for the board would read 100%, and no pack
+         * at all 0%.
          */
         private fun batterySlot(t: TelemetryData): Slot {
             val volts = t.voltage ?: return Slot("—")

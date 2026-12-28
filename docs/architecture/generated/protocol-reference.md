@@ -213,8 +213,8 @@ that changes size fails the build rather than corrupting a log silently.
 | `PadContextHg` | 37 |
 | `MagCalStatusData` | 36 |
 | `PadContextAnt` | 33 |
+| `FcStatusData` | 32 |
 | `HeadingFitData` | 32 |
-| `FcStatusData` | 31 |
 | `BaseStationStorageStatsData` | 26 |
 | `GnssCheckData` | 24 |
 | `LoRaSlowData` | 24 |
@@ -279,7 +279,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 
 ### app to Out Computer
 
-68 commands.
+69 commands.
 
 | Cmd | Constant | Description |
 |-----|----------|-------------|
@@ -350,6 +350,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 85 | `LORA_CMD_SET_REGION` | LoRa region override: [code], 0 = Automatic. Works with the FC rail off: it is NVS, and the radio takes it… |
 | 86 | `BLE_CMD_SET_PHONE_REGION` | The phone's region from its own location: [code], 0 = none |
 | 87 | `LORA_CMD_SET_PAD_FULL_RATE` | Pad telemetry rate: [full], 1 = Full rate, 0 = Automatic |
+| 88 | `BLE_CMD_SET_BATTERY_TYPE` | What the pack is: [type], 0 = LiPo or Li-ion, 1 = LiFePO4 |
 | 200 |  | Bench-only: arm config-frame drops, see test_cfg_drop_count |
 
 > 8 of these have no comment in the dispatch and so no
@@ -472,6 +473,7 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_SIM_BIT` | `0x40` (64) |  |
 | `LORA_SLOT_CYCLE` | `0x06` (6) |  |
 | `LORA_SLOW_MOUNT_SHIFT` | `0x02` (2) | LoRaSlowData.status bits 2-3 (#1755) |
+| `LORA_SLOW_NO_GNSS_SHIFT` | `0x04` (4) | LoRaSlowData.status bits 4-5 (FCS_NO_GNSS_WHY_*) |
 | `LORA_SLOW_SLOT` | `0x05` (5) | 0-based index within the cycle |
 | `LORA_STATE_SHIFT` | `0x04` (4) | bits 4-6: rocket state |
 | `LORA_TX_SLOT_COUNT` | `0x03` (3) | slot = (rid - 1) % 3 unless that slot is taken |

@@ -22,7 +22,7 @@ final class PinnedRowCasesTests: XCTestCase {
     func testTheSharedCases() throws {
         let file = try fixture()
         let cases = try XCTUnwrap(file["cases"] as? [Object])
-        XCTAssertGreaterThanOrEqual(cases.count, 75, "the file lost its cases")
+        XCTAssertGreaterThanOrEqual(cases.count, 97, "the file lost its cases")
         XCTAssertEqual(PadVerdict.notOverRadio, file["notOverRadio"] as? String)
         for one in cases {
             let name = try XCTUnwrap(one["name"] as? String)
@@ -38,7 +38,8 @@ final class PinnedRowCasesTests: XCTestCase {
                 known: .init(
                     pyroSettings: pyroSettings,
                     sharesID: one["sharesID"] as? Bool ?? false,
-                    updateUnfinished: one["updateUnfinished"] as? Bool ?? false),
+                    updateUnfinished: one["updateUnfinished"] as? Bool ?? false,
+                    family: try family(one)),
                 powerOffSent: one["powerOffSent"] as? Bool ?? false)
 
             for (key, want) in try XCTUnwrap(one["row"] as? Object) {
@@ -58,17 +59,22 @@ final class PinnedRowCasesTests: XCTestCase {
         }
     }
 
+    private func family(_ one: Object) throws -> BoardFamily? {
+        try (one["family"] as? String).map { try XCTUnwrap(["beetle": .beetle, "mantis": .mantis][$0]) }
+    }
+
     /// What a tap on a dot that is not green opens.
     func testTheSharedDots() throws {
         let file = try fixture()
         let dots = try XCTUnwrap(file["dots"] as? [Object])
-        XCTAssertGreaterThanOrEqual(dots.count, 26, "the file lost its dots")
+        XCTAssertGreaterThanOrEqual(dots.count, 29, "the file lost its dots")
         for one in dots {
             let name = try XCTUnwrap(one["name"] as? String)
             let t = try telemetry(one, base: file)
             let known = PadVerdict.Known(
                 pyroSettings: try XCTUnwrap(PadVerdict.PyroSettings(rawValue: one["pyroSettings"] as? String ?? "onBoard")),
-                magCalibrated: one["magCalibrated"] as? Bool, steers: one["steers"] as? Bool ?? false)
+                magCalibrated: one["magCalibrated"] as? Bool, steers: one["steers"] as? Bool ?? false,
+                family: try family(one))
             let dot = one["dot"] as? String
             let row = try XCTUnwrap(
                 PadVerdict.healthRows(t, pyroSettings: known.pyroSettings).first { $0.name == dot }, name)

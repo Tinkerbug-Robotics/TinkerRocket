@@ -58,13 +58,16 @@ TEST(RocketComputerTypes, KnownSizes) {
     // v6 appends the barometer's restarts (two counts and the chip ID the
     // last one read back); v5 (26 B) stays a length decoders and the out
     // computer must still accept.
-    EXPECT_EQ(sizeof(FcStatusData),    31u);
+    // v7 appends why the navigation filter started without GNSS (one byte);
+    // v6 (31 B) stays a length decoders and the out computer must still accept.
+    EXPECT_EQ(sizeof(FcStatusData),    32u);
     EXPECT_EQ(FC_STATUS_V1_SIZE,       5u);
     EXPECT_EQ(FC_STATUS_V2_SIZE,       7u);
     EXPECT_EQ(FC_STATUS_V3_SIZE,       23u);
     EXPECT_EQ(FC_STATUS_V4_SIZE,       24u);
     EXPECT_EQ(FC_STATUS_V5_SIZE,       26u);
     EXPECT_EQ(FC_STATUS_V6_SIZE,       31u);
+    EXPECT_EQ(FC_STATUS_V7_SIZE,       32u);
     EXPECT_EQ(offsetof(FcStatusData, time_us), 0u);
     EXPECT_EQ(offsetof(FcStatusData, flags),   4u);
     EXPECT_EQ(offsetof(FcStatusData, scap_mv), 5u);
@@ -78,6 +81,7 @@ TEST(RocketComputerTypes, KnownSizes) {
     EXPECT_EQ(offsetof(FcStatusData, baro_restarts), 26u);
     EXPECT_EQ(offsetof(FcStatusData, baro_restarts_ok), 28u);
     EXPECT_EQ(offsetof(FcStatusData, baro_chip_id), 30u);
+    EXPECT_EQ(offsetof(FcStatusData, no_gnss_why), 31u);
     EXPECT_EQ(sizeof(LoRaFrameHeader), 7u);   // #850: shared prefix, both frames
     EXPECT_EQ(sizeof(LoRaFastData),   55u);  // #850: 5-of-6 slots
     EXPECT_EQ(sizeof(LoRaSlowData),   24u);  // #850: 1-of-6 slots; v6: + status; v7: + region
@@ -3535,6 +3539,16 @@ TEST(LoraSlowStatus, TheMountBitsSitAboveTheGnssImu) {
     EXPECT_EQ(SIZE_OF_LORA_SLOW_V6, 23u);
 }
 
+// Bits 4-5 why the navigation filter started without GNSS, above both and, as
+// they were, without a version change.
+TEST(LoraSlowStatus, TheNoGnssBitsSitAboveTheMount) {
+    EXPECT_EQ(LORA_SLOW_NO_GNSS_SHIFT, 4u);
+    EXPECT_EQ(LORA_SLOW_NO_GNSS_MASK, 0x30u);
+    EXPECT_EQ(LORA_SLOW_NO_GNSS_MASK & (LORA_SLOW_GNSS_IMU_MASK | LORA_SLOW_MOUNT_MASK), 0u);
+    EXPECT_LE(FCS_NO_GNSS_WHY_COUNT, 4u);   // every code fits the two bits
+    EXPECT_EQ(LORA_PROTO_VERSION, 7u);
+}
+
 // ============================================================================
 // GNSS_RTCM_MSG (0x95): raw RTCM3 frames split into I2S-sized parts
 // ============================================================================
@@ -3727,6 +3741,50 @@ TEST(RocketComputerTypes, FcStatusGnssImuWhy)
     EXPECT_EQ(FCS_GNSS_IMU_WHY_PAD_CHECK, 11u);
     EXPECT_EQ(FCS_GNSS_IMU_WHY_DROPPED, 12u);
     EXPECT_EQ(FCS_GNSS_IMU_WHY_COUNT, 13u);
+}
+
+// v7: why the navigation filter started without GNSS, read only from a frame
+// long enough to carry it (an FC image from before v7 says nothing: 0) and only
+// as a code the two bits onward can hold.
+TEST(RocketComputerTypes, FcStatusNoGnssWhy)
+{
+    for (uint8_t why : {uint8_t{FCS_NO_GNSS_WHY_NONE}, uint8_t{FCS_NO_GNSS_WHY_NO_ANSWER},
+                        uint8_t{FCS_NO_GNSS_WHY_NO_FIX}, uint8_t{FCS_NO_GNSS_WHY_LEFT_OUT}})
+    {
+        FcStatusData fcs{};
+        fcs.baro_chip_id = 0x50;
+        fcs.no_gnss_why  = why;
+        uint8_t buf[sizeof(FcStatusData)];
+        memcpy(buf, &fcs, sizeof(buf));
+        EXPECT_EQ(buf[FC_STATUS_V6_SIZE], why);              // v7 is v6 and this byte
+        EXPECT_EQ(fcStatusNoGnssWhy(buf, sizeof(buf)), why);
+        // an older image's frame, none
+        for (size_t len : {FC_STATUS_V6_SIZE, FC_STATUS_V5_SIZE, FC_STATUS_V4_SIZE, FC_STATUS_V3_SIZE,
+                           FC_STATUS_V2_SIZE, FC_STATUS_V1_SIZE, size_t{0}})
+            EXPECT_EQ(fcStatusNoGnssWhy(buf, len), FCS_NO_GNSS_WHY_NONE) << len;
+        EXPECT_EQ(fcStatusNoGnssWhy(nullptr, sizeof(buf)), FCS_NO_GNSS_WHY_NONE);
+        // a later version that appends still reads here
+        uint8_t longer[sizeof(FcStatusData) + 4] = {};
+        memcpy(longer, buf, sizeof(buf));
+        EXPECT_EQ(fcStatusNoGnssWhy(longer, sizeof(longer)), why);
+    }
+    // a code from a newer FC that the two bits onward cannot hold says nothing,
+    // rather than wrap into another reason
+    for (uint8_t why : {uint8_t{FCS_NO_GNSS_WHY_COUNT}, uint8_t{5}, uint8_t{0xFF}})
+    {
+        FcStatusData fcs{};
+        fcs.no_gnss_why = why;
+        uint8_t buf[sizeof(FcStatusData)];
+        memcpy(buf, &fcs, sizeof(buf));
+        EXPECT_EQ(fcStatusNoGnssWhy(buf, sizeof(buf)), FCS_NO_GNSS_WHY_NONE) << int(why);
+    }
+    // The numbers are the wire's (LoRa status bits 4-5, Bluetooth "fs" bits
+    // 11-12): both apps and the log readers key on them, so they never change.
+    EXPECT_EQ(FCS_NO_GNSS_WHY_NONE, 0u);
+    EXPECT_EQ(FCS_NO_GNSS_WHY_NO_ANSWER, 1u);
+    EXPECT_EQ(FCS_NO_GNSS_WHY_NO_FIX, 2u);
+    EXPECT_EQ(FCS_NO_GNSS_WHY_LEFT_OUT, 3u);
+    EXPECT_EQ(FCS_NO_GNSS_WHY_COUNT, 4u);
 }
 
 // v5: what the receiver tracks, fix or no fix, read only from a frame long

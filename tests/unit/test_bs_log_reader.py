@@ -129,8 +129,8 @@ def _fast_frame(seq, *, palt=1234, sats=11):
     return bytes(b)
 
 
-def _slow_frame(seq, *, cam_ma=1480, servo_ma=340, volt_u8=187, gnss_imu=0, mount=0, region=1,
-                v5=False, v6=False):
+def _slow_frame(seq, *, cam_ma=1480, servo_ma=340, volt_u8=187, gnss_imu=0, mount=0, no_gnss_why=0,
+                region=1, soc=79, v5=False, v6=False):
     size = (bs_log.SIZE_OF_LORA_SLOW_V5 if v5 else
             bs_log.SIZE_OF_LORA_SLOW_V6 if v6 else bs_log.SIZE_OF_LORA_SLOW)
     version = (bs_log.LORA_PROTO_VERSION_V5 if v5 else
@@ -138,7 +138,7 @@ def _slow_frame(seq, *, cam_ma=1480, servo_ma=340, volt_u8=187, gnss_imu=0, moun
     b = bytearray(size)
     b[0:7] = _lora_hdr(seq, bs_log.LORA_FRAME_SLOW, version=version)
     if not v5:
-        b[7 + 15] = gnss_imu | (mount << 2)           # v6 status
+        b[7 + 15] = gnss_imu | (mount << 2) | (no_gnss_why << 4)   # v6 status
     if not v5 and not v6:
         b[7 + 16] = region                            # v7 region
     o = 7
@@ -147,7 +147,7 @@ def _slow_frame(seq, *, cam_ma=1480, servo_ma=340, volt_u8=187, gnss_imu=0, moun
     struct.pack_into('<h', b, o + 5, 215)             # temp x10
     b[o + 7] = volt_u8
     struct.pack_into('<h', b, o + 8, -450)            # current mA
-    struct.pack_into('<b', b, o + 10, 79)             # soc
+    struct.pack_into('<b', b, o + 10, soc)            # soc
     struct.pack_into('<2H', b, o + 11, cam_ma, servo_ma)
     return bytes(b)
 
@@ -202,6 +202,17 @@ def test_forward_fill_across_frame_types(tmp_path):
     assert rows[2]['pressure_alt'] == 1500
     assert rows[2]['cam_a'] == pytest.approx(1.48)
     assert rows[2]['soc'] == 79
+
+
+@pytest.mark.parametrize('soc', [-100, -101])
+def test_a_lifepo4_pack_leaves_the_charge_empty(tmp_path, soc):
+    """It has no percentage: the frame says what the pack is instead (BatteryType.h)."""
+    p = tmp_path / 'lora_soc.bin'
+    _write_log(p, [_rx_record(100, _slow_frame(0, soc=soc))])
+    rows, _, _ = bs_log.read_bs_log(p)
+    assert rows[0]['soc'] is None
+    header, line = bs_log.rows_to_csv(rows).splitlines()[:2]
+    assert dict(zip(header.split(','), line.split(',')))['soc'] == ''
 
 
 def test_gap_is_computed_from_seq(tmp_path):
@@ -277,6 +288,23 @@ def test_the_mount_bits_ride_beside_the_gnss_imu(tmp_path):
     assert [r['gnss_imu'] for r in rows] == [1, 1, 3, 2, 0]    # untouched by the mount bits
 
 
+def test_the_no_gnss_bits_ride_above_the_mount(tmp_path):
+    # status bits 4-5, why the navigation filter started without GNSS; 0 from a
+    # rocket that predates them and from a v5 one
+    p = tmp_path / 'lora_013.bin'
+    _write_log(p, [_rx_record(100, _slow_frame(0, gnss_imu=1, mount=2, no_gnss_why=2)),
+                   _rx_record(600, _fast_frame(1)),
+                   _rx_record(1100, _slow_frame(2, mount=1, no_gnss_why=1)),
+                   _rx_record(1600, _slow_frame(3, v6=True, no_gnss_why=3)),
+                   _rx_record(2100, _slow_frame(4, gnss_imu=3, mount=3)),   # before it: 0
+                   _rx_record(2600, _slow_frame(5, v5=True))])
+    rows, _, _ = bs_log.read_bs_log(p)
+    assert bs_log.LORA_SLOW_NO_GNSS_MASK == 0x30 and bs_log.LORA_SLOW_NO_GNSS_SHIFT == 4
+    assert [r['no_gnss_why'] for r in rows] == [2, 2, 1, 3, 0, 0]   # forward-filled across the fast frame
+    assert [r['mount'] for r in rows] == [2, 2, 1, 0, 3, 0]         # untouched by the bits above
+    assert [r['gnss_imu'] for r in rows] == [1, 1, 0, 0, 3, 0]
+
+
 def test_v7_slow_frame_carries_the_region_and_v6_reads_as_none(tmp_path):
     p = tmp_path / 'lora_012.bin'
     _write_log(p, [_rx_record(100, _slow_frame(0, region=9)),
@@ -325,9 +353,11 @@ def test_the_v7_and_v5_goldens_read_alike():
     assert all(r.get('gnss_imu', 0) == 0 for r in v5_rows)
     assert {r['mount'] for r in v6_rows if r['frame'] == 'slow'} == {2}   # #1755
     assert all(r.get('mount', 0) == 0 for r in v5_rows)
+    assert {r['no_gnss_why'] for r in v6_rows if r['frame'] == 'slow'} == {2}   # no usable fix
+    assert all(r.get('no_gnss_why', 0) == 0 for r in v5_rows)
     assert {r['region'] for r in v6_rows if r['frame'] == 'slow'} == {1}  # v7: United States
     assert all(r.get('region', 0) == 0 for r in v5_rows)
-    skip = {'gnss_imu', 'mount', 'region', 'frame_len', 'lora_proto'}
+    skip = {'gnss_imu', 'mount', 'no_gnss_why', 'region', 'frame_len', 'lora_proto'}
 
     def same(r):   # NaN (an unknown RSSI) compares equal to itself here
         return {k: ('nan' if isinstance(v, float) and v != v else v)

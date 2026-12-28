@@ -8,4 +8,5 @@
  "slow_frame_len": 22,
  "gnss_imu": 0,
  "mount": 0,
+ "no_gnss_why": 0,
  "region": 0}

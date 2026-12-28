@@ -399,6 +399,21 @@ GpsInsEKF, a 15-state error-state EKF, fuses IMU, barometer, magnetometer, and G
 converted from the sensor library's FLU convention (X forward, Y left, Z up) to the
 filter's FRD (X forward, Y right, Z down) on the way in.
 
+**Either filter can start without GNSS, and the telemetry says why.** With no usable fix,
+the filter starts from the IMU and the barometer at a pad-relative 0 N 0 E, with GNSS held
+out and flight stabilization off (`nav_start_policy.h`): at once for a receiver that failed its
+bring-up, and since #1762 also for one that answers, 2 minutes after boot in `READY` or at
+once in `PRELAUNCH`. A usable fix that comes later on the pad starts it over. The health
+word's `SH_GNSS_ABSENT` is `SH_BAD` for every such start, because the apps in use read no
+other value of it. Which start it was travels beside it as one of four codes
+(`FCS_NO_GNSS_WHY_*`, `nav_start::noGnssWhy`): 0 none, or not known; 1 the receiver does not
+answer (it failed its bring-up, or has sent nothing for 30 s); 2 it answers with no usable
+fix; 3 it was left out of this boot, or this image only logs it. The code goes to the Out
+Computer in `FC_STATUS_MSG` v7, over LoRa in bits 4-5 of the slow frame's status byte, and
+to the apps in bits 11-12 of the Bluetooth key `fs`. Bit 10 of `fs` is never sent: both
+apps keep their own past-apogee latch there. The code has no key of its own because a frame
+without a fix can be 2 bytes short of trimming.
+
 These gates are worth knowing:
 
 - **The GNSS vertical is held out of the filter from launch until it qualifies**
@@ -718,10 +733,10 @@ repeats do not run it either. After a boot the first four answers are treated th
 
 ### Pad continuity, once a second (#1716)
 
-`servicePadContinuity()` reads the four continuity pins once a second in `READY` and
-`PRELAUNCH` (`pad_cont_policy.h`). A reading replaces the reported one only after two reads
-in a row agree on it, so a change shows within 1 to 2 s and one spike on a pin cannot flip a
-channel. Before this, outside a fire the FC read the pins only at the `READY → PRELAUNCH`
+`servicePadContinuity()` reads the four continuity pins once a second in `READY`,
+`PRELAUNCH` and `LANDED` (`pad_cont_policy.h`). A reading replaces the reported one only after
+two reads in a row agree on it, so a change shows within 1 to 2 s and one spike on a pin cannot
+flip a channel. Before this, outside a fire the FC read the pins only at the `READY → PRELAUNCH`
 edge and on the app's Test Continuity, and reported that one reading for the whole pad wait:
 a lead pulled out on the rail kept showing continuity, and an e-match connected after the
 GNSS fix showed open until someone tapped Test Continuity. Both one-shot reads still land at
@@ -731,9 +746,21 @@ once, and the reader carries on from what they found.
 - It is a bare pin read with the arm down: on every board but V5 the divider runs from the
   FC's own supply (#264). V5 reads continuity only with the arm up, so it keeps the
   `PRELAUNCH` read and Test Continuity and has no reader.
-- It does not read after the post-flight lockout, or while the arm is up or a channel has
-  left Idle (a channel mid-pulse reads open either way). In flight the `ArmSettle` read
-  refreshes a channel as it fires.
+- It does not read while the arm is up or a channel is Queued, settling or firing (a channel
+  mid-pulse reads open either way). In flight the `ArmSettle` read refreshes a channel as it
+  fires.
+- **A fired channel does not stop it (#2157).** A ground test leaves its channel Done until the
+  next launch or a restart, and a simulated flight leaves every channel it stepped through
+  Done. One Done channel used to stop the reads of all four, so a lead pulled out after a
+  ground test kept showing continuity. Now the fired channel reads open once its e-match has
+  burned, and closed when a new one goes in. An enabled channel that was test-fired therefore
+  turns the pad verdict to "Do not fly" until it has a new e-match. A test fire ends by
+  clearing the reads counted so far: one from before the pulse never pairs with one after it.
+- **It reads after landing too (#2157),** so a charge that did not fire can be told from one
+  that is gone. The post-flight lockout (#317) holds the arm down, and a bare read never raises
+  it. Closed after a fire is not proof that the charge is live: a burned e-match can short.
+  After a normal flight the enabled channels whose e-matches burned open read red in the apps'
+  Sensor Health, where they used to keep the reading from the flight.
 - Each time it starts it gives the four pads back to plain GPIO input, as Test Continuity
   does before its read, and it logs each change (`[PYRO] Pad CONT chN: continuity -> open`).
 - On USB power alone every channel still reads as continuity: that comes from the hardware.

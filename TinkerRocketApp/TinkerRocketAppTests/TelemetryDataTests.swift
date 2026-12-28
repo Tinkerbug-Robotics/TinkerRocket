@@ -175,6 +175,7 @@ final class TelemetryDataTests: XCTestCase {
     /// Bit layout must match TR_BLE_To_APP.cpp:buildTelemetryJSON.
     ///   b0=lnch b1=vapo b2=aapo b3=land
     ///   b4=pwr  b5=cam  b6=log  b7=bslog
+    /// (b8 sim, b9 burnout, b10 this app's own latch, b11-12 noGnssReason, below)
     func testFlightStatusBits_AllBitsResolve() throws {
         // 0xFF — every flag should resolve true.
         let allSet = try JSONDecoder().decode(
@@ -275,6 +276,60 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertTrue(try decode(health: 3 << 22).gnssAbsentMode)
         XCTAssertFalse(try decode(health: 1 << 8).gnssAbsentMode)   // fix health ≠ absent mode
         XCTAssertFalse(try decode(health: 0).gnssAbsentMode)
+    }
+
+    // MARK: - Why the navigation filter started without GNSS (fs bits 11-12)
+
+    /// GNSS-absent mode as the firmware sends it: SH_BAD at shift 22.
+    private static let absentHealth = 3 << 22
+
+    private func decode(fs: Int, health: Int) throws -> TelemetryData {
+        try JSONDecoder().decode(TelemetryData.self,
+                                 from: "{\"fs\":\(fs),\"h\":\(health)}".data(using: .utf8)!)
+    }
+
+    /// The raw "fs" numbers of TR_BLE_To_APP.cpp (code << 11), pinned here apart
+    /// from the shift in the code.  The same numbers are in the Android test and
+    /// in tests/unit/test_no_gnss_why_wiring.py.
+    func testNoGnssReason_EachCodeDecodes() throws {
+        XCTAssertEqual(try decode(fs: 2048, health: Self.absentHealth).noGnssReason, .noAnswer)
+        XCTAssertEqual(try decode(fs: 4096, health: Self.absentHealth).noGnssReason, .noFix)
+        XCTAssertEqual(try decode(fs: 6144, health: Self.absentHealth).noGnssReason, .leftOut)
+        // Beside every flag the firmware sends (bits 0-9), and the apps' own bit 10.
+        XCTAssertEqual(try decode(fs: 4096 | 0x3FF, health: Self.absentHealth).noGnssReason, .noFix)
+        XCTAssertEqual(try decode(fs: 4096 | 0x7FF, health: Self.absentHealth).noGnssReason, .noFix)
+        XCTAssertNil(try decode(fs: 0x7FF, health: Self.absentHealth).noGnssReason)
+    }
+
+    /// Older firmware sends the mode and no reason, and the mode itself reads the
+    /// same with every reason: an app that shows its banner on it goes on doing so.
+    func testNoGnssReason_NilWithoutACodeAndTheModeStays() throws {
+        let older = try decode(health: Self.absentHealth)      // no "fs" at all
+        XCTAssertTrue(older.gnssAbsentMode)
+        XCTAssertNil(older.noGnssReason)
+        for fs in [0, 16, 2048, 4096, 6144] {
+            XCTAssertTrue(try decode(fs: fs, health: Self.absentHealth).gnssAbsentMode, "fs \(fs)")
+        }
+    }
+
+    /// The code means nothing outside the mode (a filter that started on a fix).
+    func testNoGnssReason_NilOutsideTheMode() throws {
+        for fs in [2048, 4096, 6144] {
+            XCTAssertNil(try decode(fs: fs, health: 0).noGnssReason, "fs \(fs)")
+            XCTAssertNil(try decode(fs: fs, health: 2 << 22).noGnssReason, "fs \(fs)")
+        }
+    }
+
+    /// Bit 10 is this app's own past-apogee latch, and the flags keep their
+    /// meaning beside a code.
+    func testNoGnssReason_TouchesNoOtherFlag() throws {
+        for fs in [2048, 4096, 6144] {
+            let t = try decode(fs: fs, health: Self.absentHealth)
+            XCTAssertFalse(t.past_apogee, "fs \(fs)")
+            XCTAssertFalse(t.launch_flag || t.vel_apo || t.alt_apo || t.landed_flag || t.pwr_pin_on
+                || t.camera_recording || t.logging_active || t.bs_logging_active
+                || t.sim_active || t.burnout_flag, "fs \(fs)")
+        }
     }
 
     // MARK: - Measured pyro continuity (SH_PYRO_MEAS_SHIFT, bits 24-30)
