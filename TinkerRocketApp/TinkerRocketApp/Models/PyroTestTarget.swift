@@ -109,6 +109,64 @@ struct PyroTestTarget {
     var heading: String { "\(rocket), \(PyroChannelText.title(channel))" }
 }
 
+/// What the test screen says after a fire on the rocket's own link: whether the
+/// flight computer fired the channel. It refuses a fire without a word, and the
+/// screen then said only that the command was sent.
+///
+/// FIRED means that the pulse went out, not that the charge burned, so it takes
+/// the continuity to say more. Only `fired` is green; all others say to treat the
+/// charge as live. Through a base station: `PyroFireVerdict`.
+nonisolated enum PyroDirectResult: Equatable {
+    /// CONT right before the fire, OPEN after it.
+    case fired
+    case stillCont
+    case notContBefore
+    case noReading
+    case notReported
+    /// The channel showed FIRED before this fire. It does until the flight
+    /// computer restarts, so that says nothing of this one.
+    case firedEarlier
+    case noData
+
+    /// - Parameters:
+    ///   - was: whether the channel showed FIRED during the countdown.
+    ///   - now: whether it does after the fire.
+    ///   - before: its continuity right before the fire.
+    ///   - after: its continuity now, `.noData` once the link is gone or silent.
+    static func of(was: Bool, now: Bool, before: BLEDevice.PyroContinuity,
+                   after: BLEDevice.PyroContinuity) -> PyroDirectResult {
+        if after == .noData { return .noData }
+        if !now { return .notReported }
+        if before == .present, after == .open { return .fired }
+        if was { return .firedEarlier }
+        switch after {
+        case .present: return .stillCont
+        case .open: return .notContBefore
+        default: return .noReading
+        }
+    }
+
+    func text(_ channel: Int) -> String {
+        let ch = PyroChannelText.title(channel)
+        switch self {
+        case .fired: return "\(ch) fired and now reads OPEN."
+        case .stillCont: return "\(ch) fired but still reads CONT. The charge may not have burned: treat it as live."
+        case .notContBefore:
+            return "\(ch) fired, but it did not read CONT before the fire. "
+                + "The charge may not have been connected: treat it as live."
+        case .noReading:
+            return "\(ch) fired, but there is no continuity reading after it. Treat the charge as live."
+        case .notReported:
+            return "The flight computer did not report \(ch) as fired. Treat the charge as live."
+        case .firedEarlier:
+            return "\(ch) was already FIRED before this test, so the app cannot tell if it fired again. "
+                + "Treat the charge as live."
+        case .noData:
+            return "No data from the board, so the app cannot tell if \(ch) fired. Treat the charge as live."
+        }
+    }
+}
+
 /// The words of a test and of a channel's page through a base station, the same
 /// on Android.
 nonisolated enum PyroTestText {
@@ -121,6 +179,18 @@ nonisolated enum PyroTestText {
     static let unknown = "Trigger unknown"
     /// At zero, for a rocket that spaces its frames out on the pad.
     static let tooLongAgo = "The base station did not hear the rocket in the last 3 s — no fire command sent"
+
+    /// The countdown runs only while its stop button can be seen and tapped.
+    static let covered = "The app was covered or left, so the countdown stopped — no fire command sent"
+
+    /// Which board fires, for two in one rocket or two rockets of one name; nil
+    /// while that is not known. A board that nobody gave an ID has 0.
+    /// - Parameters:
+    ///   - followed: the ID the base station follows, `own` that of the board on this link.
+    static func board(relayed: Bool, followed: UInt8?, own: UInt8) -> String? {
+        let id = relayed ? followed ?? 0 : own
+        return id > 0 ? "Board ID \(id)" : nil
+    }
 
     /// As on its tile.
     static func trigger(_ c: PyroChannelConfig?, _ units: UnitSystem) -> String {
