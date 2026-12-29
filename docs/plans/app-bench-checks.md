@@ -145,3 +145,14 @@ Setup: a rocket with a flight on it, best one whose charges fired. An iPhone and
 - [ ] **A flight off a Beetle.** In the column list there is no Roll Command, no flight stabilization and no Diagnostics.
 - [ ] **The path at the field.** iPhone in airplane mode: the path screen says OFFLINE and opens on the saved map, with the path on it. Copy the landing position into a maps app later: it is where the rocket was.
 - [ ] **Several at once.** In Saved Flights, Select three flights and share them to a computer: every file arrives, once.
+
+## The small findings of the bench session (2026-12-29, #2157)
+
+What the bench session of the owner code found on the side, fixed in both apps. Tests only: none of it has been tried on a phone.
+
+Setup: a base station and a rocket on another network ID than a phone's, and that phone with neither in My Devices. An iPhone and a Pixel.
+
+- [ ] **A new board on another network.** Connect the rocket: its setup asks whether it stays on its ID or moves to the phone's network, and Save waits for that. Stay: the base station still hears it. Forget it in My Devices, connect it again and choose to move it: the base station no longer hears it. (T10-S2)
+- [ ] **Another owner's board.** With a board that opens with somebody else's code in My Devices, on that owner's network: My Devices does not mark it, the Network page says "On ID …, its owner's network", and "Move all devices" leaves it there.
+- [ ] **Back.** Pixel, connected: Back on Settings, Files and Map goes to the dashboard, and the board stays connected.
+- [ ] **Forget This Code.** In Share Access, on a phone that is not the owner's only one: after it, the boards say "Needs a Code" in the scan list, and the code entered as My Own opens them again. On an iPhone the code is gone from the owner's other Apple devices, too.

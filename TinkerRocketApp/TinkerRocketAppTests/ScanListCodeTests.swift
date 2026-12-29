@@ -157,15 +157,39 @@ final class ScanListCodeTests: XCTestCase {
         return try XCTUnwrap(nil, "no page with \(text): \(root.topSheet?.labels ?? [])", line: line)
     }
 
+    /// For a code entered by mistake: the boards keep it.
+    func testForgettingTheCodeIsAskedAboutFirst() async throws {
+        fleet.knownDevices.deviceDidReportIdentity(unitID: "a1", name: "Bench 2", deviceType: .rocket, networkID: 5,
+                                                   rocketID: 1, pusher: nil)
+        fleet.knownDevices.markProvisioned("a1")
+        let root = await host(NavigationStack { ShareAccessView(fleet: fleet) }.environmentObject(store))
+        XCTAssertTrue(root.labels.contains(OwnerCopy.boardsFooter), "\(root.labels)")
+        for (answer, left) in [("Cancel", 1), (OwnerCopy.forgetConfirm, 0)] {
+            try await root.tap(OwnerCopy.forgetCode)
+            let question = try await root.alert()
+            XCTAssertEqual(question.title, OwnerCopy.forgetQuestion)
+            XCTAssertEqual(question.message, OwnerCopy.forgetWarning)
+            try await question.press(answer)
+            await root.waitForNoSheet()
+            XCTAssertEqual(owners.codes.count, left, answer)
+        }
+        XCTAssertEqual(owners.mode, .undecided)
+        XCTAssertTrue(root.buttons.contains(OwnerCopy.protectYourBoards), "\(root.buttons)")
+        XCTAssertFalse(root.buttons.contains(OwnerCopy.forgetCode), "\(root.buttons)")
+    }
+
     private func host() async -> UIViewController {
+        await host(DashboardView(fleet: self.fleet)
+            .environmentObject(store)
+            .environmentObject(syncer)
+            .environmentObject(PreflightStore(directory: directory.appendingPathComponent("preflight"))))
+    }
+
+    private func host<V: View>(_ view: V) async -> UIViewController {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let w = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
         w.frame = CGRect(x: 0, y: 0, width: 390, height: 2400)
-        let controller = UIHostingController(rootView: DashboardView(fleet: self.fleet)
-            .environmentObject(store)
-            .environmentObject(syncer)
-            .environmentObject(PreflightStore(directory: directory.appendingPathComponent("preflight")))
-            .defaultAppStorage(defaults))
+        let controller = UIHostingController(rootView: view.defaultAppStorage(defaults))
         w.rootViewController = controller
         w.makeKeyAndVisible()
         window = w

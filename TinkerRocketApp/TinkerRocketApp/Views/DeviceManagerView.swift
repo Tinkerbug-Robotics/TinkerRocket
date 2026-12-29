@@ -48,9 +48,11 @@ struct DeviceManagerView: View {
 
     /// Listed devices whose target network ID differs from the app's: the
     /// ones the list marks, and the ones the Network page lists (NetworkView).
-    private var mismatchedDevices: [KnownDevice] {
-        guard networkID > 0 else { return [] }
-        return linked.filter { $0.isOffNetwork(appNid) }
+    private var mismatchedDevices: [KnownDevice] { linked.filter(isMismatched) }
+
+    /// A board of another owner's is not marked: it is where its owner has it.
+    private func isMismatched(_ rec: KnownDevice) -> Bool {
+        networkID > 0 && rec.isOffNetwork(appNid) && !fleet.owners.isAnothers(rec.unitID)
     }
 
     var body: some View {
@@ -228,7 +230,7 @@ struct DeviceManagerView: View {
 
     private func networkLabel(_ rec: KnownDevice) -> some View {
         let connected = fleet.connectedDevice(unitID: rec.unitID) != nil
-        let mismatch = networkID > 0 && rec.isOffNetwork(appNid)
+        let mismatch = isMismatched(rec)
         return HStack(spacing: 6) {
             if connected {
                 Circle().fill(Color.green).frame(width: 8, height: 8)

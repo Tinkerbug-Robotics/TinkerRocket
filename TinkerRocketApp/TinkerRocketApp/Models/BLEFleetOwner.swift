@@ -262,6 +262,14 @@ extension BLEFleet {
         ownerCodesChanged()
     }
 
+    /// The code goes from this phone and stays on the boards. One that is
+    /// connected stays connected, and is a board of somebody else's from here on:
+    /// it is not to be given a code of this phone's.
+    func forgetOwnerCode() {
+        for device in devices where device.ownerEntry?.kind == .own { device.ownerEntry = nil }
+        owners.forgetOwn()
+    }
+
     /// The setup sheet is done with it.
     func boardWasSetUp(_ device: BLEDevice) {
         device.wasJustSetUp = true

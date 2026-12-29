@@ -366,6 +366,33 @@ final class OwnerConnectionTests: XCTestCase {
         XCTAssertNil(board.owner, "and it does not come back")
     }
 
+    /// They keep it, and the one that is connected is given no other.
+    func testAForgottenCodeStaysOnTheBoards() throws {
+        let own = try XCTUnwrap(owners.makeOwn()).key
+        owners.add("AAAA0000", use: .always, from: "Dana")
+        setUp("a1", "a2")
+        let board = Board("a1", owner: own), new = Board("a2")
+        see(board)
+        for one in [board, new] {
+            one.connect(fleet)
+            one.identify()
+        }
+        XCTAssertEqual(new.owner, own)
+        fleet.forgetOwnerCode()
+        XCTAssertEqual(owners.mode, .undecided)
+        for one in [board, new] { one.identify() }
+        fleet.protectBoards()
+        XCTAssertNotEqual(owners.own?.key, own)
+        XCTAssertEqual([board.owner, new.owner], [own, own])
+        XCTAssertEqual(board.state, "open")
+        XCTAssertEqual(owners.shared.map(\.from), ["Dana"])
+        XCTAssertTrue(owners.isAnothers("a1"))
+        drop(board)
+        see(board)
+        board.connect(fleet)
+        XCTAssertEqual(board.state, "closed", "it is somebody else's from here on")
+    }
+
     /// The board refuses it then; and nothing in flight goes by the code.
     func testNothingIsChangedInFlight() throws {
         _ = try XCTUnwrap(owners.makeOwn())
