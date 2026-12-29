@@ -4119,8 +4119,15 @@ static HopTxPlan hopUplinkPlan(const bs_uplink_queue::Entry& e, uint32_t now_ms,
         plan.hold = true;
         return plan;
     }
+    // Room for the frames of the rockets followed now, not always for three.
+    uint32_t followed = 0;
+    for (int k = 0; k < MAX_TRACKED_ROCKETS; k++)
+    {
+        if (hopFollowUse(k)) followed++;
+    }
+    const uint32_t visits = loraHopVisitsPerWindow(order.n_active, 1, lora_bw_khz);
     if (!hop_tx_ledger_.allows(ch, air_ms, now_ms, bs_hop_follow::ledgerWindowMs(order.n_active),
-                               bs_hop_follow::ledgerBudgetMs(fast_air_ms)))
+                               bs_hop_follow::ledgerBudgetMs(fast_air_ms, followed, visits)))
     {
         static uint32_t last_counted_start = 0;
         if (next_start != last_counted_start)

@@ -943,18 +943,33 @@ inline void onUplinkSent(Follow& f, uint32_t next_start_ms)
 // The base station's own airtime per hop channel.
 // ---------------------------------------------------------------------------
 // Every rocket can visit one channel inside one occupancy window, so a channel
-// can carry one frame from each of three rockets; the base station keeps its
-// own transmissions on that channel to what is left of 390 ms (400 ms less a
+// can carry a frame from each rocket the base station follows; it keeps its own
+// transmissions on that channel to what is left of 390 ms (400 ms less a
 // margin), whether occupancy counts each transmitter or the whole system. The
 // window is the region's 20 s, or one cycle of the order when that is shorter
 // (each rocket then still visits a channel once per window).
+//
+// The frames it leaves room for: rockets (the ones followed now; only the
+// focused one where three frames do not fit the slots, main.cpp hopFollowUse)
+// times visits (loraHopVisitsPerWindow: how often one rocket comes to a channel
+// inside the rule's window, two in Taiwan and Hong Kong at BW250), and never
+// more than three. It was always three: at SF9/BW250 (a 183 ms frame),
+// SF8/BW125 and SF10/BW500 that left nothing, so every command to a hopping
+// rocket was held for good, and the queue behind it.
+//
+// Still no room for even the shortest command, with one rocket: SF10/BW250 (45
+// ms left, 140 needed), SF9/BW125 (24, 140), SF11/BW500 (86, 140), and in
+// Taiwan and Hong Kong SF9/BW250 (24, 70).
 inline constexpr uint32_t kOccupancyMs      = LORA_HOP_DWELL_BUDGET_MS;   // 390
 inline constexpr uint32_t kOccupancyWindowMs = 20000;
 
-inline uint32_t ledgerBudgetMs(uint32_t frame_ms)
+inline uint32_t ledgerBudgetMs(uint32_t frame_ms, uint32_t rockets, uint32_t visits)
 {
-    const uint32_t rockets = 3u * frame_ms;
-    return kOccupancyMs > rockets ? kOccupancyMs - rockets : 0u;
+    if (rockets == 0) rockets = 1;   // the one the command is for
+    const uint32_t frames = (rockets >= 3u || visits >= 3u || rockets * visits >= 3u)
+                                ? 3u : rockets * visits;
+    const uint32_t used = frames * frame_ms;
+    return kOccupancyMs > used ? kOccupancyMs - used : 0u;
 }
 
 inline uint32_t ledgerWindowMs(uint8_t n_active)

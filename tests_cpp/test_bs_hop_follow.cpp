@@ -533,14 +533,14 @@ TEST(BsHopFollow, BroadcastsTakeTurns)
 
 TEST(BsHopFollowLedger, BudgetWindowAndFullRing)
 {
-    EXPECT_EQ(ledgerBudgetMs(F), 390u - 3u * F);   // 84 ms at SF8/BW250
-    EXPECT_EQ(ledgerBudgetMs(200), 0u);
+    EXPECT_EQ(ledgerBudgetMs(F, 3, 1), 390u - 3u * F);   // 84 ms at SF8/BW250
+    EXPECT_EQ(ledgerBudgetMs(200, 3, 1), 0u);
     EXPECT_EQ(ledgerWindowMs(69), 20000u);
     EXPECT_EQ(ledgerWindowMs(30), 15000u);
     EXPECT_EQ(ledgerWindowMs(0), 20000u);
 
     TxLedger l;
-    const uint32_t W = 20000, B = ledgerBudgetMs(F);
+    const uint32_t W = 20000, B = ledgerBudgetMs(F, 3, 1);
     EXPECT_TRUE(l.allows(4, 81, 1000, W, B));
     l.add(4, 81, 1000);
     EXPECT_FALSE(l.allows(4, 35, 1100, W, B));    // 81 + 35 > 84
@@ -551,6 +551,169 @@ TEST(BsHopFollowLedger, BudgetWindowAndFullRing)
     for (int i = 0; i < TxLedger::kMax; i++) full.add((uint8_t)(i % 50), 10, 2000 + (uint32_t)i);
     EXPECT_FALSE(full.allows(60, 10, 3000, W, B));
     EXPECT_TRUE(full.allows(60, 10, 2000 + W + 100, W, B));
+}
+
+// The room kept is for the rockets followed, each as often as it comes to a
+// channel, and never for more than three frames: no setting has less than the
+// flat three left it.
+TEST(BsHopFollowLedger, BudgetCountsTheRocketsFollowed)
+{
+    EXPECT_EQ(ledgerBudgetMs(183, 1, 1), 207u);   // SF9/BW250, the focused rocket
+    EXPECT_EQ(ledgerBudgetMs(183, 1, 2), 24u);    // ...in Taiwan, two visits a window
+    EXPECT_EQ(ledgerBudgetMs(345, 1, 1), 45u);    // SF10/BW250
+    EXPECT_EQ(ledgerBudgetMs(F, 1, 1), 288u);
+    EXPECT_EQ(ledgerBudgetMs(F, 2, 1), 186u);
+    EXPECT_EQ(ledgerBudgetMs(F, 0, 1), 288u);     // the one the command is for
+    for (uint32_t frame : {16u, 56u, F, 112u, 183u, 345u})
+        for (uint32_t rockets : {0u, 1u, 2u, 3u, 8u})
+            for (uint32_t visits : {1u, 2u, 4u, UINT32_MAX})
+                EXPECT_GE(ledgerBudgetMs(frame, rockets, visits),
+                          (390u > 3u * frame) ? 390u - 3u * frame : 0u)
+                    << frame << " x " << rockets << " x " << visits;
+}
+
+// ---- commands to one hopping rocket at the slow settings ---------------------
+
+// One rocket hops at this setting, every frame heard, while the base station
+// always has a command of len bytes to send, under serviceUplink's rules (one
+// per channel visit, the ledger, the gap between two frames).
+struct SlowLink
+{
+    uint32_t sent         = 0;   // transmissions in the first 5 s (8 are a whole command)
+    uint32_t max_occupied = 0;   // the most airtime on one channel in the rule's window, both ends
+
+    SlowLink(uint8_t sf, float bw, size_t len, uint32_t run_ms = 60000)
+    {
+        const auto toa = [&](size_t n) {
+            return loraTimeOnAirMs(n, sf, bw, 5, LORA_TELEM_PREAMBLE_SYMS);
+        };
+        const uint32_t fast = toa(SIZE_OF_LORA_FAST), slow = toa(SIZE_OF_LORA_SLOW);
+        const uint32_t air  = toa(len);
+        LoraHopOrder o;
+        uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
+        loraHopOrderBuild(&o, NID, loraChannelCount(bw), mask);
+        const uint32_t visits = loraHopVisitsPerWindow(o.n_active, 1, bw);
+
+        struct Tx { uint32_t t; uint32_t air; uint8_t ch; };
+        std::vector<Tx> txs;
+        Follow   f;
+        TxLedger ledger;
+        bs_uplink_txwin::RocketPhase ph;
+        uint32_t last_ul = 0;
+        const uint32_t t0 = 1000;
+        for (uint32_t t = t0; t < t0 + run_ms; t++)
+        {
+            const uint32_t n     = (t - t0) / P;
+            const uint32_t f_air = loraFrameTypeForSlot((uint16_t)n) == LORA_FRAME_SLOW ? slow : fast;
+            const uint32_t start = t0 + n * P;
+            const uint8_t  ch    = o.order[n % o.n_active];
+            const uint8_t  next  = o.order[(n + 1u) % o.n_active];
+            if (t == start) txs.push_back({t, f_air, ch});
+            if (t == start + f_air)
+            {
+                FrameIn in;
+                in.next_ch_byte = next;
+                in.heard_ch     = ch;
+                in.timed        = true;
+                in.start_ms     = start;
+                in.now_ms       = t;
+                onFrame(f, o, in);
+                ph.valid        = true;
+                ph.start_ms     = start;
+                ph.heard_ms     = t;
+                ph.heard_air_ms = (uint16_t)f_air;
+            }
+            uint8_t  to = kHome;
+            uint32_t next_start = 0;
+            if (last_ul != 0 && t - last_ul < 100u) continue;   // UPLINK_RETRY_INTERVAL_MS
+            if (!listenChannel(f, o, t, to, next_start) || to == kHome) continue;
+            if (!visitFree(f, next_start)) continue;
+            if (!ledger.allows(to, air, t, ledgerWindowMs(o.n_active), ledgerBudgetMs(fast, 1, visits)))
+                continue;
+            if (t - ph.heard_ms < bs_uplink_txwin::kGapMarginMs) continue;
+            if (!bs_uplink_txwin::clearOfRocket(t, air + 2u * kRetuneMs, fast, ph)) continue;
+            ledger.add(to, air, t);
+            onUplinkSent(f, next_start);
+            last_ul = t;
+            txs.push_back({t, air, to});
+            if (t < t0 + 5000u) sent++;
+            EXPECT_EQ(to, next) << "not the channel the rocket waits on";
+            EXPECT_GE(t, start + f_air);
+            EXPECT_LE(t + air, start + P);
+        }
+        for (const Tx& a : txs)
+        {
+            uint32_t sum = 0;
+            for (const Tx& b : txs)
+                if (b.ch == a.ch && b.t >= a.t && b.t - a.t < loraFhssWindowMs(bw)) sum += b.air;
+            if (sum > max_occupied) max_occupied = sum;
+        }
+    }
+};
+
+constexpr size_t kShortest = 6;    // a heartbeat: the header alone
+// The longest packet the uplink queue takes, and four bytes of an owner's mark
+// behind it (docs/plans/2157-owner-code.md).
+constexpr size_t kLongest  = 39 + 4;
+
+// A flat room for three frames held every one of these for good.
+TEST(BsHopFollowLedger, ACommandReachesOneRocketAtTheSlowSettings)
+{
+    struct { uint8_t sf; float bw; } const at[] = {{9, 250.0f}, {8, 125.0f}, {10, 500.0f}};
+    for (const auto& a : at)
+        for (size_t len : {kShortest, (size_t)12, kLongest})
+        {
+            const SlowLink l(a.sf, a.bw, len);
+            EXPECT_GE(l.sent, 8u) << "SF" << (int)a.sf << "/BW" << a.bw << " " << len << " bytes";
+            EXPECT_LE(l.max_occupied, 390u) << "SF" << (int)a.sf << "/BW" << a.bw << " " << len << " bytes";
+        }
+}
+
+// Every setting that offers hopping, in every region: is there room for a
+// command to a single rocket? Where there is not, it is not the count of
+// rockets: the rocket's own frames fill the channel's airtime. Those settings
+// are named here, so one more of them is noticed.
+TEST(BsHopFollowLedger, SettingsThatHopWithoutRoomForACommand)
+{
+    const uint8_t was = g_lora_active_region;
+    size_t offered = 0, without = 0;
+    for (uint8_t i = 0; i < LORA_REGION_COUNT; i++)
+    {
+        const LoraRegionProfile& p = kLoraRegionProfiles[i];
+        loraSetActiveRegion(p.code);
+        for (float bw : {125.0f, 250.0f, 500.0f})
+            for (uint8_t sf = 5; sf <= 12; sf++)
+            {
+                if (loraHopDwellForLink(sf, bw, SIZE_OF_LORA_BUDGET, 5) == 0) continue;
+                offered++;
+                const auto toa = [&](size_t n) {
+                    return loraTimeOnAirMs(n, sf, bw, 5, LORA_TELEM_PREAMBLE_SYMS);
+                };
+                const uint32_t visits = loraHopVisitsPerWindow(loraFhssMinChannels(bw), 1, bw);
+                const uint32_t left   = ledgerBudgetMs(toa(SIZE_OF_LORA_FAST), 1, visits);
+                const bool known = (sf == 10 && bw == 250.0f) || (sf == 9 && bw == 125.0f) ||
+                                   (sf == 11 && bw == 500.0f) ||
+                                   (sf == 9 && bw == 250.0f && visits == 2);   // Taiwan, Hong Kong
+                if (known)
+                {
+                    without++;
+                    EXPECT_LT(left, toa(kShortest)) << p.id << " SF" << (int)sf << "/BW" << bw;
+                }
+                else
+                {
+                    EXPECT_GE(left, toa(kLongest)) << p.id << " SF" << (int)sf << "/BW" << bw;
+                }
+            }
+    }
+    loraSetActiveRegion(was);
+    EXPECT_GT(offered, 20u);
+    EXPECT_GT(without, 0u);
+
+    // SF10/BW250: nor is there time for one between two frames. The gap after
+    // a FAST frame is 155 ms, 125 of it usable, and the shortest needs 140.
+    const uint32_t fast = loraTimeOnAirMs(SIZE_OF_LORA_FAST, 10, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS);
+    const uint32_t cmd  = loraTimeOnAirMs(kShortest, 10, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS);
+    EXPECT_GT(fast + cmd + 2u * bs_uplink_txwin::kGapMarginMs + 2u * kRetuneMs, P);
 }
 
 // ---- closed loop: three rockets, one base station ----------------------------
