@@ -141,6 +141,8 @@ final class NetworkCopyTests: XCTestCase {
         XCTAssertEqual(NetworkCopy.boardState(.queued(from: 0)), "Moves here at its next Bluetooth connection")
         XCTAssertEqual(NetworkCopy.boardState(.leaving(to: 9)), "Set to move to ID 9 at its next Bluetooth connection")
         XCTAssertEqual(NetworkCopy.boardState(.unread), "Not read yet")
+        XCTAssertEqual(NetworkCopy.boardState(.anothers(7)), "On ID 7, its owner's network")
+        XCTAssertEqual(NetworkCopy.boardState(.anothers(0)), "Not on a network yet")
     }
 
     func testTheLineUnderTheBoards() {

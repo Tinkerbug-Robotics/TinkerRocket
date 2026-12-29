@@ -175,6 +175,12 @@ final class OwnerCodeStore: ObservableObject {
         codes.removeAll { $0.id == entry.id }
     }
 
+    /// The user's own, and the ones from before "New Code": the boards keep them.
+    func forgetOwn() {
+        for entry in codes where entry.kind == .own { remove(entry) }
+        setMode(.undecided)
+    }
+
     func setMode(_ new: OwnerMode) {
         mode = new
         saveKnown()
@@ -202,6 +208,12 @@ final class OwnerCodeStore: ObservableObject {
     func base(_ unitID: String) -> OwnerRules.Base {
         guard let owner = boards[unitID], owner.state == .code, let label = owner.label else { return .unmarked }
         return codes.first { $0.label == label }.map { .mark($0.key.radioMark) } ?? .stranger
+    }
+
+    /// Whether it has an owner, and not this phone's user, by what it said last.
+    func isAnothers(_ unitID: String) -> Bool {
+        guard let owner = boards[unitID], owner.state == .code else { return false }
+        return !codes.contains { $0.kind == .own && $0.label == owner.label }
     }
 
     func boardState(_ unitID: String) -> String {
