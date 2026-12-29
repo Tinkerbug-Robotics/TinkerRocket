@@ -231,6 +231,11 @@ dependencies {
     implementation("androidx.camera:camera-video:$cameraX")
     implementation("androidx.camera:camera-view:$cameraX")
 
+    // The owner code as a QR code, made and read (QrCode.kt).  The core only,
+    // which has no dependencies of its own; the camera is CameraX.  Pinned per
+    // the dependency policy.
+    implementation("com.google.zxing:core:3.5.3")
+
     // ---- #624: Compose UI tests on the JVM (see `testOptions` above) ----
     //
     // JUnit 4, not 5, and deliberately: the Compose test harness and

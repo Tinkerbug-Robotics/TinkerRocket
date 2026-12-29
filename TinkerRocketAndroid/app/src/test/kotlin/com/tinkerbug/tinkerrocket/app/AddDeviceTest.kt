@@ -63,7 +63,7 @@ class AddDeviceTest {
                 scanning = true,
                 bluetooth = BluetoothAvailability.READY,
                 onScan = {},
-                onConnect = { picked += it },
+                onConnect = { picked += it.deviceId },
                 onDone = {},
             )
         }

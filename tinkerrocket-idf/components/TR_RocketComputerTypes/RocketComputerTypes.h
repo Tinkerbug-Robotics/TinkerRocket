@@ -2023,7 +2023,8 @@ static_assert(sizeof(MagCalStatusData) == 36,
 // QMC5883P's own, or an MMC5983MA board's restated at 0.15 µT, mag_cal_mmc.h)
 // plus the R / residual diagnostics so NVS state is bit-identical to what
 // cmd 52 writes after a fresh cal — re-boot path is the same regardless of
-// whether cal came from the sphere fit or an app push.  No soft-iron.
+// whether cal came from the sphere fit or an app push.  No soft-iron.  The app
+// pushes it at every connect; the FC takes it only when it has none (#2157).
 typedef struct __attribute__((packed))
 {
     int16_t cx;        // raw IIS2MDC LSB
