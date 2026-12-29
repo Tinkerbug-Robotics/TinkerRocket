@@ -36,6 +36,10 @@ public object SavedLandingText {
         return s
     }
 
+    /** "Apogee 3694 ft · Max Speed 1480 ft/s, heard live". */
+    public fun peakLine(l: SavedLanding, system: UnitSystem): String? =
+        SavedFlightText.heardLive(l.maxAltitudeM, l.maxSpeedMps, system)
+
     /** "±100 ft, predicted from 394 ft up". */
     public fun predictionLine(p: SavedLanding.Prediction, system: UnitSystem): String =
         "±${UnitFormatter.distance(p.radiusM, system)}, " +

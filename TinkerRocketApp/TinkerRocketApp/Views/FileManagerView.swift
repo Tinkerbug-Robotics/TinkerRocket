@@ -17,6 +17,8 @@ struct FileManagerView: View {
     /// The file that was last on its way, by its cached name: a dropped
     /// connection leaves no list to say it under.
     @State private var lastDownload: String?
+    /// The numbers of the files on this phone, by the board's name for them.
+    @State private var saved: [String: CachedFlight] = [:]
     @State private var fileToDelete: FileInfo?
     @State private var showDeleteConfirm = false
     /// #2157 E5: a download the operator has to confirm first, because the board
@@ -90,6 +92,11 @@ struct FileManagerView: View {
                     VStack(alignment: .leading) {
                         Text(device.isBaseStation ? "LoRa Logs" : "Flights")
                             .font(.headline)
+                        if let owner = FilesText.on(device.unitName) {
+                            Text(owner)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                         if let total = totalFilePages, total > 1 {
                             Text("Page \(Int(device.currentPage) + 1) of \(total)")
                                 .font(.caption)
@@ -224,6 +231,8 @@ struct FileManagerView: View {
                                 .multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                        NavigationLink(FilesText.savedOnPhone) { FlightLogsView() }
+                            .padding(.top, 8)
                     }
                     .padding()
                 } else {
@@ -256,13 +265,21 @@ struct FileManagerView: View {
                                             }
                                         },
                                         device: device,
-                                        failure: failures.reasons[device.cachedName(for: file.name)]
+                                        failure: failures.reasons[device.cachedName(for: file.name)],
+                                        flight: saved[file.name],
+                                        onDeleteFromPhone: { deleteFromPhone(file.name) }
                                     )
                                 }
                             }
                         } footer: {
                             if !device.isDownloading, !isSelecting, displayedFiles.contains(where: { !isSaved($0.name) }) {
                                 Text(FilesText.cannotStop(baseStation: device.isBaseStation, started: false))
+                            }
+                        }
+                        // The way there without disconnecting (T08-S7).
+                        if !isSelecting {
+                            Section {
+                                NavigationLink(FilesText.savedOnPhone) { FlightLogsView() }
                             }
                         }
                     }
@@ -360,7 +377,9 @@ struct FileManagerView: View {
         .onChange(of: device.files) { files in
             // Rebuild download states from cache when file list updates
             device.rebuildDownloadStates(for: files.map { $0.name })
+            findSaved()
         }
+        .onChange(of: device.downloadStates) { _ in findSaved() }
         .onChange(of: device.downloadingFilename) { name in
             if let name { lastDownload = device.cachedName(for: name) }
         }
@@ -388,6 +407,23 @@ struct FileManagerView: View {
     /// Whether this phone has the board's file. One on a page that was never
     /// shown counts as not saved.
     private func isSaved(_ name: String) -> Bool { device.getDownloadState(for: name) == .completed }
+
+    /// The phone's copy of each listed file, for its numbers and its page.
+    private func findSaved() {
+        let listed = displayedFiles.map(\.name).filter(isSaved)
+        guard !listed.isEmpty else { return saved = [:] }
+        let flights = Dictionary(FileCache.shared.listCachedFlights().map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        saved = Dictionary(uniqueKeysWithValues: listed.compactMap { name in
+            flights[FileCache.shared.listName(of: device.cachedName(for: name))].map { (name, $0) }
+        })
+    }
+
+    /// The board's copy stays, so its row offers the download again.
+    private func deleteFromPhone(_ name: String) {
+        if let flight = saved[name] { FileCache.shared.deleteCachedFlight(flight) }
+        saved[name] = nil
+        device.downloadStates[name] = nil
+    }
 
     private func download(_ file: FileInfo) {
         let rocket = profileStore.rocketName(ofBoard: device.unitID)
@@ -539,6 +575,10 @@ struct FileRow: View {
     var isSelected: Bool = false
     /// Why its last download failed.
     var failure: DownloadFailure? = nil
+    /// This phone's copy: a tap on the row opens it.
+    var flight: CachedFlight? = nil
+    var onDeleteFromPhone: () -> Void = {}
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     private var isSaved: Bool { device.getDownloadState(for: file.name) == .completed }
 
@@ -551,6 +591,14 @@ struct FileRow: View {
     }
 
     var body: some View {
+        if let flight, !selectionMode {
+            NavigationLink { FlightDetailView(flight: flight, onDelete: onDeleteFromPhone) } label: { row }
+        } else {
+            row
+        }
+    }
+
+    private var row: some View {
         HStack {
             if selectionMode {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -565,6 +613,12 @@ struct FileRow: View {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundColor(.secondary)
+
+                if let headline = flight?.headline(system: unitSystem) {
+                    Text(headline)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
 
                 if let failure, !isSaved, !device.isDownloading {
                     Text(device.downloadFailureText(failure))

@@ -93,6 +93,11 @@ enum SavedLandingMapContent {
         return s
     }
 
+    /// "Apogee 3694 ft · Max Speed 1480 ft/s, heard live".
+    static func peakLine(_ l: SavedLanding, system: UnitSystem) -> String? {
+        SavedFlightText.heardLive(maxAltitudeM: l.maxAltitudeM, maxSpeedMps: l.maxSpeedMps, system: system)
+    }
+
     static func heardText(_ p: SavedLanding.Position, landed: Bool, system: UnitSystem) -> String {
         let when = p.heardAt.formatted(.dateTime.month(.abbreviated).day().hour().minute())
         let alt = p.altitudeM.map { ", \(UnitFormatter.altitude($0, system: system)) up" } ?? ""
@@ -169,6 +174,11 @@ struct SavedLandingsPanel: View {
                 Text(SavedLandingMapContent.heardLine(l, now: now, from: userLocation, system: system))
                     .font(.caption)
                     .foregroundColor(.secondary)
+                if let peaks = SavedLandingMapContent.peakLine(l, system: system) {
+                    Text(peaks)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
             }
             Spacer()
             Image(systemName: "scope")

@@ -70,6 +70,15 @@ public class CsvGenerator {
         frames: List<MessageFrame>,
         sink: Appendable,
         progressCallback: ((Double) -> Unit)? = null,
+    ): FlightSummary = generate(frames, sink, progressCallback)
+
+    /** The summary alone, for a flight whose CSV is already saved. */
+    public fun summary(binary: ByteArray): FlightSummary = generate(MessageParser.parse(binary), null, null)
+
+    private fun generate(
+        frames: List<MessageFrame>,
+        sink: Appendable?,
+        progressCallback: ((Double) -> Unit)?,
     ): FlightSummary {
         if (frames.isEmpty()) throw CsvNoDataException()
 
@@ -90,6 +99,8 @@ public class CsvGenerator {
         val powerData = ArrayList<Timed<PowerDataSi>>()
         val nonSensorData = ArrayList<Timed<NonSensorDataSi>>()
         val highGData = ArrayList<Timed<SensorConverter.HighGDataSi>>()  // Legacy only
+        val alongData = ArrayList<Pair<Long, Double>>()  // toward the nose, for the summary
+        val thrustAxis = FlightNumbers.ThrustAxis(statusQuery(frames))
 
         for (frame in frames) {
             when (frame.type) {
@@ -102,11 +113,15 @@ public class CsvGenerator {
                 MsgType.IMU -> when (deviceType) {
                     DeviceType.MINI -> {
                         val raw = Ism6hg256Data.decode(frame.payload) ?: continue
-                        imuData.add(Timed(raw.timeUs, converter.convertISM6HG256(raw)))
+                        val si = converter.convertISM6HG256(raw)
+                        imuData.add(Timed(raw.timeUs, si))
+                        alongData.add(raw.timeUs to thrustAxis.accel(raw, si))
                     }
                     DeviceType.LEGACY -> {
                         val raw = LegacyIcm45686Data.decode(frame.payload) ?: continue
-                        imuData.add(Timed(raw.timeUs, converter.convertLegacyICM45686(raw)))
+                        val si = converter.convertLegacyICM45686(raw)
+                        imuData.add(Timed(raw.timeUs, si))
+                        alongData.add(raw.timeUs to si.lowGAccX)
                     }
                 }
 
@@ -186,6 +201,7 @@ public class CsvGenerator {
         powerData.sortBy { it.timeUs }
         nonSensorData.sortBy { it.timeUs }
         highGData.sortBy { it.timeUs }
+        alongData.sortBy { it.first }
 
         // If launch was detected, start CSV 4 seconds before launch to avoid
         // hundreds of seconds of dead pre-launch rows when the MRAM buffer
@@ -212,7 +228,7 @@ public class CsvGenerator {
         if (imuData.isEmpty()) throw CsvNoDataException()
 
         // 8. Write CSV header
-        sink.append(buildCsvHeader())
+        sink?.append(buildCsvHeader())
 
         // 9. Generate one row per IMU update, forward-filling other sensors
         val totalRows = imuData.size
@@ -265,7 +281,7 @@ public class CsvGenerator {
 
             // Build CSV row
             val timeMs = (t - firstTime).toDouble() / 1000.0
-            sink.append(
+            sink?.append(
                 buildCsvRow(
                     timeMs = timeMs,
                     gnss = gnss,
@@ -358,16 +374,10 @@ public class CsvGenerator {
         // charge's pressure pulse cut out and a 0.1 s running median over the
         // rest (BaroApogee, as iOS). The plain maximum took the pulse: Monarch
         // 2026-12-13 saved 1,233.6 m for a 1,126 m flight.
-        val maxPressureAlt: Double? = groundPressure?.let { p0 ->
-            BaroApogee.maxAltitude(
-                baroData.map { it.timeUs to it.data.pressure },
-                p0,
-                BaroApogee.charges(
-                    nonSensorData.map { it.timeUs to it.data },
-                    BaroApogee.ascentChannels(rawFlightSettings),
-                ),
-            )
-        }
+        val pressures = baroData.map { it.timeUs to it.data.pressure }
+        val nonSensors = nonSensorData.map { it.timeUs to it.data }
+        val charges = BaroApogee.charges(nonSensors, BaroApogee.ascentChannels(rawFlightSettings))
+        val maxPressureAlt: Double? = groundPressure?.let { p0 -> BaroApogee.maxAltitude(pressures, p0, charges) }
 
         // #1658: the out computer's own record of which computer wrote the
         // log, when its firmware wrote one. Repeated ~1 Hz; like iOS, the LAST
@@ -400,15 +410,49 @@ public class CsvGenerator {
 
         // #1099: a non-finite value cannot be JSON-encoded; sanitise where the
         // numbers are made, as iOS's CSVGenerator does, so the two stay twins.
-        return FlightSummary(
+        val summary = FlightSummary(
             maxAltitudeM = maxPressureAlt.finiteOrNull(),
             maxSpeedMps = maxSpeed.finiteOrNull(),
             burnoutTimeS = burnoutTime.finiteOrNull(),
             apogeeTimeS = apogeeTime.finiteOrNull(),
             settings = flightSettings,
             source = logSource,
+            summaryVersion = FlightSummary.CURRENT_VERSION,
+        )
+        // T08-S8 (#2157): a bench recording has none of these.
+        if (launchTimestamp == null) return summary
+        fun first(flag: (NonSensorDataSi) -> Boolean): Long? =
+            nonSensors.firstOrNull { it.first > launchTimestamp && flag(it.second) }?.first
+        val landed = first { it.altLandedFlag }
+        val rates = if (landed != null && groundPressure != null) {
+            FlightNumbers.descentRates(pressures, groundPressure, launchTimestamp, landed, charges)
+        } else {
+            null
+        }
+        return summary.copy(
+            maxThrustAccelMps2 = FlightNumbers.maxThrustAccel(
+                alongData,
+                launchUs = launchTimestamp,
+                burnoutUs = first { it.burnoutFlag },
+                apogeeUs = first { it.apogeeFlag || (it.altApogeeFlag && it.velUApogeeFlag) },
+                charges = charges,
+            ).finiteOrNull(),
+            flightTimeS = landed?.let { (it - launchTimestamp) / 1_000_000.0 },
+            descentRateDrogueMps = rates?.drogue.finiteOrNull(),
+            descentRateMainMps = rates?.main.finiteOrNull(),
+            landing = FlightNumbers.landing(gnssData.map { it.data }, landed = landed != null),
+            // Legacy logs say nothing about pyro channels.
+            pyroEvents = if (deviceType == DeviceType.MINI) {
+                FlightNumbers.pyroEvents(nonSensors, pressures, groundPressure, launchTimestamp, charges)
+            } else {
+                null
+            },
         )
     }
+
+    /** The first status record (0xA0), if it can be read. */
+    private fun statusQuery(frames: List<MessageFrame>): OutStatusQueryData? =
+        frames.firstOrNull { it.type == MsgType.OUT_STATUS_QUERY }?.let { OutStatusQueryData.decode(it.payload) }
 
     // MARK: - Rotation Configuration
 
@@ -425,8 +469,7 @@ public class CsvGenerator {
     ) {
         when (deviceType) {
             DeviceType.MINI -> {
-                val config = frames.firstOrNull { it.type == MsgType.OUT_STATUS_QUERY }
-                    ?.let { OutStatusQueryData.decode(it.payload) }
+                val config = statusQuery(frames)
                 if (config != null) {
                     converter.configureMiniRotation(
                         imuDeg = config.imuRotationDeg,

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.protocol.BsLogCsvGenerator
+import com.tinkerbug.tinkerrocket.session.UnitSystem
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +35,9 @@ class SavedFlightsPerRocketTest {
     private fun rendered(vararg rockets: Int) = BsLogCsvGenerator.Rendered(
         combined = "combined ${rockets.joinToString()}\n",
         byRocket = rockets.map { BsLogCsvGenerator.RocketCsv(it, "rocket $it\n") },
+        summaryJson = rockets.joinToString(prefix = "{\"flights\":[", postfix = "]}") {
+            "{\"rocket_id\":$it,\"max_altitude_m\":${it * 100}}"
+        },
     )
 
     /**
@@ -52,7 +56,7 @@ class SavedFlightsPerRocketTest {
     }
 
     private fun csvNames(): List<String> =
-        FlightCache.csvDir(context).listFiles()!!.map(File::getName).sorted()
+        FlightCache.csvDir(context).listFiles()!!.map(File::getName).filter { it.endsWith(".csv") }.sorted()
 
     @Test
     fun threeRocketLog_listsTheCombinedThenOneEntryPerRocket() {
@@ -78,6 +82,22 @@ class SavedFlightsPerRocketTest {
         // …but a rocket's size is its own CSV's, not the whole log's.
         assertEquals(4096L, flights[0].sizeBytes)
         assertEquals("rocket 2\n".length.toLong(), flights[2].sizeBytes)
+    }
+
+    /** The log's summary has every flight heard; each rocket's entry its own (T08-S12). */
+    @Test
+    fun theFlightsHeard_areSavedWithTheLog() {
+        download("lora_20261024_101500.bin", rendered(1, 2, 3), at = 1_800_000_000_000L)
+        val flights = FlightCache.listSavedFlights(context)
+        assertEquals(
+            listOf(listOf(1, 2, 3), listOf(1), listOf(2), listOf(3)),
+            flights.map { f -> f.radioFlights?.map { it.rocketId } },
+        )
+        assertFalse(flights.any { it.needsNewSummary })
+        assertEquals("3 flights heard", flights[0].headline(UnitSystem.METRIC))
+        assertEquals("Max Altitude 200 m", flights[2].headline(UnitSystem.METRIC))
+        FlightCache.deleteSavedFlight(context, flights[0])
+        assertEquals("the summary goes with its log", 0, FlightCache.csvDir(context).listFiles()!!.size)
     }
 
     @Test

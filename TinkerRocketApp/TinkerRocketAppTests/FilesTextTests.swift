@@ -18,6 +18,8 @@ final class FilesTextTests: XCTestCase {
         let progress: [Progress]
         let cannotStop: [CannotStop]
         let storage: Storage
+        let savedOnPhone: String
+        let on: [On]
     }
     private struct Empty: Decodable {
         let name: String
@@ -51,6 +53,7 @@ final class FilesTextTests: XCTestCase {
     }
     private struct CannotStop: Decodable { let baseStation, started: Bool; let expect: String }
     private struct Storage: Decodable { let rule, deleted: String }
+    private struct On: Decodable { let unitName: String; let expect: String? }
 
     private func file() throws -> File {
         var url = URL(fileURLWithPath: #filePath)
@@ -127,5 +130,11 @@ final class FilesTextTests: XCTestCase {
         let storage = try file().storage
         XCTAssertEqual(FilesText.storageRule, storage.rule)
         XCTAssertEqual(FilesText.storageDeleted, storage.deleted)
+    }
+
+    func testThePhonesOwnFlights_andWhoseListThisIs() throws {
+        let file = try file()
+        XCTAssertEqual(FilesText.savedOnPhone, file.savedOnPhone)
+        for c in file.on { XCTAssertEqual(FilesText.on(c.unitName), c.expect) }
     }
 }

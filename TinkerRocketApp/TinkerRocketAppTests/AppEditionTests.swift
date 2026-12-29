@@ -173,6 +173,19 @@ final class AppEditionTests: XCTestCase {
         XCTAssertTrue(MountingCopy.caption(manual: false, finControl: true).contains("fin clocking"))
     }
 
+    /// #2157, T08-S13: by the board that flew, and only names the picker has.
+    func testAFlightsChartLeavesOutWhatItsBoardDoesNotHave() {
+        let hidden = AppFeatures(edition: .dev, board: .beetle).hiddenChartColumns
+        XCTAssertEqual(hidden, ["Roll Command (deg)", "FC Flight Stabilization Enabled", "FC Guidance Enabled",
+                                "EKF Ticks", "EKF Shock Gate Trips"])
+        XCTAssertEqual(hidden.subtracting(FlightCSVData.columnGroups.flatMap(\.columns)), [])
+        for board in [BoardFamily.beetle, .mantis, nil] {
+            XCTAssertEqual(AppFeatures(edition: .store, board: board).hiddenChartColumns, hidden)
+        }
+        XCTAssertEqual(AppFeatures(edition: .dev, board: .mantis).hiddenChartColumns, [])
+        XCTAssertEqual(AppFeatures(edition: .dev, board: nil).hiddenChartColumns, [])
+    }
+
     /// User 2026-11-30: no Rail Current card (camera and servo load) without
     /// a camera or fins: the store edition, and a Beetle in the dev edition.
     func testTheRailCurrentCardFollowsCameraAndFins() {

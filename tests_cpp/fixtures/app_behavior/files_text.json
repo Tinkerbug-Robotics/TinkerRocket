@@ -122,6 +122,13 @@
     {"baseStation": true,  "started": true,
      "expect": "Stay close and keep the app open. A download can't be stopped."}
   ],
+  "_savedComment": "The way to the phone's own flights, and whose page this is: the name the board carries, none if it has none.",
+  "savedOnPhone": "Flights Saved on This Phone",
+  "on": [
+    { "unitName": "Beetle 1", "expect": "On Beetle 1" },
+    { "unitName": "", "expect": null }
+  ],
+
   "storage": {
     "rule": "The board keeps your most recent flights. If it needs room for the next one, it deletes the oldest when it gets ready to fly. Download the flights you want to keep.",
     "deleted": "The board deleted its oldest flights to make room. Any that were not downloaded are gone."
