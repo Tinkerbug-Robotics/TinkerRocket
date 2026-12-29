@@ -620,7 +620,7 @@ The authoritative list is the dispatch chain itself. A few worth knowing:
 | 35, 36 | Pyro continuity test, pyro test fire. Refused, with the reason to the app ([Protocols](protocols.md#device--app--ble-gatt)): waited more than 2 s, `INFLIGHT`, rail off, and for a fire a pack above 2S voltage | on |
 | 40–42 | Set unit name / network id / rocket id | either |
 | 68 | "LoRa off" — mute/un-mute every LoRa transmit; refused mid-`INFLIGHT` | either |
-| 70–72 | OTA begin / finish / abort, handled inside `TR_BLE_To_APP` before the chain — the OC's own image (target 0) or relayed to the FC (target 1); a self-flash is refused while `INFLIGHT` (#1106), under the same silent-FC hold as cmd 8 | off ok (self); on (FC relay) |
+| 70–72 | OTA begin / finish / abort, handled inside `TR_BLE_To_APP` before the chain — the OC's own image (target 0) or relayed to the FC (target 1); either is refused while `INFLIGHT` (#1106) or while the pyro arm line is up (`pyro_armed`, `ota_veto_policy.h`, #2157), under the same silent-FC hold as cmd 8 | off ok (self); on (FC relay) |
 | 89–92 | The owner's code: proof, set owner, remove owner, set radio mark, handled inside `TR_BLE_To_APP` before the chain ([Protocols](protocols.md#device--app--ble-gatt)). Setting or removing is refused under the same hold as 70 | either |
 
 Connection parameters are policy, not default: the OC explicitly requests a slow

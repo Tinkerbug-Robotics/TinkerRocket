@@ -7,6 +7,9 @@
     "the rocket the test is for.",
     "settings: what the test screen says a channel is set to; `set` null: the app does not know.",
     "rows: a channel on its page through a base station (what is not given is a new channel's, as in pyro_channel.json).",
+    "boards: the line that says which board fires. `followed` is the ID the base station follows, `own` the ID of the board on this link.",
+    "results: what the test screen says after a fire on the rocket's own link, for CH1. `was`: the channel showed FIRED during the",
+    "countdown; `now`: it does after the fire; `before` and `after`: its continuity. `good`: green. All others say to treat it as live.",
     "texts: the words of the button, the pages and the test screen, for CH1 of Big Blue."
   ],
   "blocks": [
@@ -45,11 +48,35 @@
     {"stored": {"enabled": true, "mode": 2, "value": 1.25}, "rows": [["Enabled", "Yes"], ["Trigger", "Time after launch"], ["Delay", "1.25 s"], ["Max tilt since launch", "60°"], ["Max tilt when it fires", "20°"], ["Min height above pad", "49 ft"], ["Min climb rate", "49 ft/s"]]},
     {"stored": {"enabled": true, "mode": 3, "value": 2, "until": true}, "units": "metric", "rows": [["Enabled", "Yes"], ["Trigger", "Time after burnout"], ["Min time", "2.00 s"], ["Max tilt since launch", "60°"], ["Max tilt when it fires", "20°"], ["Min height above pad", "15 m"], ["Min climb rate", "15 m/s"], ["Predicted tilt", "10°"], ["Max delay", "10.00 s"]]}
   ],
+  "boards": [
+    {"own": 1, "text": "Board ID 1"},
+    {"name": "0 is not set", "own": 0, "text": null},
+    {"relay": true, "followed": 2, "own": 0, "text": "Board ID 2"},
+    {"name": "the base station's own ID fires nothing", "relay": true, "followed": null, "own": 7, "text": null}
+  ],
+  "results": [
+    {"was": false, "now": true, "before": "present", "after": "open", "good": true, "text": "CH1 fired and now reads OPEN."},
+    {"name": "a second charge on the same channel", "was": true, "now": true, "before": "present", "after": "open", "good": true, "text": "CH1 fired and now reads OPEN."},
+    {"was": false, "now": true, "before": "present", "after": "present", "text": "CH1 fired but still reads CONT. The charge may not have burned: treat it as live."},
+    {"was": false, "now": true, "before": "untested", "after": "present", "text": "CH1 fired but still reads CONT. The charge may not have burned: treat it as live."},
+    {"was": false, "now": true, "before": "open", "after": "open", "text": "CH1 fired, but it did not read CONT before the fire. The charge may not have been connected: treat it as live."},
+    {"was": false, "now": true, "before": "untested", "after": "open", "text": "CH1 fired, but it did not read CONT before the fire. The charge may not have been connected: treat it as live."},
+    {"was": false, "now": true, "before": "present", "after": "untested", "text": "CH1 fired, but there is no continuity reading after it. Treat the charge as live."},
+    {"was": false, "now": false, "before": "present", "after": "present", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "a lead that came off is no fire", "was": false, "now": false, "before": "present", "after": "open", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "it was restarted meanwhile", "was": true, "now": false, "before": "present", "after": "open", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "FIRED stays until a restart", "was": true, "now": true, "before": "present", "after": "present", "text": "CH1 was already FIRED before this test, so the app cannot tell if it fired again. Treat the charge as live."},
+    {"was": true, "now": true, "before": "open", "after": "open", "text": "CH1 was already FIRED before this test, so the app cannot tell if it fired again. Treat the charge as live."},
+    {"was": true, "now": true, "before": "present", "after": "untested", "text": "CH1 was already FIRED before this test, so the app cannot tell if it fired again. Treat the charge as live."},
+    {"name": "the last frame is no word on it once the link is gone", "was": false, "now": true, "before": "present", "after": "none", "text": "No data from the board, so the app cannot tell if CH1 fired. Treat the charge as live."},
+    {"was": false, "now": false, "before": "present", "after": "none", "text": "No data from the board, so the app cannot tell if CH1 fired. Treat the charge as live."}
+  ],
   "texts": {
     "button": "Test Pyro Channel…",
     "title": "Test Pyro Channel",
     "standBack": "Works over the radio: stand back.",
     "tooLongAgo": "The base station did not hear the rocket in the last 3 s — no fire command sent",
+    "covered": "The app was covered or left, so the countdown stopped — no fire command sent",
     "toChange": "To change this, connect to the rocket over Bluetooth.",
     "heading": "Big Blue, CH1"
   }

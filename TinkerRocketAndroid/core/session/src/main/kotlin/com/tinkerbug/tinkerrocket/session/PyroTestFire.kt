@@ -18,7 +18,8 @@ import kotlinx.coroutines.launch
  * One test fire of one pyro channel (#1650; iOS `PyroTestView`'s state
  * machine, with its video from #1673).
  *
- * FIRE starts a 10 s countdown with SAFE available throughout.  At T-5 the
+ * FIRE starts a 10 s countdown with STOP available throughout: it also stops
+ * when the app is covered or left ([covered]).  At T-5 the
  * [recorder] starts a clip and rocket logging starts if it is off.  At T-0
  * the fire goes out only if
  * every guard still holds, re-checked at that instant
@@ -30,9 +31,10 @@ import kotlinx.coroutines.launch
  * are stopped, and on a base-station link continuity is tested again.  A
  * fired charge burns the match open, and the LoRa downlink has no fired bit,
  * so continuity going from present to open with the fire is what tells the
- * operator whether it is safe to walk up ([verdictOf]).
+ * operator whether it is safe to walk up ([verdictOf]).  On its own link the
+ * rocket reports the fire itself ([directResult]).
  *
- * The clip, as on iOS: SAFE, a T-0 abort and [close] stop it too, and the
+ * The clip, as on iOS: STOP, a T-0 abort and [close] stop it too, and the
  * part recorded is still saved; [State.video] says what became of this run's
  * clip.  With nothing to record with (no [recorder], no camera, or camera
  * access refused) the run goes on without video.  A clip that fails before
@@ -56,7 +58,7 @@ public class PyroTestFire(
     public enum class Phase {
         IDLE,
 
-        /** Counting down to the fire; SAFE aborts. */
+        /** Counting down to the fire; STOP aborts. */
         COUNTDOWN,
 
         /** The fire command went out; waiting before the re-test. */
@@ -84,6 +86,11 @@ public class PyroTestFire(
          * means that the charge fired only if this is [PyroContinuity.PRESENT].
          */
         val continuityAtFire: PyroContinuity = PyroContinuity.NO_DATA,
+        /**
+         * The channel showed FIRED during this run's countdown, on its own
+         * link: it then still does after the fire, and proves nothing.
+         */
+        val firedBefore: Boolean = false,
         /** Rocket logging is on because this test turned it on. */
         val startedLogging: Boolean = false,
         /** This run's clip. */
@@ -192,6 +199,17 @@ public class PyroTestFire(
         _state.update { it.copy(phase = Phase.IDLE, secondsRemaining = COUNTDOWN_S) }
     }
 
+    /**
+     * Something covers the screen, or the app is left: the clock would run on
+     * behind a lock screen or a call, where nobody can stop it.  After the fire
+     * the window runs to its end.
+     */
+    public fun covered() {
+        if (_state.value.phase != Phase.COUNTDOWN) return
+        safe()
+        _state.update { it.copy(error = PyroTestText.COVERED) }
+    }
+
     /** The screen is going away: stop the clock, the clip, and any logging this test started. */
     public fun close() {
         ticker?.cancel()
@@ -233,13 +251,27 @@ public class PyroTestFire(
         return verdictOf(liveAndSameRocket, before = s.continuityAtFire, after = after)
     }
 
+    /**
+     * Whether the rocket on its own link fired the channel, or null when there
+     * is nothing to say: a relay, not done, or nothing was sent.  It follows
+     * the readings: the board measures the channel again by itself.
+     *
+     * @param firedNow whether the channel shows FIRED.
+     */
+    public fun directResult(firedNow: Boolean, continuity: PyroContinuity): PyroDirectResult? {
+        val s = _state.value
+        if (session.isBaseStation || s.phase != Phase.DONE || !s.fired) return null
+        return PyroDirectResult.of(was = s.firedBefore, now = firedNow, before = s.continuityAtFire, after = continuity)
+    }
+
     /** One second of the run; false ends the clock. */
     private fun tick(): Boolean {
         val s = _state.value
         return when (s.phase) {
             Phase.COUNTDOWN -> {
                 val left = s.secondsRemaining - 1
-                _state.update { it.copy(secondsRemaining = left) }
+                val shown = session.telemetry.value.pyroFired(channel)
+                _state.update { it.copy(secondsRemaining = left, firedBefore = it.firedBefore || shown) }
                 if (left == LOGGING_AT_S) {
                     startLoggingIfOff()
                     startRecording()
@@ -308,7 +340,7 @@ public class PyroTestFire(
     /**
      * The out computer refused this channel's fire. The guards catch a rail
      * that is off, but not every reason is one the phone can see first (a pack
-     * too high for the board), so abort through SAFE and say why.
+     * too high for the board), so abort as STOP does and say why.
      *
      * A board that was busy says so late, after the post-fire window: that run
      * is over, but its fire never happened, so it gets the reason too, and an

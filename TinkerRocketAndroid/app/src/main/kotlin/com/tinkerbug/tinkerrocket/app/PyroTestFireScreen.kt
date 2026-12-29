@@ -42,23 +42,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.PyroDirectResult
 import com.tinkerbug.tinkerrocket.session.PyroTestBlock
 import com.tinkerbug.tinkerrocket.session.PyroTestFire
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Phase
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Verdict
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Video
 import com.tinkerbug.tinkerrocket.session.PyroTestTarget
+import com.tinkerbug.tinkerrocket.session.PyroTestText
 import com.tinkerbug.tinkerrocket.session.pyroTestBlockFlow
 import kotlinx.coroutines.delay
 
@@ -73,7 +78,7 @@ import kotlinx.coroutines.delay
  * ([CameraXPyroRecorder]).  Camera access is asked for when the screen
  * opens; without it the test runs with no video.  Leaving the screen
  * (close, back, or the top bar) stops the countdown, the clip, and any
- * logging the test started.
+ * logging the test started.  Anything over it stops the countdown, too.
  */
 @Composable
 internal fun PyroTestFireScreen(session: DeviceSession, target: PyroTestTarget, onClose: () -> Unit) {
@@ -93,6 +98,15 @@ internal fun PyroTestFireScreen(session: DeviceSession, target: PyroTestTarget, 
         }
     }
     BackHandler { onClose() }
+    // The lock screen, a call and another app pause the activity.  The
+    // notification shade does not, it only takes the window's focus.
+    DisposableEffect(lifecycleOwner, test) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) test.covered() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val inFront = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(inFront, test) { if (!inFront) test.covered() }
 
     var cameraAllowed by remember {
         mutableStateOf(
@@ -147,7 +161,9 @@ internal fun PyroTestFireScreen(session: DeviceSession, target: PyroTestTarget, 
     val dataStatus by session.effectiveDataStatus.collectAsState()
     val block by remember(session, target) { session.pyroTestBlockFlow(target.boardId) }
         .collectAsState(initial = session.pyroTestBlock(target.boardId))
+    val identity by session.identity.collectAsState()
     val verdict = test.verdict(testing, connected, dataStatus, focus, continuity)
+    val direct = test.directResult(telemetry.pyroFired(channel), continuity)
 
     Box(
         Modifier
@@ -173,6 +189,9 @@ internal fun PyroTestFireScreen(session: DeviceSession, target: PyroTestTarget, 
                         target.heading, color = Color.White,
                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
                     )
+                    PyroTestText.board(relay, followed = target.boardId, own = identity.rocketId)?.let {
+                        Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    }
                     Text(target.setting, color = Color.White, style = MaterialTheme.typography.bodyMedium)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically,
@@ -213,7 +232,7 @@ internal fun PyroTestFireScreen(session: DeviceSession, target: PyroTestTarget, 
             }
 
             Spacer(Modifier.weight(1f))
-            CenterDisplay(state, relay, verdict, cameraNote)
+            CenterDisplay(state, channel, direct, relay, verdict, cameraNote)
             Spacer(Modifier.weight(1f))
             BottomControls(test, state, block)
         }
@@ -221,7 +240,9 @@ internal fun PyroTestFireScreen(session: DeviceSession, target: PyroTestTarget, 
 }
 
 @Composable
-private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Verdict?, cameraNote: String?) {
+private fun CenterDisplay(
+    state: PyroTestFire.State, channel: Int, direct: PyroDirectResult?, relay: Boolean, verdict: Verdict?, cameraNote: String?,
+) {
     val tr = TrTheme.colors
     Column(
         Modifier.fillMaxWidth(),
@@ -231,7 +252,7 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
         when (state.phase) {
             Phase.IDLE -> {
                 state.error?.let { ErrorLine(it) }
-                // After SAFE: what became of the part recorded.
+                // After STOP: what became of the part recorded.
                 VideoLine(state)
                 if (state.video == Video.NONE) {
                     cameraNote?.let {
@@ -296,12 +317,13 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
                     fontWeight = FontWeight.Bold,
                 )
                 state.error?.let { ErrorLine(it) }
-                VideoLine(state)
-                // The stand-back answer, LoRa path only: an operator on a
-                // direct link is in Bluetooth range and re-tests from
-                // Settings. Green needs positive evidence: present before the
-                // fire, open after it. Everything else says to treat the
-                // charge as live.
+                // On its own link the rocket says itself whether it fired.
+                direct?.let {
+                    VerdictLine(it.text(channel), if (it == PyroDirectResult.FIRED) tr.statusOk else tr.statusWarn)
+                }
+                // The stand-back answer, LoRa path only. Green needs positive
+                // evidence: present before the fire, open after it. Everything
+                // else says to treat the charge as live.
                 if (relay && state.fired) {
                     when (verdict) {
                         Verdict.RETESTING -> Row(
@@ -338,6 +360,7 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
                         null -> Unit
                     }
                 }
+                VideoLine(state)
             }
         }
     }
@@ -433,7 +456,7 @@ private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block:
                     )
                 }
             }
-            Phase.COUNTDOWN -> BigRoundButton("SAFE", tr.statusOk, enabled = true, onClick = { test.safe() })
+            Phase.COUNTDOWN -> BigRoundButton("STOP", tr.statusOk, enabled = true, onClick = { test.safe() })
             Phase.AFTER_FIRE -> Text(
                 "Waiting for the charge…",
                 color = Color.White.copy(alpha = 0.7f),
