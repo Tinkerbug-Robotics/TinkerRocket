@@ -35,6 +35,12 @@ struct RegionSpec {
         return (center.latitude - dLat, center.latitude + dLat,
                 center.longitude - dLon, center.longitude + dLon)
     }
+
+    /// Whether the tiles for this region include the ones of a place.
+    func covers(_ place: CLLocationCoordinate2D) -> Bool {
+        let b = bbox
+        return (b.latMin...b.latMax).contains(place.latitude) && (b.lonMin...b.lonMax).contains(place.longitude)
+    }
 }
 
 enum TileMath {

@@ -285,42 +285,31 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertEqual(LoraRegion.hopBandwidthKHz(profile("TW")), 250)
         XCTAssertEqual(LoraRegion.hopBandwidthKHz(profile("HK")), 250)
         XCTAssertNil(LoraRegion.hopBandwidthKHz(profile("EU")))
-        XCTAssertEqual(LoraRegion.hopBandwidthNeeded(profile("AR"), bwKHz: 250), 125)
-        XCTAssertNil(LoraRegion.hopBandwidthNeeded(profile("AR"), bwKHz: 125))
-        XCTAssertNil(LoraRegion.hopBandwidthNeeded(profile("US"), bwKHz: 250))
-        XCTAssertEqual(LoraRegion.hopBandwidthNeeded(profile("TW"), bwKHz: 500), 250)
     }
 
     func testWhyHoppingIsUnavailable() {
-        XCTAssertEqual(LoraRegion.hopUnavailable(profile("EU"), bwKHz: 250), .region)
-        XCTAssertEqual(LoraRegion.hopUnavailable(profile("AR"), bwKHz: 250), .bandwidth(125))
-        XCTAssertEqual(LoraRegion.hopUnavailable(profile("TW"), bwKHz: 500), .bandwidth(250))
-        XCTAssertEqual(LoraRegion.hopUnavailable(profile("US"), bwKHz: 250), .modulation)
+        // Argentina hops at 125 kHz only, and its boards start at 250.
+        for id in ["EU", "AR", "IC"] { XCTAssertEqual(LoraRegion.hopUnavailable(profile(id)), .region, id) }
+        for id in ["US", "TW"] { XCTAssertEqual(LoraRegion.hopUnavailable(profile(id)), .setting, id) }
+        XCTAssertEqual(LoraRegion.hopUnavailable(nil), .setting)
         XCTAssertEqual(LoraRegionText.hopUnavailable(.region, regionName: "European Union"),
                        "Frequency hopping isn\u{2019}t available in European Union.")
-        XCTAssertEqual(LoraRegionText.hopUnavailable(.bandwidth(125), regionName: "Argentina"),
-                       "Set the bandwidth to 125 kHz to use frequency hopping.")
-        XCTAssertEqual(LoraRegionText.hopUnavailable(.modulation, regionName: "United States"),
-                       "Lower the spreading factor to use frequency hopping.")
+        XCTAssertEqual(LoraRegionText.hopUnavailable(.setting, regionName: "United States"),
+                       "Switch the base station and the rocket off and on to use frequency hopping.")
     }
 
-    func testArgentinaAtTwoFiftyIsToldTheBandwidth() {
-        let ar = profile("AR")
-        XCTAssertTrue(LoraRegion.hoppingRaisesLimit(ar, hopping: false, bwKHz: 250))
+    func testHoppingIsOnlyAdvisedWhereItHops() {
+        XCTAssertFalse(LoraRegion.hoppingRaisesLimit(profile("AR"), hopping: false, bwKHz: 250))
+        XCTAssertTrue(LoraRegion.hoppingRaisesLimit(profile("AR"), hopping: false, bwKHz: 125))
+        XCTAssertTrue(LoraRegion.hoppingRaisesLimit(profile("US"), hopping: false, bwKHz: 250))
         XCTAssertFalse(LoraRegion.hoppingRaisesLimit(profile("EU"), hopping: false, bwKHz: 250))
-        XCTAssertEqual(LoraRegionText.aboveLimit(regionName: "Argentina", limitDbm: -10, hopHelps: true,
-                                                 hopBandwidthKHz: 125),
-                       "The Argentina limit is -10 dBm, below this radio\u{2019}s lowest setting of -9 dBm. Set the bandwidth to 125 kHz and switch Link Mode to Frequency Hopping to get under it.")
-        XCTAssertEqual(LoraRegionText.aboveLimit(regionName: "Argentina", limitDbm: 10, hopHelps: true,
-                                                 hopBandwidthKHz: 125),
-                       "This is above the Argentina limit of 10 dBm. Lower the power to 10 dBm or less, or set the bandwidth to 125 kHz and switch Link Mode to Frequency Hopping.")
     }
 
     func testHeldAndDifferingRegionText() {
         XCTAssertEqual(LoraRegionText.transmitHeld(1, regionName: "Japan"),
                        "LoRa transmit is off: Japan requires listen before talk, which this board can\u{2019}t do.")
         XCTAssertEqual(LoraRegionText.transmitHeld(2, regionName: "Japan"),
-                       "LoRa transmit is off: frames are too long for Japan. Lower the spreading factor or widen the bandwidth.")
+                       "LoRa transmit is off: frames are too long for Japan. Switch the base station and the rocket off and on.")
         XCTAssertNil(LoraRegionText.transmitHeld(0, regionName: "Japan"))
         XCTAssertEqual(LoraRegionText.rocketRegionDiffers(rocketRegionName: "Canada"),
                        "A rocket uses Canada. Use one region for the base station and every rocket.")
@@ -454,7 +443,7 @@ final class LoraRegionTests: XCTestCase {
         // IREC: three ranges, one bandwidth, never hopping.
         XCTAssertEqual(lines("IC"), ["Band: 902\u{2013}912, 912\u{2013}913, 913\u{2013}925 MHz", "Bandwidth: 500 kHz",
                                      "Power: Up to 22 dBm"])
-        XCTAssertEqual(LoraRegion.hopUnavailable(profile("IC"), bwKHz: 500), .region)
+        XCTAssertEqual(LoraRegion.hopUnavailable(profile("IC")), .region)
         // A channel grid, a longest send, and listening first.
         XCTAssertEqual(lines("JP"), ["Band: 922.3\u{2013}928.1 MHz", "Bandwidth: Up to 250 kHz",
                                      "Channels: Every 200 kHz from 922.5 MHz", "Power: Up to 13 dBm",

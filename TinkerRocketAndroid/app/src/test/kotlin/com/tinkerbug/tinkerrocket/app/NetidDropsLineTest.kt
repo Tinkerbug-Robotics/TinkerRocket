@@ -195,6 +195,8 @@ class NetidDropsLineTest {
             NetworkCopy.boardState(AppNetwork.BoardState.Leaving(9)),
         )
         assertEquals("Not read yet", NetworkCopy.boardState(AppNetwork.BoardState.Unread))
+        assertEquals("On ID 7, its owner's network", NetworkCopy.boardState(AppNetwork.BoardState.Anothers(7)))
+        assertEquals("Not on a network yet", NetworkCopy.boardState(AppNetwork.BoardState.Anothers(0)))
     }
 
     @Test

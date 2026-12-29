@@ -51,6 +51,8 @@ enum AppNetwork {
         /// On this other ID (0: it has none yet), and no move to the app's is
         /// queued.
         case other(UInt8)
+        /// On this other ID, and it has another owner: it stays with theirs.
+        case anothers(UInt8)
         /// On the app's ID, with a move to `to` queued from before the app's
         /// network was changed back.
         case leaving(to: UInt8)
@@ -58,16 +60,18 @@ enum AppNetwork {
         case unread
 
         /// Whether "Move all devices" has something to do for it. The same
-        /// boards as `KnownDevice.isOffNetwork`.
+        /// boards as `KnownDevice.isOffNetwork`, but for another owner's.
         var needsMove: Bool {
             switch self {
             case .other, .leaving: return true
-            case .on, .queued, .unread: return false
+            case .on, .queued, .anothers, .unread: return false
             }
         }
     }
 
-    static func state(of rec: KnownDevice, appID: UInt8) -> BoardState {
+    /// `isAnothers`: `OwnerCodeStore.isAnothers`.
+    static func state(of rec: KnownDevice, appID: UInt8, isAnothers: Bool = false) -> BoardState {
+        if isAnothers, rec.isOffNetwork(appID) { return .anothers(rec.networkID) }
         guard let target = rec.pendingNetworkID else {
             if rec.networkID == appID { return .on }
             return rec.networkID == 0 && rec.lastSeen == nil ? .unread : .other(rec.networkID)

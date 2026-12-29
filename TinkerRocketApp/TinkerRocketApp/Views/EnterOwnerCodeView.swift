@@ -17,8 +17,6 @@ struct EnterOwnerCodeView: View {
     /// Not observed: a board that connects redraws it with every frame, and
     /// this page has text fields.
     let fleet: BLEFleet
-    /// The code is in, and the board connects.
-    var onConnect: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
 
     @State private var text = ""
@@ -57,10 +55,7 @@ struct EnterOwnerCodeView: View {
                 if let request {
                     Section {
                         NavigationLink(OwnerCopy.lostCode) {
-                            LostOwnerCodeView(request: request, fleet: fleet) {
-                                onConnect()
-                                dismiss()
-                            }
+                            LostOwnerCodeView(request: request, fleet: fleet) { dismiss() }
                         }
                     }
                 }
@@ -119,9 +114,7 @@ struct EnterOwnerCodeView: View {
     private func enter() {
         guard let code else { return problem = OwnerCopy.incomplete }
         problem = fleet.enterOwnerCode(code, use: use, from: from, for: request)
-        guard problem == nil else { return }
-        if request != nil { onConnect() }
-        dismiss()
+        if problem == nil { dismiss() }
     }
 }
 

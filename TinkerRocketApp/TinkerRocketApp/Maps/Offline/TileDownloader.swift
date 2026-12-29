@@ -61,6 +61,10 @@ final class TileDownloader: ObservableObject {
     /// Off-main tally of `failed`, so the terminal decision doesn't have to
     /// hop to the main queue to read the @Published mirror.
     private var failedCount = 0
+    /// Of those, the tiles the server does not have (404). USGS has gaps,
+    /// mostly over water: asking again never fills them, so they do not make a
+    /// saved area incomplete.
+    private var absentCount = 0
 
     var isRunning: Bool { phase == .downloading }
 
@@ -76,15 +80,21 @@ final class TileDownloader: ObservableObject {
     /// A cancel deletes exactly what this run created, which is a precise
     /// undo: tiles already on disk are never re-fetched, so an overlapping
     /// saved region keeps every tile it had.
+    ///
+    /// - Parameters:
+    ///   - completing: the missing tiles of a saved area are asked for again:
+    ///     then only gaps of the server left over is a success.
+    ///   - onFinished: `failed` counts the tiles that can still come.
     func start(region: RegionSpec,
                source: TileSource,
-               onFinished: ((Int, Int64) -> Void)? = nil) {
+               completing: Bool = false,
+               onFinished: ((_ tiles: Int, _ bytes: Int64, _ failed: Int) -> Void)? = nil) {
         guard let template = source.urlTemplate, !isRunning else { return }
         let tiles = TileMath.tiles(for: region)
         let key = source.rawValue
 
         cancelFlag = false
-        createdLock.lock(); created.removeAll(); failedCount = 0; createdLock.unlock()
+        createdLock.lock(); created.removeAll(); failedCount = 0; absentCount = 0; createdLock.unlock()
         phase = .downloading
         total = tiles.count
         done = 0
@@ -120,6 +130,7 @@ final class TileDownloader: ObservableObject {
             // thousands of file removals.
             self.createdLock.lock()
             let failures = self.failedCount
+            let lost = failures - self.absentCount
             self.createdLock.unlock()
 
             // Nothing new was retrieved and something failed, so this run
@@ -136,7 +147,7 @@ final class TileDownloader: ObservableObject {
             // run pulled off the network, which is the question being asked.
             // Empty with no failures is the honest opposite — every tile was
             // already cached — and still saves.
-            let nothingArrived = mine.isEmpty && failures > 0
+            let nothingArrived = mine.isEmpty && (completing ? lost : failures) > 0
             if self.cancelFlag || nothingArrived {
                 self.cache.removeTiles(source: key, tiles: mine)
             }
@@ -146,7 +157,7 @@ final class TileDownloader: ObservableObject {
                 } else if nothingArrived {
                     self.phase = .failed
                 } else {
-                    onFinished?(self.total, self.bytes)
+                    onFinished?(self.total, self.bytes, lost)
                     self.phase = .finished
                 }
             }
@@ -201,6 +212,9 @@ final class TileDownloader: ObservableObject {
                 self.createdLock.unlock()
                 completion(data.count)
             } else {
+                if (response as? HTTPURLResponse)?.statusCode == 404 {
+                    self.createdLock.lock(); self.absentCount += 1; self.createdLock.unlock()
+                }
                 completion(nil)  // unreachable/4xx — counted as failed
             }
         }.resume()

@@ -170,12 +170,12 @@ public object LoraRegion {
     /**
      * Would switching to Frequency Hopping raise the limit? Only for a region
      * with a hopping profile, from Fixed Channel, where the hop figure is higher.
+     * With [bwKHz], only if it hops at that bandwidth (#2021): the app cannot
+     * set another.
      */
     public fun hoppingRaisesLimit(p: LoraRegionProfile, hopping: Boolean, bwKHz: Double? = null): Boolean {
         if (hopping || p.hopBands.isEmpty() || p.hopLimitDbm <= p.fixedLimitDbm) return false
-        if (bwKHz == null) return true
-        // #2021: only if some bandwidth hops there; [hopBandwidthNeeded] names it.
-        return hopsAt(p, bwKHz) || hopBandwidthKHz(p) != null
+        return bwKHz == null || hopsAt(p, bwKHz)
     }
 
     /**
@@ -233,28 +233,20 @@ public object LoraRegion {
         listOf(500, 250, 125).firstOrNull { hopsAt(p, it.toDouble()) }
 
     /**
-     * The bandwidth to set before hopping can start (Argentina at 250 kHz:
-     * 125), or null when hopping works at [bwKHz] or nowhere in the region.
+     * Why a board reports hopping unavailable ("lhdw" 0).  The app cannot set
+     * the spreading factor or the bandwidth, and every start brings the region's
+     * own back: so it is that, or a restart helps.
      */
-    public fun hopBandwidthNeeded(p: LoraRegionProfile, bwKHz: Double): Int? =
-        if (hopsAt(p, bwKHz)) null else hopBandwidthKHz(p)
+    public enum class HopUnavailable {
+        /** It does not hop as the boards start there (Argentina: at 125 kHz only). */
+        REGION,
 
-    /** Why a board reports hopping unavailable ("lhdw" 0). */
-    public sealed interface HopUnavailable {
-        public data object Region : HopUnavailable
-        public data class Bandwidth(val kHz: Int) : HopUnavailable
-        public data object Modulation : HopUnavailable
+        /** The bench tools left another spreading factor or bandwidth. */
+        SETTING,
     }
 
-    public fun hopUnavailable(p: LoraRegionProfile?, bwKHz: Double?): HopUnavailable {
-        if (p == null) return HopUnavailable.Modulation
-        if (p.hopBands.isEmpty()) return HopUnavailable.Region
-        if (bwKHz == null) return HopUnavailable.Modulation
-        if (!hopsAt(p, bwKHz)) {
-            return hopBandwidthKHz(p)?.let { HopUnavailable.Bandwidth(it) } ?: HopUnavailable.Region
-        }
-        return HopUnavailable.Modulation
-    }
+    public fun hopUnavailable(p: LoraRegionProfile?): HopUnavailable =
+        if (p == null || hopsAt(p, p.rendezvousBwKHz)) HopUnavailable.SETTING else HopUnavailable.REGION
 
     /**
      * Is a power pick above the limit? While the pick is the power the device
@@ -454,34 +446,28 @@ public object LoraRegionText {
         regionName: String,
         limitDbm: Int,
         hopHelps: Boolean,
-        hopBandwidthKHz: Int? = null,
     ): String {
-        // #2021: where hopping needs another bandwidth first, say so.
-        val hop = hopBandwidthKHz?.let { "set the bandwidth to $it kHz and switch Link Mode to Frequency Hopping" }
-            ?: "switch Link Mode to Frequency Hopping"
         if (limitDbm < LoraRegionTable.MODULE_MIN_DBM) {
             val lead = "The $regionName limit is $limitDbm dBm, below this radio’s lowest setting of " +
                 "${LoraRegionTable.MODULE_MIN_DBM} dBm."
-            return if (hopHelps) "$lead ${hop.replaceFirstChar { it.uppercase() }} to get under it." else lead
+            return if (hopHelps) "$lead Switch Link Mode to Frequency Hopping to get under it." else lead
         }
         val lead = "This is above the $regionName limit of $limitDbm dBm. Lower the power to $limitDbm dBm or less"
-        return if (hopHelps) "$lead, or $hop." else "$lead."
+        return if (hopHelps) "$lead, or switch Link Mode to Frequency Hopping." else "$lead."
     }
 
     /** The Link Mode footer when a board reports hopping unavailable (#2024). */
     public fun hopUnavailable(why: LoraRegion.HopUnavailable, regionName: String?): String = when (why) {
-        LoraRegion.HopUnavailable.Region ->
+        LoraRegion.HopUnavailable.REGION ->
             "Frequency hopping isn’t available in ${regionName ?: "this region"}."
-        is LoraRegion.HopUnavailable.Bandwidth ->
-            "Set the bandwidth to ${why.kHz} kHz to use frequency hopping."
-        LoraRegion.HopUnavailable.Modulation ->
-            "Lower the spreading factor to use frequency hopping."
+        LoraRegion.HopUnavailable.SETTING ->
+            "Switch the base station and the rocket off and on to use frequency hopping."
     }
 
     /** "lrh": the region in force, but the board sends nothing (#2030). */
     public fun transmitHeld(why: Int, regionName: String): String? = when (why) {
         1 -> "LoRa transmit is off: $regionName requires listen before talk, which this board can’t do."
-        2 -> "LoRa transmit is off: frames are too long for $regionName. Lower the spreading factor or widen the bandwidth."
+        2 -> "LoRa transmit is off: frames are too long for $regionName. Switch the base station and the rocket off and on."
         else -> null
     }
 

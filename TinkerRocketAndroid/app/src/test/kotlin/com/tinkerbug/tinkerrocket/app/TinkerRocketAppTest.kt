@@ -7,20 +7,23 @@ import android.os.Looper
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isNotSelected
 import androidx.compose.ui.test.isToggleable
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -36,6 +39,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.tinkerbug.tinkerrocket.maps.OfflineAreaText
+import com.tinkerbug.tinkerrocket.maps.OfflineRegion
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
@@ -48,9 +53,9 @@ import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
 import com.tinkerbug.tinkerrocket.session.RocketKey
+import com.tinkerbug.tinkerrocket.session.TrCharacteristic
 import com.tinkerbug.tinkerrocket.session.TransportEvent
 import com.tinkerbug.tinkerrocket.session.TransportFactory
-import com.tinkerbug.tinkerrocket.session.TrCharacteristic
 import java.io.File
 import java.io.IOException
 import java.net.Proxy
@@ -319,6 +324,24 @@ class TinkerRocketAppTest {
             assertEquals(listOf(1, 1), listOf(count("Connect to Board ARD1?"), count("Base Station Logs")))
             compose.onNodeWithText("Base Station Logs").performClick()
             assertEquals(1, count("LoRa Logs"))
+        }
+    }
+
+    /** As the bar's arrow does; it used to leave the app. */
+    @Test
+    fun theSystemsBack_goesFromAPageToTheDashboard() {
+        rocket("Atlas", "BOARD1")
+        open { activity ->
+            connect("aa:01", "BOARD1").settingsAreRead()
+            fun arrow() = compose.onAllNodesWithContentDescription("Back to dashboard").fetchSemanticsNodes().size
+            for (page in listOf("Settings", "Files", "Map")) {
+                icon(page)
+                assertEquals(page, 1, arrow())
+                activity.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                settle()
+                assertEquals(page, 0, arrow())
+                activity.onActivity { assertEquals(page, false, it.isFinishing) }
+            }
         }
     }
 
@@ -665,6 +688,55 @@ class TinkerRocketAppTest {
             assertEquals("aa:01", container.fleet.activeDeviceId.value)
         }
         assertEquals("the rocket used there from now on", atlas.toString(), prefs.getString("rocketId", null))
+    }
+
+    /**
+     * `T06-S4`: the guide saves a map from Drift Prediction, and only the Map
+     * tab offered it here.  `GAP-U13`: an area with holes says so.
+     */
+    @Test
+    fun driftPrediction_opensTheOfflineMaps_andKeepsWhatWasTyped() {
+        rocket("Atlas", "BOARD1")
+        val pad = OfflineRegion(
+            name = "Home field", lat = 40.0, lon = -105.0, radiusMeters = 5000.0, minZoom = 10, maxZoom = 16,
+            source = "usgsTopo", tileCount = 2991, bytes = 70_000_000, savedAtMs = 1_000, failed = 412,
+        )
+        onFleet { container.regionStore.add(pad) }
+        open {
+            connect("aa:01", "BOARD1")
+            compose.onNodeWithContentDescription(DRIFT_PREDICTION_TITLE).performClick()
+            waitFor("Drift Prediction is open") { count("Forecast winds, up to 16 days ahead.") == 1 }
+            compose.onNodeWithText("Latitude").performScrollTo().performTextReplacement("40.125")
+
+            compose.onNode(hasContentDescription("Map source", substring = true)).performScrollTo().performClick()
+            compose.onNodeWithText("Manage offline maps…").performClick()
+            waitFor("the saved areas are listed") { count("Home field") == 1 }
+            assertEquals(1, count("Incomplete: 412 of 2991 tiles are missing."))
+            compose.onNodeWithText(OfflineAreaText.GET_MISSING).assertIsEnabled()
+            onFleet { container.regionStore.completed(pad, 2991, 80_000_000, failed = 0) }
+            assertEquals("a whole one has nothing to say", 0, count(OfflineAreaText.GET_MISSING))
+
+            compose.onAllNodesWithText("Done").onLast().performClick()
+            waitFor("they are closed") { count("Home field") == 0 }
+            assertEquals("what was typed is still there", 1, count("40.125"))
+        }
+    }
+
+    /** `T06-S5`: a pick on one map is what the next one opens on. */
+    @Test
+    fun theMapLayer_isRememberedFromOneMapToTheNext() {
+        rocket("Atlas", "BOARD1")
+        open {
+            connect("aa:01", "BOARD1")
+            compose.onNodeWithContentDescription("Map").performClick()
+            waitFor("the map is up") { count("USGS Imagery + Topo") == 1 }
+            assertEquals("Reverse Drift Cast is in Flight stabilization (GAP-U12)", 0, count("Drift Cast"))
+            compose.onNode(hasContentDescription("Map source", substring = true)).performClick()
+            compose.onNodeWithText("USGS Topo").performClick()
+            assertEquals(1, count("USGS Topo"))
+            compose.onNodeWithContentDescription(DRIFT_PREDICTION_TITLE).performClick()
+            waitFor("Drift Prediction shows it too") { count("USGS Topo") == 1 }
+        }
     }
 
     /**

@@ -75,4 +75,24 @@ final class FlightPathTests: XCTestCase {
         XCTAssertTrue(host.labels.contains("Last Logged Position"), "\(host.labels)")
         XCTAssertTrue(host.labels.contains { $0.contains("40.164854") }, "\(host.labels)")
     }
+
+    /// The layer picked on another map is this one's too (T06-S5).
+    func testThePathOpensOnTheLayerPickedLast() async throws {
+        let was = UserDefaults.standard.string(forKey: MapLayer.key)
+        defer { UserDefaults.standard.set(was, forKey: MapLayer.key) }
+        UserDefaults.standard.set(TileSource.usgsTopo.rawValue, forKey: MapLayer.key)
+        let csv = FileManager.default.temporaryDirectory.appendingPathComponent("path-\(UUID().uuidString).csv")
+        defer { try? FileManager.default.removeItem(at: csv) }
+        try """
+            Time (ms),Pressure Altitude (m),Latitude (deg),Longitude (deg)
+            0,0,40.1,-74.1
+            1000,50,40.1001,-74.1
+            """.write(to: csv, atomically: true, encoding: .utf8)
+        let flight = CachedFlight(name: csv.lastPathComponent, type: .rocket, csvURL: csv, binaryURL: nil,
+                                  summaryURL: nil, size: 1, modificationDate: nil)
+        let host = try show(NavigationStack { FlightTrajectoryView(flight: flight) })
+        for _ in 0..<100 where !host.labels.contains("GNSS Points") { await settle(0.1) }
+        await settle()
+        XCTAssertEqual(try overlays(host).filter { $0 is CachingTileOverlay }.count, 1)
+    }
 }

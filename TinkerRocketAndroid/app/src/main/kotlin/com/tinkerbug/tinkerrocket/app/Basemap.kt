@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.app
 
+import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
@@ -15,15 +16,19 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import com.tinkerbug.tinkerrocket.app.theme.TrMapIconButton
 import com.tinkerbug.tinkerrocket.app.theme.TrMenuRow
 import com.tinkerbug.tinkerrocket.app.theme.TrPickerButton
+import com.tinkerbug.tinkerrocket.maps.MapLayer
 import com.tinkerbug.tinkerrocket.maps.TileSource
 
 /**
@@ -57,6 +62,9 @@ internal enum class Basemap(val tileSource: TileSource?) {
 
     val label: String get() = tileSource?.pickerLabel ?: "OpenFreeMap (online)"
 
+    /** What a pick is stored as; for the raster sources the iOS name of it. */
+    val key: String get() = tileSource?.key ?: "openFreeMap"
+
     /** Whether a saved offline area can cover this basemap. */
     val offlineCapable: Boolean get() = tileSource?.cacheable == true
 
@@ -80,6 +88,10 @@ internal enum class Basemap(val tileSource: TileSource?) {
          */
         fun options(googleAvailable: Boolean): List<Basemap> =
             entries.filter { googleAvailable || it != GOOGLE_SATELLITE }
+
+        /** The stored pick; the default for none, and for one this build does not offer. */
+        fun of(key: String?, googleAvailable: Boolean): Basemap =
+            options(googleAvailable).firstOrNull { it.key == key } ?: USGS_IMAGERY_TOPO
     }
 }
 
@@ -118,6 +130,29 @@ internal val TileSource.pickerIcon: ImageVector
  */
 internal val TileSource.pickerLabel: String
     get() = if (cacheable) displayName else "$displayName (online)"
+
+/**
+ * The layer of one map: the one picked last on any map, or with no connection
+ * the saved map of [place], the rocket or the phone ([MapLayer]).
+ */
+@Composable
+internal fun rememberMapLayer(container: AppContainer, place: Pair<Double, Double>?): MapLayer {
+    val context = LocalContext.current
+    val layer = remember {
+        val prefs = context.getSharedPreferences("map_prefs", Context.MODE_PRIVATE)
+        MapLayer(Basemap.of(prefs.getString("mapLayer", null), container.googleMapsAvailable).key) {
+            prefs.edit().putString("mapLayer", it).apply()
+        }
+    }
+    val online by remember(context) { networkOnline(context) }.collectAsState(initial = true)
+    val areas by container.regionStore.regions.collectAsState()
+    LaunchedEffect(layer, online, areas, place) { layer.update(online, areas, place) }
+    return layer
+}
+
+/** The layer on screen, of a [MapLayer] that goes by keys. */
+@Composable
+internal fun MapLayer.basemap(googleAvailable: Boolean): Basemap = Basemap.of(source.collectAsState().value, googleAvailable)
 
 /**
  * Map-screen basemap picker: a layers glyph on a plate that opens the full

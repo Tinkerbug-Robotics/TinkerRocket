@@ -527,7 +527,7 @@ struct DriftCastView: View {
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     // Map state
-    @State private var tileSource: TileSource = .appleHybrid
+    @StateObject private var layer = MapLayer()
     @State private var showOfflineMaps = false
     /// Per-open guard: auto-seed launch/landing + map from the first GPS fix
     /// once each time the view opens, unless the user has already acted.
@@ -655,6 +655,13 @@ struct DriftCastView: View {
             .onAppear {
                 locationManager.startUpdates()
                 seedFromRocket()
+                layer.isAbout(launchCoord)
+            }
+            .onChange(of: launchLat) { _ in layer.isAbout(launchCoord) }
+            .onChange(of: launchLon) { _ in layer.isAbout(launchCoord) }
+            // Offline with no pad yet: the saved area.
+            .onReceive(layer.$area) { area in
+                if let area, launchCoord == nil { mapRegion = area.mapRegion }
             }
             .onDisappear { locationManager.stopUpdates() }
             // Seed from the first GPS fix once per open: the launch point every
@@ -699,7 +706,7 @@ struct DriftCastView: View {
 
                 // Basemap source + offline downloads (shared with Rocket Map).
                 Menu {
-                    Picker("Map source", selection: $tileSource) {
+                    Picker("Map source", selection: layer.selection) {
                         ForEach(TileSource.allCases) { src in
                             Label(src.pickerLabel, systemImage: src.symbol).tag(src)
                         }
@@ -741,7 +748,7 @@ struct DriftCastView: View {
                         .padding(.horizontal)
                 } else {
                     DriftCastMapView(
-                        tileSource: $tileSource,
+                        tileSource: layer.selection,
                         launchCoord: launchCoord,
                         landingCoord: landingCoord,
                         flightStabilizationCoord: flightStabilizationCoord,

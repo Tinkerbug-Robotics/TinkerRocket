@@ -260,7 +260,7 @@ struct SavedLandingsMapView: View {
     @ObservedObject var locationManager: LocationManager
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
-    @State private var tileSource: TileSource = .appleHybrid
+    @StateObject private var layer = MapLayer()
     @State private var region = MKCoordinateRegion(
         center: CLLocationCoordinate2D(latitude: 39.8283, longitude: -98.5795),
         span: MKCoordinateSpan(latitudeDelta: 30, longitudeDelta: 30))
@@ -274,7 +274,7 @@ struct SavedLandingsMapView: View {
         VStack(spacing: 0) {
             ZStack(alignment: .topTrailing) {
                 RocketMapView(
-                    tileSource: $tileSource,
+                    tileSource: layer.selection,
                     rocketCoordinate: nil,
                     rocketPins: [],
                     savedLandingPins: shown
@@ -289,12 +289,12 @@ struct SavedLandingsMapView: View {
                     .padding(.top, 12)
                     .frame(maxWidth: .infinity, alignment: .top)
 
-                MapSourcePlate(tileSource: tileSource)
+                MapSourcePlate(tileSource: layer.source)
                     .padding(.leading, 12)
                     .padding(.bottom, 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
 
-                MapSourceMenu(tileSource: $tileSource, showOfflineMaps: $showOfflineMaps)
+                MapSourceMenu(tileSource: layer.selection, showOfflineMaps: $showOfflineMaps)
                     .padding(.trailing, 12)
                     .padding(.top, 12)
             }
@@ -319,6 +319,11 @@ struct SavedLandingsMapView: View {
         .onReceive(locationManager.$userLocation) { _ in
             if landingLog.landings.isEmpty { centerOnPhone() }
         }
+        // Offline, nothing saved and no fix: the saved area.
+        .onReceive(layer.$area) { area in
+            guard let area, !centered else { return }
+            region = area.mapRegion
+        }
         .sheet(isPresented: $showOfflineMaps) {
             OfflineMapsView(suggestedCenter: region.center)
         }
@@ -327,6 +332,7 @@ struct SavedLandingsMapView: View {
     private func center(on l: SavedLanding) {
         guard let target = SavedLandingMapContent.walkTarget(l) else { return }
         centered = true
+        layer.isAbout(target)
         region = MKCoordinateRegion(
             center: target, span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005))
     }
@@ -334,6 +340,7 @@ struct SavedLandingsMapView: View {
     private func centerOnPhone() {
         guard !centered, let c = locationManager.userLocation, CLLocationCoordinate2DIsValid(c) else { return }
         centered = true
+        layer.isAbout(c)
         region = MKCoordinateRegion(
             center: c, span: MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01))
     }
