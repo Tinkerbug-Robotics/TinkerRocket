@@ -11,6 +11,7 @@
  *   SetPaConfig     loads the PA size, and loads 0x08E7 with 0x38, 140 mA, the
  *                   chip's own choice for its amplifier (section 5.1: "the
  *                   default value is re-configured automatically each time")
+ *   SetModulationParams  keeps the four bytes; can be told to refuse one
  *   SetTx           records the settings the frame went out with
  *   the rest        accepted, with an "all fine" status
  *
@@ -34,6 +35,15 @@ public:
     static constexpr uint8_t  OCP_RESET   = 0x18;   // 60 mA, Table 12-1
     static constexpr uint8_t  OCP_CHIP    = 0x38;   // 140 mA, section 5.1
 
+    /// SetModulationParams for LoRa, as the chip gets it (section 13.4.5).
+    struct Modulation
+    {
+        uint8_t sf;
+        uint8_t bw;     // 0x04 = 125 kHz, 0x05 = 250, 0x06 = 500
+        uint8_t cr;
+        uint8_t ldro;   // the low data rate mode, 0 or 1
+    };
+
     /// What one SetTx went out with.
     struct Tx
     {
@@ -41,6 +51,7 @@ public:
         uint8_t duty_cycle;
         uint8_t hp_max;
         int8_t  power;
+        Modulation mod;
     };
 
     static FakeLlcc68& instance()
@@ -94,6 +105,14 @@ public:
         {
             pa_.power = (int8_t)in[1];
         }
+        else if (op == 0x8B && len >= 5)              // SetModulationParams
+        {
+            // The real chip reports it with the next command; RadioLib looks
+            // for it in the same transfer.
+            const bool refuse = refuse_modulation_in > 0 && --refuse_modulation_in == 0;
+            if (!refuse) mod_ = {in[1], in[2], in[3], in[4]};
+            else if (rx != nullptr) rx[1] = STATUS_FAILED;
+        }
         else if (op == 0x8A && len >= 2)              // SetPacketType
         {
             packet_type_ = in[1];
@@ -106,6 +125,7 @@ public:
         {
             Tx t = pa_;
             t.ocp = ocp();
+            t.mod = mod_;
             sent.push_back(t);
         }
     }
@@ -113,15 +133,18 @@ public:
     uint8_t ocp() const { return reg(REG_OCP); }
     float   ocpMilliamps() const { return ocp() * 2.5f; }
     const Tx& pa() const { return pa_; }
+    const Modulation& modulation() const { return mod_; }
 
     std::vector<Tx> sent;     ///< every SetTx since powerUp()
     int resets = 0;
     int pa_configs = 0;
+    int refuse_modulation_in = 0;   ///< n: the nth SetModulationParams from now fails, once
 
 private:
     // Standby, last command fine: neither RadioLib's three error codes nor the
     // 0x00 / 0xFF it reads as "no chip".
     static constexpr uint8_t STATUS_OK = 0x22;
+    static constexpr uint8_t STATUS_FAILED = 0x2A;   // "failure to execute command"
 
     uint8_t reg(uint16_t addr) const { return regs_[addr]; }
 
@@ -133,6 +156,7 @@ private:
         for (size_t i = 0; i < version_.size(); i++)
             regs_[(uint16_t)(REG_VERSION + i)] = (uint8_t)version_[i];
         pa_ = {};
+        mod_ = {};
         packet_type_ = 0;
     }
 
@@ -140,5 +164,6 @@ private:
     std::string version_;
     std::vector<uint8_t> regs_ = std::vector<uint8_t>(0x10000, 0);   // no <map>: Arduino.h's map() macro
     Tx pa_ = {};
+    Modulation mod_ = {};
     uint8_t packet_type_ = 0;
 };

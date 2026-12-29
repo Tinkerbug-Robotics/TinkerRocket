@@ -563,11 +563,11 @@ TEST(BsHopFollowLedger, BudgetCountsTheRocketsFollowed)
 {
     EXPECT_EQ(ledgerBudgetMs(183, 1, 1), 207u);   // SF9/BW250, the focused rocket
     EXPECT_EQ(ledgerBudgetMs(183, 1, 2), 24u);    // ...in Taiwan, two visits a window
-    EXPECT_EQ(ledgerBudgetMs(345, 1, 1), 45u);    // SF10/BW250
+    EXPECT_EQ(ledgerBudgetMs(386, 1, 1), 4u);     // SF10/BW250
     EXPECT_EQ(ledgerBudgetMs(F, 1, 1), 288u);
     EXPECT_EQ(ledgerBudgetMs(F, 2, 1), 186u);
     EXPECT_EQ(ledgerBudgetMs(F, 0, 1), 288u);     // the one the command is for
-    for (uint32_t frame : {16u, 56u, F, 112u, 183u, 345u})
+    for (uint32_t frame : {16u, 56u, F, 112u, 183u, 345u, 386u})
         for (uint32_t rockets : {0u, 1u, 2u, 3u, 8u})
             for (uint32_t visits : {1u, 2u, 4u, UINT32_MAX})
                 EXPECT_GE(ledgerBudgetMs(frame, rockets, visits),
@@ -723,7 +723,7 @@ TEST(BsHopFollowLedger, SettingsThatNeedListeningTurns)
     EXPECT_GT(without, 0u);
 
     // SF10/BW250: nor is there time for one between two frames. The gap after
-    // a FAST frame is 155 ms, 125 of it usable, and the shortest needs 140.
+    // a FAST frame is 114 ms, 84 of it usable, and the shortest needs 140.
     const uint32_t fast = loraTimeOnAirMs(SIZE_OF_LORA_FAST, 10, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS);
     const uint32_t cmd  = loraTimeOnAirMs(kShortest, 10, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS);
     EXPECT_GT(fast + cmd + 2u * bs_uplink_txwin::kGapMarginMs + 2u * kRetuneMs, P);
@@ -731,7 +731,7 @@ TEST(BsHopFollowLedger, SettingsThatNeedListeningTurns)
 
 TEST(BsHopFollowLedger, WhatIsLeftInAListeningTurn)
 {
-    EXPECT_EQ(listenBudgetMs(345, 68, 250.0f), 390u);   // SF10/BW250: the channel is free
+    EXPECT_EQ(listenBudgetMs(386, 68, 250.0f), 390u);   // SF10/BW250: the channel is free
     EXPECT_EQ(listenBudgetMs(366, 50, 125.0f), 390u);   // SF9/BW125, a 20 s window
     EXPECT_EQ(listenBudgetMs(304, 25, 500.0f), 390u);   // SF11/BW500
     EXPECT_EQ(listenBudgetMs(183, 13, 250.0f), 207u);   // Taiwan: its next visit stays
@@ -1089,9 +1089,12 @@ TEST(BsListeningTurns, CommandsArriveOnTheGroundAndNoFrameIsLost)
             l.at  = s;
             l.len = len;
             l.run(130000);
-            // 120 s: 80 times two frames and a listening turn, with two short
-            // commands or a long one in each (Taiwan and Hong Kong: one).
-            const bool two = len != kLongest && !(s.sf == 9 && s.bw == 250.0f);
+            // 120 s: 80 times two frames and a listening turn, with two
+            // commands in each where a channel may carry both, else one (in
+            // Taiwan and Hong Kong always one). At SF10/BW250 two of 16 bytes
+            // are 404 ms, over the 390.
+            const uint32_t air = loraTimeOnAirMs(len, s.sf, s.bw, 5, LORA_TELEM_PREAMBLE_SYMS);
+            const bool two = 2u * air <= LORA_HOP_DWELL_BUDGET_MS && !(s.sf == 9 && s.bw == 250.0f);
             EXPECT_GE(l.got_ground, two ? 152u : 76u);
             EXPECT_EQ(l.missed_cmds, 0u);
             EXPECT_LE(l.longest_wait, 2700u);   // the slip: four frames in a row
@@ -1231,7 +1234,7 @@ TEST(BsListeningTurns, AListeningTurnIsNoMiss)
         EXPECT_FALSE(onFrame(f, o, in));
         return f;
     };
-    const uint32_t A = 345;   // SF10/BW250
+    const uint32_t A = 386;   // SF10/BW250
     uint32_t since = 0;
 
     const Follow plain = heardFrame(1, false);

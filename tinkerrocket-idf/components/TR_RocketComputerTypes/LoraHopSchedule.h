@@ -237,7 +237,7 @@ static inline uint8_t loraHopStepperAnnounce(const LoraHopStepper* s, const Lora
 // ---- listening turns -----------------------------------------------------------
 // A rocket that hops hears commands on the channel of its next frame, and that
 // channel may carry LORA_HOP_DWELL_BUDGET_MS in all, the rocket's frame and the
-// command together. At the slowest settings the frame leaves nothing: 45 ms at
+// command together. At the slowest settings the frame leaves nothing: 4 ms at
 // SF10/BW250 (the shortest command takes 140), 24 at SF9/BW125, 86 at
 // SF11/BW500, and 24 at SF9/BW250 in Taiwan and Hong Kong, where a channel comes
 // round twice in the rule's window. So there no command ever reached a hopping

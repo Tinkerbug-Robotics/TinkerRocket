@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "LoraLowDataRate.h"   // which settings use the low data rate mode
 #include "LoraRegion.h"   // band profile by region (generated table + latch, meter, checks)
 
 // Logging state flag structure
@@ -945,8 +946,8 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
     const float ts_ms = (float)(1u << sf) / bw_khz;      // symbol time, ms (bw in kHz)
     const float preamble_ms = ((float)preamble_syms + 4.25f) * ts_ms;
 
-    // Low-data-rate optimise kicks in when a symbol is long (SF11/12 @125k).
-    const int de = (ts_ms >= 16.0f) ? 1 : 0;
+    // The low data rate mode, by the rule the radio itself is set by.
+    const int de = loraLowDataRate(sf, bw_khz) ? 1 : 0;
 
     const int num = 8 * (int)payload_len - 4 * (int)sf + 28 + 16;   // explicit header, CRC on
     const int den = 4 * ((int)sf - 2 * de);
@@ -973,7 +974,8 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 //
 // The budget is 390 ms, not 400: headroom for formula-vs-measured drift,
 // while still admitting the long-range SF10/BW250 rung whose single
-// 66-byte packet is ~386 ms.  Any frame growth pushes SF10 over budget
+// 55-byte packet is ~386 ms in the low data rate mode (LoraLowDataRate.h).
+// One byte more pushes SF10 over budget
 // and the AdaptiveTable gtest will fail — that is deliberate: growing
 // the telemetry frame has a real regulatory cost and should be a
 // conscious decision.
@@ -3822,6 +3824,10 @@ static constexpr uint8_t LORA_CMD_HEARTBEAT = 0xFE;
 //   old single      65    112 ms       3      336 ms     386 ms         4 ms
 //   FAST            55    102 ms       3      306 ms     345 ms        45 ms
 //   SLOW            22     56 ms       4      224 ms     202 ms       188 ms
+//
+// (At SF10/BW250 as it was then. The low data rate mode, on there since
+// 2026-12-29, takes FAST to 386 ms and SLOW, 25 bytes by now, to 243 ms, so the
+// margin is back to 4 ms: LoraLowDataRate.h.)
 //
 // Airtime per 3 s falls from 672 ms to 566 ms (22.4% -> 18.9% duty), and the
 // SF10 margin goes from 4 ms to 45 ms — an 11x improvement in the constraint

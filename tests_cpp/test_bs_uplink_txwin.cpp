@@ -225,7 +225,7 @@ TEST(BsUplinkTxwin, AListeningTurnIsClearAir) {
     RocketPhase r;
     r.valid        = true;
     r.start_ms     = 10000;
-    r.heard_ms     = 10345;   // SF10/BW250
+    r.heard_ms     = 10345;   // a slow setting
     r.heard_air_ms = 345;
     EXPECT_FALSE(clearOfRocket(10360, 150, 345, r));
     r.listen_next = true;

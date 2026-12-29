@@ -874,7 +874,7 @@ TEST_F(ActiveRegion, HopRefusedWhereTheWindowHoldsTooManyVisits)
     loraSetActiveRegion(codeOf("TW"));                       // 13 channels, 10 at the floor
     EXPECT_GT(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);    // 2 x 102 ms
     EXPECT_GT(loraHopDwellForLink(9, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);    // 2 x 183 ms
-    EXPECT_EQ(loraHopDwellForLink(10, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);   // 2 x 345 ms
+    EXPECT_EQ(loraHopDwellForLink(10, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);   // 2 x 386 ms
     EXPECT_EQ(loraHopDwellForLink(8, 125.0f, SIZE_OF_LORA_BUDGET, 5), 0);    // 4 x 203 ms
     loraSetActiveRegion(codeOf("HK"));
     EXPECT_GT(loraHopDwellForLink(8, 250.0f, SIZE_OF_LORA_BUDGET, 5), 0);

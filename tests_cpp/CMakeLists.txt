@@ -4221,9 +4221,29 @@ target_include_directories(test_lora_tx_current_limit PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/fakes/llcc68_host
     ${SHIM_DIR}
     ${LIB_DIR}/TR_LoRa_Comms
+    ${LIB_DIR}/TR_RocketComputerTypes
 )
 # EspHal.h overrides RadioLib's SPI hooks without saying so; GCC on the device
 # does not mind, clang on a Mac does.
 target_compile_options(test_lora_tx_current_limit PRIVATE -Wno-inconsistent-missing-override)
 target_link_libraries(test_lora_tx_current_limit radiolib_llcc68_host GTest::gtest_main)
 gtest_discover_tests(test_lora_tx_current_limit)
+
+# ---------- test_lora_low_data_rate ----------
+# Which settings use LoRa's low data rate mode (LoraLowDataRate.h): what the
+# chip is told after begin(), every reconfigure(), a rollback and a refusal, and
+# that the airtime the hopping rules count is RadioLib's own for that setting.
+# The same real driver and chip model as above.
+add_executable(test_lora_low_data_rate test_lora_low_data_rate.cpp
+    ${LIB_DIR}/TR_LoRa_Comms/TR_LoRa_Comms.cpp
+)
+target_include_directories(test_lora_low_data_rate PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes/llcc68_host
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_LoRa_Comms
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_compile_options(test_lora_low_data_rate PRIVATE -Wno-inconsistent-missing-override)
+target_link_libraries(test_lora_low_data_rate radiolib_llcc68_host GTest::gtest_main)
+gtest_discover_tests(test_lora_low_data_rate)
