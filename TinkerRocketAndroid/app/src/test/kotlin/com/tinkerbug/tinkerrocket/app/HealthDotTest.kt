@@ -13,15 +13,19 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.session.DotDetail
+import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.protocol.gnssImuHealthDetail
 import com.tinkerbug.tinkerrocket.protocol.mountHealthDetail
 import org.junit.Assert.assertEquals
@@ -33,8 +37,8 @@ import org.junit.runner.RunWith
 /**
  * The GNSS board's IMU dot ("gi") and the Mounting dot ("mo", #1755) are the
  * health dots with a plain-language line, and TalkBack reads it as the dot's
- * state. The other dots must stay as they were: name only, no state
- * description. While the GNSS IMU dot is amber or red, its line (why, from
+ * state while the dot opens no page. The other dots must stay as they were:
+ * name only, no state description. While the GNSS IMU dot is amber or red, its line (why, from
  * "gw") also shows under the dots, in the dot's colour.
  */
 @RunWith(AndroidJUnit4::class)
@@ -59,11 +63,12 @@ class HealthDotTest {
     /** The red dot's own line, without a reason (older firmware, a base-station link). */
     private val redLine = "The GNSS board's IMU isn't aiding."
 
-    /** The whole status stack, scrollable so the health card's last line can be reached. */
+    /** The Readiness card, scrollable so that its last line can be reached. */
     private fun showStatusCards(t: () -> TelemetryData, isBaseStation: Boolean = false) {
         compose.setContent {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                RocketStatusCards(t(), isBaseStation, TelemetryData.DataStatus.LIVE, dataAgeMs = 0)
+                val frame = t()
+                ReadinessCard(frame, PadVerdict.of(frame, relayed = isBaseStation))
             }
         }
     }
@@ -71,8 +76,8 @@ class HealthDotTest {
     /**
      * The colour a Text node is drawn in, from its laid-out style. These tests
      * set no theme, so TrTheme.colors is TrColorsLight (LocalTrColors'
-     * default): the tokens HealthDot draws the dots in (BAD statusBad,
-     * DEGRADED statusWarn).
+     * default).  The line has the darker of each dot's colour, which can be read
+     * as text.
      */
     private fun SemanticsNodeInteraction.textColour(): Color {
         val layouts = mutableListOf<TextLayoutResult>()
@@ -119,7 +124,7 @@ class HealthDotTest {
         assertTrue(line.getUnclippedBoundsInRoot().top >= dot.bottom)
         line.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
         // Red under the red dot.
-        assertEquals(TrColorsLight.statusBad, line.textColour())
+        assertEquals(TrColorsLight.rowStop, line.textColour())
         // Green: no line under the dots, whatever "gw" says; the dot alone
         // carries its sentence.
         t = telemetry(gi = 1, gw = 9)
@@ -138,7 +143,7 @@ class HealthDotTest {
         val noAtt = requireNotNull(gnssImuHealthDetail(TelemetryData.SensorHealth.DEGRADED, 6))
         val line = compose.onNodeWithText(noAtt)
         line.performScrollTo().assertIsDisplayed()
-        assertEquals(TrColorsLight.statusWarn, line.textColour())
+        assertEquals(TrColorsLight.rowCaution, line.textColour())
     }
 
     @Test
@@ -146,8 +151,34 @@ class HealthDotTest {
         // A base station relays "gi" from the LoRa slow frame and never "gw".
         showStatusCards({ telemetry(gi = 3) }, isBaseStation = true)
         compose.onNodeWithText(redLine).performScrollTo().assertIsDisplayed()
+        // The dot opens its page, which has the line, so it reads out its colour.
         compose.onNodeWithText("GNSS IMU")
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, redLine))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Red"))
+    }
+
+    /** A tap on a dot that is not green says why, and what it means for the flight (user, 2026-12-28). */
+    @Test
+    fun a_dot_that_is_not_green_opens_its_page_and_the_page_follows_it() {
+        val green = telemetry(gi = null)
+        var t by mutableStateOf(green.copy(sensorHealth = green.sensorHealth + (1 shl 6)))   // Mag orange
+        compose.setContent {
+            Column { ReadinessCard(t, PadVerdict.of(t, relayed = false), known = PadVerdict.Known(magCalibrated = true)) }
+        }
+        compose.onNodeWithText("Baro").assertHasNoClickAction()
+        val mag = t.sensorHealthRows.first { it.name == "Mag" }
+        val page = DotDetail.of(mag, t, relayed = false, PadVerdict.Known(magCalibrated = true))
+        compose.onNodeWithText(page.why).assertDoesNotExist()
+        compose.onNodeWithText("Mag")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Orange")).performClick()
+        compose.waitForIdle()
+        for (text in listOf("Magnetometer", "Why", page.why, "What to Do", page.fix, "If You Fly Anyway", page.flight)) {
+            compose.onNodeWithText(text).assertExists()
+        }
+        // The rocket was moved away from the metal, and the dot turned green.
+        t = green
+        compose.onNodeWithText("It is good now.").assertExists()
+        compose.onNodeWithText("If You Fly Anyway").assertDoesNotExist()
+        compose.onNodeWithText("Mag").assertHasNoClickAction()
     }
 
     @Test

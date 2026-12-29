@@ -224,7 +224,7 @@ private fun SettingsLink.partsOf(group: ConfigGroup): List<ReportedPart?> {
  * reported off (0) keeps its predicted tilt and max delay for when it is
  * switched on again.
  */
-private fun RocketConfig.pyroChannels(over: List<PyroChannelConfig>): List<PyroChannelConfig> {
+internal fun RocketConfig.pyroChannels(over: List<PyroChannelConfig>): List<PyroChannelConfig> {
     val enabled = listOf(pyro1Enabled, pyro2Enabled, pyro3Enabled, pyro4Enabled)
     val mode = listOf(pyro1TriggerMode, pyro2TriggerMode, pyro3TriggerMode, pyro4TriggerMode)
     val value = listOf(pyro1TriggerValue, pyro2TriggerValue, pyro3TriggerValue, pyro4TriggerValue)

@@ -67,7 +67,10 @@ class DashboardChecklist {
 /** The tool open on the active device's link. */
 @Stable
 class DashboardTools {
-    /** The open tool's route ("servo", "magcal", ...); null on the dashboard itself. */
+    /**
+     * The open tool's route ("servo", "magcal", "details", ...); null on the
+     * dashboard itself.
+     */
     var tool: String? by mutableStateOf(null)
         private set
 
@@ -96,6 +99,15 @@ class DashboardTools {
     internal fun activeDeviceIs(deviceId: String) {
         if (deviceId != this.deviceId) tool = null
     }
+
+    /**
+     * That device's link has dropped, and a tool has nothing left to talk to.
+     * The firmware screen stays: an update that ends by powering the board off
+     * drops the link itself, and says there how it went.
+     */
+    internal fun linkDropped() {
+        if (tool != "ota") tool = null
+    }
 }
 
 /**
@@ -103,8 +115,9 @@ class DashboardTools {
  * [checklistScreen] for the checklist that is open, whatever became of the
  * link it was opened on, else [connected] for the active device.
  *
- * [connected] gets tool state that is remembered only while a device is
- * active, so every tool closes when the last link drops, as it always has.
+ * [connected] gets tool state that is remembered only while a device is on the
+ * page.  [isLost]: its link has dropped, and it is there as the drop left it;
+ * the dashboard stays then, and its tools close.
  * The checklist is drawn in one place, with or without a device, so the
  * screen the person is ticking is not rebuilt when its link drops.
  */
@@ -113,6 +126,7 @@ fun DashboardToolHost(
     checklist: DashboardChecklist,
     activeDevice: FleetDevice<DeviceSession>?,
     checklistScreen: @Composable (list: ChecklistId, onBack: () -> Unit) -> Unit,
+    isLost: Boolean = false,
     connected: @Composable (device: FleetDevice<DeviceSession>, tools: DashboardTools) -> Unit,
 ) {
     val list = checklist.list
@@ -120,7 +134,10 @@ fun DashboardToolHost(
         list != null -> key(list) { checklistScreen(list, checklist::close) }
         activeDevice != null -> {
             val tools = remember { DashboardTools() }
-            LaunchedEffect(activeDevice.deviceId) { tools.activeDeviceIs(activeDevice.deviceId) }
+            LaunchedEffect(activeDevice.deviceId, isLost) {
+                tools.activeDeviceIs(activeDevice.deviceId)
+                if (isLost) tools.linkDropped()
+            }
             connected(activeDevice, tools)
         }
     }

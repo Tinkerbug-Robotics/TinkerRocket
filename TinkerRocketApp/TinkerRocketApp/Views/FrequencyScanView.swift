@@ -18,10 +18,12 @@ import Charts
 
 struct FrequencyScanView: View {
     @ObservedObject var device: BLEDevice
+    /// A page of the base station's settings, with their Back, and not a
+    /// sheet, with a Done of its own.
+    var isPage = false
     @Environment(\.dismiss) var dismiss
 
     @State private var showApplyConfirm = false
-    @State private var applyStatus: String? = nil    // transient "Applying…" / "Done" feedback
     /// The channel the user picked from this scan; nil means the recommended
     /// one.  Cleared by every new scan so the new recommendation shows.
     @State private var pickMHz: Float? = nil
@@ -159,11 +161,11 @@ struct FrequencyScanView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button("Done") { dismiss() }
+                if !isPage { Button("Done") { dismiss() } }
             }
         }
         .alert(ScanChannelPick.confirmTitle, isPresented: $showApplyConfirm, presenting: confirmMHz) { f in
-            Button("Apply", role: .destructive) { apply(f) }
+            Button("Apply", role: .destructive) { device.autoApplyFrequency(f) }
             Button("Cancel", role: .cancel) { }
         } message: { f in
             Text(ScanChannelPick.confirmMessage(f))
@@ -196,12 +198,15 @@ struct FrequencyScanView: View {
                             Spacer()
                         }
                     }
-                    .disabled(applyRefusal != nil || isCurrent(picked) || applyStatus != nil)
+                    .disabled(applyRefusal != nil || isCurrent(picked) || device.frequencyMove?.failed == false)
 
-                    if let s = applyStatus {
-                        Text(s).font(.caption).foregroundColor(.secondary)
+                    if let move = device.frequencyMove, !move.failed {
+                        Text(move.text(currentMHz: nil)).font(.caption).foregroundColor(.secondary)
                     } else if let refusal = applyRefusal {
                         Text(refusal.rawValue)
+                            .font(.caption).foregroundColor(.orange)
+                    } else if let move = device.frequencyMove {
+                        Text(move.text(currentMHz: device.rocketConfig?.loraFreqMHz))
                             .font(.caption).foregroundColor(.orange)
                     } else if isCurrent(picked) {
                         Text(ScanChannelPick.alreadyOnChannel)
@@ -278,24 +283,6 @@ struct FrequencyScanView: View {
         guard !hoppingMode, let bw = bandwidthKHz else { return nil }
         return ScanChannelPick.resolve(pickMHz: pickMHz, samples: device.scanSamples, bwKHz: bw,
                                        region: regionCode)
-    }
-
-    private func apply(_ freqMHz: Float) {
-        applyStatus = ScanChannelPick.applyingText(freqMHz)
-        let ok = device.autoApplyFrequency(freqMHz)
-        if !ok {
-            applyStatus = applyRefusal.map { "Failed: \($0.rawValue)" } ?? "Failed"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { applyStatus = nil }
-            return
-        }
-        // Base station's transactional handler takes ~3 s (relay retries +
-        // beacon verify window).  Give it a little slack before we clear
-        // the banner; the real commit/rollback status shows up in the next
-        // config readback.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
-            applyStatus = "Done"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { applyStatus = nil }
-        }
     }
 
     // MARK: - Derived values

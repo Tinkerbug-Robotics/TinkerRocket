@@ -105,6 +105,10 @@ public object PyroTriggerRule {
     public const val MODE_TIME_AFTER_LAUNCH: Int = 2
     public const val MODE_TIME_AFTER_BURNOUT: Int = 3
 
+    /** What the menu calls them; index = mode. */
+    public val MODE_NAMES: List<String> =
+        listOf("Time after apogee", "Altitude on descent", "Time after launch", "Time after burnout")
+
     private const val FEET_PER_METER: Double = 1.0 / 0.3048
 
     /** An ascent mode (staging, air start): not a deployment, and the only

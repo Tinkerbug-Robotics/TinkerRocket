@@ -3,6 +3,10 @@ package com.tinkerbug.tinkerrocket.app
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -392,8 +396,9 @@ class AccelCalScreenTest {
         compose.onNode(hasText("off vertical — set it squarer", substring = true)).assertExists()
         repeat(6) { tap("Measure This Face") }
         val sixFaces = fc.stored!!
-        // The six faces saved and read back: the poses open, with the gauge.
-        compose.onNodeWithText(AccelCalReadout.POSES_TITLE).performScrollTo().assertExists()
+        // The six faces saved and read back: the poses open, with the gauge,
+        // and the page goes to them.
+        compose.onNodeWithText(AccelCalReadout.POSES_TITLE).assertIsDisplayed()
         compose.onNodeWithText(AccelCalReadout.howTo(Pose.XY)).assertExists()
         fc.telemetry("""{"type":"imu_orient","code":0,"mode":2,"name":"+X","set":255}""")
         fc.telemetry("""{"st":"READY","fs":16,"lx":-0.472,"ly":7.406,"lz":-6.404}""")
@@ -428,6 +433,20 @@ class AccelCalScreenTest {
         tap("Start Over")
         compose.onNode(hasText("All nine windows", substring = true)).assertDoesNotExist()
         compose.onNodeWithText(AccelCalReadout.POSES_TITLE).assertDoesNotExist()
+    }
+
+    /** The pictures of the poses: which is measured, which the board is on, and a tap on one (user, 2026-12-28). */
+    @Test
+    fun thePosesPictures() {
+        val tapped = mutableListOf<Pose>()
+        compose.setContent { PosePictures(captured = setOf(Pose.XY), live = Pose.XZ, onTap = tapped::add) }
+        fun picture(pose: Pose) = compose.onNodeWithContentDescription("${pose.label}. ${AccelCalReadout.picture(pose)}")
+        fun says(word: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, word)
+        picture(Pose.XY).assertIsDisplayed().assert(says("Measured"))
+        picture(Pose.XZ).assertIsDisplayed().assert(says(AccelCalReadout.NOW))
+        picture(Pose.YZ).assertIsDisplayed()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription)).performClick()
+        assertEquals(listOf(Pose.YZ), tapped)
     }
 
     @Test

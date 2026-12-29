@@ -85,32 +85,29 @@ class LoraSectionsTest {
     )
 
     @Test
-    fun all_three_radio_sections_render() {
+    fun link_mode_frequency_and_power_render() {
         // The whole point of the change: this branch used to stop before them.
-        compose.setContent { LoraSections(session(BleDeviceType.BASE_STATION)) }
+        compose.setContent { RadioLinkSection(session(BleDeviceType.BASE_STATION)) }
         compose.onNodeWithText("Link Mode").assertIsDisplayed()
-        compose.onNodeWithText("LoRa Frequency").assertIsDisplayed()
-        compose.onNodeWithText("LoRa TX Power").assertIsDisplayed()
+        compose.onNodeWithText("Frequency").assertIsDisplayed()
+        compose.onNodeWithText("Power").assertIsDisplayed()
     }
 
     @Test
-    fun each_refused_control_explains_itself_where_it_is() {
-        // Twice, not once, and deliberately: Link Mode and TX Power are
-        // separate controls that both went dead, and a reason printed under
-        // only one of them leaves the other unexplained. iOS prints it in both
-        // footers for the same reason.
-        compose.setContent { LoraSections(session(BleDeviceType.BASE_STATION)) }
+    fun the_refused_controls_are_explained() {
+        // Once, under the controls of the one group they are in.
+        compose.setContent { RadioLinkSection(session(BleDeviceType.BASE_STATION)) }
         compose.onAllNodesWithText("Base station is not connected.")
-            .assertCountEquals(2)
+            .assertCountEquals(1)
     }
 
     @Test
     fun a_rocket_link_names_the_base_station_as_the_fix() {
         // Cmd 17 is rejected by rocket-side firmware, so "connect to the base
         // station" is the actionable sentence, not "unavailable".
-        compose.setContent { LoraSections(session(BleDeviceType.ROCKET)) }
+        compose.setContent { RadioLinkSection(session(BleDeviceType.ROCKET)) }
         compose.onAllNodesWithText("Connect to the base station first.")
-            .assertCountEquals(2)
+            .assertCountEquals(1)
     }
 
     @Test
@@ -118,7 +115,7 @@ class LoraSectionsTest {
         // The session refuses the write regardless, but a live-looking Apply
         // button on a dead link invites the operator to tap it and believe
         // something happened.
-        compose.setContent { LoraSections(session(BleDeviceType.BASE_STATION)) }
+        compose.setContent { RadioLinkSection(session(BleDeviceType.BASE_STATION)) }
         compose.onNodeWithText("Apply 17 dBm").assertIsNotEnabled()
     }
 
@@ -129,7 +126,7 @@ class LoraSectionsTest {
         // On a narrow phone the power's buttons go under their label, and the link modes shrink.
         compose.setContent {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                LoraSections(session(BleDeviceType.BASE_STATION))
+                RadioLinkSection(session(BleDeviceType.BASE_STATION))
             }
         }
         assertEquals(emptyList<String>(), compose.cut() + compose.broken())
@@ -142,12 +139,12 @@ class LoraSectionsTest {
         // scary orange line on every single first connect.
         compose.setContent {
             NetworkSection(
-                session(BleDeviceType.BASE_STATION),
+                null, session(BleDeviceType.BASE_STATION),
                 appNetwork("Bench"),
-                knownDevices(),
+                knownDevices(), rockets(),
             )
         }
-        compose.onNodeWithText(NetworkCopy.settingsFooter(mismatch = false))
+        compose.onNodeWithText(NetworkCopy.settingsFooter(rocketIsOff = false, stationIsOff = false))
             .assertIsDisplayed()
     }
 
@@ -158,24 +155,18 @@ class LoraSectionsTest {
      */
     @Test
     fun the_network_section_opens_the_network_page() {
-        val folder = java.nio.file.Files.createTempDirectory("lorasections").toFile()
-        val rockets = com.tinkerbug.tinkerrocket.session.RocketProfileStore(
-            java.io.File(folder, "rockets"),
-            object : com.tinkerbug.tinkerrocket.session.ActiveProfileStorage {
-                override fun loadActiveId(): String? = null
-                override fun saveActiveId(id: String?) = Unit
-            },
-        )
         compose.setContent {
-            NetworkSection(session(BleDeviceType.BASE_STATION), appNetwork("Bench"), knownDevices(), rockets)
+            NetworkSection(null, session(BleDeviceType.BASE_STATION), appNetwork("Bench"), knownDevices(), rockets())
         }
         compose.onNodeWithText(NetworkCopy.YOUR_NETWORK).assertIsDisplayed()
-        compose.onNodeWithText(NetworkCopy.THIS_DEVICE).assertIsDisplayed()
+        compose.onNodeWithText(SettingsCopy.BASE_STATION).assertIsDisplayed()
+        compose.onAllNodesWithText(SettingsCopy.ROCKET).assertCountEquals(0)
         compose.onAllNodesWithText(NetworkCopy.CHANGE_NAME_OR_ID).assertCountEquals(0)
         // The row, then the footer, as on iOS.
         val row = compose.onNodeWithText(NetworkCopy.CHANGE_NETWORK).getUnclippedBoundsInRoot()
-        val footer = compose.onNodeWithText(NetworkCopy.settingsFooter(mismatch = false)).getUnclippedBoundsInRoot()
-        assertTrue("Change network comes before the footer", row.bottom <= footer.top)
+        val footer = compose.onNodeWithText(NetworkCopy.settingsFooter(rocketIsOff = false, stationIsOff = false))
+            .getUnclippedBoundsInRoot()
+        assertTrue("Change Network comes before the footer", row.bottom <= footer.top)
 
         compose.onNodeWithText(NetworkCopy.CHANGE_NETWORK).performClick()
         compose.onNodeWithText(NetworkCopy.CHANGE_NAME_OR_ID).assertIsDisplayed()
@@ -183,54 +174,27 @@ class LoraSectionsTest {
 
         compose.onNodeWithText("← Back").performClick()
         compose.onAllNodesWithText(NetworkCopy.CHANGE_NAME_OR_ID).assertCountEquals(0)
+    }
+
+    private val folder = java.nio.file.Files.createTempDirectory("lorasections").toFile()
+
+    @org.junit.After fun close() {
         folder.deleteRecursively()
     }
 
-    /** Without the rockets' store there is no list to show, and no row. */
-    @Test
-    fun without_the_rockets_the_network_section_has_no_row_for_the_page() {
-        compose.setContent {
-            NetworkSection(session(BleDeviceType.BASE_STATION), appNetwork("Bench"), knownDevices())
-        }
-        compose.onNodeWithText(NetworkCopy.THIS_DEVICE).assertIsDisplayed()
-        compose.onAllNodesWithText(NetworkCopy.CHANGE_NETWORK).assertCountEquals(0)
-    }
-
-    @Test
-    fun the_network_section_sits_with_the_lora_sections_before_link_mode() {
-        // 2026-12-11: a rocket on network ID 153 and a base station on 240,
-        // and the fix sat below LoRa TX Power, the last section on the
-        // screen. The ID decides whether the two hear each other at all, so
-        // it now follows the region (hidden here: no "lrg" readback) and
-        // comes before Link Mode, as on iOS (SettingsView.loRaSections).
-        compose.setContent {
-            Column {
-                LoraSections(
-                    session(BleDeviceType.BASE_STATION),
-                    appNetwork("Bench"),
-                    knownDevices(),
-                )
-            }
-        }
-        val network = compose.onNodeWithText("Network").getUnclippedBoundsInRoot()
-        val linkMode = compose.onNodeWithText("Link Mode").getUnclippedBoundsInRoot()
-        assertTrue("Network must come before Link Mode", network.bottom <= linkMode.top)
-        compose.onNodeWithText("This device").assertIsDisplayed()
-    }
-
-    @Test
-    fun without_the_app_network_the_lora_sections_show_no_network_section() {
-        // The sections render on their own (the other tests here); the
-        // network rows need the app's network and the device registry.
-        compose.setContent { LoraSections(session(BleDeviceType.BASE_STATION)) }
-        compose.onAllNodesWithText("Network").assertCountEquals(0)
-    }
+    private fun rockets() = com.tinkerbug.tinkerrocket.session.RocketProfileStore(
+        java.io.File(folder, "rockets"),
+        object : com.tinkerbug.tinkerrocket.session.ActiveProfileStorage {
+            override fun loadActiveId(): String? = null
+            override fun saveActiveId(id: String?) = Unit
+        },
+    )
 
     @Test
     fun frequency_reads_as_unknown_rather_than_as_a_number_nobody_measured() {
         // No readback yet. Rendering a plausible default here would assert a
         // channel the base station never reported.
-        compose.setContent { LoraSections(session(BleDeviceType.BASE_STATION)) }
+        compose.setContent { RadioLinkSection(session(BleDeviceType.BASE_STATION)) }
         compose.onNodeWithText("—").assertIsDisplayed()
     }
 }

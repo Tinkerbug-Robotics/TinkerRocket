@@ -80,9 +80,9 @@ final class BoardScreensTests: XCTestCase {
                                      + " it."), "\(shown)")
 
         shown = labels(await host(line(under: synced, on: fleet)))
-        XCTAssertTrue(shown.contains { $0.contains("Preflight complete") }, "\(shown)")
+        XCTAssertTrue(shown.contains { $0.contains("Checklist complete") }, "\(shown)")
         shown = labels(await host(line(under: other, on: fleet)))
-        XCTAssertTrue(shown.contains { $0.contains("Preflight 0/1") }, "\(shown)")
+        XCTAssertTrue(shown.contains { $0.contains("Checklist 0/1") }, "\(shown)")
     }
 
     /// The board that is not synced says which one is, by the name My Devices
@@ -134,7 +134,7 @@ final class BoardScreensTests: XCTestCase {
 
         store.moveBoard("BOARD1", to: atlas)
         shown = labels(await host(line(under: board, on: fleet)))
-        XCTAssertTrue(shown.contains { $0.contains("Preflight 0/1") }, "\(shown)")
+        XCTAssertTrue(shown.contains { $0.contains("Checklist 0/1") }, "\(shown)")
         shown = labels(await host(checklist(atlas, on: fleet)))
         XCTAssertTrue(shown.contains(ActiveRocketSyncer.readingText), "\(shown)")
     }
@@ -158,8 +158,8 @@ final class BoardScreensTests: XCTestCase {
 
         station.receive(#"{"rid":1,"run":"Board A","st":"READY","fs":16,"h":1}"#)
         var root = await host(line())
-        XCTAssertTrue(labels(root).contains { $0.contains("Preflight complete") }, "\(labels(root))")
-        try press("Preflight complete", in: root)
+        XCTAssertTrue(labels(root).contains { $0.contains("Checklist complete") }, "\(labels(root))")
+        try press("Checklist complete", in: root)
         XCTAssertEqual(opened, [atlas])
         shown = labels(await host(checklist(atlas, on: fleet)))
         XCTAssertTrue(shown.contains("Can't be checked over a base station"), "\(shown)")
@@ -169,7 +169,7 @@ final class BoardScreensTests: XCTestCase {
         // An edit that no board has got: the line shows it as well.
         store.edit(atlas) { $0.pyro1Enabled = true }
         root = await host(line())
-        XCTAssertTrue(labels(root).contains { $0.contains("Preflight 0/1") }, "\(labels(root))")
+        XCTAssertTrue(labels(root).contains { $0.contains("Checklist 0/1") }, "\(labels(root))")
         shown = labels(await host(checklist(atlas, on: fleet)))
         XCTAssertTrue(shown.contains("Waiting to send: Pyro."), "\(shown)")
     }
@@ -443,10 +443,10 @@ final class BoardScreensTests: XCTestCase {
         let station = try baseStationHearingBoardA(fleet)
         station.receive(#"{"rid":1,"run":"Board A","st":"READY","fs":64,"h":1}"#)
         let root = await host(line(under: station, on: fleet))
-        XCTAssertTrue(labels(root).contains { $0.contains("Preflight complete") }, "\(labels(root))")
+        XCTAssertTrue(labels(root).contains { $0.contains("Checklist complete") }, "\(labels(root))")
         store.edit(atlas) { $0.pyro1Enabled = true }
         await settle()
-        XCTAssertTrue(labels(root).contains { $0.contains("Preflight 0/1") }, "\(labels(root))")
+        XCTAssertTrue(labels(root).contains { $0.contains("Checklist 0/1") }, "\(labels(root))")
         XCTAssertEqual(preflight.config(for: list(atlas))?.lapsed, [step.id.uuidString: seen])
     }
 
@@ -462,18 +462,18 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(labels(root).contains(PreflightChecklist.pyroNotKnown), "\(labels(root))")
         store.edit(atlas) { $0.pyro1Enabled = true }
         await settle()
-        XCTAssertTrue(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
+        XCTAssertTrue(labels(root).contains("Ch 1 not read"), "\(labels(root))")
 
         let boards = store.boards, none = "No pyro channels enabled"
         store.edit(atlas) { $0.pyro1Enabled = false }
         await settle()
         XCTAssertEqual(store.boards, boards)
-        XCTAssertFalse(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
+        XCTAssertFalse(labels(root).contains("Ch 1 not read"), "\(labels(root))")
         XCTAssertTrue(labels(root).contains(none), "\(labels(root))")
         XCTAssertEqual(preflight.config(for: list(atlas))?.notApplicable, [cont.id.uuidString: none])
         store.edit(atlas) { $0.pyro1Enabled = true }
         await settle()
-        XCTAssertTrue(labels(root).contains("Ch 1 not tested"), "\(labels(root))")
+        XCTAssertTrue(labels(root).contains("Ch 1 not read"), "\(labels(root))")
         XCTAssertEqual(preflight.config(for: list(atlas))?.notApplicable, [:])
     }
 
@@ -616,17 +616,20 @@ final class BoardScreensTests: XCTestCase {
         await settle()
         let root = await host(SettingsView(device: board).environmentObject(fleet))
         XCTAssertTrue(root.labels.contains("Current Rocket"), "\(root.labels)")
-        func saved() -> Set<String> { root.labels.filter { $0.hasPrefix("Saved to") } }
+        func saved() -> Set<String> { root.labels.filter { $0.hasPrefix("Saved to Atlas") } }
 
-        try await root.openTab("Control")
+        try await root.open(.control)
         XCTAssertEqual(saved(), [])
         try await root.type("30", over: "333")
         XCTAssertEqual(store.settings(of: atlas)?.servoHz, 30)
         XCTAssertEqual(saved(), [], "refused")
         try await root.turn("Velocity Gain Scheduling", on: false)
         XCTAssertEqual(saved(), ["Saved to Atlas. Also sent to Twin when it next connects."])
-        try await root.openTab("Pyro")
-        try await root.turn("Enabled", on: true)
+        try await root.open(.pyro)
+        let page = try await root.openChannel(1)
+        try await page.turn("Enabled", on: true)
+        try await page.tap("Save")
+        await root.waitForNoSheet()
         XCTAssertEqual(saved(), ["Saved to Atlas. Also sent to Twin and Spare when they next connect."])
 
         // One board is synced at a time: the next one waits, connected or not.
@@ -658,7 +661,7 @@ final class BoardScreensTests: XCTestCase {
         report(board)
         await settle()
         let root = await host(SettingsView(device: board).environmentObject(fleet))
-        try await root.openTab("Control")
+        try await root.open(.control)
         try await root.type("100", over: "333", leave: false)
         store.edit(atlas) { $0.pidKp = 0.2 }
         await settle()
@@ -686,7 +689,7 @@ final class BoardScreensTests: XCTestCase {
         report(board)
         await settle()
         let root = await host(SettingsView(device: board).environmentObject(fleet))
-        try await root.openTab("Control")
+        try await root.open(.control)
         var written: [UInt8] = []
         /// The board is back, and has yet to say which one it is.
         func isBack() async {
@@ -725,7 +728,7 @@ final class BoardScreensTests: XCTestCase {
 
     /// The link drops again before the board has said which one it is. It has
     /// what it had: a Beetle no fins and no camera to set.
-    func testABoardKeepsItsOwnTabsWhenTheLinkDropsAgain() async throws {
+    func testABoardKeepsItsOwnPagesWhenTheLinkDropsAgain() async throws {
         let fleet = fleet(knowing: ["BOARD1"])
         rocket("Atlas", board: "BOARD1")
         var board = connect("TR-R-Test", to: fleet)
@@ -735,7 +738,7 @@ final class BoardScreensTests: XCTestCase {
         report(board)
         await settle()
         let root = await host(SettingsView(device: board).environmentObject(fleet))
-        XCTAssertEqual(root.tabs, ["General", "Pyro"])
+        XCTAssertEqual(root.groups, [.pyro, .recovery, .calibration, .battery, .sensors])
         drop(board, from: fleet)
         await settle()
         board = connect("TR-R-Test", to: fleet, link: link)
@@ -743,7 +746,7 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(root.labels.contains(ActiveRocketSyncer.readingText), "\(root.labels)")
         drop(board, from: fleet)
         await settle()
-        XCTAssertEqual(root.tabs, ["General", "Pyro"])
+        XCTAssertEqual(root.groups, [.pyro, .recovery, .calibration, .battery, .sensors])
     }
 
     /// Until the board is known to have its rocket's settings there are none to
@@ -758,14 +761,14 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertFalse(syncer.isMatched(board))
         let root = await host(SettingsView(device: board))
         XCTAssertTrue(root.labels.contains(ActiveRocketSyncer.readingText), "\(root.labels)")
-        XCTAssertEqual(root.tabs, [])
-        XCTAssertFalse(root.labels.contains { $0.contains("IMU") }, "\(root.labels)")
+        XCTAssertEqual(root.groups, [.recovery, .calibration], "the app's own, and the board's own")
 
         report(board)
         await settle()
         XCTAssertTrue(syncer.isMatched(board))
         XCTAssertFalse(root.labels.contains(ActiveRocketSyncer.readingText), "\(root.labels)")
-        XCTAssertFalse(root.tabs.isEmpty)
+        XCTAssertTrue(root.groups.contains(.pyro), "\(root.labels)")
+        try await root.open(.sensors)
         XCTAssertTrue(root.labels.contains { $0.contains("IMU") }, "\(root.labels)")
     }
 
@@ -782,7 +785,8 @@ final class BoardScreensTests: XCTestCase {
             try? FileManager.default.setAttributes([.posixPermissions: full ? 0o500 : 0o700], ofItemAtPath: folder)
         }
         defer { phoneIsFull(false) }
-        for (device, says) in [(board, true), (station, false)] {
+        for (device, says) in [(board, true), (station, true), (station, false)] {
+            if !says { drop(board, from: fleet) }
             let root = await host(SettingsView(device: device).environmentObject(fleet))
             XCTAssertFalse(root.labels.contains(BoardText.changesUnsaved), "\(root.labels)")
             phoneIsFull(true)
@@ -809,16 +813,17 @@ final class BoardScreensTests: XCTestCase {
         report(board)
         await settle()
         let root = await host(SettingsView(device: board).environmentObject(fleet))
-        let own = ["Calibration", "Radio", "Network", "Firmware"]
+        let own = ["Calibration", "Radio Link", "Network", "Firmware"]
         for power in [BoardPower.on, .off] {
             board.receive(power.rawValue)
             await settle()
             XCTAssertTrue(root.labels.isSuperset(of: ["Which rocket is Board A in?", BoardText.noRocket] + own),
                           "\(root.labels)")
+            XCTAssertEqual(root.groups, [.calibration], "\(root.labels)")
+            try await root.open(.calibration)
             XCTAssertEqual(root.labels.contains("Power on the board to run calibrations."), power == .off,
                            "\(root.labels)")
-            XCTAssertFalse(root.labels.contains("Recovery"), "\(root.labels)")
-            XCTAssertEqual(root.tabs, [])
+            try await root.goBack()
         }
 
         board.receive(BoardPower.on.rawValue)
@@ -826,7 +831,7 @@ final class BoardScreensTests: XCTestCase {
         try await root.tap("Fly Here")
         await settle(0.5)
         XCTAssertTrue(root.labels.isSuperset(of: ["Current Rocket", "Recovery", "Calibration"]), "\(root.labels)")
-        XCTAssertFalse(root.tabs.isEmpty)
+        XCTAssertTrue(root.groups.contains(.pyro))
     }
 
     /// Its settings say it as the question over the dashboard does, also once
@@ -845,82 +850,61 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertFalse(root.labels.contains(BoardText.noRocket), "\(root.labels)")
     }
 
-    /// Its own settings show with and without an active rocket. Following no
-    /// board it names none, the active one neither.
-    func testABaseStationsSettingsNeedNoActiveRocket() async throws {
-        let station = BLEDevice(peripheral: nil, name: "TR-B-Test")
-        station.isConnected = true
+    /// With only the base station connected, its settings show with and without
+    /// an active rocket, and they are all that shows (user 2026-12-28): no rocket
+    /// is named there, not that of the board its radio follows either, and none of
+    /// a rocket's settings. Where they would be it says how to get at them.
+    func testABaseStationsSettingsAreItsOwn() async throws {
+        let fleet = fleet(knowing: [])
+        let station = try baseStationHearingBoardA(fleet)
         store.setActive(nil)
-        let root = await host(SettingsView(device: station))
-        let atlas = rocket("Atlas")
+        let root = await host(SettingsView(device: station).environmentObject(fleet))
+        let atlas = rocket("Atlas", board: "BOARD1")
         store.edit(atlas, own: Set(ConfigGroup.allCases)) { _ in }
         for active in [nil, atlas] {
             store.setActive(active)
             await settle()
-            XCTAssertTrue(root.labels.isSuperset(of: ["Current Rocket", Self.perRocket, "Network", "Firmware"]),
+            XCTAssertTrue(root.labels.isSuperset(of: ["Network", "Radio Link", "Rocket", "Firmware",
+                                                      SettingsCopy.notConnected(heard: true)]),
                           "\(root.labels)")
-            XCTAssertTrue(root.labels.isDisjoint(with: ["Atlas", BoardText.unassigned, "Summary"]), "\(root.labels)")
+            XCTAssertTrue(root.labels.isDisjoint(with: ["Atlas", BoardText.unassigned, "Current Rocket", "Summary",
+                                                        "Control mode", "Camera", "Transmit Slots"]), "\(root.labels)")
+            XCTAssertEqual(root.groups, [])
         }
     }
 
-    /// The rocket is that of the board its radio follows, as on the dashboard's
-    /// strip, whichever is active. Of its settings only what it has set and that
-    /// board has.
-    func testABaseStationsSettingsNameTheRocketOfTheBoardItFollows() async throws {
-        let fleet = fleet(knowing: [])
-        let station = try baseStationHearingBoardA(fleet)
-        let nike = rocket("Nike")
-        store.edit(nike, own: Set(ConfigGroup.allCases)) { _ in }
-        store.setActive(nike)
-        let root = await host(SettingsView(device: station).environmentObject(fleet))
-        /// The rocket named, and the labels of the Summary's rows.
-        func shown() async -> [String] {
-            await settle()
-            XCTAssertTrue(root.labels.contains(Self.perRocket), "\(root.labels)")
-            return ["Atlas", "Borealis", "Nike", BoardText.unassigned, "Summary", "Control mode", "Camera", "IMU mounting",
-                    "Gain scheduling"].filter(root.labels.contains)
-        }
-        var names = await shown()
-        XCTAssertEqual(names, [BoardText.unassigned])
-        let atlas = rocket("Atlas", board: "BOARD1")
-        names = await shown()
-        XCTAssertEqual(names, ["Atlas"], "nothing is set yet")
-
-        // The control mode is two groups.
-        var rows = ["Atlas"]
-        for (group, row) in [(.flightStabilization, nil), (.rollControl, "Control mode"), (.camera, "Camera"),
-                             (.imuOrient, "IMU mounting"), (.gainSchedule, "Gain scheduling")] as [(ConfigGroup, String?)] {
-            store.edit(atlas, own: [group]) { _ in }
-            if let row { rows += rows.count == 1 ? ["Summary", row] : [row] }
-            names = await shown()
-            XCTAssertEqual(names, rows, "\(group)")
-        }
-        XCTAssertTrue(root.labels.isSuperset(of: ["Null Roll", "RunCam", "Auto", "On"]), "\(root.labels)")
-        store.edit(atlas) { $0.imuOrientSetting = 4 }
+    /// Both boards are on one page (user, 2026-12-28), whichever one it was
+    /// opened for, and one that connects while it is open comes onto it. One
+    /// whose link drops stays.
+    func testBothBoardsAreOnOnePage() async throws {
+        let fleet = fleet(knowing: ["BOARD1", "BASE1"])
+        rocket("Atlas", board: "BOARD1")
+        let board = connect("TR-R-Test", to: fleet)
+        report(board)
         await settle()
-        XCTAssertTrue(root.labels.contains("Nose -X"), "\(root.labels)")
+        let root = await host(SettingsView(device: board).environmentObject(fleet))
+        let alone = [SettingsCopy.connectBaseStation, "LoRa Telemetry", "Current Rocket"]
+        XCTAssertTrue(root.labels.isSuperset(of: alone), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains { $0.hasPrefix("Base Station") }, "\(root.labels)")
 
-        // A Beetle has no fins and no camera.
-        fleet.knownDevices.deviceDidReportFlightComputer(unitID: "BOARD1", fcFirmware: "test", fcBoard: "M2", ocBoard: "M2")
-        names = await shown()
-        XCTAssertEqual(names, ["Atlas", "Summary", "IMU mounting"])
+        let station = connect("TR-B-Test", to: fleet)
+        station.receive(report: "config_identity", ["uid": "BASE1", "dt": "B"])
+        station.receive(#"{"type":"config","lf":918.2,"lsf":8,"lbw":250.0,"lcr":5,"lpw":12,"lhd":true}"#)
+        await settle()
+        let both = root.labels
+        XCTAssertFalse(both.contains(SettingsCopy.connectBaseStation), "\(both)")
+        XCTAssertTrue(both.isSuperset(of: ["Frequency, 918.20 MHz", "Frequency Scan", "LoRa Telemetry", "Current Rocket",
+                                           "Rocket, Not Reported", "Base Station, Not Reported"]), "\(both)")
+        XCTAssertTrue(root.groups.contains(.pyro))
 
-        know("BOARD2", "Board B", id: 2, in: fleet)
-        rocket("Borealis", board: "BOARD2")
-        station.focusRocketID = 2
-        names = await shown()
-        XCTAssertEqual(names, ["Borealis"])
-        // Two of the phone's boards on its Board ID, both heard: either's.
-        know("BOARD3", "Board C", id: 2, in: fleet)
-        let heard = RemoteRocket(baseStationDeviceID: UUID(), rocketID: 2, unitName: "Board B")
-        heard.telemetry.duplicate_id = 1
-        station.remoteRockets.append(heard)
-        names = await shown()
-        XCTAssertEqual(names, [])
+        let same = await host(SettingsView(device: station).environmentObject(fleet))
+        XCTAssertEqual(same.labels, both)
+        drop(board, from: fleet)
+        await settle()
+        XCTAssertTrue(same.labels.contains("Current Rocket"), "\(same.labels)")
+        XCTAssertTrue(same.groups.contains(.pyro), "saved to the rocket")
+        try await same.tap("Rocket, Not Reported", disabled: true)
     }
-
-    private static let perRocket = "Settings are saved per rocket. To change them, disconnect and open the rocket under"
-        + " Rockets."
 
     // MARK: - The sync section
 
@@ -1076,7 +1060,7 @@ final class BoardScreensTests: XCTestCase {
         let sheet = try XCTUnwrap(root.presentedViewController)
         XCTAssertTrue(sheet.labels.isSuperset(of: [
             "New Beetle", "Board ID", "The rocket this board flies in.",
-            "1–254, unique within your network. With transmit slots on, each board gets its own slot.",
+            "1–254, unique within your network.",
         ]), "\(sheet.labels)")
         try await sheet.tap("Save & Connect", disabled: true)
 
@@ -1203,7 +1187,7 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(syncer.isAttached(first))
         _ = await host(NavigationStack { RocketProfileView(device: second) }.environmentObject(fleet))
         XCTAssertTrue(syncer.isAttached(second))
-        XCTAssertTrue(fleet.toolbarDevice === second, "and the toolbar's screens are its own")
+        XCTAssertTrue(fleet.barDevice === second, "and the toolbar's screens are its own")
     }
 
     // MARK: - Pyro
@@ -1231,9 +1215,9 @@ final class BoardScreensTests: XCTestCase {
             .prefix(3).map { $0.text ?? "" }
     }
 
-    func testThePyroSheetWaitsForTheLimits() async throws {
+    func testAPyroChannelWaitsForTheLimits() async throws {
         let board = await stagingBoard()
-        let root = await host(PyroConfigSheet(device: board, channel: 1))
+        let root = await host(PyroChannelView(device: board, openedRocketId: nil, unitID: "BOARD1", channel: 1))
         XCTAssertTrue(labels(root).contains(ActiveRocketSyncer.readingText), "\(labels(root))")
         XCTAssertEqual(delayAndTilts(root), [])
 
@@ -1243,9 +1227,9 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// Firmware from before they were reported: the rocket keeps its own.
-    func testThePyroSheetOpensOnceTheWaitForTheLimitsIsOver() async throws {
+    func testAPyroChannelOpensOnceTheWaitForTheLimitsIsOver() async throws {
         let board = await stagingBoard()
-        let root = await host(PyroConfigSheet(device: board, channel: 1))
+        let root = await host(PyroChannelView(device: board, openedRocketId: nil, unitID: "BOARD1", channel: 1))
         for _ in 0..<3 {
             XCTAssertEqual(delayAndTilts(root), [])
             now += 1.25
@@ -1258,14 +1242,13 @@ final class BoardScreensTests: XCTestCase {
     func testThePyroTabOfTheSettingsWaitsForTheLimits() async throws {
         let board = await stagingBoard()
         let root = await host(SettingsView(device: board))
-        try await root.openTab("Pyro")
+        try await root.open(.pyro)
         XCTAssertTrue(labels(root).contains(ActiveRocketSyncer.readingText), "\(labels(root))")
-        XCTAssertFalse(labels(root).contains("Pyro Channel 1"), "\(labels(root))")
+        XCTAssertFalse(labels(root).contains("CH1, 1.50s after launch"), "\(labels(root))")
 
         board.receive(report: "config_pyro_lim", ["p1te": 50])
         await settle()
-        XCTAssertTrue(labels(root).contains("Pyro Channel 1"), "\(labels(root))")
-        XCTAssertEqual(delayAndTilts(root), ["1.50", "50", "25"])
+        XCTAssertTrue(labels(root).contains("CH1, 1.50s after launch"), "\(labels(root))")
     }
 
     /// A flight computer that has no pyro settings stored brings the rocket
@@ -1284,8 +1267,8 @@ final class BoardScreensTests: XCTestCase {
             await settle()
         }
         let root = await host(SettingsView(device: board))
-        try await root.openTab("Pyro")
-        XCTAssertTrue(root.labels.contains("Pyro Channel 1"), "\(root.labels)")
+        try await root.open(.pyro)
+        XCTAssertTrue(root.labels.contains("CH1, Disabled"), "\(root.labels)")
         let offer: Set = ["Not set yet: the flight computer has none stored. Changing one channel sets all four as"
                           + " shown.", "Use These Pyro Settings"]
         XCTAssertTrue(root.labels.isDisjoint(with: offer), "\(root.labels)")
@@ -1300,17 +1283,20 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// Of two flight computers, the one whose channel is opened is synced: the
-    /// sheet waits for that.
-    func testOpeningThePyroSheetOfABoardAttachesIt() async throws {
+    /// page waits for that.
+    func testOpeningAPyroChannelOfABoardAttachesIt() async throws {
         let fleet = fleet(knowing: ["BOARD1", "BOARD2"])
         rocket("Atlas", board: "BOARD1")
         rocket("Borealis", board: "BOARD2")
         let first = connect("TR-R-Test", to: fleet), second = connect("TR-R-Test", to: fleet)
         report(first)
-        report(second, uid: "BOARD2", pyro: ["p1v": 2.5])
+        report(second, uid: "BOARD2", pyro: ["p1e": true, "p1v": 2.5])
         await settle()
         XCTAssertTrue(syncer.isAttached(first))
-        let root = await host(PyroConfigSheet(device: second, channel: 1))
+        let root = await host(PyroChannelView(device: second, openedRocketId: nil, unitID: "BOARD2", channel: 1))
+        XCTAssertEqual(delayAndTilts(root), [], "\(root.labels)")
+        // As the dashboard does for the sheet it opens.
+        fleet.openedLink = DashboardSheet.pyroChannel(1, second, unitID: "BOARD2").link(in: fleet, store: store)
         await settle()
         XCTAssertTrue(syncer.isAttached(second))
         XCTAssertEqual(delayAndTilts(root), ["2.5"], "\(root.labels)")
@@ -1318,14 +1304,14 @@ final class BoardScreensTests: XCTestCase {
 
     /// A flight computer that has none stored reports none. Save states all four
     /// channels as they are shown, and they are the rocket's from then on.
-    func testSavingThePyroSheetSetsAllFourChannels() async throws {
+    func testSavingAPyroChannelSetsAllFour() async throws {
         let board = board()
         let atlas = rocket("Atlas", board: "BOARD1")
         syncer.attach(device: board, store: store)
         report(board, pyro: ["fnv": false])
         await settle()
         XCTAssertFalse(store.owned(by: atlas).contains(.pyro))
-        let root = await host(PyroConfigSheet(device: board, channel: 1))
+        let root = await host(PyroChannelView(device: board, openedRocketId: nil, unitID: "BOARD1", channel: 1))
         try await root.tap("Save")
         XCTAssertTrue(store.owned(by: atlas).contains(.pyro))
     }
@@ -1412,8 +1398,8 @@ final class BoardScreensTests: XCTestCase {
         board.fcBoardRev = "V10"
         report(board)
         await settle()
-        let root = await host(SettingsView(device: board).environmentObject(fleet), height: 5000)
-        try await root.openTab("Control")
+        let root = await host(SettingsView(device: board).environmentObject(fleet))
+        try await root.open(.control)
         try await assertItIsSaid(on: root, of: board, until: "+10°")
     }
 
@@ -1494,25 +1480,26 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// Both are about its rocket's settings.
-    func testABoardInNoRocketHasNoPyroSheetAndNoFinTest() async throws {
+    func testABoardInNoRocketOpensNoPyroChannelAndNoFinTest() async throws {
         let board = board()
+        var opened: [Int] = []
         board.fcBoardRev = "V10"
         report(board)
         let root = await host(ScrollView {
-            PyroChannelsView(device: board)
+            PyroChannelsView(device: board, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: nil),
+                             open: { opened.append($0) }, test: {})
             TestingControlsView(device: board, activeSheet: .constant(nil))
         })
-        try await root.tap("CH 1, Disabled", disabled: true)
+        try await root.tap("CH 1, Not Read, Trigger unknown", disabled: true)
         try await root.tap("Servo Test", disabled: true)
         await settle()
-        XCTAssertNil(root.presentedViewController)
+        XCTAssertEqual(opened, [])
 
         rocket("Atlas", board: "BOARD1")
         await settle()
         try await root.tap("Servo Test")
-        try await root.tap("CH 1, Disabled")
-        await settle()
-        XCTAssertNotNil(root.presentedViewController)
+        try await root.tap("CH 1, Not Read, Trigger unknown")
+        XCTAssertEqual(opened, [1])
     }
 
     /// What is applied after a run is kept with the rocket the board is in. What
@@ -1555,11 +1542,11 @@ final class BoardScreensTests: XCTestCase {
         })
         func firstTile() -> String? { root.labels.first { $0.hasPrefix("CH 1") } }
         XCTAssertTrue(firstTile()?.hasSuffix("Trigger unknown") == true, "\(root.labels)")
-        XCTAssertTrue(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
+        XCTAssertTrue(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
         store.delivered([.pyro], to: "BOARD1")
         await settle()
         XCTAssertTrue(firstTile()?.hasSuffix("2.0s after apogee") == true, "\(root.labels)")
-        XCTAssertFalse(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
 
         // What the rocket would refuse does not get to the board, however often
         // it is connected.
@@ -1568,7 +1555,7 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(firstTile()?.hasSuffix("Trigger unknown") == true, "\(root.labels)")
         XCTAssertTrue(root.labels.contains("Pyro settings not sent: channel 1's trigger is outside what the rocket"
                                            + " accepts. Change it in the rocket's settings."), "\(root.labels)")
-        XCTAssertFalse(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
     }
 
     /// A rocket that nobody set the channels of gets none from a board that has
@@ -1610,21 +1597,63 @@ final class BoardScreensTests: XCTestCase {
             ConnectedDashboardView(device: station, fleet: fleet, locationManager: LocationManager(),
                                    activeSheet: .constant(nil))
         })
-        XCTAssertTrue(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
+        XCTAssertTrue(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
         XCTAssertFalse(root.labels.contains { $0.contains("not sent") }, "\(root.labels)")
         root = await host(ServoTestSheet(device: station).environmentObject(fleet))
         XCTAssertTrue(root.labels.contains(ServoTestView.unboundRelayReason), "\(root.labels)")
         XCTAssertFalse(root.labels.contains { $0.contains("not sent") }, "\(root.labels)")
     }
 
+    /// After landing the radio is the only link: the card says what to do with
+    /// the charges, and sends nobody back to Bluetooth for a trigger.
+    func testALandedRocketOverTheRadioAsksForNoBluetooth() async throws {
+        let fleet = fleet(knowing: ["BOARD1"])
+        rocket("Atlas", board: "BOARD1")
+        let station = try baseStationHearingBoardA(fleet)
+        let live = "Cannot tell which charges fired. Treat all as live."
+        let twoCharges = 5 << 12, noCharge = 1   // the health word: channels 1 and 2 enabled, or none
+        for (state, flags, health, said, asks) in [("PRELAUNCH", 0, twoCharges, false, true),
+                                                   ("INFLIGHT", 1601, twoCharges, true, false),
+                                                   ("LANDED", 1601, twoCharges, true, false),
+                                                   ("LANDED", 1601, noCharge, false, false)] {
+            station.receive(#"{"rid":1,"run":"Board A","st":"\#(state)","fs":\#(flags),"h":\#(health)}"#)
+            let root = await host(ScrollView {
+                ConnectedDashboardView(device: station, fleet: fleet, locationManager: LocationManager(),
+                                       activeSheet: .constant(nil))
+            }, height: 2400)
+            let labels = root.labels
+            XCTAssertEqual(labels.contains(live), said, "\(state) \(health): \(labels)")
+            XCTAssertEqual(labels.contains { $0.contains("Bluetooth") }, asks, "\(state) \(health): \(labels)")
+        }
+    }
+
+    /// The base station hears nothing while it scans.
+    func testTheFrequencyScanIsNotOfferedWhileTheRocketIsInTheAir() async throws {
+        let fleet = fleet(knowing: ["BOARD1"])
+        let station = try baseStationHearingBoardA(fleet)
+        for (state, offered) in [("PRELAUNCH", true), ("INFLIGHT", false), ("LANDED", true)] {
+            station.receive(#"{"rid":1,"run":"Board A","st":"\#(state)","fs":16,"h":1}"#)
+            let root = await host(ScrollView {
+                ConnectedDashboardView(device: station, fleet: fleet, locationManager: LocationManager(),
+                                       activeSheet: .constant(nil))
+            }, height: 2400)
+            let button = try XCTUnwrap(elements(root.view!).first { $0.accessibilityLabel == "Frequency Scan" }, state)
+            XCTAssertEqual(!button.accessibilityTraits.contains(.notEnabled), offered, state)
+        }
+    }
+
     // MARK: - The checklists of a rocket's boards
 
-    /// Both boards of a rocket heard through one base station: their lines are
-    /// together at the top, each opens its own list on that link, and the
-    /// sections leave theirs out. With one board there is no card.
-    func testTheChecklistLinesOfAllTheBoardsHeardStandTogether() async throws {
+    /// Both boards of a rocket heard through one base station: the count in the
+    /// Readiness card is that of the board on screen, and opens its own list. A
+    /// tap on the other board's row brings that one's.
+    func testTheChecklistIsThatOfTheBoardOnScreen() async throws {
         let fleet = fleet(knowing: [])
         let station = try baseStationHearingBoardA(fleet)
+        func hears(_ id: Int, _ name: String) {
+            station.receive(#"{"rid":\#(id),"run":"\#(name)","st":"READY","fs":0,"h":1}"#)
+        }
+        hears(1, "Board A")
         let atlas = rocket("Atlas", board: "BOARD1")
         let main = ChecklistID(rocketId: atlas, unitID: "BOARD1"), backup = ChecklistID(rocketId: atlas, unitID: "BOARD2")
         // As the app starts: every list its own steps, and Atlas's is its board's.
@@ -1632,26 +1661,29 @@ final class BoardScreensTests: XCTestCase {
         preflight.giveListsToBoards(store.boards)
         preflight.addStep(PreflightItem(title: "Remove the pin"), to: backup)
         var sheet: DashboardSheet?
-        let root = await host(VStack {
-            ConnectedFleetView(fleet: fleet, locationManager: LocationManager(),
-                               activeSheet: Binding(get: { sheet }, set: { sheet = $0 }))
-        }.environmentObject(fleet))
-        func lines() -> [String] { labels(root).filter { $0.contains("Preflight") || $0.contains("\u{00B7} Board") } }
-        XCTAssertEqual(lines(), ["Preflight complete"], "its settings cannot be checked through a base station")
+        let root = await host(dashboard(fleet, sheet: Binding(get: { sheet }, set: { sheet = $0 })))
+        func lines() -> [String] { labels(root).filter { $0.hasPrefix("Checklist") } }
+        XCTAssertEqual(lines(), ["Checklist complete"], "its settings cannot be checked through a base station")
 
         know("BOARD2", "Board B", id: 2, in: fleet)
         store.moveBoard("BOARD2", to: atlas)
-        station.remoteRockets.append(RemoteRocket(baseStationDeviceID: UUID(), rocketID: 2, unitName: "Board B"))
+        hears(2, "Board B")
         await settle()
-        XCTAssertEqual(lines(), ["Preflight", "Atlas \u{00B7} Board A, Complete", "Atlas \u{00B7} Board B, 0/1"])
-        for (line, list) in [("Atlas \u{00B7} Board B, 0/1", backup), ("Atlas \u{00B7} Board A, Complete", main)] {
-            try press(line, in: root)
-            XCTAssertEqual(sheet?.id, DashboardSheet.preflight(list).id)
-        }
+        XCTAssertEqual(lines(), ["Checklist complete"])
+        try press("Checklist complete", in: root)
+        XCTAssertEqual(sheet?.id, DashboardSheet.preflight(main).id)
+
+        let other = try XCTUnwrap(labels(root).first { $0.hasPrefix("Atlas, Board B") }, "\(labels(root))")
+        try press(other, in: root)
+        await settle()
+        XCTAssertEqual(station.focusRocketID, 2, "the radio goes with it")
+        XCTAssertEqual(lines(), ["Checklist 0/1"])
+        try press("Checklist 0/1", in: root)
+        XCTAssertEqual(sheet?.id, DashboardSheet.preflight(backup).id)
     }
 
     /// The base station follows Board A and only Board B is heard, with no fix:
-    /// B's line, and its open list, go by each of its frames.
+    /// B's row, and its open list, go by each of its frames.
     func testABoardThatIsNotFollowedIsReadFromEachOfItsFrames() async throws {
         let log = logging()
         let fleet = fleet(knowing: [])
@@ -1663,9 +1695,7 @@ final class BoardScreensTests: XCTestCase {
         func hears(_ flags: Int) { station.receive(#"{"rid":2,"run":"Board B","st":"READY","fs":\#(flags),"h":1}"#) }
         hears(0)
         let screens: [(String, AnyView)] = [
-            ("dashboard", AnyView(VStack {
-                ConnectedFleetView(fleet: fleet, locationManager: LocationManager(), activeSheet: .constant(nil))
-            }.environmentObject(fleet))),
+            ("dashboard", AnyView(dashboard(fleet))),
             ("list", AnyView(checklist(backup, on: fleet))),
         ]
         for (name, screen) in screens {
@@ -1681,8 +1711,8 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// Given another Board ID, a board stays on the base station's list under
-    /// the old one too: two sections, and its line in the first.
-    func testABoardUnderItsOldBoardIDToo_hasOneLine() async throws {
+    /// the old one too: two rows, and the one checklist.
+    func testABoardUnderItsOldBoardIDToo_hasTwoRows() async throws {
         let fleet = fleet(knowing: [])
         know("aaaa1111", "Board A", id: 1, in: fleet)
         connectBaseStation(to: fleet)
@@ -1691,11 +1721,9 @@ final class BoardScreensTests: XCTestCase {
         for id in [1, 4] {
             station.receive(#"{"rid":\#(id),"rui":"aaaa1111","run":"Board A","st":"READY","fs":64,"h":1}"#)
         }
-        let root = await host(VStack {
-            ConnectedFleetView(fleet: fleet, locationManager: LocationManager(), activeSheet: .constant(nil))
-        }.environmentObject(fleet))
-        XCTAssertEqual(rockets(root), ["Atlas", "Atlas", "Atlas"], "the strip and two sections")
-        XCTAssertEqual(labels(root).filter { $0.contains("Preflight") }, ["Preflight complete"])
+        XCTAssertEqual(rows(fleet), ["Atlas, Board A", "Atlas, Board A"])
+        let root = await host(dashboard(fleet))
+        XCTAssertEqual(labels(root).filter { $0.hasPrefix("Checklist") }, ["Checklist complete"])
     }
 
     /// A rocket's page and the checklist page have a row for each board's list,
@@ -1747,30 +1775,21 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// Which rocket a board heard through a base station is in, by this phone's
-    /// list. The strip says it of the one its radio follows, which alone has no
-    /// header.
-    func testABoardHeardOverTheRadioIsShownWithItsRocket() async throws {
+    /// list: its row has the rocket's name first, the board's while it is in none.
+    func testABoardHeardOverTheRadioIsShownWithItsRocket() throws {
         let fleet = fleet(knowing: [])
         let station = try baseStationHearingBoardA(fleet)
-        // Not in a ScrollView: what is in one is listed twice.
-        let root = await host(VStack {
-            ConnectedFleetView(fleet: fleet, locationManager: LocationManager(), activeSheet: .constant(nil))
-        })
-        XCTAssertEqual(rockets(root), ["Unassigned"])
+        XCTAssertEqual(rows(fleet), ["Board A"])
         rocket("Atlas", board: "BOARD1")
-        await settle()
-        XCTAssertEqual(rockets(root), ["Atlas"])
+        XCTAssertEqual(rows(fleet), ["Atlas, Board A"])
 
-        // Of two each has a header. This phone has never had the second one.
+        // This phone has never had the second one.
         station.remoteRockets.append(RemoteRocket(baseStationDeviceID: UUID(), rocketID: 2, unitName: "Board B"))
-        await settle()
-        XCTAssertEqual(rockets(root), ["Atlas", "Atlas"])
+        XCTAssertEqual(rows(fleet), ["Atlas, Board A", "Board B"])
         know("BOARD2", "Board B", id: 2, in: fleet)
-        await settle()
-        XCTAssertEqual(rockets(root), ["Atlas", "Atlas", "Unassigned"])
+        XCTAssertEqual(rows(fleet), ["Atlas, Board A", "Board B"])
         rocket("Borealis", board: "BOARD2")
-        await settle()
-        XCTAssertEqual(rockets(root), ["Atlas", "Atlas", "Borealis"])
+        XCTAssertEqual(rows(fleet), ["Atlas, Board A", "Borealis, Board B"])
     }
 
     /// Until it has sent a name, the board is called by the record that its
@@ -1782,32 +1801,32 @@ final class BoardScreensTests: XCTestCase {
         let station = try XCTUnwrap(fleet.activeDevice)
         station.receive(#"{"rid":1,"st":"READY","fs":16,"h":1,"lat":39.0,"lon":-76.1,"nsat":9}"#)
         rocket("Atlas", board: "BOARD1")
-        /// On the strip, on a header, on its chip and on the map.
+        /// On its row, on the row of a base station that has yet to hear it and
+        /// on the map.
         func names() async -> [[String]] {
-            let strip = await host(BaseStationStripView(bs: station, knownDevices: fleet.knownDevices))
-            let onStrip = labels(strip)
-            let header = await host(headers(hearing: fleet))
-            let onHeader = labels(header)
-            let chips = await host(UnitsBarView(fleet: fleet, subjects: fleet.displayedRockets))
-            let onChip = labels(chips)
+            let heard = station.remoteRockets
+            station.remoteRockets = []
+            let listening = await host(PinnedRowsView(fleet: fleet, locationManager: LocationManager()))
+            let onListening = labels(listening)
+            station.remoteRockets = heard
             let pins = MapView.rocketPins(for: fleet.dashboardRockets, fixes: fleet.lastValidRocketFixes,
                                           focused: nil) { _ in nil }
-            return [onStrip, onHeader, onChip, pins.map(\.title)].map { shown in
+            return [rows(fleet), onListening, pins.map(\.title)].map { shown in
                 ["Rocket 1", "Board ID 1", "Bench 2", "Booster"].filter { name in shown.contains { $0.contains(name) } }
             }
         }
         var shown = await names()
-        XCTAssertEqual(shown, Array(repeating: ["Board ID 1"], count: 4))
+        XCTAssertEqual(shown, Array(repeating: ["Board ID 1"], count: 3))
         know("BOARD1", "Bench 2", id: 1, in: fleet)
         shown = await names()
-        XCTAssertEqual(shown, Array(repeating: ["Bench 2"], count: 4))
+        XCTAssertEqual(shown, Array(repeating: ["Bench 2"], count: 3))
         // Of two on the ID it may be either.
         know("BOARD2", "Board B", id: 1, in: fleet)
         shown = await names()
-        XCTAssertEqual(shown, Array(repeating: ["Board ID 1"], count: 4))
+        XCTAssertEqual(shown, Array(repeating: ["Board ID 1"], count: 3))
         station.receive(#"{"rid":1,"run":"Booster","st":"READY","fs":16,"h":1,"lat":39.0,"lon":-76.1,"nsat":9}"#)
         shown = await names()
-        XCTAssertEqual(shown, Array(repeating: ["Booster"], count: 4))
+        XCTAssertEqual(shown, [["Booster"], ["Board ID 1"], ["Booster"]])
     }
 
     /// Of two boards with one Board ID it is the one with the name; with
@@ -1818,25 +1837,23 @@ final class BoardScreensTests: XCTestCase {
         know("BOARD2", "Board B", id: 1, in: fleet)
         rocket("Atlas", board: "BOARD1")
         rocket("Borealis", board: "BOARD2")
-        for (name, expected) in [("Board B", ["Borealis"]), ("Board A", ["Atlas"]), ("Board C", [])] {
+        for (name, expected) in [("Board B", "Borealis, Board B"), ("Board A", "Atlas, Board A"), ("Board C", "Board C")] {
             station.remoteRockets = [RemoteRocket(baseStationDeviceID: UUID(), rocketID: 1, unitName: name)]
-            let root = await host(BaseStationStripView(bs: station, knownDevices: fleet.knownDevices))
-            XCTAssertEqual(rockets(root), expected, name)
+            XCTAssertEqual(rows(fleet), [expected])
         }
     }
 
     /// Two of the phone's boards are on one Board ID, and the base station
-    /// hears both: it relays their names in turn, about once a second. No line
-    /// then, or it would flip between their rockets, on the strip and on the
-    /// header, whichever name came last. With one of them on the ID the other
-    /// board is not the phone's, and the name says when it is ours.
+    /// hears both: it relays their names in turn, about once a second. No rocket
+    /// then, or the row would flip between theirs, whichever name came last.
+    /// With one of them on the ID the other board is not the phone's, and the
+    /// name says when it is ours.
     func testNoRocketIsShownWhileTwoBoardsOfThePhoneShareABoardID() async throws {
         let fleet = fleet(knowing: [])
         let station = try baseStationHearingBoardA(fleet)
         know("BOARD2", "Board B", id: 1, in: fleet)
         rocket("Atlas", board: "BOARD1")
         rocket("Borealis", board: "BOARD2")
-        func strip() -> some View { BaseStationStripView(bs: station, knownDevices: fleet.knownDevices) }
         func hears(_ name: String, shared: Bool) {
             let heard = RemoteRocket(baseStationDeviceID: UUID(), rocketID: 1, unitName: name)
             heard.telemetry.duplicate_id = shared ? 1 : nil
@@ -1845,53 +1862,40 @@ final class BoardScreensTests: XCTestCase {
         for name in ["Board A", "Board B"] {
             hears(name, shared: true)
             XCTAssertTrue(station.focusedRocketIDShared)
-            let onStrip = await host(strip()), onHeader = await host(headers(hearing: fleet))
-            XCTAssertEqual(rockets(onStrip), [], name)
-            XCTAssertEqual(rockets(onHeader), [], name)
-            XCTAssertTrue(labels(onHeader).contains { $0.hasPrefix("Two boards may be using board ID 1") },
-                          "\(labels(onHeader))")
+            XCTAssertEqual(rows(fleet), [name])
+            let root = await host(dashboard(fleet))
+            XCTAssertTrue(labels(root).contains { $0.hasPrefix("Two boards may be using board ID 1") }, "\(labels(root))")
         }
         // It hears one of them again.
         hears("Board B", shared: false)
-        var root = await host(strip())
-        XCTAssertEqual(rockets(root), ["Borealis"])
-        root = await host(headers(hearing: fleet))
-        XCTAssertEqual(rockets(root), ["Borealis"])
+        XCTAssertEqual(rows(fleet), ["Borealis, Board B"])
 
         // The other board on the ID is somebody else's.
         know("BOARD2", "Board B", id: 2, in: fleet)
         hears("Board A", shared: true)
-        root = await host(strip())
-        XCTAssertEqual(rockets(root), ["Atlas"])
-        root = await host(headers(hearing: fleet))
-        XCTAssertEqual(rockets(root), ["Atlas"])
+        XCTAssertEqual(rows(fleet), ["Atlas, Board A"])
     }
 
     /// An older base station does not say that an ID is shared: the names it
     /// relays do.
-    func testNoRocketIsShownWhileTheRelayedNameAlternates() async throws {
+    func testNoRocketIsShownWhileTheRelayedNameAlternates() throws {
         let fleet = fleet(knowing: [])
         let station = try baseStationHearingBoardA(fleet)
         know("BOARD2", "Board B", id: 1, in: fleet)
         rocket("Atlas", board: "BOARD1")
         rocket("Borealis", board: "BOARD2")
-        let root = await host(VStack {
-            ConnectedFleetView(fleet: fleet, locationManager: LocationManager(), activeSheet: .constant(nil))
-        })
         func hears(_ name: String) { station.receive(#"{"rid":1,"run":"\#(name)","st":"READY","fs":16,"h":1}"#) }
         hears("Board A")
-        await settle()
-        XCTAssertEqual(rockets(root), ["Atlas"])
+        XCTAssertEqual(rows(fleet), ["Atlas, Board A"])
         hears("Board B")
         hears("Board A")
-        await settle()
         XCTAssertNil(station.telemetry.duplicate_id)
-        XCTAssertEqual(rockets(root), [])
+        XCTAssertEqual(rows(fleet), ["Board A"])
     }
 
-    /// A header goes by its own board's flag, not by that of the board the base
+    /// A row goes by its own board's flag, not by that of the board the base
     /// station follows.
-    func testTheHeaderOfABoardGoesByItsOwnBoardID() async throws {
+    func testTheRowOfABoardGoesByItsOwnBoardID() throws {
         let fleet = fleet(knowing: [])
         let station = try baseStationHearingBoardA(fleet)
         know("BOARD2", "Board B", id: 1, in: fleet)
@@ -1903,78 +1907,29 @@ final class BoardScreensTests: XCTestCase {
         let other = RemoteRocket(baseStationDeviceID: UUID(), rocketID: 3, unitName: "Board C")
         station.remoteRockets.append(other)
         followed.telemetry.duplicate_id = 1
-        var root = await host(headers(hearing: fleet))
-        XCTAssertEqual(rockets(root), ["Comet"])
+        XCTAssertEqual(rows(fleet), ["Board A", "Comet, Board C"])
         followed.telemetry.duplicate_id = nil
         other.telemetry.duplicate_id = 1
-        root = await host(headers(hearing: fleet))
-        XCTAssertEqual(rockets(root), ["Atlas", "Comet"], "one board is on Board ID 3")
+        XCTAssertEqual(rows(fleet), ["Atlas, Board A", "Comet, Board C"], "one board is on Board ID 3")
         know("BOARD4", "Board D", id: 3, in: fleet)
-        root = await host(headers(hearing: fleet))
-        XCTAssertEqual(rockets(root), ["Atlas"], "two are")
+        XCTAssertEqual(rows(fleet), ["Atlas, Board A", "Board C"], "two are")
     }
 
-    /// The card of a board connected directly says which rocket it is in. While
-    /// its section is collapsed, the header does, once the board has said which
-    /// one it is.
-    func testTheHeaderOfACollapsedSectionSaysItsBoardsRocket() async throws {
-        let fleet = fleet(knowing: ["BOARD1"])
-        rocket("Atlas", board: "BOARD1")
-        let board = connect("TR-R-Test", to: fleet)
-        func section(collapsed: Bool, alone: Bool = false) throws -> some View {
-            let subject = try XCTUnwrap(fleet.rockets.first)
-            return VStack {
-                DirectRocketSection(subject: subject, device: board, fleet: fleet, locationManager: LocationManager(),
-                                    activeSheet: .constant(nil), collapsible: !alone, collapsed: collapsed)
-            }
-        }
-        var root = await host(try section(collapsed: true))
-        XCTAssertEqual(labels(root).first, "TR-R-Test")
-        XCTAssertEqual(rockets(root), [], "\(labels(root))")
-        report(board)
-        root = await host(try section(collapsed: true))
-        XCTAssertEqual(rockets(root), ["Atlas"], "\(labels(root))")
-        // Open, and collapsed beside another that has gone since.
-        for section in [try section(collapsed: false), try section(collapsed: true, alone: true)] {
-            root = await host(section)
-            XCTAssertEqual(rockets(root), [], "\(labels(root))")
-            XCTAssertTrue(labels(root).contains { $0.hasPrefix("Current Rocket, Atlas, Board A") }, "\(labels(root))")
-        }
-    }
-
-    /// The section of a board that is heard but not followed is one line while
-    /// it is collapsed. Once it is the only one it is open: nothing on it would
-    /// open it.
-    func testACollapsedSectionIsOpenOnceItIsTheOnlyOne() async throws {
-        let fleet = fleet(knowing: [])
-        let station = try baseStationHearingBoardA(fleet)
-        let heard = RemoteRocket(baseStationDeviceID: UUID(), rocketID: 2, unitName: "Board B")
-        station.remoteRockets.append(heard)
-        let subject = try XCTUnwrap(fleet.rockets.first { $0.key?.rocketID == 2 })
-        for alone in [false, true] {
-            let root = await host(RelayRocketSectionView(subject: subject, via: station, remote: heard,
-                                                         collapsible: !alone, fleet: fleet, collapsed: true))
-            XCTAssertTrue(labels(root).contains("Board B"), "\(labels(root))")
-            XCTAssertEqual(labels(root).contains("Controls"), alone, "\(labels(root))")
-        }
-    }
-
-    /// The headers of the boards that the fleet's base station hears, as the
-    /// dashboard makes them.
-    private func headers(hearing fleet: BLEFleet) -> some View {
+    /// The connected dashboard: its rows, and the cards of the rocket on screen.
+    /// Those are not in a ScrollView here: what is in one is listed twice.
+    private func dashboard(_ fleet: BLEFleet, sheet: Binding<DashboardSheet?> = .constant(nil)) -> some View {
         VStack {
-            ForEach(fleet.rockets) { subject in
-                RocketSectionHeader(
-                    subject: subject, collapsible: false, collapsed: .constant(false),
-                    record: fleet.knownDevices.heardBoard(subject))
-            }
+            PinnedRowsView(fleet: fleet, locationManager: LocationManager())
+            ConnectedFleetView(fleet: fleet, locationManager: LocationManager(), activeSheet: sheet)
         }
+        .environmentObject(fleet)
     }
 
-    /// What is said of the rockets the boards are in, from the top.
-    private func rockets(_ root: UIViewController) -> [String] {
-        let line = "Current Rocket: "
-        return labels(root).filter { $0.hasPrefix(line) }.map { String($0.dropFirst(line.count)) }
+    /// What the rows are called, from the top: the rocket, and its board.
+    private func rows(_ fleet: BLEFleet) -> [String] {
+        fleet.namedRows(store: store, syncer: syncer, phone: nil, now: Date()).map {
+            [$0.name, $0.board].compactMap { $0 }.joined(separator: ", ")
+        }
     }
 
     /// Not while its board is in no rocket: the channels are the rocket's, and
@@ -1982,7 +1937,8 @@ final class BoardScreensTests: XCTestCase {
     func testTheNoteOfAFlightComputerWithNoPyroConfig() async throws {
         let board = board()
         report(board, pyro: ["fnv": false])
-        let root = await host(PyroChannelsView(device: board))
+        let root = await host(PyroChannelsView(
+            device: board, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: nil), open: { _ in }, test: {}))
         let note = "Flight computer has no deployment settings. Set a channel to store them."
         XCTAssertFalse(root.labels.contains(note), "\(root.labels)")
         rocket("Atlas", board: "BOARD1")
@@ -2106,7 +2062,8 @@ final class BoardScreensTests: XCTestCase {
         board.receive(report: "config_identity", ["uid": uid])
     }
 
-    private func host<V: View>(_ view: V, height: CGFloat = 1600) async -> UIViewController {
+    /// High enough for a List to build every row of Settings.
+    private func host<V: View>(_ view: V, height: CGFloat = 5000) async -> UIViewController {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let w = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
         w.frame = CGRect(x: 0, y: 0, width: 390, height: height)

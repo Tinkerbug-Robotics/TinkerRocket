@@ -196,19 +196,19 @@ final class FcBootProgressTests: XCTestCase {
         XCTAssertEqual(boot.line(dwell: 60), "Flight computer ready")
     }
 
-    // MARK: - The line under the state label
+    // MARK: - The line in the Readiness card
 
     func testNoBootKeysWhileInitializationReadsAsWaiting() {
         // Absence of "bs" with the state still at INITIALIZATION means the FC has
         // not spoken at all — the OC's zeroed rocket_state, not a rocket that is
         // initializing.
-        XCTAssertEqual(RocketStateView(state: "INITIALIZATION").bootLine,
+        XCTAssertEqual(BootProgressLine(state: "INITIALIZATION").line,
                        "Waiting for flight computer…")
     }
 
     func testRunningStatesGetNoSecondaryLine() {
         for s in ["READY", "PRELAUNCH", "INFLIGHT", "COMPLETE", "LANDED"] {
-            XCTAssertNil(RocketStateView(state: s).bootLine,
+            XCTAssertNil(BootProgressLine(state: s).line,
                          "\(s) is a live state — nothing to qualify")
         }
     }

@@ -1941,6 +1941,15 @@ nonisolated extension AccelSixFace.Pose {
     /// The line a tapped pose row shows under the checklist.
     var placementText: String { "To measure \(name): \(placement)" }
 
+    /// What the pose's picture of the Beetle shows, for VoiceOver.
+    var pictureText: String {
+        switch self {
+        case .xy: return "The Beetle on its side, its SMA end raised 45° from the table."
+        case .xz: return "The Beetle flat, front up, its SMA end raised 45° from the table."
+        case .yz: return "The Beetle flat, front up, its left side raised 45° from the table."
+        }
+    }
+
     static let sectionTitle = "Three 45° Poses"
     static let howText =
         "Optional, now that the six faces are saved. Each pose tips the board halfway between two "

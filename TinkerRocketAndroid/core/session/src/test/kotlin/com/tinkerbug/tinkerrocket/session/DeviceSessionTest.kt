@@ -892,74 +892,43 @@ class DeviceSessionTest {
     private val bsIdentity =
         """{"type":"config_identity","uid":"b5","un":"BS","nid":1,"dt":"B"}"""
 
+    /** Always on, with no switch (user 2026-12-28). iOS testABaseStationWithItsSlotsOffIsTurnedOn. */
     @Test
-    fun txSlots_goToABaseStationThatReportsLts_andItsReadbackConfirms() = runTest {
+    fun txSlots_aBaseStationWithItsSlotsOff_isTurnedOn_oncePerConnection() = runTest {
         val h = startedSession(type = BleDeviceType.BASE_STATION) {
             configIdentityJson = bsIdentity
             configPyroJson = null
-            txSlots = true
+            txSlots = false
         }
         advanceTimeBy(1000)
         runCurrent()
-        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots, "hydrated from lts")
+        fun sent() = h.fw.commandFrames.filter { it[0].toInt() == 82 }.map { it.toList() }
+        assertEquals(listOf(listOf<Byte>(82, 1)), sent())
+        assertEquals(true, h.fw.txSlots, "the base station saved it")
+        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots, "and its readback says so")
 
-        assertTrue(h.session.sendLoraTxSlots(false))
+        // One that does not take it is not asked again and again.
+        h.fw.emitTelemetryJson(FakeFirmware.DEFAULT_CONFIG_JSON.removeSuffix("}") + ""","lts":false}""")
         runCurrent()
-        assertContentEquals(byteArrayOf(82, 0), h.fw.commandFrames.last { it[0].toInt() == 82 })
-        assertEquals(false, h.fw.txSlots, "the base station saved it")
-        assertEquals(false, h.session.rocketConfig.value?.loraTxSlots, "and its readback says so")
-
-        assertTrue(h.session.sendLoraTxSlots(true))
-        runCurrent()
-        assertContentEquals(byteArrayOf(82, 1), h.fw.commandFrames.last { it[0].toInt() == 82 })
-        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots)
+        assertEquals(1, sent().size)
     }
 
     @Test
-    fun txSlots_readbackKeepsTheFixedChannelTheBaseStationSaved() = runTest {
-        // Slots show only on a fixed channel. The base station saves the link
-        // mode, so cmd 82's readback must not put the picker back to hopping
-        // (and hide the switch the operator just tapped).
-        val h = startedSession(type = BleDeviceType.BASE_STATION) {
-            configIdentityJson = bsIdentity
-            configPyroJson = null
-            txSlots = true
+    fun txSlots_neverSentWhereTheyAreOn_norToFirmwareThatPredatesThem_norToARocket() = runTest {
+        for (slots in listOf(true, null)) {
+            val h = startedSession(type = BleDeviceType.BASE_STATION) {
+                configIdentityJson = bsIdentity
+                configPyroJson = null
+                txSlots = slots
+            }
+            advanceTimeBy(1000)
+            runCurrent()
+            assertEquals(slots, assertNotNull(h.session.rocketConfig.value).loraTxSlots)
+            assertTrue(h.fw.commandFrames.none { it[0].toInt() == 82 }, "$slots")
         }
-        advanceTimeBy(1000)
-        runCurrent()
-        // A link-mode change needs a rocket in range (LoraAutoApply).
-        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
-        runCurrent()
-        assertEquals(false, h.session.rocketConfig.value?.loraHopDisabled, "the fake starts hopping")
-
-        assertTrue(h.session.sendLoraHopDisabled(true))
-        runCurrent()
-        assertTrue(h.session.sendLoraTxSlots(false))
-        runCurrent()
-        assertEquals(false, h.session.rocketConfig.value?.loraTxSlots)
-        assertEquals(true, h.session.rocketConfig.value?.loraHopDisabled, "still a fixed channel")
-    }
-
-    @Test
-    fun txSlots_neverSentToFirmwareThatPredatesThem_norToARocket() = runTest {
-        // A base station whose readback has no "lts".
-        val old = startedSession(type = BleDeviceType.BASE_STATION) {
-            configIdentityJson = bsIdentity
-            configPyroJson = null
-        }
-        advanceTimeBy(1000)
-        runCurrent()
-        assertNotNull(old.session.rocketConfig.value)
-        assertNull(old.session.rocketConfig.value?.loraTxSlots)
-        assertFalse(old.session.sendLoraTxSlots(false))
-        runCurrent()
-        assertTrue(old.fw.commandFrames.none { it[0].toInt() == 82 })
-
         // A rocket link: slots are the base station's to run.
-        val rocket = startedSession { txSlots = true }
+        val rocket = startedSession { txSlots = false }
         advanceTimeBy(1000)
-        runCurrent()
-        assertFalse(rocket.session.sendLoraTxSlots(true))
         runCurrent()
         assertTrue(rocket.fw.commandFrames.none { it[0].toInt() == 82 })
     }
@@ -1337,6 +1306,43 @@ class DeviceSessionTest {
         assertContentEquals(Commands.loraConfig(920.5f, 250f, 8, 5, 17), sent.single())
         // "Sent", not "applied": the readback after the commit is the truth.
         assertEquals(915.0f, h.session.rocketConfig.value?.loraFreqMHz)
+    }
+
+    /** iOS ScanChannelPickTests.test_a_move_is_over_when_the_base_station_reports_the_new_channel. */
+    @Test
+    fun frequencyMove_isOverWhenTheBaseStationReportsTheNewChannel() = runTest {
+        val h = liveBaseStation()
+        h.fw.loraMoveMs = 5_000
+        assertTrue(h.session.autoApplyFrequency(920.5f))
+        advanceTimeBy(4_000)
+        runCurrent()
+        h.fw.emitTelemetryJson(h.fw.configJson!!)
+        runCurrent()
+        assertEquals("Applying 920.50 MHz…", h.session.frequencyMove.value?.text(915f), "the old channel is no answer yet")
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertNull(h.session.frequencyMove.value)
+        assertEquals(920.5f, h.session.rocketConfig.value?.loraFreqMHz)
+
+        // The rocket does not follow: it says so, until the next try. The
+        // first move's time is not the second one's.
+        h.fw.loraMoveMs = null
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        assertTrue(h.session.autoApplyFrequency(925f))
+        advanceTimeBy(DeviceSession.FREQUENCY_MOVE_TIMEOUT_MS - 1)
+        runCurrent()
+        assertEquals(false, h.session.frequencyMove.value?.failed)
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(
+            "Not switched: still on 920.50 MHz. Check that the rocket is on and in range, then try again.",
+            h.session.frequencyMove.value?.text(h.session.rocketConfig.value?.loraFreqMHz),
+        )
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        assertTrue(h.session.autoApplyFrequency(926f))
+        assertEquals(DeviceSession.FrequencyMove(926f), h.session.frequencyMove.value)
     }
 
     // ── Hopping power (cmd 18, decided 2026-12-11) ──────────────────────

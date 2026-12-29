@@ -3,7 +3,7 @@
 //  TinkerRocketApp
 //
 //  Gyro calibration: the firmware's pad calibration (#1600 phase 5), opened
-//  from Settings → General → Calibration as "Gyro Calibration" (it was "Pad
+//  from Settings → Calibration as "Gyro Calibration" (it was "Pad
 //  Calibration", and "Gyro & Accel Calibration" before that; the six-face
 //  screen is the accelerometer's calibration). One button starts it at once:
 //  command 75. The flight computer runs the gyro/accel window command 21

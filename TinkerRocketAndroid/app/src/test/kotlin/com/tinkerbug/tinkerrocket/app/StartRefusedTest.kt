@@ -79,6 +79,7 @@ class StartRefusedTest : BoardTestBench() {
         if (currentEdition == AppEdition.STORE) return
         val board = boardInARocket()
         showSettings(board)
+        open(RocketSettingsGroup.CONTROL)
         assertItIsSaidUntil(board, step = "+10°")
     }
 

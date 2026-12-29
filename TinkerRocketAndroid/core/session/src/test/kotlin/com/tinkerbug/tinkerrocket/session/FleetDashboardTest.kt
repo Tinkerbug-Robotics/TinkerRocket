@@ -1,6 +1,5 @@
 package com.tinkerbug.tinkerrocket.session
 
-import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -11,7 +10,6 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -19,9 +17,10 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
- * #1650: the multi-rocket dashboard's roster → sections, scoping, hiding and
- * per-section command routing ([FleetDashboard], [DashboardSection]), over
- * real DeviceSessions fed by FakeFirmware like [RocketRosterTest].
+ * #1650: which rockets are on the dashboard, which one of them it shows, and
+ * where that one's commands go ([FleetDashboard], [DashboardSection]), over
+ * real DeviceSessions fed by FakeFirmware like [RocketRosterTest].  Switching
+ * between them is in [ShownRocketTest].
  */
 class FleetDashboardTest {
 
@@ -67,76 +66,92 @@ class FleetDashboardTest {
         fw.emitTelemetryJson("{\"rid\":$rocketId$run,\"st\":\"READY\",\"palt\":1.0$more}")
     }
 
-    private fun layout(
+    /** What is on the dashboard with [links] connected, the first of them on screen. */
+    private class OnScreen(links: List<Link>, foregroundId: String?, hidden: Set<RocketKey>, active: Link) {
+        private val devices = links.map { it.device }
+        private val station = FleetDashboard.foregroundBaseStation(devices, foregroundId)
+        private val focus = station?.session?.focusRocketId?.value
+        val scoped = FleetDashboard.scoped(RocketRoster.build(devices, known = emptyList()), station)
+        val shown = FleetDashboard.shown(scoped, active.device, station, focus)
+        val displayed = FleetDashboard.displayed(scoped, hidden, shown)
+        val section = shown?.let { FleetDashboard.section(it, station, focus) }
+    }
+
+    private fun onScreen(
         vararg links: Link,
         foregroundId: String? = null,
         hidden: Set<RocketKey> = emptySet(),
-    ): FleetDashboard.Layout {
-        val devices = links.map { it.device }
-        val fg = FleetDashboard.foregroundBaseStation(devices, foregroundId)
-        return FleetDashboard.layout(
-            RocketRoster.build(devices, known = emptyList()), fg, fg?.session?.focusRocketId?.value, hidden,
-        )
-    }
+        active: Link = links.first(),
+    ) = OnScreen(links.toList(), foregroundId, hidden, active)
 
-    private fun DashboardSection.rid(): Int? = subject.key?.rocketId
+    private fun List<RocketSubject>.rids(): List<Int?> = map { it.key?.rocketId }
 
-    // ── Roster → sections ────────────────────────────────────────────────
+    // ── What is on screen ────────────────────────────────────────────────
 
     @Test
-    fun followedRocketGetsTheFullDashboard_othersTheirOwnCards() = runTest {
+    fun throughABaseStation_theRocketItFollowsIsShown() = runTest {
         val bs = baseStation()
+        assertNull(onScreen(bs).shown, "nothing heard yet")
         bs.relay(1, "Booster")    // first heard: the base station follows it
         bs.relay(2, "Sustainer")
         runCurrent()
 
-        val l = layout(bs)
-        assertEquals(listOf("Booster", "Sustainer"), l.scoped.map { it.name })
-        assertEquals(2, l.sections.size)
-        val focused = assertIs<DashboardSection.FocusedRelay>(l.sections[0])
-        assertEquals(1, focused.rocketId)
-        val other = assertIs<DashboardSection.Relay>(l.sections[1])
-        assertEquals(2, other.remote.rocketId)
-        assertTrue(l.collapsible, "two rockets displayed: headers and collapse")
-        assertNull(l.searchingBaseStation)
+        val on = onScreen(bs)
+        assertEquals(listOf("Booster", "Sustainer"), on.displayed.map { it.name })
+        val followed = assertIs<DashboardSection.FocusedRelay>(on.section)
+        assertEquals(1, followed.rocketId)
+        assertEquals(on.shown, followed.subject)
     }
 
     @Test
-    fun directAndRelayedSameRocket_isOneDirectSection() = runTest {
+    fun aRocketHeardBothWays_isOneRocket_onItsOwnLink() = runTest {
         val bs = baseStation(nid = 5)
         bs.relay(1, "Atlas")
         bs.relay(2, "Dart")
         val direct = directRocket(rid = 1, nid = 5)
         runCurrent()
 
-        val l = layout(bs, direct)
-        assertEquals(2, l.sections.size, "(5, 1) heard both ways is ONE rocket")
-        val d = assertIs<DashboardSection.Direct>(l.sections[0])
-        assertSame(direct.device, d.device)
-        assertEquals(1, d.subject.relays.size, "the relay path is merged into it")
-        assertEquals(1, bs.device.session.focusRocketId.value)
-        // The base station follows rocket 1, but the direct link wins it.
-        assertIs<DashboardSection.Relay>(l.sections[1])
+        for (active in listOf(bs, direct)) {
+            val on = onScreen(bs, direct, active = active)
+            assertEquals(listOf<Int?>(1, 2), on.displayed.rids(), "(5, 1) heard both ways is ONE rocket")
+            val d = assertIs<DashboardSection.Direct>(on.section)
+            assertSame(direct.device, d.device)
+            assertEquals(1, d.subject.relays.size, "the relay path is merged into it")
+        }
+    }
+
+    /** The followed one was not heard yet: no other rocket takes its place on screen. */
+    @Test
+    fun aRocketThatIsNotFollowed_isNotShown() = runTest {
+        val bs = baseStation()
+        bs.device.session.seedFocusRocket(7)
+        bs.relay(2, "Dart")
+        runCurrent()
+        assertEquals(7, bs.device.session.focusRocketId.value)
+        val on = onScreen(bs)
+        assertNull(on.shown)
+        assertEquals(listOf<Int?>(2), on.displayed.rids())
     }
 
     @Test
-    fun hiddenRocket_staysInTheBar_leavesTheDashboard() = runTest {
+    fun aHiddenRocket_leavesTheDashboard_unlessItIsOnScreen() = runTest {
         val bs = baseStation(nid = 5)
         bs.relay(1)
         bs.relay(2)
         runCurrent()
 
-        val l = layout(bs, hidden = setOf(RocketKey(5, 2)))
-        assertEquals(2, l.scoped.size, "a hidden rocket keeps its chip")
-        assertEquals(listOf(1), l.sections.map { it.rid() })
-        assertEquals(false, l.collapsible, "one rocket displayed: no collapse")
+        assertEquals(listOf<Int?>(1), onScreen(bs, hidden = setOf(RocketKey(5, 2))).displayed.rids())
+        val both = onScreen(bs, hidden = setOf(RocketKey(5, 1), RocketKey(5, 2)))
+        assertEquals(listOf<Int?>(1, 2), both.scoped.rids())
+        assertEquals(listOf<Int?>(1), both.displayed.rids())
     }
 
     @Test
     fun identifyingLink_showsAndCannotBeHidden() = runTest {
         val direct = link("TR-R-New", identityJson = null)
-        val l = layout(direct, hidden = setOf(RocketKey(0, 0)))
-        val d = assertIs<DashboardSection.Direct>(l.sections.single())
+        val on = onScreen(direct, hidden = setOf(RocketKey(0, 0)))
+        assertEquals(1, on.displayed.size)
+        val d = assertIs<DashboardSection.Direct>(on.section)
         assertIs<RocketSubject.Identity.Identifying>(d.subject.id)
     }
 
@@ -151,54 +166,41 @@ class FleetDashboardTest {
 
         assertEquals(
             listOf("PairA", "TR-R-Solo"),
-            layout(bsA, bsB, direct).scoped.map { it.name },
+            onScreen(bsA, bsB, direct).scoped.map { it.name },
             "no pick: the first base station",
         )
         assertEquals(
             listOf("TR-R-Solo", "PairB"),
-            layout(bsA, bsB, direct, foregroundId = bsB.device.deviceId).scoped.map { it.name },
+            onScreen(bsA, bsB, direct, foregroundId = bsB.device.deviceId).scoped.map { it.name },
             "roster order: by network, then rocket ID",
         )
         assertEquals(
             listOf("PairA", "TR-R-Solo"),
-            layout(bsA, direct, foregroundId = bsB.device.deviceId).scoped.map { it.name },
+            onScreen(bsA, direct, foregroundId = bsB.device.deviceId).scoped.map { it.name },
             "a pick that is no longer connected falls back",
         )
     }
 
-    @Test
-    fun aBaseStationThatHearsNothing_rendersItsSearchingState() = runTest {
-        val bs = baseStation()
-        val l = layout(bs)
-        assertTrue(l.sections.isEmpty())
-        assertSame(bs.device, l.searchingBaseStation)
-    }
-
-    // ── Command target per section ───────────────────────────────────────
+    // ── Where its commands go ────────────────────────────────────────────
 
     @Test
-    fun cameraInARelayedRocketsSection_addressesThatRocketOnly() = runTest {
+    fun throughABaseStation_aCommandAddressesTheRocketOnScreen() = runTest {
         val bs = baseStation()
         bs.relay(1, "Booster")
         bs.relay(2, "Sustainer")
         runCurrent()
-        val (focused, other) = layout(bs).sections
+        bs.device.session.setFocusRocket(2)
+        runCurrent()
+        val section = assertNotNull(onScreen(bs).section)
         bs.fw.commandFrames.clear()
 
-        other.send(Commands.cameraToggleWithState(true))
-        focused.send(Commands.toggleLoggingWithState(false))
+        section.send(Commands.cameraToggleWithState(true))
         runCurrent()
 
-        val relayed = bs.fw.commandFrames.filter { it[0].toInt() == BleCommandId.RELAY_TO_ROCKET_BS }
-        assertEquals(2, relayed.size)
         assertContentEquals(
-            Commands.relayToRocket(2, Commands.cameraToggleWithState(true)), relayed[0],
-            "rocket 2's own camera, though the base station follows rocket 1",
+            Commands.relayToRocket(2, Commands.cameraToggleWithState(true)), bs.fw.commandFrames.single(),
         )
-        assertContentEquals(
-            Commands.relayToRocket(1, Commands.toggleLoggingWithState(false)), relayed[1],
-        )
-        assertEquals(1, bs.device.session.focusRocketId.value, "a command never moves the focus")
+        assertEquals(2, bs.device.session.focusRocketId.value, "a command never moves the focus")
     }
 
     @Test
@@ -207,7 +209,7 @@ class FleetDashboardTest {
         bs.relay(1)
         val direct = directRocket(rid = 1, nid = 5)
         runCurrent()
-        val section = layout(bs, direct).sections.single()
+        val section = assertNotNull(onScreen(bs, direct).section)
         bs.fw.commandFrames.clear()
         direct.fw.commandFrames.clear()
 
@@ -219,30 +221,10 @@ class FleetDashboardTest {
         assertTrue(bs.fw.commandFrames.isEmpty(), "a direct link wins the command too")
     }
 
-    // ── Chips and header ─────────────────────────────────────────────────
+    // ── What is said of its links ────────────────────────────────────────
 
     @Test
-    fun focusBadgeAndFollow_onlyForTheForegroundPair() = runTest {
-        val bs = baseStation()
-        bs.relay(1)
-        bs.relay(2)
-        val direct = directRocket(rid = 9, name = "TR-R-Solo")
-        runCurrent()
-        val devices = listOf(bs.device, direct.device)
-        val roster = RocketRoster.build(devices, known = emptyList())
-        val fg = FleetDashboard.foregroundBaseStation(devices, null)
-        val focus = fg?.session?.focusRocketId?.value
-        val (one, two, solo) = roster
-
-        assertTrue(FleetDashboard.isFocused(one, fg, focus))
-        assertNull(FleetDashboard.followTarget(one, fg, focus), "already followed")
-        assertEquals(false, FleetDashboard.isFocused(two, fg, focus))
-        assertSame(fg, FleetDashboard.followTarget(two, fg, focus))
-        assertNull(FleetDashboard.followTarget(solo, fg, focus), "no base station carries it")
-    }
-
-    @Test
-    fun sourceLineAndStaleLine_followTheClock() = runTest {
+    fun theSourceLine_followsTheClock() = runTest {
         val bs = baseStation()
         bs.relay(1)
         runCurrent()
@@ -254,15 +236,6 @@ class FleetDashboardTest {
         assertEquals(
             "via TR-B-Ridge · lost, last seen over LoRa 2 minutes ago",
             FleetDashboard.sourceLine(subject, heard + 125_000),
-        )
-        assertNull(FleetDashboard.staleAdvisory(subject.freshness(heard + 1_000), heard + 1_000))
-        assertEquals(
-            "Telemetry 10 s old",
-            FleetDashboard.staleAdvisory(subject.freshness(heard + 10_000), heard + 10_000),
-        )
-        assertEquals(
-            "Link lost — last heard 2 min ago",
-            FleetDashboard.staleAdvisory(subject.freshness(heard + 125_000), heard + 125_000),
         )
         assertEquals(0.35f, subject.freshness(heard + 125_000).cardOpacity)
 
@@ -323,7 +296,7 @@ class FleetDashboardTest {
     }
 
     @Test
-    fun aSharedRocketId_putsTheWarningInTheHeaderEvenSolo() = runTest {
+    fun aSharedRocketId_isWarnedOf() = runTest {
         val bs = baseStation()
         bs.relay(2, "Dart", extra = "\"dup\":1")
         runCurrent()
@@ -336,7 +309,6 @@ class FleetDashboardTest {
                 "in My Devices.",
             FleetDashboard.duplicateIdWarning(subject, currentTime),
         )
-        assertTrue(FleetDashboard.needsHeaderWhenSolo(subject, flown = false, nowMs = currentTime))
 
         bs.relay(2, "Dart")   // the base station omits dup once it clears
         runCurrent()
@@ -406,28 +378,5 @@ class FleetDashboardTest {
         bs.relay(2, "Dart")
         runCurrent()
         assertEquals("Dart", named(both), "one again")
-    }
-
-    @Test
-    fun aFlownRocketGoneQuiet_showsItsHeaderEvenSolo() = runTest {
-        // #1676: the strip says which rocket the radio follows, not that the
-        // rocket being recovered is lost. iOS needsHeaderWhenSolo(_:flown:).
-        val bs = baseStation()
-        bs.relay(1, "Booster")
-        runCurrent()
-        val subject = RocketRoster.build(listOf(bs.device), known = emptyList()).single()
-        val heard = assertNotNull(subject.lastSeenMs)
-        val lostAt = heard + 125_000
-        assertIs<RocketFreshness.Lost>(subject.freshness(lostAt))
-
-        assertTrue(FleetDashboard.needsHeaderWhenSolo(subject, flown = true, nowMs = lostAt))
-        assertFalse(
-            FleetDashboard.needsHeaderWhenSolo(subject, flown = false, nowMs = lostAt),
-            "a rocket that never flew: the strip is enough",
-        )
-        assertFalse(
-            FleetDashboard.needsHeaderWhenSolo(subject, flown = true, nowMs = heard + 10_000),
-            "stale, not lost: the banner's age line covers it",
-        )
     }
 }

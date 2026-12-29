@@ -177,6 +177,66 @@ enum ScanChannelPick {
         return LoraRegionText.scanNoChoice(regionName: p.name, loMHz: span.lo, hiMHz: span.hi)
     }
 
+    // MARK: - A typed frequency (the base station's settings, user 2026-12-28)
+
+    /// "918.2", or "918,2" where the keyboard has a comma. To whole kHz, as
+    /// the boards report it. nil: not a frequency.
+    static func parseMHz(_ text: String) -> Float? {
+        let plain = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        guard let v = Double(plain), v.isFinite, v > 0, v < 10_000 else { return nil }
+        return Float((v * 1000).rounded() / 1000)
+    }
+
+    /// Where a channel's centre may be: each band of the region less half the
+    /// bandwidth on either side, to the whole kHz inside it. Empty where the
+    /// bandwidth is not allowed.
+    static func centerRanges(bwKHz: Float, region: UInt8) -> [ClosedRange<Double>] {
+        func inside(_ lo: Double, _ hi: Double) -> ClosedRange<Double>? {
+            let first = (lo * 1000 - 0.001).rounded(.up) / 1000, last = (hi * 1000 + 0.001).rounded(.down) / 1000
+            return first <= last ? first...last : nil
+        }
+        guard let p = LoraRegion.profile(region) else {
+            return centerRange(bwKHz: bwKHz).flatMap { inside($0.lowerBound, $0.upperBound) }.map { [$0] } ?? []
+        }
+        let bw = Double(bwKHz)
+        guard bw.isFinite, bw > 0, bw <= Double(p.maxBwKHz) + 0.5, bw >= Double(p.minBwKHz) - 0.5 else { return [] }
+        return p.fixedBands.compactMap { inside($0.loMHz + bw / 2000, $0.hiMHz - bw / 2000) }
+    }
+
+    /// Under the field: "Frequencies for IREC at 500 kHz: 902.25–911.75, … MHz."
+    static func entryNote(bwKHz: Float, region: UInt8) -> String {
+        let p = LoraRegion.profile(region)
+        let place = p.map { "for \($0.name) " } ?? ""
+        let ranges = centerRanges(bwKHz: bwKHz, region: region)
+        guard !ranges.isEmpty else { return "No frequency \(place)fits at \(bwText(bwKHz)) kHz." }
+        let list = ranges.map { "\(LoraRegionText.mhz($0.lowerBound))\u{2013}\(LoraRegionText.mhz($0.upperBound))" }
+        var text = "Frequencies \(place)at \(bwText(bwKHz)) kHz: \(list.joined(separator: ", ")) MHz"
+        if let p, p.gridStepMHz > 0 {
+            text += ", every \(Int((p.gridStepMHz * 1000).rounded())) kHz from \(LoraRegionText.mhz(p.gridStartMHz)) MHz"
+        }
+        return text + "."
+    }
+
+    /// Why the typed frequency can't be used; nil: it can.
+    static func entryProblem(_ text: String, bwKHz: Float, region: UInt8, currentMHz: Float?) -> String? {
+        guard let f = parseMHz(text) else { return "Enter a frequency in MHz, such as 915.5." }
+        if sameChannel(f, currentMHz) { return alreadyOnChannel }
+        if fitsBand(freqMHz: f, bwKHz: bwKHz, region: region) { return nil }
+        return "\(mhzText(f)) MHz can\u{2019}t be used \(LoraRegion.profile(region).map { "in \($0.name)" } ?? "here")."
+    }
+
+    static func switchLabel(_ freqMHz: Float) -> String { "Switch to \(mhzText(freqMHz)) MHz" }
+
+    static let switchHelp =
+        "The rocket and base station switch together. Both go back if the rocket doesn\u{2019}t follow."
+
+    /// The base station's transaction ended without the move, or it never
+    /// started one. `currentMHz` is what it reports it is on.
+    static func notSwitched(currentMHz: Float?) -> String {
+        let still = currentMHz.map { "still on \(mhzText($0)) MHz" } ?? "the frequency is the same as before"
+        return "Not switched: \(still). Check that the rocket is on and in range, then try again."
+    }
+
     /// "250", or "62.5" for a fractional bandwidth.
     private static func bwText(_ bwKHz: Float) -> String {
         let d = Double(bwKHz)

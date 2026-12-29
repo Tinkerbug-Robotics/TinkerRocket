@@ -176,6 +176,14 @@ public:
     // different SFs, so the threshold needs to follow the radio.
     uint8_t currentSpreadingFactor() const { return cfg_sf_; }
 
+    // The most current the radio may draw while it transmits.  The LLCC68 needs
+    // 118 mA for 22 dBm at 868/915 MHz (Semtech data sheet rev 1.1, Table 3-6)
+    // and picks 140 mA for itself; RadioLib's begin() lowers that to 60 mA.
+    // begin() puts the chip's own figure back, and it then holds at every
+    // power: reconfigure() and hops do not change it.  Also the most RadioLib
+    // accepts.
+    static constexpr float PA_CURRENT_LIMIT_MA = 140.0f;
+
     // The transmit power the last successful begin() or reconfigure() set.
     // hopToFrequencyMHz() leaves it alone.
     int8_t currentTxPowerDbm() const { return cfg_tx_power_; }

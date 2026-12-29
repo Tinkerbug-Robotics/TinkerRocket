@@ -352,7 +352,8 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertEqual(LoraRegionText.startsOn(ic, keptMHz: nil), "912.6 MHz")
         XCTAssertEqual(LoraRegionText.startsOn(ic, keptMHz: 918.2), "918.2 MHz")
         XCTAssertEqual(LoraRegionText.startsOnNote(ic, keptMHz: nil),
-                       "Change the channel on the base station. Once it hears the rocket there, both start on that channel.")
+                       "Connect the base station to change the frequency. Once it hears the rocket there, "
+                           + "both start on that channel.")
         XCTAssertEqual(LoraRegionText.startsOnNote(ic, keptMHz: 918.2),
                        "This board keeps its channel when it is switched off. To go back to 912.6 MHz, pick Automatic, then IREC.")
     }
@@ -416,6 +417,9 @@ final class LoraRegionTests: XCTestCase {
     func testTextRowsAndNotices() {
         XCTAssertEqual(LoraRegionText.optionName(0), "Automatic")
         XCTAssertEqual(LoraRegionText.optionName(code("JP")), "Japan")
+        XCTAssertEqual(LoraRegionText.rowText(picked: 0, inUse: code("US")), "Automatic (United States)")
+        XCTAssertEqual(LoraRegionText.rowText(picked: nil, inUse: 0), "Automatic", "no region in use")
+        XCTAssertEqual(LoraRegionText.rowText(picked: code("IC"), inUse: code("IC")), "IREC")
         XCTAssertEqual(LoraRegionText.footer,
                        "Automatic picks the region by location. The limits are those of the region in use.")
         XCTAssertEqual(LoraRegionText.airtimeText(usedMs: 42_500, dutyPermille: 100), "42 s of 360 s this hour")
@@ -434,16 +438,16 @@ final class LoraRegionTests: XCTestCase {
         }
         // One channel and hopping have a power limit each.
         XCTAssertEqual(lines("US"), ["Band: 902\u{2013}928 MHz", "Bandwidth: Up to 500 kHz",
-                                     "Power, one channel: Up to -4 dBm", "Power, hopping: Up to 22 dBm"])
+                                     "Power, One Channel: Up to -4 dBm", "Power, Hopping: Up to 22 dBm"])
         // Hopping needs a narrower bandwidth there (#2021).
         XCTAssertEqual(lines("AR"), ["Band: 915\u{2013}928 MHz",
-                                     "Bandwidth, one channel: Up to 500 kHz", "Bandwidth, hopping: Up to 125 kHz",
-                                     "Power, one channel: Up to -10 dBm", "Power, hopping: Up to 22 dBm"])
+                                     "Bandwidth, One Channel: Up to 500 kHz", "Bandwidth, Hopping: Up to 125 kHz",
+                                     "Power, One Channel: Up to -10 dBm", "Power, Hopping: Up to 22 dBm"])
         // Two bands.
         XCTAssertEqual(lines("BR").first, "Band: 902\u{2013}907.5, 915\u{2013}928 MHz")
         // One channel in one band, hopping in another.
         XCTAssertEqual(Array(lines("HK").prefix(2)),
-                       ["Band, one channel: 919.5\u{2013}920 MHz", "Band, hopping: 920\u{2013}925 MHz"])
+                       ["Band, One Channel: 919.5\u{2013}920 MHz", "Band, Hopping: 920\u{2013}925 MHz"])
         // A region that never hops has one line each. An airtime limit.
         XCTAssertEqual(lines("EU"), ["Band: 869.4\u{2013}869.65 MHz", "Bandwidth: Up to 250 kHz",
                                      "Power: Up to 22 dBm", "Airtime: Up to 10% of each hour"])
@@ -454,9 +458,9 @@ final class LoraRegionTests: XCTestCase {
         // A channel grid, a longest send, and listening first.
         XCTAssertEqual(lines("JP"), ["Band: 922.3\u{2013}928.1 MHz", "Bandwidth: Up to 250 kHz",
                                      "Channels: Every 200 kHz from 922.5 MHz", "Power: Up to 13 dBm",
-                                     "Airtime: Up to 10% of each hour", "Longest send: 200 ms",
-                                     "Listen before talk: Required"])
-        XCTAssertEqual(Array(lines("KR").suffix(2)), ["Longest send: 4 s", "Listen before talk: Required"])
+                                     "Airtime: Up to 10% of each hour", "Longest Send: 200 ms",
+                                     "Listen Before Talk: Required"])
+        XCTAssertEqual(Array(lines("KR").suffix(2)), ["Longest Send: 4 s", "Listen Before Talk: Required"])
         // The board's own airtime figure ("lrd") goes before the table's.
         XCTAssertEqual(lines("EU", duty: 25).last, "Airtime: Up to 2.5% of each hour")
         XCTAssertEqual(lines("EU", duty: 0).last, "Power: Up to 22 dBm", "a board that applies no airtime limit")
@@ -471,7 +475,7 @@ final class LoraRegionTests: XCTestCase {
             }
             // A line for hopping where its figure, as shown, is another.
             let cap = LoraRegionTable.moduleMaxDbm
-            XCTAssertEqual(labels.contains("Power, hopping"),
+            XCTAssertEqual(labels.contains("Power, Hopping"),
                            LoraRegion.hopBandwidthKHz(p) != nil && min(p.hopLimitDbm, cap) != min(p.fixedLimitDbm, cap), p.id)
             // No power above the radio's own maximum.
             for row in LoraRegionText.limits(p) where row.label.hasPrefix(LoraRegionText.rowPower) {

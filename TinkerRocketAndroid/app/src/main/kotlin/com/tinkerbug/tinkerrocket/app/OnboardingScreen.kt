@@ -230,8 +230,7 @@ fun DeviceProvisioningDialog(
                                 if (rocketId != null && rocketId in takenRocketIds) {
                                     "Another board on this network uses ID $rocketId"
                                 } else {
-                                    "1–254, unique within your network. With transmit slots on, " +
-                                        "each board gets its own slot."
+                                    "1–254, unique within your network."
                                 },
                                 color = if (rocketId != null && rocketId in takenRocketIds) {
                                     com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn

@@ -274,6 +274,17 @@ struct TelemetryData: Codable {
         /// The flight computer left the receiver out of this boot (after a crash
         /// restart), or its image only logs it.  Says nothing about the module.
         case leftOut = 3
+
+        /// For the banner and the checklist. A fix can still come once the
+        /// filter has started without one, and in flight it is held out, so of
+        /// `noFix` this says only how it started.
+        var text: String {
+            switch self {
+            case .noAnswer: return "The GNSS module does not answer"
+            case .noFix:    return "There was no GNSS fix in time"
+            case .leftOut:  return "The flight computer started without its GNSS module"
+            }
+        }
     }
     /// The reason behind `gnssAbsentMode`, or nil: not in that mode, or the
     /// rocket does not say (firmware from before it on any board of the link, or
@@ -644,35 +655,37 @@ struct TelemetryData: Codable {
     var hasSensorHealth: Bool { sensor_health != 0 }
 
     // Rows for the pre-launch health card.  Core sensors always shown; a pyro
-    // channel appears only when configured for the flight (state != .na).
+    // channel appears only when configured for the flight (state != .na), and
+    // one grey "Pyro" stands for none of them (user, 2026-12-28).
     // `detail` is an optional plain-language line (VoiceOver hint).
     struct SensorHealthRow: Identifiable {
         let name: String; let state: SensorHealth; var detail: String? = nil
         var id: String { name }
     }
+    /// What is most often wrong comes first; the IMU and the barometer almost
+    /// never are, so they are last (user, 2026-12-28). `PadVerdict` gives its
+    /// reasons in the same order.
     var sensorHealthRows: [SensorHealthRow] {
-        var rows = [
-            SensorHealthRow(name: "Baro",    state: baroHealth),
-            SensorHealthRow(name: "IMU",     state: imuHealth),
-            SensorHealthRow(name: "EKF",     state: ekfHealth),
-            SensorHealthRow(name: "GNSS",    state: gnssHealth),
-            SensorHealthRow(name: "Battery", state: battHealth),
-            SensorHealthRow(name: "Mag",     state: magHealth),
-        ]
-        if gnssImuHealth != .na {   // "gi": absent from older firmware / a v5 rocket or BS
-            rows.append(SensorHealthRow(name: "GNSS IMU", state: gnssImuHealth,
-                                        detail: Self.gnssImuHealthDetail(gnssImuHealth, why: gnss_imu_why)))
+        var rows = (1...4).filter { pyroHealth(channel: $0) != .na }
+            .map { SensorHealthRow(name: "Pyro \($0)", state: pyroHealth(channel: $0)) }
+        if rows.isEmpty { rows.append(SensorHealthRow(name: "Pyro", state: .na)) }
+        rows.append(SensorHealthRow(name: "Battery", state: battHealth))
+        if storageHealth != .na {   // OC-reported only; absent on older firmware / BS self-frames
+            rows.append(SensorHealthRow(name: "Storage", state: storageHealth))
         }
+        rows += [SensorHealthRow(name: "GNSS", state: gnssHealth),
+                 SensorHealthRow(name: "Mag",  state: magHealth),
+                 SensorHealthRow(name: "EKF",  state: ekfHealth)]
         if mountHealth != .na {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
             rows.append(SensorHealthRow(name: "Mounting", state: mountHealth,
                                         detail: Self.mountHealthDetail(mountHealth)))
         }
-        if storageHealth != .na {   // OC-reported only; absent on older firmware / BS self-frames
-            rows.append(SensorHealthRow(name: "Storage", state: storageHealth))
+        if gnssImuHealth != .na {   // "gi": absent from older firmware / a v5 rocket or BS
+            rows.append(SensorHealthRow(name: "GNSS IMU", state: gnssImuHealth,
+                                        detail: Self.gnssImuHealthDetail(gnssImuHealth, why: gnss_imu_why)))
         }
-        for ch in 1...4 where pyroHealth(channel: ch) != .na {
-            rows.append(SensorHealthRow(name: "Pyro \(ch)", state: pyroHealth(channel: ch)))
-        }
+        rows += [SensorHealthRow(name: "IMU",  state: imuHealth),
+                 SensorHealthRow(name: "Baro", state: baroHealth)]
         return rows
     }
 
@@ -726,8 +739,11 @@ struct TelemetryData: Codable {
         if mountHealth != .na { mustBeOK.append(mountHealth) }       // #1755: amber at worst (not in hardFault)
         for ch in 1...4 where pyroHealth(channel: ch) != .na { mustBeOK.append(pyroHealth(channel: ch)) }
         if mustBeOK.allSatisfy({ $0 == .ok }) { return .ready }
-        return battHealth == .degraded && lifepo4Charge == BatteryText.checkType ? .checkBatteryType : .caution
+        return isNotItsBatteryType ? .checkBatteryType : .caution
     }
+
+    /// LiFePO4 is set, and the pack's voltage is too high for one.
+    var isNotItsBatteryType: Bool { battHealth == .degraded && lifepo4Charge == BatteryText.checkType }
 
     // ── FC boot progress ──────────────────────────────────────────────────
     // The FC spends ~10 s in setup_fc() before its state machine runs, and it
@@ -737,7 +753,7 @@ struct TelemetryData: Codable {
     // rendered as the same bare INIT.  The FC now reports each step as it
     // STARTS (FC_BOOT_STATUS_MSG), and the OC forwards it ONLY while the FC is
     // still booting — so the absence of "bs" is itself information: the FC has
-    // not spoken at all this session (see RocketStateView).
+    // not spoken at all this session (see BootProgressLine).
     var fc_boot_step: Int?          // "bs": FcBootStep now starting (raw wire value)
     var fc_boot_ms: Int?            // "bt": ms since FC reset, saturating at 65535
     var fc_boot_degraded: Int = 0   // "bd": FCB_DEG_* bits; key omitted on a normal boot
@@ -1302,7 +1318,7 @@ struct TelemetryData: Codable {
     /// Only suppress the indicator during the post-flight drain window
     /// (state == LANDED).  Trust the flag in every other state — manual
     /// pre-flight bench-test logging from READY/PRELAUNCH is a real
-    /// scenario and the button label needs to flip to "Stop Logging"
+    /// scenario and the button label needs to flip to "Stop Rocket Log"
     /// when it succeeds (#137 originally over-gated this to INFLIGHT only).
     /// A stuck-true that survives the user resetting to READY is a genuine
     /// anomaly; surfacing it is more useful than hiding it.

@@ -10,6 +10,7 @@
 
 import UIKit
 import XCTest
+@testable import TinkerRocketApp
 
 /// Gives the screen the time to show what a test just did. That takes the main
 /// thread a few turns. When the machine stalls, one long sleep is over after a
@@ -56,12 +57,13 @@ extension UIViewController {
 
     /// Leaves a page for the one before it. The Back button takes no tap here.
     func goBack() async throws {
-        func navigation(in controller: UIViewController) -> UINavigationController? {
-            controller as? UINavigationController ?? controller.children.lazy.compactMap(navigation).first
-        }
-        let left = try XCTUnwrap(navigation(in: self), "no pages").popViewController(animated: false)
+        let left = try XCTUnwrap(navigation, "no pages").popViewController(animated: false)
         XCTAssertNotNil(left, "no page before this one")
         await settle()
+    }
+
+    private var navigation: UINavigationController? {
+        self as? UINavigationController ?? children.lazy.compactMap(\.navigation).first
     }
 
     /// The alert over the screen, once it is up.
@@ -76,10 +78,30 @@ extension UIViewController {
         return alertNow != nil
     }
 
-    private var alertNow: UIAlertController? {
+    private var alertNow: UIAlertController? { topSheet as? UIAlertController }
+
+    /// Opens a pyro channel's page from its row in Settings, and waits until it
+    /// is up and filled.
+    func openChannel(_ channel: Int) async throws -> UIViewController {
+        try await tap(PyroChannelText.title(channel))
+        for _ in 0..<60 {
+            if let page = topSheet, !page.isBeingPresented, page.labels.contains("Enabled") { return page }
+            await settle(0.1)
+        }
+        return try XCTUnwrap(nil, "no page: \(topSheet?.labels ?? [])")
+    }
+
+    /// What is presented over the screen, the last one.
+    var topSheet: UIViewController? {
         var top = presentedViewController
         while let next = top?.presentedViewController { top = next }
-        return top as? UIAlertController
+        return top
+    }
+
+    func waitForNoSheet(line: UInt = #line) async {
+        for _ in 0..<60 where presentedViewController != nil { await settle(0.1) }
+        XCTAssertNil(presentedViewController, "\(topSheet?.labels ?? [])", line: line)
+        await settle()
     }
 
     /// The items of the screen's one menu, in order, and which are checked.
@@ -145,26 +167,27 @@ extension UIViewController {
         (element as? UIMenu)?.children.flatMap(actions) ?? [element].compactMap { $0 as? UIAction }
     }
 
-    /// The titles of the tabs at the top of the screen.
-    var tabs: [String] {
-        guard let tabs = Self.views(UISegmentedControl.self, in: view!).first else { return [] }
-        return (0..<tabs.numberOfSegments).map { tabs.titleForSegment(at: $0) ?? "" }
+    /// The pages of a rocket's settings that Settings has a row for now, one
+    /// that can be opened.
+    var groups: [RocketSettingsGroup] {
+        let rows = Self.elements(in: view!).filter {
+            $0.accessibilityTraits.contains(.button) && !$0.accessibilityTraits.contains(.notEnabled)
+        }.compactMap(\.accessibilityLabel)
+        return RocketSettingsGroup.allCases.filter { group in
+            rows.contains { $0 == group.title || $0.hasPrefix(group.title + ",") }
+        }
     }
 
-    /// Once it is there: a new screen may take a moment, and a list that moved
-    /// under the keyboard has the tabs only at its top.
-    func openTab(_ title: String) async throws {
-        for _ in 0..<30 where !tabs.contains(title) {
-            if let list = Self.views(UICollectionView.self, in: view!).first {
-                list.setContentOffset(CGPoint(x: 0, y: -list.adjustedContentInset.top), animated: false)
-            }
-            await settle(0.1)
-        }
-        let index = try XCTUnwrap(tabs.firstIndex(of: title), "no \(title) in \(tabs)")
-        let control = Self.views(UISegmentedControl.self, in: view!).first
-        control?.selectedSegmentIndex = index
-        control?.sendActions(for: .valueChanged)
-        await settle()
+    /// Opens one of them, from Settings or from another one, once its row is
+    /// there: a new screen may take a moment.
+    func open(_ group: RocketSettingsGroup) async throws {
+        if let pages = navigation?.viewControllers.count, pages > 1 { try await goBack() }
+        for _ in 0..<30 where !groups.contains(group) { await settle(0.1) }
+        XCTAssertTrue(groups.contains(group), "no \(group) in \(groups)")
+        try await tap(group.title)
+        // The page moves in, and Settings goes.
+        for _ in 0..<60 where !groups.isEmpty || navigation?.transitionCoordinator != nil { await settle(0.05) }
+        XCTAssertEqual(groups, [], "\(group) did not open")
     }
 
     /// What the text fields hold.

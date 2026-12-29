@@ -31,6 +31,20 @@ protocol TelemetryAnnouncer: AnyObject {
     /// `VoiceRocketPolicy`). `baseline` is that rocket's last frame before
     /// the one about to be processed, or nil if none was heard.
     func followStream(baseline: TelemetryData?)
+    /// The base station the callouts come from dropped by itself, or is back.
+    func baseStation(isConnected: Bool)
+    /// The relayed rocket it was last handed a frame of, over whichever link: a
+    /// base station that is back goes on with that flight, or hands over to
+    /// another.
+    var streamRocketID: UInt8? { get set }
+}
+
+extension TelemetryAnnouncer {
+    func baseStation(isConnected: Bool) {}
+    var streamRocketID: UInt8? {
+        get { nil }
+        set {}
+    }
 }
 
 /// The speech engine as the policy sees it — same shape as Android's
@@ -375,9 +389,12 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         speech.speak("Voice check. Announcements are enabled.", interrupt: true)
     }
 
+    var streamRocketID: UInt8?
+
     /// Reset when disconnecting or starting a new flight
     func reset() {
         resetFlightState()
+        streamRocketID = nil
         speech.stop()
     }
 
@@ -410,6 +427,13 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         if b.state == "INFLIGHT" { burnoutAnnounced = true }
         if b.past_apogee { apogeeAnnounced = true }
         if b.landed_flag || b.state == "LANDED" { landedAnnounced = true }
+    }
+
+    /// Silence is otherwise all there is to hear of a lost base station. The
+    /// flight's own state stays: the callouts go on where they were.
+    func baseStation(isConnected: Bool) {
+        guard isEnabled else { return }
+        announceImmediate(isConnected ? LinkLoss.baseStationBackSpoken : LinkLoss.baseStationLostSpoken)
     }
 
     // MARK: - Event Detectors

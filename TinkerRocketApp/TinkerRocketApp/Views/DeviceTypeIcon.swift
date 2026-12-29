@@ -96,12 +96,34 @@ enum NetworkCopy {
     static let deviceMismatchWarning =
         "This device is on a different network ID and can't hear your other devices."
 
-    /// The footer of a device's Settings ▸ Network section.  Android:
+    /// The footer of Settings ▸ Network: which of the connected boards are on
+    /// another network ID than the app's.  Android:
     /// `NetworkCopy.settingsFooter`, same words.
-    static func settingsFooter(mismatch: Bool) -> String {
-        mismatch
-            ? deviceMismatchWarning + " Tap \"Set device to …\" to move it to your network."
-            : sameNetworkExplainer + " " + collisionHint
+    static func settingsFooter(rocketIsOff: Bool, stationIsOff: Bool) -> String {
+        switch (rocketIsOff, stationIsOff) {
+        case (false, false):
+            return sameNetworkExplainer + " " + collisionHint
+        case (true, false):
+            return "The rocket is on a different network ID and can't hear your other devices. "
+                + "Tap \"Set Rocket to …\" to move it to your network."
+        case (false, true):
+            return "The base station is on a different network ID and can't hear your other devices. "
+                + "Tap \"Set Base Station to …\" to move it to your network."
+        case (true, true):
+            return "The rocket and the base station are not on your network ID. "
+                + "Tap \"Set Rocket to …\" and \"Set Base Station to …\" to move them to it."
+        }
+    }
+
+    /// The button there that does it. `board`: "Rocket" or "Base Station".
+    static func moveBoard(_ board: String, to name: String, id: Int) -> String {
+        "Set \(board) to " + (name.isEmpty ? "ID \(id)" : "\"\(name)\" (ID \(id))")
+    }
+
+    /// The app's network there: "Tinkerbug · 153".
+    static func nameAndID(_ name: String, id: Int) -> String {
+        guard id > 0 else { return name.isEmpty ? notSet : name }
+        return name.isEmpty ? "ID \(id)" : "\(name) · \(id)"
     }
 
     /// What to do about another flyer's network with the same ID, wherever
@@ -117,13 +139,13 @@ enum NetworkCopy {
     // same names in `NetworkCopy`, same words.
 
     /// The row that opens the page.
-    static let changeNetwork = "Change network"
+    static let changeNetwork = "Change Network"
     static let pageTitle = "Network"
     static let rowName = "Name"
     static let rowID = "ID"
-    static let notSet = "Not set"
-    static let yourNetwork = "Your network"
-    static let thisDevice = "This device"
+    static let notSet = "Not Set"
+    static let yourNetwork = "Your Network"
+    static let thisDevice = "This Device"
     static let changeNameOrID = "Change name or ID…"
     static let pickAnotherID = "Pick another ID"
     static let idInvalid = "The ID is a number from 1 to 255."
@@ -186,7 +208,7 @@ enum NetworkCopy {
     /// normal traffic (#390), so that reads as information.  With no rocket
     /// heard it is the fault the counter exists for, and the line names both
     /// IDs and the fix: the 2026-12-11 bench (rocket 153, base station 240)
-    /// found "Set device to …" only by searching for it.
+    /// found the button that moves a board only by searching for it.
     ///
     /// - baseID: this base station's own network ID; 0 before its identity
     ///   readback.
@@ -213,10 +235,10 @@ enum NetworkCopy {
         if appID <= 0 {
             text += " Give all your devices one network in My Devices."
         } else if baseID > 0 && baseID != appID {
-            text += " To move this base station to ID \(appID), tap \"Set device to …\" in Settings ▸ Network, or " + moveAll
+            text += " To move this base station to ID \(appID), tap \"Set Base Station to …\" in Settings ▸ Network, or " + moveAll
         } else {
             text += " Connect to " + (heard == nil ? "the" : "that")
-                + " board and tap \"Set device to …\" in its Settings ▸ Network, or " + moveAll
+                + " board and tap \"Set Rocket to …\" in Settings ▸ Network, or " + moveAll
         }
         return (text, true)
     }

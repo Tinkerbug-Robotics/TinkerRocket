@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Memory
@@ -40,11 +41,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.AppNetwork
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BoardCalibration
+import com.tinkerbug.tinkerrocket.session.BoardIdDraft
+import com.tinkerbug.tinkerrocket.session.BoardIdText
 import com.tinkerbug.tinkerrocket.session.BoardQuestion
 import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.ConfigGroups
@@ -82,13 +86,33 @@ internal object NetworkCopy {
     const val DEVICE_MISMATCH_WARNING: String =
         "This device is on a different network ID and can't hear your other devices."
 
-    /** The footer of a device's Settings ▸ Network section (iOS `settingsFooter`). */
-    fun settingsFooter(mismatch: Boolean): String =
-        if (mismatch) {
-            "$DEVICE_MISMATCH_WARNING Tap \"Set device to …\" to move it to your network."
-        } else {
-            "$SAME_NETWORK_EXPLAINER $COLLISION_HINT"
-        }
+    /**
+     * The footer of Settings ▸ Network: which of the connected boards are on
+     * another network ID than the app's (iOS `settingsFooter`).
+     */
+    fun settingsFooter(rocketIsOff: Boolean, stationIsOff: Boolean): String = when {
+        rocketIsOff && stationIsOff ->
+            "The rocket and the base station are not on your network ID. " +
+                "Tap \"Set Rocket to …\" and \"Set Base Station to …\" to move them to it."
+        rocketIsOff ->
+            "The rocket is on a different network ID and can't hear your other devices. " +
+                "Tap \"Set Rocket to …\" to move it to your network."
+        stationIsOff ->
+            "The base station is on a different network ID and can't hear your other devices. " +
+                "Tap \"Set Base Station to …\" to move it to your network."
+        else -> "$SAME_NETWORK_EXPLAINER $COLLISION_HINT"
+    }
+
+    /** The button there that does it. [board]: "Rocket" or "Base Station". */
+    fun moveBoard(board: String, name: String, id: Int): String =
+        "Set $board to " + if (name.isEmpty()) "ID $id" else "\"$name\" (ID $id)"
+
+    /** The app's network there: "Tinkerbug · 153". */
+    fun nameAndId(name: String, id: Int): String = when {
+        id <= 0 -> name.ifEmpty { NOT_SET }
+        name.isEmpty() -> "ID $id"
+        else -> "$name · $id"
+    }
 
     // ── The Network page (user 2026-12-27) ──────────────────────────────
     //
@@ -98,7 +122,7 @@ internal object NetworkCopy {
     // names in `NetworkCopy`, same words.
 
     /** The row that opens the page. */
-    const val CHANGE_NETWORK: String = "Change network"
+    const val CHANGE_NETWORK: String = "Change Network"
 
     /** What to do about another flyer's network with the same ID, wherever the row that opens the page is. */
     const val COLLISION_HINT: String =
@@ -106,9 +130,9 @@ internal object NetworkCopy {
     const val PAGE_TITLE: String = "Network"
     const val ROW_NAME: String = "Name"
     const val ROW_ID: String = "ID"
-    const val NOT_SET: String = "Not set"
-    const val YOUR_NETWORK: String = "Your network"
-    const val THIS_DEVICE: String = "This device"
+    const val NOT_SET: String = "Not Set"
+    const val YOUR_NETWORK: String = "Your Network"
+    const val THIS_DEVICE: String = "This Device"
     const val CHANGE_NAME_OR_ID: String = "Change name or ID…"
     const val PICK_ANOTHER_ID: String = "Pick another ID"
     const val ID_INVALID: String = "The ID is a number from 1 to 255."
@@ -174,7 +198,7 @@ internal object NetworkCopy {
      * traffic (#390, #1650), so that reads as information. With no rocket
      * heard it is the fault the counter exists for, and the line names both
      * IDs and the fix: the 2026-12-11 bench (rocket 153, base station 240)
-     * found "Set device to …" only by searching for it.
+     * found the button that moves a board only by searching for it.
      *
      * [baseId] is this base station's own network ID (0 before its identity
      * readback); [appId] the app's network ID (onboarding / My Devices, 0 =
@@ -206,12 +230,12 @@ internal object NetworkCopy {
         when {
             appId <= 0 -> text.append(" Give all your devices one network in My Devices.")
             baseId > 0 && baseId != appId -> text.append(
-                " To move this base station to ID $appId, tap \"Set device to …\" in " +
+                " To move this base station to ID $appId, tap \"Set Base Station to …\" in " +
                     "Settings ▸ Network, or $moveAll",
             )
             else -> text.append(
                 " Connect to ${if (heard == null) "the" else "that"} board and tap " +
-                    "\"Set device to …\" in its Settings ▸ Network, or $moveAll",
+                    "\"Set Rocket to …\" in Settings ▸ Network, or $moveAll",
             )
         }
         return text.toString() to true
@@ -577,6 +601,7 @@ private fun KnownDeviceDetail(
     val devices by store.devices.collectAsState()
     val rec = devices.firstOrNull { it.unitID == unitID }
     var showRename by remember { mutableStateOf(false) }
+    var showBoardId by remember { mutableStateOf(false) }
     var showForget by remember { mutableStateOf(false) }
 
     Column(
@@ -631,32 +656,20 @@ private fun KnownDeviceDetail(
         if (rec.deviceType == BleDeviceType.ROCKET) {
             Card {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Board ID", style = MaterialTheme.typography.titleMedium)
+                    Text(BoardIdText.TITLE, style = MaterialTheme.typography.titleMedium)
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            if (rec.effectiveRocketID > 0) {
-                                "ID: ${rec.effectiveRocketID}" +
-                                    if (rec.pendingRocketID != null) "  (queued)" else ""
-                            } else {
-                                "ID: not set"
-                            },
+                            BoardIdText.label(rec.effectiveRocketID, queued = rec.pendingRocketID != null),
                             style = MaterialTheme.typography.bodyLarge,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = { bumpRocketId(rec, -1, store, fleetScope, pusher) }) { Text("−") }
-                            OutlinedButton(onClick = { bumpRocketId(rec, +1, store, fleetScope, pusher) }) { Text("+") }
-                        }
+                        OutlinedButton(onClick = { showBoardId = true }) { Text(BoardIdText.CHANGE) }
                     }
                     Text(
-                        if (connected) {
-                            "1–254, unique within your network."
-                        } else {
-                            "1–254, unique within your network. Changes apply at the next connect."
-                        },
+                        if (connected) BoardIdText.UNIQUE else "${BoardIdText.UNIQUE} ${BoardIdText.LATER}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -789,6 +802,18 @@ private fun KnownDeviceDetail(
             dismissButton = { TextButton(onClick = { showRename = false }) { Text("Cancel") } },
         )
     }
+    if (showBoardId && rec != null) {
+        val others = devices.filter {
+            it.unitID != unitID && it.deviceType != BleDeviceType.BASE_STATION &&
+                it.effectiveNetworkID == rec.effectiveNetworkID && it.effectiveRocketID > 0
+        }
+        BoardIdDialog(
+            current = rec.effectiveRocketID,
+            others = others.map { it.effectiveRocketID to it.effectiveName },
+            connected = connected,
+            onClose = { showBoardId = false },
+        ) { id -> fleetScope.launch { store.setRocketId(id, unitID, pusher(unitID)) } }
+    }
     if (showForget && rec != null) {
         AlertDialog(
             onDismissRequest = { showForget = false },
@@ -861,18 +886,45 @@ private fun CurrentRocketCard(
 }
 
 /**
- * iOS bumpRocketID verbatim: unset (0) becomes 1 on the first tap in either
- * direction; thereafter steps clamp to the firmware's 1–254.
+ * A Board ID typed in, which changes only on Save (owner, 2026-12-28).
+ * [others]: the ID and the name of each other board on its network.  iOS twin:
+ * BoardIDBox.
  */
-private fun bumpRocketId(
-    rec: KnownDevice,
-    delta: Int,
-    store: KnownDeviceStore,
-    fleetScope: CoroutineScope,
-    pusher: (String) -> DeviceSession?,
+@Composable
+private fun BoardIdDialog(
+    current: Int, others: List<Pair<Int, String>>, connected: Boolean, onClose: () -> Unit, onSave: (Int) -> Unit,
 ) {
-    val current = rec.effectiveRocketID
-    val next = if (current == 0) 1 else (current + delta).coerceIn(1, 254)
-    if (next == current) return
-    fleetScope.launch { store.setRocketId(next, rec.unitID, pusher(rec.unitID)) }
+    var draft by remember {
+        mutableStateOf(BoardIdDraft.of(current, KnownDeviceStore.lowestFreeRocketID(others.map { it.first }.toSet())))
+    }
+    val (line, refused) = draft.caption(connected)
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(BoardIdText.TITLE) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = draft.text,
+                    onValueChange = { draft = draft.copy(text = it) },
+                    singleLine = true,
+                    isError = refused,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                Text(
+                    line, style = MaterialTheme.typography.bodySmall,
+                    color = if (refused) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                draft.takenBy(others)?.let {
+                    Text(
+                        it, style = MaterialTheme.typography.bodySmall,
+                        color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = draft.canSave, onClick = { draft.value?.let(onSave); onClose() }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
 }
