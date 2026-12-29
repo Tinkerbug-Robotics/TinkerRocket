@@ -10,7 +10,7 @@ import SwiftUI
 struct FlightLogsView: View {
     @State private var cachedFlights: [CachedFlight] = []
 
-    // Multi-select for bulk delete of locally cached flights (id = filename).
+    // Multi-select, to share or delete several at once (id = filename).
     @State private var isSelecting = false
     @State private var selection: Set<String> = []
     @State private var showBulkDeleteConfirm = false
@@ -87,22 +87,13 @@ struct FlightLogsView: View {
                     }
                     .listStyle(InsetGroupedListStyle())
 
-                    // Bulk delete action bar.
                     if isSelecting {
                         HStack {
-                            Spacer()
-                            Button(action: { showBulkDeleteConfirm = true }) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "trash")
-                                    Text("Delete\(selection.isEmpty ? "" : " (\(selection.count))")")
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                                .background(selection.isEmpty ? Color.gray : Color.red)
-                                .foregroundColor(.white)
-                                .cornerRadius(8)
+                            bulkButton("Share", icon: "square.and.arrow.up", color: .blue) {
+                                ShareHelper.share(items: selected.files)
                             }
-                            .disabled(selection.isEmpty)
+                            Spacer()
+                            bulkButton("Delete", icon: "trash", color: .red) { showBulkDeleteConfirm = true }
                         }
                         .padding(.horizontal)
                         .padding(.vertical, 8)
@@ -117,11 +108,29 @@ struct FlightLogsView: View {
                 }
             }
         }
-        .navigationTitle("Flight Logs")
+        .navigationTitle("Saved Flights")
         .brandedToolbar()
         .onAppear {
             cachedFlights = FileCache.shared.listCachedFlights()
         }
+    }
+
+    private var selected: [CachedFlight] { cachedFlights.filter { selection.contains($0.id) } }
+
+    /// One button of the bar under the list, with how many it acts on.
+    private func bulkButton(_ title: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                Text("\(title)\(selection.isEmpty ? "" : " (\(selection.count))")")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(selection.isEmpty ? Color.gray : color)
+            .foregroundColor(.white)
+            .cornerRadius(8)
+        }
+        .disabled(selection.isEmpty)
     }
 
     private func toggleSelection(_ id: String) {
@@ -134,8 +143,7 @@ struct FlightLogsView: View {
     }
 
     private func deleteSelected() {
-        let toDelete = cachedFlights.filter { selection.contains($0.id) }
-        for flight in toDelete { FileCache.shared.deleteCachedFlight(flight) }
+        for flight in selected { FileCache.shared.deleteCachedFlight(flight) }
         exitSelection()
         cachedFlights = FileCache.shared.listCachedFlights()
     }
@@ -182,53 +190,14 @@ struct FlightLogRow: View {
                     }
                 }
 
-                // Max altitude and max speed on the card
-                if flight.type == .rocket,
-                   flight.maxAltitudeM != nil || flight.maxSpeedMps != nil {
-                    HStack(spacing: 12) {
-                        if let alt = flight.maxAltitudeM {
-                            HStack(spacing: 3) {
-                                Image(systemName: "arrow.up")
-                                    .font(.caption2)
-                                Text(formatAltitude(alt))
-                                    .font(.caption)
-                            }
-                            .foregroundColor(.secondary)
-                        }
-                        if let spd = flight.maxSpeedMps {
-                            HStack(spacing: 3) {
-                                Image(systemName: "speedometer")
-                                    .font(.caption2)
-                                Text(formatSpeed(spd))
-                                    .font(.caption)
-                            }
-                            .foregroundColor(.secondary)
-                        }
-                    }
+                if let headline = flight.headline(system: unitSystem) {
+                    Text(headline)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
             }
         }
         .padding(.vertical, 4)
-    }
-
-    private func formatAltitude(_ meters: Double) -> String {
-        UnitFormatter.altitude(meters, system: unitSystem)
-    }
-
-    /// ISA speed of sound at a given altitude (meters).
-    /// T = 288.15 - 0.0065*h (valid up to 11 km), a = sqrt(1.4 * 287.058 * T).
-    private func speedOfSound(atAltitudeM h: Double) -> Double {
-        let T = max(288.15 - 0.0065 * h, 216.65)  // clamp at tropopause temp
-        return sqrt(1.4 * 287.058 * T)
-    }
-
-    private func formatSpeed(_ mps: Double) -> String {
-        let altM = flight.maxAltitudeM ?? 0
-        let a = altM > 0 ? speedOfSound(atAltitudeM: altM) : 343.0
-        if mps >= a {
-            return String(format: "Mach %.1f", mps / a)
-        }
-        return UnitFormatter.speed(mps, decimals: 0, system: unitSystem)
     }
 
     private func formatFileSize(_ bytes: UInt64) -> String {
