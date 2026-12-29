@@ -51,6 +51,10 @@ nonisolated struct OutStatusQueryData {
     let format_version: UInt8
     let iis2mdc_rot_z_cdeg: Int16?   // centi-degrees; format_version >= 4 (#204)
     let mag_type: UInt8?             // MAG_TYPE_*; format_version >= 6
+    /// The high-g part less the low-g one, m/s², board frame; format_version >= 2.
+    let hg_bias_mps2: [Double]?
+    /// Board to rocket, scalar first; format_version >= 3.
+    let b2r_quat: [Double]?
 
     /// MAG_TYPE_* wire values (RocketComputerTypes.h): which chip is behind
     /// the IIS2MDC-named (0xD1) count stream.
@@ -73,6 +77,19 @@ nonisolated struct OutStatusQueryData {
         ism6_rot_z_cdeg = data.readInt16LE(at: &offset)
         mmc_rot_z_cdeg = data.readInt16LE(at: &offset)
         format_version = data.readUInt8(at: &offset)
+
+        if format_version >= 2 && data.count >= 16 {
+            hg_bias_mps2 = (0..<3).map { _ in Double(data.readInt16LE(at: &offset)) / 100.0 }
+        } else {
+            hg_bias_mps2 = nil
+        }
+        // v3: b2r code and mode, then the quaternion.
+        if format_version >= 3 && data.count >= 26 {
+            var quatOffset = 18
+            b2r_quat = (0..<4).map { _ in Double(data.readInt16LE(at: &quatOffset)) / 10_000.0 }
+        } else {
+            b2r_quat = nil
+        }
 
         // v4 (#204): per-chip IIS2MDC rotation appended after the b2r block.
         // Byte offset 26 = ism6(1+2+2) + mmc(2) + ver(1) + hg_bias(6) + b2r(2+8).

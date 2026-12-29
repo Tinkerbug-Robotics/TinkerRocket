@@ -41,6 +41,19 @@ nonisolated class CSVGenerator {
         to csvURL: URL,
         progressCallback: ProgressCallback? = nil
     ) throws -> FlightSummary {
+        try generate(from: binaryURL, to: csvURL, progressCallback: progressCallback)
+    }
+
+    /// The summary alone, for a flight whose CSV is already saved.
+    func summary(of binaryURL: URL) throws -> FlightSummary {
+        try generate(from: binaryURL, to: nil, progressCallback: nil)
+    }
+
+    private func generate(
+        from binaryURL: URL,
+        to csvURL: URL?,
+        progressCallback: ProgressCallback?
+    ) throws -> FlightSummary {
         // 1. Parse binary file → [MessageFrame]
         let parser = MessageParser()
         let frames = try parser.parseLogFile(binaryURL)
@@ -64,6 +77,8 @@ nonisolated class CSVGenerator {
         var powerData: [(time_us: UInt32, data: POWERDataSI)] = []
         var nonSensorData: [(time_us: UInt32, data: NonSensorDataSI)] = []
         var highGData: [(time_us: UInt32, data: SensorConverter.HighGDataSI)] = []  // Legacy only
+        var alongData: [(time_us: UInt32, x: Double)] = []  // toward the nose, for the summary
+        let thrustAxis = FlightNumbers.ThrustAxis(statusQuery(in: frames))
 
         for frame in frames {
             guard let msgType = MessageType(rawValue: frame.type) else {
@@ -84,10 +99,12 @@ nonisolated class CSVGenerator {
                         let raw = try ISM6HG256Data(from: frame.payload)
                         let si = converter.convertISM6HG256(raw)
                         imuData.append((raw.time_us, si))
+                        alongData.append((raw.time_us, thrustAxis.accel(raw, si)))
                     case .legacy:
                         let raw = try LegacyICM45686Data(from: frame.payload)
                         let si = converter.convertLegacyICM45686(raw)
                         imuData.append((raw.time_us, si))
+                        alongData.append((raw.time_us, si.low_g_acc_x))
                     }
 
                 case .baro:
@@ -177,6 +194,7 @@ nonisolated class CSVGenerator {
         powerData.sort { $0.time_us < $1.time_us }
         nonSensorData.sort { $0.time_us < $1.time_us }
         highGData.sort { $0.time_us < $1.time_us }
+        alongData.sort { $0.time_us < $1.time_us }
 
         // If launch was detected, start CSV 4 seconds before launch to avoid
         // hundreds of seconds of dead pre-launch rows when the MRAM buffer
@@ -206,18 +224,22 @@ nonisolated class CSVGenerator {
         }
 
         // 7. Create CSV file
-        FileManager.default.createFile(atPath: csvURL.path, contents: nil)
-        guard let fileHandle = FileHandle(forWritingAtPath: csvURL.path) else {
-            throw CSVError.cannotCreateFile
+        var fileHandle: FileHandle?
+        if let csvURL {
+            FileManager.default.createFile(atPath: csvURL.path, contents: nil)
+            guard let handle = FileHandle(forWritingAtPath: csvURL.path) else {
+                throw CSVError.cannotCreateFile
+            }
+            fileHandle = handle
         }
 
         defer {
-            try? fileHandle.close()
+            try? fileHandle?.close()
         }
 
         // 8. Write CSV header
         let header = buildCSVHeader()
-        fileHandle.write(header.data(using: .utf8)!)
+        fileHandle?.write(header.data(using: .utf8)!)
 
         // 9. Generate one row per IMU update, forward-filling other sensors
         let totalRows = imuData.count
@@ -279,18 +301,20 @@ nonisolated class CSVGenerator {
             }
 
             // Build CSV row
-            let time_ms = Double(t - firstTime) / 1000.0
-            let row = buildCSVRow(
-                time_ms: time_ms,
-                gnss: gnss,
-                imu: imu,
-                baro: baro,
-                groundPressure: groundPressure,
-                mag: mag,
-                power: power,
-                nonSensor: nonSensor
-            )
-            batchBuffer.append(row)
+            if csvURL != nil {
+                let time_ms = Double(t - firstTime) / 1000.0
+                let row = buildCSVRow(
+                    time_ms: time_ms,
+                    gnss: gnss,
+                    imu: imu,
+                    baro: baro,
+                    groundPressure: groundPressure,
+                    mag: mag,
+                    power: power,
+                    nonSensor: nonSensor
+                )
+                batchBuffer.append(row)
+            }
 
             // Track max 3D speed from EKF velocity for the max_speed_mps
             // metric. Only update before apogee — IMU integration drifts
@@ -345,7 +369,7 @@ nonisolated class CSVGenerator {
 
             // Flush batch to disk and report progress
             if rowsWritten % batchSize == 0 {
-                fileHandle.write(batchBuffer.data(using: .utf8)!)
+                fileHandle?.write(batchBuffer.data(using: .utf8)!)
                 batchBuffer.removeAll(keepingCapacity: true)
                 progressCallback?(Double(rowsWritten) / Double(totalRows))
             }
@@ -353,7 +377,7 @@ nonisolated class CSVGenerator {
 
         // Flush remaining rows
         if !batchBuffer.isEmpty {
-            fileHandle.write(batchBuffer.data(using: .utf8)!)
+            fileHandle?.write(batchBuffer.data(using: .utf8)!)
         }
 
         progressCallback?(1.0)
@@ -384,13 +408,11 @@ nonisolated class CSVGenerator {
         // charge's pressure pulse cut out and a 0.1 s running median over the
         // rest (BaroApogee). The plain maximum took the pulse: Monarch
         // 2026-12-13 saved 1,233.6 m for a 1,126 m flight.
+        let pressures: FlightNumbers.Pressures = baroData.map { ($0.time_us, $0.data.pressure) }
+        let charges = BaroApogee.charges(nonSensor: nonSensorData,
+                                         ascentChannels: BaroApogee.ascentChannels(rawFlightSettings))
         let maxPressureAlt: Double? = groundPressure.flatMap { p0 in
-            BaroApogee.maxAltitude(
-                baro: baroData.map { ($0.time_us, $0.data.pressure) },
-                groundPressure: p0,
-                charges: BaroApogee.charges(
-                    nonSensor: nonSensorData,
-                    ascentChannels: BaroApogee.ascentChannels(rawFlightSettings)))
+            BaroApogee.maxAltitude(baro: pressures, groundPressure: p0, charges: charges)
         }
 
         // #1099: a non-finite value cannot be JSON-encoded, and it used to
@@ -423,7 +445,7 @@ nonisolated class CSVGenerator {
             return source
         }()
 
-        return FlightSummary(
+        var summary = FlightSummary(
             max_altitude_m: finiteOrNil(maxPressureAlt),
             max_speed_mps: finiteOrNil(maxSpeed),
             burnout_time_s: finiteOrNil(burnoutTime),
@@ -431,6 +453,41 @@ nonisolated class CSVGenerator {
             settings: flightSettings,
             source: logSource
         )
+        summary.summary_version = FlightSummary.currentVersion
+        // T08-S8 (#2157): a bench recording has none of these.
+        if let launch = launchTimestamp {
+            func first(_ flag: (NonSensorDataSI) -> Bool) -> UInt32? {
+                nonSensorData.first { $0.time_us > launch && flag($0.data) }?.time_us
+            }
+            let landed = first(\.alt_landed_flag)
+            summary.max_thrust_accel_mps2 = finiteOrNil(FlightNumbers.maxThrustAccel(
+                along: alongData, launchUs: launch, burnoutUs: first(\.burnout_flag),
+                apogeeUs: first { $0.apogee_flag || ($0.alt_apogee_flag && $0.vel_u_apogee_flag) },
+                charges: charges))
+            if let landed {
+                summary.flight_time_s = Double(landed - launch) / 1_000_000.0
+                if let p0 = groundPressure {
+                    let rates = FlightNumbers.descentRates(baro: pressures, groundPressure: p0, launchUs: launch,
+                                                           landedUs: landed, charges: charges)
+                    summary.descent_rate_drogue_mps = finiteOrNil(rates.drogue)
+                    summary.descent_rate_main_mps = finiteOrNil(rates.main)
+                }
+            }
+            summary.landing = FlightNumbers.landing(gnss: gnssData, landed: landed != nil)
+            // Legacy logs say nothing about pyro channels.
+            if deviceType == .mini {
+                summary.pyro_events = FlightNumbers.pyroEvents(
+                    nonSensor: nonSensorData, baro: pressures, groundPressure: groundPressure,
+                    launchUs: launch, charges: charges)
+            }
+        }
+        return summary
+    }
+
+    /// The first status record (0xA0), if it can be read.
+    private func statusQuery(in frames: [MessageFrame]) -> OutStatusQueryData? {
+        frames.first { $0.type == MessageType.statusQuery.rawValue }
+            .flatMap { try? OutStatusQueryData(from: $0.payload) }
     }
 
     /// Write a flight summary to a JSON file (pretty-printed for human readability)
@@ -454,8 +511,7 @@ nonisolated class CSVGenerator {
         switch deviceType {
         case .mini:
             // Look for the first statusQuery (0xA0) frame with rotation config
-            if let queryFrame = frames.first(where: { $0.type == MessageType.statusQuery.rawValue }),
-               let config = try? OutStatusQueryData(from: queryFrame.payload) {
+            if let config = statusQuery(in: frames) {
                 converter.configureMiniRotation(
                     imuDeg: config.imuRotationDeg,
                     magDeg: config.magRotationDeg,
@@ -735,6 +791,25 @@ nonisolated struct FlightSummary: Codable, Sendable {
     /// records (firmware that writes them); the app adds the rest at download.
     /// nil when neither knows, and for flights downloaded before this existed.
     var source: FlightSource? = nil
+
+    // T08-S8 (#2157), by FlightNumbers. What the log can't support is left out.
+
+    /// Which numbers this file holds. Without a 2 it predates those below, and
+    /// the app works them out again from the kept log (FileCache.refreshSummary).
+    static let currentVersion = 2
+    var summary_version: Int? = nil
+    /// The highest acceleration along the rocket held under thrust (m/s²).
+    var max_thrust_accel_mps2: Double? = nil
+    /// Time from launch to the flight computer's landed flag (seconds).
+    var flight_time_s: Double? = nil
+    /// The descent under a drogue (m/s), where a main slowed it later.
+    var descent_rate_drogue_mps: Double? = nil
+    /// The descent under the main, or the whole way in with one parachute (m/s).
+    var descent_rate_main_mps: Double? = nil
+    /// The last position in the log.
+    var landing: FlightLanding? = nil
+    /// The pyro channels that fired after launch; empty when none did.
+    var pyro_events: [FlightPyroEvent]? = nil
 }
 
 /// #1658: where a flight came from. Filled from the live identity of the

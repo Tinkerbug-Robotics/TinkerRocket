@@ -119,3 +119,29 @@ Setup: a rocket with at least three flights on it, one of about 10 MB, and nothi
 - [ ] **The board stops it.** With the list on the page, go back, Power Off, open Files again and tap a flight's arrow: the row says that the flight computer is off, that nothing was saved, and to tap Power On.
 - [ ] **Deleting.** With one of three flights on the phone, select all three: the green mark stays on that one, and the question says that 2 are not saved on this phone. Cancel.
 - [ ] **The board makes room.** Fill the storage until a new flight needs room, and get ready to fly: the storage card has the orange line that the board deleted its oldest flights.
+
+## A flight's page, on the phone (2026-12-28, #2157 T08-S6 to T08-S12)
+
+The numbers have tests in both apps against the web flight report, on the four example flights in this repository. None of those has a pyro channel that fired, and none of it has been tried on a phone.
+
+Setup: a base station, and a rocket with a flight on it that ended with its flight computer still on; if there is one, a flight whose charges fired. An iPhone and a Pixel.
+
+- [ ] **From the board's list.** Download the flight. The row gets a second line with max altitude and max speed; a tap opens its page, and Flights Saved on This Phone under the list opens the phone's own list, both without disconnecting.
+- [ ] **The same numbers as the report.** Open the flight in the web flight report: max speed, max acceleration, the descent rates and the landing position agree. The times count from the flight computer's launch, which is up to 0.2 s after the report's. After a motor ejection the app's max altitude can be a few meters higher: it does not cut that charge's pressure out.
+- [ ] **A charge that fired.** Under Pyro Channels (as flown), each channel that fired has its time and height, and an enabled one that did not has the orange "No fire recorded in this log".
+- [ ] **A flight from before the update.** Open one that was downloaded with an older build: "Reading the log…" for some seconds (write down how long for a 10 MB file on the oldest phone at hand), then the same rows as a new one.
+- [ ] **Units.** Switch to metric in the app's settings: the lists, the page and, on Android, the scale bar of the path screen follow.
+- [ ] **The base station's log.** Log a flight at the base station and download it: its page has a section for each flight heard, with the last position heard. Its max altitude and speed are close to the rocket's own.
+- [ ] **Saved Landings.** After that flight, with the rocket switched off, Saved Landings has its apogee and max speed, "heard live".
+
+## A flight's chart and path, and sharing several (2026-12-28, #2157 T08-S13, T08-S14, C5)
+
+What the chart marks has tests in both apps on made-up logs. No log with a charge that really fired has been charted, and no finger has been on it but the simulator's.
+
+Setup: a rocket with a flight on it, best one whose charges fired. An iPhone and a Pixel, with a map of the field saved in Offline Maps on the iPhone.
+
+- [ ] **The marks.** Open the flight's plot: Launch, Burnout, Apogee, CH1 Fired and Landing stand where the altitude line says they happened, and the labels can be read. Events hides them.
+- [ ] **A held finger.** Hold a finger on the chart, then slide it: the values follow, and the chart does not move. Pinch to zoom in, then slide at once: now the chart moves and no values show. Double tap: the whole flight again.
+- [ ] **A flight off a Beetle.** In the column list there is no Roll Command, no flight stabilization and no Diagnostics.
+- [ ] **The path at the field.** iPhone in airplane mode: the path screen says OFFLINE and opens on the saved map, with the path on it. Copy the landing position into a maps app later: it is where the rocket was.
+- [ ] **Several at once.** In Saved Flights, Select three flights and share them to a computer: every file arrives, once.
