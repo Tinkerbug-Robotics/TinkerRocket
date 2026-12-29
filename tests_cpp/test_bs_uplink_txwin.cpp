@@ -202,6 +202,43 @@ TEST(BsUplinkTxwin, AdaptsWhenTheCadenceGenuinelyChanges) {
     EXPECT_NEAR(c.periodMs(), 250u, 10u) << "must follow a real rate change";
 }
 
+// A rocket on the ground at the slowest hopping settings sends two frames and
+// then listens for a turn (LoraHopSchedule.h): 500, 1000, 500, 1000 ms apart.
+TEST(BsUplinkTxwin, AListeningTurnDoesNotStretchTheCadence) {
+    RxCadence c;
+    uint32_t t = 1000;
+    bool listened = false;
+    for (int i = 0; i < 30; i++) {
+        c.onPacket(t, listened);
+        listened = (i % 2) == 1;
+        t += listened ? 1000 : 500;
+    }
+    EXPECT_EQ(c.periodMs(), 500u);
+    // It launched and sent in the turn after all.
+    c.onPacket(c.lastMs() + 500, true);
+    EXPECT_EQ(c.periodMs(), 500u);
+}
+
+// The frame one period after the heard one is not coming: the air is the base
+// station's until the one after it.
+TEST(BsUplinkTxwin, AListeningTurnIsClearAir) {
+    RocketPhase r;
+    r.valid        = true;
+    r.start_ms     = 10000;
+    r.heard_ms     = 10345;   // SF10/BW250
+    r.heard_air_ms = 345;
+    EXPECT_FALSE(clearOfRocket(10360, 150, 345, r));
+    r.listen_next = true;
+    EXPECT_FALSE(clearOfRocket(10300, 150, 345, r));   // still on the air
+    EXPECT_TRUE(clearOfRocket(10360, 150, 345, r));
+    EXPECT_TRUE(clearOfRocket(10600, 294, 345, r));    // where the frame would have been
+    EXPECT_TRUE(clearOfRocket(11000 - 150 - kGapMarginMs, 150, 345, r));
+    EXPECT_FALSE(clearOfRocket(11001 - 150 - kGapMarginMs, 150, 345, r));
+    EXPECT_FALSE(clearOfRocket(11100, 100, 345, r));   // the next frame
+    // From there on it counts like any other rocket's frames.
+    EXPECT_FALSE(clearOfRocket(11360, 150, 345, r));
+}
+
 TEST(BsUplinkTxwin, ResetClearsTheEstimate) {
     RxCadence c;
     uint32_t t = 1000;

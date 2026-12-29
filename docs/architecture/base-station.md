@@ -225,7 +225,7 @@ matters when several people are flying on one ground station.
 
 ## Staying in contact
 
-This is the part worth understanding, because it is most of the file. Six independent
+This is the part worth understanding, because it is most of the file. Seven independent
 mechanisms, each catching a different failure:
 
 - **Heartbeat** — every 10 s, a quiet uplink telling the rocket "we hear you". Without it
@@ -235,6 +235,21 @@ mechanisms, each catching a different failure:
   channel an uplink would go to, and the Base Station needs those frames to learn the
   rocket's grid. On the hop bench of 2026-12-11 a first start frame came 405 ms late, and
   the uplinks that followed it took the radio off the frames that would have corrected it.
+- **Listening turns** — at the slowest hopping settings (SF10/BW250, SF9/BW125, SF11/BW500,
+  and SF9/BW250 in Taiwan and Hong Kong) a rocket's own frame uses up the airtime a channel
+  may carry, so no uplink ever fitted beside it: no command, and no heartbeat. On the ground
+  the rocket now leaves out one frame in three and listens on that turn's channel instead
+  ([Out Computer](out-computer.md)). `bs_hop_follow::listenTurnNow` finds the turn from the
+  sequence number of the frame just heard, `hopUplinkPlan` sends in it, and the follow
+  counts it as no miss. A command goes out about every 1.5 s, twice in a turn when it is
+  short; in flight none does. After a frame it did not hear, the Base Station leaves the
+  next listening turn unused, because the rocket may have launched; and also where the
+  frame shows that the two channel lists differ, because it cannot say then on which
+  channel the rocket listens. In Taiwan and Hong Kong one command goes per turn, and with
+  only 10 of the 13 channels in use none fits (`listenBudgetMs`). A rocket without the
+  feature is sent nothing at these settings, as before. What waits for the landing and
+  would be refused in flight is dropped (`bs_start_relay::dropInFlight`), so that no camera
+  or logging command and no simulation starts at touchdown.
 - **Silence recovery** — after 10 s of hearing nothing from any rocket, a two-phase hunt.
   Phase A tunes to the factory rendezvous channel and listens for 30 s. Phase B sweeps
   ±2 MHz around the NVS frequency in 21 steps of 200 kHz, dwelling one beacon cycle each.

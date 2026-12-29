@@ -87,7 +87,12 @@ def test_a_late_start_is_dropped_before_the_next_transmission():
 
 
 def test_the_queue_knows_when_it_last_moved():
-    assert re.findall(r"uplink_moved_ms = [^;]*;", BS) == ["uplink_moved_ms = 0;"] + 2 * ["uplink_moved_ms = now;"]
+    assert re.findall(r"uplink_moved_ms = [^;]*;", BS) == [
+        "uplink_moved_ms = 0;",
+        "uplink_moved_ms = now;",
+        "uplink_moved_ms = moved_before;",
+        "uplink_moved_ms = now;",
+    ]
     # A scan, the radio and the region's airtime hold the queue still. The waits behind them are for the rockets' own
     # frames, the pace of a healthy link, unless the radio failed the last time.
     moved = SERVICE.index("if (!uplink_tx_failed) uplink_moved_ms = now;")
@@ -95,6 +100,15 @@ def test_the_queue_knows_when_it_last_moved():
     trying = SERVICE.index("uplink_tx_failed = true;")
     for wait in ("if (plan.hold) {", "if (!go) {", "if (lora_comms.rxFrameInProgress()) {"):
         assert moved < SERVICE.index(wait) < trying
+    # But a rocket that takes no listening turns now (LoraHopSchedule.h: in flight) is no such wait: the queue has stood
+    # still, so a start is too late for it when it lands. Only there, and before anything is sent.
+    before = SERVICE.index("const uint32_t moved_before = uplink_moved_ms;")
+    assert before < moved
+    hold = SERVICE[SERVICE.index("if (plan.hold) {"):SERVICE.index("if (!go) {")]
+    no_turns = hold[hold.index("if (plan.no_turns) {"):hold.index("return;")]
+    assert "uplink_moved_ms = moved_before;" in no_turns
+    assert "bs_start_relay::dropInFlight(tx->cmd())" in no_turns
+    assert "rocket_state == INFLIGHT &&" in no_turns
     # Whatever fails from there on, only a transmission ends it.
     send = SERVICE.index("if (lora_comms.send(tx->buf, tx->len)) {")
     assert trying < SERVICE.index("if (!hopTxRetune(plan)) {") < SERVICE.index("lora_comms.reconfigure(") < send

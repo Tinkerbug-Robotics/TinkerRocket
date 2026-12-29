@@ -171,6 +171,21 @@ inline void advanceGrid(State& s, uint32_t now_ms, uint32_t period_ms)
     s.next_due_ms   = next;
 }
 
+// A listening turn (LoraHopSchedule.h): the turn that is due now goes by without
+// a frame, and the next frame goes one period on, on the grid or, free-running,
+// a period after the time this one would have gone. The radio stays where it
+// is. Call it once txDue says the turn has come. False when a stall ate the
+// whole turn: nothing was skipped, and the frame after it is due now.
+inline bool skipTurn(State& s, uint32_t now_ms, uint32_t& last_tx_ms, uint32_t period_ms)
+{
+    const uint32_t due_ms = s.locked ? s.next_due_ms : last_tx_ms + period_ms;
+    if ((int32_t)(now_ms - due_ms) >= (int32_t)period_ms) return false;
+    // An adjust or a release counts from here too, as after a frame.
+    last_tx_ms = due_ms;
+    if (s.locked) advanceGrid(s, now_ms, period_ms);
+    return true;
+}
+
 // Called after the radio took the frame: remember when seq went, and owe a
 // beacon after a SLOW frame on the grid.
 inline void onFrameSent(State& s, uint16_t seq, uint32_t now_ms, bool slow)

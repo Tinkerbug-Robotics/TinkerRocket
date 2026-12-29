@@ -117,4 +117,17 @@ namespace sensor_cal
         if (state == LANDED)   return "LANDED";
         return nullptr;
     }
+
+    // #2157: does the board take a phone's saved copy (BLE 62) of its gyro
+    // offsets, or of its high-g bias?  `board_has_own`: that part is in NVS.
+    // Only where it has none, after an erase say.  The apps push the copy at
+    // every connect, and a copy only ever came from the board, so it is never
+    // newer.  Taken always, one reconnect at the rail put an old copy over the
+    // calibration the board had just made in PRELAUNCH, the one it makes a
+    // boot, and the flight flew on it.  Each part on its own: a six-face save
+    // on an erased board stores the high-g's and leaves the gyro's missing.
+    constexpr bool takesSavedCopy(bool board_has_own)
+    {
+        return !board_has_own;
+    }
 }

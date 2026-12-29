@@ -757,6 +757,31 @@ for pins 2 and 5. Same pins and nets (1 in, 4 out, 2/3/5 ground), 50 ohm with no
   0.092 mm, 3 `V_MCU_SWTCH` vias joined on one layer only, 2 pairs of GND and `V_MCU_SWTCH` vias with
   their holes too close near (74.6, 154.3-155.6), and `U12`'s courtyard over those of `C159` and
   `L12`. The board has 806 vias (V3: 794). ERC is unchanged at 722 warnings.
+- **2026-12-28: five changes agreed in #2157 are in the schematic and on the board.**
+  - `R45` goes from 7.15 k to 10 k, so the V4 also takes a 2S LiFePO4 pack. Calculated, not measured: `U19`
+    turns on at 6.26 V and off at 5.74 V (V3: 6.96 and 6.38 V). The same divider moves the overvoltage
+    cutoff to 10.84 V, on again at 9.93 V (V3: 10.59 and 9.70 V).
+  - `CR4` goes from SMF10A to SMF12A on the same footprint, so a full 3S pack (12.6 V) plugged in by mistake
+    no longer makes it conduct. It clamps at 19.9 V instead of 17 V.
+  - `R152` and `R153` are new: 10 k from GPIO0 to `+3V3` at `U15` and to `V_MCU_SWTCH` at `U32`. The parts
+    list is 290 parts.
+    `R152` sits beside `U15`'s pin. There is no room beside `U32`, so `R153` is at the `SW2` end of that net.
+  - `U6`, `U7`, `U8` and `U10` paste the drain pad through four windows, about 59 % of the drain metal, and have
+    a pin-1 dot. The footprint is shared with the Mantis.
+  - `L11` has its maker's recommended 4.10 mm pads (V3: 3.4 mm; also shared with the Mantis). `V_SCAP` runs
+    straight to `C142`, so its two vias and its In2 track beside `L11` are gone.
+  - The design check has no new items, and one of the three single-layer `V_MCU_SWTCH` vias above now feeds
+    `R153`. The routing errors listed above are still open. ERC is 725 warnings: the three new ones are
+    off-grid pins at `R152` and `R153`.
+  - Check on the first V4: the surge at the battery connector when a full 2S pack is plugged in, and that
+    `CR4` stays cool on 12.6 V from a current-limited supply.
+  - Also check that neither computer resets when USB is unplugged on a nearly flat pack. Charge the hold-up
+    capacitor, set a supply on `J3` just above `U19`'s cutoff (`VBATT` still on), then unplug USB. The
+    calculated margin is only 0.06 V ([`power-budget.md`](power-budget.md)).
+- **`U9` has its own footprint.** The V3 puts this AON7534 on the pads of the 3.3 mm firing
+  FETs, where its source and gate leads overlap by about 0.15 mm of their 0.40 mm. The V4 uses AOS's
+  recommended land (PO-00047 version I), with windowed drain paste and a pin-1 mark. The `PYRO_GND` track and
+  `U9`'s gate via moved to clear it.
 - Not done: the fab notes and block A on the board's Dwgs.User still describe the V3, with `J9`,
   the edge-launch `J8` and the old outline in them. Re-measure them once the layout is finished; the
   0.08 mm foil (block B1) was set by the old `FL3` lands alone.

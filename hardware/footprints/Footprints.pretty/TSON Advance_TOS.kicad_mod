@@ -655,6 +655,17 @@
 		(layer "F.Fab")
 		(uuid "995f669a-4d54-43d6-a41f-7f9ed3c528d3")
 	)
+	(fp_circle
+		(center -2.05 -1.62)
+		(end -1.95 -1.62)
+		(stroke
+			(width 0.2)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.SilkS")
+		(uuid "5a0d1c5e-7e53-4c1b-9d0a-000000000010")
+	)
 	(fp_text user "*"
 		(at -2.1082 -1.681 0)
 		(unlocked yes)
@@ -717,7 +728,7 @@
 	(pad "5" smd rect
 		(at 0.28 0.01 90)
 		(size 2.5 2.5)
-		(layers "F.Cu" "F.Mask" "F.Paste")
+		(layers "F.Cu" "F.Mask")
 		(uuid "af5a7520-a8ed-45b3-801b-8e31b11960c6")
 	)
 	(pad "5" smd rect
@@ -743,6 +754,30 @@
 		(size 0.381 0.6604)
 		(layers "F.Cu" "F.Mask" "F.Paste")
 		(uuid "2f4a789b-b020-498d-9b1d-33368e286dcf")
+	)
+	(pad "" smd rect
+		(at -0.05 -0.55)
+		(size 0.7 0.9)
+		(layers "F.Paste")
+		(uuid "5a0d1c5e-7e53-4c1b-9d0a-000000000001")
+	)
+	(pad "" smd rect
+		(at -0.05 0.55)
+		(size 0.7 0.9)
+		(layers "F.Paste")
+		(uuid "5a0d1c5e-7e53-4c1b-9d0a-000000000002")
+	)
+	(pad "" smd rect
+		(at 0.85 -0.55)
+		(size 0.7 0.9)
+		(layers "F.Paste")
+		(uuid "5a0d1c5e-7e53-4c1b-9d0a-000000000003")
+	)
+	(pad "" smd rect
+		(at 0.85 0.55)
+		(size 0.7 0.9)
+		(layers "F.Paste")
+		(uuid "5a0d1c5e-7e53-4c1b-9d0a-000000000004")
 	)
 	(embedded_fonts no)
 	(model "${KIPRJMOD}/../3dmodels/TSON_Advance_z90.stp"

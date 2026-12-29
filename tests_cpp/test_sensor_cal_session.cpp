@@ -266,3 +266,61 @@ TEST(SensorCalRefusal, TheDetectorsOwnVerdictWinsBeforeTheStateMachineMoves)
     EXPECT_STREQ(sensor_cal::refusal(READY,     true), "launch detected");
     EXPECT_STREQ(sensor_cal::refusal(INFLIGHT,  true), "launch detected");
 }
+
+// ---------- a phone's saved copy (#2157) ----------
+
+TEST(SensorCalSavedCopy, IsTakenOnlyWhereTheBoardHasNone)
+{
+    EXPECT_TRUE(sensor_cal::takesSavedCopy(/*board_has_own=*/false));
+    EXPECT_FALSE(sensor_cal::takesSavedCopy(true));
+}
+
+namespace
+{
+// The board's stored offsets, one axis: what a push and a pad calibration do.
+struct Board
+{
+    bool gyro_stored = false, hg_stored = false;
+    int  gyro = 0;
+    float hg = 0.0f;
+
+    void padCalibration(int g, float h) { gyro = g; hg = h; gyro_stored = hg_stored = true; }
+    void sixFace(float h)               { hg = h; hg_stored = true; }
+    void push(int g, float h)
+    {
+        if (sensor_cal::takesSavedCopy(gyro_stored)) { gyro = g; gyro_stored = true; }
+        if (sensor_cal::takesSavedCopy(hg_stored))   { hg = h; hg_stored = true; }
+    }
+};
+}
+
+TEST(SensorCalSavedCopy, AReconnectAtTheRailKeepsThePadCalibration)
+{
+    Board b;
+    b.padCalibration(12, 0.30f);   // months ago; the phone saved it
+    b.push(12, 0.30f);
+    b.padCalibration(7, 0.55f);    // PRELAUNCH, by itself: no phone saved it
+    b.push(12, 0.30f);             // back in range
+    EXPECT_EQ(b.gyro, 7);
+    EXPECT_FLOAT_EQ(b.hg, 0.55f);
+}
+
+TEST(SensorCalSavedCopy, AnErasedBoardTakesTheCopyOnce)
+{
+    Board b;
+    b.push(12, 0.30f);
+    EXPECT_EQ(b.gyro, 12);
+    EXPECT_FLOAT_EQ(b.hg, 0.30f);
+    b.push(99, 9.0f);              // a second phone's older copy
+    EXPECT_EQ(b.gyro, 12);
+    EXPECT_FLOAT_EQ(b.hg, 0.30f);
+}
+
+TEST(SensorCalSavedCopy, ASixFaceSaveOnAnErasedBoardLeavesRoomForTheGyros)
+{
+    Board b;
+    b.sixFace(0.42f);
+    b.push(12, 0.30f);
+    EXPECT_EQ(b.gyro, 12);
+    EXPECT_FLOAT_EQ(b.hg, 0.42f);
+}

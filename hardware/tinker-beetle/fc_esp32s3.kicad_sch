@@ -2934,6 +2934,12 @@
 		(color 0 0 0 0)
 		(uuid "fe28b8e9-86fc-49fa-9996-5962c84667f0")
 	)
+	(junction
+		(at 212.09 75.565)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "4344c448-653f-5ab2-892f-38c2621378e3")
+	)
 	(no_connect
 		(at 139.065 125.73)
 		(uuid "110c6745-b764-4b6c-b4d4-11f64abbfb0e")
@@ -4559,6 +4565,30 @@
 		(uuid "fe469e9e-c36a-48b0-a3b7-e69726b77d97")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 99.695 181.3294 90)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+	)
+	(global_label "V_MCU_SWTCH"
+		(shape input)
+		(at 212.09 83.185 270)
+		(fields_autoplaced yes)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "f97da202-d308-540a-af01-106bffc9a2cc")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 212.09 99.475 90)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9757,6 +9787,110 @@
 			(project "tinker-beetle"
 				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/3f7c1a90-4d2b-4e15-9c88-1b6ad0e77c41"
 					(reference "#PWR0324")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Device:R_US")
+		(at 212.09 79.375 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "3ef591b0-610f-5952-a4c5-77c7df7cd89f")
+		(property "Reference" "R153"
+			(at 213.995 78.1049 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "10 k"
+			(at 213.995 80.6449 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" "Resistor_SMD:R_0402_1005Metric"
+			(at 213.106 79.629 90)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 212.09 79.375 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Resistor, US symbol"
+			(at 212.09 79.375 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "RC0402FR-0710KL"
+			(at 212.09 79.375 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Mfr" "Yageo"
+			(at 212.09 79.375 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "50003457-944d-5e09-b402-7b48ad3c735f")
+		)
+		(pin "2"
+			(uuid "5c370a59-98a8-5b63-808b-c7bc29fd8967")
+		)
+		(instances
+			(project "tinker-beetle"
+				(path "/ae61c2c4-72e9-4776-93ae-2e716b9dc70f/3f7c1a90-4d2b-4e15-9c88-1b6ad0e77c41"
+					(reference "R153")
 					(unit 1)
 				)
 			)

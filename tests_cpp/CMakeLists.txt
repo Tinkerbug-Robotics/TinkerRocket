@@ -1301,6 +1301,7 @@ add_executable(test_bs_hop_follow test_bs_hop_follow.cpp)
 target_include_directories(test_bs_hop_follow PRIVATE
     ${SHIM_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
     ${LIB_DIR}/TR_RocketComputerTypes
 )
 target_link_libraries(test_bs_hop_follow GTest::gtest_main)

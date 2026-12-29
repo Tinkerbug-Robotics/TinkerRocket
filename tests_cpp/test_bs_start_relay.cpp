@@ -15,6 +15,7 @@
 
 #include "bs_pyro_relay.h"
 #include "bs_start_relay.h"
+#include "inflight_refusal_policy.h"
 #include "start_command_age_policy.h"
 
 using bs_start_relay::kEveryone;
@@ -523,6 +524,23 @@ TEST(BsStartRelayAge, TheLimitsAlsoWhenMillisStartsOver)
             EXPECT_TRUE(late(kMaxWaitMs + 1, 0));
         }
     }
+}
+
+// At a setting whose commands wait for the landing: what the rocket refuses in
+// flight is dropped, not carried out at touchdown. The list is the rocket's own,
+// but for the pyro tests, which bs_pyro_relay.h drops and tells the app about.
+TEST(BsStartRelayInFlight, WhatTheRocketRefusesIsDropped)
+{
+    for (unsigned cmd = 0; cmd < 256; cmd++)
+    {
+        const bool pyro = cmd == 35 || cmd == 36;
+        EXPECT_EQ(bs_start_relay::dropInFlight((uint8_t)cmd),
+                  InflightRefusalPolicy::refusedInflight((uint8_t)cmd) && !pyro) << cmd;
+    }
+    // The stops, and a servo test: that one goes by its age (tooLate).
+    EXPECT_FALSE(bs_start_relay::dropInFlight(BLE_BS_CMD_SIM_STOP));
+    EXPECT_FALSE(bs_start_relay::dropInFlight(BLE_BS_CMD_SERVO_TEST_STOP));
+    EXPECT_TRUE(bs_start_relay::isStart(BLE_BS_CMD_SERVO_TEST_ANGLES));
 }
 
 }  // namespace
