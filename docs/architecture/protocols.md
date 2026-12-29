@@ -149,6 +149,12 @@ on version 8 reads 5, 6, 7 and 8, so it is updated first.
   last one. A launch or a restart ends it, because it then speaks of another flight's charges.
 - No app shows it yet. The base station prints every change on its console (`pyro report 0x...`).
 
+**Where the rocket last had a fix** (#2157) comes from the base station's memory: `"fla"` and
+`"flo"` in degrees and `"fag"`, its age in seconds. They are sent only on a relayed frame whose own
+packet has no usable position (four satellites or more, as in the apps), so never beside a good
+`"lat"` and `"lon"`. The keys are their own because an app takes `"lat"`/`"lon"` for where the
+rocket is now. The rule is in `bs_last_fix.h`. No app reads them yet.
+
 Name beacons use a distinct `0xBE` sync byte. Telemetry from network 190 would start with
 the same byte, so beacons are additionally disambiguated by length — see the
 [Base Station](base-station.md) page.
@@ -228,17 +234,20 @@ tests: a released product needs its own.
 | Reason | Why nothing was armed or fired | Sent by |
 |---|---|---|
 | 1 | the Flight Computer's rail is off | Out Computer |
-| 2 | the rocket is `INFLIGHT` | Out Computer |
+| 2 | the rocket is `INFLIGHT` | Out Computer; Base Station for a frequency scan (below) |
 | 3 | the pack is above a 2S pack's voltage (test fire only) | Out Computer |
 | 4 | the command waited too long to still be run | Out Computer, Base Station |
 
 **The app hears of a simulation, a ground test or a servo test that was not started.** The Out
 Computer sends three bytes on file ops: `[0xD6][start][reason]`
 (`TR_BLE_To_APP::sendStartRefusal`). The start is the command that begins the test: 6, 15 or 24,
-and 6 for a refused simulation config (5), too. The reasons are the list above, and only 4 is
-sent. The apps show a banner from the tap on, so on this message they take SIM MODE or GROUND
+and 6 for a refused simulation config (5), too. The reasons are the list above, and the Out
+Computer sends only 4. The apps show a banner from the tap on, so on this message they take SIM MODE or GROUND
 TEST away and say "Simulation not started — the command waited too long". An app that does not
 know the start ignores the message.
+
+The Base Station answers a frequency scan (60) it refuses in the same way: `[0xD6][60][2]`, a
+rocket is in flight (#2157). No app reads it yet: the scan screen waits until its own time limit.
 
 **A pyro test is never run late.** Commands 35 and 36 mean "now", but every stop on their way
 can hold one back. The worst was a file download: the Out Computer's loop takes no command

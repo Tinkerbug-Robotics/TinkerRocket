@@ -113,6 +113,14 @@ public:
         // "not fired" out of a missing key. A direct link has "ps" and "pft".
         bool     pyro_reported = false;
         uint16_t pyro_report   = 0;
+        // #2157 (C4): where the rocket last had a usable fix, on a relayed
+        // frame whose own packet has none ("fla", "flo", and its age in
+        // seconds "fag"). Not "lat"/"lon": an app would take those for where
+        // the rocket is now.
+        bool     last_fix_reported = false;
+        double   last_fix_lat      = 0.0;
+        double   last_fix_lon      = 0.0;
+        uint32_t last_fix_age_s    = 0;
         // #1553: the pyro fault-current trip. Trips this boot ("pft"; 0 = none,
         // not emitted), the last trip's peak pack current in amps ("pfa"; NaN
         // = no trip; 40.9 = the INA230 clipped), and the most channels the
@@ -507,8 +515,9 @@ public:
     // Tell the app that a simulation, a ground test or a servo test it asked
     // for was not started, on the file-ops characteristic.  Format:
     //   [0][0xD6 marker] [1][the start: 6 simulation / 15 ground test /
-    //   24 servo test] [2][reason: the list of 0xCE; only 4, waited too long,
-    //   is sent (start_command_age_policy.h)]
+    //   24 servo test / 60 frequency scan, from the base station]
+    //   [2][reason: the list of 0xCE; 4, waited too long
+    //   (start_command_age_policy.h), and for a scan 2, a rocket INFLIGHT]
     // Not a 0xCE: the apps before this one take that, with a command they do
     // not know, for a refused test fire.  True when it is out, or when no app
     // is connected to hear it.
@@ -791,11 +800,11 @@ private:
     bool  ota_relay_active_ = false;  // a target==1 relay session is in progress
 
     // ---- Self-flash veto (#1106) -------------------------------------------
-    // The host's answer to "may this device flash ITS OWN image right now?".
-    // Unset = always permitted. See setOtaPermitCallback().
-    bool (*ota_permit_cb_)(void* ctx) = nullptr;
-    void* ota_permit_ctx_ = nullptr;
-    bool otaSelfFlashPermitted() const;
+    // The host's answer to "why may no image be flashed right now?".
+    // Unset = always permitted. See setOtaVetoCallback().
+    const char* (*ota_veto_cb_)(void* ctx) = nullptr;
+    void* ota_veto_ctx_ = nullptr;
+    const char* otaVeto() const;   // the err token, nullptr = go ahead
 
     void onFileTransferWrite(const uint8_t* data, size_t length);
     void handleOtaBegin(const uint8_t* data, size_t length);
@@ -827,13 +836,15 @@ public:
     // — so the host, the only party that knows the rocket state, registers a
     // veto instead. Consulted before esp_ota_begin() opens the session and
     // again before OTA_FINISH sets the boot partition and arms the reboot. A
-    // false return refuses with ota_status verify_failed / inflight_refused
-    // and changes nothing else (no session flag, no erase, no receiver state).
-    // Unset (base station, bench projects) = always permitted, so devices that
-    // never register flash exactly as before. Invoked on the NimBLE host task:
-    // the callback must only read state its host publishes for cross-task use.
-    // The relayed image (target==1) is not covered — the FC gates that itself.
-    void setOtaPermitCallback(bool (*cb)(void* ctx), void* ctx);
+    // token (inflight_refused, pyro_armed) refuses with ota_status
+    // verify_failed / that token and changes nothing else (no session flag, no
+    // erase, no receiver state); nullptr lets the update go ahead.
+    // Unset (bench projects) = always permitted, so devices that never
+    // register flash exactly as before. Invoked on the NimBLE host task: the
+    // callback must only read state its host publishes for cross-task use.
+    // Asked for a relayed begin (target==1) too (#2157): the FC refuses one in
+    // flight by itself, but not one while its arm line is up.
+    void setOtaVetoCallback(const char* (*cb)(void* ctx), void* ctx);
 
     // ---- NimBLE callbacks (static, forwarded via user-data pointer) --------
     static int  gap_event_cb(struct ble_gap_event* event, void* arg);
