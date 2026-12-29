@@ -138,6 +138,7 @@ final class RocketProfileStore: ObservableObject {
     func updateRocket(_ id: UUID, _ mutate: (inout Rocket) -> Void) {
         guard let idx = rockets.firstIndex(where: { $0.id == id }) else { return }
         mutate(&rockets[idx])
+        Self.follow(settings(of: id)?.pyroMain, &rockets[idx])
         rockets[idx].updatedAt = Date()
         let rocket = rockets[idx]
         sortRockets()
@@ -148,6 +149,12 @@ final class RocketProfileStore: ObservableObject {
             if copy != before { replace(copy) }
         }
         saveChanges()
+    }
+
+    /// One main deploy height: where the pyro channel fires, when one does on
+    /// altitude (`PyroMain`).
+    private static func follow(_ main: PyroMain?, _ r: inout Rocket) {
+        if let main { r.mainDeployAltAglFt = main.altitudeFt }
     }
 
     /// The rocket's name and recovery, as its settings carry them.
@@ -249,6 +256,16 @@ final class RocketProfileStore: ObservableObject {
             owing[unitID]?.owed.formUnion(owe)
         }
         if owing != boards { replaceBoards(owing) }
+        if let idx = rockets.firstIndex(where: { $0.id == rocketId }) {
+            var rocket = rockets[idx]
+            Self.follow(after.pyroMain, &rocket)
+            if rocket != rockets[idx] {
+                rocket.updatedAt = Date()
+                rockets[idx] = rocket
+                unsavedRockets.insert(rocketId)
+                Self.copyRocketFields(rocket, into: &after)
+            }
+        }
         replace(after)
         saveChanges()
     }
@@ -606,6 +623,12 @@ final class RocketProfileStore: ObservableObject {
 
         // The rocket's file has the say about its name and recovery. Settings
         // whose rocket is not there are left where they are.
+        for i in rockets.indices {
+            // Kept before the two heights were one, or by an older build since.
+            let before = rockets[i]
+            Self.follow(settings.first { $0.id == before.id }?.pyroMain, &rockets[i])
+            if rockets[i] != before { unsavedRockets.insert(before.id) }
+        }
         profiles = Self.sorted(rockets.map { rocket in
             var own = settings.first { $0.id == rocket.id } ?? .makeDefault(name: rocket.name)
             own.id = rocket.id

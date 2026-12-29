@@ -7,15 +7,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.tinkerbug.tinkerrocket.session.PyroMain
 import com.tinkerbug.tinkerrocket.session.Rocket
+import java.io.File
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -99,6 +104,24 @@ class RecoveryFieldsTest {
         compose.onNodeWithText("650").fetchSemanticsNode()
         assertEquals(1, count("Main ft/s"))
         assertEquals(0, count("Descent ft/s"))
+    }
+
+    /** #2157 `T09-S5`: a pyro channel that fires on altitude has the say, and says so. */
+    @Test
+    fun theMainsHeight_isTheChannels() {
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                RocketRecoveryFields(rocket, PyroMain(channel = 2, altitudeM = 152.4)) { mutate -> rocket = mutate(rocket) }
+            }
+        }
+        compose.onNodeWithText("500").assertIsDisplayed()
+        compose.onNodeWithText("From CH2, which fires at this height. Change it there.").assertIsDisplayed()
+        assertEquals("Apogee and the two rates", 3, compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size)
+        assertEquals(
+            JSONObject(File(System.getProperty("tr.appBehaviorFixtures") ?: "").resolve("main_deploy.json").readText())
+                .getString("footer"),
+            RECOVERY_FOOTER,
+        )
     }
 
     @Test

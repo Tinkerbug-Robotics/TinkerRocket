@@ -70,6 +70,7 @@ import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.UnassignReason
+import com.tinkerbug.tinkerrocket.session.pyroMain
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -560,7 +561,9 @@ internal fun RocketDetailScreen(
             onOpenSettings,
         )
 
-        RocketRecoverySection(rocket) { mutate -> fleetScope.launch { store.updateRocket(rocket.id, mutate) } }
+        RocketRecoverySection(rocket, main = settings?.pyroMain) { mutate ->
+            fleetScope.launch { store.updateRocket(rocket.id, mutate) }
+        }
 
         SettingsSectionCard("Pre-flight checklist") {
             ChecklistRows(rocket.id, title = null, store, preflight, knownDevices, onOpenChecklist)

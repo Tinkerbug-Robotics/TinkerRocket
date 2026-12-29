@@ -33,7 +33,8 @@ struct Rocket: Codable, Equatable, Identifiable {
     /// Main chute descent rate, fps. Used below mainDeployAltAglFt; with no
     /// drogue, from apogee to the ground.
     var mainRateFps: Double = 12.0
-    /// Altitude AGL at which the main deploys (drogue→main transition).
+    /// Altitude AGL at which the main deploys (drogue→main transition). That of
+    /// the pyro channel that fires on altitude, when there is one (`PyroMain`).
     var mainDeployAltAglFt: Double = 700.0
     /// Expected apogee, ft AGL: where Drift Prediction starts the descent
     /// (the drogue opens there, or with no drogue the one chute).
