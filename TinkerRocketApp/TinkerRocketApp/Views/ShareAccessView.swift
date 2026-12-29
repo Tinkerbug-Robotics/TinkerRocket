@@ -29,7 +29,7 @@ struct ShareAccessView: View {
     }
 
     private var linked: [KnownDevice] {
-        store.devices.filter { $0.provisioned || rockets.rocketOfBoard($0.unitID) != nil }
+        store.realDevices.filter { $0.provisioned || rockets.rocketOfBoard($0.unitID) != nil }
     }
 
     var body: some View {

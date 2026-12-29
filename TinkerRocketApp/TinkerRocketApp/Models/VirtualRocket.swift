@@ -36,6 +36,7 @@ final class VirtualRocketDriver {
 
     /// Stands in for the CBPeripheral identifier the fleet keys a link on.
     static let peripheralID = UUID(uuidString: "5649525A-0000-4000-8000-000000000001")!
+    static let unitID = "virtual1"
 
     /// Test hook: scales every sleep so the whole flight runs in tens of
     /// milliseconds under XCTest (same pattern as OTASession.timeScale).
@@ -101,7 +102,7 @@ final class VirtualRocketDriver {
         feed(configJSON)
         // Identity through the same demux a real readback uses.
         feed("""
-            {"type":"config_identity","uid":"virtual1","un":"Virtual Base Station",\
+            {"type":"config_identity","uid":"\(Self.unitID)","un":"Virtual Base Station",\
             "nid":7,"dt":"B","fw":"demo+sim"}
             """)
         task = Task { [weak self] in await self?.run() }

@@ -266,6 +266,23 @@ final class OwnerConnectionTests: XCTestCase {
         XCTAssertEqual(owners.codes, [own])
     }
 
+    /// Whoever tried the Virtual Rocket first has no board from before.
+    func testTheVirtualBaseStationIsNoBoardOfTheUser() throws {
+        fleet.startVirtualRocket()
+        let deadline = Date().addingTimeInterval(5)
+        while known.devices.isEmpty, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        setUp(VirtualRocketDriver.unitID)
+        XCTAssertEqual(known.devices.map(\.unitID), [VirtualRocketDriver.unitID])
+        XCTAssertEqual(known.realDevices, [])
+        let board = Board("a1")
+        board.connect(fleet)
+        board.identify()
+        known.markProvisioned("a1")
+        fleet.boardWasSetUp(board.device)
+        XCTAssertEqual(board.owner, try XCTUnwrap(owners.own).key)
+        XCTAssertEqual(fleet.ownerNotice, .newCode)
+    }
+
     func testBoardsFromBeforeAreAskedAboutOnce() throws {
         setUp("a1", "b1")
         let board = Board("a1"), base = Board("b1")

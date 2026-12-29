@@ -203,13 +203,13 @@ extension BLEFleet {
     }
 
     private func situation(of device: BLEDevice, _ hello: OwnerHello, lastMark: String?) -> OwnerRules.Situation {
-        let bases = knownDevices.devices.filter {
+        let bases = knownDevices.realDevices.filter {
             $0.deviceType == .baseStation && $0.effectiveNetworkID == device.networkID
         }
         return OwnerRules.Situation(
             mode: owners.mode, hasOwner: hello.hasOwner, access: owners.access(device.ownerEntry),
             isSetUp: knownDevices.isProvisioned(device.unitID), justSetUp: device.wasJustSetUp,
-            hasOtherBoards: knownDevices.devices.contains { $0.provisioned && $0.unitID != device.unitID },
+            hasOtherBoards: knownDevices.realDevices.contains { $0.provisioned && $0.unitID != device.unitID },
             isRocket: device.deviceType == .rocket, hasOtherMark: hello.hasOtherMark,
             wantedMark: device.networkID == 0 ? nil : OwnerRules.wantedMark(bases.map { owners.base($0.unitID) }),
             ownMark: device.ownerEntry?.key.radioMark, lastMark: lastMark.flatMap { Data(hex: $0) })

@@ -262,6 +262,8 @@ private struct QRCamera: UIViewRepresentable {
     }
 
     final class Preview: UIView {
+        nonisolated deinit {}   // see KnownDeviceStore
+
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
         var preview: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
     }
